@@ -270,6 +270,61 @@ fn curve_input(ui: &Ui, response: &egui::Response, editor: &mut Editor, may_draw
     }
 }
 
+struct TempoPaint {
+    row: Rect,
+    id: egui::Id,
+    viewport: BpmViewport,
+    factor: f64,
+}
+
+fn paint_tempo_events(ui: &Ui, painter: &egui::Painter, s: &Session, editor: &Editor, view: TempoPaint, point_of: impl Fn(&TempoEvent) -> Pos2) {
+    let TempoPaint { row, id, viewport, factor } = view;
+    let evs = s.tempo.tempos();
+    let t = Tokens::current();
+    let mut pts = Vec::new();
+    for (i, ev) in evs.iter().enumerate() {
+        let point = point_of(ev);
+        let next = evs.get(i + 1).map_or(row.right(), |next| point_of(next).x);
+        if point.x > row.right() || next < row.left() {
+            continue;
+        }
+        let selected = editor.selected.contains(&ev.tick);
+        let y = if selected { viewport.y_of(row, ev.bpm * factor) } else { point.y };
+        pts.push(pos2(point.x.max(row.left()), y));
+        pts.push(pos2(next.min(row.right()), y));
+        if row.contains(pos2(point.x, y)) {
+            let event_id = id.with(ev.tick);
+            ui.ctx().register_accesskit_parent(event_id, id);
+            ui.ctx().accesskit_node_builder(event_id, |node| {
+                let at = s.tempo.tick_to_samples(ev.tick, s.sample_rate);
+                let position = s.format_timeline_position(at, TimeFormat::BarsBeats);
+                let bpm = ev.bpm * factor;
+                let bounds = Rect::from_center_size(pos2(point.x, y), vec2(8.0, 8.0)).intersect(row);
+                node.set_role(egui::Role::ListBoxOption);
+                node.set_label(crate::localized_format!("{bpm:.1} BPM at {position}", bpm = bpm, position = position));
+                node.set_selected(selected);
+                node.set_bounds(egui::accesskit::Rect {
+                    x0: bounds.min.x.into(),
+                    y0: bounds.min.y.into(),
+                    x1: bounds.max.x.into(),
+                    y1: bounds.max.y.into(),
+                });
+            });
+            if selected {
+                painter.rect_stroke(Rect::from_center_size(pos2(point.x, y), vec2(8.0, 8.0)), 0.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
+            } else {
+                painter.circle_filled(point, 3.0, t.text);
+            }
+        }
+    }
+    if pts.len() >= 2 {
+        painter.add(egui::Shape::line(pts, Stroke::new(1.25, t.text)));
+    }
+    for (bpm, y) in [(viewport.high, row.top() + 7.0), (viewport.low, row.bottom() - 7.0)] {
+        painter.text(pos2(row.left() + 4.0, y), Align2::LEFT_CENTER, format!("{bpm:.1}"), regular(9.0), t.text);
+    }
+}
+
 pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &Session, tl: Rect, row: Rect, label: Rect) {
     let t = Tokens::current();
     let evs = s.tempo.tempos();
@@ -377,48 +432,7 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: 
     if response.has_focus() {
         painter.rect_stroke(row.shrink(1.0), 0.0, Stroke::new(1.0, t.accent), StrokeKind::Inside);
     }
-    let mut pts = Vec::new();
-    for (i, ev) in evs.iter().enumerate() {
-        let point = point_of(ev);
-        let next = evs.get(i + 1).map_or(row.right(), |next| point_of(next).x);
-        if point.x > row.right() || next < row.left() {
-            continue;
-        }
-        let selected = editor.selected.contains(&ev.tick);
-        let y = if selected { viewport.y_of(row, ev.bpm * factor) } else { point.y };
-        pts.push(pos2(point.x.max(row.left()), y));
-        pts.push(pos2(next.min(row.right()), y));
-        if row.contains(pos2(point.x, y)) {
-            let event_id = id.with(ev.tick);
-            ui.ctx().register_accesskit_parent(event_id, id);
-            ui.ctx().accesskit_node_builder(event_id, |node| {
-                let at = s.tempo.tick_to_samples(ev.tick, s.sample_rate);
-                let position = s.format_timeline_position(at, TimeFormat::BarsBeats);
-                let bpm = ev.bpm * factor;
-                let bounds = Rect::from_center_size(pos2(point.x, y), vec2(8.0, 8.0)).intersect(row);
-                node.set_role(egui::Role::ListBoxOption);
-                node.set_label(crate::localized_format!("{bpm:.1} BPM at {position}", bpm = bpm, position = position));
-                node.set_selected(selected);
-                node.set_bounds(egui::accesskit::Rect {
-                    x0: bounds.min.x.into(),
-                    y0: bounds.min.y.into(),
-                    x1: bounds.max.x.into(),
-                    y1: bounds.max.y.into(),
-                });
-            });
-            if selected {
-                painter.rect_stroke(Rect::from_center_size(pos2(point.x, y), vec2(8.0, 8.0)), 0.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
-            } else {
-                painter.circle_filled(point, 3.0, t.text);
-            }
-        }
-    }
-    if pts.len() >= 2 {
-        painter.add(egui::Shape::line(pts, Stroke::new(1.25, t.text)));
-    }
-    for (bpm, y) in [(viewport.high, row.top() + 7.0), (viewport.low, row.bottom() - 7.0)] {
-        painter.text(pos2(row.left() + 4.0, y), Align2::LEFT_CENTER, format!("{bpm:.1}"), regular(9.0), t.text);
-    }
+    paint_tempo_events(ui, painter, s, editor, TempoPaint { row, id, viewport, factor }, point_of);
     if let Some(Drag::Select { start, .. }) = editor.drag
         && let Some(point) = pointer
     {

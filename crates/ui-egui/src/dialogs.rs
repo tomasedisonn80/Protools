@@ -976,126 +976,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some((cmd.clone(), v));
                     }
                 }
-                Dialog::TempoChange { at, bpm, unit } => {
-                    let previous = unit.quarter_ratio();
-                    egui::ComboBox::from_label(crate::localization::text("Beat unit")).selected_text(beat_unit_label(*unit)).show_ui(ui, |ui| {
-                        for value in BeatUnit::choices() {
-                            ui.selectable_value(unit, value, beat_unit_label(value));
-                        }
-                    });
-                    let ratio = unit.quarter_ratio();
-                    if ratio != previous {
-                        *bpm *= previous / ratio;
-                    }
-                    ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(bpm).speed(0.1).range(5.0 / ratio..=1000.0 / ratio))
-                            .accessible_name(crate::localization::text("Tempo (BPM)"));
-                        ui.label(crate::localization::text("bpm"));
-                    });
-                    if buttons(ui, "OK", enter) {
-                        action = Some(tempo_change_action(*at, *bpm, *unit));
-                    }
-                }
-                Dialog::TempoStretch { ticks, seconds } => {
-                    let label = crate::localization::text("New span in seconds");
-                    let sr = app.engine.session().sample_rate;
-                    ui.horizontal(|ui| {
-                        ui.label(label);
-                        let limit = sr.seconds(soundcraft_engine::cmd::MAX_POSITION);
-                        ui.add(egui::DragValue::new(seconds).speed(0.05).range(1.0 / sr.as_f64()..=limit)).accessible_name(label);
-                    });
-                    if buttons(ui, "OK", enter) {
-                        action = Some(("event.tempo_stretch".into(), json!({"ticks": ticks, "length": {"seconds": seconds}})));
-                    }
-                }
-                Dialog::MeterChange { at, numerator, denominator, exact, click_unit } => {
-                    let text = crate::localization::text;
-                    ui.horizontal(|ui| {
-                        ui.label(text("Beats per measure"));
-                        ui.add(egui::DragValue::new(numerator).range(1..=64)).accessible_name(text("Beats per measure"));
-                    });
-                    egui::ComboBox::from_label(text("Beat denominator")).selected_text(denominator.to_string()).show_ui(ui, |ui| {
-                        for den in [1, 2, 4, 8, 16, 32, 64] {
-                            ui.selectable_value(denominator, den, den.to_string());
-                        }
-                    });
-                    let meter_beat = text("Meter beat");
-                    let click_label = click_unit.map_or_else(|| meter_beat.into(), beat_unit_label);
-                    egui::ComboBox::from_label(text("Click interval")).selected_text(click_label).show_ui(ui, |ui| {
-                        ui.selectable_value(click_unit, None, meter_beat);
-                        for unit in BeatUnit::choices() {
-                            ui.selectable_value(click_unit, Some(unit), beat_unit_label(unit));
-                        }
-                    });
-                    ui.checkbox(exact, text("Allow a partial measure"));
-                    if buttons(ui, "OK", enter) {
-                        let click_unit = click_unit.map_or_else(|| "meter_beat".into(), BeatUnit::id);
-                        action = Some(("event.meter".into(), json!({
-                            "at": at, "numerator": numerator, "denominator": denominator, "exact": exact, "click_unit": click_unit,
-                        })));
-                    }
-                }
-                Dialog::RenumberBars { at, bar } => {
-                    let text = crate::localization::text;
-                    ui.horizontal(|ui| {
-                        ui.label(text("New bar number"));
-                        let limit = soundcraft_engine::cmd::MAX_POSITION;
-                        ui.add(egui::DragValue::new(bar).range(-limit..=limit)).accessible_name(text("New bar number"));
-                    });
-                    if buttons(ui, "OK", enter) {
-                        action = Some(("event.renumber_bars".into(), json!({"at": at, "bar": bar})));
-                    }
-                }
-                Dialog::BeatAnchor { at, bar, beat, tick } => {
-                    let text = crate::localization::text;
-                    ui.label(crate::localized_format!("Audio sample {sample}", sample = at));
-                    ui.horizontal(|ui| {
-                        ui.label(text("Bar"));
-                        ui.add(egui::DragValue::new(bar).speed(0.05)).accessible_name(text("Bar"));
-                        ui.label(text("Beat"));
-                        ui.add(egui::DragValue::new(beat).range(1..=64)).accessible_name(text("Beat"));
-                        ui.label(text("Ticks"));
-                        ui.add(egui::DragValue::new(tick).range(0..=3840)).accessible_name(text("Ticks"));
-                    });
-                    if buttons(ui, "OK", enter) {
-                        action = Some(("event.identify_beat".into(), json!({"at": at, "bar": bar, "beat": beat, "tick": tick})));
-                    }
-                }
-                Dialog::MoveBeatAnchor { at, tick } => {
-                    let text = crate::localization::text;
-                    let s = app.engine.session();
-                    let beat = s.format_timeline_position(s.tempo.tick_to_samples(*tick, s.sample_rate), soundcraft_time::TimeFormat::BarsBeats);
-                    ui.label(crate::localized_format!("Beat anchor {beat}", beat = beat));
-                    ui.horizontal(|ui| {
-                        ui.label(text("Audio sample"));
-                        ui.add(egui::DragValue::new(at).range(0..=soundcraft_engine::cmd::MAX_POSITION)).accessible_name(text("Audio sample"));
-                    });
-                    if buttons(ui, "OK", enter) {
-                        action = Some(("event.beat_anchor_move".into(), json!({"at": at, "tick": tick})));
-                    }
-                }
-                Dialog::KeyChange { at, tonic, minor, pitch_edit } => {
-                    let text = crate::localization::text;
-                    ui.horizontal(|ui| {
-                        egui::ComboBox::from_label(text("Tonic")).selected_text(tonic.as_str()).show_ui(ui, |ui| {
-                            for &root in KEY_TONICS {
-                                ui.selectable_value(tonic, root.into(), root);
-                            }
-                        });
-                        ui.radio_value(minor, false, text("Major"));
-                        ui.radio_value(minor, true, text("Minor"));
-                    });
-                    ui.radio_value(pitch_edit, KeyPitchEdit::None, text("Leave existing notes unchanged"));
-                    ui.radio_value(pitch_edit, KeyPitchEdit::Transpose, text("Transpose existing notes by scale degree"));
-                    ui.radio_value(pitch_edit, KeyPitchEdit::Constrain, text("Constrain existing notes to this key"));
-                    if buttons(ui, "OK", enter) {
-                        let mode = if *minor { "minor" } else { "major" };
-                        action = Some(("event.add_key_change".into(), json!({
-                            "at": at, "key": format!("{tonic} {mode}"),
-                            "constrain": *pitch_edit == KeyPitchEdit::Constrain,
-                            "transpose": *pitch_edit == KeyPitchEdit::Transpose,
-                        })));
-                    }
+                dialog @ (Dialog::TempoChange { .. } | Dialog::TempoStretch { .. } | Dialog::MeterChange { .. } | Dialog::RenumberBars { .. } | Dialog::BeatAnchor { .. } | Dialog::MoveBeatAnchor { .. } | Dialog::KeyChange { .. }) => {
+                    action = conductor_form(app, ui, dialog, enter);
                 }
                 Dialog::Spot(d) => {
                     crate::spot::fields(ui, app.engine.session(), d);
@@ -1401,6 +1283,141 @@ fn session_depth_arg(depth: BitDepthSetting) -> &'static str {
         BitDepthSetting::Int24 => "24",
         BitDepthSetting::Float32 => "32f",
     }
+}
+
+fn conductor_form(app: &SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<(String, Value)> {
+    let mut action = None;
+    match dialog {
+        Dialog::TempoChange { at, bpm, unit } => {
+            let previous = unit.quarter_ratio();
+            egui::ComboBox::from_label(crate::localization::text("Beat unit")).selected_text(beat_unit_label(*unit)).show_ui(ui, |ui| {
+                for value in BeatUnit::choices() {
+                    ui.selectable_value(unit, value, beat_unit_label(value));
+                }
+            });
+            let ratio = unit.quarter_ratio();
+            if ratio != previous {
+                *bpm *= previous / ratio;
+            }
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(bpm).speed(0.1).range(5.0 / ratio..=1000.0 / ratio))
+                    .accessible_name(crate::localization::text("Tempo (BPM)"));
+                ui.label(crate::localization::text("bpm"));
+            });
+            if buttons(ui, "OK", enter) {
+                action = Some(tempo_change_action(*at, *bpm, *unit));
+            }
+        }
+        Dialog::TempoStretch { ticks, seconds } => {
+            let label = crate::localization::text("New span in seconds");
+            let sr = app.engine.session().sample_rate;
+            ui.horizontal(|ui| {
+                ui.label(label);
+                let limit = sr.seconds(soundcraft_engine::cmd::MAX_POSITION);
+                ui.add(egui::DragValue::new(seconds).speed(0.05).range(1.0 / sr.as_f64()..=limit)).accessible_name(label);
+            });
+            if buttons(ui, "OK", enter) {
+                action = Some(("event.tempo_stretch".into(), json!({"ticks": ticks, "length": {"seconds": seconds}})));
+            }
+        }
+        Dialog::MeterChange { at, numerator, denominator, exact, click_unit } => {
+            let text = crate::localization::text;
+            ui.horizontal(|ui| {
+                ui.label(text("Beats per measure"));
+                ui.add(egui::DragValue::new(numerator).range(1..=64)).accessible_name(text("Beats per measure"));
+            });
+            egui::ComboBox::from_label(text("Beat denominator")).selected_text(denominator.to_string()).show_ui(ui, |ui| {
+                for den in [1, 2, 4, 8, 16, 32, 64] {
+                    ui.selectable_value(denominator, den, den.to_string());
+                }
+            });
+            let meter_beat = text("Meter beat");
+            let click_label = click_unit.map_or_else(|| meter_beat.into(), beat_unit_label);
+            egui::ComboBox::from_label(text("Click interval")).selected_text(click_label).show_ui(ui, |ui| {
+                ui.selectable_value(click_unit, None, meter_beat);
+                for unit in BeatUnit::choices() {
+                    ui.selectable_value(click_unit, Some(unit), beat_unit_label(unit));
+                }
+            });
+            ui.checkbox(exact, text("Allow a partial measure"));
+            if buttons(ui, "OK", enter) {
+                let click_unit = click_unit.map_or_else(|| "meter_beat".into(), BeatUnit::id);
+                action = Some((
+                    "event.meter".into(),
+                    json!({
+                        "at": at, "numerator": numerator, "denominator": denominator, "exact": exact, "click_unit": click_unit,
+                    }),
+                ));
+            }
+        }
+        Dialog::RenumberBars { at, bar } => {
+            let text = crate::localization::text;
+            ui.horizontal(|ui| {
+                ui.label(text("New bar number"));
+                let limit = soundcraft_engine::cmd::MAX_POSITION;
+                ui.add(egui::DragValue::new(bar).range(-limit..=limit)).accessible_name(text("New bar number"));
+            });
+            if buttons(ui, "OK", enter) {
+                action = Some(("event.renumber_bars".into(), json!({"at": at, "bar": bar})));
+            }
+        }
+        Dialog::BeatAnchor { at, bar, beat, tick } => {
+            let text = crate::localization::text;
+            ui.label(crate::localized_format!("Audio sample {sample}", sample = at));
+            ui.horizontal(|ui| {
+                ui.label(text("Bar"));
+                ui.add(egui::DragValue::new(bar).speed(0.05)).accessible_name(text("Bar"));
+                ui.label(text("Beat"));
+                ui.add(egui::DragValue::new(beat).range(1..=64)).accessible_name(text("Beat"));
+                ui.label(text("Ticks"));
+                ui.add(egui::DragValue::new(tick).range(0..=3840)).accessible_name(text("Ticks"));
+            });
+            if buttons(ui, "OK", enter) {
+                action = Some(("event.identify_beat".into(), json!({"at": at, "bar": bar, "beat": beat, "tick": tick})));
+            }
+        }
+        Dialog::MoveBeatAnchor { at, tick } => {
+            let text = crate::localization::text;
+            let s = app.engine.session();
+            let beat = s.format_timeline_position(s.tempo.tick_to_samples(*tick, s.sample_rate), soundcraft_time::TimeFormat::BarsBeats);
+            ui.label(crate::localized_format!("Beat anchor {beat}", beat = beat));
+            ui.horizontal(|ui| {
+                ui.label(text("Audio sample"));
+                ui.add(egui::DragValue::new(at).range(0..=soundcraft_engine::cmd::MAX_POSITION)).accessible_name(text("Audio sample"));
+            });
+            if buttons(ui, "OK", enter) {
+                action = Some(("event.beat_anchor_move".into(), json!({"at": at, "tick": tick})));
+            }
+        }
+        Dialog::KeyChange { at, tonic, minor, pitch_edit } => {
+            let text = crate::localization::text;
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_label(text("Tonic")).selected_text(tonic.as_str()).show_ui(ui, |ui| {
+                    for &root in KEY_TONICS {
+                        ui.selectable_value(tonic, root.into(), root);
+                    }
+                });
+                ui.radio_value(minor, false, text("Major"));
+                ui.radio_value(minor, true, text("Minor"));
+            });
+            ui.radio_value(pitch_edit, KeyPitchEdit::None, text("Leave existing notes unchanged"));
+            ui.radio_value(pitch_edit, KeyPitchEdit::Transpose, text("Transpose existing notes by scale degree"));
+            ui.radio_value(pitch_edit, KeyPitchEdit::Constrain, text("Constrain existing notes to this key"));
+            if buttons(ui, "OK", enter) {
+                let mode = if *minor { "minor" } else { "major" };
+                action = Some((
+                    "event.add_key_change".into(),
+                    json!({
+                        "at": at, "key": format!("{tonic} {mode}"),
+                        "constrain": *pitch_edit == KeyPitchEdit::Constrain,
+                        "transpose": *pitch_edit == KeyPitchEdit::Transpose,
+                    }),
+                ));
+            }
+        }
+        _ => {}
+    }
+    action
 }
 
 fn new_session_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<(String, Value)> {
