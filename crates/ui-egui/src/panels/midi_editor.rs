@@ -694,7 +694,7 @@ fn note_start_control(app: &mut SoundApp, ui: &mut Ui, parts: &[Part<'_>]) {
         if ui.button(crate::localization::text("Apply")).clicked() || enter {
             let params = json!({"start": app.midi.note_start_input});
             match apply_selected_note_edit(app, "midi.notes_set_start", params) {
-                Ok(()) => ui.close(),
+                Ok(_) => ui.close(),
                 Err(error) => app.midi.note_start_error = Some(error),
             }
         }
@@ -1114,11 +1114,11 @@ pub(crate) fn selected_parts(selected: &[NoteRef]) -> Vec<serde_json::Value> {
     grouped.into_iter().map(|(clip, indices)| json!({"clip": clip, "indices": indices})).collect()
 }
 
-pub(crate) fn apply_selected_note_edit(app: &mut SoundApp, command: &str, mut params: serde_json::Value) -> Result<(), String> {
+pub(crate) fn apply_selected_note_edit(app: &mut SoundApp, command: &str, mut params: serde_json::Value) -> Result<serde_json::Value, String> {
     params["parts"] = json!(selected_parts(&app.midi.selected));
     let result = app.run(command, params)?;
     follow_note_edit_parts(app, &result);
-    Ok(())
+    Ok(result)
 }
 
 fn follow_note_edit_parts(app: &mut SoundApp, result: &serde_json::Value) {

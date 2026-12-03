@@ -82,6 +82,13 @@ fn nearest_line(t: i64, grid: i64, origin: i64, swing: f64) -> i64 {
     best
 }
 
+impl QuantizeOptions {
+    /// Whether `tick` is an exact line on this shifted, swung grid.
+    pub fn is_grid_line(&self, tick: i64) -> bool {
+        self.grid_ticks > 0 && nearest_line(tick, self.grid_ticks, self.origin_ticks, unit(self.swing)) == tick
+    }
+}
+
 /// Quantizes the configured note attacks and releases to a grid. See [`QuantizeOptions`].
 pub fn quantize(notes: &mut [Note], opts: &QuantizeOptions) {
     quantize_with_seed(notes, opts, DEFAULT_SEED);

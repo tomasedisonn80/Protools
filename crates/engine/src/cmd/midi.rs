@@ -249,12 +249,12 @@ fn indices(p: &Value) -> Vec<usize> {
     p.get("indices").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(|x| x as usize).collect()).unwrap_or_default()
 }
 
-struct NotePart {
-    clip: ClipId,
-    indices: Vec<usize>,
+pub(super) struct NotePart {
+    pub(super) clip: ClipId,
+    pub(super) indices: Vec<usize>,
 }
 
-fn note_parts(p: &Value, command: &str) -> Result<Option<Vec<NotePart>>> {
+pub(super) fn note_parts(p: &Value, command: &str) -> Result<Option<Vec<NotePart>>> {
     let Some(parts) = p.get("parts") else { return Ok(None) };
     let parts = parts.as_array().ok_or_else(|| bad(command, "`parts` must be an array"))?;
     let mut seen = HashSet::new();
@@ -560,7 +560,7 @@ fn note_occurrences(notes: &[Note]) -> impl Iterator<Item = (NoteValues, usize)>
 }
 
 /// Sequence sorting is stable, so an exact duplicate keeps its order among identical notes.
-fn sort_and_follow_notes(seq: &mut Sequence, selected: &HashSet<usize>) -> Vec<usize> {
+pub(super) fn sort_and_follow_notes(seq: &mut Sequence, selected: &HashSet<usize>) -> Vec<usize> {
     let moved: HashSet<_> = note_occurrences(&seq.notes).enumerate().filter_map(|(i, key)| selected.contains(&i).then_some(key)).collect();
     seq.sort();
     note_occurrences(&seq.notes).enumerate().filter_map(|(i, key)| moved.contains(&key).then_some(i)).collect()

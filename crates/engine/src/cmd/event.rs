@@ -8,7 +8,7 @@ use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_midi::ops::{DEFAULT_SEED, DiatonicKey, DurationCurve, DurationOp, QuantizeOptions, VelocityOp, VelocityTransform};
 use soundcraft_model::{
-    BeatUnit, ClipContent, MarkerId, MarkerKind, MeterClick, Session, SessionPosition, TempoNotation, TrackId, TrackPitch, ZoomToggle,
+    BeatUnit, ClipContent, ClipId, MarkerId, MarkerKind, MeterClick, Session, SessionPosition, TempoNotation, TrackId, TrackPitch, ZoomToggle,
 };
 use soundcraft_time::{GridValue, MeterEvent, NoteValue, TICKS_PER_QUARTER, TempoEvent, TempoMap};
 use std::collections::{BTreeMap, BTreeSet};
@@ -241,7 +241,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Quantize...",
             ["Event", "MIDI Operations"],
             Some("Alt+0"),
-            "{grid?: 1/16 | ticks, strength?: 100, swing?: 0, target?: starts|releases, origin_ticks?: signed offset, include_within?: percent of half grid (default 100), exclude_within?: percent of half grid (default 0), random?: percent of half grid (default 0), seed?: u64, clips?}",
+            "{grid?: 1/16 | ticks, strength?: 100, swing?: 0, target?: starts|releases, origin_ticks?: signed offset, include_within?: percent of half grid (default 100), exclude_within?: percent of half grid (default 0), random?: percent of half grid (default 0), seed?: u64, include_audio?: bool (session grid, attacks only), clips?, parts?}",
             has_selection,
             quantize
         ),
@@ -1056,7 +1056,129 @@ fn quantize(e: &mut Engine, p: &Value) -> Result<Value> {
         None => DEFAULT_SEED,
         Some(value) => value.as_u64().ok_or_else(|| bad("event.quantize", "`seed` must be an unsigned integer"))?,
     };
+    if bool_or(p, "include_audio", false) {
+        if releases {
+            return Err(bad("event.quantize", "mixed quantization moves note attacks and audio clip starts"));
+        }
+        return quantize_mixed(e, p, opts, seed);
+    }
     midi_op(e, p, move |n| soundcraft_midi::ops::quantize_with_seed(n, &opts, seed))
+}
+
+fn mixed_audio_starts(session: &Session, ids: &[ClipId], options: &QuantizeOptions, seed: u64) -> Vec<(TrackId, ClipId, i64)> {
+    let clips: Vec<_> =
+        ids.iter().filter_map(|id| session.find_clip(*id)).filter(|(_, clip)| clip.is_audio() && !crate::edit::locked(clip)).collect();
+    // Feed clip starts through the same strength, phase, swing, and timing windows as notes.
+    let mut starts: Vec<_> = clips
+        .iter()
+        .map(|(_, clip)| soundcraft_midi::Note {
+            start: session.tempo.samples_to_ticks(clip.start, session.sample_rate),
+            length: 1,
+            pitch: 0,
+            velocity: 1,
+            release_velocity: 0,
+            channel: 0,
+        })
+        .collect();
+    soundcraft_midi::ops::quantize_with_seed(&mut starts, options, seed);
+    clips
+        .into_iter()
+        .zip(starts)
+        .filter_map(|((track, clip), start)| {
+            let original_tick = session.tempo.samples_to_ticks(clip.start, session.sample_rate);
+            let grid_sample = session.tempo.tick_to_samples(start.start, session.sample_rate);
+            let at = if start.start != original_tick {
+                grid_sample
+            } else if options.exclude_within == 0.0 && options.is_grid_line(original_tick) {
+                // Audio can lie between MIDI ticks even when its rounded tick is on the grid.
+                let delta = grid_sample.saturating_sub(clip.start);
+                clip.start.saturating_add((delta as f64 * f64::from(options.strength)).round() as i64)
+            } else {
+                return None;
+            };
+            (at != clip.start && (0..=soundcraft_time::MAX_POSITION.saturating_sub(clip.length)).contains(&at)).then_some((track, clip.id, at))
+        })
+        .collect()
+}
+
+fn quantize_mixed(e: &mut Engine, p: &Value, options: QuantizeOptions, seed: u64) -> Result<Value> {
+    use super::midi::{NotePart, note_parts, sort_and_follow_notes};
+    use std::collections::HashSet;
+
+    let command = "event.quantize";
+    let ids = clip_ids_param(e, p);
+    let audio = mixed_audio_starts(e.session(), &ids, &options, seed);
+    let mut parts = note_parts(p, command)?.unwrap_or_else(|| {
+        ids.iter()
+            .filter_map(|id| {
+                let (_, clip) = e.session().find_clip(*id)?;
+                let ClipContent::Midi { sequence } = &clip.content else { return None };
+                Some(NotePart { clip: *id, indices: (0..sequence.notes.len()).collect() })
+            })
+            .collect()
+    });
+    let mut changed = 0;
+    let mut outside = 0;
+    let mut followed = Vec::with_capacity(parts.len());
+    for part in &mut parts {
+        part.indices.sort_unstable();
+        part.indices.dedup();
+        let session = e.session();
+        let (_, clip) = session.find_clip(part.clip).ok_or_else(|| bad(command, "no such MIDI clip"))?;
+        let ClipContent::Midi { sequence } = &clip.content else { return Err(bad(command, "not a MIDI clip")) };
+        let mut notes = part
+            .indices
+            .iter()
+            .map(|&index| sequence.notes.get(index).copied().ok_or_else(|| bad(command, "note index out of range")))
+            .collect::<Result<Vec<_>>>()?;
+        let mut indices = part.indices.clone();
+        if !crate::edit::locked(clip) && !notes.is_empty() {
+            let base = session.tempo.samples_to_ticks(clip.start, session.sample_rate);
+            let end = session.tempo.samples_to_ticks(clip.end(), session.sample_rate).saturating_sub(base);
+            let local_grid = QuantizeOptions { origin_ticks: options.origin_ticks.saturating_sub(base), ..options };
+            soundcraft_midi::ops::quantize_with_seed(&mut notes, &local_grid, seed);
+            let mut moves = Vec::new();
+            for (&index, target) in part.indices.iter().zip(notes) {
+                let original = sequence.notes[index].start;
+                if original != target.start && (0..end).contains(&original) {
+                    if (0..end).contains(&target.start) {
+                        moves.push((index, target.start));
+                    } else {
+                        outside += 1;
+                    }
+                }
+            }
+            if !moves.is_empty()
+                && let Some(clip) = e.session_mut().find_clip_mut(part.clip)
+                && let ClipContent::Midi { sequence } = &mut clip.content
+            {
+                changed += moves.len();
+                for (index, start) in moves {
+                    sequence.notes[index].start = start;
+                }
+                indices = sort_and_follow_notes(sequence, &indices.into_iter().collect());
+            }
+        }
+        followed.push(json!({"clip": part.clip.0, "indices": indices}));
+    }
+
+    let audio_count = audio.len();
+    if !audio.is_empty() {
+        let session = e.session_mut();
+        let mut tracks = HashSet::new();
+        for (track, id, at) in audio {
+            if let Some(clip) = session.find_clip_mut(id) {
+                clip.start = at;
+                tracks.insert(track);
+            }
+        }
+        for track in tracks {
+            if let Some(playlist) = session.track_mut(track).and_then(|track| track.playlist_mut()) {
+                playlist.sort();
+            }
+        }
+    }
+    Ok(json!({"notes": changed, "audio_clips": audio_count, "notes_outside_clip": outside, "parts": followed}))
 }
 
 fn transpose(e: &mut Engine, p: &Value) -> Result<Value> {

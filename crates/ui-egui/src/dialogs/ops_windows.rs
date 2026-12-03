@@ -24,6 +24,7 @@ pub struct OpsState {
     pub quant_grid: String,
     pub quant_origin_ticks: i64,
     pub quantize_releases: bool,
+    pub quantize_audio_starts: bool,
     pub quant_strength: f64,
     pub quant_swing: f64,
     pub quant_include_within: u8,
@@ -73,6 +74,7 @@ impl Default for OpsState {
             quant_grid: "1/16".into(),
             quant_origin_ticks: 0,
             quantize_releases: false,
+            quantize_audio_starts: false,
             quant_strength: 100.0,
             quant_swing: 0.0,
             quant_include_within: 100,
@@ -318,6 +320,10 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                         ui.radio_value(&mut app.ops.quantize_releases, false, crate::localization::text("Note attacks"));
                         ui.radio_value(&mut app.ops.quantize_releases, true, crate::localization::text("Note releases"));
                     });
+                    ui.add_enabled(
+                        !app.ops.quantize_releases,
+                        egui::Checkbox::new(&mut app.ops.quantize_audio_starts, crate::localization::text("Include audio clip starts")),
+                    );
                     ui.add(egui::Slider::new(&mut app.ops.quant_strength, 0.0..=100.0).text(crate::localization::text("Strength %")));
                     ui.add(egui::Slider::new(&mut app.ops.quant_swing, 0.0..=100.0).text(crate::localization::text("Swing %")));
                     for (label, field) in [
@@ -375,8 +381,13 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
             }
             let supports_notes = matches!(app.ops.midi_op.as_str(), "change velocity" | "velocity ramp")
                 || (app.ops.midi_op == "transpose" && app.ops.transpose_by_degrees);
-            let selected_notes = supports_notes && app.ui.show_midi_editor && !app.midi.selected.is_empty();
-            let target = if selected_notes {
+            let mixed_quantize = app.ops.midi_op == "quantize" && app.ops.quantize_audio_starts && !app.ops.quantize_releases;
+            let selected_notes = (supports_notes || mixed_quantize) && app.ui.show_midi_editor && !app.midi.selected.is_empty();
+            let target = if mixed_quantize && selected_notes {
+                "Applies to the selected piano roll notes and audio clips."
+            } else if mixed_quantize {
+                "Applies to audio clip starts and MIDI notes in the edit selection."
+            } else if selected_notes {
                 "Applies to the selected piano roll notes."
             } else {
                 "Applies to the selected MIDI clips (or those under the selection)."
@@ -384,9 +395,8 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
             ui.label(egui::RichText::new(crate::localization::text(target)).small());
             if ui.button(egui::RichText::new(crate::localization::text("Apply")).strong()).clicked() {
                 let r = match app.ops.midi_op.as_str() {
-                    "quantize" => app.run(
-                        "event.quantize",
-                        json!({
+                    "quantize" => {
+                        let params = json!({
                             "grid": app.ops.quant_grid,
                             "strength": app.ops.quant_strength,
                             "swing": app.ops.quant_swing,
@@ -395,13 +405,18 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                             "include_within": app.ops.quant_include_within,
                             "exclude_within": app.ops.quant_exclude_within,
                             "random": app.ops.quant_random,
-                        }),
-                    ),
+                            "include_audio": mixed_quantize,
+                        });
+                        if mixed_quantize && selected_notes {
+                            crate::midi_editor::apply_selected_note_edit(app, "event.quantize", params)
+                        } else {
+                            app.run("event.quantize", params)
+                        }
+                    }
                     "transpose" if app.ops.transpose_by_degrees => {
                         let params = json!({"degrees": app.ops.transpose_degrees});
                         if selected_notes {
                             crate::midi_editor::apply_selected_note_edit(app, "event.transpose", params)
-                                .map(|()| json!({"notes": app.midi.selected.len()}))
                         } else {
                             app.run("event.transpose", params)
                         }
@@ -421,7 +436,6 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                         };
                         if selected_notes {
                             crate::midi_editor::apply_selected_note_edit(app, "event.change_velocity", params)
-                                .map(|()| json!({"notes": app.midi.selected.len()}))
                         } else {
                             app.run("event.change_velocity", params)
                         }
