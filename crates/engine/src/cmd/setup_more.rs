@@ -72,7 +72,7 @@ pub fn specs() -> Vec<CommandSpec> {
             |e, p| engine_settings(e, p, "setup.playback_engine")
         ),
         cmd!(noundo "setup.disk_allocation", "Disk Allocation...", ["Setup"], None, "{path?: folder or null, track?} — capture folder for the session or one audio track; null resets the override", always, disk_allocation),
-        cmd!(noundo "setup.recording_time", "Available Recording Time", [], None, "{sample_rate?: active capture rate} — estimates available time per armed-track volume", always, recording_time),
+        cmd!(query "setup.recording_time", "Available Recording Time", [], None, "{sample_rate?: active capture rate} — estimates available time per armed-track volume", always, recording_time),
         cmd!(noundo "setup.peripherals", "Peripherals...", ["Setup"], None, "{settings?: {name: number|bool|string}} — control surface / sync device settings", always, peripherals),
         cmd!(
             "setup.io",
@@ -699,6 +699,19 @@ mod tests {
         assert!(e.session().edit.flag("options.midi_thru"));
         e.execute("options.midi_thru", &json!({"value": false})).unwrap();
         assert!(!e.session().edit.flag("options.midi_thru"));
+    }
+
+    #[test]
+    fn recording_time_is_a_read_only_report() {
+        let mut e = Engine::default();
+        let before = e.session_arc();
+        let revision = e.revision;
+        let report = e.execute("setup.recording_time", &json!({"sample_rate": 96_000})).unwrap();
+        assert_eq!(report["sample_rate"], 96_000);
+        assert_eq!(report["volumes"], json!([]));
+        assert!(std::sync::Arc::ptr_eq(&before, &e.session_arc()));
+        assert_eq!(e.revision, revision);
+        assert!(e.journal.is_empty());
     }
 
     #[test]
