@@ -1,0 +1,109 @@
+name: Codex-Dex downloads
+
+on:
+  push:
+    branches: [Codex-Dex]
+    paths: [.github/workflows/codex-dex-downloads.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: 1.95.0
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  SOUNDCRAFT_BUILD_SHA: ${{ github.sha }}
+
+jobs:
+  macos:
+    if: github.ref == 'refs/heads/Codex-Dex'
+    name: macOS ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+            target: x86_64-apple-darwin
+            machine: x86_64
+          - runner: macos-15
+            arch: aarch64
+            target: aarch64-apple-darwin
+            machine: arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust for the native architecture
+        env:
+          TARGET_TRIPLE: ${{ matrix.target }}
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+        run: |
+          test "$(uname -m)" = "$EXPECTED_MACHINE"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET_TRIPLE"
+      - name: Build and verify the package
+        env:
+          TARGET_TRIPLE: ${{ matrix.target }}
+          PACKAGE_ARCH: ${{ matrix.arch }}
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+          DIST: ${{ runner.temp }}/codex-dex-dist
+          CARGO_TARGET_DIR: ${{ runner.temp }}/codex-dex-target
+        run: |
+          export SOUNDCRAFT_VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"].split("-")[0])')-codex-dex.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          bash packaging/macos/package.sh --arch "$PACKAGE_ARCH"
+          for executable in soundcraft soundcraft-cli; do
+            test "$(lipo -archs "$CARGO_TARGET_DIR/$TARGET_TRIPLE/release/$executable")" = "$EXPECTED_MACHINE"
+          done
+          cd "$DIST"
+          printf '%s\n' "$SOUNDCRAFT_BUILD_SHA" > SOURCE-COMMIT
+          shasum -a 256 ./*.dmg ./*.zip SOURCE-COMMIT > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soundcraft-codex-dex-macos-${{ matrix.arch }}
+          path: ${{ runner.temp }}/codex-dex-dist
+          if-no-files-found: error
+          retention-days: 90
+
+  windows:
+    if: github.ref == 'refs/heads/Codex-Dex'
+    name: Windows i686
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust and the packaging tool
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --target i686-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet tool install --global wix --version 5.0.2
+      - name: Build and verify the package
+        shell: pwsh
+        env:
+          DIST: ${{ runner.temp }}/codex-dex-dist
+          CARGO_TARGET_DIR: ${{ runner.temp }}/codex-dex-target
+        run: |
+          $base = python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"].split("-")[0])'
+          if ($LASTEXITCODE -ne 0 -or -not $base) { throw 'Could not read the workspace version' }
+          $env:SOUNDCRAFT_VERSION = "$base-codex-dex.$env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT"
+          ./packaging/windows/package.ps1 -Arch x86
+          Push-Location -LiteralPath $env:DIST
+          try {
+            Set-Content -LiteralPath SOURCE-COMMIT -Value $env:SOUNDCRAFT_BUILD_SHA -Encoding ascii
+            Get-ChildItem -File -Path *.msi,*.zip,SOURCE-COMMIT | Sort-Object Name | ForEach-Object {
+              '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
+            } | Set-Content -LiteralPath SHA256SUMS -Encoding ascii
+          } finally {
+            Pop-Location
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soundcraft-codex-dex-windows-i686
+          path: ${{ runner.temp }}/codex-dex-dist
+          if-no-files-found: error
+          retention-days: 90
