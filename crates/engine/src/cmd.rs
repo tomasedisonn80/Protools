@@ -12,6 +12,7 @@ mod audio_midi;
 mod audiosuite;
 mod auto_rename;
 mod beat_anchors;
+mod automation_pattern;
 mod clap;
 mod clip;
 mod clip_list;
@@ -67,6 +68,7 @@ mod panic_probe {
     }
 }
 
+pub use automation_pattern::{AutomationPattern, automation_pattern_points};
 pub use file::bounce_job;
 
 pub(crate) use edit::remember_selection;
@@ -147,6 +149,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(clip::specs());
         v.extend(event::specs());
         v.extend(mix::specs());
+        v.extend(automation_pattern::specs());
         v.extend(options::specs());
         v.extend(transport::specs());
         v.extend(tab::specs());

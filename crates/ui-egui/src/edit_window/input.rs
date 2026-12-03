@@ -1,4 +1,4 @@
-use super::automation::{automation_id, breakpoint_at, plugin_range, shown_automation};
+use super::automation::{auto_value, automation_id, breakpoint_at, lane_range, plugin_range, shown_automation, update_pencil_pattern};
 use super::clips::fade_control_position;
 use super::drag::{drag_snap, fade_curve_drag_value, fade_drag_range, spot_or_run};
 use super::layout::{sample_at, x_of};
@@ -259,6 +259,7 @@ fn start_gesture(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::
     let (mods, p, at, eff, fade_corner) = (*mods, *p, *at, *eff, *fade_corner);
     if resp.drag_started()
         && let Some((param, at)) = &point_hit
+        && (eff != Tool::Pencil || app.ui.pencil_pattern.is_none() || mods.command)
     {
         app.gesture = Some(Gesture::Breakpoint { track: track.id, param: param.clone(), at: *at });
     } else if let Some(c) = gain_drag {
@@ -328,7 +329,25 @@ fn start_gesture(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::
             Tool::Pencil if auto_view.is_none() && track.kind.is_midi() => {
                 hit.is_none().then_some(Gesture::MidiClip { track: track.id, from: at_origin, to: at_origin })
             }
-            Tool::Pencil => Some(Gesture::Pencil { track: track.id, points: Vec::new() }),
+            Tool::Pencil => {
+                if let (Some(shape), Some(param)) = (app.ui.pencil_pattern, auto_view) {
+                    let value = auto_value(lane, lane_range(track, param), origin.y);
+                    let mut pattern = crate::PencilPattern {
+                        track: track.id,
+                        param: param.clone(),
+                        shape,
+                        start: at_origin.max(0),
+                        first_value: value,
+                        end: at_origin.max(0),
+                        other_value: value,
+                        points: Vec::new(),
+                    };
+                    update_pencil_pattern(&mut pattern, s, track, lane, inp.tl, p);
+                    Some(Gesture::PencilPattern(pattern))
+                } else {
+                    Some(Gesture::Pencil { track: track.id, points: Vec::new() })
+                }
+            }
             Tool::Zoom => Some(Gesture::ZoomBox { start: origin.x }),
         };
     }

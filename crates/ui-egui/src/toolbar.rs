@@ -179,7 +179,8 @@ fn zoom_group(app: &mut SoundApp, ui: &mut Ui) {
 fn tools(app: &mut SoundApp, ui: &mut Ui) {
     let t = Tokens::current();
     let cur = app.engine.session().edit.tool;
-    group(ui, 268.0 + 38.0, 52.0, |ui, r| {
+    let pencil = cur == Tool::Pencil;
+    group(ui, 268.0 + 38.0 + if pencil { 125.0 } else { 0.0 }, 52.0, |ui, r| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 3.0);
             let row = ui.horizontal(|ui| {
@@ -209,6 +210,23 @@ fn tools(app: &mut SoundApp, ui: &mut Ui) {
                     }
                     if icon_button(ui, vec2(36.0, 26.0), icon, cur == tool || smart_member, &tip).clicked() {
                         let _ = app.run("edit.tool", json!({"tool": tool.id()}));
+                    }
+                }
+                if pencil {
+                    let mut pattern = app.ui.pencil_pattern;
+                    let _ = egui::ComboBox::from_id_salt("pencil-pattern")
+                        .width(98.0)
+                        .selected_text(crate::localization::text(pattern.map_or("Freehand", |shape| shape.label())))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut pattern, None, crate::localization::text("Freehand"));
+                            for shape in soundcraft_engine::cmd::AutomationPattern::ALL {
+                                ui.selectable_value(&mut pattern, Some(shape), crate::localization::text(shape.label()));
+                            }
+                        })
+                        .response
+                        .accessible_name(crate::localization::text("Pencil pattern"));
+                    if pattern != app.ui.pencil_pattern {
+                        let _ = app.run("ui.set", json!({"pencil_pattern": pattern}));
                     }
                 }
             });

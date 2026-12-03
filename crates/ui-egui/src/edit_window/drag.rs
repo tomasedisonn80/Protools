@@ -168,6 +168,15 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
                 }
             }
         }
+        Some(Gesture::PencilPattern(pattern)) => {
+            if let Some(track) = s.track(pattern.track)
+                && let Some((_, row)) = rows.iter().find(|(id, _)| *id == pattern.track.0)
+            {
+                let lane = lane_rect(track, rect(*row), tl);
+                super::automation::update_pencil_pattern(pattern, &s, track, lane, tl, p);
+                ctx.request_repaint();
+            }
+        }
         Some(Gesture::Pencil { track, points }) => {
             if let Some(t) = s.track(*track)
                 && let Some(param) = AutoParam::parse(&t.view)
@@ -254,6 +263,23 @@ fn finish_drag(app: &mut SoundApp, s: &Session, tl: Rect, p: Option<Pos2>, flip:
             }
         }
         Some(Gesture::MidiClip { track, from, to }) => new_midi_clip(app, s, track, from, to),
+        Some(Gesture::PencilPattern(mut pattern)) => {
+            if let Some(pointer) = p
+                && let Some(track) = s.track(pattern.track)
+                && let Some((_, row)) = app.edit_layout.rows.iter().find(|(id, _)| *id == pattern.track.0)
+            {
+                let lane = lane_rect(track, rect(*row), tl);
+                super::automation::update_pencil_pattern(&mut pattern, s, track, lane, tl, pointer);
+            }
+            let (low, high) = super::automation::pencil_pattern_values(&pattern);
+            let _ = app.run(
+                "automation.draw_pattern",
+                json!({
+                    "track": pattern.track.0, "param": automation_id(&pattern.param), "shape": pattern.shape.id(),
+                    "start": pattern.start.min(pattern.end), "end": pattern.start.max(pattern.end), "low": low, "high": high,
+                }),
+            );
+        }
         Some(Gesture::Pencil { track, points }) => {
             if let Some(param) = s.track(track).and_then(|t| AutoParam::parse(&t.view)) {
                 let pid = automation_id(&param);

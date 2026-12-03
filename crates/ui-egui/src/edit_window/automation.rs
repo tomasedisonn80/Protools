@@ -39,6 +39,40 @@ pub(super) fn draw_automation(painter: &egui::Painter, s: &Session, track: &Trac
     painter.text(pos2(lane.min.x + 6.0, lane.min.y + 9.0), Align2::LEFT_CENTER, p.label(), regular(10.0), t.text_dim);
 }
 
+pub(super) fn update_pencil_pattern(pattern: &mut crate::PencilPattern, s: &Session, track: &Track, lane: Rect, tl: Rect, pointer: Pos2) {
+    let end = sample_at(s, tl, pointer.x).max(0);
+    let other_value = auto_value(lane, lane_range(track, &pattern.param), pointer.y);
+    if pattern.end == end && pattern.other_value == other_value {
+        return;
+    }
+    pattern.end = end;
+    pattern.other_value = other_value;
+    let (low, high) = pencil_pattern_values(pattern);
+    pattern.points = soundcraft_engine::cmd::automation_pattern_points(
+        s,
+        &pattern.param,
+        soundcraft_time::Range::new(pattern.start, end),
+        pattern.shape,
+        low,
+        high,
+    )
+    .unwrap_or_default();
+}
+
+pub(super) fn pencil_pattern_values(pattern: &crate::PencilPattern) -> (f32, f32) {
+    if matches!(pattern.param, AutoParam::Mute | AutoParam::SendMute(_)) {
+        (0.0, 1.0)
+    } else {
+        (pattern.first_value.min(pattern.other_value), pattern.first_value.max(pattern.other_value))
+    }
+}
+
+pub(super) fn draw_pencil_pattern(painter: &egui::Painter, s: &Session, track: &Track, pattern: &crate::PencilPattern, tl: Rect, lane: Rect) {
+    let range = lane_range(track, &pattern.param);
+    let line = pattern.points.iter().map(|p| pos2(x_of(s, tl, p.at), auto_y(lane, range, p.value))).collect();
+    painter.add(Shape::line(line, Stroke::new(2.0, Tokens::current().accent)));
+}
+
 /// The values an automation lane spans, bottom to top.
 pub(super) fn lane_range(track: &Track, p: &AutoParam) -> (f32, f32) {
     if matches!(p, AutoParam::Volume | AutoParam::SendLevel(_)) {

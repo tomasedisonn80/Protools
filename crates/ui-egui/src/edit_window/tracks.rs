@@ -1,4 +1,4 @@
-use super::automation::draw_automation;
+use super::automation::{draw_automation, draw_pencil_pattern};
 use super::clips::{ClipLane, GridLines, clip_cuts, draw_clip, draw_live_take, draw_strip_silence};
 use super::header::{header_column, track_header};
 use super::input::lane_interaction;
@@ -124,6 +124,12 @@ pub(super) fn track_row(app: &mut SoundApp, ui: &mut Ui, id: TrackId, row: Rect,
     if track.kind == TrackKind::Master || track.kind == TrackKind::Aux || track.kind == TrackKind::Vca {
         let p = auto_view.clone().unwrap_or(AutoParam::Volume);
         draw_automation(&painter, &s, track, &p, tl, lane);
+    }
+    if let Some(super::Gesture::PencilPattern(pattern)) = &app.gesture
+        && pattern.track == track.id
+        && !pattern.points.is_empty()
+    {
+        draw_pencil_pattern(&painter, &s, track, pattern, tl, lane);
     }
     // Selection highlight on this track.
     let sel = s.edit.selection;

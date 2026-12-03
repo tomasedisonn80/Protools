@@ -167,6 +167,7 @@ pub struct UiState {
     pub edit_length_seconds: u32,
     pub release_input_on_disarm: bool,
     pub after_write: preferences::AfterWrite,
+    pub pencil_pattern: Option<soundcraft_engine::cmd::AutomationPattern>,
     pub automation_match_ms: u32,
     pub allow_latch_prime_in_stop: bool,
     pub enable_automation_in_record: bool,
@@ -265,6 +266,7 @@ impl Default for UiState {
             edit_length_seconds: 30,
             release_input_on_disarm: false,
             after_write: preferences::AfterWrite::default(),
+            pencil_pattern: None,
             automation_match_ms: 250,
             allow_latch_prime_in_stop: false,
             enable_automation_in_record: true,
@@ -341,9 +343,23 @@ pub enum Gesture {
     SendPan { track: TrackId, slot: usize },
     ClipGain { clip: soundcraft_model::ClipId, track: TrackId, pos: f32, anchor: (f32, f32), fine: bool, fader_bottom: egui::Pos2 },
     Pencil { track: TrackId, points: Vec<(Samples, f32)> },
+    PencilPattern(PencilPattern),
     Breakpoint { track: TrackId, param: soundcraft_model::AutoParam, at: Samples },
     MidiClip { track: TrackId, from: Samples, to: Samples },
     ZoomBox { start: f32 },
+}
+
+/// A patterned pencil gesture stores its preview without changing the session.
+#[derive(Debug, Clone)]
+pub struct PencilPattern {
+    track: TrackId,
+    param: soundcraft_model::AutoParam,
+    shape: soundcraft_engine::cmd::AutomationPattern,
+    start: Samples,
+    first_value: f32,
+    end: Samples,
+    other_value: f32,
+    points: Vec<soundcraft_model::AutomationPoint>,
 }
 
 /// The curve underneath a touched fader, captured before recording overwrites it.
