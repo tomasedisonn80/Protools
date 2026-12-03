@@ -295,6 +295,7 @@ pub fn tree() -> Vec<MenuNode> {
     insert_path(&mut roots, "Edit > Selection > Select Clips Inside Edit Range");
     insert_path(&mut roots, "Edit > Selection > Select Clips Overlapping Edit Range");
     insert_path(&mut roots, "Edit > Selection > Convert Selected Clips to Edit Range");
+    insert_path(&mut roots, "Options > Monitor MIDI on Selected Instrument");
     insert_path(&mut roots, "View > Waveforms > Increase Selected Track Scale");
     insert_path(&mut roots, "View > Waveforms > Decrease Selected Track Scale");
     insert_path(&mut roots, "View > Waveforms > Match to Top Audio Track");
@@ -511,6 +512,7 @@ fn checked_state(app: &SoundApp, path: &str, id: Option<&str>) -> bool {
         Some("options.automation_follows_edit") => e.automation_follows_edit,
         Some("options.markers_follow_edit") => e.markers_follow_edit,
         Some("options.click") => e.click,
+        Some("options.midi_follow_selection") => e.flag("options.midi_follow_selection"),
         Some("options.delay_compensation") => e.delay_compensation,
         Some("options.pre_fader_metering") => e.pre_fader_metering,
         Some("view.ruler") => path.rsplit(" > ").next().map(ruler_id).is_some_and(|r| e.rulers.iter().any(|x| x == r)),

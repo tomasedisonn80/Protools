@@ -93,10 +93,17 @@ fn console_monitor_indicator_tracks_input_mode_and_leaves_routing_alone() {
     app.set_system_fonts(false);
     let track = app.run("track.new", json!({"kind": "audio", "name": "Monitor Test"})).unwrap()["tracks"][0].as_u64().unwrap();
     let id = soundcraft_model::TrackId(track);
+    app.run("window.mix", json!({})).unwrap();
     let mut harness = egui_kittest::Harness::builder()
         .with_context_setup(soundcraft_ui_egui::framework::install_headless)
         .with_size(vec2(1250.0, 850.0))
-        .build_ui_state(|ui, state| soundcraft_ui_egui::mix_window::show(state, ui), app);
+        .build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
     let has_mark = |h: &egui_kittest::Harness<'_, SoundApp>, mark: &str| {
         h.output().shapes.iter().any(|item| matches!(&item.shape, Shape::Text(label) if label.galley.job.text == mark))
     };

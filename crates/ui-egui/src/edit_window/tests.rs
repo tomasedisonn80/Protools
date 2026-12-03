@@ -1579,6 +1579,7 @@ fn scrub_then_shift_scrub_selects_the_exact_release_boundaries_in_both_direction
     let mut h = harness(2);
     h.state_mut().engine.execute("edit.tool", &json!({"tool": "scrubber"})).unwrap();
     let track = row_ids(&h)[1];
+    h.state_mut().engine.execute("edit.select", &json!({"tracks": [track.0], "start": 0, "exact": true})).unwrap();
     let origin = lane_point(&h, 1);
     let left = origin + vec2(50.0, 0.0);
     let right = origin + vec2(200.0, 0.0);
@@ -3293,7 +3294,7 @@ fn resizing_the_session_overview_trades_vertical_space_with_the_lanes_at_the_sam
     for dy in [72.0, -88.0] {
         let before = overview_bounds(&h);
         let lanes = timeline(&h);
-        let edge = pos2(before.center().x, before.max.y + 1.0);
+        let edge = pos2(before.center().x, before.max.y - 3.0);
         h.hover_at(edge);
         h.step();
         assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::ResizeVertical);

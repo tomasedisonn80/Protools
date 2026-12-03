@@ -674,8 +674,9 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
         });
         ui.add_enabled_ui(!app.midi.selected.is_empty(), |ui| {
             ui.menu_button(crate::localization::text("Duplicate notes"), |ui| {
-                for (semitones, label) in [(12, "Octave up"), (-12, "Octave down")] {
-                    if ui.button(crate::localization::text(label)).clicked() {
+                for (semitones, label, shortcut) in [(12, "Octave up", "Alt+Shift+PageUp"), (-12, "Octave down", "Alt+Shift+PageDown")] {
+                    let shortcut = crate::shortcuts::display_shortcut(shortcut, ui.ctx().os().is_mac());
+                    if ui.add(egui::Button::new(crate::localization::text(label)).shortcut_text(shortcut)).clicked() {
                         duplicate = Some(semitones);
                         ui.close();
                     }
@@ -1167,7 +1168,7 @@ fn note_keys(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, pitch_focused: bool)
             let m = input.modifiers;
             if m.alt && !m.command && !m.ctrl {
                 let step = i8::from(input.key_pressed(egui::Key::ArrowRight)) - i8::from(input.key_pressed(egui::Key::ArrowLeft));
-                let pitch = i64::from(input.key_pressed(egui::Key::ArrowUp)) - i64::from(input.key_pressed(egui::Key::ArrowDown));
+                let pitch = i64::from(input.key_pressed(egui::Key::PageUp)) - i64::from(input.key_pressed(egui::Key::PageDown));
                 (step, if m.shift { 12 * pitch } else { 0 }, m.shift)
             } else {
                 (0, 0, false)
