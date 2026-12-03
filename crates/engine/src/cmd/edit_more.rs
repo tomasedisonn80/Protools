@@ -139,7 +139,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "To Current Automation Type",
             ["Edit", "Paste Special"],
             None,
-            "{tracks?, at?, param?} — pastes copied automation into the shown lane (track view) or `param`, rescaled to its range",
+            "{tracks?, at?, param?} — pastes one nonempty lane per copied track into the shown lane or `param` of the same control family",
             has_automation_clipboard,
             paste_to_current_automation
         ),
@@ -541,6 +541,21 @@ fn paste_merge_midi(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"merged": merged, "placed": placed}))
 }
 
+#[derive(PartialEq, Eq)]
+enum AutomationFamily {
+    ContinuousMixer,
+    SwitchedMixer,
+    Plugin,
+}
+
+fn automation_family(param: &AutoParam) -> AutomationFamily {
+    match param {
+        AutoParam::Volume | AutoParam::SendLevel(_) | AutoParam::Pan(_) | AutoParam::SendPan(_) => AutomationFamily::ContinuousMixer,
+        AutoParam::Mute | AutoParam::SendMute(_) => AutomationFamily::SwitchedMixer,
+        AutoParam::Plugin { .. } => AutomationFamily::Plugin,
+    }
+}
+
 fn map_value(v: f32, from: &AutoParam, to: &AutoParam) -> f32 {
     let (a0, a1, _) = from.range();
     let (b0, b1, _) = to.range();
@@ -599,18 +614,37 @@ fn paste_to_current_automation(e: &mut Engine, p: &Value) -> Result<Value> {
         Some(x) => Some(AutoParam::parse(x).ok_or_else(|| bad(id, format!("unknown automation param `{x}`")))?),
         None => None,
     };
-    let cb = e.clipboard.clone();
+    let mut destinations = Vec::new();
+    for (i, target) in tracks.iter().enumerate() {
+        let row = i % e.clipboard.automation.len().max(1);
+        let Some(lanes) = e.clipboard.automation.get(row) else { continue };
+        let mut populated = lanes.iter().enumerate().filter(|(_, lane)| !lane.points.is_empty());
+        let Some((index, source)) = populated.next() else { continue };
+        let Some(track) = e.session().track(*target) else { continue };
+        if populated.next().is_some() {
+            return Err(bad(id, format!("multiple copied automation lanes could map to {}", track.name)));
+        }
+        let dst = forced.clone().unwrap_or_else(|| AutoParam::parse(&track.view).unwrap_or(AutoParam::Volume));
+        if automation_family(&source.param) != automation_family(&dst) {
+            return Err(bad(id, format!("{} automation is incompatible with {} on {}", source.param.label(), dst.label(), track.name)));
+        }
+        destinations.push((*target, dst, row, index));
+    }
+    if destinations.is_empty() {
+        return Ok(json!({"points": 0}));
+    }
+
+    let length = e.clipboard.length;
+    let automation = e.clipboard.automation.clone();
     let s = e.session_mut();
     let mut written = 0;
-    for (i, t) in tracks.iter().enumerate() {
-        let Some(lanes) = cb.automation.get(i % cb.automation.len().max(1)) else { continue };
-        let Some(src) = lanes.iter().max_by_key(|l| l.points.len()).filter(|l| !l.points.is_empty()) else { continue };
-        let Some(tr) = s.track_mut(*t) else { continue };
-        let dst = forced.clone().unwrap_or_else(|| AutoParam::parse(&tr.view).unwrap_or(AutoParam::Volume));
-        let lane = tr.lane_mut(&dst);
-        lane.clear_range(at, at.saturating_add(cb.length));
-        for pt in &src.points {
-            lane.set_point(at.saturating_add(pt.at), map_value(pt.value, &src.param, &dst));
+    for (target, dst, row, index) in destinations {
+        let Some(source) = automation.get(row).and_then(|lanes| lanes.get(index)) else { continue };
+        let Some(track) = s.track_mut(target) else { continue };
+        let lane = track.lane_mut(&dst);
+        lane.clear_range(at, at.saturating_add(length));
+        for pt in &source.points {
+            lane.set_point(at.saturating_add(pt.at), map_value(pt.value, &source.param, &dst));
             written += 1;
         }
     }
@@ -1188,6 +1222,100 @@ mod tests {
         let vol = e.session().track(t).unwrap().lane(&AutoParam::Volume).unwrap().clone();
         assert!((vol.value_at(1150, 0.0) - 12.0).abs() < 1e-3, "{:?}", vol.points);
         assert!((vol.value_at(1050, 0.0) + 144.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn automation_type_paste_matches_the_exact_control_family_matrix() {
+        let controls = [
+            ("volume", -27.0),
+            ("send_a_level", -27.0),
+            ("pan", 0.5),
+            ("pan2", 0.5),
+            ("send_b_pan", 0.5),
+            ("mute", 1.0),
+            ("send_a_mute", 1.0),
+            ("plugin:a:Drive", 2.0),
+            ("plugin:b:Drive", 2.0),
+        ];
+        let expected = ["111110000", "111110000", "111110000", "111110000", "111110000", "000001100", "000001100", "000000011", "000000011"];
+        let mut observed = Vec::new();
+        for (source_id, value) in controls {
+            let mut row = String::new();
+            for (target_id, expected_value) in controls {
+                let mut s = Session::default();
+                let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Target"));
+                let track = s.track_mut(t).unwrap();
+                track.view = target_id.into();
+                let target = AutoParam::parse(target_id).unwrap();
+                let lane = track.lane_mut(&target);
+                for at in [99, 150, 301] {
+                    lane.set_point(at, target.range().2);
+                }
+                let original = lane.clone();
+                let mut e = Engine::new(s);
+                let mut source = AutomationLane::new(AutoParam::parse(source_id).unwrap());
+                source.set_point(10, value);
+                e.clipboard = Clipboard { length: 100, automation: vec![vec![source, AutomationLane::new(AutoParam::Mute)]], ..Clipboard::default() };
+                let before = e.session_arc();
+                let revision = e.revision;
+                match e.execute("edit.paste_to_current_automation", &json!({"track": t.0, "at": 120})) {
+                    Ok(result) => {
+                        row.push('1');
+                        assert_eq!(result["points"], 1);
+                        let lane = e.session().track(t).unwrap().lane(&target).unwrap();
+                        assert_eq!(
+                            lane.points.iter().map(|point| (point.at, point.value)).collect::<Vec<_>>(),
+                            [(99, original.points[0].value), (130, expected_value), (301, original.points[2].value)],
+                            "{source_id} to {target_id}"
+                        );
+                    }
+                    Err(error) => {
+                        row.push('0');
+                        assert!(error.to_string().contains("incompatible"), "{source_id} to {target_id}: {error}");
+                        assert!(std::sync::Arc::ptr_eq(&before, &e.session_arc()));
+                        assert_eq!(e.revision, revision);
+                        assert!(!e.can_undo());
+                    }
+                }
+            }
+            observed.push(row);
+        }
+        assert_eq!(observed, expected.map(str::to_owned));
+    }
+
+    #[test]
+    fn automation_type_paste_rejects_any_later_ambiguous_or_incompatible_row_before_editing() {
+        let mut s = Session::default();
+        let first = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("First destination"));
+        let second = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Second destination"));
+        for (t, view) in [(first, "pan2"), (second, "mute")] {
+            let track = s.track_mut(t).unwrap();
+            track.view = view.into();
+            track.lane_mut(&AutoParam::parse(view).unwrap()).set_point(200, 0.0);
+        }
+        let mut e = Engine::new(s);
+        let copied_pan = |which| {
+            let mut lane = AutomationLane::new(AutoParam::Pan(which));
+            lane.set_point(20, 0.5);
+            lane
+        };
+        for (second_row, error) in [(vec![copied_pan(0), copied_pan(1)], "multiple copied"), (vec![copied_pan(0)], "incompatible")] {
+            e.clipboard = Clipboard {
+                length: 100,
+                automation: vec![vec![copied_pan(0), AutomationLane::new(AutoParam::Mute)], second_row],
+                ..Clipboard::default()
+            };
+            let before = e.session_arc();
+            let clipboard = e.clipboard.clone();
+            let revision = e.revision;
+            let err = e.execute("edit.paste_to_current_automation", &json!({"tracks": [first.0, second.0], "at": 180})).unwrap_err();
+            assert!(err.to_string().contains(error), "{err}");
+            assert!(err.to_string().contains("Second destination"), "{err}");
+            assert!(std::sync::Arc::ptr_eq(&before, &e.session_arc()));
+            assert_eq!(e.revision, revision);
+            assert_eq!(e.clipboard, clipboard);
+            assert!(!e.can_undo());
+        }
     }
 
     #[test]
