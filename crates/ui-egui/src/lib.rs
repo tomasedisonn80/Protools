@@ -172,6 +172,7 @@ pub struct UiState {
     pub audio_clip_double_click: preferences::AudioClipDoubleClick,
     pub new_tracks_tick_timebase: bool,
     pub new_playlists_at_top: bool,
+    pub show_target_playlists_after_send: bool,
     /// Create a routed Click track when starting a session (Preferences › MIDI).
     pub auto_click_track: bool,
     /// Collapse the Edit range to its start when a MIDI or Score editor opens.
@@ -293,6 +294,7 @@ impl Default for UiState {
             audio_clip_double_click: preferences::AudioClipDoubleClick::default(),
             new_tracks_tick_timebase: false,
             new_playlists_at_top: false,
+            show_target_playlists_after_send: false,
             auto_click_track: false,
             clear_range_on_musical_editor_open: false,
             keep_hidden_track_numbers: true,

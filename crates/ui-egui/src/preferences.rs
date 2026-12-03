@@ -265,6 +265,7 @@ struct PreferencesDraft {
     audio_clip_double_click: AudioClipDoubleClick,
     new_tracks_tick_timebase: bool,
     new_playlists_at_top: bool,
+    show_target_playlists_after_send: bool,
     auto_click_track: bool,
     clear_range_on_musical_editor_open: bool,
     keep_hidden_track_numbers: bool,
@@ -297,6 +298,7 @@ struct PreferencesDraft {
     audio_clip_double_click_edited: bool,
     new_tracks_tick_timebase_edited: bool,
     new_playlists_at_top_edited: bool,
+    show_target_playlists_after_send_edited: bool,
     auto_click_track_edited: bool,
     clear_range_on_musical_editor_open_edited: bool,
     keep_hidden_track_numbers_edited: bool,
@@ -340,6 +342,7 @@ impl PreferencesDraft {
             audio_clip_double_click: app.ui.audio_clip_double_click,
             new_tracks_tick_timebase: app.ui.new_tracks_tick_timebase,
             new_playlists_at_top: app.ui.new_playlists_at_top,
+            show_target_playlists_after_send: app.ui.show_target_playlists_after_send,
             auto_click_track: app.ui.auto_click_track,
             clear_range_on_musical_editor_open: app.ui.clear_range_on_musical_editor_open,
             keep_hidden_track_numbers: app.ui.keep_hidden_track_numbers,
@@ -372,6 +375,7 @@ impl PreferencesDraft {
             audio_clip_double_click_edited: false,
             new_tracks_tick_timebase_edited: false,
             new_playlists_at_top_edited: false,
+            show_target_playlists_after_send_edited: false,
             auto_click_track_edited: false,
             clear_range_on_musical_editor_open_edited: false,
             keep_hidden_track_numbers_edited: false,
@@ -436,6 +440,9 @@ impl PreferencesDraft {
         }
         if !self.new_playlists_at_top_edited {
             self.new_playlists_at_top = app.ui.new_playlists_at_top;
+        }
+        if !self.show_target_playlists_after_send_edited {
+            self.show_target_playlists_after_send = app.ui.show_target_playlists_after_send;
         }
         if !self.auto_click_track_edited {
             self.auto_click_track = app.ui.auto_click_track;
@@ -525,6 +532,7 @@ impl PreferencesDraft {
         self.audio_clip_double_click_edited |= self.audio_clip_double_click != before.audio_clip_double_click;
         self.new_tracks_tick_timebase_edited |= self.new_tracks_tick_timebase != before.new_tracks_tick_timebase;
         self.new_playlists_at_top_edited |= self.new_playlists_at_top != before.new_playlists_at_top;
+        self.show_target_playlists_after_send_edited |= self.show_target_playlists_after_send != before.show_target_playlists_after_send;
         self.auto_click_track_edited |= self.auto_click_track != before.auto_click_track;
         self.clear_range_on_musical_editor_open_edited |= self.clear_range_on_musical_editor_open != before.clear_range_on_musical_editor_open;
         self.english_automatic_names_edited |= self.english_automatic_names != before.english_automatic_names;
@@ -593,6 +601,7 @@ enum Control {
     AudioClipDoubleClick,
     NewTracksTickTimebase,
     NewPlaylistsAtTop,
+    ShowTargetPlaylistsAfterSend,
     AutoClickTrack,
     ClearRangeOnMusicalEditorOpen,
     HiddenTrackNumbers,
@@ -645,6 +654,7 @@ impl Control {
             Self::AudioClipDoubleClick => "Double-Clicking an Audio Clip Opens",
             Self::NewTracksTickTimebase => "New Tracks Default to Tick Timebase",
             Self::NewPlaylistsAtTop => "Add New Playlists",
+            Self::ShowTargetPlaylistsAfterSend => "Show Target Playlists after Sending a Clip Selection",
             Self::AutoClickTrack => "Create a click track in new sessions",
             Self::ClearRangeOnMusicalEditorOpen => "Remove Range Selection after Opening a MIDI or Score Editor",
             Self::HiddenTrackNumbers => HIDDEN_TRACK_NUMBERS_LABEL,
@@ -885,7 +895,7 @@ const EDITING: &[Section] = &[
         controls: &[
             Control::NewTracksTickTimebase,
             Control::Check("Suppress Name Dialog when Creating New Playlists"),
-            Control::Check("Show Target Playlists after Sending a Clip Selection"),
+            Control::ShowTargetPlaylistsAfterSend,
             Control::NewPlaylistsAtTop,
         ],
     },
@@ -1316,6 +1326,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let _ = app.run("ui.audio_clip_double_click", json!({"action": draft.audio_clip_double_click}));
             let _ = app.run("ui.new_tracks_tick_timebase", json!({"value": draft.new_tracks_tick_timebase}));
             let _ = app.run("ui.new_playlists_at_top", json!({"value": draft.new_playlists_at_top}));
+            if app.ui.show_target_playlists_after_send != draft.show_target_playlists_after_send {
+                app.ui.show_target_playlists_after_send = draft.show_target_playlists_after_send;
+                app.recent_changed = true;
+            }
             let _ = app.run("ui.auto_click_track", json!({"value": draft.auto_click_track}));
             if draft.keep_hidden_track_numbers != app.ui.keep_hidden_track_numbers {
                 let _ = app.run("ui.set", json!({"keep_hidden_track_numbers": draft.keep_hidden_track_numbers}));
@@ -1543,6 +1557,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                 ui.selectable_value(&mut draft.new_playlists_at_top, true, label("At Top"));
                 ui.selectable_value(&mut draft.new_playlists_at_top, false, label("At Bottom"));
             });
+        }
+        Control::ShowTargetPlaylistsAfterSend => {
+            ui.checkbox(&mut draft.show_target_playlists_after_send, label(control.label()));
         }
         Control::AutoClickTrack => {
             ui.checkbox(&mut draft.auto_click_track, label(control.label()));
@@ -2546,6 +2563,71 @@ mod tests {
                 assert!(app.dialogs.open.is_none());
             }
             assert!(!app.ui.show_midi_editor);
+        }
+    }
+
+    #[test]
+    fn copying_or_moving_to_a_target_playlist_reveals_its_lane_in_the_same_undo() {
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackKind};
+        use soundcraft_time::Range;
+
+        const LABEL: &str = "Show Target Playlists after Sending a Clip Selection";
+        const TARGET_NAME: &str = "Receiving take";
+        for (command, moving) in [("edit.copy_to_target_playlist", false), ("edit.move_to_target_playlist", true)] {
+            let mut h = preferences_harness(egui::vec2(1400.0, 920.0));
+            let app = h.state_mut();
+            app.ui.preferences_page = PreferencesPage::Editing;
+            app.preferences.search = LABEL.into();
+            let s = app.engine.session_mut();
+            let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Narration"));
+            let rate = s.sample_rate.hz();
+            let source = soundcraft_engine::io::add_source(
+                s,
+                "Generated audio",
+                craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.25; 8_000]] },
+                None,
+                FileFormat::Wav,
+            );
+            let clip = s.new_clip_id();
+            soundcraft_engine::edit::place_clip(s, track, Clip::audio(clip, "Source take", source, 0, 8_000, 8_000));
+            app.run("track.playlist_new", json!({"track": track.0, "name": TARGET_NAME})).unwrap();
+            app.run("track.designate_target_playlist", json!({"track": track.0})).unwrap();
+            app.run("track.playlist_select", json!({"track": track.0, "index": 0})).unwrap();
+            let range = Range::new(11_000, 13_000);
+            app.run("edit.select", json!({"tracks": [track.0], "start": range.start, "end": range.end})).unwrap();
+
+            let original = app.engine.session().track(track).unwrap().clone();
+            app.run(command, json!({})).unwrap();
+            assert_eq!(app.engine.session().track(track).unwrap().view, original.view);
+            app.run("edit.undo", json!({})).unwrap();
+
+            h.run_steps(4);
+            h.get_by_label(LABEL).click();
+            h.run_steps(2);
+            assert!(!h.state().ui.show_target_playlists_after_send);
+            h.get_by_label("OK").click();
+            h.run_steps(2);
+            let target_is_painted = |h: &Harness<SoundApp>| {
+                h.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == TARGET_NAME))
+            };
+            assert!(!target_is_painted(&h));
+
+            let app = h.state_mut();
+            assert!(app.ui.show_target_playlists_after_send);
+            let undo = app.engine.undo_history().len();
+            app.run(command, json!({})).unwrap();
+            let now = app.engine.session().track(track).unwrap();
+            assert_eq!(now.view, "playlists");
+            assert_eq!(now.active_playlist, original.active_playlist);
+            assert_eq!(now.playlists[1].clips[0].range(), range);
+            assert_eq!(now.clips().iter().any(|clip| clip.range().overlaps(&range)), !moving);
+            assert_eq!(app.engine.undo_history().len(), undo + 1);
+            h.run_steps(3);
+            assert!(target_is_painted(&h));
+
+            let app = h.state_mut();
+            app.run("edit.undo", json!({})).unwrap();
+            assert_eq!(app.engine.session().track(track).unwrap(), &original);
         }
     }
 

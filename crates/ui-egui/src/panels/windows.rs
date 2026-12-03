@@ -585,6 +585,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.audio_clip_double_click = app.ui.audio_clip_double_click;
     st.new_tracks_tick_timebase = app.ui.new_tracks_tick_timebase;
     st.new_playlists_at_top = app.ui.new_playlists_at_top;
+    st.show_target_playlists_after_send = app.ui.show_target_playlists_after_send;
     st.auto_click_track = app.ui.auto_click_track;
     st.enable_automation_in_record = app.ui.enable_automation_in_record;
     st.console_monitor_indicators = app.ui.console_monitor_indicators;

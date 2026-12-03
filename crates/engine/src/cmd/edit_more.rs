@@ -1,7 +1,8 @@
 //! More Edit menu commands: Cut/Copy/Clear Special variants, Paste Special, selection helpers,
 //! Space Clips, Snap to, Copy/Move Selection to playlists, TCE, and automation coalesce/trim/glide.
 use super::{
-    CommandSpec, always, bad, clip_ids_param, has_clipboard, has_range, has_selection, position_param, range_param, str_param, tracks_required,
+    CommandSpec, always, bad, bool_or, clip_ids_param, has_clipboard, has_range, has_selection, position_param, range_param, str_param,
+    tracks_required,
 };
 
 use super::more_util::{clip_db, render_stretched, replace_clip, set_clip_env, target_playlist};
@@ -198,7 +199,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Target Playlist",
             ["Edit", "Copy Selection to..."],
             Some("Alt+Shift+Up"),
-            "{tracks?, start?, end?} — copies the selection into each track's target playlist",
+            "{tracks?, start?, end?, show_target?: false} — copies the selection into each track's target playlist",
             has_range,
             |e, p| to_playlist(e, p, Dest::Target, false, "edit.copy_to_target_playlist")
         ),
@@ -216,7 +217,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Target Playlist",
             ["Edit", "Move Selection to..."],
             Some("Alt+Shift+T"),
-            "{tracks?, start?, end?} — copies to the target playlist and clears it from the main",
+            "{tracks?, start?, end?, show_target?: false} — copies to the target playlist and clears it from the main",
             has_range,
             |e, p| to_playlist(e, p, Dest::Target, true, "edit.move_to_target_playlist")
         ),
@@ -796,6 +797,7 @@ fn snap(e: &mut Engine, p: &Value, next: bool) -> Result<Value> {
 }
 
 fn to_playlist(e: &mut Engine, p: &Value, dest: Dest, mv: bool, id: &str) -> Result<Value> {
+    let show_target = dest == Dest::Target && bool_or(p, "show_target", false);
     let tracks = tracks_required(e, id, p)?;
     let r = nonempty_range(e, p, id)?;
     let sh = shuffle(e.session());
@@ -827,6 +829,7 @@ fn to_playlist(e: &mut Engine, p: &Value, dest: Dest, mv: bool, id: &str) -> Res
         };
         // A move carries only what it clears from the main playlist; locked clips stay there.
         let clips = if mv { ops::take_range(s, *t, r) } else { ops::copy_range(s, *t, r) };
+        let reveal = show_target && !clips.is_empty();
         let main = s.track(*t).map_or(0, |tr| tr.active_playlist);
         if let Some(tr) = s.track_mut(*t) {
             tr.active_playlist = idx;
@@ -838,6 +841,9 @@ fn to_playlist(e: &mut Engine, p: &Value, dest: Dest, mv: bool, id: &str) -> Res
         }
         if let Some(tr) = s.track_mut(*t) {
             tr.active_playlist = main;
+            if reveal && tr.view != "playlists" {
+                tr.view = "playlists".into();
+            }
         }
         if mv {
             ops::clear_range(s, *t, r, sh);

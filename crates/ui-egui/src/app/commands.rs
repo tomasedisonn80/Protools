@@ -83,7 +83,7 @@ impl SoundApp {
         {
             params["step_db"] = Value::from(self.ui.clip_gain_nudge_db);
         }
-        self.apply_track_creation_preferences(id, &mut params);
+        self.apply_editing_preferences(id, &mut params);
         match self.engine.execute(id, &params) {
             Ok(v) => {
                 if id == "session.new"
@@ -162,7 +162,7 @@ impl SoundApp {
         }
     }
 
-    fn apply_track_creation_preferences(&self, id: &str, params: &mut Value) {
+    fn apply_editing_preferences(&self, id: &str, params: &mut Value) {
         if id == "track.new" && self.ui.new_tracks_tick_timebase {
             apply_track_timebase_defaults(params);
         }
@@ -172,6 +172,13 @@ impl SoundApp {
             && params.get("at_top").is_none()
         {
             params["at_top"] = Value::Bool(true);
+        }
+        if matches!(id, "edit.copy_to_target_playlist" | "edit.move_to_target_playlist")
+            && self.ui.show_target_playlists_after_send
+            && (params.is_null() || params.is_object())
+            && params.get("show_target").is_none()
+        {
+            params["show_target"] = Value::Bool(true);
         }
     }
 }
