@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use soundcraft_engine::Engine;
 use soundcraft_engine::io::StripNames;
 use soundcraft_model::{
-    BeatRhythm, BeatUnit, BitDepthSetting, ClipId, GroupId, MeterClick, Session, SessionPosition, SourceId, TempoNotation, TrackId,
+    BeatRhythm, BeatUnit, BitDepthSetting, ClipId, GroupId, MeterClick, SEND_SLOTS, Session, SessionPosition, SourceId, TempoNotation, TrackId,
 };
 use soundcraft_time::Samples;
 use std::sync::Arc;
@@ -157,6 +157,12 @@ pub enum Dialog {
     Fades {
         shape: String,
     },
+    CopyToSends {
+        tracks: Vec<u64>,
+        available: [bool; SEND_SLOTS],
+        sends: [bool; SEND_SLOTS],
+        properties: [bool; 3],
+    },
     StripSilence {
         threshold: f64,
         min_ms: f64,
@@ -258,6 +264,7 @@ impl Dialogs {
             Dialog::KeyChange { .. } => "key_change",
             Dialog::Spot(_) => "spot",
             Dialog::Fades { .. } => "fades",
+            Dialog::CopyToSends { .. } => "copy_to_sends",
             Dialog::StripSilence { .. } => "strip_silence",
             Dialog::StripSilenceRename { .. } => "strip_silence_rename",
             Dialog::AutoRename { .. } => "auto_rename",
@@ -428,6 +435,25 @@ impl Dialogs {
             }
             "event.quantize" => {
                 Dialog::Number { cmd: id.into(), title: "Quantize strength".into(), key: "strength".into(), value: 100.0, suffix: "%".into() }
+            }
+            "automation.copy_to_send" => {
+                let tracks = e.target_tracks();
+                let session = e.session();
+                let available = std::array::from_fn(|slot| {
+                    !tracks.is_empty()
+                        && tracks.iter().all(|id| {
+                            session
+                                .track(*id)
+                                .and_then(|track| track.mixer.sends.get(slot))
+                                .and_then(Option::as_ref)
+                                .is_some_and(|send| matches!(send.target, soundcraft_model::Route::Bus(bus) if session.bus(bus).is_some()))
+                        })
+                });
+                let mut sends = [false; SEND_SLOTS];
+                if let Some(first) = available.iter().position(|available| *available) {
+                    sends[first] = true;
+                }
+                Dialog::CopyToSends { tracks: tracks.into_iter().map(|id| id.0).collect(), available, sends, properties: [true, false, true] }
             }
             "edit.fades_create" => Dialog::Fades { shape: "equal power".into() },
             "edit.strip_silence" => {
@@ -713,6 +739,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::KeyChange { .. } => "Add Key Change",
         Dialog::Spot(_) => "Spot",
         Dialog::Fades { .. } => "Fades",
+        Dialog::CopyToSends { .. } => "Copy to Sends",
         Dialog::StripSilence { .. } => "Strip Silence",
         Dialog::StripSilenceRename { .. } | Dialog::AutoRename { .. } => "Rename Selected Clips",
         Dialog::Group { id: None, .. } => "Create Group",
@@ -1036,6 +1063,31 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     strip_name_fields(ui, names, AUTO_NAME_LABELS);
                     if buttons(ui, "OK", enter) {
                         action = Some(auto_rename_action(clips, names));
+                    }
+                }
+                Dialog::CopyToSends { tracks, available, sends, properties } => {
+                    ui.label(crate::localization::text("Copy the current mix settings to these sends."));
+                    if !available.iter().any(|available| *available) {
+                        ui.label(crate::localization::text("The selected tracks have no assigned send slots in common."));
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        for (slot, selected) in sends.iter_mut().enumerate() {
+                            if available[slot] {
+                                ui.checkbox(selected, crate::localized_format!("Send {}", soundcraft_model::slot_letter(slot as u8)));
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        for (label, selected) in ["Volume", "Pan", "Mute"].into_iter().zip(properties.iter_mut()) {
+                            ui.checkbox(selected, crate::localization::text(label));
+                        }
+                    });
+                    let can_copy = sends.iter().any(|send| *send) && properties.iter().any(|property| *property);
+                    if buttons_enabled(ui, "Copy", enter, can_copy) {
+                        let sends: Vec<_> = sends.iter().enumerate().filter_map(|(slot, selected)| selected.then_some(slot)).collect();
+                        let parameters: Vec<_> = ["volume", "pan", "mute"].into_iter().zip(properties.iter())
+                            .filter_map(|(name, selected)| selected.then_some(name)).collect();
+                        action = Some(("mix.copy_current_to_sends".into(), json!({"tracks": tracks, "sends": sends, "parameters": parameters})));
                     }
                 }
                 Dialog::Group { id, name, edit, mix, members } => {

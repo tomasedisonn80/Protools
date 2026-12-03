@@ -175,6 +175,15 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({}))
         }),
         cmd!("mix.send_level", "Send Level", [], None, "{track?, slot, db?, pan?, mute?, pre_fader?}", has_selection, send_level),
+        cmd!(
+            "mix.copy_current_to_sends",
+            "Copy Current Mix to Sends",
+            [],
+            None,
+            "{tracks?, sends: [slot], parameters?: [volume|pan|mute] (default volume and mute), at?}",
+            has_selection,
+            copy_current_to_sends
+        ),
         cmd!(query "mix.bus_users", "Find Bus Users", [], None, "{bus: id or name}", always, bus_users),
         cmd!("mix.new_bus", "New Bus", [], None, "{name, format?: stereo}", always, |e, p| {
             let name = str_param(p, "name").filter(|n| !n.trim().is_empty()).ok_or_else(|| bad("mix.new_bus", "`name` required"))?.to_string();
@@ -441,9 +450,12 @@ fn automation_mode(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn slot_of(p: &Value, key: &str, max: usize) -> Option<usize> {
-    let v = p.get(key)?;
+    slot_value(p.get(key)?, max)
+}
+
+fn slot_value(v: &Value, max: usize) -> Option<usize> {
     let i = if let Some(n) = v.as_u64() {
-        n as usize
+        usize::try_from(n).ok()?
     } else {
         let s = v.as_str()?.trim().to_ascii_lowercase();
         let c = s.chars().next()?;
@@ -1116,6 +1128,107 @@ fn clip_gain_to_vol(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({}))
+}
+
+fn send_copy_slots(p: &Value, id: &str) -> Result<Vec<usize>> {
+    let sends = p
+        .get("sends")
+        .and_then(Value::as_array)
+        .filter(|sends| !sends.is_empty())
+        .ok_or_else(|| bad(id, "`sends` must list one or more send slots"))?;
+    let mut slots = Vec::new();
+    for send in sends {
+        let slot = slot_value(send, SEND_SLOTS).ok_or_else(|| bad(id, format!("invalid send slot {send}")))?;
+        if !slots.contains(&slot) {
+            slots.push(slot);
+        }
+    }
+    Ok(slots)
+}
+
+fn send_copy_parameters(p: &Value, id: &str, default: Vec<AutoParam>) -> Result<Vec<AutoParam>> {
+    let Some(parameters) = p.get("parameters") else { return Ok(default) };
+    let parameters =
+        parameters.as_array().filter(|p| !p.is_empty()).ok_or_else(|| bad(id, "`parameters` must list one or more of volume, pan, and mute"))?;
+    let mut result = Vec::new();
+    for parameter in parameters {
+        let param = match parameter.as_str() {
+            Some("volume") => AutoParam::Volume,
+            Some("pan") => AutoParam::Pan(0),
+            Some("mute") => AutoParam::Mute,
+            _ => return Err(bad(id, format!("unsupported main mix parameter {parameter}"))),
+        };
+        if !result.contains(&param) {
+            result.push(param);
+        }
+    }
+    Ok(result)
+}
+
+fn send_target_format(s: &Session, track: &soundcraft_model::Track, slot: usize, id: &str) -> Result<soundcraft_model::ChannelFormat> {
+    let label = || format!("send {} on {}", soundcraft_model::slot_letter(slot as u8), track.name);
+    let send = track.mixer.sends.get(slot).and_then(Option::as_ref).ok_or_else(|| bad(id, format!("{} is empty", label())))?;
+    if let soundcraft_model::Route::Bus(bus) = send.target
+        && let Some(bus) = s.bus(bus)
+    {
+        return Ok(bus.format);
+    }
+    Err(bad(id, format!("{} must target an existing bus", label())))
+}
+
+fn validate_send_pan_width(track: &soundcraft_model::Track, format: soundcraft_model::ChannelFormat, id: &str) -> Result<()> {
+    if track.channels() != 1 || format != soundcraft_model::ChannelFormat::Stereo {
+        return Err(bad(id, "copying pan requires a mono track sending to a stereo bus"));
+    }
+    Ok(())
+}
+
+fn copy_current_to_sends(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "mix.copy_current_to_sends";
+    let tracks = tracks_required(e, id, p)?;
+    let slots = send_copy_slots(p, id)?;
+    let parameters = send_copy_parameters(p, id, vec![AutoParam::Volume, AutoParam::Mute])?;
+    let s = e.session();
+    let at = position_param(e, id, p, "at")?.unwrap_or(if e.transport.playing { e.transport.position } else { s.edit.selection.start });
+    let mut values = Vec::new();
+    for track in tracks {
+        let track = s.track(track).ok_or_else(|| bad(id, "no track"))?;
+        for &slot in &slots {
+            let format = send_target_format(s, track, slot, id)?;
+            if parameters.contains(&AutoParam::Pan(0)) {
+                validate_send_pan_width(track, format, id)?;
+            }
+        }
+        let reads = !s.edit.flag(AUTOMATION_SUSPENDED) && track.mixer.automation_mode.reads();
+        let current: Vec<_> = parameters
+            .iter()
+            .map(|param| {
+                let base = current_value(track, param);
+                let read = reads && (*param != AutoParam::Volume || track.mixer.automation_mode != AutomationMode::Write);
+                let value = if read { track.lane(param).map_or(base, |lane| lane.value_at(at, base)) } else { base };
+                let value = if *param == AutoParam::Mute { base.max(value) } else { value };
+                (param, value)
+            })
+            .collect();
+        values.push((track.id, current));
+    }
+
+    let s = e.session_mut();
+    for (track, current) in values {
+        let Some(track) = s.track_mut(track) else { continue };
+        for &slot in &slots {
+            let Some(send) = track.mixer.sends.get_mut(slot).and_then(Option::as_mut) else { continue };
+            for &(param, value) in &current {
+                match param {
+                    AutoParam::Volume => send.level_db = value.clamp(-144.0, 12.0),
+                    AutoParam::Pan(0) => send.pan = value.clamp(-1.0, 1.0),
+                    AutoParam::Mute => send.mute = value >= 0.5,
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(json!({"sends": slots}))
 }
 
 fn copy_to_send(e: &mut Engine, p: &Value) -> Result<Value> {

@@ -178,6 +178,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "edit.repeat",
     "edit.shift",
     "edit.fades_create",
+    "automation.copy_to_send",
     "setup.session",
     "event.quantize",
     "event.transpose",

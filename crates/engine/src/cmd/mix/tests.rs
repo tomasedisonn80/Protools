@@ -615,3 +615,45 @@ fn send_transfer_preserves_routing_settings_and_retargets_all_three_lanes() {
     assert!(e.undo());
     assert!(e.session().track(dest).unwrap().mixer.sends.iter().all(Option::is_none));
 }
+
+#[test]
+fn current_mix_snapshot_changes_only_selected_send_settings() {
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    let bus = s.add_bus("Shared", ChannelFormat::Stereo);
+    let tr = s.track_mut(track).unwrap();
+    for slot in 0..3 {
+        let mut send = SendSlot::new(soundcraft_model::Route::Bus(bus));
+        send.level_db = -3.0 - slot as f32;
+        send.pan = 0.25;
+        tr.mixer.sends[slot] = Some(send);
+        tr.lane_mut(&AutoParam::SendLevel(slot as u8)).set_point(12, -25.0);
+    }
+    tr.mixer.volume_db = -2.0;
+    tr.lane_mut(&AutoParam::Volume).set_point(10, -16.0);
+    tr.lane_mut(&AutoParam::Volume).set_point(50, -8.0);
+    tr.lane_mut(&AutoParam::Mute).set_point(0, 0.0);
+    tr.lane_mut(&AutoParam::Mute).set_point(30, 1.0);
+    let automation = tr.automation.clone();
+    let previous = tr.mixer.sends.clone();
+    let mut e = Engine::new(s);
+    e.transport.playing = true;
+    e.transport.position = 30;
+    e.execute("mix.copy_current_to_sends", &json!({"track": track.0, "sends": ["a", "b"], "parameters": ["volume", "mute"]})).unwrap();
+    let tr = e.session().track(track).unwrap();
+    for slot in 0..2 {
+        let send = tr.mixer.sends[slot].as_ref().unwrap();
+        assert_eq!(send.level_db, -12.0);
+        assert!(send.mute);
+        assert_eq!(send.pan, 0.25);
+    }
+    assert_eq!(tr.mixer.sends[2], previous[2]);
+    assert_eq!(tr.automation, automation);
+    let history = e.undo_history().len();
+    let current = tr.mixer.sends.clone();
+    assert!(e.execute("mix.copy_current_to_sends", &json!({"track": track.0, "sends": ["a", "j"]})).is_err());
+    assert_eq!(e.undo_history().len(), history);
+    assert_eq!(e.session().track(track).unwrap().mixer.sends, current);
+    assert!(e.undo());
+    assert_eq!(e.session().track(track).unwrap().mixer.sends, previous);
+}
