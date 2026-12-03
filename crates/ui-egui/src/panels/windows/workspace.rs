@@ -3,7 +3,9 @@ use egui::vec2;
 use soundcraft_model::SESSION_EXTENSION;
 use std::path::{Path, PathBuf};
 
+mod preview;
 mod search;
+pub(crate) use preview::WorkspacePreview;
 pub(crate) use search::WorkspaceSearch;
 
 #[derive(Clone)]
@@ -18,6 +20,8 @@ pub(crate) fn reveal_source_folder(app: &mut SoundApp, ctx: &egui::Context, sour
     soundcraft_engine::file_access::check_read(folder)?;
     app.ui.workspace_dir = crate::dialogs::unicode(folder).map_err(|error| error.to_string())?.to_owned();
     app.workspace_search.clear();
+    app.workspace_preview.folder_changed(&app.ui.workspace_dir, app.player.as_ref());
+    app.workspace_preview.select(&path);
     app.ui.show_workspace = true;
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique("workspace_reveal"), WorkspaceReveal { path, scroll: true }));
     Ok(())
@@ -59,6 +63,7 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_workspace;
     if !open {
         app.workspace_search.clear();
+        app.workspace_preview.stop(app.player.as_ref());
         return;
     }
     let reveal_key = egui::Id::unique("workspace_reveal");
@@ -71,10 +76,15 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let dir = choose_folder(app, ui);
             ui.separator();
             if !cfg!(target_arch = "wasm32") {
+                app.workspace_preview.folder_changed(&dir, app.player.as_ref());
+                app.workspace_preview.controls(ui, app.player.as_ref());
                 search_field(app, ui, &dir);
                 if !app.workspace_search.query.trim().is_empty() {
-                    if let Some(path) = search_results(ui, &app.workspace_search) {
-                        open_entry(app, &path);
+                    if let Some((path, open)) = search_results(ui, &app.workspace_search, app.workspace_preview.selected.as_deref()) {
+                        app.workspace_preview.select(&path);
+                        if open {
+                            open_entry(app, &path);
+                        }
                     }
                     return;
                 }
@@ -82,15 +92,19 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let entries = workspace_entries(&dir, reveal.as_ref().map(|target| target.path.as_path()));
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for (index, (path, name, is_dir)) in entries.into_iter().enumerate() {
-                    let selected = reveal.as_ref().is_some_and(|target| target.path == path);
-                    if index >= 2000 && !selected {
+                    let revealed = reveal.as_ref().is_some_and(|target| target.path == path);
+                    let selected = app.workspace_preview.selected.as_deref().map_or(revealed, |selected| selected == path.as_path());
+                    if index >= 2000 && !revealed {
                         continue;
                     }
                     let label = if is_dir { format!("📁 {name}") } else { format!("🔊 {name}") };
                     let r = ui.selectable_label(selected, label);
-                    if selected && let Some(WorkspaceReveal { scroll: true, .. }) = &reveal {
+                    if revealed && let Some(WorkspaceReveal { scroll: true, .. }) = &reveal {
                         r.scroll_to_me(Some(egui::Align::Center));
                         ctx.data_mut(|data| data.insert_temp(reveal_key, WorkspaceReveal { path: path.clone(), scroll: false }));
+                    }
+                    if r.clicked() && !is_dir {
+                        app.workspace_preview.select(&path);
                     }
                     if r.double_clicked() {
                         if is_dir {
@@ -111,6 +125,7 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
         });
     if !open {
         app.workspace_search.clear();
+        app.workspace_preview.stop(app.player.as_ref());
     }
     app.ui.show_workspace = open;
 }
@@ -152,7 +167,7 @@ fn search_field(app: &mut SoundApp, ui: &mut egui::Ui, root: &str) {
     });
 }
 
-fn search_results(ui: &mut egui::Ui, search: &WorkspaceSearch) -> Option<PathBuf> {
+fn search_results(ui: &mut egui::Ui, search: &WorkspaceSearch, selected: Option<&Path>) -> Option<(PathBuf, bool)> {
     let Some(report) = &search.result else {
         ui.label(text(if search.busy() { "Searching folders…" } else { "Search cancelled" }));
         return None;
@@ -179,8 +194,9 @@ fn search_results(ui: &mut egui::Ui, search: &WorkspaceSearch) -> Option<PathBuf
     egui::ScrollArea::vertical().id_salt("workspace-search-results").show_rows(ui, row_height, report.paths.len(), |ui, rows| {
         for path in &report.paths[rows] {
             let relative = root.as_ref().and_then(|root| path.strip_prefix(root).ok()).unwrap_or(path);
-            if ui.selectable_label(false, relative.to_string_lossy()).on_hover_text(path.to_string_lossy()).double_clicked() {
-                open = Some(path.clone());
+            let row = ui.selectable_label(selected == Some(path.as_path()), relative.to_string_lossy()).on_hover_text(path.to_string_lossy());
+            if row.clicked() || row.double_clicked() {
+                open = Some((path.clone(), row.double_clicked()));
             }
         }
     });

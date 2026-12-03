@@ -1,6 +1,7 @@
 //! Bounded filename searches of user-selected media libraries.
 
-use super::{EngineError, Path, PathBuf, Result, WorkspaceEntry, workspace_children};
+use super::{ChannelFormat, EngineError, Path, PathBuf, Result, WorkspaceEntry, open_workspace_preview, workspace_children};
+use craft_audio::{AudioBuffer, DecodeOptions, Decoder};
 use serde::Serialize;
 
 const MAX_MATCHES: usize = 1_000;
@@ -88,9 +89,56 @@ fn is_workspace_media(path: &Path) -> bool {
     craft_audio::DECODE_EXTENSIONS.contains(&extension.as_str()) || ["mid", "midi", soundcraft_model::SESSION_EXTENSION].contains(&extension.as_str())
 }
 
+/// Decode only a bounded prefix for Workspace audition. No session sources or tracks are created.
+/// The callback can cancel between decoder blocks; compressed fallback input is bounded at open.
+pub fn decode_workspace_preview(path: &Path, canceled: impl Fn() -> bool) -> Result<Option<AudioBuffer>> {
+    if canceled() {
+        return Ok(None);
+    }
+    let file = open_workspace_preview(path)?;
+    let ext = path.extension().and_then(std::ffi::OsStr::to_str);
+    let failed = |error: craft_audio::AudioError| EngineError::Io(format!("{}: {error}", path.display()));
+    let mut decoder = Decoder::open(file, ext, &DecodeOptions::default()).map_err(failed)?;
+    let mut audio = AudioBuffer { sample_rate: 0, channels: Vec::new() };
+    while !canceled() {
+        let Some(block) = decoder.next_block().map_err(failed)? else { break };
+        if block.frames() == 0 {
+            continue;
+        }
+        let channels = if block.channels.len() <= 2 {
+            block.channels
+        } else {
+            soundcraft_mix::fold_down_stereo(ChannelFormat::for_channels(block.channels.len()), &block.channels)
+        };
+        if audio.channels.is_empty() {
+            audio.sample_rate = block.sample_rate;
+            audio.channels.resize_with(channels.len(), Vec::new);
+        }
+        if block.sample_rate != audio.sample_rate || channels.len() != audio.channels.len() {
+            return Err(EngineError::Io(format!("{}: audio format changes during the preview", path.display())));
+        }
+        // Avoid a large preview allocation even at high source sample rates.
+        let limit = (audio.sample_rate as usize).saturating_mul(30).min(2_880_000);
+        let left = limit.saturating_sub(audio.frames());
+        for (dst, src) in audio.channels.iter_mut().zip(channels) {
+            dst.extend(src.into_iter().take(left));
+        }
+        if audio.frames() >= limit {
+            break;
+        }
+    }
+    if canceled() {
+        return Ok(None);
+    }
+    if audio.frames() == 0 {
+        return Err(EngineError::Io(format!("{}: no audio to preview", path.display())));
+    }
+    Ok(Some(audio))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{EngineError, MAX_MATCHES, Path, WorkspaceEntry, search_workspace, walk, workspace_children};
+    use super::{EngineError, MAX_MATCHES, Path, WorkspaceEntry, decode_workspace_preview, search_workspace, walk, workspace_children};
     use crate::file_access::{AutomationRoots, confine};
 
     #[test]
@@ -143,5 +191,26 @@ mod tests {
             count > 3
         };
         assert!(walk(root, "tone", canceled, children).unwrap().is_none());
+    }
+
+    #[test]
+    fn workspace_preview_decodes_a_bounded_prefix_and_requires_read_access() {
+        let root = crate::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Preview").unwrap();
+        let path = root.join("Preview.wav");
+        let unrelated = root.join("Unrelated");
+        std::fs::create_dir(&unrelated).unwrap();
+        let sample_rate = 8_000;
+        let audio = craft_audio::AudioBuffer { sample_rate, channels: vec![vec![0.5; 8_000 * 31]] };
+        let bytes = craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+
+        assert!(decode_workspace_preview(&path, || true).unwrap().is_none());
+        let report = decode_workspace_preview(&path, || false).unwrap().unwrap();
+        assert_eq!(report.sample_rate, sample_rate);
+        assert_eq!(report.frames(), 8_000 * 30);
+        assert!(report.channels[0].iter().all(|sample| (*sample - 0.5).abs() < 0.000_1));
+        let roots = AutomationRoots::new(&[&unrelated], &[]).unwrap().unwrap();
+        assert!(confine(Some(&roots), || decode_workspace_preview(&path, || false)).is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

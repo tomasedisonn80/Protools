@@ -14,7 +14,7 @@ mod color_palette;
 mod disk_usage;
 mod workspace;
 pub(crate) use color_palette::ColorPaletteState;
-pub(crate) use workspace::{WorkspaceSearch, reveal_source_folder};
+pub(crate) use workspace::{WorkspacePreview, WorkspaceSearch, reveal_source_folder};
 
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     audio_health(app, ctx);

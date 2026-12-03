@@ -49,7 +49,7 @@ pub use render::{commit_track, consolidate, refuse_longer, render_clip_gain, ren
 pub(crate) use session::{DecodedFiles, create_saved_session, decode_file, load_session_template, open_session_linked, save_portable_session};
 pub use session::{open_session, save_copy, save_session, save_session_copy};
 pub use strip::{StripMode, StripNames, StripScan, bounded_to_track, name_stripped_clips, strip_silence, strip_silence_ranges, transients_in};
-pub use workspace::{WorkspaceMatches, search_workspace};
+pub use workspace::{WorkspaceMatches, decode_workspace_preview, search_workspace};
 
 // ─── Checked file access ──────────────────────────────────────────────────────────────────────
 //
@@ -83,6 +83,18 @@ fn workspace_children(path: &Path) -> Result<impl Iterator<Item = std::io::Resul
         let kind = entry.file_type()?;
         Ok(WorkspaceEntry { path: entry.path(), directory: kind.is_dir(), file: kind.is_file() })
     }))
+}
+
+/// Some codecs need the entire compressed stream even when the preview only decodes a prefix.
+fn open_workspace_preview(path: &Path) -> Result<craft_audio::ReadSeekSource<std::fs::File>> {
+    const MAX_PREVIEW_FILE_BYTES: u64 = 256 * 1024 * 1024;
+    let (file, _) = open_checked_file(path)?;
+    // Keep the observed length fixed even if another process appends to the file.
+    let source = craft_audio::ReadSeekSource::new(file).map_err(|error| EngineError::Io(format!("{}: {error}", path.display())))?;
+    if craft_audio::ByteSource::len(&source) > MAX_PREVIEW_FILE_BYTES {
+        return Err(EngineError::Io(format!("{}: file exceeds the 256 MiB Workspace preview limit", path.display())));
+    }
+    Ok(source)
 }
 
 /// [`read_file`]; a `session` file is refused ([`session_size`]) past [`session_limit`].
