@@ -86,6 +86,9 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(noundo "edit.capture_selection_start", "Mark Edit Start at Playhead", ["Edit", "Selection"], None, "{}", playing, |e, _| capture_selection_edge(e, true)),
         cmd!(noundo "edit.capture_selection_end", "Mark Edit End at Playhead", ["Edit", "Selection"], None, "{}", playing, |e, _| capture_selection_edge(e, false)),
+        cmd!(noundo "edit.select_contained_clips", "Select Clips Inside Edit Range", ["Edit", "Selection"], None, "{}", has_range, |e, _| range_to_clips(e, false)),
+        cmd!(noundo "edit.select_overlapping_clips", "Select Clips Overlapping Edit Range", ["Edit", "Selection"], None, "{}", has_range, |e, _| range_to_clips(e, true)),
+        cmd!(noundo "edit.clips_to_range", "Convert Selected Clips to Edit Range", ["Edit", "Selection"], None, "{}", has_selected_clips, clips_to_range),
         cmd!(noundo "edit.select_none", "Deselect All", [], None, "{}", always, |e, _| {
             let s = e.session_mut();
             s.edit.selected_tracks.clear();
@@ -748,7 +751,7 @@ fn add_group_members(s: &Session, t: &mut Vec<TrackId>) {
 }
 
 /// Selecting clips also selects their range and tracks (Grabber click).
-fn select_clip_ids(s: &Session, ed: &mut soundcraft_model::EditState, c: Vec<ClipId>) {
+fn select_clip_ids(s: &Session, ed: &mut soundcraft_model::EditState, c: Vec<ClipId>) -> bool {
     let mut range: Option<soundcraft_time::Range> = None;
     let mut trs = Vec::new();
     for id in &c {
@@ -764,6 +767,7 @@ fn select_clip_ids(s: &Session, ed: &mut soundcraft_model::EditState, c: Vec<Cli
         ed.selected_tracks = trs;
     }
     ed.selected_clips = c;
+    range.is_some()
 }
 
 pub(super) fn select(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -807,6 +811,48 @@ pub(super) fn select(e: &mut Engine, p: &Value) -> Result<Value> {
         e.session_mut().edit = ed;
     }
     Ok(out)
+}
+
+fn range_to_clips(e: &mut Engine, include_partial: bool) -> Result<Value> {
+    let s = e.session();
+    let range = s.edit.selection;
+    let clips: Vec<_> = s
+        .tracks
+        .iter()
+        .filter(|t| s.edit.selected_tracks.contains(&t.id))
+        .flat_map(|t| t.clips())
+        .filter(|c| {
+            !range.is_empty()
+                && !c.range().is_empty()
+                && if include_partial { c.range().overlaps(&range) } else { range.start <= c.start && c.end() <= range.end }
+        })
+        .map(|c| c.id)
+        .collect();
+    if clips.is_empty() {
+        return Ok(json!({"selection": range, "tracks": s.edit.selected_tracks, "clips": s.edit.selected_clips, "sources": s.edit.selected_sources}));
+    }
+    select(e, &json!({"clips": clips}))
+}
+
+fn has_selected_clips(e: &Engine) -> std::result::Result<(), String> {
+    if e.session().edit.selected_clips.is_empty() { Err("select clip objects first".into()) } else { Ok(()) }
+}
+
+fn clips_to_range(e: &mut Engine, _: &Value) -> Result<Value> {
+    let s = e.session();
+    let mut edit = s.edit.clone();
+    let clips = std::mem::take(&mut edit.selected_clips);
+    if select_clip_ids(s, &mut edit, clips) {
+        edit.selected_clips.clear();
+        if edit.link_timeline_edit {
+            edit.timeline_selection = edit.selection;
+        }
+        let range = edit.selection;
+        e.session_mut().edit = edit;
+        Ok(json!({"selection": range}))
+    } else {
+        Ok(json!({"selection": s.edit.selection}))
+    }
 }
 
 fn shift_selection(e: &mut Engine, dir: i64) -> Result<Value> {
@@ -1682,6 +1728,45 @@ mod tests {
 
     fn bounds(e: &Engine, t: TrackId) -> Vec<(Samples, Samples, Samples)> {
         e.session().track(t).unwrap().clips().iter().map(|c| (c.start, c.end(), c.source_offset())).collect()
+    }
+
+    #[test]
+    fn converting_edit_ranges_and_clip_objects_respects_overlap_policy_and_keeps_material() {
+        use soundcraft_time::Range;
+        for linked in [false, true] {
+            let (mut e, track, ids) = trim_session(&[(160, 60, 20), (250, 70, 100), (410, 70, 180), (500, 30, 250)]);
+            let s = e.session_mut();
+            let timeline = Range::new(700, 900);
+            s.edit.timeline_selection = timeline;
+            s.edit.link_timeline_edit = linked;
+            s.edit.playhead = 120;
+            let source = s.find_clip(ids[0]).unwrap().1.source().unwrap();
+            let outside_focus = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Other track"));
+            let other_id = s.new_clip_id();
+            ops::place_clip(s, outside_focus, Clip::audio(other_id, "Other clip", source, 0, 230, 35));
+            let before = e.session_arc();
+            let undo = e.undo_history().len();
+
+            for (command, expected_ids, expected_range) in [
+                ("edit.select_contained_clips", &ids[1..3], Range::new(250, 480)),
+                ("edit.select_overlapping_clips", &ids[..3], Range::new(160, 480)),
+            ] {
+                e.execute("edit.select", &json!({"tracks": [track.0], "start": 200, "end": 500, "exact": true})).unwrap();
+                e.execute(command, &json!({})).unwrap();
+                assert_eq!(e.session().edit.selected_clips, expected_ids);
+                assert_eq!(e.session().edit.selected_tracks, [track]);
+
+                e.execute("edit.clips_to_range", &json!({})).unwrap();
+                let after = e.session();
+                assert!(after.edit.selected_clips.is_empty());
+                assert_eq!(after.edit.selection, expected_range);
+                assert_eq!(after.edit.timeline_selection, if linked { expected_range } else { timeline });
+                assert_eq!(after.edit.selected_tracks, [track]);
+                assert_eq!(after.edit.playhead, before.edit.playhead);
+                assert_eq!(after.tracks, before.tracks);
+                assert_eq!(e.undo_history().len(), undo);
+            }
+        }
     }
 
     #[test]
