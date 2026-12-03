@@ -230,6 +230,15 @@ pub fn specs() -> Vec<CommandSpec> {
             score_final_bar
         ),
         cmd!(
+            "file.score_display_grid",
+            "Score Display Grid",
+            [],
+            None,
+            "{track, grid?: source|1/16|1/8|1/4|1/2} — written timing only",
+            always,
+            score_display_grid
+        ),
+        cmd!(
             "file.score_clef",
             "Written Score Clef",
             [],
@@ -614,6 +623,21 @@ fn score_final_bar(e: &mut crate::Engine, p: &Value) -> Result<Value> {
         e.session_mut().edit.set_flag(flag, show);
     }
     Ok(json!({"show": e.session().edit.flag(flag)}))
+}
+
+fn score_display_grid(e: &mut Engine, p: &Value) -> Result<Value> {
+    use crate::score::WrittenRhythmGrid;
+
+    let command = "file.score_display_grid";
+    let track = track_param(e, command, p, "track")?.ok_or_else(|| bad(command, "track required"))?;
+    if e.session().track(track).is_none_or(|track| !track.kind.is_midi()) {
+        return Err(bad(command, "select a MIDI or instrument track"));
+    }
+    if let Some(value) = p.get("grid") {
+        let value = value.as_str().and_then(WrittenRhythmGrid::parse).ok_or_else(|| bad(command, "grid must be source, 1/16, 1/8, 1/4 or 1/2"))?;
+        value.store(e.session_mut(), track);
+    }
+    Ok(json!({"track": track.0, "grid": WrittenRhythmGrid::for_track(e.session(), track).id()}))
 }
 
 fn score_clef(e: &mut Engine, p: &Value) -> Result<Value> {

@@ -318,6 +318,69 @@ fn score_exports_independent_written_clefs_after_reopening() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn score_exports_only_the_chosen_parts_saved_display_quantization() {
+    use soundcraft_midi::{Note, Sequence};
+    use soundcraft_model::{Clip, Insert};
+
+    let dir = std::env::temp_dir().join(format!("sc-score-display-grid-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let original = Note { start: 620, length: 480, pitch: 60, velocity: 91, release_velocity: 63, channel: 0 };
+    let mut s = Session::default();
+    let mut tracks = Vec::new();
+    let mut clips = Vec::new();
+    for name in ["Lead", "Counterline"] {
+        let track = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some(name));
+        let id = s.new_clip_id();
+        let sequence = Sequence { notes: vec![original], ..Default::default() };
+        let instrument = s.track_mut(track).unwrap();
+        instrument.instrument = Some(Insert::new("subtractive_synth"));
+        instrument.playlist_mut().unwrap().clips.push(Clip::midi(id, "Passage", 0, 96_000, sequence));
+        tracks.push(track);
+        clips.push(id);
+    }
+    let mut engine = Engine::new(s);
+    let export = |engine: &mut Engine, stem| {
+        let output = dir.join(format!("{stem}.musicxml"));
+        engine.execute("file.export_sibelius", &json!({"path": output})).unwrap();
+        std::fs::read_to_string(output).unwrap()
+    };
+    let render = |engine: &mut Engine, stem| {
+        let path = dir.join(format!("{stem}.wav"));
+        engine.execute("file.bounce_mix", &json!({"path": path, "start": 0, "end": 96000, "dither": false})).unwrap();
+        let (_, audio) = craft_audio::decode(&std::fs::read(path).unwrap(), Some("wav")).unwrap();
+        audio.channels
+    };
+    let before = export(&mut engine, "before");
+    let sounding = render(&mut engine, "before");
+    assert!(sounding.iter().flatten().any(|sample| sample.abs() > 1e-3));
+    engine.execute("file.score_display_grid", &json!({"track": tracks[0].0, "grid": "1/4"})).unwrap();
+    let path = dir.join("score.scraft");
+    engine.execute("session.save_as", &json!({"path": path})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    assert_eq!(reopened.execute("file.score_display_grid", &json!({"track": tracks[0].0})).unwrap()["grid"], "1/4");
+    assert_eq!(reopened.execute("file.score_display_grid", &json!({"track": tracks[1].0})).unwrap()["grid"], "source");
+
+    let written = export(&mut reopened, "written");
+    assert_eq!(render(&mut reopened, "written"), sounding);
+    let lead = |xml: &str| xml.split_once("<part id=\"P1\">").unwrap().1.split_once("</part>").unwrap().0.to_owned();
+    let other = |xml: &str| xml.split_once("<part id=\"P2\">").unwrap().1.split_once("</part>").unwrap().0.to_owned();
+    assert_eq!(other(&before), other(&written));
+    let pitch = "<pitch><step>C</step><octave>4</octave></pitch>";
+    let (before_lead, written_lead) = (lead(&before), lead(&written));
+    assert!(before_lead.split_once(pitch).unwrap().0.contains("<rest/><duration>3</duration>"));
+    assert!(written_lead.split_once(pitch).unwrap().0.contains("<rest/><duration>4</duration>"));
+    assert!(before_lead.contains(&format!("{pitch}<duration>2</duration><voice>1</voice><type>eighth</type>")));
+    assert!(written_lead.contains(&format!("{pitch}<duration>4</duration><voice>1</voice><type>quarter</type>")));
+    for id in clips {
+        let (_, clip) = reopened.session().find_clip(id).unwrap();
+        let soundcraft_model::ClipContent::Midi { sequence } = &clip.content else { panic!("expected MIDI clip") };
+        assert_eq!(sequence.notes, [original]);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Issue #597: the app decodes on a worker thread and hands the audio over; the command then
 /// only places it. Audio decoded for another rate is ignored and the file is read again.
 #[test]

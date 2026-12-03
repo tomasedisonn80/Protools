@@ -9,8 +9,8 @@ use crate::midi_editor::{NoteRef, note_refs_from_parts, selected_parts};
 use crate::theme::{bold, regular};
 use egui::{Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 use soundcraft_engine::score::{
-    EDITOR_FINAL_BAR, NATURAL_PITCHES, OverlapNotation, ScoreEditorCredits, ScoreKey, ScoreSetup, StaffTie, WrittenClef, WrittenTransposition,
-    staff_ties, truncate_overlaps,
+    EDITOR_FINAL_BAR, NATURAL_PITCHES, OverlapNotation, ScoreEditorCredits, ScoreKey, ScoreSetup, StaffTie, WrittenClef, WrittenRhythmGrid,
+    WrittenTransposition, staff_ties, truncate_overlaps,
 };
 use soundcraft_midi::Note;
 use soundcraft_model::{BeatUnit, Clip, ClipContent, ClipId, Session, SessionPosition, Tool, Track, TrackId};
@@ -257,20 +257,29 @@ fn draw_rest(p: &egui::Painter, x: f32, y: f32, rest: ScoreRest, ink: Color32) {
     }
 }
 
-fn engraved_notes(notes: &[Note], length: i64, overlap: OverlapNotation) -> Cow<'_, [Note]> {
-    if overlap == OverlapNotation::Tie {
+fn engraved_notes<'a>(
+    notes: &'a [Note],
+    length: i64,
+    overlap: OverlapNotation,
+    grid: WrittenRhythmGrid,
+    map: &TempoMap,
+    base: i64,
+) -> Cow<'a, [Note]> {
+    if overlap == OverlapNotation::Tie && grid == WrittenRhythmGrid::Source {
         return Cow::Borrowed(notes);
     }
-    let mut spans: Vec<_> = notes
-        .iter()
-        .enumerate()
-        .filter(|(_, note)| (0..length).contains(&note.start) && note.length > 0)
-        .map(|(index, note)| (note.start, note.end(), index))
-        .collect();
-    truncate_overlaps(&mut spans);
-    let mut written = notes.to_vec();
-    for (start, end, index) in spans {
-        written[index].length = end - start;
+    let mut written: Vec<_> = notes.iter().map(|note| grid.display_note(map, base, length, *note)).collect();
+    if overlap == OverlapNotation::Truncate {
+        let mut spans: Vec<_> = written
+            .iter()
+            .enumerate()
+            .filter(|(_, note)| (0..length).contains(&note.start) && note.length > 0)
+            .map(|(index, note)| (note.start, note.end(), index))
+            .collect();
+        truncate_overlaps(&mut spans);
+        for (start, end, index) in spans {
+            written[index].length = end - start;
+        }
     }
     Cow::Owned(written)
 }
@@ -703,7 +712,12 @@ fn last_written_measure_end(s: &Session, parts: &[ScorePart<'_>], hidden: &BTree
             let start = s.tempo.samples_to_ticks(clip.start, s.sample_rate);
             let length = s.tempo.samples_to_ticks(clip.end(), s.sample_rate).saturating_sub(start);
             let mode = OverlapNotation::for_track(s, part.track.id);
-            let ends = sequence.notes.iter().filter(|note| (0..length).contains(&note.start) && note.length > 0);
+            let grid = WrittenRhythmGrid::for_track(s, part.track.id);
+            let ends = sequence
+                .notes
+                .iter()
+                .filter(|note| (0..length).contains(&note.start) && note.length > 0)
+                .map(|note| grid.display_note(&s.tempo, start, length, *note));
             let last = match mode {
                 OverlapNotation::Tie => ends.map(|note| note.end()).max(),
                 // Earlier notes stop at a later onset and cannot extend past the final chord.
@@ -1182,7 +1196,8 @@ fn paint_secondary_score(
     let length = s.tempo.samples_to_ticks(clip.end(), s.sample_rate).saturating_sub(base).max(1);
     let offset = base.saturating_sub(score.base);
     let mode = OverlapNotation::for_track(s, part.track.id);
-    let notes = engraved_notes(&sequence.notes, length, mode);
+    let grid = WrittenRhythmGrid::for_track(s, part.track.id);
+    let notes = engraved_notes(&sequence.notes, length, mode, grid, &s.tempo, base);
     paint_rests(&painter, &geometry, score_rests_at(&notes, score.measures, offset, length));
     let ties = score_clip_ties(ui, clip.id, &notes, length, offset, score, mode);
     let spelling = PartSpelling::new(&s.key_signatures, WrittenTransposition::for_track(s, part.track.id));
@@ -1255,6 +1270,23 @@ fn written_clef_control(ui: &mut egui::Ui, clef: WrittenClef) -> WrittenClef {
     selected
 }
 
+fn written_grid_control(ui: &mut egui::Ui, grid: WrittenRhythmGrid) -> WrittenRhythmGrid {
+    let text = crate::localization::text;
+    let display = |grid: WrittenRhythmGrid| text(grid.value().map_or("Source timing", NoteValue::label));
+    let label = text("Score display grid");
+    let mut selected = grid;
+    egui::ComboBox::from_label(label)
+        .selected_text(display(grid))
+        .show_ui(ui, |ui| {
+            for option in WrittenRhythmGrid::ALL {
+                ui.selectable_value(&mut selected, option, display(option));
+            }
+        })
+        .response
+        .accessible_name(label);
+    selected
+}
+
 /// Score view for a target MIDI clip with pencil entry and direct note editing.
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_score;
@@ -1266,6 +1298,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let mut overlap_change = None;
     let mut transposition_change = None;
     let mut clef_change = None;
+    let mut grid_change = None;
     let mut final_bar_change = None;
     let mut note_change = None;
     let mut note_insert = None;
@@ -1357,7 +1390,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             if selected != overlap {
                 overlap_change = Some((tid, selected));
             }
-            let notes = engraved_notes(&sequence.notes, len_ticks, selected);
+            let grid = WrittenRhythmGrid::for_track(s, tid);
+            let notes = engraved_notes(&sequence.notes, len_ticks, selected, grid, &s.tempo, base);
             let mut show_final_bar = s.edit.flag(EDITOR_FINAL_BAR);
             if ui.checkbox(&mut show_final_bar, text("Show final double bar")).changed() {
                 final_bar_change = Some(show_final_bar);
@@ -1371,8 +1405,14 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let final_bar = measures.last().is_some_and(|measure| Some(measure.end) == final_end);
             let transposition = WrittenTransposition::for_track(s, tid);
             let clef = WrittenClef::for_track(s, tid);
-            let (written, written_clef) =
-                ui.horizontal_wrapped(|ui| (written_transposition_control(ui, transposition), written_clef_control(ui, clef))).inner;
+            let (written, written_clef, display_grid) = ui
+                .horizontal_wrapped(|ui| {
+                    (written_transposition_control(ui, transposition), written_clef_control(ui, clef), written_grid_control(ui, grid))
+                })
+                .inner;
+            if display_grid != grid {
+                grid_change = Some((tid, display_grid));
+            }
             if written_clef != clef {
                 clef_change = Some((tid, written_clef));
             }
@@ -1446,14 +1486,18 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                             let (start, move_to) = note_time_handle(ui, id.with("onset"), head, revision, original, len_ticks, NoteTimeEdit::Onset);
                             let (length, trim_to) =
                                 note_time_handle(ui, id.with("duration"), head, revision, original, len_ticks, NoteTimeEdit::Duration);
-                            if let Some(start) = start {
-                                (step, alteration) = pitch_for(start).spelling(n.pitch);
-                                head = make_head(left + start as f32 * PX_PER_TICK, step);
+                            if start.is_some() || length.is_some() {
+                                let proposed = Note { start: start.unwrap_or(original.start), length: length.unwrap_or(original.length), ..original };
+                                let written = grid.display_note(&s.tempo, base, len_ticks, proposed);
+                                (step, alteration) = pitch_for(written.start).spelling(written.pitch);
+                                head = make_head(left + written.start as f32 * PX_PER_TICK, step);
+                                if length.is_some() || grid != WrittenRhythmGrid::Source {
+                                    shown_length = written.length;
+                                }
                             }
-                            shown_length = length.unwrap_or(shown_length);
                             let edit = move_to.map(NoteEdit::Onset).or(trim_to.map(NoteEdit::Duration));
                             // The center handle changes only pitch. The two edges remain time controls.
-                            let original_pitch = pitch_for(original.start);
+                            let original_pitch = pitch_for(n.start);
                             let pitch = pitch_handle(
                                 ui,
                                 id.with("pitch"),
@@ -1493,10 +1537,11 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         && let Some(note) = pencil_note(point - pos2(left, c4_y), base, len_ticks, s, &spelling, entry)
                         && !sequence.notes.iter().any(|n| n.start == note.start && n.pitch == note.pitch)
                     {
-                        let onset = s.tempo.tick_to_samples(base.saturating_add(note.start), s.sample_rate);
-                        let (step, alteration) = spelling.at(onset).spelling(note.pitch);
-                        let head = Rect::from_center_size(pos2(left + note.start as f32 * PX_PER_TICK, y_of(step)), vec2(10.0, 7.5));
-                        paint_note(&p, head, step, alteration, note.length, Color32::from_rgb(80, 115, 175), clef);
+                        let written = grid.display_note(&s.tempo, base, len_ticks, note);
+                        let onset = s.tempo.tick_to_samples(base.saturating_add(written.start), s.sample_rate);
+                        let (step, alteration) = spelling.at(onset).spelling(written.pitch);
+                        let head = Rect::from_center_size(pos2(left + written.start as f32 * PX_PER_TICK, y_of(step)), vec2(10.0, 7.5));
+                        paint_note(&p, head, step, alteration, written.length, Color32::from_rgb(80, 115, 175), clef);
                         if staff.clicked_by(egui::PointerButton::Primary) {
                             note_insert = Some((tid, cid, note));
                         }
@@ -1553,6 +1598,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 data.insert_temp(id, selection);
             }
         });
+    }
+    if let Some((track, value)) = grid_change {
+        let _ = app.run("file.score_display_grid", serde_json::json!({"track": track.0, "grid": value.id()}));
     }
     if let Some((track, value)) = clef_change {
         let _ = app.run("file.score_clef", serde_json::json!({"track": track.0, "clef": value.id()}));
@@ -1828,6 +1876,70 @@ mod tests {
         harness.run_steps(2);
         assert!(shape_span(&harness).is_empty());
         assert_eq!(harness.state_mut().run("midi.notes", json!({"clip": cid.0})).unwrap(), before);
+    }
+
+    #[test]
+    fn score_display_grid_moves_only_the_chosen_parts_written_note() {
+        use egui::{Shape, vec2};
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_engine::Engine;
+        use soundcraft_model::{ChannelFormat, Clip, Session, TrackKind};
+
+        let original = glyph_note(620, 480, 60);
+        let mut s = Session::default();
+        let mut clips = Vec::new();
+        for name in ["Lead", "Counterline"] {
+            let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some(name));
+            let id = s.new_clip_id();
+            let sequence = soundcraft_midi::Sequence { notes: vec![original], ..Default::default() };
+            s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "Passage", 0, 96_000, sequence));
+            s.edit.selected_tracks.push(track);
+            clips.push(id);
+        }
+        s.edit.selected_clips.push(clips[0]);
+        let mut app = crate::SoundApp::new(Engine::new(s), None, crate::Services::default());
+        app.ui.show_score = true;
+        let mut h = Harness::builder()
+            .with_context_setup(setup_score_test)
+            .with_size(vec2(1280.0, 1000.0))
+            .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
+        h.run_steps(3);
+
+        let position = |h: &Harness<'_, crate::SoundApp>, label| {
+            let staff = h.get_by_label(label).rect();
+            let x = h
+                .output()
+                .shapes
+                .iter()
+                .find_map(|draw| match &draw.shape {
+                    Shape::Ellipse(ellipse) if staff.contains(ellipse.center) => Some(ellipse.center.x),
+                    _ => None,
+                })
+                .unwrap();
+            (x - staff.left() - 70.0) / super::PX_PER_TICK
+        };
+        let lead = "Score staff for Lead";
+        let other = "Score staff for Counterline";
+        assert!((position(&h, lead) - 620.0).abs() < 0.1);
+        assert!((position(&h, other) - 620.0).abs() < 0.1);
+        h.get_by_label("Score display grid").click();
+        h.run_steps(2);
+        h.get_by_label("1/4 note").click();
+        h.run_steps(2);
+        assert!((position(&h, lead) - 960.0).abs() < 0.1);
+        assert!((position(&h, other) - 620.0).abs() < 0.1);
+
+        for id in clips {
+            let (_, clip) = h.state().engine.session().find_clip(id).unwrap();
+            let soundcraft_model::ClipContent::Midi { sequence } = &clip.content else { panic!("expected a MIDI clip") };
+            assert_eq!(sequence.notes, [original]);
+        }
+        h.get_by_label("Score display grid").click();
+        h.run_steps(2);
+        h.get_by_label("Source timing").click();
+        h.run_steps(2);
+        assert!((position(&h, lead) - 620.0).abs() < 0.1);
+        assert!((position(&h, other) - 620.0).abs() < 0.1);
     }
 
     #[test]

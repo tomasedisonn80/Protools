@@ -8,7 +8,7 @@
 
 pub use craft_score::{Item, Measure, Part};
 use soundcraft_model::{ClipContent, Session, TrackId, TrackKind};
-use soundcraft_time::TICKS_PER_QUARTER;
+use soundcraft_time::{NoteValue, TICKS_PER_QUARTER, TempoMap};
 
 /// Ticks per score unit (a sixteenth).
 const UNIT: i64 = TICKS_PER_QUARTER / 4;
@@ -498,6 +498,100 @@ impl ScoreKey {
     }
 }
 
+/// A per-part written rhythm grid. Source preserves the editor's original timing display.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum WrittenRhythmGrid {
+    #[default]
+    Source,
+    Sixteenth,
+    Eighth,
+    Quarter,
+    Half,
+}
+
+impl WrittenRhythmGrid {
+    pub const ALL: [Self; 5] = [Self::Source, Self::Sixteenth, Self::Eighth, Self::Quarter, Self::Half];
+
+    fn key(track: TrackId) -> String {
+        format!("score.written_grid.{}", track.0)
+    }
+
+    pub fn for_track(session: &Session, track: TrackId) -> Self {
+        let stored = session.edit.value(&Self::key(track), 0.0);
+        Self::ALL.into_iter().find(|grid| grid.ticks().is_some_and(|step| step as f64 == stored)).unwrap_or_default()
+    }
+
+    pub fn store(self, session: &mut Session, track: TrackId) {
+        let key = Self::key(track);
+        if let Some(step) = self.ticks() {
+            session.edit.values.insert(key, step as f64);
+        } else {
+            session.edit.values.remove(&key);
+        }
+    }
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::Sixteenth => "1/16",
+            Self::Eighth => "1/8",
+            Self::Quarter => "1/4",
+            Self::Half => "1/2",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|grid| grid.id() == id)
+    }
+
+    pub fn value(self) -> Option<NoteValue> {
+        match self {
+            Self::Source => None,
+            Self::Sixteenth => Some(NoteValue::Sixteenth),
+            Self::Eighth => Some(NoteValue::Eighth),
+            Self::Quarter => Some(NoteValue::Quarter),
+            Self::Half => Some(NoteValue::Half),
+        }
+    }
+
+    fn ticks(self) -> Option<i64> {
+        self.value().map(NoteValue::ticks)
+    }
+
+    /// Quantize both boundaries in absolute musical ticks while returning a display-only note at
+    /// the original index. A collapsed note gets one grid interval where the clip has room.
+    pub fn display_note(self, map: &TempoMap, base: i64, length: i64, mut note: soundcraft_midi::Note) -> soundcraft_midi::Note {
+        let Some(step) = self.ticks() else { return note };
+        if !(0..length).contains(&note.start) || note.length <= 0 {
+            return note;
+        }
+        let clip_end = base.saturating_add(length);
+        let onset = base.saturating_add(note.start);
+        let release = base.saturating_add(note.end().min(length));
+        let (lo, hi) = notation_grid_lines(map, onset, step);
+        let start = if hi < clip_end { nearest_grid_line(onset, lo, hi) } else { lo }.max(base);
+        let (lo, hi) = notation_grid_lines(map, release, step);
+        let minimum_end = notation_grid_lines(map, start, step).1;
+        let end = nearest_grid_line(release, lo, hi).max(minimum_end).min(clip_end);
+        note.start = start.saturating_sub(base);
+        note.length = end.saturating_sub(start).max(1);
+        note
+    }
+}
+
+// Subdivisions restart on each bar, including an abbreviated measure or a meter change.
+fn notation_grid_lines(map: &TempoMap, tick: i64, step: i64) -> (i64, i64) {
+    let bar = map.bar_beat_at_tick(tick).bar;
+    let base = map.bar_start_tick(bar);
+    let end = map.bar_start_tick(bar.saturating_add(1));
+    let lo = base.saturating_add(tick.saturating_sub(base).div_euclid(step).saturating_mul(step));
+    (lo, lo.saturating_add(step).min(end).max(lo.saturating_add(1)))
+}
+
+fn nearest_grid_line(tick: i64, lo: i64, hi: i64) -> i64 {
+    if tick.saturating_sub(lo) <= hi.saturating_sub(tick) { lo } else { hi }
+}
+
 /// Cap each written note at the next distinct onset. Simultaneous notes keep their chord.
 pub fn truncate_overlaps<T>(notes: &mut [(i64, i64, T)]) {
     notes.sort_by_key(|note| note.0);
@@ -522,6 +616,7 @@ pub fn layout(s: &Session, tracks: &[TrackId]) -> Vec<Part> {
     let mut raw: Vec<_> = Vec::new();
     for t in score_tracks(s, tracks) {
         let written = WrittenTransposition::for_track(s, t.id);
+        let grid = WrittenRhythmGrid::for_track(s, t.id);
         let mut notes = Vec::new();
         for c in t.clips() {
             let ClipContent::Midi { sequence } = &c.content else { continue };
@@ -538,8 +633,9 @@ pub fn layout(s: &Session, tracks: &[TrackId]) -> Vec<Part> {
                 if st < base || st >= end || n.length <= 0 {
                     continue;
                 }
-                let a = quantize(st);
-                let b = quantize(st.saturating_add(n.length).min(end)).max(a + 1);
+                let display = grid.display_note(&s.tempo, base, end.saturating_sub(base), *n);
+                let a = quantize(base.saturating_add(display.start));
+                let b = quantize(base.saturating_add(display.end()).min(end)).max(a + 1);
                 notes.push((a, b, written.written_pitch(n.pitch)));
             }
         }
