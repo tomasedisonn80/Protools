@@ -13,6 +13,8 @@ pub struct SessionTextDialog {
     edits: bool,
     markers: bool,
     plugins: bool,
+    timecode_subframes: bool,
+    user_timestamps: bool,
 }
 
 impl SessionTextDialog {
@@ -27,6 +29,8 @@ impl SessionTextDialog {
             edits: true,
             markers: true,
             plugins: false,
+            timecode_subframes: false,
+            user_timestamps: false,
         }
     }
 
@@ -36,6 +40,12 @@ impl SessionTextDialog {
             checkbox(ui, &mut self.edits, text("Track edit lists"));
             checkbox(ui, &mut self.markers, text("Markers"));
             checkbox(ui, &mut self.plugins, text("Plug-in inventory"));
+        });
+        ui.add_enabled_ui(self.edits, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                checkbox(ui, &mut self.timecode_subframes, text("Timecode with subframes"));
+                checkbox(ui, &mut self.user_timestamps, text("User timestamps"));
+            });
         });
         checkbox(ui, &mut self.checked_only, text("Only checked tracks"));
         let session = app.engine.session();
@@ -65,6 +75,8 @@ impl SessionTextDialog {
         params["include_edits"] = json!(self.edits);
         params["include_markers"] = json!(self.markers);
         params["include_plugins"] = json!(self.plugins);
+        params["timecode_subframes"] = json!(self.timecode_subframes);
+        params["include_user_timestamps"] = json!(self.user_timestamps);
         Some((command, params))
     }
 }

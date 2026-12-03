@@ -514,7 +514,10 @@ fn repeat_waveform_labels(cl: &ClipLane<'_>, clip: &Clip, rect: Rect) {
 fn clip_time_text(s: &Session, clip: &Clip) -> Option<String> {
     if s.edit.flag("view.clip.time.current") {
         Some(s.format_timeline_position(clip.start, s.edit.main_counter))
-    } else if s.edit.flag("view.clip.time.original") || s.edit.flag("view.clip.time.user") {
+    } else if s.edit.flag("view.clip.time.user") {
+        soundcraft_model::source_timestamp::clip_user_timestamp(s, clip)
+            .map(|at| format_position(at, TimeFormat::Timecode, s.sample_rate, &s.tempo, s.frame_rate, 0, 0))
+    } else if s.edit.flag("view.clip.time.original") {
         clip.source().and_then(|src| s.source(src)).map(|src| {
             format_position(
                 i64::try_from(src.time_reference).unwrap_or(0).saturating_add(clip.source_offset()).saturating_sub(s.timecode_start),

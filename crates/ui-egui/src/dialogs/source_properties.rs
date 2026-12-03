@@ -1,12 +1,16 @@
+use crate::{SoundApp, localization::text};
 use egui::{Context, Ui};
+use serde_json::json;
 use soundcraft_engine::Engine;
 use soundcraft_engine::io::{AudioFileProperties, audio_source_file, probe_audio_file_properties};
-use soundcraft_model::{ClipId, SourceId};
+use soundcraft_model::{ClipId, SourceId, source_timestamp::source_user_timestamp};
 use soundcraft_time::Range;
 use std::sync::{Arc, OnceLock};
 
 #[derive(Debug, Clone)]
 pub struct SourceProperties {
+    source: SourceId,
+    timestamp: String,
     name: String,
     path: String,
     clip_range: Option<(String, Range, u32)>,
@@ -18,7 +22,14 @@ impl SourceProperties {
         let s = engine.session();
         let source = s.source(id)?;
         let clip_range = clip.and_then(|id| s.find_clip(id)).map(|(_, clip)| (clip.name.clone(), clip.range(), s.sample_rate.hz()));
-        let mut props = Self { name: source.name.clone(), path: source.path.clone(), clip_range, file: Arc::new(OnceLock::new()) };
+        let mut props = Self {
+            source: id,
+            timestamp: source_user_timestamp(s, id).map(|samples| samples.to_string()).unwrap_or_default(),
+            name: source.name.clone(),
+            path: source.path.clone(),
+            clip_range,
+            file: Arc::new(OnceLock::new()),
+        };
         match audio_source_file(engine, id) {
             Ok(path) => {
                 props.path = path.to_string_lossy().into_owned();
@@ -46,7 +57,7 @@ impl SourceProperties {
         Some(props)
     }
 
-    pub(super) fn show(&self, ui: &mut Ui, enter: bool) -> bool {
+    pub(super) fn show(&mut self, app: &mut SoundApp, ui: &mut Ui, enter: bool) -> bool {
         ui.set_min_width(350.0);
         ui.set_max_width(520.0);
         ui.heading(&self.name);
@@ -83,7 +94,20 @@ impl SourceProperties {
             });
         }
         ui.separator();
-        ui.button(crate::localization::text("Close")).clicked() || enter
+        let editing_timestamp = self.user_timestamp_field(app, ui);
+        ui.button(text("Close")).clicked() || enter && !editing_timestamp
+    }
+
+    fn user_timestamp_field(&mut self, app: &mut SoundApp, ui: &mut Ui) -> bool {
+        ui.label(text("User timestamp (samples)"));
+        let input = ui.text_edit_singleline(&mut self.timestamp).on_hover_text(text("Leave blank to clear the user timestamp."));
+        let value = self.timestamp.trim();
+        let position =
+            value.parse::<i64>().ok().filter(|position| (-soundcraft_time::MAX_POSITION..=soundcraft_time::MAX_POSITION).contains(position));
+        if ui.add_enabled(value.is_empty() || position.is_some(), egui::Button::new(text("Apply Timestamp"))).clicked() {
+            let _ = app.run("clip.set_user_timestamp", json!({"source": self.source, "timestamp": position}));
+        }
+        input.has_focus() || input.lost_focus()
     }
 }
 

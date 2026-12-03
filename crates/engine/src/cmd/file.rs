@@ -80,6 +80,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let mut s = e.session().clone();
             for t in &mut s.tracks { for pl in &mut t.playlists { pl.clips.clear() } }
             s.sources.clear();
+            s.edit.values.retain(|key, _| !key.starts_with(soundcraft_model::source_timestamp::USER_TIMESTAMP_PREFIX));
             crate::io::split_source::clear(&mut s);
             crate::io::native_source::clear(&mut s);
             s.videos.clear();
@@ -175,7 +176,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Session Info as Text...",
             ["File", "Export"],
             None,
-            "{path?, replace?: false, tracks?: [id|name, ...], track?: id|name, include_files?: true, include_edits?: true, include_markers?: true, include_plugins?: false}",
+            "{path?, replace?: false, tracks?: [id|name, ...], track?: id|name, include_files?: true, include_edits?: true, include_markers?: true, include_plugins?: false, timecode_subframes?: false, include_user_timestamps?: false}",
             always,
             export_session_text
         ),
@@ -326,6 +327,8 @@ fn export_session_text(e: &mut Engine, p: &Value) -> Result<Value> {
         edits: include("include_edits", true)?,
         markers: include("include_markers", true)?,
         plugins: include("include_plugins", false)?,
+        timecode_subframes: include("timecode_subframes", false)?,
+        user_timestamps: include("include_user_timestamps", false)?,
     };
     let path = str_param(p, "path");
     if let Some(path) = path {

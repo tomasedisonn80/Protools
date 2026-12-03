@@ -472,6 +472,88 @@ fn export_session_text_treats_an_empty_track_list_as_explicit_and_keeps_legacy_d
 }
 
 #[test]
+fn export_session_text_round_trips_subframes_and_the_independent_user_timestamp() {
+    use soundcraft_model::{Clip, FileFormat};
+    use soundcraft_time::{FrameRate, TimeFormat, Timecode};
+
+    let dir = std::env::temp_dir().join(format!("sc-subframe-report-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let report_path = dir.join("edits.txt");
+    let session_path = dir.join("off-frame.scraft");
+    let mut session = Session::default();
+    session.frame_rate = FrameRate::Fps29_97Drop;
+    session.timecode_start = 2_882_880; // First frame after a drop-frame minute boundary.
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Timestamp fixture"));
+    let source = crate::io::add_source(
+        &mut session,
+        "Generated source",
+        AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.125; 2048]] },
+        None,
+        FileFormat::Wav,
+    );
+    session.sources[0].time_reference = 58_001;
+    let id = session.new_clip_id();
+    let start = 1729;
+    let length = 137;
+    let offset = 13;
+    crate::edit::place_clip(&mut session, track, Clip::audio(id, "Off frame", source, offset, start, length));
+    let mut e = Engine::new(session);
+    // A negative stamp also exercises signed subframe parsing.
+    let stamp = -273_551;
+    e.execute("clip.set_user_timestamp", &json!({"source": source, "timestamp": stamp})).unwrap();
+    e.execute("clip.set_user_timestamp", &json!({"source": source, "timestamp": null})).unwrap();
+    assert!(e.undo());
+    e.execute("setup.reset_edit_state", &json!({})).unwrap();
+    e.execute("session.save_as", &json!({"path": session_path})).unwrap();
+    let mut e = Engine::default();
+    e.execute("session.open", &json!({"path": session_path})).unwrap();
+    assert_eq!(e.session().sources[0].time_reference, 58_001);
+
+    let legacy = e.execute("file.export_session_text", &json!({})).unwrap();
+    let legacy = legacy["text"].as_str().unwrap();
+    assert!(!legacy.contains("USER TIMESTAMP") && !legacy.contains("TIMECODE START SAMPLES"));
+    let edit_fields = |line: &str| line.split('\t').map(str::to_owned).collect::<Vec<_>>();
+    let legacy_row = edit_fields(legacy.lines().find(|line| line.contains("\tOff frame\t")).unwrap());
+    assert_eq!(legacy_row.len(), 7);
+    assert_eq!(legacy_row[3], e.session().format_position(start, TimeFormat::MinSecs));
+
+    e.execute("file.export_session_text", &json!({"path": report_path, "timecode_subframes": true, "include_user_timestamps": true})).unwrap();
+    let report = std::fs::read_to_string(&report_path).unwrap();
+    let header =
+        |field: &str| report.lines().find_map(|line| line.split_once(":\t").filter(|(key, _)| *key == field).map(|(_, value)| value)).unwrap();
+    let sample_rate: i64 = header("SAMPLE RATE").parse().unwrap();
+    let origin: i64 = header("TIMECODE START SAMPLES").parse().unwrap();
+    let rate = FrameRate::ALL.into_iter().find(|rate| rate.label() == header("TIMECODE FORMAT")).unwrap();
+    let row = edit_fields(report.lines().find(|line| line.contains("\tOff frame\t")).unwrap());
+    assert_eq!(row.len(), 8);
+    assert!(report.contains("\tSTATE\tUSER TIMESTAMP\n") && row[3].contains(';'));
+    let parse = |value: &str| {
+        let (timecode, tail) = value.rsplit_once('.').unwrap();
+        let (subframe, samples) = tail.split_once('+').unwrap();
+        let subframe = subframe.parse::<i64>().unwrap();
+        assert!((1..100).contains(&subframe));
+        let frame = Timecode::parse(timecode).unwrap().to_frames(rate);
+        let (num, den) = rate.rational();
+        let divisor = 100 * i64::from(num);
+        let dividend = (100 * frame + subframe) * sample_rate * i64::from(den);
+        let ceil = dividend.div_euclid(divisor) + i64::from(dividend.rem_euclid(divisor) != 0);
+        ceil + samples.parse::<i64>().unwrap()
+    };
+    assert_eq!(parse(&row[3]) - origin, start);
+    assert_eq!(parse(&row[4]) - origin, start + length);
+    assert_eq!(parse(&row[5]), length);
+    assert_eq!(parse(&row[7]), stamp + offset);
+    assert_ne!(parse(&row[7]), 58_001 + offset);
+
+    e.execute("clip.set_user_timestamp", &json!({"source": source, "timestamp": null})).unwrap();
+    let without_stamp = e.execute("file.export_session_text", &json!({"include_user_timestamps": true})).unwrap();
+    let row = edit_fields(without_stamp["text"].as_str().unwrap().lines().find(|line| line.contains("\tOff frame\t")).unwrap());
+    assert_eq!(row[7], "");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn import_audio_honours_new_tracks() {
     let dir = std::env::temp_dir().join(format!("sc-import-new-tracks-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

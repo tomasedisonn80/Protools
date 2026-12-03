@@ -7,6 +7,7 @@ use soundcraft_model::{Clip, ClipContent, ClipId, Track, TrackId};
 use soundcraft_time::TimeFormat;
 
 mod session_text;
+mod session_text_timecode;
 pub use session_text::session_text;
 pub(crate) use session_text::{SessionTextOptions, session_text_with};
 

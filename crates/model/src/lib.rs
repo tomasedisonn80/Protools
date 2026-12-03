@@ -73,6 +73,7 @@ impl AutomationWriteType {
 pub mod metronome;
 mod midi_input;
 pub mod recording;
+pub mod source_timestamp;
 mod timeline_axis;
 mod transport_step;
 mod waveform;

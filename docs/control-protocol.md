@@ -120,3 +120,15 @@ rules apply equally to both forms.
 The saved UI preferences and window configurations carry `docking_version`. Settings with no
 version, or an older one, hold the split-frame layouts of earlier releases: they load with the
 default Edit and Mix layouts and keep every other setting.
+
+## Track edit-list timestamps
+
+`file.export_session_text` accepts `timecode_subframes: true` for exact timecode in the track edit list, and `include_user_timestamps: true` to append a `USER TIMESTAMP` column. A blank user timestamp marks an unstamped clip. `clip.set_user_timestamp` takes the numeric audio source ID as `source` and an absolute timecode position in session-rate samples as `timestamp`. Pass `null` to clear. For a trimmed clip the report adds the clip’s source offset to this timestamp.
+
+To parse the tab-separated track rows, read `SAMPLE RATE` and `TIMECODE FORMAT` from the report header. With subframes enabled, split each position as `HH:MM:SS:FF.ss+N` (drop frame uses `;` before `FF`). Decode the signed SMPTE portion to its frame count, applying drop-frame numbering according to the reported rate. With frame rate expressed as the rational `rate_num/rate_den`, compute the sample position as:
+
+```text
+ceil((frame_count * 100 + ss) * sample_rate * rate_den / (100 * rate_num)) + N
+```
+
+The two digits `ss` count hundredths from the start of the decoded frame and `N` is the remaining whole samples. Subtract the reported `TIMECODE START SAMPLES` from the decoded `START TIME` and `END TIME` to get positions relative to session sample zero. `DURATION` has a zero origin. `USER TIMESTAMP` is absolute and uses signed decimal samples when subframes are disabled.

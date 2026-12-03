@@ -1631,7 +1631,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some(("clip.clear".into(), json!({"clips": clips, "sources": sources, "with_clips": true})));
                     }
                 }
-                Dialog::SourceProperties(properties) => keep = !properties.show(ui, enter),
+                Dialog::SourceProperties(properties) => keep = !properties.show(app, ui, enter),
                 Dialog::PathPrompt { cmd, path, key, .. } => {
                     action = native_import_path_form(app, ui, cmd, path, key, enter);
                 }
