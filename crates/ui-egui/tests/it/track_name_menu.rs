@@ -73,3 +73,20 @@ fn duplicate_menu_uses_the_independent_playlist_choices() {
     assert_eq!(clone.playlists.len(), 1);
     assert_eq!(clone.playlist().unwrap().name, source.playlist().unwrap().name);
 }
+
+#[test]
+fn track_context_menu_selects_only_siblings_of_the_clicked_track() {
+    let mut engine = Engine::default();
+    engine
+        .execute("track.new", &json!({"rows": [{"name": "Voice"}, {"name": "Double"}, {"name": "Other"}, {"kind": "folder", "name": "Takes"}]}))
+        .unwrap();
+    engine.execute("track.move_to_folder", &json!({"tracks": ["Voice", "Double"], "folder": "Takes"})).unwrap();
+    let ids = [engine.session().track_by_name("Voice").unwrap().id, engine.session().track_by_name("Double").unwrap().id];
+    engine.execute("edit.select", &json!({"track": "Other"})).unwrap();
+    let mut h = harness(engine);
+    let (_, row) = h.state().edit_layout.rows.iter().find(|(id, _)| *id == ids[0].0).copied().unwrap();
+    right_click(&mut h, pos2(row[0] + 60.0, row[1] + 10.0));
+    h.get_by_label("Select Sibling Tracks").click();
+    h.run_steps(3);
+    assert_eq!(h.state().engine.session().edit.selected_tracks, ids);
+}

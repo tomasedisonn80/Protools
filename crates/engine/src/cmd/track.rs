@@ -63,6 +63,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("track.move_to_folder", "Move to Folder", [], None, "{tracks?, folder}", has_selection, move_into_folder),
         cmd!("track.remove_from_folder", "Remove from Folder", [], None, "{tracks?}", has_selection, remove_from_folder),
         cmd!(
+            noundo "track.select_siblings",
+            "Select Sibling Tracks",
+            ["Track"],
+            None,
+            "{track?: id|name} — select all direct members of the track's parent folder; defaults to the first selected folder member",
+            |e| sibling_anchor(e).map(|_| ()).ok_or_else(|| "select a track inside a folder".into()),
+            select_siblings
+        ),
+        cmd!(
             "track.change_width",
             "Change Track Width",
             ["Track", "Change Track Width"],
@@ -673,6 +682,21 @@ fn folder_toggle(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"open": open}))
+}
+
+fn sibling_anchor(e: &Engine) -> Option<TrackId> {
+    let s = e.session();
+    s.edit.selected_tracks.iter().copied().find(|id| s.track(*id).is_some_and(|track| track.folder.is_some()))
+}
+
+fn select_siblings(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "track.select_siblings";
+    let id = track_param(e, CMD, p, "track")?.or_else(|| sibling_anchor(e)).ok_or_else(|| bad(CMD, "select a track inside a folder"))?;
+    let s = e.session();
+    let parent = s.track(id).and_then(|track| track.folder).filter(|parent| s.track(*parent).is_some_and(Track::is_folder));
+    let parent = parent.ok_or_else(|| bad(CMD, "the track has no parent folder"))?;
+    let siblings: Vec<_> = s.tracks.iter().filter(|track| track.folder == Some(parent)).map(|track| track.id).collect();
+    super::edit::select(e, &json!({"tracks": siblings, "exact": true}))
 }
 
 /// Keep a folder's members together immediately below it, preserving their relative order.
@@ -1327,6 +1351,28 @@ mod tests {
         e.session_mut().track_mut(controller).unwrap().mixer.mute = true;
         assert!(render(e.session(), original).iter().all(|sample| *sample == 0.0));
         assert_eq!(render(e.session(), clone), independent);
+    }
+
+    #[test]
+    fn selecting_siblings_uses_the_immediate_parent_even_with_active_edit_groups() {
+        let mut e = crate::demo::demo_engine();
+        for name in ["Band", "Drums", "Percussion"] {
+            e.execute("track.new", &json!({"kind": "folder", "name": name})).unwrap();
+        }
+        for (tracks, folder) in [(vec!["Drums", "Bass"], "Band"), (vec!["Kick", "Percussion"], "Drums"), (vec!["Snare"], "Percussion")] {
+            e.execute("track.move_to_folder", &json!({"tracks": tracks, "folder": folder})).unwrap();
+        }
+        e.execute("track.group", &json!({"tracks": ["Kick", "Bass"]})).unwrap();
+        let undo = e.undo_history().len();
+        let result = e.execute("track.select_siblings", &json!({"track": "Kick"})).unwrap();
+        let s = e.session();
+        let ids = [s.track_by_name("Kick").unwrap().id, s.track_by_name("Percussion").unwrap().id];
+        assert_eq!(s.edit.selected_tracks, ids);
+        assert_eq!(result["tracks"], json!(ids));
+        assert_eq!(e.undo_history().len(), undo);
+        assert_eq!(e.run("track.select_siblings").unwrap()["tracks"], json!(ids));
+        assert!(e.execute("track.select_siblings", &json!({"track": "Band"})).is_err());
+        assert_eq!(e.session().edit.selected_tracks, ids);
     }
 
     #[test]

@@ -281,10 +281,14 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
             }
         });
     }
-    if app.engine.session().track(id).is_some_and(|track| track.folder.is_some())
-        && ui.button(crate::localization::text("Remove from Folder")).clicked()
-    {
-        let _ = app.run("track.remove_from_folder", json!({"tracks": selection}));
+    if app.engine.session().track(id).is_some_and(|track| track.folder.is_some()) {
+        if ui.button(crate::localization::text("Select Sibling Tracks")).clicked() {
+            let _ = app.run("track.select_siblings", json!({"track": id}));
+            ui.close();
+        }
+        if ui.button(crate::localization::text("Remove from Folder")).clicked() {
+            let _ = app.run("track.remove_from_folder", json!({"tracks": selection}));
+        }
     }
     // Only the track clicked: the command has one target, and the selection stays as it is.
     if ui.button(crate::localization::text("Scroll Into View")).clicked() {
