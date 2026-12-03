@@ -321,24 +321,7 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
             }
         }
         if i == main {
-            let sel = if s.edit.link_timeline_edit {
-                s.edit.selection
-            } else if let Some(Gesture::TimelineRange { preview, .. }) = app.gesture {
-                preview
-            } else {
-                s.edit.timeline_selection
-            };
-            let (x0, x1) = (x_of(&s, tl, sel.start), x_of(&s, tl, sel.end));
-            if !s.edit.link_timeline_edit && !sel.is_empty() {
-                painter.rect_filled(Rect::from_min_max(pos2(x0, row.min.y), pos2(x1, row.max.y)), 0.0, marker.gamma_multiply(0.24));
-            }
-            // The start's left half reaches out to the left of the timeline when the start is at its
-            // edge (a new session: insertion at 0, scroll 0), so the clip widens by that much, over
-            // the empty strip next to the ruler row only (never into the track headers below). A start
-            // scrolled out of view keeps the plain clip, so its half does not show in that strip.
-            let reach = if x0 >= tl.min.x { ARROW_REACH } else { 0.0 };
-            let markers = ui.painter().with_clip_rect(row.with_min_x(row.min.x - reach));
-            markers.extend(selection_markers(x0, x1, row, marker, t.text_dark));
+            draw_ruler_selection(ui, &painter, &s, &place, app.gesture.as_ref(), marker);
         }
         if id == "min_secs" || id == "bars_beats" || id == "timecode" || id == "samples" || id == "feet_frames" {
             // Main timebase marker (blue tick like a selected ruler).
@@ -348,6 +331,28 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
         }
     }
     ui.painter().line_segment([pos2(area.min.x, area.max.y - 1.0), pos2(area.max.x, area.max.y - 1.0)], Stroke::new(1.0, t.border));
+}
+
+fn draw_ruler_selection(ui: &Ui, painter: &egui::Painter, s: &Session, place: &RulerRow, gesture: Option<&Gesture>, marker: Color32) {
+    let RulerRow { tl, row, .. } = *place;
+    let sel = if s.edit.link_timeline_edit {
+        s.edit.selection
+    } else if let Some(Gesture::TimelineRange { preview, .. }) = gesture {
+        *preview
+    } else {
+        s.edit.timeline_selection
+    };
+    let (x0, x1) = (x_of(s, tl, sel.start), x_of(s, tl, sel.end));
+    if !s.edit.link_timeline_edit && !sel.is_empty() {
+        painter.rect_filled(Rect::from_min_max(pos2(x0, row.min.y), pos2(x1, row.max.y)), 0.0, marker.gamma_multiply(0.24));
+    }
+    // The start's left half reaches out to the left of the timeline when the start is at its
+    // edge (a new session: insertion at 0, scroll 0), so the clip widens by that much, over
+    // the empty strip next to the ruler row only (never into the track headers below). A start
+    // scrolled out of view keeps the plain clip, so its half does not show in that strip.
+    let reach = if x0 >= tl.min.x { ARROW_REACH } else { 0.0 };
+    let markers = ui.painter().with_clip_rect(row.with_min_x(row.min.x - reach));
+    markers.extend(selection_markers(x0, x1, row, marker, Tokens::current().text_dark));
 }
 
 /// Ruler input handles panning, zoom, timeline range gestures and transport location.

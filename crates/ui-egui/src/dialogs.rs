@@ -1200,19 +1200,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     }
                 }
                 Dialog::PathPrompt { cmd, path, key, .. } => {
-                    let importing = cmd == "file.import_audio" && !cfg!(target_arch = "wasm32");
-                    if importing {
-                        crate::widgets::checkbox(ui, &mut app.dialogs.preserve_native_audio, crate::localization::text("Preserve original WAV or AIFF"));
-                        if app.dialogs.preserve_native_audio {
-                            ui.label(crate::localization::text("Use files at the session sample rate and keep them available until you save the session."));
-                        }
-                    }
-                    if let Some((cmd, mut params)) = path_prompt_form(app, ui, cmd, path, key, enter) {
-                        if importing && app.dialogs.preserve_native_audio {
-                            params["preserve_native"] = json!(true);
-                        }
-                        action = Some((cmd, params));
-                    }
+                    action = native_import_path_form(app, ui, cmd, path, key, enter);
                 }
                 Dialog::TrackPreset { track, path, include_members, recall } => {
                     action = track_preset_form(app, ui, *track, path, include_members, recall, enter);
@@ -1561,6 +1549,22 @@ fn session_depth_arg(depth: BitDepthSetting) -> &'static str {
         BitDepthSetting::Int24 => "24",
         BitDepthSetting::Float32 => "32f",
     }
+}
+
+fn native_import_path_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut String, key: &str, enter: bool) -> Option<(String, Value)> {
+    let importing = cmd == "file.import_audio" && !cfg!(target_arch = "wasm32");
+    if importing {
+        crate::widgets::checkbox(ui, &mut app.dialogs.preserve_native_audio, crate::localization::text("Preserve original WAV or AIFF"));
+        if app.dialogs.preserve_native_audio {
+            ui.label(crate::localization::text("Use files at the session sample rate and keep them available until you save the session."));
+        }
+    }
+    path_prompt_form(app, ui, cmd, path, key, enter).map(|(cmd, mut params)| {
+        if importing && app.dialogs.preserve_native_audio {
+            params["preserve_native"] = json!(true);
+        }
+        (cmd, params)
+    })
 }
 
 fn conductor_form(app: &SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<(String, Value)> {

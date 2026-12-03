@@ -1569,7 +1569,7 @@ fn scrub_then_shift_scrub_selects_the_exact_release_boundaries_in_both_direction
         assert_eq!(edit.selection, Range::point(a));
         assert_eq!(edit.selected_tracks, vec![track]);
 
-        h.input_mut().modifiers = egui::Modifiers::SHIFT;
+        h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
         h.hover_at(first);
         h.event(egui::Event::PointerButton { pos: first, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::SHIFT });
         h.hover_at(first.lerp(second, 0.5));
@@ -1580,7 +1580,7 @@ fn scrub_then_shift_scrub_selects_the_exact_release_boundaries_in_both_direction
         assert_eq!(h.state().engine.session().edit.selection, Range::point(a));
 
         // Releasing Shift before the pointer does not lose the starting boundary.
-        h.input_mut().modifiers = egui::Modifiers::NONE;
+        h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
         h.drop_at(second);
         h.step();
         let edit = &h.state().engine.session().edit;

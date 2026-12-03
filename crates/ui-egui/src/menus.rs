@@ -673,6 +673,38 @@ fn wants_dialog(id: &str) -> bool {
     DIALOG_COMMANDS.contains(&id) || id == "file.score_setup" || crate::dialogs::takes_path(id)
 }
 
+fn set_session_checkpoints(app: &mut SoundApp, p: &Value) -> Result<Value, String> {
+    let mut prefs = app.ui.historical_checkpoints;
+    if let Some(enabled) = p.get("enabled") {
+        let Some(enabled) = enabled.as_bool() else {
+            return Err("enabled must be true or false".into());
+        };
+        prefs.enabled = enabled;
+    }
+    if let Some(minutes) = p.get("minutes") {
+        let Some(minutes) = minutes
+            .as_u64()
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|value| (1..=crate::preferences::CheckpointPreferences::MAX_MINUTES).contains(value))
+        else {
+            return Err("minutes must be a whole number from 1 to 1440".into());
+        };
+        prefs.minutes = minutes;
+    }
+    if let Some(keep) = p.get("keep_backups") {
+        let max = soundcraft_engine::io::MAX_SESSION_BACKUP_LIMIT;
+        let Some(keep) = keep.as_u64().and_then(|v| usize::try_from(v).ok()).filter(|v| (1..=max).contains(v)) else {
+            return Err(format!("keep_backups must be a whole number from 1 to {max}"));
+        };
+        prefs.keep_backups = keep;
+    }
+    if prefs.enabled != app.ui.historical_checkpoints.enabled || prefs.minutes != app.ui.historical_checkpoints.minutes {
+        app.checkpoint_schedule = None;
+    }
+    app.ui.historical_checkpoints = prefs;
+    Ok(json!({"enabled": prefs.enabled, "minutes": prefs.minutes, "keep_backups": prefs.keep_backups}))
+}
+
 /// Handle UI-layer commands. Returns None when `id` is not a UI command.
 pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
     if id == "ui.save_session_template" {
@@ -970,37 +1002,8 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             }
             json!({"value": app.ui.auto_click_track})
         }
-        "ui.session_checkpoints" => {
-            let mut prefs = app.ui.historical_checkpoints;
-            if let Some(enabled) = p.get("enabled") {
-                let Some(enabled) = enabled.as_bool() else {
-                    return Some(Err("enabled must be true or false".into()));
-                };
-                prefs.enabled = enabled;
-            }
-            if let Some(minutes) = p.get("minutes") {
-                let Some(minutes) = minutes
-                    .as_u64()
-                    .and_then(|value| u32::try_from(value).ok())
-                    .filter(|value| (1..=crate::preferences::CheckpointPreferences::MAX_MINUTES).contains(value))
-                else {
-                    return Some(Err("minutes must be a whole number from 1 to 1440".into()));
-                };
-                prefs.minutes = minutes;
-            }
-            if let Some(keep) = p.get("keep_backups") {
-                let max = soundcraft_engine::io::MAX_SESSION_BACKUP_LIMIT;
-                let Some(keep) = keep.as_u64().and_then(|v| usize::try_from(v).ok()).filter(|v| (1..=max).contains(v)) else {
-                    return Some(Err(format!("keep_backups must be a whole number from 1 to {max}")));
-                };
-                prefs.keep_backups = keep;
-            }
-            if prefs.enabled != app.ui.historical_checkpoints.enabled || prefs.minutes != app.ui.historical_checkpoints.minutes {
-                app.checkpoint_schedule = None;
-            }
-            app.ui.historical_checkpoints = prefs;
-            json!({"enabled": prefs.enabled, "minutes": prefs.minutes, "keep_backups": prefs.keep_backups})
-        }
+        "ui.session_checkpoints" => return Some(set_session_checkpoints(app, p)),
+
         "ui.sends_default" => {
             // No `level` reads the value back; a `level` that is not a string is an error, so
             // `{"level": 0}` cannot look like it set 0 dB while changing nothing.
