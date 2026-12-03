@@ -9,6 +9,7 @@ use serde_json::json;
 use soundcraft_model::TransportStep;
 
 const HIDDEN_TRACK_NUMBERS_LABEL: &str = "Track Position Numbers Stay with Hidden Tracks";
+const EDIT_FOLLOWS_CLIP_LIST_LABEL: &str = "Edit Selection Follows Clip List Selection";
 const PREFERENCES_WINDOW_WIDTH: f32 = 900.0;
 const PREFERENCES_WINDOW_HEIGHT: f32 = 945.0;
 const PREFERENCES_BODY_HEIGHT: f32 = 800.0;
@@ -271,6 +272,7 @@ struct PreferencesDraft {
     clear_range_on_musical_editor_open: bool,
     keep_hidden_track_numbers: bool,
     english_automatic_names: bool,
+    edit_selection_follows_clip_list: bool,
     sends_default: SendsDefault,
     zoom_toggle: ZoomToggleSettings,
     edit_length_seconds: u32,
@@ -305,6 +307,7 @@ struct PreferencesDraft {
     clear_range_on_musical_editor_open_edited: bool,
     keep_hidden_track_numbers_edited: bool,
     english_automatic_names_edited: bool,
+    edit_selection_follows_clip_list_edited: bool,
     sends_default_edited: bool,
     last_zoom_scale_edited: bool,
     collapse_zoom_range_edited: bool,
@@ -350,6 +353,7 @@ impl PreferencesDraft {
             clear_range_on_musical_editor_open: app.ui.clear_range_on_musical_editor_open,
             keep_hidden_track_numbers: app.ui.keep_hidden_track_numbers,
             english_automatic_names: app.ui.english_automatic_names,
+            edit_selection_follows_clip_list: app.ui.edit_selection_follows_clip_list,
             sends_default: app.ui.sends_default,
             zoom_toggle: app.ui.zoom_toggle,
             edit_length_seconds: app.ui.edit_length_seconds,
@@ -384,6 +388,7 @@ impl PreferencesDraft {
             clear_range_on_musical_editor_open_edited: false,
             keep_hidden_track_numbers_edited: false,
             english_automatic_names_edited: false,
+            edit_selection_follows_clip_list_edited: false,
             sends_default_edited: false,
             last_zoom_scale_edited: false,
             collapse_zoom_range_edited: false,
@@ -462,6 +467,9 @@ impl PreferencesDraft {
         }
         if !self.keep_hidden_track_numbers_edited {
             self.keep_hidden_track_numbers = app.ui.keep_hidden_track_numbers;
+        }
+        if !self.edit_selection_follows_clip_list_edited {
+            self.edit_selection_follows_clip_list = app.ui.edit_selection_follows_clip_list;
         }
         if !self.sends_default_edited {
             self.sends_default = app.ui.sends_default;
@@ -545,6 +553,7 @@ impl PreferencesDraft {
         self.clear_range_on_musical_editor_open_edited |= self.clear_range_on_musical_editor_open != before.clear_range_on_musical_editor_open;
         self.english_automatic_names_edited |= self.english_automatic_names != before.english_automatic_names;
         self.keep_hidden_track_numbers_edited |= self.keep_hidden_track_numbers != before.keep_hidden_track_numbers;
+        self.edit_selection_follows_clip_list_edited |= self.edit_selection_follows_clip_list != before.edit_selection_follows_clip_list;
         self.sends_default_edited |= self.sends_default != before.sends_default;
         self.last_zoom_scale_edited |= self.zoom_toggle.last_scale != before.zoom_toggle.last_scale;
         self.collapse_zoom_range_edited |= self.zoom_toggle.collapse_range != before.zoom_toggle.collapse_range;
@@ -614,6 +623,7 @@ enum Control {
     AutoClickTrack,
     ClearRangeOnMusicalEditorOpen,
     HiddenTrackNumbers,
+    EditFollowsClipList,
     SendsDefault,
     ZoomHorizontal,
     CollapseZoomRange,
@@ -668,6 +678,7 @@ impl Control {
             Self::AutoClickTrack => "Create a click track in new sessions",
             Self::ClearRangeOnMusicalEditorOpen => "Remove Range Selection after Opening a MIDI or Score Editor",
             Self::HiddenTrackNumbers => HIDDEN_TRACK_NUMBERS_LABEL,
+            Self::EditFollowsClipList => EDIT_FOLLOWS_CLIP_LIST_LABEL,
             Self::SendsDefault => "Sends Default to",
             Self::ZoomHorizontal => "Horizontal Zoom",
             Self::CollapseZoomRange => "Remove Range Selection after Zooming In",
@@ -874,7 +885,7 @@ const EDITING: &[Section] = &[
         title: "Clips",
         controls: &[
             Control::Check("Clip List Selection Follows Edit Selection"),
-            Control::Check("Edit Selection Follows Clip List Selection"),
+            Control::EditFollowsClipList,
             Control::AutoNameSeparatedClips,
             Control::Check("Separate Clip Operates on All Related Takes"),
             Control::Check("Send Fully Overlapped Clips to a Playlist While Editing"),
@@ -1346,8 +1357,16 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 app.recent_changed = true;
             }
             let _ = app.run("ui.auto_click_track", json!({"value": draft.auto_click_track}));
-            if draft.keep_hidden_track_numbers != app.ui.keep_hidden_track_numbers {
-                let _ = app.run("ui.set", json!({"keep_hidden_track_numbers": draft.keep_hidden_track_numbers}));
+            if draft.keep_hidden_track_numbers != app.ui.keep_hidden_track_numbers
+                || draft.edit_selection_follows_clip_list != app.ui.edit_selection_follows_clip_list
+            {
+                let _ = app.run(
+                    "ui.set",
+                    json!({
+                        "keep_hidden_track_numbers": draft.keep_hidden_track_numbers,
+                        "edit_selection_follows_clip_list": draft.edit_selection_follows_clip_list,
+                    }),
+                );
             }
             let _ = app.run("ui.sends_default", json!({"level": draft.sends_default.id()}));
             let _ = app.run("ui.zoom_toggle_settings", json!(draft.zoom_toggle));
@@ -1730,6 +1749,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::HiddenTrackNumbers => {
             ui.checkbox(&mut draft.keep_hidden_track_numbers, label(HIDDEN_TRACK_NUMBERS_LABEL));
+        }
+        Control::EditFollowsClipList => {
+            ui.checkbox(&mut draft.edit_selection_follows_clip_list, label(EDIT_FOLLOWS_CLIP_LIST_LABEL));
         }
         Control::Check(text) => {
             let mut value = false;

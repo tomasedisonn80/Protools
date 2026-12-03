@@ -182,6 +182,8 @@ pub struct UiState {
     pub clear_range_on_musical_editor_open: bool,
     /// Keep the session position in Edit track numbers when earlier tracks are hidden.
     pub keep_hidden_track_numbers: bool,
+    /// Clip List clicks also select the matching clip in the timeline.
+    pub edit_selection_follows_clip_list: bool,
     /// The level a send made in the Mix window starts at (Preferences › Mixing).
     pub sends_default: preferences::SendsDefault,
     pub zoom_toggle: preferences::ZoomToggleSettings,
@@ -303,6 +305,7 @@ impl Default for UiState {
             auto_click_track: false,
             clear_range_on_musical_editor_open: false,
             keep_hidden_track_numbers: true,
+            edit_selection_follows_clip_list: true,
             sends_default: preferences::SendsDefault::default(),
             zoom_toggle: preferences::ZoomToggleSettings::default(),
             edit_length_seconds: 30,
@@ -508,6 +511,7 @@ pub struct SoundApp {
     pub palette: palette::PaletteState,
     pub(crate) color_palette: panels::windows::ColorPaletteState,
     pub preferences: preferences::PreferencesState,
+    clip_list_selection: Option<panels::ClipListSelection>,
     /// Bring the separate Mix window to the front on the next frame.
     pub(crate) focus_mix: bool,
     /// Scroll Into View: the track each window brings to its top (Edit) or left (Mix) when it

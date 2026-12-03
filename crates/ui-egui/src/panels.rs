@@ -15,6 +15,7 @@ mod tracks;
 mod transport;
 
 use about::{about, session_info};
+pub(crate) use clips::ClipListSelection;
 pub use clips::clip_list;
 pub(crate) use history::undo_history;
 pub(crate) use memory::memory_locations;

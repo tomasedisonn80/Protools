@@ -575,6 +575,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.undo_levels = app.ui.undo_levels.clamp(1, 64);
     st.undo_history_show_timestamps = app.ui.undo_history_show_timestamps;
     st.keep_hidden_track_numbers = app.ui.keep_hidden_track_numbers;
+    st.edit_selection_follows_clip_list = app.ui.edit_selection_follows_clip_list;
     st.sends_default = app.ui.sends_default;
     st.zoom_toggle = app.ui.zoom_toggle;
     st.edit_length_seconds = app.ui.edit_length_seconds;

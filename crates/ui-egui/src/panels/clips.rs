@@ -1,5 +1,41 @@
 use super::{Align2, ClipId, Rect, Sense, SoundApp, SourceId, Tokens, Ui, bold, json, panel_header, pos2, regular, rgb, vec2, with_pending_offset};
 
+/// A list selection made independently of the current timeline selection.
+#[derive(Debug)]
+pub(crate) struct ClipListSelection {
+    edit_range: soundcraft_time::Range,
+    edit_clips: Vec<ClipId>,
+    edit_sources: Vec<SourceId>,
+    clips: Vec<ClipId>,
+    source: Option<SourceId>,
+}
+
+impl ClipListSelection {
+    fn from_edit(edit: &soundcraft_model::EditState) -> Self {
+        Self {
+            edit_range: edit.selection,
+            edit_clips: edit.selected_clips.clone(),
+            edit_sources: edit.selected_sources.clone(),
+            clips: Vec::new(),
+            source: None,
+        }
+    }
+
+    fn reflects(&self, edit: &soundcraft_model::EditState) -> bool {
+        self.edit_range == edit.selection && self.edit_clips == edit.selected_clips && self.edit_sources == edit.selected_sources
+    }
+}
+
+fn selected_clips(app: &SoundApp) -> &[ClipId] {
+    let edit = &app.engine.session().edit;
+    app.clip_list_selection.as_ref().map_or(&edit.selected_clips, |list| &list.clips)
+}
+
+fn source_is_selected(app: &SoundApp, source: SourceId) -> bool {
+    let edit = &app.engine.session().edit;
+    app.clip_list_selection.as_ref().map_or_else(|| edit.selected_sources.contains(&source), |list| list.source == Some(source))
+}
+
 /// One row of the clip list: a whole file, or a clip on a track (positions in the session).
 #[derive(Clone, Copy)]
 enum ClipRow {
@@ -108,6 +144,10 @@ fn clip_list_menu(ui: &mut Ui, header: Rect) -> ClipListOptions {
 
 /// Clips panel with a filter and a revision-cached list of audio sources and clips.
 pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
+    // Timeline selections still update the list when the user next makes one.
+    if app.ui.edit_selection_follows_clip_list || app.clip_list_selection.as_ref().is_some_and(|list| !list.reflects(&app.engine.session().edit)) {
+        app.clip_list_selection = None;
+    }
     let t = Tokens::current();
     let header = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 22.0));
     panel_header(ui, "CLIPS");
@@ -140,13 +180,14 @@ pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
                 .unwrap_or_default()
                 .iter()
                 .filter_map(|row| match *row {
-                    ClipRow::Source(i) => s.sources.get(i).map(|src| {
-                        (src.id.0, format!("{} ({}ch)", src.name, src.channels), true, [150, 150, 150], s.edit.selected_sources.contains(&src.id))
-                    }),
+                    ClipRow::Source(i) => s
+                        .sources
+                        .get(i)
+                        .map(|src| (src.id.0, format!("{} ({}ch)", src.name, src.channels), true, [150, 150, 150], source_is_selected(app, src.id))),
                     ClipRow::Clip { track, clip } => {
                         let tr = s.tracks.get(track)?;
                         let c = tr.clips().get(clip)?;
-                        Some((c.id.0, c.name.clone(), false, c.color.unwrap_or(tr.color), s.edit.selected_clips.contains(&c.id)))
+                        Some((c.id.0, c.name.clone(), false, c.color.unwrap_or(tr.color), selected_clips(app).contains(&c.id)))
                     }
                 })
                 .collect()
@@ -212,7 +253,7 @@ pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
 }
 
 fn clip_name_items(app: &mut SoundApp, ui: &mut Ui, id: ClipId, selected: bool) {
-    let target_clips = |app: &SoundApp| if selected { app.engine.session().edit.selected_clips.clone() } else { vec![id] };
+    let target_clips = |app: &SoundApp| if selected { selected_clips(app).to_vec() } else { vec![id] };
     let audio = app.engine.session().find_clip(id).is_some_and(|(_, clip)| clip.is_audio());
     if audio && ui.button(crate::localization::text("Batch Rename…")).clicked() {
         let clips = target_clips(app);
@@ -227,17 +268,22 @@ fn clip_name_items(app: &mut SoundApp, ui: &mut Ui, id: ClipId, selected: bool) 
 }
 
 fn select_clip_list_row(app: &mut SoundApp, id: u64, whole: bool, additive: bool) {
-    if whole {
-        let _ = app.run("edit.select", json!({"sources": [id]}));
-    } else {
+    let mut clips = if additive && !whole { selected_clips(app).to_vec() } else { Vec::new() };
+    if !whole {
         let id = ClipId(id);
-        let mut clips = if additive { app.engine.session().edit.selected_clips.clone() } else { Vec::new() };
         if let Some(index) = clips.iter().position(|clip| *clip == id) {
             clips.remove(index);
         } else {
             clips.push(id);
         }
-        let _ = app.run("edit.select", json!({"clips": clips}));
+    }
+    if app.ui.edit_selection_follows_clip_list {
+        let params = if whole { json!({"sources": [id]}) } else { json!({"clips": clips}) };
+        let _ = app.run("edit.select", params);
+    } else {
+        let list = app.clip_list_selection.get_or_insert_with(|| ClipListSelection::from_edit(&app.engine.session().edit));
+        list.clips = clips;
+        list.source = whole.then_some(SourceId(id));
     }
 }
 
@@ -391,6 +437,60 @@ mod tests {
             assert!(h.query_by_role_and_label(Role::Button, "Clip Snare edit").is_none());
             assert_eq!(h.state().engine.revision, revision);
         }
+    }
+
+    #[test]
+    fn edit_selection_follows_clip_list_only_when_enabled_in_preferences() {
+        let mut engine = soundcraft_engine::Engine::default();
+        let s = engine.session_mut();
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Selection fixture"));
+        let first = Clip::audio(s.new_clip_id(), "First", SourceId(1), 0, 100, 50);
+        let second = Clip::audio(s.new_clip_id(), "Second", SourceId(1), 50, 250, 50);
+        let [first_id, second_id] = [first.id, second.id];
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.extend([first, second]);
+        engine.execute("edit.select", &json!({"track": track, "start": 400, "end": 500})).unwrap();
+        let original = engine.session().edit.clone();
+        let revision = engine.revision;
+        let mut app = SoundApp::new(engine, None, crate::Services::default());
+        app.ui.preferences_page = crate::preferences::PreferencesPage::Editing;
+        let mut h = Harness::builder().with_context_setup(install_clip_list_test_context).with_size(vec2(1280.0, 1000.0)).build_ui_state(
+            |ui, app| {
+                clip_list(app, ui);
+                crate::preferences::show(app, &ui.ctx().clone());
+            },
+            app,
+        );
+        let toggle_preference = |h: &mut Harness<'_, SoundApp>| {
+            h.state_mut().ui.show_preferences = true;
+            h.run_steps(4);
+            h.get_by_label("Edit Selection Follows Clip List Selection").click();
+            h.run_steps(2);
+            h.get_by_label("OK").click();
+            h.run_steps(4);
+        };
+
+        toggle_preference(&mut h);
+        assert!(!h.state().ui.edit_selection_follows_clip_list);
+        h.get_by_label("Clip First").click();
+        h.run_steps(3);
+        assert_eq!(h.get_by_label("Clip First").accesskit_node().toggled(), Some(Toggled::True));
+        assert_eq!(h.state().engine.session().edit, original);
+        assert_eq!(h.state().engine.revision, revision);
+
+        h.state_mut().run("edit.select", json!({"clips": [second_id]})).unwrap();
+        h.run_steps(3);
+        assert_eq!(h.get_by_label("Clip Second").accesskit_node().toggled(), Some(Toggled::True));
+        assert_eq!(h.get_by_label("Clip First").accesskit_node().toggled(), Some(Toggled::False));
+
+        toggle_preference(&mut h);
+        assert!(h.state().ui.edit_selection_follows_clip_list);
+        h.get_by_label("Clip First").click();
+        h.run_steps(3);
+        let edit = &h.state().engine.session().edit;
+        assert_eq!(edit.selected_clips, [first_id]);
+        assert_eq!(edit.selected_tracks, [track]);
+        assert_eq!(edit.selection, soundcraft_time::Range::new(100, 150));
+        assert_eq!(h.get_by_label("Clip First").accesskit_node().toggled(), Some(Toggled::True));
     }
 
     #[test]

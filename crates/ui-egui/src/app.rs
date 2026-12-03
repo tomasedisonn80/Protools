@@ -78,6 +78,7 @@ impl SoundApp {
             palette: palette::PaletteState::default(),
             color_palette: panels::windows::ColorPaletteState::default(),
             preferences: preferences::PreferencesState::default(),
+            clip_list_selection: None,
             focus_mix: false,
             edit_scroll_into_view: None,
             mix_scroll_into_view: None,
