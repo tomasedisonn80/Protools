@@ -2380,3 +2380,64 @@ fn automation_write_to_end_extends_only_the_terminal_lane_once_and_preserves_lat
     assert_eq!(lane.value_at(second_stop, 0.0), -3.0);
     assert_eq!(lane.value_at(endpoint, 0.0), extended.value_at(endpoint, 0.0));
 }
+
+#[test]
+fn automation_write_back_to_punch_holds_the_current_value_from_first_write_to_invocation() {
+    use soundcraft_model::{AutoParam, AutomationMode, ChannelFormat, Session, TrackKind};
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Latch"));
+    let tr = s.track_mut(track).unwrap();
+    tr.mixer.automation_mode = AutomationMode::Latch;
+    tr.lane_mut(&AutoParam::Pan(0)).set_point(6_000, 0.25);
+    let pan = tr.lane(&AutoParam::Pan(0)).unwrap().clone();
+    let volume = tr.lane_mut(&AutoParam::Volume);
+    for (at, value) in [(500, -22.0), (1500, -20.0), (12_000, -18.0), (20_000, -24.0)] {
+        volume.set_point(at, value);
+    }
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+    let lane = |app: &SoundApp| app.engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap().clone();
+    let move_fader = |app: &mut SoundApp, db| {
+        app.engine.execute_merged("mix.volume", &json!({"track": track.0, "db": db}), "fader").unwrap();
+    };
+    let command = "automation.write_back_to_punch";
+    app.run("transport.play", json!({"from": 1000})).unwrap();
+    app.handle_transport(0.05);
+    app.write_automation();
+    assert!(app.run(command, json!({})).is_err());
+    assert!(!app.engine.can_undo());
+
+    app.pointer_down = true;
+    app.gesture = Some(super::Gesture::Fader { track, start_db: 0.0 });
+    move_fader(&mut app, -11.0);
+    app.handle_transport(0.03);
+    app.write_automation();
+    let punch = app.engine.transport.position;
+    app.pointer_down = false;
+    app.gesture = None;
+    move_fader(&mut app, -8.0);
+    app.handle_transport(0.04);
+    app.write_automation();
+    let later = app.engine.transport.position;
+    // Invoke between write ticks. The command should read the current fader, not the last sample.
+    move_fader(&mut app, -3.0);
+    app.handle_transport(0.01);
+    let invoked = app.engine.transport.position;
+    assert!(invoked > later && later > punch);
+    let before = lane(&app);
+    assert_eq!(app.run(command, json!({})).unwrap()["lanes"], 1);
+    let after = lane(&app);
+    for at in [punch, punch + 1, later, invoked] {
+        assert_eq!(after.value_at(at, 0.0), -3.0);
+    }
+    assert_eq!(after.value_at(punch - 1, 0.0), before.value_at(punch - 1, 0.0));
+    assert_eq!(&after.points[..2], &before.points[..2]);
+    assert_eq!(after.value_at(invoked + 1, 0.0), before.value_at(invoked + 1, 0.0));
+    assert!(after.points.contains(before.points.last().unwrap()));
+    assert_eq!(app.engine.session().track(track).unwrap().lane(&AutoParam::Pan(0)), Some(&pan));
+
+    move_fader(&mut app, -9.0);
+    app.handle_transport(0.04);
+    app.write_automation();
+    assert_eq!(lane(&app).value_at(invoked, 0.0), -3.0);
+    assert_eq!(app.engine.undo_history().len(), 1);
+}
