@@ -251,6 +251,15 @@ pub fn specs() -> Vec<CommandSpec> {
                 }))
             }
         ),
+        cmd!(
+            "file.score_final_bar",
+            "Show Final Double Bar",
+            [],
+            None,
+            "{show?: bool} — end the Score Editor at the last occupied measure",
+            always,
+            score_final_bar
+        ),
         cmd!("file.score_overlap", "Engrave Note Overlaps", [], None, "{track, mode?: tie|truncate}", always, |e, p| {
             let id = "file.score_overlap";
             let track = track_param(e, id, p, "track")?
@@ -571,6 +580,14 @@ pub fn bounce_job(e: &Engine, p: &Value) -> Result<crate::io::Bounce> {
 }
 
 /// Write the score of the chosen MIDI tracks as MusicXML (or SVG when `svg`).
+fn score_final_bar(e: &mut crate::Engine, p: &Value) -> Result<Value> {
+    let flag = crate::score::EDITOR_FINAL_BAR;
+    if let Some(show) = p.get("show").and_then(Value::as_bool) {
+        e.session_mut().edit.set_flag(flag, show);
+    }
+    Ok(json!({"show": e.session().edit.flag(flag)}))
+}
+
 fn write_score(e: &mut Engine, p: &Value, id: &str, svg: bool) -> Result<Value> {
     let tracks = if p.get("tracks").is_some() || p.get("track").is_some() { tracks_param(e, id, p)? } else { Vec::new() };
     let parts = crate::score::layout(e.session(), &tracks);

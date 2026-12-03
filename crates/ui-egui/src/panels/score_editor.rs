@@ -8,7 +8,7 @@ use crate::SoundApp;
 use crate::midi_editor::{NoteRef, note_refs_from_parts, selected_parts};
 use crate::theme::{bold, regular};
 use egui::{Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
-use soundcraft_engine::score::{OverlapNotation, ScoreEditorCredits, ScoreSetup, StaffTie, staff_ties, truncate_overlaps};
+use soundcraft_engine::score::{EDITOR_FINAL_BAR, OverlapNotation, ScoreEditorCredits, ScoreSetup, StaffTie, staff_ties, truncate_overlaps};
 use soundcraft_midi::Note;
 use soundcraft_model::{BeatUnit, Clip, ClipContent, ClipId, Session, SessionPosition, Tool, Track, TrackId};
 use soundcraft_time::{GridValue, NoteValue, Samples, TICKS_PER_QUARTER, TempoMap};
@@ -659,6 +659,29 @@ fn score_span(s: &Session, parts: &[ScorePart<'_>], base: i64, length: i64) -> (
     (from, to.saturating_sub(from).max(1))
 }
 
+fn last_written_measure_end(s: &Session, parts: &[ScorePart<'_>], hidden: &BTreeSet<TrackId>) -> Option<i64> {
+    let last = parts
+        .iter()
+        .filter(|part| !hidden.contains(&part.track.id))
+        .filter_map(|part| {
+            let clip = part.clip?;
+            let ClipContent::Midi { sequence } = &clip.content else { return None };
+            let start = s.tempo.samples_to_ticks(clip.start, s.sample_rate);
+            let length = s.tempo.samples_to_ticks(clip.end(), s.sample_rate).saturating_sub(start);
+            let mode = OverlapNotation::for_track(s, part.track.id);
+            let ends = sequence.notes.iter().filter(|note| (0..length).contains(&note.start) && note.length > 0);
+            let last = match mode {
+                OverlapNotation::Tie => ends.map(|note| note.end()).max(),
+                // Earlier notes stop at a later onset and cannot extend past the final chord.
+                OverlapNotation::Truncate => ends.map(|note| (note.start, note.end())).max().map(|(_, end)| end),
+            }?;
+            Some(start.saturating_add(last.min(length)))
+        })
+        .max()?;
+    let bar = s.tempo.bar_beat_at_tick(last.saturating_sub(1)).bar;
+    Some(s.tempo.bar_start_tick(bar.saturating_add(1)))
+}
+
 fn score_part_visibility(ui: &mut egui::Ui, parts: &[ScorePart<'_>], document: u64) -> BTreeSet<TrackId> {
     if parts.len() < 2 {
         return BTreeSet::new();
@@ -701,14 +724,16 @@ impl StaffGeometry {
     }
 }
 
-fn paint_staff(p: &egui::Painter, staff: &StaffGeometry, measures: &[ScoreMeasure], bar_offset: i64) {
+fn paint_staff(p: &egui::Painter, staff: &StaffGeometry, measures: &[ScoreMeasure], bar_offset: i64, final_bar: bool) {
     let r = staff.rect;
     p.rect_filled(r, 4.0, Color32::from_rgb(246, 243, 236));
     let ink = Color32::from_rgb(20, 20, 24);
+    let final_x = measures.last().filter(|_| final_bar).map(|measure| staff.x(measure.end) - 8.0);
+    let right = final_x.unwrap_or(r.max.x - 10.0);
     // Treble staff: E4..F5. Bass staff: G2..A3.
     for step in [2, 4, 6, 8, 10, -2, -4, -6, -8, -10] {
         let y = staff.y(step);
-        p.line_segment([pos2(r.min.x + 10.0, y), pos2(r.max.x - 10.0, y)], Stroke::new(1.0, ink));
+        p.line_segment([pos2(r.min.x + 10.0, y), pos2(right, y)], Stroke::new(1.0, ink));
     }
     p.text(pos2(r.min.x + 22.0, staff.y(6)), Align2::CENTER_CENTER, "𝄞", regular(36.0), ink);
     let f = pos2(r.min.x + 18.0, staff.y(-4));
@@ -732,7 +757,12 @@ fn paint_staff(p: &egui::Painter, staff: &StaffGeometry, measures: &[ScoreMeasur
     }
     if let Some(last) = measures.last() {
         let x = staff.x(last.end) - 8.0;
-        p.line_segment([pos2(x, staff.y(10)), pos2(x, staff.y(-10))], Stroke::new(1.0, ink));
+        if final_bar {
+            p.line_segment([pos2(x - 5.0, staff.y(10)), pos2(x - 5.0, staff.y(-10))], Stroke::new(1.0, ink));
+            p.line_segment([pos2(x, staff.y(10)), pos2(x, staff.y(-10))], Stroke::new(3.0, ink));
+        } else {
+            p.line_segment([pos2(x, staff.y(10)), pos2(x, staff.y(-10))], Stroke::new(1.0, ink));
+        }
     }
 }
 
@@ -754,6 +784,7 @@ struct SharedScore<'a> {
     base: i64,
     width: f32,
     measures: &'a [ScoreMeasure],
+    final_bar: bool,
     keys: &'a [(Samples, KeySpelling)],
 }
 
@@ -1017,7 +1048,7 @@ fn paint_secondary_score(
     let geometry = StaffGeometry { rect };
     targets.bounds = targets.bounds.union(rect);
     let painter = ui.painter_at(rect);
-    paint_staff(&painter, &geometry, score.measures, s.bar_number_offset());
+    paint_staff(&painter, &geometry, score.measures, s.bar_number_offset(), score.final_bar);
     let Some(clip) = part.clip else {
         paint_rests(&painter, &geometry, score_rests(&[], score.measures));
         return;
@@ -1062,6 +1093,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let edit = &app.engine.session().edit;
     let default_height = if edit.selected_tracks.len() > 1 || edit.selected_clips.len() > 1 { 650.0 } else { 340.0 };
     let mut overlap_change = None;
+    let mut final_bar_change = None;
     let mut note_change = None;
     let mut note_insert = None;
     let mut delete_notes = Vec::new();
@@ -1122,9 +1154,17 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 overlap_change = Some((tid, selected));
             }
             let notes = engraved_notes(&sequence.notes, len_ticks, selected);
-            let (span_start, span_length) = score_span(s, &parts, base, len_ticks);
+            let mut show_final_bar = s.edit.flag(EDITOR_FINAL_BAR);
+            if ui.checkbox(&mut show_final_bar, text("Show final double bar")).changed() {
+                final_bar_change = Some(show_final_bar);
+            }
+            let (span_start, full_length) = score_span(s, &parts, base, len_ticks);
+            let final_end =
+                if show_final_bar { last_written_measure_end(s, &parts, &hidden).map(|end| end.saturating_sub(span_start)) } else { None };
+            let span_length = final_end.unwrap_or(full_length);
             let offset = base.saturating_sub(span_start);
             let measures = score_measures(&s.tempo, span_start, span_length);
+            let final_bar = measures.last().is_some_and(|measure| Some(measure.end) == final_end);
             let keys = score_keys(&s.key_signatures);
             let pencil = if clip.edit_locked || selection.enabled {
                 false
@@ -1134,7 +1174,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 pencil
             };
             let width = (span_length as f32 * PX_PER_TICK + 120.0).max(ui.available_width());
-            let shared = SharedScore { session: s, document, revision, base: span_start, width, measures: &measures, keys: &keys };
+            let shared = SharedScore { session: s, document, revision, base: span_start, width, measures: &measures, final_bar, keys: &keys };
             let scroll = if multi { egui::ScrollArea::both().max_height(520.0) } else { egui::ScrollArea::horizontal() };
             let (keyboard_delete, pitch_delta) = scroll
                 .show(ui, |ui| {
@@ -1158,7 +1198,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         let left = geometry.x(offset);
                         let c4_y = geometry.y(0);
                         let y_of = |step| geometry.y(step);
-                        paint_staff(&p, &geometry, &measures, s.bar_number_offset());
+                        paint_staff(&p, &geometry, &measures, s.bar_number_offset(), final_bar);
                         paint_rests(&p, &geometry, score_rests_at(&notes, &measures, offset, len_ticks));
                         let ties = score_clip_ties(ui, cid, &notes, len_ticks, offset, &shared, selected);
                         paint_staff_ties(&p, &geometry, &shared, offset, &ties);
@@ -1226,6 +1266,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         if pencil
                             && let Some(point) = staff.interact_pointer_pos().or(staff.hover_pos())
                             && r.contains(point)
+                            && (!final_bar || point.x < geometry.x(span_length) - 8.0)
                             && let Some(note) = pencil_note(point - pos2(left, c4_y), base, len_ticks, s, &keys, entry)
                             && !sequence.notes.iter().any(|n| n.start == note.start && n.pitch == note.pitch)
                         {
@@ -1280,6 +1321,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 data.insert_temp(id, selection);
             }
         });
+    }
+    if let Some(show) = final_bar_change {
+        let _ = app.run("file.score_final_bar", serde_json::json!({"show": show}));
     }
     if let Some(tool) = tool_change {
         let _ = app.run("edit.tool", serde_json::json!({"tool": tool.id()}));
@@ -1547,6 +1591,73 @@ mod tests {
         harness.run_steps(2);
         assert!(shape_span(&harness).is_empty());
         assert_eq!(harness.state_mut().run("midi.notes", json!({"clip": cid.0})).unwrap(), before);
+    }
+
+    #[test]
+    fn final_double_bar_ends_both_staves_at_the_last_occupied_measure() {
+        use egui::{Rect, Shape, vec2};
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_engine::Engine;
+        use soundcraft_model::{ChannelFormat, Clip, Session, TrackKind};
+
+        let mut s = Session::default();
+        for (name, start) in [("Lead", 960), ("Counterline", 7200)] {
+            let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some(name));
+            let id = s.new_clip_id();
+            let sequence = soundcraft_midi::Sequence { notes: vec![glyph_note(start, 480, 64)], ..Default::default() };
+            s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "Four measures", 0, 384_000, sequence));
+            s.edit.selected_tracks.push(track);
+            if name == "Lead" {
+                s.edit.selected_clips.push(id);
+            }
+        }
+        let mut app = crate::SoundApp::new(Engine::new(s), None, crate::Services::default());
+        app.ui.show_score = true;
+        let mut h = Harness::builder()
+            .with_context_setup(setup_score_test)
+            .with_size(vec2(1280.0, 1000.0))
+            .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
+        h.run_steps(3);
+
+        let bars = |h: &Harness<'_, crate::SoundApp>, staff: Rect, ticks: i64| {
+            let x = staff.left() + 70.0 + ticks as f32 * super::PX_PER_TICK - 8.0;
+            h.output()
+                .shapes
+                .iter()
+                .filter_map(|draw| match &draw.shape {
+                    Shape::LineSegment { points, stroke }
+                        if staff.contains(points[0]) && (points[0].x - points[1].x).abs() < 0.1 && (points[0].x - x).abs() < 0.1 =>
+                    {
+                        Some(stroke.width)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let assert_bars = |h: &Harness<'_, crate::SoundApp>, final_bar| {
+            for label in ["Score staff for Lead", "Score staff for Counterline"] {
+                let staff = h.get_by_label(label).rect();
+                if final_bar {
+                    assert_eq!(bars(h, staff, 7680), [3.0]);
+                    let preceding_ticks = 7680 - (5.0 / super::PX_PER_TICK).round() as i64;
+                    assert_eq!(bars(h, staff, preceding_ticks), [1.0]);
+                    assert!(bars(h, staff, 11520).is_empty());
+                } else {
+                    assert_eq!(bars(h, staff, 7680), [1.0]);
+                    assert_eq!(bars(h, staff, 11520), [1.0]);
+                }
+            }
+        };
+
+        assert_bars(&h, false);
+        h.get_by_label("Show final double bar").click();
+        h.run_steps(2);
+        assert_bars(&h, true);
+        assert!(h.state().engine.session().edit.flag(super::EDITOR_FINAL_BAR));
+        h.get_by_label("Show final double bar").click();
+        h.run_steps(2);
+        assert_bars(&h, false);
+        assert!(!h.state().engine.session().edit.flag(super::EDITOR_FINAL_BAR));
     }
 
     struct ScoreSelectionFixture {

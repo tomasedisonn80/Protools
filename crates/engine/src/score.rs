@@ -79,6 +79,9 @@ impl ScoreEditorCredits {
     }
 }
 
+/// Session setting for ending the Score Editor at the last written measure.
+pub const EDITOR_FINAL_BAR: &str = "score.editor_final_bar";
+
 /// How an individual part engraves notes that extend beyond the next distinct onset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OverlapNotation {
