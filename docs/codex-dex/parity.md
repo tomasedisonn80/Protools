@@ -2,7 +2,7 @@
 
 The baseline is the fork's `main` at `a67a0632809021f7745cd20ddfb0ef1389759717`. The comparison covers Pro Tools Ultimate through the 2026.11 release family listed by Avid. Earlier behavior is cited from the 2026.4 guide, the edition used for the fork's existing 2026.4.1 target. Entries from the 2026.11 feature release use the corresponding release guide. Page numbers are printed page numbers. [Avid documentation index][index] · [2026.4 reference][guide] · [2026.11 reference][guide-new] · [Existing target assessment](../target-app-parity.md)
 
-The requested inventory target is **1,000 distinct gaps**. Each numbered row describes a separate user outcome, identifies where the baseline falls short, and states a check for closing the gap. All rows below are open. A menu entry can cover a workflow partially, so menu counts alone cannot establish parity. Dependency and verification limits are recorded next to the relevant outcome.
+The requested inventory target is **1,000 distinct gaps**. Each numbered row describes a separate user outcome, identifies where the baseline falls short, and states a check for closing the gap. The [verification log](verification.md) records the current state of the implemented rows. A menu entry can cover a workflow partially, so menu counts alone cannot establish parity. Dependency and verification limits are recorded next to the relevant outcome.
 
 Development uses original SoundCraft controls, artwork and fixtures. Public documentation establishes user behavior, and public specifications govern format and protocol implementations. Work that depends on licensed services, hardware or platform-specific functionality stays open until those prerequisites and acceptance checks are met. [Clean-room standard][clean-room]
 

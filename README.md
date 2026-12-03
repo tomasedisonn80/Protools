@@ -272,10 +272,15 @@ and layering checks and the WebAssembly build.
 ## Codex-Dex development branch
 
 Codex-Dex tracks SoundCraft workflow parity against Avid's public documentation through Pro Tools 2026.11.
-The [parity inventory](docs/codex-dex/parity.md) records open gaps, baseline evidence and
-acceptance checks. This branch starts from SoundCraft's pre-alpha baseline. Its native Linux
-build and smoke checks come first, followed by Intel macOS, Apple Silicon and 32-bit Windows
-builds for an integrated commit that passes the Linux checks.
+The [1,000-workflow inventory](docs/codex-dex/parity.md) records each gap, baseline evidence and
+acceptance check. The first Linux snapshot has regression evidence for **97 workflows**, including
+tempo editing, MIDI note workflows, track presets, multichannel recording and live automation.
+**903 inventory entries remain open.** [Linux verification](docs/codex-dex/verification.md)
+
+The native Linux desktop and CLI passed a smoke test that opened and edited a generated session,
+reopened its 11 tracks and rendered a 48 kHz WAV. The branch's packaging workflow builds Intel macOS,
+Apple Silicon and 32-bit Windows packages. The download links will appear here once the packages
+are available and verified.
 
 ## Status and roadmap
 
