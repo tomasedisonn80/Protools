@@ -1,23 +1,29 @@
 //! Zoom Toggle: zoom in on the edit selection, then back out to the view before. Cancel Zoom Toggle turns it off
 //! and keeps the current view.
 use super::{CommandSpec, always, bool_or, f64_or};
-use soundcraft_model::{TimelineAxis, TrackHeight, ZoomToggle};
+use soundcraft_model::{Session, TimelineAxis, TrackHeight, TrackId, TrackKind, ZoomToggle};
 use soundcraft_time::{MAX_POSITION, Range};
 
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 
+// Historical ZoomToggle snapshots store only heights and horizontal zoom. Keep the original
+// view strings in saved edit flags so older project files still use that snapshot format.
+const ORIGINAL_VIEW: &str = "view.zoom_toggle.original_track_view.";
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(noundo "view.zoom_toggle", "Zoom Toggle", [], None, "{width_px?: 1200, height_px?: 600, last_scale?: false, collapse_range?: false}", always, toggle),
+        cmd!(noundo "view.zoom_toggle", "Zoom Toggle", [], None, "{width_px?: 1200, height_px?: 600, last_scale?: false, collapse_range?: false, waveforms_and_notes?: false}", always, toggle),
         cmd!(noundo "view.zoom_toggle_cancel", "Cancel Zoom Toggle", [], Some("Alt+Shift+E"), "{}", always, cancel),
     ]
 }
 
-/// Forget the view Zoom Toggle would go back to, leaving the zoom, scroll and track heights as they are.
+/// Forget the view Zoom Toggle would go back to, keeping the current view.
 fn cancel(e: &mut Engine, _: &Value) -> Result<Value> {
     remember_scale(e);
-    let was_on = e.session_mut().edit.zoom_toggle.take().is_some();
+    let s = e.session_mut();
+    let was_on = s.edit.zoom_toggle.take().is_some();
+    s.edit.flags.retain(|flag| !flag.starts_with(ORIGINAL_VIEW));
     Ok(json!({"on": false, "canceled": was_on}))
 }
 
@@ -25,6 +31,43 @@ fn remember_scale(e: &mut Engine) {
     let edit = &e.session().edit;
     if edit.zoom_toggle.is_some() && edit.zoom.samples_per_px.is_finite() {
         e.last_zoom_toggle_scale = Some(edit.zoom.samples_per_px);
+    }
+}
+
+fn switch_track_views(s: &mut Session) {
+    let targets = s
+        .tracks
+        .iter()
+        .filter(|t| s.edit.selected_tracks.contains(&t.id) && s.track_shown(t))
+        .filter_map(|t| match t.kind {
+            TrackKind::Audio => Some((t.id, "waveform")),
+            TrackKind::Midi | TrackKind::Instrument => Some((t.id, "notes")),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    for (id, view) in targets {
+        if let Some(track) = s.track_mut(id) {
+            let original = std::mem::replace(&mut track.view, view.to_owned());
+            s.edit.flags.insert(format!("{ORIGINAL_VIEW}{}.{original}", id.0));
+        }
+    }
+}
+
+fn restore_track_views(s: &mut Session) {
+    let mut original = Vec::new();
+    s.edit.flags.retain(|flag| {
+        let Some(value) = flag.strip_prefix(ORIGINAL_VIEW) else { return true };
+        if let Some((id, view)) = value.split_once('.')
+            && let Ok(id) = id.parse::<u64>()
+        {
+            original.push((TrackId(id), view.to_owned()));
+        }
+        false
+    });
+    for (id, view) in original {
+        if let Some(track) = s.track_mut(id) {
+            track.view = view;
+        }
     }
 }
 
@@ -38,7 +81,12 @@ fn toggle(e: &mut Engine, p: &Value) -> Result<Value> {
         for t in &mut s.tracks {
             t.height = back.heights.iter().find(|(id, _)| *id == t.id).map_or(t.height, |(_, h)| *h);
         }
+        restore_track_views(s);
         return Ok(json!({"on": false}));
+    }
+    s.edit.flags.retain(|flag| !flag.starts_with(ORIGINAL_VIEW));
+    if bool_or(p, "waveforms_and_notes", false) {
+        switch_track_views(s);
     }
     let heights: Vec<_> = s.tracks.iter().filter(|t| !t.hidden && s.edit.selected_tracks.contains(&t.id)).map(|t| (t.id, t.height)).collect();
     // Rows sit 1 point apart.
@@ -74,7 +122,7 @@ fn toggle(e: &mut Engine, p: &Value) -> Result<Value> {
 mod tests {
     use super::TrackHeight::{Fit, Large, Medium};
     use super::*;
-    use soundcraft_model::TrackId;
+    use soundcraft_model::ChannelFormat;
     use soundcraft_time::Samples;
 
     fn engine(select: Value) -> Engine {
@@ -138,6 +186,60 @@ mod tests {
         assert_eq!((view(&e).0, view(&e).1), (previous_scale, 96_000));
         e.execute("view.zoom_toggle", &json!({})).unwrap();
         assert_eq!(view(&e).0, 500.0);
+    }
+
+    #[test]
+    fn zoom_toggle_restores_only_the_changed_track_views_after_reopening() {
+        let mut s = Session::default();
+        let audio = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Audio"));
+        let midi = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("MIDI"));
+        let untouched = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Unselected"));
+        let aux = s.add_track(TrackKind::Aux, ChannelFormat::Mono, Some("Aux"));
+        let hidden = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Hidden"));
+        s.track_mut(hidden).unwrap().hidden = true;
+        let original = [(audio, "plugin:a:output.gain"), (midi, "regions"), (untouched, "blocks"), (aux, "pan"), (hidden, "volume")];
+        for (id, view) in original {
+            s.track_mut(id).unwrap().view = view.to_owned();
+        }
+        let expected = [(audio, "waveform"), (midi, "notes"), (untouched, "blocks"), (aux, "pan"), (hidden, "volume")];
+        let assert_views = |e: &Engine, views: [(TrackId, &str); 5]| {
+            for (track, view) in views {
+                assert_eq!(e.session().track(track).unwrap().view, view);
+            }
+        };
+        let mut e = Engine::new(s);
+        e.execute("edit.select", &json!({"tracks": [audio, midi, aux, hidden], "start": 48_000, "end": 96_000})).unwrap();
+
+        e.execute("view.zoom_toggle", &json!({})).unwrap();
+        assert_views(&e, original);
+        e.execute("view.zoom_toggle", &json!({})).unwrap();
+        e.execute("view.zoom_toggle", &json!({"waveforms_and_notes": true})).unwrap();
+        assert_views(&e, expected);
+
+        // A different selection when reopening must not change which views get restored.
+        e.execute("edit.select", &json!({"tracks": [untouched]})).unwrap();
+        let (bytes, _) = crate::io::session_bundle(e.session()).unwrap();
+        let mut reopened = Engine::default();
+        crate::io::open_session_bytes(&mut reopened, "Zoom Toggle.scraftz", &bytes).unwrap();
+        assert_views(&reopened, expected);
+        assert_eq!(reopened.execute("view.zoom_toggle", &json!({})).unwrap(), json!({"on": false}));
+        assert_views(&reopened, original);
+        assert!(!reopened.session().edit.flags.iter().any(|flag| flag.starts_with(ORIGINAL_VIEW)));
+        assert_eq!(reopened.session().edit.selected_tracks, [untouched]);
+    }
+
+    #[test]
+    fn cancel_zoom_toggle_keeps_the_changed_data_view_as_its_new_baseline() {
+        let mut e = engine(json!({"tracks": ["Audio 1"], "start": 48_000, "end": 96_000}));
+        let audio = e.session().tracks[0].id;
+        e.execute("track.view", &json!({"track": audio, "view": "volume"})).unwrap();
+        e.execute("view.zoom_toggle", &json!({"waveforms_and_notes": true})).unwrap();
+        e.execute("view.zoom_toggle_cancel", &json!({})).unwrap();
+        assert_eq!(e.session().track(audio).unwrap().view, "waveform");
+        assert!(!e.session().edit.flags.iter().any(|flag| flag.starts_with(ORIGINAL_VIEW)));
+        e.execute("view.zoom_toggle", &json!({})).unwrap();
+        e.execute("view.zoom_toggle", &json!({})).unwrap();
+        assert_eq!(e.session().track(audio).unwrap().view, "waveform");
     }
 
     #[test]

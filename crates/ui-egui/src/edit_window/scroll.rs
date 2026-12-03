@@ -99,6 +99,7 @@ pub fn zoom_toggle(app: &mut SoundApp) {
             "height_px": y1 - y0,
             "last_scale": settings.last_scale,
             "collapse_range": settings.collapse_range,
+            "waveforms_and_notes": settings.waveforms_and_notes,
         }),
     );
 }

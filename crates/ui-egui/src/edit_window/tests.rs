@@ -275,6 +275,39 @@ fn a_cancel_with_zoom_toggle_off_keeps_the_scroll_to_restore() {
     assert_eq!(app.edit_layout.zoom_back, Some(120.0));
 }
 
+#[test]
+fn zoom_toggle_displays_notes_on_a_midi_clips_track_only_while_active() {
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Midi, soundcraft_model::ChannelFormat::Mono, Some("Phrase"));
+    let mut sequence = soundcraft_midi::Sequence::default();
+    sequence.notes.push(soundcraft_midi::Note { channel: 0, pitch: 60, velocity: 88, start: 480, length: 960 });
+    let clip = Clip::midi(s.new_clip_id(), "Phrase", 0, 48_000, sequence);
+    ops::place_clip(&mut s, track, clip);
+    let mut engine = soundcraft_engine::Engine::new(s);
+    engine.execute("track.view", &json!({"track": track, "view": "regions"})).unwrap();
+    engine.execute("edit.select", &json!({"tracks": [track], "start": 0, "end": 48_000})).unwrap();
+    let mut h = harness_with(engine);
+    let note_visible = |h: &Harness<SoundApp>| {
+        let s = h.state().engine.session();
+        let t = s.track(track).unwrap();
+        let tl = timeline(h);
+        let lane = lane_rect(t, row(h, 0), tl);
+        let clip = super::clips::clip_rect(s, tl, lane, &t.clips()[0]);
+        h.output().shapes.iter().any(|shape| match &shape.shape {
+            Shape::Rect(note) => clip.contains_rect(note.rect) && note.rect.height() <= 6.0 && note.rect.width() > 3.0,
+            _ => false,
+        })
+    };
+    assert!(!note_visible(&h));
+    h.state_mut().run("ui.zoom_toggle_settings", json!({"waveforms_and_notes": true})).unwrap();
+    super::zoom_toggle(h.state_mut());
+    h.run_steps(2);
+    assert!(note_visible(&h));
+    super::zoom_toggle(h.state_mut());
+    h.run_steps(2);
+    assert!(!note_visible(&h));
+}
+
 fn harness(n: usize) -> Harness<'static, SoundApp> {
     let mut engine = soundcraft_engine::Engine::default();
     engine.execute("track.new", &json!({"count": n})).unwrap();

@@ -929,7 +929,11 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
         "ui.zoom_toggle_settings" => {
             let settings = &mut app.ui.zoom_toggle;
             let mut next = *settings;
-            for (key, value) in [("last_scale", &mut next.last_scale), ("collapse_range", &mut next.collapse_range)] {
+            for (key, value) in [
+                ("last_scale", &mut next.last_scale),
+                ("collapse_range", &mut next.collapse_range),
+                ("waveforms_and_notes", &mut next.waveforms_and_notes),
+            ] {
                 if let Some(input) = p.get(key) {
                     let Some(flag) = input.as_bool() else {
                         return Some(Err(format!("{key} must be a boolean")));
