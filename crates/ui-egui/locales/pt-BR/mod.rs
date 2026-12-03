@@ -2024,6 +2024,8 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "ModDly" => "ModDly",
         "Noise" => "Ruído",
         "Noise Shaping" => "Modelagem do ruído",
+        "First Order" => "Primeira ordem",
+        "Second Order" => "Segunda ordem",
         "Open Hat Decay" => "Decaimento do chimbal aberto",
         "Osc 2 Detune" => "Desafinação do osc 2",
         "Osc 2 Pitch" => "Altura do osc 2",

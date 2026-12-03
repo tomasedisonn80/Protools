@@ -1938,3 +1938,6 @@ automation	trim	微调
 	No favorite folders.	没有收藏的文件夹。
 	Remove favorite {}	取消收藏 {}
 	Could not open favorite folder {}	无法打开收藏的文件夹 {}
+	Noise Shaping	噪声整形
+	First Order	一阶
+	Second Order	二阶
