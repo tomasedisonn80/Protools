@@ -7,7 +7,7 @@ pub(super) use crate::edit::in_folder;
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{ChannelFormat, ClipContent, Group, GroupId, Playlist, Route, Session, Track, TrackHeight, TrackId, TrackKind, TrackPitch};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 mod duplicate_vca;
 mod width;
@@ -130,6 +130,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!("track.pin", "Pin Track", [], None, "{tracks?}", has_selection, |e, p| flag(e, p, "track.pin", |t, v| t.pinned = v, |t| t.pinned)),
         cmd!("track.move", "Move Track", [], None, "{track, to: index}", has_tracks, move_track),
+        cmd!("track.sort", "Sort Tracks", [], None, "{by: name|type} — sort tracks within each folder", has_tracks, sort_tracks),
         cmd!("track.freeze", "Freeze", ["Track"], None, "{tracks?}", has_selection, |e, p| flag(
             e,
             p,
@@ -1107,6 +1108,43 @@ fn move_track(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({}))
 }
 
+fn sort_tracks(e: &mut Engine, p: &Value) -> Result<Value> {
+    let s = e.session();
+    let mut children = HashMap::<Option<TrackId>, Vec<&Track>>::new();
+    let ids: HashSet<_> = s.tracks.iter().map(|track| track.id).collect();
+    for track in &s.tracks {
+        children.entry(track.folder.filter(|parent| ids.contains(parent))).or_default().push(track);
+    }
+    match str_param(p, "by") {
+        Some("name") => {
+            for peers in children.values_mut() {
+                peers.sort_by_cached_key(|track| track.name.to_lowercase());
+            }
+        }
+        Some("type") => {
+            for peers in children.values_mut() {
+                peers.sort_by_key(|track| TrackKind::ALL.iter().position(|kind| *kind == track.kind));
+            }
+        }
+        _ => return Err(bad("track.sort", "`by` must be name or type")),
+    }
+    // Walk the sorted sibling lists in order so entire folder subtrees move with their headers.
+    let mut pending: Vec<_> = children.remove(&None).unwrap_or_default().into_iter().rev().collect();
+    let mut order = Vec::with_capacity(s.tracks.len());
+    while let Some(track) = pending.pop() {
+        order.push(track.id);
+        pending.extend(children.remove(&Some(track.id)).into_iter().flatten().rev());
+    }
+    if order.len() != s.tracks.len() {
+        return Err(bad("track.sort", "the track folder hierarchy contains a cycle"));
+    }
+    if !s.tracks.iter().map(|track| track.id).eq(order.iter().copied()) {
+        let positions: HashMap<_, _> = order.iter().enumerate().map(|(index, &id)| (id, index)).collect();
+        e.session_mut().tracks.sort_by_key(|track| positions[&track.id]);
+    }
+    Ok(json!({"tracks": order}))
+}
+
 fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "track.commit", p)?;
     let mut out = Vec::new();
@@ -1699,6 +1737,45 @@ mod tests {
         assert_eq!(kick.mixer.output, Route::Main);
         assert!(e.session().bus(inner_bus).is_none(), "the deleted folder's owned bus must be removed");
         assert!(e.session().bus(outer_bus).is_some(), "the surviving parent folder's bus must remain");
+    }
+
+    #[test]
+    fn sorting_tracks_moves_subtrees_and_preserves_routes_and_selection() {
+        let mut e = Engine::default();
+        e.execute(
+            "track.new",
+            &json!({"rows": [
+                {"kind": "folder", "name": "Band"}, {"kind": "folder", "name": "Keys"},
+                {"kind": "aux", "name": "a Return"}, {"name": "z Guitar"}, {"name": "Lead"}, {"name": "a Bass"}
+            ]}),
+        )
+        .unwrap();
+        e.execute("track.move_to_folder", &json!({"folder": "Band", "tracks": ["Keys", "z Guitar", "a Bass"]})).unwrap();
+        e.execute("track.move_to_folder", &json!({"folder": "Keys", "track": "Lead"})).unwrap();
+        e.execute("track.hide", &json!({"track": "a Bass", "hidden": true})).unwrap();
+        e.execute("edit.select", &json!({"tracks": ["Lead", "a Return"]})).unwrap();
+        let before = e.session().clone();
+        let undo = e.undo_history().len();
+        let names = |e: &Engine| e.session().tracks.iter().map(|track| track.name.clone()).collect::<Vec<_>>();
+        assert!(e.execute("track.sort", &json!({"by": "channels"})).is_err());
+        assert_eq!(e.undo_history().len(), undo);
+        e.execute("track.sort", &json!({"by": "name"})).unwrap();
+        assert_eq!(names(&e), ["a Return", "Band", "a Bass", "Keys", "Lead", "z Guitar"]);
+        e.execute("track.sort", &json!({"by": "name"})).unwrap();
+        assert_eq!(e.undo_history().len(), undo + 1);
+        e.execute("track.sort", &json!({"by": "type"})).unwrap();
+        assert_eq!(names(&e), ["a Return", "Band", "a Bass", "z Guitar", "Keys", "Lead"]);
+        let s = e.session();
+        for track in &s.tracks {
+            let old = before.track(track.id).unwrap();
+            assert_eq!(track.folder, old.folder);
+            assert_eq!(track.mixer.input, old.mixer.input);
+            assert_eq!(track.mixer.output, old.mixer.output);
+            assert_eq!(track.hidden, old.hidden);
+        }
+        assert_eq!(s.edit.selected_tracks, before.edit.selected_tracks);
+        e.run("edit.undo").unwrap();
+        assert_eq!(names(&e), ["a Return", "Band", "a Bass", "Keys", "Lead", "z Guitar"]);
     }
 
     #[test]

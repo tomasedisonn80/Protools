@@ -109,7 +109,7 @@ fn tracks_list_visibility_menu_uses_the_time_selection() {
     engine.execute("edit.select", &json!({"start": 0, "end": 16})).unwrap();
     let mut h = harness_for(SoundApp::new(engine, None, Services::default()));
 
-    h.get_by_role_and_label(Role::Button, "Track Visibility").click();
+    h.get_by_role_and_label(Role::Button, "Track List Options").click();
     h.run_steps(2);
     h.get_by_label("Show Tracks with Clips in Selection").click();
     h.run_steps(2);
@@ -151,5 +151,31 @@ fn folder_delete_menu_can_keep_members_delete_the_subtree_or_cancel() {
             assert_eq!(vocals.folder, None);
             assert_eq!(s.track_by_name("Lead").unwrap().folder, Some(vocals.id));
         }
+    }
+}
+
+#[test]
+fn tracks_list_options_sort_by_name_and_type() {
+    let mut engine = soundcraft_engine::Engine::default();
+    engine
+        .execute(
+            "track.new",
+            &json!({"rows": [
+                {"name": "Zulu"}, {"kind": "aux", "name": "alpha"}, {"name": "Beta"}, {"kind": "midi", "name": "Delta"}
+            ]}),
+        )
+        .unwrap();
+    let mut h = harness_for(SoundApp::new(engine, None, Services::default()));
+
+    for (label, expected) in
+        [("Sort Tracks by Name", ["alpha", "Beta", "Delta", "Zulu"]), ("Sort Tracks by Type", ["Beta", "Zulu", "alpha", "Delta"])]
+    {
+        h.get_by_role_and_label(Role::Button, "Track List Options").click();
+        h.run_steps(2);
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        let positions = expected.map(|name| h.get_by_role_and_label(Role::Button, name).rect().top());
+        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(h.state().engine.session().tracks.iter().map(|track| track.name.as_str()).collect::<Vec<_>>(), expected);
     }
 }
