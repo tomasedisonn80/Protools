@@ -1663,3 +1663,13 @@ automation	trim	微调
 	{} Send {}	{} 发送 {}
 	{} dBFS	{} dBFS
 	Resize session overview	调整会话概览大小
+	Detailed Tool Tips	详细工具提示
+	Docked MIDI Editor	停靠的 MIDI 编辑器
+	Double-Clicking a MIDI Clip Opens	双击 MIDI 片段时打开
+	Edit Selection Follows Clip List Selection	编辑选区跟随片段列表选择
+	Function Tool Tips	功能工具提示
+	Memory location type	记忆位置类型
+	Separate MIDI Editor	独立 MIDI 编辑器
+	Show Target Playlists after Sending a Clip Selection	发送片段选区后显示目标播放列表
+	Step input keys	步进输入按键
+	Time reference for memory location {}	记忆位置 {} 的时间参照

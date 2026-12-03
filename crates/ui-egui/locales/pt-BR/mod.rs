@@ -613,6 +613,10 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Stop Audition" => "Parar pré-escuta",
         "{} Send {}" => "{} Envio {}",
         "{} dBFS" => "{} dBFS",
+        "Memory location type" => "Tipo de local de memória",
+        "Separate MIDI Editor" => "Editor MIDI separado",
+        "Step input keys" => "Teclas de entrada por passos",
+        "Time reference for memory location {}" => "Referência de tempo do local de memória {}",
         _ => return menu_translate(source),
     })
 }
