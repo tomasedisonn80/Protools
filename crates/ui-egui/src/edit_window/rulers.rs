@@ -363,24 +363,87 @@ fn timebase_input(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &
 
 fn beat_anchor_ruler(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &Session, tl: Rect, row: Rect, response: &egui::Response) {
     let anchors = s.beat_anchors();
-    let colour = Tokens::current().accent;
-    for anchor in &anchors {
+    let theme = Tokens::current();
+    for (index, anchor) in anchors.iter().enumerate() {
         let x = x_of(s, tl, anchor.sample);
         if !row.x_range().contains(x) {
             continue;
         }
         let y = row.top() + 4.0;
-        let points = vec![pos2(x, y - 3.0), pos2(x + 3.0, y), pos2(x, y + 3.0), pos2(x - 3.0, y)];
-        painter.add(Shape::convex_polygon(points, colour, Stroke::NONE));
-        let hit = Rect::from_center_size(pos2(x, y), vec2(14.0, 9.0)).intersect(row);
+        let hit = Rect::from_center_size(pos2(x, y), vec2(18.0, 16.0)).intersect(row);
+        let marker = ui.interact(hit, response.id.with(anchor.tick), if anchor.tick == 0 { Sense::click() } else { Sense::click_and_drag() });
         let label = crate::localized_format!(
             "Beat anchor {beat} at sample {sample}",
             beat = s.format_timeline_position(anchor.sample, TimeFormat::BarsBeats),
             sample = anchor.sample
         );
-        let marker = ui.interact(hit, response.id.with(anchor.tick), Sense::hover());
-        marker.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
-        marker.on_hover_text(label);
+        marker.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+        let marker = marker.on_hover_text(label);
+        if marker.hovered() && anchor.tick != 0 {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        let dragging = marker.dragged_by(egui::PointerButton::Primary);
+        let released = marker.drag_stopped_by(egui::PointerButton::Primary);
+        paint_beat_anchor(painter, x, y, if dragging { theme.accent.gamma_multiply(0.45) } else { theme.accent });
+        if marker.has_focus() {
+            painter.rect_stroke(hit, 1.0, Stroke::new(1.0, theme.accent), egui::StrokeKind::Inside);
+        }
+
+        let drag_id = marker.id.with("pointer_offset");
+        if marker.drag_started_by(egui::PointerButton::Primary)
+            && let Some(origin) = ui.input(|input| input.pointer.press_origin())
+        {
+            marker.request_focus();
+            ui.ctx().data_mut(|data| data.insert_temp(drag_id, origin.x - x));
+        }
+        if dragging && crate::framework::escape_pressed(ui.ctx()) {
+            ui.ctx().data_mut(|data| data.remove::<f32>(drag_id));
+        }
+        if (dragging || released)
+            && let Some(offset) = ui.ctx().data(|data| data.get_temp::<f32>(drag_id))
+            && let Some(pointer) = marker.interact_pointer_pos()
+        {
+            let target_x = pointer.x - offset;
+            let at = if (target_x - x).abs() < 0.25 {
+                anchor.sample
+            } else {
+                snap(s, sample_at(s, tl, target_x).clamp(0, soundcraft_engine::cmd::MAX_POSITION))
+            };
+            let lower = index.checked_sub(1).and_then(|i| anchors.get(i)).map_or(0, |a| a.sample);
+            let upper = anchors.get(index + 1).map_or(soundcraft_engine::cmd::MAX_POSITION + 1, |a| a.sample);
+            let colour = if (lower + 1..upper).contains(&at) { theme.accent } else { theme.rec };
+            let preview = x_of(s, tl, at);
+            painter.line_segment([pos2(x, y), pos2(preview, y)], Stroke::new(1.0, colour));
+            paint_beat_anchor(painter, preview, y, colour);
+            if released && at != anchor.sample {
+                let _ = app.run("event.beat_anchor_move", json!({"tick": anchor.tick, "at": at}));
+            }
+        }
+        if released {
+            ui.ctx().data_mut(|data| data.remove::<f32>(drag_id));
+        }
+        let keyboard_edit = marker.has_focus() && !dragging && app.dialogs.open.is_none();
+        if keyboard_edit {
+            let history = ui.input_mut(|input| {
+                if input.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z) {
+                    Some("edit.redo")
+                } else if input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z) {
+                    Some("edit.undo")
+                } else {
+                    None
+                }
+            });
+            if let Some(command) = history {
+                let _ = app.run(command, json!({}));
+            }
+        }
+        let edit = marker.double_clicked() || (keyboard_edit && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)));
+        if anchor.tick != 0 && edit {
+            app.dialogs.set(crate::dialogs::Dialog::MoveBeatAnchor { at: anchor.sample, tick: anchor.tick });
+        } else if marker.clicked() {
+            let _ = app.run("transport.locate", json!({"at": anchor.sample}));
+        }
+        marker.context_menu(|ui| beat_anchor_menu(app, ui, s, anchor.sample, Some(anchor.tick)));
     }
 
     let context = response.id.with("beat_anchor_target");
@@ -388,22 +451,33 @@ fn beat_anchor_ruler(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s
         && let Some(point) = response.interact_pointer_pos()
     {
         let at = sample_at(s, tl, point.x).max(0);
-        let tick = anchors.iter().find(|a| (x_of(s, tl, a.sample) - point.x).abs() <= 6.0).map(|a| a.tick);
-        ui.ctx().data_mut(|data| data.insert_temp(context, (at, tick)));
+        ui.ctx().data_mut(|data| data.insert_temp(context, at));
     }
     response.context_menu(|ui| {
-        let (at, hit) = ui.ctx().data(|data| data.get_temp::<(Samples, Option<i64>)>(context)).unwrap_or((s.edit.selection.start, None));
-        if ui.button(crate::localization::text("Anchor Beat Here…")).clicked() {
-            app.dialogs.open_beat_anchor(s, at);
+        let at = ui.ctx().data(|data| data.get_temp::<Samples>(context)).unwrap_or(s.edit.selection.start);
+        beat_anchor_menu(app, ui, s, at, None);
+    });
+}
+
+fn paint_beat_anchor(painter: &egui::Painter, x: f32, y: f32, colour: Color32) {
+    let points = vec![pos2(x, y - 3.0), pos2(x + 3.0, y), pos2(x, y + 3.0), pos2(x - 3.0, y)];
+    painter.add(Shape::convex_polygon(points, colour, Stroke::NONE));
+}
+
+fn beat_anchor_menu(app: &mut SoundApp, ui: &mut Ui, s: &Session, at: Samples, hit: Option<i64>) {
+    if let Some(tick) = hit {
+        if tick != 0 && ui.button(crate::localization::text("Move Beat Anchor…")).clicked() {
+            app.dialogs.set(crate::dialogs::Dialog::MoveBeatAnchor { at, tick });
             ui.close();
         }
-        if let Some(tick) = hit
-            && ui.button(crate::localization::text("Remove Beat Anchor")).clicked()
-        {
+        if ui.button(crate::localization::text("Remove Beat Anchor")).clicked() {
             let _ = app.run("event.beat_anchor_remove", json!({"tick": tick}));
             ui.close();
         }
-    });
+    } else if ui.button(crate::localization::text("Anchor Beat Here…")).clicked() {
+        app.dialogs.open_beat_anchor(s, at);
+        ui.close();
+    }
 }
 
 /// Where a timebase ruler sits: the timeline, its row and the visible range, and whether it is the bottom ruler.

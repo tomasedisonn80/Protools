@@ -273,3 +273,43 @@ fn focused_tempo_graph_copies_and_pastes_at_the_edit_cursor() {
     assert_eq!(events.iter().rev().take(3).rev().map(|ev| ev.tick).collect::<Vec<_>>(), expected);
     assert_eq!(&events[..original.tempo.tempos().len()], original.tempo.tempos());
 }
+
+#[test]
+fn dragging_a_beat_anchor_snaps_to_the_grid_and_preserves_its_neighbors() {
+    use soundcraft_model::BeatAnchors;
+
+    let mut h = harness(&[
+        ("view.zoom_set", json!({"samples_per_px": 300.0})),
+        ("view.main_counter", json!({"format": "bars_beats"})),
+        ("view.ruler_minimal", json!({})),
+        ("event.identify_beat", json!({"at": 90_000, "bar": 2})),
+        ("event.identify_beat", json!({"at": 210_000, "bar": 3})),
+        ("event.identify_beat", json!({"at": 310_000, "bar": 4})),
+        ("edit.mode", json!({"mode": "grid"})),
+        ("view.grid", json!({"value": "1/4"})),
+    ]);
+    let before = h.state().engine.session_arc();
+    let original = before.beat_anchors();
+    let proposed = 240_000;
+    let expected = before.snap_to_grid(proposed);
+    assert_ne!(proposed, expected, "fixture must land off the grid without snapping");
+    let marker = h.get_by_label_contains("Beat anchor 3| 1| 000").rect().center();
+    let target = marker + vec2((proposed - original[1].sample) as f32 / 300.0, 0.0);
+    mouse(&mut h, marker, true);
+    h.event(Event::PointerMoved(target));
+    h.run_steps(2);
+    assert_eq!(h.state().engine.session().beat_anchors(), original);
+    assert_eq!(h.state().engine.session().tempo, before.tempo);
+
+    mouse(&mut h, target, false);
+    h.run_steps(2);
+    let session = h.state().engine.session();
+    let moved = session.beat_anchors();
+    assert_eq!((moved[0], moved[2]), (original[0], original[2]));
+    assert_eq!((moved[1].tick, moved[1].sample), (original[1].tick, expected));
+    assert!(moved.iter().all(|a| session.tempo.tick_to_samples(a.tick, session.sample_rate) == a.sample));
+    assert_ne!(session.tempo.tempo_at_tick(moved[1].tick), before.tempo.tempo_at_tick(moved[1].tick));
+    press(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.state().engine.session().beat_anchors(), original);
+    assert_eq!(h.state().engine.session().tempo, before.tempo);
+}

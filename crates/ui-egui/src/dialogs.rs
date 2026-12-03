@@ -167,6 +167,10 @@ pub enum Dialog {
         beat: i64,
         tick: i64,
     },
+    MoveBeatAnchor {
+        at: Samples,
+        tick: i64,
+    },
     KeyChange {
         at: Samples,
         tonic: String,
@@ -297,6 +301,7 @@ impl Dialogs {
             Dialog::MeterChange { .. } => "meter_change",
             Dialog::RenumberBars { .. } => "renumber_bars",
             Dialog::BeatAnchor { .. } => "beat_anchor",
+            Dialog::MoveBeatAnchor { .. } => "move_beat_anchor",
             Dialog::KeyChange { .. } => "key_change",
             Dialog::Spot(_) => "spot",
             Dialog::Fades { .. } => "fades",
@@ -851,6 +856,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::MeterChange { .. } => "Change Meter",
         Dialog::RenumberBars { .. } => "Renumber Bars",
         Dialog::BeatAnchor { .. } => "Anchor Beat",
+        Dialog::MoveBeatAnchor { .. } => "Move Beat Anchor",
         Dialog::KeyChange { .. } => "Add Key Change",
         Dialog::Spot(_) => "Spot",
         Dialog::Fades { .. } => "Fades",
@@ -1158,6 +1164,19 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     });
                     if buttons(ui, "OK", enter) {
                         action = Some(("event.identify_beat".into(), json!({"at": at, "bar": bar, "beat": beat, "tick": tick})));
+                    }
+                }
+                Dialog::MoveBeatAnchor { at, tick } => {
+                    let text = crate::localization::text;
+                    let s = app.engine.session();
+                    let beat = s.format_timeline_position(s.tempo.tick_to_samples(*tick, s.sample_rate), soundcraft_time::TimeFormat::BarsBeats);
+                    ui.label(crate::localized_format!("Beat anchor {beat}", beat = beat));
+                    ui.horizontal(|ui| {
+                        ui.label(text("Audio sample"));
+                        ui.add(egui::DragValue::new(at).range(0..=soundcraft_engine::cmd::MAX_POSITION)).accessible_name(text("Audio sample"));
+                    });
+                    if buttons(ui, "OK", enter) {
+                        action = Some(("event.beat_anchor_move".into(), json!({"at": at, "tick": tick})));
                     }
                 }
                 Dialog::KeyChange { at, tonic, minor, pitch_edit } => {

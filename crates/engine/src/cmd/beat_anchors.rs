@@ -21,7 +21,25 @@ pub(super) fn add(e: &mut Engine, p: &Value) -> Result<Value> {
     if !(0..=MAX_POSITION).contains(&tick) || map.bar_beat_at_tick(tick) != musical {
         return Err(bad(id, "the named beat must exist in its measure"));
     }
-    let anchor = BeatAnchor { tick, sample };
+    bind(e, id, BeatAnchor { tick, sample })?;
+    Ok(json!({"tick": tick, "sample": sample, "bar": bar, "beat": beat}))
+}
+
+pub(super) fn move_anchor(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "event.beat_anchor_move";
+    let tick = p.get("tick").and_then(Value::as_i64).ok_or_else(|| bad(id, "give the beat anchor's absolute musical tick"))?;
+    let sample = position_param(e, id, p, "at")?.filter(|at| *at >= 0).ok_or_else(|| bad(id, "give a sample position inside the session"))?;
+    if !e.session().beat_anchors().iter().any(|anchor| anchor.tick == tick) {
+        return Err(bad(id, "no beat anchor at that tick"));
+    }
+    bind(e, id, BeatAnchor { tick, sample })?;
+    Ok(json!({"tick": tick, "sample": sample}))
+}
+
+fn bind(e: &mut Engine, id: &str, anchor: BeatAnchor) -> Result<()> {
+    let BeatAnchor { tick, sample } = anchor;
+    let s = e.session();
+    let map = &s.tempo;
     if tick == 0 && sample != 0 {
         return Err(bad(id, "the first beat at session start is fixed at sample zero"));
     }
@@ -33,7 +51,7 @@ pub(super) fn add(e: &mut Engine, p: &Value) -> Result<Value> {
         return Err(bad(id, "the anchor must follow the preceding beat anchor and precede the next one"));
     }
     if existing.contains(&anchor) {
-        return Ok(json!({"tick": tick, "sample": sample, "bar": bar, "beat": beat}));
+        return Ok(());
     }
     let mut tempos = map.tempos().to_vec();
     if lower.tick < anchor.tick {
@@ -52,7 +70,7 @@ pub(super) fn add(e: &mut Engine, p: &Value) -> Result<Value> {
     let s = e.session_mut();
     s.tempo = adjusted;
     s.store_beat_anchor(anchor);
-    Ok(json!({"tick": tick, "sample": sample, "bar": bar, "beat": beat}))
+    Ok(())
 }
 
 pub(super) fn remove(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -134,7 +152,11 @@ mod tests {
             e.execute("event.identify_beat", &json!({"at": sample, "bar": bar})).unwrap();
         }
         let old = e.session_arc();
-        e.execute("event.identify_beat", &json!({"at": 220_000, "bar": 3})).unwrap();
+        let middle = old.tempo.bar_start_tick(3);
+        assert!(e.execute("event.beat_anchor_move", &json!({"tick": middle, "at": 315_000})).is_err());
+        assert_eq!(e.session().beat_anchors(), old.beat_anchors());
+        assert_eq!(e.session().tempo, old.tempo);
+        e.execute("event.beat_anchor_move", &json!({"tick": middle, "at": 220_000})).unwrap();
         let s = e.session();
         let actual = s.beat_anchors();
         assert_eq!(actual.iter().map(|a| a.sample).collect::<Vec<_>>(), [90_000, 220_000, 310_000]);

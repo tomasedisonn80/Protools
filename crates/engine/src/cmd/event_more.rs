@@ -145,6 +145,15 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             identify_beat
         ),
+        cmd!(
+            "event.beat_anchor_move",
+            "Move Beat Anchor",
+            [],
+            None,
+            "{tick: absolute musical tick, at: audio position}",
+            always,
+            super::beat_anchors::move_anchor
+        ),
         cmd!("event.beat_anchor_remove", "Remove Beat Anchor", [], None, "{tick: absolute musical tick}", always, super::beat_anchors::remove),
         cmd!(
             "event.retrospective_record",
