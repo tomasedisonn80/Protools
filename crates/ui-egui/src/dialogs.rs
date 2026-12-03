@@ -2004,18 +2004,7 @@ fn loop_params(
 
 /// A duration typed in `format`, the way `format_length` writes it, for a span that starts at `start`.
 fn loop_length(s: &Session, text: &str, format: soundcraft_time::TimeFormat, start: Samples) -> Option<Samples> {
-    if format != soundcraft_time::TimeFormat::BarsBeats {
-        return soundcraft_time::parse_position(text, format, s.sample_rate, &s.tempo, s.frame_rate, 0, 0).ok();
-    }
-    let parts: Vec<i64> = text.split(['|', '.', ' ']).filter(|p| !p.is_empty()).map(str::parse::<i64>).collect::<Result<_, _>>().ok()?;
-    if parts.is_empty() || parts.len() > 3 || parts.iter().any(|p| *p < 0) {
-        return None;
-    }
-    let from = s.tempo.samples_to_ticks(start, s.sample_rate);
-    let meter = s.tempo.meter_at_tick(from);
-    let part = |i: usize, unit: i64| parts.get(i).copied().unwrap_or(0).checked_mul(unit);
-    let ticks = part(0, meter.ticks_per_bar())?.checked_add(part(1, meter.ticks_per_beat())?)?.checked_add(part(2, 1)?)?;
-    Some(s.tempo.tick_to_samples(from.checked_add(ticks)?, s.sample_rate).saturating_sub(start))
+    soundcraft_model::parse_timeline_duration(s, text, format, start)
 }
 
 #[cfg(test)]

@@ -68,7 +68,7 @@ mod timeline_axis;
 mod transport_step;
 mod waveform;
 
-pub use bar_numbering::SessionPosition;
+pub use bar_numbering::{SessionPosition, parse_timeline_duration};
 pub use beat_anchors::{BeatAnchor, BeatAnchors};
 pub use conductor::{BeatRhythm, BeatUnit, MeterClick, TempoNotation, TrackPitch};
 
