@@ -537,9 +537,8 @@ fn export_session_text_round_trips_subframes_and_the_independent_user_timestamp(
     std::fs::create_dir_all(&dir).unwrap();
     let report_path = dir.join("edits.txt");
     let session_path = dir.join("off-frame.scraft");
-    let mut session = Session::default();
-    session.frame_rate = FrameRate::Fps29_97Drop;
-    session.timecode_start = 2_882_880; // First frame after a drop-frame minute boundary.
+    // First frame after a drop-frame minute boundary.
+    let mut session = Session { frame_rate: FrameRate::Fps29_97Drop, timecode_start: 2_882_880, ..Session::default() };
     let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Timestamp fixture"));
     let source = crate::io::add_source(
         &mut session,
@@ -591,8 +590,8 @@ fn export_session_text_round_trips_subframes_and_the_independent_user_timestamp(
         assert!((1..100).contains(&subframe));
         let frame = Timecode::parse(timecode).unwrap().to_frames(rate);
         let (num, den) = rate.rational();
-        let divisor = 100 * i64::from(num);
-        let dividend = (100 * frame + subframe) * sample_rate * i64::from(den);
+        let divisor = 100 * num;
+        let dividend = (100 * frame + subframe) * sample_rate * den;
         let ceil = dividend.div_euclid(divisor) + i64::from(dividend.rem_euclid(divisor) != 0);
         ceil + samples.parse::<i64>().unwrap()
     };
