@@ -74,7 +74,8 @@ pub(crate) fn tab_has_work(app: &SoundApp) -> bool {
 pub fn handle(app: &mut SoundApp, ctx: &egui::Context) {
     // Cmd+= and Cmd+0 are Mix/Edit and Quantize to Grid, not egui's built-in interface zoom.
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
-    if crate::framework::widget_has_keyboard(ctx) || dialog_open(app) {
+    let tempo_focus = app.edit_layout.tempo_editor.focused(ctx);
+    if dialog_open(app) || (crate::framework::widget_has_keyboard(ctx) && !tempo_focus) {
         return;
     }
     // A scripted press is identified by its exact position in this pass's events, not by matching
@@ -98,6 +99,14 @@ pub fn handle(app: &mut SoundApp, ctx: &egui::Context) {
     // Cmd and Ctrl are separate keys only on macOS (asked at runtime so the web build in a Mac browser agrees).
     let mac = ctx.os() == egui::os::OperatingSystem::Mac;
     for (key, physical, mods, repeat) in events {
+        if tempo_focus && !repeat {
+            if matches!(key, Key::Plus | Key::Equals | Key::Minus) && !mods.command && !mods.ctrl && !mods.alt && !mods.shift {
+                crate::edit_window::tempo_editor::nudge(app, if key == Key::Minus { -1 } else { 1 });
+            } else if key == Key::Z && mods.command {
+                registered(app, key, mods, mac);
+            }
+            continue;
+        }
         if repeat {
             if let Some((id, params)) = repeating_command(key, mods, mac) {
                 let _ = app.run(id, params);

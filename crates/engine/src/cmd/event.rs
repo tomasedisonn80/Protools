@@ -4,8 +4,9 @@ use super::{CommandSpec, always, bad, clip_ids_param, f32_or, f64_or, has_select
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_midi::ops::{DurationOp, QuantizeOptions, VelocityOp};
-use soundcraft_model::{ClipContent, MarkerKind};
-use soundcraft_time::TICKS_PER_QUARTER;
+use soundcraft_model::{ClipContent, MarkerKind, SessionPosition};
+use soundcraft_time::{GridValue, MeterEvent, NoteValue, TICKS_PER_QUARTER, TempoEvent, TempoMap};
+use std::collections::BTreeSet;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -16,12 +17,33 @@ pub fn specs() -> Vec<CommandSpec> {
             let tick = s.tempo.samples_to_ticks(at, s.sample_rate);
             Ok(json!({"removed": s.tempo.remove_tempo(tick)}))
         }),
-        cmd!("event.meter", "Change Meter...", ["Event", "Time Operations"], None, "{numerator, denominator, at?: position}", always, meter),
-        cmd!("event.tempo_scale", "Scale...", ["Event", "Tempo Operations"], None, "{factor}", always, |e, p| {
-            let f = f64_or(p, "factor", 1.0);
-            e.session_mut().tempo.scale_tempos(f).map_err(|err| bad("event.tempo_scale", err.to_string()))?;
-            Ok(json!({}))
-        }),
+        cmd!(
+            "event.meter",
+            "Change Meter...",
+            ["Event", "Time Operations"],
+            None,
+            "{numerator, denominator, at?: position, exact?: bool}",
+            always,
+            meter
+        ),
+        cmd!(
+            "event.tempo_scale",
+            "Scale...",
+            ["Event", "Tempo Operations"],
+            None,
+            "{factor, ticks?: [tempo event tick] (default whole map)}",
+            always,
+            tempo_scale
+        ),
+        cmd!(
+            "event.tempo_nudge",
+            "Nudge Tempo Events",
+            [],
+            None,
+            "{ticks: [tempo event tick], direction?: 1|-1, step_ticks?: positive integer (default Nudge value)}",
+            always,
+            tempo_nudge
+        ),
         cmd!("event.tempo_constant", "Constant...", ["Event", "Tempo Operations"], None, "{bpm, start?, end?}", always, tempo_constant),
         cmd!("event.insert_time", "Insert Time...", ["Event", "Time Operations"], None, "{start?, length | end}", has_tracks, insert_time),
         cmd!("event.cut_time", "Cut Time...", ["Event", "Time Operations"], None, "{start?, end?}", has_tracks, cut_time),
@@ -78,7 +100,15 @@ pub fn specs() -> Vec<CommandSpec> {
             s.key_signatures.sort_by_key(|k| k.0);
             Ok(json!({}))
         }),
-        cmd!("event.renumber_bars", "Renumber Bars...", ["Event"], None, "{}", always, |_, _| Ok(json!({"note": "bars start at 1"}))),
+        cmd!(
+            "event.renumber_bars",
+            "Renumber Bars...",
+            ["Event"],
+            None,
+            "{bar: integer, at?: position (default selection start)}",
+            always,
+            renumber_bars
+        ),
         cmd!("event.all_notes_off", "All MIDI Notes Off", ["Event"], Some("Cmd+Shift+."), "{}", always, |e, _| {
             e.transport_requests.push(crate::TransportRequest::AllNotesOff);
             Ok(json!({}))
@@ -108,6 +138,93 @@ fn tempo(e: &mut Engine, p: &Value) -> Result<Value> {
     let tick = s.tempo.samples_to_ticks(at, s.sample_rate);
     s.tempo.set_tempo(tick, bpm).map_err(|err| bad("event.tempo", err.to_string()))?;
     Ok(json!({"tick": tick, "bpm": bpm}))
+}
+
+/// Compose an edited map through the shared session format so its derived tempo index is built once.
+fn conductor_map(id: &str, tempos: &[TempoEvent], meters: &[MeterEvent]) -> Result<TempoMap> {
+    serde_json::from_value(json!({"tempos": tempos, "meters": meters})).map_err(|err| bad(id, err.to_string()))
+}
+
+fn selected_tempo_ticks(p: &Value, id: &str, map: &TempoMap) -> Result<BTreeSet<i64>> {
+    let ticks = p
+        .get("ticks")
+        .and_then(Value::as_array)
+        .filter(|ticks| !ticks.is_empty())
+        .ok_or_else(|| bad(id, "give a non-empty array of tempo event ticks"))?;
+    ticks
+        .iter()
+        .map(|tick| {
+            tick.as_i64()
+                .filter(|tick| map.tempos().binary_search_by_key(tick, |ev| ev.tick).is_ok())
+                .ok_or_else(|| bad(id, "each tick must identify an existing tempo event"))
+        })
+        .collect()
+}
+
+fn tempo_scale(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "event.tempo_scale";
+    let factor = p
+        .get("factor")
+        .map_or(Some(1.0), Value::as_f64)
+        .filter(|factor| factor.is_finite() && *factor > 0.0)
+        .ok_or_else(|| bad(id, "factor must be positive"))?;
+    if p.get("ticks").is_none() {
+        e.session_mut().tempo.scale_tempos(factor).map_err(|err| bad(id, err.to_string()))?;
+        return Ok(json!({}));
+    }
+    let map = &e.session().tempo;
+    let selected = selected_tempo_ticks(p, id, map)?;
+    if factor != 1.0 {
+        let mut tempos = map.tempos().to_vec();
+        for ev in tempos.iter_mut().filter(|ev| selected.contains(&ev.tick)) {
+            ev.bpm *= factor;
+            if !(5.0..=1000.0).contains(&ev.bpm) {
+                return Err(bad(id, "scaled tempos must be between 5 and 1000 BPM"));
+            }
+        }
+        e.session_mut().tempo = conductor_map(id, &tempos, map.meters())?;
+    }
+    Ok(json!({"scaled": selected.len()}))
+}
+
+fn tempo_nudge(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "event.tempo_nudge";
+    let s = e.session();
+    let map = &s.tempo;
+    let selected = selected_tempo_ticks(p, id, map)?;
+    let first = *selected.first().ok_or_else(|| bad(id, "select tempo events to nudge"))?;
+    if first == 0 {
+        return Err(bad(id, "the initial tempo must stay at the start of the session"));
+    }
+    let direction =
+        p.get("direction").map_or(Some(1), Value::as_i64).filter(|dir| matches!(dir, -1 | 1)).ok_or_else(|| bad(id, "direction must be 1 or -1"))?;
+    let step = if let Some(step) = p.get("step_ticks") {
+        step.as_i64().filter(|n| (1..=super::MAX_POSITION).contains(n)).ok_or_else(|| bad(id, "step_ticks must be positive"))?
+    } else if let GridValue::Note { value, dotted, triplet } = s.edit.nudge {
+        let base = if value == NoteValue::Bar { map.meter_at_tick(first).ticks_per_bar() } else { value.ticks() };
+        let dotted = if dotted { base * 3 / 2 } else { base };
+        if triplet { (dotted * 2 / 3).max(1) } else { dotted }
+    } else {
+        let at = map.tick_to_samples(first, s.sample_rate);
+        let step = s.edit.nudge.step_samples(at, s.sample_rate, map, s.frame_rate);
+        map.samples_to_ticks(at.saturating_add(step), s.sample_rate).saturating_sub(first).max(1)
+    };
+    let offset = step * direction;
+    let mut tempos = map.tempos().to_vec();
+    let mut moved = Vec::with_capacity(selected.len());
+    for ev in tempos.iter_mut().filter(|ev| selected.contains(&ev.tick)) {
+        ev.tick = ev.tick.saturating_add(offset);
+        if !(1..=super::MAX_POSITION).contains(&ev.tick) {
+            return Err(bad(id, "the selected tempos would move outside the session"));
+        }
+        moved.push(ev.tick);
+    }
+    tempos.sort_unstable_by_key(|ev| ev.tick);
+    if tempos.windows(2).any(|pair| pair[0].tick == pair[1].tick) {
+        return Err(bad(id, "the destination already contains a tempo event"));
+    }
+    e.session_mut().tempo = conductor_map(id, &tempos, map.meters())?;
+    Ok(json!({"ticks": moved, "by_ticks": offset}))
 }
 
 fn tempo_constant(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -142,8 +259,41 @@ fn meter(e: &mut Engine, p: &Value) -> Result<Value> {
     let at = position_param(e, "event.meter", p, "at")?.unwrap_or(0);
     let s = e.session_mut();
     let tick = s.tempo.samples_to_ticks(at, s.sample_rate);
-    s.tempo.set_meter(tick, num, den).map_err(|err| bad("event.meter", err.to_string()))?;
+    let id = "event.meter";
+    if super::bool_or(p, "exact", false) {
+        // The ordinary meter operation keeps existing meter events at their bar numbers.
+        // An exact change leaves the other events at their ticks and can shorten its preceding bar.
+        TempoMap::new(120.0, num, den).map_err(|err| bad(id, err.to_string()))?;
+        let tick = tick.clamp(0, super::MAX_POSITION);
+        let mut meters = s.tempo.meters().to_vec();
+        let event = MeterEvent { tick, numerator: num, denominator: den };
+        match meters.binary_search_by_key(&tick, |ev| ev.tick) {
+            Ok(i) => meters[i] = event,
+            Err(i) => meters.insert(i, event),
+        }
+        s.tempo = conductor_map(id, s.tempo.tempos(), &meters)?;
+    } else {
+        s.tempo.set_meter(tick, num, den).map_err(|err| bad(id, err.to_string()))?;
+    }
     Ok(json!({"meter": format!("{num}/{den}")}))
+}
+
+fn renumber_bars(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "event.renumber_bars";
+    let number = p
+        .get("bar")
+        .and_then(Value::as_i64)
+        .filter(|n| (-super::MAX_POSITION..=super::MAX_POSITION).contains(n))
+        .ok_or_else(|| bad(id, "give an integer bar number"))?;
+    let s = e.session();
+    let at = position_param(e, id, p, "at")?.unwrap_or(s.edit.selection.start).max(0);
+    let bar = s.tempo.bar_beat_at(at, s.sample_rate).bar;
+    let start = s.tempo.tick_to_samples(s.tempo.bar_start_tick(bar), s.sample_rate);
+    let offset = number - bar;
+    if offset != s.bar_number_offset() {
+        e.session_mut().set_bar_number_offset(offset);
+    }
+    Ok(json!({"at": start, "bar": number}))
 }
 
 fn insert_time(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -436,10 +586,12 @@ fn step_marker(e: &mut Engine, dir: i64) -> Result<Value> {
 mod tests {
     use crate::demo::demo_engine;
     use serde_json::json;
+    use soundcraft_model::SessionPosition;
+    use soundcraft_time::TICKS_PER_QUARTER;
 
     #[test]
     fn grid_ticks_accepts_the_quarter_triplet() {
-        use super::{TICKS_PER_QUARTER, grid_ticks};
+        use super::grid_ticks;
         assert_eq!(grid_ticks(&json!({"grid": "1/4t"})), TICKS_PER_QUARTER * 2 / 3);
     }
 
@@ -509,6 +661,75 @@ mod tests {
         assert_eq!(map.bar_beat_at_tick(later.tick), BarBeat { bar: 3, beat: 1, tick: 0 });
         let bar2_beat3 = BarBeat { bar: 2, beat: 3, tick: 0 };
         assert_eq!(map.bar_beat_at_tick(map.tick_at_bar_beat(bar2_beat3)), bar2_beat3);
+    }
+
+    fn tempo_fixture() -> (crate::Engine, Vec<soundcraft_time::TempoEvent>) {
+        let mut e = crate::Engine::default();
+        for (tick, bpm) in [(960, 80.0), (1920, 90.0), (2880, 100.0), (3840, 140.0)] {
+            let s = e.session();
+            let at = s.tempo.tick_to_samples(tick, s.sample_rate);
+            e.execute("event.tempo", &json!({"at": at, "bpm": bpm})).unwrap();
+        }
+        let map = e.session().tempo.tempos().to_vec();
+        (e, map)
+    }
+
+    #[test]
+    fn selected_tempo_scale_preserves_unselected_events_and_has_single_undo() {
+        let (mut e, original) = tempo_fixture();
+        let ticks = [960, 1920, 2880];
+        e.execute("event.tempo_scale", &json!({"ticks": ticks, "factor": 1.25})).unwrap();
+        let edited = e.session().tempo.tempos();
+        for (old, new) in original.iter().zip(edited) {
+            assert_eq!(old.tick, new.tick);
+            let factor = if ticks.contains(&old.tick) { 1.25 } else { 1.0 };
+            assert!((new.bpm / old.bpm - factor).abs() < 1e-9);
+        }
+        let edited = edited.to_vec();
+        assert!(e.execute("event.tempo_scale", &json!({"ticks": ticks, "factor": 12.0})).is_err());
+        assert_eq!(e.session().tempo.tempos(), edited.as_slice());
+        assert!(e.undo());
+        assert_eq!(e.session().tempo.tempos(), &original);
+    }
+
+    #[test]
+    fn selected_tempo_nudge_uses_the_musical_increment_and_reverses_without_rate_drift() {
+        let (mut e, original) = tempo_fixture();
+        let ticks = [960, 1920, 2880];
+        e.execute("view.nudge", &json!({"value": "1/16"})).unwrap();
+        let moved = e.execute("event.tempo_nudge", &json!({"ticks": ticks, "direction": 1})).unwrap();
+        let edited = e.session().tempo.tempos();
+        for (old, new) in original.iter().zip(edited) {
+            assert_eq!(old.bpm, new.bpm);
+            assert_eq!(new.tick - old.tick, if ticks.contains(&old.tick) { TICKS_PER_QUARTER / 4 } else { 0 });
+        }
+        let edited = edited.to_vec();
+        assert!(e.execute("event.tempo_nudge", &json!({"ticks": moved["ticks"], "direction": 1, "step_ticks": 720})).is_err());
+        assert_eq!(e.session().tempo.tempos(), edited.as_slice());
+        e.execute("event.tempo_nudge", &json!({"ticks": moved["ticks"], "direction": -1})).unwrap();
+        assert_eq!(e.session().tempo.tempos(), &original);
+    }
+
+    #[test]
+    fn renumbering_round_trips_positions_without_moving_conductor_or_clip_events() {
+        let mut e = demo_engine();
+        let s = e.session();
+        let at = s.tempo.tick_to_samples(s.tempo.bar_start_tick(4), s.sample_rate);
+        let format = |e: &mut crate::Engine, at: i64, format: &str| e.execute("session.format_time", &json!({"at": at, "format": format})).unwrap();
+        let before = e.session_arc();
+        let tc = format(&mut e, at, "timecode");
+        e.execute("event.renumber_bars", &json!({"at": "bars_beats:4|1|0", "bar": 17})).unwrap();
+        assert_eq!(e.session().tempo, before.tempo);
+        assert!(e.session().all_clips().eq(before.all_clips()));
+        assert_eq!(format(&mut e, at, "timecode"), tc);
+        assert_eq!(format(&mut e, at, "bars_beats")["text"], "17| 1| 000");
+        let result = e.execute("transport.locate", &json!({"at": "bars_beats:17|1|0"})).unwrap();
+        assert_eq!(result["at"], at);
+        let saved = e.session().to_json().unwrap();
+        let reopened = soundcraft_model::Session::from_json(&saved).unwrap();
+        assert_eq!(reopened.format_timeline_position(at, soundcraft_time::TimeFormat::BarsBeats), "17| 1| 000");
+        assert!(e.undo());
+        assert_eq!(format(&mut e, at, "bars_beats")["text"], "4| 1| 000");
     }
 
     fn marker_name(e: &crate::Engine, id: u64) -> String {

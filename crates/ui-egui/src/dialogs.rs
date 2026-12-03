@@ -7,7 +7,7 @@ use egui::{Align2, vec2};
 use serde_json::{Value, json};
 use soundcraft_engine::Engine;
 use soundcraft_engine::io::StripNames;
-use soundcraft_model::{BitDepthSetting, ClipId, GroupId, Session, SourceId, TrackId};
+use soundcraft_model::{BitDepthSetting, ClipId, GroupId, Session, SessionPosition, SourceId, TrackId};
 use soundcraft_time::Samples;
 use std::sync::Arc;
 
@@ -32,6 +32,11 @@ pub(super) mod recent;
 pub mod recovery;
 pub mod spot;
 
+fn meter_change_dialog(s: &Session, at: Samples) -> Dialog {
+    let meter = s.tempo.meter_at_tick(s.tempo.samples_to_ticks(at, s.sample_rate));
+    Dialog::MeterChange { at, numerator: meter.numerator, denominator: meter.denominator, exact: false }
+}
+
 #[derive(Debug, Clone)]
 pub enum Dialog {
     NewTracks(new_tracks::NewTracks),
@@ -46,6 +51,8 @@ pub enum Dialog {
     PathPrompt { cmd: String, title: String, path: String, key: String },
     Number { cmd: String, title: String, key: String, value: f64, suffix: String },
     TempoChange { at: Samples, bpm: f64 }, // from double-clicking the tempo ruler
+    MeterChange { at: Samples, numerator: u32, denominator: u32, exact: bool },
+    RenumberBars { at: Samples, bar: i64 },
     Spot(crate::spot::Spot),
     Fades { shape: String },
     StripSilence { threshold: f64, min_ms: f64, pre_ms: f64, post_ms: f64 },
@@ -107,6 +114,8 @@ impl Dialogs {
             Dialog::PathPrompt { .. } => "path",
             Dialog::Number { .. } => "number",
             Dialog::TempoChange { .. } => "tempo_change",
+            Dialog::MeterChange { .. } => "meter_change",
+            Dialog::RenumberBars { .. } => "renumber_bars",
             Dialog::Spot(_) => "spot",
             Dialog::Fades { .. } => "fades",
             Dialog::StripSilence { .. } => "strip_silence",
@@ -183,6 +192,10 @@ impl Dialogs {
         true
     }
 
+    pub fn open_meter_change(&mut self, s: &Session, at: Samples) {
+        self.set(meter_change_dialog(s, at));
+    }
+
     /// Open the dialog for a command; false when the command has no dialog.
     pub fn open_for_command(&mut self, e: &Engine, id: &str) -> bool {
         self.after_save = None;
@@ -238,6 +251,13 @@ impl Dialogs {
             "edit.repeat" => Dialog::Number { cmd: id.into(), title: "Repeat".into(), key: "count".into(), value: 2.0, suffix: "times".into() },
             "edit.shift" => {
                 Dialog::Number { cmd: id.into(), title: "Shift (seconds)".into(), key: "by_seconds".into(), value: 1.0, suffix: "s".into() }
+            }
+            "event.meter" => meter_change_dialog(e.session(), e.session().edit.selection.start),
+            "event.renumber_bars" => {
+                let s = e.session();
+                let at = s.edit.selection.start.max(0);
+                let bar = s.tempo.bar_beat_at(at, s.sample_rate).bar.saturating_add(s.bar_number_offset());
+                Dialog::RenumberBars { at, bar }
             }
             "event.transpose" => {
                 Dialog::Number { cmd: id.into(), title: "Transpose".into(), key: "semitones".into(), value: 12.0, suffix: "semitones".into() }
@@ -521,6 +541,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::ClearClips { .. } => "Clear",
         Dialog::PathPrompt { title, .. } | Dialog::Number { title, .. } => title.as_str(),
         Dialog::TempoChange { .. } => "Tempo Change (BPM)",
+        Dialog::MeterChange { .. } => "Change Meter",
+        Dialog::RenumberBars { .. } => "Renumber Bars",
         Dialog::Spot(_) => "Spot",
         Dialog::Fades { .. } => "Fades",
         Dialog::StripSilence { .. } => "Strip Silence",
@@ -684,6 +706,33 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     });
                     if buttons(ui, "OK", enter) {
                         action = Some(tempo_change_action(*at, *bpm));
+                    }
+                }
+                Dialog::MeterChange { at, numerator, denominator, exact } => {
+                    let text = crate::localization::text;
+                    ui.horizontal(|ui| {
+                        ui.label(text("Beats per measure"));
+                        ui.add(egui::DragValue::new(numerator).range(1..=64)).accessible_name(text("Beats per measure"));
+                    });
+                    egui::ComboBox::from_label(text("Beat denominator")).selected_text(denominator.to_string()).show_ui(ui, |ui| {
+                        for den in [1, 2, 4, 8, 16, 32, 64] {
+                            ui.selectable_value(denominator, den, den.to_string());
+                        }
+                    });
+                    ui.checkbox(exact, text("Allow a partial measure"));
+                    if buttons(ui, "OK", enter) {
+                        action = Some(("event.meter".into(), json!({"at": at, "numerator": numerator, "denominator": denominator, "exact": exact})));
+                    }
+                }
+                Dialog::RenumberBars { at, bar } => {
+                    let text = crate::localization::text;
+                    ui.horizontal(|ui| {
+                        ui.label(text("New bar number"));
+                        let limit = soundcraft_engine::cmd::MAX_POSITION;
+                        ui.add(egui::DragValue::new(bar).range(-limit..=limit)).accessible_name(text("New bar number"));
+                    });
+                    if buttons(ui, "OK", enter) {
+                        action = Some(("event.renumber_bars".into(), json!({"at": at, "bar": bar})));
                     }
                 }
                 Dialog::Spot(d) => {

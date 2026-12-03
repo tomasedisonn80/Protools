@@ -22,6 +22,7 @@ mod layout;
 mod overlay;
 mod rulers;
 mod scroll;
+pub(crate) mod tempo_editor;
 mod tracks;
 mod universe;
 
@@ -151,7 +152,13 @@ fn main_area_content(app: &mut SoundApp, ui: &mut Ui) {
     app.edit_layout.timeline = [tl.min.x, tl.min.y, tl.max.x, tl.max.y];
     follow_zoom_toggle(app);
     ui.painter().rect_filled(full, 0.0, t.window_bg);
-    scroll_and_zoom(app, ui, full, tl);
+    let tempo_top =
+        rulers.iter().position(|r| r == "tempo_editor").map(|i| rulers_rect.min.y + 3.0 + rulers[..i].iter().map(|r| ruler_height(r)).sum::<f32>());
+    let tempo_axis = tempo_top
+        .is_some_and(|top| ui.rect_contains_pointer(Rect::from_min_max(pos2(tl.min.x, top), pos2(tl.max.x, top + ruler_height("tempo_editor")))));
+    if !tempo_axis {
+        scroll_and_zoom(app, ui, full, tl);
+    }
     draw_rulers(app, ui, rulers_rect, tl, &rulers);
     views_button(app, ui, rulers_rect);
     column_titles(ui, rulers_rect, &cols);

@@ -5,6 +5,7 @@ use super::{
     Align2, Clip, ClipContent, Color32, CornerRadius, Gesture, GridValue, NoteValue, Pos2, Range, Rect, Samples, Session, Shape, SoundApp, Stroke,
     StrokeKind, TimeFormat, Tokens, Tool, Track, bold, clip_colors, format_position, pos2, regular, vec2,
 };
+use soundcraft_model::SessionPosition;
 use std::sync::Arc;
 
 /// The outline of the Strip Silence rectangles.
@@ -449,7 +450,7 @@ fn draw_clip_overlays(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
 /// The clip's start (or original) time label for the overlays, when one is shown.
 fn clip_time_text(s: &Session, clip: &Clip) -> Option<String> {
     if s.edit.flag("view.clip.time.current") {
-        Some(s.format_position(clip.start, s.edit.main_counter))
+        Some(s.format_timeline_position(clip.start, s.edit.main_counter))
     } else if s.edit.flag("view.clip.time.original") || s.edit.flag("view.clip.time.user") {
         clip.source().and_then(|src| s.source(src)).map(|src| {
             format_position(

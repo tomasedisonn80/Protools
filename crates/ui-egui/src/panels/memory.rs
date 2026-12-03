@@ -1,4 +1,5 @@
 use super::{SoundApp, Ui, json, mono};
+use soundcraft_model::SessionPosition;
 
 /// One recallable memory-location row: number button, editable name, time, length, kind and delete.
 fn memory_location_row(app: &mut SoundApp, ui: &mut Ui, n: u32, name: &str, loc: &str, len: &str, kind: &str) {
@@ -35,7 +36,7 @@ pub(crate) fn memory_locations(app: &mut SoundApp, ui: &mut Ui) {
     });
     let rows: Vec<(u32, String, String, String, String)> = {
         let s = app.engine.session();
-        let f = |x: i64| s.format_position(x, s.edit.main_counter);
+        let f = |x: i64| s.format_timeline_position(x, s.edit.main_counter);
         s.markers
             .iter()
             .map(|m| {

@@ -1,0 +1,143 @@
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Shape, vec2};
+use egui_kittest::{Harness, kittest::Queryable};
+use serde_json::json;
+use soundcraft_ui_egui::{Services, SoundApp};
+
+fn harness(args: &[(&str, serde_json::Value)]) -> Harness<'static, SoundApp> {
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    for (command, params) in args {
+        app.run(command, params.clone()).unwrap();
+    }
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    h
+}
+
+fn tempo_harness() -> Harness<'static, SoundApp> {
+    harness(&[
+        ("view.zoom_set", json!({"samples_per_px": 100.0})),
+        ("view.ruler", json!({"ruler": "tempo", "visible": true})),
+        ("view.ruler_tempo_editor", json!({"value": true})),
+        ("event.tempo", json!({"at": 24_000, "bpm": 120.0})),
+        ("event.tempo", json!({"at": 48_000, "bpm": 122.0})),
+        ("event.tempo", json!({"at": 72_000, "bpm": 118.0})),
+        ("event.tempo", json!({"at": 96_000, "bpm": 190.0})),
+        ("view.nudge", json!({"value": "1/16"})),
+    ])
+}
+
+fn press(h: &mut Harness<'_, SoundApp>, key: Key, modifiers: Modifiers) {
+    for pressed in [true, false] {
+        h.event(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+        h.run_steps(1);
+    }
+}
+
+fn mouse(h: &mut Harness<'_, SoundApp>, at: Pos2, pressed: bool) {
+    h.event(Event::PointerMoved(at));
+    h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+}
+
+#[test]
+fn zooming_and_panning_bpm_changes_only_vertical_graph_coordinates() {
+    let mut h = tempo_harness();
+    let original = h.state().engine.session_arc();
+    let before = h.get_by_label("Tempo Editor, 0 events selected").rect();
+    let event = |h: &Harness<'_, SoundApp>, bpm: &str| h.get_by_label_contains(bpm).rect().center();
+    let close_a = event(&h, "120.0 BPM at 1| 2");
+    let close_b = event(&h, "122.0 BPM at 1| 3");
+    // Zoom around the two BPM values with the graph's pointer anchor.
+    h.event(Event::PointerMoved(close_a));
+    h.run_steps(1);
+    h.event(Event::Zoom(2.0));
+    h.run_steps(2);
+    let zoomed_a = event(&h, "120.0 BPM at 1| 2");
+    let zoomed_b = event(&h, "122.0 BPM at 1| 3");
+    assert!((zoomed_a.y - zoomed_b.y).abs() > (close_a.y - close_b.y).abs());
+    assert_eq!((zoomed_a.x, zoomed_b.x), (close_a.x, close_b.x));
+
+    for _ in 0..4 {
+        h.get_by_label("Scroll BPM Up").click();
+        h.run_steps(2);
+    }
+    let distant = event(&h, "190.0 BPM at");
+    assert!(before.contains(distant));
+    assert_eq!(h.state().engine.session().edit.zoom, original.edit.zoom);
+    assert_eq!(h.state().engine.session().tempo, original.tempo);
+}
+
+#[test]
+fn drawing_a_tempo_selection_then_dragging_scales_only_that_group_and_undo_restores_it() {
+    let mut h = tempo_harness();
+    let originals = h.state().engine.session().tempo.tempos().to_vec();
+    let a = h.get_by_label_contains("120.0 BPM at 1| 2").rect().center();
+    let b = h.get_by_label_contains("118.0 BPM at").rect().center();
+    let start = a - vec2(20.0, 15.0);
+    let end = b + vec2(20.0, 12.0);
+    mouse(&mut h, start, true);
+    h.event(Event::PointerMoved(end));
+    h.run_steps(1);
+    mouse(&mut h, end, false);
+    h.run_steps(2);
+    assert_eq!(h.state().edit_layout.tempo_editor.selected.len(), 3);
+
+    mouse(&mut h, a, true);
+    let end = a - vec2(0.0, 8.0);
+    h.event(Event::PointerMoved(end));
+    h.run_steps(1);
+    assert_eq!(h.state().engine.session().tempo.tempos(), originals.as_slice());
+    mouse(&mut h, end, false);
+    let edited = h.state().engine.session().tempo.tempos();
+    let factor = edited[1].bpm / originals[1].bpm;
+    assert!(factor > 1.0);
+    assert_eq!((edited[0], edited[4]), (originals[0], originals[4]));
+    for (old, new) in originals[1..4].iter().zip(&edited[1..4]) {
+        assert_eq!(old.tick, new.tick);
+        assert!((new.bpm / old.bpm - factor).abs() < 1e-9);
+    }
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state().engine.session().tempo.tempos(), originals.as_slice());
+}
+
+#[test]
+fn tempo_editor_focus_routes_nudge_to_selected_tempos() {
+    let mut h = tempo_harness();
+    let originals = h.state().engine.session().tempo.tempos().to_vec();
+    h.get_by_label("Tempo Editor, 0 events selected").focus();
+    h.run_steps(2);
+    press(&mut h, Key::ArrowRight, Modifiers::NONE);
+    press(&mut h, Key::ArrowRight, Modifiers::NONE);
+    press(&mut h, Key::ArrowRight, Modifiers::SHIFT);
+    press(&mut h, Key::ArrowRight, Modifiers::SHIFT);
+    assert_eq!(h.state().edit_layout.tempo_editor.selected.len(), 3);
+    let selection = h.state().engine.session().edit.selection;
+    press(&mut h, Key::Equals, Modifiers::NONE);
+    let edited = h.state().engine.session().tempo.tempos();
+    assert_eq!(edited[1].tick - originals[1].tick, 240);
+    assert_eq!(h.state().engine.session().edit.selection, selection);
+    press(&mut h, Key::Minus, Modifiers::NONE);
+    assert_eq!(h.state().engine.session().tempo.tempos(), originals.as_slice());
+}
+
+#[test]
+fn the_meter_ruler_marks_a_partial_measure_and_only_that_measure() {
+    let h = harness(&[
+        ("view.zoom_set", json!({"samples_per_px": 100.0})),
+        ("view.ruler", json!({"ruler": "meter", "visible": true})),
+        ("event.meter", json!({"at": 48_000, "numerator": 3, "denominator": 4, "exact": true})),
+        ("event.meter", json!({"at": 120_000, "numerator": 5, "denominator": 4, "exact": true})),
+    ]);
+    let visible = |expected| h.output().shapes.iter().any(|item| matches!(&item.shape, Shape::Text(text) if text.galley.text() == expected));
+    assert!(visible("3/4 *"));
+    assert!(!visible("4/4 *"));
+    assert!(visible("5/4"));
+    assert!(!visible("5/4 *"));
+}

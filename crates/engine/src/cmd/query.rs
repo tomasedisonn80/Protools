@@ -1,5 +1,6 @@
 //! Read-only queries for agents.
 use super::{CommandInfo, CommandSpec, always, bad, command_specs, has_tracks, position_param, str_param, track_param};
+use soundcraft_model::SessionPosition;
 
 use crate::cmd;
 use serde_json::{Value, json};
@@ -34,7 +35,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let at = position_param(e, "session.format_time", p, "at")?.unwrap_or(0);
             let s = e.session();
             let f = str_param(p, "format").and_then(soundcraft_time::TimeFormat::from_id).unwrap_or(s.edit.main_counter);
-            Ok(json!({"text": s.format_position(at, f)}))
+            Ok(json!({"text": s.format_timeline_position(at, f)}))
         }),
     ]
 }

@@ -2,6 +2,7 @@
 
 use crate::{Engine, EngineError, Result};
 use serde_json::Value;
+use soundcraft_model::SessionPosition;
 use soundcraft_model::{ClipId, TrackId};
 use soundcraft_time::{Range, Samples};
 use std::sync::OnceLock;
@@ -318,7 +319,7 @@ fn position_param_raw(e: &Engine, cmd: &str, p: &Value, key: &str) -> Result<Opt
             }
         };
         for f in fmts {
-            if let Ok(x) = s.parse_position(body, f) {
+            if let Ok(x) = s.parse_timeline_position(body, f) {
                 return Ok(Some(x));
             }
         }

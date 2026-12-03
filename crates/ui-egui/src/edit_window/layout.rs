@@ -42,6 +42,7 @@ pub const RULER_H: f32 = 17.0;
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct EditLayout {
     pub timeline: [f32; 4],
+    pub tempo_editor: super::tempo_editor::Editor,
     pub rows: Vec<(u64, [f32; 4])>,
     pub scroll_y: f32,
     pub content_h: f32,

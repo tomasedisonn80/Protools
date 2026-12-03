@@ -1,9 +1,11 @@
 use super::input::snap;
 use super::layout::{COLUMN_TITLES_H, COLUMNS, Column, HEADER_W, RULER_H, edit_columns, header_width, sample_at, x_of};
+use super::tempo_editor;
 use super::{
     Align2, Color32, GridValue, NoteValue, Range, Rect, Samples, Sense, Session, Shape, SoundApp, Stroke, TimeFormat, Tokens, Ui, bold,
     format_position, json, pos2, regular, rgb, vec2,
 };
+use soundcraft_model::SessionPosition;
 
 // ---- rulers ----------------------------------------------------------------------------------
 
@@ -31,46 +33,6 @@ fn ruler_label(id: &str) -> &'static str {
 
 pub fn ruler_height(id: &str) -> f32 {
     if id == "tempo_editor" { 56.0 } else { RULER_H }
-}
-
-/// The tempo editor: a graph of tempo over time. Click adds a change, Alt-click removes the nearest.
-fn tempo_editor(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &Session, tl: Rect, row: Rect) {
-    let sr = s.sample_rate;
-    painter.rect_filled(row, 0.0, Color32::from_rgb(24, 40, 32));
-    let (lo, hi) = s.tempo.tempos().iter().fold((f64::MAX, f64::MIN), |(a, b), e| (a.min(e.bpm), b.max(e.bpm)));
-    let (lo, hi) = ((lo - 20.0).max(20.0), (hi + 20.0).min(400.0));
-    let y_of = |bpm: f64| row.max.y - 4.0 - ((bpm - lo) / (hi - lo).max(1.0)) as f32 * (row.height() - 8.0);
-    let mut pts = Vec::new();
-    let evs = s.tempo.tempos();
-    for (k, e) in evs.iter().enumerate() {
-        let x = x_of(s, tl, s.tempo.tick_to_samples(e.tick, sr)).max(tl.min.x);
-        let x_next = evs.get(k + 1).map_or(tl.max.x, |n| x_of(s, tl, s.tempo.tick_to_samples(n.tick, sr)));
-        pts.push(pos2(x, y_of(e.bpm)));
-        pts.push(pos2(x_next.min(tl.max.x), y_of(e.bpm)));
-        painter.circle_filled(pos2(x, y_of(e.bpm)), 3.0, Color32::from_rgb(140, 230, 160));
-    }
-    painter.add(Shape::line(pts, Stroke::new(1.5, Color32::from_rgb(140, 230, 160))));
-    painter.text(pos2(tl.min.x + 4.0, row.min.y + 8.0), Align2::LEFT_CENTER, format!("{hi:.0}"), regular(9.0), Color32::from_rgb(120, 160, 130));
-    painter.text(pos2(tl.min.x + 4.0, row.max.y - 8.0), Align2::LEFT_CENTER, format!("{lo:.0}"), regular(9.0), Color32::from_rgb(120, 160, 130));
-    let resp = ui.interact(row, ui.scope_id().with("tempo_editor"), Sense::click());
-    if resp.clicked()
-        && let Some(p) = resp.interact_pointer_pos()
-    {
-        let at = snap(s, sample_at(s, tl, p.x).max(0));
-        if ui.input(|i| i.modifiers.alt) {
-            let near = evs
-                .iter()
-                .filter(|e| e.tick > 0)
-                .min_by_key(|e| ((x_of(s, tl, s.tempo.tick_to_samples(e.tick, sr)) - p.x).abs() * 10.0) as i64)
-                .map(|e| s.tempo.tick_to_samples(e.tick, sr));
-            if let Some(n) = near {
-                let _ = app.run("event.tempo_remove", json!({"at": n}));
-            }
-        } else {
-            let bpm = lo + f64::from((row.max.y - 4.0 - p.y) / (row.height() - 8.0)) * (hi - lo);
-            let _ = app.run("event.tempo", json!({"bpm": (bpm * 10.0).round() / 10.0, "at": at}));
-        }
-    }
 }
 
 /// A "nice" step in samples for ruler labels at the current zoom.
@@ -189,19 +151,39 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
             }
             "meter" => {
                 painter.rect_filled(row.shrink2(vec2(0.0, 1.0)), 0.0, t.meter_ruler);
-                for ev in s.tempo.meters() {
+                let response = ui.interact(row, ui.scope_id().with("meter_ruler"), Sense::click());
+                if response.double_clicked()
+                    && let Some(point) = response.interact_pointer_pos()
+                {
+                    let at = snap(&s, sample_at(&s, tl, point.x).max(0));
+                    app.dialogs.open_meter_change(&s, at);
+                }
+                let meters = s.tempo.meters();
+                for (i, ev) in meters.iter().enumerate() {
+                    let partial = i
+                        .checked_sub(1)
+                        .and_then(|prev| meters.get(prev))
+                        .is_some_and(|prev| (ev.tick - prev.tick).rem_euclid(prev.ticks_per_bar()) != 0);
                     let x = x_of(&s, tl, s.tempo.tick_to_samples(ev.tick, sr));
                     painter.text(
                         pos2(x + 6.0, row.center().y),
                         Align2::LEFT_CENTER,
-                        format!("{}/{}", ev.numerator, ev.denominator),
+                        if partial { format!("{}/{} *", ev.numerator, ev.denominator) } else { format!("{}/{}", ev.numerator, ev.denominator) },
                         bold(11.0),
                         Color32::from_rgb(230, 236, 240),
                     );
+                    if partial && row.x_range().contains(x) {
+                        let meter_hit = Rect::from_min_size(pos2(x + 4.0, row.min.y), vec2(46.0, row.height())).intersect(row);
+                        let resp = ui.interact(meter_hit, ui.scope_id().with(("partial_meter", ev.tick)), Sense::hover());
+                        let name =
+                            crate::localized_format!("{meter} follows a partial measure", meter = format!("{}/{}", ev.numerator, ev.denominator));
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
+                        resp.on_hover_text(name);
+                    }
                 }
             }
             "tempo_editor" => {
-                tempo_editor(app, ui, &painter, &s, tl, row);
+                tempo_editor::show(app, ui, &painter, &s, tl, row, lab);
             }
             "key" => {
                 painter.rect_filled(row, 0.0, Color32::from_rgb(64, 52, 88));
@@ -409,7 +391,7 @@ fn timebase_ruler(painter: &egui::Painter, s: &Session, place: &RulerRow, f: Tim
         if major {
             painter.line_segment([pos2(x, row.min.y + 2.0), pos2(x, row.max.y)], Stroke::new(1.0, t.ruler_tick));
             let label = match f {
-                TimeFormat::BarsBeats => s.tempo.bar_beat_at(at, sr).bar.to_string(),
+                TimeFormat::BarsBeats => s.tempo.bar_beat_at(at, sr).bar.saturating_add(s.bar_number_offset()).to_string(),
                 TimeFormat::MinSecs => {
                     let secs = sr.seconds(at);
                     if secs.fract().abs() < 1e-9 {

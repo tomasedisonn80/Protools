@@ -1,0 +1,349 @@
+//! Tempo-ruler editing and its independent BPM viewport.
+
+use super::{
+    SoundApp, Tokens, Ui,
+    input::snap,
+    layout::{sample_at, x_of},
+    regular,
+};
+use crate::localization::text;
+use egui::{Align2, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use serde_json::json;
+use soundcraft_model::{Session, SessionPosition};
+use soundcraft_time::{TempoEvent, TempoMap, TimeFormat};
+use std::collections::BTreeSet;
+
+const MIN_BPM: f64 = 5.0;
+const MAX_BPM: f64 = 1000.0;
+const MIN_SPAN: f64 = 1.0;
+const PAD: f32 = 5.0;
+
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct BpmViewport {
+    low: f64,
+    high: f64,
+}
+
+impl BpmViewport {
+    fn fit(map: &TempoMap) -> Self {
+        let initial = map.tempos().first().map_or(120.0, |ev| ev.bpm);
+        let (low, high) = map.tempos().iter().fold((initial, initial), |(lo, hi), ev| (lo.min(ev.bpm), hi.max(ev.bpm)));
+        Self { low: (low - 20.0).max(MIN_BPM), high: (high + 20.0).min(MAX_BPM) }
+    }
+
+    fn span(self) -> f64 {
+        self.high - self.low
+    }
+
+    fn from_span(low: f64, span: f64) -> Self {
+        let span = span.clamp(MIN_SPAN, MAX_BPM - MIN_BPM);
+        let low = low.clamp(MIN_BPM, MAX_BPM - span);
+        Self { low, high: low + span }
+    }
+
+    fn zoom(self, factor: f64, anchor: f64) -> Self {
+        let span = (self.span() / factor).clamp(MIN_SPAN, MAX_BPM - MIN_BPM);
+        let low = self.low + (self.span() - span) * anchor;
+        Self::from_span(low, span)
+    }
+
+    fn pan(self, fraction: f64) -> Self {
+        Self::from_span(self.low + fraction * self.span(), self.span())
+    }
+
+    fn bpm_at(self, rect: Rect, y: f32) -> f64 {
+        self.low + self.fraction_at(rect, y) * self.span()
+    }
+
+    fn fraction_at(self, rect: Rect, y: f32) -> f64 {
+        f64::from((rect.bottom() - PAD - y) / (rect.height() - 2.0 * PAD))
+    }
+
+    fn y_of(self, rect: Rect, bpm: f64) -> f32 {
+        rect.bottom() - PAD - ((bpm - self.low) / self.span()) as f32 * (rect.height() - 2.0 * PAD)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Drag {
+    Select { start: Pos2, additive: bool },
+    Scale { start: Pos2, bpm: f64, min: f64, max: f64 },
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct Editor {
+    pub viewport: Option<BpmViewport>,
+    pub selected: BTreeSet<i64>,
+    #[serde(skip)]
+    cursor: Option<i64>,
+    #[serde(skip)]
+    focus: Option<Id>,
+    #[serde(skip)]
+    drag: Option<Drag>,
+    #[serde(skip)]
+    epoch: u64,
+}
+
+impl Editor {
+    pub(crate) fn focused(&self, ctx: &egui::Context) -> bool {
+        self.focus.is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
+    }
+}
+
+fn select(editor: &mut Editor, tick: i64, extend: bool) {
+    if extend {
+        if !editor.selected.remove(&tick) {
+            editor.selected.insert(tick);
+        }
+    } else {
+        editor.selected.clear();
+        editor.selected.insert(tick);
+    }
+    editor.cursor = Some(tick);
+}
+
+pub(crate) fn nudge(app: &mut SoundApp, direction: i64) {
+    let ticks = &app.edit_layout.tempo_editor.selected;
+    if !ticks.is_empty()
+        && let Ok(result) = app.run("event.tempo_nudge", json!({"ticks": ticks, "direction": direction}))
+        && let Some(moved) = result["ticks"].as_array()
+    {
+        let editor = &mut app.edit_layout.tempo_editor;
+        editor.selected = moved.iter().filter_map(|tick| tick.as_i64()).collect();
+        editor.cursor = editor.selected.first().copied();
+    }
+}
+
+fn scale(app: &mut SoundApp, factor: f64) {
+    let _ = app.run("event.tempo_scale", json!({"ticks": app.edit_layout.tempo_editor.selected, "factor": factor}));
+}
+
+fn scale_factor(view: BpmViewport, row: Rect, drag: Drag, point: Pos2) -> Option<f64> {
+    let Drag::Scale { start, bpm, min, max } = drag else { return None };
+    let delta = view.bpm_at(row, point.y) - view.bpm_at(row, start.y);
+    Some(((bpm + delta) / bpm).clamp(MIN_BPM / min, MAX_BPM / max))
+}
+
+pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &Session, tl: Rect, row: Rect, label: Rect) {
+    let t = Tokens::current();
+    let evs = s.tempo.tempos();
+    let editor = &mut app.edit_layout.tempo_editor;
+    if editor.epoch != app.doc_epoch {
+        *editor = Editor { epoch: app.doc_epoch, ..Editor::default() };
+    }
+    editor.selected.retain(|tick| evs.binary_search_by_key(tick, |ev| ev.tick).is_ok());
+    let mut viewport = editor.viewport.unwrap_or_else(|| BpmViewport::fit(&s.tempo));
+    let label = label.shrink2(vec2(3.0, 0.0));
+    {
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(label));
+        ui.label(text("Tempo Editor"));
+        ui.horizontal(|ui| {
+            for (glyph, name, next) in [
+                ("+", "Zoom BPM In", Some(viewport.zoom(1.5, 0.5))),
+                ("−", "Zoom BPM Out", Some(viewport.zoom(1.0 / 1.5, 0.5))),
+                ("↑", "Scroll BPM Up", Some(viewport.pan(0.3))),
+                ("↓", "Scroll BPM Down", Some(viewport.pan(-0.3))),
+                ("Fit", "Fit BPM Range", None),
+            ] {
+                let response = ui.small_button(text(glyph)).on_hover_text(text(name));
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text(name)));
+                if response.clicked() {
+                    editor.viewport = next;
+                }
+            }
+        });
+    }
+    viewport = editor.viewport.unwrap_or_else(|| BpmViewport::fit(&s.tempo));
+
+    let id = ui.scope_id().with("tempo_editor");
+    let response = ui.interact(row, id, Sense::click_and_drag());
+    editor.focus = Some(id);
+    if response.hovered() && editor.drag.is_none() {
+        let (zoom, scroll, y) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta.y, i.pointer.hover_pos().map(|p| p.y)));
+        if zoom != 1.0 && zoom.is_finite() && zoom > 0.0 {
+            viewport = viewport.zoom(f64::from(zoom), y.map_or(0.5, |y| viewport.fraction_at(row, y).clamp(0.0, 1.0)));
+            editor.viewport = Some(viewport);
+        } else if scroll != 0.0 && scroll.is_finite() {
+            viewport = viewport.pan(-f64::from(scroll) / 120.0);
+            editor.viewport = Some(viewport);
+        }
+    }
+    let point_of = |ev: &TempoEvent| pos2(x_of(s, tl, s.tempo.tick_to_samples(ev.tick, s.sample_rate)), viewport.y_of(row, ev.bpm));
+    let hit = |point: Pos2| {
+        evs.iter()
+            .filter(|ev| point_of(ev).distance_sq(point) <= 64.0)
+            .min_by(|a, b| point_of(a).distance_sq(point).total_cmp(&point_of(b).distance_sq(point)))
+    };
+
+    if response.has_focus() {
+        ui.memory_mut(|memory| memory.set_focus_lock_filter(id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
+    }
+    if response.has_focus()
+        && let Some((dir, extend)) = ui.input_mut(|i| {
+            [
+                (Key::ArrowLeft, -1, Modifiers::SHIFT),
+                (Key::ArrowRight, 1, Modifiers::SHIFT),
+                (Key::ArrowLeft, -1, Modifiers::NONE),
+                (Key::ArrowRight, 1, Modifiers::NONE),
+            ]
+            .into_iter()
+            .find_map(|(key, dir, modifiers)| i.consume_key(modifiers, key).then_some((dir, modifiers.shift)))
+        })
+    {
+        let events: Vec<_> = evs.iter().filter(|ev| row.x_range().contains(point_of(ev).x)).collect();
+        let index = editor.cursor.and_then(|tick| events.iter().position(|ev| ev.tick == tick));
+        let next = match (index, dir) {
+            (Some(i), -1) => events.get(i.saturating_sub(1)).copied(),
+            (Some(i), _) => events.get((i + 1).min(events.len().saturating_sub(1))).copied(),
+            (None, -1) => events.last().copied(),
+            (None, _) => events.first().copied(),
+        };
+        if let Some(next) = next {
+            select(editor, next.tick, extend);
+        }
+    }
+
+    response.widget_info(|| {
+        let name = crate::localized_format!("Tempo Editor, {count} events selected", count = editor.selected.len());
+        egui::WidgetInfo::labeled(egui::Role::ListBox, true, name)
+    });
+    ui.ctx().accesskit_node_builder(id, |node| {
+        node.set_multiselectable();
+        node.set_description(text("Left and Right select tempo events. Shift extends the selection. Plus and Minus nudge it."));
+    });
+    let (alt, extend) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift));
+    if response.drag_started_by(egui::PointerButton::Primary)
+        && let Some(start) = ui.input(|i| i.pointer.press_origin())
+    {
+        response.request_focus();
+        editor.drag = if let Some(ev) = hit(start) {
+            if !editor.selected.contains(&ev.tick) {
+                select(editor, ev.tick, extend);
+            }
+            let (min, max) = evs
+                .iter()
+                .filter(|ev| editor.selected.contains(&ev.tick))
+                .fold((MAX_BPM, MIN_BPM), |(min, max), ev| (min.min(ev.bpm), max.max(ev.bpm)));
+            Some(Drag::Scale { start, bpm: ev.bpm, min, max })
+        } else {
+            Some(Drag::Select { start, additive: extend })
+        };
+    }
+    let pointer = response.interact_pointer_pos();
+    let factor = editor.drag.zip(pointer).and_then(|(drag, point)| scale_factor(viewport, row, drag, point)).unwrap_or(1.0);
+    painter.rect_filled(row, 0.0, t.panel_bg);
+    if response.has_focus() {
+        painter.rect_stroke(row.shrink(1.0), 0.0, Stroke::new(1.0, t.accent), StrokeKind::Inside);
+    }
+    let mut pts = Vec::new();
+    for (i, ev) in evs.iter().enumerate() {
+        let point = point_of(ev);
+        let next = evs.get(i + 1).map_or(row.right(), |next| point_of(next).x);
+        if point.x > row.right() || next < row.left() {
+            continue;
+        }
+        let selected = editor.selected.contains(&ev.tick);
+        let y = if selected { viewport.y_of(row, ev.bpm * factor) } else { point.y };
+        pts.push(pos2(point.x.max(row.left()), y));
+        pts.push(pos2(next.min(row.right()), y));
+        if row.contains(pos2(point.x, y)) {
+            let event_id = id.with(ev.tick);
+            ui.ctx().register_accesskit_parent(event_id, id);
+            ui.ctx().accesskit_node_builder(event_id, |node| {
+                let at = s.tempo.tick_to_samples(ev.tick, s.sample_rate);
+                let position = s.format_timeline_position(at, TimeFormat::BarsBeats);
+                let bpm = ev.bpm * factor;
+                let bounds = Rect::from_center_size(pos2(point.x, y), vec2(8.0, 8.0)).intersect(row);
+                node.set_role(egui::Role::ListBoxOption);
+                node.set_label(crate::localized_format!("{bpm:.1} BPM at {position}", bpm = bpm, position = position));
+                node.set_selected(selected);
+                node.set_bounds(egui::accesskit::Rect {
+                    x0: bounds.min.x.into(),
+                    y0: bounds.min.y.into(),
+                    x1: bounds.max.x.into(),
+                    y1: bounds.max.y.into(),
+                });
+            });
+            if selected {
+                painter.rect_stroke(Rect::from_center_size(pos2(point.x, y), vec2(8.0, 8.0)), 0.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
+            } else {
+                painter.circle_filled(point, 3.0, t.text);
+            }
+        }
+    }
+    if pts.len() >= 2 {
+        painter.add(egui::Shape::line(pts, Stroke::new(1.25, t.text)));
+    }
+    for (bpm, y) in [(viewport.high, row.top() + 7.0), (viewport.low, row.bottom() - 7.0)] {
+        painter.text(pos2(row.left() + 4.0, y), Align2::LEFT_CENTER, format!("{bpm:.1}"), regular(9.0), t.text);
+    }
+    if let Some(Drag::Select { start, .. }) = editor.drag
+        && let Some(point) = pointer
+    {
+        painter.rect_stroke(Rect::from_two_pos(start, point).intersect(row), 0.0, Stroke::new(1.0, t.accent), StrokeKind::Inside);
+    }
+
+    let mut drag_scale = None;
+    if response.drag_stopped_by(egui::PointerButton::Primary)
+        && let Some(drag) = editor.drag.take()
+        && let Some(point) = pointer
+    {
+        match drag {
+            Drag::Scale { .. } if factor != 1.0 => drag_scale = Some(factor),
+            Drag::Select { start, additive } => {
+                if !additive {
+                    editor.selected.clear();
+                }
+                let selection = Rect::from_two_pos(start, point).intersect(row);
+                editor.selected.extend(evs.iter().filter(|ev| selection.contains(point_of(ev))).map(|ev| ev.tick));
+                editor.cursor = editor.selected.first().copied();
+            }
+            _ => {}
+        }
+    }
+    if !ui.input(|i| i.pointer.primary_down()) {
+        editor.drag = None;
+    }
+    let mut point_command = None;
+    if response.clicked()
+        && let Some(point) = pointer
+    {
+        response.request_focus();
+        if alt {
+            // Keep Alt-click's removal of the nearest non-initial tempo.
+            let near = evs.iter().filter(|ev| ev.tick > 0).min_by(|a, b| (point_of(a).x - point.x).abs().total_cmp(&(point_of(b).x - point.x).abs()));
+            if let Some(ev) = near {
+                point_command = Some(("event.tempo_remove", json!({"at": s.tempo.tick_to_samples(ev.tick, s.sample_rate)})));
+            }
+        } else if let Some(ev) = hit(point) {
+            select(editor, ev.tick, extend);
+        } else if !extend {
+            editor.selected.clear();
+            editor.cursor = None;
+            let at = snap(s, sample_at(s, tl, point.x).max(0));
+            let bpm = (viewport.bpm_at(row, point.y).clamp(MIN_BPM, MAX_BPM) * 10.0).round() / 10.0;
+            point_command = Some(("event.tempo", json!({"at": at, "bpm": bpm})));
+        }
+    }
+    let has_selection = !editor.selected.is_empty();
+    response.context_menu(|ui| {
+        for (label, factor) in [("Increase Selected Tempos", 1.05), ("Decrease Selected Tempos", 1.0 / 1.05)] {
+            if ui.add_enabled(has_selection, egui::Button::new(text(label))).clicked() {
+                scale(app, factor);
+                ui.close();
+            }
+        }
+        for (label, dir) in [("Nudge Tempos Earlier", -1), ("Nudge Tempos Later", 1)] {
+            if ui.add_enabled(has_selection, egui::Button::new(text(label))).clicked() {
+                nudge(app, dir);
+                ui.close();
+            }
+        }
+    });
+    if let Some(factor) = drag_scale {
+        scale(app, factor);
+    }
+    if let Some((id, params)) = point_command {
+        let _ = app.run(id, params);
+    }
+}

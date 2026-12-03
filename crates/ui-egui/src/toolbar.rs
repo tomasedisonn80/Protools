@@ -6,6 +6,7 @@ use crate::{SoundApp, icons};
 use egui::{Align2, Color32, CornerRadius, Painter, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
 use soundcraft_engine::edit::{SHUFFLE_LOCK, SNAP_TO_GRID};
+use soundcraft_model::SessionPosition;
 use soundcraft_model::{EditMode, EditState, Session, Tool};
 use soundcraft_time::{FeetFramesValue, GridScale, GridValue, NoteValue, TimeFormat, TimecodeValue, format_length};
 
@@ -252,7 +253,7 @@ fn option_toggles(e: &EditState) -> [(&'static str, &'static str, bool, &'static
 
 fn fmt_pos(app: &SoundApp, at: i64, f: TimeFormat) -> String {
     let s = app.engine.session();
-    s.format_position(at, f)
+    s.format_timeline_position(at, f)
 }
 
 /// Main and sub position counters with their format menus, selection readouts and dirty/device status.

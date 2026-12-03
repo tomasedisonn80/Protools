@@ -5,6 +5,7 @@ use egui::{Id, RichText, TextEdit, Ui, vec2};
 use serde_json::{Value, json};
 use soundcraft_engine::cmd::MAX_POSITION;
 use soundcraft_engine::edit::first_movable;
+use soundcraft_model::SessionPosition;
 use soundcraft_model::{ClipId, Session, SourceId, TrackId};
 use soundcraft_time::{Samples, TimeFormat, format_length};
 
@@ -116,7 +117,7 @@ fn recorded_at(s: &Session, time_reference: u64) -> Samples {
 /// One editable Spot field: accept the entered position when it parses and lies in `-MAX_POSITION..=MAX_POSITION`,
 /// or show the formatted value when read-only.
 fn spot_field_row(ui: &mut Ui, s: &Session, d: &mut Spot, i: usize, label: &str) {
-    let show = |at: Samples, f: TimeFormat| s.format_position(at, f);
+    let show = |at: Samples, f: TimeFormat| s.format_timeline_position(at, f);
     let lab = ui.label(label);
     if d.editable(i) {
         let id = Id::unique(("spot_field", i));
@@ -125,7 +126,7 @@ fn spot_field_row(ui: &mut Ui, s: &Session, d: &mut Spot, i: usize, label: &str)
         }
         let r = ui.add(TextEdit::singleline(&mut d.text[i]).id(id).font(mono(13.0)).desired_width(150.0)).labelled_by(lab.id);
         if r.changed()
-            && let Ok(v) = s.parse_position(&d.text[i], d.format)
+            && let Ok(v) = s.parse_timeline_position(&d.text[i], d.format)
             && (-MAX_POSITION..=MAX_POSITION).contains(&v)
         {
             d.set(i, v);
@@ -143,7 +144,7 @@ fn spot_field_row(ui: &mut Ui, s: &Session, d: &mut Spot, i: usize, label: &str)
 fn original_time_stamp_row(ui: &mut Ui, s: &Session, d: &mut Spot, at: Samples) {
     ui.label(crate::localization::text("Original Time Stamp"));
     ui.horizontal(|ui| {
-        ui.label(RichText::new(s.format_position(at, TimeFormat::Timecode)).font(mono(13.0)));
+        ui.label(RichText::new(s.format_timeline_position(at, TimeFormat::Timecode)).font(mono(13.0)));
         if ui.button(crate::localization::text("Use")).on_hover_text(crate::localization::text("Spot to where it was recorded")).clicked() {
             d.start = at;
         }
