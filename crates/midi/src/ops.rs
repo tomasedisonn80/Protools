@@ -35,7 +35,9 @@ pub struct QuantizeOptions {
     /// Notes closer than this fraction of half a grid step to their target are left alone
     /// (0 = none excluded).
     pub exclude_within: f32,
-    /// Also quantize note ends to the grid.
+    /// Quantize note attacks. With this off, thresholds and randomization apply to releases.
+    pub quantize_starts: bool,
+    /// Quantize note releases to the grid.
     pub quantize_ends: bool,
     /// Keep each note's length when its start moves (otherwise the end stays put). Ignored when
     /// `quantize_ends` is set.
@@ -53,6 +55,7 @@ impl Default for QuantizeOptions {
             swing: 0.0,
             include_within: 1.0,
             exclude_within: 0.0,
+            quantize_starts: true,
             quantize_ends: false,
             preserve_duration: true,
             random: 0.0,
@@ -79,7 +82,7 @@ fn nearest_line(t: i64, grid: i64, origin: i64, swing: f64) -> i64 {
     best
 }
 
-/// Quantizes note starts (and optionally ends) to a grid. See [`QuantizeOptions`].
+/// Quantizes the configured note attacks and releases to a grid. See [`QuantizeOptions`].
 pub fn quantize(notes: &mut [Note], opts: &QuantizeOptions) {
     quantize_with_seed(notes, opts, DEFAULT_SEED);
 }
@@ -87,7 +90,7 @@ pub fn quantize(notes: &mut [Note], opts: &QuantizeOptions) {
 /// [`quantize`] with an explicit seed for the `random` component.
 pub fn quantize_with_seed(notes: &mut [Note], opts: &QuantizeOptions, seed: u64) {
     let grid = opts.grid_ticks;
-    if grid <= 0 {
+    if grid <= 0 || (!opts.quantize_starts && !opts.quantize_ends) {
         return;
     }
     let strength = unit(opts.strength);
@@ -101,8 +104,9 @@ pub fn quantize_with_seed(notes: &mut [Note], opts: &QuantizeOptions, seed: u64)
     for n in notes.iter_mut() {
         let old_start = n.start;
         let old_end = n.end();
-        let target = nearest_line(old_start, grid, opts.origin_ticks, swing);
-        let d = target.saturating_sub(old_start);
+        let anchor = if opts.quantize_starts { old_start } else { old_end };
+        let target = nearest_line(anchor, grid, opts.origin_ticks, swing);
+        let d = target.saturating_sub(anchor);
         let dist = d.unsigned_abs() as f64;
         if include < 1.0 && dist > include * half {
             continue;
@@ -110,10 +114,15 @@ pub fn quantize_with_seed(notes: &mut [Note], opts: &QuantizeOptions, seed: u64)
         if dist < exclude * half {
             continue;
         }
-        let mut new_start = old_start.saturating_add(round_i64(d as f64 * strength));
+        let mut new_position = anchor.saturating_add(round_i64(d as f64 * strength));
         if random > 0.0 {
-            new_start = new_start.saturating_add(round_i64(rng.next_signed() * random * half));
+            new_position = new_position.saturating_add(round_i64(rng.next_signed() * random * half));
         }
+        if !opts.quantize_starts {
+            n.length = new_position.saturating_sub(old_start).max(1);
+            continue;
+        }
+        let new_start = new_position;
         n.start = new_start;
         n.length = if opts.quantize_ends {
             let end_target = nearest_line(old_end, grid, opts.origin_ticks, swing);

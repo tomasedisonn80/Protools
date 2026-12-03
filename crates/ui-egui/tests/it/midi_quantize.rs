@@ -135,3 +135,21 @@ fn midi_operations_quantize_include_and_exclude_windows_select_near_or_far_notes
         assert_eq!(read(&mut h), original);
     }
 }
+
+#[test]
+fn midi_operations_quantize_note_releases_keeps_attacks_and_positive_lengths() {
+    let (mut h, clip) = midi_operations_fixture(&[(60, 5), (61, 800)], "1/4");
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let original = read(&mut h);
+    h.get_by_role_and_label(Role::RadioButton, "Note releases").click();
+    h.run_steps(2);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+
+    let mut expected = original.clone();
+    expected["notes"][0]["length"] = json!(1);
+    expected["notes"][1]["length"] = json!(160);
+    assert_eq!(read(&mut h), expected);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&mut h), original);
+}

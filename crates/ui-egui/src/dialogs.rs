@@ -219,6 +219,7 @@ pub enum Dialog {
         source: TrackId,
         path: String,
     },
+    Quantize { strength: f64, releases: bool },
     Spot(crate::spot::Spot),
     Fades {
         shape: String,
@@ -444,7 +445,7 @@ impl Dialogs {
             Dialog::TrackPreset { .. } => "track_preset",
             Dialog::ImportPresets(_) => "import_presets",
             Dialog::PresetReceiver { .. } => "preset_receiver",
-            Dialog::Number { .. } => "number",
+            Dialog::Number { .. } | Dialog::Quantize { .. } => "number",
             Dialog::TempoChange { .. } => "tempo_change",
             Dialog::TempoStretch { .. } => "tempo_stretch",
             Dialog::MeterChange { .. } => "meter_change",
@@ -694,9 +695,7 @@ impl Dialogs {
             "event.transpose" => {
                 Dialog::Number { cmd: id.into(), title: "Transpose".into(), key: "semitones".into(), value: 12.0, suffix: "semitones".into() }
             }
-            "event.quantize" => {
-                Dialog::Number { cmd: id.into(), title: "Quantize strength".into(), key: "strength".into(), value: 100.0, suffix: "%".into() }
-            }
+            "event.quantize" => Dialog::Quantize { strength: 100.0, releases: false },
             "automation.copy_to_send" => {
                 let tracks = e.target_tracks();
                 let session = e.session();
@@ -1253,6 +1252,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::TrackPreset { .. } => "Save Track Preset",
         Dialog::ImportPresets(_) => "Import Track Presets",
         Dialog::PresetReceiver { .. } => "Create Aux from Preset",
+        Dialog::Quantize { .. } => "Quantize strength",
         Dialog::TempoChange { .. } => "Tempo Change (BPM)",
         Dialog::TempoStretch { .. } => "Stretch Selected Tempos",
         Dialog::MeterChange { .. } => "Change Meter",
@@ -1390,6 +1390,20 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     if buttons(ui, "OK", enter) {
                         let v = if key == "by_seconds" { json!({"by": {"seconds": value}}) } else { json!({key.as_str(): value}) };
                         action = Some((cmd.clone(), v));
+                    }
+                }
+                Dialog::Quantize { strength, releases } => {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(strength).range(0.0..=100.0).speed(0.1)).accessible_name(crate::localization::text("Value in %"));
+                        ui.label("%");
+                    });
+                    ui.horizontal(|ui| {
+                        ui.radio_value(releases, false, crate::localization::text("Note attacks"));
+                        ui.radio_value(releases, true, crate::localization::text("Note releases"));
+                    });
+                    if buttons(ui, "OK", enter) {
+                        let target = if *releases { "releases" } else { "starts" };
+                        action = Some(("event.quantize".into(), json!({"strength": strength, "target": target})));
                     }
                 }
                 dialog @ (Dialog::TempoChange { .. } | Dialog::TempoStretch { .. } | Dialog::MeterChange { .. } | Dialog::RenumberBars { .. } | Dialog::BeatAnchor { .. } | Dialog::MoveBeatAnchor { .. } | Dialog::KeyChange { .. }) => {

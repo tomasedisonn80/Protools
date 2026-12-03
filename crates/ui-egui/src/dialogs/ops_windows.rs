@@ -23,6 +23,7 @@ pub struct OpsState {
     pub midi_op: String,
     pub quant_grid: String,
     pub quant_origin_ticks: i64,
+    pub quantize_releases: bool,
     pub quant_strength: f64,
     pub quant_swing: f64,
     pub quant_include_within: u8,
@@ -66,6 +67,7 @@ impl Default for OpsState {
             midi_op: "quantize".into(),
             quant_grid: "1/16".into(),
             quant_origin_ticks: 0,
+            quantize_releases: false,
             quant_strength: 100.0,
             quant_swing: 0.0,
             quant_include_within: 100,
@@ -294,6 +296,10 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                             ui.selectable_value(&mut app.ops.quant_grid, g.to_string(), g);
                         }
                     });
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut app.ops.quantize_releases, false, crate::localization::text("Note attacks"));
+                        ui.radio_value(&mut app.ops.quantize_releases, true, crate::localization::text("Note releases"));
+                    });
                     ui.add(egui::Slider::new(&mut app.ops.quant_strength, 0.0..=100.0).text(crate::localization::text("Strength %")));
                     ui.add(egui::Slider::new(&mut app.ops.quant_swing, 0.0..=100.0).text(crate::localization::text("Swing %")));
                     for (label, field) in [
@@ -347,6 +353,7 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                             "strength": app.ops.quant_strength,
                             "swing": app.ops.quant_swing,
                             "origin_ticks": app.ops.quant_origin_ticks,
+                            "target": if app.ops.quantize_releases { "releases" } else { "starts" },
                             "include_within": app.ops.quant_include_within,
                             "exclude_within": app.ops.quant_exclude_within,
                         }),
