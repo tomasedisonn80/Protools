@@ -650,6 +650,34 @@ fn selected_score_parts<'a>(s: &'a Session, primary_track: TrackId, primary: &'a
         .collect()
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct ScorePassage {
+    primary: ClipId,
+    parts: Vec<(TrackId, Option<ClipId>)>,
+    cursor: Samples,
+}
+
+impl ScorePassage {
+    fn current(app: &SoundApp) -> Option<Self> {
+        let primary = crate::midi_editor::target_clip(app)?;
+        let s = app.engine.session();
+        let (track, clip) = s.find_clip(primary)?;
+        let parts = selected_score_parts(s, track, clip).into_iter().map(|part| (part.track.id, part.clip.map(|clip| clip.id))).collect();
+        Some(Self { primary, parts, cursor: s.edit.selection.start })
+    }
+
+    fn resolve_parts<'a>(&self, s: &'a Session) -> Vec<ScorePart<'a>> {
+        self.parts
+            .iter()
+            .filter_map(|&(id, clip)| {
+                let track = s.track(id)?;
+                let clip = clip.and_then(|id| track.clips().iter().find(|clip| clip.id == id));
+                Some(ScorePart { track, clip })
+            })
+            .collect()
+    }
+}
+
 fn score_span(s: &Session, parts: &[ScorePart<'_>], base: i64, length: i64) -> (i64, i64) {
     let ticks = |sample| s.tempo.samples_to_ticks(sample, s.sample_rate);
     let (from, to) = parts
@@ -1104,6 +1132,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let revision = app.engine.revision;
     let document = app.doc_epoch;
     let mut always_on_top = app.ui.score_always_on_top;
+    let mut follow_edit = app.ui.score_follow_edit;
     // Preferences and command dialogs must remain available over any editing panel.
     let modal_open = app.ui.show_preferences || app.dialogs.open_name().is_some();
     let order = if always_on_top && !modal_open { egui::Order::Foreground } else { egui::Order::Middle };
@@ -1113,7 +1142,11 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         .order(order)
         .default_size(vec2(900.0, default_height))
         .show(ctx, |ui| {
-            ui.checkbox(&mut always_on_top, crate::localization::text("Keep Score Editor on top"));
+            let text = crate::localization::text;
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut always_on_top, text("Keep Score Editor on top"));
+                ui.checkbox(&mut follow_edit, text("Follow Edit window"));
+            });
             let s = app.engine.session();
             let credits = ScoreEditorCredits::from_session(s);
             let setup = ScoreSetup::from_session(s);
@@ -1123,13 +1156,26 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             if credits.show_composer && !setup.composer.is_empty() {
                 ui.label(egui::RichText::new(setup.composer).font(regular(13.0)));
             }
-            let Some(cid) = crate::midi_editor::target_clip(app) else {
-                ui.label(crate::localization::text("Select a MIDI clip or MIDI track."));
+            let passage_id = ui.scope_id().with(("score_passage", document));
+            let previous = ui.ctx().data(|data| data.get_temp::<ScorePassage>(passage_id));
+            let passage = if follow_edit || previous.is_none() { ScorePassage::current(app) } else { previous.clone() };
+            let Some(passage) = passage else {
+                ui.ctx().data_mut(|data| data.remove::<ScorePassage>(passage_id));
+                ui.label(text("Select a MIDI clip or MIDI track."));
                 return;
             };
-            let Some((tid, clip)) = s.find_clip(cid).map(|(t, c)| (t, c.clone())) else { return };
+            let scroll_to_edit = follow_edit && (!app.ui.score_follow_edit || previous.as_ref() != Some(&passage));
+            let cid = passage.primary;
+            let cursor = passage.cursor;
+            let parts = passage.resolve_parts(s);
+            ui.ctx().data_mut(|data| data.insert_temp(passage_id, passage));
+            let Some(primary) = parts.iter().find(|part| part.clip.is_some_and(|clip| clip.id == cid)) else {
+                ui.label(text("The held Score passage is unavailable."));
+                return;
+            };
+            let tid = primary.track.id;
+            let Some(clip) = primary.clip else { return };
             let ClipContent::Midi { sequence } = &clip.content else { return };
-            let parts = selected_score_parts(s, tid, &clip);
             let multi = parts.len() > 1;
             let hidden = score_part_visibility(ui, &parts, document);
             let selection_id = ui.scope_id().with(("score_note_selection", document));
@@ -1144,7 +1190,6 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let len_ticks = s.tempo.samples_to_ticks(clip.end(), s.sample_rate).saturating_sub(base).max(1);
             let overlap = OverlapNotation::for_track(s, tid);
             let mut selected = overlap;
-            let text = crate::localization::text;
             let label = |mode| {
                 text(match mode {
                     OverlapNotation::Tie => "Keep durations with ties",
@@ -1181,7 +1226,12 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             };
             let width = (span_length as f32 * PX_PER_TICK + 120.0).max(ui.available_width());
             let shared = SharedScore { session: s, document, revision, base: span_start, width, measures: &measures, final_bar, keys: &keys };
-            let scroll = if multi { egui::ScrollArea::both().max_height(520.0) } else { egui::ScrollArea::horizontal() };
+            let mut scroll = if multi { egui::ScrollArea::both().max_height(520.0) } else { egui::ScrollArea::horizontal() };
+            if scroll_to_edit {
+                let cursor_tick = s.tempo.samples_to_ticks(cursor, s.sample_rate);
+                let offset = cursor_tick.saturating_sub(span_start) as f32 * PX_PER_TICK;
+                scroll = scroll.horizontal_scroll_offset(offset.clamp(0.0, (width - ui.available_width()).max(0.0)));
+            }
             let (keyboard_delete, pitch_delta) = scroll
                 .show(ui, |ui| {
                     let mut targets = ScoreSelectionTargets::default();
@@ -1309,6 +1359,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         });
     app.ui.show_score = open;
     app.ui.score_always_on_top = always_on_top;
+    app.ui.score_follow_edit = follow_edit;
     if app.ui.score_entry.audition && (!entry.audition || !open) {
         score_audition(app, ctx, None);
     }
@@ -1598,6 +1649,59 @@ mod tests {
         harness.run_steps(2);
         assert!(shape_span(&harness).is_empty());
         assert_eq!(harness.state_mut().run("midi.notes", json!({"clip": cid.0})).unwrap(), before);
+    }
+
+    #[test]
+    fn score_holds_its_passage_and_scroll_until_follow_edit_is_enabled() {
+        use egui::vec2;
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::json;
+        use soundcraft_engine::Engine;
+        use soundcraft_model::{ChannelFormat, Clip, Session, TrackKind};
+
+        let mut s = Session::default();
+        let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Piano"));
+        let first = s.new_clip_id();
+        let second = s.new_clip_id();
+        for (id, name, start) in [(first, "Opening", 0), (second, "Reprise", 960_000)] {
+            let sequence = soundcraft_midi::Sequence { notes: vec![glyph_note(0, 480, 64)], ..Default::default() };
+            s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, name, start, 768_000, sequence));
+        }
+        s.edit.selected_clips.push(first);
+        let mut app = crate::SoundApp::new(Engine::new(s), None, crate::Services::default());
+        app.ui.show_score = true;
+        let mut h = Harness::builder()
+            .with_context_setup(setup_score_test)
+            .with_size(vec2(1280.0, 840.0))
+            .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
+        h.run_steps(3);
+        assert!(h.query_by_label("Piano — Opening").is_some());
+        let staff_left = |h: &Harness<'_, crate::SoundApp>| h.get_by_label("Score staff").rect().left();
+        let first_left = staff_left(&h);
+        h.state_mut().run("edit.select", json!({"tracks": [track.0], "start": 96000})).unwrap();
+        h.run_steps(2);
+        let scrolled_left = staff_left(&h);
+        assert!((first_left - scrolled_left - 3840.0 * super::PX_PER_TICK).abs() < 0.5);
+
+        h.get_by_label("Follow Edit window").click();
+        h.run_steps(2);
+        h.state_mut().run("edit.select", json!({"clips": [second.0]})).unwrap();
+        h.run_steps(2);
+        assert!(h.query_by_label("Piano — Opening").is_some());
+        assert_eq!(h.state().engine.session().edit.selected_clips, [second]);
+        h.state_mut().run("edit.select", json!({"tracks": [track.0], "start": 1152000})).unwrap();
+        h.run_steps(2);
+        assert!(h.query_by_label("Piano — Opening").is_some());
+        assert!(h.query_by_label("Piano — Reprise").is_none());
+        assert!((staff_left(&h) - scrolled_left).abs() < 0.5);
+
+        h.get_by_label("Follow Edit window").click();
+        h.run_steps(2);
+        assert!(h.query_by_label("Piano — Reprise").is_some());
+        assert!(h.query_by_label("Piano — Opening").is_none());
+        assert!((first_left - staff_left(&h) - 7680.0 * super::PX_PER_TICK).abs() < 0.5);
+        assert_eq!(h.state().engine.session().edit.selection.start, 1_152_000);
+        assert!(!h.state().engine.can_undo());
     }
 
     #[test]

@@ -234,6 +234,8 @@ pub struct UiState {
     pub show_score: bool,
     /// Keep the floating Score Editor above other editing panels.
     pub score_always_on_top: bool,
+    /// Update the Score passage and scroll position as the Edit selection changes.
+    pub score_follow_edit: bool,
     pub show_search: bool,
     /// Window › Video, Window › Video Universe, timecode burn-in in the Video window.
     pub show_video: bool,
@@ -351,6 +353,7 @@ impl Default for UiState {
             show_rtp: false,
             show_score: false,
             score_always_on_top: false,
+            score_follow_edit: true,
             show_search: false,
             show_video: false,
             show_video_universe: false,
