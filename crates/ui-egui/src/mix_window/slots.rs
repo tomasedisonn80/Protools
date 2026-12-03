@@ -65,27 +65,48 @@ pub(super) fn empty_slot(p: &egui::Painter, r: Rect, hovered: bool, mark: Mark) 
     draw_mark(p, r, mark, color);
 }
 
+pub(super) struct SendSlotFace {
+    pub level: f32,
+    pub pre_fader: bool,
+}
+
+/// Paint the mode at the right edge of the label area and return the space it takes.
+fn draw_send_mode(p: &egui::Painter, r: Rect, pre_fader: bool, compact: bool) -> f32 {
+    let t = Tokens::current();
+    let label = crate::localization::text(if pre_fader { "PRE" } else { "POST" });
+    let color = if pre_fader { t.accent } else { t.text_dim };
+    let galley = p.layout_no_wrap(label.to_owned(), bold(if compact { 6.5 } else { 7.5 }), color);
+    let size = galley.size();
+    let y = if compact { r.max.y - size.y - 1.0 } else { r.center().y - size.y * 0.5 };
+    p.with_clip_rect(r).galley(pos2(r.max.x - size.x - 1.0, y), galley, color);
+    size.x + 3.0
+}
+
 /// A used slot, a button a point bigger than the empty cell: the mark, a groove, the name
 /// centred, and for sends a level box at the right. It doesn't brighten on hover, which would
 /// cost its name contrast.
-pub(super) fn used_slot(p: &egui::Painter, r: Rect, faces: [Color32; 2], mark: Mark, name: &str, color: Color32, level: Option<f32>) {
+pub(super) fn used_slot(p: &egui::Painter, r: Rect, faces: [Color32; 2], mark: Mark, name: &str, color: Color32, send: Option<SendSlotFace>) {
     let t = Tokens::current();
     let outer = r.expand(1.0);
     let top = raised_key(p, outer, faces, false);
     draw_mark(p, r, mark, if matches!(mark, Mark::Dot) { t.slot_mark.lerp_to_gamma(color, 0.35) } else { color });
     if r.width() < COMPACT_SLOT {
+        if let Some(send) = send {
+            draw_send_mode(p, r, send.pre_fader, true);
+        }
         return;
     }
     let groove_x = r.min.x + 10.5;
     groove(p, groove_x, r.y_range(), top);
     let mut text = r.with_min_x(groove_x + 1.5);
-    if let Some(k) = level {
+    if let Some(send) = send {
         let well = level_icon(r);
         p.rect_filled(well, 1.0, Color32::BLACK);
         let inner = well.shrink(1.0);
         p.rect_filled(inner, 0.0, Color32::from_rgb(36, 38, 8));
-        p.rect_filled(inner.with_min_y(inner.max.y - inner.height() * k.clamp(0.0, 1.0)), 0.0, Color32::from_rgb(51, 49, 11));
+        p.rect_filled(inner.with_min_y(inner.max.y - inner.height() * send.level.clamp(0.0, 1.0)), 0.0, Color32::from_rgb(51, 49, 11));
         text.max.x = well.min.x - 1.0;
+        text.max.x = (text.max.x - draw_send_mode(p, text, send.pre_fader, false)).max(text.min.x);
     }
     let g = p.layout_no_wrap(name.to_string(), bold(NAME_SIZE), color);
     let x = if g.size().x <= text.width() { text.center().x - g.size().x / 2.0 } else { text.min.x + 1.0 };
