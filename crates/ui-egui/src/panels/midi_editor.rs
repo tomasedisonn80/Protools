@@ -1106,7 +1106,7 @@ fn draw_notes(app: &SoundApp, painter: &egui::Painter, g: &Roll<'_>) {
     }
 }
 
-fn selected_parts(selected: &[NoteRef]) -> Vec<serde_json::Value> {
+pub(crate) fn selected_parts(selected: &[NoteRef]) -> Vec<serde_json::Value> {
     let mut grouped: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
     for note in selected {
         grouped.entry(note.clip.0).or_default().push(note.index);
