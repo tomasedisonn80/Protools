@@ -1,6 +1,6 @@
 //! One or more independent New Tracks rows, submitted as a single engine command.
 
-use crate::localization::Language;
+use crate::{SoundApp, localization::Language};
 use egui::{Event, Key, TextStyle, Ui, vec2};
 use serde_json::{Value, json};
 use soundcraft_model::{ChannelFormat, TrackKind};
@@ -58,6 +58,8 @@ pub struct NewTracks {
     focus_count: bool,
     naming_language: Language,
     default_timebase: Option<&'static str>,
+    from_preset: bool,
+    preset_path: String,
 }
 
 impl Default for NewTracks {
@@ -70,6 +72,8 @@ impl Default for NewTracks {
             focus_count: true,
             naming_language: Language::English,
             default_timebase: None,
+            from_preset: false,
+            preset_path: String::new(),
         }
     }
 }
@@ -190,8 +194,23 @@ impl NewTracks {
         row_action
     }
 
+    /// Draws the chosen creation form without discarding the draft in either mode.
+    pub(super) fn show(&mut self, app: &mut SoundApp, ui: &mut Ui, enter: bool) -> Option<(String, Value)> {
+        let previous_mode = self.from_preset;
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut self.from_preset, false, crate::localization::text("Track Settings"));
+            ui.radio_value(&mut self.from_preset, true, crate::localization::text("Track Preset"));
+        });
+        let enter = enter && previous_mode == self.from_preset;
+        if self.from_preset {
+            preset_creation_form(app, ui, &mut self.preset_path, enter).map(|params| ("track.import_presets".into(), params))
+        } else {
+            self.show_rows(ui, enter).map(|params| ("track.new".into(), params))
+        }
+    }
+
     /// Draws every creation row and returns one atomic `track.new` request when submitted.
-    pub(crate) fn show(&mut self, ui: &mut Ui, enter: bool) -> Option<Value> {
+    fn show_rows(&mut self, ui: &mut Ui, enter: bool) -> Option<Value> {
         let shortcut_row_action = self.keys(ui.ctx());
         let widths = RowWidths::new(ui);
         ui.set_min_width(widths.total(ui));
@@ -327,6 +346,23 @@ impl NewTracks {
             None
         }
     }
+}
+
+fn preset_creation_form(app: &mut SoundApp, ui: &mut Ui, path: &mut String, enter: bool) -> Option<Value> {
+    const COMMAND: &str = "track.import_presets";
+    ui.horizontal(|ui| {
+        crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(path).desired_width(420.0)), crate::localization::text("Preset path"));
+        if let Some(pick) = &app.services.pick_open
+            && ui.button(crate::localization::text("Browse…")).clicked()
+            && let Some(preset) = pick(COMMAND, &["json"])
+        {
+            match super::unicode(&preset) {
+                Ok(text) => *path = text.to_owned(),
+                Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
+            }
+        }
+    });
+    super::buttons_enabled(ui, "Create", enter, !path.trim().is_empty()).then(|| json!({"paths": [path]}))
 }
 
 /// Measure all choices with the current UI font, rather than the selected label.

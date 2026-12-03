@@ -2386,11 +2386,11 @@ fn conductor_form(app: &SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter:
     action
 }
 
-fn new_tracks_form(app: &SoundApp, ui: &mut egui::Ui, tracks: &mut new_tracks::NewTracks, enter: bool) -> Option<DialogCommand> {
+fn new_tracks_form(app: &mut SoundApp, ui: &mut egui::Ui, tracks: &mut new_tracks::NewTracks, enter: bool) -> Option<DialogCommand> {
     let language = if app.ui.english_automatic_names { crate::localization::Language::English } else { app.ui.language };
     tracks.set_naming_language(language);
     tracks.set_default_timebase(app.ui.new_tracks_tick_timebase);
-    tracks.show(ui, enter).map(|params| ("track.new".into(), params))
+    tracks.show(app, ui, enter)
 }
 
 fn new_session_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<(String, Value)> {

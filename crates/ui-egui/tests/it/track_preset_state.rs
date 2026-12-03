@@ -302,3 +302,78 @@ fn send_selector_recalls_only_the_saved_sends_on_its_own_track() {
     assert_eq!(app.engine.session().track(target), Some(&before));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn new_tracks_creates_the_saved_kind_and_width_from_a_preset_in_one_edit() {
+    use egui::accesskit::Role;
+
+    let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "new-track-from-preset").unwrap();
+    let path = dir.join("Synth.json");
+    let mut source = Engine::default();
+    let s = source.session_mut();
+    let id = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Preset Synth"));
+    let track = s.track_mut(id).unwrap();
+    track.mixer.volume_db = -11.0;
+    let mut insert = Insert::new("compressor");
+    insert.params.insert("threshold".into(), -23.0);
+    track.mixer.inserts[2] = Some(insert);
+    let mut instrument = Insert::new("subtractive_synth");
+    instrument.params.insert("attack".into(), 0.25);
+    track.instrument = Some(instrument);
+    track.comments = "Excluded by the preset's recall mask".into();
+    let saved = track.clone();
+    source
+        .execute(
+            "track.save_preset",
+            &json!({
+                "path": path, "track": id, "recall": {"mixer": true, "inserts": true, "instrument": true}
+            }),
+        )
+        .unwrap();
+
+    let chosen = path.clone();
+    let services = Services {
+        pick_open: Some(Box::new(move |purpose, extensions| {
+            assert_eq!(purpose, "track.import_presets");
+            assert_eq!(extensions, ["json"]);
+            Some(chosen.clone())
+        })),
+        ..Services::default()
+    };
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            SoundApp::new(Engine::default(), None, services),
+        );
+    soundcraft_ui_egui::menus::invoke_menu(h.state_mut(), "track.new", "Track > New...");
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::RadioButton, "Track Preset").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Browse…").click();
+    h.run_steps(3);
+    assert!(h.state().engine.session().tracks.is_empty());
+    assert!(h.state().engine.undo_history().is_empty());
+    h.get_by_role_and_label(Role::Button, "Create").click();
+    h.run_steps(4);
+
+    let app = h.state_mut();
+    assert_eq!(app.dialogs.open_name(), None);
+    let session = app.engine.session();
+    assert_eq!(session.tracks.len(), 1);
+    let track = &session.tracks[0];
+    assert_eq!(track.name, saved.name);
+    assert_eq!(track.kind, TrackKind::Instrument);
+    assert_eq!(track.format, ChannelFormat::Stereo);
+    assert_eq!(track.mixer.volume_db, saved.mixer.volume_db);
+    assert_eq!(track.mixer.inserts, saved.mixer.inserts);
+    assert_eq!(track.instrument, saved.instrument);
+    assert!(track.comments.is_empty());
+    assert_eq!(session.edit.selected_tracks, [track.id]);
+    assert_eq!(app.engine.undo_history().len(), 1);
+    assert!(app.engine.undo());
+    assert!(app.engine.session().tracks.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -162,9 +162,11 @@ fn services(log_dir: Option<std::path::PathBuf>) -> Services {
                 "session.open" | "file.import_session_data" => d.add_filter("SoundCraft Session", &["scraft"]),
                 "file.import_aaf" => d.add_filter("AAF session data", &["aaf"]),
                 "file.import_midi" => d.add_filter("MIDI", &["mid", "midi", "smf"]),
-                "track.load_preset" | "track.preset_receiver" | "track.recall_preset_inserts" | "track.recall_preset_sends" => {
-                    d.add_filter("SoundCraft Track Preset", &["json"])
-                }
+                "track.load_preset"
+                | "track.import_presets"
+                | "track.preset_receiver"
+                | "track.recall_preset_inserts"
+                | "track.recall_preset_sends" => d.add_filter("SoundCraft Track Preset", &["json"]),
                 _ => d.add_filter("Audio", craft_audio::DECODE_EXTENSIONS),
             };
             d.pick_file()
