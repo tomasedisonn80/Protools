@@ -95,7 +95,8 @@ fn saved_mix_link_preset_restarts_and_applies_to_different_members() {
     let old = track(s, "Original member");
     let left = track(s, "New left");
     let right = track(s, "New right");
-    let group = engine.execute("track.group", &json!({"tracks": [old], "send_levels": [1], "insert_params": [0]})).unwrap();
+    let group =
+        engine.execute("track.group", &json!({"tracks": [old], "mix_controls": ["volume"], "send_levels": [1], "insert_params": [0]})).unwrap();
     let original_id = soundcraft_model::GroupId(group["group"].as_u64().unwrap());
     let original = engine.session().group(original_id).unwrap().clone();
     let mut app = SoundApp::new(engine, None, Services::default());
@@ -140,4 +141,37 @@ fn saved_mix_link_preset_restarts_and_applies_to_different_members() {
     assert_eq!(session.group(original_id), Some(&original));
     assert_eq!(session.groups[1].members, [left, right]);
     assert_eq!(session.groups[1].attributes, original.attributes);
+}
+
+#[test]
+fn group_dialog_can_create_a_volume_only_mix_group() {
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    app.run("track.new", json!({"rows": [{"name": "First"}, {"name": "Second"}]})).unwrap();
+    app.run("edit.select", json!({"tracks": ["First", "Second"], "exact": true})).unwrap();
+    menus::invoke_menu(&mut app, "track.group", "Track > Group...");
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    for label in ["Mute", "Solo", "Record Enable"] {
+        h.get_by_role_and_label(Role::CheckBox, label).click();
+        h.run_steps(2);
+    }
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(3);
+    let app = h.state_mut();
+    assert_eq!(app.engine.session().groups[0].attributes, ["volume"]);
+    app.run("mix.volume", json!({"track": "First", "delta_db": -3.0})).unwrap();
+    app.run("mix.mute", json!({"track": "First", "value": true})).unwrap();
+    let session = app.engine.session();
+    let first = &session.track_by_name("First").unwrap().mixer;
+    let second = &session.track_by_name("Second").unwrap().mixer;
+    assert_eq!((first.volume_db, second.volume_db), (-3.0, -3.0));
+    assert!(first.mute);
+    assert!(!second.mute);
 }

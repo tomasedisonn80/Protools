@@ -39,7 +39,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Group...",
             ["Track"],
             Some("Cmd+G"),
-            "{name?, tracks?, edit?: true, mix?: true, playlists?: false, send_levels?: [slot], insert_params?: [slot]}",
+            "{name?, tracks?, edit?: true, mix?: true, playlists?: false, mix_controls?: [volume|mute|solo|record], send_levels?: [slot], insert_params?: [slot]}",
             has_selection,
             group
         ),
@@ -53,7 +53,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Modify Group",
             [],
             None,
-            "{group: id|name, name?, tracks?, edit?, mix?, playlists?, send_levels?: [slot], insert_params?: [slot]}",
+            "{group: id|name, name?, tracks?, edit?, mix?, playlists?, mix_controls?: [volume|mute|solo|record], send_levels?: [slot], insert_params?: [slot]}",
             always,
             modify_group
         ),
@@ -408,9 +408,21 @@ fn group_slot_attrs(p: &Value, cmd: &str, key: &str, attrs: &[&str]) -> Result<O
         .transpose()
 }
 
+fn group_core_attrs(p: &Value, cmd: &str) -> Result<Option<Vec<String>>> {
+    let Some(value) = p.get("mix_controls") else { return Ok(None) };
+    let values = value.as_array().ok_or_else(|| bad(cmd, "`mix_controls` must be an array of control names"))?;
+    let known = soundcraft_model::CORE_MIX_GROUP_ATTRIBUTES;
+    for value in values {
+        if !value.as_str().is_some_and(|name| known.contains(&name)) {
+            return Err(bad(cmd, format!("invalid control {value} in `mix_controls`")));
+        }
+    }
+    Ok(Some(known.into_iter().filter(|name| values.iter().any(|value| value.as_str() == Some(*name))).map(str::to_owned).collect()))
+}
+
 fn group(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "track.group", p)?;
-    let mut attributes: Vec<_> = ["volume", "mute", "solo", "record"].into_iter().map(str::to_string).collect();
+    let mut attributes = group_core_attrs(p, "track.group")?.unwrap_or_else(|| soundcraft_model::CORE_MIX_GROUP_ATTRIBUTES.map(str::to_owned).into());
     for (key, attrs) in [
         ("send_levels", soundcraft_model::SEND_LEVEL_GROUP_ATTRIBUTES.as_slice()),
         ("insert_params", soundcraft_model::INSERT_PARAM_GROUP_ATTRIBUTES.as_slice()),
@@ -514,6 +526,8 @@ fn toggle_group(e: &mut Engine, p: &Value) -> Result<Value> {
 fn modify_group(e: &mut Engine, p: &Value) -> Result<Value> {
     const CMD: &str = "track.group_modify";
     let g = find_group(e, p, CMD)?;
+    let core_attrs = soundcraft_model::CORE_MIX_GROUP_ATTRIBUTES;
+    let controls = group_core_attrs(p, CMD)?;
     let send_attrs = soundcraft_model::SEND_LEVEL_GROUP_ATTRIBUTES;
     let insert_attrs = soundcraft_model::INSERT_PARAM_GROUP_ATTRIBUTES;
     let send_levels = group_slot_attrs(p, CMD, "send_levels", &send_attrs)?;
@@ -561,10 +575,10 @@ fn modify_group(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     gr.edit = bool_or(p, "edit", gr.edit);
     gr.mix = bool_or(p, "mix", gr.mix);
-    for (attrs, slots) in [(send_attrs.as_slice(), send_levels), (insert_attrs.as_slice(), insert_params)] {
-        if let Some(slots) = slots {
+    for (attrs, enabled) in [(core_attrs.as_slice(), controls), (send_attrs.as_slice(), send_levels), (insert_attrs.as_slice(), insert_params)] {
+        if let Some(enabled) = enabled {
             gr.attributes.retain(|attr| !attrs.contains(&attr.as_str()));
-            gr.attributes.extend(slots);
+            gr.attributes.extend(enabled);
         }
     }
     if let Some(playlists) = playlists {
@@ -1828,6 +1842,30 @@ mod tests {
         assert_eq!(e.session(), saved.as_ref());
         assert!(e.redo());
         assert_eq!(e.session().groups, [saved.groups[1].clone()]);
+    }
+
+    #[test]
+    fn group_links_only_the_named_mix_controls() {
+        let mut e = Engine::default();
+        e.execute("track.new", &json!({"rows": [{"name": "First"}, {"name": "Second"}]})).unwrap();
+        let result = e.execute("track.group", &json!({"tracks": ["First", "Second"], "mix_controls": ["volume"]})).unwrap();
+        let id = GroupId(result["group"].as_u64().unwrap());
+        assert_eq!(e.session().group(id).unwrap().attributes, ["volume"]);
+
+        e.execute("mix.volume", &json!({"track": "First", "delta_db": -3.0})).unwrap();
+        e.execute("mix.mute", &json!({"track": "First", "value": true})).unwrap();
+        let first = &e.session().track_by_name("First").unwrap().mixer;
+        let second = &e.session().track_by_name("Second").unwrap().mixer;
+        assert_eq!(first.volume_db, -3.0);
+        assert_eq!(second.volume_db, -3.0);
+        assert!(first.mute);
+        assert!(!second.mute);
+
+        let previous = e.session().group(id).unwrap().clone();
+        assert!(e.execute("track.group_modify", &json!({"group": id,"mix_controls": ["bogus"], "name": "Rejected"})).is_err());
+        assert_eq!(e.session().group(id), Some(&previous));
+        e.execute("track.group_modify", &json!({"group": id, "mix_controls": []})).unwrap();
+        assert!(e.session().group(id).unwrap().attributes.is_empty());
     }
 
     #[test]

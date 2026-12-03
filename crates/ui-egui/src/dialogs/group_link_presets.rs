@@ -1,28 +1,70 @@
 use crate::{SoundApp, localization::text};
-use soundcraft_model::{INSERT_SLOTS, MAX_NAME_CHARS, SEND_SLOTS};
+use soundcraft_model::{
+    CORE_MIX_GROUP_ATTRIBUTES, INSERT_PARAM_GROUP_ATTRIBUTES, INSERT_SLOTS, MAX_NAME_CHARS, SEND_LEVEL_GROUP_ATTRIBUTES, SEND_SLOTS,
+};
 
 /// Mix link settings that can be recalled independently of a group's name and membership.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GroupLinkPreset {
+    #[serde(default = "default_core_links")]
+    pub mix_controls: [bool; CORE_MIX_GROUP_ATTRIBUTES.len()],
     pub send_levels: [bool; SEND_SLOTS],
     pub insert_params: [bool; INSERT_SLOTS],
 }
 
-pub(super) fn show(
-    app: &mut SoundApp,
-    ui: &mut egui::Ui,
-    name: &mut String,
-    send_levels: &mut [bool; SEND_SLOTS],
-    insert_params: &mut [bool; INSERT_SLOTS],
-) -> bool {
+const fn default_core_links() -> [bool; CORE_MIX_GROUP_ATTRIBUTES.len()] {
+    [true; CORE_MIX_GROUP_ATTRIBUTES.len()]
+}
+
+impl Default for GroupLinkPreset {
+    fn default() -> Self {
+        Self { mix_controls: default_core_links(), send_levels: [false; SEND_SLOTS], insert_params: [false; INSERT_SLOTS] }
+    }
+}
+
+impl GroupLinkPreset {
+    pub(super) fn from_attributes(attributes: &[String]) -> Self {
+        let linked = |name| attributes.iter().any(|attribute| attribute == name);
+        Self {
+            mix_controls: CORE_MIX_GROUP_ATTRIBUTES.map(linked),
+            send_levels: SEND_LEVEL_GROUP_ATTRIBUTES.map(linked),
+            insert_params: INSERT_PARAM_GROUP_ATTRIBUTES.map(linked),
+        }
+    }
+}
+
+pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui, name: &mut String, links: &mut GroupLinkPreset) -> bool {
+    let focused = preset_controls(app, ui, name, links);
+    ui.label(text("Link mix controls"));
+    ui.horizontal_wrapped(|ui| {
+        for (label, on) in ["Volume", "Mute", "Solo", "Record Enable"].into_iter().zip(&mut links.mix_controls) {
+            crate::widgets::checkbox(ui, on, text(label));
+        }
+    });
+    ui.label(text("Link send levels"));
+    ui.horizontal_wrapped(|ui| {
+        for (slot, on) in links.send_levels.iter_mut().enumerate() {
+            crate::widgets::checkbox(ui, on, crate::localized_format!("Send {} level", char::from(b'A' + slot as u8)));
+        }
+    });
+    ui.collapsing(text("Link insert controls"), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (slot, on) in links.insert_params.iter_mut().enumerate() {
+                crate::widgets::checkbox(ui, on, crate::localized_format!("Insert {} parameters", char::from(b'A' + slot as u8)));
+            }
+        });
+    });
+    focused
+}
+
+fn preset_controls(app: &mut SoundApp, ui: &mut egui::Ui, name: &mut String, links: &mut GroupLinkPreset) -> bool {
     let presets = &mut app.ui.group_link_presets;
     ui.horizontal_wrapped(|ui| {
         ui.add_enabled_ui(!presets.is_empty(), |ui| {
             ui.menu_button(text("Recall Link Preset"), |ui| {
                 for (preset_name, preset) in presets.iter() {
                     if ui.button(preset_name).clicked() {
-                        *send_levels = preset.send_levels;
-                        *insert_params = preset.insert_params;
+                        *links = *preset;
                         name.clone_from(preset_name);
                         ui.close();
                     }
@@ -36,7 +78,7 @@ pub(super) fn show(
         let valid = !name.is_empty() && !name.chars().any(char::is_control);
         let action = if presets.contains_key(name) { "Update Link Preset" } else { "Save Link Preset" };
         if ui.add_enabled(valid, egui::Button::new(text(action))).clicked() {
-            presets.insert(name.to_owned(), GroupLinkPreset { send_levels: *send_levels, insert_params: *insert_params });
+            presets.insert(name.to_owned(), *links);
             app.recent_changed = true;
         }
         focused
