@@ -1,6 +1,9 @@
 use egui::accesskit::Role;
 use egui::{Event, Id, Modifiers, PointerButton, Pos2, Rect, vec2};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use serde_json::json;
 use soundcraft_dsp::ParamInfo;
 use soundcraft_model::TrackId;

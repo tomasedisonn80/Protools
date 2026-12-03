@@ -490,7 +490,7 @@ fn automation_protect_keeps_the_curve_playing_while_another_insert_writes() {
     let tr = s.track(track).unwrap();
     assert_eq!(tr.lane(&protected).unwrap(), &original);
     assert_eq!(tr.lane(&other).unwrap().points.iter().map(|p| p.value).collect::<Vec<_>>(), [-3.0, -6.0]);
-    let render = |s| soundcraft_mix::render_range(s, Range::new(0, duration), 128);
+    let render = |s: &soundcraft_model::Session| soundcraft_mix::render_range(s, Range::new(0, duration), 128);
     let observed = render(s);
     let mut unprotected = s.clone();
     unprotected.edit.set_flag(&soundcraft_model::plugin_automation_protected_flag(track, 0), false);
