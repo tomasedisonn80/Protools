@@ -1,4 +1,4 @@
-//! Score Editor: the selected MIDI clip (or track) as notation on a grand staff.
+//! Score Editor: selected MIDI passages as written notation.
 //!
 //! A readable sketch rather than an engraving engine: note heads by duration (whole, half,
 //! quarter, eighth with flags), stems, key-aware accidentals, ledger lines, bar lines from the
@@ -9,8 +9,8 @@ use crate::midi_editor::{NoteRef, note_refs_from_parts, selected_parts};
 use crate::theme::{bold, regular};
 use egui::{Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 use soundcraft_engine::score::{
-    EDITOR_FINAL_BAR, NATURAL_PITCHES, OverlapNotation, ScoreEditorCredits, ScoreKey, ScoreSetup, StaffTie, WrittenTransposition, staff_ties,
-    truncate_overlaps,
+    EDITOR_FINAL_BAR, NATURAL_PITCHES, OverlapNotation, ScoreEditorCredits, ScoreKey, ScoreSetup, StaffTie, WrittenClef, WrittenTransposition,
+    staff_ties, truncate_overlaps,
 };
 use soundcraft_midi::Note;
 use soundcraft_model::{BeatUnit, Clip, ClipContent, ClipId, Session, SessionPosition, Tool, Track, TrackId};
@@ -418,15 +418,15 @@ fn pitch_handle(ui: &egui::Ui, id: egui::Id, head: Rect, revision: u64, note: No
     result
 }
 
-fn paint_note(p: &egui::Painter, head: Rect, step: i32, alteration: i16, shown_length: i64, ink: Color32) {
+fn paint_note(p: &egui::Painter, head: Rect, step: i32, alteration: i16, shown_length: i64, ink: Color32, clef: WrittenClef) {
     let Pos2 { x, y } = head.center();
     let y_of = |line: i32| y + (step - line) as f32 * STEP;
-    // Ledger lines.
-    let ledgers: Vec<i32> = if step >= 12 {
-        (12..=step).step_by(2).collect()
-    } else if step <= -12 {
-        (step..=-12).filter(|s| s % 2 == 0).collect()
-    } else if step == 0 || step == 1 {
+    let (bottom, top) = staff_bounds(clef);
+    let ledgers: Vec<i32> = if step >= top + 2 {
+        (top + 2..=step).step_by(2).collect()
+    } else if step <= bottom - 2 {
+        (step..=bottom - 2).filter(|s| s % 2 == 0).collect()
+    } else if clef == WrittenClef::Automatic && (step == 0 || step == 1) {
         vec![0]
     } else {
         Vec::new()
@@ -740,8 +740,17 @@ fn score_part_visibility(ui: &mut egui::Ui, parts: &[ScorePart<'_>], document: u
     hidden
 }
 
+fn staff_bounds(clef: WrittenClef) -> (i32, i32) {
+    match clef {
+        WrittenClef::Automatic => (-10, 10),
+        WrittenClef::Treble => (2, 10),
+        WrittenClef::Bass => (-10, -2),
+    }
+}
+
 struct StaffGeometry {
     rect: Rect,
+    clef: WrittenClef,
 }
 
 impl StaffGeometry {
@@ -750,7 +759,9 @@ impl StaffGeometry {
     }
 
     fn y(&self, step: i32) -> f32 {
-        self.rect.min.y + 115.0 - step as f32 * STEP
+        let (bottom, top) = staff_bounds(self.clef);
+        let middle = (bottom + top) / 2;
+        self.rect.min.y + 115.0 - (step - middle) as f32 * STEP
     }
 
     fn x(&self, tick: i64) -> f32 {
@@ -764,13 +775,38 @@ fn paint_staff(p: &egui::Painter, staff: &StaffGeometry, measures: &[ScoreMeasur
     let ink = Color32::from_rgb(20, 20, 24);
     let final_x = measures.last().filter(|_| final_bar).map(|measure| staff.x(measure.end) - 8.0);
     let right = final_x.unwrap_or(r.max.x - 10.0);
-    // Treble staff: E4..F5. Bass staff: G2..A3.
-    for step in [2, 4, 6, 8, 10, -2, -4, -6, -8, -10] {
+    let (bottom, top) = staff_bounds(staff.clef);
+    for step in (bottom..=top).step_by(2).filter(|step| *step != 0) {
         let y = staff.y(step);
         p.line_segment([pos2(r.min.x + 10.0, y), pos2(right, y)], Stroke::new(1.0, ink));
     }
-    p.text(pos2(r.min.x + 22.0, staff.y(6)), Align2::CENTER_CENTER, "𝄞", regular(36.0), ink);
-    let f = pos2(r.min.x + 18.0, staff.y(-4));
+    if staff.clef != WrittenClef::Bass {
+        p.text(pos2(r.min.x + 22.0, staff.y(6)), Align2::CENTER_CENTER, "𝄞", regular(36.0), ink);
+    }
+    if staff.clef != WrittenClef::Treble {
+        paint_bass_clef(p, staff, ink);
+    }
+    let rule = |x, width| p.line_segment([pos2(x, staff.y(top)), pos2(x, staff.y(bottom))], Stroke::new(width, ink));
+    rule(r.min.x + 10.0, 2.0);
+    for measure in measures {
+        let x = staff.x(measure.start) - 8.0;
+        rule(x, 1.0);
+        let bar = measure.bar.saturating_add(bar_offset).to_string();
+        p.text(pos2(x + 2.0, staff.y(top + 2)), Align2::LEFT_BOTTOM, bar, regular(9.0), Color32::from_rgb(120, 110, 100));
+    }
+    if let Some(last) = measures.last() {
+        let x = staff.x(last.end) - 8.0;
+        if final_bar {
+            rule(x - 5.0, 1.0);
+            rule(x, 3.0);
+        } else {
+            rule(x, 1.0);
+        }
+    }
+}
+
+fn paint_bass_clef(p: &egui::Painter, staff: &StaffGeometry, ink: Color32) {
+    let f = pos2(staff.rect.min.x + 18.0, staff.y(-4));
     let curl: Vec<Pos2> = (0..=20)
         .map(|i| {
             let a = -2.6 + i as f32 * 0.19;
@@ -782,22 +818,6 @@ fn paint_staff(p: &egui::Painter, staff: &StaffGeometry, measures: &[ScoreMeasur
     p.add(Shape::line(curl, Stroke::new(2.2, ink)));
     p.circle_filled(pos2(f.x + 14.0, staff.y(-3)), 1.8, ink);
     p.circle_filled(pos2(f.x + 14.0, staff.y(-5)), 1.8, ink);
-    p.line_segment([pos2(r.min.x + 10.0, staff.y(10)), pos2(r.min.x + 10.0, staff.y(-10))], Stroke::new(2.0, ink));
-    for measure in measures {
-        let x = staff.x(measure.start) - 8.0;
-        p.line_segment([pos2(x, staff.y(10)), pos2(x, staff.y(-10))], Stroke::new(1.0, ink));
-        let bar = measure.bar.saturating_add(bar_offset).to_string();
-        p.text(pos2(x + 2.0, staff.y(12)), Align2::LEFT_BOTTOM, bar, regular(9.0), Color32::from_rgb(120, 110, 100));
-    }
-    if let Some(last) = measures.last() {
-        let x = staff.x(last.end) - 8.0;
-        if final_bar {
-            p.line_segment([pos2(x - 5.0, staff.y(10)), pos2(x - 5.0, staff.y(-10))], Stroke::new(1.0, ink));
-            p.line_segment([pos2(x, staff.y(10)), pos2(x, staff.y(-10))], Stroke::new(3.0, ink));
-        } else {
-            p.line_segment([pos2(x, staff.y(10)), pos2(x, staff.y(-10))], Stroke::new(1.0, ink));
-        }
-    }
 }
 
 fn paint_rests(p: &egui::Painter, staff: &StaffGeometry, rests: Vec<ScoreRest>) {
@@ -806,7 +826,8 @@ fn paint_rests(p: &egui::Painter, staff: &StaffGeometry, rests: Vec<ScoreRest>) 
         let tick = if rest.whole_measure { rest.start + rest.length / 2 } else { rest.start };
         let x = staff.x(tick);
         if (clip.min.x..=clip.max.x).contains(&x) {
-            draw_rest(p, x, staff.y(6), rest, Color32::from_rgb(20, 20, 24));
+            let step = if staff.clef == WrittenClef::Bass { -6 } else { 6 };
+            draw_rest(p, x, staff.y(step), rest, Color32::from_rgb(20, 20, 24));
         }
     }
 }
@@ -872,7 +893,8 @@ fn paint_playback_cursor(p: &egui::Painter, staff: &StaffGeometry, tick: Option<
         let x = staff.x(tick);
         if (p.clip_rect().min.x..p.clip_rect().max.x).contains(&x) {
             let color = crate::theme::Tokens::current().playback;
-            p.line_segment([pos2(x, staff.y(12)), pos2(x, staff.y(-12))], Stroke::new(1.4, color));
+            let (bottom, top) = staff_bounds(staff.clef);
+            p.line_segment([pos2(x, staff.y(top + 2)), pos2(x, staff.y(bottom - 2))], Stroke::new(1.4, color));
         }
     }
 }
@@ -955,7 +977,7 @@ fn paint_staff_ties(p: &egui::Painter, geometry: &StaffGeometry, score: &SharedS
         }
         if clip.contains(pos2(right, y2)) {
             let head = Rect::from_center_size(pos2(right, y2), vec2(10.0, 7.5));
-            paint_note(p, head, step, alteration, tie.continuation_length, ink);
+            paint_note(p, head, step, alteration, tie.continuation_length, ink, geometry.clef);
         }
     }
 }
@@ -1145,7 +1167,8 @@ fn paint_secondary_score(
     ui.label(egui::RichText::new(title).font(bold(13.0)));
     let (rect, staff) = ui.allocate_exact_size(vec2(score.width, 230.0), Sense::hover());
     staff.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, score_staff_label(&part.track.name)));
-    let geometry = StaffGeometry { rect };
+    let clef = WrittenClef::for_track(s, part.track.id);
+    let geometry = StaffGeometry { rect, clef };
     targets.bounds = targets.bounds.union(rect);
     let painter = ui.painter_at(rect);
     paint_staff(&painter, &geometry, score.measures, s.bar_number_offset(), score.final_bar);
@@ -1177,7 +1200,7 @@ fn paint_secondary_score(
             } else {
                 (head, step, alteration, ink)
             };
-            paint_note(&painter, head, step, alteration, tied_head_length(&ties, note), ink);
+            paint_note(&painter, head, step, alteration, tied_head_length(&ties, note), ink, clef);
         }
     }
 }
@@ -1209,6 +1232,29 @@ fn written_transposition_control(ui: &mut egui::Ui, value: WrittenTransposition)
     selected
 }
 
+fn written_clef_control(ui: &mut egui::Ui, clef: WrittenClef) -> WrittenClef {
+    let text = crate::localization::text;
+    let display = |value| {
+        text(match value {
+            WrittenClef::Automatic => "Automatic clef",
+            WrittenClef::Treble => "Treble clef",
+            WrittenClef::Bass => "Bass clef",
+        })
+    };
+    let label = text("Written clef");
+    let mut selected = clef;
+    egui::ComboBox::from_label(label)
+        .selected_text(display(clef))
+        .show_ui(ui, |ui| {
+            for option in [WrittenClef::Automatic, WrittenClef::Treble, WrittenClef::Bass] {
+                ui.selectable_value(&mut selected, option, display(option));
+            }
+        })
+        .response
+        .accessible_name(label);
+    selected
+}
+
 /// Score view for a target MIDI clip with pencil entry and direct note editing.
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_score;
@@ -1219,6 +1265,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let default_height = if edit.selected_tracks.len() > 1 || edit.selected_clips.len() > 1 { 650.0 } else { 340.0 };
     let mut overlap_change = None;
     let mut transposition_change = None;
+    let mut clef_change = None;
     let mut final_bar_change = None;
     let mut note_change = None;
     let mut note_insert = None;
@@ -1323,7 +1370,12 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let measures = score_measures(&s.tempo, span_start, span_length);
             let final_bar = measures.last().is_some_and(|measure| Some(measure.end) == final_end);
             let transposition = WrittenTransposition::for_track(s, tid);
-            let written = written_transposition_control(ui, transposition);
+            let clef = WrittenClef::for_track(s, tid);
+            let (written, written_clef) =
+                ui.horizontal_wrapped(|ui| (written_transposition_control(ui, transposition), written_clef_control(ui, clef))).inner;
+            if written_clef != clef {
+                clef_change = Some((tid, written_clef));
+            }
             if written != transposition {
                 transposition_change = Some((tid, written));
             }
@@ -1365,7 +1417,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     let label = if multi { score_staff_label(track_name) } else { text("Score staff").into() };
                     staff.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, &label));
                     let p = ui.painter_at(r);
-                    let geometry = StaffGeometry { rect: r };
+                    let geometry = StaffGeometry { rect: r, clef };
                     let ink = Color32::from_rgb(20, 20, 24);
                     let left = geometry.x(offset);
                     let c4_y = geometry.y(0);
@@ -1432,7 +1484,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         } else {
                             (head, step, alteration, ink)
                         };
-                        paint_note(&p, head, step, alteration, shown_length, ink);
+                        paint_note(&p, head, step, alteration, shown_length, ink, clef);
                     }
                     if pencil
                         && let Some(point) = staff.interact_pointer_pos().or(staff.hover_pos())
@@ -1444,7 +1496,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         let onset = s.tempo.tick_to_samples(base.saturating_add(note.start), s.sample_rate);
                         let (step, alteration) = spelling.at(onset).spelling(note.pitch);
                         let head = Rect::from_center_size(pos2(left + note.start as f32 * PX_PER_TICK, y_of(step)), vec2(10.0, 7.5));
-                        paint_note(&p, head, step, alteration, note.length, Color32::from_rgb(80, 115, 175));
+                        paint_note(&p, head, step, alteration, note.length, Color32::from_rgb(80, 115, 175), clef);
                         if staff.clicked_by(egui::PointerButton::Primary) {
                             note_insert = Some((tid, cid, note));
                         }
@@ -1501,6 +1553,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 data.insert_temp(id, selection);
             }
         });
+    }
+    if let Some((track, value)) = clef_change {
+        let _ = app.run("file.score_clef", serde_json::json!({"track": track.0, "clef": value.id()}));
     }
     if let Some((track, value)) = transposition_change {
         let _ = app.run("file.score_transposition", serde_json::json!({"track": track.0, "transposition": value.id()}));
@@ -1773,6 +1828,70 @@ mod tests {
         harness.run_steps(2);
         assert!(shape_span(&harness).is_empty());
         assert_eq!(harness.state_mut().run("midi.notes", json!({"clip": cid.0})).unwrap(), before);
+    }
+
+    #[test]
+    fn score_paints_each_parts_chosen_clef_without_transposing_notes() {
+        use egui::{Shape, vec2};
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::json;
+        use soundcraft_engine::Engine;
+        use soundcraft_model::{ChannelFormat, Clip, Session, TrackKind};
+
+        let mut s = Session::default();
+        let mut clips = Vec::new();
+        let note = glyph_note(960, 480, 60);
+        for name in ["Upper", "Lower"] {
+            let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some(name));
+            let id = s.new_clip_id();
+            let sequence = soundcraft_midi::Sequence { notes: vec![note], ..Default::default() };
+            s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "Unison", 0, 96_000, sequence));
+            s.edit.selected_tracks.push(track);
+            clips.push(id);
+        }
+        s.edit.selected_clips.push(clips[0]);
+        let mut app = crate::SoundApp::new(Engine::new(s), None, crate::Services::default());
+        app.ui.show_score = true;
+        let mut h = Harness::builder()
+            .with_context_setup(setup_score_test)
+            .with_size(vec2(1280.0, 1000.0))
+            .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
+        h.run_steps(3);
+        let choose = |h: &mut Harness<'_, crate::SoundApp>, name| {
+            h.get_by_label("Written clef").click();
+            h.run_steps(2);
+            h.get_by_label(name).click();
+            h.run_steps(2);
+        };
+        choose(&mut h, "Treble clef");
+        h.state_mut().run("edit.select", json!({"clips": [clips[1].0, clips[0].0]})).unwrap();
+        h.run_steps(2);
+        choose(&mut h, "Bass clef");
+
+        let upper = h.get_by_label("Score staff for Upper").rect();
+        let lower = h.get_by_label("Score staff for Lower").rect();
+        let shapes = &h.output().shapes;
+        let treble_in = |staff: egui::Rect| {
+            shapes.iter().any(|draw| matches!(&draw.shape, Shape::Text(clef) if clef.galley.text() == "𝄞" && staff.contains(clef.pos)))
+        };
+        let bass_in = |staff: egui::Rect| {
+            shapes.iter().any(|draw| {
+                matches!(&draw.shape, Shape::Path(clef) if (clef.stroke.width - 2.2).abs() < 0.01
+                    && clef.points.first().is_some_and(|point| staff.contains(*point) && point.x < staff.left() + 40.0))
+            })
+        };
+        assert!(treble_in(upper) && !bass_in(upper));
+        assert!(!treble_in(lower) && bass_in(lower));
+        for (staff, y) in [(upper, 151.0), (lower, 79.0)] {
+            let x = staff.left() + 70.0 + 960.0 * super::PX_PER_TICK;
+            assert!(shapes.iter().any(|draw| matches!(&draw.shape, Shape::Ellipse(ellipse)
+                if (ellipse.center.x - x).abs() < 0.2 && (ellipse.center.y - staff.top() - y).abs() < 0.2)));
+        }
+        for id in clips {
+            let (_, clip) = h.state().engine.session().find_clip(id).unwrap();
+            let soundcraft_model::ClipContent::Midi { sequence } = &clip.content else { panic!("expected MIDI clip") };
+            assert_eq!(sequence.notes, [note]);
+        }
     }
 
     #[test]

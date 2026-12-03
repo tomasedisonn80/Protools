@@ -230,6 +230,15 @@ pub fn specs() -> Vec<CommandSpec> {
             score_final_bar
         ),
         cmd!(
+            "file.score_clef",
+            "Written Score Clef",
+            [],
+            None,
+            "{track, clef?: automatic|treble|bass} — written clef for a MIDI part",
+            always,
+            score_clef
+        ),
+        cmd!(
             "file.score_transposition",
             "Written Score Transposition",
             [],
@@ -605,6 +614,21 @@ fn score_final_bar(e: &mut crate::Engine, p: &Value) -> Result<Value> {
         e.session_mut().edit.set_flag(flag, show);
     }
     Ok(json!({"show": e.session().edit.flag(flag)}))
+}
+
+fn score_clef(e: &mut Engine, p: &Value) -> Result<Value> {
+    use crate::score::WrittenClef;
+
+    let command = "file.score_clef";
+    let track = track_param(e, command, p, "track")?.ok_or_else(|| bad(command, "track required"))?;
+    if e.session().track(track).is_none_or(|track| !track.kind.is_midi()) {
+        return Err(bad(command, "select a MIDI or instrument track"));
+    }
+    if let Some(value) = p.get("clef") {
+        let value = value.as_str().and_then(WrittenClef::parse).ok_or_else(|| bad(command, "clef must be automatic, treble or bass"))?;
+        value.store(e.session_mut(), track);
+    }
+    Ok(json!({"track": track.0, "clef": WrittenClef::for_track(e.session(), track).id()}))
 }
 
 fn score_transposition(e: &mut Engine, p: &Value) -> Result<Value> {

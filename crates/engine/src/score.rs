@@ -309,6 +309,69 @@ impl OverlapNotation {
     }
 }
 
+/// Written clef for one part, independent of MIDI pitch.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum WrittenClef {
+    #[default]
+    Automatic,
+    Treble,
+    Bass,
+}
+
+impl WrittenClef {
+    fn key(track: TrackId) -> String {
+        format!("score.written_clef.{}", track.0)
+    }
+
+    pub fn for_track(session: &Session, track: TrackId) -> Self {
+        match session.edit.value(&Self::key(track), 0.0) {
+            1.0 => Self::Treble,
+            -1.0 => Self::Bass,
+            _ => Self::Automatic,
+        }
+    }
+
+    pub fn store(self, session: &mut Session, track: TrackId) {
+        let key = Self::key(track);
+        match self {
+            Self::Automatic => {
+                session.edit.values.remove(&key);
+            }
+            Self::Treble => {
+                session.edit.values.insert(key, 1.0);
+            }
+            Self::Bass => {
+                session.edit.values.insert(key, -1.0);
+            }
+        }
+    }
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Automatic => "automatic",
+            Self::Treble => "treble",
+            Self::Bass => "bass",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        match id {
+            "automatic" => Some(Self::Automatic),
+            "treble" => Some(Self::Treble),
+            "bass" => Some(Self::Bass),
+            _ => None,
+        }
+    }
+
+    fn bass_for_export(self, notes: &[(i64, i64, u8)]) -> bool {
+        match self {
+            Self::Automatic => !notes.is_empty() && notes.iter().map(|note| f64::from(note.2)).sum::<f64>() / (notes.len() as f64) < 57.0,
+            Self::Treble => false,
+            Self::Bass => true,
+        }
+    }
+}
+
 /// Written transposition for common transposing instruments, owned by the score.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum WrittenTransposition {
@@ -489,8 +552,8 @@ pub fn layout(s: &Session, tracks: &[TrackId]) -> Vec<Part> {
             if OverlapNotation::for_track(s, track.id) == OverlapNotation::Truncate {
                 truncate_overlaps(&mut notes);
             }
-            let avg = if notes.is_empty() { 60.0 } else { notes.iter().map(|n| f64::from(n.2)).sum::<f64>() / notes.len() as f64 };
-            Part { name: track.name.clone(), bass: avg < 57.0, measures: fill(&bars, &notes) }
+            let bass = WrittenClef::for_track(s, track.id).bass_for_export(&notes);
+            Part { name: track.name.clone(), bass, measures: fill(&bars, &notes) }
         })
         .collect()
 }

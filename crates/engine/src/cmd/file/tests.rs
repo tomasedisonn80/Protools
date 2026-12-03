@@ -263,6 +263,61 @@ fn export_writes_a_b_flat_parts_transposition_without_changing_playback_notes() 
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn score_exports_independent_written_clefs_after_reopening() {
+    use soundcraft_midi::{Note, Sequence};
+    use soundcraft_model::Clip;
+
+    let dir = std::env::temp_dir().join(format!("sc-score-clefs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::default();
+    let mut tracks = Vec::new();
+    let mut clips = Vec::new();
+    let note = Note { start: 960, length: 480, pitch: 48, velocity: 93, release_velocity: 61, channel: 0 };
+    for name in ["Upper", "Lower"] {
+        let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some(name));
+        let id = s.new_clip_id();
+        let sequence = Sequence { notes: vec![note], ..Default::default() };
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "Unison", 0, 96_000, sequence));
+        tracks.push(track);
+        clips.push(id);
+    }
+    let mut e = Engine::new(s);
+    assert!(crate::score::layout(e.session(), &[]).iter().all(|part| part.bass));
+    for (track, clef) in [(tracks[0], "treble"), (tracks[1], "bass")] {
+        e.execute("file.score_clef", &json!({"track": track.0, "clef": clef})).unwrap();
+    }
+    let path = dir.join("score.scraft");
+    e.execute("session.save_as", &json!({"path": path})).unwrap();
+    let mut opened = Engine::default();
+    opened.execute("session.open", &json!({"path": path})).unwrap();
+    for (track, clef) in [(tracks[0], "treble"), (tracks[1], "bass")] {
+        assert_eq!(opened.execute("file.score_clef", &json!({"track": track.0})).unwrap()["clef"], clef);
+    }
+
+    let xml_path = dir.join("score.musicxml");
+    opened.execute("file.export_sibelius", &json!({"path": xml_path})).unwrap();
+    let xml = std::fs::read_to_string(xml_path).unwrap();
+    for (part, sign) in [("P1", "<sign>G</sign><line>2</line>"), ("P2", "<sign>F</sign><line>4</line>")] {
+        let body = xml.split_once(&format!("<part id=\"{part}\">")).unwrap().1.split_once("</part>").unwrap().0;
+        assert!(body.contains(sign));
+        assert!(body.contains("<pitch><step>C</step><octave>3</octave></pitch>"));
+    }
+
+    let svg_path = dir.join("score.svg");
+    opened.execute("file.print_score", &json!({"path": svg_path})).unwrap();
+    let svg = std::fs::read_to_string(svg_path).unwrap();
+    assert_eq!(svg.matches("𝄞").count(), 1);
+    assert_eq!(svg.matches("𝄢").count(), 1);
+    assert!(svg.find("𝄞").unwrap() < svg.find("𝄢").unwrap());
+    for id in clips {
+        let (_, clip) = opened.session().find_clip(id).unwrap();
+        let soundcraft_model::ClipContent::Midi { sequence } = &clip.content else { panic!("expected MIDI clip") };
+        assert_eq!(sequence.notes, [note]);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Issue #597: the app decodes on a worker thread and hands the audio over; the command then
 /// only places it. Audio decoded for another rate is ignored and the file is read again.
 #[test]
