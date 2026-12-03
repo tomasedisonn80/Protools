@@ -126,6 +126,7 @@ pub struct DecodedImport {
     audio: Arc<SourceAudio>,
     native_digest: Option<String>,
     native_depth: Option<super::pcm_depth::Depth>,
+    production: Option<super::FieldRecorderMetadata>,
 }
 
 impl DecodedImport {
@@ -157,7 +158,8 @@ pub fn decode_import_with_format(path: &str, rate: u32, preserve_native: bool) -
     let (info, audio) = decode_import_bytes(name, &bytes, rate, preserve_native)?;
     let native_digest = preserve_native.then(|| super::native_source::fingerprint(&bytes));
     let native_depth = native_digest.as_ref().and_then(|_| super::pcm_depth::read(&bytes, FileFormat::of(&info)));
-    Ok(DecodedImport { key: file_key(Path::new(path)), rate, info, audio, native_digest, native_depth })
+    let production = super::field_recorder::parse_wave(&bytes, audio.buffer.num_channels());
+    Ok(DecodedImport { key: file_key(Path::new(path)), rate, info, audio, native_digest, native_depth, production })
 }
 
 pub(super) fn decode_import_bytes(name: &str, bytes: &[u8], rate: u32, preserve_native: bool) -> Result<(craft_audio::AudioInfo, Arc<SourceAudio>)> {
@@ -184,7 +186,9 @@ pub(super) fn decode_import_bytes(name: &str, bytes: &[u8], rate: u32, preserve_
 /// Decode and place an audio file. With no target track, a new track of matching width is made.
 pub fn import_audio_bytes(e: &mut Engine, name: &str, bytes: &[u8], path: Option<&str>, target: Option<TrackId>, at: Samples) -> Result<Value> {
     let (info, audio) = decode_import_bytes(name, bytes, e.session().sample_rate.hz(), false)?;
-    place_import(e, name, &info, audio, (path, None, None), AudioImportPlacement { target, at, source_offset: 0 })
+    let production = super::field_recorder::parse_wave(bytes, audio.buffer.num_channels());
+    let details = ImportSourceDetails { path, production, ..ImportSourceDetails::default() };
+    place_import(e, name, &info, audio, details, AudioImportPlacement { target, at, source_offset: 0 })
 }
 
 #[derive(Clone, Copy)]
@@ -207,7 +211,21 @@ pub(crate) fn place_decoded(e: &mut Engine, name: &str, d: DecodedImport, path: 
     } else {
         None
     };
-    place_import(e, name, &d.info, d.audio, (source_path.as_deref().or(path), d.native_digest.as_deref(), d.native_depth), placement)
+    let details = ImportSourceDetails {
+        path: source_path.as_deref().or(path),
+        native_digest: d.native_digest.as_deref(),
+        depth: d.native_depth,
+        production: d.production,
+    };
+    place_import(e, name, &d.info, d.audio, details, placement)
+}
+
+#[derive(Default)]
+struct ImportSourceDetails<'a> {
+    path: Option<&'a str>,
+    native_digest: Option<&'a str>,
+    depth: Option<super::pcm_depth::Depth>,
+    production: Option<super::FieldRecorderMetadata>,
 }
 
 fn place_import(
@@ -215,7 +233,7 @@ fn place_import(
     name: &str,
     info: &craft_audio::AudioInfo,
     audio: Arc<SourceAudio>,
-    (path, native_digest, depth): (Option<&str>, Option<&str>, Option<super::pcm_depth::Depth>),
+    details: ImportSourceDetails<'_>,
     placement: AudioImportPlacement,
 ) -> Result<Value> {
     let AudioImportPlacement { target, at, source_offset } = placement;
@@ -234,10 +252,13 @@ fn place_import(
     {
         return Err(EngineError::BadParams("file.import_audio".into(), "audio files go on audio tracks".into()));
     }
-    let src = add_source_audio(s, name, audio, path, FileFormat::of(info));
-    if let Some(digest) = native_digest {
+    let src = add_source_audio(s, name, audio, details.path, FileFormat::of(info));
+    if let Some(digest) = details.native_digest {
         super::native_source::set_digest(s, src, digest);
-        super::pcm_depth::set(s, src, depth);
+        super::pcm_depth::set(s, src, details.depth);
+    }
+    if let Some(metadata) = details.production {
+        super::field_recorder::store(s, src, metadata);
     }
     if let (Some(bwf), Some(sx)) = (info.bwf.as_ref(), s.sources.last_mut()) {
         sx.time_reference = stamp_at_rate(bwf.time_reference, file_rate, session_rate);

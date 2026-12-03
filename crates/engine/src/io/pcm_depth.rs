@@ -94,7 +94,7 @@ fn riff_depth(tag: u16, width: u16, valid: u16) -> Option<Depth> {
     }
 }
 
-fn descriptor<'a>(bytes: &'a [u8], wanted: &[u8; 4], endian: fn([u8; 4]) -> u32) -> Option<&'a [u8]> {
+pub(super) fn descriptor<'a>(bytes: &'a [u8], wanted: &[u8; 4], endian: fn([u8; 4]) -> u32) -> Option<&'a [u8]> {
     let mut rest = bytes.get(12..)?;
     for _ in 0..65536 {
         let kind = rest.get(..4)?;

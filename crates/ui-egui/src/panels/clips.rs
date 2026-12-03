@@ -758,4 +758,46 @@ mod tests {
         h.get_by_label("2000 samples");
         assert_eq!(h.state().engine.revision, revision);
     }
+
+    #[test]
+    fn clip_list_shows_saved_field_recorder_tags_from_a_polyphonic_wave() {
+        let dir = TestFolder::new("soundcraft-field-recorder");
+        let path = dir.0.join("Random filename.wav");
+        let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.1; 4096], vec![-0.2; 4096]] };
+        let mut bytes = craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap();
+        let xml = br#"<BWFXML><SCENE>18C</SCENE><TAKE>07</TAKE><TRACK_LIST>
+            <TRACK><INTERLEAVE_INDEX>1</INTERLEAVE_INDEX><NAME>Boom</NAME></TRACK>
+            <TRACK><INTERLEAVE_INDEX>2</INTERLEAVE_INDEX><NAME>Lav two</NAME></TRACK></TRACK_LIST></BWFXML>"#;
+        bytes.extend_from_slice(b"iXML");
+        bytes.extend_from_slice(&(xml.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(xml);
+        if xml.len() % 2 != 0 {
+            bytes.push(0);
+        }
+        let riff_length = (bytes.len() - 8) as u32;
+        bytes[4..8].copy_from_slice(&riff_length.to_le_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("file.import_audio", &json!({"path": path})).unwrap();
+        let (bundle, _) = soundcraft_engine::io::session_bundle(engine.session()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        soundcraft_engine::io::open_session_bytes(&mut engine, "Field take.scraftz", &bundle).unwrap();
+        let revision = engine.revision;
+        let app = SoundApp::new(engine, None, crate::Services::default());
+        let mut h = Harness::builder().with_context_setup(install_clip_list_test_context).with_size(vec2(800.0, 600.0)).build_ui_state(
+            |ui, app| {
+                clip_list(app, ui);
+                crate::dialogs::show(app, &ui.ctx().clone());
+            },
+            app,
+        );
+        h.run_steps(3);
+        open_clip_context_menu(&mut h, "Clip Random filename");
+        h.get_by_label("Source Properties…").click();
+        h.run_steps(3);
+        for label in ["Field Recorder Metadata", "Scene", "18C", "Take", "07", "Channel 1", "Boom", "Channel 2", "Lav two"] {
+            h.get_by_label(label);
+        }
+        assert_eq!(h.state().engine.revision, revision);
+    }
 }
