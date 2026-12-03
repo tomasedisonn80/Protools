@@ -151,6 +151,7 @@ pub struct UiState {
     pub preferences_window_pos: Option<[f32; 2]>,
     pub reduce_visual_effects: preferences::ReduceVisualEffects,
     pub undo_levels: usize,
+    pub auto_name_separated_clips: bool,
     /// The level a send made in the Mix window starts at (Preferences › Mixing).
     pub sends_default: preferences::SendsDefault,
     pub zoom_toggle: preferences::ZoomToggleSettings,
@@ -235,6 +236,7 @@ impl Default for UiState {
             preferences_window_pos: None,
             reduce_visual_effects: preferences::ReduceVisualEffects::default(),
             undo_levels: 64,
+            auto_name_separated_clips: false,
             sends_default: preferences::SendsDefault::default(),
             zoom_toggle: preferences::ZoomToggleSettings::default(),
             after_write: preferences::AfterWrite::default(),

@@ -94,7 +94,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("edit.repeat", "Repeat...", ["Edit"], Some("Alt+R"), "{count: n}", has_range, repeat),
         cmd!("edit.shift", "Shift...", ["Edit"], Some("Alt+H"), "{by: samples|{seconds}, later?: bool}", has_range, shift),
         cmd!("edit.insert_silence", "Insert Silence", ["Edit"], Some("Cmd+Shift+E"), "{tracks?, start?, end?}", has_range, insert_silence),
-        cmd!("edit.separate", "At Selection", ["Edit", "Separate"], Some("Cmd+E"), "{tracks?, at?|start/end}", has_selection, separate),
+        cmd!(
+            "edit.separate",
+            "At Selection",
+            ["Edit", "Separate"],
+            Some("Cmd+E"),
+            "{tracks?, at?|start/end, number_pieces?: bool}",
+            has_selection,
+            separate
+        ),
         cmd!("edit.separate_on_grid", "On Grid", ["Edit", "Separate"], None, "{tracks?, start?, end?}", has_range, separate_on_grid),
         cmd!("edit.separate_at_transients", "At Transients", ["Edit", "Separate"], None, "{sensitivity?: 0..1}", has_range, separate_at_transients),
         cmd!("edit.heal", "Heal Separation", ["Edit"], Some("Cmd+H"), "{tracks?, start?, end?}", has_selection, heal),
@@ -687,20 +695,19 @@ fn insert_silence(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn separate(e: &mut Engine, p: &Value) -> Result<Value> {
-    let tracks = tracks_required(e, "edit.separate", p)?;
-    let points: Vec<i64> = if let Some(at) = position_param(e, "edit.separate", p, "at")? {
+    let cmd = "edit.separate";
+    let number_pieces = match p.get("number_pieces") {
+        None => false,
+        Some(value) => value.as_bool().ok_or_else(|| bad(cmd, "`number_pieces` must be boolean"))?,
+    };
+    let tracks = tracks_required(e, cmd, p)?;
+    let points: Vec<i64> = if let Some(at) = position_param(e, cmd, p, "at")? {
         vec![at]
     } else {
-        let r = range_param(e, "edit.separate", p)?;
+        let r = range_param(e, cmd, p)?;
         if r.is_empty() { vec![r.start] } else { vec![r.start, r.end] }
     };
-    let s = e.session_mut();
-    let mut n = 0;
-    for t in &tracks {
-        for at in &points {
-            n += ops::separate_at(s, *t, *at);
-        }
-    }
+    let n = ops::separate_at_edit(e.session_mut(), &tracks, &points, number_pieces);
     Ok(json!({"separated": n}))
 }
 
@@ -1331,6 +1338,29 @@ mod tests {
 
     fn bounds(e: &Engine, t: TrackId) -> Vec<(Samples, Samples, Samples)> {
         e.session().track(t).unwrap().clips().iter().map(|c| (c.start, c.end(), c.source_offset())).collect()
+    }
+
+    #[test]
+    fn separate_can_number_ordinary_pieces_without_changing_the_source() {
+        let (mut e, track, ids) = trim_session(&[(0, 10_000, 0), (20_000, 10_000, 20_000)]);
+        e.session_mut().find_clip_mut(ids[1]).unwrap().name = "c-01".into();
+        let before = e.session().clone();
+        let params = json!({"tracks": [track.0], "start": 2_000, "end": 6_000, "number_pieces": true});
+        assert_eq!(e.execute("edit.separate", &params).unwrap()["separated"], 2);
+        let clips = e.session().track(track).unwrap().clips();
+        let numbers = clips[..3].iter().map(|c| c.name.strip_prefix("c-").unwrap().parse::<usize>().unwrap()).collect::<Vec<_>>();
+        assert!(numbers[0] > 1, "an existing number is reserved");
+        assert!(numbers.windows(2).all(|pair| pair[0] < pair[1]), "pieces are numbered in timeline order");
+        assert_eq!(clips[3], before.track(track).unwrap().clips()[1]);
+        let source = before.find_clip(ids[0]).unwrap().1.source();
+        assert!(clips[..3].iter().all(|c| c.source() == source));
+        assert_eq!(e.session().sources, before.sources);
+        assert!(e.undo());
+        assert_eq!(e.session(), &before);
+
+        let params = json!({"tracks": [track.0], "start": 2_000, "end": 6_000, "number_pieces": false});
+        assert_eq!(e.execute("edit.separate", &params).unwrap()["separated"], 2);
+        assert!(e.session().track(track).unwrap().clips()[..3].iter().all(|c| c.name == "c"));
     }
 
     #[test]

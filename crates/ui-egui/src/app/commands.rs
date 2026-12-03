@@ -24,6 +24,14 @@ impl SoundApp {
             self.capture_plugin_states();
         }
         let replacing = matches!(id, "session.new" | "session.open" | "session.close" | "session.revert");
+        // Capture the preference in the command so recovery uses the naming policy from the edit.
+        if id == "edit.separate"
+            && self.ui.auto_name_separated_clips
+            && params.get("number_pieces").is_none()
+            && (params.is_null() || params.is_object())
+        {
+            params["number_pieces"] = Value::Bool(true);
+        }
         match self.engine.execute(id, &params) {
             Ok(v) => {
                 if id == "session.new"

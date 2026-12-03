@@ -88,16 +88,69 @@ pub fn separate_at(s: &mut Session, track: TrackId, at: Samples) -> usize {
 /// [`separate_at`], giving the piece after `at` the next Auto Rename name only when `auto_name`
 /// returns true for it. Any other piece keeps the clip's name, and its scheme does not count up.
 pub fn separate_at_if(s: &mut Session, track: TrackId, at: Samples, auto_name: impl Fn(&Clip) -> bool) -> usize {
-    split_at(s, track, at, auto_name, true)
+    split_at(s, track, at, auto_name, true, None)
 }
 
 /// [`separate_at`], splitting time- and edit-locked clips too. For the Event time operations, which
 /// move the whole timeline, locked clips included.
 pub fn separate_all_at(s: &mut Session, track: TrackId, at: Samples) -> usize {
-    split_at(s, track, at, |_| true, false)
+    split_at(s, track, at, |_| true, false, None)
 }
 
-fn split_at(s: &mut Session, track: TrackId, at: Samples, auto_name: impl Fn(&Clip) -> bool, skip_locked: bool) -> usize {
+/// Separate at the edit boundaries, optionally numbering ordinary clips made by this operation.
+pub fn separate_at_edit(s: &mut Session, tracks: &[TrackId], points: &[Samples], number_pieces: bool) -> usize {
+    let mut numbering = number_pieces.then(|| SeparationNumbers {
+        reserved: s.tracks.iter().flat_map(|t| &t.playlists).flat_map(|p| &p.clips).map(|c| c.name.clone()).collect(),
+        next: HashMap::new(),
+        bases: HashMap::new(),
+    });
+    let mut count = 0;
+    for &track in tracks {
+        for &at in points {
+            count += split_at(s, track, at, |_| true, true, numbering.as_mut());
+        }
+    }
+    count
+}
+
+struct SeparationNumbers {
+    reserved: HashSet<String>,
+    next: HashMap<String, usize>,
+    /// Base labels of right pieces that might be split again at a later boundary.
+    bases: HashMap<ClipId, String>,
+}
+
+impl SeparationNumbers {
+    fn next_name(&mut self, base: &str) -> String {
+        let next = self.next.entry(base.to_owned()).or_insert(1);
+        loop {
+            let name = format!("{base}-{next:02}");
+            *next += 1;
+            if self.reserved.insert(name.clone()) {
+                return name;
+            }
+        }
+    }
+
+    fn number_split(&mut self, left: &mut Clip, right: &mut Clip) {
+        let base = self.bases.remove(&left.id).unwrap_or_else(|| {
+            let base = left.name.clone();
+            left.name = self.next_name(&base);
+            base
+        });
+        right.name = self.next_name(&base);
+        self.bases.insert(right.id, base);
+    }
+}
+
+fn split_at(
+    s: &mut Session,
+    track: TrackId,
+    at: Samples,
+    auto_name: impl Fn(&Clip) -> bool,
+    skip_locked: bool,
+    mut numbering: Option<&mut SeparationNumbers>,
+) -> usize {
     let tc_tempo = s.tempo.clone();
     let sr = s.sample_rate;
     let t = TimeCtx { tempo: &tc_tempo, sr };
@@ -118,9 +171,11 @@ fn split_at(s: &mut Session, track: TrackId, at: Samples, auto_name: impl Fn(&Cl
             && at < c.end()
             && !(skip_locked && locked(&c))
             && let Some(id) = ids.pop()
-            && let Some((l, mut r)) = split_clip(&c, at, id, t)
+            && let Some((mut l, mut r)) = split_clip(&c, at, id, t)
         {
-            if auto_name(&r) {
+            if let Some(numbers) = numbering.as_deref_mut().filter(|_| r.auto_name.is_none()) {
+                numbers.number_split(&mut l, &mut r);
+            } else if auto_name(&r) {
                 take_auto_name(&mut schemes, &mut r);
             }
             out.push(l);

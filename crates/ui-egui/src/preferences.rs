@@ -209,6 +209,7 @@ struct PreferencesDraft {
     theme: ThemeMode,
     reduce_visual_effects: ReduceVisualEffects,
     undo_levels: usize,
+    auto_name_separated_clips: bool,
     sends_default: SendsDefault,
     zoom_toggle: ZoomToggleSettings,
     after_write: AfterWrite,
@@ -216,6 +217,7 @@ struct PreferencesDraft {
     theme_edited: bool,
     reduce_visual_effects_edited: bool,
     undo_levels_edited: bool,
+    auto_name_separated_clips_edited: bool,
     sends_default_edited: bool,
     last_zoom_scale_edited: bool,
     collapse_zoom_range_edited: bool,
@@ -230,6 +232,7 @@ impl PreferencesDraft {
             theme: app.ui.theme,
             reduce_visual_effects: app.ui.reduce_visual_effects,
             undo_levels: app.ui.undo_levels,
+            auto_name_separated_clips: app.ui.auto_name_separated_clips,
             sends_default: app.ui.sends_default,
             zoom_toggle: app.ui.zoom_toggle,
             after_write: app.ui.after_write,
@@ -237,6 +240,7 @@ impl PreferencesDraft {
             theme_edited: false,
             reduce_visual_effects_edited: false,
             undo_levels_edited: false,
+            auto_name_separated_clips_edited: false,
             sends_default_edited: false,
             last_zoom_scale_edited: false,
             collapse_zoom_range_edited: false,
@@ -255,6 +259,9 @@ impl PreferencesDraft {
         }
         if !self.undo_levels_edited {
             self.undo_levels = app.ui.undo_levels;
+        }
+        if !self.auto_name_separated_clips_edited {
+            self.auto_name_separated_clips = app.ui.auto_name_separated_clips;
         }
         if !self.sends_default_edited {
             self.sends_default = app.ui.sends_default;
@@ -278,6 +285,7 @@ impl PreferencesDraft {
         self.theme_edited |= self.theme != before.theme;
         self.reduce_visual_effects_edited |= self.reduce_visual_effects != before.reduce_visual_effects;
         self.undo_levels_edited |= self.undo_levels != before.undo_levels;
+        self.auto_name_separated_clips_edited |= self.auto_name_separated_clips != before.auto_name_separated_clips;
         self.sends_default_edited |= self.sends_default != before.sends_default;
         self.last_zoom_scale_edited |= self.zoom_toggle.last_scale != before.zoom_toggle.last_scale;
         self.collapse_zoom_range_edited |= self.zoom_toggle.collapse_range != before.zoom_toggle.collapse_range;
@@ -315,6 +323,7 @@ enum Control {
     Theme,
     ReduceVisualEffects,
     UndoLevels,
+    AutoNameSeparatedClips,
     SendsDefault,
     ZoomHorizontal,
     CollapseZoomRange,
@@ -335,6 +344,7 @@ impl Control {
             Self::Theme => "UI Theme",
             Self::ReduceVisualEffects => "Reduce Visual Effects",
             Self::UndoLevels => "Levels of Undo",
+            Self::AutoNameSeparatedClips => "Auto-Name Separated Clips",
             Self::SendsDefault => "Sends Default to",
             Self::ZoomHorizontal => "Horizontal Zoom",
             Self::CollapseZoomRange => "Remove Range Selection after Zooming In",
@@ -515,7 +525,7 @@ const EDITING: &[Section] = &[
         controls: &[
             Control::Check("Clip List Selection Follows Edit Selection"),
             Control::Check("Edit Selection Follows Clip List Selection"),
-            Control::Check("Auto-Name Separated Clips"),
+            Control::AutoNameSeparatedClips,
             Control::Check("Separate Clip Operates on All Related Takes"),
             Control::Check("Send Fully Overlapped Clips to a Playlist While Editing"),
             Control::Check("Send Fully Overlapped Clips to a Playlist While Recording"),
@@ -959,6 +969,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let _ = app.run("ui.theme", json!({"mode": draft.theme.id()}));
             let _ = app.run("ui.reduce_visual_effects", json!({"mode": draft.reduce_visual_effects.id()}));
             let _ = app.run("ui.undo_levels", json!({"levels": draft.undo_levels}));
+            let _ = app.run("ui.auto_name_separated_clips", json!({"value": draft.auto_name_separated_clips}));
             let _ = app.run("ui.sends_default", json!({"level": draft.sends_default.id()}));
             let _ = app.run("ui.zoom_toggle_settings", json!(draft.zoom_toggle));
             let _ = app.run("ui.set", json!({"after_write": draft.after_write, "automation_match_ms": draft.automation_match_ms}));
@@ -1109,6 +1120,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                 ui.label(label("Levels of Undo"));
                 ui.add(egui::DragValue::new(&mut draft.undo_levels).range(1..=64));
             });
+        }
+        Control::AutoNameSeparatedClips => {
+            ui.checkbox(&mut draft.auto_name_separated_clips, label(control.label()));
         }
         Control::SendsDefault => {
             egui::ComboBox::new(id, label("Sends Default to")).selected_text(crate::localization::text(draft.sends_default.label())).show_ui(
@@ -1597,6 +1611,29 @@ mod tests {
             app.run("edit.select", json!({"start": 48_000, "end": 96_000})).unwrap();
             crate::edit_window::zoom_toggle(app);
             assert_eq!(app.engine.session().edit.selection.is_empty(), collapsed);
+        }
+    }
+
+    #[test]
+    fn separated_clip_numbering_follows_the_applied_editing_preference() {
+        for (button, numbered) in [("OK", true), ("Cancel", false)] {
+            let mut harness = preferences_harness(egui::vec2(1280.0, 1000.0));
+            harness.state_mut().ui.preferences_page = PreferencesPage::Editing;
+            harness.run_steps(4);
+            harness.get_by_label("Auto-Name Separated Clips").click();
+            harness.run_steps(2);
+            assert!(!harness.state().ui.auto_name_separated_clips);
+            harness.get_by_label(button).click();
+            harness.run_steps(2);
+            assert_eq!(harness.state().ui.auto_name_separated_clips, numbered);
+
+            let app = harness.state_mut();
+            let track = app.run("track.new", json!({"kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap();
+            app.run("midi.new_clip", json!({"track": track, "start": 0, "end": 48_000})).unwrap();
+            app.run("edit.separate", json!({"tracks": [track], "at": 24_000})).unwrap();
+            let clips = app.engine.session().tracks[0].clips();
+            assert_eq!(clips.len(), 2);
+            assert_eq!(clips[0].name != clips[1].name, numbered);
         }
     }
 
