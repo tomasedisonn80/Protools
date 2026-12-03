@@ -287,7 +287,7 @@ test captured two independent input channels to separate configured folders and 
 | Platform | Source commit | Artifact |
 | --- | --- | --- |
 | Windows x86 (32-bit) | `3133843c` | [MSI installer and portable ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47207048227/artifacts/15774998852) |
-| Intel macOS | `75ea1f00` | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47202212898/artifacts/15774642494) |
+| Intel macOS | `3133843c` | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47207048227/artifacts/15779530441) |
 | Apple Silicon | `3133843c` | [App disk image and CLI ZIP, cross-built on Intel](https://github.com/tomasedisonn80/Protools/actions/runs/47207048190/artifacts/15775449562) |
 
 Each bundle includes `SOURCE-COMMIT` and `SHA256SUMS`. The Windows packages are unsigned. The
