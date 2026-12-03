@@ -845,7 +845,7 @@ pub fn move_clips(s: &mut Session, ids: &[ClipId], delta: Samples, dest: &[(Trac
 
 /// Place moved clips, overwriting what they cover but not each other, so a crossfaded pair
 /// moved together stays a crossfade.
-fn put_clips(s: &mut Session, placed: Vec<(TrackId, Clip)>) {
+pub(crate) fn put_clips(s: &mut Session, placed: Vec<(TrackId, Clip)>) {
     for (t, c) in &placed {
         clear_range(s, *t, c.range(), false);
     }
