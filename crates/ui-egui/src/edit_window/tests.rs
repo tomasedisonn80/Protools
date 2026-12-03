@@ -2316,6 +2316,56 @@ fn processing_state_marks_only_the_clip_with_a_warp() {
 }
 
 #[test]
+fn clip_effects_status_distinguishes_eq_dynamics_and_bypassed_sections() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let s = engine.session_mut();
+    s.edit.zoom.samples_per_px = 300.0;
+    let track = s.add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Effects fixture"));
+    let ids = [s.new_clip_id(), s.new_clip_id(), s.new_clip_id()];
+    let playlist = s.track_mut(track).unwrap().playlist_mut().unwrap();
+    playlist.clips = ids.iter().zip([0, 70_000, 140_000]).map(|(id, start)| test_clip(id.0, start, 60_000)).collect();
+    for (id, params) in [
+        (ids[0], json!({"eq.low_shelf_gain": 6.0})),
+        (ids[1], json!({"comp.threshold": -24.0})),
+        (ids[2], json!({"eq.low_shelf_gain": 9.0, "comp.threshold": -16.0})),
+    ] {
+        engine.execute("clip.effects_set", &json!({"clips": [id], "params": params})).unwrap();
+    }
+    engine.execute("clip.effects_bypass", &json!({"clips": [ids[2]], "value": true})).unwrap();
+    engine.execute("view.clip_effects_status", &json!({"value": true})).unwrap();
+    let mut h = harness_with(engine);
+    let positions = |h: &Harness<'_, SoundApp>, label: &str| {
+        h.output()
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text() == label => Some(text.pos.x),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for (id, label) in ids.into_iter().zip(["EQ", "Dynamics", "EQ Bypassed · Dynamics Bypassed"]) {
+        let pos = positions(&h, label);
+        assert_eq!(pos.len(), 1, "{label}");
+        let tl = timeline(&h);
+        let s = h.state().engine.session();
+        let clip = s.find_clip(id).unwrap().1;
+        assert!(x_of(s, tl, clip.start) <= pos[0] && pos[0] < x_of(s, tl, clip.end()));
+    }
+
+    h.state_mut().engine.execute("clip.effects_bypass", &json!({"clips": [ids[2]], "value": false})).unwrap();
+    h.run_steps(2);
+    assert!(positions(&h, "EQ Bypassed · Dynamics Bypassed").is_empty());
+    assert_eq!(positions(&h, "EQ · Dynamics").len(), 1);
+
+    h.state_mut().engine.execute("view.clip_effects_status", &json!({"value": false})).unwrap();
+    h.run_steps(2);
+    for label in ["EQ", "Dynamics", "EQ · Dynamics"] {
+        assert!(positions(&h, label).is_empty(), "{label}");
+    }
+}
+
+#[test]
 fn the_rating_stars_follow_the_rating_switch_whatever_the_name_switch_says() {
     for (show_name, show_rating) in [(false, true), (true, true), (true, false), (false, false)] {
         let mut h = smart_demo();

@@ -2,8 +2,8 @@ use super::drag::fade_drag_preview;
 use super::input::{clip_gain_icon, near_fade_midpoint};
 use super::layout::{pixel_span, sample_at, x_of};
 use super::{
-    Align2, Clip, ClipContent, Color32, CornerRadius, Gesture, GridValue, NoteValue, Pos2, Range, Rect, Samples, Session, Shape, SoundApp, Stroke,
-    StrokeKind, TimeFormat, Tokens, Tool, Track, bold, clip_colors, format_position, pos2, regular, vec2,
+    Align2, AutoParam, Clip, ClipContent, ClipId, Color32, CornerRadius, Gesture, GridValue, NoteValue, Pos2, Range, Rect, Samples, Session, Shape,
+    SoundApp, Stroke, StrokeKind, TimeFormat, Tokens, Tool, Track, bold, clip_colors, format_position, pos2, regular, vec2,
 };
 use soundcraft_model::SessionPosition;
 use std::sync::Arc;
@@ -442,8 +442,8 @@ fn draw_clip_overlays(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
     {
         painter.with_clip_rect(r.intersect(lane)).text(pos2(r.min.x.max(lane.min.x) + 4.0, r.max.y - 7.0), Align2::LEFT_CENTER, tt, regular(9.0), ov);
     }
-    if s.edit.flag("view.clip.effects_status") && s.edit.values.keys().any(|k| k.starts_with(&format!("clip_fx.{}.", clip.id.0))) {
-        painter.text(pos2(r.max.x - 6.0, r.max.y - 7.0), Align2::RIGHT_CENTER, "FX", bold(9.0), Color32::from_rgb(250, 230, 120));
+    if s.edit.flag("view.clip.effects_status") && clip.is_audio() {
+        draw_effects_status(painter, s, clip.id, r.intersect(lane));
     }
     if s.edit.flag("view.clip.overlap_shadows") {
         // Shade where a later clip covers this one (crossfades and layered edits). Only clips that
@@ -471,6 +471,27 @@ fn draw_clip_overlays(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
     if cut.left {
         // The cut's one line, on top of the waveform so it runs the full height.
         painter.rect_filled(Rect::from_min_size(r.min, vec2(1.0, r.height())), 0.0, CLIP_OUTLINE);
+    }
+}
+
+fn draw_effects_status(painter: &egui::Painter, s: &Session, id: ClipId, visible: Rect) {
+    let status = soundcraft_mix::clip_effects_status(s, id);
+    let sections = [(status.eq, "EQ", "EQ Bypassed"), (status.dynamics, "Dynamics", "Dynamics Bypassed"), (status.gain, "Gain", "Gain Bypassed")];
+    let text = sections
+        .into_iter()
+        .filter(|(configured, _, _)| *configured)
+        .map(|(_, active, bypassed)| crate::localization::text(if status.bypassed { bypassed } else { active }))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if !text.is_empty() {
+        let color = if status.bypassed { Color32::from_gray(220) } else { Color32::from_rgb(250, 230, 120) };
+        painter.with_clip_rect(painter.clip_rect().intersect(visible)).text(
+            pos2(visible.max.x - 6.0, visible.max.y - 7.0),
+            Align2::RIGHT_CENTER,
+            text,
+            bold(9.0),
+            color,
+        );
     }
 }
 
