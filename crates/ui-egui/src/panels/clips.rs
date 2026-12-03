@@ -216,6 +216,11 @@ mod tests {
     };
     use soundcraft_model::{ChannelFormat, Clip, Session, TrackKind};
 
+    fn install_clip_list_test_context(ctx: &egui::Context) {
+        crate::framework::install_headless(ctx);
+        crate::fonts::install(ctx, false);
+    }
+
     #[test]
     fn clip_rows_list_every_clip_in_track_order_and_filter_by_name() {
         let mut s = Session::default();
@@ -254,7 +259,7 @@ mod tests {
         let revision = engine.revision;
         let app = SoundApp::new(engine, None, crate::Services::default());
         let mut h = Harness::builder()
-            .with_context_setup(crate::framework::install_headless)
+            .with_context_setup(install_clip_list_test_context)
             .with_size(vec2(320.0, 400.0))
             .build_ui_state(|ui, app| clip_list(app, ui), app);
         h.run_steps(2);
@@ -292,7 +297,7 @@ mod tests {
         let revision = engine.revision;
         let app = SoundApp::new(engine, None, crate::Services::default());
         let mut h = Harness::builder()
-            .with_context_setup(crate::framework::install_headless)
+            .with_context_setup(install_clip_list_test_context)
             .with_size(vec2(320.0, 400.0))
             .build_ui_state(|ui, app| clip_list(app, ui), app);
         h.run_steps(2);
