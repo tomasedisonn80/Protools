@@ -324,3 +324,67 @@ fn midi_real_time_quantize_bypass_preserves_the_configured_grid_and_stored_note(
         assert_eq!(app.run("midi.notes", json!({"clip":clip})).unwrap(), original);
     }
 }
+
+#[test]
+fn midi_clip_real_time_properties_change_only_the_selected_clips_playback() {
+    use serde_json::json;
+    use soundcraft_model::{ClipContent, ClipId, Session};
+    use soundcraft_time::Range;
+
+    let (mut h, track, _) = recording_harness();
+    // Authored fixture: the same note appears in two consecutive clips on one instrument.
+    let (first, second) = {
+        let app = h.state_mut();
+        app.run("mix.instrument", json!({"track": track, "plugin": "subtractive_synth"})).unwrap();
+        app.run("event.midi_rtp", json!({"track": track, "transpose": 3})).unwrap();
+        let first = app.run("midi.new_clip", json!({"track": track, "start": 0, "end": 24_000})).unwrap()["clip"].clone();
+        let second = app.run("midi.new_clip", json!({"track": track, "start": 48_000, "end": 72_000})).unwrap()["clip"].clone();
+        for clip in [&first, &second] {
+            app.run("midi.note_add", json!({"clip": clip, "pitch": 60, "start_ticks": 240, "length_ticks": 240, "velocity": 82})).unwrap();
+        }
+        app.run("edit.select", json!({"clips": [second]})).unwrap();
+        app.run("window.rtp", json!({})).unwrap();
+        (first, second)
+    };
+    h.run_steps(4);
+    let original = h.state().engine.session_arc();
+    let range = Range::new(0, 80_000);
+    let baseline = soundcraft_mix::render_range(&original, range, 512);
+    assert!(baseline.iter().any(|channel| channel[48_000..].iter().any(|sample| sample.abs() > 0.001)));
+
+    h.get_by_role_and_label(Role::RadioButton, "Selected MIDI clips").click();
+    h.run_steps(3);
+    for (label, value) in [("Clip Transpose", 7.0), ("Clip Velocity +", 10.0), ("Clip Duration %", 200.0)] {
+        h.get_by_role_and_label(Role::Slider, label).set_value_accesskit(value);
+        h.run_steps(3);
+    }
+    let selected = ClipId(second.as_u64().unwrap());
+    let neighbor = ClipId(first.as_u64().unwrap());
+    let edited = h.state().engine.session();
+    for id in [neighbor, selected] {
+        assert_eq!(edited.find_clip(id).unwrap().1.content, original.find_clip(id).unwrap().1.content);
+    }
+    assert_eq!(soundcraft_mix::midi_clip_rtp(edited, neighbor), soundcraft_mix::MidiClipRtp::default());
+    assert_eq!(soundcraft_mix::midi_clip_rtp(edited, selected), soundcraft_mix::MidiClipRtp { transpose: 7, velocity: 10, duration_percent: 200.0 });
+
+    let mut expected = (*original).clone();
+    let ClipContent::Midi { sequence } = &mut expected.find_clip_mut(selected).unwrap().content else { panic!("MIDI clip required") };
+    sequence.notes[0].pitch += 7;
+    sequence.notes[0].velocity += 10;
+    sequence.notes[0].length *= 2;
+    let actual = soundcraft_mix::render_range(edited, range, 512);
+    assert_eq!(actual, soundcraft_mix::render_range(&expected, range, 512));
+    for (actual, baseline) in actual.iter().zip(&baseline) {
+        assert_eq!(actual[..48_000], baseline[..48_000]);
+    }
+    assert_ne!(actual, baseline);
+    let reopened = Session::from_json(&edited.to_json().unwrap()).unwrap();
+    assert_eq!(soundcraft_mix::render_range(&reopened, range, 512), actual);
+
+    h.get_by_label("Clear Clip Adjustments").click();
+    h.run_steps(3);
+    let cleared = h.state().engine.session();
+    assert_eq!(soundcraft_mix::midi_clip_rtp(cleared, selected), soundcraft_mix::MidiClipRtp::default());
+    assert_eq!(cleared.find_clip(selected).unwrap().1.content, original.find_clip(selected).unwrap().1.content);
+    assert_eq!(soundcraft_mix::render_range(cleared, range, 512), baseline);
+}

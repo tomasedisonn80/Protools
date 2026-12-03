@@ -66,6 +66,8 @@ pub(crate) struct Strip {
     /// Live controllers moved the instrument and were let go: the next block sends it the clips'
     /// controllers again, without striking the notes already sounding (that is `chase`).
     pub(crate) restore_controllers: bool,
+    /// A clip property changed while notes were held. Release their old pitches before chasing.
+    pub(crate) restart_clip_notes: bool,
     /// The last block played the clips: stopped monitoring has their sustain pedal to let go of.
     pub(crate) clips_played: bool,
     pub(crate) muted: bool,
@@ -228,6 +230,7 @@ impl Strip {
             chase: true,
             note_onsets_from: None,
             restore_controllers: false,
+            restart_clip_notes: false,
             clips_played: false,
             muted: false,
             gr: 0.0,
@@ -440,7 +443,15 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
         // Whether the clips' controller values were sent to the instrument for this block.
         // A start or seek: notes already sounding are struck again too (not when only a live
         // source went away, below; those notes are still held).
-        let chase = std::mem::take(&mut strip.chase);
+        let restart = std::mem::take(&mut strip.restart_clip_notes);
+        if restart {
+            for pitch in strip.held.drain(..) {
+                if !strip.live.holds(pitch) {
+                    inst.plugin.note_off(0, pitch);
+                }
+            }
+        }
+        let chase = std::mem::take(&mut strip.chase) || restart;
         if chase {
             strip.note_onsets_from = (!midi_note_chase_enabled(s, t.id)).then_some(pos);
         }

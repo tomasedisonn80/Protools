@@ -3464,3 +3464,35 @@ fn a_clip_volume_moved_earlier_by_the_track_delay_counts_as_set_when_a_device_go
     render_block(&mut eng, &s, 1024);
     assert_eq!(std::mem::take(&mut *heard.lock().unwrap()), vec![(0, [0xB0, 121, 0]), (0, [0xB0, 7, 80])], "the clip's volume, not the default");
 }
+
+#[test]
+fn changing_clip_transpose_while_a_note_sounds_releases_its_old_pitch() {
+    const BLOCK: usize = 500;
+    let original = synth_session(-6.0);
+    let id = original.tracks[0].clips()[0].id;
+    let mut edited = original.clone();
+    edited.edit.values.insert(format!("{MIDI_CLIP_RTP_PREFIX}{}.transpose", id.0), 12.0);
+
+    // The expected playback before and after the change, authored as two notes around its sample boundary.
+    let mut reference = original.clone();
+    let boundary = reference.tempo.samples_to_ticks(BLOCK as i64, reference.sample_rate);
+    let ClipContent::Midi { sequence } = &mut reference.find_clip_mut(id).unwrap().content else { panic!("MIDI clip required") };
+    let source = sequence.notes[0];
+    sequence.notes[0].length = boundary;
+    sequence.notes.push(soundcraft_midi::Note { start: boundary, pitch: source.pitch + 12, length: source.length - boundary, ..source });
+
+    let mut played = MixEngine::new(48_000.0, BLOCK);
+    let mut expected = MixEngine::new(48_000.0, BLOCK);
+    let mut played_audio = vec![vec![0.0; BLOCK]; 2];
+    let mut expected_audio = played_audio.clone();
+    played.render(&original, 0, BLOCK, &mut played_audio);
+    expected.render(&reference, 0, BLOCK, &mut expected_audio);
+    assert_eq!(played_audio, expected_audio);
+    assert!(played_audio.iter().flatten().any(|sample| sample.abs() > 0.001));
+    played.refresh_midi_clip_rtp(&original, &edited, BLOCK as i64);
+    for start in (BLOCK as i64..26_000).step_by(BLOCK) {
+        played.render(&edited, start, BLOCK, &mut played_audio);
+        expected.render(&reference, start, BLOCK, &mut expected_audio);
+        assert_eq!(played_audio, expected_audio, "different sounding notes at sample {start}");
+    }
+}

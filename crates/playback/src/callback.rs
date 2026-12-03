@@ -384,6 +384,8 @@ impl AudioState {
                         let _ = self.garbage.send(old.drain_plugins());
                         self.mix.midi_ports = self.midi.as_ref().map(|f| Arc::clone(f.ports()));
                         self.note_audition = NoteAudition::default();
+                    } else if self.playing {
+                        self.mix.refresh_midi_clip_rtp(&self.session, &s, self.pos);
                     }
                     self.mix.adopt(instances);
                     // The main format changed (a document edit, not steady state): resize.

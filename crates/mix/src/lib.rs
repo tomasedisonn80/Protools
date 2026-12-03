@@ -88,8 +88,8 @@ pub use live_midi::{LiveMidi, MAX_MIDI_PORTS, MAX_OWNERS, MidiPorts, midi_port_b
 pub use meter::{StripDelay, StripMeter};
 use midi::sync_sample;
 pub use midi::{
-    MIDI_NOTE_CHASE_DISABLED_PREFIX, MIDI_RTP_MAX_DELAY_MS, MidiPlaybackNote, MidiPlaybackTransform, MidiRtpQuantize, midi_note_chase_enabled,
-    midi_rtp_delay_ms, midi_rtp_quantize,
+    MIDI_CLIP_RTP_PREFIX, MIDI_NOTE_CHASE_DISABLED_PREFIX, MIDI_RTP_MAX_DELAY_MS, MidiClipRtp, MidiPlaybackNote, MidiPlaybackTransform,
+    MidiRtpQuantize, midi_clip_rtp, midi_note_chase_enabled, midi_rtp_delay_ms, midi_rtp_quantize,
 };
 pub use offline::{
     MAX_RENDER_SAMPLES, RangeRender, fold_down_stereo, render_bus, render_clips, render_range, render_track_pre_fader, source_channels,
@@ -319,6 +319,7 @@ impl MixEngine {
                 }
             }
             s.held.clear();
+            s.restart_clip_notes = false;
             s.chase = true;
             s.live.clear();
             s.console_tone.clear();
@@ -619,6 +620,21 @@ impl MixEngine {
         }
     }
 
+    /// Release held notes that used previous clip properties, without resetting other tracks or live input.
+    pub fn refresh_midi_clip_rtp(&mut self, previous: &Session, next: &Session, pos: Samples) {
+        if !midi::midi_clip_rtp_changed(previous, next) {
+            return;
+        }
+        for track in &previous.tracks {
+            if let Some(strip) = self.strips.get_mut(&track.id)
+                && !strip.held.is_empty()
+                && midi::held_clip_rtp_changed(previous, next, track, pos, &strip.held)
+            {
+                strip.restart_clip_notes = true;
+            }
+        }
+    }
+
     /// Whether a stopped block is needed to release a monitored instrument or render an audition tail.
     pub fn has_pending_live_midi(&self, session: &Session) -> bool {
         session.tracks.iter().filter(|track| track.kind.is_midi() && !track.inactive).any(|track| {
@@ -640,6 +656,7 @@ impl MixEngine {
                         i.plugin.all_notes_off();
                     }
                     st.held.clear();
+                    st.restart_clip_notes = false;
                     st.chase = true;
                     st.live.clear();
                     st.console_tone.clear();
