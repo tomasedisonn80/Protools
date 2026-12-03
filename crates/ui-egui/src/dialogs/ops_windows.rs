@@ -25,6 +25,8 @@ pub struct OpsState {
     pub quant_origin_ticks: i64,
     pub quant_strength: f64,
     pub quant_swing: f64,
+    pub quant_include_within: u8,
+    pub quant_exclude_within: u8,
     pub transpose: i64,
     pub velocity_add: i64,
     pub velocity_scale: u16,
@@ -62,6 +64,8 @@ impl Default for OpsState {
             quant_origin_ticks: 0,
             quant_strength: 100.0,
             quant_swing: 0.0,
+            quant_include_within: 100,
+            quant_exclude_within: 0,
             transpose: 12,
             velocity_add: 10,
             velocity_scale: 100,
@@ -284,10 +288,16 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                     });
                     ui.add(egui::Slider::new(&mut app.ops.quant_strength, 0.0..=100.0).text(crate::localization::text("Strength %")));
                     ui.add(egui::Slider::new(&mut app.ops.quant_swing, 0.0..=100.0).text(crate::localization::text("Swing %")));
-                    ui.horizontal(|ui| {
-                        let origin = ui.label(crate::localization::text("Grid offset (ticks)"));
-                        ui.add(egui::DragValue::new(&mut app.ops.quant_origin_ticks)).labelled_by(origin.id);
-                    });
+                    for (label, field) in [
+                        ("Grid offset (ticks)", egui::DragValue::new(&mut app.ops.quant_origin_ticks)),
+                        ("Include within (% of half grid)", egui::DragValue::new(&mut app.ops.quant_include_within).range(0..=100)),
+                        ("Exclude within (% of half grid)", egui::DragValue::new(&mut app.ops.quant_exclude_within).range(0..=100)),
+                    ] {
+                        ui.horizontal(|ui| {
+                            let label = ui.label(crate::localization::text(label));
+                            ui.add(field).labelled_by(label.id);
+                        });
+                    }
                 }
                 "transpose" => {
                     ui.add(egui::Slider::new(&mut app.ops.transpose, -48..=48).text(crate::localization::text("Semitones")));
@@ -329,6 +339,8 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                             "strength": app.ops.quant_strength,
                             "swing": app.ops.quant_swing,
                             "origin_ticks": app.ops.quant_origin_ticks,
+                            "include_within": app.ops.quant_include_within,
+                            "exclude_within": app.ops.quant_exclude_within,
                         }),
                     ),
                     "transpose" => app.run("event.transpose", json!({"semitones": app.ops.transpose})),

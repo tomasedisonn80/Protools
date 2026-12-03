@@ -171,7 +171,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Quantize...",
             ["Event", "MIDI Operations"],
             Some("Alt+0"),
-            "{grid?: 1/16 | ticks, strength?: 100, swing?: 0, origin_ticks?: signed offset, clips?}",
+            "{grid?: 1/16 | ticks, strength?: 100, swing?: 0, origin_ticks?: signed offset, include_within?: percent of half grid (default 100), exclude_within?: percent of half grid (default 0), clips?}",
             has_selection,
             quantize
         ),
@@ -963,6 +963,8 @@ fn quantize(e: &mut Engine, p: &Value) -> Result<Value> {
         origin_ticks: i64_or(p, "origin_ticks", 0),
         strength: (f32_or(p, "strength", 100.0) / 100.0).clamp(0.0, 1.0),
         swing: (f32_or(p, "swing", 0.0) / 100.0).clamp(0.0, 1.0),
+        include_within: (f32_or(p, "include_within", 100.0) / 100.0).clamp(0.0, 1.0),
+        exclude_within: (f32_or(p, "exclude_within", 0.0) / 100.0).clamp(0.0, 1.0),
         ..QuantizeOptions::default()
     };
     midi_op(e, p, move |n| soundcraft_midi::ops::quantize(n, &opts))
