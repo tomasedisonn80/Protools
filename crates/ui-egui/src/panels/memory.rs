@@ -16,28 +16,57 @@ fn filter_kind_label(kind: Option<MarkerKind>) -> &'static str {
     }
 }
 
-/// One recallable memory-location row: number button, editable name, time, length, kind and delete.
-fn memory_location_row(app: &mut SoundApp, ui: &mut Ui, n: u32, name: &str, loc: &str, len: &str, kind: &str) {
-    let help = if kind == "none" { "Recall" } else { "Recall. Hold Shift to extend the edit selection." };
-    if ui.button(n.to_string()).on_hover_text(crate::localization::text(help)).clicked() {
-        let extend = kind != "none" && ui.input(|i| i.modifiers.shift);
-        let _ = app.run("markers.recall", json!({"number": n, "extend": extend}));
+struct MemoryRow {
+    number: u32,
+    name: String,
+    location: String,
+    length: String,
+    kind: MarkerKind,
+    musical: bool,
+}
+
+fn memory_location_row(app: &mut SoundApp, ui: &mut Ui, row: MemoryRow) {
+    let timed = row.kind != MarkerKind::None;
+    let help = if timed { "Recall. Hold Shift to extend the edit selection." } else { "Recall" };
+    if ui.button(row.number.to_string()).on_hover_text(crate::localization::text(help)).clicked() {
+        let extend = timed && ui.input(|i| i.modifiers.shift);
+        let _ = app.run("markers.recall", json!({"number": row.number, "extend": extend}));
     }
-    let key = egui::Id::unique(("mem_name", n));
-    let mut edit: String = ui.ctx().memory(|m| m.data.get_temp(key)).unwrap_or_else(|| name.to_string());
+    let key = egui::Id::unique(("mem_name", row.number));
+    let mut edit: String = ui.ctx().memory(|m| m.data.get_temp(key)).unwrap_or_else(|| row.name.clone());
     let r = crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(&mut edit).desired_width(140.0)), crate::localization::text("Name"));
     if r.changed() {
         ui.ctx().memory_mut(|m| m.data.insert_temp(key, edit.clone()));
     }
-    if r.lost_focus() && edit != name {
-        let _ = app.run("markers.edit", json!({"number": n, "rename": edit}));
+    if r.lost_focus() && edit != row.name {
+        let _ = app.run("markers.edit", json!({"number": row.number, "rename": edit}));
         ui.ctx().memory_mut(|m| m.data.remove::<String>(key));
     }
-    ui.label(egui::RichText::new(loc).font(mono(11.0)));
-    ui.label(egui::RichText::new(len).font(mono(11.0)));
-    ui.label(crate::localization::text(if kind == "none" { "View Only" } else { kind }));
+    ui.label(egui::RichText::new(row.location).font(mono(11.0)));
+    ui.label(egui::RichText::new(row.length).font(mono(11.0)));
+    let kind = match row.kind {
+        MarkerKind::Marker => "marker",
+        MarkerKind::Selection => "selection",
+        MarkerKind::None => "View Only",
+    };
+    ui.label(crate::localization::text(kind));
+    if timed {
+        let mut musical = row.musical;
+        egui::ComboBox::from_id_salt(("memory_reference", row.number))
+            .selected_text(crate::localization::text(if musical { "Musical" } else { "Absolute" }))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut musical, false, crate::localization::text("Absolute"));
+                ui.selectable_value(&mut musical, true, crate::localization::text("Musical"));
+            });
+        if musical != row.musical {
+            let reference = if musical { "musical" } else { "absolute" };
+            let _ = app.run("markers.edit", json!({"number": row.number, "reference": reference}));
+        }
+    } else {
+        ui.label("");
+    }
     if crate::widgets::close_button(ui, "Delete marker").clicked() {
-        let _ = app.run("markers.delete", json!({"number": n}));
+        let _ = app.run("markers.delete", json!({"number": row.number}));
     }
     ui.end_row();
 }
@@ -71,7 +100,7 @@ pub(crate) fn memory_locations(app: &mut SoundApp, ui: &mut Ui) {
         }
     });
     let search = filter.text.trim().to_lowercase();
-    let rows: Vec<(u32, String, String, String, String)> = {
+    let rows: Vec<MemoryRow> = {
         let s = app.engine.session();
         let f = |x: i64| s.format_timeline_position(x, s.edit.main_counter);
         s.markers
@@ -79,27 +108,29 @@ pub(crate) fn memory_locations(app: &mut SoundApp, ui: &mut Ui) {
             .filter(|m| filter.kind.is_none_or(|kind| m.kind == kind))
             .filter(|m| search.is_empty() || m.name.to_lowercase().contains(&search) || m.comments.to_lowercase().contains(&search))
             .map(|m| {
-                let kind = match m.kind {
-                    MarkerKind::Marker => "marker",
-                    MarkerKind::Selection => "selection",
-                    MarkerKind::None => "none",
-                };
-                let len = if m.kind == MarkerKind::Selection { f(m.end - m.start) } else { String::new() };
-                let at =
+                let length = if m.kind == MarkerKind::Selection { f(m.end - m.start) } else { String::new() };
+                let location =
                     if m.kind == MarkerKind::None && soundcraft_engine::cmd::marker_has_zoom_layout(s, m.id) { String::new() } else { f(m.start) };
-                (m.number, m.name.clone(), at, len, kind.to_string())
+                MemoryRow {
+                    number: m.number,
+                    name: m.name.clone(),
+                    location,
+                    length,
+                    kind: m.kind,
+                    musical: soundcraft_engine::cmd::marker_is_musical(s, m.id),
+                }
             })
             .collect()
     };
     ui.ctx().data_mut(|d| d.insert_temp(key, filter));
     egui::ScrollArea::vertical().show(ui, |ui| {
-        egui::Grid::new("mem_grid").striped(true).num_columns(6).show(ui, |ui| {
-            for h in ["#", "Name", "Location", "Length", "Type", ""] {
+        egui::Grid::new("mem_grid").striped(true).num_columns(7).show(ui, |ui| {
+            for h in ["#", "Name", "Location", "Length", "Type", "Reference", ""] {
                 ui.label(egui::RichText::new(crate::localization::text(h)).strong());
             }
             ui.end_row();
-            for (n, name, loc, len, kind) in &rows {
-                memory_location_row(app, ui, *n, name, loc, len, kind);
+            for row in rows {
+                memory_location_row(app, ui, row);
             }
         });
     });

@@ -23,6 +23,76 @@ pub fn marker_has_zoom_layout(s: &Session, id: MarkerId) -> bool {
     marker_zoom_layout(s, id).is_some()
 }
 
+const MUSICAL_MARKER: &str = "markers.musical.";
+
+fn musical_marker_key(id: MarkerId) -> String {
+    format!("{MUSICAL_MARKER}{}=", id.0)
+}
+
+fn marker_ticks(s: &Session, id: MarkerId) -> Option<(i64, i64)> {
+    let key = musical_marker_key(id);
+    let (start, end) = s.edit.flags.range(key.clone()..).next()?.strip_prefix(&key)?.split_once(':')?;
+    Some((start.parse().ok()?, end.parse().ok()?))
+}
+
+pub fn marker_is_musical(s: &Session, id: MarkerId) -> bool {
+    marker_ticks(s, id).is_some()
+}
+
+fn marker_reference(p: &Value, command: &str) -> Result<Option<bool>> {
+    match p.get("reference") {
+        None => Ok(None),
+        Some(v) => match v.as_str() {
+            Some("musical") => Ok(Some(true)),
+            Some("absolute") => Ok(Some(false)),
+            _ => Err(bad(command, "`reference` must be musical or absolute")),
+        },
+    }
+}
+
+fn clear_marker_ticks(s: &mut Session, id: MarkerId) {
+    let key = musical_marker_key(id);
+    if let Some(flag) = s.edit.flags.range(key.clone()..).next().filter(|f| f.starts_with(&key)).cloned() {
+        s.edit.flags.remove(&flag);
+    }
+}
+
+fn set_marker_ticks(s: &mut Session, id: MarkerId) {
+    if let Some(m) = s.marker(id) {
+        let start = s.tempo.samples_to_ticks(m.start, s.sample_rate);
+        let end = s.tempo.samples_to_ticks(m.end, s.sample_rate);
+        clear_marker_ticks(s, id);
+        s.edit.flags.insert(format!("{}{start}:{end}", musical_marker_key(id)));
+    }
+}
+
+pub(crate) fn project_musical_markers(e: &mut Engine) {
+    let s = e.session();
+    if !s.edit.flags.range(MUSICAL_MARKER.to_string()..).next().is_some_and(|f| f.starts_with(MUSICAL_MARKER)) {
+        return;
+    }
+    let positions: BTreeMap<_, _> = s
+        .markers
+        .iter()
+        .filter_map(|m| {
+            let (start, end) = marker_ticks(s, m.id)?;
+            let project = |tick: i64| s.tempo.tick_to_samples(tick.max(0), s.sample_rate).clamp(0, super::MAX_POSITION);
+            let start = project(start);
+            let end = project(end).max(start);
+            ((start, end) != (m.start, m.end)).then_some((m.id, (start, end)))
+        })
+        .collect();
+    if !positions.is_empty() {
+        let s = e.session_mut();
+        for m in &mut s.markers {
+            if let Some(&(start, end)) = positions.get(&m.id) {
+                (m.start, m.end) = (start, end);
+            }
+        }
+        s.markers.sort_by_key(|m| m.start);
+    }
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -167,12 +237,20 @@ pub fn specs() -> Vec<CommandSpec> {
             "New Memory Location",
             [],
             Some("Enter"),
-            "{name?, at?, start?, end?, kind?: marker|selection|none (save zoom and track heights), ruler?: 1..5}",
+            "{name?, at?, start?, end?, kind?: marker|selection|none (save zoom and track heights), ruler?: 1..5, reference?: absolute|musical}",
             always,
             add_marker
         ),
         cmd!("markers.delete", "Delete Memory Location", [], None, "{number | id}", always, delete_marker),
-        cmd!("markers.edit", "Edit Memory Location", [], None, "{number | id, name?, comments?, at?, color?: [r,g,b] | null}", always, edit_marker),
+        cmd!(
+            "markers.edit",
+            "Edit Memory Location",
+            [],
+            None,
+            "{number | id, name?, comments?, at?, color?: [r,g,b] | null, reference?: absolute|musical}",
+            always,
+            edit_marker
+        ),
         cmd!(noundo "markers.recall", "Recall Memory Location", [], Some("Period + n + Period"), "{number | id | name, extend?: bool}", always, recall_marker),
         cmd!(noundo "markers.next", "Go to Next Marker", [], None, "{}", always, |e, _| step_marker(e, 1)),
         cmd!(noundo "markers.previous", "Go to Previous Marker", [], None, "{}", always, |e, _| step_marker(e, -1)),
@@ -769,12 +847,20 @@ fn insert_time(e: &mut Engine, p: &Value) -> Result<Value> {
             }
         }
     }
+    let mut moved = Vec::new();
     for m in &mut s.markers {
         if m.start >= r.start {
             m.start += r.len();
             m.end += r.len();
+            moved.push(m.id);
         } else if m.end > r.start {
             m.end += r.len();
+            moved.push(m.id);
+        }
+    }
+    for id in moved {
+        if marker_is_musical(s, id) {
+            set_marker_ticks(s, id);
         }
     }
     for (at, _) in &mut s.key_signatures {
@@ -802,15 +888,28 @@ fn cut_time(e: &mut Engine, p: &Value) -> Result<Value> {
             }
         }
     }
+    let removed: Vec<_> = s.markers.iter().filter(|m| r.contains(m.start)).map(|m| m.id).collect();
     s.markers.retain(|m| !r.contains(m.start));
+    for id in removed {
+        clear_marker_ticks(s, id);
+    }
+    let mut moved = Vec::new();
     for m in &mut s.markers {
         if m.start >= r.end {
             m.start -= r.len();
             m.end -= r.len();
+            moved.push(m.id);
         } else if m.end >= r.end {
             m.end -= r.len();
+            moved.push(m.id);
         } else if m.end > r.start {
             m.end = r.start;
+            moved.push(m.id);
+        }
+    }
+    for id in moved {
+        if marker_is_musical(s, id) {
+            set_marker_ticks(s, id);
         }
     }
     s.key_signatures.retain(|(at, _)| !r.contains(*at));
@@ -937,6 +1036,10 @@ fn add_marker(e: &mut Engine, p: &Value) -> Result<Value> {
             None => return Err(bad("markers.add", "kind must be a string")),
         },
     };
+    let musical = marker_reference(p, "markers.add")?.unwrap_or(false);
+    if musical && kind == MarkerKind::None {
+        return Err(bad("markers.add", "a view-only location has no time reference"));
+    }
     let (a, b) = match (at, st, en) {
         (Some(a), _, _) => (a, a),
         (None, Some(a), Some(b)) => (a, b),
@@ -962,6 +1065,8 @@ fn add_marker(e: &mut Engine, p: &Value) -> Result<Value> {
         };
         let encoded = serde_json::to_string(&layout).map_err(|err| bad("markers.add", format!("could not store zoom layout: {err}")))?;
         s.edit.flags.insert(format!("{}{encoded}", marker_zoom_key(id)));
+    } else if musical {
+        set_marker_ticks(s, id);
     }
     let number = s.marker(id).map_or(0, |m| m.number);
     Ok(json!({"id": id, "number": number}))
@@ -985,6 +1090,7 @@ fn delete_marker(e: &mut Engine, p: &Value) -> Result<Value> {
     let i = marker_index(e, p, "markers.delete")?;
     let s = e.session_mut();
     let marker = s.markers.remove(i);
+    clear_marker_ticks(s, marker.id);
     if marker.kind == MarkerKind::None {
         let key = marker_zoom_key(marker.id);
         s.edit.flags.retain(|f| !f.starts_with(&key));
@@ -995,6 +1101,13 @@ fn delete_marker(e: &mut Engine, p: &Value) -> Result<Value> {
 fn edit_marker(e: &mut Engine, p: &Value) -> Result<Value> {
     let i = marker_index(e, p, "markers.edit")?;
     let at = position_param(e, "markers.edit", p, "at")?;
+    let reference = marker_reference(p, "markers.edit")?;
+    let marker = &e.session().markers[i];
+    if reference == Some(true) && marker.kind == MarkerKind::None {
+        return Err(bad("markers.edit", "a view-only location has no time reference"));
+    }
+    let marker_id = marker.id;
+    let was_musical = marker_is_musical(e.session(), marker_id);
     let color = match p.get("color") {
         None => None,
         Some(Value::Null) => Some(None),
@@ -1025,6 +1138,12 @@ fn edit_marker(e: &mut Engine, p: &Value) -> Result<Value> {
         m.end = m.start + len;
     }
     s.markers.sort_by_key(|m| m.start);
+    match reference {
+        Some(false) if was_musical => clear_marker_ticks(s, marker_id),
+        Some(true) if !was_musical => set_marker_ticks(s, marker_id),
+        _ if at.is_some() && was_musical && reference != Some(false) => set_marker_ticks(s, marker_id),
+        _ => {}
+    }
     Ok(json!({}))
 }
 
@@ -1610,6 +1729,39 @@ mod tests {
         assert_eq!(kind_of(&e, &plain), Some(soundcraft_model::MarkerKind::Marker));
         assert_eq!(kind_of(&e, &verse), Some(soundcraft_model::MarkerKind::Marker));
         assert_eq!(kind_of(&e, &pre), Some(soundcraft_model::MarkerKind::None));
+    }
+
+    #[test]
+    fn only_musically_referenced_markers_follow_tempo_after_reopening() {
+        let mut e = Engine::default();
+        e.execute("event.tempo", &json!({"at": 0, "bpm": 120.0})).unwrap();
+        e.execute("markers.add", &json!({"name": "Beat", "at": 48_000, "reference": "musical"})).unwrap();
+        e.execute("markers.add", &json!({"name": "Time", "at": 48_000, "reference": "absolute"})).unwrap();
+        e.execute("markers.add", &json!({"name": "Phrase", "kind": "selection", "start": 24_000, "end": 72_000, "reference": "musical"})).unwrap();
+        let (bytes, _) = crate::io::session_bundle(e.session()).unwrap();
+        let mut e = Engine::default();
+        crate::io::open_session_bytes(&mut e, "Marker references.scraftz", &bytes).unwrap();
+        let position = |e: &Engine, name: &str| {
+            let m = e.session().markers.iter().find(|m| m.name == name).unwrap();
+            (m.start, m.end, marker_is_musical(e.session(), m.id))
+        };
+        assert_eq!(position(&e, "Beat"), (48_000, 48_000, true));
+        assert_eq!(position(&e, "Time"), (48_000, 48_000, false));
+        e.execute("event.tempo", &json!({"at": 0, "bpm": 60.0})).unwrap();
+        assert_eq!(position(&e, "Beat"), (96_000, 96_000, true));
+        assert_eq!(position(&e, "Time"), (48_000, 48_000, false));
+        assert_eq!(position(&e, "Phrase"), (48_000, 144_000, true));
+        assert_eq!(e.undo_history().len(), 1);
+        assert!(e.undo());
+        assert_eq!(position(&e, "Beat"), (48_000, 48_000, true));
+        assert!(e.redo());
+        assert_eq!(position(&e, "Beat"), (96_000, 96_000, true));
+
+        e.execute("markers.edit", &json!({"name": "Beat", "reference": "absolute"})).unwrap();
+        e.execute("markers.edit", &json!({"name": "Time", "reference": "musical", "at": 72_000})).unwrap();
+        e.execute("event.tempo", &json!({"at": 0, "bpm": 120.0})).unwrap();
+        assert_eq!(position(&e, "Beat"), (96_000, 96_000, false));
+        assert_eq!(position(&e, "Time"), (36_000, 36_000, true));
     }
 
     /// Constant replaces the tempo over [start, end) only; the tempo at the old end tick carries on after it.
