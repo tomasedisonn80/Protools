@@ -216,6 +216,43 @@ fn velocity_coloring_tracks_live_velocity_edits_without_changing_track_color() {
 }
 
 #[test]
+fn pencil_inserts_an_eighth_note_without_changing_sixteenth_note_snap() {
+    let (mut h, clip) = roll_harness(&[60, 64]);
+    h.get_by_role_and_label(Role::ComboBox, "Piano roll grid").click();
+    h.run_steps(3);
+    h.get_by_label("1/16 note").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ComboBox, "New note length").click();
+    h.run_steps(3);
+    h.get_by_label("1/8 note").click();
+    h.run_steps(3);
+
+    let original = h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let zero = drawn_note(&h, "C3").rect.left();
+    let one_step = drawn_note(&h, "E3").rect.left() - zero;
+    let x = zero + 1.45 * one_step;
+    h.state_mut().run("edit.tool", json!({"tool": "pencil"})).unwrap();
+    let row = h.get_by_role_and_label(Role::Button, "D3").rect();
+    click_roll(&mut h, pos2(x, row.center().y), egui::Modifiers::NONE);
+
+    h.get_by_role_and_label(Role::ComboBox, "New note length").click();
+    h.run_steps(3);
+    h.get_by_label("Follow piano roll grid").click();
+    h.run_steps(3);
+    let row = h.get_by_role_and_label(Role::Button, "F3").rect();
+    click_roll(&mut h, pos2(x, row.center().y), egui::Modifiers::NONE);
+    let notes = h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let notes = notes["notes"].as_array().unwrap();
+    for (pitch, length) in [(62, 480), (65, 240)] {
+        let note = notes.iter().find(|note| note["pitch"] == pitch).unwrap();
+        assert_eq!((note["start"].as_i64().unwrap(), note["length"].as_i64().unwrap()), (240, length));
+    }
+    for note in original["notes"].as_array().unwrap() {
+        assert!(notes.contains(note));
+    }
+}
+
+#[test]
 fn each_pencil_note_uses_the_current_insertion_velocity() {
     let (mut h, clip) = roll_harness(&[61]);
     for (pitch, velocity) in [("C3", 30.0), ("D3", 90.0)] {

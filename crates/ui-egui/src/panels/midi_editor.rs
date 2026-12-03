@@ -58,6 +58,7 @@ pub struct MidiEditorState {
     velocity_colors: bool,
     quantize_strength: u8,
     insertion_velocity: u8,
+    insertion_length: Option<NoteValue>,
     legato_gap: i64,
     overlap_gap: i64,
     remove_baked_sustain: bool,
@@ -89,6 +90,7 @@ impl Default for MidiEditorState {
             velocity_colors: false,
             quantize_strength: 100,
             insertion_velocity: 100,
+            insertion_length: None,
             legato_gap: 0,
             overlap_gap: 0,
             remove_baked_sustain: false,
@@ -601,6 +603,22 @@ fn grid_selector(ui: &mut Ui, grid: &mut Option<GridValue>) {
         .labelled_by(label.id);
 }
 
+fn insertion_length_selector(ui: &mut Ui, length: &mut Option<NoteValue>) {
+    let follow = crate::localization::text("Follow piano roll grid");
+    let current = length.map_or(follow, |note| crate::localization::text(note.label()));
+    let label = ui.label(crate::localization::text("New note length"));
+    egui::ComboBox::from_id_salt("pencil_note_length")
+        .selected_text(current)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(length, None, follow);
+            for value in NoteValue::ALL.into_iter().filter(|value| *value != NoteValue::Bar) {
+                ui.selectable_value(length, Some(value), crate::localization::text(value.label()));
+            }
+        })
+        .response
+        .labelled_by(label.id);
+}
+
 fn pencil_target_selector(ui: &mut Ui, parts: &[Part<'_>], target: &mut Option<ClipId>, session: &Session) {
     if parts.len() < 2 {
         return;
@@ -774,6 +792,7 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
         note_start_control(app, ui, parts);
         ui.separator();
         pencil_target_selector(ui, parts, &mut app.midi.pencil_target, app.engine.session());
+        insertion_length_selector(ui, &mut app.midi.insertion_length);
         let velocity = ui.label(crate::localization::text("New note velocity"));
         ui.add(egui::DragValue::new(&mut app.midi.insertion_velocity).range(1..=127)).labelled_by(velocity.id);
         ui.menu_button(crate::localization::text("Piano roll view"), |ui| {
@@ -1133,6 +1152,11 @@ fn note_split_menu(app: &mut SoundApp, ui: &Ui, g: &Roll<'_>, response: &egui::R
     }
 }
 
+fn pencil_note_timing(tick: i64, offset: i64, grid_ticks: i64, length: Option<NoteValue>) -> (i64, i64) {
+    let start = (tick / grid_ticks * grid_ticks).saturating_sub(offset).max(0);
+    (start, length.map_or(grid_ticks, NoteValue::ticks))
+}
+
 /// Pointer interaction on the roll: note and band selection, drags and clicks.
 fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>, pencil: bool) {
     let Roll { roll, px_per_tick, grid_ticks, .. } = *g;
@@ -1207,10 +1231,10 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
                 let tick = ((p.x - roll.min.x) / px_per_tick) as i64;
                 let offset = g.offset(target);
                 if (offset..offset.saturating_add(target.length)).contains(&tick) {
-                    let start = ((tick / grid_ticks) * grid_ticks).saturating_sub(offset).max(0);
+                    let (start, length) = pencil_note_timing(tick, offset, grid_ticks, app.midi.insertion_length);
                     let _ = app.run(
                         "midi.note_add",
-                        json!({"clip": target.clip.id.0, "pitch": pitch, "start_ticks": start, "length_ticks": grid_ticks, "velocity": app.midi.insertion_velocity}),
+                        json!({"clip": target.clip.id.0, "pitch": pitch, "start_ticks": start, "length_ticks": length, "velocity": app.midi.insertion_velocity}),
                     );
                 }
             }
