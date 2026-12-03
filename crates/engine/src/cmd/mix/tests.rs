@@ -1288,3 +1288,28 @@ fn copy_pan_to_send_rejects_a_stereo_source_with_two_panners() {
     assert!(e.execute("automation.copy_to_send", &json!({"track": track.0, "send": "a", "parameters": ["pan"]})).is_err());
     assert!(e.session().track(track).unwrap().lane(&AutoParam::SendPan(0)).is_none());
 }
+
+#[test]
+fn automation_track_safe_persists_independently_of_mode_and_explicit_lane_edits() {
+    use soundcraft_model::{AUTOMATION_SUSPENDED, AutomationMode, ChannelFormat, Session, TrackKind, automation_write_safe};
+
+    let mut engine = Engine::default();
+    let first = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    let second = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    engine.execute("mix.automation_mode", &json!({"tracks": [first, second], "mode": "write"})).unwrap();
+    engine.execute("automation.track_safe", &json!({"track": first, "value": true})).unwrap();
+    let flags = engine.execute("automation.track_safe", &json!({"tracks": [first, second]})).unwrap();
+    assert_eq!(flags["tracks"], json!([{"track": first, "safe": true}, {"track": second, "safe": false}]));
+    engine.execute("automation.set_point", &json!({"track": first, "at": 0, "value": -12.0})).unwrap();
+    let mute = json!({"track": first, "start": 0, "end": 100, "muted": true});
+    assert!(engine.execute("automation.write_mute_run", &mute).is_err());
+    engine.execute("setup.reset_edit_state", &json!({})).unwrap();
+    let reopened = Session::from_json(&engine.session().to_json().unwrap()).unwrap();
+    assert!(automation_write_safe(&reopened.edit, first));
+    assert!(!automation_write_safe(&reopened.edit, second));
+    assert!(!reopened.edit.flag(AUTOMATION_SUSPENDED));
+    let track = reopened.track(first).unwrap();
+    assert_eq!(track.mixer.automation_mode, AutomationMode::Write);
+    assert_eq!(track.lane(&AutoParam::Volume).unwrap().value_at(0, 0.0), -12.0);
+    assert!(track.lane(&AutoParam::Mute).is_none());
+}

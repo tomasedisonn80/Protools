@@ -574,7 +574,7 @@ fn run_inserts(t: &Track, strip: &mut Strip, blk: Block, transport: &Transport, 
 }
 
 /// Fader gain (volume, trim and VCA automation), read at every sample of the block.
-fn apply_fader(t: &Track, vca: Option<&Track>, strip: &mut Strip, blk: Block) {
+fn apply_fader(t: &Track, vca: Option<&Track>, strip: &mut Strip, blk: Block, edit: &soundcraft_model::EditState) {
     let Block { pos, frames, .. } = blk;
     // Trim automation (an offset on top of the volume curve).
     let trim = t
@@ -584,12 +584,8 @@ fn apply_fader(t: &Track, vca: Option<&Track>, strip: &mut Strip, blk: Block) {
         .filter(|l| !blk.automation_suspended && !l.points.is_empty())
         .map_or(Level::Fixed(0.0), |l| Level::Lane(l, 0.0));
     // VCA master: its fader offsets the member's, and its mute mutes the member.
-    let vca_level = vca.map_or(Level::Fixed(0.0), |master| volume_level(master, blk.automation_suspended));
-    let levels = if strip.muted {
-        [Level::Fixed(-144.0), Level::Fixed(0.0), Level::Fixed(0.0)]
-    } else {
-        [volume_level(t, blk.automation_suspended), trim, vca_level]
-    };
+    let vca_level = vca.map_or(Level::Fixed(0.0), |master| volume_level(master, edit));
+    let levels = if strip.muted { [Level::Fixed(-144.0), Level::Fixed(0.0), Level::Fixed(0.0)] } else { [volume_level(t, edit), trim, vca_level] };
     apply_gain(&levels, pos, frames, 12.0, &mut strip.buf);
 }
 
@@ -678,7 +674,7 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
         }
     }
     let fader_block = Block { pos: pos.saturating_sub(strip.key_program_delay as Samples), ..blk };
-    apply_fader(t, vca, strip, fader_block);
+    apply_fader(t, vca, strip, fader_block, &s.edit);
     gate_mute_automation(t, vca, strip, fader_block);
 }
 

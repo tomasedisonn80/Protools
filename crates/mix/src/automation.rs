@@ -48,10 +48,8 @@ impl Level<'_> {
 }
 
 /// A track's volume: its automation lane when the mode reads it, else the fader.
-pub(crate) fn volume_level(t: &Track, suspended: bool) -> Level<'_> {
-    if !suspended
-        && t.mixer.automation_mode.reads()
-        && t.mixer.automation_mode != soundcraft_model::AutomationMode::Write
+pub(crate) fn volume_level<'a>(t: &'a Track, edit: &soundcraft_model::EditState) -> Level<'a> {
+    if soundcraft_model::automation_volume_reads(edit, t)
         && let Some(l) = t.lane(&AutoParam::Volume)
         && !l.points.is_empty()
     {

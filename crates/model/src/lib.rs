@@ -89,6 +89,34 @@ pub use timeline_axis::{MUSICAL_TIMELINE, TimelineAxis, TimelineScale};
 pub use transport_step::TransportStep;
 pub use waveform::{TRACK_WAVEFORM_SCALE_PREFIX, reset_track_waveform_scales, set_track_waveform_scale, track_waveform_scale};
 
+/// Stored track write protection. It does not suspend read playback or prevent explicit edits.
+pub const AUTOMATION_WRITE_SAFE_PREFIX: &str = "automation.track_safe.";
+
+pub fn automation_write_safe_flag(track: TrackId) -> String {
+    format!("{AUTOMATION_WRITE_SAFE_PREFIX}{}", track.0)
+}
+
+/// Read the track's protection without allocating a key in the mixer callback.
+pub fn automation_write_safe(edit: &EditState, track: TrackId) -> bool {
+    use std::io::Write;
+
+    let mut bytes = [0; AUTOMATION_WRITE_SAFE_PREFIX.len() + 20];
+    let mut remainder = bytes.as_mut_slice();
+    if write!(remainder, "{AUTOMATION_WRITE_SAFE_PREFIX}{}", track.0).is_err() {
+        return false;
+    }
+    let remaining = remainder.len();
+    let len = bytes.len() - remaining;
+    std::str::from_utf8(&bytes[..len]).is_ok_and(|key| edit.flag(key))
+}
+
+/// Protected Write tracks keep reading their stored volume instead of using the write fader.
+pub fn automation_volume_reads(edit: &EditState, track: &Track) -> bool {
+    track.mixer.automation_mode.reads()
+        && (track.mixer.automation_mode != AutomationMode::Write || automation_write_safe(edit, track.id))
+        && !edit.flag(AUTOMATION_SUSPENDED)
+}
+
 /// Prefix shared by the saved arms for one insert slot on a track.
 pub fn plugin_automation_arm_prefix(track: TrackId, slot: usize) -> String {
     format!("automation.plugin_arm.{}.{slot}.", track.0)
@@ -107,6 +135,7 @@ pub fn plugin_automation_protected_flag(track: TrackId, slot: usize) -> String {
 /// Whether an eligible insert control can write when the operator moves it during playback.
 pub fn plugin_automation_write_enabled(edit: &EditState, track: &Track, insert: &Insert, slot: usize, param: &str) -> bool {
     !track.inactive
+        && !automation_write_safe(edit, track.id)
         && insert.active
         && !insert.bypass
         && matches!(track.mixer.automation_mode, AutomationMode::Write | AutomationMode::Touch | AutomationMode::Latch | AutomationMode::TouchLatch)

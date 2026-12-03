@@ -2,6 +2,7 @@ use super::audio::{age_meters, feed_meter};
 use super::plugins::failed_plugin_status;
 use super::{Gesture, MainWindow, MeterDisplay, Range, Samples, SoundApp, TrackId, TransportRequest, json};
 use soundcraft_engine::io::{RecordingFallback, TakePlanError};
+use soundcraft_model::{automation_volume_reads, automation_write_safe};
 use std::path::{Path, PathBuf};
 
 const AUTOMATION_PASS: &str = "automation_pass";
@@ -502,24 +503,25 @@ impl SoundApp {
     /// Position of a Touch fader during playback, including its written return to the curve.
     pub(crate) fn displayed_volume(&self, track: &soundcraft_model::Track) -> f32 {
         let value = track.mixer.volume_db;
+        let edit = &self.engine.session().edit;
+        let safe = automation_write_safe(edit, track.id);
         if let Some(preview) = &self.volume_preview {
             if !preview.audition_stored
                 && let Some(db) = preview.proposals.get(&track.id)
             {
                 return *db;
             }
-            if track.mixer.automation_mode.reads()
-                && track.mixer.automation_mode != soundcraft_model::AutomationMode::Write
-                && !self.engine.session().edit.flag(soundcraft_model::AUTOMATION_SUSPENDED)
+            if automation_volume_reads(edit, track)
                 && let Some(lane) = track.lane(&soundcraft_model::AutoParam::Volume)
             {
                 return lane.value_at(self.position(), value);
             }
         }
+        let touch_is_reading = volume_uses_touch(track.mixer.automation_mode)
+            && !(self.pointer_down && matches!(self.gesture, Some(Gesture::Fader { track: id, .. }) if id == track.id));
         if self.is_playing()
-            && volume_uses_touch(track.mixer.automation_mode)
-            && !self.engine.session().edit.flag(soundcraft_model::AUTOMATION_SUSPENDED)
-            && !(self.pointer_down && matches!(self.gesture, Some(Gesture::Fader { track: id, .. }) if id == track.id))
+            && (safe || touch_is_reading)
+            && automation_volume_reads(edit, track)
             && let Some(lane) = track.lane(&soundcraft_model::AutoParam::Volume)
         {
             return lane.value_at(self.engine.transport.position, value);
@@ -621,7 +623,11 @@ impl SoundApp {
         use soundcraft_model::{AUTOMATION_SUSPENDED, AutoParam, AutomationMode as M, AutomationWriteType as W, Route, send_pan_width_compatible};
         let session = self.engine.session();
         let tr = session.track(track)?;
-        if tr.inactive || !matches!(tr.mixer.automation_mode, M::Latch | M::TouchLatch) || session.edit.flag(AUTOMATION_SUSPENDED) {
+        if tr.inactive
+            || automation_write_safe(&session.edit, track)
+            || !matches!(tr.mixer.automation_mode, M::Latch | M::TouchLatch)
+            || session.edit.flag(AUTOMATION_SUSPENDED)
+        {
             return None;
         }
         let (kind, value) = match *param {
@@ -691,6 +697,7 @@ impl SoundApp {
             && self.live_automation_writes_allowed()
             && !s.edit.flag(AUTOMATION_SUSPENDED)
             && !s.edit.flag(AutomationWriteType::Mute.disarmed_flag())
+            && !automation_write_safe(&s.edit, track)
             && s.track(track).is_some_and(|t| {
                 !t.inactive
                     && !matches!(t.kind, TrackKind::Master | TrackKind::Vca | TrackKind::Video)
@@ -806,7 +813,9 @@ impl SoundApp {
                 }
             }
             for (track, hold) in &self.held_mutes {
-                if let Some(track) = session.track_mut(TrackId(*track)) {
+                if !automation_write_safe(&session.edit, TrackId(*track))
+                    && let Some(track) = session.track_mut(TrackId(*track))
+                {
                     track.mixer.mute = hold.muted;
                     track.automation.retain(|lane| lane.param != soundcraft_model::AutoParam::Mute);
                 }
@@ -832,6 +841,28 @@ impl SoundApp {
         }
     }
 
+    /// A protected control can no longer finish a pending gesture or connect the next write
+    /// across the interval during which it was protected.
+    pub(super) fn discard_safe_automation_gestures(&mut self) {
+        let edit = &self.engine.session().edit;
+        let writable = |track| !automation_write_safe(edit, track);
+        self.touched.retain(|&track| writable(track));
+        self.touched_sends.retain(|&(track, _)| writable(track));
+        self.touched_send_pans.retain(|&(track, _), _| writable(track));
+        self.latch_primes.retain(|(track, _)| writable(TrackId(*track)));
+        if self.touch_volume.as_ref().is_some_and(|touch| !writable(touch.track)) {
+            self.touch_volume = None;
+        }
+        if self.plugin_param_drag.as_ref().is_some_and(|drag| !writable(drag.track)) {
+            self.plugin_param_drag = None;
+        }
+        let held_mutes = self.held_mutes.len();
+        self.held_mutes.retain(|track, _| writable(TrackId(*track)));
+        if self.held_mutes.len() != held_mutes {
+            self.refresh_playback_monitor();
+        }
+    }
+
     /// While playing, record volume automation from fader positions for tracks in Write mode, and
     /// for Touch/Latch tracks whose fader is (or, for Latch, was) being moved. Send levels and
     /// compatible send pans follow the same rules from their own controls. Each point replaces the
@@ -839,6 +870,7 @@ impl SoundApp {
     /// dragged during it, its fader included, are one undo step.
     pub(crate) fn write_automation(&mut self) {
         use soundcraft_model::{AutoParam, AutomationMode as M, AutomationWriteType as W};
+        self.discard_safe_automation_gestures();
         if self.volume_preview.is_some() {
             return;
         }
@@ -880,7 +912,12 @@ impl SoundApp {
         }
         let may_write = playing
             && (volume_armed || send_armed || send_pan_armed)
-            && self.engine.session().tracks.iter().any(|t| matches!(t.mixer.automation_mode, M::Write | M::Touch | M::Latch | M::TouchLatch));
+            && self
+                .engine
+                .session()
+                .tracks
+                .iter()
+                .any(|t| !automation_write_safe(edit, t.id) && matches!(t.mixer.automation_mode, M::Write | M::Touch | M::Latch | M::TouchLatch));
         self.engine.hold_merge(may_write.then_some(AUTOMATION_PASS));
         if !playing
             && self.touched.is_empty()
@@ -909,45 +946,12 @@ impl SoundApp {
             return;
         }
         self.last_write_at = if playing { pos } else { i64::MIN };
-        let volume_from = self.volume_write_at;
+        self.write_volume_automation(pos, playing, fader_track, volume_armed);
         let send_from = self.send_write_at;
         let send_fader = match &self.gesture {
             Some(Gesture::SendFader { track, slot }) => Some((*track, *slot)),
             _ => None,
         };
-        let writes: Vec<(TrackId, M, f32)> = self
-            .engine
-            .session()
-            .tracks
-            .iter()
-            .filter(|t| volume_armed && !t.inactive)
-            .filter_map(|t| {
-                let m = t.mixer.automation_mode;
-                let touched_now = dragging && fader_track == Some(t.id);
-                let write = match m {
-                    M::Write => playing || self.wrote_tracks.contains(&t.id),
-                    M::Touch | M::TouchLatch => touched_now,
-                    M::Latch => !self.latch_primes.contains(&(t.id.0, AutoParam::Volume)) && (touched_now || self.touched.contains(&t.id)),
-                    _ => false,
-                };
-                write.then_some((t.id, m, t.mixer.volume_db))
-            })
-            .collect();
-        let touch_from = self.touch_volume.as_ref().map(|touch| touch.last_at);
-        if playing && let Some((track, _, _)) = writes.iter().find(|&&(track, mode, _)| Some(track) == fader_track && volume_uses_touch(mode)) {
-            if let Some(touch) = &mut self.touch_volume {
-                touch.last_at = pos;
-            } else {
-                let previous = self
-                    .engine
-                    .session()
-                    .track(*track)
-                    .and_then(|t| t.lane(&soundcraft_model::AutoParam::Volume))
-                    .filter(|lane| !lane.points.is_empty())
-                    .cloned();
-                self.touch_volume = Some(crate::TouchVolume { track: *track, previous, last_at: pos });
-            }
-        }
         let edit = &self.engine.session().edit;
         self.touched_sends.retain(|&(track, slot)| !edit.flag(&soundcraft_model::inactive_send_flag(track, slot)));
         let send_writes: Vec<(TrackId, M, usize, f32)> = self
@@ -955,7 +959,7 @@ impl SoundApp {
             .session()
             .tracks
             .iter()
-            .filter(|t| send_armed && !t.inactive)
+            .filter(|t| send_armed && !t.inactive && !automation_write_safe(edit, t.id))
             .flat_map(|t| {
                 let m = t.mixer.automation_mode;
                 t.mixer.sends.iter().enumerate().filter_map(move |(slot, s)| s.as_ref().map(|s| (t.id, m, slot, s.level_db)))
@@ -976,37 +980,71 @@ impl SoundApp {
                 }
             })
             .collect();
-        let points = writes.iter().map(|&(t, mode, v)| (t, "volume".to_string(), v, if volume_uses_touch(mode) { touch_from } else { volume_from }));
-        for &(t, mode, _) in &writes {
-            self.touched.insert(t);
-            if playing && mode == M::Write {
-                self.wrote_tracks.insert(t);
-            }
-        }
-        for &(t, mode, slot, _) in &send_writes {
-            self.touched_sends.insert((t, slot));
-            if playing && mode == M::Write {
-                self.wrote_tracks.insert(t);
-            }
-        }
-        self.volume_write_at = (playing && !writes.is_empty()).then_some(pos);
         self.send_write_at = (playing && !send_writes.is_empty()).then_some(pos);
-        for (t, param, v, from) in points {
-            self.write_automation_point(t, param, pos, from, v);
-        }
-        for &(track, _, slot, value) in &send_writes {
+        for (track, mode, slot, value) in send_writes {
             let param = format!("send_{}_level", (b'a' + slot as u8) as char);
-            // A different send may have kept writing across this send's inactive interval.
+            // Another send may have kept writing across this send's inactive or protected interval.
             let from = send_from.filter(|at| {
-                self.written_automation.get(&(track.0, param.clone())).and_then(|spans| spans.last()).is_some_and(|span| span.end == *at)
+                self.touched_sends.contains(&(track, slot))
+                    && self.written_automation.get(&(track.0, param.clone())).and_then(|spans| spans.last()).is_some_and(|span| span.end == *at)
             });
             self.write_automation_point(track, param, pos, from, value);
+            self.touched_sends.insert((track, slot));
+            if playing && mode == M::Write {
+                self.wrote_tracks.insert(track);
+            }
         }
         if send_pan_armed {
             self.write_send_pan_automation(pos, playing);
         }
         if !playing {
             self.finish_automation_pass();
+        }
+    }
+
+    fn write_volume_automation(&mut self, pos: Samples, playing: bool, fader_track: Option<TrackId>, volume_armed: bool) {
+        use soundcraft_model::{AutoParam, AutomationMode as M};
+        let volume_from = self.volume_write_at;
+        let edit = &self.engine.session().edit;
+        let writes: Vec<_> = self
+            .engine
+            .session()
+            .tracks
+            .iter()
+            .filter(|t| volume_armed && !t.inactive && !automation_write_safe(edit, t.id))
+            .filter_map(|t| {
+                let m = t.mixer.automation_mode;
+                let touched_now = fader_track == Some(t.id);
+                let write = match m {
+                    M::Write => playing || self.wrote_tracks.contains(&t.id),
+                    M::Touch | M::TouchLatch => touched_now,
+                    M::Latch => !self.latch_primes.contains(&(t.id.0, AutoParam::Volume)) && (touched_now || self.touched.contains(&t.id)),
+                    _ => false,
+                };
+                let from = if volume_uses_touch(m) {
+                    self.touch_volume.as_ref().filter(|touch| touch.track == t.id).map(|touch| touch.last_at)
+                } else {
+                    volume_from.filter(|_| self.touched.contains(&t.id))
+                };
+                write.then_some((t.id, m, t.mixer.volume_db, from))
+            })
+            .collect();
+        if playing && let Some((track, ..)) = writes.iter().find(|&&(track, mode, ..)| Some(track) == fader_track && volume_uses_touch(mode)) {
+            if let Some(touch) = &mut self.touch_volume {
+                touch.last_at = pos;
+            } else {
+                let previous =
+                    self.engine.session().track(*track).and_then(|t| t.lane(&AutoParam::Volume)).filter(|lane| !lane.points.is_empty()).cloned();
+                self.touch_volume = Some(crate::TouchVolume { track: *track, previous, last_at: pos });
+            }
+        }
+        self.volume_write_at = (playing && !writes.is_empty()).then_some(pos);
+        for (track, mode, value, from) in writes {
+            self.write_automation_point(track, "volume".into(), pos, from, value);
+            self.touched.insert(track);
+            if playing && mode == M::Write {
+                self.wrote_tracks.insert(track);
+            }
         }
     }
 
@@ -1020,7 +1058,11 @@ impl SoundApp {
                 .session()
                 .tracks
                 .iter()
-                .filter(|t| self.wrote_tracks.contains(&t.id) && t.mixer.automation_mode == M::Write)
+                .filter(|t| {
+                    self.wrote_tracks.contains(&t.id)
+                        && t.mixer.automation_mode == M::Write
+                        && !automation_write_safe(&self.engine.session().edit, t.id)
+                })
                 .map(|t| t.id.0)
                 .collect::<Vec<_>>();
             if !tracks.is_empty() {
@@ -1060,14 +1102,14 @@ impl SoundApp {
         let mut writes = Vec::new();
         for ((track, id), spans) in &self.written_automation {
             let (Some(track), Some(param), Some(span)) = (s.track(TrackId(*track)), AutoParam::parse(id), spans.last()) else { continue };
-            if track.inactive || span.start >= at || span.end > at {
+            if track.inactive || automation_write_safe(&s.edit, track.id) || span.start >= at || span.end > at {
                 continue;
             }
             let (kind, value, previous, latched, touching) = match param {
                 AutoParam::Volume => (
                     W::Volume,
                     track.mixer.volume_db,
-                    self.volume_write_at,
+                    self.volume_write_at.filter(|_| self.touched.contains(&track.id)),
                     self.touched.contains(&track.id),
                     matches!(self.gesture, Some(Gesture::Fader { track: selected, .. }) if selected == track.id)
                         && self.touch_volume.as_ref().is_some_and(|touch| touch.track == track.id && touch.last_at == span.end),
@@ -1092,7 +1134,7 @@ impl SoundApp {
                         (
                             W::SendLevel,
                             send.level_db,
-                            self.send_write_at,
+                            self.send_write_at.filter(|_| self.touched_sends.contains(&(track.id, slot))),
                             self.touched_sends.contains(&(track.id, slot)),
                             matches!(self.gesture, Some(Gesture::SendFader { track: selected, slot: current }) if selected == track.id && current == slot),
                         )
@@ -1178,6 +1220,7 @@ impl SoundApp {
                 }
             };
             if target.inactive
+                || automation_write_safe(&session.edit, track)
                 || !matches!(target.mixer.automation_mode, M::Write | M::Touch | M::Latch | M::TouchLatch)
                 || session.edit.flag(kind.disarmed_flag())
             {
@@ -1211,7 +1254,7 @@ impl SoundApp {
         let s = self.engine.session();
         self.touched_send_pans.retain(|&(track, slot), _| !s.edit.flag(&soundcraft_model::inactive_send_flag(track, slot)));
         let mut writes = Vec::new();
-        for track in s.tracks.iter().filter(|track| !track.inactive && track.channels() == 1) {
+        for track in s.tracks.iter().filter(|track| !track.inactive && track.channels() == 1 && !automation_write_safe(&s.edit, track.id)) {
             let mode = track.mixer.automation_mode;
             if !matches!(mode, M::Write | M::Touch | M::Latch | M::TouchLatch) {
                 continue;
@@ -1253,7 +1296,9 @@ impl SoundApp {
 
     fn match_touch_release(&mut self, fader_track: Option<TrackId>, pos: Samples) {
         let Some(touch) = &self.touch_volume else { return };
-        let track = self.engine.session().track(touch.track).filter(|t| !t.inactive && volume_uses_touch(t.mixer.automation_mode));
+        let s = self.engine.session();
+        let track =
+            s.track(touch.track).filter(|t| !t.inactive && !automation_write_safe(&s.edit, t.id) && volume_uses_touch(t.mixer.automation_mode));
         let Some(track) = track.filter(|_| pos >= touch.last_at) else {
             // Changing mode or wrapping playback ends this stretch of the pass.
             self.touch_volume = None;
@@ -1273,6 +1318,9 @@ impl SoundApp {
     }
 
     fn write_automation_point(&mut self, track: TrackId, param: String, at: Samples, from: Option<Samples>, value: f32) {
+        if automation_write_safe(&self.engine.session().edit, track) {
+            return;
+        }
         let mut point = json!({"track": track.0, "param": param, "at": at, "value": value});
         if let Some(from) = from {
             point["from"] = from.into();
@@ -1300,7 +1348,7 @@ impl SoundApp {
             return;
         }
         for ((track, param), mut spans) in std::mem::take(&mut self.written_automation) {
-            if param == "mute" {
+            if param == "mute" || automation_write_safe(&self.engine.session().edit, TrackId(track)) {
                 continue;
             }
             // Loops can write to the same stretch repeatedly. Thin overlaps once so the error

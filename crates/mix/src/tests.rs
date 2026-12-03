@@ -1450,6 +1450,32 @@ fn sidechain_delay_keeps_gain_reduction_on_the_program_event() {
 }
 
 #[test]
+fn automation_safe_write_track_reads_its_volume_until_global_suspension() {
+    use soundcraft_model::{AUTOMATION_SUSPENDED, automation_write_safe_flag};
+
+    let (mut session, protected) = session_with_dc(0.5, 4096);
+    let writer = add_dc_track(&mut session, 0.5, 4096);
+    session.edit.click = false;
+    for (id, pan) in [(protected, -1.0), (writer, 1.0)] {
+        let track = session.track_mut(id).unwrap();
+        track.mixer.pan = vec![pan];
+        track.mixer.automation_mode = AutomationMode::Write;
+        track.lane_mut(&AutoParam::Volume).set_point(0, -18.0);
+        track.lane_mut(&AutoParam::Volume).set_point(4095, -6.0);
+    }
+    let render = |s: &Session| render_range(s, Range::new(0, 4096), 257);
+    let unprotected = render(&session);
+    session.edit.set_flag(&automation_write_safe_flag(protected), true);
+    let protected_mix = render(&session);
+    assert_eq!(protected_mix[1], unprotected[1]);
+    assert!((protected_mix[0][0] - unprotected[0][0] * db_to_gain(-18.0)).abs() < 1e-6);
+    assert!((protected_mix[0][4095] - unprotected[0][4095] * db_to_gain(-6.0)).abs() < 1e-6);
+    assert_eq!(session.track(protected).unwrap().mixer.automation_mode, AutomationMode::Write);
+    session.edit.set_flag(AUTOMATION_SUSPENDED, true);
+    assert_eq!(render(&session), unprotected);
+}
+
+#[test]
 fn delay_compensation_aligns_latent_tracks() {
     let mut s = Session::default();
     let mut imp = vec![0.0f32; 48_000];

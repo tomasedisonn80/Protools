@@ -567,6 +567,82 @@ fn automation_plugin_test_track() -> (SoundApp, TrackId, soundcraft_time::Sample
 }
 
 #[test]
+fn automation_safe_track_keeps_playing_its_lane_while_another_track_writes() {
+    use soundcraft_model::{AutoParam, AutomationMode, Clip, automation_write_safe};
+    use soundcraft_time::Range;
+
+    let (mut app, protected, sr, duration) = automation_plugin_test_track();
+    let source = app.engine.session().track(protected).unwrap().clips()[0].source().unwrap();
+    app.run("track.new", json!({"format": "mono", "name": "Writer"})).unwrap();
+    let writer = app.engine.session().track_by_name("Writer").unwrap().id;
+    let session = app.engine.session_mut();
+    let clip = Clip::audio(session.new_clip_id(), "Same test tone", source, 0, 0, duration);
+    session.track_mut(writer).unwrap().playlist_mut().unwrap().clips.push(clip);
+    session.track_mut(protected).unwrap().mixer.pan = vec![-1.0];
+    session.track_mut(writer).unwrap().mixer.pan = vec![1.0];
+    app.run("mix.automation_mode", json!({"tracks": [protected, writer], "mode": "write"})).unwrap();
+    for (at, value) in [(0, -18.0), (sr.samples(0.5), -6.0)] {
+        app.run("automation.set_point", json!({"track": protected, "at": at, "value": value})).unwrap();
+    }
+    let lane = |app: &SoundApp, id| app.engine.session().track(id).unwrap().lane(&AutoParam::Volume).cloned();
+    let original = lane(&app, protected).unwrap();
+    app.run("automation.track_safe", json!({"track": protected, "value": true})).unwrap();
+    app.run("transport.play", json!({"from": 0})).unwrap();
+    for level in [-7.0, -11.0] {
+        app.handle_transport(0.1);
+        app.run("mix.volume", json!({"track": writer, "db": level})).unwrap();
+        app.write_automation();
+        let protected_track = app.engine.session().track(protected).unwrap();
+        let expected = original.value_at(app.position(), protected_track.mixer.volume_db);
+        assert_eq!(app.displayed_volume(protected_track), expected);
+    }
+    app.run("transport.stop", json!({})).unwrap();
+    app.handle_transport(0.0);
+    assert_eq!(lane(&app, protected).unwrap(), original);
+    let written = lane(&app, writer).unwrap();
+    assert!(written.points.iter().any(|p| p.value == -7.0));
+    assert!(written.points.iter().any(|p| p.value == -11.0));
+    let session = app.engine.session();
+    assert!(automation_write_safe(&session.edit, protected));
+    assert_eq!(session.track(protected).unwrap().mixer.automation_mode, AutomationMode::Write);
+    let rendered = soundcraft_mix::render_range(session, Range::new(0, duration), 257);
+    for at in [sr.samples(0.05), sr.samples(0.25), sr.samples(0.5)] {
+        let expected = 0.25 * soundcraft_dsp::db_to_gain(original.value_at(at, 0.0));
+        assert!((rendered[0][at as usize] - expected).abs() < 1e-6, "the stored lane must remain audible in Write");
+    }
+}
+
+#[test]
+fn releasing_automation_safe_does_not_bridge_across_the_protected_interval() {
+    use soundcraft_model::AutoParam;
+
+    let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, Services::default());
+    let first = app.engine.session().tracks[0].id;
+    let second = app.engine.session().tracks[1].id;
+    let sr = app.engine.session().sample_rate;
+    let marker = sr.samples(0.15);
+    app.run("mix.automation_mode", json!({"tracks": [first, second], "mode": "write"})).unwrap();
+    for id in [first, second] {
+        app.run("automation.set_point", json!({"track": id, "at": marker, "value": -30.0})).unwrap();
+    }
+    app.run("transport.play", json!({"from": 0})).unwrap();
+    app.handle_transport(0.1);
+    app.write_automation();
+    app.run("automation.track_safe", json!({"track": first, "value": true})).unwrap();
+    app.handle_transport(0.1);
+    app.write_automation();
+    app.run("automation.track_safe", json!({"track": first, "value": false})).unwrap();
+    app.handle_transport(0.1);
+    app.write_automation();
+    let contains_marker = |id| {
+        let lane = app.engine.session().track(id).unwrap().lane(&AutoParam::Volume).unwrap();
+        lane.points.iter().any(|point| point.at == marker && point.value == -30.0)
+    };
+    assert!(contains_marker(first));
+    assert!(!contains_marker(second));
+}
+
+#[test]
 fn automation_protect_keeps_the_curve_playing_while_another_insert_writes() {
     use soundcraft_model::AutoParam;
     use soundcraft_time::Range;

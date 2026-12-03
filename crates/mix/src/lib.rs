@@ -814,7 +814,7 @@ impl MixEngine {
                     }
                 }
                 // Read at every sample, like track faders: a breakpoint acts on its own sample.
-                copy_with_gain(&[volume_level(t, blk.automation_suspended)], pos, frames, f32::INFINITY, &strip.buf, &mut self.main);
+                copy_with_gain(&[volume_level(t, &s.edit)], pos, frames, f32::INFINITY, &strip.buf, &mut self.main);
                 let m = self.meters.entry(t.id).or_default();
                 m.measure(&self.main, frames, 0.0);
                 m.plugin_failures = strip.failures;
