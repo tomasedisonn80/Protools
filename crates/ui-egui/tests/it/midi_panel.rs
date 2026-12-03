@@ -615,3 +615,26 @@ fn dragging_a_chord_tones_body_with_alt_changes_only_its_velocity() {
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(read(&mut h), before);
 }
+
+#[test]
+fn legato_settings_apply_both_overlap_and_gap_at_the_next_attack() {
+    let (mut h, clip) = roll_harness(&[60, 64, 67]);
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let before = read(&mut h);
+    for gap in [-30, 30] {
+        h.get_by_label("Legato settings").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::SpinButton, "Gap (+) or overlap (−) in ticks").set_value_accesskit(gap as f64);
+        h.run_steps(2);
+        h.get_by_label("Apply Legato").click();
+        h.run_steps(3);
+        let mut expected = before.clone();
+        let notes = expected["notes"].as_array_mut().unwrap();
+        for index in 0..notes.len() - 1 {
+            let start = notes[index]["start"].as_i64().unwrap();
+            let next = notes[index + 1]["start"].as_i64().unwrap();
+            notes[index]["length"] = json!(next - gap - start);
+        }
+        assert_eq!(read(&mut h), expected);
+    }
+}

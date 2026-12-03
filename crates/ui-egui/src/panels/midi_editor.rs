@@ -50,6 +50,7 @@ pub struct MidiEditorState {
     velocity_colors: bool,
     quantize_strength: u8,
     insertion_velocity: u8,
+    legato_gap: i64,
     grid: Option<GridValue>,
     rulers: MidiRulers,
     pub(crate) recorded_pitches: HashMap<TrackId, [bool; 128]>,
@@ -77,6 +78,7 @@ impl Default for MidiEditorState {
             velocity_colors: false,
             quantize_strength: 100,
             insertion_velocity: 100,
+            legato_gap: 0,
             grid: None,
             rulers: MidiRulers::default(),
             recorded_pitches: HashMap::new(),
@@ -659,8 +661,17 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
             op = Some(("event.change_velocity", json!({"add": 10})));
         }
         if ui.small_button(crate::localization::text("Legato")).clicked() {
-            op = Some(("event.change_duration", json!({"legato": 0})));
+            op = Some(("event.change_duration", json!({"legato": app.midi.legato_gap})));
         }
+        let settings = ui.small_button(crate::localization::text("Legato settings"));
+        egui::Popup::menu(&settings).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            let gap = ui.label(crate::localization::text("Gap (+) or overlap (−) in ticks"));
+            ui.add(egui::DragValue::new(&mut app.midi.legato_gap)).labelled_by(gap.id);
+            if ui.button(crate::localization::text("Apply Legato")).clicked() {
+                op = Some(("event.change_duration", json!({"legato": app.midi.legato_gap})));
+                ui.close();
+            }
+        });
         ui.add_enabled_ui(!app.midi.selected.is_empty(), |ui| {
             ui.menu_button(crate::localization::text("Duplicate notes"), |ui| {
                 for (semitones, label) in [(12, "Octave up"), (-12, "Octave down")] {

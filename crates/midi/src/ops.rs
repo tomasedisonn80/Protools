@@ -203,8 +203,8 @@ pub enum DurationOp {
     Add(i64),
     /// Multiply (non-finite factors leave lengths unchanged).
     Scale(f32),
-    /// Each note extends to `gap` ticks before the next later note start (any pitch). The last
-    /// note(s) keep their length.
+    /// Each note ends `gap` ticks before the next later note start (any pitch). A negative gap
+    /// makes the notes overlap. The last note(s) keep their length.
     Legato {
         gap: i64,
     },
