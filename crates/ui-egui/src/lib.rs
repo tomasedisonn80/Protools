@@ -189,6 +189,8 @@ pub struct UiState {
     pub automation_thin_tolerance: f32,
     /// Scheduled session history (Preferences › Operation), kept per installation.
     pub historical_checkpoints: preferences::CheckpointPreferences,
+    /// Score pencil note duration and velocity, kept per installation.
+    pub score_entry: score_editor::ScoreEntryDefaults,
     /// The audio device choice (Setup › Playback Engine), kept with the preferences: per machine.
     pub audio: soundcraft_playback::AudioConfig,
     /// The Mix window lives in its own native window (Window › Mix in Separate Window); the main
@@ -293,6 +295,7 @@ impl Default for UiState {
             auto_arm_plugin_automation: false,
             automation_thin_tolerance: 0.1,
             historical_checkpoints: preferences::CheckpointPreferences::default(),
+            score_entry: score_editor::ScoreEntryDefaults::default(),
             audio: soundcraft_playback::AudioConfig::default(),
             mix_separate: false,
             show_io_setup: false,

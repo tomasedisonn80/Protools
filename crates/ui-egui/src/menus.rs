@@ -96,6 +96,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.auto_name_memory_locations", "Auto-Name Memory Locations when Playing", "", None),
     ("ui.auto_click_track", "Create a click track in new sessions", "", None),
     ("ui.session_checkpoints", "Session Checkpoints", "", None),
+    ("ui.score_entry", "Score Entry Defaults", "", None),
     ("ui.sends_default", "Sends Default to", "", None),
     ("ui.zoom_toggle_settings", "Zoom Toggle Settings", "", None),
 ];
@@ -988,6 +989,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             }
             json!({"levels": app.ui.undo_levels})
         }
+        "ui.score_entry" => return Some(app.ui.score_entry.command(p)),
         "ui.auto_name_separated_clips" => {
             if let Some(value) = p.get("value") {
                 let Some(value) = value.as_bool() else {
