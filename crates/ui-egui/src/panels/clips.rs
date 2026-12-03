@@ -265,6 +265,10 @@ fn clip_name_items(app: &mut SoundApp, ui: &mut Ui, id: ClipId, selected: bool) 
         app.dialogs.open_auto_rename(&app.engine, clips);
         ui.close();
     }
+    if audio && ui.button(crate::localization::text("Replace with Field Recorder Channel…")).clicked() {
+        app.dialogs.open_field_recorder_match(&app.engine, id);
+        ui.close();
+    }
 }
 
 fn select_clip_list_row(app: &mut SoundApp, id: u64, whole: bool, additive: bool) {

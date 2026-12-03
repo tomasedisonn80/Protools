@@ -183,6 +183,7 @@ pub const AUDIOSUITE: &[(&str, &str)] = &[
 const DIALOG_COMMANDS: &[&str] = &[
     "clip.clear",
     "clip.pitch_shift",
+    "clip.replace_field_recorder_channel",
     "track.new",
     "track.rename_batch",
     "track.duplicate",
@@ -341,6 +342,7 @@ pub fn tree() -> Vec<MenuNode> {
     if let Some(clip) = roots.iter_mut().find(|n| n.path == "Clip") {
         clip.children.rotate_right(1);
     }
+    insert_path(&mut roots, "Clip > Replace with Field Recorder Channel...");
     for (path, _) in MENU_WINDOWS {
         insert_path(&mut roots, path);
     }

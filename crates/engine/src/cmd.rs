@@ -24,6 +24,7 @@ mod edit;
 mod edit_more;
 mod event;
 mod event_more;
+mod field_recorder;
 mod file;
 mod groove;
 mod health;
@@ -182,6 +183,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(track_more::specs());
         v.extend(clip_more::specs());
         v.extend(clip_list::specs());
+        v.extend(field_recorder::specs());
         v.extend(auto_rename::specs());
         v.extend(event_more::specs());
         v.extend(setup_more::specs());

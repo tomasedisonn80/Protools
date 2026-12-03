@@ -257,7 +257,8 @@ fn place_import(
         super::native_source::set_digest(s, src, digest);
         super::pcm_depth::set(s, src, details.depth);
     }
-    if let Some(metadata) = details.production {
+    if let Some(mut metadata) = details.production {
+        metadata.has_sync_reference = info.bwf.is_some();
         super::field_recorder::store(s, src, metadata);
     }
     if let (Some(bwf), Some(sx)) = (info.bwf.as_ref(), s.sources.last_mut()) {

@@ -23,6 +23,7 @@ mod disk_allocation;
 mod duplicate_tracks;
 mod elastic_properties;
 mod fades;
+mod field_recorder;
 pub use fades::FadePreset;
 mod files;
 mod group_link_presets;
@@ -245,6 +246,7 @@ pub enum Dialog {
     },
     SourceProperties(source_properties::SourceProperties),
     ElasticProperties(elastic_properties::ElasticProperties),
+    FieldRecorderMatch(field_recorder::FieldRecorderMatch),
     ImportPresets(import_presets::ImportPresets),
     PresetReceiver {
         source: TrackId,
@@ -474,6 +476,10 @@ pub struct Dialogs {
 }
 
 impl Dialogs {
+    pub(crate) fn open_field_recorder_match(&mut self, engine: &Engine, clip: ClipId) {
+        self.set(Dialog::FieldRecorderMatch(field_recorder::FieldRecorderMatch::new(engine, clip)));
+    }
+
     pub(crate) fn open_relink_audio(&mut self, e: &Engine, source: SourceId) -> bool {
         if !soundcraft_engine::io::has_audio_identity(e.session(), source) {
             return false;
@@ -526,6 +532,7 @@ impl Dialogs {
             Dialog::SourceProperties(_) => "source_properties",
             Dialog::ElasticProperties(_) => "elastic_properties",
             Dialog::PathPrompt { .. } | Dialog::ExportAaf { .. } => "path",
+            Dialog::FieldRecorderMatch(_) => "field_recorder_match",
             Dialog::TrackPreset { include_members: Some(_), .. } => "folder_preset",
             Dialog::TrackPreset { .. } => "track_preset",
             Dialog::ImportPresets(_) => "import_presets",
@@ -797,6 +804,11 @@ impl Dialogs {
             "session.open" => Dialog::PathPrompt { cmd: id.into(), title: "Open Session".into(), path: home, key: "path".into() },
             "session.missing_plugins" => {
                 self.open_missing_plugins(e, soundcraft_engine::io::missing_plugins(e.session()));
+                return true;
+            }
+            "clip.replace_field_recorder_channel" => {
+                let [clip] = e.session().edit.selected_clips.as_slice() else { return false };
+                self.open_field_recorder_match(e, *clip);
                 return true;
             }
             "file.relink_audio_identity" => {
@@ -1511,6 +1523,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::SourceProperties(_) => "Audio Source Properties",
         Dialog::ElasticProperties(_) => "Elastic Properties",
         Dialog::PathPrompt { title, .. } | Dialog::ExportAaf { title, .. } | Dialog::Number { title, .. } => title.as_str(),
+        Dialog::FieldRecorderMatch(_) => "Match Field Recorder Channel",
         Dialog::TrackPreset { include_members: Some(_), .. } => "Save Folder Preset",
         Dialog::TrackPreset { .. } => "Save Track Preset",
         Dialog::ImportPresets(_) => "Import Track Presets",
@@ -1638,6 +1651,11 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::SourceProperties(properties) => keep = !properties.show(app, ui, enter),
                 Dialog::ElasticProperties(properties) => action = properties.show(app, ui, enter),
+                Dialog::FieldRecorderMatch(matches) => {
+                    action = matches.show(ui, enter).map(|params| ("clip.replace_field_recorder_channel".into(), params));
+                    keep = !ui.button(crate::localization::text("Cancel")).clicked();
+                }
+
                 Dialog::PathPrompt { cmd, path, key, .. } => {
                     action = native_import_path_form(app, ui, cmd, path, key, enter);
                 }
@@ -2227,6 +2245,7 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
                         | Dialog::CreateSendReturn { .. }
                         | Dialog::MissingPlugins { .. }
                         | Dialog::RelinkAudio { .. }
+                        | Dialog::FieldRecorderMatch(_)
                         | Dialog::ScoreSetup { .. }
                         | Dialog::ElasticProperties(_)
                 );
