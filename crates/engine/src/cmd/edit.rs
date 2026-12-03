@@ -205,7 +205,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("edit.fades_delete", "Delete", ["Edit", "Fades"], None, "{tracks?, start?, end?}", has_selection, fades_delete),
         cmd!("edit.fade_to_start", "Fade to Start", ["Edit", "Fades"], Some("Cmd+Ctrl+D"), "{}", has_selection, |e, p| fade_to(e, p, true)),
         cmd!("edit.fade_to_end", "Fade to End", ["Edit", "Fades"], Some("Cmd+Ctrl+G"), "{}", has_selection, |e, p| fade_to(e, p, false)),
-        cmd!("edit.nudge", "Nudge", [], Some("Plus/Minus"), "{direction: 1|-1, count?: n, next?: bool (next larger value)}", has_selection, nudge),
+        cmd!(
+            "edit.nudge",
+            "Nudge",
+            [],
+            Some("Plus/Minus"),
+            "{direction: 1|-1, count?: n, next?: bool (next larger value)} — an exact crossfade range shifts its overlap",
+            has_selection,
+            nudge
+        ),
         cmd!(noundo "edit.nudge_selection_left", "Nudge Edit Range Left", ["Edit", "Selection"], Some("Alt+Shift+Left"), "{count?, next?}", has_selection, |e, p| nudge_selection(e, p, -1)),
         cmd!(noundo "edit.nudge_selection_right", "Nudge Edit Range Right", ["Edit", "Selection"], Some("Alt+Shift+Right"), "{count?, next?}", has_selection, |e, p| nudge_selection(e, p, 1)),
         cmd!(noundo "edit.nudge_start_earlier", "Start Earlier", ["Edit", "Selection", "Nudge Edit Endpoint"], None, "{count?, next?}", has_selection, |e, p| nudge_endpoint(e, p, true, -1)),
@@ -1423,7 +1431,25 @@ fn nudge_step(s: &Session, p: &Value, dir: Samples, at: Samples) -> Samples {
 fn nudge(e: &mut Engine, p: &Value) -> Result<Value> {
     let direction = if i64_or(p, "direction", 1) < 0 { -1 } else { 1 };
     let s = e.session();
-    let step = nudge_step(s, p, direction, s.edit.selection.start);
+    let range = s.edit.selection;
+    let step = nudge_step(s, p, direction, range.start);
+    if let [track] = s.edit.selected_tracks.as_slice()
+        && s.edit.selected_clips.is_empty()
+        && p.get("clip").is_none()
+        && p.get("clips").is_none()
+        && let Some((outgoing, incoming, by)) = ops::shifted_crossfade(s, *track, range, step)
+    {
+        if by != 0 {
+            let s = e.session_mut();
+            for clip in [outgoing, incoming] {
+                if let Some(current) = s.find_clip_mut(clip.id) {
+                    *current = clip;
+                }
+            }
+            super::tab::set_selection(s, range.shifted(by));
+        }
+        return Ok(json!({"moved": 0, "by": by, "crossfade": true}));
+    }
     let ids = clip_ids_param(e, p);
     let s = e.session_mut();
     let n = if ids.is_empty() { 0 } else { ops::move_clips(s, &ids, step, &[]) };

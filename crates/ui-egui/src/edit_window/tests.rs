@@ -3270,6 +3270,71 @@ fn double_clicking_a_linked_timebase_ruler_selects_visible_audio_and_midi_materi
 }
 
 #[test]
+fn keypad_nudge_shifts_only_the_selected_crossfade_and_stops_at_the_source_edge() {
+    use soundcraft_model::{ChannelFormat, FileFormat};
+
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Crossfade nudge"));
+    let rate = s.sample_rate.hz();
+    for (name, frames, gain, offset, start) in [("Outgoing", 1_250, 0.25, 0, 0), ("Incoming", 1_700, -0.5, 300, 1_000)] {
+        let samples = (0..frames).map(|i| gain + i as f32 / 10_000.0).collect();
+        let source = soundcraft_engine::io::add_source(
+            &mut s,
+            name,
+            craft_audio::AudioBuffer { sample_rate: rate, channels: vec![samples] },
+            None,
+            FileFormat::Wav,
+        );
+        let id = s.new_clip_id();
+        ops::place_clip(&mut s, track, Clip::audio(id, name, source, offset, start, 1_000));
+    }
+    s.edit.nudge = GridValue::Samples(50);
+    s.edit.link_timeline_edit = false;
+    s.edit.timeline_selection = Range::new(20, 50);
+    let mut e = soundcraft_engine::Engine::new(s);
+    e.execute("edit.fades_create", &json!({"tracks": [track.0], "start": 900, "end": 1_100, "shape": "s-curve"})).unwrap();
+    e.execute("edit.select", &json!({"tracks": [track.0], "start": 900, "end": 1_100})).unwrap();
+    let before = e.session_arc();
+    let original = before.track(track).unwrap().clips();
+    let render_range = Range::new(0, 2_000);
+    let original_pcm = soundcraft_mix::render_clips(&before, track, render_range);
+    let mut h = harness_with(e);
+    for (key, by) in [(egui::Key::Plus, 50), (egui::Key::Minus, -50)] {
+        let undo = h.state().engine.undo_history().len();
+        h.key_press(key);
+        h.run_steps(2);
+        let e = &h.state().engine;
+        let clips = e.session().track(track).unwrap().clips();
+        let expected = Range::new(900 + by, 1_100 + by);
+        assert_eq!(clips[0].range().intersect(&clips[1].range()), Some(expected));
+        assert_eq!(clips[0].fade_out, original[0].fade_out);
+        assert_eq!(clips[1].fade_in, original[1].fade_in);
+        assert_eq!((clips[0].start, clips[1].end()), (0, 2_000));
+        assert_eq!(clips[1].source_offset(), original[1].source_offset() + by);
+        assert_eq!(e.session().edit.selection, expected);
+        assert_eq!(e.session().edit.timeline_selection, before.edit.timeline_selection);
+        let pcm = soundcraft_mix::render_clips(e.session(), track, render_range);
+        assert_eq!(pcm[0][..800], original_pcm[0][..800]);
+        assert_eq!(pcm[0][1_200..], original_pcm[0][1_200..]);
+        assert_ne!(pcm[0][1_000], original_pcm[0][1_000]);
+        assert_eq!(e.undo_history().len(), undo + 1);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(h.state().engine.session(), before.as_ref());
+    }
+
+    h.state_mut().run("view.nudge", json!({"value": {"samples": 500}})).unwrap();
+    h.key_press(egui::Key::Plus);
+    h.run_steps(2);
+    let stopped = h.state().engine.session_arc();
+    assert_eq!(stopped.edit.selection, Range::new(1_050, 1_250));
+    let undo = h.state().engine.undo_history().len();
+    h.key_press(egui::Key::Plus);
+    h.run_steps(2);
+    assert_eq!(h.state().engine.session(), stopped.as_ref());
+    assert_eq!(h.state().engine.undo_history().len(), undo);
+}
+
+#[test]
 fn nudge_range_shortcuts_move_only_the_edit_endpoints_by_the_nudge_value() {
     use soundcraft_model::{ChannelFormat, FileFormat};
 

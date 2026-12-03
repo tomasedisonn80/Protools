@@ -1217,19 +1217,40 @@ fn proposed_crossfade(a: &Clip, b: &Clip, range: Range, a_handle: Samples, shape
     Some((a, b))
 }
 
-fn selected_crossfade(a: &Clip, b: &Clip, range: Range) -> bool {
+fn crossfade_overlap(a: &Clip, b: &Clip) -> Option<Range> {
     let overlap = a.end().saturating_sub(b.start);
-    a.is_audio()
-        && b.is_audio()
-        && !locked(a)
-        && !locked(b)
-        && a.start <= b.start
-        && a.end() <= b.end()
-        && overlap > 0
-        && a.fade_out.len >= overlap
-        && b.fade_in.len >= overlap
-        && range.start <= b.start
-        && range.end >= a.end()
+    (a.is_audio() && b.is_audio() && a.start <= b.start && a.end() <= b.end() && overlap > 0 && a.fade_out.len >= overlap && b.fade_in.len >= overlap)
+        .then(|| Range::new(b.start, a.end()))
+}
+
+fn selected_crossfade(a: &Clip, b: &Clip, range: Range) -> bool {
+    !locked(a) && !locked(b) && crossfade_overlap(a, b).is_some_and(|overlap| range.start <= overlap.start && range.end >= overlap.end)
+}
+
+/// Shift an exactly selected crossfade while keeping the original source alignment on each side.
+pub(crate) fn shifted_crossfade(s: &Session, track: TrackId, range: Range, requested: Samples) -> Option<(Clip, Clip, Samples)> {
+    let clips = s.track(track)?.clips();
+    let index = clips.windows(2).position(|pair| crossfade_overlap(&pair[0], &pair[1]) == Some(range))?;
+    let (mut a, mut b) = (clips[index].clone(), clips[index + 1].clone());
+    if locked(&a) || locked(&b) {
+        return Some((a, b, 0));
+    }
+
+    // Leave both opposite-edge fades in place and avoid crossing any neighboring clip.
+    let first = a.start.saturating_add(a.fade_in.len.max(a.fade_out.len.saturating_sub(range.len())));
+    let last = b.end().saturating_sub(b.fade_out.len.max(b.fade_in.len.saturating_sub(range.len())));
+    let before = clips[..index].iter().map(Clip::end).max().unwrap_or(0);
+    let after = clips.get(index + 2).map_or(soundcraft_time::MAX_POSITION, |clip| clip.start);
+    let head = handle_on_timeline(b.source_offset(), b.stretch);
+    let tail = crossfade_tail_handle(s, &a);
+    let earliest = first.max(before).max(0).saturating_sub(range.start).max(-head).min(0);
+    let latest = last.min(after).saturating_sub(range.end).min(tail).max(0);
+    let by = requested.clamp(earliest, latest);
+    if by != 0 {
+        a.trim_end_to(a.end().saturating_add(by));
+        b.trim_start_to(b.start.saturating_add(by));
+    }
+    Some((a, b, by))
 }
 
 /// Propose a shape change on the first existing crossfade entirely inside the edit range.
