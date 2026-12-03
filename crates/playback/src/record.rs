@@ -317,9 +317,10 @@ impl Recorder {
         if self.writer.is_some() {
             return Err("already recording".into());
         }
+        let setup = TakeWriterSetup { rate: self.sample_rate, files, split_mono, create_parent };
         let mut writers = Vec::<TakeWriter>::with_capacity(takes.len());
         for (id, inputs, path) in takes {
-            if let Err(error) = create_take_writers(&mut writers, id, inputs, path, self.sample_rate, files, split_mono, create_parent) {
+            if let Err(error) = create_take_writers(&mut writers, id, inputs, path, setup) {
                 for TakeWriter { file, path, .. } in writers {
                     drop(file);
                     let _ = std::fs::remove_file(path);
@@ -486,16 +487,16 @@ struct TakeWriter {
     live_offset: usize,
 }
 
-fn create_take_writers(
-    writers: &mut Vec<TakeWriter>,
-    id: TrackId,
-    inputs: Vec<usize>,
-    path: PathBuf,
+#[derive(Clone, Copy)]
+struct TakeWriterSetup {
     rate: u32,
     files: TakeFiles,
     split_mono: bool,
     create_parent: bool,
-) -> Result<(), String> {
+}
+
+fn create_take_writers(writers: &mut Vec<TakeWriter>, id: TrackId, inputs: Vec<usize>, path: PathBuf, setup: TakeWriterSetup) -> Result<(), String> {
+    let TakeWriterSetup { rate, files, split_mono, create_parent } = setup;
     let channels = inputs.len();
     if !split_mono || channels < 2 {
         writers.push(TakeWriter::create_in(id, inputs, path, rate, files, create_parent)?);
@@ -877,8 +878,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let base = dir.join("Stereo_01.wav");
         let files = TakeFiles { samples: 4, part };
+        let setup = TakeWriterSetup { rate: 48_000, files, split_mono: true, create_parent: true };
         let mut writers = Vec::new();
-        create_take_writers(&mut writers, TrackId(1), vec![0, 1], base, 48_000, files, true, true).unwrap();
+        create_take_writers(&mut writers, TrackId(1), vec![0, 1], base, setup).unwrap();
         let left = writers[0].path.clone();
         let right = writers[1].path.clone();
         let occupied = part(&right, 2);
