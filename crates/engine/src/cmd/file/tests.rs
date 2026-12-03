@@ -726,14 +726,17 @@ fn bounce_refuses_formats_it_cannot_write() {
     let mut e = Engine::default();
     let dir = std::env::temp_dir().join(format!("sc-bounce-ext-{}", std::process::id()));
     assert!(std::fs::create_dir_all(&dir).is_ok());
-    for name in ["mix.mp3", "mix.ogg", "mix.xyz"] {
+    for name in ["mix.ogg", "mix.xyz"] {
         let path = dir.join(name);
         let err = e.execute("file.bounce_mix", &json!({"path": path.to_string_lossy(), "start": 0, "end": 480})).map(|_| ()).unwrap_err();
         assert!(err.to_string().contains("supported: wav"), "{name}: {err}");
         assert!(!path.exists(), "{name} must not be written");
     }
-    let ok = dir.join("mix.flac");
-    assert!(e.execute("file.bounce_mix", &json!({"path": ok.to_string_lossy(), "start": 0, "end": 480})).is_ok());
+    for name in ["mix.flac", "mix.mp3"] {
+        let target = dir.join(name);
+        assert!(e.execute("file.bounce_mix", &json!({"path": target, "start": 0, "end": 480})).is_ok());
+        assert!(target.is_file(), "{name} must be written");
+    }
     assert!(std::fs::remove_dir_all(&dir).is_ok());
 }
 
