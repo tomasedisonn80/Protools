@@ -114,6 +114,7 @@ pub enum Dialog {
     ImportSessionData {
         path: String,
         mode: SessionImportMode,
+        overlay_playlists: bool,
         attributes: SessionImportAttributes,
         link_media: bool,
         placement: SessionImportPlacement,
@@ -587,6 +588,7 @@ impl Dialogs {
             "file.import_session_data" => Dialog::ImportSessionData {
                 path: home,
                 mode: SessionImportMode::NewTracks,
+                overlay_playlists: false,
                 attributes: SessionImportAttributes::default(),
                 link_media: false,
                 placement: SessionImportPlacement::Relative,
@@ -913,7 +915,18 @@ fn track_preset_form(
 fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialog, enter: bool) -> Option<(String, Value)> {
     use SessionImportMode::{AutomationRange, ExistingTrack, NewTracks};
 
-    let Dialog::ImportSessionData { path, mode, attributes, link_media, placement, destination_timecode, source_track, destination_track } = d else {
+    let Dialog::ImportSessionData {
+        path,
+        mode,
+        overlay_playlists,
+        attributes,
+        link_media,
+        placement,
+        destination_timecode,
+        source_track,
+        destination_track,
+    } = d
+    else {
         return None;
     };
     egui::ComboBox::from_id_salt("import_session_mode").selected_text(crate::localization::text(mode.label())).show_ui(ui, |ui| {
@@ -938,7 +951,10 @@ fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialo
     if *mode != AutomationRange {
         attributes.show(app, ui);
         if *mode == ExistingTrack && (!attributes.custom || attributes.clips) {
-            ui.label(crate::localization::text("Donor playlists replace the destination playlists."));
+            crate::widgets::checkbox(ui, overlay_playlists, crate::localization::text("Overlay the donor’s active playlist"));
+            if !*overlay_playlists {
+                ui.label(crate::localization::text("Donor playlists replace the destination playlists."));
+            }
         }
         if !cfg!(target_arch = "wasm32") && (!attributes.custom || attributes.clips || attributes.inserts) {
             crate::widgets::checkbox(ui, link_media, crate::localization::text("Link to the donor’s audio files"))
@@ -956,6 +972,9 @@ fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialo
             if *mode == ExistingTrack {
                 params["tracks"] = json!([source_track.trim()]);
                 params["destination_track"] = json!(destination_track);
+                if *overlay_playlists && (!attributes.custom || attributes.clips) {
+                    params["playlist_mode"] = json!("overlay");
+                }
             }
             if *link_media {
                 params["media"] = json!("link");

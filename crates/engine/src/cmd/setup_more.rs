@@ -139,7 +139,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Session Data...",
             ["File", "Import"],
             Some("Alt+Shift+I"),
-            "{path, tracks?: [names], destination_track?: id|name (one donor), attributes?: [clips|comments|inserts], media?: copy|link, timecode_mapping?: relative|absolute|specified, destination_timecode?: 'HH:MM:SS:FF'}. With no destination, adds new tracks. Without attributes, existing-track import replaces playlists; new-track import brings complete tracks. Pass automation_from and automation_to to import only the saved automation range.",
+            "{path, tracks?: [names], destination_track?: id|name (one donor), attributes?: [clips|comments|inserts], playlist_mode?: replace|overlay, media?: copy|link, timecode_mapping?: relative|absolute|specified, destination_timecode?: 'HH:MM:SS:FF'}. Overlay uses the donor and destination active playlists. Without a destination, adds new tracks. Pass automation_from and automation_to to import only the saved automation range.",
             always,
             import_session_data
         ),
@@ -486,7 +486,7 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     let text_v = crate::io::read_session_text(&path)?;
     let mut other = Session::from_json(&text_v).map_err(|err| EngineError::Io(format!("{path}: {err}")))?;
     if p.get("automation_from").is_some() || p.get("automation_to").is_some() {
-        if ["timecode_mapping", "destination_timecode", "destination_track", "attributes"].iter().any(|key| p.get(*key).is_some()) {
+        if ["timecode_mapping", "destination_timecode", "destination_track", "attributes", "playlist_mode"].iter().any(|key| p.get(*key).is_some()) {
             return Err(bad(id, "Import the saved automation range at its original positions, or import selected track data"));
         }
         return range_automation::import(e, p, &other);
@@ -514,13 +514,13 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
         return Err(bad(id, "nothing to import"));
     }
     let target = track_param(e, id, p, "destination_track")?;
-    let attributes = session_attributes::Selection::from_request(p)?.or_else(|| target.map(|_| session_attributes::Selection::clips_only()));
+    let attributes = session_attributes::Selection::from_request(p, target)?;
     if let Some(attributes) = attributes {
-        attributes.validate(e.session(), &picked, target)?;
+        attributes.prepare(e.session(), &mut picked, target)?;
     }
     let imports_clips = attributes.is_none_or(|selection| selection.clips);
     if imports_clips {
-        session_placement::map_tracks(&mut picked, &other, e.session(), p)?;
+        session_placement::map_tracks(&mut picked, &other, e.session(), p, attributes.is_none())?;
     } else if p.get("timecode_mapping").is_some() || p.get("destination_timecode").is_some() {
         return Err(bad(id, "Select clips to apply timecode mapping"));
     }

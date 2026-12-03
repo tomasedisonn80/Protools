@@ -11,15 +11,11 @@ pub(super) struct Selection {
     pub(super) clips: bool,
     comments: bool,
     pub(super) inserts: bool,
+    overlay: bool,
 }
 
 impl Selection {
-    pub(super) fn clips_only() -> Self {
-        Self { clips: true, ..Self::default() }
-    }
-
-    pub(super) fn from_request(params: &Value) -> Result<Option<Self>> {
-        let Some(value) = params.get("attributes") else { return Ok(None) };
+    fn attributes(value: &Value) -> Result<Self> {
         let items = value.as_array().ok_or_else(|| bad(COMMAND, "`attributes` must be a list"))?;
         if items.is_empty() {
             return Err(bad(COMMAND, "Choose at least one track attribute to import"));
@@ -33,10 +29,31 @@ impl Selection {
                 _ => return Err(bad(COMMAND, "Track attributes must be clips, comments or inserts")),
             }
         }
-        Ok(Some(choices))
+        Ok(choices)
     }
 
-    pub(super) fn validate(self, session: &Session, picked: &[Track], target: Option<TrackId>) -> Result<()> {
+    pub(super) fn from_request(params: &Value, target: Option<TrackId>) -> Result<Option<Self>> {
+        let attributes = params.get("attributes").map(Self::attributes).transpose()?;
+        let mut selected = attributes.or_else(|| target.map(|_| Self { clips: true, ..Self::default() }));
+        if let Some(mode) = params.get("playlist_mode") {
+            let selection = selected
+                .as_mut()
+                .filter(|selection| selection.clips && target.is_some())
+                .ok_or_else(|| bad(COMMAND, "Choose an existing destination track and include clips to set playlist mode"))?;
+            selection.overlay = match mode.as_str() {
+                Some("replace") => false,
+                Some("overlay") => true,
+                _ => return Err(bad(COMMAND, "Playlist mode must be replace or overlay")),
+            };
+        }
+        Ok(selected)
+    }
+
+    pub(super) fn prepare(self, session: &Session, picked: &mut [Track], target: Option<TrackId>) -> Result<()> {
+        if self.overlay {
+            let [donor] = &mut *picked else { return Err(bad(COMMAND, "Choose one donor track to overlay")) };
+            session_playlists::keep_active(donor)?;
+        }
         if self.clips && picked.iter().flat_map(|track| &track.playlists).flat_map(|playlist| &playlist.clips).any(|clip| clip.is_video()) {
             return Err(bad(COMMAND, "Importing selected track clips requires audio or MIDI clips"));
         }
@@ -66,7 +83,11 @@ impl Selection {
             let id = target.unwrap_or_else(|| session.add_track(donor.kind, donor.format, Some(&donor.name)));
             if self.clips {
                 session_playlists::remap_clips(session, document, &mut donor, sources, &mut names);
-                session_playlists::replace(session, id, &mut donor)?;
+                if self.overlay {
+                    session_playlists::overlay(session, id, &mut donor)?;
+                } else {
+                    session_playlists::replace(session, id, &mut donor)?;
+                }
             }
             let track = session.track_mut(id).ok_or_else(|| bad(COMMAND, "The destination track is unavailable"))?;
             if target.is_none() && self.clips {

@@ -703,6 +703,81 @@ mod save_tests {
     }
 
     #[test]
+    fn session_data_overlays_only_covered_material_on_the_active_playlist() {
+        use soundcraft_model::{AutoParam, Playlist};
+        use soundcraft_time::FrameRate;
+
+        let scratch = Scratch::new("overlay-donor-playlist");
+        let path = scratch.0.join("Donor/Donor.scraft");
+        let mut donor = with_take(0.75);
+        let session = donor.session_mut();
+        let audio = session.sources[0].id;
+        let alternate_audio =
+            add_source(session, "Alternate", AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.125; 480]] }, None, FileFormat::Wav);
+        let alternate_clip = Clip::audio(session.new_clip_id(), "Unused alternate", alternate_audio, 0, 0, 480);
+        let mut second = Clip::audio(session.new_clip_id(), "Donor overlap", audio, 1000, 1100, 500);
+        second.fade_in.len = 200;
+        let track = &mut session.tracks[0];
+        track.name = "Donor".to_owned();
+        track.playlists[0].clips[0].trim_start_to(300);
+        track.playlists[0].clips[0].trim_end_to(1300);
+        track.playlists[0].clips[0].fade_out.len = 200;
+        track.playlists[0].clips.push(second);
+        let mut alternate = Playlist::new("Donor alternate");
+        alternate.clips.push(alternate_clip);
+        track.playlists.push(alternate);
+        save_session(&mut donor, path.to_str().unwrap()).unwrap();
+        let inactive = donor.session().source(alternate_audio).unwrap();
+        std::fs::remove_file(path.parent().unwrap().join(&inactive.path)).unwrap();
+
+        let mut destination = with_take(-0.25);
+        let session = destination.session_mut();
+        session.frame_rate = FrameRate::Fps30;
+        session.edit.automation_follows_edit = true;
+        let source = session.sources[0].id;
+        let unused = Clip::audio(session.new_clip_id(), "Destination alternate", source, 250, 500, 900);
+        let track = &mut session.tracks[0];
+        track.name = "Destination".to_owned();
+        track.mixer.volume_db = -1.5;
+        track.lane_mut(&AutoParam::Volume).set_point(2000, -2.0);
+        let mut alternate = Playlist::new("Destination alternate");
+        alternate.clips.push(unused);
+        track.playlists.push(alternate);
+        let original = &mut track.playlists[0].clips[0];
+        original.trim_start_to(200);
+        original.start = 0;
+        original.edit_locked = true;
+        let params = json!({"path": path, "tracks": ["Donor"], "destination_track": "Destination", "playlist_mode": "overlay",
+            "timecode_mapping": "specified", "destination_timecode": "00:00:00:01"});
+        let locked = destination.session_arc();
+        assert!(destination.execute("file.import_session_data", &params).unwrap_err().to_string().contains("locked"));
+        assert!(Arc::ptr_eq(&locked, &destination.session_arc()));
+
+        let track = &mut destination.session_mut().tracks[0];
+        track.playlists[0].clips[0].edit_locked = false;
+        let prior = track.clone();
+        let imported = destination.execute("file.import_session_data", &params).unwrap();
+        assert_eq!(imported["sources"], 1);
+        let session = destination.session();
+        let track = session.track(prior.id).unwrap();
+        assert_eq!(session.tracks.len(), 1);
+        assert_eq!(track.playlists[1], prior.playlists[1]);
+        assert_eq!(track.mixer, prior.mixer);
+        assert_eq!(track.automation, prior.automation);
+        let clips = track.clips();
+        let ends = clips.iter().map(|clip| (clip.start, clip.end(), clip.source_offset())).collect::<Vec<_>>();
+        assert_eq!(ends, [(0, 1900, 200), (1900, 2900, 300), (2700, 3200, 1000), (3200, 4600, 3400)]);
+        assert_eq!(clips[0].source(), Some(source));
+        assert_eq!(clips[3].source(), Some(source));
+        assert_eq!(clips[1].source(), clips[2].source());
+        assert_eq!((clips[1].fade_out.len, clips[2].fade_in.len), (200, 200));
+        let donor_sample = session.pool.get(clips[1].source().unwrap()).unwrap().buffer.channels[0][0];
+        assert_eq!(donor_sample, 0.75);
+        destination.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(destination.session().track(prior.id), Some(&prior));
+    }
+
+    #[test]
     fn session_data_import_can_replace_only_the_insert_chain() {
         use soundcraft_model::{AutoParam, Insert, Route, SendSlot};
 

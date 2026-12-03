@@ -36,7 +36,7 @@ fn offset(donor: &Session, destination: &Session, params: &Value) -> Result<Samp
 
 /// Translate all playlists and automation by the same number of samples. Source offsets, clip
 /// lengths and relative MIDI events stay tied to each clip.
-pub(super) fn map_tracks(tracks: &mut [Track], donor: &Session, destination: &Session, params: &Value) -> Result<()> {
+pub(super) fn map_tracks(tracks: &mut [Track], donor: &Session, destination: &Session, params: &Value, automation: bool) -> Result<()> {
     let delta = offset(donor, destination, params)?;
     if delta == 0 {
         return Ok(());
@@ -52,8 +52,10 @@ pub(super) fn map_tracks(tracks: &mut [Track], donor: &Session, destination: &Se
             mapped(clip.end())?;
             clip.start = mapped(clip.start)?;
         }
-        for point in track.automation.iter_mut().flat_map(|lane| &mut lane.points) {
-            point.at = mapped(point.at)?;
+        if automation {
+            for point in track.automation.iter_mut().flat_map(|lane| &mut lane.points) {
+                point.at = mapped(point.at)?;
+            }
         }
     }
     Ok(())
