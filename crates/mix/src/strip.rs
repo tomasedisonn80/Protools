@@ -2,7 +2,7 @@ use super::automation::{Level, apply_gain, transport_at, volume_level};
 use super::clips::{ClipFx, clip_fx_params, render_clip};
 use super::instances::{INSTRUMENT_SLOT, PluginFailures, PreparedInstance, create_instance_for, is_third_party};
 use super::live_midi::{LiveMidi, LiveNotes, MidiPorts, midi_thru_for};
-use super::midi::{chase_controllers, schedule_notes};
+use super::midi::{NotePlayback, chase_controllers, midi_note_chase_enabled, schedule_notes};
 use super::pan::{PanSpec, apply_matrix, build_matrix, identity_matrix};
 use super::routing::solo_muted;
 use super::send_automation::SignalAge;
@@ -60,6 +60,8 @@ pub(crate) struct Strip {
     pub(crate) live: LiveNotes,
     /// The instrument's next block starts somewhere new: send it the controllers in effect there.
     pub(crate) chase: bool,
+    /// First allowed note onset when the current playback pass skipped held notes at its start.
+    note_onsets_from: Option<Samples>,
     /// Live controllers moved the instrument and were let go: the next block sends it the clips'
     /// controllers again, without striking the notes already sounding (that is `chase`).
     pub(crate) restore_controllers: bool,
@@ -167,6 +169,7 @@ impl Strip {
             held: Vec::new(),
             live: LiveNotes::default(),
             chase: true,
+            note_onsets_from: None,
             restore_controllers: false,
             clips_played: false,
             muted: false,
@@ -353,6 +356,9 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
         // A start or seek: notes already sounding are struck again too (not when only a live
         // source went away, below; those notes are still held).
         let chase = std::mem::take(&mut strip.chase);
+        if chase {
+            strip.note_onsets_from = (!midi_note_chase_enabled(s, t.id)).then_some(pos);
+        }
         let mut chased = chase | std::mem::take(&mut strip.restore_controllers);
         if chased {
             let from_clips = chase_controllers(s, t, pos, inst);
@@ -375,7 +381,8 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
             chased = true;
         }
         if !live.monitor_only {
-            schedule_notes(s, t, pos, frames, inst, &mut strip.held, &mut strip.live, chase);
+            let playback = NotePlayback { chase, onsets_from: strip.note_onsets_from };
+            schedule_notes(s, t, pos, frames, inst, &mut strip.held, &mut strip.live, playback);
             strip.clips_played = true;
         } else {
             // Stopped: the clips are silent, only live MIDI input plays. Playback that ran to its

@@ -1,7 +1,7 @@
 use super::clips::Key;
 use super::live_midi::LiveNotes;
 use super::strip::{PluginSlot, Strip};
-use super::{ClipContent, CtrlKind, Range, SampleSource, Samples, Session, SourceAudio, Track};
+use super::{ClipContent, CtrlKind, Range, SampleSource, Samples, Session, SourceAudio, Track, TrackId};
 use std::sync::Arc;
 
 /// The track's MIDI Track Offset (`midi.offset.<id>` in the edit values), in samples. Looked up
@@ -16,6 +16,19 @@ fn midi_offset(s: &Session, t: &Track) -> i64 {
         .map(|(_, v)| *v)
         .filter(|v| v.is_finite())
         .map_or(0, |v| v as i64)
+}
+
+/// Session flag prefix for tracks that skip note-ons before a playback start.
+pub const MIDI_NOTE_CHASE_DISABLED_PREFIX: &str = "midi.note_chase_disabled.";
+
+pub fn midi_note_chase_enabled(session: &Session, track: TrackId) -> bool {
+    Key::new(format_args!("{MIDI_NOTE_CHASE_DISABLED_PREFIX}{}", track.0)).is_none_or(|key| !session.edit.flag(key.as_str()))
+}
+
+pub(crate) struct NotePlayback {
+    pub(crate) chase: bool,
+    /// For a pass with note chase disabled, the first allowed onset in session samples.
+    pub(crate) onsets_from: Option<Samples>,
 }
 
 /// Send note on/offs and controllers for MIDI clips overlapping the block. With `chase` (the
@@ -37,7 +50,7 @@ pub(crate) fn schedule_notes(
     inst: &mut PluginSlot,
     held: &mut Vec<u8>,
     live: &mut LiveNotes,
-    chase: bool,
+    playback: NotePlayback,
 ) {
     let sr = s.sample_rate;
     // MIDI Track Offsets: the track's notes sound `offset` samples later (earlier if negative), so
@@ -45,6 +58,7 @@ pub(crate) fn schedule_notes(
     let offset = midi_offset(s, t);
     let pos = pos.saturating_sub(offset);
     let end = pos.saturating_add(frames as i64);
+    let onsets_from = playback.onsets_from.map(|start| start.saturating_sub(offset));
     for clip in t.clips() {
         if clip.muted {
             continue;
@@ -84,10 +98,11 @@ pub(crate) fn schedule_notes(
             }
             let on = s.tempo.tick_to_samples(base.saturating_add(n.start), sr);
             let off = s.tempo.tick_to_samples(base.saturating_add(n.start).saturating_add(n.length), sr).min(clip.end());
-            if on >= clip.end() {
+            // Skip the release too: an unplayed note must not cut off a later note of the same pitch.
+            if on >= clip.end() || onsets_from.is_some_and(|start| on < start) {
                 continue;
             }
-            if (on >= pos && on < end) || (chase && on < pos && off > pos) {
+            if (on >= pos && on < end) || (playback.chase && on < pos && off > pos) {
                 inst.plugin.note_on(usize::try_from(on - pos).unwrap_or(0), n.pitch, n.velocity);
                 if !held.contains(&n.pitch) && held.len() < 128 {
                     held.push(n.pitch);

@@ -297,6 +297,12 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
             }
         }
     }
+    if app.engine.session().track(id).is_some_and(|track| track.kind.is_midi()) {
+        let mut chase = soundcraft_mix::midi_note_chase_enabled(app.engine.session(), id);
+        if ui.checkbox(&mut chase, crate::localization::text("Chase Held MIDI Notes")).changed() {
+            let _ = app.run("track.midi_note_chase", json!({"tracks": selection, "enabled": chase}));
+        }
+    }
     let folders: Vec<(u64, String)> = app
         .engine
         .session()

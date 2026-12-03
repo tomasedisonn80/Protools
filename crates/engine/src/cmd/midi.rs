@@ -1,5 +1,5 @@
 //! MIDI note editing (MIDI Editor, pencil on MIDI tracks).
-use super::{CommandSpec, always, bad, clip_id, has_tracks, i64_or, range_param, tracks_required};
+use super::{CommandSpec, always, bad, clip_id, has_selection, has_tracks, i64_or, range_param, tracks_required};
 
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
@@ -10,6 +10,15 @@ use std::collections::{HashMap, HashSet};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        cmd!(
+            "track.midi_note_chase",
+            "Chase Held MIDI Notes",
+            ["Track"],
+            None,
+            "{track? | tracks?, enabled?: bool} (toggles when omitted)",
+            has_selection,
+            set_note_chase
+        ),
         cmd!(query "midi.notes", "List MIDI Notes", [], None, "{clip}", always, notes),
         cmd!(
             "midi.new_clip",
@@ -42,6 +51,20 @@ pub fn specs() -> Vec<CommandSpec> {
             notes_move
         ),
     ]
+}
+
+fn set_note_chase(e: &mut Engine, p: &Value) -> Result<Value> {
+    let command = "track.midi_note_chase";
+    let tracks: Vec<_> =
+        tracks_required(e, command, p)?.into_iter().filter(|id| e.session().track(*id).is_some_and(|track| track.kind.is_midi())).collect();
+    let Some(&first) = tracks.first() else { return Err(bad(command, "choose a MIDI or Instrument track")) };
+    let enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or_else(|| !soundcraft_mix::midi_note_chase_enabled(e.session(), first));
+    let s = e.session_mut();
+    for track in &tracks {
+        let flag = format!("{}{}", soundcraft_mix::MIDI_NOTE_CHASE_DISABLED_PREFIX, track.0);
+        s.edit.set_flag(&flag, !enabled);
+    }
+    Ok(json!({"tracks": tracks, "enabled": enabled}))
 }
 
 fn seq_mut<'a>(e: &'a mut Engine, id: ClipId, cmd: &str) -> Result<&'a mut Sequence> {
