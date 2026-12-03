@@ -1527,3 +1527,25 @@ automation	trim	微调
 	Create a click track in new sessions	在新会话中创建节拍器轨道
 	Thin Automation After Pass	录制结束后精简自动化点
 	Thinning Tolerance	精简容差
+	Alt-drag an audio edge to stretch without changing pitch	按住 Alt 拖动音频边缘可拉伸并保持音高
+	Chase Held MIDI Notes	追踪已按住的 MIDI 音符
+	Clip overview for {}	{} 的片段总览
+	Collapse members of {}	折叠 {} 的成员
+	Copy only the selected timeline range	只复制时间线选区
+	Create Aux from Preset…	从预设创建辅助轨道…
+	Duplicate notes	复制音符
+	Expand members of {}	展开 {} 的成员
+	Freehand	徒手
+	Middle-drag the ruler to pan the timeline	按住中键拖动标尺可平移时间线
+	Minutes	分钟
+	Pencil pattern	铅笔图案
+	Preserve audio source folders	保留音频源文件夹
+	Preserve original WAV or AIFF	保留原始 WAV 或 AIFF
+	Select a timeline range to enable this option.	选择一个时间线范围可启用此选项。
+	Session checkpoint failed: {error}	会话检查点创建失败：{error}
+	Shift-drag to extend the edit selection from the insertion point	按住 Shift 拖动可从插入点扩展编辑选区
+	The autosave thread stopped.	自动保存线程已停止。
+	Use files at the session sample rate and keep them available until you save the session.	请使用与会话采样率相同的文件，并在保存会话前保持文件可用。
+	Write Back to Punch	向前回写至切入点
+	Write endpoint at sample {}	写入终点位于采样点 {}
+	Write to End on Stop	停止时写入到终点
