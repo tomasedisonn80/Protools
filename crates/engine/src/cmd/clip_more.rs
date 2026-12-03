@@ -33,7 +33,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Clip Effects",
             [],
             None,
-            "{clips?, dynamics?: compressor|gate, params?: {name: number}} — Set clip effects. input_trim and gain are pre/post-stage dB values, comp.* and gate.* control dynamics",
+            "{clips?, dynamics?: compressor|gate, params?: {name: number}} — Set clip effects. input_trim and gain use dB. Set eq_bypass, filter.low_cut_on and filter.high_cut_on to 0 or 1. Frequencies use filter.low_cut_hz and filter.high_cut_hz.",
             has_selection,
             effects_set
         ),
@@ -212,7 +212,7 @@ fn unloop(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn effects_set(e: &mut Engine, p: &Value) -> Result<Value> {
-    use soundcraft_mix::{CLIP_DYNAMICS_MODE, CLIP_FX_INPUT_TRIM, ClipDynamics};
+    use soundcraft_mix::{CLIP_CUT_MAX_HZ, CLIP_CUT_MIN_HZ, CLIP_DYNAMICS_MODE, CLIP_FX_INPUT_TRIM, ClipDynamics, ClipInputCut};
 
     let command = "clip.effects_set";
     let ids = clip_ids_param(e, p);
@@ -233,10 +233,12 @@ fn effects_set(e: &mut Engine, p: &Value) -> Result<Value> {
         .filter(|(key, _)| key.as_str() != CLIP_DYNAMICS_MODE)
         .filter_map(|(k, v)| v.as_f64().filter(|x| x.is_finite()).map(|x| (k.chars().take(64).collect::<String>(), x)))
         .map(|(k, v)| {
-            let v = if matches!(k.as_str(), "gain" | CLIP_FX_INPUT_TRIM) {
-                v.clamp(f64::from(soundcraft_dsp::MIN_DB), f64::from(soundcraft_mix::CLIP_FX_MAX_GAIN_DB))
-            } else {
-                v
+            let v = match k.as_str() {
+                "gain" | CLIP_FX_INPUT_TRIM => v.clamp(f64::from(soundcraft_dsp::MIN_DB), f64::from(soundcraft_mix::CLIP_FX_MAX_GAIN_DB)),
+                key if [ClipInputCut::Low.frequency_key(), ClipInputCut::High.frequency_key()].contains(&key) => {
+                    v.clamp(f64::from(CLIP_CUT_MIN_HZ), f64::from(CLIP_CUT_MAX_HZ))
+                }
+                _ => v,
             };
             (k, v)
         })
@@ -408,6 +410,41 @@ mod tests {
         let (mut e, _t, ids) = engine_with(&[(0, 100, 0)]);
         e.execute("clip.effects_set", &json!({"clip": ids[0].0, "params": {"gain": 500.0}})).unwrap();
         assert_eq!(e.session().edit.values.get(&format!("clip_fx.{}.gain", ids[0].0)).copied(), Some(24.0));
+    }
+
+    #[test]
+    fn clip_input_cuts_and_eq_bypass_are_stored_independently() {
+        use soundcraft_mix::{ClipInputCut, clip_effects_status};
+
+        let (mut engine, _, ids) = engine_with(&[(0, 100, 0), (100, 100, 0)]);
+        let clip = ids[0];
+        engine
+            .execute(
+                "clip.effects_set",
+                &json!({
+                    "clip": clip,
+                    "params": {
+                        "eq.mid_gain": 12.0,
+                        "eq_bypass": 1.0,
+                        "filter.low_cut_on": 1.0,
+                        "filter.low_cut_hz": 750.0,
+                        "filter.high_cut_on": 1.0,
+                        "filter.high_cut_hz": 30000.0
+                    }
+                }),
+            )
+            .unwrap();
+        let reopened = Session::from_json(&engine.session().to_json().unwrap()).unwrap();
+        let status = clip_effects_status(&reopened, clip);
+        assert!(status.eq && status.eq_bypassed && status.input_cuts);
+        assert_eq!(ClipInputCut::Low.settings(&reopened, clip), (true, 750.0));
+        assert_eq!(ClipInputCut::High.settings(&reopened, clip), (true, 20_000.0));
+        assert!(!clip_effects_status(&reopened, ids[1]).input_cuts);
+        engine.execute("clip.effects_set", &json!({"clip": clip, "params": {"eq_bypass": 0.0, "filter.low_cut_on": 0.0}})).unwrap();
+        assert_eq!(ClipInputCut::Low.settings(engine.session(), clip), (false, 750.0));
+        assert_eq!(ClipInputCut::High.settings(engine.session(), clip), (true, 20_000.0));
+        assert_eq!(engine.session().edit.values.get(&format!("clip_fx.{}.eq.mid_gain", clip.0)), Some(&12.0));
+        assert!(!clip_effects_status(engine.session(), clip).eq_bypassed);
     }
 
     #[test]

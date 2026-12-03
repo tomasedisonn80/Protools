@@ -1316,9 +1316,14 @@ pub fn clip_effects(app: &mut SoundApp, ctx: &egui::Context) {
                 let _ = app.run("clip.effects_polarity", json!({"clips": [cid.0], "value": inverted}));
             }
             clip_fx_gain_slider(app, ui, cid, soundcraft_mix::CLIP_FX_INPUT_TRIM, "Clip effects input trim (dB)", f64::from(soundcraft_dsp::MIN_DB));
+            ui.horizontal_wrapped(|ui| {
+                clip_input_cut(app, ui, cid, soundcraft_mix::ClipInputCut::Low);
+                clip_input_cut(app, ui, cid, soundcraft_mix::ClipInputCut::High);
+            });
             ui.columns(2, |cols| {
                 let [eq, dynamics] = cols else { return };
                 eq.label(egui::RichText::new(crate::localization::text("EQ")).strong());
+                clip_eq_bypass(app, eq, cid);
                 clip_effect_module(app, eq, cid, "eq_7band", "eq.");
                 let mode = clip_dynamics_selector(app, dynamics, cid);
                 clip_effect_module(app, dynamics, cid, mode.plugin(), mode.prefix());
@@ -1327,6 +1332,50 @@ pub fn clip_effects(app: &mut SoundApp, ctx: &egui::Context) {
         });
     });
     app.ui.show_clip_effects = open;
+}
+
+fn clip_input_cut(app: &mut SoundApp, ui: &mut Ui, clip: ClipId, cut: soundcraft_mix::ClipInputCut) {
+    use soundcraft_mix::{CLIP_CUT_MAX_HZ, CLIP_CUT_MIN_HZ, ClipInputCut};
+    let (mut enabled, frequency) = cut.settings(app.engine.session(), clip);
+    let (toggle, label) = match cut {
+        ClipInputCut::Low => ("Low Cut", "Low Cut Frequency (Hz)"),
+        ClipInputCut::High => ("High Cut", "High Cut Frequency (Hz)"),
+    };
+    ui.group(|ui| {
+        if ui.checkbox(&mut enabled, crate::localization::text(toggle)).changed() {
+            set_clip_fx_number(app, clip, cut.enabled_key(), f64::from(u8::from(enabled)), false);
+        }
+        let mut hz = f64::from(frequency);
+        let response = crate::widgets::FineSlider::new(&mut hz, f64::from(CLIP_CUT_MIN_HZ)..=f64::from(CLIP_CUT_MAX_HZ))
+            .text(crate::localization::text(label))
+            .logarithmic(true)
+            .default_value(f64::from(cut.default_hz()))
+            .show(ui);
+        if response.changed() {
+            set_clip_fx_number(app, clip, cut.frequency_key(), hz, true);
+        }
+        if response.drag_stopped() || response.lost_focus() {
+            app.engine.end_merge();
+        }
+    });
+}
+
+fn clip_eq_bypass(app: &mut SoundApp, ui: &mut Ui, clip: ClipId) {
+    let mut bypass = soundcraft_mix::clip_effects_status(app.engine.session(), clip).eq_bypassed;
+    if ui.checkbox(&mut bypass, crate::localization::text("Bypass EQ")).changed() {
+        set_clip_fx_number(app, clip, soundcraft_mix::CLIP_EQ_BYPASS, f64::from(u8::from(bypass)), false);
+    }
+}
+
+fn set_clip_fx_number(app: &mut SoundApp, clip: ClipId, key: &str, value: f64, merge: bool) {
+    let mut params = serde_json::Map::new();
+    params.insert(key.to_owned(), json!(value));
+    let command = json!({"clips": [clip.0], "params": params});
+    if merge {
+        let _ = app.engine.execute_merged("clip.effects_set", &command, &format!("cfx:{}:{key}", clip.0));
+    } else {
+        let _ = app.run("clip.effects_set", command);
+    }
 }
 
 fn clip_fx_gain_slider(app: &mut SoundApp, ui: &mut Ui, clip: soundcraft_model::ClipId, key: &str, label: &str, min_db: f64) {
@@ -1338,9 +1387,7 @@ fn clip_fx_gain_slider(app: &mut SoundApp, ui: &mut Ui, clip: soundcraft_model::
         .default_value(0.0)
         .show(ui);
     if (value - before).abs() > f64::EPSILON {
-        let mut params = serde_json::Map::new();
-        params.insert(key.to_owned(), json!(value));
-        let _ = app.engine.execute_merged("clip.effects_set", &json!({"clips": [clip.0], "params": params}), &format!("cfx:{}:{key}", clip.0));
+        set_clip_fx_number(app, clip, key, value, true);
     }
 }
 
@@ -1383,9 +1430,7 @@ fn clip_effect_module(app: &mut SoundApp, ui: &mut Ui, clip: soundcraft_model::C
             .default_value(f64::from(p.default))
             .show(ui);
         if (value - before).abs() > f64::EPSILON {
-            let mut params = serde_json::Map::new();
-            params.insert(key.clone(), json!(value));
-            let _ = app.engine.execute_merged("clip.effects_set", &json!({"clips": [clip.0], "params": params}), &format!("cfx:{}:{key}", clip.0));
+            set_clip_fx_number(app, clip, &key, value, true);
         }
     }
 }
@@ -1399,6 +1444,41 @@ mod clip_dynamics_tests {
     };
     use soundcraft_mix::ClipDynamics;
     use soundcraft_model::{ChannelFormat, Clip, SourceId, TrackKind};
+
+    #[test]
+    fn clip_effects_input_cut_controls_remain_on_when_eq_is_bypassed() {
+        use egui::accesskit::Toggled;
+        use soundcraft_mix::{ClipInputCut, clip_effects_status};
+
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        let session = app.engine.session_mut();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let clip = session.new_clip_id();
+        session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(clip, "Test clip", SourceId(9), 0, 0, 100));
+        app.run("clip.effects_set", json!({"clip": clip, "params": {"eq.mid_gain": 6.0, "filter.low_cut_hz": 400.0, "filter.high_cut_hz": 6000.0}}))
+            .unwrap();
+        let mut harness = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(900.0, 600.0)).build_ui_state(
+            move |ui, app: &mut SoundApp| {
+                clip_input_cut(app, ui, clip, ClipInputCut::Low);
+                clip_input_cut(app, ui, clip, ClipInputCut::High);
+                clip_eq_bypass(app, ui, clip);
+            },
+            app,
+        );
+        harness.run_steps(3);
+        for label in ["Low Cut", "High Cut", "Bypass EQ"] {
+            harness.get_by_label(label).click();
+            harness.run_steps(2);
+        }
+        for label in ["Low Cut", "High Cut", "Bypass EQ"] {
+            assert_eq!(harness.get_by_label(label).accesskit_node().toggled(), Some(Toggled::True));
+        }
+        let session = harness.state().engine.session();
+        assert_eq!(ClipInputCut::Low.settings(session, clip), (true, 400.0));
+        assert_eq!(ClipInputCut::High.settings(session, clip), (true, 6000.0));
+        assert!(clip_effects_status(session, clip).eq_bypassed);
+    }
 
     #[test]
     fn clip_effects_polarity_checkbox_follows_the_selected_clip() {

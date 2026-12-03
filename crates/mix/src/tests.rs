@@ -2638,6 +2638,78 @@ fn render_clips_full_span(s: &Session, track: TrackId, range: Range) -> Vec<Vec<
 }
 
 #[test]
+fn clip_input_cuts_shape_the_signal_when_eq_is_bypassed_and_leave_neighbor_audio_alone() {
+    use crate::{CLIP_EQ_BYPASS, ClipInputCut, clip_effects_status};
+
+    let mut session = Session::default();
+    session.edit.click = false;
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    let target = session.new_clip_id();
+    let neighbor = session.new_clip_id();
+    let source = SourceId(900);
+    let frequencies = [125.0f64, 1500.0, 12_000.0];
+    let signal: Vec<f32> = (0..24_000)
+        .map(|frame| frequencies.iter().map(|&hz| (std::f64::consts::TAU * frame as f64 * hz / 48_000.0).sin() * 0.12).sum::<f64>() as f32)
+        .collect();
+    session.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![signal] })));
+    let lane = session.track_mut(track).unwrap();
+    lane.mixer.pan = vec![-1.0];
+    lane.playlist_mut()
+        .unwrap()
+        .clips
+        .extend([Clip::audio(target, "Input cuts", source, 0, 0, 24_000), Clip::audio(neighbor, "Adjacent clip", source, 0, 32_000, 24_000)]);
+    let range = Range::new(0, 56_000);
+    let rendered = |session: &Session| render_range(session, range, 251);
+    let set = |session: &mut Session, param: &str, value| session.edit.values.insert(format!("clip_fx.{}.{param}", target.0), value);
+    let magnitude = |out: &[f32], hz: f64| {
+        let (mut x, mut y) = (0.0_f64, 0.0_f64);
+        // An integer-period window for all three tones, well after the filters settle.
+        for (offset, &sample) in out[9600..19_200].iter().enumerate() {
+            let (sine, cosine) = (std::f64::consts::TAU * offset as f64 * hz / 48_000.0).sin_cos();
+            x += f64::from(sample) * cosine;
+            y += f64::from(sample) * sine;
+        }
+        x.hypot(y)
+    };
+    let dry = rendered(&session);
+    let relative = |out: &[f32], index: usize| magnitude(out, frequencies[index]) / magnitude(&dry[0], frequencies[index]);
+    for (key, value) in [("eq.mid_freq", 1500.0), ("eq.mid_gain", 12.0), (CLIP_EQ_BYPASS, 1.0)] {
+        set(&mut session, key, value);
+    }
+    let low = ClipInputCut::Low;
+    let high = ClipInputCut::High;
+    set(&mut session, low.frequency_key(), 400.0);
+    set(&mut session, high.frequency_key(), 6000.0);
+    set(&mut session, low.enabled_key(), 1.0);
+    let low_cut = rendered(&session);
+    assert!(relative(&low_cut[0], 0) < 0.12);
+    assert!(relative(&low_cut[0], 2) > 0.99);
+
+    set(&mut session, low.enabled_key(), 0.0);
+    set(&mut session, high.enabled_key(), 1.0);
+    let high_cut = rendered(&session);
+    assert!(relative(&high_cut[0], 0) > 0.99);
+    assert!(relative(&high_cut[0], 2) < 0.22);
+
+    set(&mut session, low.enabled_key(), 1.0);
+    let both = rendered(&session);
+    let offline = render_clips(&session, track, range);
+    for output in [&both[0], &offline[0]] {
+        assert!(relative(output, 0) < 0.12);
+        assert!(relative(output, 1) > 0.97 && relative(output, 1) < 1.01);
+        assert!(relative(output, 2) < 0.22);
+        assert_eq!(&output[32_000..], &dry[0][32_000..]);
+    }
+    assert!(clip_effects_status(&session, target).eq_bypassed);
+    assert!(clip_effects_status(&session, target).input_cuts);
+    assert!(!clip_effects_status(&session, neighbor).input_cuts);
+    set(&mut session, CLIP_EQ_BYPASS, 0.0);
+    let eq_restored = rendered(&session);
+    assert!(relative(&eq_restored[0], 1) > 3.0);
+    assert_eq!(&eq_restored[0][32_000..], &dry[0][32_000..]);
+}
+
+#[test]
 fn clip_input_polarity_nulls_a_matching_clip_and_preserves_its_shared_source() {
     use crate::{CLIP_FX_INPUT_INVERT, CLIP_FX_INPUT_TRIM, clip_effects_status};
 

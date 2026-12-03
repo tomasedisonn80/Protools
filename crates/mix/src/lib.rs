@@ -62,6 +62,7 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 mod automation;
+mod clip_filters;
 mod clips;
 mod console;
 mod instances;
@@ -77,6 +78,7 @@ mod strip;
 mod threads;
 
 use automation::{copy_with_gain, pan_at, pan_segment, send_level, transport_at, volume_level};
+pub use clip_filters::{CLIP_CUT_MAX_HZ, CLIP_CUT_MIN_HZ, CLIP_EQ_BYPASS, ClipInputCut};
 pub use clips::{
     CLIP_DYNAMICS_MODE, CLIP_FX_INPUT_INVERT, CLIP_FX_INPUT_TRIM, ClipDynamics, ClipEffectsStatus, clip_effects_status, render_clip_scrub_span,
     render_scrub_span,
@@ -395,6 +397,7 @@ impl MixEngine {
             strip.ignore_reported_delay = false;
             strip.manual_delay = 0;
             if strip.buf.len() != ch || strip.buf.first().map_or(0, Vec::len) != mb {
+                strip.clip_fx.clear();
                 strip.buf = vec![vec![0.0; mb]; ch];
                 strip.console_tone.clear();
             }

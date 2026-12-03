@@ -1,3 +1,4 @@
+use super::clip_filters::{CLIP_EQ_BYPASS, ClipInputCut, CutState};
 use super::{Bound, Clip, ClipContent, Plugin, Range, Samples, Session, TrackId, db_to_gain, itu_stereo_fold};
 use soundcraft_model::ClipId;
 
@@ -69,6 +70,8 @@ fn clip_dynamics_mode<'a>(mut params: impl Iterator<Item = (&'a str, f32)>) -> O
 pub struct ClipEffectsStatus {
     pub input_inverted: bool,
     pub input_trim: bool,
+    pub input_cuts: bool,
+    pub eq_bypassed: bool,
     pub eq: bool,
     pub dynamics: bool,
     pub gain: bool,
@@ -85,6 +88,8 @@ pub fn clip_effects_status(s: &Session, clip: ClipId) -> ClipEffectsStatus {
         for (key, value) in params {
             status.input_inverted |= key == CLIP_FX_INPUT_INVERT && value == 1.0;
             status.input_trim |= key == CLIP_FX_INPUT_TRIM;
+            status.input_cuts |= value == 1.0 && (key == ClipInputCut::Low.enabled_key() || key == ClipInputCut::High.enabled_key());
+            status.eq_bypassed |= key == CLIP_EQ_BYPASS && value == 1.0;
             status.eq |= key.starts_with(EQ_PREFIX);
             status.dynamics |= key.starts_with(prefix);
             status.gain |= key == "gain";
@@ -93,9 +98,12 @@ pub fn clip_effects_status(s: &Session, clip: ClipId) -> ClipEffectsStatus {
     status
 }
 
-/// Input trim, EQ, dynamics and output gain configured by the clip's stored effects settings.
+/// Input trim, input cuts, EQ, dynamics and output gain from the clip's stored settings.
 pub(crate) struct ClipFx {
     eq: Option<Box<dyn Plugin>>,
+    low_cut: CutState,
+    high_cut: CutState,
+    eq_bypassed: bool,
     dynamics: Option<(ClipDynamics, Box<dyn Plugin>)>,
     input_trim_db: f32,
     input_inverted: bool,
@@ -116,7 +124,7 @@ fn clip_fx_bypassed(s: &Session, clip: u64) -> bool {
     Key::new(format_args!("clip_fx.bypass.{clip}")).is_none_or(|k| s.edit.flag(k.as_str()))
 }
 
-fn configured_clip_fx_params(s: &Session, clip: u64) -> Option<impl Iterator<Item = (&str, f32)> + Clone> {
+pub(crate) fn configured_clip_fx_params(s: &Session, clip: u64) -> Option<impl Iterator<Item = (&str, f32)> + Clone> {
     let pre = Key::new(format_args!("clip_fx.{clip}."))?;
     let mut params = s
         .edit
@@ -160,14 +168,31 @@ impl std::fmt::Write for Key {
 
 impl ClipFx {
     pub(crate) fn new(sr: f32, ch: usize) -> ClipFx {
-        ClipFx { eq: None, dynamics: None, input_trim_db: 0.0, input_inverted: false, gain_db: 0.0, sr, ch }
+        ClipFx {
+            eq: None,
+            low_cut: CutState::default(),
+            high_cut: CutState::default(),
+            eq_bypassed: false,
+            dynamics: None,
+            input_trim_db: 0.0,
+            input_inverted: false,
+            gain_db: 0.0,
+            sr,
+            ch,
+        }
     }
     /// Clear filter, detector and lookahead history (transport stop / locate).
     pub(crate) fn reset(&mut self) {
+        self.reset_cuts();
         for plugin in self.eq.iter_mut().chain(self.dynamics.iter_mut().map(|(_, plugin)| plugin)) {
             plugin.reset();
         }
     }
+    pub(crate) fn reset_cuts(&mut self) {
+        self.low_cut.reset();
+        self.high_cut.reset();
+    }
+
     fn make(&self, id: &str) -> Option<Box<dyn Plugin>> {
         soundcraft_dsp::create(id).map(|mut p| {
             p.prepare(self.sr, 16_384, self.ch.max(1));
@@ -179,6 +204,7 @@ impl ClipFx {
         self.input_trim_db = 0.0;
         self.input_inverted = false;
         self.gain_db = 0.0;
+        self.configure_input_filters(params.clone());
         let has_eq = params.clone().any(|(k, _)| k.starts_with(EQ_PREFIX));
         let mode = clip_dynamics_mode(params.clone());
         let selected = mode.unwrap_or_default();
@@ -214,13 +240,40 @@ impl ClipFx {
             }
         }
     }
+    fn configure_input_filters<'a>(&mut self, params: impl Iterator<Item = (&'a str, f32)>) {
+        let low = ClipInputCut::Low;
+        let high = ClipInputCut::High;
+        let mut low_settings = (false, low.default_hz());
+        let mut high_settings = (false, high.default_hz());
+        let mut eq_bypassed = false;
+        for (key, value) in params {
+            if key.starts_with("filter.") {
+                low.read_param(&mut low_settings, key, value);
+                high.read_param(&mut high_settings, key, value);
+            }
+            eq_bypassed |= key == CLIP_EQ_BYPASS && value == 1.0;
+        }
+        self.low_cut.configure(low, low_settings, self.ch, self.sr);
+        self.high_cut.configure(high, high_settings, self.ch, self.sr);
+        if self.eq_bypassed != eq_bypassed {
+            self.eq_bypassed = eq_bypassed;
+            if let Some(eq) = &mut self.eq {
+                eq.reset();
+            }
+        }
+    }
+
     /// Whether a configured module needs time to settle.
     pub(crate) fn has_smoothed_modules(&self) -> bool {
-        self.eq.is_some() || self.dynamics.is_some()
+        (!self.eq_bypassed && self.eq.is_some()) || self.dynamics.is_some()
     }
     pub(crate) fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
         apply_clip_fx_gain(io, frames, self.input_trim_db, self.input_inverted);
-        if let Some(eq) = &mut self.eq {
+        self.low_cut.process(io, frames);
+        self.high_cut.process(io, frames);
+        if let Some(eq) = &mut self.eq
+            && !self.eq_bypassed
+        {
             eq.process(io, frames);
         }
         if let Some((_, dynamics)) = &mut self.dynamics {
@@ -374,7 +427,7 @@ mod tests {
         s.edit.values.insert("clip_fx.12.eq.low_shelf_gain".into(), 6.0);
         s.edit.values.insert("clip_fx.12.comp.threshold".into(), -20.0);
         s.edit.values.insert("clip_fx.120.gain".into(), 8.0);
-        let expected = ClipEffectsStatus { input_inverted: false, input_trim: false, eq: true, dynamics: true, gain: false, bypassed: false };
+        let expected = ClipEffectsStatus { eq: true, dynamics: true, ..Default::default() };
         assert_eq!(clip_effects_status(&s, id), expected);
         assert_eq!(clip_fx_params(&s, id.0).map(Iterator::count), Some(2));
 

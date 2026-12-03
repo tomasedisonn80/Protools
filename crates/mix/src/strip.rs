@@ -372,7 +372,12 @@ fn render_audio_clips(s: &Session, t: &Track, strip: &mut Strip, blk: Block) {
             continue;
         }
         match clip_fx_params(s, clip.id.0) {
-            None => render_clip(s, clip, pos, frames, &mut strip.buf, &mut strip.scratch),
+            None => {
+                if let Some(fx) = strip.clip_fx.get_mut(&clip.id.0) {
+                    fx.reset_cuts();
+                }
+                render_clip(s, clip, pos, frames, &mut strip.buf, &mut strip.scratch);
+            }
             Some(params) => {
                 let nch = strip.buf.len();
                 if strip.clipbuf.len() != nch || strip.clipbuf.first().map_or(0, Vec::len) < frames {
