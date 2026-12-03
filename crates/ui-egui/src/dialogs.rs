@@ -54,7 +54,14 @@ fn key_change_dialog(s: &Session, at: Samples) -> Dialog {
         .and_then(|(_, key)| key.split_once(' '))
         .filter(|(tonic, _)| KEY_TONICS.contains(tonic))
         .unwrap_or(("C", "major"));
-    Dialog::KeyChange { at, tonic: tonic.into(), minor: mode == "minor", constrain: false }
+    Dialog::KeyChange { at, tonic: tonic.into(), minor: mode == "minor", pitch_edit: KeyPitchEdit::None }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyPitchEdit {
+    None,
+    Transpose,
+    Constrain,
 }
 
 #[derive(Debug, Clone)]
@@ -74,7 +81,7 @@ pub enum Dialog {
     TempoStretch { ticks: Vec<i64>, seconds: f64 },
     MeterChange { at: Samples, numerator: u32, denominator: u32, exact: bool, click_unit: Option<BeatUnit> },
     RenumberBars { at: Samples, bar: i64 },
-    KeyChange { at: Samples, tonic: String, minor: bool, constrain: bool },
+    KeyChange { at: Samples, tonic: String, minor: bool, pitch_edit: KeyPitchEdit },
     Spot(crate::spot::Spot),
     Fades { shape: String },
     StripSilence { threshold: f64, min_ms: f64, pre_ms: f64, post_ms: f64 },
@@ -807,7 +814,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some(("event.renumber_bars".into(), json!({"at": at, "bar": bar})));
                     }
                 }
-                Dialog::KeyChange { at, tonic, minor, constrain } => {
+                Dialog::KeyChange { at, tonic, minor, pitch_edit } => {
                     let text = crate::localization::text;
                     ui.horizontal(|ui| {
                         egui::ComboBox::from_label(text("Tonic")).selected_text(tonic.as_str()).show_ui(ui, |ui| {
@@ -818,10 +825,16 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         ui.radio_value(minor, false, text("Major"));
                         ui.radio_value(minor, true, text("Minor"));
                     });
-                    ui.checkbox(constrain, text("Constrain existing notes to this key"));
+                    ui.radio_value(pitch_edit, KeyPitchEdit::None, text("Leave existing notes unchanged"));
+                    ui.radio_value(pitch_edit, KeyPitchEdit::Transpose, text("Transpose existing notes by scale degree"));
+                    ui.radio_value(pitch_edit, KeyPitchEdit::Constrain, text("Constrain existing notes to this key"));
                     if buttons(ui, "OK", enter) {
                         let mode = if *minor { "minor" } else { "major" };
-                        action = Some(("event.add_key_change".into(), json!({"at": at, "key": format!("{tonic} {mode}"), "constrain": constrain})));
+                        action = Some(("event.add_key_change".into(), json!({
+                            "at": at, "key": format!("{tonic} {mode}"),
+                            "constrain": *pitch_edit == KeyPitchEdit::Constrain,
+                            "transpose": *pitch_edit == KeyPitchEdit::Transpose,
+                        })));
                     }
                 }
                 Dialog::Spot(d) => {
