@@ -238,7 +238,7 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
                 };
                 timebase_ruler(&painter, &s, &RulerRow { tl, row, view, bottom: i + 1 == rulers.len() }, TimeFormat::Timecode, alt);
                 if s.edit.tool == Tool::Zoom {
-                    timebase_input(app, ui, &painter, &s, tl, row, id);
+                    timebase_input(app, ui, &painter, &s, RulerRow { tl, row, view, bottom: i + 1 == rulers.len() }, id, TimeFormat::Timecode);
                 }
             }
             "markers" | "markers2" | "markers3" | "markers4" | "markers5" | "chords" => {

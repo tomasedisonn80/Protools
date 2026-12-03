@@ -156,6 +156,52 @@ fn scale_factor(view: BpmViewport, row: Rect, drag: Drag, point: Pos2) -> Option
     Some(((bpm + delta) / bpm).clamp(MIN_BPM / min, MAX_BPM / max))
 }
 
+fn editor_label(ui: &mut Ui, label: Rect, editor: &mut Editor, viewport: BpmViewport, pencil: bool) -> bool {
+    let mut apply_draft = false;
+    let label = label.shrink2(vec2(3.0, 0.0));
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(label));
+    ui.label(text("Tempo Editor"));
+    ui.horizontal(|ui| {
+        for (glyph, name, next) in [
+            ("+", "Zoom BPM In", Some(viewport.zoom(1.5, 0.5))),
+            ("−", "Zoom BPM Out", Some(viewport.zoom(1.0 / 1.5, 0.5))),
+            ("↑", "Scroll BPM Up", Some(viewport.pan(0.3))),
+            ("↓", "Scroll BPM Down", Some(viewport.pan(-0.3))),
+            ("Fit", "Fit BPM Range", None),
+        ] {
+            let response = ui.small_button(text(glyph)).on_hover_text(text(name));
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text(name)));
+            if response.clicked() {
+                editor.viewport = next;
+            }
+        }
+    });
+    if pencil || editor.draft.pending() {
+        const INTERVALS: &[(&str, i64)] =
+            &[("1/4", TICKS_PER_QUARTER), ("1/8", TICKS_PER_QUARTER / 2), ("1/16", TICKS_PER_QUARTER / 4), ("1/32", TICKS_PER_QUARTER / 8)];
+        ui.horizontal(|ui| {
+            let interval = INTERVALS.iter().find(|(_, ticks)| *ticks == editor.interval_ticks).map_or("1/8", |(name, _)| *name);
+            let menu = ui.menu_button(interval, |ui| {
+                for &(name, ticks) in INTERVALS {
+                    if ui.selectable_value(&mut editor.interval_ticks, ticks, name).clicked() {
+                        ui.close();
+                    }
+                }
+            });
+            menu.response
+                .accessible_name(crate::localized_format!("{value} tempo point interval", value = interval))
+                .on_hover_text(text("Tempo point interval"));
+            if editor.draft.pending() {
+                apply_draft = ui.small_button(text("Apply")).clicked();
+                if ui.small_button(text("Cancel")).clicked() {
+                    editor.draft = Draft::default();
+                }
+            }
+        });
+    }
+    apply_draft
+}
+
 pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &Session, tl: Rect, row: Rect, label: Rect) {
     let t = Tokens::current();
     let evs = s.tempo.tempos();
@@ -169,50 +215,7 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: 
     if editor.interval_ticks == 0 {
         editor.interval_ticks = TICKS_PER_QUARTER / 2;
     }
-    let mut apply_draft = false;
-    let label = label.shrink2(vec2(3.0, 0.0));
-    {
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(label));
-        ui.label(text("Tempo Editor"));
-        ui.horizontal(|ui| {
-            for (glyph, name, next) in [
-                ("+", "Zoom BPM In", Some(viewport.zoom(1.5, 0.5))),
-                ("−", "Zoom BPM Out", Some(viewport.zoom(1.0 / 1.5, 0.5))),
-                ("↑", "Scroll BPM Up", Some(viewport.pan(0.3))),
-                ("↓", "Scroll BPM Down", Some(viewport.pan(-0.3))),
-                ("Fit", "Fit BPM Range", None),
-            ] {
-                let response = ui.small_button(text(glyph)).on_hover_text(text(name));
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text(name)));
-                if response.clicked() {
-                    editor.viewport = next;
-                }
-            }
-        });
-        if pencil || editor.draft.pending() {
-            const INTERVALS: &[(&str, i64)] =
-                &[("1/4", TICKS_PER_QUARTER), ("1/8", TICKS_PER_QUARTER / 2), ("1/16", TICKS_PER_QUARTER / 4), ("1/32", TICKS_PER_QUARTER / 8)];
-            ui.horizontal(|ui| {
-                let interval = INTERVALS.iter().find(|(_, ticks)| *ticks == editor.interval_ticks).map_or("1/8", |(name, _)| *name);
-                let menu = ui.menu_button(interval, |ui| {
-                    for &(name, ticks) in INTERVALS {
-                        if ui.selectable_value(&mut editor.interval_ticks, ticks, name).clicked() {
-                            ui.close();
-                        }
-                    }
-                });
-                menu.response
-                    .accessible_name(crate::localized_format!("{value} tempo point interval", value = interval))
-                    .on_hover_text(text("Tempo point interval"));
-                if editor.draft.pending() {
-                    apply_draft = ui.small_button(text("Apply")).clicked();
-                    if ui.small_button(text("Cancel")).clicked() {
-                        editor.draft = Draft::default();
-                    }
-                }
-            });
-        }
-    }
+    let apply_draft = editor_label(ui, label, editor, viewport, pencil);
     viewport = editor.viewport.unwrap_or_else(|| BpmViewport::fit(&s.tempo));
 
     let id = ui.scope_id().with("tempo_editor");

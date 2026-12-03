@@ -303,7 +303,7 @@ fn zoom_toggle_distinguishes_notes_view_and_restores_the_midi_clip_thumbnail() {
     let mut s = Session::default();
     let track = s.add_track(TrackKind::Midi, soundcraft_model::ChannelFormat::Mono, Some("Phrase"));
     let mut sequence = soundcraft_midi::Sequence::default();
-    sequence.notes.push(soundcraft_midi::Note { channel: 0, pitch: 60, velocity: 88, start: 480, length: 960 });
+    sequence.notes.push(soundcraft_midi::Note { channel: 0, pitch: 60, velocity: 88, release_velocity: 0, start: 480, length: 960 });
     let clip = Clip::midi(s.new_clip_id(), "Phrase", 0, 48_000, sequence);
     ops::place_clip(&mut s, track, clip);
     let mut engine = soundcraft_engine::Engine::new(s);

@@ -915,57 +915,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::DuplicateTracks(tracks) => {
                     action = tracks.show(ui, enter).map(|params| ("track.duplicate".into(), params));
                 }
-                Dialog::NewSession { name, sample_rate, bit_depth, recording_format, split_mono, demo, location, template_path, template_category } => {
-                    ui.horizontal(|ui| {
-                        ui.label(crate::localization::text("Name"));
-                        crate::widgets::named_text_field(ui.text_edit_singleline(name), crate::localization::text("Name"));
-                    });
-                    if !cfg!(target_arch = "wasm32") {
-                        session_templates::choose(app, ui, template_path, template_category);
-                    }
-                    let saved_template = !template_path.trim().is_empty();
-                    ui.add_enabled_ui(!saved_template && !*demo, |ui| {
-                        let rate = if *demo { soundcraft_time::SampleRate::HZ_48000.hz() } else { *sample_rate };
-                        let selected = if saved_template { crate::localization::text("From template").into() } else { format!("{rate} Hz") };
-                        egui::ComboBox::from_label(crate::localization::text("Sample Rate")).selected_text(selected).show_ui(ui, |ui| {
-                            for r in soundcraft_time::SampleRate::COMMON {
-                                ui.selectable_value(sample_rate, r, format!("{r} Hz"));
-                            }
-                        });
-                    });
-                    ui.add_enabled_ui(!saved_template, |ui| {
-                        let selected = if saved_template { "From template" } else { session_depth_label(*bit_depth) };
-                        egui::ComboBox::from_label(crate::localization::text("Bit Depth")).selected_text(crate::localization::text(selected)).show_ui(ui, |ui| {
-                            for depth in [BitDepthSetting::Int16, BitDepthSetting::Int24, BitDepthSetting::Float32] {
-                                ui.selectable_value(bit_depth, depth, crate::localization::text(session_depth_label(depth)));
-                            }
-                        });
-                    });
-                    if !cfg!(target_arch = "wasm32") {
-                        recording_format_choice(ui, recording_format, saved_template);
-                        ui.add_enabled_ui(!saved_template, |ui| {
-                            crate::widgets::checkbox(ui, split_mono, crate::localization::text("Record multichannel takes as separate mono files"));
-                        });
-                        new_session_location(app, ui, location);
-                    }
-                    if saved_template {
-                        *demo = false;
-                    }
-                    ui.add_enabled_ui(!saved_template, |ui| crate::widgets::checkbox(ui, demo, crate::localization::text("Start from the demo session")));
-                    if buttons(ui, "Create", enter) {
-                        let depth = session_depth_arg(*bit_depth);
-                        let mut params = json!({"name": name, "sample_rate": sample_rate, "bit_depth": depth, "template": if *demo { "demo" } else { "blank" }});
-                        if saved_template {
-                            params["template_path"] = json!(template_path.trim());
-                        } else {
-                            params["recording_format"] = json!(recording_format.label());
-                            params["split_mono"] = json!(split_mono);
-                        }
-                        if !location.trim().is_empty() {
-                            params["location"] = json!(location.trim());
-                        }
-                        action = Some(("session.new".into(), params));
-                    }
+                dialog @ Dialog::NewSession { .. } => {
+                    action = new_session_form(app, ui, dialog, enter);
                 }
                 Dialog::SessionCredits(draft) => {
                     if let Some(params) = draft.form(ui) {
@@ -987,75 +938,11 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         }
                     });
                 }
-                Dialog::SaveSessionCopy { path, include_picture, convert_audio, audio_format, bit_depth, dither } => {
-                    if !cfg!(target_arch = "wasm32") {
-                        crate::widgets::checkbox(ui, include_picture, crate::localization::text("Include linked picture files"));
-                        crate::widgets::checkbox(ui, convert_audio, crate::localization::text("Convert audio files"));
-                        ui.add_enabled_ui(*convert_audio, |ui| {
-                            egui::ComboBox::from_label(crate::localization::text("Audio format"))
-                                .selected_text(audio_format.container().name())
-                                .show_ui(ui, |ui| {
-                                    for format in [EncodeFormat::Wav, EncodeFormat::Aiff] {
-                                        ui.selectable_value(audio_format, format, format.container().name());
-                                    }
-                                });
-                            egui::ComboBox::from_label(crate::localization::text("Bit Depth"))
-                                .selected_text(crate::localization::text(session_depth_label(*bit_depth)))
-                                .show_ui(ui, |ui| {
-                                    for depth in [BitDepthSetting::Int16, BitDepthSetting::Int24, BitDepthSetting::Float32] {
-                                        ui.selectable_value(bit_depth, depth, crate::localization::text(session_depth_label(depth)));
-                                    }
-                                });
-                            let integer = *bit_depth != BitDepthSetting::Float32;
-                            let mut apply_dither = integer && *dither;
-                            ui.add_enabled_ui(integer, |ui| {
-                                if crate::widgets::checkbox(ui, &mut apply_dither, crate::localization::text("Dither integer audio")).changed() {
-                                    *dither = apply_dither;
-                                }
-                            });
-                        });
-                    }
-                    action = path_prompt_form(app, ui, "session.save_copy", path, "path", enter).map(|(cmd, mut params)| {
-                        params["include_picture"] = json!(include_picture);
-                        if *convert_audio {
-                            params["format"] = json!(audio_format.extension());
-                            params["bit_depth"] = json!(session_depth_arg(*bit_depth));
-                            params["dither"] = json!(*bit_depth != BitDepthSetting::Float32 && *dither);
-                        }
-                        (cmd, params)
-                    });
+                dialog @ Dialog::SaveSessionCopy { .. } => {
+                    action = save_session_copy_form(app, ui, dialog, enter);
                 }
-                Dialog::Bounce { path, format, bit_depth, normalize, dither } => {
-                    bounce_file_row(app, ui, path, format);
-                    ui.horizontal(|ui| {
-                        egui::ComboBox::from_label(crate::localization::text("Format")).selected_text(format.container().name()).show_ui(ui, |ui| {
-                            for &f in EncodeFormat::ALL {
-                                ui.selectable_value(format, f, f.container().name());
-                            }
-                        });
-                        egui::ComboBox::from_label(crate::localization::text("Bit Depth")).selected_text(format!("{bit_depth}-bit")).show_ui(ui, |ui| {
-                            for b in ["16", "24", "32f"] {
-                                ui.selectable_value(bit_depth, b.to_string(), crate::localized_format!("{b}-bit", b = b));
-                            }
-                        });
-                    });
-                    crate::widgets::checkbox(ui, normalize, crate::localization::text("Normalize to -0.1 dBFS"));
-                    // 32-bit float keeps every sample as it is: there is nothing to dither.
-                    ui.add_enabled_ui(bit_depth.as_str() != "32f", |ui| {
-                        crate::widgets::checkbox(ui, dither, crate::localization::text("Dither (TPDF)"))
-                            .on_hover_text(crate::localization::text("Adds ±1 LSB triangular dither when writing 16- or 24-bit files. Leave it off when the master chain already dithers."));
-                    });
-                    ui.label(
-                        egui::RichText::new(crate::localization::text("Bounces the edit selection, or the whole session when nothing is selected."))
-                            .small()
-                            .color(Tokens::current().text_dim),
-                    );
-                    if buttons(ui, "Bounce", enter) {
-                        let p = bounce_path(path, *format);
-                        bounce_params = Some(
-                            json!({"path": p.to_string_lossy(), "format": format.extension(), "bit_depth": bit_depth, "normalize": normalize, "dither": *dither && bit_depth.as_str() != "32f"}),
-                        );
-                    }
+                dialog @ Dialog::Bounce { .. } => {
+                    bounce_params = bounce_form(app, ui, dialog, enter);
                 }
                 Dialog::RenameTrack { id, name } => {
                     name_field(ui, name);
@@ -1544,6 +1431,138 @@ fn session_depth_arg(depth: BitDepthSetting) -> &'static str {
         BitDepthSetting::Int24 => "24",
         BitDepthSetting::Float32 => "32f",
     }
+}
+
+fn new_session_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<(String, Value)> {
+    let Dialog::NewSession { name, sample_rate, bit_depth, recording_format, split_mono, demo, location, template_path, template_category } = dialog
+    else {
+        return None;
+    };
+    ui.horizontal(|ui| {
+        ui.label(crate::localization::text("Name"));
+        crate::widgets::named_text_field(ui.text_edit_singleline(name), crate::localization::text("Name"));
+    });
+    if !cfg!(target_arch = "wasm32") {
+        session_templates::choose(app, ui, template_path, template_category);
+    }
+    let saved_template = !template_path.trim().is_empty();
+    ui.add_enabled_ui(!saved_template && !*demo, |ui| {
+        let rate = if *demo { soundcraft_time::SampleRate::HZ_48000.hz() } else { *sample_rate };
+        let selected = if saved_template { crate::localization::text("From template").into() } else { format!("{rate} Hz") };
+        egui::ComboBox::from_label(crate::localization::text("Sample Rate")).selected_text(selected).show_ui(ui, |ui| {
+            for r in soundcraft_time::SampleRate::COMMON {
+                ui.selectable_value(sample_rate, r, format!("{r} Hz"));
+            }
+        });
+    });
+    ui.add_enabled_ui(!saved_template, |ui| {
+        let selected = if saved_template { "From template" } else { session_depth_label(*bit_depth) };
+        egui::ComboBox::from_label(crate::localization::text("Bit Depth")).selected_text(crate::localization::text(selected)).show_ui(ui, |ui| {
+            for depth in [BitDepthSetting::Int16, BitDepthSetting::Int24, BitDepthSetting::Float32] {
+                ui.selectable_value(bit_depth, depth, crate::localization::text(session_depth_label(depth)));
+            }
+        });
+    });
+    if !cfg!(target_arch = "wasm32") {
+        recording_format_choice(ui, recording_format, saved_template);
+        ui.add_enabled_ui(!saved_template, |ui| {
+            crate::widgets::checkbox(ui, split_mono, crate::localization::text("Record multichannel takes as separate mono files"));
+        });
+        new_session_location(app, ui, location);
+    }
+    if saved_template {
+        *demo = false;
+    }
+    ui.add_enabled_ui(!saved_template, |ui| crate::widgets::checkbox(ui, demo, crate::localization::text("Start from the demo session")));
+    if buttons(ui, "Create", enter) {
+        let depth = session_depth_arg(*bit_depth);
+        let mut params = json!({"name": name, "sample_rate": sample_rate, "bit_depth": depth, "template": if *demo { "demo" } else { "blank" }});
+        if saved_template {
+            params["template_path"] = json!(template_path.trim());
+        } else {
+            params["recording_format"] = json!(recording_format.label());
+            params["split_mono"] = json!(split_mono);
+        }
+        if !location.trim().is_empty() {
+            params["location"] = json!(location.trim());
+        }
+        return Some(("session.new".into(), params));
+    }
+    None
+}
+
+fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<(String, Value)> {
+    let Dialog::SaveSessionCopy { path, include_picture, convert_audio, audio_format, bit_depth, dither } = dialog else { return None };
+    if !cfg!(target_arch = "wasm32") {
+        crate::widgets::checkbox(ui, include_picture, crate::localization::text("Include linked picture files"));
+        crate::widgets::checkbox(ui, convert_audio, crate::localization::text("Convert audio files"));
+        ui.add_enabled_ui(*convert_audio, |ui| {
+            egui::ComboBox::from_label(crate::localization::text("Audio format")).selected_text(audio_format.container().name()).show_ui(ui, |ui| {
+                for format in [EncodeFormat::Wav, EncodeFormat::Aiff] {
+                    ui.selectable_value(audio_format, format, format.container().name());
+                }
+            });
+            egui::ComboBox::from_label(crate::localization::text("Bit Depth"))
+                .selected_text(crate::localization::text(session_depth_label(*bit_depth)))
+                .show_ui(ui, |ui| {
+                    for depth in [BitDepthSetting::Int16, BitDepthSetting::Int24, BitDepthSetting::Float32] {
+                        ui.selectable_value(bit_depth, depth, crate::localization::text(session_depth_label(depth)));
+                    }
+                });
+            let integer = *bit_depth != BitDepthSetting::Float32;
+            let mut apply_dither = integer && *dither;
+            ui.add_enabled_ui(integer, |ui| {
+                if crate::widgets::checkbox(ui, &mut apply_dither, crate::localization::text("Dither integer audio")).changed() {
+                    *dither = apply_dither;
+                }
+            });
+        });
+    }
+    path_prompt_form(app, ui, "session.save_copy", path, "path", enter).map(|(cmd, mut params)| {
+        params["include_picture"] = json!(include_picture);
+        if *convert_audio {
+            params["format"] = json!(audio_format.extension());
+            params["bit_depth"] = json!(session_depth_arg(*bit_depth));
+            params["dither"] = json!(*bit_depth != BitDepthSetting::Float32 && *dither);
+        }
+        (cmd, params)
+    })
+}
+
+fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<Value> {
+    let Dialog::Bounce { path, format, bit_depth, normalize, dither } = dialog else { return None };
+    bounce_file_row(app, ui, path, format);
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_label(crate::localization::text("Format")).selected_text(format.container().name()).show_ui(ui, |ui| {
+            for &f in EncodeFormat::ALL {
+                ui.selectable_value(format, f, f.container().name());
+            }
+        });
+        egui::ComboBox::from_label(crate::localization::text("Bit Depth")).selected_text(format!("{bit_depth}-bit")).show_ui(ui, |ui| {
+            for b in ["16", "24", "32f"] {
+                ui.selectable_value(bit_depth, b.to_string(), crate::localized_format!("{b}-bit", b = b));
+            }
+        });
+    });
+    crate::widgets::checkbox(ui, normalize, crate::localization::text("Normalize to -0.1 dBFS"));
+    // 32-bit float keeps every sample as it is: there is nothing to dither.
+    ui.add_enabled_ui(bit_depth.as_str() != "32f", |ui| {
+        crate::widgets::checkbox(ui, dither, crate::localization::text("Dither (TPDF)")).on_hover_text(crate::localization::text(
+            "Adds ±1 LSB triangular dither when writing 16- or 24-bit files. Leave it off when the master chain already dithers.",
+        ));
+    });
+    ui.label(
+        egui::RichText::new(crate::localization::text("Bounces the edit selection, or the whole session when nothing is selected."))
+            .small()
+            .color(Tokens::current().text_dim),
+    );
+    if buttons(ui, "Bounce", enter) {
+        let p = bounce_path(path, *format);
+        return Some(
+            json!({"path": p.to_string_lossy(), "format": format.extension(), "bit_depth": bit_depth, "normalize": normalize, "dither": *dither && bit_depth.as_str() != "32f"}),
+        );
+    }
+    None
 }
 
 fn recording_format_choice(ui: &mut egui::Ui, recording_format: &mut RecordingFormat, saved_template: bool) {

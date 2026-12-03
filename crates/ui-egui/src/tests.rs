@@ -2155,7 +2155,7 @@ fn touch_mute_playback_fixture(points: &[(i64, f32)]) -> (soundcraft_model::Sess
 fn automation_mute_touch_hold_renders_the_held_samples_and_preserves_other_events() {
     use soundcraft_time::Range;
     let (s, track, duration) = touch_mute_playback_fixture(&[(0, 0.0), (250, 1.0), (400, 0.0), (1300, 1.0), (1500, 0.0)]);
-    let render = |s| soundcraft_mix::render_range(s, Range::new(0, duration as i64), 64);
+    let render = |s: &soundcraft_model::Session| soundcraft_mix::render_range(s, Range::new(0, duration as i64), 64);
     let original = render(&s);
     let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
     let start = 640;
@@ -2186,7 +2186,7 @@ fn automation_mute_overwrite_holds_the_start_state_across_old_transitions() {
     use soundcraft_time::Range;
     for (start, held) in [(150, false), (550, true)] {
         let (s, track, duration) = touch_mute_playback_fixture(&[(0, 0.0), (300, 1.0), (750, 0.0), (1500, 1.0), (1750, 0.0)]);
-        let render = |s| soundcraft_mix::render_range(s, Range::new(0, duration as i64), 64);
+        let render = |s: &soundcraft_model::Session| soundcraft_mix::render_range(s, Range::new(0, duration as i64), 64);
         let original = render(&s);
         let original_lane = s.track(track).unwrap().lane(&AutoParam::Mute).unwrap().clone();
         let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
