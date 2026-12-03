@@ -10,6 +10,7 @@ use soundcraft_playback::AudioConfig;
 use soundcraft_playback::devices::{AudioSystem, DeviceInfo};
 use std::sync::Arc;
 
+mod clip_eq;
 mod color_palette;
 mod disk_usage;
 mod transcript;
@@ -1320,6 +1321,8 @@ pub fn clip_effects(app: &mut SoundApp, ctx: &egui::Context) {
                 clip_input_cut(app, ui, cid, soundcraft_mix::ClipInputCut::Low);
                 clip_input_cut(app, ui, cid, soundcraft_mix::ClipInputCut::High);
             });
+            let status = soundcraft_mix::clip_effects_status(app.engine.session(), cid);
+            clip_eq::show(&mut app.engine, ui, cid, status.bypassed || status.eq_bypassed);
             ui.columns(2, |cols| {
                 let [eq, dynamics] = cols else { return };
                 eq.label(egui::RichText::new(crate::localization::text("EQ")).strong());
