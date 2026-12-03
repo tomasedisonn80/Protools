@@ -775,7 +775,7 @@ mod tests {
         bytes.extend_from_slice(b"iXML");
         bytes.extend_from_slice(&(xml.len() as u32).to_le_bytes());
         bytes.extend_from_slice(xml);
-        if xml.len() % 2 != 0 {
+        if !xml.len().is_multiple_of(2) {
             bytes.push(0);
         }
         let riff_length = (bytes.len() - 8) as u32;
