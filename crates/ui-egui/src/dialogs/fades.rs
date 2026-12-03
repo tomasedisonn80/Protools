@@ -239,6 +239,36 @@ mod tests {
     }
 
     #[test]
+    fn the_fades_shortcut_previews_and_applies_a_crossfade_abutting_the_splice() {
+        for range in [Range::new(440, 600), Range::new(600, 760)] {
+            let mut e = pair();
+            e.execute("edit.select", &json!({"start": range.start, "end": range.end})).unwrap();
+            let before = e.session_arc();
+            let app = crate::SoundApp::new(e, None, crate::Services::default());
+            let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_context_setup(crate::framework::install_headless).build_ui_state(
+                |ui, app| {
+                    let ctx = ui.ctx().clone();
+                    app.logic(&ctx);
+                    app.ui(ui);
+                },
+                app,
+            );
+            h.run_steps(4);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+            h.run_steps(3);
+            assert_eq!(h.state().dialogs.open_name(), Some("fades"));
+            assert!(h.query_by_label("Outgoing waveform").is_some());
+            assert!(h.query_by_label("Incoming waveform").is_some());
+            assert_eq!(h.state().engine.session(), before.as_ref());
+            h.get_by_role_and_label(Role::Button, "OK").click();
+            h.run_steps(2);
+            assert_eq!(h.state().dialogs.open_name(), None);
+            let clips = h.state().engine.session().tracks[0].clips();
+            assert_eq!(clips[0].range().intersect(&clips[1].range()), Some(range));
+        }
+    }
+
+    #[test]
     fn crossfade_dialog_switches_views_without_an_edit_and_cancel_keeps_the_selection() {
         let e = pair();
         let before = e.session().clone();

@@ -2147,6 +2147,45 @@ mod tests {
     }
 
     #[test]
+    fn a_selection_abutting_the_splice_crossfades_only_on_its_side() {
+        use soundcraft_model::{FadeShape, FileFormat};
+        use soundcraft_time::Range;
+
+        const SPLICE: Samples = 10_000;
+        for (pre, short_handle) in [(true, false), (false, false), (true, true), (false, true)] {
+            let a_offset = if !pre && short_handle { 49_800 } else { 0 };
+            let b_offset = if pre && short_handle { 200 } else { 4_000 };
+            let (mut e, track, ids) = trim_session(&[(0, SPLICE, a_offset), (SPLICE, SPLICE, b_offset)]);
+            let s = e.session_mut();
+            let source = craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![vec![0.75; 20_000]] };
+            let incoming = crate::io::add_source(s, "Incoming fixture", source, None, FileFormat::Wav);
+            s.find_clip_mut(ids[1]).unwrap().content = ClipContent::Audio { source: incoming, offset: b_offset };
+            let before = e.session_arc();
+            let request = if pre { Range::new(SPLICE - 1_000, SPLICE) } else { Range::new(SPLICE, SPLICE + 1_000) };
+            let size = if short_handle { 200 } else { 1_000 };
+            let overlap = if pre { Range::new(SPLICE - size, SPLICE) } else { Range::new(SPLICE, SPLICE + size) };
+            let (a, b) = ops::preview_crossfade(e.session(), track, request, FadeShape::Linear).unwrap();
+            assert_eq!(a.range().intersect(&b.range()), Some(overlap));
+            assert_eq!((a.fade_out.len, b.fade_in.len), (size, size));
+            assert_eq!((a.start, b.end(), a.source_offset()), (0, SPLICE * 2, a_offset));
+            assert_eq!(b.source_offset(), b_offset - if pre { size } else { 0 });
+            assert_eq!(e.session(), before.as_ref());
+
+            let undo = e.undo_history().len();
+            e.execute("edit.fades_create", &json!({"tracks": [track.0], "start": request.start, "end": request.end, "shape": "linear"})).unwrap();
+            assert_eq!(e.session().track(track).unwrap().clips(), &[a, b]);
+            let around = Range::new(overlap.start - 1, overlap.end + 1);
+            let rendered = soundcraft_mix::render_clips(e.session(), track, around);
+            assert_eq!(rendered[0][0], 0.25);
+            assert!((rendered[0][1 + (size / 2) as usize] - 0.5).abs() < 0.01);
+            assert_eq!(*rendered[0].last().unwrap(), 0.75);
+            assert_eq!(e.undo_history().len(), undo + 1);
+            assert!(e.undo());
+            assert_eq!(e.session(), before.as_ref());
+        }
+    }
+
+    #[test]
     fn trim_to_file_boundaries_keeps_an_existing_crossfade() {
         let (mut e, t, ids) = trim_session(&[(0, 10_000, 0), (10_000, 10_000, 10_000)]);
         e.execute("edit.fades_create", &json!({"tracks": [t], "start": 9_500, "end": 10_500})).unwrap();

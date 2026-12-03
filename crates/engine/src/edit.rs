@@ -1162,14 +1162,22 @@ pub(crate) fn nudged_source_offset(s: &Session, c: &Clip, by: Samples) -> Option
     (next != offset).then_some(next)
 }
 
+fn handle_on_timeline(samples: Samples, stretch: f64) -> Samples {
+    let stretch = if stretch.is_finite() && stretch > 0.0 { stretch } else { 1.0 };
+    (samples.max(0) as f64 * stretch).floor() as Samples
+}
+
 fn crossfade_tail_handle(s: &Session, c: &Clip) -> Samples {
-    material_len(s, c).map_or(0, |n| n.saturating_sub(c.source_offset()).saturating_sub(c.length))
+    material_len(s, c).map_or(0, |n| handle_on_timeline(n.saturating_sub(c.source_offset()), c.stretch).saturating_sub(c.length))
 }
 
 /// The first proposed audio crossfade on the selected track. The returned temporary clips use
 /// the same source handles and fade boundaries as Create Fades.
 pub fn preview_crossfade(s: &Session, track: TrackId, range: Range, shape: FadeShape) -> Option<(Clip, Clip)> {
-    let mut clips: Vec<_> = s.track(track)?.clips().iter().filter(|c| c.range().overlaps(&range)).collect();
+    if range.is_empty() {
+        return None;
+    }
+    let mut clips: Vec<_> = s.track(track)?.clips().iter().filter(|c| c.start <= range.end && c.end() >= range.start).collect();
     clips.sort_by_key(|c| (c.start, c.id.0));
     clips.windows(2).find_map(|pair| {
         let [a, b] = pair else { return None };
@@ -1179,24 +1187,38 @@ pub fn preview_crossfade(s: &Session, track: TrackId, range: Range, shape: FadeS
 
 fn proposed_crossfade(a: &Clip, b: &Clip, range: Range, a_handle: Samples, shape: FadeShape) -> Option<(Clip, Clip)> {
     let boundary = a.end();
-    if b.start != boundary || range.start >= boundary || range.end <= boundary {
+    if b.start != boundary || range.start > boundary || range.end < boundary {
         return None;
     }
     let before = boundary - range.start.max(a.start);
     let after = range.end.min(b.end()) - boundary;
-    // Extend each clip into the other's territory using its handles.
-    let ext_a = after.min(a_handle).max(0);
-    let ext_b = before.min(b.source_offset()).max(0);
+    let mut ext_a = after.min(a_handle).max(0);
+    let mut ext_b = before.min(handle_on_timeline(b.source_offset(), b.stretch));
+    let one_sided = before == 0 || after == 0;
+    if one_sided {
+        if !a.is_audio() || !b.is_audio() || locked(a) || locked(b) {
+            return None;
+        }
+        // If a range abuts more than one splice, leave room for an existing opposite fade.
+        ext_a = ext_a.min(b.length.saturating_sub(b.fade_out.len));
+        ext_b = ext_b.min(a.length.saturating_sub(a.fade_in.len));
+        if ext_a == 0 && ext_b == 0 {
+            return None;
+        }
+    }
+
     let (mut a, mut b) = (a.clone(), b.clone());
     a.length += ext_a;
-    a.fade_out = Fade { len: (ext_a + before).min(a.length), shape, curvature: 0.0 };
     b.trim_start_to(b.start - ext_b);
-    b.fade_in = Fade { len: (ext_b + after).min(b.length), shape, curvature: 0.0 };
+    // On one side, both curves occupy the same interval, bounded by the available handle.
+    let (out_len, in_len) = if one_sided { (ext_a + ext_b, ext_a + ext_b) } else { (ext_a + before, ext_b + after) };
+    a.fade_out = Fade { len: out_len.min(a.length), shape, curvature: 0.0 };
+    b.fade_in = Fade { len: in_len.min(b.length), shape, curvature: 0.0 };
     Some((a, b))
 }
 
-/// Create fades from a selection (the incumbent's Edit › Fades › Create semantics):
-/// a range across a clip boundary makes a crossfade; at a clip start a fade-in; at its end a fade-out.
+/// Create fades from a selection: a range touching a splice can crossfade adjacent clips.
+/// An isolated start or end receives its own edge fade.
 pub fn create_fades(s: &mut Session, track: TrackId, range: Range, shape: FadeShape) -> usize {
     if range.is_empty() {
         return 0;
@@ -1210,7 +1232,7 @@ pub fn create_fades(s: &mut Session, track: TrackId, range: Range, shape: FadeSh
     let mut made = 0;
     let mut xfaded: Vec<ClipId> = Vec::new();
     let n = pl.clips.len();
-    // Crossfades between adjacent clips whose boundary is inside the range.
+    // Crossfades between adjacent clips whose boundary is inside or abuts the range.
     for i in 0..n.saturating_sub(1) {
         let (earlier, later) = pl.clips.split_at_mut(i + 1);
         let (Some(a), Some(b)) = (earlier.last_mut(), later.first_mut()) else { continue };
