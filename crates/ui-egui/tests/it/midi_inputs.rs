@@ -277,3 +277,27 @@ fn fit_midi_recordings_to_bars_is_a_checked_session_option() {
     invoke_menu(app, COMMAND, PATH);
     assert_eq!(item_state(app, PATH, Some(COMMAND)), (true, false));
 }
+
+#[test]
+fn midi_real_time_properties_switches_between_fixed_and_musical_delay() {
+    use serde_json::json;
+    let (mut h, synth, _) = recording_harness();
+    let app = h.state_mut();
+    app.run("edit.select", json!({"tracks":[synth]})).unwrap();
+    app.run("event.midi_rtp", json!({"track": synth, "delay": 48})).unwrap();
+    app.ui.show_rtp = true;
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::RadioButton, "Millisecond delay").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::SpinButton, "Delay (ms)").set_value_accesskit(20.0);
+    h.run_steps(3);
+    let key = |key| format!("rtp.{synth}.{key}");
+    let edit = &h.state().engine.session().edit;
+    assert_eq!(edit.values.get(&key("delay_ms")), Some(&20.0));
+    assert!(!edit.values.contains_key(&key("delay")));
+    h.get_by_role_and_label(Role::RadioButton, "Tick delay").click();
+    h.run_steps(3);
+    let edit = &h.state().engine.session().edit;
+    assert!(!edit.values.contains_key(&key("delay_ms")));
+    assert!(edit.values.contains_key(&key("delay")));
+}

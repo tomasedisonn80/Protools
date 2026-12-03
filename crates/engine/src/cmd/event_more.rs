@@ -117,7 +117,7 @@ pub fn specs() -> Vec<CommandSpec> {
             |e, p| performance(e, p, true)
         ),
         cmd!(noundo "event.midi_track_offsets", "MIDI Track Offsets", ["Event"], None, "{track?, offset?: samples|{seconds}} — sets (or lists) per-track MIDI playback offsets", always, midi_offsets),
-        cmd!(noundo "event.midi_rtp", "MIDI Real-Time Properties", ["Event"], None, "{tracks?, velocity?: ±127, transpose?: ±127, duration?: % (100), delay?: ticks, clear?: bool}", always, midi_rtp),
+        cmd!(noundo "event.midi_rtp", "MIDI Real-Time Properties", ["Event"], None, "{tracks?, velocity?: ±127, transpose?: ±127, duration?: % (100), delay?: ticks | delay_ms?: milliseconds, clear?: bool}", always, midi_rtp),
         cmd!(
             "event.extract_chords",
             "Extract Chords from Selection",
@@ -574,8 +574,16 @@ fn midi_offsets(e: &mut Engine, p: &Value) -> Result<Value> {
 
 fn midi_rtp(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_param(e, "event.midi_rtp", p)?;
-    let s = e.session_mut();
     let clear = bool_or(p, "clear", false);
+    let ticks = p.get("delay").and_then(Value::as_f64).filter(|value| value.is_finite());
+    let ms = p
+        .get("delay_ms")
+        .map(|value| value.as_f64().filter(|value| value.is_finite()).ok_or_else(|| bad("event.midi_rtp", "`delay_ms` must be a finite number")))
+        .transpose()?;
+    if !clear && ticks.is_some() && ms.is_some() {
+        return Err(bad("event.midi_rtp", "choose either tick delay or millisecond delay"));
+    }
+    let s = e.session_mut();
     for t in &tracks {
         if clear {
             let pre = format!("rtp.{}.", t.0);
@@ -585,7 +593,14 @@ fn midi_rtp(e: &mut Engine, p: &Value) -> Result<Value> {
         store_value(&mut s.edit, p, "velocity", &track_key("rtp", *t, "velocity"), -127.0, 127.0);
         store_value(&mut s.edit, p, "transpose", &track_key("rtp", *t, "transpose"), -127.0, 127.0);
         store_value(&mut s.edit, p, "duration", &track_key("rtp", *t, "duration"), 1.0, 1000.0);
-        store_value(&mut s.edit, p, "delay", &track_key("rtp", *t, "delay"), -1e7, 1e7);
+        if let Some(ms) = ms {
+            let limit = soundcraft_mix::MIDI_RTP_MAX_DELAY_MS;
+            s.edit.values.remove(&track_key("rtp", *t, "delay"));
+            s.edit.values.insert(track_key("rtp", *t, "delay_ms"), ms.clamp(-limit, limit));
+        } else if let Some(ticks) = ticks {
+            s.edit.values.remove(&track_key("rtp", *t, "delay_ms"));
+            s.edit.values.insert(track_key("rtp", *t, "delay"), ticks.clamp(-1e7, 1e7));
+        }
     }
     Ok(json!({"rtp": values_with_prefix(&s.edit, "rtp.")}))
 }

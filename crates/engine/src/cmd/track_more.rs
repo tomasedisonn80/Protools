@@ -7,7 +7,7 @@ use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_dsp::Category;
 use soundcraft_model::{AutoParam, AutomationLane, ChannelFormat, Clip, ClipContent, Insert, Route, Session, Track, TrackId, TrackKind};
-use soundcraft_time::Samples;
+use soundcraft_time::{SampleRate, Samples, TempoMap};
 
 mod folder_preset;
 mod preset_receiver;
@@ -487,22 +487,61 @@ pub struct Rtp {
     pub transpose: i64,
     pub duration_pct: f64,
     pub delay_ticks: i64,
+    pub delay_samples: Samples,
 }
 
 pub fn rtp_of(s: &Session, t: TrackId) -> Rtp {
     let v = |name: &str, d: f64| s.edit.value(&track_key("rtp", t, name), d);
+    let delay_ms = soundcraft_mix::midi_rtp_delay_ms(s, t);
     Rtp {
         velocity: v("velocity", 0.0).clamp(-127.0, 127.0) as i64,
         transpose: v("transpose", 0.0).clamp(-127.0, 127.0) as i64,
         duration_pct: v("duration", 100.0).clamp(1.0, 1000.0),
-        delay_ticks: v("delay", 0.0).clamp(-1e7, 1e7) as i64,
+        delay_ticks: if delay_ms.is_some() { 0 } else { v("delay", 0.0).clamp(-1e7, 1e7) as i64 },
+        delay_samples: delay_ms.map_or(0, |ms| s.sample_rate.samples(ms / 1000.0)),
     }
 }
 
+/// Represent the shifted playback span and its event positions in the clip's new local ticks.
+fn bake_fixed_midi_delay(clip: &mut Clip, tempo: &TempoMap, rate: SampleRate, delay: Samples) {
+    let ClipContent::Midi { sequence } = &mut clip.content else { return };
+    let old_base = tempo.samples_to_ticks(clip.start, rate);
+    clip.start = clip.start.saturating_add(delay);
+    let new_base = tempo.samples_to_ticks(clip.start, rate);
+    let rebase = |tick: i64| {
+        let at = tempo.tick_to_samples(old_base.saturating_add(tick), rate).saturating_add(delay);
+        tempo.samples_to_ticks(at, rate).saturating_sub(new_base)
+    };
+    for note in &mut sequence.notes {
+        let end = rebase(note.end());
+        note.start = rebase(note.start);
+        note.length = end.saturating_sub(note.start).max(1);
+    }
+    for event in &mut sequence.ctrls {
+        event.tick = rebase(event.tick);
+    }
+    for event in &mut sequence.sysex {
+        event.tick = rebase(event.tick);
+    }
+    sequence.sort();
+}
+
 fn write_rtp(e: &mut Engine, p: &Value) -> Result<Value> {
-    let tracks = tracks_required(e, "track.write_midi_rtp", p)?;
+    let command = "track.write_midi_rtp";
+    let tracks = tracks_required(e, command, p)?;
+    let snapshot = e.session();
+    if tracks.iter().any(|track| {
+        rtp_of(snapshot, *track).delay_samples != 0
+            && snapshot
+                .track(*track)
+                .is_some_and(|track| track.clips().iter().any(|clip| matches!(clip.content, ClipContent::Midi { .. }) && crate::edit::locked(clip)))
+    }) {
+        return Err(bad(command, "unlock the MIDI clips before writing a fixed-time delay"));
+    }
     let s = e.session_mut();
     let mut notes = 0;
+    let tempo = s.tempo.clone();
+    let rate = s.sample_rate;
     for t in &tracks {
         let r = rtp_of(s, *t);
         let Some(pl) = s.track_mut(*t).and_then(Track::playlist_mut) else { continue };
@@ -519,7 +558,14 @@ fn write_rtp(e: &mut Engine, p: &Value) -> Result<Value> {
             for c in sequence.ctrls.iter_mut().filter(|c| c.tick >= 0) {
                 c.tick = c.tick.saturating_add(r.delay_ticks).max(0);
             }
-            sequence.sort();
+            if r.delay_samples != 0 {
+                bake_fixed_midi_delay(c, &tempo, rate, r.delay_samples);
+            } else {
+                sequence.sort();
+            }
+        }
+        if r.delay_samples != 0 {
+            pl.sort();
         }
         let pre = format!("rtp.{}.", t.0);
         s.edit.values.retain(|k, _| !k.starts_with(&pre));
@@ -882,6 +928,43 @@ mod tests {
         assert_eq!(after.pitch, before.pitch + 12);
         assert_eq!(after.velocity, before.velocity - 10);
         assert!(!e.session().edit.values.keys().any(|k| k.starts_with(&format!("rtp.{}.", keys.0))));
+    }
+
+    #[test]
+    fn baking_millisecond_delay_preserves_sample_positions_across_a_tempo_change() {
+        use soundcraft_midi::{CtrlEvent, CtrlKind, Note, Sequence};
+        let mut e = Engine::default();
+        let s = e.session_mut();
+        s.tempo.set_tempo(0, 125.0).unwrap();
+        s.tempo.set_tempo(3840, 62.5).unwrap();
+        let track = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+        let clip = s.new_clip_id();
+        let original = Sequence {
+            notes: vec![
+                Note { start: 960, pitch: 60, length: 120, velocity: 82, release_velocity: 24, channel: 0 },
+                Note { start: 4800, pitch: 62, length: 120, velocity: 84, release_velocity: 26, channel: 0 },
+            ],
+            ctrls: vec![CtrlEvent { tick: 3900, channel: 0, kind: CtrlKind::Cc(64), value: 80 }],
+            ..Sequence::default()
+        };
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(clip, "Fixed time", 0, 180_000, original.clone()));
+        e.execute("event.midi_rtp", &json!({"track": track.0, "delay": 48})).unwrap();
+        e.execute("event.midi_rtp", &json!({"track": track.0, "delay_ms": 20})).unwrap();
+        let rtp = rtp_of(e.session(), track);
+        assert_eq!((rtp.delay_ticks, rtp.delay_samples), (0, 960));
+        e.execute("track.write_midi_rtp", &json!({"tracks":[track.0]})).unwrap();
+        let s = e.session();
+        let clip = s.find_clip(clip).unwrap().1;
+        let tick = |tick| s.tempo.tick_to_samples(tick, s.sample_rate);
+        let base = s.tempo.samples_to_ticks(clip.start, s.sample_rate);
+        let ClipContent::Midi { sequence } = &clip.content else { panic!("MIDI clip required") };
+        for (note, before) in sequence.notes.iter().zip(original.notes) {
+            assert_eq!(tick(base + note.start), tick(before.start) + 960);
+            assert_eq!(tick(base + note.end()), tick(before.end()) + 960);
+            assert_eq!((note.pitch, note.velocity, note.release_velocity), (before.pitch, before.velocity, before.release_velocity));
+        }
+        assert_eq!(tick(base + sequence.ctrls[0].tick), tick(original.ctrls[0].tick) + 960);
+        assert_eq!(rtp_of(s, track).delay_samples, 0);
     }
 
     #[test]

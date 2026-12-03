@@ -49,10 +49,13 @@ pub struct OpsState {
     pub rtp_transpose: i64,
     pub rtp_duration: f64,
     pub rtp_delay: i64,
+    pub rtp_delay_ms: f64,
+    pub rtp_delay_in_ms: bool,
     /// The MIDI tracks the Real-Time Properties form was last filled from, and the values it read:
     /// the form re-reads the tracks when either changes (#444).
     pub rtp_targets: Vec<soundcraft_model::TrackId>,
     pub rtp_loaded: Option<RtpValues>,
+    pub rtp_loaded_ms: Option<f64>,
     pub identify_bars: u32,
 }
 
@@ -99,8 +102,11 @@ impl Default for OpsState {
             rtp_transpose: 0,
             rtp_duration: 100.0,
             rtp_delay: 0,
+            rtp_delay_ms: 0.0,
+            rtp_delay_in_ms: false,
             rtp_targets: Vec::new(),
             rtp_loaded: None,
+            rtp_loaded_ms: None,
             identify_bars: 1,
         }
     }
@@ -470,7 +476,22 @@ fn rtp(app: &mut SoundApp, ctx: &egui::Context) {
                 ui.add(egui::Slider::new(&mut app.ops.rtp_transpose, -48..=48).text(crate::localization::text("Transpose"))).changed();
             changed.duration =
                 ui.add(egui::Slider::new(&mut app.ops.rtp_duration, 1.0..=400.0).text(crate::localization::text("Duration %"))).changed();
-            changed.delay = ui.add(egui::Slider::new(&mut app.ops.rtp_delay, -960..=960).text(crate::localization::text("Delay (ticks)"))).changed();
+            let was_ms = app.ops.rtp_delay_in_ms;
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut app.ops.rtp_delay_in_ms, false, crate::localization::text("Tick delay"));
+                ui.radio_value(&mut app.ops.rtp_delay_in_ms, true, crate::localization::text("Millisecond delay"));
+            });
+            let value_changed = if app.ops.rtp_delay_in_ms {
+                let limit = soundcraft_mix::MIDI_RTP_MAX_DELAY_MS;
+                ui.horizontal(|ui| {
+                    let label = ui.label(crate::localization::text("Delay (ms)"));
+                    ui.add(egui::DragValue::new(&mut app.ops.rtp_delay_ms).range(-limit..=limit).speed(0.1)).labelled_by(label.id).changed()
+                })
+                .inner
+            } else {
+                ui.add(egui::Slider::new(&mut app.ops.rtp_delay, -960..=960).text(crate::localization::text("Delay (ticks)"))).changed()
+            };
+            changed.delay = was_ms != app.ops.rtp_delay_in_ms || value_changed;
             if let Some(p) = rtp_params(changed, &app.ops) {
                 let _ = app.engine.execute_merged("event.midi_rtp", &p, "rtp");
             }
@@ -484,6 +505,8 @@ fn rtp(app: &mut SoundApp, ctx: &egui::Context) {
                     app.ops.rtp_transpose = 0;
                     app.ops.rtp_duration = 100.0;
                     app.ops.rtp_delay = 0;
+                    app.ops.rtp_delay_ms = 0.0;
+                    app.ops.rtp_delay_in_ms = false;
                 }
             });
         });
@@ -513,7 +536,8 @@ fn rtp_params(changed: RtpChanged, ops: &OpsState) -> Option<Value> {
         p.insert("duration".into(), json!(ops.rtp_duration));
     }
     if changed.delay {
-        p.insert("delay".into(), json!(ops.rtp_delay));
+        let (key, delay) = if ops.rtp_delay_in_ms { ("delay_ms", json!(ops.rtp_delay_ms)) } else { ("delay", json!(ops.rtp_delay)) };
+        p.insert(key.into(), delay);
     }
     (!p.is_empty()).then_some(Value::Object(p))
 }
@@ -526,14 +550,19 @@ pub type RtpValues = (i64, i64, f64, i64);
 /// values (#444). A slider being dragged keeps its value until it is released.
 fn sync_rtp_form(ops: &mut OpsState, s: &soundcraft_model::Session, targets: Vec<soundcraft_model::TrackId>, dragging: bool) {
     let values = rtp_form_values(s, &targets);
-    if ops.rtp_targets != targets || (ops.rtp_loaded != Some(values) && !dragging) {
+    let delay_ms = targets.first().and_then(|&track| soundcraft_mix::midi_rtp_delay_ms(s, track));
+    let changed = ops.rtp_loaded != Some(values) || ops.rtp_loaded_ms != delay_ms;
+    if ops.rtp_targets != targets || (changed && !dragging) {
         let (velocity, transpose, duration, delay) = values;
         ops.rtp_targets = targets;
         ops.rtp_loaded = Some(values);
+        ops.rtp_loaded_ms = delay_ms;
         ops.rtp_velocity = velocity;
         ops.rtp_transpose = transpose;
         ops.rtp_duration = duration;
         ops.rtp_delay = delay;
+        ops.rtp_delay_ms = delay_ms.unwrap_or(0.0);
+        ops.rtp_delay_in_ms = delay_ms.is_some();
     }
 }
 
