@@ -447,7 +447,7 @@ mod tests {
         let revision = engine.revision;
         let app = SoundApp::new(engine, None, crate::Services::default());
         let mut h = Harness::builder()
-            .with_context_setup(crate::framework::install_headless)
+            .with_context_setup(install_clip_list_test_context)
             .with_size(vec2(320.0, 400.0))
             .build_ui_state(|ui, app| clip_list(app, ui), app);
         h.run_steps(2);
@@ -476,7 +476,7 @@ mod tests {
         s.track_mut(track).unwrap().playlist_mut().unwrap().clips.extend(clips);
         let undo = engine.undo_history().len();
         let app = SoundApp::new(engine, None, crate::Services::default());
-        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(800.0, 600.0)).build_ui_state(
+        let mut h = Harness::builder().with_context_setup(install_clip_list_test_context).with_size(vec2(800.0, 600.0)).build_ui_state(
             |ui, app| {
                 clip_list(app, ui);
                 crate::dialogs::show(app, &ui.ctx().clone());
@@ -529,7 +529,7 @@ mod tests {
         let source = soundcraft_engine::io::audio_source_file(&engine, id).unwrap();
         let label = format!("🔊 {}", source.file_name().unwrap().to_string_lossy());
         let app = SoundApp::new(engine, None, crate::Services::default());
-        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(800.0, 600.0)).build_ui_state(
+        let mut h = Harness::builder().with_context_setup(install_clip_list_test_context).with_size(vec2(800.0, 600.0)).build_ui_state(
             |ui, app| {
                 clip_list(app, ui);
                 super::super::windows::show(app, &ui.ctx().clone());
@@ -569,7 +569,7 @@ mod tests {
         engine.execute("edit.trim_clip", &json!({"clip": result["imported"][0]["clip"], "start": 1000, "end": 3000})).unwrap();
         let revision = engine.revision;
         let app = SoundApp::new(engine, None, crate::Services::default());
-        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(800.0, 600.0)).build_ui_state(
+        let mut h = Harness::builder().with_context_setup(install_clip_list_test_context).with_size(vec2(800.0, 600.0)).build_ui_state(
             |ui, app| {
                 clip_list(app, ui);
                 crate::dialogs::show(app, &ui.ctx().clone());
