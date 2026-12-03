@@ -287,6 +287,42 @@ fn a_successful_bounce_imports_the_delivery_at_its_original_start() {
 }
 
 #[test]
+fn bounce_mix_browses_to_mp3_and_delivers_the_selected_stereo_audio() {
+    let dir = scratch("bounce-mp3");
+    let path = dir.join("Client Mix.mp3");
+    let picked = path.clone();
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("session.new", json!({})).unwrap();
+    app.services.pick_save = Some(Box::new(move |purpose, _| {
+        assert_eq!(purpose, "file.bounce_mix");
+        Some(picked.clone())
+    }));
+    let session = app.engine.session_mut();
+    let frames = 24 * 1152;
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Generated music"));
+    let tone = |hz| (0..frames).map(|sample| (sample as f32 * std::f32::consts::TAU * hz / 48_000.0).sin() * 0.25).collect();
+    let signal = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![tone(440.0_f32), tone(650.0_f32)] };
+    let source = soundcraft_engine::io::add_source(session, "Generated music", signal, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Music", source, 0, 0, frames as i64);
+    soundcraft_engine::edit::place_clip(session, track, clip);
+    session.edit.selection = soundcraft_time::Range::new(0, frames as i64);
+    assert!(app.dialogs.open_for_command(&app.engine, "file.bounce_mix"));
+    h.run_steps(4);
+    h.get_by_label("Browse…").click();
+    h.run_steps(3);
+    assert!(matches!(&h.state().dialogs.open, Some(Dialog::Bounce { format: craft_audio::EncodeFormat::Mp3, .. })));
+    h.get_by_label("Bounce").click();
+    h.run_steps(3);
+    finish_bounce(&mut h);
+    let (info, played) = craft_audio::decode(&std::fs::read(&path).unwrap(), Some("mp3")).unwrap();
+    assert_eq!((info.codec, info.sample_rate, info.channels), (craft_audio::CodecId::Mp3, 48_000, 2));
+    assert!(played.frames().abs_diff(frames) <= 1152, "{} decoded frames", played.frames());
+    assert!(played.peak() > 0.1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_failed_bounce_publication_does_not_import_a_clip() {
     let dir = scratch("bounce-import-failure");
     let destination = dir.join("Occupied.wav");

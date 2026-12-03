@@ -142,7 +142,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             super::bounce_destination::configure
         ),
-        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, source?: main|bus name|bus ID, normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames)}", always, bounce),
+        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), format?: wav|aiff|flac|mp3, bit_depth?: 16|24|32f, start?, end?, source?: main|bus name|bus ID, normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames)}", always, bounce),
         cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
             let dir = str_param(p, "dir").ok_or_else(|| bad("file.bounce_stems", "`dir` required"))?.to_string();
             let r = range_param(e, "file.bounce_stems", p)?;
@@ -607,9 +607,13 @@ pub fn bounce_job(e: &Engine, p: &Value) -> Result<crate::io::Bounce> {
         Some("32") | Some("32f") => craft_audio::BitDepth::Float32,
         _ => craft_audio::BitDepth::Int24,
     };
-    let opts = craft_audio::EncodeOptions::new(format).with_bit_depth(bit_depth).with_dither(bool_or(p, "dither", true));
+    let is_mp3 = format == craft_audio::EncodeFormat::Mp3;
+    let opts = craft_audio::EncodeOptions::new(format).with_bit_depth(bit_depth).with_dither(!is_mp3 && bool_or(p, "dither", true));
     let normalize = bool_or(p, "normalize", false);
-    let fold = fold_down_param(p, "file.bounce_mix")?;
+    let fold = match fold_down_param(p, "file.bounce_mix")? {
+        crate::io::BounceFoldDown::None if is_mp3 => crate::io::BounceFoldDown::Stereo,
+        fold => fold,
+    };
     let bus = bounce_bus(e, p)?;
     let destination = super::bounce_destination::destination(e, path, format.extension())?;
     let start = || crate::io::Bounce::new_with_fold(e.session_arc(), &destination.path, span, &opts, bus, normalize, fold);

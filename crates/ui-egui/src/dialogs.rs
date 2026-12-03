@@ -2521,16 +2521,19 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
         bounce_default_folder_form(app, ui, path, default_folder, *format);
     }
     let have_source = bounce_source_form(ui, app.engine.session(), source);
+    let format_label = |format: EncodeFormat| if format == EncodeFormat::Mp3 { "MP3" } else { format.container().name() };
     ui.horizontal(|ui| {
-        egui::ComboBox::from_label(crate::localization::text("Format")).selected_text(format.container().name()).show_ui(ui, |ui| {
-            for &f in EncodeFormat::ALL {
-                ui.selectable_value(format, f, f.container().name());
+        egui::ComboBox::from_label(crate::localization::text("Format")).selected_text(format_label(*format)).show_ui(ui, |ui| {
+            for &choice in EncodeFormat::ALL.iter().filter(|format| format.is_built()) {
+                ui.selectable_value(format, choice, format_label(choice));
             }
         });
-        egui::ComboBox::from_label(crate::localization::text("Bit Depth")).selected_text(format!("{bit_depth}-bit")).show_ui(ui, |ui| {
-            for b in ["16", "24", "32f"] {
-                ui.selectable_value(bit_depth, b.to_string(), crate::localized_format!("{b}-bit", b = b));
-            }
+        ui.add_enabled_ui(*format != EncodeFormat::Mp3, |ui| {
+            egui::ComboBox::from_label(crate::localization::text("Bit Depth")).selected_text(format!("{bit_depth}-bit")).show_ui(ui, |ui| {
+                for b in ["16", "24", "32f"] {
+                    ui.selectable_value(bit_depth, b.to_string(), crate::localized_format!("{b}-bit", b = b));
+                }
+            });
         });
     });
     crate::widgets::checkbox(ui, sum_mono, crate::localization::text("Sum to mono"))
@@ -2543,7 +2546,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
             .on_hover_text(crate::localization::text("Places the delivered audio on a new track at the bounce start."));
     }
     // 32-bit float keeps every sample as it is: there is nothing to dither.
-    ui.add_enabled_ui(bit_depth.as_str() != "32f", |ui| {
+    ui.add_enabled_ui(*format != EncodeFormat::Mp3 && bit_depth.as_str() != "32f", |ui| {
         crate::widgets::checkbox(ui, dither, crate::localization::text("Dither (TPDF)")).on_hover_text(crate::localization::text(
             "Adds ±1 LSB triangular dither when writing 16- or 24-bit files. Leave it off when the master chain already dithers.",
         ));
