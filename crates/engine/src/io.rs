@@ -973,21 +973,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             make_dir(&audio_dir)?;
         }
     }
-    for item in pending {
-        let file_format = if item.format == EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
-        let compatible = item.compatible_source.as_deref().and_then(|path| native_source::compatible_bytes(path, file_format, &item.audio.buffer));
-        let bytes = if let Some(bytes) = compatible {
-            bytes
-        } else {
-            let opts = encoding.clone().with_format(item.format);
-            craft_audio::encode(&item.audio.buffer, &opts).map_err(|err| EngineError::Io(format!("{}: {err}", item.stem)))?
-        };
-        let (path, new) = write_managed_audio(&audio_dir, &item.folder, &item.stem, item.format.extension(), &bytes, track_created, &mut media)?;
-        for i in item.sources {
-            s.sources[i].path.clone_from(&path);
-        }
-        written += usize::from(new);
-    }
+    written += write_interleaved_audio(&mut s, &audio_dir, &encoding, track_created, &mut media, pending)?;
     for planned in pending_split {
         written += write_split_audio(&mut s, &audio_dir, &encoding, &mut media, planned)?;
     }
@@ -1017,6 +1003,35 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     }
     media.commit();
     Ok((s, written, p))
+}
+
+fn write_interleaved_audio(
+    session: &mut Session,
+    audio_dir: &Path,
+    encoding: &EncodeOptions,
+    tracked: bool,
+    media: &mut MediaWrites,
+    pending: Vec<PendingAudio>,
+) -> Result<usize> {
+    use craft_audio::EncodeFormat;
+
+    let mut written = 0;
+    for item in pending {
+        let file_format = if item.format == EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
+        let compatible = item.compatible_source.as_deref().and_then(|path| native_source::compatible_bytes(path, file_format, &item.audio.buffer));
+        let bytes = if let Some(bytes) = compatible {
+            bytes
+        } else {
+            let opts = encoding.clone().with_format(item.format);
+            craft_audio::encode(&item.audio.buffer, &opts).map_err(|err| EngineError::Io(format!("{}: {err}", item.stem)))?
+        };
+        let (path, new) = write_managed_audio(audio_dir, &item.folder, &item.stem, item.format.extension(), &bytes, tracked, media)?;
+        for i in item.sources {
+            session.sources[i].path.clone_from(&path);
+        }
+        written += usize::from(new);
+    }
+    Ok(written)
 }
 
 struct SessionPublication {
