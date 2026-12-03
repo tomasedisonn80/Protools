@@ -275,6 +275,44 @@ fn a_spike_in_one_block_among_quiet_ones_reaches_the_ui() {
 }
 
 #[test]
+fn strip_delay_snapshot_distinguishes_reported_insert_delay_from_compensation() {
+    use soundcraft_model::{ChannelFormat, Insert, TrackKind};
+    let mut s = Session::default();
+    s.edit.delay_compensation = true;
+    let slow = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Latent"));
+    let aligned = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Aligned"));
+    s.track_mut(slow).unwrap().mixer.inserts[0] = Some(Insert::new("maximizer"));
+    let shared = Arc::new(Shared {
+        position: AtomicI64::new(0),
+        playing: AtomicBool::new(false),
+        speed: AtomicU32::new(1000),
+        meters: Mutex::new(MeterSnapshot::default()),
+    });
+    let (tx, rx) = channel();
+    let mut state = AudioState::new(rx, Arc::clone(&shared), Arc::new(s.clone()), 48_000.0, channel().0);
+    let delay = soundcraft_dsp::create("maximizer").unwrap().latency();
+    assert!(delay > 0);
+    let mut out = [0.0; BLOCK * 2];
+    let mut ui = MeterSnapshot::default();
+    let read = |state: &mut AudioState, out: &mut [f32], ui: &mut MeterSnapshot| {
+        state.fill(out, 2);
+        assert!(take_meter_snapshot(&mut shared.meters.lock().unwrap(), ui));
+        (ui.tracks[&slow].delay.unwrap(), ui.tracks[&aligned].delay.unwrap())
+    };
+    let (reported, compensated) = read(&mut state, &mut out, &mut ui);
+    assert_eq!((reported.reported, reported.compensation), (delay, 0));
+    assert_eq!((compensated.reported, compensated.compensation), (0, delay));
+    tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
+    assert_eq!(read(&mut state, &mut out, &mut ui), (reported, compensated));
+
+    s.edit.delay_compensation = false;
+    tx.send(Cmd::Session(Arc::new(s), Vec::new())).unwrap();
+    let (reported, compensated) = read(&mut state, &mut out, &mut ui);
+    assert_eq!((reported.reported, reported.compensation), (delay, 0));
+    assert_eq!((compensated.reported, compensated.compensation), (0, 0));
+}
+
+#[test]
 fn total_mix_delay_reports_track_and_return_inserts_and_refreshes_after_removal() {
     use soundcraft_model::{ChannelFormat, Insert, Route, TrackKind};
     let mut s = Session::default();

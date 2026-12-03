@@ -860,6 +860,9 @@ impl AudioState {
             if let Ok(mut m) = self.shared.meters.try_lock() {
                 m.silence();
                 m.output_delay_samples = self.unsent.output_delay_samples;
+                for (id, meter) in &self.mix.meters {
+                    m.tracks.entry(*id).or_default().delay = meter.delay;
+                }
             }
             self.mix_scrub(out, channels);
             return;

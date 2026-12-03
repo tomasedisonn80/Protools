@@ -275,6 +275,7 @@ fn strip(app: &mut SoundApp, ui: &mut Ui, id: TrackId, snap: Option<&MeterSnapsh
     y = group_selector(app, ui, &cx, y);
     y = pan_section(app, ui, &cx, y);
     y = toggle_rows(app, ui, &cx, y);
+    y = delay_readouts(app, ui, &cx, y);
     fader_and_meter(app, ui, &cx, y, snap);
     name_and_readout(app, ui, &cx);
 }
@@ -660,6 +661,38 @@ fn toggle_rows(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) -
     y
 }
 
+fn delay_readouts(app: &SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) -> f32 {
+    if !cx.shows("delay_compensation") {
+        return y;
+    }
+    let delay = app.meter_snapshot.tracks.get(&cx.id).and_then(|meter| meter.delay).filter(|_| !cx.track.inactive);
+    let mut column = ui.new_child(
+        egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(cx.x0, y), vec2(cx.inner_w, 30.0))).layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    column.spacing_mut().item_spacing.y = 0.0;
+    let t = Tokens::current();
+    for (short, label, value) in [
+        ("Delay", crate::localized_format!("Reported insert delay for {}", cx.track.name), delay.map(|delay| delay.reported)),
+        ("Comp", crate::localized_format!("Applied delay compensation for {}", cx.track.name), delay.map(|delay| delay.compensation)),
+    ] {
+        let number = value.map_or_else(|| "–".into(), |samples| samples.to_string());
+        let accessible_value =
+            value.map_or_else(|| crate::localization::text("Unavailable").to_owned(), |samples| crate::localized_format!("{} samples", samples));
+        let (r, resp) = column.allocate_exact_size(vec2(cx.inner_w, 14.0), Sense::hover());
+        inset(column.painter(), r, t.counter_bg);
+        let painter = column.painter().with_clip_rect(r);
+        painter.text(r.left_center() + vec2(2.0, 0.0), Align2::LEFT_CENTER, crate::localization::text(short), regular(8.5), t.text_dim);
+        painter.text(r.right_center() - vec2(2.0, 0.0), Align2::RIGHT_CENTER, &number, regular(9.0), t.counter_text);
+        resp.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(egui::Role::Label, true, &label);
+            info.current_text_value = Some(accessible_value.clone());
+            info
+        });
+        resp.on_hover_text(crate::localized_format!("{} · {}", label, accessible_value));
+    }
+    y + 32.0
+}
+
 /// The fader and its meter.
 fn fader_and_meter(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32, snap: Option<&MeterSnapshot>) {
     let StripCtx { track, id, narrow, x0, inner_w, r, .. } = *cx;
@@ -761,6 +794,34 @@ mod tests {
     use super::{Readout, dragged_send_db, editable_readout, parse_db, parse_pan};
     use egui::{Event, Modifiers, PointerButton, Rect, pos2, vec2};
     use soundcraft_model::TrackKind;
+
+    #[test]
+    fn mix_strip_shows_processor_delay_and_compensation_for_each_track() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        app.run("window.mix", json!({})).unwrap();
+        let slow = app.run("track.new", json!({"name": "Latent"})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
+        let aligned = app.run("track.new", json!({"name": "Aligned"})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
+        app.run("view.mix_section", json!({"section": "delay_compensation"})).unwrap();
+        app.meter_snapshot.tracks.entry(slow).or_default().delay = Some(soundcraft_mix::StripDelay { reported: 480, compensation: 0 });
+        app.meter_snapshot.tracks.entry(aligned).or_default().delay = Some(soundcraft_mix::StripDelay { reported: 0, compensation: 480 });
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1280.0, 900.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        for (label, expected) in [
+            ("Reported insert delay for Latent", "480 samples"),
+            ("Applied delay compensation for Latent", "0 samples"),
+            ("Reported insert delay for Aligned", "0 samples"),
+            ("Applied delay compensation for Aligned", "480 samples"),
+        ] {
+            assert_eq!(h.get_by_label(label).value().as_deref(), Some(expected));
+        }
+    }
 
     #[test]
     fn master_strip_has_no_input_selector() {

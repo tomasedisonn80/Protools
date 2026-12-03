@@ -78,7 +78,7 @@ use automation::{copy_with_gain, pan_at, pan_segment, send_level, transport_at, 
 pub use clips::{ClipEffectsStatus, clip_effects_status, render_clip_scrub_span, render_scrub_span};
 pub use instances::{INSTRUMENT_SLOT, InstanceSpec, NewInstance, PluginFailures, PreparedInstance, create_instance, instance_specs, is_third_party};
 pub use live_midi::{LiveMidi, MAX_MIDI_PORTS, MAX_OWNERS, MidiPorts, midi_port_bit, midi_thru, midi_thru_for, midi_thru_target};
-pub use meter::StripMeter;
+pub use meter::{StripDelay, StripMeter};
 use midi::sync_sample;
 pub use midi::{MIDI_NOTE_CHASE_DISABLED_PREFIX, midi_note_chase_enabled};
 pub use offline::{
@@ -457,12 +457,10 @@ impl MixEngine {
     /// Inspect the prepared processors at a stopped position without consuming audio.
     pub fn reported_path_latency(&mut self, s: &Session, pos: Samples) -> usize {
         self.ensure_synced(s);
-        if !s.edit.delay_compensation {
-            return 0;
-        }
         let blk =
             Block { pos, frames: 0, any_solo: false, automation_suspended: s.edit.flag(soundcraft_model::AUTOMATION_SUSPENDED), click_track: None };
         let (mut tracks, mut returns, mut masters) = (0, 0, 0_usize);
+        let pdc = s.edit.delay_compensation;
         for track in s.tracks.iter().filter(|track| !track.inactive && track.kind != TrackKind::Vca) {
             let Some(strip) = self.strips.get_mut(&track.id) else { continue };
             note_insert_latency(track, strip, blk);
@@ -471,11 +469,24 @@ impl MixEngine {
             } else if is_aux(track) {
                 returns = returns.max(strip.latency);
             } else {
-                let delay = strip.latency.saturating_add(strip.instrument_latency()).min(strip::MAX_LATENCY);
-                tracks = tracks.max(delay);
+                strip.latency = strip.latency.saturating_add(strip.instrument_latency()).min(strip::MAX_LATENCY);
+                tracks = tracks.max(strip.latency);
             }
         }
-        tracks.saturating_add(returns).saturating_add(masters)
+        self.note_aux_bus_outputs(s);
+        self.meters.values_mut().for_each(|meter| meter.delay = None);
+        for track in s.tracks.iter().filter(|track| !track.inactive && track.kind != TrackKind::Vca) {
+            let Some(strip) = self.strips.get(&track.id) else { continue };
+            let compensation = if !pdc || track.kind == TrackKind::Master {
+                0
+            } else if is_aux(track) {
+                returns.saturating_sub(strip.latency)
+            } else {
+                tracks.saturating_sub(strip.latency) + if self.waits_for_aux_output(track) { returns } else { 0 }
+            };
+            self.meters.entry(track.id).or_default().delay = Some(StripDelay { reported: strip.latency, compensation });
+        }
+        if pdc { tracks.saturating_add(returns).saturating_add(masters) } else { 0 }
     }
 
     /// Render `frames` (≤ max_block) samples starting at `pos` into `out` (≥ 2 channels).
@@ -588,6 +599,27 @@ impl MixEngine {
         }
     }
 
+    fn note_aux_bus_outputs(&mut self, s: &Session) {
+        self.aux_fed.clear();
+        if s.edit.delay_compensation {
+            for t in s.tracks.iter().filter(|t| is_aux(t) && is_live(t)) {
+                if let Route::Bus(bus) = &t.mixer.output
+                    && !self.aux_fed.contains(bus)
+                {
+                    self.aux_fed.push(*bus);
+                }
+            }
+        }
+    }
+
+    fn waits_for_aux_output(&self, track: &Track) -> bool {
+        match &track.mixer.output {
+            Route::Main => true,
+            Route::Bus(bus) => self.aux_fed.contains(bus),
+            _ => false,
+        }
+    }
+
     /// Delay compensation for the independent strips (`work`), then route them back into the engine.
     fn compensate_delay(&mut self, s: &Session, work: &mut Vec<(usize, Strip)>, blk: Block, law: PanLaw) {
         let frames = blk.frames;
@@ -618,16 +650,7 @@ impl MixEngine {
         // An aux that returns onto a bus delays it by the slowest aux return, so the tracks routed
         // to that bus wait as well (as the ones routed to the main mix do) and the bus lines up.
         self.aux_latency = lmax_a;
-        self.aux_fed.clear();
-        if pdc {
-            for t in s.tracks.iter().filter(|t| is_aux(t) && is_live(t)) {
-                if let Route::Bus(b) = &t.mixer.output
-                    && !self.aux_fed.contains(b)
-                {
-                    self.aux_fed.push(*b);
-                }
-            }
-        }
+        self.note_aux_bus_outputs(s);
         for (i, st) in work.iter_mut() {
             let Some(t) = s.tracks.get(*i) else { continue };
             let ch = st.buf.len();
@@ -639,12 +662,7 @@ impl MixEngine {
                 st.align_pre.process(&mut st.pre, frames);
                 st.send_pre_age = st.send_pre_age.delayed(st.align_pre.len);
             }
-            let waits = match &t.mixer.output {
-                Route::Main => true,
-                Route::Bus(b) => self.aux_fed.contains(b),
-                _ => false,
-            };
-            st.out_extra.set(if waits { lmax_a } else { 0 }, ch);
+            st.out_extra.set(if self.waits_for_aux_output(t) { lmax_a } else { 0 }, ch);
         }
         for (i, st) in work.iter_mut() {
             if let Some(t) = s.tracks.get(*i) {
@@ -692,6 +710,7 @@ impl MixEngine {
                         d.copy_from_slice(sr);
                     }
                 }
+                let mut reported = 0_usize;
                 for (i, ins) in t.mixer.inserts.iter().enumerate() {
                     if let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get_mut(i))
                         && ins.active
@@ -703,6 +722,8 @@ impl MixEngine {
                         slot.plugin.process(&mut strip.buf, frames);
                         if contain_failure(slot, &mut strip.buf, frames) {
                             strip.failures.record(i);
+                        } else {
+                            reported = reported.saturating_add(slot.plugin.latency());
                         }
                     }
                 }
@@ -711,6 +732,7 @@ impl MixEngine {
                 let m = self.meters.entry(t.id).or_default();
                 m.measure(&self.main, frames, 0.0);
                 m.plugin_failures = strip.failures;
+                m.delay = Some(StripDelay { reported: reported.min(strip::MAX_LATENCY), compensation: 0 });
             }
         }
     }
@@ -770,6 +792,7 @@ impl MixEngine {
         let m = self.meters.entry(t.id).or_default();
         m.measure(&strip.buf, frames, strip.gr);
         m.plugin_failures = strip.failures;
+        m.delay = Some(StripDelay { reported: strip.latency, compensation: strip.align.len + strip.out_extra.len });
         let src_fmt = strip_format(t, strip.buf.len());
         let inactive_sends = self.inactive_sends.for_track(t.id);
         for (i, snd) in t.mixer.sends.iter().enumerate() {
