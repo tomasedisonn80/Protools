@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 mod range_automation;
 mod session_attributes;
+mod session_markers;
 mod session_placement;
 mod session_playlists;
 
@@ -139,7 +140,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Session Data...",
             ["File", "Import"],
             Some("Alt+Shift+I"),
-            "{path, tracks?: [names], destination_track?: id|name (one donor), attributes?: [clips|comments|inserts], playlist_mode?: replace|overlay, media?: copy|link, timecode_mapping?: relative|absolute|specified, destination_timecode?: 'HH:MM:SS:FF'}. Overlay uses the donor and destination active playlists. Without a destination, adds new tracks. Pass automation_from and automation_to to import only the saved automation range.",
+            "{path, tracks?: [names], destination_track?: id|name (one donor), attributes?: [clips|comments|inserts], playlist_mode?: replace|overlay, media?: copy|link, timecode_mapping?: relative|absolute|specified, destination_timecode?: 'HH:MM:SS:FF'}. Overlay uses the donor and destination active playlists. Without a destination, adds new tracks. Pass automation_from and automation_to for a saved automation range, or marker_rulers: [1..5] and marker_offset?: signed samples to import only marker rulers.",
             always,
             import_session_data
         ),
@@ -485,6 +486,9 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     let path = str_param(p, "path").filter(|x| !x.trim().is_empty()).ok_or_else(|| bad(id, "`path` required"))?.to_string();
     let text_v = crate::io::read_session_text(&path)?;
     let mut other = Session::from_json(&text_v).map_err(|err| EngineError::Io(format!("{path}: {err}")))?;
+    if p.get("marker_rulers").is_some() || p.get("marker_offset").is_some() {
+        return session_markers::import(e, p, &other);
+    }
     if p.get("automation_from").is_some() || p.get("automation_to").is_some() {
         if ["timecode_mapping", "destination_timecode", "destination_track", "attributes", "playlist_mode"].iter().any(|key| p.get(*key).is_some()) {
             return Err(bad(id, "Import the saved automation range at its original positions, or import selected track data"));

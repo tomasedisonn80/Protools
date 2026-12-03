@@ -121,6 +121,8 @@ pub enum Dialog {
         destination_timecode: String,
         source_track: String,
         destination_track: Option<TrackId>,
+        marker_rulers: [bool; 5],
+        marker_offset: String,
     },
     Bounce {
         path: String,
@@ -291,6 +293,7 @@ pub enum SessionImportMode {
     NewTracks,
     ExistingTrack,
     AutomationRange,
+    MarkerRulers,
 }
 
 impl SessionImportMode {
@@ -299,6 +302,7 @@ impl SessionImportMode {
             Self::NewTracks => "Add new tracks",
             Self::ExistingTrack => "Import into an existing track",
             Self::AutomationRange => "Import only the saved automation range",
+            Self::MarkerRulers => "Import marker rulers",
         }
     }
 }
@@ -598,6 +602,8 @@ impl Dialogs {
                 destination_timecode: e.session().format_position(e.session().edit.selection.start, soundcraft_time::TimeFormat::Timecode),
                 source_track: String::new(),
                 destination_track: e.session().edit.selected_tracks.first().copied(),
+                marker_rulers: [true, false, false, false, false],
+                marker_offset: "0".to_owned(),
             },
             "session.open" => Dialog::PathPrompt { cmd: id.into(), title: "Open Session".into(), path: home, key: "path".into() },
             "session.save_template" => Dialog::SaveSessionTemplate {
@@ -917,7 +923,7 @@ fn track_preset_form(
 }
 
 fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialog, enter: bool) -> Option<(String, Value)> {
-    use SessionImportMode::{AutomationRange, ExistingTrack, NewTracks};
+    use SessionImportMode::{AutomationRange, ExistingTrack, MarkerRulers, NewTracks};
 
     let Dialog::ImportSessionData {
         path,
@@ -929,15 +935,20 @@ fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialo
         destination_timecode,
         source_track,
         destination_track,
+        marker_rulers,
+        marker_offset,
     } = d
     else {
         return None;
     };
     egui::ComboBox::from_id_salt("import_session_mode").selected_text(crate::localization::text(mode.label())).show_ui(ui, |ui| {
-        for choice in [NewTracks, ExistingTrack, AutomationRange] {
+        for choice in [NewTracks, ExistingTrack, AutomationRange, MarkerRulers] {
             ui.selectable_value(mode, choice, crate::localization::text(choice.label()));
         }
     });
+    if *mode == MarkerRulers {
+        return import_marker_rulers_form(app, ui, path, marker_rulers, marker_offset, enter);
+    }
     if *mode != NewTracks {
         let session = app.engine.session();
         ui.label(crate::localization::text("Source track name"));
@@ -990,6 +1001,30 @@ fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialo
                 session_import_placement_params(&mut params, *placement, destination_timecode);
             }
         }
+        (cmd, params)
+    })
+}
+
+fn import_marker_rulers_form(
+    app: &mut SoundApp,
+    ui: &mut egui::Ui,
+    path: &mut String,
+    rulers: &mut [bool; 5],
+    offset: &mut String,
+    enter: bool,
+) -> Option<(String, Value)> {
+    ui.horizontal_wrapped(|ui| {
+        for (index, selected) in rulers.iter_mut().enumerate() {
+            let number = index + 1;
+            crate::widgets::checkbox(ui, selected, crate::localized_format!("Marker ruler {number}", number = number));
+        }
+    });
+    let label = crate::localization::text("Marker offset (samples)");
+    ui.label(label);
+    crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(offset).desired_width(180.0)), label);
+    path_prompt_form(app, ui, "file.import_session_data", path, "path", enter).map(|(cmd, mut params)| {
+        params["marker_rulers"] = json!(rulers.iter().enumerate().filter_map(|(index, selected)| selected.then_some(index + 1)).collect::<Vec<_>>());
+        params["marker_offset"] = json!(offset);
         (cmd, params)
     })
 }

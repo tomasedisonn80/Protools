@@ -703,6 +703,66 @@ mod save_tests {
     }
 
     #[test]
+    fn session_data_imports_only_the_chosen_marker_ruler_at_the_requested_offset() {
+        use soundcraft_model::MarkerKind;
+
+        let scratch = Scratch::new("import-marker-rulers");
+        let path = scratch.0.join("Donor/Donor.scraft");
+        let mut donor = with_take(0.75);
+        let session = donor.session_mut();
+        let track = session.tracks[0].id;
+        let selected = session.add_marker("Donor selection", MarkerKind::Selection, 4800, 9600);
+        let unselected = session.add_marker("Donor other ruler", MarkerKind::Marker, 2400, 2400);
+        let track_marker = session.add_marker("Donor track marker", MarkerKind::Marker, 7200, 7200);
+        for marker in &mut session.markers {
+            if marker.id == selected {
+                marker.ruler = 2;
+                marker.comments = "Room tone".to_owned();
+                marker.color = Some([80, 120, 180]);
+            } else if marker.id == unselected {
+                marker.ruler = 3;
+            } else if marker.id == track_marker {
+                marker.ruler = 2;
+                marker.track = Some(track);
+            }
+        }
+        save_session(&mut donor, path.to_str().unwrap()).unwrap();
+        let audio = &donor.session().sources[0].path;
+        std::fs::remove_file(path.parent().unwrap().join(audio)).unwrap();
+
+        let mut destination = Engine::default();
+        destination.execute("session.new", &json!({"sample_rate": 44_100})).unwrap();
+        let session = destination.session_mut();
+        session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Destination"));
+        session.add_marker("Keep on ruler 1", MarkerKind::Marker, 100, 100);
+        let other = session.add_marker("Keep on ruler 3", MarkerKind::Marker, 900, 900);
+        session.markers.iter_mut().find(|marker| marker.id == other).unwrap().ruler = 3;
+        let before = destination.session_arc();
+        for invalid in [json!({"path": path, "marker_rulers": [6]}), json!({"path": path, "marker_rulers": [2], "marker_offset": i64::MAX})] {
+            assert!(destination.execute("file.import_session_data", &invalid).is_err());
+            assert!(Arc::ptr_eq(&before, &destination.session_arc()));
+        }
+        let returned =
+            destination.execute("file.import_session_data", &json!({"path": path, "marker_rulers": [2], "marker_offset": "-400"})).unwrap();
+        let after = destination.session();
+        assert_eq!(returned["tracks"], json!([]));
+        assert_eq!(returned["sources"], 0);
+        assert_eq!(after.tracks, before.tracks);
+        assert_eq!(after.sources, before.sources);
+        assert_eq!(after.markers.len(), before.markers.len() + 1);
+        assert!(before.markers.iter().all(|marker| after.markers.contains(marker)));
+        let imported = after.markers.iter().find(|marker| marker.name == "Donor selection").unwrap();
+        assert_eq!(returned["markers"], json!([imported.id]));
+        assert_ne!(imported.id, other);
+        assert_eq!((imported.ruler, imported.start, imported.end, imported.kind), (2, 4010, 8420, MarkerKind::Selection));
+        assert_eq!(imported.comments, "Room tone");
+        assert_eq!(imported.color, Some([80, 120, 180]));
+        assert!(after.edit.rulers.iter().any(|name| name == "markers2"));
+        destination.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(destination.session().markers, before.markers);
+    }
+
+    #[test]
     fn session_data_overlays_only_covered_material_on_the_active_playlist() {
         use soundcraft_model::{AutoParam, Playlist};
         use soundcraft_time::FrameRate;
