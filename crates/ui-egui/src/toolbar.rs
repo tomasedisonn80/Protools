@@ -377,7 +377,7 @@ fn selection_counter(app: &mut SoundApp, ui: &mut Ui, rect: Rect, field: Selecti
             .id(id)
             .font(mono(11.0))
             .text_color(Tokens::current().counter_text)
-            .frame(false)
+            .frame(egui::Frame::NONE)
             .margin(egui::Margin::ZERO)
             .align(Align2::RIGHT_CENTER)
             .desired_width(rect.width())

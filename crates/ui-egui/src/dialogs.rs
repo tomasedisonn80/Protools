@@ -432,6 +432,7 @@ impl Dialogs {
             Dialog::SessionCredits(_) => "session_credits",
             Dialog::MissingPlugins { .. } => "missing_plugins",
             Dialog::DiskAllocation(_) => "disk_allocation",
+            Dialog::ImportSessionData { .. } => "import_session_data",
             Dialog::Bounce { .. } => "bounce",
             Dialog::RenameTrack { .. } => "rename_track",
             Dialog::RenameClip { .. } => "rename_clip",
