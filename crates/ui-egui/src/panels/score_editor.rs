@@ -9,11 +9,12 @@ use crate::theme::{bold, regular};
 use egui::{Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 use soundcraft_engine::score::{OverlapNotation, ScoreEditorCredits, ScoreSetup, truncate_overlaps};
 use soundcraft_midi::Note;
-use soundcraft_model::ClipContent;
+use soundcraft_model::{ClipContent, ClipId};
 use soundcraft_time::{Samples, TICKS_PER_QUARTER, TempoMap};
 use std::borrow::Cow;
 
 const STEP: f32 = 6.0; // half the distance between staff lines
+const PX_PER_TICK: f32 = 0.07;
 
 type PitchSpelling = (usize, i16); // letter C–B, alteration from the natural pitch
 
@@ -241,14 +242,130 @@ fn engraved_notes(notes: &[Note], length: i64, overlap: OverlapNotation) -> Cow<
     Cow::Owned(written)
 }
 
-/// Read-only score view for the target MIDI clip, drawing its notes as notation; notes are edited in the MIDI Editor
-/// or Event List.
+#[derive(Clone, Copy)]
+struct TrimDrag {
+    revision: u64,
+    from_x: f32,
+}
+
+fn trimmed_length(original: i64, delta: i64, clip_limit: i64) -> i64 {
+    original.saturating_add(delta).clamp(1, clip_limit.max(original).max(1))
+}
+
+fn trim_handle(ui: &egui::Ui, id: egui::Id, head: Rect, revision: u64, note: Note, clip_limit: i64) -> (Option<i64>, Option<i64>) {
+    let hit = Rect::from_center_size(pos2(head.right(), head.center().y), vec2(8.0, 12.0));
+    if !ui.clip_rect().intersects(hit) {
+        return (None, None);
+    }
+    let label = crate::localization::text("Trim note duration");
+    let handle = ui.interact(hit, id, Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal).on_hover_text(label);
+    handle.widget_info(|| egui::WidgetInfo::slider(true, note.length as f64, label));
+    let state = id.with("trim_origin");
+    let primary = egui::PointerButton::Primary;
+    if handle.drag_started_by(primary)
+        && let Some(from) = ui.input(|input| input.pointer.press_origin())
+    {
+        handle.request_focus();
+        ui.ctx().data_mut(|data| data.insert_temp(state, TrimDrag { revision, from_x: from.x }));
+    }
+    let dragging = handle.dragged_by(primary);
+    let released = handle.drag_stopped_by(primary);
+    let cancelled = dragging && crate::framework::escape_pressed(ui.ctx());
+    let drag = ui.ctx().data(|data| data.get_temp::<TrimDrag>(state));
+    if cancelled || released {
+        ui.ctx().data_mut(|data| data.remove::<TrimDrag>(state));
+    }
+    let preview = if !cancelled && (dragging || released) {
+        drag.filter(|d| d.revision == revision).and_then(|d| {
+            let x = handle.interact_pointer_pos()?.x;
+            Some(trimmed_length(note.length, ((x - d.from_x) / PX_PER_TICK).round() as i64, clip_limit))
+        })
+    } else {
+        None
+    };
+    let keyboard_trim = if handle.has_focus() && !dragging && !released {
+        ui.input_mut(|input| {
+            let step = TICKS_PER_QUARTER / 4;
+            if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
+                Some(trimmed_length(note.length, -step, clip_limit))
+            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
+                Some(trimmed_length(note.length, step, clip_limit))
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+
+    if handle.hovered() || dragging || handle.has_focus() {
+        let p = ui.painter();
+        let ink = Color32::from_rgb(55, 85, 135);
+        let x = head.center().x;
+        let end = x + preview.unwrap_or(note.length) as f32 * PX_PER_TICK;
+        let y = head.max.y + 3.0;
+        p.line_segment([pos2(x, y), pos2(end, y)], Stroke::new(1.0, ink));
+        p.line_segment([pos2(end, y - 3.0), pos2(end, y + 3.0)], Stroke::new(1.5, ink));
+        p.circle_filled(pos2(head.right(), head.center().y), 2.0, ink);
+    }
+    let commit = preview.filter(|_| released).or(keyboard_trim).filter(|&length| length != note.length);
+    (preview, commit)
+}
+
+fn paint_note(p: &egui::Painter, head: Rect, step: i32, alteration: i16, shown_length: i64, ink: Color32) {
+    let Pos2 { x, y } = head.center();
+    let y_of = |line: i32| y + (step - line) as f32 * STEP;
+    // Ledger lines.
+    let ledgers: Vec<i32> = if step >= 12 {
+        (12..=step).step_by(2).collect()
+    } else if step <= -12 {
+        (step..=-12).filter(|s| s % 2 == 0).collect()
+    } else if step == 0 || step == 1 {
+        vec![0]
+    } else {
+        Vec::new()
+    };
+    for l in ledgers {
+        p.line_segment([pos2(x - 7.0, y_of(l)), pos2(x + 7.0, y_of(l))], Stroke::new(1.0, ink));
+    }
+    let q = shown_length as f32 / TICKS_PER_QUARTER as f32;
+    let hollow = q >= 1.75;
+    if hollow {
+        p.add(Shape::ellipse_stroke(head.center(), head.size() * 0.5, Stroke::new(1.6, ink)));
+    } else {
+        p.add(Shape::ellipse_filled(head.center(), head.size() * 0.5, ink));
+    }
+    draw_accidental(p, x - 12.0, y, alteration, ink);
+    if q < 3.5 {
+        // Stems up below the middle line of each staff, down above it.
+        let up = if step >= 0 { step < 6 } else { step < -6 };
+        let (sx, sy0, sy1): (f32, f32, f32) = if up { (x + 4.5, y, y - 26.0) } else { (x - 4.5, y, y + 26.0) };
+        p.line_segment([pos2(sx, sy0), pos2(sx, sy1)], Stroke::new(1.2, ink));
+        let flags = if q <= 0.3 {
+            2
+        } else if q <= 0.6 {
+            1
+        } else {
+            0
+        };
+        for f in 0..flags {
+            let fy = sy1 + if up { f as f32 * 6.0 } else { -(f as f32) * 6.0 };
+            let tip: Pos2 = pos2(sx + 8.0, fy + if up { 10.0 } else { -10.0 });
+            p.line_segment([pos2(sx, fy), tip], Stroke::new(1.6, ink));
+        }
+    }
+}
+
+/// Score view for the target MIDI clip with direct note duration editing.
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_score;
     if !open {
         return;
     }
     let mut overlap_change = None;
+    let mut trim_change = None;
+    let revision = app.engine.revision;
+    let document = app.doc_epoch;
     egui::Window::new(crate::localization::text("Score Editor"))
         .id(egui::Id::unique("Score Editor"))
         .open(&mut open)
@@ -293,8 +410,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let notes = engraved_notes(&sequence.notes, len_ticks, selected);
             let measures = score_measures(&s.tempo, base, len_ticks);
             let keys = score_keys(&s.key_signatures);
-            let px_per_tick = 0.07f32;
-            let width = (len_ticks as f32 * px_per_tick + 120.0).max(ui.available_width());
+            let width = (len_ticks as f32 * PX_PER_TICK + 120.0).max(ui.available_width());
             egui::ScrollArea::horizontal().show(ui, |ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(width, 230.0), Sense::hover());
                 let p = ui.painter_at(r);
@@ -324,84 +440,133 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 p.circle_filled(pos2(f.x + 14.0, y_of(-5)), 1.8, ink);
                 p.line_segment([pos2(r.min.x + 10.0, y_of(10)), pos2(r.min.x + 10.0, y_of(-10))], Stroke::new(2.0, ink));
                 for measure in &measures {
-                    let x = left + measure.start as f32 * px_per_tick;
+                    let x = left + measure.start as f32 * PX_PER_TICK;
                     p.line_segment([pos2(x - 8.0, y_of(10)), pos2(x - 8.0, y_of(-10))], Stroke::new(1.0, ink));
                     let bar = measure.bar.saturating_add(s.bar_number_offset()).to_string();
                     p.text(pos2(x - 6.0, y_of(12)), Align2::LEFT_BOTTOM, bar, regular(9.0), Color32::from_rgb(120, 110, 100));
                 }
                 if let Some(last) = measures.last() {
-                    let x = left + last.end as f32 * px_per_tick - 8.0;
+                    let x = left + last.end as f32 * PX_PER_TICK - 8.0;
                     p.line_segment([pos2(x, y_of(10)), pos2(x, y_of(-10))], Stroke::new(1.0, ink));
                 }
                 for rest in score_rests(&notes, &measures) {
                     let tick = if rest.whole_measure { rest.start + rest.length / 2 } else { rest.start };
-                    let x = left + tick as f32 * px_per_tick;
+                    let x = left + tick as f32 * PX_PER_TICK;
                     if (ui.clip_rect().min.x - 12.0..=ui.clip_rect().max.x + 12.0).contains(&x) {
                         draw_rest(&p, x, y_of(6), rest, ink);
                     }
                 }
                 // Notes.
-                for n in notes.iter() {
-                    let x = left + n.start as f32 * px_per_tick;
+                for (index, n) in notes.iter().enumerate() {
+                    let x = left + n.start as f32 * PX_PER_TICK;
                     let onset = s.tempo.tick_to_samples(base.saturating_add(n.start), s.sample_rate);
                     let (step, alteration) = written_pitch(&keys, n.pitch, onset);
                     let y = y_of(step);
-                    // Ledger lines.
-                    let ledgers: Vec<i32> = if step >= 12 {
-                        (12..=step).step_by(2).collect()
-                    } else if step <= -12 {
-                        (step..=-12).filter(|s| s % 2 == 0).collect()
-                    } else if step == 0 || step == 1 {
-                        vec![0]
-                    } else {
-                        Vec::new()
-                    };
-                    for l in ledgers {
-                        p.line_segment([pos2(x - 7.0, y_of(l)), pos2(x + 7.0, y_of(l))], Stroke::new(1.0, ink));
-                    }
-                    let q = n.length as f32 / TICKS_PER_QUARTER as f32;
-                    let hollow = q >= 1.75;
                     let head = Rect::from_center_size(pos2(x, y), vec2(10.0, 7.5));
-                    if hollow {
-                        p.add(Shape::ellipse_stroke(head.center(), head.size() * 0.5, Stroke::new(1.6, ink)));
-                    } else {
-                        p.add(Shape::ellipse_filled(head.center(), head.size() * 0.5, ink));
-                    }
-                    draw_accidental(&p, x - 12.0, y, alteration, ink);
-                    if q < 3.5 {
-                        // Stems up below the middle line of each staff, down above it.
-                        let up = if step >= 0 { step < 6 } else { step < -6 };
-                        let (sx, sy0, sy1): (f32, f32, f32) = if up { (x + 4.5, y, y - 26.0) } else { (x - 4.5, y, y + 26.0) };
-                        p.line_segment([pos2(sx, sy0), pos2(sx, sy1)], Stroke::new(1.2, ink));
-                        let flags = if q <= 0.3 {
-                            2
-                        } else if q <= 0.6 {
-                            1
-                        } else {
-                            0
-                        };
-                        for f in 0..flags {
-                            let fy = sy1 + if up { f as f32 * 6.0 } else { -(f as f32) * 6.0 };
-                            let tip: Pos2 = pos2(sx + 8.0, fy + if up { 10.0 } else { -10.0 });
-                            p.line_segment([pos2(sx, fy), tip], Stroke::new(1.6, ink));
+                    let mut shown_length = n.length;
+                    if !clip.edit_locked && (0..len_ticks).contains(&n.start) {
+                        let id = ui.scope_id().with(("score_duration", document, cid.0, index));
+                        let original = sequence.notes[index];
+                        let (preview, commit) = trim_handle(ui, id, head, revision, original, len_ticks - original.start);
+                        shown_length = preview.unwrap_or(shown_length);
+                        if let Some(length) = commit {
+                            trim_change = Some((cid, index, length));
                         }
                     }
+                    paint_note(&p, head, step, alteration, shown_length, ink);
                 }
             });
-            ui.label(
-                egui::RichText::new(crate::localization::text("Notation view of the MIDI clip; edit notes in the MIDI Editor or Event List."))
-                    .small(),
-            );
+            if !clip.edit_locked {
+                ui.label(egui::RichText::new(text("Drag the right edge of a notehead to change its duration.")).small());
+            }
         });
     app.ui.show_score = open;
+    if let Some((clip, index, length)) = trim_change {
+        apply_trim(app, clip, index, length);
+    }
     if let Some((track, mode)) = overlap_change {
         let _ = app.run("file.score_overlap", serde_json::json!({"track": track.0, "mode": mode.id()}));
+    }
+}
+
+fn apply_trim(app: &mut SoundApp, clip: ClipId, index: usize, length: i64) {
+    if let Ok(result) = app.run("midi.note_edit", serde_json::json!({"clip": clip.0, "index": index, "length_ticks": length}))
+        && app.midi.clip == Some(clip)
+        && result["index"].as_u64() != Some(index as u64)
+    {
+        // Editing length can reorder simultaneous notes of the same pitch.
+        app.midi.selected.clear();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Note, ScoreRest, TICKS_PER_QUARTER, TempoMap, score_measures, score_rests};
+
+    #[test]
+    fn dragging_score_note_duration_updates_the_midi_note_and_playback_once() {
+        use egui::{Event, Modifiers, PointerButton, vec2};
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_engine::Engine;
+        use soundcraft_model::{ChannelFormat, Clip, ClipContent, Insert, Session, TrackKind};
+        use soundcraft_time::Range;
+
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Lead"));
+        let cid = session.new_clip_id();
+        let original = Note { start: 480, length: 960, pitch: 64, velocity: 91, release_velocity: 64, channel: 0 };
+        let sequence = soundcraft_midi::Sequence { notes: vec![original], ..Default::default() };
+        let lead = session.track_mut(track).unwrap();
+        let mut instrument = Insert::new("subtractive_synth");
+        instrument.params.insert("amp_release".into(), 20.0);
+        lead.instrument = Some(instrument);
+        lead.playlist_mut().unwrap().clips.push(Clip::midi(cid, "Phrase", 0, 72_000, sequence));
+        session.edit.selected_clips.push(cid);
+        let mut app = crate::SoundApp::new(Engine::new(session), None, crate::Services::default());
+        app.ui.show_score = true;
+        let mut harness = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(1200.0, 800.0))
+            .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
+        harness.run_steps(3);
+
+        let read_note = |app: &crate::SoundApp| {
+            let (_, clip) = app.engine.session().find_clip(cid).unwrap();
+            let ClipContent::Midi { sequence } = &clip.content else { panic!("expected a MIDI clip") };
+            sequence.notes[0]
+        };
+        let peak_in_later_sustain = |app: &crate::SoundApp| {
+            let out = soundcraft_mix::render_range(app.engine.session(), Range::new(0, 48_000), 480);
+            out[0][32_000..34_000].iter().fold(0.0_f32, |peak, sample| peak.max(sample.abs()))
+        };
+        let drag = |h: &mut Harness<'_, crate::SoundApp>, ticks, previous: Note| {
+            let from = h.get_by_label("Trim note duration").rect().center();
+            let to = from + vec2(ticks as f32 * super::PX_PER_TICK, 0.0);
+            let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            h.event(Event::PointerMoved(from));
+            h.run_steps(1);
+            h.event(button(from, true));
+            h.run_steps(1);
+            h.event(Event::PointerMoved(to));
+            h.run_steps(1);
+            assert_eq!(read_note(h.state()), previous);
+            h.event(button(to, false));
+            h.run_steps(1);
+        };
+
+        drag(&mut harness, -480, original);
+        let shorter = Note { length: 480, ..original };
+        assert_eq!(read_note(harness.state()), shorter);
+        assert!(peak_in_later_sustain(harness.state()) < 1e-4);
+        drag(&mut harness, 960, shorter);
+        assert_eq!(read_note(harness.state()), Note { length: 1440, ..original });
+        assert!(peak_in_later_sustain(harness.state()) > 0.01);
+        assert!(harness.state_mut().engine.undo());
+        assert_eq!(read_note(harness.state()), shorter);
+        assert!(harness.state_mut().engine.undo());
+        assert_eq!(read_note(harness.state()), original);
+        assert!(!harness.state().engine.can_undo());
+    }
 
     #[test]
     fn score_editor_credits_follow_saved_text_and_independent_visibility() {
