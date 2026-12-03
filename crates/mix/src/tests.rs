@@ -1379,6 +1379,77 @@ fn external_compressor_key_ducks_program_without_summing_the_key_bus() {
 }
 
 #[test]
+fn sidechain_delay_keeps_gain_reduction_on_the_program_event() {
+    use soundcraft_model::sidechain::{COMPRESSOR, set_insert_key};
+
+    const FRAMES: usize = 8192;
+    const EVENT: usize = 4096;
+    let (mut session, program) = session_with_dc(0.1, FRAMES);
+    session.edit.click = false;
+    let program_bus = session.add_bus("Program", ChannelFormat::Mono);
+    let key_source = session.add_bus("Key source", ChannelFormat::Mono);
+    let key_bus = session.add_bus("Key return", ChannelFormat::Mono);
+    let compressor = session.add_track(TrackKind::Aux, ChannelFormat::Mono, None);
+    let key_return = session.add_track(TrackKind::Aux, ChannelFormat::Mono, None);
+    session.track_mut(program).unwrap().mixer.output = Route::Bus(program_bus);
+    let receiver = session.track_mut(compressor).unwrap();
+    receiver.mixer.input = Route::Bus(program_bus);
+    receiver.mixer.pan = vec![-1.0];
+    let mut keyed = Insert::new(COMPRESSOR);
+    keyed.params.extend([("threshold".into(), -20.0), ("ratio".into(), 16.0), ("attack".into(), 0.1), ("release".into(), 5.0)]);
+    receiver.mixer.inserts[1] = Some(keyed);
+    set_insert_key(&mut session.edit, compressor, 1, Some(key_bus));
+
+    let key_track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    let pulse: Vec<_> = (0..FRAMES).map(|frame| if (EVENT..EVENT + 1024).contains(&frame) { 0.9 } else { 0.0 }).collect();
+    let key_audio = SourceId(899);
+    session.pool.insert(key_audio, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![pulse] })));
+    let id = session.new_clip_id();
+    let track = session.track_mut(key_track).unwrap();
+    track.mixer.output = Route::Bus(key_source);
+    track.playlist_mut().unwrap().clips.push(Clip::audio(id, "Generated key", key_audio, 0, 0, FRAMES as i64));
+    let track = session.track_mut(key_return).unwrap();
+    track.mixer.input = Route::Bus(key_source);
+    track.mixer.output = Route::Bus(key_bus);
+
+    let render = |session: &Session, block| render_range(session, Range::new(0, FRAMES as i64), block);
+    let control = render(&session, 127);
+    let reduction_start = |out: &[f32]| {
+        let dry = out[EVENT - 16].abs();
+        (EVENT..FRAMES).find(|&frame| out[frame].abs() < 0.75 * dry).unwrap()
+    };
+    let event_start = reduction_start(&control[0]);
+    assert!(event_start < EVENT + 16, "expected immediate reduction at key onset: {event_start}");
+    assert!(control[1].iter().all(|sample| sample.abs() < 1e-6));
+
+    // A second built-in Compressor with unity ratio adds exactly its lookahead delay.
+    let mut latency = Insert::new(COMPRESSOR);
+    latency.params.extend([("ratio".into(), 1.0), ("lookahead".into(), 5.0)]);
+    session.track_mut(key_return).unwrap().mixer.inserts[0] = Some(latency.clone());
+    let mut raw = session.clone();
+    raw.edit.delay_compensation = false;
+    let unaligned = render(&raw, 127);
+    assert_eq!(reduction_start(&unaligned[0]), event_start + 240);
+
+    let compensated = render(&session, 127);
+    assert_eq!(reduction_start(&compensated[0]), event_start);
+    assert!(control[0].iter().zip(&compensated[0]).all(|(a, b)| (a - b).abs() < 1e-6));
+
+    // The converse case keeps the earlier key in a sidechain-only delay line.
+    let former_return = session.track_mut(key_return).unwrap();
+    former_return.mixer.inserts[0] = None;
+    former_return.mixer.output = Route::None;
+    let direct_key = session.track_mut(key_track).unwrap();
+    direct_key.mixer.output = Route::Bus(key_bus);
+    // Removing a mono pan stage removes its center attenuation as well.
+    direct_key.mixer.trim_db = PanLaw::Minus3.center_db();
+    session.track_mut(compressor).unwrap().mixer.inserts[0] = Some(latency);
+    let earlier_key = render(&session, 127);
+    assert_eq!(reduction_start(&earlier_key[0]), event_start);
+    assert!(control[0].iter().zip(&earlier_key[0]).all(|(a, b)| (a - b).abs() < 1e-6));
+}
+
+#[test]
 fn delay_compensation_aligns_latent_tracks() {
     let mut s = Session::default();
     let mut imp = vec![0.0f32; 48_000];

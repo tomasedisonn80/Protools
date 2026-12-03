@@ -65,6 +65,7 @@ mod automation;
 mod clips;
 mod console;
 mod instances;
+mod key_alignment;
 mod live_midi;
 mod meter;
 mod midi;
@@ -298,6 +299,7 @@ impl MixEngine {
         for s in self.strips.values_mut() {
             for p in s.plugins.iter_mut().flatten() {
                 p.plugin.reset();
+                p.key_alignment.clear();
                 if p.failed && !p.retried {
                     p.failed = false;
                     p.retried = true;
@@ -395,6 +397,7 @@ impl MixEngine {
             }
             if t.inactive {
                 strip.console_tone.clear();
+                strip.clear_key_alignment();
                 if let Some(meter) = self.meters.get_mut(&t.id) {
                     meter.console_activity = None;
                 }
@@ -634,6 +637,7 @@ impl MixEngine {
                     st.chase = true;
                     st.live.clear();
                     st.console_tone.clear();
+                    st.clear_key_alignment();
                 }
             }
             self.last_end = pos.saturating_add(frames as i64);
@@ -744,9 +748,11 @@ impl MixEngine {
                 st.scratch.resize(self.max_block, 0.0);
             }
             let live_in = self.live_input(midi_target);
+            st.key_program_budget = pdc.then(|| st.alignment_delay(lmax_a));
             process_strip(s, t, &mut st, &self.busses, &live_in, blk);
             let ch = st.buf.len();
-            st.align.set(if pdc { st.alignment_delay(lmax_a) } else { 0 }, ch);
+            let tail_alignment = if pdc { st.alignment_delay(lmax_a).saturating_sub(st.key_program_delay) } else { 0 };
+            st.align.set(tail_alignment, ch);
             st.align.process(&mut st.buf, frames);
             st.send_post_age = st.send_post_age.delayed(st.align.len);
             st.out_extra.set(0, ch);
@@ -854,7 +860,8 @@ impl MixEngine {
             *aggregate = Some(aggregate.map_or(activity, |peak| peak.max(activity)));
         }
         m.plugin_failures = strip.failures;
-        m.delay = Some(StripDelay { reported: strip.reported_latency, compensation: strip.align.len + strip.out_extra.len });
+        m.delay =
+            Some(StripDelay { reported: strip.reported_latency, compensation: strip.key_program_delay + strip.align.len + strip.out_extra.len });
         let src_fmt = strip_format(t, strip.buf.len());
         let inactive_sends = self.route_settings.sends(t.id);
         for (i, snd) in t.mixer.sends.iter().enumerate() {
