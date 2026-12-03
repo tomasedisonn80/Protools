@@ -2129,10 +2129,8 @@ fn automation_latch_punch_preserves_preroll_and_writes_at_the_exact_boundary() {
     assert_eq!(app.run("automation.latch_prime", json!({"action": "list"})).unwrap()["punch_at"], serde_json::Value::Null);
 }
 
-#[test]
-fn automation_mute_touch_hold_renders_the_held_samples_and_preserves_other_events() {
+fn touch_mute_playback_fixture(points: &[(i64, f32)]) -> (soundcraft_model::Session, TrackId, usize) {
     use soundcraft_model::{AutoParam, AutomationMode, ChannelFormat, Clip, Session, SourceAudio, SourceId, TrackKind};
-    use soundcraft_time::Range;
     use std::sync::Arc;
     let mut s = Session::default();
     let duration = 2_048;
@@ -2147,9 +2145,16 @@ fn automation_mute_touch_hold_renders_the_held_samples_and_preserves_other_event
     t.playlist_mut().unwrap().clips.push(clip);
     t.mixer.automation_mode = AutomationMode::Touch;
     let mute = t.lane_mut(&AutoParam::Mute);
-    for (at, value) in [(0, 0.0), (250, 1.0), (400, 0.0), (1300, 1.0), (1500, 0.0)] {
+    for &(at, value) in points {
         mute.set_point(at, value);
     }
+    (s, track, duration)
+}
+
+#[test]
+fn automation_mute_touch_hold_renders_the_held_samples_and_preserves_other_events() {
+    use soundcraft_time::Range;
+    let (s, track, duration) = touch_mute_playback_fixture(&[(0, 0.0), (250, 1.0), (400, 0.0), (1300, 1.0), (1500, 0.0)]);
     let render = |s| soundcraft_mix::render_range(s, Range::new(0, duration as i64), 64);
     let original = render(&s);
     let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
@@ -2173,4 +2178,39 @@ fn automation_mute_touch_hold_renders_the_held_samples_and_preserves_other_event
     }
     assert!(app.engine.undo());
     assert_eq!(render(app.engine.session()), original);
+}
+
+#[test]
+fn automation_mute_overwrite_holds_the_start_state_across_old_transitions() {
+    use soundcraft_model::AutoParam;
+    use soundcraft_time::Range;
+    for (start, held) in [(150, false), (550, true)] {
+        let (s, track, duration) = touch_mute_playback_fixture(&[(0, 0.0), (300, 1.0), (750, 0.0), (1500, 1.0), (1750, 0.0)]);
+        let render = |s| soundcraft_mix::render_range(s, Range::new(0, duration as i64), 64);
+        let original = render(&s);
+        let original_lane = s.track(track).unwrap().lane(&AutoParam::Mute).unwrap().clone();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+        app.run("transport.play", json!({"from": start})).unwrap();
+        app.handle_transport(0.0);
+        app.run("automation.mute_hold", json!({"track": track.0, "action": "begin", "mode": "overwrite"})).unwrap();
+        let preview = render(&app.playback_session());
+        assert!(preview.iter().all(|channel| channel[256..1000].iter().all(|sample| (*sample == 0.0) == held)));
+        app.handle_transport(0.01);
+        let end = app.engine.transport.position;
+        app.run("automation.mute_hold", json!({"track": track.0, "action": "end"})).unwrap();
+
+        let rendered = render(app.engine.session());
+        let result = app.engine.session().track(track).unwrap().lane(&AutoParam::Mute).unwrap();
+        assert!(result.points.contains(original_lane.points.last().unwrap()));
+        let mut changed = false;
+        for (at, (prior, current)) in original[0].iter().zip(&rendered[0]).enumerate() {
+            if (start..end).contains(&(at as i64)) {
+                assert_eq!(*current == 0.0, held, "frame {at}");
+                changed |= prior != current;
+            } else {
+                assert_eq!(prior, current, "frame {at} should retain the old state");
+            }
+        }
+        assert!(changed, "a scheduled transition was overwritten");
+    }
 }

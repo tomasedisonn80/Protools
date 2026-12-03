@@ -519,9 +519,16 @@ impl SoundApp {
         if self.held_mutes.get(&track.0).is_some_and(|hold| hold.pointer) {
             return; // The pointer release belongs to the hold, never to the static toggle.
         }
-        if response.is_pointer_button_down_on() && response.ctx.input(|input| input.pointer.primary_down()) && self.can_hold_mute(track) {
-            self.begin_mute_hold(track, true, true);
-        } else if response.clicked() {
+        if self.can_hold_mute(track) {
+            let _ = response.clone().on_hover_text(crate::localization::text("Hold to mute. Shift-hold to write the current mute state."));
+            let (primary_down, overwrite) = response.ctx.input(|input| (input.pointer.primary_down(), input.modifiers.shift));
+            if response.is_pointer_button_down_on() && primary_down {
+                let muted = !overwrite || self.current_track_mute(track);
+                self.begin_mute_hold(track, muted, true);
+                return;
+            }
+        }
+        if response.clicked() {
             let _ = self.run("mix.mute", json!({"track": track.0}));
         }
     }
@@ -531,12 +538,25 @@ impl SoundApp {
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "A track is required.".to_string())?;
         match params.get("action").and_then(serde_json::Value::as_str) {
-            Some("begin") if self.can_hold_mute(track) => self.begin_mute_hold(track, true, false),
+            Some("begin") if self.can_hold_mute(track) => {
+                let muted = match params.get("mode").and_then(serde_json::Value::as_str) {
+                    None | Some("momentary") => true,
+                    Some("overwrite") => self.current_track_mute(track),
+                    Some(_) => return Err("Choose momentary or overwrite.".into()),
+                };
+                self.begin_mute_hold(track, muted, false);
+            }
             Some("begin") => return Err("Play an active Touch track with mute writing enabled to hold Mute.".into()),
             Some("end") => self.finish_mute_hold(track.0),
             _ => return Err("Choose begin or end.".into()),
         }
         Ok(json!({"holding": self.held_mutes.contains_key(&track.0)}))
+    }
+
+    fn current_track_mute(&self, track: TrackId) -> bool {
+        let Some(track) = self.engine.session().track(track) else { return false };
+        let at = self.engine.transport.position;
+        track.mixer.mute || track.lane(&soundcraft_model::AutoParam::Mute).is_some_and(|lane| lane.value_at(at, 0.0) >= 0.5)
     }
 
     fn begin_mute_hold(&mut self, track: TrackId, muted: bool, pointer: bool) {
