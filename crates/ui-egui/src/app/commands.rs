@@ -47,28 +47,8 @@ impl SoundApp {
             // Third-party plugins keep state the session can't see: store it first.
             self.capture_plugin_states();
         }
-        if id == "mix.insert"
-            && let Some(object) = params.as_object_mut()
-        {
-            if self.ui.auto_arm_plugin_automation {
-                object.entry("auto_arm").or_insert(Value::Bool(true));
-            }
-            if !object.contains_key("params")
-                && !object.contains_key("preset")
-                && let Some(plugin) = object.get("plugin").and_then(Value::as_str)
-                && let Some(preset) = self.ui.insert_default_presets.get(plugin)
-                && let Some(info) = crate::mix_window::plugin_info(plugin)
-            {
-                // A newer catalog may have removed some of the preset's original parameters.
-                let values: serde_json::Map<_, _> = preset
-                    .params
-                    .iter()
-                    .filter(|(name, _)| info.param(name).is_some())
-                    .map(|(name, value)| (name.clone(), Value::from(*value)))
-                    .collect();
-                object.insert("params".into(), Value::Object(values));
-                object.insert("preset".into(), Value::from(preset.name.clone()));
-            }
+        if id == "mix.insert" {
+            self.apply_insert_defaults(&mut params);
         }
         if id == "session.new" && self.ui.auto_click_track {
             if params.is_null() {
@@ -156,6 +136,29 @@ impl SoundApp {
             && !plugins.is_empty()
         {
             self.dialogs.open_missing_plugins(&self.engine, plugins);
+        }
+    }
+
+    fn apply_insert_defaults(&self, params: &mut Value) {
+        let Some(object) = params.as_object_mut() else { return };
+        if self.ui.auto_arm_plugin_automation {
+            object.entry("auto_arm").or_insert(Value::Bool(true));
+        }
+        if !object.contains_key("params")
+            && !object.contains_key("preset")
+            && let Some(plugin) = object.get("plugin").and_then(Value::as_str)
+            && let Some(preset) = self.ui.insert_default_presets.get(plugin)
+            && let Some(info) = crate::mix_window::plugin_info(plugin)
+        {
+            // A newer catalog may have removed some of the preset's original parameters.
+            let values: serde_json::Map<_, _> = preset
+                .params
+                .iter()
+                .filter(|(name, _)| info.param(name).is_some())
+                .map(|(name, value)| (name.clone(), Value::from(*value)))
+                .collect();
+            object.insert("params".into(), Value::Object(values));
+            object.insert("preset".into(), Value::from(preset.name.clone()));
         }
     }
 
