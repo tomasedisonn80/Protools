@@ -541,6 +541,7 @@ pub struct SoundApp {
     pub extra: extra_windows::ExtraState,
     pub palette: palette::PaletteState,
     pub(crate) color_palette: panels::windows::ColorPaletteState,
+    pub(crate) workspace_search: panels::windows::WorkspaceSearch,
     pub preferences: preferences::PreferencesState,
     clip_list_selection: Option<panels::ClipListSelection>,
     playlist_visibility: edit_window::PlaylistVisibility,

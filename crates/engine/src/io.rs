@@ -28,6 +28,7 @@ mod session;
 mod source_folders;
 pub(crate) mod split_source;
 mod strip;
+mod workspace;
 
 pub use audio_relink::{can_substitute_audio, has_audio_identity};
 pub(crate) use audio_relink::{relink_audio_identity, substitute_missing_audio};
@@ -48,6 +49,7 @@ pub use render::{commit_track, consolidate, refuse_longer, render_clip_gain, ren
 pub(crate) use session::{DecodedFiles, create_saved_session, decode_file, load_session_template, open_session_linked, save_portable_session};
 pub use session::{open_session, save_copy, save_session, save_session_copy};
 pub use strip::{StripMode, StripNames, StripScan, bounded_to_track, name_stripped_clips, strip_silence, strip_silence_ranges, transients_in};
+pub use workspace::{WorkspaceMatches, search_workspace};
 
 // ─── Checked file access ──────────────────────────────────────────────────────────────────────
 //
@@ -63,6 +65,24 @@ pub use strip::{StripMode, StripNames, StripScan, bounded_to_track, name_strippe
 /// never end or never answer. Errors name the file.
 pub fn read_file(path: impl AsRef<Path>) -> Result<Vec<u8>> {
     read_file_within(path.as_ref(), false)
+}
+
+struct WorkspaceEntry {
+    path: PathBuf,
+    directory: bool,
+    file: bool,
+}
+
+/// Enumerate only an authorized directory. Entry kinds come from the directory entry itself,
+/// so recursive workspace scans never follow symbolic links below the chosen root.
+fn workspace_children(path: &Path) -> Result<impl Iterator<Item = std::io::Result<WorkspaceEntry>> + use<>> {
+    crate::file_access::check_read(path).map_err(EngineError::Io)?;
+    let children = std::fs::read_dir(path).map_err(|error| EngineError::Io(format!("{}: {error}", path.display())))?;
+    Ok(children.map(|entry| {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        Ok(WorkspaceEntry { path: entry.path(), directory: kind.is_dir(), file: kind.is_file() })
+    }))
 }
 
 /// [`read_file`]; a `session` file is refused ([`session_size`]) past [`session_limit`].

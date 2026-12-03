@@ -77,6 +77,7 @@ impl SoundApp {
             extra: extra_windows::ExtraState::default(),
             palette: palette::PaletteState::default(),
             color_palette: panels::windows::ColorPaletteState::default(),
+            workspace_search: panels::windows::WorkspaceSearch::default(),
             preferences: preferences::PreferencesState::default(),
             clip_list_selection: None,
             playlist_visibility: edit_window::PlaylistVisibility::default(),
