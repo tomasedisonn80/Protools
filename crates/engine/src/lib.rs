@@ -110,11 +110,20 @@ pub struct TransportStatus {
     pub position: Samples,
 }
 
-/// Clipboard contents: per-track clip copies relative to the copied range start.
+/// A copied tempo event anchored by a tick offset, independent of the source session's tempo.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CopiedTempo {
+    pub offset: i64,
+    pub bpm: f64,
+    pub unit: soundcraft_model::BeatUnit,
+}
+
+/// Clipboard contents relative to the copied range or tempo selection start.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Clipboard {
     pub length: Samples,
     pub tracks: Vec<Vec<Clip>>,
+    pub tempos: Vec<CopiedTempo>,
     pub automation: Vec<Vec<soundcraft_model::AutomationLane>>,
     /// Copy Special › Clip Gain: per track, (offset from the copied range start, dB) breakpoints.
     pub clip_gain: Vec<Vec<(Samples, f32)>>,

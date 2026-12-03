@@ -98,10 +98,27 @@ pub fn handle(app: &mut SoundApp, ctx: &egui::Context) {
     });
     // Cmd and Ctrl are separate keys only on macOS (asked at runtime so the web build in a Mac browser agrees).
     let mac = ctx.os() == egui::os::OperatingSystem::Mac;
+    let (tempo_copy, tempo_paste) = if tempo_focus {
+        ctx.input(|i| {
+            (i.events.iter().any(|event| matches!(event, egui::Event::Copy)), i.events.iter().any(|event| matches!(event, egui::Event::Paste(_))))
+        })
+    } else {
+        (false, false)
+    };
+    if tempo_copy {
+        crate::edit_window::tempo_editor::copy(app);
+    }
+    if tempo_paste {
+        crate::edit_window::tempo_editor::paste(app, None);
+    }
     for (key, physical, mods, repeat) in events {
         if tempo_focus && !repeat {
             if matches!(key, Key::Plus | Key::Equals | Key::Minus) && !mods.command && !mods.ctrl && !mods.alt && !mods.shift {
                 crate::edit_window::tempo_editor::nudge(app, if key == Key::Minus { -1 } else { 1 });
+            } else if mods_match(Modifiers::COMMAND, mods, mac) && key == Key::C && !tempo_copy {
+                crate::edit_window::tempo_editor::copy(app);
+            } else if mods_match(Modifiers::COMMAND, mods, mac) && key == Key::V && !tempo_paste {
+                crate::edit_window::tempo_editor::paste(app, None);
             } else if key == Key::Z && mods.command {
                 registered(app, key, mods, mac);
             }

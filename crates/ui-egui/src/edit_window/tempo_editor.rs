@@ -84,6 +84,8 @@ pub struct Editor {
     #[serde(skip)]
     focus: Option<Id>,
     #[serde(skip)]
+    paste_at: Option<i64>,
+    #[serde(skip)]
     drag: Option<Drag>,
     #[serde(skip)]
     epoch: u64,
@@ -123,6 +125,24 @@ pub(crate) fn nudge(app: &mut SoundApp, direction: i64) {
         && let Ok(result) = app.run("event.tempo_nudge", json!({"ticks": ticks, "direction": direction}))
     {
         app.edit_layout.tempo_editor.follow_moved_events(&result);
+    }
+}
+
+pub(crate) fn copy(app: &mut SoundApp) {
+    let editor = &app.edit_layout.tempo_editor;
+    if !editor.draft.drawing && !editor.draft.pending() && !editor.selected.is_empty() {
+        let _ = app.run("event.tempo_copy", json!({"ticks": editor.selected}));
+    }
+}
+
+pub(crate) fn paste(app: &mut SoundApp, at: Option<i64>) {
+    let editor = &app.edit_layout.tempo_editor;
+    if editor.draft.drawing || editor.draft.pending() || app.engine.clipboard.tempos.is_empty() {
+        return;
+    }
+    let params = at.map_or_else(|| json!({}), |at| json!({"at": at}));
+    if let Ok(pasted) = app.run("event.tempo_paste", params) {
+        app.edit_layout.tempo_editor.follow_moved_events(&pasted);
     }
 }
 
@@ -216,6 +236,7 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: 
     };
 
     if response.has_focus() {
+        crate::framework::host_canvas(ui.ctx(), id, false);
         ui.memory_mut(|memory| memory.set_focus_lock_filter(id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
     }
     if response.has_focus()
@@ -252,7 +273,7 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: 
         node.set_description(if pencil {
             text("Drag to draw a tempo curve. Preview it and move its handles before applying.")
         } else {
-            text("Drag a point to move it. Drag a selected group to scale it. Left and Right select events, Shift extends the selection, and Plus and Minus nudge it.")
+            text("Drag a point to move it or a selected group to scale it. Left and Right select events. Shift extends the selection. Plus and Minus nudge it. Copy and paste use the edit cursor.")
         });
     });
     let (alt, extend, command) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift, i.modifiers.command));
@@ -445,9 +466,25 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: 
             point_command = Some(("event.tempo", json!({"at": at, "bpm": bpm})));
         }
     }
+    if response.secondary_clicked()
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        editor.paste_at = Some(snap(s, sample_at(s, tl, pointer.x).max(0)));
+    }
+    let paste_at = editor.paste_at;
+    let can_paste = !editing_curve && !app.engine.clipboard.tempos.is_empty();
     let has_selection = !editing_curve && !editor.selected.is_empty();
     let can_stretch = !editing_curve && editor.selected.len() >= 2;
     response.context_menu(|ui| {
+        if ui.add_enabled(has_selection, egui::Button::new(text("Copy Selected Tempos"))).clicked() {
+            copy(app);
+            ui.close();
+        }
+        if ui.add_enabled(can_paste, egui::Button::new(text("Paste Tempos Here"))).clicked() {
+            paste(app, paste_at);
+            ui.close();
+        }
+        ui.separator();
         for (label, factor) in [("Increase Selected Tempos", 1.05), ("Decrease Selected Tempos", 1.0 / 1.05)] {
             if ui.add_enabled(has_selection, egui::Button::new(text(label))).clicked() {
                 scale(app, factor);

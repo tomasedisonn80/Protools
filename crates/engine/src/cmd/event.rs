@@ -32,6 +32,8 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"removed": removed}))
         }),
         cmd!("event.tempo_move", "Move Tempo Point", [], None, "{tick, to_tick?: integer, bpm?: quarter-note BPM}", always, tempo_move),
+        cmd!(noundo "event.tempo_copy", "Copy Tempo Events", [], None, "{ticks: [tempo event tick]}", always, tempo_copy),
+        cmd!("event.tempo_paste", "Paste Tempo Events", [], None, "{at?: position (default selection start)}", always, tempo_paste),
         cmd!(
             "event.meter",
             "Change Meter...",
@@ -229,6 +231,54 @@ fn selected_tempo_ticks(p: &Value, id: &str, map: &TempoMap) -> Result<BTreeSet<
                 .ok_or_else(|| bad(id, "each tick must identify an existing tempo event"))
         })
         .collect()
+}
+
+fn tempo_copy(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "event.tempo_copy";
+    let s = e.session();
+    let selected = selected_tempo_ticks(p, id, &s.tempo)?;
+    let first = selected.first().copied().ok_or_else(|| bad(id, "select tempo events to copy"))?;
+    let tempos = s
+        .tempo
+        .tempos()
+        .iter()
+        .filter(|event| selected.contains(&event.tick))
+        .map(|event| crate::CopiedTempo { offset: event.tick - first, bpm: event.bpm, unit: s.tempo_unit(event.tick) })
+        .collect();
+    e.clipboard = crate::Clipboard { tempos, ..Default::default() };
+    Ok(json!({"copied": selected.len()}))
+}
+
+fn tempo_paste(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "event.tempo_paste";
+    if e.clipboard.tempos.is_empty() {
+        return Err(bad(id, "copy tempo events first"));
+    }
+    let requested = position_param(e, id, p, "at")?;
+    let s = e.session();
+    let at = requested.unwrap_or(s.edit.selection.start);
+    let start = s.tempo.samples_to_ticks(at, s.sample_rate);
+    let mut tempos = s.tempo.tempos().to_vec();
+    let mut pasted = Vec::with_capacity(e.clipboard.tempos.len());
+    for event in &e.clipboard.tempos {
+        let tick = start.saturating_add(event.offset);
+        if event.offset < 0 || !(0..=super::MAX_POSITION).contains(&tick) || !(5.0..=1000.0).contains(&event.bpm) {
+            return Err(bad(id, "the pasted tempo pattern must fit inside the session"));
+        }
+        tempos.push(TempoEvent { tick, bpm: event.bpm });
+        pasted.push((tick, event.unit));
+    }
+    tempos.sort_unstable_by_key(|event| event.tick);
+    if tempos.windows(2).any(|pair| pair[0].tick == pair[1].tick) {
+        return Err(bad(id, "the destination already contains a tempo event"));
+    }
+    let map = conductor_map(id, &tempos, s.tempo.meters())?;
+    let s = e.session_mut();
+    s.tempo = map;
+    for &(tick, unit) in &pasted {
+        s.set_tempo_unit(tick, unit);
+    }
+    Ok(json!({"ticks": pasted.iter().map(|(tick, _)| tick).collect::<Vec<_>>()}))
 }
 
 fn tempo_scale(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -1156,6 +1206,33 @@ mod tests {
         assert!(e.undo());
         assert_eq!(e.session().tempo, before.tempo);
         assert_eq!(e.session().tempo_unit(960), before.tempo_unit(960));
+    }
+
+    #[test]
+    fn copied_tempo_changes_paste_at_relative_beats_and_preserve_source_and_beat_units() {
+        let (mut e, _) = tempo_fixture();
+        e.execute("event.tempo", &json!({"at": "bars_beats:1|2|0", "bpm": 80, "beat_unit": "1/4."})).unwrap();
+        let prior = e.session_arc();
+        let undo = e.undo_history();
+        let source = prior.tempo.tempos().get(1..4).unwrap();
+        let ticks: Vec<_> = source.iter().map(|event| event.tick).collect();
+        e.execute("event.tempo_copy", &json!({"ticks": ticks})).unwrap();
+        assert_eq!(e.undo_history(), undo);
+        assert_eq!(e.session().tempo, prior.tempo);
+        let start = prior.tempo.bar_start_tick(3);
+        let result = e.execute("event.tempo_paste", &json!({"at": "bars_beats:3|1|0"})).unwrap();
+        let pasted = result["ticks"].as_array().unwrap();
+        let s = e.session();
+        assert_eq!(pasted.len(), source.len());
+        assert_eq!(&s.tempo.tempos()[..prior.tempo.tempos().len()], prior.tempo.tempos());
+        for (event, original) in s.tempo.tempos()[prior.tempo.tempos().len()..].iter().zip(source) {
+            assert_eq!(event.tick - start, original.tick - source[0].tick);
+            assert_eq!(event.bpm, original.bpm);
+            assert_eq!(s.tempo_unit(event.tick), prior.tempo_unit(original.tick));
+        }
+        assert!(e.execute("event.tempo_paste", &json!({"at": "bars_beats:3|1|0"})).is_err());
+        assert!(e.undo());
+        assert_eq!(e.session().tempo, prior.tempo);
     }
 
     #[test]

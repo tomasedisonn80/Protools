@@ -107,17 +107,21 @@ fn drawing_a_tempo_selection_then_dragging_scales_only_that_group_and_undo_resto
     assert_eq!(h.state().engine.session().tempo.tempos(), originals.as_slice());
 }
 
+fn select_three_tempos(h: &mut Harness<'_, SoundApp>) {
+    h.get_by_label("Tempo Editor, 0 events selected").focus();
+    h.run_steps(2);
+    press(h, Key::ArrowRight, Modifiers::NONE);
+    press(h, Key::ArrowRight, Modifiers::NONE);
+    press(h, Key::ArrowRight, Modifiers::SHIFT);
+    press(h, Key::ArrowRight, Modifiers::SHIFT);
+    assert_eq!(h.state().edit_layout.tempo_editor.selected.len(), 3);
+}
+
 #[test]
 fn tempo_editor_focus_routes_nudge_to_selected_tempos() {
     let mut h = tempo_harness();
     let originals = h.state().engine.session().tempo.tempos().to_vec();
-    h.get_by_label("Tempo Editor, 0 events selected").focus();
-    h.run_steps(2);
-    press(&mut h, Key::ArrowRight, Modifiers::NONE);
-    press(&mut h, Key::ArrowRight, Modifiers::NONE);
-    press(&mut h, Key::ArrowRight, Modifiers::SHIFT);
-    press(&mut h, Key::ArrowRight, Modifiers::SHIFT);
-    assert_eq!(h.state().edit_layout.tempo_editor.selected.len(), 3);
+    select_three_tempos(&mut h);
     let selection = h.state().engine.session().edit.selection;
     press(&mut h, Key::Equals, Modifiers::NONE);
     let edited = h.state().engine.session().tempo.tempos();
@@ -251,4 +255,21 @@ fn dragging_one_point_moves_its_tick_and_bpm_as_one_undoable_edit() {
     assert!(edited[2].bpm > old[2].bpm);
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(h.state().engine.session().tempo, before.tempo);
+}
+
+#[test]
+fn focused_tempo_graph_copies_and_pastes_at_the_edit_cursor() {
+    let mut h = tempo_harness();
+    select_three_tempos(&mut h);
+    let original = h.state().engine.session_arc();
+    let selected: Vec<_> = h.state().edit_layout.tempo_editor.selected.iter().copied().collect();
+    let at = original.tempo.bar_start_tick(3);
+    h.state_mut().run("transport.locate", json!({"at": "bars_beats:3|1|0"})).unwrap();
+    press(&mut h, Key::C, Modifiers::COMMAND);
+    assert_eq!(h.state().engine.session().tempo, original.tempo);
+    press(&mut h, Key::V, Modifiers::COMMAND);
+    let expected: Vec<_> = selected.iter().map(|tick| at + tick - selected[0]).collect();
+    let events = h.state().engine.session().tempo.tempos();
+    assert_eq!(events.iter().rev().take(3).rev().map(|ev| ev.tick).collect::<Vec<_>>(), expected);
+    assert_eq!(&events[..original.tempo.tempos().len()], original.tempo.tempos());
 }
