@@ -1,6 +1,17 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Recording for {clip}" => "Gravação de {clip}",
+        "Missing guide clip" => "Clipe guia ausente",
+        "Select guide clips to expand onto microphone tracks." => "Selecione clipes guia para expandi-los em faixas de microfone.",
+        "Expand Microphone Tracks" => "Expandir faixas de microfone",
+        "No imported recording covers this guide edit." => "Nenhuma gravação importada cobre esta edição guia.",
+        "Choose a recording" => "Escolha uma gravação",
+        "Expand Field Recorder Channels" => "Expandir canais do gravador de campo",
+        "Disable Elastic Audio" => "Desativar Áudio Elástico",
+        "Keep the current clip timing or restore the original source timing?" => "Manter o tempo atual do clipe ou restaurar o tempo original da fonte?",
+        "Keep Timing" => "Manter o tempo",
+        "Restore Original Timing" => "Restaurar o tempo original",
         "Adds one file per selected audio track to the Clip List." => "Adiciona um arquivo à Lista de Clipes para cada faixa de áudio selecionada.",
         "Adds the processed audio to the Clip List for later use." => "Adiciona o áudio processado à Lista de Clipes para uso posterior.",
         "Continuous selection" => "Seleção contínua",

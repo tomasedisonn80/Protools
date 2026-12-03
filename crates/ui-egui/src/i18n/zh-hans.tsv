@@ -1903,3 +1903,14 @@ automation	trim	微调
 	Match Clip to Session Tempo	使片段匹配会话速度
 	Audition Next Take in Selection	试听选区内的下一录次
 	Audition Previous Take in Selection	试听选区内的上一录次
+	Recording for {clip}	{clip} 的录音
+	Missing guide clip	缺少引导片段
+	Select guide clips to expand onto microphone tracks.	请选择要展开到麦克风轨道的引导片段。
+	Expand Microphone Tracks	展开麦克风轨道
+	No imported recording covers this guide edit.	没有导入的录音覆盖此引导编辑。
+	Choose a recording	选择录音
+	Expand Field Recorder Channels	展开现场录音机通道
+	Disable Elastic Audio	禁用弹性音频
+	Keep the current clip timing or restore the original source timing?	保留当前片段时序，还是恢复原始源时序？
+	Keep Timing	保留时序
+	Restore Original Timing	恢复原始时序
