@@ -173,8 +173,15 @@ struct NoteTraversal {
 #[derive(Debug, Clone, Copy)]
 enum NoteDragEdit {
     Move { ticks: i64, semitones: i64 },
-    Resize { ticks: i64 },
+    TrimStart { ticks: i64 },
+    TrimEnd { ticks: i64 },
     Velocity(u8),
+}
+
+enum NoteHit {
+    LeadingEdge,
+    Body,
+    TrailingEdge,
 }
 
 #[derive(Debug, Clone)]
@@ -343,11 +350,22 @@ impl Roll<'_> {
         Some(Rect::from_min_max(pos2(x, y), pos2(right, y + self.row_height)))
     }
 
-    /// The note under `pos` and whether `pos` is on its resize edge.
-    fn hit(&self, pos: egui::Pos2, only: Option<ClipId>) -> Option<(NoteRef, bool)> {
+    /// The note under `pos` and the portion of its visible bar that was hit.
+    fn hit(&self, pos: egui::Pos2, only: Option<ClipId>) -> Option<(NoteRef, NoteHit)> {
         self.notes().rev().filter(|(key, _, _)| only.is_none_or(|id| key.clip == id)).find_map(|(key, part, n)| {
             let r = self.note_rect(part, n.start, n.length, n.pitch)?;
-            r.contains(pos).then_some((key, pos.x > r.max.x - 5.0))
+            if !r.contains(pos) {
+                return None;
+            }
+            let edge = (r.width() / 3.0).min(5.0);
+            let hit = if pos.x < r.min.x + edge {
+                NoteHit::LeadingEdge
+            } else if pos.x > r.max.x - edge {
+                NoteHit::TrailingEdge
+            } else {
+                NoteHit::Body
+            };
+            Some((key, hit))
         })
     }
 
@@ -1025,7 +1043,12 @@ fn draw_notes(app: &SoundApp, painter: &egui::Painter, g: &Roll<'_>) {
         let selected = app.midi.selected.contains(&key);
         if selected && let Some(drag) = &app.midi.drag {
             match drag.edit {
-                NoteDragEdit::Resize { ticks } => length = length.saturating_add(ticks).max(1),
+                NoteDragEdit::TrimStart { ticks } => {
+                    let end = note.end();
+                    start = start.saturating_add(ticks);
+                    length = end.saturating_sub(start).max(1);
+                }
+                NoteDragEdit::TrimEnd { ticks } => length = length.saturating_add(ticks).max(1),
                 NoteDragEdit::Move { ticks, semitones } => {
                     start = start.saturating_add(ticks).max(0);
                     pitch = i64::from(pitch).saturating_add(semitones).clamp(0, 127) as u8;
@@ -1118,8 +1141,11 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
     note_split_menu(app, ui, g, &resp, only);
     let velocity_modifier = ui.input(|input| input.modifiers.alt && !input.modifiers.ctrl && !input.modifiers.command);
     let adjusting_velocity = app.midi.drag.as_ref().is_some_and(|drag| matches!(drag.edit, NoteDragEdit::Velocity(_)));
-    if adjusting_velocity || (velocity_modifier && resp.hover_pos().is_some_and(|p| g.hit(p, only).is_some())) {
+    let hover = resp.hover_pos().and_then(|p| g.hit(p, only));
+    if adjusting_velocity || (velocity_modifier && hover.is_some()) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    } else if matches!(hover, Some((_, NoteHit::LeadingEdge | NoteHit::TrailingEdge))) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
     if resp.drag_started()
         && let Some(p) = ui.input(|input| input.pointer.press_origin())
@@ -1132,10 +1158,12 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
             }
             let edit = if velocity_modifier && let Some((_, source)) = g.note(note) {
                 NoteDragEdit::Velocity(source.velocity)
-            } else if edge {
-                NoteDragEdit::Resize { ticks: 0 }
             } else {
-                NoteDragEdit::Move { ticks: 0, semitones: 0 }
+                match edge {
+                    NoteHit::LeadingEdge => NoteDragEdit::TrimStart { ticks: 0 },
+                    NoteHit::TrailingEdge => NoteDragEdit::TrimEnd { ticks: 0 },
+                    NoteHit::Body => NoteDragEdit::Move { ticks: 0, semitones: 0 },
+                }
             };
             app.midi.drag = Some(NoteDrag { note, start: p, edit });
         } else {
@@ -1210,7 +1238,11 @@ fn update_note_drag(app: &mut SoundApp, g: &Roll<'_>, resp: &egui::Response) {
                     *semitones = i64::from(pitch) - i64::from(note.pitch);
                 }
             }
-            NoteDragEdit::Resize { ticks: delta } => {
+            NoteDragEdit::TrimStart { ticks: delta } => {
+                let notes = app.midi.selected.iter().filter_map(|key| g.note(*key)).map(|(_, note)| note);
+                *delta = soundcraft_engine::cmd::trim_note_start_delta(notes, ticks);
+            }
+            NoteDragEdit::TrimEnd { ticks: delta } => {
                 let notes = app.midi.selected.iter().filter_map(|key| g.note(*key)).map(|(_, note)| note);
                 *delta = soundcraft_engine::cmd::trim_note_end_delta(notes, ticks);
             }
@@ -1229,7 +1261,10 @@ fn update_note_drag(app: &mut SoundApp, g: &Roll<'_>, resp: &egui::Response) {
             NoteDragEdit::Move { ticks, semitones } if ticks != 0 || semitones != 0 => {
                 let _ = apply_selected_note_edit(app, "midi.notes_move", json!({"ticks": ticks, "semitones": semitones}));
             }
-            NoteDragEdit::Resize { ticks } if ticks != 0 => {
+            NoteDragEdit::TrimStart { ticks } if ticks != 0 => {
+                let _ = apply_selected_note_edit(app, "midi.notes_trim_start", json!({"ticks": ticks}));
+            }
+            NoteDragEdit::TrimEnd { ticks } if ticks != 0 => {
                 let _ = apply_selected_note_edit(app, "midi.notes_trim_end", json!({"ticks": ticks}));
             }
             NoteDragEdit::Velocity(value) if g.note(drag.note).is_some_and(|(_, note)| note.velocity != value) => {
