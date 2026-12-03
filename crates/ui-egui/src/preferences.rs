@@ -2599,9 +2599,27 @@ mod tests {
         }
     }
 
+    fn double_click_clip(h: &mut Harness<'_, SoundApp>, pos: egui::Pos2) {
+        use egui::{Event, Modifiers, PointerButton};
+
+        h.hover_at(pos);
+        h.step();
+        // The harness advances 250 ms for each queued event. Send each press and release
+        // in one input frame so the two click releases are inside the 300 ms interval.
+        for _ in 0..2 {
+            h.input_mut().events.extend([true, false].map(|pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }));
+            h.step();
+        }
+    }
+
     #[test]
     fn audio_clip_double_click_opens_the_applied_action_for_the_clicked_clip() {
-        use egui::{Event, Modifiers, PointerButton, os::OperatingSystem};
+        use egui::os::OperatingSystem;
         use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackKind};
 
         for (os, action) in [(OperatingSystem::Nix, AudioClipDoubleClick::NameDialog), (OperatingSystem::Mac, AudioClipDoubleClick::ClipEffects)] {
@@ -2643,15 +2661,7 @@ mod tests {
             let timeline = crate::edit_window::rect(app.edit_layout.timeline);
             let row = crate::edit_window::rect(app.edit_layout.rows.iter().find(|(id, _)| *id == track.0).unwrap().1);
             let pos = egui::pos2(crate::edit_window::x_of(app.engine.session(), timeline, 20_000), row.center().y);
-            h.event(Event::PointerMoved(pos));
-            // A harness step advances 250 ms. Dispatch a whole click per step so the two
-            // releases are within egui's double-click interval.
-            for _ in 0..2 {
-                for pressed in [true, false] {
-                    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-                }
-                h.step();
-            }
+            double_click_clip(&mut h, pos);
             h.run_steps(2);
             let app = h.state();
             assert_eq!(app.engine.session().edit.selected_clips, [target]);
@@ -2671,7 +2681,6 @@ mod tests {
     #[test]
     fn midi_clip_double_click_opens_the_same_clip_in_either_editor_host() {
         use crate::docking::Panel;
-        use egui::{Event, Modifiers, PointerButton};
         use soundcraft_model::{ChannelFormat, Clip, TrackKind};
 
         const LABEL: &str = "Double-Clicking a MIDI Clip Opens";
@@ -2707,13 +2716,7 @@ mod tests {
             let timeline = crate::edit_window::rect(app.edit_layout.timeline);
             let row = crate::edit_window::rect(app.edit_layout.rows.iter().find(|(id, _)| *id == track.0).unwrap().1);
             let pos = egui::pos2(crate::edit_window::x_of(app.engine.session(), timeline, 12_000), row.center().y);
-            h.event(Event::PointerMoved(pos));
-            for _ in 0..2 {
-                for pressed in [true, false] {
-                    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-                }
-                h.step();
-            }
+            double_click_clip(&mut h, pos);
             h.run_steps(4);
 
             let app = h.state();
