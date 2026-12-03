@@ -6,7 +6,6 @@ use super::more_util::{render_stretched, replace_clip};
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{Clip, ClipContent, ClipId, Session, TrackId};
-use soundcraft_time::Samples;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -391,6 +390,7 @@ fn remove_pitch_shift(e: &mut Engine, p: &Value) -> Result<Value> {
 mod tests {
     use super::*;
     use soundcraft_model::{ChannelFormat, SourceId, TrackKind};
+    use soundcraft_time::Samples;
 
     fn engine_with(clips: &[(Samples, Samples, Samples)]) -> (Engine, TrackId, Vec<ClipId>) {
         let mut s = Session::default();
