@@ -980,34 +980,47 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     if written > 0 {
         sync_dir(&audio_dir);
     }
-    let text = match checked {
-        Some(text) => text,
-        None => {
-            let label = p.display().to_string();
-            craft_scraft_format::write_session_named(&s, &label, session_limit()).map_err(|error| EngineError::Io(error.to_string()))?
-        }
-    };
-    if options.exclusive || options.exclusive_file {
-        write_new_session_file(&p, text.as_bytes())?;
-    } else {
-        make_dir(&dir)?;
-        // Atomic-ish write: temp file then rename.
-        let tmp = p.with_extension("scraft.tmp");
-        if !options.overwrite && read_file(&p).is_ok_and(|old| old != text.as_bytes()) {
-            back_up(&p);
-        }
-        if track_created {
-            replace_with_owned_temp(&p, text.as_bytes())?;
-        } else {
-            replace_file(&tmp, &p, text.as_bytes())?;
-        }
-    }
+    finish_session_file(&s, &p, &dir, checked, options.exclusive || options.exclusive_file, options.overwrite, track_created)?;
     for (video, link) in s.videos.iter_mut().zip(picture_links) {
         video.path = link;
         video.offline = None;
     }
     media.commit();
     Ok((s, written, p))
+}
+
+fn finish_session_file(
+    session: &Session,
+    path: &Path,
+    dir: &Path,
+    checked: Option<String>,
+    exclusive: bool,
+    overwrite: bool,
+    track_created: bool,
+) -> Result<()> {
+    let text = match checked {
+        Some(text) => text,
+        None => {
+            let label = path.display().to_string();
+            craft_scraft_format::write_session_named(session, &label, session_limit()).map_err(|error| EngineError::Io(error.to_string()))?
+        }
+    };
+    if exclusive {
+        write_new_session_file(path, text.as_bytes())?;
+    } else {
+        make_dir(dir)?;
+        // Atomic-ish write: temp file then rename.
+        let tmp = path.with_extension("scraft.tmp");
+        if !overwrite && read_file(path).is_ok_and(|old| old != text.as_bytes()) {
+            back_up(path);
+        }
+        if track_created {
+            replace_with_owned_temp(path, text.as_bytes())?;
+        } else {
+            replace_file(&tmp, path, text.as_bytes())?;
+        }
+    }
+    Ok(())
 }
 
 struct SplitWrite {
