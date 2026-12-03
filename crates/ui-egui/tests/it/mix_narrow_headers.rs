@@ -84,3 +84,35 @@ fn normal_strips_keep_the_full_section_names() {
     }
     assert!(labels.iter().all(|(text, ..)| FULL.contains(&text.as_str())), "{labels:?}");
 }
+
+#[test]
+fn console_monitor_indicator_tracks_input_mode_and_leaves_routing_alone() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    app.set_system_fonts(false);
+    let track = app.run("track.new", json!({"kind": "audio", "name": "Monitor Test"})).unwrap()["tracks"][0].as_u64().unwrap();
+    let id = soundcraft_model::TrackId(track);
+    let mut harness = egui_kittest::Harness::builder()
+        .with_context_setup(soundcraft_ui_egui::framework::install_headless)
+        .with_size(vec2(1250.0, 850.0))
+        .build_ui_state(|ui, state| soundcraft_ui_egui::mix_window::show(state, ui), app);
+    let has_mark = |h: &egui_kittest::Harness<'_, SoundApp>, mark: &str| {
+        h.output().shapes.iter().any(|item| matches!(&item.shape, Shape::Text(label) if label.galley.job.text == mark))
+    };
+    for (console, live, accessible, mark) in [
+        (false, false, "Input monitoring for Monitor Test", "I"),
+        (false, true, "Input monitoring for Monitor Test", "I"),
+        (true, false, "Playback monitoring for Monitor Test", "P"),
+        (true, true, "Direct input monitoring for Monitor Test", "D"),
+    ] {
+        let state = harness.state_mut();
+        state.run("mix.input_monitor", json!({"track": track, "value": live})).unwrap();
+        let mixer_before = state.engine.session().track(id).unwrap().mixer.clone();
+        state.run("ui.set", json!({"console_monitor_indicators": console})).unwrap();
+        assert_eq!(state.engine.session().track(id).unwrap().mixer, mixer_before);
+        harness.run_steps(3);
+        harness.get_by_label(accessible);
+        assert!(has_mark(&harness, mark));
+    }
+}

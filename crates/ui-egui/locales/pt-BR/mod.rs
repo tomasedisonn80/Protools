@@ -455,6 +455,14 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "{} • Contains automation" => "{} • Contém automação",
         "Import Track Presets" => "Importar presets de pista",
         "Remove {}" => "Remover {}",
+        "Direct input monitoring for {}" => "Monitoração direta de entrada para {}",
+        "Measured tempo: {bpm:.2} BPM" => "Andamento medido: {bpm:.2} BPM",
+        "Playback monitoring for {}" => "Monitoração de reprodução para {}",
+        "Shift-drag an audio edge to audition the trim" => "Arraste uma borda de áudio com Shift para ouvir o recorte",
+        "Tap" => "Marcar",
+        "Tap Tempo" => "Marcar andamento",
+        "Tap Tempo: {count} of {needed} taps" => "Marcar andamento: {count} de {needed} toques",
+        "Tap four times to measure the tempo at the playhead" => "Toque quatro vezes para medir o andamento no cursor de reprodução",
         _ => return menu_translate(source),
     })
 }

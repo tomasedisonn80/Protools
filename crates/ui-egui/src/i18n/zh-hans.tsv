@@ -1514,3 +1514,12 @@ automation	trim	微调
 	Enable Automation in Record	录制时启用自动化
 	Import Track Presets	导入轨道预设
 	Remove {}	移除 {}
+	Console-Style Input Monitoring Indicators	调音台式输入监听指示
+	Direct input monitoring for {}	{} 的直接输入监听
+	Measured tempo: {bpm:.2} BPM	测得速度：{bpm:.2} BPM
+	Playback monitoring for {}	{} 的回放监听
+	Shift-drag an audio edge to audition the trim	按住 Shift 拖动音频边缘可试听修剪
+	Tap	轻触
+	Tap Tempo	轻触测速
+	Tap Tempo: {count} of {needed} taps	轻触测速：{count} / {needed} 次
+	Tap four times to measure the tempo at the playhead	轻触四次以测量播放头位置的速度
