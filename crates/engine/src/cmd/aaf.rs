@@ -11,6 +11,13 @@ pub fn specs() -> Vec<CommandSpec> {
             let media = str_param(p,"media_dir");
             crate::aaf::preview(path,media,str_param(p,"composition"))
         }),
+        cmd!(noundo "file.export_aaf_report", "Save AAF Translation Report", [], None,
+        "{path, report} — save translation_report from AAF analysis or import as JSON at a new path", always, |_,p| {
+            const ID: &str = "file.export_aaf_report";
+            let path = str_param(p, "path").ok_or_else(|| bad(ID, "`path` required"))?;
+            let report = p.get("report").ok_or_else(|| bad(ID, "`report` required"))?;
+            crate::aaf::save_translation_report(path, report)
+        }),
         cmd!(noundo "file.export_aaf", "Selected Tracks as AAF...", ["File", "Export"], None,
             "{path, tracks?, start?, end?} — editable mono or stereo tracks with linked WAV media", has_selection,
             |e,p| export(e, p, "file.export_aaf", ExportFormat::Aaf)),

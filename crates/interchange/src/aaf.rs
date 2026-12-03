@@ -36,7 +36,7 @@ mod write_linked;
 pub use embedded::{Essence, embedded_key};
 pub use write_linked::write_linked_aaf;
 
-use crate::{ImportClip, ImportError, ImportTrack, Media, Plan, Rational, TimecodeRate};
+use crate::{ImportClip, ImportError, ImportTrack, Media, Plan, Rational, SkipReason, SkippedEdit, TimecodeRate};
 use craft_aaf::aaf::linked_audio::{AudioFileDescriptor, DescriptorFieldError, DescriptorKind, DescriptorProperty};
 use craft_aaf::aaf::properties::{Properties, Property, PropertyError};
 use std::{
@@ -59,6 +59,7 @@ const MAX_STREAM_BYTES: u64 = 32 * 1024 * 1024;
 /// Aggregate bound on property streams retained by the object cache.
 const MAX_PROPERTY_BYTES: usize = 128 * 1024 * 1024;
 const MAX_SOURCE_DEPTH: usize = 32;
+const MAX_SKIPPED_EDIT_TEXT_BYTES: usize = 16 * 1024 * 1024;
 
 const CLASS_COMPOSITION_MOB: &str = "0d010101-0101-3500-060e-2b3402060101";
 const CLASS_MASTER_MOB: &str = "0d010101-0101-3600-060e-2b3402060101";
@@ -695,6 +696,8 @@ struct Builder<'a, F> {
     sources: Vec<Media>,
     /// Sources whose file could not be found, with the number of edits left out because of them.
     missing: Vec<MissingMedia>,
+    skipped_edits: Vec<SkippedEdit>,
+    skipped_edit_text_bytes: usize,
     warnings: Vec<String>,
 }
 
@@ -706,6 +709,24 @@ struct MissingMedia {
 }
 
 impl<F: Read + Seek> Builder<'_, F> {
+    fn report_missing_edit(&mut self, key: &str, track_index: usize, track: &str, interval: (Rational, Rational)) -> Result<bool> {
+        let Some(media) = self.missing.iter_mut().find(|media| media.key == key) else { return Ok(false) };
+        self.skipped_edit_text_bytes = self.skipped_edit_text_bytes.saturating_add(track.len()).saturating_add(media.path.len());
+        if self.skipped_edit_text_bytes > MAX_SKIPPED_EDIT_TEXT_BYTES {
+            return Err(fail("Skipped edit report exceeds 16 MiB of track and media names"));
+        }
+        media.edits += 1;
+        self.skipped_edits.push(SkippedEdit {
+            track_index,
+            track: track.to_owned(),
+            start: interval.0,
+            end: interval.1,
+            reason: SkipReason::MissingMedia,
+            media: media.path.clone(),
+        });
+        Ok(true)
+    }
+
     fn slot_of(&mut self, mob: &Obj, slot_id: u32) -> Result<Option<Obj>> {
         for slot in self.store.vector(mob, PID_MOB_SLOTS, "mob slots", true)? {
             if slot.u32(PID_SLOT_ID, "SlotID")? == slot_id {
@@ -937,6 +958,8 @@ pub fn read_aaf_embedded<F: Read + Seek>(
         media,
         sources: Vec::new(),
         missing: Vec::new(),
+        skipped_edits: Vec::new(),
+        skipped_edit_text_bytes: 0,
         warnings: vec![
             "AAF subset: plugins, routing, automation and metadata are not transferred.".into(),
             "Fades, transitions, selectors and nested sequences are unsupported; encountered editorial structures fail.".into(),
@@ -1008,9 +1031,11 @@ pub fn read_aaf_embedded<F: Read + Seek>(
                 return Err(fail(format!("Unsupported component in {name}: {}", item.kind())));
             };
             let (sid, offset) = b.resolve(&item, rr, Q::int(0), &mut Vec::new())?;
-            if let Some(m) = b.missing.iter_mut().find(|m| m.key == sid) {
-                m.edits += 1;
-                cursor = cursor.checked_add(len).ok_or_else(|| fail("length overflow"))?;
+            let end = cursor.checked_add(len).ok_or_else(|| fail("length overflow"))?;
+            let start_time = Q::int(cursor).div(rr)?.plan()?;
+            let end_time = Q::int(end).div(rr)?.plan()?;
+            if b.report_missing_edit(&sid, plan_tracks.len(), &name, (start_time, end_time))? {
+                cursor = end;
                 continue;
             }
             let source = b.sources.iter().find(|s| s.key == sid).ok_or_else(|| fail("source missing"))?;
@@ -1027,15 +1052,7 @@ pub fn read_aaf_embedded<F: Read + Seek>(
                 .and_then(|id| b.mobs.get(&mob_urn(&id)))
                 .and_then(|m| m.string(PID_MOB_NAME))
                 .unwrap_or(source_name);
-            let end = cursor.checked_add(len).ok_or_else(|| fail("length overflow"))?;
-            clips.push(ImportClip {
-                name: clip_name,
-                source: sid,
-                start: Q::int(cursor).div(rr)?.plan()?,
-                end: Q::int(end).div(rr)?.plan()?,
-                offset: offset.plan()?,
-                gain_db,
-            });
+            clips.push(ImportClip { name: clip_name, source: sid, start: start_time, end: end_time, offset: offset.plan()?, gain_db });
             cursor = end;
         }
         if seg.is(CLASS_SEQUENCE) && seg.length()? != cursor {
@@ -1084,6 +1101,7 @@ pub fn read_aaf_embedded<F: Read + Seek>(
         sources: b.sources,
         tracks: plan_tracks,
         warnings: b.warnings,
+        skipped_edits: b.skipped_edits,
     })
 }
 

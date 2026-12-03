@@ -3,6 +3,10 @@
 mod export;
 mod omf;
 mod omf_bento;
+mod translation_report;
+
+use translation_report::TranslationReport;
+pub(crate) use translation_report::save as save_translation_report;
 
 pub(crate) use export::{ExportFormat, LinkedAudio, write_export};
 pub(crate) use omf::import_omf;
@@ -31,6 +35,7 @@ fn bad(message: impl Into<String>) -> EngineError {
 pub fn preview(path: &str, media_dir: Option<&str>, composition: Option<&str>) -> Result<Value> {
     let parsed = crate::io::read_aaf_plan(path, media_dir, composition, &HashSet::new(), |_, _| Ok(()))?;
     let embedded_sources = parsed.sources.iter().filter(|source| embedded_key(&source.path).is_some()).count();
+    let translation_report = TranslationReport::new(&parsed.name, parsed.sample_rate, &parsed.warnings, &parsed.skipped_edits, 0)?;
     let plan = serde_json::to_value(&parsed).map_err(|error| bad(error.to_string()))?;
     let built = build_session(parsed).map_err(|e| bad(e.to_string()))?;
     let s = built.session;
@@ -42,7 +47,7 @@ pub fn preview(path: &str, media_dir: Option<&str>, composition: Option<&str>) -
         .collect();
     Ok(json!({"plan": plan, "name": s.name, "sample_rate": s.sample_rate.hz(), "frame_rate": s.frame_rate.label(),
         "timecode_start": s.timecode_start, "start_timecode": s.format_position(0, soundcraft_time::TimeFormat::Timecode),
-        "sources": s.sources.len(), "embedded_sources": embedded_sources, "tracks": tracks, "warnings": built.report.warnings}))
+        "sources": s.sources.len(), "embedded_sources": embedded_sources, "tracks": tracks, "warnings": built.report.warnings, "translation_report": translation_report}))
 }
 
 /// No destination mutation until all options, times and decoded source files have been checked.
@@ -71,6 +76,8 @@ pub fn import_into(destination: &Session, params: &Value) -> Result<(Session, Va
     });
     let used: HashSet<String> = plan.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.source.clone())).collect();
     plan.sources.retain(|s| used.contains(&s.key));
+    let mut skipped_edits = std::mem::take(&mut plan.skipped_edits);
+    skipped_edits.retain(|edit| selected.contains(&edit.track_index));
     let empty = destination.tracks.is_empty() && destination.sources.is_empty();
     if !empty {
         plan.sample_rate = destination.sample_rate.hz();
@@ -106,10 +113,11 @@ pub fn import_into(destination: &Session, params: &Value) -> Result<(Session, Va
             }
         }
     }
+    let translation_report = TranslationReport::new(&incoming.name, incoming.sample_rate.hz(), &built.report.warnings, &skipped_edits, shift)?;
     load_media(&mut incoming, params, original_media)?;
     let (target, track_ids, sources) = append_audio_tracks(destination, incoming)?;
     let first_clip = target.tracks.iter().filter(|t| track_ids.contains(&t.id)).flat_map(|t| t.clips()).map(|c| c.start).min();
-    let report = json!({"first_clip_sample":first_clip,"tracks":track_ids,"sources":sources,"warnings":built.report.warnings,"handles":built.report.handles,"mapping":mapping,"shift_samples":shift,"media":media});
+    let report = json!({"first_clip_sample":first_clip,"tracks":track_ids,"sources":sources,"warnings":built.report.warnings,"handles":built.report.handles,"mapping":mapping,"shift_samples":shift,"media":media,"translation_report":translation_report});
     Ok((target, report))
 }
 

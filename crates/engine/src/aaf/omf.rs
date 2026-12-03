@@ -59,6 +59,7 @@ pub(crate) fn import_omf(destination: &Session, path: &Path, media_dir: Option<&
             .collect(),
         tracks,
         warnings: Vec::new(),
+        skipped_edits: Vec::new(),
     };
     let mut incoming = build_session(plan).map_err(|error| bad(error.to_string()))?.session;
     let converted_samples = incoming.sources.iter().try_fold(0_u64, |used, source| {

@@ -45,6 +45,25 @@ pub struct Plan {
     pub sources: Vec<Media>,
     pub tracks: Vec<ImportTrack>,
     pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_edits: Vec<SkippedEdit>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkippedEdit {
+    pub track_index: usize,
+    pub track: String,
+    pub start: Rational,
+    pub end: Rational,
+    pub reason: SkipReason,
+    pub media: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipReason {
+    MissingMedia,
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -217,6 +236,7 @@ mod tests {
             sample_rate: 48000,
             timecode_start: Rational(3600, 1),
             frame_rate: Some(TimecodeRate { rate: Rational(25, 1), drop: false }),
+            skipped_edits: Vec::new(),
             warnings: vec![],
             sources: vec![Media { key: "s".into(), name: "src".into(), path: "a.wav".into(), channels: 1, frames: 480000, sample_rate: 48000 }],
             tracks: vec![ImportTrack {

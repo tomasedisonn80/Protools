@@ -553,6 +553,56 @@ fn missing_media_is_reported_and_its_edits_skipped_without_failing_the_import() 
 }
 
 #[test]
+fn saves_selected_aaf_omissions_with_exact_destination_intervals_and_reasons() {
+    let f = AafFolder::new();
+    let missing_name = "Diálogo á #1.wav";
+    std::fs::remove_file(f.dir.join(missing_name)).unwrap();
+    let preview = f.preview().unwrap();
+    let plan = &preview["plan"];
+    assert_eq!(preview["translation_report"]["skipped_edits"][0]["start_sample"], 48_000);
+
+    let mut e = existing();
+    let unaffected = e.execute("file.import_aaf", &json!({"plan": plan, "media_dir": f.dir, "selected": [1]})).unwrap();
+    assert_eq!(unaffected["translation_report"]["skipped_edits"], json!([]));
+    let report = e
+        .execute("file.import_aaf", &json!({"plan": plan, "media_dir": f.dir, "selected": [0, 1], "mapping": "relative", "offset_samples": 137}))
+        .unwrap();
+    let report = &report["translation_report"];
+    let path = f.dir.join("Translations.json");
+    let exists = f.dir.join("Existing.json");
+    std::fs::write(&exists, b"keep this file").unwrap();
+    let before = e.session().to_json().unwrap();
+    let undo = e.undo_label().map(str::to_owned);
+
+    let allowed = f.dir.join("allowed");
+    std::fs::create_dir(&allowed).unwrap();
+    let write_roots = file_access::AutomationRoots::new(&[], &[allowed.as_path()]).unwrap();
+    assert!(file_access::confine(write_roots.as_ref(), || e.execute("file.export_aaf_report", &json!({"path": path, "report": report}))).is_err());
+    assert!(!path.exists());
+    assert!(e.execute("file.export_aaf_report", &json!({"path": exists, "report": report})).is_err());
+    assert_eq!(std::fs::read(&exists).unwrap(), b"keep this file");
+    let saved = e.execute("file.export_aaf_report", &json!({"path": path, "report": report})).unwrap();
+    assert_eq!(saved["skipped_edits"], 2);
+    assert_eq!(e.session().to_json().unwrap(), before);
+    assert_eq!(e.undo_label().map(str::to_owned), undo);
+
+    let translation: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(translation["schema_version"], 1);
+    assert_eq!(translation["composition"], "Clase AAF — cortes y handles");
+    assert_eq!(translation["sample_rate"], 48_000);
+    let edits = translation["skipped_edits"].as_array().unwrap();
+    assert_eq!(edits.len(), 2);
+    for (edit, (start, end)) in edits.iter().zip([(48_137, 144_137), (192_137, 240_137)]) {
+        assert_eq!(edit["track"], "01 Diálogo");
+        assert_eq!(edit["track_index"], 0);
+        assert_eq!(edit["start_sample"], start);
+        assert_eq!(edit["end_sample"], end);
+        assert_eq!(edit["reason"], "missing_media");
+        assert!(edit["media"].as_str().unwrap().ends_with(missing_name));
+    }
+}
+
+#[test]
 fn media_that_is_present_but_not_a_wav_still_fails() {
     let f = AafFolder::new();
     std::fs::write(f.dir.join("Diálogo á #1.wav"), b"RIFF\0\0\0\0WAVEnot audio").unwrap();

@@ -1501,7 +1501,7 @@ fn replace_with_owned_temp(path: &Path, bytes: &[u8]) -> Result<()> {
     Err(EngineError::Io(format!("{}: no free temporary file name", path.display())))
 }
 
-fn write_new_session_file(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_new_session_file(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     crate::file_access::check_write(path).map_err(EngineError::Io)?;
     let mut file =
