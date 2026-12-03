@@ -145,14 +145,14 @@ fn belongs_to_root(track: &PresetTrack, tracks: &HashMap<TrackId, &PresetTrack>,
     false
 }
 
-pub(super) fn restore_with_choices(e: &mut Engine, value: Value, recall: PresetRecall) -> Result<Value> {
+pub(super) fn restore_with_choices(e: &mut Engine, value: Value, recall: PresetRecall, position: Option<usize>) -> Result<Vec<TrackId>> {
     let preset: FolderPreset = serde_json::from_value(value).map_err(|err| invalid(&format!("invalid folder preset ({err})")))?;
     validate(&preset)?;
     let s = e.session_mut();
     let tracks: HashMap<_, _> = preset.tracks.iter().map(|track| (track.id, TrackId(s.alloc()))).collect();
     let busses = preset.busses.iter().map(|bus| (bus.id, s.add_bus(&track::unique_folder_bus_name(s, &bus.name, None), bus.format))).collect();
     let mut inserted = Vec::new();
-    let position = s.tracks.iter().position(|track| track.kind == TrackKind::Master).unwrap_or(s.tracks.len());
+    let position = position.unwrap_or_else(|| s.tracks.iter().position(|track| track.kind == TrackKind::Master).unwrap_or(s.tracks.len()));
     for (offset, track) in preset.tracks.into_iter().enumerate() {
         let id = tracks[&track.id];
         let name = s.unique_track_name(&track.name);
@@ -160,7 +160,7 @@ pub(super) fn restore_with_choices(e: &mut Engine, value: Value, recall: PresetR
         inserted.push(id);
     }
     s.edit.selected_tracks = inserted.clone();
-    Ok(json!({"tracks": inserted}))
+    Ok(inserted)
 }
 
 #[cfg(test)]
@@ -238,7 +238,7 @@ mod tests {
         let mut preset = capture_with_choices(s, s.track_by_name("Root").unwrap(), true, None).unwrap();
         preset["tracks"][1]["folder"] = preset["tracks"][1]["id"].clone();
         let old = e.session_arc();
-        assert!(restore_with_choices(&mut e, preset, PresetRecall::FOLDER).is_err());
+        assert!(restore_with_choices(&mut e, preset, PresetRecall::FOLDER, None).is_err());
         assert!(std::sync::Arc::ptr_eq(&e.session_arc(), &old));
     }
 }

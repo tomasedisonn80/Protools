@@ -73,6 +73,15 @@ pub fn specs() -> Vec<CommandSpec> {
             load_preset
         ),
         cmd!(
+            "track.import_presets",
+            "Import Track Presets...",
+            ["Track"],
+            None,
+            "{paths: [preset paths]} — imports files in order as new tracks in a single undoable operation",
+            always,
+            import_presets
+        ),
+        cmd!(
             "track.bypass_inserts_ae",
             "Inserts A-E",
             ["Track", "Bypass Inserts"],
@@ -306,9 +315,33 @@ fn save_preset(e: &mut Engine, p: &Value) -> Result<Value> {
 
 /// Load persistent mixer settings while retaining destination routing and live input flags.
 fn load_preset(e: &mut Engine, p: &Value) -> Result<Value> {
-    let id = "track.load_preset";
-    let path = str_param(p, "path").ok_or_else(|| bad(id, "`path` required"))?.to_string();
-    let text = crate::io::read_text(&path)?;
+    let path = str_param(p, "path").ok_or_else(|| bad("track.load_preset", "`path` required"))?;
+    let tracks = recall_preset(e, p, path, None)?;
+    Ok(json!({"tracks": tracks}))
+}
+
+fn import_presets(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "track.import_presets";
+    let raw =
+        p.get("paths").and_then(Value::as_array).filter(|paths| !paths.is_empty()).ok_or_else(|| bad(CMD, "`paths` must list one or more files"))?;
+    let paths = raw
+        .iter()
+        .map(|path| path.as_str().filter(|path| !path.trim().is_empty()).ok_or_else(|| bad(CMD, "each preset path must be a file name")))
+        .collect::<Result<Vec<_>>>()?;
+    let s = e.session();
+    let position = s.tracks.iter().position(|track| track.kind == TrackKind::Master).unwrap_or(s.tracks.len());
+    let mut imported = Vec::new();
+    for path in paths {
+        let tracks = recall_preset(e, p, path, Some(position + imported.len()))?;
+        imported.extend(tracks);
+    }
+    e.session_mut().edit.selected_tracks = imported.clone();
+    Ok(json!({"tracks": imported}))
+}
+
+fn recall_preset(e: &mut Engine, p: &Value, path: &str, position: Option<usize>) -> Result<Vec<TrackId>> {
+    let id = if position.is_some() { "track.import_presets" } else { "track.load_preset" };
+    let text = crate::io::read_text(path)?;
     let v: Value = serde_json::from_str(&text).map_err(|err| EngineError::Io(format!("{path}: {err}")))?;
     if v.get("format").and_then(Value::as_str) != Some(PRESET_FORMAT) {
         return Err(EngineError::Io(format!("{path}: not a SoundCraft track preset")));
@@ -316,18 +349,27 @@ fn load_preset(e: &mut Engine, p: &Value) -> Result<Value> {
     let saved = recall::choices(&v, id)?;
     let choices = recall::choices(p, id)?.or(saved);
     match v.get("version").and_then(Value::as_u64) {
-        Some(folder_preset::VERSION) => return folder_preset::restore_with_choices(e, v, choices.unwrap_or(PresetRecall::FOLDER)),
+        Some(folder_preset::VERSION) => return folder_preset::restore_with_choices(e, v, choices.unwrap_or(PresetRecall::FOLDER), position),
         None | Some(1) => {}
         Some(version) => return Err(EngineError::Io(format!("{path}: unsupported track preset version {version}"))),
     }
-    let tracks = tracks_required(e, id, p)?;
     let choices = choices.unwrap_or(PresetRecall::LEGACY);
+    let tracks = if let Some(position) = position { vec![new_preset_track(e, &v, position)?] } else { tracks_required(e, id, p)? };
     if choices == PresetRecall::default() {
-        return Ok(json!({"tracks": tracks}));
+        return Ok(tracks);
     }
     let mut mixer: soundcraft_model::Mixer =
         serde_json::from_value(v.get("mixer").cloned().unwrap_or(Value::Null)).map_err(|err| EngineError::Io(format!("{path}: {err}")))?;
     mixer.sanitize();
+    if position.is_some() {
+        // A single-track preset has no portable bus mapping. Keep the send controls with an
+        // unassigned destination rather than attach to an unrelated bus with the same ID.
+        for send in mixer.sends.iter_mut().flatten() {
+            if matches!(send.target, Route::Bus(_)) {
+                send.target = Route::None;
+            }
+        }
+    }
     let instrument: Option<Insert> = v.get("instrument").cloned().and_then(|x| serde_json::from_value(x).ok());
     let mut automation: Option<Vec<AutomationLane>> = if choices.automation {
         v.get("automation").cloned().map(serde_json::from_value).transpose().map_err(|err| EngineError::Io(format!("{path}: {err}")))?
@@ -345,7 +387,24 @@ fn load_preset(e: &mut Engine, p: &Value) -> Result<Value> {
             }
         }
     }
-    Ok(json!({"tracks": tracks}))
+    Ok(tracks)
+}
+
+fn new_preset_track(e: &mut Engine, preset: &Value, position: usize) -> Result<TrackId> {
+    const CMD: &str = "track.import_presets";
+    let kind = str_param(preset, "kind").and_then(TrackKind::from_id).ok_or_else(|| bad(CMD, "the preset has no valid track kind"))?;
+    let format = str_param(preset, "width").and_then(ChannelFormat::from_id).ok_or_else(|| bad(CMD, "the preset has no valid track width"))?;
+    let s = e.session_mut();
+    let name = s.unique_track_name(str_param(preset, "name").unwrap_or(kind.default_name()));
+    let color = preset.get("color").cloned().and_then(|color| serde_json::from_value(color).ok()).unwrap_or_else(|| s.next_track_color());
+    let id = TrackId(s.alloc());
+    let mut track = Track::new(id, name, kind, format, color);
+    if kind == TrackKind::Master {
+        track.mixer.input = Route::Main;
+    }
+    track.elastic = str_param(preset, "elastic").map(str::to_owned);
+    s.tracks.insert(position, track);
+    Ok(crate::no_input::assign_first_input(s, id))
 }
 
 fn bypass_where(e: &mut Engine, p: &Value, pick: fn(usize, Option<Category>) -> bool) -> Result<Value> {
@@ -723,6 +782,46 @@ mod tests {
         assert_eq!(to.automation, before.automation);
         assert_eq!(to.mixer.inserts, s.track(source).unwrap().mixer.inserts);
         assert_eq!(to.playlists, before.playlists);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn import_presets_keeps_file_order_and_undoes_every_track_as_one_edit() {
+        let dir = std::env::temp_dir().join(format!("sc-preset-batch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = [dir.join("master.json"), dir.join("voice.json")];
+        let mut source = Engine::default();
+        for (name, kind, plugin, db, path) in
+            [("Master Template", "master", "eq_7band", -2.0, &paths[0]), ("Voice Template", "audio", "compressor", -11.0, &paths[1])]
+        {
+            let created = source.execute("track.new", &json!({"name": name, "kind": kind})).unwrap();
+            let id = serde_json::from_value(created["tracks"][0].clone()).unwrap();
+            let track = source.session_mut().track_mut(id).unwrap();
+            track.mixer.inserts[0] = Some(Insert::new(plugin));
+            track.mixer.volume_db = db;
+            source.execute("track.save_preset", &json!({"path": path, "track": id})).unwrap();
+        }
+
+        let mut destination = Engine::default();
+        destination.execute("track.new", &json!({"name": "Existing Master", "kind": "master"})).unwrap();
+        let before = destination.session_arc();
+        let undo = destination.undo_history().len();
+        let result = destination.execute("track.import_presets", &json!({"paths": paths})).unwrap();
+        let s = destination.session();
+        assert_eq!(s.tracks.iter().map(|track| track.name.as_str()).collect::<Vec<_>>(), ["Master Template", "Voice Template", "Existing Master"]);
+        assert_eq!(result["tracks"], json!([s.tracks[0].id, s.tracks[1].id]));
+        assert_ne!(s.tracks[0].id, s.tracks[1].id);
+        assert_eq!(s.tracks[0].mixer.inserts[0].as_ref().unwrap().plugin, "eq_7band");
+        assert_eq!(s.tracks[1].mixer.inserts[0].as_ref().unwrap().plugin, "compressor");
+        assert_eq!([s.tracks[0].mixer.volume_db, s.tracks[1].mixer.volume_db], [-2.0, -11.0]);
+        assert_eq!(destination.undo_history().len(), undo + 1);
+        assert!(destination.undo());
+        assert_eq!(destination.session().tracks, before.tracks);
+
+        let invalid = dir.join("missing.json");
+        assert!(destination.execute("track.import_presets", &json!({"paths": [&paths[0], &invalid]})).is_err());
+        assert_eq!(destination.session().tracks, before.tracks);
+        assert_eq!(destination.undo_history().len(), undo);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

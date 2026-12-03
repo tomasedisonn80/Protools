@@ -167,8 +167,14 @@ fn services() -> Services {
             };
             d.pick_file()
         })),
-        pick_open_many: Some(Box::new(|_purpose: &str| {
-            rfd::FileDialog::new().add_filter("Audio", craft_audio::DECODE_EXTENSIONS).pick_files().unwrap_or_default()
+        pick_open_many: Some(Box::new(|purpose: &str| {
+            let dialog = rfd::FileDialog::new();
+            let dialog = if purpose == "track.import_presets" {
+                dialog.add_filter("SoundCraft Track Preset", &["json"])
+            } else {
+                dialog.add_filter("Audio", craft_audio::DECODE_EXTENSIONS)
+            };
+            dialog.pick_files().unwrap_or_default()
         })),
         pick_save: Some(Box::new(|purpose: &str, path: &std::path::Path| {
             let mut d = match purpose {

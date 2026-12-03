@@ -90,3 +90,40 @@ fn folder_preset_dialog_can_save_the_folder_alone_and_recall_it() {
     assert!(s.track_by_name("Vocals").unwrap().is_folder());
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn import_track_presets_uses_the_file_picker_order() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("preset-batch-dialog-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let paths = [dir.join("first.json"), dir.join("second.json")];
+    let mut source = Engine::default();
+    for (name, path) in ["First Track", "Second Track"].into_iter().zip(&paths) {
+        source.execute("track.new", &json!({"name": name})).unwrap();
+        source.execute("track.save_preset", &json!({"track": name, "path": path})).unwrap();
+    }
+    let service = Services {
+        pick_open_many: Some(Box::new(move |purpose| {
+            assert_eq!(purpose, "track.import_presets");
+            vec![paths[1].clone(), paths[0].clone()]
+        })),
+        ..Services::default()
+    };
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            SoundApp::new(Engine::default(), None, service),
+        );
+    soundcraft_ui_egui::menus::invoke_menu(h.state_mut(), "track.import_presets", "Track > Import Track Presets...");
+    h.run_steps(4);
+    h.get_by_label("Browse…").click();
+    h.run_steps(2);
+    h.get_by_label("Import").click();
+    h.run_steps(3);
+    let s = h.state().engine.session();
+    assert_eq!(s.tracks.iter().map(|track| track.name.as_str()).collect::<Vec<_>>(), ["Second Track", "First Track"]);
+    assert_eq!(h.state().engine.undo_history().len(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}

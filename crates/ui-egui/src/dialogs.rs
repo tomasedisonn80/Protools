@@ -19,6 +19,7 @@ mod audiosuite;
 mod duplicate_tracks;
 mod fades;
 mod files;
+mod import_presets;
 mod session_credits;
 pub(crate) mod session_templates;
 mod strip_silence;
@@ -183,6 +184,7 @@ pub enum Dialog {
         include_members: Option<bool>,
         recall: PresetRecall,
     },
+    ImportPresets(import_presets::ImportPresets),
     Spot(crate::spot::Spot),
     Fades {
         shape: String,
@@ -295,6 +297,7 @@ impl Dialogs {
             Dialog::PathPrompt { .. } => "path",
             Dialog::TrackPreset { include_members: Some(_), .. } => "folder_preset",
             Dialog::TrackPreset { .. } => "track_preset",
+            Dialog::ImportPresets(_) => "import_presets",
             Dialog::Number { .. } => "number",
             Dialog::TempoChange { .. } => "tempo_change",
             Dialog::TempoStretch { .. } => "tempo_stretch",
@@ -426,6 +429,7 @@ impl Dialogs {
                     recall,
                 }
             }
+            "track.import_presets" => Dialog::ImportPresets(import_presets::ImportPresets::default()),
             "session.new" => Dialog::NewSession {
                 name: "Untitled".into(),
                 sample_rate: 48_000,
@@ -851,6 +855,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::PathPrompt { title, .. } | Dialog::Number { title, .. } => title.as_str(),
         Dialog::TrackPreset { include_members: Some(_), .. } => "Save Folder Preset",
         Dialog::TrackPreset { .. } => "Save Track Preset",
+        Dialog::ImportPresets(_) => "Import Track Presets",
         Dialog::TempoChange { .. } => "Tempo Change (BPM)",
         Dialog::TempoStretch { .. } => "Stretch Selected Tempos",
         Dialog::MeterChange { .. } => "Change Meter",
@@ -1070,6 +1075,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::TrackPreset { track, path, include_members, recall } => {
                     action = track_preset_form(app, ui, *track, path, include_members, recall, enter);
+                }
+                Dialog::ImportPresets(presets) => {
+                    action = presets.show(app, ui, enter).map(|params| ("track.import_presets".into(), params));
                 }
                 Dialog::Number { cmd, key, value, suffix, .. } => {
                     ui.horizontal(|ui| {
