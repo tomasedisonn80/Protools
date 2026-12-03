@@ -330,6 +330,41 @@ fn automation_suspend_blocks_pass_writes_and_resumes_without_bridging_the_gap() 
 }
 
 #[test]
+fn automation_write_enable_disarms_one_type_without_interleaving_or_stopping_the_other() {
+    use soundcraft_model::AutoParam;
+    let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, Services::default());
+    let lead = app.engine.session().track_by_name("Lead").unwrap().id;
+    let gap = app.engine.session().sample_rate.samples(0.3);
+    app.run("automation.set_point", json!({"track": lead.0, "param": "volume", "at": gap, "value": -23.0})).unwrap();
+    app.run("mix.automation_mode", json!({"track": lead.0, "mode": "write"})).unwrap();
+    app.run("transport.play", json!({})).unwrap();
+    let step = |app: &mut SoundApp| {
+        app.handle_transport(0.1);
+        app.write_automation();
+    };
+    let lane = |app: &SoundApp, param: AutoParam| app.engine.session().track(lead).unwrap().lane(&param).unwrap().clone();
+    step(&mut app);
+    let volume = lane(&app, AutoParam::Volume);
+    let send = lane(&app, AutoParam::SendLevel(0));
+    let disabled_at = app.engine.transport.position;
+    app.run("automation.write_enable", json!({"type": "volume", "value": false})).unwrap();
+    assert_eq!(app.run("automation.write_enable", json!({"type": "volume"})).unwrap()["value"], false);
+    step(&mut app);
+    step(&mut app);
+    step(&mut app);
+    assert!(app.is_playing());
+    assert!(app.engine.transport.position > disabled_at);
+    assert_eq!(lane(&app, AutoParam::Volume), volume);
+    assert!(lane(&app, AutoParam::SendLevel(0)).points.len() > send.points.len());
+
+    app.run("automation.write_enable", json!({"type": "volume", "value": true})).unwrap();
+    step(&mut app);
+    let resumed_volume = lane(&app, AutoParam::Volume);
+    assert!(resumed_volume.points.iter().any(|p| p.at > gap));
+    assert!(resumed_volume.points.iter().any(|p| p.at == gap && p.value == -23.0));
+}
+
+#[test]
 fn automation_touch_release_matches_the_old_curve_over_the_configured_time() {
     use soundcraft_model::AutoParam;
     for ms in [80, 250] {

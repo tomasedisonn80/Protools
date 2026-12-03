@@ -118,11 +118,10 @@ fn automation(app: &mut SoundApp, ctx: &egui::Context) {
         });
         ui.separator();
         ui.label(crate::localization::text("Enabled parameters"));
-        for f in ["volume", "pan", "mute", "send level", "send pan", "send mute", "plugin"] {
-            let id = format!("automation.enable.{}", f.replace(' ', "_"));
-            let mut on = !app.engine.session().edit.flag(&format!("{id}.off"));
-            if crate::widgets::checkbox(ui, &mut on, f).changed() {
-                app.engine.session_mut().edit.set_flag(&format!("{id}.off"), !on);
+        for kind in soundcraft_model::AutomationWriteType::ALL {
+            let mut on = !app.engine.session().edit.flag(kind.disarmed_flag());
+            if crate::widgets::checkbox(ui, &mut on, crate::localization::text(kind.label())).changed() {
+                let _ = app.run("automation.write_enable", json!({"type": kind.id(), "value": on}));
             }
         }
         ui.separator();

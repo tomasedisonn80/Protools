@@ -5,7 +5,9 @@ use super::{
 
 use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_model::{AUTOMATION_SUSPENDED, AutoParam, AutomationMode, INSERT_SLOTS, Insert, SEND_SLOTS, SendSlot, Session, TrackId};
+use soundcraft_model::{
+    AUTOMATION_SUSPENDED, AutoParam, AutomationMode, AutomationWriteType, INSERT_SLOTS, Insert, SEND_SLOTS, SendSlot, Session, TrackId,
+};
 
 /// Commands for mixer controls, with live input toggles kept outside document history.
 pub fn specs() -> Vec<CommandSpec> {
@@ -89,6 +91,15 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(
             noundo "automation.suspend", "Suspend Automation", [], None, "{value?: bool} (omitted: read current state)", always, suspend
+        ),
+        cmd!(
+            noundo "automation.write_enable",
+            "Set Automation Write Enable",
+            [],
+            None,
+            "{type: volume|pan|mute|send_level|send_pan|send_mute|plugin, value?: bool} (omitted: read current state)",
+            always,
+            write_enable
         ),
         cmd!("mix.insert", "Insert Plugin", [], None, "{track?, slot?: 0..9 | a..j, plugin: id, params?: {id: value}}", has_selection, insert),
         cmd!("mix.insert_remove", "Remove Insert", [], None, "{track?, slot}", has_selection, insert_remove),
@@ -350,6 +361,23 @@ fn suspend(e: &mut Engine, p: &Value) -> Result<Value> {
         e.session_mut().edit.set_flag(AUTOMATION_SUSPENDED, value);
     }
     Ok(json!({"value": value}))
+}
+
+fn write_enable(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "automation.write_enable";
+    let kind = str_param(p, "type")
+        .and_then(|kind| AutomationWriteType::ALL.into_iter().find(|t| t.id() == kind))
+        .ok_or_else(|| bad(id, "unknown automation type"))?;
+    let flag = kind.disarmed_flag();
+    let current = !e.session().edit.flag(flag);
+    let value = match p.get("value") {
+        None => current,
+        Some(value) => value.as_bool().ok_or_else(|| bad(id, "`value` must be a boolean"))?,
+    };
+    if current != value {
+        e.session_mut().edit.set_flag(flag, !value);
+    }
+    Ok(json!({"type": kind.id(), "value": value}))
 }
 
 fn automation_mode(e: &mut Engine, p: &Value) -> Result<Value> {

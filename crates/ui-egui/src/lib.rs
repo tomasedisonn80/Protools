@@ -498,6 +498,9 @@ pub struct SoundApp {
     touched_sends: std::collections::HashSet<(TrackId, usize)>,
     /// The pass's last point; `i64::MIN` after a stop or a jump, so the next point erases nothing it skipped.
     last_write_at: Samples,
+    /// Last sample written to each type, reset independently when the type is disarmed.
+    volume_write_at: Option<Samples>,
+    send_write_at: Option<Samples>,
     /// Plugins changed in their editors whose state the session hasn't taken yet (see `editor_states_due`).
     editor_states: Vec<(TrackId, usize)>,
     /// One editor poll per host raw-input iteration, including a hidden logic-only iteration.

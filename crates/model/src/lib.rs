@@ -11,6 +11,55 @@ pub const AUTOMATION_SUSPENDED: &str = "automation.suspended";
 
 mod bar_numbering;
 mod conductor;
+/// Automation categories the operator can disarm independently during a live write pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutomationWriteType {
+    Volume,
+    Pan,
+    Mute,
+    SendLevel,
+    SendPan,
+    SendMute,
+    Plugin,
+}
+
+impl AutomationWriteType {
+    pub const ALL: [Self; 7] = [Self::Volume, Self::Pan, Self::Mute, Self::SendLevel, Self::SendPan, Self::SendMute, Self::Plugin];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Volume => "volume",
+            Self::Pan => "pan",
+            Self::Mute => "mute",
+            Self::SendLevel => "send_level",
+            Self::SendPan => "send_pan",
+            Self::SendMute => "send_mute",
+            Self::Plugin => "plugin",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::SendLevel => "send level",
+            Self::SendPan => "send pan",
+            Self::SendMute => "send mute",
+            _ => self.id(),
+        }
+    }
+
+    pub const fn disarmed_flag(self) -> &'static str {
+        match self {
+            Self::Volume => "automation.enable.volume.off",
+            Self::Pan => "automation.enable.pan.off",
+            Self::Mute => "automation.enable.mute.off",
+            Self::SendLevel => "automation.enable.send_level.off",
+            Self::SendPan => "automation.enable.send_pan.off",
+            Self::SendMute => "automation.enable.send_mute.off",
+            Self::Plugin => "automation.enable.plugin.off",
+        }
+    }
+}
+
 mod midi_input;
 mod waveform;
 

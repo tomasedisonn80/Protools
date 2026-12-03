@@ -124,6 +124,8 @@ impl SoundApp {
             wrote_tracks: std::collections::HashSet::new(),
             touch_volume: None,
             last_write_at: i64::MIN,
+            volume_write_at: None,
+            send_write_at: None,
             editor_states: Vec::new(),
             editor_poll_due: true,
             #[cfg(test)]
