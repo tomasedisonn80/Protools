@@ -21,6 +21,15 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             new_track
         ),
+        cmd!(
+            "track.new_from_last",
+            "Create Track with Last Settings",
+            ["Track"],
+            None,
+            "{audio?: false} — create one track with the last track creation settings; `audio` changes only the kind",
+            always,
+            new_from_last
+        ),
         cmd!("track.group", "Group...", ["Track"], Some("Cmd+G"), "{name?, tracks?, edit?: true, mix?: true}", has_selection, group),
         cmd!("track.ungroup", "Delete Group", [], None, "{group: id|name}", always, delete_group),
         cmd!("track.group_toggle", "Toggle Group Active", [], None, "{group: id|name}", always, toggle_group),
@@ -277,7 +286,16 @@ fn new_track(e: &mut Engine, p: &Value) -> Result<Value> {
         new_track_row(e, p)?
     };
     e.session_mut().edit.selected_tracks = ids.clone();
-    Ok(json!({"tracks": ids}))
+    let result = json!({"tracks": ids});
+    e.last_track_settings = ids.last().and_then(|id| e.session().track(*id)).map(|t| (t.kind, t.format, t.ticks_timebase));
+    Ok(result)
+}
+
+fn new_from_last(e: &mut Engine, p: &Value) -> Result<Value> {
+    let (kind, format, ticks) = e.last_track_settings.unwrap_or((TrackKind::Audio, ChannelFormat::Mono, false));
+    let kind = if bool_or(p, "audio", false) { TrackKind::Audio } else { kind };
+    let timebase = if ticks { "ticks" } else { "samples" };
+    new_track(e, &json!({"kind": kind.id(), "format": format.label(), "timebase": timebase}))
 }
 
 /// All rows run inside one command, so failures roll back and Undo covers the whole creation.
@@ -1147,6 +1165,27 @@ mod tests {
         assert_eq!(MidiInput::of(&set(text)), MidiInput { device: Some("Launchkey MK3:MIDI 1"), channel: Some(9) });
         // "none" takes the choice away: all devices, all channels.
         assert_eq!(MidiInput::of(&set("none")), MidiInput::default());
+    }
+
+    #[test]
+    fn direct_creation_remembers_the_last_successful_track_settings() {
+        let mut e = Engine::default();
+        e.execute("track.new", &json!({"rows": [{"kind": "midi"}, {"kind": "aux", "format": "stereo", "timebase": "ticks", "name": "Print"}]}))
+            .unwrap();
+        assert!(e.execute("track.new", &json!({"rows": [{"kind": "audio"}, {"kind": "unknown"}]})).is_err());
+        let undo = e.undo_history().len();
+        let result = e.run("track.new_from_last").unwrap();
+        let created_id = serde_json::from_value(result["tracks"][0].clone()).unwrap();
+        let created = e.session().track(created_id).unwrap();
+        assert_eq!((created.kind, created.format, created.ticks_timebase), (TrackKind::Aux, ChannelFormat::Stereo, true));
+        assert_ne!(created.name, "Print");
+        assert_eq!(e.undo_history().len(), undo + 1);
+        assert!(e.undo());
+
+        let result = e.execute("track.new_from_last", &json!({"audio": true})).unwrap();
+        let audio = e.session().track(serde_json::from_value(result["tracks"][0].clone()).unwrap()).unwrap();
+        assert_eq!((audio.kind, audio.format, audio.ticks_timebase), (TrackKind::Audio, ChannelFormat::Stereo, true));
+        assert_eq!(e.session().tracks.len(), 3);
     }
 
     #[test]

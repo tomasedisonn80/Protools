@@ -12,6 +12,19 @@ pub(super) fn in_edit_window(s: &Session, t: &Track) -> bool {
     ops::shown(s, t)
 }
 
+pub(crate) fn create_track_from_last(app: &mut SoundApp, audio: bool) {
+    let _ = app.run("track.new_from_last", json!({"audio": audio}));
+}
+
+pub(crate) fn create_track_context_menu(app: &mut SoundApp, ui: &mut Ui) {
+    for (label, audio) in [("Create Track with Last Settings", false), ("Create Audio Track with Last Width", true)] {
+        if ui.button(crate::localization::text(label)).clicked() {
+            create_track_from_last(app, audio);
+            ui.close();
+        }
+    }
+}
+
 /// Pro Tools' rule for track height: Alt reaches every shown track, Alt+Shift the selected ones too.
 pub(crate) fn height_targets(s: &Session, m: egui::Modifiers, own: &[TrackId]) -> Vec<u64> {
     let extra = |t: &Track| if m.shift { s.edit.selected_tracks.contains(&t.id) } else { in_edit_window(s, t) };

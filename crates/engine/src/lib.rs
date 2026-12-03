@@ -23,7 +23,7 @@ pub mod score;
 pub mod session_metadata;
 
 use serde_json::{Value, json};
-use soundcraft_model::{Clip, Session, TrackId, ZoomState};
+use soundcraft_model::{ChannelFormat, Clip, Session, TrackId, TrackKind, ZoomState};
 use soundcraft_time::Samples;
 use std::cell::Cell;
 use std::sync::Arc;
@@ -213,6 +213,8 @@ pub struct Engine {
     pub last_selection: Option<(soundcraft_time::Range, Vec<TrackId>)>,
     /// Horizontal scale last used inside Zoom Toggle for the current session.
     last_zoom_toggle_scale: Option<f64>,
+    /// The most recently created track's settings for direct track creation.
+    last_track_settings: Option<(TrackKind, ChannelFormat, bool)>,
     /// Audio decoded off the UI thread, waiting for its `file.import_audio` (see `offer_import`).
     imports: Vec<io::DecodedImport>,
 }
@@ -247,6 +249,7 @@ impl Engine {
             messages: Vec::new(),
             last_selection: None,
             last_zoom_toggle_scale: None,
+            last_track_settings: None,
             imports: Vec::new(),
         }
     }

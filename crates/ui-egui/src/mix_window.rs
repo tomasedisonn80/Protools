@@ -58,8 +58,7 @@ pub fn separate_closed(app: &mut SoundApp) {
     app.ui.window = crate::MainWindow::Mix;
 }
 
-/// Draw the horizontal Mix window strips for visible non-video tracks, scroll one requested strip into view and open
-/// New Tracks when the space past the last strip is double-clicked.
+/// Draw the visible non-video tracks and create a track when the space past the last strip is double-clicked.
 pub(crate) fn content(app: &mut SoundApp, ui: &mut Ui) {
     let ids: Vec<TrackId> = app.engine.session().tracks.iter().filter(|x| !x.hidden && x.kind != TrackKind::Video).map(|x| x.id).collect();
     // Per-channel peaks for multichannel meters, from the snapshot `logic` takes from the player
@@ -75,8 +74,12 @@ pub(crate) fn content(app: &mut SoundApp, ui: &mut Ui) {
                 strip(app, ui, id, snap.as_ref(), scroll_to == Some(id));
             }
             let rest = Rect::from_min_max(pos2(ui.cursor().min.x, ui.clip_rect().min.y), ui.clip_rect().max);
-            if rest.width() > 4.0 && ui.interact(rest, ui.scope_id().with("past_strips"), Sense::click()).double_clicked() {
-                let _ = app.dialogs.open_for_command(&app.engine, "track.new");
+            if rest.width() > 4.0 {
+                let resp = ui.interact(rest, ui.scope_id().with("past_strips"), Sense::click());
+                if resp.double_clicked() {
+                    crate::edit_window::create_track_from_last(app, ui.input(|i| i.modifiers.shift));
+                }
+                resp.context_menu(|ui| crate::edit_window::create_track_context_menu(app, ui));
             }
         });
     });

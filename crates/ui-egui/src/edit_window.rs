@@ -58,7 +58,7 @@ pub use scroll::zoom_toggle;
 #[cfg(test)]
 use scroll::{FollowFrame, follow_update};
 use scroll::{follow_zoom_toggle, hscrollbar, scroll_and_zoom, scroll_into_view};
-pub(crate) use tracks::{click_track, height_targets, track_context_menu};
+pub(crate) use tracks::{click_track, create_track_context_menu, create_track_from_last, height_targets, track_context_menu};
 use tracks::{in_edit_window, track_row};
 use universe::universe;
 
@@ -191,15 +191,16 @@ fn main_area_content(app: &mut SoundApp, ui: &mut Ui) {
     if app.engine.revision != grid_revision {
         ui.ctx().request_repaint();
     }
-    // Below the tracks a click clears the selection and a double-click opens New Tracks.
+    // Below the tracks a click clears the selection and a double-click creates a track.
     let empty = Rect::from_min_max(pos2(full.min.x, y.max(tl.min.y)), tl.max);
     if empty.height() > 4.0 {
         let resp = ui.interact(empty, ui.scope_id().with("empty"), Sense::click());
         if resp.double_clicked() {
-            let _ = app.dialogs.open_for_command(&app.engine, "track.new");
+            create_track_from_last(app, ui.input(|i| i.modifiers.shift));
         } else if resp.clicked() {
             let _ = app.run("edit.select_none", json!({}));
         }
+        resp.context_menu(|ui| create_track_context_menu(app, ui));
     }
     overlay(app, ui, tl, Rect::from_min_max(pos2(tl.min.x, rulers_rect.min.y), tl.max));
     let _ = header;

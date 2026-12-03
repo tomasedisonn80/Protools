@@ -1,10 +1,11 @@
-//! New Tracks opens from the Tracks list's + button, and from a double-click below the last
-//! track (Edit) or right of the last strip (Mix).
+//! New Tracks opens from the Tracks list's + button. Blank Edit and Mix space can create tracks directly.
 
 use egui::accesskit::Role;
-use egui::{Pos2, pos2, vec2};
+use egui::{Event, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{Queryable, by};
+use serde_json::json;
+use soundcraft_model::{ChannelFormat, TrackKind};
 use soundcraft_ui_egui::{MainWindow, Services, SoundApp};
 
 fn harness(tracks: usize) -> Harness<'static, SoundApp> {
@@ -28,11 +29,14 @@ fn harness(tracks: usize) -> Harness<'static, SoundApp> {
     h
 }
 
-fn click(h: &mut Harness<SoundApp>, at: Pos2) {
+fn click(h: &mut Harness<SoundApp>, at: Pos2, modifiers: Modifiers) {
     h.hover_at(at);
-    h.drag_at(at);
-    h.drop_at(at);
+    h.input_mut().modifiers = modifiers;
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers });
+    }
     h.step();
+    h.input_mut().modifiers = Modifiers::NONE;
 }
 
 #[test]
@@ -44,32 +48,38 @@ fn the_tracks_list_plus_button_opens_new_tracks() {
 }
 
 #[test]
-fn double_click_below_the_last_track_opens_new_tracks() {
-    let mut h = harness(2);
-    let rows = h.state().edit_layout.rows.clone();
-    let below = rows[1].1[3] + 60.0;
-    for x in [h.state().edit_layout.timeline[0] + 100.0, rows[0].1[0] + 60.0] {
-        click(&mut h, pos2(x, below));
+fn double_click_below_the_last_track_reuses_the_last_creation_settings() {
+    for in_timeline in [true, false] {
+        let mut h = harness(0);
+        h.state_mut().run("track.new", json!({"kind": "aux", "format": "stereo"})).unwrap();
+        h.run_steps(4);
+        let row = h.state().edit_layout.rows[0].1;
+        let x = if in_timeline { h.state().edit_layout.timeline[0] + 100.0 } else { row[0] + 60.0 };
+        let at = pos2(x, row[3] + 60.0);
+        click(&mut h, at, Modifiers::NONE);
         assert_eq!(h.state().dialogs.open_name(), None, "one click only clears the selection");
         assert!(h.state().engine.session().edit.selected_tracks.is_empty());
-        click(&mut h, pos2(x, below));
-        assert_eq!(h.state().dialogs.open_name(), Some("new_tracks"));
-        h.state_mut().dialogs.open = None;
-        h.run_steps(30);
+        click(&mut h, at, Modifiers::NONE);
+        assert_eq!(h.state().dialogs.open_name(), None);
+        let tracks = &h.state().engine.session().tracks;
+        assert_eq!(tracks.len(), 2);
+        assert_eq!((tracks[1].kind, tracks[1].format), (TrackKind::Aux, ChannelFormat::Stereo));
     }
 }
 
-/// Double-clicking to the right of the last Mix strip opens the New Tracks dialog.
 #[test]
-fn double_click_right_of_the_last_strip_opens_new_tracks() {
-    let mut h = harness(1);
+fn shift_double_click_right_of_the_last_strip_creates_audio_with_the_last_width() {
+    let mut h = harness(0);
+    h.state_mut().run("track.new", json!({"kind": "aux", "format": "stereo"})).unwrap();
     h.state_mut().ui.window = MainWindow::Mix;
     h.run_steps(4);
-    let strip = h.get_by_label_contains("Record enable").rect();
-    let at = pos2(strip.max.x + 150.0, strip.center().y);
-    click(&mut h, at);
-    click(&mut h, at);
-    assert_eq!(h.state().dialogs.open_name(), Some("new_tracks"));
+    let at = pos2(800.0, 400.0);
+    click(&mut h, at, Modifiers::SHIFT);
+    click(&mut h, at, Modifiers::SHIFT);
+    assert_eq!(h.state().dialogs.open_name(), None);
+    let tracks = &h.state().engine.session().tracks;
+    assert_eq!(tracks.len(), 2);
+    assert_eq!((tracks[1].kind, tracks[1].format), (TrackKind::Audio, ChannelFormat::Stereo));
 }
 
 #[test]
