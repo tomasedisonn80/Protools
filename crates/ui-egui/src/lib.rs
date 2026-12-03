@@ -161,6 +161,8 @@ pub struct UiState {
     pub auto_click_track: bool,
     /// Collapse the Edit range to its start when a MIDI or Score editor opens.
     pub clear_range_on_musical_editor_open: bool,
+    /// Keep the session position in Edit track numbers when earlier tracks are hidden.
+    pub keep_hidden_track_numbers: bool,
     /// The level a send made in the Mix window starts at (Preferences › Mixing).
     pub sends_default: preferences::SendsDefault,
     pub zoom_toggle: preferences::ZoomToggleSettings,
@@ -265,6 +267,7 @@ impl Default for UiState {
             auto_name_separated_clips: false,
             auto_click_track: false,
             clear_range_on_musical_editor_open: false,
+            keep_hidden_track_numbers: true,
             sends_default: preferences::SendsDefault::default(),
             zoom_toggle: preferences::ZoomToggleSettings::default(),
             edit_length_seconds: 30,

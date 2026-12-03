@@ -145,12 +145,9 @@ fn name_plate(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect, select
     if selected {
         ui.painter().rect_filled(name_r, 2.0, t.name_field_sel);
     }
-    let shown_name = if app.engine.session().edit.flag("edit_view.track_number") {
-        let n = app.engine.session().track_index(id).map_or(0, |i| i + 1);
-        format!("{n}  {}", track.name)
-    } else {
-        track.name.clone()
-    };
+    let s = app.engine.session();
+    let number = s.edit.flag("edit_view.track_number").then(|| displayed_track_number(s, id, app.ui.keep_hidden_track_numbers)).flatten();
+    let shown_name = if let Some(n) = number { format!("{n}  {}", track.name) } else { track.name.clone() };
     let name_color = if selected { t.text_dark } else { t.text.lerp_to_gamma(t.text_dim, 0.4) };
     let font = bold(12.5);
     let galley = ui.painter().layout_no_wrap(shown_name.clone(), font.clone(), name_color);
@@ -159,6 +156,9 @@ fn name_plate(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect, select
         if overflows { (pos2(name_r.min.x + 1.5, name_r.center().y), Align2::LEFT_CENTER) } else { (name_r.center(), Align2::CENTER_CENTER) };
     ui.painter().with_clip_rect(name_r).text(text_pos, align, &shown_name, font, name_color);
     let mut nresp = ui.interact(name_r, ui.scope_id().with(("name", id.0)), Sense::click_and_drag());
+    if number.is_some() {
+        nresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &shown_name));
+    }
     if overflows {
         nresp = nresp.on_hover_ui(|ui| {
             ui.label(&shown_name);
@@ -201,6 +201,11 @@ fn name_plate(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect, select
             let _ = app.run("track.move", json!({"track": id.0, "to": to}));
         }
     }
+}
+
+fn displayed_track_number(s: &soundcraft_model::Session, id: TrackId, keep_hidden: bool) -> Option<usize> {
+    let index = s.track_index(id)?;
+    Some(if keep_hidden { index + 1 } else { s.tracks[..=index].iter().filter(|track| in_edit_window(s, track)).count() })
 }
 
 /// The playlist menu button beside the name.
