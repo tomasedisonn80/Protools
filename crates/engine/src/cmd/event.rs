@@ -1,5 +1,7 @@
 //! Event menu: time/tempo operations, MIDI operations, markers.
-use super::{CommandSpec, always, bad, clip_ids_param, f32_or, f64_or, has_selection, has_tracks, i64_or, position_param, range_param, str_param};
+use super::{
+    CommandSpec, always, bad, bool_or, clip_ids_param, f32_or, f64_or, has_selection, has_tracks, i64_or, position_param, range_param, str_param,
+};
 
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
@@ -125,7 +127,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!("markers.delete", "Delete Memory Location", [], None, "{number | id}", always, delete_marker),
         cmd!("markers.edit", "Edit Memory Location", [], None, "{number | id, name?, comments?, at?, color?: [r,g,b] | null}", always, edit_marker),
-        cmd!(noundo "markers.recall", "Recall Memory Location", [], Some("Period + n + Period"), "{number}", always, recall_marker),
+        cmd!(noundo "markers.recall", "Recall Memory Location", [], Some("Period + n + Period"), "{number | id | name, extend?: bool}", always, recall_marker),
         cmd!(noundo "markers.next", "Go to Next Marker", [], None, "{}", always, |e, _| step_marker(e, 1)),
         cmd!(noundo "markers.previous", "Go to Previous Marker", [], None, "{}", always, |e, _| step_marker(e, -1)),
     ]
@@ -555,6 +557,16 @@ fn recall_marker(e: &mut Engine, p: &Value) -> Result<Value> {
     let i = marker_index(e, p, "markers.recall")?;
     let s = e.session();
     let Some(m) = s.markers.get(i).cloned() else { return Err(bad("markers.recall", "gone")) };
+    if bool_or(p, "extend", false) {
+        let end = match m.kind {
+            MarkerKind::Marker => m.start,
+            MarkerKind::Selection => m.end,
+            MarkerKind::None => return Err(bad("markers.recall", "this memory location has no time range")),
+        };
+        let current = s.edit.selection;
+        let result = super::edit::select(e, &json!({"start": current.start.min(m.start), "end": current.end.max(end)}))?;
+        return Ok(json!({"at": m.start, "selection": result["selection"]}));
+    }
     let s = e.session_mut();
     match m.kind {
         MarkerKind::Marker => s.edit.selection = soundcraft_time::Range::point(m.start),
@@ -588,6 +600,32 @@ mod tests {
     use serde_json::json;
     use soundcraft_model::SessionPosition;
     use soundcraft_time::TICKS_PER_QUARTER;
+
+    #[test]
+    fn recalling_with_extend_keeps_tracks_and_obeys_timeline_link() {
+        use soundcraft_time::Range;
+
+        let mut e = demo_engine();
+        let tracks = e.session().tracks.iter().take(2).map(|t| t.id).collect::<Vec<_>>();
+        let early = e.execute("markers.add", &json!({"at": 24_000})).unwrap()["number"].clone();
+        let late = e.execute("markers.add", &json!({"kind": "selection", "start": 72_000, "end": 96_000})).unwrap()["number"].clone();
+        let insertion = 48_000;
+        for link in [false, true] {
+            e.execute("options.link_timeline_edit", &json!({"value": link})).unwrap();
+            for (number, expected) in [(&early, Range::new(24_000, insertion)), (&late, Range::new(insertion, 96_000))] {
+                e.execute("edit.select", &json!({"tracks": tracks, "start": insertion, "exact": true})).unwrap();
+                let before = e.session().edit.clone();
+                let pending = e.transport_requests.len();
+                e.execute("markers.recall", &json!({"number": number, "extend": true})).unwrap();
+                let edit = &e.session().edit;
+                assert_eq!(edit.selection, expected);
+                assert_eq!(edit.selected_tracks, before.selected_tracks);
+                assert_eq!(edit.timeline_selection, if link { expected } else { before.timeline_selection });
+                assert_eq!(edit.playhead, before.playhead);
+                assert_eq!(e.transport_requests.len(), pending);
+            }
+        }
+    }
 
     #[test]
     fn grid_ticks_accepts_the_quarter_triplet() {

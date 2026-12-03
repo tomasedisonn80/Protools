@@ -2396,6 +2396,26 @@ fn alt_click_on_a_marker_deletes_it() {
 }
 
 #[test]
+fn shift_click_on_a_ruler_marker_extends_the_selected_tracks() {
+    let mut engine = soundcraft_engine::demo::demo_engine();
+    engine.session_mut().edit.rulers = vec!["markers".into()];
+    engine.execute("markers.add", &json!({"at": 48_000, "name": "Earlier"})).unwrap();
+    let track = engine.session().tracks[0].id;
+    engine.execute("options.link_timeline_edit", &json!({"value": true})).unwrap();
+    engine.execute("edit.select", &json!({"tracks": [track], "start": 96_000, "exact": true})).unwrap();
+    let mut h = harness_with(engine);
+    let tl = timeline(&h);
+    let at = pos2(x_of(h.state().engine.session(), tl, 48_000), tl.min.y - 11.5);
+
+    click_with(&mut h, at, egui::Modifiers::SHIFT);
+
+    let edit = &h.state().engine.session().edit;
+    assert_eq!(edit.selection, Range::new(48_000, 96_000));
+    assert_eq!(edit.timeline_selection, edit.selection);
+    assert_eq!(edit.selected_tracks, [track]);
+}
+
+#[test]
 fn short_track_name_is_centered_and_long_name_is_left_aligned() {
     let mut h = harness(2);
     let s = h.state().engine.session_arc();

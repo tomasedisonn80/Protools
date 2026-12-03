@@ -255,7 +255,8 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
                         .iter()
                         .filter(|m| m.ruler == lane || (lane == 1 && m.ruler == 0))
                         .find(|m| (x_of(&s, tl, m.start) - p.x).abs() < 8.0);
-                    if resp.double_clicked() {
+                    let modifiers = ui.input(|i| i.modifiers);
+                    if resp.double_clicked() && !modifiers.shift {
                         match hit {
                             Some(m) => app.dialogs.open_rename_marker(m.id, &m.name),
                             None => {
@@ -265,8 +266,11 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
                     } else if resp.clicked()
                         && let Some(m) = hit
                     {
-                        let command = if ui.input(|i| i.modifiers.alt) { "markers.delete" } else { "markers.recall" };
-                        let _ = app.run(command, json!({"number": m.number}));
+                        if modifiers.alt {
+                            let _ = app.run("markers.delete", json!({"number": m.number}));
+                        } else {
+                            let _ = app.run("markers.recall", json!({"number": m.number, "extend": modifiers.shift}));
+                        }
                     }
                 }
             }
