@@ -54,7 +54,7 @@ mod zoom_toggle;
 
 pub use clip::elastic_ratio;
 pub use clip_pitch::selected_pitch_shift;
-pub use clip_tempo::{ClipTempoEstimate, ClipTempoInput};
+pub use clip_tempo::{ClipTempoEstimate, ClipTempoInput, declared_clip_tempo, valid_declared_tempo};
 pub(crate) use event::project_musical_markers;
 pub use event::{marker_has_zoom_layout, marker_is_musical, marker_recall_tracks_enabled};
 pub use event_more::{held_chord_name, input_quantize_options};

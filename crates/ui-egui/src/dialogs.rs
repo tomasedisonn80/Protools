@@ -2228,6 +2228,7 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
                         | Dialog::MissingPlugins { .. }
                         | Dialog::RelinkAudio { .. }
                         | Dialog::ScoreSetup { .. }
+                        | Dialog::ElasticProperties(_)
                 );
             }
         }

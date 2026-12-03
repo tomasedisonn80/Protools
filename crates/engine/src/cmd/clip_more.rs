@@ -312,37 +312,49 @@ fn effects_render(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn conform(e: &mut Engine, p: &Value) -> Result<Value> {
+    use super::clip::{forget_rendered_warp, pitch_preserving_elastic, render_elastic, unwarped_clip, warp_original};
+    use super::clip_tempo::{declared_clip_tempo, store_declaration, valid_declared_tempo};
+
     let id = "clip.conform_to_tempo";
     let ids = clip_ids_param(e, p);
     let given = p.get("source_bpm").and_then(Value::as_f64).filter(|b| b.is_finite());
-    if let Some(b) = given
-        && !(5.0..=1000.0).contains(&b)
-    {
+    if given.is_some_and(|bpm| !valid_declared_tempo(bpm)) {
         return Err(bad(id, "source_bpm must be 5..1000"));
     }
     let s = e.session_mut();
     let mut out = Vec::new();
     for cid in ids {
-        let Some((_, c)) = s.find_clip(cid).map(|(t, c)| (t, c.clone())) else { continue };
-        if !c.is_audio() || c.edit_locked {
+        let Some((track, clip)) = s.find_clip(cid).map(|(track, clip)| (track, clip.clone())) else { continue };
+        if !clip.is_audio() || clip.edit_locked {
             continue;
         }
-        let bpm_key = format!("clip.bpm.{}", cid.0);
+        let origin = warp_original(s, cid);
+        let mut base = unwarped_clip(s, clip);
         let len_key = format!("clip.len0.{}", cid.0);
-        let stretch = if c.stretch.is_finite() && c.stretch > 0.0 { c.stretch } else { 1.0 };
-        let now = s.tempo.tempo_at_tick(s.tempo.samples_to_ticks(c.start, s.sample_rate));
-        let src_bpm = given.unwrap_or_else(|| s.edit.value(&bpm_key, now));
-        let len0 = s.edit.value(&len_key, c.length as f64 / stretch).max(1.0);
-        s.edit.values.insert(bpm_key, src_bpm);
-        s.edit.values.insert(len_key, len0);
+        let stretch = if base.stretch.is_finite() && base.stretch > 0.0 { base.stretch } else { 1.0 };
+        let len0 = origin.map_or_else(|| s.edit.value(&len_key, base.length as f64 / stretch), |(_, _, len)| len as f64).max(1.0);
+        let now = s.tempo.tempo_at_tick(s.tempo.samples_to_ticks(base.start, s.sample_rate));
+        let src_bpm = given.or_else(|| declared_clip_tempo(s, cid)).unwrap_or(now);
         let ratio = (src_bpm / now).clamp(0.05, 20.0);
-        let new_len = ((len0 * ratio).round() as Samples).max(1);
-        if let Some(cl) = s.find_clip_mut(cid) {
-            cl.stretch = ratio;
-            cl.length = new_len;
-            cl.fade_in.len = cl.fade_in.len.min(new_len);
-            cl.fade_out.len = cl.fade_out.len.min(new_len);
+        if pitch_preserving_elastic(s, track) {
+            base.length = soundcraft_time::to_samples(len0).max(1);
+            base.stretch = 1.0;
+            if !render_elastic(s, track, base, ratio, id)? {
+                return Err(bad(id, "original clip audio is unavailable"));
+            }
+        } else {
+            if origin.is_some() {
+                forget_rendered_warp(s, cid);
+            }
+            if let Some(clip) = s.find_clip_mut(cid) {
+                clip.content = base.content;
+                clip.stretch = ratio;
+                clip.length = soundcraft_time::to_samples(len0 * ratio).max(1);
+                clip.clamp_fades();
+            }
         }
+        s.edit.values.insert(len_key, len0);
+        store_declaration(s, cid, Some(src_bpm));
         out.push(json!({"clip": cid, "source_bpm": src_bpm, "bpm": now, "stretch": ratio}));
     }
     Ok(json!({"clips": out}))
