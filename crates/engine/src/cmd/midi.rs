@@ -3,10 +3,10 @@ use super::{CommandSpec, always, bad, clip_id, clip_ids_param, has_selection, ha
 
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_midi::{Note, Sequence};
+use soundcraft_midi::{CtrlEvent, CtrlKind, Note, Sequence};
 use soundcraft_model::{Clip, ClipContent, ClipId};
 use soundcraft_time::{BarBeat, TICKS_PER_QUARTER, TempoMap};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -38,6 +38,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{clip, pitch, start_ticks, step_ticks, count, length_ticks?, velocity?, channel?}",
             always,
             notes_paint
+        ),
+        cmd!(
+            "midi.cc_edit",
+            "Edit MIDI Control Changes",
+            [],
+            None,
+            "{clip, controller: 0..127, channel: 0..15, points: [{tick, value: 0..127}]} | {clip, controller, channel, move: {index, expected: {tick, value}, point: {tick, value}}}",
+            always,
+            cc_edit
         ),
         cmd!("midi.note_edit", "Edit Note", [], None, "{clip, index, pitch?, start_ticks?, length_ticks?, velocity?}", always, note_edit),
         cmd!("midi.note_split", "Split MIDI Note", [], None, "{clip, index, at_ticks: clip-local split point}", always, note_split),
@@ -194,6 +203,85 @@ fn notes_paint(e: &mut Engine, p: &Value) -> Result<Value> {
         notes.sort();
     }
     Ok(json!({"notes":added}))
+}
+
+const MAX_CC_POINTS: usize = 4096;
+
+#[derive(serde::Deserialize)]
+struct CcPoint {
+    tick: i64,
+    value: u8,
+}
+
+#[derive(serde::Deserialize)]
+struct CcMove {
+    index: usize,
+    expected: CcPoint,
+    point: CcPoint,
+}
+
+fn cc_edit(e: &mut Engine, p: &Value) -> Result<Value> {
+    let command = "midi.cc_edit";
+    let id = clip_id(p, command)?;
+    let number = |key, max| {
+        p.get(key)
+            .and_then(Value::as_u64)
+            .filter(|value| *value <= max)
+            .map(|value| value as u8)
+            .ok_or_else(|| bad(command, format!("`{key}` must be in 0..={max}")))
+    };
+    let controller = number("controller", 127)?;
+    let channel = number("channel", 15)?;
+    let session = e.session();
+    let (_, clip) = session.find_clip(id).ok_or_else(|| bad(command, "no such clip"))?;
+    let ClipContent::Midi { sequence } = &clip.content else { return Err(bad(command, "not a MIDI clip")) };
+    if crate::edit::locked(clip) {
+        return Err(bad(command, "the clip is locked"));
+    }
+    let length = session
+        .tempo
+        .samples_to_ticks(clip.end(), session.sample_rate)
+        .saturating_sub(session.tempo.samples_to_ticks(clip.start, session.sample_rate))
+        .max(1);
+    let event = |point: CcPoint| {
+        if !(0..length).contains(&point.tick) || point.value > 127 {
+            return Err(bad(command, "control changes require a tick inside the clip and a value from 0 to 127"));
+        }
+        Ok(CtrlEvent { tick: point.tick, channel, kind: CtrlKind::Cc(controller), value: i32::from(point.value) })
+    };
+    let mut draw = BTreeMap::new();
+    let moved = match (p.get("points"), p.get("move")) {
+        (None, Some(move_args)) => {
+            let change: CcMove = serde_json::from_value(move_args.clone()).map_err(|error| bad(command, error.to_string()))?;
+            if sequence.ctrls.get(change.index) != Some(&event(change.expected)?) {
+                return Err(bad(command, "the control change moved or changed before the edit"));
+            }
+            Some((change.index, event(change.point)?))
+        }
+        (Some(Value::Array(points)), None) if (1..=MAX_CC_POINTS).contains(&points.len()) => {
+            for point in points {
+                let event = event(serde_json::from_value(point.clone()).map_err(|error| bad(command, error.to_string()))?)?;
+                draw.insert(event.tick, event);
+            }
+            None
+        }
+        _ => return Err(bad(command, "provide one move or 1 to 4096 points")),
+    };
+    let count = if moved.is_some() { 1 } else { draw.len() };
+    let sequence = seq_mut(e, id, command)?;
+    if let Some((index, event)) = moved {
+        sequence.ctrls[index] = event;
+    } else {
+        // Preserve earlier duplicates at the same tick and update the last effective point on this lane.
+        for current in sequence.ctrls.iter_mut().rev().filter(|cc| cc.channel == channel && cc.kind == CtrlKind::Cc(controller)) {
+            if let Some(event) = draw.remove(&current.tick) {
+                *current = event;
+            }
+        }
+        sequence.ctrls.extend(draw.into_values());
+    }
+    sequence.ctrls.sort_by_key(|cc| cc.tick);
+    Ok(json!({"points": count}))
 }
 
 fn note_edit(e: &mut Engine, p: &Value) -> Result<Value> {

@@ -10,6 +10,8 @@ use soundcraft_model::{Clip, ClipContent, ClipId, MidiInput, Session, Tool, Trac
 use soundcraft_time::{GridValue, NoteValue, TICKS_PER_QUARTER};
 use std::collections::{BTreeMap, HashMap};
 
+mod cc_lane;
+
 const KEY_W: f32 = 48.0;
 const DEFAULT_ROW_H: f32 = 9.0;
 const MAX_ROW_H: f32 = 36.0;
@@ -69,6 +71,7 @@ pub struct MidiEditorState {
     duration_ramp: DurationRampSettings,
     grid: Option<GridValue>,
     rulers: MidiRulers,
+    cc_lane: cc_lane::CcLane,
     pub(crate) recorded_pitches: HashMap<TrackId, [bool; 128]>,
 }
 
@@ -104,6 +107,7 @@ impl Default for MidiEditorState {
             duration_ramp: DurationRampSettings { from: TICKS_PER_QUARTER / 8, to: TICKS_PER_QUARTER / 2, curve: DurationCurve::Linear },
             grid: None,
             rulers: MidiRulers::default(),
+            cc_lane: cc_lane::CcLane::default(),
             recorded_pitches: HashMap::new(),
         }
     }
@@ -127,6 +131,7 @@ impl MidiEditorState {
         self.drag = None;
         self.velocity_drag = None;
         self.pencil_drag = None;
+        self.cc_lane.cancel();
         self.pitch_anchor = None;
         self.traversal = None;
         self.band = None;
@@ -538,7 +543,11 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     draw_playback_preview(&painter.with_clip_rect(roll), &g, &preview);
     note_pointer(app, ui, &g, pencil_target, s.edit.tool == Tool::Pencil);
     note_keys(app, ui, &g, pitch_focused);
-    velocity_lane(app, ui, &g, full.min.x + 6.0);
+    if app.midi.cc_lane.open {
+        cc_lane::show(app, ui, &g, pencil_target, s.edit.tool == Tool::Pencil);
+    } else {
+        velocity_lane(app, ui, &g, full.min.x + 6.0);
+    }
 }
 
 fn header_detail(ui: &mut Ui, header: Rect, title: Option<String>, live: Option<String>) {
@@ -868,6 +877,9 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
             ui.separator();
             ui.checkbox(&mut app.midi.audition_edits, crate::localization::text("Audition note edits"))
                 .on_hover_text(crate::localization::text("Preview edits through the track instrument while stopped."));
+            if ui.checkbox(&mut app.midi.cc_lane.open, crate::localization::text("Show MIDI controller lane")).changed() {
+                app.midi.cc_lane.cancel();
+            }
             ui.checkbox(&mut app.midi.flats, crate::localization::text("Spell notes with flats"));
             ui.checkbox(&mut app.midi.used_pitches_only, crate::localization::text("Show used pitches only"));
             ui.checkbox(&mut app.midi.velocity_colors, crate::localization::text("Color notes by velocity"));
