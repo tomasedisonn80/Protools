@@ -494,6 +494,59 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn clip_list_auditions_only_the_chosen_source_channel_without_changing_the_arrangement() {
+        let mut engine = soundcraft_engine::Engine::default();
+        let session = engine.session_mut();
+        let rate = session.sample_rate.hz();
+        let add_source = |s: &mut Session, name, channels| {
+            let buffer = craft_audio::AudioBuffer { sample_rate: rate, channels };
+            soundcraft_engine::io::add_source(s, name, buffer, None, soundcraft_model::FileFormat::Wav)
+        };
+        add_source(session, "Stereo audition.wav", vec![vec![0.25; 512], vec![-0.5; 512]]);
+        let arrangement_audio = add_source(session, "Timeline.wav", vec![vec![0.8; 512]]);
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Existing track"));
+        let id = session.new_clip_id();
+        let clip = Clip::audio(id, "Existing clip", arrangement_audio, 0, 0, 512);
+        session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        engine.execute("edit.select", &json!({"clips": [id]})).unwrap();
+        let revision = engine.revision;
+        let before = engine.session_arc();
+        let (player, mut render) = soundcraft_playback::Player::callback_fixture(before.clone());
+        player.locate(123);
+        let app = SoundApp::new(engine, Some(player), crate::Services::default());
+        let mut h = Harness::builder()
+            .with_context_setup(install_clip_list_test_context)
+            .with_size(vec2(640.0, 400.0))
+            .build_ui_state(|ui, app| clip_list(app, ui), app);
+        h.run_steps(2);
+        let mut pcm = [1.0; 64];
+        render(&mut pcm);
+        assert_eq!(pcm, [0.0; 64]);
+        for (channel, sample) in [("Channel 1", 0.25), ("Channel 2", -0.5)] {
+            open_clip_context_menu(&mut h, "Whole file Stereo audition (2ch)");
+            h.get_by_label("Audition Channel").click();
+            h.run_steps(3);
+            h.get_by_label(channel).click();
+            h.run_steps(3);
+            render(&mut pcm);
+            assert_eq!(pcm, [sample * std::f32::consts::FRAC_1_SQRT_2; 64]);
+        }
+        open_clip_context_menu(&mut h, "Whole file Stereo audition (2ch)");
+        h.get_by_label("Stop Audition").click();
+        h.run_steps(2);
+        render(&mut pcm);
+        assert_eq!(pcm, [0.0; 64]);
+
+        let app = h.state();
+        assert_eq!(app.engine.revision, revision);
+        assert!(std::sync::Arc::ptr_eq(&before, &app.engine.session_arc()));
+        let player = app.player.as_ref().unwrap();
+        assert!(!player.is_playing());
+        assert_eq!(player.position(), 123);
+    }
+
+    #[test]
     fn clip_list_sorts_by_start_and_name_with_stable_ties_and_selection() {
         let mut engine = soundcraft_engine::Engine::default();
         let s = engine.session_mut();

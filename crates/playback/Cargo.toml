@@ -27,6 +27,8 @@ cpal = { workspace = true, features = ["wasm-bindgen"] }
 midir.workspace = true
 
 [features]
+# Provide a manually stepped callback for desktop interaction tests.
+test-support = []
 # ASIO on Windows (cpal's ASIO host). Off by default: building it downloads Steinberg's ASIO SDK
 # (its own licence) and needs LLVM (libclang) for the bindings. `cargo build -p soundcraft --features asio`.
 asio = ["cpal/asio"]

@@ -226,6 +226,34 @@ pub struct Player {
 }
 
 impl Player {
+    /// A native test player whose callback is advanced by the caller without a sound device.
+    #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+    #[doc(hidden)]
+    pub fn callback_fixture(session: Arc<Session>) -> (Self, impl FnMut(&mut [f32])) {
+        let rate = session.sample_rate.hz();
+        let shared = Arc::new(Shared::default());
+        let (tx, rx) = channel();
+        let (garbage_tx, garbage_rx) = channel();
+        let mut state = AudioState::new(rx, Arc::clone(&shared), session, f64::from(rate), garbage_tx);
+        let player = Player {
+            shared,
+            fault: Arc::default(),
+            watch: Mutex::new(None),
+            tx,
+            side: Mutex::new(Side::new(rate as f32, garbage_rx)),
+            scrub: Arc::default(),
+            _stream: None,
+            device_name: "Fixture stereo output".into(),
+            device_rate: rate,
+            device_channels: 2,
+            device_buffer: None,
+            device_buffer_range: None,
+            device_buffer_running: None,
+            silent: false,
+        };
+        (player, move |output| state.fill(output, 2))
+    }
+
     /// Open the default output device. Never fails: without a device it runs a silent clock.
     pub fn new(session: Arc<Session>) -> Player {
         Player::with_config(session, &AudioConfig::default())
