@@ -221,6 +221,8 @@ impl Autosave {
         let (mut fresh, mut next) = (Vec::new(), self.next);
         let recorded: BTreeMap<_, _> =
             s.sources.iter().filter_map(|source| split_source::channel_paths(&s, source).map(|paths| (source.id, paths))).collect();
+        let native: std::collections::BTreeSet<_> =
+            s.sources.iter().filter(|source| crate::io::native_source::digest(&s, source.id).is_some()).map(|source| source.id).collect();
         let mut split_links = Vec::new();
         for src in &mut s.sources {
             if let Some(channels) = recorded.get(&src.id) {
@@ -235,6 +237,12 @@ impl Autosave {
                 continue;
             }
             let file = if Path::new(&src.path).is_absolute() { Some(PathBuf::from(&src.path)) } else { base.as_ref().map(|b| b.join(&src.path)) };
+            if native.contains(&src.id) {
+                if let Some(file) = file {
+                    src.path = file.to_string_lossy().into_owned();
+                }
+                continue;
+            }
             let audio = s.pool.get(src.id);
             if let Some(f) = &file
                 && (audio.is_none() || !src.unsaved && f.is_file())

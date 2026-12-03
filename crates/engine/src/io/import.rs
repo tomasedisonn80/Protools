@@ -124,6 +124,7 @@ pub struct DecodedImport {
     pub(crate) rate: u32,
     info: craft_audio::AudioInfo,
     audio: Arc<SourceAudio>,
+    native_digest: Option<String>,
 }
 
 impl DecodedImport {
@@ -131,20 +132,46 @@ impl DecodedImport {
     pub fn frames(&self) -> usize {
         self.audio.frames()
     }
+
+    pub(crate) fn preserves_native(&self) -> bool {
+        self.native_digest.is_some()
+    }
 }
 
 /// Reads and decodes the audio file at `path` for a session at `rate`. Thread-safe and slow (the
 /// whole file is read, decoded, resampled and given peaks): run it off the UI thread.
 pub fn decode_import(path: &str, rate: u32) -> Result<DecodedImport> {
-    let bytes = read_file(path)?;
-    let name = Path::new(path).file_name().and_then(OsStr::to_str).unwrap_or("Audio");
-    let (info, audio) = decode_import_bytes(name, &bytes, rate)?;
-    Ok(DecodedImport { key: file_key(Path::new(path)), rate, info, audio })
+    decode_import_with_format(path, rate, false)
 }
 
-fn decode_import_bytes(name: &str, bytes: &[u8], rate: u32) -> Result<(craft_audio::AudioInfo, Arc<SourceAudio>)> {
+/// As [`decode_import`], with an optional native-copy requirement. Only same-rate, decodable
+/// PCM WAV and AIFF can be kept without resampling or changing their container.
+pub fn decode_import_with_format(path: &str, rate: u32, preserve_native: bool) -> Result<DecodedImport> {
+    if preserve_native && cfg!(target_arch = "wasm32") {
+        return Err(EngineError::Io("Preserving native audio files requires the desktop filesystem".into()));
+    }
+    let bytes =
+        if preserve_native { super::read_interchange_file(Path::new(path), super::native_source::MAX_NATIVE_BYTES)? } else { read_file(path)? };
+    let name = Path::new(path).file_name().and_then(OsStr::to_str).unwrap_or("Audio");
+    let (info, audio) = decode_import_bytes(name, &bytes, rate, preserve_native)?;
+    let native_digest = preserve_native.then(|| super::native_source::fingerprint(&bytes));
+    Ok(DecodedImport { key: file_key(Path::new(path)), rate, info, audio, native_digest })
+}
+
+fn decode_import_bytes(name: &str, bytes: &[u8], rate: u32, preserve_native: bool) -> Result<(craft_audio::AudioInfo, Arc<SourceAudio>)> {
     let ext = Path::new(name).extension().and_then(OsStr::to_str).map(str::to_ascii_lowercase);
     let (info, buf) = craft_audio::decode(bytes, ext.as_deref()).map_err(|err| EngineError::Io(format!("{name}: {err}")))?;
+    if preserve_native {
+        if info.sample_rate != rate {
+            return Err(EngineError::Io(format!(
+                "{name}: native import requires {rate} Hz; this file is {} Hz. Use standard import to resample it.",
+                info.sample_rate
+            )));
+        }
+        if super::native_source::extension(FileFormat::of(&info)).is_none() || info.codec != craft_audio::CodecId::Pcm || info.damaged != 0 {
+            return Err(EngineError::Io(format!("{name}: native import requires intact PCM WAV or AIFF. Use standard import to decode this file.")));
+        }
+    }
     let buf = at_rate(buf, rate, MAX_IMPORT_SAMPLES).map_err(|e| EngineError::Io(format!("{name}: {}", e.message("file is too large to import"))))?;
     if buf.frames() == 0 {
         return Err(EngineError::Io(format!("{name}: no audio")));
@@ -154,13 +181,19 @@ fn decode_import_bytes(name: &str, bytes: &[u8], rate: u32) -> Result<(craft_aud
 
 /// Decode and place an audio file. With no target track, a new track of matching width is made.
 pub fn import_audio_bytes(e: &mut Engine, name: &str, bytes: &[u8], path: Option<&str>, target: Option<TrackId>, at: Samples) -> Result<Value> {
-    let (info, audio) = decode_import_bytes(name, bytes, e.session().sample_rate.hz())?;
-    place_import(e, name, &info, audio, path, target, at)
+    let (info, audio) = decode_import_bytes(name, bytes, e.session().sample_rate.hz(), false)?;
+    place_import(e, name, &info, audio, (path, None), target, at)
 }
 
 /// Place audio from [`decode_import`] (made for this session's rate) as `import_audio_bytes` does.
 pub(crate) fn place_decoded(e: &mut Engine, name: &str, d: DecodedImport, path: Option<&str>, target: Option<TrackId>, at: Samples) -> Result<Value> {
-    place_import(e, name, &d.info, d.audio, path, target, at)
+    let native_path = if d.preserves_native() {
+        let path = std::path::absolute(&d.key).map_err(|error| EngineError::Io(error.to_string()))?;
+        Some(path.to_str().ok_or_else(|| EngineError::Io("The native file path must be valid Unicode".into()))?.to_owned())
+    } else {
+        None
+    };
+    place_import(e, name, &d.info, d.audio, (native_path.as_deref().or(path), d.native_digest.as_deref()), target, at)
 }
 
 fn place_import(
@@ -168,7 +201,7 @@ fn place_import(
     name: &str,
     info: &craft_audio::AudioInfo,
     audio: Arc<SourceAudio>,
-    path: Option<&str>,
+    (path, native_digest): (Option<&str>, Option<&str>),
     target: Option<TrackId>,
     at: Samples,
 ) -> Result<Value> {
@@ -184,6 +217,9 @@ fn place_import(
         return Err(EngineError::BadParams("file.import_audio".into(), "audio files go on audio tracks".into()));
     }
     let src = add_source_audio(s, name, audio, path, FileFormat::of(info));
+    if let Some(digest) = native_digest {
+        super::native_source::set_digest(s, src, digest);
+    }
     if let (Some(bwf), Some(sx)) = (info.bwf.as_ref(), s.sources.last_mut()) {
         sx.time_reference = stamp_at_rate(bwf.time_reference, file_rate, session_rate);
     }

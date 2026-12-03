@@ -125,7 +125,13 @@ fn read_linked_session(path: &Path, links: &Path) -> Result<(Session, Vec<String
     let mut missing = Vec::new();
     let mut files = DecodedFiles::new();
     for src in &s.sources {
-        let decoded = if let Some(paths) = super::split_source::channel_paths(&s, src) {
+        let decoded = if let Some(digest) = super::native_source::digest(&s, src.id) {
+            stored_path(&src.path, links).map_err(|why| format!("{}: {why}", src.path)).and_then(|path| {
+                let bytes = super::native_source::verified_bytes(&path, digest).map_err(|error| error.to_string())?;
+                decode_source(&bytes, path.extension().and_then(OsStr::to_str), s.sample_rate.hz())
+                    .map_err(|why| format!("{}: {why}", path.display()))
+            })
+        } else if let Some(paths) = super::split_source::channel_paths(&s, src) {
             super::split_source::resolve(&paths, links)
                 .and_then(|paths| super::split_source::load(&paths, s.sample_rate.hz()))
                 .map(|(audio, _)| Arc::new(SourceAudio::new(audio)))
@@ -440,6 +446,81 @@ mod save_tests {
         assert_eq!(std::fs::read_dir(audio_dir).unwrap().count(), 1);
         assert_eq!(std::fs::read(occupied).unwrap(), b"preexisting media");
         assert!(Arc::ptr_eq(&engine.session_arc(), &active));
+    }
+
+    #[test]
+    fn native_import_keeps_mixed_pcm_file_bytes_and_clip_playback_after_save() {
+        use craft_audio::{BitDepth, Container, EncodeFormat, EncodeOptions, SampleFormat};
+        let scratch = Scratch::new("native-import");
+        let original = scratch.0.join("originals");
+        std::fs::create_dir(&original).unwrap();
+        let mut engine = Engine::default();
+        let mut fixtures = Vec::new();
+        for (name, format, depth, container, representation, at, sample) in [
+            ("First", EncodeFormat::Aiff, BitDepth::Int16, Container::Aiff, SampleFormat::Int16, 2048, 0.25),
+            ("Second", EncodeFormat::Wav, BitDepth::Int24, Container::Wav, SampleFormat::Int24, 8192, -0.375),
+        ] {
+            let path = original.join(format!("{name}.{}", format.extension()));
+            let audio = AudioBuffer { sample_rate: 48_000, channels: vec![vec![sample; 1024]] };
+            let bytes = craft_audio::encode(&audio, &EncodeOptions::new(format).with_bit_depth(depth)).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            engine.execute("file.import_audio", &json!({"path": path, "at": at, "preserve_native": true})).unwrap();
+            fixtures.push((bytes, container, representation, at));
+        }
+        let copy = scratch.0.join("originals-offline");
+        let saved = scratch.0.join("project/Mixed.scraft");
+        engine.execute("session.save_as", &json!({"path": saved})).unwrap();
+        std::fs::rename(&original, copy).unwrap();
+        let mut reopened = reopen(saved.to_str().unwrap());
+        let s = reopened.session();
+        for (source, (bytes, container, representation, at)) in s.sources.iter().zip(fixtures) {
+            let managed = saved.parent().unwrap().join(&source.path);
+            let stored = std::fs::read(&managed).unwrap();
+            assert_eq!(stored, bytes);
+            let info = craft_audio::probe(&stored, managed.extension().and_then(OsStr::to_str)).unwrap();
+            assert_eq!((info.container, info.sample_format), (container, representation));
+            let clip = s.clips_using(source.id).next().unwrap();
+            assert_eq!((clip.start, clip.length), (at, 1024));
+        }
+        let rendered = soundcraft_mix::render_range(s, Range::new(0, 12_000), 256);
+        assert_eq!(rendered[0][1024], 0.0);
+        assert!(rendered[0][2304] > 0.0);
+        assert_eq!(rendered[0][4096], 0.0);
+        assert!(rendered[0][8448] < 0.0);
+        let converted = scratch.0.join("converted/Copy.scraft");
+        reopened.execute("session.save_copy", &json!({"path": converted, "format": "wav", "bit_depth": 16})).unwrap();
+        let converted = reopen(converted.to_str().unwrap());
+        assert!(converted.session().sources.iter().all(|src| super::super::native_source::digest(converted.session(), src.id).is_none()));
+    }
+
+    #[test]
+    fn native_import_refuses_resampling_and_does_not_save_replaced_audio() {
+        use craft_audio::{BitDepth, EncodeFormat, EncodeOptions};
+        let scratch = Scratch::new("native-import-errors");
+        let path = |name: &str| scratch.0.join(name);
+        let write = |path: &Path, rate, sample| {
+            let audio = AudioBuffer { sample_rate: rate, channels: vec![vec![sample; 512]] };
+            let bytes = craft_audio::encode(&audio, &EncodeOptions::new(EncodeFormat::Wav).with_bit_depth(BitDepth::Int16)).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        };
+        let different_rate = path("Different rate.wav");
+        write(&different_rate, 44_100, 0.25);
+        let mut engine = Engine::default();
+        let rejected = engine.execute("file.import_audio", &json!({"path": different_rate, "preserve_native": true})).unwrap_err().to_string();
+        assert!(rejected.contains("44100 Hz") && rejected.contains("48000 Hz"));
+        assert!(engine.session().sources.is_empty());
+        for name in ["Stable.wav", "Changed.wav"] {
+            let source = path(name);
+            write(&source, 48_000, 0.25);
+            engine.execute("file.import_audio", &json!({"path": source, "preserve_native": true})).unwrap();
+        }
+        write(&path("Changed.wav"), 48_000, -0.25);
+        let destination = path("copy/Failed.scraft");
+        let refused = engine.execute("session.save_as", &json!({"path": destination})).unwrap_err().to_string();
+        assert!(refused.contains("differs from the imported file"));
+        assert!(!destination.exists());
+        assert!(!path("copy/Audio Files").exists(), "the preceding native copy was rolled back");
+        assert!(engine.path.is_none() && engine.is_dirty());
     }
 
     #[test]

@@ -6086,6 +6086,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "sha2",
  "soundcraft-au-host",
  "soundcraft-clap-host",
  "soundcraft-dsp",

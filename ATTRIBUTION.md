@@ -19,6 +19,10 @@ The demo session's audio (drums, bass, pad) and its MIDI parts are synthesised i
 `crates/engine/src/demo.rs` by the SoundCraft contributors (MIT OR Apache-2.0). No sample files
 are bundled.
 
+The RustCrypto `sha2` 0.10.9 dependency fingerprints native media before a managed copy.
+It is maintained by RustCrypto and licensed MIT OR Apache-2.0.
+https://github.com/RustCrypto/hashes/tree/sha2-v0.10.9/sha2
+
 ## Fonts
 
 SoundCraft ships one font file, for the web build only. Everything else is the default fonts

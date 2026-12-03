@@ -265,6 +265,7 @@ pub enum LoopBy {
 #[derive(Default)]
 pub struct Dialogs {
     pub open: Option<Dialog>,
+    preserve_native_audio: bool,
     /// Runs once the session has been saved from `SaveChanges`.
     after_save: Option<(String, Value)>,
     /// A session the browser read while the open one had changes, waiting for `SaveChanges`.
@@ -406,6 +407,9 @@ impl Dialogs {
     /// Open the dialog for a command; false when the command has no dialog.
     pub fn open_for_command(&mut self, e: &Engine, id: &str) -> bool {
         self.after_save = None;
+        if id == "file.import_audio" {
+            self.preserve_native_audio = false;
+        }
         let home = default_dir();
         let name = e.session().name.clone();
         let d = match id {
@@ -1069,8 +1073,18 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     }
                 }
                 Dialog::PathPrompt { cmd, path, key, .. } => {
-                    if let Some(c) = path_prompt_form(app, ui, cmd, path, key, enter) {
-                        action = Some(c);
+                    let importing = cmd == "file.import_audio" && !cfg!(target_arch = "wasm32");
+                    if importing {
+                        crate::widgets::checkbox(ui, &mut app.dialogs.preserve_native_audio, crate::localization::text("Preserve original WAV or AIFF"));
+                        if app.dialogs.preserve_native_audio {
+                            ui.label(crate::localization::text("Use files at the session sample rate and keep them available until you save the session."));
+                        }
+                    }
+                    if let Some((cmd, mut params)) = path_prompt_form(app, ui, cmd, path, key, enter) {
+                        if importing && app.dialogs.preserve_native_audio {
+                            params["preserve_native"] = json!(true);
+                        }
+                        action = Some((cmd, params));
                     }
                 }
                 Dialog::TrackPreset { track, path, include_members, recall } => {

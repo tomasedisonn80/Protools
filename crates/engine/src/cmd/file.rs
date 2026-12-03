@@ -43,6 +43,7 @@ pub fn specs() -> Vec<CommandSpec> {
             for t in &mut s.tracks { for pl in &mut t.playlists { pl.clips.clear() } }
             s.sources.clear();
             crate::io::split_source::clear(&mut s);
+            crate::io::native_source::clear(&mut s);
             s.videos.clear();
             s.midi_originals.clear();
             s.room_tone = None;
@@ -68,7 +69,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Audio...",
             ["File", "Import"],
             Some("Cmd+Shift+I"),
-            "{path | paths: [..], track?: target track, at?: position, new_tracks?: true (default; false uses `track` or the selected audio track)}",
+            "{path | paths: [..], track?: target track, at?: position, new_tracks?: true (false uses `track` or the selected audio track), preserve_native?: false (same-rate PCM WAV/AIFF)}",
             always,
             import_audio
         ),
@@ -357,20 +358,23 @@ fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let at = position_param(e, "file.import_audio", p, "at")?.unwrap_or(0).max(0);
     let target = import_audio_target(e, p)?;
+    let preserve_native = p
+        .get("preserve_native")
+        .map(|value| value.as_bool().ok_or_else(|| bad("file.import_audio", "`preserve_native` must be a boolean")))
+        .transpose()?
+        .unwrap_or(false);
+    let rate = e.session().sample_rate.hz();
     let mut out = Vec::new();
     for path in &paths {
         let name = std::path::Path::new(path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or("Audio").to_string();
         // Audio the app decoded on a worker thread (`Engine::offer_import`) is only placed here;
         // the path is checked the same way either way.
         crate::file_access::check_read(std::path::Path::new(path)).map_err(crate::EngineError::Io)?;
-        let r = match e.take_import(std::path::Path::new(path)) {
-            Some(d) => crate::io::place_decoded(e, &name, d, Some(path.as_str()), target, at)?,
-            None => {
-                let bytes = crate::io::read_file(path)?;
-                crate::io::import_audio_bytes(e, &name, &bytes, Some(path.as_str()), target, at)?
-            }
+        let decoded = match e.take_import(std::path::Path::new(path)).filter(|d| d.preserves_native() == preserve_native) {
+            Some(decoded) => decoded,
+            None => crate::io::decode_import_with_format(path, rate, preserve_native)?,
         };
-        out.push(r);
+        out.push(crate::io::place_decoded(e, &name, decoded, Some(path.as_str()), target, at)?);
     }
     Ok(json!({"imported": out}))
 }

@@ -84,7 +84,8 @@ pub fn specs() -> Vec<CommandSpec> {
             let keep = (s.edit.selection, s.edit.selected_tracks.clone());
             let recording_format = soundcraft_model::recording::RecordingFormat::of(s);
             let split = soundcraft_model::recording::split_mono(s);
-            let linked = crate::io::split_source::saved_flags(s);
+            let mut linked = crate::io::split_source::saved_flags(s);
+            linked.extend(crate::io::native_source::saved_flags(s));
             s.edit = EditState::default();
             s.edit.selection = keep.0;
             s.edit.selected_tracks = keep.1;

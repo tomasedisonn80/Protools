@@ -15,6 +15,7 @@ mod bundle;
 mod import;
 mod midi;
 mod midi_take;
+pub(crate) mod native_source;
 mod picture_copy;
 mod record;
 mod render;
@@ -24,7 +25,7 @@ mod strip;
 
 use bundle::BundleLimits;
 pub use bundle::{BUNDLE_EXTENSION, open_session_bytes, session_bundle};
-pub use import::{DecodedImport, add_source, decode_import, import_audio_bytes, load_sampler_bytes, relink_videos};
+pub use import::{DecodedImport, add_source, decode_import, decode_import_with_format, import_audio_bytes, load_sampler_bytes, relink_videos};
 pub(crate) use import::{MAX_IMPORT_SAMPLES, at_rate, place_decoded};
 pub use midi::{export_midi, import_midi_bytes};
 pub use midi_take::{
@@ -211,7 +212,7 @@ pub fn file_found(path: impl AsRef<Path>) -> bool {
     crate::file_access::check_read(path).is_ok() && path.is_file()
 }
 
-/// A managed picture already at its destination may be reused only when the file and its
+/// A managed media file already at its destination may be reused only when the file and its
 /// managed directory are physical entries. A link pointing back outside is not portable.
 fn is_managed_file(path: &Path, dir: &Path) -> bool {
     path.parent() == Some(dir)
@@ -774,10 +775,13 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     }
     let mut media = MediaWrites::default();
     let split_sources: HashMap<_, _> = s.sources.iter().filter_map(|src| split_source::channel_paths(&s, src).map(|paths| (src.id, paths))).collect();
-    let track_created = options.exclusive || options.pictures || options.complete_audio || !split_sources.is_empty();
+    let native: HashMap<_, _> =
+        s.sources.iter().filter_map(|src| native_source::digest(&s, src.id).map(|digest| (src.id, digest.to_owned()))).collect();
+    let track_created = options.exclusive || options.pictures || options.complete_audio || !split_sources.is_empty() || !native.is_empty();
     let convert = options.audio.is_some();
     let encoding = options.audio.unwrap_or_else(|| EncodeOptions::new(EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Float32));
     if convert {
+        native_source::clear(&mut s);
         s.bit_depth = match encoding.bit_depth {
             craft_audio::BitDepth::Int16 => soundcraft_model::BitDepthSetting::Int16,
             craft_audio::BitDepth::Float32 => soundcraft_model::BitDepthSetting::Float32,
@@ -801,8 +805,24 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     let mut queued = HashMap::<_, usize>::new();
     let mut pending: Vec<(String, Arc<SourceAudio>, EncodeFormat, Vec<usize>)> = Vec::new();
     let mut pending_split = Vec::new();
+    let mut pending_native = Vec::new();
     let mut split_links = Vec::new();
     for (i, src) in s.sources.iter_mut().enumerate() {
+        if !convert && let Some(digest) = native.get(&src.id) {
+            let from_doc = from.as_deref().unwrap_or(Path::new(".")).join("session.scraft");
+            let file = stored_path(&src.path, &from_doc).map_err(|why| EngineError::Io(format!("{}: {why}", src.path)))?;
+            if let Some(name) = managed_audio_name(&file, &audio_dir).filter(|_| !options.complete_audio && !src.unsaved) {
+                src.path = format!("Audio Files/{name}");
+                continue;
+            }
+            let extension =
+                native_source::extension(src.format).ok_or_else(|| EngineError::Io(format!("{}: unsupported native file format", src.name)))?;
+            let stem = sanitize_name(&src.name);
+            src.path = format!("Audio Files/{stem}_9999.{extension}");
+            src.unsaved = false;
+            pending_native.push((i, file, stem, extension, digest));
+            continue;
+        }
         if let Some(paths) = split_sources.get(&src.id) {
             let from_doc = from.as_deref().unwrap_or(Path::new(".")).join("session.scraft");
             let files = split_source::resolve(paths, &from_doc)?;
@@ -918,7 +938,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     }
     // Before any audio is written: a session too large to open again is not saved (#892). With no
     // audio to write, the text checked is the text saved.
-    let audio_pending = !(pending.is_empty() && pending_split.is_empty());
+    let audio_pending = !(pending.is_empty() && pending_split.is_empty() && pending_native.is_empty());
     let checked = if !audio_pending {
         let label = p.display().to_string();
         let text = craft_scraft_format::write_session_named(&s, &label, session_limit()).map_err(|error| EngineError::Io(error.to_string()))?;
@@ -969,6 +989,15 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         }
         split_source::set_paths(&mut s, id, &paths)?;
     }
+    for (i, file, stem, extension, digest) in pending_native {
+        let bytes = native_source::verified_bytes(&file, digest)?;
+        let (name, new) = store_audio(&audio_dir, &stem, extension, &bytes)?;
+        if new {
+            media.files.push(audio_dir.join(&name));
+        }
+        written += usize::from(new);
+        s.sources[i].path = format!("Audio Files/{name}");
+    }
     if written > 0 {
         sync_dir(&audio_dir);
     }
@@ -1010,6 +1039,14 @@ fn split_output_names(stem: &str, extension: &str, channels: usize) -> Vec<Strin
             file.file_stem().and_then(OsStr::to_str).unwrap_or(stem).to_owned()
         })
         .collect()
+}
+
+fn managed_audio_name<'a>(path: &'a Path, audio_dir: &Path) -> Option<&'a str> {
+    let dir = std::path::absolute(audio_dir).ok()?;
+    if path.parent()? != dir.as_path() || !file_found(path) || !is_managed_file(path, &dir) {
+        return None;
+    }
+    path.file_name()?.to_str()
 }
 
 /// Portable writes may share a directory with other projects. Claim a fresh temporary name
