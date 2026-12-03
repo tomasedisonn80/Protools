@@ -100,3 +100,21 @@ fn closing_a_folder_in_the_track_list_preserves_nested_disclosure_and_hidden_tra
     h.run_steps(2);
     assert!(h.query_by_role_and_label(Role::Button, "Lead").is_some());
 }
+
+#[test]
+fn tracks_list_visibility_menu_uses_the_time_selection() {
+    let mut engine = soundcraft_engine::demo::demo_engine();
+    engine.execute("track.new", &json!({"name": "Empty"})).unwrap();
+    engine.execute("track.hide", &json!({"track": "Hats", "hidden": true})).unwrap();
+    engine.execute("edit.select", &json!({"start": 0, "end": 16})).unwrap();
+    let mut h = harness_for(SoundApp::new(engine, None, Services::default()));
+
+    h.get_by_role_and_label(Role::Button, "Track Visibility").click();
+    h.run_steps(2);
+    h.get_by_label("Show Tracks with Clips in Selection").click();
+    h.run_steps(2);
+    let session = h.state().engine.session();
+    assert!(!session.track_by_name("Hats").unwrap().hidden);
+    assert!(session.track_by_name("Kick").unwrap().hidden);
+    assert!(session.track_by_name("Empty").unwrap().hidden);
+}

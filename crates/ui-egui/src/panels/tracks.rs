@@ -115,6 +115,22 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
     let total = ui.available_height();
     let header = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 22.0));
     panel_header(ui, "TRACKS");
+    let visibility = Rect::from_center_size(pos2(header.max.x - 35.0, header.center().y), vec2(18.0, 18.0));
+    let menu = crate::widgets::icon_button(
+        &mut ui.new_child(egui::UiBuilder::new().max_rect(visibility)),
+        visibility.size(),
+        "triangle_down",
+        false,
+        "Track Visibility",
+    );
+    egui::Popup::menu(&menu).show(|ui| {
+        let enabled = soundcraft_engine::find_command("track.show_in_selection").is_some_and(|command| (command.enabled)(&app.engine).is_ok());
+        let label = crate::localization::text("Show Tracks with Clips in Selection");
+        if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+            let _ = app.run("track.show_in_selection", json!({}));
+            ui.close();
+        }
+    });
     let plus = Rect::from_center_size(pos2(header.max.x - 13.0, header.center().y), vec2(18.0, 18.0));
     let tip = crate::localized_format!("New Tracks… ({})", crate::shortcuts::display_shortcut("Cmd+Shift+N", ui.ctx().os().is_mac()));
     if crate::widgets::icon_button(&mut ui.new_child(egui::UiBuilder::new().max_rect(plus)), plus.size(), "plus", false, &tip).clicked() {

@@ -7,6 +7,7 @@ pub(super) use crate::edit::in_folder;
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{ChannelFormat, ClipContent, Group, GroupId, Playlist, Route, Session, Track, TrackHeight, TrackId, TrackKind, TrackPitch};
+use std::collections::HashSet;
 
 mod duplicate_vca;
 mod width;
@@ -118,6 +119,15 @@ pub fn specs() -> Vec<CommandSpec> {
             |t, v| t.hidden = v,
             |t| t.hidden
         )),
+        cmd!(
+            "track.show_in_selection",
+            "Show Tracks with Clips in Selection",
+            [],
+            None,
+            "{} — show tracks whose active clips overlap the timeline selection",
+            |e| if visibility_selection(e.session()).is_empty() { Err("make a timeline selection first".into()) } else { Ok(()) },
+            show_in_selection
+        ),
         cmd!("track.pin", "Pin Track", [], None, "{tracks?}", has_selection, |e, p| flag(e, p, "track.pin", |t, v| t.pinned = v, |t| t.pinned)),
         cmd!("track.move", "Move Track", [], None, "{track, to: index}", has_tracks, move_track),
         cmd!("track.freeze", "Freeze", ["Track"], None, "{tracks?}", has_selection, |e, p| flag(
@@ -616,6 +626,37 @@ fn flag(
         }
     }
     Ok(json!({"value": target, "tracks": tracks}))
+}
+
+fn visibility_selection(s: &Session) -> soundcraft_time::Range {
+    if s.edit.link_timeline_edit { s.edit.selection } else { s.edit.timeline_selection }
+}
+
+fn show_in_selection(e: &mut Engine, _: &Value) -> Result<Value> {
+    let range = visibility_selection(e.session());
+    if range.is_empty() {
+        return Err(bad("track.show_in_selection", "make a timeline selection first"));
+    }
+    let s = e.session();
+    let matches: Vec<_> =
+        s.tracks.iter().filter(|track| track.clips().iter().any(|clip| clip.range().overlaps(&range))).map(|track| track.id).collect();
+    let matching: HashSet<_> = matches.iter().copied().collect();
+    // Keep the folder headers needed to reveal a matching member in the Edit window.
+    let mut ancestors = HashSet::new();
+    for &id in &matches {
+        let mut parent = s.track(id).and_then(|track| track.folder);
+        while let Some(folder) = parent.filter(|id| ancestors.insert(*id)) {
+            parent = s.track(folder).and_then(|track| track.folder);
+        }
+    }
+    let hidden = |id| !matching.contains(&id) && !ancestors.contains(&id);
+    if s.tracks.iter().any(|track| track.hidden != hidden(track.id) || (ancestors.contains(&track.id) && !track.folder_open)) {
+        for track in &mut e.session_mut().tracks {
+            track.hidden = hidden(track.id);
+            track.folder_open |= ancestors.contains(&track.id);
+        }
+    }
+    Ok(json!({"tracks": matches}))
 }
 
 /// A routing folder owns its summing bus; never reuse a user bus with the same name.
@@ -1400,6 +1441,82 @@ mod tests {
         assert_eq!(e.run("track.select_siblings").unwrap()["tracks"], json!(ids));
         assert!(e.execute("track.select_siblings", &json!({"track": "Band"})).is_err());
         assert_eq!(e.session().edit.selected_tracks, ids);
+    }
+
+    #[test]
+    fn showing_tracks_in_selection_filters_active_clips_without_changing_playback() {
+        use soundcraft_model::{Clip, FileFormat};
+
+        let mut e = Engine::default();
+        e.execute(
+            "track.new",
+            &json!({"rows": [
+                {"kind": "folder", "name": "Band"}, {"name": "Overlap"}, {"name": "Touches start"},
+                {"name": "Touches end"}, {"name": "Empty"}, {"name": "Alternate only"}
+            ]}),
+        )
+        .unwrap();
+        e.execute("track.move_to_folder", &json!({"tracks": ["Overlap", "Touches start"], "folder": "Band"})).unwrap();
+        e.execute("track.folder_toggle", &json!({"track": "Band", "open": false})).unwrap();
+        e.execute("track.hide", &json!({"track": "Overlap", "hidden": true})).unwrap();
+        let undo = e.undo_history().len();
+        assert!(e.run("track.show_in_selection").is_err());
+        assert_eq!(e.undo_history().len(), undo);
+        e.execute("edit.select", &json!({"start": 400, "end": 450})).unwrap();
+
+        let frames = 512;
+        let s = e.session_mut();
+        s.edit.click = false;
+        s.edit.link_timeline_edit = false;
+        s.edit.timeline_selection = soundcraft_time::Range::new(100, 200);
+        s.edit.selected_tracks.clear();
+        let rate = s.sample_rate.hz();
+        let buffer = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.1; frames]] };
+        let source = crate::io::add_source(s, "Signal.wav", buffer, None, FileFormat::Wav);
+        for (name, start, len) in [("Overlap", 99, 20), ("Touches start", 0, 100), ("Touches end", 200, 100), ("Alternate only", 120, 20)] {
+            let clip = Clip::audio(s.new_clip_id(), name, source, start, 0, len);
+            let track = s.tracks.iter_mut().find(|track| track.name == name).unwrap();
+            if name == "Alternate only" {
+                track.playlists.push(Playlist { name: "Other take".into(), clips: vec![clip] });
+            } else {
+                track.playlist_mut().unwrap().clips.push(clip);
+            }
+        }
+        let render = |s: &Session| {
+            let mut mix = soundcraft_mix::MixEngine::new(rate as f32, frames);
+            let mut output = vec![vec![0.0; frames]; 2];
+            mix.render(s, 0, frames, &mut output);
+            output
+        };
+        let before = e.session().clone();
+        let playback = render(&before);
+        assert!(playback[0][25] > 0.0);
+        assert!(playback[0][110] > 0.0);
+        assert!(playback[0][250] > 0.0);
+
+        let undo = e.undo_history().len();
+        let result = e.run("track.show_in_selection").unwrap();
+        let s = e.session();
+        assert_eq!(result["tracks"], json!([s.track_by_name("Overlap").unwrap().id]));
+        let visible: Vec<_> = s.tracks.iter().filter(|track| s.track_shown(track)).map(|track| track.name.as_str()).collect();
+        assert_eq!(visible, ["Band", "Overlap"]);
+        assert_eq!(s.edit.selection, before.edit.selection);
+        assert_eq!(s.edit.timeline_selection, before.edit.timeline_selection);
+        assert!(s.edit.selected_tracks.is_empty());
+        for (now, old) in s.tracks.iter().zip(&before.tracks) {
+            assert_eq!(now.id, old.id);
+            assert_eq!(now.folder, old.folder);
+            assert_eq!(now.playlists, old.playlists);
+        }
+        assert_eq!(render(s), playback);
+        assert_eq!(e.undo_history().len(), undo + 1);
+        e.run("track.show_in_selection").unwrap();
+        assert_eq!(e.undo_history().len(), undo + 1);
+        e.run("edit.undo").unwrap();
+        let s = e.session();
+        assert!(!s.track_by_name("Band").unwrap().folder_open);
+        assert!(s.track_by_name("Overlap").unwrap().hidden);
+        assert!(!s.track_by_name("Empty").unwrap().hidden);
     }
 
     #[test]
