@@ -1383,6 +1383,7 @@ fn piano_roll_draws_then_moves_cc1_points_without_touching_notes_or_other_contro
     original.ctrls = vec![cc(360, 0, 7, 77), cc(480, 1, 1, 25)];
     h.state_mut().engine.session_mut().find_clip_mut(id).unwrap().content = ClipContent::Midi { sequence: original.clone() };
     h.state_mut().run("edit.tool", json!({"tool": "pencil"})).unwrap();
+    h.state_mut().run("ui.set", json!({"midi_controller_pencil_ms": 125})).unwrap();
     h.run_steps(3);
     h.get_by_role_and_label(Role::ComboBox, "Piano roll grid").click();
     h.run_steps(3);
@@ -1483,4 +1484,88 @@ fn check_edited_controller_playback(sequence: soundcraft_midi::Sequence) {
         heard.extend(events.lock().unwrap().drain(..).map(|(offset, message)| (start + offset as i64, message[1], message[2])));
     }
     assert_eq!(heard, [(6_000, 1, 30), (9_000, 7, 77), (12_000, 1, 25), (18_000, 1, 90), (24_000, 1, 100)]);
+}
+
+#[test]
+fn controller_pencil_preference_changes_density_of_the_same_half_second_gesture() {
+    use soundcraft_midi::{CtrlEvent, CtrlKind};
+    use soundcraft_model::{ClipContent, ClipId};
+    use soundcraft_ui_egui::preferences::PreferencesPage;
+
+    let (mut h, clip) = roll_harness(&[60, 64]);
+    let id = ClipId(clip.as_u64().unwrap());
+    let read = |h: &Harness<'_, SoundApp>| {
+        let (_, clip) = h.state().engine.session().find_clip(id).unwrap();
+        let ClipContent::Midi { sequence } = &clip.content else { panic!("MIDI clip required") };
+        sequence.clone()
+    };
+    // Authored fixture with two notes plus unrelated volume and second-channel modulation events.
+    let mut original = read(&h);
+    original.ctrls = vec![
+        CtrlEvent { tick: 360, channel: 0, kind: CtrlKind::Cc(7), value: 77 },
+        CtrlEvent { tick: 480, channel: 1, kind: CtrlKind::Cc(1), value: 25 },
+    ];
+    h.state_mut().engine.session_mut().find_clip_mut(id).unwrap().content = ClipContent::Midi { sequence: original.clone() };
+    h.state_mut().run("edit.tool", json!({"tool": "pencil"})).unwrap();
+    h.run_steps(3);
+    h.get_by_label("Piano roll view").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, "Show MIDI controller lane").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+
+    let mut expected_live_resolution = 30;
+    let mut densities = Vec::new();
+    for interval in [10, 50] {
+        h.state_mut().ui.preferences_page = PreferencesPage::Midi;
+        h.state_mut().run("setup.preferences", json!({"value": true})).unwrap();
+        h.run_steps(5);
+        h.get_by_role_and_label(Role::SpinButton, "Pencil Resolution for Controller Data").set_value_accesskit(f64::from(interval));
+        h.run_steps(2);
+        assert_eq!(h.state().ui.midi_controller_pencil_ms, expected_live_resolution, "the draft has not been applied");
+        h.get_by_label("OK").click();
+        h.run_steps(4);
+        assert_eq!(h.state().ui.midi_controller_pencil_ms, interval);
+        expected_live_resolution = interval;
+
+        let plot = h.get_by_role_and_label(Role::Canvas, "MIDI controller points").rect();
+        let at = |tick, value| pos2(plot.left() + plot.width() * tick as f32 / 3840.0, plot.bottom() - plot.height() * value as f32 / 127.0);
+        let first = at(240, 20);
+        let end = at(1200, 110);
+        for event in [
+            Event::PointerMoved(first),
+            button(first, true),
+            Event::PointerMoved(at(560, 50)),
+            Event::PointerMoved(at(880, 80)),
+            Event::PointerMoved(end),
+            button(end, false),
+        ] {
+            h.event(event);
+            h.step();
+        }
+        h.run_steps(3);
+        let mut actual = read(&h);
+        let drawn: Vec<_> = actual.ctrls.iter().filter(|event| event.channel == 0 && event.kind == CtrlKind::Cc(1)).copied().collect();
+        actual.ctrls.retain(|event| event.channel != 0 || event.kind != CtrlKind::Cc(1));
+        assert_eq!(actual, original);
+        let first = drawn.first().unwrap();
+        let last = drawn.last().unwrap();
+        assert_eq!(((first.tick, first.value), (last.tick, last.value)), ((240, 20), (1200, 110)));
+
+        let s = h.state().engine.session();
+        let to_sample = |tick| s.tempo.tick_to_samples(tick, s.sample_rate);
+        let start = to_sample(first.tick);
+        let duration = to_sample(last.tick) - start;
+        assert_eq!(duration, s.sample_rate.samples(0.5));
+        let step = s.sample_rate.samples(f64::from(interval) / 1000.0);
+        let expected: Vec<_> = (0..=duration / step).map(|index| s.tempo.samples_to_ticks(start + index * step, s.sample_rate)).collect();
+        assert_eq!(drawn.iter().map(|event| event.tick).collect::<Vec<_>>(), expected);
+        densities.push(drawn.len());
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(read(&h), original);
+        h.run_steps(3);
+    }
+    assert_eq!(densities, [51, 11]);
 }

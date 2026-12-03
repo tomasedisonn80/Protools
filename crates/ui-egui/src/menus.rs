@@ -1177,6 +1177,9 @@ fn set_ui_state(app: &mut SoundApp, patch: &Value) -> Result<Value, String> {
     if next.automation_match_ms > crate::preferences::MAX_AUTOMATION_MATCH_MS {
         return Err(format!("automation_match_ms must be 0 to {}", crate::preferences::MAX_AUTOMATION_MATCH_MS));
     }
+    if !(1..=crate::preferences::MAX_CONTROLLER_PENCIL_MS).contains(&next.midi_controller_pencil_ms) {
+        return Err(format!("midi_controller_pencil_ms must be 1 to {}", crate::preferences::MAX_CONTROLLER_PENCIL_MS));
+    }
     if !(1..=86_400).contains(&next.edit_length_seconds) {
         return Err("edit_length_seconds must be 1 to 86400".into());
     }
@@ -1187,7 +1190,8 @@ fn set_ui_state(app: &mut SoundApp, patch: &Value) -> Result<Value, String> {
 
     let closed_preferences = app.ui.show_preferences && !next.show_preferences;
     let opened_editor = (!app.ui.show_midi_editor && next.show_midi_editor) || (!app.ui.show_score && next.show_score);
-    app.recent_changed |= app.ui.clear_range_on_musical_editor_open != next.clear_range_on_musical_editor_open
+    app.recent_changed |= app.ui.midi_controller_pencil_ms != next.midi_controller_pencil_ms
+        || app.ui.clear_range_on_musical_editor_open != next.clear_range_on_musical_editor_open
         || app.ui.favorite_plugins != next.favorite_plugins
         || app.ui.insert_default_presets != next.insert_default_presets
         || app.ui.group_link_presets != next.group_link_presets

@@ -544,7 +544,7 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     note_pointer(app, ui, &g, pencil_target, s.edit.tool == Tool::Pencil);
     note_keys(app, ui, &g, pitch_focused);
     if app.midi.cc_lane.open {
-        cc_lane::show(app, ui, &g, pencil_target, s.edit.tool == Tool::Pencil);
+        cc_lane::show(app, ui, &g, pencil_target, &s, s.edit.tool == Tool::Pencil);
     } else {
         velocity_lane(app, ui, &g, full.min.x + 6.0);
     }

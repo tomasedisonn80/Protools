@@ -741,6 +741,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.audio_clip_double_click = app.ui.audio_clip_double_click;
     st.fade_presets = app.ui.fade_presets.clone();
     st.midi_clip_double_click_separate = app.ui.midi_clip_double_click_separate;
+    st.midi_controller_pencil_ms = app.ui.midi_controller_pencil_ms;
     st.new_tracks_tick_timebase = app.ui.new_tracks_tick_timebase;
     st.new_playlists_at_top = app.ui.new_playlists_at_top;
     st.show_target_playlists_after_send = app.ui.show_target_playlists_after_send;
