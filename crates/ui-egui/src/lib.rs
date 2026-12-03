@@ -177,6 +177,7 @@ pub struct UiState {
     pub tooltips: widgets::TooltipSettings,
     pub undo_levels: usize,
     pub auto_name_separated_clips: bool,
+    pub preserve_fades_when_editing: bool,
     /// Use the displayed position for unnamed Memory Locations created during playback.
     pub auto_name_memory_locations: bool,
     /// Choose a palette swatch for new timed markers that do not specify a color.
@@ -319,6 +320,7 @@ impl Default for UiState {
             tooltips: widgets::TooltipSettings::default(),
             undo_levels: 64,
             auto_name_separated_clips: false,
+            preserve_fades_when_editing: false,
             auto_name_memory_locations: false,
             auto_marker_color: false,
             clip_gain_nudge_db: 1.0,

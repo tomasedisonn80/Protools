@@ -731,6 +731,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.edit_length_seconds = app.ui.edit_length_seconds;
     st.release_input_on_disarm = app.ui.release_input_on_disarm;
     st.auto_name_separated_clips = app.ui.auto_name_separated_clips;
+    st.preserve_fades_when_editing = app.ui.preserve_fades_when_editing;
     st.auto_name_memory_locations = app.ui.auto_name_memory_locations;
     st.auto_marker_color = app.ui.auto_marker_color;
     st.clip_gain_nudge_db = app.ui.clip_gain_nudge_db;

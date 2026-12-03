@@ -304,6 +304,7 @@ struct PreferencesDraft {
     tooltips: crate::widgets::TooltipSettings,
     undo_levels: usize,
     auto_name_separated_clips: bool,
+    preserve_fades_when_editing: bool,
     auto_name_memory_locations: bool,
     auto_marker_color: bool,
     clip_gain_nudge_db: f64,
@@ -341,6 +342,7 @@ struct PreferencesDraft {
     detailed_tooltips_edited: bool,
     undo_levels_edited: bool,
     auto_name_separated_clips_edited: bool,
+    preserve_fades_when_editing_edited: bool,
     auto_name_memory_locations_edited: bool,
     auto_marker_color_edited: bool,
     clip_gain_nudge_edited: bool,
@@ -389,6 +391,7 @@ impl PreferencesDraft {
             tooltips: app.ui.tooltips,
             undo_levels: app.ui.undo_levels,
             auto_name_separated_clips: app.ui.auto_name_separated_clips,
+            preserve_fades_when_editing: app.ui.preserve_fades_when_editing,
             auto_name_memory_locations: app.ui.auto_name_memory_locations,
             auto_marker_color: app.ui.auto_marker_color,
             clip_gain_nudge_db: app.ui.clip_gain_nudge_db,
@@ -426,6 +429,7 @@ impl PreferencesDraft {
             detailed_tooltips_edited: false,
             undo_levels_edited: false,
             auto_name_separated_clips_edited: false,
+            preserve_fades_when_editing_edited: false,
             auto_name_memory_locations_edited: false,
             auto_marker_color_edited: false,
             clip_gain_nudge_edited: false,
@@ -483,6 +487,9 @@ impl PreferencesDraft {
         }
         if !self.auto_name_separated_clips_edited {
             self.auto_name_separated_clips = app.ui.auto_name_separated_clips;
+        }
+        if !self.preserve_fades_when_editing_edited {
+            self.preserve_fades_when_editing = app.ui.preserve_fades_when_editing;
         }
         if !self.auto_name_memory_locations_edited {
             self.auto_name_memory_locations = app.ui.auto_name_memory_locations;
@@ -603,6 +610,7 @@ impl PreferencesDraft {
         self.detailed_tooltips_edited |= self.tooltips.details != before.tooltips.details;
         self.undo_levels_edited |= self.undo_levels != before.undo_levels;
         self.auto_name_separated_clips_edited |= self.auto_name_separated_clips != before.auto_name_separated_clips;
+        self.preserve_fades_when_editing_edited |= self.preserve_fades_when_editing != before.preserve_fades_when_editing;
         self.auto_name_memory_locations_edited |= self.auto_name_memory_locations != before.auto_name_memory_locations;
         self.auto_marker_color_edited |= self.auto_marker_color != before.auto_marker_color;
         self.clip_gain_nudge_edited |= self.clip_gain_nudge_db != before.clip_gain_nudge_db;
@@ -675,6 +683,7 @@ enum Control {
     DetailedTooltips,
     UndoLevels,
     AutoNameSeparatedClips,
+    PreserveFadesWhenEditing,
     EnglishAutomaticNames,
     AutoNameMemoryLocations,
     AutoMarkerColor,
@@ -732,6 +741,7 @@ impl Control {
             Self::DetailedTooltips => "Detailed Tool Tips",
             Self::UndoLevels => "Levels of Undo",
             Self::AutoNameSeparatedClips => "Auto-Name Separated Clips",
+            Self::PreserveFadesWhenEditing => "Preserve Fades when Editing",
             Self::EnglishAutomaticNames => "Default Automatic Naming to English",
             Self::AutoNameMemoryLocations => "Auto-Name Memory Locations when Playing",
             Self::AutoMarkerColor => "Randomize Marker Color Upon Creation",
@@ -972,7 +982,7 @@ const EDITING: &[Section] = &[
             Control::Value("Fades Dialog Preview Pre-Roll", "3000 ms"),
             Control::Value("Fades Dialog Preview Post-Roll", "3000 ms"),
             Control::Value("Punch Recording Crossfade Length", "0 ms"),
-            Control::Check("Preserve Fades when Editing"),
+            Control::PreserveFadesWhenEditing,
             Control::Check("Auto Accept Adjust Bounds"),
             Control::Choice("Smart Tool Fade Adjustment", "Always On"),
             Control::Button("Default Fade In"),
@@ -1411,6 +1421,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 app.recent_changed = true;
             }
             let _ = app.run("ui.auto_name_separated_clips", json!({"value": draft.auto_name_separated_clips}));
+            app.recent_changed |= app.ui.preserve_fades_when_editing != draft.preserve_fades_when_editing;
+            app.ui.preserve_fades_when_editing = draft.preserve_fades_when_editing;
             let _ = app.run("ui.auto_name_memory_locations", json!({"value": draft.auto_name_memory_locations}));
             let _ = app.run("ui.auto_marker_color", json!({"value": draft.auto_marker_color}));
             let _ = app.run("ui.clip_gain_nudge", json!({"step_db": draft.clip_gain_nudge_db}));
@@ -1632,6 +1644,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::AutoNameSeparatedClips => {
             ui.checkbox(&mut draft.auto_name_separated_clips, label(control.label()));
+        }
+        Control::PreserveFadesWhenEditing => {
+            ui.checkbox(&mut draft.preserve_fades_when_editing, label(control.label()));
         }
         Control::AutoNameMemoryLocations => {
             ui.checkbox(&mut draft.auto_name_memory_locations, label(control.label()));
@@ -2466,6 +2481,71 @@ mod tests {
             let clips = app.engine.session().tracks[0].clips();
             assert_eq!(clips.len(), 2);
             assert_eq!(clips[0].name != clips[1].name, numbered);
+        }
+    }
+
+    #[test]
+    fn separate_preserves_the_source_aligned_fade_only_when_the_editing_preference_is_applied() {
+        use soundcraft_model::{ChannelFormat, Clip, Fade, FadeShape, FileFormat, TrackKind};
+
+        for (button, preserve) in [("OK", true), ("Cancel", false)] {
+            let mut h = preferences_harness(egui::vec2(1600.0, 1000.0));
+            h.state_mut().ui.preferences_page = PreferencesPage::Editing;
+            h.run_steps(4);
+            h.get_by_label("Preserve Fades when Editing").hover();
+            h.run_steps(2);
+            h.get_by_label("Preserve Fades when Editing").click();
+            h.run_steps(2);
+            assert!(!h.state().ui.preserve_fades_when_editing);
+            h.get_by_label(button).click();
+            h.run_steps(2);
+            assert_eq!(h.state().ui.preserve_fades_when_editing, preserve);
+            let prefs = serde_json::to_vec(&h.state().ui).unwrap();
+            assert_eq!(serde_json::from_slice::<crate::UiState>(&prefs).unwrap().preserve_fades_when_editing, preserve);
+
+            let s = h.state_mut().engine.session_mut();
+            let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Transition"));
+            let rate = s.sample_rate.hz();
+            let pcm: Vec<_> = (0..1_280).map(|i| 0.25 + (i as f32 * 0.029).sin() * 0.2).collect();
+            let source = soundcraft_engine::io::add_source(
+                s,
+                "Generated transition",
+                craft_audio::AudioBuffer { sample_rate: rate, channels: vec![pcm.clone()] },
+                None,
+                FileFormat::Wav,
+            );
+            let mut clip = Clip::audio(s.new_clip_id(), "Fade", source, 128, 96, 1_024);
+            clip.gain_db = -3.0;
+            clip.gain_env = vec![(0, 2.0), (300, -1.0), (790, 1.0)];
+            clip.fade_in = Fade { len: 768, shape: FadeShape::SCurve, curvature: 0.35 };
+            clip.fade_out = Fade { len: 128, shape: FadeShape::EqualPower, curvature: 0.0 };
+            soundcraft_engine::edit::place_clip(s, track, clip.clone());
+            let cut = clip.start + 384;
+            let app = h.state_mut();
+            app.run("edit.select", json!({"tracks": [track], "start": cut, "end": cut})).unwrap();
+            let before = app.engine.session_arc();
+            let history = app.engine.undo_history().len();
+            let original = soundcraft_mix::render_clips(&before, track, clip.range());
+            crate::menus::invoke_menu(app, "edit.separate", "Edit > Separate > At Selection");
+            h.run_steps(2);
+            let separated = h.state().engine.session();
+            let [left, right] = separated.track(track).unwrap().clips() else { panic!("expected two clip pieces") };
+            assert_eq!(left.id, clip.id);
+            assert_ne!(left.id, right.id);
+            assert_eq!((left.start, left.end(), right.start, right.end()), (clip.start, cut, cut, clip.end()));
+            assert_eq!((left.source(), right.source(), right.source_offset()), (Some(source), Some(source), 512));
+            assert_eq!(right.fade_out, clip.fade_out);
+            assert_eq!(separated.pool.get(source).unwrap().buffer.channels[0], pcm);
+            let rendered = soundcraft_mix::render_clips(separated, track, clip.range());
+            let difference = rendered[0].iter().zip(&original[0]).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max);
+            if preserve {
+                assert!(difference < 3e-5, "the original fade curve changed by {difference}");
+            } else {
+                assert!(difference > 0.08, "the default edit must still clear the internal fade");
+            }
+            assert_eq!(h.state().engine.undo_history().len(), history + 1);
+            assert!(h.state_mut().engine.undo());
+            assert_eq!(h.state().engine.session(), before.as_ref());
         }
     }
 

@@ -9,6 +9,8 @@ use soundcraft_model::{AutoParam, AutomationPoint, Clip, ClipContent, ClipId, Fa
 use soundcraft_time::{Range, SampleRate, Samples, TempoMap};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+mod split_fades;
+
 /// Edit-state flag: the Edit cursor and selections snap to the grid in Shuffle, Slip and Spot.
 pub const SNAP_TO_GRID: &str = "edit.snap_to_grid";
 /// Edit-state flag: Shuffle mode can't be chosen.
@@ -144,17 +146,22 @@ pub fn separate_at(s: &mut Session, track: TrackId, at: Samples) -> usize {
 /// [`separate_at`], giving the piece after `at` the next Auto Rename name only when `auto_name`
 /// returns true for it. Any other piece keeps the clip's name, and its scheme does not count up.
 pub fn separate_at_if(s: &mut Session, track: TrackId, at: Samples, auto_name: impl Fn(&Clip) -> bool) -> usize {
-    split_at(s, track, at, auto_name, true, None)
+    split_at(s, track, at, auto_name, true, None, false)
 }
 
 /// [`separate_at`], splitting time- and edit-locked clips too. For the Event time operations, which
 /// move the whole timeline, locked clips included.
 pub fn separate_all_at(s: &mut Session, track: TrackId, at: Samples) -> usize {
-    split_at(s, track, at, |_| true, false, None)
+    split_at(s, track, at, |_| true, false, None, false)
 }
 
 /// Separate at the edit boundaries, optionally numbering ordinary clips made by this operation.
 pub fn separate_at_edit(s: &mut Session, tracks: &[TrackId], points: &[Samples], number_pieces: bool) -> usize {
+    separate_at_edit_with_fades(s, tracks, points, number_pieces, false)
+}
+
+/// Separate at the edit boundaries, optionally keeping the audible portions of intersected fades.
+pub fn separate_at_edit_with_fades(s: &mut Session, tracks: &[TrackId], points: &[Samples], number_pieces: bool, preserve_fades: bool) -> usize {
     let mut numbering = number_pieces.then(|| SeparationNumbers {
         reserved: s.tracks.iter().flat_map(|t| &t.playlists).flat_map(|p| &p.clips).map(|c| c.name.clone()).collect(),
         next: HashMap::new(),
@@ -163,7 +170,7 @@ pub fn separate_at_edit(s: &mut Session, tracks: &[TrackId], points: &[Samples],
     let mut count = 0;
     for &track in tracks {
         for &at in points {
-            count += split_at(s, track, at, |_| true, true, numbering.as_mut());
+            count += split_at(s, track, at, |_| true, true, numbering.as_mut(), preserve_fades);
         }
     }
     count
@@ -206,6 +213,7 @@ fn split_at(
     auto_name: impl Fn(&Clip) -> bool,
     skip_locked: bool,
     mut numbering: Option<&mut SeparationNumbers>,
+    preserve_fades: bool,
 ) -> usize {
     let tc_tempo = s.tempo.clone();
     let sr = s.sample_rate;
@@ -229,6 +237,9 @@ fn split_at(
             && let Some(id) = ids.pop()
             && let Some((mut l, mut r)) = split_clip(&c, at, id, t)
         {
+            if preserve_fades {
+                split_fades::preserve(&c, &mut l, &mut r);
+            }
             if let Some(numbers) = numbering.as_deref_mut().filter(|_| r.auto_name.is_none()) {
                 numbers.number_split(&mut l, &mut r);
             } else if auto_name(&r) {
