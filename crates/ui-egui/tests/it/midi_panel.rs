@@ -1285,3 +1285,85 @@ fn midi_event_list_shows_only_cc_then_restores_notes_without_changing_playback()
     }
     assert_unchanged(&h);
 }
+
+#[test]
+fn event_list_types_three_note_values_in_one_edit_and_keeps_row_identity_when_sorted() {
+    use soundcraft_engine::Engine;
+    use soundcraft_midi::{CtrlEvent, CtrlKind, Note, Sequence, SysExEvent};
+    use soundcraft_model::{ChannelFormat, Clip, ClipContent, Session, TrackKind};
+
+    // Original synthetic phrase with distinct note identities and interleaved non-note events.
+    let first = Note { pitch: 60, velocity: 81, release_velocity: 41, channel: 3, start: 24, length: 90 };
+    let second = Note { pitch: 64, velocity: 97, release_velocity: 59, channel: 5, start: 192, length: 72 };
+    let original = Sequence {
+        notes: vec![first, second],
+        ctrls: vec![CtrlEvent { kind: CtrlKind::Cc(64), tick: 120, channel: 3, value: 100 }],
+        sysex: vec![SysExEvent { tick: 240, status: 0xf0, data: vec![0x7d, 0xf7] }],
+    };
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Typed edit fixture"));
+    let id = session.new_clip_id();
+    session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "Typed phrase", 0, 48_000, original.clone()));
+    session.edit.selected_clips.push(id);
+    let mut app = SoundApp::new(Engine::new(session), None, Services::default());
+    app.midi.selected = [0, 1].map(|index| midi_editor::NoteRef { clip: id, index }).to_vec();
+    app.run("window.event_list", json!({})).unwrap();
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    let read = |h: &Harness<'_, SoundApp>| {
+        let (_, clip) = h.state().engine.session().find_clip(id).unwrap();
+        let ClipContent::Midi { sequence } = &clip.content else { panic!("MIDI clip required") };
+        sequence.clone()
+    };
+    h.get_by_role_and_label(Role::Button, "Edit note C3 at tick 24").click();
+    h.run_steps(3);
+    let type_field = |h: &mut Harness<'_, SoundApp>, label: &str, text: &str| {
+        h.get_by_role_and_label(Role::TextInput, label).click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.step();
+        h.event(Event::Text(text.to_owned()));
+        h.run_steps(2);
+    };
+    type_field(&mut h, "Note start (ticks)", "360");
+    type_field(&mut h, "Note pitch (MIDI number)", "130");
+    type_field(&mut h, "Note duration (ticks)", "144");
+    h.get_by_label("Apply Note Edit").click();
+    h.run_steps(3);
+    assert_eq!(read(&h), original);
+    h.get(by().role(Role::Label).value("Enter a MIDI pitch from 0 to 127."));
+
+    type_field(&mut h, "Note pitch (MIDI number)", "67");
+    h.get_by_label("Apply Note Edit").click();
+    h.run_steps(3);
+    let mut expected = original.clone();
+    expected.notes = vec![second, Note { pitch: 67, start: 360, length: 144, ..first }];
+    assert_eq!(read(&h), expected);
+    assert_eq!(h.state().midi.selected.iter().map(|note| note.index).collect::<Vec<_>>(), [1, 0]);
+    let earlier = h.get_by_role_and_label(Role::Button, "Edit note E3 at tick 192").rect();
+    let moved = h.get_by_role_and_label(Role::Button, "Edit note G3 at tick 360").rect();
+    assert!(earlier.top() < moved.top());
+
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(read(&h), original);
+    assert!(h.query_by_role_and_label(Role::Button, "Edit note G3 at tick 360").is_none());
+
+    h.get_by_role_and_label(Role::Button, "Edit note C3 at tick 24").click();
+    h.run_steps(3);
+    type_field(&mut h, "Note duration (ticks)", "200");
+    h.state_mut().run("midi.note_edit", json!({"clip": id.0, "index": 1, "start_ticks": 12})).unwrap();
+    let externally_edited = read(&h);
+    h.run_steps(2);
+    h.get_by_label("Apply Note Edit").click();
+    h.run_steps(3);
+    assert_eq!(read(&h), externally_edited);
+    h.get(by().role(Role::Label).value("The clip's notes changed. Reopen the note to edit it."));
+}

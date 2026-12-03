@@ -508,6 +508,7 @@ pub struct SoundApp {
     bus_users_filter: Option<soundcraft_model::BusId>,
     pub audio_health_report: Option<Result<Value, String>>,
     pub(crate) midi_event_filter: panels::windows::MidiEventFilter,
+    pub(crate) midi_event_note: Option<panels::windows::EventListNoteDraft>,
     pub services: Services,
     /// Set only by a desktop host after installing an OS menu bar.
     pub native_menu_bar: bool,

@@ -54,6 +54,7 @@ impl SoundApp {
             bus_users_filter: None,
             audio_health_report: None,
             midi_event_filter: Default::default(),
+            midi_event_note: None,
             services,
             native_menu_bar: false,
             autosave_dir: None,

@@ -5,7 +5,7 @@ use crate::theme::{Tokens, mono};
 use egui::{Color32, Sense, vec2};
 use serde_json::{Value, json};
 use soundcraft_midi::{CtrlEvent, CtrlKind, Note, Sequence, SysExEvent};
-use soundcraft_model::{AutomationMode, ClipContent, ClipId};
+use soundcraft_model::{AutomationMode, ClipContent, ClipId, Session};
 use soundcraft_playback::AudioConfig;
 use soundcraft_playback::devices::{AudioSystem, DeviceInfo};
 use std::sync::Arc;
@@ -385,6 +385,117 @@ fn midi_event_rows(sequence: &Sequence, filter: MidiEventFilter) -> Vec<MidiEven
     rows
 }
 
+pub(crate) struct EventListNoteDraft {
+    clip: ClipId,
+    index: usize,
+    snapshot: Arc<Session>,
+    start: String,
+    pitch: String,
+    length: String,
+    focus_start: bool,
+    error: Option<String>,
+}
+
+impl EventListNoteDraft {
+    fn params(&self, session: &Session) -> Result<Value, &'static str> {
+        fn notes(session: &Session, id: ClipId) -> Option<&[Note]> {
+            let (_, clip) = session.find_clip(id)?;
+            let ClipContent::Midi { sequence } = &clip.content else { return None };
+            Some(&sequence.notes)
+        }
+        let Some(original_notes) = notes(&self.snapshot, self.clip) else { return Err("The note is no longer available.") };
+        let Some(original) = original_notes.get(self.index) else { return Err("The note is no longer available.") };
+        if notes(session, self.clip) != Some(original_notes) {
+            return Err("The clip's notes changed. Reopen the note to edit it.");
+        }
+        let start = self
+            .start
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .filter(|start| *start >= 0 || *start == original.start)
+            .ok_or("Enter a start of zero ticks or later.")?;
+        let pitch = self.pitch.trim().parse::<u8>().ok().filter(|pitch| *pitch <= 127).ok_or("Enter a MIDI pitch from 0 to 127.")?;
+        let length = self
+            .length
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .filter(|length| *length > 0 && start.checked_add(*length).is_some())
+            .ok_or("Enter a positive duration in ticks.")?;
+        let mut params = json!({"clip": self.clip.0, "index": self.index});
+        if start != original.start {
+            params["start_ticks"] = json!(start);
+        }
+        if pitch != original.pitch {
+            params["pitch"] = json!(pitch);
+        }
+        if length != original.length {
+            params["length_ticks"] = json!(length);
+        }
+        Ok(params)
+    }
+}
+
+fn edit_event_list_note(app: &mut SoundApp, ui: &mut egui::Ui, clip: ClipId) {
+    let Some(mut draft) = app.midi_event_note.take().filter(|draft| draft.clip == clip) else { return };
+    ui.label(crate::localization::text("Edit MIDI Note"));
+    ui.horizontal_wrapped(|ui| {
+        for (label, field) in
+            [("Note start (ticks)", &mut draft.start), ("Note pitch (MIDI number)", &mut draft.pitch), ("Note duration (ticks)", &mut draft.length)]
+        {
+            let label = ui.label(crate::localization::text(label));
+            let input = ui.add(egui::TextEdit::singleline(field).desired_width(72.0)).labelled_by(label.id);
+            if std::mem::take(&mut draft.focus_start) {
+                input.request_focus();
+            }
+        }
+    });
+    let (apply, cancel) = ui
+        .horizontal(|ui| {
+            (ui.button(crate::localization::text("Apply Note Edit")).clicked(), ui.button(crate::localization::text("Cancel")).clicked())
+        })
+        .inner;
+    if cancel {
+        return;
+    }
+    if apply {
+        match draft.params(app.engine.session()) {
+            Ok(params) => {
+                if params.get("start_ticks").is_none() && params.get("pitch").is_none() && params.get("length_ticks").is_none() {
+                    return;
+                }
+                match app.run("midi.note_edit", params) {
+                    Ok(result) => {
+                        if let Some(index) = result["index"].as_u64().and_then(|index| usize::try_from(index).ok()) {
+                            follow_event_list_edit(app, clip, draft.index, index);
+                        }
+                        return;
+                    }
+                    Err(error) => draft.error = Some(error),
+                }
+            }
+            Err(error) => draft.error = Some(crate::localization::text(error).to_owned()),
+        }
+    }
+    if let Some(error) = &draft.error {
+        ui.colored_label(Tokens::current().rec, error);
+    }
+    ui.separator();
+    app.midi_event_note = Some(draft);
+}
+
+fn follow_event_list_edit(app: &mut SoundApp, clip: ClipId, from: usize, to: usize) {
+    for selected in app.midi.selected.iter_mut().filter(|note| note.clip == clip) {
+        selected.index = match selected.index {
+            index if index == from => to,
+            index if from < index && index <= to => index - 1,
+            index if to <= index && index < from => index + 1,
+            index => index,
+        };
+    }
+}
+
 /// Display the selected clip's MIDI events. Note velocity and deletion keep their original note indices.
 fn event_list(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_event_list;
@@ -404,15 +515,15 @@ fn event_list(app: &mut SoundApp, ctx: &egui::Context) {
             }
         });
         let filter = *filter;
-        let session = app.engine.session_arc();
-        let Some((cid, sequence)) = crate::midi_editor::target_clip(app).and_then(|cid| {
-            let (_, clip) = session.find_clip(cid)?;
-            let ClipContent::Midi { sequence } = &clip.content else { return None };
-            Some((cid, sequence))
-        }) else {
+        let Some(cid) = crate::midi_editor::target_clip(app) else {
+            app.midi_event_note = None;
             ui.label(crate::localization::text("Select a MIDI clip."));
             return;
         };
+        edit_event_list_note(app, ui, cid);
+        let session = app.engine.session_arc();
+        let Some((_, clip)) = session.find_clip(cid) else { return };
+        let ClipContent::Midi { sequence } = &clip.content else { return };
         let rows = midi_event_rows(sequence, filter);
         if rows.is_empty() {
             ui.label(crate::localization::text("No events match the filter."));
@@ -426,16 +537,19 @@ fn event_list(app: &mut SoundApp, ctx: &egui::Context) {
                 ui.end_row();
                 for row in rows {
                     ui.label(egui::RichText::new(row.tick().to_string()).font(mono(11.0)));
-                    event_list_row(app, ui, cid, row);
+                    event_list_row(app, ui, cid, row, &session);
                     ui.end_row();
                 }
             });
         });
     });
     app.ui.show_event_list = open;
+    if !open {
+        app.midi_event_note = None;
+    }
 }
 
-fn event_list_row(app: &mut SoundApp, ui: &mut egui::Ui, cid: ClipId, row: MidiEventRow<'_>) {
+fn event_list_row(app: &mut SoundApp, ui: &mut egui::Ui, cid: ClipId, row: MidiEventRow<'_>, session: &Arc<Session>) {
     match row {
         MidiEventRow::Note(index, note) => {
             ui.label(soundcraft_midi::note_name(note.pitch));
@@ -445,9 +559,25 @@ fn event_list_row(app: &mut SoundApp, ui: &mut egui::Ui, cid: ClipId, row: MidiE
                 let _ = app.engine.execute("midi.note_edit", &json!({"clip": cid.0, "index": index, "velocity": velocity}));
             }
             ui.label(note.length.to_string());
-            if crate::widgets::close_button(ui, "Delete note").clicked() {
-                let _ = app.run("midi.note_delete", json!({"clip": cid.0, "indices": [index]}));
-            }
+            ui.horizontal(|ui| {
+                let note_name = soundcraft_midi::note_name(note.pitch);
+                let edit_name = crate::localized_format!("Edit note {note} at tick {tick}", note = note_name, tick = note.start);
+                if ui.button(crate::localization::text("Edit")).accessible_name(edit_name).clicked() {
+                    app.midi_event_note = Some(EventListNoteDraft {
+                        clip: cid,
+                        index,
+                        snapshot: Arc::clone(session),
+                        start: note.start.to_string(),
+                        pitch: note.pitch.to_string(),
+                        length: note.length.to_string(),
+                        focus_start: true,
+                        error: None,
+                    });
+                }
+                if crate::widgets::close_button(ui, "Delete note").clicked() {
+                    let _ = app.run("midi.note_delete", json!({"clip": cid.0, "indices": [index]}));
+                }
+            });
         }
         MidiEventRow::Controller(event) => {
             let name = match event.kind {
