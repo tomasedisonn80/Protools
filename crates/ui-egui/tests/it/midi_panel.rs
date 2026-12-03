@@ -253,6 +253,43 @@ fn pencil_inserts_an_eighth_note_without_changing_sixteenth_note_snap() {
 }
 
 #[test]
+fn one_pencil_drag_paints_four_grid_steps_and_one_undo_removes_the_gesture() {
+    let (mut h, clip) = roll_harness(&[64, 67]);
+    h.state_mut().run("view.grid", json!({"value": "1/16"})).unwrap();
+    h.state_mut().run("edit.tool", json!({"tool": "pencil"})).unwrap();
+    h.run_steps(3);
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let before = read(&mut h);
+    let zero = drawn_note(&h, "E3").rect.left();
+    let step = drawn_note(&h, "G3").rect.left() - zero;
+    let row = h.get_by_role_and_label(Role::Button, "C3").rect();
+    let from = pos2(zero + 0.25 * step, row.center().y);
+    let to = pos2(zero + 3.25 * step, row.center().y);
+    h.hover_at(from);
+    h.run_steps(1);
+    h.event(button(from, true));
+    h.run_steps(1);
+    h.hover_at(to);
+    h.run_steps(2);
+    h.event(button(to, false));
+    h.run_steps(3);
+
+    let after = read(&mut h);
+    let notes = after["notes"].as_array().unwrap();
+    let painted: Vec<_> = notes
+        .iter()
+        .filter(|n| n["pitch"] == 60)
+        .map(|n| (n["start"].as_i64().unwrap(), n["length"].as_i64().unwrap(), n["velocity"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(painted, [(0, 240, 100), (240, 240, 100), (480, 240, 100), (720, 240, 100)]);
+    for note in before["notes"].as_array().unwrap() {
+        assert!(notes.contains(note));
+    }
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&mut h), before);
+}
+
+#[test]
 fn each_pencil_note_uses_the_current_insertion_velocity() {
     let (mut h, clip) = roll_harness(&[61]);
     for (pitch, velocity) in [("C3", 30.0), ("D3", 90.0)] {

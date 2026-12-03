@@ -30,6 +30,15 @@ pub fn specs() -> Vec<CommandSpec> {
             new_clip
         ),
         cmd!("midi.note_add", "Add Note", [], None, "{clip, pitch, start_ticks, length_ticks?: 480, velocity?: 100, channel?: 0}", always, note_add),
+        cmd!(
+            "midi.notes_paint",
+            "Paint MIDI Notes",
+            [],
+            None,
+            "{clip, pitch, start_ticks, step_ticks, count, length_ticks?, velocity?, channel?}",
+            always,
+            notes_paint
+        ),
         cmd!("midi.note_edit", "Edit Note", [], None, "{clip, index, pitch?, start_ticks?, length_ticks?, velocity?}", always, note_edit),
         cmd!("midi.note_split", "Split MIDI Note", [], None, "{clip, index, at_ticks: clip-local split point}", always, note_split),
         cmd!("midi.note_delete", "Delete Notes", [], None, "{clip, indices: [n]} | {parts: [{clip, indices: [n]}]}", always, note_delete),
@@ -130,21 +139,61 @@ fn new_clip(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"clip": id, "start": r.start, "end": r.end}))
 }
 
-fn note_add(e: &mut Engine, p: &Value) -> Result<Value> {
-    let id = clip_id(p, "midi.note_add")?;
-    let n = Note {
+fn new_note(p: &Value, start: i64) -> Note {
+    Note {
         pitch: i64_or(p, "pitch", 60).clamp(0, 127) as u8,
         velocity: i64_or(p, "velocity", 100).clamp(1, 127) as u8,
         release_velocity: 64,
         channel: i64_or(p, "channel", 0).clamp(0, 15) as u8,
-        start: i64_or(p, "start_ticks", 0).max(0),
+        start,
         length: i64_or(p, "length_ticks", TICKS_PER_QUARTER / 2).max(1),
-    };
+    }
+}
+
+fn note_add(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = clip_id(p, "midi.note_add")?;
+    let n = new_note(p, i64_or(p, "start_ticks", 0).max(0));
     let seq = seq_mut(e, id, "midi.note_add")?;
     seq.notes.push(n);
     seq.sort();
     let index = seq.notes.iter().position(|x| *x == n).unwrap_or(0);
     Ok(json!({"index": index, "notes": seq.notes.len()}))
+}
+
+fn notes_paint(e: &mut Engine, p: &Value) -> Result<Value> {
+    let command = "midi.notes_paint";
+    let id = clip_id(p, command)?;
+    let count = p
+        .get("count")
+        .and_then(Value::as_u64)
+        .filter(|count| (1..=soundcraft_midi::MAX_EVENTS as u64).contains(count))
+        .ok_or_else(|| bad(command, "`count` must be a positive number of Pencil notes within the MIDI event limit"))? as i64;
+    let step = p
+        .get("step_ticks")
+        .and_then(Value::as_i64)
+        .filter(|step| *step > 0)
+        .ok_or_else(|| bad(command, "`step_ticks` must be a positive tick interval"))?;
+    let first = p
+        .get("start_ticks")
+        .and_then(Value::as_i64)
+        .filter(|start| *start > -step)
+        .ok_or_else(|| bad(command, "`start_ticks` cannot begin before the first grid cell"))?;
+    if step.checked_mul(count - 1).and_then(|span| first.checked_add(span)).is_none() {
+        return Err(bad(command, "Pencil steps exceed the MIDI tick range"));
+    }
+    let base = new_note(p, 0);
+    let notes = seq_mut(e, id, command)?;
+    let existing: HashSet<_> =
+        notes.notes.iter().filter(|note| note.pitch == base.pitch && note.channel == base.channel).map(|note| note.start).collect();
+    let before = notes.notes.len();
+    notes
+        .notes
+        .extend((0..count).map(|index| (first + step * index).max(0)).filter(|start| !existing.contains(start)).map(|start| Note { start, ..base }));
+    let added = notes.notes.len() - before;
+    if added > 0 {
+        notes.sort();
+    }
+    Ok(json!({"notes":added}))
 }
 
 fn note_edit(e: &mut Engine, p: &Value) -> Result<Value> {
