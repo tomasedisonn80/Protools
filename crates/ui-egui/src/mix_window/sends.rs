@@ -455,6 +455,7 @@ enum SendFooter {
     /// A new bus in this format (`mono` or `stereo`), with the send going to it.
     NewBus(&'static str),
     NewAuxReturn,
+    RecallPreset,
     ExistingAux(TrackId),
     RemoveSend,
     SetPreFader(bool),
@@ -547,6 +548,10 @@ fn send_route_menu(
             })
         },
         |ui| {
+            if ui.button(crate::localization::text("Recall Sends from Track Preset…")).clicked() {
+                ui.close();
+                return Some(SendFooter::RecallPreset);
+            }
             for (label, format) in [(crate::localization::text("new mono bus"), "mono"), (crate::localization::text("new stereo bus"), "stereo")] {
                 if ui.button(label).clicked() {
                     ui.close();
@@ -643,6 +648,7 @@ fn send_route_menu(
                 show_new_send(app);
             }
         }
+        Some(SendFooter::RecallPreset) => app.dialogs.open_recall_preset_sends(id),
         Some(SendFooter::NewAuxReturn) => {
             if let Some(track) = app.engine.session().track(id) {
                 let name = crate::localized_format!("{} Send {}", track.name, which);

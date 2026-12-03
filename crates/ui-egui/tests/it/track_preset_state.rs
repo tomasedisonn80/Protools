@@ -241,3 +241,64 @@ fn inserts_selector_recalls_only_the_saved_chain_on_its_own_track() {
     assert_eq!(app.engine.session().track(target), Some(&before));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn send_selector_recalls_only_the_saved_sends_on_its_own_track() {
+    let mut engine = Engine::default();
+    let s = engine.session_mut();
+    let source = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Donor"));
+    let target = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Receiver"));
+    let bus = s.add_bus("Cue", ChannelFormat::Mono);
+    let mut saved = soundcraft_model::SendSlot::new(Route::Bus(bus));
+    saved.level_db = -17.0;
+    saved.pre_fader = true;
+    s.track_mut(source).unwrap().mixer.sends[0] = Some(saved.clone());
+    let receiver = s.track_mut(target).unwrap();
+    receiver.mixer.volume_db = -6.0;
+    receiver.mixer.inserts[0] = Some(Insert::new("eq_7band"));
+    receiver.lane_mut(&soundcraft_model::AutoParam::Volume).set_point(100, -12.0);
+    let before = receiver.clone();
+
+    let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "recall-sends-selector").unwrap();
+    let path = dir.join("sends.json");
+    engine.execute("track.save_preset", &json!({"path": path, "track": source})).unwrap();
+    engine.execute("edit.select", &json!({"track": source})).unwrap();
+    let services = Services {
+        pick_open: Some(Box::new(move |purpose, _| {
+            assert_eq!(purpose, "track.recall_preset_sends");
+            Some(path.clone())
+        })),
+        ..Services::default()
+    };
+    let mut app = SoundApp::new(engine, None, services);
+    app.ui.window = MainWindow::Mix;
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    h.get_by_label("Send A for Receiver").click();
+    h.run_steps(3);
+    h.get_by_label("Recall Sends from Track Preset…").click();
+    h.run_steps(4);
+    assert_eq!(h.state().dialogs.open_name(), Some("recall_preset_sends"));
+    let undo = h.state().engine.undo_history().len();
+    h.get_by_label("Browse…").click();
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+
+    let app = h.state_mut();
+    let mut expected = before.clone();
+    expected.mixer.sends[0] = Some(saved);
+    assert_eq!(app.engine.session().track(target), Some(&expected));
+    assert_eq!(app.engine.session().edit.selected_tracks, [source]);
+    assert_eq!(app.engine.undo_history().len(), undo + 1);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(app.engine.session().track(target), Some(&before));
+    std::fs::remove_dir_all(dir).unwrap();
+}

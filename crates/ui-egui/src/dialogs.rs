@@ -242,9 +242,10 @@ pub enum Dialog {
         source: TrackId,
         path: String,
     },
-    RecallPresetInserts {
+    RecallPresetComponent {
         track: TrackId,
         path: String,
+        component: PresetComponent,
     },
     InputQuantize {
         enabled: bool,
@@ -436,6 +437,13 @@ impl SessionImportPlacement {
     }
 }
 
+/// Which part of an existing track to replace from a preset.
+#[derive(Debug, Clone, Copy)]
+pub enum PresetComponent {
+    Inserts,
+    Sends,
+}
+
 #[derive(Default)]
 pub struct Dialogs {
     pub open: Option<Dialog>,
@@ -511,7 +519,8 @@ impl Dialogs {
             Dialog::TrackPreset { .. } => "track_preset",
             Dialog::ImportPresets(_) => "import_presets",
             Dialog::PresetReceiver { .. } => "preset_receiver",
-            Dialog::RecallPresetInserts { .. } => "recall_preset_inserts",
+            Dialog::RecallPresetComponent { component: PresetComponent::Inserts, .. } => "recall_preset_inserts",
+            Dialog::RecallPresetComponent { component: PresetComponent::Sends, .. } => "recall_preset_sends",
             Dialog::Number { .. } | Dialog::Quantize { .. } => "number",
             Dialog::InputQuantize { .. } => "input_quantize",
             Dialog::TempoChange { .. } => "tempo_change",
@@ -576,7 +585,11 @@ impl Dialogs {
     }
 
     pub(crate) fn open_recall_preset_inserts(&mut self, track: TrackId) {
-        self.set(Dialog::RecallPresetInserts { track, path: format!("{}/", default_dir()) });
+        self.set(Dialog::RecallPresetComponent { track, path: format!("{}/", default_dir()), component: PresetComponent::Inserts });
+    }
+
+    pub(crate) fn open_recall_preset_sends(&mut self, track: TrackId) {
+        self.set(Dialog::RecallPresetComponent { track, path: format!("{}/", default_dir()), component: PresetComponent::Sends });
     }
 
     pub fn open_rename_clip(&mut self, id: ClipId, name: &str) {
@@ -732,9 +745,13 @@ impl Dialogs {
                     recall,
                 }
             }
-            "track.recall_preset_inserts" => {
+            "track.recall_preset_inserts" | "track.recall_preset_sends" => {
                 let Some(track) = e.target_tracks().first().copied() else { return false };
-                self.open_recall_preset_inserts(track);
+                if id == "track.recall_preset_inserts" {
+                    self.open_recall_preset_inserts(track);
+                } else {
+                    self.open_recall_preset_sends(track);
+                }
                 return true;
             }
             "track.import_presets" => Dialog::ImportPresets(import_presets::ImportPresets::default()),
@@ -1475,7 +1492,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::TrackPreset { .. } => "Save Track Preset",
         Dialog::ImportPresets(_) => "Import Track Presets",
         Dialog::PresetReceiver { .. } => "Create Aux from Preset",
-        Dialog::RecallPresetInserts { .. } => "Recall Inserts from Track Preset",
+        Dialog::RecallPresetComponent { component: PresetComponent::Inserts, .. } => "Recall Inserts from Track Preset",
+        Dialog::RecallPresetComponent { component: PresetComponent::Sends, .. } => "Recall Sends from Track Preset",
         Dialog::Quantize { .. } => "Quantize strength",
         Dialog::InputQuantize { .. } => "Input Quantize",
         Dialog::TempoChange { .. } => "Tempo Change (BPM)",
@@ -1620,11 +1638,15 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::ImportPresets(presets) => {
                     action = presets.show(app, ui, enter).map(|params| ("track.import_presets".into(), params));
                 }
-                Dialog::RecallPresetInserts { track, path } => {
+                Dialog::RecallPresetComponent { track, path, component } => {
                     if let Some(destination) = app.engine.session().track(*track) {
                         ui.label(crate::localized_format!("Track: {}", destination.name));
                     }
-                    action = path_prompt_form(app, ui, "track.recall_preset_inserts", path, "path", enter).map(|(cmd, mut params)| {
+                    let command = match component {
+                        PresetComponent::Inserts => "track.recall_preset_inserts",
+                        PresetComponent::Sends => "track.recall_preset_sends",
+                    };
+                    action = path_prompt_form(app, ui, command, path, "path", enter).map(|(cmd, mut params)| {
                         params["track"] = json!(track);
                         (cmd, params)
                     });
