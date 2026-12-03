@@ -559,11 +559,7 @@ pub(crate) fn contain_failure(slot: &mut PluginSlot, buf: &mut [Vec<f32>], frame
 }
 
 pub(crate) fn strip_channels(t: &Track, main_ch: usize) -> usize {
-    match t.kind {
-        TrackKind::Master => main_ch,
-        TrackKind::Instrument => t.channels().clamp(2, MAX_CHANNELS),
-        _ => t.channels().clamp(1, MAX_CHANNELS),
-    }
+    super::track_processing_width(t.kind, t.format, main_ch)
 }
 
 /// The format a strip's buffer actually carries (a mono instrument renders in stereo).

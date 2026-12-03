@@ -264,6 +264,11 @@ impl Plugin for Vst3Plugin {
         self.inst.set_offline(offline);
     }
 
+    fn prepared_for_channel_width(&self, channels: usize) -> bool {
+        let matches = |actual| soundcraft_dsp::compatible_host_port_width(channels, actual);
+        self.inst.is_active() && self.has_output && matches(self.outputs.channels(0)) && (!self.has_input || matches(self.inputs.channels(0)))
+    }
+
     fn reset(&mut self) {
         // Keep pending releases and release whatever is still held, so the processor's voices stop
         // on the next block instead of sounding on while the host forgets them.

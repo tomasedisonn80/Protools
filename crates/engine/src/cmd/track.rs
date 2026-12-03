@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use soundcraft_model::{ChannelFormat, ClipContent, Group, GroupId, Playlist, Route, Session, Track, TrackHeight, TrackId, TrackKind, TrackPitch};
 
 mod duplicate_vca;
+mod width;
 
 /// Returns the track command specifications exposed to UI and automation clients.
 pub fn specs() -> Vec<CommandSpec> {
@@ -76,9 +77,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change Track Width",
             ["Track", "Change Track Width"],
             None,
-            "{tracks?, format: mono|stereo|…}",
+            "{tracks?, format: mono|stereo|…} — validates clips, audio paths and hosted plug-ins before changing any track",
             has_selection,
-            change_width
+            width::change_width
         ),
         cmd!("track.delete", "Delete", ["Track"], None, "{tracks?}", has_selection, delete),
         cmd!("track.rename", "Rename Track", [], None, "{track, name}", has_tracks, rename),
@@ -826,19 +827,6 @@ fn remove_from_folder(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"removed": removed}))
-}
-
-fn change_width(e: &mut Engine, p: &Value) -> Result<Value> {
-    let tracks = tracks_required(e, "track.change_width", p)?;
-    let f = str_param(p, "format").and_then(ChannelFormat::from_id).ok_or_else(|| bad("track.change_width", "`format` required"))?;
-    let s = e.session_mut();
-    for t in &tracks {
-        if let Some(tr) = s.track_mut(*t) {
-            tr.format = f;
-            tr.mixer.pan = soundcraft_model::Mixer::new(f).pan;
-        }
-    }
-    Ok(json!({"format": f}))
 }
 
 /// The nearest ancestor folder of `folder` that is not itself being deleted (walks at most 64 levels).

@@ -272,6 +272,13 @@ impl Plugin for ClapPlugin {
         }
     }
 
+    fn prepared_for_channel_width(&self, channels: usize) -> bool {
+        let matches = |actual| soundcraft_dsp::compatible_host_port_width(channels, actual);
+        self.inst.is_active()
+            && self.in_main.is_none_or(|p| matches(self.inputs.channels(p)))
+            && self.out_main.is_some_and(|p| matches(self.outputs.channels(p)))
+    }
+
     fn set_offline(&mut self, offline: bool) {
         // `clap.render`: plugins without it render the same way either way.
         self.inst.set_render_mode(offline);

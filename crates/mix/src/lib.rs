@@ -105,6 +105,15 @@ pub const MAIN_CHANNELS: usize = 2;
 /// Widest strip, bus or main mix (9.1.6 / 3rd-order Ambisonics). Wider formats are truncated.
 pub const MAX_CHANNELS: usize = 16;
 
+/// Number of channels used to prepare a track's strip processors for a given width.
+pub fn track_processing_width(kind: TrackKind, format: ChannelFormat, main_channels: usize) -> usize {
+    match kind {
+        TrackKind::Master => main_channels,
+        TrackKind::Instrument => format.channels().clamp(2, MAX_CHANNELS),
+        _ => format.channels().clamp(1, MAX_CHANNELS),
+    }
+}
+
 /// Number of channels of a session's main mix.
 pub fn main_channels(s: &Session) -> usize {
     s.main_format().channels().clamp(MAIN_CHANNELS, MAX_CHANNELS)

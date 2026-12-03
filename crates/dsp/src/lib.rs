@@ -200,6 +200,11 @@ pub struct Transport {
 pub trait Plugin: Send {
     fn info(&self) -> &'static PluginInfo;
     fn prepare(&mut self, sample_rate: f32, max_block: usize, channels: usize);
+    /// Whether the prepared instance can process the requested width. Hosts check their
+    /// negotiated main audio ports and activation state here.
+    fn prepared_for_channel_width(&self, _channels: usize) -> bool {
+        true
+    }
     /// The plugin renders offline (a bounce: faster or slower than realtime, no deadline) rather
     /// than in realtime. Hosted plugins pass it on (VST3 `processMode`, CLAP `clap.render`): some
     /// use better algorithms then, or wait for what they load instead of playing on without it.
@@ -267,6 +272,12 @@ pub trait Plugin: Send {
     fn state_reader(&mut self) -> Option<Box<dyn PluginStateReader>> {
         None
     }
+}
+
+/// Ordinary mono and stereo ports can use the host's upmix and downmix adapters. Wider ports
+/// need an exact count to avoid repeating or dropping channels.
+pub fn compatible_host_port_width(track_channels: usize, port_channels: usize) -> bool {
+    port_channels > 0 && (track_channels == port_channels || ((1..=2).contains(&track_channels) && port_channels <= 2))
 }
 
 /// A plugin's editor (GUI), driven from the main (UI) thread. Obtained from
