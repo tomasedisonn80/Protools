@@ -2588,7 +2588,7 @@ mod tests {
             let app = h.state();
             let timeline = crate::edit_window::rect(app.edit_layout.timeline);
             let row = crate::edit_window::rect(app.edit_layout.rows.iter().find(|(id, _)| *id == track.0).unwrap().1);
-            let pos = pos2(crate::edit_window::x_of(app.engine.session(), timeline, 20_000), row.center().y);
+            let pos = egui::pos2(crate::edit_window::x_of(app.engine.session(), timeline, 20_000), row.center().y);
             h.event(Event::PointerMoved(pos));
             // A harness step advances 250 ms. Dispatch a whole click per step so the two
             // releases are within egui's double-click interval.

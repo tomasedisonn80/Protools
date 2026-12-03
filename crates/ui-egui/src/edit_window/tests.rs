@@ -1,9 +1,6 @@
 use super::*;
 use egui::accesskit::Role;
-use egui_kittest::{
-    Harness,
-    kittest::{NodeT, Queryable},
-};
+use egui_kittest::{Harness, kittest::Queryable};
 
 /// A trim cannot snap to the clip's own old boundary in Clips/Markers mode.
 #[test]
