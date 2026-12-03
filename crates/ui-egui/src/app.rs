@@ -247,6 +247,7 @@ impl SoundApp {
         self.watch_input();
         if let Some(player) = &self.player {
             player.mute_armed_while_stopped(self.ui.mute_armed_while_stopped);
+            player.protect_against_noise_bursts(self.ui.noise_burst_protection);
         }
         // Stop the old playback before sending a replacement session to the audio thread.
         self.handle_transport(dt);

@@ -189,6 +189,7 @@ pub struct UiState {
     pub console_monitor_indicators: bool,
     /// Stopped tracks use explicit input monitoring even when armed.
     pub mute_armed_while_stopped: bool,
+    pub noise_burst_protection: bool,
     pub thin_automation_after_pass: bool,
     pub auto_arm_plugin_automation: bool,
     pub automation_thin_tolerance: f32,
@@ -300,6 +301,7 @@ impl Default for UiState {
             enable_automation_in_record: true,
             console_monitor_indicators: false,
             mute_armed_while_stopped: false,
+            noise_burst_protection: false,
             thin_automation_after_pass: false,
             auto_arm_plugin_automation: false,
             automation_thin_tolerance: 0.1,

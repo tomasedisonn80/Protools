@@ -795,6 +795,7 @@ impl AudioState {
         if !midi_live {
             self.drop_midi();
         }
+        let protect = self.shared.noise_burst_protection.load(Ordering::Relaxed);
         for frame in out.chunks_mut(channels) {
             while self.read >= self.pending_len as f64 {
                 self.read -= self.pending_len as f64;
@@ -817,7 +818,7 @@ impl AudioState {
                 let b = if i0 + 1 < self.pending_len { ch.and_then(|v| v.get(i0 + 1)).copied().unwrap_or(a) } else { a };
                 a * (1.0 - fr) + b * fr
             };
-            write_frame(frame, channels, nch, sounding, &self.fold, sample);
+            write_frame(frame, channels, nch, sounding, protect, &self.fold, sample);
             self.read += step;
         }
         self.mix_scrub(out, channels);
@@ -984,7 +985,12 @@ impl TakeWriter<'_> {
 
 /// Write one device frame from `nch` rendered channels: fold surround to stereo (a mono device
 /// averages the two sides), or copy the channels straight through. `sample(c)` is channel `c`.
-fn write_frame(frame: &mut [f32], channels: usize, nch: usize, sounding: bool, fold: &[(f32, f32)], sample: impl Fn(usize) -> f32) {
+fn write_frame(frame: &mut [f32], channels: usize, nch: usize, sounding: bool, protect: bool, fold: &[(f32, f32)], sample: impl Fn(usize) -> f32) {
+    const BURST_THRESHOLD: f32 = 10.0; // +20 dBFS in floating-point audio.
+    if protect && sounding && (0..nch).any(|channel| sample(channel).abs() > BURST_THRESHOLD) {
+        frame.fill(0.0);
+        return;
+    }
     if channels < nch {
         // Fold surround to stereo first; a mono device averages the two sides.
         let (mut l, mut r) = (0.0f32, 0.0f32);

@@ -132,26 +132,37 @@ fn reusable_meter_snapshot_updates_and_drops_stale_tracks() {
 
 /// A mono track playing a quiet signal with one short spike in the block starting at
 /// `spike_at`, and an audio thread ready to play it.
-fn spike_session(spike_at: usize) -> (Arc<Shared>, AudioState, std::sync::mpsc::Sender<Cmd>, TrackId) {
+fn spike_session(spike_at: usize, amplitude: f32) -> (Arc<Shared>, AudioState, std::sync::mpsc::Sender<Cmd>, TrackId) {
     use soundcraft_model::{ChannelFormat, Clip, SourceAudio, SourceId, TrackKind};
     let mut s = soundcraft_model::Session::default();
     let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
     let mut x = vec![0.01f32; 48_000];
-    x[spike_at..spike_at + 32].fill(0.9);
+    x[spike_at..spike_at + 32].fill(amplitude);
     s.pool.insert(SourceId(5), Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![x] })));
     let id = s.new_clip_id();
     s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(id, "x", SourceId(5), 0, 0, 48_000));
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        mute_armed_while_stopped: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx, rx) = channel();
     let st = AudioState::new(rx, Arc::clone(&shared), Arc::new(s), 48_000.0, channel().0);
     tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
     (shared, st, tx, t)
+}
+
+#[test]
+fn playback_mutes_only_overrange_frames_when_peak_protection_is_enabled() {
+    let (shared, mut ordinary, _, _) = spike_session(100, 24.0);
+    let mut before = [0.0; 512];
+    ordinary.fill(&mut before, 2);
+    assert!(before[200..264].iter().any(|&sample| sample.abs() >= 1.0));
+
+    let (protected, mut output, _, _) = spike_session(100, 24.0);
+    protected.noise_burst_protection.store(true, Ordering::Relaxed);
+    let mut after = [0.0; 512];
+    output.fill(&mut after, 2);
+    assert_eq!(&after[..200], &before[..200]);
+    assert!(after[200..264].iter().all(|&sample| sample == 0.0));
+    assert_eq!(&after[264..], &before[264..]);
+    assert_eq!(protected.position.load(Ordering::Relaxed), shared.position.load(Ordering::Relaxed));
 }
 
 #[test]
@@ -170,13 +181,7 @@ fn scrub_output_reverses_two_generated_transients_without_starting_transport() {
     let clip = Clip::audio(id, "Transients", source, 0, 0, 12_000);
     s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
     let s = Arc::new(s);
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(123),
-        playing: AtomicBool::new(false),
-        mute_armed_while_stopped: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared { position: AtomicI64::new(123), ..Shared::default() });
     let (tx, rx) = channel();
     let mut state = AudioState::new(rx, Arc::clone(&shared), Arc::clone(&s), 48_000.0, channel().0);
     let queue = Arc::new(scrub::ScrubOutput::default());
@@ -214,12 +219,7 @@ fn source_audition_isolates_channels_and_keeps_transport_still() {
     let source = SourceId(5);
     let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.2; 128], vec![-0.6; 128]] };
     session.pool.insert(source, Arc::new(SourceAudio::new(audio)));
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(700),
-        playing: AtomicBool::new(false),
-        speed: AtomicU32::new(500),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared { position: AtomicI64::new(700), speed: AtomicU32::new(500), ..Shared::default() });
     let (tx, rx) = channel();
     let mut state = AudioState::new(rx, Arc::clone(&shared), Arc::new(session), 24_000.0, channel().0);
     let mut out = [0.0f32; 64];
@@ -252,7 +252,7 @@ fn source_audition_isolates_channels_and_keeps_transport_still() {
 #[test]
 fn a_spike_in_one_block_among_quiet_ones_reaches_the_ui() {
     // Eight 512-frame blocks per callback, as between two UI polls; the spike is in the 3rd.
-    let (shared, mut st, _tx, t) = spike_session(2 * 512 + 100);
+    let (shared, mut st, _tx, t) = spike_session(2 * 512 + 100, 0.9);
     let mut out = vec![0.0f32; 2 * 8 * 512];
     st.fill(&mut out, 2);
     // The last block alone (what the UI used to see) is quiet.
@@ -285,12 +285,7 @@ fn total_mix_delay_reports_track_and_return_inserts_and_refreshes_after_removal(
     let bus = s.add_bus("Return Input", ChannelFormat::Mono);
     s.track_mut(track).unwrap().mixer.output = Route::Bus(bus);
     s.track_mut(aux).unwrap().mixer.input = Route::Bus(bus);
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx, rx) = channel();
     let mut state = AudioState::new(rx, Arc::clone(&shared), Arc::new(s.clone()), 48_000.0, channel().0);
     let delay = soundcraft_dsp::create("maximizer").unwrap().latency();
@@ -345,12 +340,7 @@ fn bus_destination_meter_reports_the_sum_and_drops_a_muted_contribution() {
         member.mixer.sends[0] = Some(send);
         tracks.push(track);
     }
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx, rx) = channel();
     let mut state = AudioState::new(rx, Arc::clone(&shared), Arc::new(s.clone()), 48_000.0, channel().0);
     tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
@@ -375,7 +365,7 @@ fn bus_destination_meter_reports_the_sum_and_drops_a_muted_contribution() {
 
 #[test]
 fn a_spike_rendered_while_the_ui_holds_the_meters_arrives_later() {
-    let (shared, mut st, _tx, t) = spike_session(100);
+    let (shared, mut st, _tx, t) = spike_session(100, 0.9);
     let mut out = vec![0.0f32; 2 * 512];
     {
         let _held = shared.meters.lock().unwrap();
@@ -389,7 +379,7 @@ fn a_spike_rendered_while_the_ui_holds_the_meters_arrives_later() {
 
 #[test]
 fn stopping_zeroes_meters_in_place_and_removed_tracks_are_pruned() {
-    let (shared, mut st, tx, t) = spike_session(100);
+    let (shared, mut st, tx, t) = spike_session(100, 0.9);
     let mut out = vec![0.0f32; 2 * 512];
     st.fill(&mut out, 2);
     tx.send(Cmd::Stop).unwrap();
@@ -446,13 +436,7 @@ fn gain_reduction_keeps_its_maximum_until_taken() {
 
 #[test]
 fn a_block_that_panics_goes_silent_and_is_reported_once() {
-    let shared = Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(true),
-        mute_armed_while_stopped: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    };
+    let shared = Shared { playing: AtomicBool::new(true), ..Shared::default() };
     let fault = Fault::default();
     let mut out = [0.5f32; 8];
     guarded_block(&fault, &shared, &mut out, |o| o.fill(0.25));
@@ -510,13 +494,7 @@ fn underruns_and_late_callbacks_are_counted_until_taken() {
 #[test]
 fn audio_state_plays_and_stops_at_end() {
     let s = Arc::new(soundcraft_model::Session::default());
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        mute_armed_while_stopped: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx, rx) = channel();
     let mut st = AudioState::new(rx, Arc::clone(&shared), s, 48_000.0, channel().0);
     tx.send(Cmd::Play { from: 0, end: Some(1000), looped: None }).unwrap();
@@ -529,13 +507,7 @@ fn audio_state_plays_and_stops_at_end() {
 #[test]
 fn short_device_callbacks_render_short_mix_blocks() {
     let s = Arc::new(soundcraft_model::Session::default());
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        mute_armed_while_stopped: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx, rx) = channel();
     let mut st = AudioState::new(rx, Arc::clone(&shared), s, 48_000.0, channel().0);
     tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
@@ -554,13 +526,7 @@ fn audio_output_state(format: soundcraft_model::ChannelFormat, channels: Vec<Vec
     s.pool.insert(SourceId(5), Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: 48_000, channels })));
     let id = s.new_clip_id();
     s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(id, "output", SourceId(5), 0, 0, frames as i64));
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        mute_armed_while_stopped: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx, rx) = channel();
     let st = AudioState::new(rx, shared, Arc::new(s), 48_000.0, channel().0);
     tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
@@ -662,13 +628,7 @@ fn surround_main_maps_to_device_channels_or_folds_down() {
     let id = s.new_clip_id();
     s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(id, "x", SourceId(5), 0, 0, 48_000));
     let s = Arc::new(s);
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        mute_armed_while_stopped: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx, rx) = channel();
     let mut st = AudioState::new(rx, Arc::clone(&shared), Arc::clone(&s), 48_000.0, channel().0);
     tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
@@ -696,13 +656,7 @@ fn instances_arrive_with_the_session_and_leave_through_the_return_channel() {
     let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
     s.track_mut(t).unwrap().mixer.inserts[1] = Some(Insert::new("clap:test.fake"));
     let s = Arc::new(s);
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        mute_armed_while_stopped: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx, rx) = channel();
     let (gtx, grx) = channel();
     let mut st = AudioState::new(rx, Arc::clone(&shared), Arc::new(soundcraft_model::Session::default()), 48_000.0, gtx);
@@ -838,13 +792,7 @@ fn side_creates_each_missing_instance_once() {
 
 #[test]
 fn replaced_sessions_are_freed_on_the_ui_thread() {
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        mute_armed_while_stopped: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx, rx) = channel();
     let (gtx, grx) = channel();
     let mut st = AudioState::new(rx, shared, Arc::new(soundcraft_model::Session::default()), 48_000.0, gtx);
@@ -868,13 +816,7 @@ fn replaced_sessions_are_freed_on_the_ui_thread() {
 #[test]
 fn looping_wraps() {
     let s = Arc::new(soundcraft_model::Session::default());
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        mute_armed_while_stopped: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx, rx) = channel();
     let mut st = AudioState::new(rx, Arc::clone(&shared), s, 48_000.0, channel().0);
     tx.send(Cmd::Play { from: 0, end: None, looped: Some(Range::new(0, 1000)) }).unwrap();
@@ -901,13 +843,7 @@ fn locate_while_playing_drops_the_old_position_audio() {
             ins.params.insert((*k).into(), *v);
         }
         tr.mixer.inserts[0] = Some(ins);
-        let shared = Arc::new(Shared {
-            position: AtomicI64::new(0),
-            playing: AtomicBool::new(false),
-            mute_armed_while_stopped: AtomicBool::new(false),
-            speed: AtomicU32::new(1000),
-            meters: Mutex::new(MeterSnapshot::default()),
-        });
+        let shared = Arc::new(Shared::default());
         let (tx, rx) = channel();
         let mut st = AudioState::new(rx, Arc::clone(&shared), Arc::new(s), 48_000.0, channel().0);
         tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
@@ -933,13 +869,7 @@ fn armed_tracks_are_heard_and_metered_after_playback_stops() {
     let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
     s.track_mut(t).unwrap().mixer.record_arm = true;
     s.track_mut(t).unwrap().mixer.input = soundcraft_model::Route::Hardware("In 1".into());
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        mute_armed_while_stopped: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx, rx) = channel();
     let mut st = AudioState::new(rx, Arc::clone(&shared), Arc::new(s), 48_000.0, channel().0);
     let ring = record::InputRing::new(1, 48_000);
@@ -962,13 +892,7 @@ fn keyboard_session() -> (AudioState, std::sync::mpsc::Sender<Cmd>, Arc<midi::Mi
     let tr = s.track_mut(t).unwrap();
     tr.instrument = Some(Insert::new("subtractive_synth"));
     tr.mixer.record_arm = true;
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        mute_armed_while_stopped: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx, rx) = channel();
     let st = AudioState::new(rx, shared, Arc::new(s.clone()), 48_000.0, channel().0);
     let feed = Arc::new(midi::MidiFeed::default());
@@ -1148,13 +1072,7 @@ fn live_midi_keeps_its_order_and_its_time_at_another_device_rate() {
     // session frames, and that is the delay every event gets.
     let (_, tx, feed, s, _) = keyboard_session();
     feed.set_clock(1);
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        mute_armed_while_stopped: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx2, rx) = channel();
     drop(tx);
     let mut st = AudioState::new(rx, shared, Arc::new(s), 96_000.0, channel().0);
@@ -1311,13 +1229,7 @@ fn the_age_of_a_midi_event_is_counted_at_the_transport_speed() {
     let (_, tx, feed, s, _) = keyboard_session();
     drop(tx);
     // Half speed: the playhead covers 24 000 session frames a second.
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        mute_armed_while_stopped: AtomicBool::new(false),
-        speed: AtomicU32::new(500),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared { speed: AtomicU32::new(500), ..Shared::default() });
     let (tx, rx) = channel();
     let mut st = AudioState::new(rx, shared, Arc::new(s), 48_000.0, channel().0);
     tx.send(Cmd::Midi(Arc::clone(&feed))).unwrap();

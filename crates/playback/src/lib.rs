@@ -166,9 +166,23 @@ struct Shared {
     position: AtomicI64,
     playing: AtomicBool,
     mute_armed_while_stopped: AtomicBool,
+    noise_burst_protection: AtomicBool,
     /// Speed × 1000.
     speed: AtomicU32,
     meters: Mutex<MeterSnapshot>,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            position: AtomicI64::new(0),
+            playing: AtomicBool::new(false),
+            mute_armed_while_stopped: AtomicBool::new(false),
+            noise_burst_protection: AtomicBool::new(false),
+            speed: AtomicU32::new(1000),
+            meters: Mutex::new(MeterSnapshot::default()),
+        }
+    }
 }
 
 /// What stopped the audio output.
@@ -261,13 +275,7 @@ impl Player {
     /// the shared player state. If no configuration starts or the device cannot open, fall back to a silent clock at
     /// the session rate.
     fn open(session: Arc<Session>, cfg: &AudioConfig) -> Player {
-        let shared = Arc::new(Shared {
-            position: AtomicI64::new(0),
-            playing: AtomicBool::new(false),
-            mute_armed_while_stopped: AtomicBool::new(false),
-            speed: AtomicU32::new(1000),
-            meters: Mutex::new(MeterSnapshot::default()),
-        });
+        let shared = Arc::new(Shared::default());
         let want = session.sample_rate.hz();
         let want_ch = u16::try_from(main_channels(&session)).unwrap_or(2);
         let side_rate = session.sample_rate.as_f64() as f32;
@@ -567,6 +575,11 @@ impl Player {
     pub fn end_recording(&self, pass: u64) {
         self.stop_scrub();
         let _ = self.tx.send(Cmd::Recording(false, pass));
+    }
+
+    /// Silence device frames whose rendered signal exceeds +20 dBFS before output clipping.
+    pub fn protect_against_noise_bursts(&self, enabled: bool) {
+        self.shared.noise_burst_protection.store(enabled, Ordering::Relaxed);
     }
 
     /// Suppress automatic stopped audio input while keeping explicit input monitoring available.

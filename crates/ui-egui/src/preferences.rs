@@ -276,6 +276,7 @@ struct PreferencesDraft {
     enable_automation_in_record: bool,
     console_monitor_indicators: bool,
     mute_armed_while_stopped: bool,
+    noise_burst_protection: bool,
     thin_automation_after_pass: bool,
     auto_arm_plugin_automation: bool,
     automation_thin_tolerance: f32,
@@ -307,6 +308,7 @@ struct PreferencesDraft {
     automation_in_record_edited: bool,
     console_monitor_indicators_edited: bool,
     mute_armed_while_stopped_edited: bool,
+    noise_burst_protection_edited: bool,
     thin_automation_edited: bool,
     auto_arm_plugin_automation_edited: bool,
     automation_thin_tolerance_edited: bool,
@@ -342,6 +344,7 @@ impl PreferencesDraft {
             enable_automation_in_record: app.ui.enable_automation_in_record,
             console_monitor_indicators: app.ui.console_monitor_indicators,
             mute_armed_while_stopped: app.ui.mute_armed_while_stopped,
+            noise_burst_protection: app.ui.noise_burst_protection,
             thin_automation_after_pass: app.ui.thin_automation_after_pass,
             auto_arm_plugin_automation: app.ui.auto_arm_plugin_automation,
             automation_thin_tolerance: app.ui.automation_thin_tolerance,
@@ -373,6 +376,7 @@ impl PreferencesDraft {
             automation_in_record_edited: false,
             console_monitor_indicators_edited: false,
             mute_armed_while_stopped_edited: false,
+            noise_burst_protection_edited: false,
             thin_automation_edited: false,
             auto_arm_plugin_automation_edited: false,
             automation_thin_tolerance_edited: false,
@@ -440,6 +444,9 @@ impl PreferencesDraft {
         if !self.edit_length_edited {
             self.edit_length_seconds = app.ui.edit_length_seconds;
         }
+        if !self.noise_burst_protection_edited {
+            self.noise_burst_protection = app.ui.noise_burst_protection;
+        }
         if !self.mute_armed_while_stopped_edited {
             self.mute_armed_while_stopped = app.ui.mute_armed_while_stopped;
         }
@@ -499,6 +506,7 @@ impl PreferencesDraft {
         self.separate_zoom_grid_edited |= self.zoom_toggle.separate_grid != before.zoom_toggle.separate_grid;
         self.follow_zoom_selection_edited |= self.zoom_toggle.follow_selection != before.zoom_toggle.follow_selection;
         self.edit_length_edited |= self.edit_length_seconds != before.edit_length_seconds;
+        self.noise_burst_protection_edited |= self.noise_burst_protection != before.noise_burst_protection;
         self.mute_armed_while_stopped_edited |= self.mute_armed_while_stopped != before.mute_armed_while_stopped;
         self.console_monitor_indicators_edited |= self.console_monitor_indicators != before.console_monitor_indicators;
         self.release_input_edited |= self.release_input_on_disarm != before.release_input_on_disarm;
@@ -569,6 +577,7 @@ enum Control {
     ConsoleMonitorIndicators,
     SaveLogs,
     MuteArmedWhileStopped,
+    NoiseBurstProtection,
     ThinAutomationAfterPass,
     AutomationThinTolerance,
     AutoArmPluginAutomation,
@@ -616,6 +625,7 @@ impl Control {
             Self::ConsoleMonitorIndicators => "Console-Style Input Monitoring Indicators",
             Self::SaveLogs => "Save Logs",
             Self::MuteArmedWhileStopped => "Mute Record-Armed Tracks While Stopped",
+            Self::NoiseBurstProtection => "Noise Burst Peak Protection",
             Self::ThinAutomationAfterPass => "Thin Automation After Pass",
             Self::AutomationThinTolerance => "Thinning Tolerance",
             Self::AutoArmPluginAutomation => "Arm New Plugin Controls",
@@ -1038,7 +1048,7 @@ const PROCESSING: &[Section] = &[
         controls: &[
             Control::Choice("Parallel Task Optimization", "High"),
             Control::Check("Display Waveforms in Low Resolution While Loading"),
-            Control::Check("Noise Burst Peak Protection"),
+            Control::NoiseBurstProtection,
         ],
     },
 ];
@@ -1279,6 +1289,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     "enable_automation_in_record": draft.enable_automation_in_record,
                     "console_monitor_indicators": draft.console_monitor_indicators,
                     "mute_armed_while_stopped": draft.mute_armed_while_stopped,
+                    "noise_burst_protection": draft.noise_burst_protection,
                     "thin_automation_after_pass": draft.thin_automation_after_pass,
                 "auto_arm_plugin_automation": draft.auto_arm_plugin_automation,
                     "automation_thin_tolerance": draft.automation_thin_tolerance,
@@ -1527,6 +1538,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                     ui.selectable_value(&mut draft.after_write, mode, crate::localization::text(mode.label()));
                 }
             });
+        }
+        Control::NoiseBurstProtection => {
+            ui.checkbox(&mut draft.noise_burst_protection, label(control.label()));
         }
         Control::MuteArmedWhileStopped => {
             ui.checkbox(&mut draft.mute_armed_while_stopped, label(control.label()));

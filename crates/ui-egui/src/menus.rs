@@ -1135,7 +1135,8 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
                         app.recent_changed |= app.ui.clear_range_on_musical_editor_open != ns.clear_range_on_musical_editor_open;
                         crate::docking::cancel_replaced_state(app, &ns);
                         app.recent_changed |= app.ui.console_monitor_indicators != ns.console_monitor_indicators
-                            || app.ui.mute_armed_while_stopped != ns.mute_armed_while_stopped;
+                            || app.ui.mute_armed_while_stopped != ns.mute_armed_while_stopped
+                            || app.ui.noise_burst_protection != ns.noise_burst_protection;
                         let was_allowed = app.automation_recording_allowed();
                         app.ui = ns;
                         if opened_editor {
