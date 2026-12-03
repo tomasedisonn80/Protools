@@ -805,6 +805,72 @@ fn paint_rests(p: &egui::Painter, staff: &StaffGeometry, rests: Vec<ScoreRest>) 
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScorePlaybackScroll {
+    #[default]
+    None,
+    AfterPlayback,
+    Page,
+}
+
+impl ScorePlaybackScroll {
+    fn label(self) -> &'static str {
+        crate::localization::text(match self {
+            Self::None => "No scrolling",
+            Self::AfterPlayback => "After playback",
+            Self::Page => "Page scrolling",
+        })
+    }
+
+    fn control(&mut self, ui: &mut egui::Ui) {
+        let label = crate::localization::text("Score playback scrolling");
+        egui::ComboBox::from_label(label)
+            .selected_text(self.label())
+            .show_ui(ui, |ui| {
+                for mode in [Self::None, Self::AfterPlayback, Self::Page] {
+                    ui.selectable_value(self, mode, mode.label());
+                }
+            })
+            .response
+            .accessible_name(label);
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct ScorePlaybackViewport {
+    was_playing: bool,
+    left: f32,
+    width: f32,
+}
+
+impl ScorePlaybackViewport {
+    fn follow(self, mode: ScorePlaybackScroll, playing: bool, tick: i64) -> Option<f32> {
+        if self.width <= 0.0 {
+            return None;
+        }
+        let x = 70.0 + tick as f32 * PX_PER_TICK;
+        if (self.left..self.left + self.width).contains(&x) {
+            return None;
+        }
+        match mode {
+            ScorePlaybackScroll::AfterPlayback if self.was_playing && !playing => Some(x - 70.0),
+            ScorePlaybackScroll::Page if playing => Some(self.left + ((x - self.left) / self.width).floor() * self.width),
+            _ => None,
+        }
+    }
+}
+
+fn paint_playback_cursor(p: &egui::Painter, staff: &StaffGeometry, tick: Option<i64>) {
+    if let Some(tick) = tick {
+        let x = staff.x(tick);
+        if (p.clip_rect().min.x..p.clip_rect().max.x).contains(&x) {
+            let color = crate::theme::Tokens::current().playback;
+            p.line_segment([pos2(x, staff.y(12)), pos2(x, staff.y(-12))], Stroke::new(1.4, color));
+        }
+    }
+}
+
 struct SharedScore<'a> {
     session: &'a Session,
     document: u64,
@@ -813,6 +879,7 @@ struct SharedScore<'a> {
     width: f32,
     measures: &'a [ScoreMeasure],
     final_bar: bool,
+    playback_tick: Option<i64>,
     keys: &'a [(Samples, KeySpelling)],
 }
 
@@ -1077,6 +1144,7 @@ fn paint_secondary_score(
     targets.bounds = targets.bounds.union(rect);
     let painter = ui.painter_at(rect);
     paint_staff(&painter, &geometry, score.measures, s.bar_number_offset(), score.final_bar);
+    paint_playback_cursor(&painter, &geometry, score.playback_tick);
     let Some(clip) = part.clip else {
         paint_rests(&painter, &geometry, score_rests(&[], score.measures));
         return;
@@ -1133,6 +1201,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let document = app.doc_epoch;
     let mut always_on_top = app.ui.score_always_on_top;
     let mut follow_edit = app.ui.score_follow_edit;
+    let mut playback_scroll = app.ui.score_playback_scroll;
+    let transport = app.engine.transport;
+    let playing = transport.playing || transport.recording;
     // Preferences and command dialogs must remain available over any editing panel.
     let modal_open = app.ui.show_preferences || app.dialogs.open_name().is_some();
     let order = if always_on_top && !modal_open { egui::Order::Foreground } else { egui::Order::Middle };
@@ -1146,6 +1217,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut always_on_top, text("Keep Score Editor on top"));
                 ui.checkbox(&mut follow_edit, text("Follow Edit window"));
+                playback_scroll.control(ui);
             });
             let s = app.engine.session();
             let credits = ScoreEditorCredits::from_session(s);
@@ -1156,6 +1228,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             if credits.show_composer && !setup.composer.is_empty() {
                 ui.label(egui::RichText::new(setup.composer).font(regular(13.0)));
             }
+            let viewport_id = ui.scope_id().with(("score_playback_viewport", document));
+            let viewport = ctx.data(|data| data.get_temp::<ScorePlaybackViewport>(viewport_id)).unwrap_or_default();
             let passage_id = ui.scope_id().with(("score_passage", document));
             let previous = ui.ctx().data(|data| data.get_temp::<ScorePassage>(passage_id));
             let passage = if follow_edit || previous.is_none() { ScorePassage::current(app) } else { previous.clone() };
@@ -1164,7 +1238,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 ui.label(text("Select a MIDI clip or MIDI track."));
                 return;
             };
-            let scroll_to_edit = follow_edit && (!app.ui.score_follow_edit || previous.as_ref() != Some(&passage));
+            // The Edit insertion can change automatically when the transport stops.
+            let stopped = viewport.was_playing && !playing;
+            let scroll_to_edit = !stopped && follow_edit && (!app.ui.score_follow_edit || previous.as_ref() != Some(&passage));
             let cid = passage.primary;
             let cursor = passage.cursor;
             let parts = passage.resolve_parts(s);
@@ -1225,119 +1301,131 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 pencil
             };
             let width = (span_length as f32 * PX_PER_TICK + 120.0).max(ui.available_width());
-            let shared = SharedScore { session: s, document, revision, base: span_start, width, measures: &measures, final_bar, keys: &keys };
+            let local_playback_tick = s.tempo.samples_to_ticks(transport.position, s.sample_rate).saturating_sub(span_start);
+            let playback_in_score = (0..=span_length).contains(&local_playback_tick);
+            let playback_tick = (playing && playback_in_score).then_some(local_playback_tick);
+            let shared =
+                SharedScore { session: s, document, revision, base: span_start, width, measures: &measures, final_bar, playback_tick, keys: &keys };
             let mut scroll = if multi { egui::ScrollArea::both().max_height(520.0) } else { egui::ScrollArea::horizontal() };
-            if scroll_to_edit {
+            let playback_offset = if playback_in_score { viewport.follow(playback_scroll, playing, local_playback_tick) } else { None };
+            let edit_offset = scroll_to_edit.then(|| {
                 let cursor_tick = s.tempo.samples_to_ticks(cursor, s.sample_rate);
-                let offset = cursor_tick.saturating_sub(span_start) as f32 * PX_PER_TICK;
+                cursor_tick.saturating_sub(span_start) as f32 * PX_PER_TICK
+            });
+            if let Some(offset) = playback_offset.or(edit_offset) {
                 scroll = scroll.horizontal_scroll_offset(offset.clamp(0.0, (width - ui.available_width()).max(0.0)));
             }
-            let (keyboard_delete, pitch_delta) = scroll
-                .show(ui, |ui| {
-                    let mut targets = ScoreSelectionTargets::default();
-                    for part in parts.iter().filter(|part| !hidden.contains(&part.track.id)) {
-                        if part.track.id != tid {
-                            paint_secondary_score(ui, &shared, part, &selection, &mut targets);
-                            continue;
-                        }
-                        if multi {
-                            ui.label(egui::RichText::new(&title).font(bold(13.0)));
-                        }
-                        let sense = if pencil { Sense::click() } else { Sense::hover() };
-                        let (r, staff) = ui.allocate_exact_size(vec2(width, 230.0), sense);
-                        targets.bounds = targets.bounds.union(r);
-                        let label = if multi { score_staff_label(track_name) } else { text("Score staff").into() };
-                        staff.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, &label));
-                        let p = ui.painter_at(r);
-                        let geometry = StaffGeometry { rect: r };
-                        let ink = Color32::from_rgb(20, 20, 24);
-                        let left = geometry.x(offset);
-                        let c4_y = geometry.y(0);
-                        let y_of = |step| geometry.y(step);
-                        paint_staff(&p, &geometry, &measures, s.bar_number_offset(), final_bar);
-                        paint_rests(&p, &geometry, score_rests_at(&notes, &measures, offset, len_ticks));
-                        let ties = score_clip_ties(ui, cid, &notes, len_ticks, offset, &shared, selected);
-                        paint_staff_ties(&p, &geometry, &shared, offset, &ties);
-                        // Notes.
-                        for (index, n) in notes.iter().enumerate() {
-                            let x = left + n.start as f32 * PX_PER_TICK;
-                            let key_for = |start: i64| {
-                                let onset = s.tempo.tick_to_samples(base.saturating_add(start), s.sample_rate);
-                                key_at(&keys, onset)
-                            };
-                            let key = key_for(n.start);
-                            let make_head = |x, step| Rect::from_center_size(pos2(x, y_of(step)), vec2(10.0, 7.5));
-                            let (mut step, mut alteration) = key.staff_pitch(n.pitch);
-                            let mut head = make_head(x, step);
-                            let mut shown_length = tied_head_length(&ties, n);
-                            let editable = !clip.edit_locked && (0..len_ticks).contains(&n.start);
-                            if !selection.enabled && !pencil && editable {
-                                let id = ui.scope_id().with(("score_note", document, cid.0, index));
-                                let original = sequence.notes[index];
-                                let (start, move_to) =
-                                    note_time_handle(ui, id.with("onset"), head, revision, original, len_ticks, NoteTimeEdit::Onset);
-                                let (length, trim_to) =
-                                    note_time_handle(ui, id.with("duration"), head, revision, original, len_ticks, NoteTimeEdit::Duration);
-                                if let Some(start) = start {
-                                    (step, alteration) = key_for(start).staff_pitch(n.pitch);
-                                    head = make_head(left + start as f32 * PX_PER_TICK, step);
-                                }
-                                shown_length = length.unwrap_or(shown_length);
-                                let edit = move_to.map(NoteEdit::Onset).or(trim_to.map(NoteEdit::Duration));
-                                // The center handle changes only pitch. The two edges remain time controls.
-                                let key = key_for(original.start);
-                                let pitch = pitch_handle(
-                                    ui,
-                                    id.with("pitch"),
-                                    make_head(x, key.staff_pitch(n.pitch).0),
-                                    revision,
-                                    original,
-                                    key.staff_pitch(n.pitch).0,
-                                    key,
-                                );
-                                if let Some(pitch) = pitch.pitch {
-                                    (step, alteration) = key.staff_pitch(pitch);
-                                    head = make_head(x, step);
-                                }
-                                if entry.audition
-                                    && let Some(pitch) = pitch.changed
-                                {
-                                    preview = Some((tid, pitch, original.velocity));
-                                }
-                                if let Some(edit) = edit.or(pitch.commit.map(NoteEdit::Pitch)) {
-                                    note_change = Some((cid, index, edit));
-                                }
+            let result = scroll.show(ui, |ui| {
+                let mut targets = ScoreSelectionTargets::default();
+                for part in parts.iter().filter(|part| !hidden.contains(&part.track.id)) {
+                    if part.track.id != tid {
+                        paint_secondary_score(ui, &shared, part, &selection, &mut targets);
+                        continue;
+                    }
+                    if multi {
+                        ui.label(egui::RichText::new(&title).font(bold(13.0)));
+                    }
+                    let sense = if pencil { Sense::click() } else { Sense::hover() };
+                    let (r, staff) = ui.allocate_exact_size(vec2(width, 230.0), sense);
+                    targets.bounds = targets.bounds.union(r);
+                    let label = if multi { score_staff_label(track_name) } else { text("Score staff").into() };
+                    staff.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, &label));
+                    let p = ui.painter_at(r);
+                    let geometry = StaffGeometry { rect: r };
+                    let ink = Color32::from_rgb(20, 20, 24);
+                    let left = geometry.x(offset);
+                    let c4_y = geometry.y(0);
+                    let y_of = |step| geometry.y(step);
+                    paint_staff(&p, &geometry, &measures, s.bar_number_offset(), final_bar);
+                    paint_playback_cursor(&p, &geometry, playback_tick);
+                    paint_rests(&p, &geometry, score_rests_at(&notes, &measures, offset, len_ticks));
+                    let ties = score_clip_ties(ui, cid, &notes, len_ticks, offset, &shared, selected);
+                    paint_staff_ties(&p, &geometry, &shared, offset, &ties);
+                    // Notes.
+                    for (index, n) in notes.iter().enumerate() {
+                        let x = left + n.start as f32 * PX_PER_TICK;
+                        let key_for = |start: i64| {
+                            let onset = s.tempo.tick_to_samples(base.saturating_add(start), s.sample_rate);
+                            key_at(&keys, onset)
+                        };
+                        let key = key_for(n.start);
+                        let make_head = |x, step| Rect::from_center_size(pos2(x, y_of(step)), vec2(10.0, 7.5));
+                        let (mut step, mut alteration) = key.staff_pitch(n.pitch);
+                        let mut head = make_head(x, step);
+                        let mut shown_length = tied_head_length(&ties, n);
+                        let editable = !clip.edit_locked && (0..len_ticks).contains(&n.start);
+                        if !selection.enabled && !pencil && editable {
+                            let id = ui.scope_id().with(("score_note", document, cid.0, index));
+                            let original = sequence.notes[index];
+                            let (start, move_to) = note_time_handle(ui, id.with("onset"), head, revision, original, len_ticks, NoteTimeEdit::Onset);
+                            let (length, trim_to) =
+                                note_time_handle(ui, id.with("duration"), head, revision, original, len_ticks, NoteTimeEdit::Duration);
+                            if let Some(start) = start {
+                                (step, alteration) = key_for(start).staff_pitch(n.pitch);
+                                head = make_head(left + start as f32 * PX_PER_TICK, step);
                             }
-                            let (head, step, alteration, ink) = if selection.enabled && editable {
-                                selection.display_note(
-                                    &mut targets,
-                                    ScoreNoteTarget { note: NoteRef { clip: cid, index }, head, pitch: n.pitch, key },
-                                    ink,
-                                )
-                            } else {
-                                (head, step, alteration, ink)
-                            };
-                            paint_note(&p, head, step, alteration, shown_length, ink);
-                        }
-                        if pencil
-                            && let Some(point) = staff.interact_pointer_pos().or(staff.hover_pos())
-                            && r.contains(point)
-                            && (!final_bar || point.x < geometry.x(span_length) - 8.0)
-                            && let Some(note) = pencil_note(point - pos2(left, c4_y), base, len_ticks, s, &keys, entry)
-                            && !sequence.notes.iter().any(|n| n.start == note.start && n.pitch == note.pitch)
-                        {
-                            let onset = s.tempo.tick_to_samples(base.saturating_add(note.start), s.sample_rate);
-                            let (step, alteration) = written_pitch(&keys, note.pitch, onset);
-                            let head = Rect::from_center_size(pos2(left + note.start as f32 * PX_PER_TICK, y_of(step)), vec2(10.0, 7.5));
-                            paint_note(&p, head, step, alteration, note.length, Color32::from_rgb(80, 115, 175));
-                            if staff.clicked_by(egui::PointerButton::Primary) {
-                                note_insert = Some((tid, cid, note));
+                            shown_length = length.unwrap_or(shown_length);
+                            let edit = move_to.map(NoteEdit::Onset).or(trim_to.map(NoteEdit::Duration));
+                            // The center handle changes only pitch. The two edges remain time controls.
+                            let key = key_for(original.start);
+                            let pitch = pitch_handle(
+                                ui,
+                                id.with("pitch"),
+                                make_head(x, key.staff_pitch(n.pitch).0),
+                                revision,
+                                original,
+                                key.staff_pitch(n.pitch).0,
+                                key,
+                            );
+                            if let Some(pitch) = pitch.pitch {
+                                (step, alteration) = key.staff_pitch(pitch);
+                                head = make_head(x, step);
                             }
+                            if entry.audition
+                                && let Some(pitch) = pitch.changed
+                            {
+                                preview = Some((tid, pitch, original.velocity));
+                            }
+                            if let Some(edit) = edit.or(pitch.commit.map(NoteEdit::Pitch)) {
+                                note_change = Some((cid, index, edit));
+                            }
+                        }
+                        let (head, step, alteration, ink) = if selection.enabled && editable {
+                            selection.display_note(
+                                &mut targets,
+                                ScoreNoteTarget { note: NoteRef { clip: cid, index }, head, pitch: n.pitch, key },
+                                ink,
+                            )
+                        } else {
+                            (head, step, alteration, ink)
+                        };
+                        paint_note(&p, head, step, alteration, shown_length, ink);
+                    }
+                    if pencil
+                        && let Some(point) = staff.interact_pointer_pos().or(staff.hover_pos())
+                        && r.contains(point)
+                        && (!final_bar || point.x < geometry.x(span_length) - 8.0)
+                        && let Some(note) = pencil_note(point - pos2(left, c4_y), base, len_ticks, s, &keys, entry)
+                        && !sequence.notes.iter().any(|n| n.start == note.start && n.pitch == note.pitch)
+                    {
+                        let onset = s.tempo.tick_to_samples(base.saturating_add(note.start), s.sample_rate);
+                        let (step, alteration) = written_pitch(&keys, note.pitch, onset);
+                        let head = Rect::from_center_size(pos2(left + note.start as f32 * PX_PER_TICK, y_of(step)), vec2(10.0, 7.5));
+                        paint_note(&p, head, step, alteration, note.length, Color32::from_rgb(80, 115, 175));
+                        if staff.clicked_by(egui::PointerButton::Primary) {
+                            note_insert = Some((tid, cid, note));
                         }
                     }
-                    selection.gesture(ui, selection_id.with("marquee"), targets, s)
-                })
-                .inner;
+                }
+                selection.gesture(ui, selection_id.with("marquee"), targets, s)
+            });
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    viewport_id,
+                    ScorePlaybackViewport { was_playing: playing, left: result.state.clamped_offset().x, width: result.inner_rect.width() },
+                );
+            });
+            let (keyboard_delete, pitch_delta) = result.inner;
             if delete || keyboard_delete {
                 delete_notes = std::mem::take(&mut selection.notes);
             } else if pitch_delta != 0 {
@@ -1360,6 +1448,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     app.ui.show_score = open;
     app.ui.score_always_on_top = always_on_top;
     app.ui.score_follow_edit = follow_edit;
+    app.ui.score_playback_scroll = playback_scroll;
     if app.ui.score_entry.audition && (!entry.audition || !open) {
         score_audition(app, ctx, None);
     }
@@ -1648,6 +1737,66 @@ mod tests {
         harness.run_steps(2);
         assert!(shape_span(&harness).is_empty());
         assert_eq!(harness.state_mut().run("midi.notes", json!({"clip": cid.0})).unwrap(), before);
+    }
+
+    #[test]
+    fn score_playback_scroll_modes_are_independent_of_edit_scrolling() {
+        use egui::{Shape, vec2};
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::json;
+        use soundcraft_engine::Engine;
+        use soundcraft_model::{ChannelFormat, Clip, Session, TrackKind};
+
+        let staff_left = |h: &Harness<'_, crate::SoundApp>| h.get_by_label("Score staff").rect().left();
+        let cursor_is_visible = |h: &Harness<'_, crate::SoundApp>| {
+            let color = crate::theme::Tokens::current().playback;
+            h.output().shapes.iter().any(|draw| matches!(&draw.shape, Shape::LineSegment { stroke, .. } if stroke.color == color))
+        };
+        let mut movements = Vec::new();
+        for mode in ["No scrolling", "After playback", "Page scrolling"] {
+            let mut s = Session::default();
+            let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Piano"));
+            let id = s.new_clip_id();
+            let sequence = soundcraft_midi::Sequence { notes: vec![glyph_note(0, 480, 64)], ..Default::default() };
+            s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "Passage", 0, 1_152_000, sequence));
+            s.edit.selected_clips.push(id);
+            let mut app = crate::SoundApp::new(Engine::new(s), None, crate::Services::default());
+            app.run("options.scrolling", json!({"mode": "continuous"})).unwrap();
+            let edit_scroll = app.engine.session().edit.zoom.scroll;
+            app.ui.show_score = true;
+            let mut h = Harness::builder()
+                .with_context_setup(setup_score_test)
+                .with_size(vec2(1280.0, 840.0))
+                .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
+            h.run_steps(3);
+            h.get_by_label("Score playback scrolling").click();
+            h.run_steps(2);
+            h.get_by_label(mode).click();
+            h.run_steps(2);
+
+            let left = staff_left(&h);
+            h.state_mut().engine.transport.playing = true;
+            h.run_steps(2);
+            assert!(cursor_is_visible(&h));
+            h.state_mut().engine.transport.position = 480_000;
+            h.run_steps(2);
+            let during = left - staff_left(&h);
+            assert_eq!(cursor_is_visible(&h), mode == "Page scrolling");
+
+            h.state_mut().engine.transport.playing = false;
+            // Model the insertion moving to the stopped playhead when that Edit option is enabled.
+            h.state_mut().run("edit.select", json!({"tracks": [track.0], "start": 480000})).unwrap();
+            h.run_steps(2);
+            let after = left - staff_left(&h);
+            assert_eq!(h.state().engine.session().edit.scrolling, "continuous");
+            assert_eq!(h.state().engine.session().edit.zoom.scroll, edit_scroll);
+            movements.push((during, after));
+        }
+        let [(no_during, no_after), (stop_during, stop_after), (page_during, page_after)] = movements[..] else { unreachable!() };
+        assert!([no_during, no_after, stop_during].iter().all(|offset| offset.abs() < 0.5));
+        assert!((stop_after - 19200.0 * super::PX_PER_TICK).abs() < 0.5);
+        assert!(page_during > 0.0 && page_during < stop_after);
+        assert!((page_after - page_during).abs() < 0.5);
     }
 
     #[test]

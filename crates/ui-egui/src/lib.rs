@@ -236,6 +236,8 @@ pub struct UiState {
     pub score_always_on_top: bool,
     /// Update the Score passage and scroll position as the Edit selection changes.
     pub score_follow_edit: bool,
+    /// How the Score Editor scrolls during and immediately after playback.
+    pub score_playback_scroll: score_editor::ScorePlaybackScroll,
     pub show_search: bool,
     /// Window › Video, Window › Video Universe, timecode burn-in in the Video window.
     pub show_video: bool,
@@ -354,6 +356,7 @@ impl Default for UiState {
             show_score: false,
             score_always_on_top: false,
             score_follow_edit: true,
+            score_playback_scroll: score_editor::ScorePlaybackScroll::default(),
             show_search: false,
             show_video: false,
             show_video_universe: false,
