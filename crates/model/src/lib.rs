@@ -9,6 +9,14 @@ pub use craft_scraft_format::*;
 /// Session edit flag for globally bypassing automation playback and pass writing.
 pub const AUTOMATION_SUSPENDED: &str = "automation.suspended";
 
+/// Session setting and supported center gains for stereo panners.
+pub const STEREO_PAN_DEPTH: &str = "mix.stereo_pan_depth_db";
+pub const STEREO_PAN_DEPTHS: [f64; 4] = [0.0, -3.0, -4.5, -6.0];
+
+pub fn stereo_pan_depth(edit: &EditState) -> Option<f64> {
+    edit.values.get(STEREO_PAN_DEPTH).copied().filter(|depth| STEREO_PAN_DEPTHS.contains(depth))
+}
+
 mod bar_numbering;
 mod beat_anchors;
 mod conductor;

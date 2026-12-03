@@ -74,7 +74,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Session",
             ["Setup"],
             Some("Cmd+2"),
-            "{frame_rate?: '29.97 Drop'…, bit_depth?: 16|24|32f, recording_format?: wav|aiff, split_mono?: bool, timecode_start?: position, name?}",
+            "{frame_rate?: '29.97 Drop'…, bit_depth?: 16|24|32f, recording_format?: wav|aiff, split_mono?: bool, stereo_pan_depth_db?: 0|-3|-4.5|-6, timecode_start?: position, name?}",
             always,
             session_setup
         ),
@@ -86,12 +86,16 @@ pub fn specs() -> Vec<CommandSpec> {
             let split = soundcraft_model::recording::split_mono(s);
             let mut linked = crate::io::split_source::saved_flags(s);
             linked.extend(crate::io::native_source::saved_flags(s));
+            let pan_depth = soundcraft_model::stereo_pan_depth(&s.edit);
             s.edit = EditState::default();
             s.edit.selection = keep.0;
             s.edit.selected_tracks = keep.1;
             recording_format.store(s);
             soundcraft_model::recording::set_split_mono(s, split);
             s.edit.flags.extend(linked);
+            if let Some(depth) = pan_depth {
+                s.edit.values.insert(soundcraft_model::STEREO_PAN_DEPTH.into(), depth);
+            }
             Ok(json!({}))
         }),
     ]
@@ -125,7 +129,19 @@ fn session_setup(e: &mut Engine, p: &Value) -> Result<Value> {
         .get("recording_format")
         .map(|format| format.as_str().and_then(RecordingFormat::parse).ok_or_else(|| bad("setup.session", "`recording_format` must be WAV or AIFF")))
         .transpose()?;
+    let pan_depth = p
+        .get("stereo_pan_depth_db")
+        .map(|value| {
+            value
+                .as_f64()
+                .filter(|depth| soundcraft_model::STEREO_PAN_DEPTHS.contains(depth))
+                .ok_or_else(|| bad("setup.session", "stereo_pan_depth_db must be 0, -3, -4.5 or -6"))
+        })
+        .transpose()?;
     let s = e.session_mut();
+    if let Some(depth) = pan_depth {
+        s.edit.values.insert(soundcraft_model::STEREO_PAN_DEPTH.into(), depth);
+    }
     if let Some(f) = fr {
         s.frame_rate = f;
     }
@@ -145,6 +161,6 @@ fn session_setup(e: &mut Engine, p: &Value) -> Result<Value> {
         s.name = n.to_string();
     }
     Ok(
-        json!({"frame_rate": s.frame_rate.label(), "bit_depth": s.bit_depth, "sample_rate": s.sample_rate.hz(), "recording_format": RecordingFormat::of(s).label(), "split_mono": soundcraft_model::recording::split_mono(s)}),
+        json!({"frame_rate": s.frame_rate.label(), "bit_depth": s.bit_depth, "sample_rate": s.sample_rate.hz(), "recording_format": RecordingFormat::of(s).label(), "split_mono": soundcraft_model::recording::split_mono(s), "stereo_pan_depth_db": soundcraft_model::stereo_pan_depth(&s.edit).unwrap_or(-3.0)}),
     )
 }

@@ -273,6 +273,7 @@ pub enum Dialog {
         bit_depth: String,
         recording_format: RecordingFormat,
         split_mono: bool,
+        pan_depth_db: Option<f64>,
     },
     // Clip › Loop…: `length` is typed in `format`, measured from `start` (the first selected clip's).
     // `filled` is the text the field opened with and the exact length it stands for.
@@ -792,6 +793,7 @@ impl Dialogs {
                 bit_depth: session_depth_arg(e.session().bit_depth).into(),
                 recording_format: RecordingFormat::of(e.session()),
                 split_mono: soundcraft_model::recording::split_mono(e.session()),
+                pan_depth_db: soundcraft_model::stereo_pan_depth(&e.session().edit),
             },
             "file.score_setup" => {
                 let s = soundcraft_engine::score::ScoreSetup::from_session(e.session());
@@ -1437,7 +1439,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::Number { cmd, key, value, suffix, .. } => {
                     ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(value).speed(0.1)).accessible_name(crate::localized_format!("Value in {suffix}", suffix = suffix));
+                        ui.add(egui::DragValue::new(value).speed(0.1))
+                            .accessible_name(crate::localized_format!("Value in {suffix}", suffix = suffix));
                         ui.label(suffix.as_str());
                     });
                     if buttons(ui, "OK", enter) {
@@ -1552,8 +1555,11 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     let can_copy = sends.iter().any(|send| *send) && properties.iter().any(|property| *property);
                     if buttons_enabled(ui, "Copy", enter, can_copy) {
                         let sends: Vec<_> = sends.iter().enumerate().filter_map(|(slot, selected)| selected.then_some(slot)).collect();
-                        let parameters: Vec<_> = ["volume", "pan", "mute"].into_iter().zip(properties.iter())
-                            .filter_map(|(name, selected)| selected.then_some(name)).collect();
+                        let parameters: Vec<_> = ["volume", "pan", "mute"]
+                            .into_iter()
+                            .zip(properties.iter())
+                            .filter_map(|(name, selected)| selected.then_some(name))
+                            .collect();
                         let command = if *envelopes { "automation.copy_to_send" } else { "mix.copy_current_to_sends" };
                         action = Some((command.into(), json!({"tracks": tracks, "sends": sends, "parameters": parameters})));
                     }
@@ -1607,7 +1613,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some((cmd.into(), params));
                     }
                 }
-                Dialog::Session { frame_rate, bit_depth, recording_format, split_mono } => {
+                Dialog::Session { frame_rate, bit_depth, recording_format, split_mono, pan_depth_db } => {
                     ui.horizontal(|ui| {
                         ui.label(crate::localization::text("Total mix delay"));
                         let delay = app.meter_snapshot.output_delay_samples;
@@ -1617,22 +1623,42 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         );
                         ui.label(value);
                     });
-                    egui::ComboBox::from_label(crate::localization::text("Timecode Rate")).selected_text(crate::localization::text(frame_rate.as_str())).show_ui(ui, |ui| {
-                        for r in soundcraft_time::FrameRate::ALL {
-                            ui.selectable_value(frame_rate, r.label().to_string(), crate::localization::text(r.label()));
-                        }
-                    });
-                    egui::ComboBox::from_label(crate::localization::text("Bit Depth")).selected_text(crate::localization::text(bit_depth.as_str())).show_ui(ui, |ui| {
-                        for b in ["16", "24", "32f"] {
-                            ui.selectable_value(bit_depth, b.to_string(), crate::localization::text(b));
-                        }
-                    });
+                    egui::ComboBox::from_label(crate::localization::text("Timecode Rate"))
+                        .selected_text(crate::localization::text(frame_rate.as_str()))
+                        .show_ui(ui, |ui| {
+                            for r in soundcraft_time::FrameRate::ALL {
+                                ui.selectable_value(frame_rate, r.label().to_string(), crate::localization::text(r.label()));
+                            }
+                        });
+                    egui::ComboBox::from_label(crate::localization::text("Bit Depth"))
+                        .selected_text(crate::localization::text(bit_depth.as_str()))
+                        .show_ui(ui, |ui| {
+                            for b in ["16", "24", "32f"] {
+                                ui.selectable_value(bit_depth, b.to_string(), crate::localization::text(b));
+                            }
+                        });
+                    let shown_depth = pan_depth_db.unwrap_or(-3.0);
+                    egui::ComboBox::from_label(crate::localization::text("Stereo pan depth"))
+                        .selected_text(crate::localized_format!("{} dB", shown_depth))
+                        .show_ui(ui, |ui| {
+                            for depth in soundcraft_model::STEREO_PAN_DEPTHS {
+                                if ui.selectable_label(depth == shown_depth, crate::localized_format!("{} dB", depth)).clicked() {
+                                    *pan_depth_db = Some(depth);
+                                }
+                            }
+                        });
                     if !cfg!(target_arch = "wasm32") {
                         recording_format_choice(ui, recording_format, false);
                         crate::widgets::checkbox(ui, split_mono, crate::localization::text("Record multichannel takes as separate mono files"));
                     }
                     if buttons(ui, "OK", enter) {
-                        action = Some(("setup.session".into(), json!({"frame_rate": frame_rate, "bit_depth": bit_depth, "recording_format": recording_format.label(), "split_mono": split_mono})));
+                        let mut params = json!({
+                            "frame_rate": frame_rate, "bit_depth": bit_depth, "recording_format": recording_format.label(), "split_mono": split_mono,
+                        });
+                        if let Some(depth) = pan_depth_db {
+                            params["stereo_pan_depth_db"] = json!(depth);
+                        }
+                        action = Some(("setup.session".into(), params));
                     }
                 }
                 Dialog::Loop { by, count, length, format, start, filled } => {
@@ -2266,6 +2292,28 @@ fn loop_length(s: &Session, text: &str, format: soundcraft_time::TimeFormat, sta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_setup_can_change_the_stereo_pan_depth() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut app = SoundApp::new(Engine::default(), None, crate::Services::default());
+        assert!(app.dialogs.open_for_command(&app.engine, "setup.session"));
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1000.0, 700.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Stereo pan depth").click();
+        h.run_steps(2);
+        h.get_by_label("-6 dB").click();
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+        assert_eq!(soundcraft_model::stereo_pan_depth(&h.state().engine.session().edit), Some(-6.0));
+    }
 
     #[test]
     fn session_setup_displays_the_latest_reported_total_mix_delay() {

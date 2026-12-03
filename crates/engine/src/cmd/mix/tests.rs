@@ -312,6 +312,46 @@ fn copy_to_send_rejects_an_invalid_send_slot() {
 }
 
 #[test]
+fn session_pan_depth_changes_center_gain_and_preserves_hard_panned_level() {
+    use soundcraft_model::Route;
+    let (mut e, track) = tone_session(&[]);
+    let bus = e.session_mut().add_bus("Stereo Cue", ChannelFormat::Stereo);
+    let mut send = SendSlot::new(Route::Bus(bus));
+    send.level_db = 0.0;
+    e.session_mut().track_mut(track).unwrap().mixer.sends[0] = Some(send);
+    let range = Range::new(0, 1024);
+    let main = |e: &Engine| soundcraft_mix::render_range(e.session(), range, 128);
+    let cue = |e: &Engine| soundcraft_mix::render_bus(e.session(), bus, range, 128);
+
+    assert_eq!(e.execute("setup.session", &json!({})).unwrap()["stereo_pan_depth_db"], -3.0);
+    let center_main = main(&e);
+    let center_cue = cue(&e);
+    let before = e.session_arc();
+    assert!(e.execute("setup.session", &json!({"stereo_pan_depth_db": -5.0, "name": "Rejected"})).is_err());
+    assert!(std::sync::Arc::ptr_eq(&before, &e.session_arc()));
+    e.execute("setup.session", &json!({"stereo_pan_depth_db": -6.0})).unwrap();
+    for (reference, rendered) in [(center_main, main(&e)), (center_cue, cue(&e))] {
+        for (before, after) in reference.iter().zip(&rendered) {
+            assert!((rms_db(before, after) + 3.0).abs() < 0.01);
+        }
+    }
+
+    e.execute("mix.pan", &json!({"track": track, "pan": -1.0})).unwrap();
+    e.execute("mix.send_level", &json!({"track": track, "slot": "a", "pan": -1.0})).unwrap();
+    let left_main = main(&e);
+    let left_cue = cue(&e);
+    e.execute("setup.session", &json!({"stereo_pan_depth_db": -3.0})).unwrap();
+    assert_eq!(main(&e), left_main);
+    assert_eq!(cue(&e), left_cue);
+    assert!(e.undo());
+
+    let reopened: Session = serde_json::from_value(serde_json::to_value(e.session()).unwrap()).unwrap();
+    assert_eq!(soundcraft_model::stereo_pan_depth(&reopened.edit), Some(-6.0));
+    e.execute("setup.reset_edit_state", &json!({})).unwrap();
+    assert_eq!(soundcraft_model::stereo_pan_depth(&e.session().edit), Some(-6.0));
+}
+
+#[test]
 fn a_send_can_target_an_existing_aux_without_changing_other_inputs() {
     use soundcraft_model::Route;
     let (mut e, source) = tone_session(&[]);

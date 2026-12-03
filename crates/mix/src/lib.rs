@@ -492,9 +492,16 @@ impl MixEngine {
         // Delay compensation: align every strip to the slowest. Direct-to-main outputs also wait
         // for the slowest aux return. Aux latency has to be read before those outputs are routed,
         // or the first block (and a one-block bounce probe) still sees zero.
-        self.compensate_delay(s, &mut work, blk);
+        let law = match soundcraft_model::stereo_pan_depth(&s.edit) {
+            Some(0.0) => PanLaw::Zero,
+            Some(-3.0) => PanLaw::Minus3,
+            Some(-4.5) => PanLaw::Minus4_5,
+            Some(-6.0) => PanLaw::Minus6,
+            _ => self.pan_law,
+        };
+        self.compensate_delay(s, &mut work, blk, law);
         self.work = work;
-        self.render_auxes(s, &order, blk, midi_target);
+        self.render_auxes(s, &order, blk, midi_target, law);
         self.order = order;
         self.render_masters(s, blk);
         // Projects with the standalone metronome retain their post-master click.
@@ -558,7 +565,7 @@ impl MixEngine {
     }
 
     /// Delay compensation for the independent strips (`work`), then route them back into the engine.
-    fn compensate_delay(&mut self, s: &Session, work: &mut Vec<(usize, Strip)>, blk: Block) {
+    fn compensate_delay(&mut self, s: &Session, work: &mut Vec<(usize, Strip)>, blk: Block, law: PanLaw) {
         let frames = blk.frames;
         let pdc = s.edit.delay_compensation;
         if pdc {
@@ -617,7 +624,7 @@ impl MixEngine {
         }
         for (i, st) in work.iter_mut() {
             if let Some(t) = s.tracks.get(*i) {
-                self.route_strip(t, st, blk);
+                self.route_strip(t, st, blk, law);
             }
         }
         for (i, st) in work.drain(..) {
@@ -628,7 +635,7 @@ impl MixEngine {
     }
 
     /// Phase 2: auxes in dependency order (they read busses).
-    fn render_auxes(&mut self, s: &Session, order: &[usize], blk: Block, midi_target: Option<TrackId>) {
+    fn render_auxes(&mut self, s: &Session, order: &[usize], blk: Block, midi_target: Option<TrackId>, law: PanLaw) {
         let frames = blk.frames;
         let pdc = s.edit.delay_compensation;
         let lmax_a = self.aux_latency;
@@ -644,7 +651,7 @@ impl MixEngine {
             st.align.process(&mut st.buf, frames);
             st.send_post_age = st.send_post_age.delayed(st.align.len);
             st.out_extra.set(0, ch);
-            self.route_strip(t, &mut st, blk);
+            self.route_strip(t, &mut st, blk, law);
             self.strips.insert(t.id, st);
         }
     }
@@ -734,13 +741,12 @@ impl MixEngine {
     }
 
     /// Send, meter and pan a processed strip into the busses / main mix.
-    fn route_strip(&mut self, t: &Track, strip: &mut Strip, blk: Block) {
+    fn route_strip(&mut self, t: &Track, strip: &mut Strip, blk: Block, law: PanLaw) {
         let Block { pos, frames, automation_suspended, .. } = blk;
         let m = self.meters.entry(t.id).or_default();
         m.measure(&strip.buf, frames, strip.gr);
         m.plugin_failures = strip.failures;
         let src_fmt = strip_format(t, strip.buf.len());
-        let law = self.pan_law;
         for (i, snd) in t.mixer.sends.iter().enumerate() {
             let Some(snd) = snd else { continue };
             if strip.muted {
