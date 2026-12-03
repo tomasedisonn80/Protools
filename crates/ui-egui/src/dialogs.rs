@@ -185,6 +185,10 @@ pub enum Dialog {
         recall: PresetRecall,
     },
     ImportPresets(import_presets::ImportPresets),
+    PresetReceiver {
+        source: TrackId,
+        path: String,
+    },
     Spot(crate::spot::Spot),
     Fades {
         shape: String,
@@ -299,6 +303,7 @@ impl Dialogs {
             Dialog::TrackPreset { include_members: Some(_), .. } => "folder_preset",
             Dialog::TrackPreset { .. } => "track_preset",
             Dialog::ImportPresets(_) => "import_presets",
+            Dialog::PresetReceiver { .. } => "preset_receiver",
             Dialog::Number { .. } => "number",
             Dialog::TempoChange { .. } => "tempo_change",
             Dialog::TempoStretch { .. } => "tempo_stretch",
@@ -340,6 +345,10 @@ impl Dialogs {
 
     pub(crate) fn open_duplicate_tracks(&mut self, tracks: Vec<TrackId>) {
         self.set(Dialog::DuplicateTracks(duplicate_tracks::DuplicateTracks::new(tracks)));
+    }
+
+    pub(crate) fn open_preset_receiver(&mut self, source: TrackId) {
+        self.set(Dialog::PresetReceiver { source, path: format!("{}/", default_dir()) });
     }
 
     pub fn open_rename_clip(&mut self, id: ClipId, name: &str) {
@@ -860,6 +869,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::TrackPreset { include_members: Some(_), .. } => "Save Folder Preset",
         Dialog::TrackPreset { .. } => "Save Track Preset",
         Dialog::ImportPresets(_) => "Import Track Presets",
+        Dialog::PresetReceiver { .. } => "Create Aux from Preset",
         Dialog::TempoChange { .. } => "Tempo Change (BPM)",
         Dialog::TempoStretch { .. } => "Stretch Selected Tempos",
         Dialog::MeterChange { .. } => "Change Meter",
@@ -1092,6 +1102,12 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::ImportPresets(presets) => {
                     action = presets.show(app, ui, enter).map(|params| ("track.import_presets".into(), params));
+                }
+                Dialog::PresetReceiver { source, path } => {
+                    action = path_prompt_form(app, ui, "track.preset_receiver", path, "path", enter).map(|(cmd, mut params)| {
+                        params["track"] = json!(source);
+                        (cmd, params)
+                    });
                 }
                 Dialog::Number { cmd, key, value, suffix, .. } => {
                     ui.horizontal(|ui| {

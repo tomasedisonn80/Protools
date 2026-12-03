@@ -146,6 +146,13 @@ fn route_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, input: bool) {
         let _ = app.run(cmd, json!({"track": id.0, key: format!("Bus {n}")}));
         ui.close();
     }
+    if !input
+        && app.engine.session().track(id).is_some_and(|track| track.kind.is_audio_path() && track.kind != soundcraft_model::TrackKind::Master)
+        && ui.button(crate::localization::text("Create Aux from Preset…")).clicked()
+    {
+        app.dialogs.open_preset_receiver(id);
+        ui.close();
+    }
 }
 
 #[cfg(test)]

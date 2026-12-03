@@ -132,7 +132,7 @@ fn path_key(id: &str) -> Option<&'static str> {
 pub(super) fn path_dialog(id: &str, home: &str, name: &str) -> Option<Dialog> {
     let spec = soundcraft_engine::command_specs().iter().find(|c| c.id == id)?;
     let key = path_key(id)?;
-    let importing = id.contains("import") || id.contains("open") || id == "track.load_preset";
+    let importing = id.contains("import") || id.contains("open") || matches!(id, "track.load_preset" | "track.preset_receiver");
     let ext = match id {
         "file.export_midi" => ".mid",
         "file.export_sibelius" => ".musicxml",

@@ -10,6 +10,7 @@ use soundcraft_model::{AutoParam, AutomationLane, ChannelFormat, Clip, ClipConte
 use soundcraft_time::Samples;
 
 mod folder_preset;
+mod preset_receiver;
 mod recall;
 pub use recall::PresetRecall;
 
@@ -80,6 +81,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{paths: [preset paths]} — imports files in order as new tracks in a single undoable operation",
             always,
             import_presets
+        ),
+        cmd!(
+            "track.preset_receiver",
+            "Create Aux from Preset...",
+            [],
+            None,
+            "{path, track?} — inserts an Aux preset between a source track and its current output",
+            has_selection,
+            preset_receiver::create
         ),
         cmd!(
             "track.bypass_inserts_ae",
@@ -316,7 +326,7 @@ fn save_preset(e: &mut Engine, p: &Value) -> Result<Value> {
 /// Load persistent mixer settings while retaining destination routing and live input flags.
 fn load_preset(e: &mut Engine, p: &Value) -> Result<Value> {
     let path = str_param(p, "path").ok_or_else(|| bad("track.load_preset", "`path` required"))?;
-    let tracks = recall_preset(e, p, path, None)?;
+    let tracks = recall_preset(e, "track.load_preset", p, path, None)?;
     Ok(json!({"tracks": tracks}))
 }
 
@@ -332,15 +342,14 @@ fn import_presets(e: &mut Engine, p: &Value) -> Result<Value> {
     let position = s.tracks.iter().position(|track| track.kind == TrackKind::Master).unwrap_or(s.tracks.len());
     let mut imported = Vec::new();
     for path in paths {
-        let tracks = recall_preset(e, p, path, Some(position + imported.len()))?;
+        let tracks = recall_preset(e, CMD, p, path, Some(position + imported.len()))?;
         imported.extend(tracks);
     }
     e.session_mut().edit.selected_tracks = imported.clone();
     Ok(json!({"tracks": imported}))
 }
 
-fn recall_preset(e: &mut Engine, p: &Value, path: &str, position: Option<usize>) -> Result<Vec<TrackId>> {
-    let id = if position.is_some() { "track.import_presets" } else { "track.load_preset" };
+fn recall_preset(e: &mut Engine, id: &str, p: &Value, path: &str, position: Option<usize>) -> Result<Vec<TrackId>> {
     let text = crate::io::read_text(path)?;
     let v: Value = serde_json::from_str(&text).map_err(|err| EngineError::Io(format!("{path}: {err}")))?;
     if v.get("format").and_then(Value::as_str) != Some(PRESET_FORMAT) {
@@ -354,7 +363,7 @@ fn recall_preset(e: &mut Engine, p: &Value, path: &str, position: Option<usize>)
         Some(version) => return Err(EngineError::Io(format!("{path}: unsupported track preset version {version}"))),
     }
     let choices = choices.unwrap_or(PresetRecall::LEGACY);
-    let tracks = if let Some(position) = position { vec![new_preset_track(e, &v, position)?] } else { tracks_required(e, id, p)? };
+    let tracks = if let Some(position) = position { vec![new_preset_track(e, id, &v, position)?] } else { tracks_required(e, id, p)? };
     if choices == PresetRecall::default() {
         return Ok(tracks);
     }
@@ -390,10 +399,9 @@ fn recall_preset(e: &mut Engine, p: &Value, path: &str, position: Option<usize>)
     Ok(tracks)
 }
 
-fn new_preset_track(e: &mut Engine, preset: &Value, position: usize) -> Result<TrackId> {
-    const CMD: &str = "track.import_presets";
-    let kind = str_param(preset, "kind").and_then(TrackKind::from_id).ok_or_else(|| bad(CMD, "the preset has no valid track kind"))?;
-    let format = str_param(preset, "width").and_then(ChannelFormat::from_id).ok_or_else(|| bad(CMD, "the preset has no valid track width"))?;
+fn new_preset_track(e: &mut Engine, id: &str, preset: &Value, position: usize) -> Result<TrackId> {
+    let kind = str_param(preset, "kind").and_then(TrackKind::from_id).ok_or_else(|| bad(id, "the preset has no valid track kind"))?;
+    let format = str_param(preset, "width").and_then(ChannelFormat::from_id).ok_or_else(|| bad(id, "the preset has no valid track width"))?;
     let s = e.session_mut();
     let name = s.unique_track_name(str_param(preset, "name").unwrap_or(kind.default_name()));
     let color = preset.get("color").cloned().and_then(|color| serde_json::from_value(color).ok()).unwrap_or_else(|| s.next_track_color());
