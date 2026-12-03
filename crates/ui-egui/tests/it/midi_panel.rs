@@ -1087,3 +1087,48 @@ fn scale_degree_transpose_uses_the_key_at_each_selected_notes_attack() {
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(read(&mut h), original);
 }
+
+#[test]
+fn groove_quantize_reuses_the_selected_performances_timing_on_selected_notes() {
+    use soundcraft_model::ClipId;
+
+    let (mut h, source) = roll_harness(&[]);
+    let target;
+    {
+        let app = h.state_mut();
+        target = app.run("midi.new_clip", json!({"track": "Test MIDI", "start": 96_000, "end": 144_000})).unwrap()["clip"].clone();
+        for (clip, hits) in [(&source, [(60, 12), (64, 217), (67, 503)]), (&target, [(60, 5), (64, 238), (67, 455)])] {
+            for (pitch, start) in hits {
+                app.run("midi.note_add", json!({"clip": clip, "pitch": pitch, "start_ticks": start, "length_ticks": 90})).unwrap();
+            }
+        }
+        app.ui.show_midi_ops = true;
+    }
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::ComboBox, "Operation").click();
+    h.run_steps(3);
+    h.get_by_label("groove quantize").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "New groove name").click();
+    h.step();
+    h.event(Event::Text("Studio take".to_owned()));
+    h.run_steps(2);
+    h.get_by_label("Save Groove from Selected Clip").click();
+    h.run_steps(3);
+    assert_eq!(soundcraft_engine::cmd::groove_names(h.state().engine.session()), ["Studio take"]);
+
+    h.state_mut().run("edit.select", json!({"clips": [target]})).unwrap();
+    h.run_steps(4);
+    let id = ClipId(target.as_u64().unwrap());
+    h.state_mut().midi.selected = [0, 1].map(|index| midi_editor::NoteRef { clip: id, index }).to_vec();
+    let original = h.state_mut().run("midi.notes", json!({"clip": target})).unwrap();
+    h.run_steps(2);
+    h.get_by_label("Apply Groove").click();
+    h.run_steps(3);
+    let mut expected = original.clone();
+    expected["notes"][0]["start"] = json!(12);
+    expected["notes"][1]["start"] = json!(217);
+    assert_eq!(h.state_mut().run("midi.notes", json!({"clip": target})).unwrap(), expected);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state_mut().run("midi.notes", json!({"clip": target})).unwrap(), original);
+}

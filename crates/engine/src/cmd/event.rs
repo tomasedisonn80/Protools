@@ -1023,7 +1023,7 @@ fn midi_op(e: &mut Engine, p: &Value, f: impl Fn(&mut [soundcraft_midi::Note])) 
     Ok(json!({"notes": n}))
 }
 
-fn grid_ticks(p: &Value) -> i64 {
+pub(super) fn grid_ticks(p: &Value) -> i64 {
     match p.get("grid") {
         Some(Value::Number(n)) => n.as_i64().unwrap_or(240).clamp(1, TICKS_PER_QUARTER * 16),
         Some(Value::String(s)) => match s.trim() {

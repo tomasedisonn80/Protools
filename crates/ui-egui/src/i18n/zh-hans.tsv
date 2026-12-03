@@ -271,6 +271,14 @@
 	MIDI Keyboard	MIDI 键盘
 	MIDI Live Mode	MIDI 实时模式
 	MIDI Operations	MIDI 操作
+	groove quantize	律动量化
+	New groove name	新律动名称
+	Save Groove from Selected Clip	从所选片段保存律动
+	Saved groove	已保存的律动
+	No saved grooves	没有已保存的律动
+	Saved groove {name}	已保存律动 {name}
+	Apply Groove	应用律动
+	Applied groove {name}	已应用律动 {name}
 	MIDI Operations Window	MIDI 操作窗口
 	MIDI Real-Time Properties	MIDI 实时属性
 	MIDI Studio...	MIDI 工作室...
