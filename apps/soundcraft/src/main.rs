@@ -154,7 +154,7 @@ fn save_prefs(env: &Env, ui: &UiState) {
     }
 }
 
-fn services() -> Services {
+fn services(log_dir: Option<std::path::PathBuf>) -> Services {
     Services {
         pick_open: Some(Box::new(|purpose: &str, _exts: &[&str]| {
             let d = rfd::FileDialog::new();
@@ -179,6 +179,7 @@ fn services() -> Services {
         pick_save: Some(Box::new(|purpose: &str, path: &std::path::Path| {
             let mut d = match purpose {
                 "file.bounce_mix" => rfd::FileDialog::new().add_filter("Audio", craft_audio::ENCODE_EXTENSIONS),
+                "ui.save_logs" => rfd::FileDialog::new().add_filter("ZIP archive", &["zip"]),
                 "track.save_preset" => rfd::FileDialog::new().add_filter("SoundCraft Track Preset", &["json"]),
                 _ => rfd::FileDialog::new().add_filter("SoundCraft Session", &["scraft"]),
             };
@@ -191,6 +192,7 @@ fn services() -> Services {
             d.save_file()
         })),
         pick_folder: Some(Box::new(|start: &std::path::Path| rfd::FileDialog::new().set_directory(start).pick_folder())),
+        save_logs: log_dir.map(|dir| -> soundcraft_ui_egui::SaveLogsFn { Box::new(move |destination| logging::save_archive(&dir, destination)) }),
         ..Services::default()
     }
 }
@@ -392,7 +394,8 @@ fn main() -> eframe::Result {
             soundcraft_ui_egui::framework::install(&cc.egui_ctx, forced_x11)?;
             let player =
                 if no_audio { None } else { Some(soundcraft_playback::Player::with_config(Arc::new(engine.session().clone()), &prefs.audio)) };
-            let mut app = SoundApp::new(engine, player, services());
+            let log_dir = env.config_dir.as_ref().map(|dir| dir.join(logging::LOG_DIR));
+            let mut app = SoundApp::new(engine, player, services(log_dir));
             // Nightly is updated by ArtCraft Launcher only, never from inside the app.
             app.set_startup_update_check(!launch_profile::current().is_nightly());
             app.set_system_fonts(env.system_fonts());

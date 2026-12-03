@@ -11,6 +11,8 @@ pub struct Services {
     pub pick_save: Option<Box<dyn Fn(&str, &Path) -> Option<PathBuf>>>,
     /// The folder to start in.
     pub pick_folder: Option<Box<dyn Fn(&Path) -> Option<PathBuf>>>,
+    /// Write a fresh archive of the desktop application's own diagnostic logs.
+    pub save_logs: Option<SaveLogsFn>,
     /// The app binary's last step as the app leaves, run once at the end of its `on_exit`. On
     /// macOS every quit ends the process inside AppKit's terminate, after eframe's `on_exit`, so
     /// code after `eframe::run_native` never runs there.
@@ -19,6 +21,9 @@ pub struct Services {
 
 /// Runs once when the app leaves ([`Services::at_exit`]).
 pub type AtExitFn = Box<dyn FnOnce()>;
+
+/// Save logs to the requested local file and return how many logs were included.
+pub type SaveLogsFn = Box<dyn Fn(&Path) -> Result<usize, String>>;
 
 impl Services {
     /// Run [`Services::at_exit`] at most once: a second exit, or a hook that already ran from the

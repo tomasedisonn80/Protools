@@ -230,6 +230,8 @@ impl Default for CheckpointPreferences {
 /// Values edited in the window before the user applies or cancels them.
 #[derive(Debug, Clone, Copy)]
 struct PreferencesDraft {
+    can_save_logs: bool,
+    save_logs_requested: bool,
     theme: ThemeMode,
     reduce_visual_effects: ReduceVisualEffects,
     undo_levels: usize,
@@ -284,6 +286,8 @@ impl PreferencesDraft {
     /// Starts a clean draft from the current live settings.
     fn from_live(app: &SoundApp) -> Self {
         Self {
+            can_save_logs: app.services.save_logs.is_some() && app.services.pick_save.is_some(),
+            save_logs_requested: false,
             theme: app.ui.theme,
             reduce_visual_effects: app.ui.reduce_visual_effects,
             undo_levels: app.ui.undo_levels,
@@ -494,6 +498,7 @@ enum Control {
     AllowLatchPrimeInStop,
     EnableAutomationInRecord,
     ConsoleMonitorIndicators,
+    SaveLogs,
     MuteArmedWhileStopped,
     ThinAutomationAfterPass,
     AutomationThinTolerance,
@@ -535,6 +540,7 @@ impl Control {
             Self::AllowLatchPrimeInStop => "Allow Latch Prime in Stop",
             Self::EnableAutomationInRecord => "Enable Automation in Record",
             Self::ConsoleMonitorIndicators => "Console-Style Input Monitoring Indicators",
+            Self::SaveLogs => "Save Logs",
             Self::MuteArmedWhileStopped => "Mute Record-Armed Tracks While Stopped",
             Self::ThinAutomationAfterPass => "Thin Automation After Pass",
             Self::AutomationThinTolerance => "Thinning Tolerance",
@@ -708,10 +714,7 @@ const OPERATION: &[Section] = &[
         title: "Data Collection and Personalization",
         controls: &[Control::Check("Anonymous Usage Data"), Control::Check("Personalize the Experience")],
     },
-    Section {
-        title: "Logging",
-        controls: &[Control::Button("Save Logs"), Control::Button("Reset Logging"), Control::Check("Advanced Video Logging")],
-    },
+    Section { title: "Logging", controls: &[Control::SaveLogs, Control::Button("Reset Logging"), Control::Check("Advanced Video Logging")] },
 ];
 
 const EDITING: &[Section] = &[
@@ -1148,6 +1151,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         }
     }
     draft.remember_user_edits(draft_before_ui);
+    if std::mem::take(&mut draft.save_logs_requested) {
+        let _ = app.run("ui.save_logs", json!({}));
+    }
     app.preferences.popup_open = ctx.any_popup_open();
 
     if crate::framework::escape_pressed(ctx) && !popup_was_open {
@@ -1411,6 +1417,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::MuteArmedWhileStopped => {
             ui.checkbox(&mut draft.mute_armed_while_stopped, label(control.label()));
+        }
+        Control::SaveLogs => {
+            draft.save_logs_requested |= ui.add_enabled(draft.can_save_logs, egui::Button::new(label(control.label()))).clicked();
         }
         Control::ConsoleMonitorIndicators => {
             ui.checkbox(&mut draft.console_monitor_indicators, label(control.label()));

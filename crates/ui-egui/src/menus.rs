@@ -79,6 +79,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.new_tracks_dialog", "New Tracks…", "", None),
     ("ui.bounce_dialog", "Bounce Mix…", "", None),
     ("ui.set", "Set UI State", "", None),
+    ("ui.save_logs", "Save Logs", "", None),
     ("ui.recent.remove", "Remove Recent Session", "", None),
     ("ui.save_session_template", "Save Session Template in Category", "", None),
     ("ui.language", "Language", "", None),
@@ -1022,6 +1023,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
         "automation.mute_hold" => return Some(app.mute_hold_command(p)),
         "automation.write_back_to_punch" => return Some(app.write_back_to_punch()),
         "automation.write_to_end_on_stop" => return Some(app.write_to_end_command(p)),
+        "ui.save_logs" => return Some(save_logs(app, p)),
         "ui.set" => match serde_json::to_value(&app.ui) {
             Ok(mut cur) => {
                 if let (Some(obj), Some(patch)) = (cur.as_object_mut(), p.as_object()) {
@@ -1087,6 +1089,22 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
 pub fn parity() -> Value {
     let extra = ui_aliases();
     catalog::parity_with(&extra)
+}
+
+fn save_logs(app: &mut SoundApp, params: &Value) -> Result<Value, String> {
+    use std::path::{Path, PathBuf};
+    let service = app.services.save_logs.as_ref().ok_or_else(|| crate::localization::text("Saving logs is not available here.").to_owned())?;
+    let path = match params.get("path") {
+        Some(value) => PathBuf::from(value.as_str().filter(|path| !path.is_empty()).ok_or_else(|| crate::localization::text("Choose a file path."))?),
+        None => {
+            let pick = app.services.pick_save.as_ref().ok_or_else(|| crate::localization::text("Choose a file path.").to_owned())?;
+            let Some(path) = pick("ui.save_logs", Path::new("SoundCraft Logs.zip")) else { return Ok(json!({"saved": false})) };
+            path
+        }
+    };
+    let files = service(&path)?;
+    app.ui.status = crate::localized_format!("Saved diagnostic logs to {path}", path = path.display());
+    Ok(json!({"saved": true, "path": path, "files": files}))
 }
 
 #[cfg(test)]

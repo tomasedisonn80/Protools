@@ -6001,6 +6001,7 @@ dependencies = [
  "winit",
  "winresource",
  "winsafe",
+ "zip",
 ]
 
 [[package]]
