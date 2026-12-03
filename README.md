@@ -286,7 +286,7 @@ test captured two independent input channels to separate configured folders and 
 
 | Platform | Source commit | Artifact |
 | --- | --- | --- |
-| Windows x86 (32-bit) | `49a2e778` | [MSI installer and portable ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47195806480/artifacts/15772125907) |
+| Windows x86 (32-bit) | `75ea1f00` | [MSI installer and portable ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47202212898/artifacts/15774715406) |
 | Intel macOS | `49a2e778` | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47195806480/artifacts/15772438069) |
 | Apple Silicon | `49a2e778` | [App disk image and CLI ZIP, cross-built on Intel](https://github.com/tomasedisonn80/Protools/actions/runs/47195806449/artifacts/15771442027) |
 
