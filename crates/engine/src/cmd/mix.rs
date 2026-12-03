@@ -16,6 +16,24 @@ mod session_presets;
 /// Commands for mixer controls, with live input toggles kept outside document history.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        cmd!(
+            "options.analog_saturation",
+            "Activate Analog Saturation",
+            ["Options"],
+            None,
+            "{value?: bool} (omitted: toggle)",
+            always,
+            toggle_console
+        ),
+        cmd!(
+            "mix.console_coloration",
+            "Analog Saturation Settings",
+            [],
+            None,
+            "{enabled?: bool, drive?: 0..100, character?: soft|firm} (omitted: read current settings)",
+            always,
+            console_coloration
+        ),
         cmd!("mix.volume", "Set Volume", [], None, "{tracks?, db: -144..12 | delta_db}", has_selection, volume),
         cmd!(
             "mix.pan",
@@ -616,6 +634,43 @@ fn optional_slot(p: &Value, cmd: &str, max: usize) -> Result<Option<usize>> {
         None | Some(Value::Null) => Ok(None),
         Some(_) => slot_of(p, "slot", max).map(Some).ok_or_else(|| slot_error(cmd, max)),
     }
+}
+
+fn toggle_console(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::console::ConsoleColoration;
+
+    let mut settings = ConsoleColoration::of(&e.session().edit);
+    let enabled = match p.get("value") {
+        Some(value) => value.as_bool().ok_or_else(|| bad("options.analog_saturation", "`value` must be a boolean"))?,
+        None => !settings.enabled,
+    };
+    if settings.enabled != enabled {
+        settings.enabled = enabled;
+        settings.store(&mut e.session_mut().edit);
+    }
+    Ok(json!({"value": enabled}))
+}
+
+fn console_coloration(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::console::{ConsoleCharacter, ConsoleColoration};
+
+    let command = "mix.console_coloration";
+    let current = ConsoleColoration::of(&e.session().edit);
+    let mut settings = current;
+    if let Some(enabled) = p.get("enabled") {
+        settings.enabled = enabled.as_bool().ok_or_else(|| bad(command, "`enabled` must be a boolean"))?;
+    }
+    if let Some(drive) = p.get("drive") {
+        settings.drive =
+            drive.as_f64().filter(|drive| (0.0..=100.0).contains(drive)).ok_or_else(|| bad(command, "`drive` must be between 0 and 100"))? as f32;
+    }
+    if let Some(character) = p.get("character") {
+        settings.character = character.as_str().and_then(ConsoleCharacter::parse).ok_or_else(|| bad(command, "`character` must be soft or firm"))?;
+    }
+    if settings != current {
+        settings.store(&mut e.session_mut().edit);
+    }
+    Ok(json!({"enabled": settings.enabled, "drive": settings.drive, "character": settings.character.id()}))
 }
 
 fn insert(e: &mut Engine, p: &Value) -> Result<Value> {

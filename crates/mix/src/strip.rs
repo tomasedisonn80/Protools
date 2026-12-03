@@ -286,6 +286,7 @@ pub(crate) struct Block {
     pub(crate) any_solo: bool,
     pub(crate) automation_suspended: bool,
     pub(crate) click_track: Option<soundcraft_model::TrackId>,
+    pub(crate) console: soundcraft_model::console::ConsoleColoration,
 }
 
 fn zero_buf(buf: &mut [Vec<f32>], frames: usize) {
@@ -579,6 +580,9 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
         for c in strip.buf.iter_mut() {
             c.iter_mut().take(frames).for_each(|x| *x *= trim);
         }
+    }
+    if t.kind == TrackKind::Audio {
+        super::console::apply(blk.console, &mut strip.buf, frames);
     }
     run_inserts(t, strip, blk, &transport, input_age);
     let soloed_out = solo_muted(s, t, any_solo);

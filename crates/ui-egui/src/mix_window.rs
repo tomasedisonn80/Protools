@@ -94,6 +94,7 @@ fn mix_track_visible(track: &Track, filter: Option<soundcraft_model::BusId>) -> 
 
 /// Draw the mixer strips, scroll the requested track into view and handle direct track creation.
 pub(crate) fn content(app: &mut SoundApp, ui: &mut Ui) {
+    analog_saturation_controls(app, ui);
     if let Some(bus) = app.bus_users_filter {
         if let Some(name) = app.engine.session().bus(bus).map(|bus| bus.name.clone()) {
             ui.horizontal(|ui| {
@@ -131,6 +132,48 @@ pub(crate) fn content(app: &mut SoundApp, ui: &mut Ui) {
                 resp.context_menu(|ui| crate::edit_window::create_track_context_menu(app, ui));
             }
         });
+    });
+}
+
+fn analog_saturation_controls(app: &mut SoundApp, ui: &mut Ui) {
+    use soundcraft_model::console::{ConsoleCharacter, ConsoleColoration};
+
+    if !app.ui.mix_views.iter().any(|view| view == "analog_saturation") {
+        return;
+    }
+    let ConsoleColoration { mut enabled, mut drive, mut character } = ConsoleColoration::of(&app.engine.session().edit);
+    let character_label = |character| {
+        crate::localization::text(match character {
+            ConsoleCharacter::Soft => "Soft",
+            ConsoleCharacter::Firm => "Firm",
+        })
+    };
+    ui.horizontal(|ui| {
+        if ui.checkbox(&mut enabled, crate::localization::text("Analog Saturation")).changed() {
+            let _ = app.run("options.analog_saturation", json!({"value": enabled}));
+        }
+        let field = ui
+            .add(egui::DragValue::new(&mut drive).range(0.0..=100.0).speed(1.0).suffix("%"))
+            .accessible_name(crate::localization::text("Analog Saturation Drive"))
+            .on_hover_text(crate::localization::text("Shared drive for audio tracks"));
+        if field.changed() {
+            let _ = app.engine.execute_merged("mix.console_coloration", &json!({"drive": drive}), "console-drive");
+        }
+        if field.drag_stopped() || field.lost_focus() {
+            app.engine.end_merge();
+        }
+        let previous = character;
+        egui::ComboBox::new("console_character", crate::localization::text("Character")).selected_text(character_label(character)).show_ui(
+            ui,
+            |ui| {
+                for choice in [ConsoleCharacter::Soft, ConsoleCharacter::Firm] {
+                    ui.selectable_value(&mut character, choice, character_label(choice));
+                }
+            },
+        );
+        if character != previous {
+            let _ = app.run("mix.console_coloration", json!({"character": character.id()}));
+        }
     });
 }
 

@@ -87,10 +87,12 @@ pub fn specs() -> Vec<CommandSpec> {
             let mut linked = crate::io::split_source::saved_flags(s);
             linked.extend(crate::io::native_source::saved_flags(s));
             let pan_depth = soundcraft_model::stereo_pan_depth(&s.edit);
+            let console = soundcraft_model::console::ConsoleColoration::of(&s.edit);
             s.edit = EditState::default();
             s.edit.selection = keep.0;
             s.edit.selected_tracks = keep.1;
             recording_format.store(s);
+            console.store(&mut s.edit);
             soundcraft_model::recording::set_split_mono(s, split);
             s.edit.flags.extend(linked);
             if let Some(depth) = pan_depth {

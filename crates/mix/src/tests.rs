@@ -1051,6 +1051,74 @@ fn clip_effects_gain_and_trim_automation_apply() {
 }
 
 #[test]
+fn console_drive_is_neutral_at_zero_and_gives_two_audio_tracks_distinct_harmonics() {
+    use soundcraft_model::console::{ConsoleCharacter, ConsoleColoration};
+    use std::f64::consts::TAU;
+
+    let mut s = Session::default();
+    s.edit.click = false;
+    let frames = 4096;
+    let bins = [31, 47];
+    let tones = [0.8, 0.76];
+    for (i, (&bin, peak)) in bins.iter().zip(tones).enumerate() {
+        let source = SourceId(900 + i as u64);
+        let tone = (0..frames).map(|n| (TAU * bin as f64 * n as f64 / frames as f64).sin() as f32 * peak).collect();
+        s.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![tone] })));
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let clip = Clip::audio(s.new_clip_id(), "Generated test tone", source, 0, 0, frames as i64);
+        let track = s.track_mut(track).unwrap();
+        track.playlist_mut().unwrap().clips.push(clip);
+        track.mixer.pan = vec![if i == 0 { -1.0 } else { 1.0 }];
+    }
+
+    let render = |s: &Session| render_range(s, Range::new(0, frames as i64), 256);
+    let dry = render(&s);
+    ConsoleColoration { enabled: true, drive: 0.0, character: ConsoleCharacter::Firm }.store(&mut s.edit);
+    assert_eq!(render(&s), dry, "neutral drive preserves the complete mix on both channels");
+
+    ConsoleColoration { enabled: true, drive: 100.0, character: ConsoleCharacter::Soft }.store(&mut s.edit);
+    let soft = render(&s);
+    ConsoleColoration { enabled: true, drive: 100.0, character: ConsoleCharacter::Firm }.store(&mut s.edit);
+    let firm = render(&s);
+    let amplitude = |samples: &[f32], bin: usize| {
+        let (sin, cos) = samples.iter().enumerate().fold((0.0, 0.0), |(sin, cos), (n, &value)| {
+            let (y, x) = (TAU * bin as f64 * n as f64 / frames as f64).sin_cos();
+            (sin + f64::from(value) * y, cos + f64::from(value) * x)
+        });
+        sin.hypot(cos)
+    };
+    for (i, bin) in bins.into_iter().enumerate() {
+        let third_to_fundamental = |samples: &[f32]| amplitude(samples, 3 * bin) / amplitude(samples, bin);
+        assert!(third_to_fundamental(&dry[i]) < 1e-6);
+        let soft_ratio = third_to_fundamental(&soft[i]);
+        let firm_ratio = third_to_fundamental(&firm[i]);
+        assert!(soft_ratio > 0.05 && firm_ratio - soft_ratio > 0.02, "track {i}: soft {soft_ratio}, firm {firm_ratio}");
+    }
+
+    for character in [ConsoleCharacter::Soft, ConsoleCharacter::Firm] {
+        let mut reference = [vec![1.0, -1.0, 0.00001]];
+        super::console::apply(ConsoleColoration { enabled: true, drive: 100.0, character }, &mut reference, 3);
+        assert_eq!(&reference[0][..2], [0.5, -0.5], "{character:?}");
+        assert!((reference[0][2] - 0.00001).abs() < 2e-10, "small-signal unity for {character:?}");
+    }
+
+    // The audio callback's regular mix path and the offline bounce use the same processor.
+    std::thread::spawn(move || {
+        mark_audio_thread();
+        let mut realtime = MixEngine::new(48_000.0, 256);
+        let mut block = [vec![0.0; 256], vec![0.0; 256]];
+        for offset in (0..frames).step_by(256) {
+            realtime.render(&s, offset as i64, 256, &mut block);
+            for channel in 0..2 {
+                assert_eq!(block[channel], firm[channel][offset..offset + 256]);
+            }
+        }
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
 fn delay_compensation_aligns_latent_tracks() {
     let mut s = Session::default();
     let mut imp = vec![0.0f32; 48_000];

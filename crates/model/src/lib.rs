@@ -20,6 +20,7 @@ pub fn stereo_pan_depth(edit: &EditState) -> Option<f64> {
 mod bar_numbering;
 mod beat_anchors;
 mod conductor;
+pub mod console;
 /// Automation categories the operator can disarm independently during a live write pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutomationWriteType {

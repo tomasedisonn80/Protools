@@ -63,6 +63,7 @@ use std::sync::Arc;
 
 mod automation;
 mod clips;
+mod console;
 mod instances;
 mod live_midi;
 mod meter;
@@ -479,8 +480,14 @@ impl MixEngine {
     /// Inspect the prepared processors at a stopped position without consuming audio.
     pub fn reported_path_latency(&mut self, s: &Session, pos: Samples) -> usize {
         self.ensure_synced(s);
-        let blk =
-            Block { pos, frames: 0, any_solo: false, automation_suspended: s.edit.flag(soundcraft_model::AUTOMATION_SUSPENDED), click_track: None };
+        let blk = Block {
+            pos,
+            frames: 0,
+            any_solo: false,
+            automation_suspended: s.edit.flag(soundcraft_model::AUTOMATION_SUSPENDED),
+            click_track: None,
+            console: Default::default(),
+        };
         let (mut tracks, mut returns, mut masters) = (0, 0, 0_usize);
         let pdc = s.edit.delay_compensation;
         for track in s.tracks.iter().filter(|track| !track.inactive && track.kind != TrackKind::Vca) {
@@ -519,8 +526,14 @@ impl MixEngine {
         // Only playback enables the metronome. Offline renders never print it.
         let click_enabled = self.metronome && !self.monitor_only && s.edit.click && (!s.edit.flag("click.only_during_record") || self.recording);
         let click_track = click_enabled.then(|| soundcraft_model::metronome::routed_track(s)).flatten();
-        let blk =
-            Block { pos, frames, any_solo: any_solo(s), automation_suspended: s.edit.flag(soundcraft_model::AUTOMATION_SUSPENDED), click_track };
+        let blk = Block {
+            pos,
+            frames,
+            any_solo: any_solo(s),
+            automation_suspended: s.edit.flag(soundcraft_model::AUTOMATION_SUSPENDED),
+            click_track,
+            console: soundcraft_model::console::ConsoleColoration::of(&s.edit),
+        };
         let order = std::mem::take(&mut self.order);
         // Phase 1: independent strips (audio, instrument, MIDI), in parallel except on the audio thread.
         let mut work = std::mem::take(&mut self.work);

@@ -5,6 +5,25 @@ use soundcraft_time::Range;
 use std::sync::Arc;
 
 #[test]
+fn console_commands_store_sessions_settings_and_reject_invalid_updates_atomically() {
+    let mut e = Engine::default();
+    let command = "mix.console_coloration";
+    assert_eq!(e.execute(command, &json!({})).unwrap(), json!({"enabled": false, "drive": 0.0, "character": "soft"}));
+    let settings = json!({"enabled": true, "drive": 37.5, "character": "firm"});
+    assert_eq!(e.execute(command, &settings).unwrap(), settings);
+    assert!(e.execute(command, &json!({"enabled": false, "drive": 101})).is_err());
+    assert_eq!(e.execute(command, &json!({})).unwrap(), settings);
+
+    let serialized = e.session().to_json().unwrap();
+    let mut reopened = Engine::new(soundcraft_model::Session::from_json(&serialized).unwrap());
+    assert_eq!(reopened.execute(command, &json!({})).unwrap(), settings);
+    reopened.execute("setup.reset_edit_state", &json!({})).unwrap();
+    assert_eq!(reopened.execute(command, &json!({})).unwrap(), settings);
+    reopened.execute("options.analog_saturation", &json!({"value": false})).unwrap();
+    assert_eq!(reopened.execute(command, &json!({})).unwrap(), json!({"enabled": false, "drive": 37.5, "character": "firm"}));
+}
+
+#[test]
 fn disarm_can_release_only_the_stopped_tracks_input_monitor() {
     let (mut engine, track) = tone_session(&[]);
     let other = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Other"));
