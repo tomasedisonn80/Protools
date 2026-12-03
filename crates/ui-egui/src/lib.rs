@@ -569,6 +569,8 @@ pub struct SoundApp {
     plugin_param_drag: Option<PluginParamDrag>,
     /// Timeline spans written per track and lane, including returns to the old curve.
     written_automation: std::collections::BTreeMap<(u64, String), Vec<Range>>,
+    /// One-shot endpoint for extending live automation when the transport stops.
+    automation_write_end: Option<Samples>,
     /// Sends whose level was touched during this pass (Touch/Latch writing), as (track, slot).
     touched_sends: std::collections::HashSet<(TrackId, usize)>,
     /// Send pans touched this pass. A previous sample only exists during a continuous write.

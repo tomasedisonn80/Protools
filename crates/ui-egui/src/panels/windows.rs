@@ -150,6 +150,13 @@ fn automation(app: &mut SoundApp, ctx: &egui::Context) {
             }
         }
         ui.separator();
+        let mut write_to_end = app.automation_write_end.is_some();
+        if ui.checkbox(&mut write_to_end, crate::localization::text("Write to End on Stop")).changed() {
+            let _ = app.run("automation.write_to_end_on_stop", json!({"value": write_to_end}));
+        }
+        if let Some(end) = app.automation_write_end {
+            ui.label(crate::localized_format!("Write endpoint at sample {}", end));
+        }
         if ui.button(crate::localization::text("Write to Current")).clicked() {
             let _ = app.run("automation.write_to_current", json!({}));
         }

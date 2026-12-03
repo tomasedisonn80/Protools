@@ -94,8 +94,10 @@ impl SoundApp {
         if write_final_point {
             self.write_automation();
         } else {
+            self.automation_write_end = None;
             self.finish_automation_pass();
         }
+        self.automation_write_end = None;
         let stop_at = self.engine.transport.position;
         // Snapshot the session flags first: `session_mut` below needs a
         // mutable borrow, so no session borrow may span it.
@@ -821,6 +823,7 @@ impl SoundApp {
 
     fn finish_automation_pass(&mut self) {
         use soundcraft_model::AutomationMode as M;
+        self.extend_automation_to_stop_endpoint();
         self.thin_completed_pass();
         if let Some(mode) = self.ui.after_write.mode() {
             let tracks = self
@@ -836,6 +839,79 @@ impl SoundApp {
             }
         }
         self.clear_automation_pass();
+    }
+
+    pub(crate) fn write_to_end_command(&mut self, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let id = "automation.write_to_end_on_stop";
+        if let Some(value) = params.get("value") {
+            if value.as_bool().ok_or_else(|| "`value` must be a boolean.".to_string())? {
+                let selection = self.engine.session().edit.selection;
+                let end = soundcraft_engine::cmd::position_param(&self.engine, id, params, "end")
+                    .map_err(|error| error.to_string())?
+                    .or_else(|| (!selection.is_empty()).then_some(selection.end))
+                    .ok_or_else(|| "Choose a nonempty selection or an explicit write endpoint.".to_string())?;
+                if end <= self.position() {
+                    return Err("The write endpoint must be after the current position.".into());
+                }
+                self.automation_write_end = Some(end);
+            } else {
+                self.automation_write_end = None;
+            }
+        }
+        Ok(json!({"end": self.automation_write_end}))
+    }
+
+    fn extend_automation_to_stop_endpoint(&mut self) {
+        use soundcraft_model::{AutoParam, AutomationMode as M, AutomationWriteType as W, plugin_automation_protected_flag};
+        let at = self.engine.transport.position;
+        let Some(end) = self.automation_write_end.take().filter(|end| *end > at) else { return };
+        let session = self.engine.session();
+        let mut extensions = Vec::new();
+        for ((track, param), spans) in &self.written_automation {
+            // Only a control still writing at Stop has a terminal sample to extend.
+            if !spans.last().is_some_and(|span| span.end == at) {
+                continue;
+            }
+            let track = TrackId(*track);
+            let Some(target) = session.track(track) else { continue };
+            let Some(parameter) = AutoParam::parse(param) else { continue };
+            let kind = match parameter {
+                AutoParam::Volume => W::Volume,
+                AutoParam::Pan(_) => W::Pan,
+                AutoParam::Mute => W::Mute,
+                AutoParam::SendLevel(_) => W::SendLevel,
+                AutoParam::SendPan(_) => W::SendPan,
+                AutoParam::SendMute(_) => W::SendMute,
+                AutoParam::Plugin { slot, .. } => {
+                    if session.edit.flag(&plugin_automation_protected_flag(track, usize::from(slot))) {
+                        continue;
+                    }
+                    W::Plugin
+                }
+            };
+            if target.inactive
+                || !matches!(target.mixer.automation_mode, M::Write | M::Touch | M::Latch | M::TouchLatch)
+                || session.edit.flag(kind.disarmed_flag())
+            {
+                continue;
+            }
+            let Some(lane) = target.lane(&parameter) else { continue };
+            let last_written = if matches!(parameter, AutoParam::Mute | AutoParam::SendMute(_)) { at.saturating_sub(1) } else { at };
+            let value = lane.value_at(last_written, 0.0);
+            let after = end + 1;
+            let restore = (end < soundcraft_time::MAX_POSITION && lane.points.binary_search_by_key(&after, |point| point.at).is_err())
+                .then(|| lane.value_at(after, value));
+            extensions.push((track, param.clone(), value, restore));
+        }
+        for (track, param, value, restore) in extensions {
+            self.write_automation_point(track, param.clone(), at, None, value);
+            self.write_automation_point(track, param.clone(), end, Some(at), value);
+            if let Some(value) = restore {
+                // This anchor restores the original curve and is never part of the written span.
+                let point = json!({"track": track.0, "param": param, "at": end + 1, "value": value});
+                let _ = self.engine.execute_merged("automation.set_point", &point, AUTOMATION_PASS);
+            }
+        }
     }
 
     fn write_send_pan_automation(&mut self, pos: Samples, playing: bool) {
@@ -1018,6 +1094,7 @@ impl SoundApp {
                     self.gesture = None;
                     self.clear_latch_primes();
                     self.held_mutes.clear();
+                    self.automation_write_end = None;
                     self.clear_automation_pass();
                     self.edit_layout.follow_hold = false;
                     self.meters.clear();

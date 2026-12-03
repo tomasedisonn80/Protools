@@ -133,6 +133,7 @@ impl SoundApp {
             touch_volume: None,
             plugin_param_drag: None,
             written_automation: std::collections::BTreeMap::new(),
+            automation_write_end: None,
             last_write_at: i64::MIN,
             volume_write_at: None,
             send_write_at: None,

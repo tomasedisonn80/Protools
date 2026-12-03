@@ -2277,3 +2277,66 @@ fn automation_mute_overwrite_holds_the_start_state_across_old_transitions() {
         assert!(changed, "a scheduled transition was overwritten");
     }
 }
+
+#[test]
+fn automation_write_to_end_extends_only_the_terminal_lane_once_and_preserves_later_points() {
+    use soundcraft_model::{AutoParam, AutomationMode, ChannelFormat, Session, TrackKind};
+    use soundcraft_time::Range;
+    let endpoint = 10_000;
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Latch"));
+    s.edit.selection = Range::new(0, endpoint);
+    let t = s.track_mut(track).unwrap();
+    t.mixer.automation_mode = AutomationMode::Latch;
+    t.mixer.volume_db = -6.0;
+    t.lane_mut(&AutoParam::Pan(0)).set_point(6000, 0.25);
+    let pan = t.lane(&AutoParam::Pan(0)).unwrap().clone();
+    let volume = t.lane_mut(&AutoParam::Volume);
+    for (at, value) in [(0, -20.0), (8000, -12.0), (12_000, -18.0), (20_000, -24.0)] {
+        volume.set_point(at, value);
+    }
+    let old_volume = volume.clone();
+    let play_and_stop = |app: &mut SoundApp, from| {
+        app.run("transport.play", json!({"from": from})).unwrap();
+        app.handle_transport(0.03);
+        app.pointer_down = true;
+        app.gesture = Some(super::Gesture::Fader { track, start_db: -6.0 });
+        app.write_automation();
+        app.pointer_down = false;
+        app.gesture = None;
+        app.handle_transport(0.07);
+        app.write_automation();
+        app.run("transport.stop", json!({})).unwrap();
+        app.handle_transport(0.0);
+        app.engine.transport.position
+    };
+
+    let mut baseline = SoundApp::new(soundcraft_engine::Engine::new(s.clone()), None, Services::default());
+    let stop = play_and_stop(&mut baseline, 1000);
+    assert!(stop < 8000);
+    let unextended = baseline.engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap();
+
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+    assert_eq!(app.run("automation.write_to_end_on_stop", json!({"value": true})).unwrap()["end"], endpoint);
+    assert_eq!(play_and_stop(&mut app, 1000), stop);
+    let status = app.run("automation.write_to_end_on_stop", json!({})).unwrap();
+    assert!(status["end"].is_null());
+    let t = app.engine.session().track(track).unwrap();
+    let lane = t.lane(&AutoParam::Volume).unwrap();
+    assert_eq!(lane.value_at(stop, 0.0), -6.0);
+    assert_eq!(lane.value_at(8000, 0.0), -6.0);
+    assert_eq!(lane.value_at(endpoint, 0.0), -6.0);
+    assert_eq!(lane.value_at(endpoint + 1, 0.0), unextended.value_at(endpoint + 1, 0.0));
+    assert!((lane.value_at(11_000, 0.0) - unextended.value_at(11_000, 0.0)).abs() < 1e-5);
+    assert_eq!(&lane.points[lane.points.partition_point(|point| point.at < 12_000)..], &old_volume.points[2..]);
+    assert_eq!(t.lane(&AutoParam::Pan(0)), Some(&pan));
+    assert_eq!(app.engine.undo_history().len(), 1);
+    let extended = lane.clone();
+
+    app.run("mix.volume", json!({"track": track.0, "db": -3.0})).unwrap();
+    let second_stop = play_and_stop(&mut app, 2000);
+    assert!(second_stop < endpoint);
+    let lane = app.engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap();
+    assert_eq!(lane.value_at(second_stop, 0.0), -3.0);
+    assert_eq!(lane.value_at(endpoint, 0.0), extended.value_at(endpoint, 0.0));
+}
