@@ -1,7 +1,7 @@
 //! Score Editor: the selected MIDI clip (or track) as notation on a grand staff.
 //!
 //! A readable sketch rather than an engraving engine: note heads by duration (whole, half,
-//! quarter, eighth with flags), stems, accidentals (sharps), ledger lines, bar lines from the
+//! quarter, eighth with flags), stems, key-aware accidentals, ledger lines, bar lines from the
 //! meter map, rests for silent spans, and the clef split at middle C.
 
 use crate::SoundApp;
@@ -9,29 +9,101 @@ use crate::theme::{bold, regular};
 use egui::{Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 use soundcraft_midi::Note;
 use soundcraft_model::ClipContent;
-use soundcraft_time::{TICKS_PER_QUARTER, TempoMap};
+use soundcraft_time::{Samples, TICKS_PER_QUARTER, TempoMap};
 
 const STEP: f32 = 6.0; // half the distance between staff lines
 
-/// Diatonic step of a MIDI pitch (C4 = 60 → 0) and whether it needs a sharp.
-fn diatonic(pitch: u8) -> (i32, bool) {
-    let p = i32::from(pitch);
-    let oct = p.div_euclid(12) - 5;
-    let (step, sharp) = match p.rem_euclid(12) {
-        0 => (0, false),
-        1 => (0, true),
-        2 => (1, false),
-        3 => (1, true),
-        4 => (2, false),
-        5 => (3, false),
-        6 => (3, true),
-        7 => (4, false),
-        8 => (4, true),
-        9 => (5, false),
-        10 => (5, true),
-        _ => (6, false),
-    };
-    (oct * 7 + step, sharp)
+type PitchSpelling = (usize, i16); // letter C–B, alteration from the natural pitch
+
+const NATURAL_PITCHES: [i16; 7] = [0, 2, 4, 5, 7, 9, 11];
+
+#[derive(Clone, Copy)]
+struct KeySpelling([PitchSpelling; 12]);
+
+impl KeySpelling {
+    const SHARPS: Self = Self([(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (3, 0), (3, 1), (4, 0), (4, 1), (5, 0), (5, 1), (6, 0)]);
+    const FLATS: Self = Self([(0, 0), (1, -1), (1, 0), (2, -1), (2, 0), (3, 0), (4, -1), (4, 0), (5, -1), (5, 0), (6, -1), (6, 0)]);
+
+    fn parse(key: &str) -> Option<Self> {
+        let (tonic, mode) = key.trim().split_once(char::is_whitespace)?;
+        let mut name = tonic.chars();
+        let first = name.next()?.to_ascii_uppercase();
+        let letter = "CDEFGAB".chars().position(|c| c == first)?;
+        let alteration = match name.as_str() {
+            "" => 0,
+            "#" | "♯" => 1,
+            "b" | "♭" => -1,
+            _ => return None,
+        };
+        let intervals = match mode.trim().to_ascii_lowercase().as_str() {
+            "major" | "maj" => [0, 2, 4, 5, 7, 9, 11],
+            "minor" | "min" => [0, 2, 3, 5, 7, 8, 10],
+            _ => return None,
+        };
+        let mut scale = [(0, 0, 0); 7];
+        let mut total = 0;
+        for (degree, interval) in intervals.into_iter().enumerate() {
+            let degree_letter = (letter + degree) % 7;
+            let pitch = NATURAL_PITCHES[letter] + alteration + interval;
+            let natural = NATURAL_PITCHES[degree_letter] + if letter + degree >= 7 { 12 } else { 0 };
+            let accidental = pitch - natural;
+            total += accidental;
+            scale[degree] = (pitch.rem_euclid(12) as usize, degree_letter, accidental);
+        }
+        let mut spelling = if total < 0 { Self::FLATS } else { Self::SHARPS };
+        for (pitch_class, letter, alteration) in scale {
+            spelling.0[pitch_class] = (letter, alteration);
+        }
+        Some(spelling)
+    }
+
+    /// Written diatonic step relative to C4, plus its accidental.
+    fn staff_pitch(self, pitch: u8) -> (i32, i16) {
+        let pitch = i16::from(pitch);
+        let (letter, alteration) = self.0[pitch.rem_euclid(12) as usize];
+        let octave = (pitch - alteration).div_euclid(12) - 5;
+        (i32::from(octave) * 7 + letter as i32, alteration)
+    }
+}
+
+fn score_keys(events: &[(Samples, String)]) -> Vec<(Samples, KeySpelling)> {
+    let mut keys: Vec<_> = events.iter().map(|(at, key)| (*at, KeySpelling::parse(key).unwrap_or(KeySpelling::SHARPS))).collect();
+    keys.sort_by_key(|(at, _)| *at);
+    keys
+}
+
+fn written_pitch(keys: &[(Samples, KeySpelling)], pitch: u8, onset: Samples) -> (i32, i16) {
+    let index = keys.partition_point(|(at, _)| *at <= onset);
+    keys[..index].last().map_or(KeySpelling::SHARPS, |(_, key)| *key).staff_pitch(pitch)
+}
+
+fn draw_accidental(painter: &egui::Painter, x: f32, y: f32, alteration: i16, ink: Color32) {
+    let stroke = Stroke::new(1.1, ink);
+    match alteration {
+        -2 | -1 => {
+            for sign in 0..alteration.unsigned_abs() {
+                let cx = x - 5.0 * f32::from(sign);
+                painter.line_segment([pos2(cx, y - 8.0), pos2(cx, y + 5.0)], stroke);
+                painter.add(Shape::line(
+                    vec![pos2(cx, y - 1.0), pos2(cx + 3.0, y - 3.0), pos2(cx + 4.0, y), pos2(cx + 2.5, y + 2.5), pos2(cx, y + 5.0)],
+                    stroke,
+                ));
+            }
+        }
+        1 => {
+            for dx in [-2.6, 1.2] {
+                painter.line_segment([pos2(x + dx - 1.0, y - 5.0), pos2(x + dx + 1.0, y + 5.0)], stroke);
+            }
+            for dy in [-1.8, 1.8] {
+                painter.line_segment([pos2(x - 5.0, y + dy), pos2(x + 5.0, y + dy - 1.0)], stroke);
+            }
+        }
+        2 => {
+            painter.line_segment([pos2(x - 3.5, y - 3.5), pos2(x + 3.5, y + 3.5)], Stroke::new(2.1, ink));
+            painter.line_segment([pos2(x + 3.5, y - 3.5), pos2(x - 3.5, y + 3.5)], Stroke::new(2.1, ink));
+        }
+        _ => {}
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -173,6 +245,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let base = s.tempo.samples_to_ticks(clip.start, s.sample_rate);
             let len_ticks = s.tempo.samples_to_ticks(clip.end(), s.sample_rate).saturating_sub(base).max(1);
             let measures = score_measures(&s.tempo, base, len_ticks);
+            let keys = score_keys(&s.key_signatures);
             let px_per_tick = 0.07f32;
             let width = (len_ticks as f32 * px_per_tick + 120.0).max(ui.available_width());
             egui::ScrollArea::horizontal().show(ui, |ui| {
@@ -223,7 +296,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 // Notes.
                 for n in &sequence.notes {
                     let x = left + n.start as f32 * px_per_tick;
-                    let (step, sharp) = diatonic(n.pitch);
+                    let onset = s.tempo.tick_to_samples(base.saturating_add(n.start), s.sample_rate);
+                    let (step, alteration) = written_pitch(&keys, n.pitch, onset);
                     let y = y_of(step);
                     // Ledger lines.
                     let ledgers: Vec<i32> = if step >= 12 {
@@ -246,16 +320,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     } else {
                         p.add(Shape::ellipse_filled(head.center(), head.size() * 0.5, ink));
                     }
-                    if sharp {
-                        // An original drawn sharp sign: no bundled family covers U+266F.
-                        let cx = x - 12.0;
-                        for dx in [-2.6, 1.2] {
-                            p.line_segment([pos2(cx + dx - 1.0, y - 5.0), pos2(cx + dx + 1.0, y + 5.0)], Stroke::new(1.1, ink));
-                        }
-                        for dy in [-1.8, 1.8] {
-                            p.line_segment([pos2(cx - 5.0, y + dy), pos2(cx + 5.0, y + dy - 1.0)], Stroke::new(1.1, ink));
-                        }
-                    }
+                    draw_accidental(&p, x - 12.0, y, alteration, ink);
                     if q < 3.5 {
                         // Stems up below the middle line of each staff, down above it.
                         let up = if step >= 0 { step < 6 } else { step < -6 };
@@ -323,11 +388,26 @@ mod tests {
     }
 
     #[test]
-    fn diatonic_steps() {
-        assert_eq!(super::diatonic(60), (0, false));
-        assert_eq!(super::diatonic(61), (0, true));
-        assert_eq!(super::diatonic(72), (7, false));
-        assert_eq!(super::diatonic(48), (-7, false));
-        assert_eq!(super::diatonic(64), (2, false));
+    fn the_score_spells_one_pitch_differently_across_key_changes() {
+        let keys = super::score_keys(&[(48_000, "B major".into()), (0, "F major".into())]);
+        let notes = [
+            Note { pitch: 70, velocity: 89, release_velocity: 65, channel: 0, start: 0, length: 240 },
+            Note { pitch: 70, velocity: 89, release_velocity: 65, channel: 0, start: 1920, length: 240 },
+        ];
+        let map = TempoMap::default();
+        let rate = soundcraft_time::SampleRate::default();
+        let before = notes;
+        let written = notes.map(|n| super::written_pitch(&keys, n.pitch, map.tick_to_samples(n.start, rate)));
+        assert_eq!(written, [(6, -1), (5, 1)]); // B-flat 4, A-sharp 4
+        assert_eq!(notes, before);
+    }
+
+    #[test]
+    fn spelling_preserves_register_across_enharmonic_octave_boundaries() {
+        let c_flat = super::KeySpelling::parse("C♭ major").unwrap();
+        let c_sharp = super::KeySpelling::parse("C# major").unwrap();
+        assert_eq!(c_flat.staff_pitch(59), (0, -1)); // C-flat 4
+        assert_eq!(c_sharp.staff_pitch(60), (-1, 1)); // B-sharp 3
+        assert_eq!(super::written_pitch(&[], 61, 0), (0, 1)); // no key marker
     }
 }
