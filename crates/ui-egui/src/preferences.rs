@@ -236,6 +236,7 @@ struct PreferencesDraft {
     reduce_visual_effects: ReduceVisualEffects,
     undo_levels: usize,
     auto_name_separated_clips: bool,
+    auto_name_memory_locations: bool,
     auto_click_track: bool,
     clear_range_on_musical_editor_open: bool,
     keep_hidden_track_numbers: bool,
@@ -258,6 +259,7 @@ struct PreferencesDraft {
     reduce_visual_effects_edited: bool,
     undo_levels_edited: bool,
     auto_name_separated_clips_edited: bool,
+    auto_name_memory_locations_edited: bool,
     auto_click_track_edited: bool,
     clear_range_on_musical_editor_open_edited: bool,
     keep_hidden_track_numbers_edited: bool,
@@ -292,6 +294,7 @@ impl PreferencesDraft {
             reduce_visual_effects: app.ui.reduce_visual_effects,
             undo_levels: app.ui.undo_levels,
             auto_name_separated_clips: app.ui.auto_name_separated_clips,
+            auto_name_memory_locations: app.ui.auto_name_memory_locations,
             auto_click_track: app.ui.auto_click_track,
             clear_range_on_musical_editor_open: app.ui.clear_range_on_musical_editor_open,
             keep_hidden_track_numbers: app.ui.keep_hidden_track_numbers,
@@ -314,6 +317,7 @@ impl PreferencesDraft {
             reduce_visual_effects_edited: false,
             undo_levels_edited: false,
             auto_name_separated_clips_edited: false,
+            auto_name_memory_locations_edited: false,
             auto_click_track_edited: false,
             clear_range_on_musical_editor_open_edited: false,
             keep_hidden_track_numbers_edited: false,
@@ -352,6 +356,9 @@ impl PreferencesDraft {
         }
         if !self.auto_name_separated_clips_edited {
             self.auto_name_separated_clips = app.ui.auto_name_separated_clips;
+        }
+        if !self.auto_name_memory_locations_edited {
+            self.auto_name_memory_locations = app.ui.auto_name_memory_locations;
         }
         if !self.auto_click_track_edited {
             self.auto_click_track = app.ui.auto_click_track;
@@ -427,6 +434,7 @@ impl PreferencesDraft {
         self.reduce_visual_effects_edited |= self.reduce_visual_effects != before.reduce_visual_effects;
         self.undo_levels_edited |= self.undo_levels != before.undo_levels;
         self.auto_name_separated_clips_edited |= self.auto_name_separated_clips != before.auto_name_separated_clips;
+        self.auto_name_memory_locations_edited |= self.auto_name_memory_locations != before.auto_name_memory_locations;
         self.auto_click_track_edited |= self.auto_click_track != before.auto_click_track;
         self.clear_range_on_musical_editor_open_edited |= self.clear_range_on_musical_editor_open != before.clear_range_on_musical_editor_open;
         self.keep_hidden_track_numbers_edited |= self.keep_hidden_track_numbers != before.keep_hidden_track_numbers;
@@ -482,6 +490,7 @@ enum Control {
     ReduceVisualEffects,
     UndoLevels,
     AutoNameSeparatedClips,
+    AutoNameMemoryLocations,
     AutoClickTrack,
     ClearRangeOnMusicalEditorOpen,
     HiddenTrackNumbers,
@@ -524,6 +533,7 @@ impl Control {
             Self::ReduceVisualEffects => "Reduce Visual Effects",
             Self::UndoLevels => "Levels of Undo",
             Self::AutoNameSeparatedClips => "Auto-Name Separated Clips",
+            Self::AutoNameMemoryLocations => "Auto-Name Memory Locations when Playing",
             Self::AutoClickTrack => "Create a click track in new sessions",
             Self::ClearRangeOnMusicalEditorOpen => "Remove Range Selection after Opening a MIDI or Score Editor",
             Self::HiddenTrackNumbers => HIDDEN_TRACK_NUMBERS_LABEL,
@@ -773,7 +783,7 @@ const EDITING: &[Section] = &[
     Section {
         title: "Memory Locations",
         controls: &[
-            Control::Check("Auto-Name Memory Locations when Playing"),
+            Control::AutoNameMemoryLocations,
             Control::Check("Recall Memory Location at Original Track"),
             Control::Check("Marker Target Follows First Selected Track"),
         ],
@@ -1171,6 +1181,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let _ = app.run("ui.reduce_visual_effects", json!({"mode": draft.reduce_visual_effects.id()}));
             let _ = app.run("ui.undo_levels", json!({"levels": draft.undo_levels}));
             let _ = app.run("ui.auto_name_separated_clips", json!({"value": draft.auto_name_separated_clips}));
+            let _ = app.run("ui.auto_name_memory_locations", json!({"value": draft.auto_name_memory_locations}));
             let _ = app.run("ui.auto_click_track", json!({"value": draft.auto_click_track}));
             if draft.keep_hidden_track_numbers != app.ui.keep_hidden_track_numbers {
                 let _ = app.run("ui.set", json!({"keep_hidden_track_numbers": draft.keep_hidden_track_numbers}));
@@ -1358,6 +1369,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::AutoNameSeparatedClips => {
             ui.checkbox(&mut draft.auto_name_separated_clips, label(control.label()));
+        }
+        Control::AutoNameMemoryLocations => {
+            ui.checkbox(&mut draft.auto_name_memory_locations, label(control.label()));
         }
         Control::AutoClickTrack => {
             ui.checkbox(&mut draft.auto_click_track, label(control.label()));
@@ -2097,6 +2111,48 @@ mod tests {
         assert_eq!(app.engine.session().tracks.iter().map(|track| track.id).collect::<Vec<_>>(), ids);
         assert_eq!(app.engine.undo_history().len(), undo);
         assert!(app.engine.session().track_by_name("Middle").unwrap().hidden);
+    }
+
+    #[test]
+    fn naming_memory_locations_during_playback_follows_the_applied_preference_and_keeps_explicit_names() {
+        use soundcraft_time::{TICKS_PER_QUARTER, TimeFormat};
+
+        for (apply, enabled) in [("OK", true), ("Cancel", false)] {
+            let mut h = preferences_harness(egui::vec2(1280.0, 1000.0));
+            h.state_mut().ui.preferences_page = PreferencesPage::Editing;
+            h.state_mut().preferences.search = "Auto-Name Memory Locations when Playing".into();
+            h.run_steps(4);
+            h.get_by_label("Auto-Name Memory Locations when Playing").click();
+            h.run_steps(2);
+            assert!(!h.state().ui.auto_name_memory_locations, "the checkbox is a draft until applied");
+            h.get_by_label(apply).click();
+            h.run_steps(2);
+            let app = h.state_mut();
+            assert_eq!(app.ui.auto_name_memory_locations, enabled);
+            app.engine.session_mut().edit.main_counter = TimeFormat::BarsBeats;
+            let samples = |app: &SoundApp, beats| {
+                let s = app.engine.session();
+                s.tempo.tick_to_samples(beats * TICKS_PER_QUARTER, s.sample_rate)
+            };
+            let (first, second, third) = (samples(app, 4), samples(app, 8), samples(app, 12));
+            app.engine.transport.playing = true;
+            for (position, params) in [(first, json!({})), (second, json!({})), (third, json!({"name": "Director cue"}))] {
+                app.engine.transport.position = position;
+                app.run("markers.add", params).unwrap();
+            }
+            let marks = &app.engine.session().markers;
+            assert_eq!(marks.iter().map(|m| m.start).collect::<Vec<_>>(), [first, second, third]);
+            let names = marks.iter().map(|m| m.name.as_str()).collect::<Vec<_>>();
+            assert_eq!(names, if enabled { ["2| 1| 000", "3| 1| 000", "Director cue"] } else { ["Marker 1", "Marker 2", "Director cue"] });
+            if enabled {
+                let recorded = app.engine.journal.iter().filter(|(id, _)| id == "markers.add").map(|(_, p)| p["at"].as_i64().unwrap());
+                assert_eq!(recorded.collect::<Vec<_>>(), [first, second, third]);
+            }
+
+            app.engine.transport.playing = false;
+            let stopped = app.run("markers.add", json!({})).unwrap()["id"].as_u64().unwrap();
+            assert_eq!(app.engine.session().marker(soundcraft_model::MarkerId(stopped)).unwrap().name, "Marker 4");
+        }
     }
 
     /// Escape closes an open choice popup before it can cancel the complete window.

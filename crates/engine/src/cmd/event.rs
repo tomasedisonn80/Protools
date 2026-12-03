@@ -275,7 +275,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "New Memory Location",
             [],
             Some("Enter"),
-            "{name?, at?, start?, end?, kind?: marker|selection|none, ruler?: 1..5, track?: id|name, reference?: absolute|musical, recall_tracks?: bool}",
+            "{name?, at?, start?, end?, kind?: marker|selection|none, ruler?: 1..5, track?: id|name, reference?: absolute|musical, recall_tracks?: bool, name_from_position?: bool}",
             always,
             add_marker
         ),
@@ -1168,7 +1168,11 @@ fn add_marker(e: &mut Engine, p: &Value) -> Result<Value> {
         s.edit.set_flag(super::view_more::TRACK_MARKER_LANE_FLAG, true);
     }
     let n = s.markers.len() + 1;
-    let name = str_param(p, "name").map_or_else(|| format!("Marker {n}"), str::to_string);
+    let name = match str_param(p, "name") {
+        Some(name) => name.to_string(),
+        None if kind != MarkerKind::None && bool_or(p, "name_from_position", false) => s.format_timeline_position(a.max(0), s.edit.main_counter),
+        None => format!("Marker {n}"),
+    };
     let id = s.add_marker(&name, kind, a.max(0), b.max(a).max(0));
     if let Some(m) = s.markers.iter_mut().find(|m| m.id == id) {
         m.ruler = i64_or(p, "ruler", 1).clamp(1, 5) as u8;

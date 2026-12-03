@@ -76,6 +76,22 @@ impl SoundApp {
         {
             params["number_pieces"] = Value::Bool(true);
         }
+        if id == "markers.add"
+            && self.ui.auto_name_memory_locations
+            && self.is_playing()
+            && (params.is_null() || params.is_object())
+            && params.get("kind").and_then(Value::as_str) != Some("none")
+        {
+            if params.get("name_from_position").is_none() {
+                params["name_from_position"] = Value::Bool(true);
+            }
+            // Recovery replays the actual location rather than depending on the host playhead.
+            if params.get("kind").and_then(Value::as_str) != Some("selection")
+                && ["at", "start", "end"].into_iter().all(|key| params.get(key).is_none())
+            {
+                params["at"] = Value::from(self.engine.transport.position);
+            }
+        }
         match self.engine.execute(id, &params) {
             Ok(v) => {
                 if id == "session.new"

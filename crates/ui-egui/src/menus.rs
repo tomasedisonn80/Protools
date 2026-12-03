@@ -93,6 +93,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("automation.preview", "Fader Automation Preview", "", None),
     ("ui.undo_levels", "Levels of Undo", "", None),
     ("ui.auto_name_separated_clips", "Auto-Name Separated Clips", "", None),
+    ("ui.auto_name_memory_locations", "Auto-Name Memory Locations when Playing", "", None),
     ("ui.auto_click_track", "Create a click track in new sessions", "", None),
     ("ui.session_checkpoints", "Session Checkpoints", "", None),
     ("ui.sends_default", "Sends Default to", "", None),
@@ -994,6 +995,18 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
                 app.ui.auto_name_separated_clips = value;
             }
             json!({"value": app.ui.auto_name_separated_clips})
+        }
+        "ui.auto_name_memory_locations" => {
+            if let Some(value) = p.get("value") {
+                let Some(value) = value.as_bool() else {
+                    return Some(Err("`value` must be boolean".into()));
+                };
+                if app.ui.auto_name_memory_locations != value {
+                    app.ui.auto_name_memory_locations = value;
+                    app.recent_changed = true;
+                }
+            }
+            json!({"value": app.ui.auto_name_memory_locations})
         }
         "ui.auto_click_track" => {
             if let Some(value) = p.get("value") {
