@@ -703,6 +703,56 @@ mod save_tests {
     }
 
     #[test]
+    fn session_data_import_can_replace_only_the_insert_chain() {
+        use soundcraft_model::{AutoParam, Insert, Route, SendSlot};
+
+        let scratch = Scratch::new("filter-track-attributes");
+        let path = scratch.0.join("Donor/Donor.scraft");
+        let mut donor = with_take(0.75);
+        let track = &mut donor.session_mut().tracks[0];
+        track.name = "Donor".to_owned();
+        track.comments = "Donor notes".to_owned();
+        let mut compressor = Insert::new("compressor");
+        compressor.params.insert("threshold".to_owned(), -12.0);
+        compressor.bypass = true;
+        track.mixer.inserts[2] = Some(compressor);
+        let inserts = track.mixer.inserts.clone();
+        save_session(&mut donor, path.to_str().unwrap()).unwrap();
+        let donor_media = &donor.session().sources[0].path;
+        std::fs::remove_file(path.parent().unwrap().join(donor_media)).unwrap();
+
+        let mut engine = with_take(-0.25);
+        let session = engine.session_mut();
+        let bus = session.add_bus("Cue", ChannelFormat::Mono);
+        let target = &mut session.tracks[0];
+        target.name = "Destination".to_owned();
+        target.comments = "Destination notes".to_owned();
+        target.mixer.output = Route::Bus(bus);
+        target.mixer.sends[0] = Some(SendSlot::new(Route::Bus(bus)));
+        target.mixer.inserts[0] = Some(Insert::new("room_reverb"));
+        target.lane_mut(&AutoParam::Volume).set_point(1200, -6.0);
+        let previous = target.clone();
+        let before = engine.session_arc();
+
+        let mut params = json!({"path": path, "tracks": ["Donor"], "destination_track": "Destination", "attributes": ["inserts", "unknown"]});
+        assert!(engine.execute("file.import_session_data", &params).is_err());
+        assert!(Arc::ptr_eq(&before, &engine.session_arc()));
+        params["attributes"] = json!(["inserts"]);
+        let result = engine.execute("file.import_session_data", &params).unwrap();
+        assert_eq!(result["tracks"], json!([previous.id]));
+        assert_eq!(result["sources"], 0);
+        let after = engine.session();
+        let mut expected = previous.clone();
+        expected.mixer.inserts = inserts;
+        assert_eq!(after.tracks, [expected]);
+        assert_eq!(after.sources, before.sources);
+        let id = before.sources[0].id;
+        assert!(Arc::ptr_eq(after.pool.get(id).unwrap(), before.pool.get(id).unwrap()));
+        engine.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(engine.session().tracks, [previous]);
+    }
+
+    #[test]
     fn session_data_replaces_selected_track_playlists_as_one_undo() {
         use soundcraft_model::{AutoParam, Playlist, Route};
 

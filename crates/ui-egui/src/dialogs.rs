@@ -112,6 +112,7 @@ pub enum Dialog {
     ImportSessionData {
         path: String,
         mode: SessionImportMode,
+        attributes: SessionImportAttributes,
         link_media: bool,
         placement: SessionImportPlacement,
         destination_timecode: String,
@@ -283,7 +284,7 @@ pub enum LoopBy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionImportMode {
     NewTracks,
-    ReplacePlaylists,
+    ExistingTrack,
     AutomationRange,
 }
 
@@ -291,8 +292,44 @@ impl SessionImportMode {
     fn label(self) -> &'static str {
         match self {
             Self::NewTracks => "Add new tracks",
-            Self::ReplacePlaylists => "Replace playlists on an existing track",
+            Self::ExistingTrack => "Import into an existing track",
             Self::AutomationRange => "Import only the saved automation range",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionImportAttributes {
+    custom: bool,
+    clips: bool,
+    comments: bool,
+    inserts: bool,
+}
+
+impl Default for SessionImportAttributes {
+    fn default() -> Self {
+        Self { custom: false, clips: true, comments: false, inserts: false }
+    }
+}
+
+impl SessionImportAttributes {
+    fn selected(&self) -> Option<Vec<&'static str>> {
+        self.custom.then(|| {
+            [(self.clips, "clips"), (self.comments, "comments"), (self.inserts, "inserts")]
+                .into_iter()
+                .filter_map(|(on, name)| on.then_some(name))
+                .collect()
+        })
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui) {
+        crate::widgets::checkbox(ui, &mut self.custom, crate::localization::text("Choose track attributes"));
+        if self.custom {
+            ui.horizontal_wrapped(|ui| {
+                crate::widgets::checkbox(ui, &mut self.clips, crate::localization::text("Clips and playlists"));
+                crate::widgets::checkbox(ui, &mut self.comments, crate::localization::text("Track comments"));
+                crate::widgets::checkbox(ui, &mut self.inserts, crate::localization::text("Insert chain"));
+            });
         }
     }
 }
@@ -532,6 +569,7 @@ impl Dialogs {
             "file.import_session_data" => Dialog::ImportSessionData {
                 path: home,
                 mode: SessionImportMode::NewTracks,
+                attributes: SessionImportAttributes::default(),
                 link_media: false,
                 placement: SessionImportPlacement::Relative,
                 destination_timecode: e.session().format_position(e.session().edit.selection.start, soundcraft_time::TimeFormat::Timecode),
@@ -848,13 +886,13 @@ fn track_preset_form(
 }
 
 fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialog, enter: bool) -> Option<(String, Value)> {
-    use SessionImportMode::{AutomationRange, NewTracks, ReplacePlaylists};
+    use SessionImportMode::{AutomationRange, ExistingTrack, NewTracks};
 
-    let Dialog::ImportSessionData { path, mode, link_media, placement, destination_timecode, source_track, destination_track } = d else {
+    let Dialog::ImportSessionData { path, mode, attributes, link_media, placement, destination_timecode, source_track, destination_track } = d else {
         return None;
     };
     egui::ComboBox::from_id_salt("import_session_mode").selected_text(crate::localization::text(mode.label())).show_ui(ui, |ui| {
-        for choice in [NewTracks, ReplacePlaylists, AutomationRange] {
+        for choice in [NewTracks, ExistingTrack, AutomationRange] {
             ui.selectable_value(mode, choice, crate::localization::text(choice.label()));
         }
     });
@@ -872,34 +910,51 @@ fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialo
                 }
             });
     }
-    if *mode != AutomationRange && !cfg!(target_arch = "wasm32") {
-        crate::widgets::checkbox(ui, link_media, crate::localization::text("Link to the donor’s audio files"))
-            .on_hover_text(crate::localization::text("Requires same-rate PCM WAV or AIFF. Leave unchecked to copy audio into this project."));
-        session_import_placement_form(ui, placement, destination_timecode);
+    if *mode != AutomationRange {
+        attributes.show(ui);
+        if *mode == ExistingTrack && (!attributes.custom || attributes.clips) {
+            ui.label(crate::localization::text("Donor playlists replace the destination playlists."));
+        }
+        if !cfg!(target_arch = "wasm32") && (!attributes.custom || attributes.clips || attributes.inserts) {
+            crate::widgets::checkbox(ui, link_media, crate::localization::text("Link to the donor’s audio files"))
+                .on_hover_text(crate::localization::text("Requires same-rate PCM WAV or AIFF. Leave unchecked to copy audio into this project."));
+        }
+        if !attributes.custom || attributes.clips {
+            session_import_placement_form(ui, placement, destination_timecode);
+        }
     }
     path_prompt_form(app, ui, "file.import_session_data", path, "path", enter).map(|(cmd, mut params)| {
         if *mode == AutomationRange {
             params["automation_from"] = json!(source_track.trim());
             params["automation_to"] = json!(destination_track);
         } else {
-            if *mode == ReplacePlaylists {
+            if *mode == ExistingTrack {
                 params["tracks"] = json!([source_track.trim()]);
                 params["destination_track"] = json!(destination_track);
             }
             if *link_media {
                 params["media"] = json!("link");
             }
-            match placement {
-                SessionImportPlacement::Relative => {}
-                SessionImportPlacement::Absolute => params["timecode_mapping"] = json!("absolute"),
-                SessionImportPlacement::Specified => {
-                    params["timecode_mapping"] = json!("specified");
-                    params["destination_timecode"] = json!(destination_timecode);
-                }
+            if let Some(selected) = attributes.selected() {
+                params["attributes"] = json!(selected);
+            }
+            if !attributes.custom || attributes.clips {
+                session_import_placement_params(&mut params, *placement, destination_timecode);
             }
         }
         (cmd, params)
     })
+}
+
+fn session_import_placement_params(params: &mut Value, placement: SessionImportPlacement, timecode: &str) {
+    match placement {
+        SessionImportPlacement::Relative => {}
+        SessionImportPlacement::Absolute => params["timecode_mapping"] = json!("absolute"),
+        SessionImportPlacement::Specified => {
+            params["timecode_mapping"] = json!("specified");
+            params["destination_timecode"] = json!(timecode);
+        }
+    }
 }
 
 fn session_import_placement_form(ui: &mut egui::Ui, placement: &mut SessionImportPlacement, destination_timecode: &mut String) {

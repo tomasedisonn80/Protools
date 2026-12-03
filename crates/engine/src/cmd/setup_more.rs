@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 mod range_automation;
+mod session_attributes;
 mod session_placement;
 mod session_playlists;
 
@@ -138,7 +139,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Session Data...",
             ["File", "Import"],
             Some("Alt+Shift+I"),
-            "{path, tracks?: [names], destination_track?: id|name (replace playlists on an existing track using one donor), media?: copy|link, timecode_mapping?: relative|absolute|specified, destination_timecode?: 'HH:MM:SS:FF' (specified mapping)}. With no destination, adds new tracks. Link keeps compatible PCM WAV or AIFF in the donor folder. Pass automation_from: source track name and automation_to: destination track id or name to import only the saved automation range.",
+            "{path, tracks?: [names], destination_track?: id|name (one donor), attributes?: [clips|comments|inserts], media?: copy|link, timecode_mapping?: relative|absolute|specified, destination_timecode?: 'HH:MM:SS:FF'}. With no destination, adds new tracks. Without attributes, existing-track import replaces playlists; new-track import brings complete tracks. Pass automation_from and automation_to to import only the saved automation range.",
             always,
             import_session_data
         ),
@@ -485,8 +486,8 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     let text_v = crate::io::read_session_text(&path)?;
     let mut other = Session::from_json(&text_v).map_err(|err| EngineError::Io(format!("{path}: {err}")))?;
     if p.get("automation_from").is_some() || p.get("automation_to").is_some() {
-        if ["timecode_mapping", "destination_timecode", "destination_track"].iter().any(|key| p.get(*key).is_some()) {
-            return Err(bad(id, "Import the saved automation range at its original positions, or import donor playlists"));
+        if ["timecode_mapping", "destination_timecode", "destination_track", "attributes"].iter().any(|key| p.get(*key).is_some()) {
+            return Err(bad(id, "Import the saved automation range at its original positions, or import selected track data"));
         }
         return range_automation::import(e, p, &other);
     }
@@ -513,19 +514,24 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
         return Err(bad(id, "nothing to import"));
     }
     let target = track_param(e, id, p, "destination_track")?;
-    if let Some(target) = target {
-        session_playlists::validate_target(e.session(), &picked, target)?;
+    let attributes = session_attributes::Selection::from_request(p)?.or_else(|| target.map(|_| session_attributes::Selection::clips_only()));
+    if let Some(attributes) = attributes {
+        attributes.validate(e.session(), &picked, target)?;
     }
-    session_placement::map_tracks(&mut picked, &other, e.session(), p)?;
-    let needed = session_playlists::donor_source_ids(&picked, target.is_none());
+    let imports_clips = attributes.is_none_or(|selection| selection.clips);
+    if imports_clips {
+        session_placement::map_tracks(&mut picked, &other, e.session(), p)?;
+    } else if p.get("timecode_mapping").is_some() || p.get("destination_timecode").is_some() {
+        return Err(bad(id, "Select clips to apply timecode mapping"));
+    }
+    let needed =
+        session_playlists::donor_source_ids(&picked, imports_clips, attributes.is_some_and(|selection| selection.inserts), attributes.is_none());
     let s = e.session_mut();
     let (map, missing) = import_session_sources(s, &other, Path::new(&path), &needed, link)?;
-    if let Some(target) = target {
+    if let Some(attributes) = attributes {
         session_playlists::require_audio(needed.len(), map.len(), &missing)?;
-        let mut donor = picked.pop().ok_or_else(|| bad(id, "Choose one donor track"))?;
-        session_playlists::remap_clips(s, &other, &mut donor, &map, &mut BTreeMap::new());
-        session_playlists::replace(s, target, donor)?;
-        return Ok(json!({"tracks": [target], "sources": map.len(), "missing": missing}));
+        let ids = attributes.apply(s, &other, picked, target, &map)?;
+        return Ok(json!({"tracks": ids, "sources": map.len(), "missing": missing}));
     }
     let mut out = Vec::new();
     // The donor's Auto Rename schemes come along under new keys, shared as they were.

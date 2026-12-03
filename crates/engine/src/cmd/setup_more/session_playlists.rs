@@ -1,26 +1,18 @@
 use super::bad;
 use crate::Result;
-use soundcraft_model::{ClipContent, Session, SourceId, Track, TrackId, TrackKind};
+use soundcraft_model::{ClipContent, Session, SourceId, Track, TrackId};
 use std::collections::{BTreeMap, HashSet};
 
 const COMMAND: &str = "file.import_session_data";
 
-pub(super) fn validate_target(session: &Session, picked: &[Track], target: TrackId) -> Result<()> {
-    let [donor] = picked else { return Err(bad(COMMAND, "Choose one donor track when replacing playlists")) };
-    let target = session.track(target).ok_or_else(|| bad(COMMAND, "The destination track is unavailable"))?;
-    if !matches!(donor.kind, TrackKind::Audio | TrackKind::Midi | TrackKind::Instrument)
-        || donor.kind != target.kind
-        || donor.format != target.format
-        || donor.playlists.is_empty()
-    {
-        return Err(bad(COMMAND, "Choose a donor with playlists and a destination of the same audio, MIDI or instrument track type and width"));
+pub(super) fn donor_source_ids(tracks: &[Track], clips: bool, inserts: bool, include_sampler: bool) -> Vec<SourceId> {
+    let mut needed = Vec::new();
+    if clips {
+        needed.extend(tracks.iter().flat_map(|track| track.playlists.iter().flat_map(|pl| pl.clips.iter().filter_map(|clip| clip.source()))));
     }
-    Ok(())
-}
-
-pub(super) fn donor_source_ids(tracks: &[Track], include_sampler: bool) -> Vec<SourceId> {
-    let mut needed: Vec<_> =
-        tracks.iter().flat_map(|track| track.playlists.iter().flat_map(|pl| pl.clips.iter().filter_map(|clip| clip.source()))).collect();
+    if inserts {
+        needed.extend(tracks.iter().flat_map(|track| track.mixer.inserts.iter().flatten().filter_map(|insert| insert.sample)));
+    }
     if include_sampler {
         needed.extend(tracks.iter().filter_map(|track| track.instrument.as_ref()?.sample));
     }
@@ -69,13 +61,12 @@ pub(super) fn remap_clips(
     }
 }
 
-pub(super) fn replace(session: &mut Session, target: TrackId, donor: Track) -> Result<()> {
+pub(super) fn replace(session: &mut Session, target: TrackId, donor: &mut Track) -> Result<()> {
     let track = session.track_mut(target).ok_or_else(|| bad(COMMAND, "The destination track is unavailable"))?;
-    let old = std::mem::replace(&mut track.playlists, donor.playlists);
+    let old = std::mem::replace(&mut track.playlists, std::mem::take(&mut donor.playlists));
     track.active_playlist = donor.active_playlist;
     let removed: HashSet<_> = old.into_iter().flat_map(|playlist| playlist.clips.into_iter().map(|clip| clip.id)).collect();
     session.midi_originals.retain(|id, _| !removed.contains(&soundcraft_model::ClipId(*id)));
     session.edit.selected_clips.retain(|id| !removed.contains(id));
-    session.edit.selected_tracks = vec![target];
     Ok(())
 }
