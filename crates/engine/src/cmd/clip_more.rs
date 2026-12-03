@@ -38,6 +38,15 @@ pub fn specs() -> Vec<CommandSpec> {
             effects_set
         ),
         cmd!(
+            "clip.effects_polarity",
+            "Invert Clip Effects Input Polarity",
+            [],
+            None,
+            "{clips?, value?: bool} (toggles when omitted)",
+            has_selection,
+            effects_polarity
+        ),
+        cmd!(
             "clip.effects_bypass",
             "Bypass",
             ["Clip", "Clip Effects"],
@@ -244,6 +253,31 @@ fn effects_set(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"clips": ids.len(), "params": vals.len()}))
 }
 
+fn effects_polarity(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_mix::{CLIP_FX_INPUT_INVERT, clip_effects_status};
+
+    let command = "clip.effects_polarity";
+    let ids = clip_ids_param(e, p);
+    let session = e.session();
+    if ids.is_empty() || ids.iter().any(|&id| session.find_clip(id).is_none_or(|(_, clip)| !clip.is_audio())) {
+        return Err(bad(command, "select audio clips to invert polarity"));
+    }
+    let inverted = match p.get("value") {
+        Some(value) => value.as_bool().ok_or_else(|| bad(command, "`value` must be a boolean"))?,
+        None => !ids.iter().all(|&id| clip_effects_status(session, id).input_inverted),
+    };
+    let edit = &mut e.session_mut().edit;
+    for clip in &ids {
+        let key = format!("clip_fx.{}.{CLIP_FX_INPUT_INVERT}", clip.0);
+        if inverted {
+            edit.values.insert(key, 1.0);
+        } else {
+            edit.values.remove(&key);
+        }
+    }
+    Ok(json!({"clips": ids.len(), "inverted": inverted}))
+}
+
 fn effects_bypass(e: &mut Engine, p: &Value) -> Result<Value> {
     let ids = clip_ids_param(e, p);
     if ids.is_empty() {
@@ -362,6 +396,24 @@ mod tests {
         let (mut e, _t, ids) = engine_with(&[(0, 100, 0)]);
         e.execute("clip.effects_set", &json!({"clip": ids[0].0, "params": {"gain": 500.0}})).unwrap();
         assert_eq!(e.session().edit.values.get(&format!("clip_fx.{}.gain", ids[0].0)).copied(), Some(24.0));
+    }
+
+    #[test]
+    fn clip_input_polarity_toggles_undoes_and_preserves_the_original_source() {
+        use soundcraft_mix::clip_effects_status;
+
+        let (mut engine, _, ids) = engine_with(&[(0, 100, 0), (100, 100, 0)]);
+        let [target, other] = ids[..] else { panic!("fixture must contain two clips") };
+        assert!(engine.execute("clip.effects_polarity", &json!({"clip": target, "value": "true"})).is_err());
+        assert!(!clip_effects_status(engine.session(), target).input_inverted);
+        assert_eq!(engine.execute("clip.effects_polarity", &json!({"clip": target})).unwrap()["inverted"], true);
+        assert_eq!(engine.execute("clip.effects_polarity", &json!({"clip": target})).unwrap()["inverted"], false);
+        engine.execute("edit.undo", &json!({})).unwrap();
+        let reopened = Session::from_json(&engine.session().to_json().unwrap()).unwrap();
+        assert!(clip_effects_status(&reopened, target).input_inverted);
+        assert!(!clip_effects_status(&reopened, other).input_inverted);
+        assert_eq!(reopened.find_clip(target).unwrap().1.source(), Some(SourceId(9)));
+        assert_eq!(reopened.find_clip(other).unwrap().1.source(), Some(SourceId(9)));
     }
 
     #[test]

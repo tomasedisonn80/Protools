@@ -1311,6 +1311,10 @@ pub fn clip_effects(app: &mut SoundApp, ctx: &egui::Context) {
             }
         });
         egui::ScrollArea::vertical().show(ui, |ui| {
+            let mut inverted = soundcraft_mix::clip_effects_status(app.engine.session(), cid).input_inverted;
+            if ui.checkbox(&mut inverted, crate::localization::text("Invert Input Polarity")).changed() {
+                let _ = app.run("clip.effects_polarity", json!({"clips": [cid.0], "value": inverted}));
+            }
             clip_fx_gain_slider(app, ui, cid, soundcraft_mix::CLIP_FX_INPUT_TRIM, "Clip effects input trim (dB)", f64::from(soundcraft_dsp::MIN_DB));
             ui.columns(2, |cols| {
                 let [eq, dynamics] = cols else { return };
@@ -1395,6 +1399,43 @@ mod clip_dynamics_tests {
     };
     use soundcraft_mix::ClipDynamics;
     use soundcraft_model::{ChannelFormat, Clip, SourceId, TrackKind};
+
+    #[test]
+    fn clip_effects_polarity_checkbox_follows_the_selected_clip() {
+        use egui::accesskit::Toggled;
+        use soundcraft_mix::clip_effects_status;
+
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        let session = app.engine.session_mut();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let target = session.new_clip_id();
+        let other = session.new_clip_id();
+        session
+            .track_mut(track)
+            .unwrap()
+            .playlist_mut()
+            .unwrap()
+            .clips
+            .extend([Clip::audio(target, "Selected", SourceId(9), 0, 0, 100), Clip::audio(other, "Other", SourceId(9), 0, 100, 100)]);
+        session.edit.selected_clips = vec![target];
+        app.ui.show_clip_effects = true;
+        let mut harness = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app: &mut SoundApp| clip_effects(app, ui.ctx()), app);
+        harness.run_steps(3);
+        let label = "Invert Input Polarity";
+        assert_eq!(harness.get_by_label(label).accesskit_node().toggled(), Some(Toggled::False));
+        harness.get_by_label(label).click();
+        harness.run_steps(2);
+        assert_eq!(harness.get_by_label(label).accesskit_node().toggled(), Some(Toggled::True));
+        harness.state_mut().engine.session_mut().edit.selected_clips = vec![other];
+        harness.run_steps(2);
+        assert_eq!(harness.get_by_label(label).accesskit_node().toggled(), Some(Toggled::False));
+        assert!(clip_effects_status(harness.state().engine.session(), target).input_inverted);
+        assert!(!clip_effects_status(harness.state().engine.session(), other).input_inverted);
+    }
 
     #[test]
     fn clip_effects_shows_independent_input_trim_and_output_gain_values() {

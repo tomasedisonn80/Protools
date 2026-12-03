@@ -2638,6 +2638,67 @@ fn render_clips_full_span(s: &Session, track: TrackId, range: Range) -> Vec<Vec<
 }
 
 #[test]
+fn clip_input_polarity_nulls_a_matching_clip_and_preserves_its_shared_source() {
+    use crate::{CLIP_FX_INPUT_INVERT, CLIP_FX_INPUT_TRIM, clip_effects_status};
+
+    let mut session = Session::default();
+    session.edit.click = false;
+    let source = SourceId(900);
+    let frames = 8192usize;
+    let samples: Vec<_> = (0..frames)
+        .map(|frame| {
+            let phase = std::f32::consts::TAU * frame as f32 / 128.0;
+            0.42 * phase.sin() + 0.12 * (7.0 * phase).cos()
+        })
+        .collect();
+    session.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![samples] })));
+    let mut add_clip = |name| {
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
+        let clip = session.new_clip_id();
+        let lane = session.track_mut(track).unwrap();
+        lane.mixer.pan = vec![-1.0];
+        lane.playlist_mut().unwrap().clips.push(Clip::audio(clip, name, source, 0, 0, frames as i64));
+        for (param, value) in
+            [(CLIP_FX_INPUT_TRIM, -3.0), ("eq.low_shelf_gain", -7.0), ("comp.threshold", -15.0), ("comp.ratio", 5.0), ("gain", -2.0)]
+        {
+            session.edit.values.insert(format!("clip_fx.{}.{param}", clip.0), value);
+        }
+        (track, clip)
+    };
+    let (target_track, target) = add_clip("Flip");
+    let (other_track, other) = add_clip("Reference");
+    let range = Range::new(0, frames as i64);
+    let render = |s: &Session| render_range(s, range, 251);
+    let reference = render(&session);
+    assert!(reference[0].iter().any(|x| x.abs() > 0.2), "the matched signals should be audible without inversion");
+
+    let key = format!("clip_fx.{}.{CLIP_FX_INPUT_INVERT}", target.0);
+    session.edit.values.insert(key.clone(), 1.0);
+    let cancelled = render(&session);
+    assert!(cancelled[0].iter().all(|x| x.abs() < 1e-8));
+    let target_bake = render_clips(&session, target_track, range);
+    let other_bake = render_clips(&session, other_track, range);
+    assert!(target_bake[0].iter().zip(&other_bake[0]).all(|(a, b)| (a + b).abs() < 1e-8));
+    assert!(!clip_effects_status(&session, other).input_inverted);
+    let mut reopened = Session::from_json(&session.to_json().unwrap()).unwrap();
+    reopened.pool = session.pool.clone();
+    assert!(clip_effects_status(&reopened, target).input_inverted);
+    for clip in [target, other] {
+        assert_eq!(reopened.find_clip(clip).unwrap().1.source(), Some(source));
+    }
+    assert_eq!(render(&reopened), cancelled);
+
+    let bypass = format!("clip_fx.bypass.{}", target.0);
+    reopened.edit.set_flag(&bypass, true);
+    assert!(clip_effects_status(&reopened, target).input_inverted);
+    assert!(render(&reopened)[0].iter().any(|x| x.abs() > 0.2));
+    reopened.edit.set_flag(&bypass, false);
+    assert_eq!(render(&reopened), cancelled);
+    reopened.edit.values.remove(&key);
+    assert_eq!(render(&reopened), reference);
+}
+
+#[test]
 fn clip_effects_input_trim_changes_detector_activity_but_output_gain_does_not() {
     let (mut session, track) = session_with_dc(0.5, 4096);
     session.edit.click = false;
