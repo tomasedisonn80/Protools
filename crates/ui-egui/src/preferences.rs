@@ -263,6 +263,7 @@ struct PreferencesDraft {
     auto_marker_color: bool,
     clip_gain_nudge_db: f64,
     audio_clip_double_click: AudioClipDoubleClick,
+    midi_clip_double_click_separate: bool,
     new_tracks_tick_timebase: bool,
     new_playlists_at_top: bool,
     show_target_playlists_after_send: bool,
@@ -296,6 +297,7 @@ struct PreferencesDraft {
     auto_marker_color_edited: bool,
     clip_gain_nudge_edited: bool,
     audio_clip_double_click_edited: bool,
+    midi_clip_double_click_separate_edited: bool,
     new_tracks_tick_timebase_edited: bool,
     new_playlists_at_top_edited: bool,
     show_target_playlists_after_send_edited: bool,
@@ -340,6 +342,7 @@ impl PreferencesDraft {
             auto_marker_color: app.ui.auto_marker_color,
             clip_gain_nudge_db: app.ui.clip_gain_nudge_db,
             audio_clip_double_click: app.ui.audio_clip_double_click,
+            midi_clip_double_click_separate: app.ui.midi_clip_double_click_separate,
             new_tracks_tick_timebase: app.ui.new_tracks_tick_timebase,
             new_playlists_at_top: app.ui.new_playlists_at_top,
             show_target_playlists_after_send: app.ui.show_target_playlists_after_send,
@@ -373,6 +376,7 @@ impl PreferencesDraft {
             auto_marker_color_edited: false,
             clip_gain_nudge_edited: false,
             audio_clip_double_click_edited: false,
+            midi_clip_double_click_separate_edited: false,
             new_tracks_tick_timebase_edited: false,
             new_playlists_at_top_edited: false,
             show_target_playlists_after_send_edited: false,
@@ -434,6 +438,9 @@ impl PreferencesDraft {
         }
         if !self.audio_clip_double_click_edited {
             self.audio_clip_double_click = app.ui.audio_clip_double_click;
+        }
+        if !self.midi_clip_double_click_separate_edited {
+            self.midi_clip_double_click_separate = app.ui.midi_clip_double_click_separate;
         }
         if !self.new_tracks_tick_timebase_edited {
             self.new_tracks_tick_timebase = app.ui.new_tracks_tick_timebase;
@@ -530,6 +537,7 @@ impl PreferencesDraft {
         self.auto_marker_color_edited |= self.auto_marker_color != before.auto_marker_color;
         self.clip_gain_nudge_edited |= self.clip_gain_nudge_db != before.clip_gain_nudge_db;
         self.audio_clip_double_click_edited |= self.audio_clip_double_click != before.audio_clip_double_click;
+        self.midi_clip_double_click_separate_edited |= self.midi_clip_double_click_separate != before.midi_clip_double_click_separate;
         self.new_tracks_tick_timebase_edited |= self.new_tracks_tick_timebase != before.new_tracks_tick_timebase;
         self.new_playlists_at_top_edited |= self.new_playlists_at_top != before.new_playlists_at_top;
         self.show_target_playlists_after_send_edited |= self.show_target_playlists_after_send != before.show_target_playlists_after_send;
@@ -599,6 +607,7 @@ enum Control {
     AutoMarkerColor,
     ClipGainNudge,
     AudioClipDoubleClick,
+    MidiClipDoubleClick,
     NewTracksTickTimebase,
     NewPlaylistsAtTop,
     ShowTargetPlaylistsAfterSend,
@@ -652,6 +661,7 @@ impl Control {
             Self::AutoMarkerColor => "Randomize Marker Color Upon Creation",
             Self::ClipGainNudge => "Clip Gain Nudge Value",
             Self::AudioClipDoubleClick => "Double-Clicking an Audio Clip Opens",
+            Self::MidiClipDoubleClick => "Double-Clicking a MIDI Clip Opens",
             Self::NewTracksTickTimebase => "New Tracks Default to Tick Timebase",
             Self::NewPlaylistsAtTop => "Add New Playlists",
             Self::ShowTargetPlaylistsAfterSend => "Show Target Playlists after Sending a Clip Selection",
@@ -710,6 +720,7 @@ impl Control {
                 let actions = AudioClipDoubleClick::ALL.map(|action| both(action.label())).join(" ");
                 format!("{} {actions}", both(self.label()))
             }
+            Self::MidiClipDoubleClick => format!("{} {} {}", both(self.label()), both("Docked MIDI Editor"), both("Separate MIDI Editor")),
             Self::NewPlaylistsAtTop => format!("{} {} {}", both(self.label()), both("At Top"), both("At Bottom")),
             Self::ZoomHorizontal => format!("{} {} {}", both(self.label()), both("Selection"), both("Last Used")),
             Self::ZoomTrackView => format!("{} {} {}", both(self.label()), both("No Change"), both("Waveforms and Notes")),
@@ -1114,7 +1125,7 @@ const MIDI: &[Section] = &[
             Control::Check("MIDI Input Monitoring Follows Selected Track"),
             Control::Value("Pencil Resolution for Controller Data", "30 ms"),
             Control::Value("Global MIDI Playback Offset", "0 samples"),
-            Control::Choice("Double-Clicking a MIDI Clip Opens", "Docked MIDI Editor"),
+            Control::MidiClipDoubleClick,
             Control::Choice("MIDI Merge Release Mode", "Latch Until Next Event"),
         ],
     },
@@ -1324,6 +1335,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let _ = app.run("ui.auto_marker_color", json!({"value": draft.auto_marker_color}));
             let _ = app.run("ui.clip_gain_nudge", json!({"step_db": draft.clip_gain_nudge_db}));
             let _ = app.run("ui.audio_clip_double_click", json!({"action": draft.audio_clip_double_click}));
+            if app.ui.midi_clip_double_click_separate != draft.midi_clip_double_click_separate {
+                app.ui.midi_clip_double_click_separate = draft.midi_clip_double_click_separate;
+                app.recent_changed = true;
+            }
             let _ = app.run("ui.new_tracks_tick_timebase", json!({"value": draft.new_tracks_tick_timebase}));
             let _ = app.run("ui.new_playlists_at_top", json!({"value": draft.new_playlists_at_top}));
             if app.ui.show_target_playlists_after_send != draft.show_target_playlists_after_send {
@@ -1546,6 +1561,13 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                 for action in AudioClipDoubleClick::ALL {
                     ui.selectable_value(&mut draft.audio_clip_double_click, action, label(action.label()));
                 }
+            });
+        }
+        Control::MidiClipDoubleClick => {
+            let current = if draft.midi_clip_double_click_separate { "Separate MIDI Editor" } else { "Docked MIDI Editor" };
+            egui::ComboBox::new(id, label(control.label())).selected_text(label(current)).show_ui(ui, |ui| {
+                ui.selectable_value(&mut draft.midi_clip_double_click_separate, false, label("Docked MIDI Editor"));
+                ui.selectable_value(&mut draft.midi_clip_double_click_separate, true, label("Separate MIDI Editor"));
             });
         }
         Control::NewTracksTickTimebase => {
@@ -2563,6 +2585,67 @@ mod tests {
                 assert!(app.dialogs.open.is_none());
             }
             assert!(!app.ui.show_midi_editor);
+        }
+    }
+
+    #[test]
+    fn midi_clip_double_click_opens_the_same_clip_in_either_editor_host() {
+        use crate::docking::Panel;
+        use egui::{Event, Modifiers, PointerButton};
+        use soundcraft_model::{ChannelFormat, Clip, TrackKind};
+
+        const LABEL: &str = "Double-Clicking a MIDI Clip Opens";
+        let mut h = preferences_harness(egui::vec2(1400.0, 920.0));
+        let app = h.state_mut();
+        let s = app.engine.session_mut();
+        s.edit.zoom.samples_per_px = 64.0;
+        let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("MIDI phrase"));
+        let clip = s.new_clip_id();
+        soundcraft_engine::edit::place_clip(s, track, Clip::midi(clip, "Generated MIDI", 8_000, 8_000, soundcraft_midi::Sequence::default()));
+        app.run("edit.tool", json!({"tool": "grabber"})).unwrap();
+        for separate in [false, true, false] {
+            let app = h.state_mut();
+            let initial = app.ui.midi_clip_double_click_separate;
+            app.ui.show_preferences = true;
+            app.ui.preferences_page = PreferencesPage::Midi;
+            app.preferences.search = LABEL.into();
+            h.run_steps(4);
+            if separate != initial {
+                let (current, choice) =
+                    if separate { ("Docked MIDI Editor", "Separate MIDI Editor") } else { ("Separate MIDI Editor", "Docked MIDI Editor") };
+                h.get_by_value(current).click();
+                h.run_steps(2);
+                h.get_by_label(choice).click();
+                h.run_steps(2);
+            }
+            assert_eq!(h.state().ui.midi_clip_double_click_separate, initial);
+            h.get_by_label("OK").click();
+            h.run_steps(4);
+            assert_eq!(h.state().ui.midi_clip_double_click_separate, separate);
+
+            let app = h.state();
+            let timeline = crate::edit_window::rect(app.edit_layout.timeline);
+            let row = crate::edit_window::rect(app.edit_layout.rows.iter().find(|(id, _)| *id == track.0).unwrap().1);
+            let pos = egui::pos2(crate::edit_window::x_of(app.engine.session(), timeline, 12_000), row.center().y);
+            h.event(Event::PointerMoved(pos));
+            for _ in 0..2 {
+                for pressed in [true, false] {
+                    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+                }
+                h.step();
+            }
+            h.run_steps(4);
+
+            let app = h.state();
+            let layout = app.ui.docking.layout();
+            assert_eq!(layout.panel_state(&Panel::Midi), craft_behavior::dock::PanelState::Front);
+            assert_eq!(layout.floating.iter().any(|window| window.contains(&Panel::Midi)), separate);
+            assert_eq!(app.engine.session().edit.selected_clips, [clip]);
+            assert_eq!(app.midi.clip, Some(clip));
+            if separate {
+                h.state_mut().run("ui.dock", json!({"operation": "close", "panel": "midi"})).unwrap();
+                h.run_steps(3);
+            }
         }
     }
 

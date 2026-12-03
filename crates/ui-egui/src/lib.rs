@@ -170,6 +170,7 @@ pub struct UiState {
     /// Per-machine increment for the Clip Gain Nudge shortcuts, in dB.
     pub clip_gain_nudge_db: f64,
     pub audio_clip_double_click: preferences::AudioClipDoubleClick,
+    pub midi_clip_double_click_separate: bool,
     pub new_tracks_tick_timebase: bool,
     pub new_playlists_at_top: bool,
     pub show_target_playlists_after_send: bool,
@@ -292,6 +293,7 @@ impl Default for UiState {
             auto_marker_color: false,
             clip_gain_nudge_db: 1.0,
             audio_clip_double_click: preferences::AudioClipDoubleClick::default(),
+            midi_clip_double_click_separate: false,
             new_tracks_tick_timebase: false,
             new_playlists_at_top: false,
             show_target_playlists_after_send: false,

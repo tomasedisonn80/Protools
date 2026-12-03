@@ -78,6 +78,7 @@ fn dock(side: DockEdge, panel: Panel, width: f32) -> Node<Panel> {
 
 const MEMORY_RECT: Rect = Rect::from_min_max(pos2(160.0, 120.0), pos2(640.0, 400.0));
 const HISTORY_RECT: Rect = Rect::from_min_max(pos2(680.0, 120.0), pos2(940.0, 420.0));
+const MIDI_FLOAT_RECT: Rect = Rect::from_min_max(pos2(220.0, 180.0), pos2(1020.0, 580.0));
 
 /// The floating windows both windows start with. Fixed ids: the default is rebuilt every frame
 /// and must stay the same windows.
@@ -516,6 +517,27 @@ pub fn command(app: &mut crate::SoundApp, id: &str, params: &Value) -> Result<Va
     Ok(result)
 }
 
+/// A double-click arrives while the Edit dock is drawing from a workspace snapshot.
+pub(crate) fn request_midi_clip_editor(app: &mut crate::SoundApp) {
+    app.docks.midi_clip_editor_requested = true;
+}
+
+fn show_midi_clip_editor(app: &mut crate::SoundApp) -> Result<(), String> {
+    let mut workspace = app.ui.docking.clone();
+    set_visible(&mut workspace, Panel::Midi, true)?;
+    let floating = workspace.layout().floating.iter().any(|window| window.contains(&Panel::Midi));
+    match (floating, app.ui.midi_clip_double_click_separate) {
+        (false, true) => apply(&mut workspace, Action::float(Panel::Midi, MIDI_FLOAT_RECT))?,
+        (true, false) => apply(&mut workspace, Action::move_beside(Panel::Midi, Panel::Canvas, DockPlacement::Split(DockSide::Bottom)))?,
+        _ => {}
+    }
+    apply(&mut workspace, Action::activate(Panel::Midi))?;
+    cancel_replaced_workspace(app, &app.ui.docking, &workspace);
+    publish_visibility(app, &workspace, true);
+    store(app, workspace, true);
+    Ok(())
+}
+
 /// Ends a running panel drag when the workspace it started on is replaced or changed by something else
 /// than the dock.
 fn cancel_replaced_workspace(app: &crate::SoundApp, previous: &Workspace, next: &Workspace) {
@@ -582,6 +604,7 @@ pub(crate) struct LiveDocks {
     specs: Tracked<DockSpecs>,
     edit_focus: ViewFocus,
     mix_focus: ViewFocus,
+    midi_clip_editor_requested: bool,
 }
 
 impl LiveDocks {
@@ -782,6 +805,12 @@ pub fn show(app: &mut crate::SoundApp, ui: &mut egui::Ui, window: crate::MainWin
         if let Err(error) = command_for(app, &DockCommand::Layout(action), edit) {
             app.ui.status = crate::localized_format!("Panel move was not applied: {error}", error = error);
         }
+    }
+    if edit && std::mem::take(&mut app.docks.midi_clip_editor_requested) {
+        if let Err(error) = show_midi_clip_editor(app) {
+            app.ui.status = crate::localized_format!("Panel move was not applied: {error}", error = error);
+        }
+        ui.ctx().request_repaint();
     }
 }
 

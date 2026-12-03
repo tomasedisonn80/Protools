@@ -583,6 +583,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.auto_marker_color = app.ui.auto_marker_color;
     st.clip_gain_nudge_db = app.ui.clip_gain_nudge_db;
     st.audio_clip_double_click = app.ui.audio_clip_double_click;
+    st.midi_clip_double_click_separate = app.ui.midi_clip_double_click_separate;
     st.new_tracks_tick_timebase = app.ui.new_tracks_tick_timebase;
     st.new_playlists_at_top = app.ui.new_playlists_at_top;
     st.show_target_playlists_after_send = app.ui.show_target_playlists_after_send;
