@@ -1608,3 +1608,6 @@ automation	trim	微调
 	Vel {value}	力度 {value}
 	Whole file {name}	完整文件 {name}
 	Write Captured Automation	写入已捕获的自动化
+	Copy Markers in Range	复制范围内的标记
+	Marker ruler actions	标记标尺操作
+	Paste Markers at Range Start	在范围起点粘贴标记
