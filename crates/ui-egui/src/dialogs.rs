@@ -225,7 +225,11 @@ pub enum Dialog {
         source: TrackId,
         path: String,
     },
-    Quantize { strength: f64, releases: bool, random: u8 },
+    Quantize {
+        strength: f64,
+        releases: bool,
+        random: u8,
+    },
     Spot(crate::spot::Spot),
     Fades {
         shape: String,

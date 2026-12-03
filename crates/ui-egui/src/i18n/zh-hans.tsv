@@ -1664,3 +1664,23 @@ automation	trim	微调
 	{} dBFS	{} dBFS
 	Default Automatic Naming to English	自动命名时默认使用英语
 	Resize session overview	调整会话概览大小
+	Add Prefix	添加前缀
+	Batch Rename…	批量重命名…
+	Duplicate Group	复制编组
+	Mute Send {} for {}	将发送 {} 静音（轨道 {}）
+	Note attacks	音符起点
+	Note releases	音符终点
+	Pre-fader Send {} for {}	推子前发送 {}（轨道 {}）
+	Randomize timing (% of half grid)	随机化时序（半格百分比）
+	Relink Audio by Identity…	按标识重新链接音频…
+	Relinked audio to {}	音频已重新链接到 {}
+	Replace Text	替换文本
+	Send {} fader for {}	发送 {} 的推子（轨道 {}）
+	Send {} level control for {}	发送 {} 的电平控件（轨道 {}）
+	Send {} level value for {}	发送 {} 的电平值（轨道 {}）
+	Send {} pan for {} (drag; double-click centres)	发送 {} 的声像（轨道 {}，拖动调整，双击居中）
+	Show Only Group Tracks	仅显示编组轨道
+	Step input keys	步进输入按键
+	Total mix delay	总混音延迟
+	Unavailable	不可用
+	Value in %	百分比值
