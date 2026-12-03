@@ -301,28 +301,18 @@ manifest and source commit. GitHub reported a native Apple Silicon runner capaci
 
 ## Status and roadmap
 
-SoundCraft is **pre-alpha**: it covers 94 % of the incumbent's menu items (measured), about 70 % of
-its features by presence, and is roughly 40 % of the way to replacing it for real work: record,
-edit, mix and bounce work end to end, but choosing an audio interface and buffer size,
-recording MIDI from a controller and session interchange (AAF/OMF) are still missing, and those
-are the alpha checklist.
+Codex-Dex is a **pre-alpha development branch**. The Linux checks cover audio recording, editing,
+mixing, and delivery using generated sessions. The playback layer supports audio-device selection
+and MIDI input. Session interchange includes a bounded AAF importer for supported compositions with
+external WAV media. The remaining inventory includes further interchange, hardware integration,
+editing, and delivery workflows. [Branch inventory](docs/codex-dex/parity.md)
 
-**Translations:** the Brazilian Portuguese (`pt-BR`) catalog is **100 % complete** for every fixed
-UI string found in the current source — menus, dialogs and buttons, tooltips (including those
-localized inside buttons and toggles), accessibility names, the Edit-window status bar, the
-remove-session question, formatted messages, engine error templates and engine error text at display
-time. All these entries are covered by a test, placeholders match, keys are unique, and the
-`pt-BR` catalog is chosen automatically when `ui.language` is `pt-BR` (or "Portuguese (Brazil)")
-under `Setup › Appearance`. Engine errors keep their run-time values and a decimal comma in
-`pt-BR`. The remaining localization work is a native-speaker (human) review of wording plus CJK /
-Devanagari / Arabic font fallbacks and RTL layout — not new UI translation. The status, the stage
-and our effort estimates are in [`ROADMAP.md`](ROADMAP.md); the full assessment is in
-[`docs/target-app-parity.md`](docs/target-app-parity.md), the ranked list of what's missing in
-[`docs/gaps.md`](docs/gaps.md), and the menu-by-menu comparison in
-[`docs/parity-checklist.md`](docs/parity-checklist.md). Bug reports and wish lists are
-very welcome, in the issues or on Discord.
+Brazilian Portuguese (`pt-BR`) is available under **Setup › Appearance**. The catalog supports
+localized menus, dialogs, accessibility names, and engine messages. The upstream plan and historical
+comparisons are kept in the [roadmap](ROADMAP.md), [application assessment](docs/target-app-parity.md),
+[gap list](docs/gaps.md), and [menu comparison](docs/parity-checklist.md).
 
-## Downloads
+## Upstream SoundCraft releases
 
 **Download SoundCraft** from GitHub: the [latest release](https://github.com/storytold/soundcraft/releases/latest) has every build listed below, and [all releases](https://github.com/storytold/soundcraft/releases) have earlier versions and their notes. `<ver>` in the file names is the version number, and `SHA256SUMS.txt` lists a checksum for every file.
 
