@@ -1272,6 +1272,8 @@ Guide pages refer to the [2026.11 reference][guide-new]. External-device checks 
 | DX-813 | Record an exact remote Auto Edit range announced by an external controller | Desktop recording uses the local edit range or starts a running punch. It has no incoming remote in/out range mode. Depends on DX-433. P. 1892. [Desktop transport][desktop-transport] | Send valid in and out frames and Perform from a simulator. Only armed tracks record the stated interval, and an invalid range creates no take. |
 | DX-814 | Ignore remote record-arm commands without disabling local arming | Preferences contain a remote arm setting, while local arming has no distinction between command sources. Depends on DX-433 and DX-434. Pp. 1891–1893. [Preferences][preferences] · [Mixer commands][mixer] | Exercise the ignore option with a simulator. Remote arm changes only the allowed mapped tracks when enabled, and local arming works in both modes. |
 
+## Verification and builds
+
 1. Check each candidate against current code and tests before implementation. Update its baseline evidence when a command or workflow already provides some of the behavior.
 2. Develop and integrate on Linux. For each closed item, record the commit and the executed acceptance check. Run the branch's repository checks and a Linux desktop playtest on the integrated commit.
 3. After the Linux gate passes, build that integrated commit for `x86_64-apple-darwin`, `aarch64-apple-darwin` and `i686-pc-windows-msvc`. Record runner results, artifact architecture and checksums before linking downloads in the README.
