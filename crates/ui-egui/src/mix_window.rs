@@ -1169,7 +1169,7 @@ mod tests {
         h.get_by_label(local).click();
         h.run_steps(2);
         for state in [Toggled::True, Toggled::False, Toggled::True, Toggled::False] {
-            h.get_by_label(global).click();
+            h.get_by_label(global).click_accesskit();
             h.run_steps(2);
             assert_eq!(h.get_by_label(global).accesskit_node().toggled(), Some(state));
             assert_eq!(h.get_by_label(local).accesskit_node().toggled(), Some(Toggled::True));
@@ -1196,6 +1196,10 @@ mod tests {
 
         let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1280.0, 900.0)).build_ui_state(
             move |ui, (app, snapshot): &mut (SoundApp, MeterSnapshot)| {
+                app.logic(ui.ctx());
+                if !app.fonts_ready {
+                    return;
+                }
                 super::analog_saturation_controls(app, ui, Some(snapshot));
                 ui.horizontal_top(|ui| {
                     super::strip(app, ui, quiet, Some(snapshot), false);
@@ -1219,7 +1223,7 @@ mod tests {
         h.run_steps(2);
         assert_eq!(h.get_by_label(main_meter).accesskit_node().numeric_value(), Some(6.25));
 
-        h.get_by_label("Bypass Analog Saturation").click();
+        h.get_by_label("Bypass Analog Saturation").click_accesskit();
         h.run_steps(2);
         for label in [quiet_meter, loud_meter, main_meter] {
             let meter = h.get_by_label(label);
