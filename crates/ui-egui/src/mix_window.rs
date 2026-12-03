@@ -634,10 +634,10 @@ fn automation_selector(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, rect:
     };
     let mode_label = crate::localization::text(mode.label());
     let full_label = if safe { crate::localized_format!("auto {} · Safe", mode_label) } else { crate::localized_format!("auto {}", mode_label) };
-    let label = match (narrow, safe, mode) {
-        (true, true, _) => crate::localization::text("Safe"),
-        (true, false, AutomationMode::TouchLatch) => "t/l",
-        (true, false, _) => mode_label,
+    let label = match (safe, narrow, mode) {
+        (true, _, _) => crate::localization::text("Safe"),
+        (false, true, AutomationMode::TouchLatch) => "t/l",
+        (false, true, _) | (false, false, AutomationMode::TouchLatch) => mode_label,
         _ => &full_label,
     };
     let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect));
