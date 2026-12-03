@@ -2754,6 +2754,50 @@ fn an_unlinked_ruler_range_can_be_drawn_and_slid_two_seconds_without_moving_the_
 }
 
 #[test]
+fn middle_dragging_a_timebase_ruler_pans_without_locating_or_changing_selections() {
+    for (ruler, linked, tool) in [("min_secs", false, "selector"), ("timecode2", true, "zoom")] {
+        let mut engine = soundcraft_engine::demo::demo_engine();
+        engine.execute("options.link_timeline_edit", &json!({"value": linked})).unwrap();
+        engine.execute("edit.tool", &json!({"tool": tool})).unwrap();
+        engine.execute("transport.locate", &json!({"at": 52_000})).unwrap();
+        engine.execute("edit.select", &json!({"start": 50_000, "end": 80_000})).unwrap();
+        let s = engine.session_mut();
+        if !linked {
+            s.edit.timeline_selection = Range::new(130_000, 250_000);
+        }
+        s.edit.rulers = vec![ruler.into()];
+        s.edit.zoom.scroll = 24_000;
+        s.edit.zoom.samples_per_px = 480.0;
+        let mut h = harness_with(engine);
+        let before = h.state().engine.session_arc();
+        let transport = h.state().engine.transport.position;
+        let tl = timeline(&h);
+        let from = pos2(tl.min.x + 300.0, tl.min.y - 11.5);
+        let drag = |p, pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Middle, pressed, modifiers: egui::Modifiers::NONE };
+        h.hover_at(from);
+        h.event(drag(from, true));
+        h.hover_at(from - vec2(25.0, 0.0));
+        h.step();
+        assert!(matches!(h.state().gesture, Some(Gesture::RulerPan { .. })), "{ruler}");
+        assert_eq!(h.state().engine.session().edit.zoom.scroll, 36_000, "{ruler}");
+
+        h.event(drag(from - vec2(200.0, 0.0), false));
+        h.event(egui::Event::PointerGone);
+        h.step();
+        let after = h.state().engine.session();
+        assert_eq!(after.edit.zoom.scroll, 120_000, "{ruler}");
+        assert_eq!(sample_at(after, tl, tl.min.x) - sample_at(&before, tl, tl.min.x), 96_000);
+        assert_eq!(after.edit.zoom.samples_per_px, before.edit.zoom.samples_per_px);
+        assert_eq!(after.edit.selection, before.edit.selection);
+        assert_eq!(after.edit.timeline_selection, before.edit.timeline_selection);
+        assert_eq!(after.edit.playhead, before.edit.playhead);
+        assert_eq!(h.state().engine.transport.position, transport);
+        assert!(!h.state().engine.transport.playing);
+        assert!(h.state().gesture.is_none());
+    }
+}
+
+#[test]
 fn zooming_from_a_timebase_ruler_anchors_the_click_and_fits_the_drag() {
     for ruler in ["samples", "timecode2"] {
         let mut engine = soundcraft_engine::demo::demo_engine();

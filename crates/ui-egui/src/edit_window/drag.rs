@@ -44,13 +44,22 @@ pub(super) fn timeline_range(original: Option<Range>, anchor: Samples, at: Sampl
     }
 }
 
-fn primary_release_pos(ctx: &egui::Context) -> Option<Pos2> {
+fn release_pos(ctx: &egui::Context, button: egui::PointerButton) -> Option<Pos2> {
     ctx.input(|i| {
         i.events.iter().rev().find_map(|event| match event {
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => Some(*pos),
+            egui::Event::PointerButton { pos, button: released, pressed: false, .. } if *released == button => Some(*pos),
             _ => None,
         })
     })
+}
+
+pub(super) fn pan_from_ruler(app: &mut SoundApp, initial_scroll: Samples, dx: f32) {
+    let zoom = app.engine.session().edit.zoom;
+    let delta = soundcraft_time::to_samples(f64::from(dx) * zoom.samples_per_px);
+    let to = initial_scroll.saturating_sub(delta).clamp(0, soundcraft_time::MAX_POSITION);
+    if to != zoom.scroll {
+        let _ = app.engine.execute("view.scroll", &json!({"to": to}));
+    }
 }
 
 /// Runs before anything is painted, against the last frame's layout.
@@ -63,12 +72,30 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
     let audition_trim = matches!(app.gesture, Some(Gesture::TrimStart { audition: true, .. } | Gesture::TrimEnd { audition: true, .. }));
     let stretching = matches!(app.gesture, Some(Gesture::StretchEdge { .. }));
     let primary = ctx.input(|i| i.pointer.primary_down());
-    let cancel_preview = !ctx.input(|i| i.focused && !i.key_pressed(egui::Key::Escape)) || app.is_playing() || app.engine.transport.recording;
+    let cancel_pointer = !ctx.input(|i| i.focused && !i.key_pressed(egui::Key::Escape));
+    if let Some(Gesture::RulerPan { origin_x, initial_scroll }) = app.gesture {
+        let middle = egui::PointerButton::Middle;
+        if cancel_pointer {
+            app.gesture = None;
+        } else if ctx.input(|i| i.pointer.button_down(middle)) {
+            if let Some(p) = ctx.pointer_latest_pos() {
+                ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                pan_from_ruler(app, initial_scroll, p.x - origin_x);
+            }
+        } else {
+            app.gesture = None;
+            if let Some(p) = release_pos(ctx, middle) {
+                pan_from_ruler(app, initial_scroll, p.x - origin_x);
+            }
+        }
+        return;
+    }
+    let cancel_preview = cancel_pointer || app.is_playing() || app.engine.transport.recording;
     if let Some(Gesture::TimelineRange { anchor, original, preview }) = &mut app.gesture {
         if cancel_preview || s.edit.link_timeline_edit {
             app.gesture = None;
         } else if !primary {
-            let range = primary_release_pos(ctx).map(|p| timeline_range(*original, *anchor, sample_at(&s, tl, p.x)));
+            let range = release_pos(ctx, egui::PointerButton::Primary).map(|p| timeline_range(*original, *anchor, sample_at(&s, tl, p.x)));
             app.gesture = None;
             if let Some(range) = range {
                 let _ = app.run("edit.select_timeline", json!({"start": range.start, "end": range.end}));
@@ -90,7 +117,7 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
         && !primary
     {
         app.cancel_scrub();
-        if let Some(p) = primary_release_pos(ctx) {
+        if let Some(p) = release_pos(ctx, egui::PointerButton::Primary) {
             let at = sample_at(&s, tl, p.x).max(0);
             let _ = app.engine.execute("transport.locate", &json!({"at": at}));
             let mut select = json!({"start": anchor.unwrap_or(at), "end": at});
