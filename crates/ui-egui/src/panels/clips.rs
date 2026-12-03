@@ -27,6 +27,7 @@ enum ClipSort {
 struct ClipListOptions {
     category: ClipCategory,
     sort: ClipSort,
+    hide_video: bool,
 }
 
 /// Rows cached for one document revision, query, and display setting.
@@ -48,10 +49,13 @@ fn clip_rows(s: &soundcraft_model::Session, needle: &str, options: ClipListOptio
         .enumerate()
         .filter(|(_, src)| options.category != ClipCategory::EditedClips && shown(&format!("{} ({}ch)", src.name, src.channels)))
         .map(|(i, _)| ClipRow::Source(i));
-    let clips =
-        s.tracks.iter().enumerate().filter(|_| options.category != ClipCategory::Files).flat_map(|(track, tr)| {
-            tr.clips().iter().enumerate().filter(|(_, c)| shown(&c.name)).map(move |(clip, _)| ClipRow::Clip { track, clip })
-        });
+    let clips = s.tracks.iter().enumerate().filter(|_| options.category != ClipCategory::Files).flat_map(|(track, tr)| {
+        tr.clips()
+            .iter()
+            .enumerate()
+            .filter(|(_, clip)| (!options.hide_video || !clip.is_video()) && shown(&clip.name))
+            .map(move |(clip, _)| ClipRow::Clip { track, clip })
+    });
     let mut rows: Vec<_> = sources.chain(clips).collect();
     match options.sort {
         ClipSort::TrackOrder => {}
@@ -85,6 +89,9 @@ fn clip_list_menu(ui: &mut Ui, header: Rect) -> ClipListOptions {
             if ui.selectable_value(&mut settings.category, kind, crate::localization::text(label)).clicked() {
                 ui.close();
             }
+        }
+        if ui.checkbox(&mut settings.hide_video, crate::localization::text("Hide Video Clips")).changed() {
+            ui.close();
         }
         ui.separator();
         for (sort, label) in
@@ -378,6 +385,41 @@ mod tests {
             assert_eq!(h.get_by_label("Clip Echo").accesskit_node().toggled(), Some(Toggled::True));
             assert_eq!(h.state().engine.session().edit.selected_clips, [selected]);
             assert_eq!(h.state().engine.revision, revision);
+        }
+    }
+
+    #[test]
+    fn hiding_video_clip_list_rows_keeps_audio_midi_and_timeline_content() {
+        let mut engine = soundcraft_engine::Engine::default();
+        let s = engine.session_mut();
+        let audio = Clip::audio(s.new_clip_id(), "Audio cue", SourceId(1), 0, 0, 120);
+        let video = Clip::video(s.new_clip_id(), "Picture cue", SourceId(2), 0, 100, 180);
+        let midi = Clip::midi(s.new_clip_id(), "MIDI cue", 200, 150, soundcraft_midi::Sequence::default());
+        s.edit.selected_clips = vec![video.id];
+        for (kind, clip) in [(TrackKind::Audio, audio), (TrackKind::Video, video), (TrackKind::Midi, midi)] {
+            let track = s.add_track(kind, ChannelFormat::Mono, None);
+            s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        }
+        let before = engine.session_arc();
+        let revision = engine.revision;
+        let app = SoundApp::new(engine, None, crate::Services::default());
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(320.0, 400.0))
+            .build_ui_state(|ui, app| clip_list(app, ui), app);
+        h.run_steps(2);
+        h.get_by_label("Clip Picture cue");
+
+        for picture_visible in [false, true] {
+            h.get_by_role_and_label(Role::Button, "Clip List Options").click();
+            h.run_steps(2);
+            h.get_by_role_and_label(Role::CheckBox, "Hide Video Clips").click();
+            h.run_steps(2);
+            h.get_by_label("Clip Audio cue");
+            h.get_by_label("Clip MIDI cue");
+            assert_eq!(h.query_by_label("Clip Picture cue").is_some(), picture_visible);
+            assert_eq!(h.state().engine.revision, revision);
+            assert!(std::sync::Arc::ptr_eq(&h.state().engine.session_arc(), &before));
         }
     }
 
