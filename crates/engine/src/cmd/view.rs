@@ -1,9 +1,9 @@
 //! View menu commands that change saved view state (zoom, rulers, counters, grid/nudge).
-use super::{CommandSpec, always, bad, bool_or, f32_or, f64_or, i64_or, position_param, str_param, tracks_required};
+use super::{CommandSpec, always, bad, bool_or, f32_or, f64_or, i64_or, position_param, str_param, track_param, tracks_required};
 
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_model::{TrackKind, set_track_waveform_scale, track_waveform_scale};
+use soundcraft_model::{TrackKind, reset_track_waveform_scales, set_track_waveform_scale, track_waveform_scale};
 use soundcraft_time::{FeetFramesValue, GridScale, GridValue, MAX_POSITION, NoteValue, TimeFormat, TimecodeValue};
 
 /// Returns commands that control saved view, counter, Grid, and Nudge state.
@@ -72,6 +72,7 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(noundo "view.waveform_track_zoom", "Increase Selected Track Scale", ["View", "Waveforms"], None, "{track?, tracks?, factor?: 2, value?: relative scale}", audio_selected, |e, p| scale_track_waveforms(e, p, 2.0)),
         cmd!(noundo "view.waveform_track_zoom_out", "Decrease Selected Track Scale", ["View", "Waveforms"], None, "{track?, tracks?}", audio_selected, |e, p| scale_track_waveforms(e, p, 0.5)),
+        cmd!(noundo "view.waveform_match", "Match to Top Audio Track", ["View", "Waveforms"], None, "{track?: reference track (default first shown audio track)}", audio_shown, match_waveform_scales),
         cmd!(noundo "view.ruler", "Rulers", ["View", "Rulers"], None, "{ruler: bars_beats|min_secs|timecode|feet_frames|samples|tempo|meter|markers|key|chords, visible?: bool}", always, ruler),
         cmd!(noundo "view.main_counter", "Main Counter", ["View", "Main Counter"], None, "{format: bars_beats|min_secs|timecode|feet_frames|samples}", always, |e, p| {
             let f = str_param(p, "format").and_then(TimeFormat::from_id).ok_or_else(|| bad("view.main_counter", "unknown format"))?;
@@ -174,6 +175,11 @@ fn audio_selected(e: &Engine) -> std::result::Result<(), String> {
     }
 }
 
+fn audio_shown(e: &Engine) -> std::result::Result<(), String> {
+    let s = e.session();
+    if s.tracks.iter().any(|t| t.kind == TrackKind::Audio && s.track_shown(t)) { Ok(()) } else { Err("no audio track is shown".into()) }
+}
+
 fn scale_track_waveforms(e: &mut Engine, p: &Value, default_factor: f64) -> Result<Value> {
     let cmd = if default_factor > 1.0 { "view.waveform_track_zoom" } else { "view.waveform_track_zoom_out" };
     let tracks = tracks_required(e, cmd, p)?;
@@ -197,6 +203,28 @@ fn scale_track_waveforms(e: &mut Engine, p: &Value, default_factor: f64) -> Resu
     }
     let scales = scales.into_iter().map(|(id, _)| json!({"track": id, "scale": track_waveform_scale(edit, id)})).collect::<Vec<_>>();
     Ok(json!({"tracks": scales}))
+}
+
+fn match_waveform_scales(e: &mut Engine, p: &Value) -> Result<Value> {
+    let cmd = "view.waveform_match";
+    let source = track_param(e, cmd, p, "track")?;
+    let s = e.session();
+    let audio = s.tracks.iter().filter(|t| t.kind == TrackKind::Audio);
+    let reference = audio.clone().find(|t| source.map_or_else(|| s.track_shown(t), |id| t.id == id));
+    let Some(reference) = reference else {
+        return Err(bad(cmd, "the reference must be an audio track"));
+    };
+    let (reference, scale) = (reference.id, track_waveform_scale(&s.edit, reference.id));
+    let targets = audio.map(|t| t.id).collect::<Vec<_>>();
+    let edit = &mut e.session_mut().edit;
+    if scale == 1.0 {
+        reset_track_waveform_scales(edit);
+    } else {
+        for id in &targets {
+            set_track_waveform_scale(edit, *id, scale);
+        }
+    }
+    Ok(json!({"reference": reference, "scale": scale, "tracks": targets}))
 }
 
 const MIN_SPP: f64 = 0.25;
@@ -422,6 +450,23 @@ mod tests {
         assert_eq!(s.edit.zoom.waveform_zoom, global * 2.0);
         assert_eq!(e.undo_history().len(), undo_len);
         assert!(!e.is_dirty(), "display magnification should not turn into a project edit");
+    }
+
+    #[test]
+    fn matching_waveform_scales_follows_the_reordered_audio_tracks() {
+        let mut e = Engine::default();
+        e.execute("track.new", &json!({"count": 3})).unwrap();
+        let ids = e.session().tracks.iter().map(|t| t.id).collect::<Vec<_>>();
+        for (track, value) in ids.iter().zip([2.0, 3.0, 4.0]) {
+            e.execute("view.waveform_track_zoom", &json!({"track": track, "value": value})).unwrap();
+        }
+        e.execute("track.move", &json!({"track": ids[1], "to": 0})).unwrap();
+        e.execute("view.waveform_zoom", &json!({"value": 2.0})).unwrap();
+        let matched = e.execute("view.waveform_match", &json!({})).unwrap();
+        assert_eq!(matched["reference"], json!(ids[1]));
+        let s = e.session();
+        assert!(ids.iter().all(|id| track_waveform_scale(&s.edit, *id) == 3.0));
+        assert_eq!(s.edit.zoom.waveform_zoom, 2.0);
     }
 
     #[test]

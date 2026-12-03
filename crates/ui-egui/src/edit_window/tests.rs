@@ -711,6 +711,25 @@ fn per_track_waveform_scale_changes_the_waveform_but_not_the_lane_height() {
     assert_eq!(global.map(|(height, _)| height), original.map(|(height, _)| height));
 }
 
+#[test]
+fn matching_waveform_scales_uses_the_first_audio_track_in_the_scrolled_view() {
+    let mut h = harness(24);
+    let tracks = row_ids(&h);
+    let tl = timeline(&h);
+    let offset = row(&h, 2).min.y - tl.min.y + 1.0;
+    h.state_mut().edit_layout.scroll_by(offset, tl.height());
+    h.run_steps(2);
+    assert!(row(&h, 1).max.y < tl.min.y);
+    assert!(row(&h, 2).max.y > tl.min.y);
+    let app = h.state_mut();
+    app.run("view.waveform_track_zoom", json!({"track": tracks[0], "value": 2.0})).unwrap();
+    app.run("view.waveform_track_zoom", json!({"track": tracks[2], "value": 3.5})).unwrap();
+    let result = app.run("view.waveform_match", json!({})).unwrap();
+    assert_eq!(result["reference"], json!(tracks[2]));
+    let edit = &app.engine.session().edit;
+    assert!(tracks.into_iter().all(|id| soundcraft_model::track_waveform_scale(edit, id) == 3.5));
+}
+
 /// Replace the clip's mono source with a stereo one whose right channel is half the left, and make the track stereo.
 fn make_stereo(h: &mut Harness<'static, SoundApp>, tid: soundcraft_model::TrackId, source: soundcraft_model::SourceId) {
     let audio = h.state().engine.session().pool.get(source).unwrap().clone();

@@ -26,6 +26,20 @@ impl SoundApp {
             }
             params.entry("min_duration_seconds").or_insert_with(|| Value::from(self.ui.edit_length_seconds));
         }
+        if id == "view.waveform_match"
+            && let Some(params) = params.as_object_mut()
+            && !params.contains_key("track")
+        {
+            let s = self.engine.session();
+            let [_, top, _, bottom] = self.edit_layout.timeline;
+            if let Some((track, _)) = self.edit_layout.rows.iter().find(|(id, [_, from, _, to])| {
+                *from < bottom
+                    && *to > top
+                    && s.track(soundcraft_model::TrackId(*id)).is_some_and(|t| t.kind == soundcraft_model::TrackKind::Audio && s.track_shown(t))
+            }) {
+                params.insert("track".into(), Value::from(*track));
+            }
+        }
         if id.starts_with("session.save") || id.starts_with("file.bounce") || id == "track.save_preset" {
             // Third-party plugins keep state the session can't see: store it first.
             self.capture_plugin_states();
