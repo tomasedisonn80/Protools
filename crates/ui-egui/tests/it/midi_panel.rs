@@ -1,5 +1,8 @@
 use egui::{Event, Id, PointerButton, Pos2, RawInput, Rect, accesskit::Role, pos2, vec2};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{Queryable, by},
+};
 use serde_json::json;
 use soundcraft_ui_egui::{Services, SoundApp, midi_editor};
 
@@ -375,7 +378,7 @@ fn local_rulers_align_conductor_events_to_notes_without_changing_edit_rulers() {
         app.engine.session().edit.rulers.clone()
     };
     h.run_steps(3);
-    assert!(h.query_by_value("3/4").is_none());
+    assert!(h.query(by().role(Role::Label).value("3/4")).is_none());
     for label in ["Show piano roll bars and beats", "Show piano roll tempo", "Show piano roll meter"] {
         if h.query_by_role_and_label(Role::CheckBox, label).is_none() {
             h.get_by_label("Piano roll view").click();
@@ -387,9 +390,9 @@ fn local_rulers_align_conductor_events_to_notes_without_changing_edit_rulers() {
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert_eq!(h.state().engine.session().edit.rulers, edit_rulers);
-    h.get_by_value("Bars");
+    h.get(by().role(Role::Label).value("Bars"));
     for (event, pitch) in [("150 BPM", "C3"), ("3/4", "E3")] {
-        let label = h.get_by_value(event).rect();
+        let label = h.get(by().role(Role::Label).value(event)).rect();
         let note = drawn_note(&h, pitch).rect;
         assert!((label.left() - note.left()).abs() < 12.0, "{event} and {pitch} should align");
         assert!(label.bottom() < note.top(), "{event} should be in a ruler above the notes");
