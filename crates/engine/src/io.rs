@@ -711,6 +711,7 @@ struct SaveOptions {
     exclusive_file: bool,
     pictures: bool,
     complete_audio: bool,
+    audio: Option<EncodeOptions>,
 }
 
 /// Files created while saving a new or portable project. Failure removes only entries claimed
@@ -770,7 +771,19 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         return Err(EngineError::Io(format!("{}: audio is offline", src.name)));
     }
     let mut media = MediaWrites::default();
-    let track_created = options.exclusive || options.pictures;
+    let track_created = options.exclusive || options.pictures || options.complete_audio;
+    let convert = options.audio.is_some();
+    let encoding = options.audio.unwrap_or_else(|| EncodeOptions::new(craft_audio::EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Float32));
+    let extension = encoding.format.extension();
+    let format = if encoding.format == craft_audio::EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
+    if convert {
+        s.bit_depth = match encoding.bit_depth {
+            craft_audio::BitDepth::Int16 => soundcraft_model::BitDepthSetting::Int16,
+            craft_audio::BitDepth::Float32 => soundcraft_model::BitDepthSetting::Float32,
+            _ => soundcraft_model::BitDepthSetting::Int24,
+        };
+        s.edit.set_flag(picture_copy::PORTABLE_PICTURE, options.pictures && !s.videos.is_empty());
+    }
     let from = s.folder.clone();
     let same_dir = from.as_deref().is_some_and(|f| same_path(f, &dir));
     // A file can stay put for all the sources that name it, unless their audio differs.
@@ -808,14 +821,14 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         if let Some(path) = files.get(&Arc::as_ptr(audio)) {
             src.path.clone_from(path);
             src.unsaved = false;
-            src.format = FileFormat::Wav;
+            src.format = format;
             continue;
         }
         if let Some((stem, _, sources)) = queued.get(&Arc::as_ptr(audio)).and_then(|&k| pending.get_mut(k)) {
             // As long as any name the file can get, so the size checked is an upper bound.
-            src.path = format!("Audio Files/{stem}_9999.wav");
+            src.path = format!("Audio Files/{stem}_9999.{extension}");
             src.unsaved = false;
-            src.format = FileFormat::Wav;
+            src.format = format;
             sources.push(i);
             continue;
         }
@@ -826,16 +839,16 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             // writes a new numbered WAV: reuse never reads a file the roots do not allow, which keeps a save
             // from revealing whether an unreadable file matches the audio.)
             stem = format!("{stem}_{}", src.id.0);
-            if file_found(audio_dir.join(format!("{stem}.wav"))) {
-                src.path = format!("Audio Files/{stem}.wav");
+            if file_found(audio_dir.join(format!("{stem}.{extension}"))) {
+                src.path = format!("Audio Files/{stem}.{extension}");
                 src.unsaved = false;
                 files.insert(Arc::as_ptr(audio), src.path.clone());
                 continue;
             }
         }
-        src.path = format!("Audio Files/{stem}_9999.wav");
+        src.path = format!("Audio Files/{stem}_9999.{extension}");
         src.unsaved = false;
-        src.format = FileFormat::Wav;
+        src.format = format;
         queued.insert(Arc::as_ptr(audio), pending.len());
         pending.push((stem, Arc::clone(audio), vec![i]));
     }
@@ -872,9 +885,8 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         }
     }
     for (stem, audio, sources) in &pending {
-        let opts = EncodeOptions::new(craft_audio::EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Float32);
-        let bytes = craft_audio::encode(&audio.buffer, &opts).map_err(|err| EngineError::Io(err.to_string()))?;
-        let (name, new) = store_wav(&audio_dir, stem, &bytes)?;
+        let bytes = craft_audio::encode(&audio.buffer, &encoding).map_err(|err| EngineError::Io(format!("{stem}: {err}")))?;
+        let (name, new) = store_audio(&audio_dir, stem, extension, &bytes)?;
         if new && track_created {
             media.files.push(audio_dir.join(&name));
         }
@@ -904,7 +916,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         if !options.overwrite && read_file(&p).is_ok_and(|old| old != text.as_bytes()) {
             back_up(&p);
         }
-        if options.pictures {
+        if track_created {
             replace_with_owned_temp(&p, text.as_bytes())?;
         } else {
             replace_file(&tmp, &p, text.as_bytes())?;
@@ -1076,18 +1088,19 @@ fn same_path(a: &Path, b: &Path) -> bool {
     a == b || matches!((full(a), full(b)), (Ok(x), Ok(y)) if x == y)
 }
 
-/// Store `bytes` as the first of `<stem>.wav`, `<stem>_01.wav`, … in `dir` that is free or already
+/// Store `bytes` as the first of `<stem>.<ext>`, `<stem>_01.<ext>`, … in `dir` that is free or already
 /// holds exactly these bytes, so saving never replaces audio; returns the name and whether it was
 /// written. Where the automation roots allow writing in `dir` but not reading (only a write root),
-/// an existing file is never compared, so each save writes a new numbered WAV.
-fn store_wav(dir: &Path, stem: &str, bytes: &[u8]) -> Result<(String, bool)> {
+/// an existing file is never compared, so each save writes a new numbered file.
+fn store_audio(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> Result<(String, bool)> {
     use std::io::Write;
     for k in 0..10_000u32 {
-        let name = if k == 0 { format!("{stem}.wav") } else { format!("{stem}_{k:02}.wav") };
+        let name = if k == 0 { format!("{stem}.{ext}") } else { format!("{stem}_{k:02}.{ext}") };
         let path = dir.join(&name);
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut f) => {
                 if let Err(err) = f.write_all(bytes).and_then(|()| f.sync_all()) {
+                    drop(f);
                     let _ = std::fs::remove_file(&path);
                     return Err(EngineError::Io(format!("{}: {err}", path.display())));
                 }

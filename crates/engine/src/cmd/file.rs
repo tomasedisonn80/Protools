@@ -30,22 +30,13 @@ pub fn specs() -> Vec<CommandSpec> {
             let written = crate::io::save_session(e, &path)?;
             Ok(json!({"path": path, "audio_files_written": written}))
         }),
-        cmd!(noundo "session.save_copy", "Save Session Copy In...", ["File"], None, "{path, replace?: false, include_picture?: false}", always, |e, p| {
-            let path = str_param(p, "path").ok_or_else(|| bad("session.save_copy", "`path` required"))?.to_string();
-            refuse_replacing(e, "session.save_copy", &crate::io::session_file(&path), p)?;
-            let written = if bool_or(p, "include_picture", false) {
-                crate::io::save_portable_session(e, &path, bool_or(p, "replace", false))?.0
-            } else {
-                crate::io::save_session_copy(e, &path)?
-            };
-            Ok(json!({"path": path, "audio_files_written": written}))
-        }),
+        cmd!(noundo "session.save_copy", "Save Session Copy In...", ["File"], None, "{path, replace?: false, include_picture?: false, format?: wav|aiff (enables conversion), bit_depth?: 16|24|32f (default: session depth), dither?: true (integer audio only)}", always, save_session_copy),
         cmd!(noundo "session.save_template", "Save As Template...", ["File"], None, "{path, replace?: false, include_media?: false}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.save_template", "`path` required"))?.to_string();
             let file = crate::io::session_file(&path);
             refuse_replacing(e, "session.save_template", &file, p)?;
             if bool_or(p, "include_media", false) {
-                let (_, path) = crate::io::save_portable_session(e, &path, bool_or(p, "replace", false))?;
+                let (_, path) = crate::io::save_portable_session(e, &path, bool_or(p, "replace", false), true, None)?;
                 return Ok(json!({"path": path}));
             }
             let mut s = e.session().clone();
@@ -234,6 +225,48 @@ fn refuse_replacing(e: &Engine, id: &str, file: &std::path::Path, p: &Value) -> 
         return Err(bad(id, format!("{} already exists: pass `replace: true` to replace it", file.display())));
     }
     Ok(())
+}
+
+fn save_session_copy(e: &mut Engine, p: &Value) -> Result<Value> {
+    use craft_audio::{BitDepth, EncodeFormat, EncodeOptions};
+    use soundcraft_model::BitDepthSetting;
+    let id = "session.save_copy";
+    let path = str_param(p, "path").ok_or_else(|| bad(id, "`path` required"))?;
+    refuse_replacing(e, id, &crate::io::session_file(path), p)?;
+    let audio = if let Some(format) = p.get("format") {
+        let format = format
+            .as_str()
+            .and_then(craft_audio::encode_format_for)
+            .filter(|f| matches!(f, EncodeFormat::Wav | EncodeFormat::Aiff))
+            .ok_or_else(|| bad(id, "`format` must be WAV or AIFF"))?;
+        let depth = match p.get("bit_depth") {
+            None => match e.session().bit_depth {
+                BitDepthSetting::Int16 => BitDepth::Int16,
+                BitDepthSetting::Int24 => BitDepth::Int24,
+                BitDepthSetting::Float32 => BitDepth::Float32,
+            },
+            Some(value) => match (value.as_u64(), value.as_str()) {
+                (Some(16), _) | (_, Some("16")) => BitDepth::Int16,
+                (Some(24), _) | (_, Some("24")) => BitDepth::Int24,
+                (Some(32), _) | (_, Some("32" | "32f")) => BitDepth::Float32,
+                _ => return Err(bad(id, "`bit_depth` must be 16, 24 or 32f")),
+            },
+        };
+        let dither = p.get("dither").map(|value| value.as_bool().ok_or_else(|| bad(id, "`dither` must be a boolean"))).transpose()?.unwrap_or(true);
+        Some(EncodeOptions::new(format).with_bit_depth(depth).with_dither(dither && depth != BitDepth::Float32))
+    } else {
+        if p.get("bit_depth").is_some() || p.get("dither").is_some() {
+            return Err(bad(id, "choose `format` to convert audio"));
+        }
+        None
+    };
+    let pictures = bool_or(p, "include_picture", false);
+    let written = if pictures || audio.is_some() {
+        crate::io::save_portable_session(e, path, bool_or(p, "replace", false), pictures, audio)?.0
+    } else {
+        crate::io::save_session_copy(e, path)?
+    };
+    Ok(json!({"path": path, "audio_files_written": written}))
 }
 
 fn new_session(e: &mut Engine, p: &Value) -> Result<Value> {

@@ -88,6 +88,10 @@ pub enum Dialog {
     SaveSessionCopy {
         path: String,
         include_picture: bool,
+        convert_audio: bool,
+        audio_format: EncodeFormat,
+        bit_depth: BitDepthSetting,
+        dither: bool,
     },
     SessionCredits(CreditsDraft),
     Bounce {
@@ -410,6 +414,10 @@ impl Dialogs {
             "session.save_copy" => Dialog::SaveSessionCopy {
                 path: if home.is_empty() { format!("{name} Copy.scraft") } else { format!("{home}/{name} Copy/{name}.scraft") },
                 include_picture: false,
+                convert_audio: false,
+                audio_format: EncodeFormat::Wav,
+                bit_depth: e.session().bit_depth,
+                dither: true,
             },
             "session.save" if e.path.is_some() => return false,
             "session.save" | "session.save_as" => Dialog::PathPrompt {
@@ -835,11 +843,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     }
                     ui.add_enabled_ui(!saved_template, |ui| crate::widgets::checkbox(ui, demo, crate::localization::text("Start from the demo session")));
                     if buttons(ui, "Create", enter) {
-                        let depth = match bit_depth {
-                            BitDepthSetting::Int16 => "16",
-                            BitDepthSetting::Int24 => "24",
-                            BitDepthSetting::Float32 => "32f",
-                        };
+                        let depth = session_depth_arg(*bit_depth);
                         let mut params = json!({"name": name, "sample_rate": sample_rate, "bit_depth": depth, "template": if *demo { "demo" } else { "blank" }});
                         if saved_template {
                             params["template_path"] = json!(template_path.trim());
@@ -870,12 +874,41 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         }
                     });
                 }
-                Dialog::SaveSessionCopy { path, include_picture } => {
+                Dialog::SaveSessionCopy { path, include_picture, convert_audio, audio_format, bit_depth, dither } => {
                     if !cfg!(target_arch = "wasm32") {
                         crate::widgets::checkbox(ui, include_picture, crate::localization::text("Include linked picture files"));
+                        crate::widgets::checkbox(ui, convert_audio, crate::localization::text("Convert audio files"));
+                        ui.add_enabled_ui(*convert_audio, |ui| {
+                            egui::ComboBox::from_label(crate::localization::text("Audio format"))
+                                .selected_text(audio_format.container().name())
+                                .show_ui(ui, |ui| {
+                                    for format in [EncodeFormat::Wav, EncodeFormat::Aiff] {
+                                        ui.selectable_value(audio_format, format, format.container().name());
+                                    }
+                                });
+                            egui::ComboBox::from_label(crate::localization::text("Bit Depth"))
+                                .selected_text(crate::localization::text(session_depth_label(*bit_depth)))
+                                .show_ui(ui, |ui| {
+                                    for depth in [BitDepthSetting::Int16, BitDepthSetting::Int24, BitDepthSetting::Float32] {
+                                        ui.selectable_value(bit_depth, depth, crate::localization::text(session_depth_label(depth)));
+                                    }
+                                });
+                            let integer = *bit_depth != BitDepthSetting::Float32;
+                            let mut apply_dither = integer && *dither;
+                            ui.add_enabled_ui(integer, |ui| {
+                                if crate::widgets::checkbox(ui, &mut apply_dither, crate::localization::text("Dither integer audio")).changed() {
+                                    *dither = apply_dither;
+                                }
+                            });
+                        });
                     }
                     action = path_prompt_form(app, ui, "session.save_copy", path, "path", enter).map(|(cmd, mut params)| {
                         params["include_picture"] = json!(include_picture);
+                        if *convert_audio {
+                            params["format"] = json!(audio_format.extension());
+                            params["bit_depth"] = json!(session_depth_arg(*bit_depth));
+                            params["dither"] = json!(*bit_depth != BitDepthSetting::Float32 && *dither);
+                        }
                         (cmd, params)
                     });
                 }
@@ -1335,6 +1368,14 @@ pub(crate) fn session_depth_label(depth: BitDepthSetting) -> &'static str {
         BitDepthSetting::Int16 => "16-bit",
         BitDepthSetting::Int24 => "24-bit",
         BitDepthSetting::Float32 => "32-bit float",
+    }
+}
+
+fn session_depth_arg(depth: BitDepthSetting) -> &'static str {
+    match depth {
+        BitDepthSetting::Int16 => "16",
+        BitDepthSetting::Int24 => "24",
+        BitDepthSetting::Float32 => "32f",
     }
 }
 

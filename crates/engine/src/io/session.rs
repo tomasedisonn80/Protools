@@ -51,9 +51,15 @@ pub(crate) fn create_saved_session(e: &mut Engine, session: Session, root: &str)
     Ok(())
 }
 
-/// Write a template or session copy with self-contained audio and picture, without retargeting
-/// the open project. Media under the destination does not replace an existing unrelated file.
-pub(crate) fn save_portable_session(e: &Engine, path: &str, replace: bool) -> Result<(usize, PathBuf)> {
+/// Write a template or session copy with self-contained audio and optional picture, without
+/// retargeting the open project. Media does not replace existing files under the destination.
+pub(crate) fn save_portable_session(
+    e: &Engine,
+    path: &str,
+    replace: bool,
+    pictures: bool,
+    audio: Option<craft_audio::EncodeOptions>,
+) -> Result<(usize, PathBuf)> {
     if cfg!(target_arch = "wasm32") {
         return Err(EngineError::Io("Saving a portable copy requires the desktop filesystem".into()));
     }
@@ -62,7 +68,7 @@ pub(crate) fn save_portable_session(e: &Engine, path: &str, replace: bool) -> Re
     if e.path.as_deref().is_some_and(|open| same_path(Path::new(open), &file)) {
         return Err(EngineError::Io("Choose a different file for the portable copy".into()));
     }
-    let options = SaveOptions { pictures: true, complete_audio: true, exclusive_file: !replace, ..Default::default() };
+    let options = SaveOptions { pictures, audio, complete_audio: true, exclusive_file: !replace, ..Default::default() };
     write_session_files(e.session(), path, options).map(|(_, audio_count, path)| (audio_count, path))
 }
 
@@ -337,6 +343,96 @@ mod save_tests {
             assert_eq!(bytes, expected);
             assert!(soundcraft_video::Movie::open(bytes).unwrap().frame(1).is_ok());
         }
+    }
+
+    #[test]
+    fn converting_a_session_copy_reencodes_mixed_sources_without_changing_the_original() {
+        use craft_audio::{BitDepth, Container, EncodeFormat, EncodeOptions, SampleFormat};
+        use soundcraft_model::BitDepthSetting;
+
+        let scratch = Scratch::new("copy-audio-formats");
+        let original_dir = scratch.0.join("original");
+        std::fs::create_dir_all(original_dir.join("Audio Files")).unwrap();
+        let mut s = Session::default();
+        let sources = [
+            ("Silence", EncodeFormat::Wav, BitDepth::Float32, FileFormat::Wav, vec![vec![0.0; 4096]]),
+            ("Stereo", EncodeFormat::Aiff, BitDepth::Int24, FileFormat::Aiff, vec![vec![0.125; 4096], vec![-0.25; 4096]]),
+        ];
+        let mut originals = Vec::new();
+        for (i, (name, encode, depth, format, channels)) in sources.into_iter().enumerate() {
+            let audio = AudioBuffer { sample_rate: 48_000, channels };
+            let relative = format!("Audio Files/{name}.{}", encode.extension());
+            let path = original_dir.join(&relative);
+            let bytes = craft_audio::encode(&audio, &EncodeOptions::new(encode).with_bit_depth(depth)).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            originals.push((path, bytes));
+            let channel_format = ChannelFormat::for_channels(audio.channels.len());
+            let source = add_source(&mut s, name, audio, Some(&relative), format);
+            s.sources.last_mut().unwrap().unsaved = false;
+            let track = s.add_track(TrackKind::Audio, channel_format, Some(name));
+            let clip = s.new_clip_id();
+            crate::edit::place_clip(&mut s, track, Clip::audio(clip, name, source, 128, 1_000 + i as i64 * 300, 2_048));
+        }
+        let original = original_dir.join("Original.scraft");
+        std::fs::write(&original, s.to_json().unwrap()).unwrap();
+        let mut engine = reopen(original.to_str().unwrap());
+        engine.execute("session.set_metadata", &json!({"title": "Working mix"})).unwrap();
+        let active = engine.session_arc();
+        for (folder, format, depth, container, sample_format, bit_depth, dither) in [
+            ("Dithered", "aiff", 16, Container::Aiff, SampleFormat::Int16, BitDepthSetting::Int16, true),
+            ("Undithered", "aiff", 16, Container::Aiff, SampleFormat::Int16, BitDepthSetting::Int16, false),
+            ("WAV", "wav", 24, Container::Wav, SampleFormat::Int24, BitDepthSetting::Int24, true),
+            ("Float", "wav", 32, Container::Wav, SampleFormat::Float32, BitDepthSetting::Float32, true),
+        ] {
+            let dest = scratch.0.join(folder).join("Copy.scraft");
+            engine.execute("session.save_copy", &json!({"path": dest, "format": format, "bit_depth": depth, "dither": dither})).unwrap();
+            let loaded = reopen(dest.to_str().unwrap());
+            assert_eq!(loaded.session().bit_depth, bit_depth);
+            assert_eq!(loaded.session().tracks, active.tracks);
+            for src in &loaded.session().sources {
+                let file = dest.parent().unwrap().join(&src.path);
+                let bytes = std::fs::read(&file).unwrap();
+                let ext = file.extension().and_then(OsStr::to_str);
+                let (info, audio) = craft_audio::decode(&bytes, ext).unwrap();
+                assert_eq!((info.container, info.sample_format), (container, sample_format));
+                assert_eq!(src.format, FileFormat::of(&info));
+                assert_eq!(info.frames, 4096);
+                if src.name == "Silence" {
+                    assert_eq!(audio.channels[0].iter().any(|sample| *sample != 0.0), dither && bit_depth != BitDepthSetting::Float32);
+                }
+            }
+        }
+        assert_eq!(engine.path.as_deref(), original.to_str());
+        assert!(engine.is_dirty());
+        assert!(Arc::ptr_eq(&engine.session_arc(), &active));
+        for (file, original_bytes) in originals {
+            assert_eq!(std::fs::read(file).unwrap(), original_bytes);
+        }
+    }
+
+    #[test]
+    fn failed_audio_conversion_removes_its_own_files_and_leaves_existing_media() {
+        let scratch = Scratch::new("copy-audio-rollback");
+        let audio_dir = scratch.0.join("Audio Files");
+        std::fs::create_dir(&audio_dir).unwrap();
+        let occupied = audio_dir.join("Audio 1_02.aif");
+        std::fs::write(&occupied, b"preexisting media").unwrap();
+        let mut engine = with_take(0.5);
+        add_source(
+            engine.session_mut(),
+            "Unavailable sample rate",
+            AudioBuffer { sample_rate: 0, channels: vec![vec![0.0; 64]] },
+            None,
+            FileFormat::Wav,
+        );
+        let path = scratch.0.join("Copy.scraft");
+        let active = engine.session_arc();
+        let error = engine.execute("session.save_copy", &json!({"path": path, "format": "aiff", "bit_depth": 16})).unwrap_err().to_string();
+        assert!(error.contains("sample rate is 0"), "{error}");
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(audio_dir).unwrap().count(), 1);
+        assert_eq!(std::fs::read(occupied).unwrap(), b"preexisting media");
+        assert!(Arc::ptr_eq(&engine.session_arc(), &active));
     }
 
     #[test]
