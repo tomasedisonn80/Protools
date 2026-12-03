@@ -50,6 +50,14 @@ impl SoundApp {
         {
             object.entry("auto_arm").or_insert(Value::Bool(true));
         }
+        if id == "session.new" && self.ui.auto_click_track {
+            if params.is_null() {
+                params = serde_json::json!({});
+            }
+            if let Some(params) = params.as_object_mut() {
+                params.entry("create_click_track").or_insert(Value::Bool(true));
+            }
+        }
         let replacing = matches!(id, "session.new" | "session.open" | "session.close" | "session.revert");
         // Capture the preference in the command so recovery uses the naming policy from the edit.
         if id == "edit.separate"

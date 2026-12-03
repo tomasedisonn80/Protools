@@ -250,6 +250,7 @@ pub(crate) struct Block {
     pub(crate) frames: usize,
     pub(crate) any_solo: bool,
     pub(crate) automation_suspended: bool,
+    pub(crate) click_track: Option<soundcraft_model::TrackId>,
 }
 
 fn zero_buf(buf: &mut [Vec<f32>], frames: usize) {
@@ -499,7 +500,7 @@ fn mute_lane(t: &Track) -> Option<&soundcraft_model::AutomationLane> {
 }
 
 pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &HashMap<BusId, BusBuf>, live: &LiveInput<'_>, blk: Block) {
-    let Block { pos, frames, any_solo, .. } = blk;
+    let Block { pos, frames, any_solo, click_track, .. } = blk;
     zero_buf(&mut strip.buf, frames);
     let mut input_age = SignalAge::Known(0);
     let transport = transport_at(s, pos, !live.monitor_only, live.recording);
@@ -517,6 +518,10 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
         }
         TrackKind::Instrument | TrackKind::Midi => render_instrument(s, t, strip, live, blk, &transport),
         _ => {}
+    }
+    if click_track == Some(t.id) {
+        super::click::render(s, pos, frames, &mut strip.buf);
+        input_age.include(SignalAge::Known(0));
     }
     let trim = db_to_gain(t.mixer.trim_db) * if t.mixer.phase_invert { -1.0 } else { 1.0 };
     if (trim - 1.0).abs() > f32::EPSILON {

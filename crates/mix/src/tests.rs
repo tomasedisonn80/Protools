@@ -1315,6 +1315,24 @@ fn click_only_during_record_follows_recording() {
     assert!(rec.iter().any(|c| c.iter().any(|x| x.abs() > 0.1)));
 }
 
+#[test]
+fn routed_click_obeys_its_output_bus_and_mute() {
+    let mut session = Session::default();
+    let click = session.add_track(TrackKind::Aux, ChannelFormat::Mono, Some("Click"));
+    let bus = session.add_bus("Headphones", ChannelFormat::Mono);
+    session.track_mut(click).unwrap().mixer.output = Route::Bus(bus);
+    soundcraft_model::metronome::set_routed_track(&mut session, Some(click));
+    session.edit.click = true;
+    let audible = |session: &Session| render_playback(session, 512, 128, false).iter().flatten().any(|sample| sample.abs() > 0.01);
+    assert!(!audible(&session), "the click must not escape a bus with no return");
+
+    let phones = session.add_track(TrackKind::Aux, ChannelFormat::Mono, Some("Phones"));
+    session.track_mut(phones).unwrap().mixer.input = Route::Bus(bus);
+    assert!(audible(&session), "the bus return should pass the click");
+    session.track_mut(click).unwrap().mixer.mute = true;
+    assert!(!audible(&session), "muting the Click strip should silence its bus feed");
+}
+
 /// A session with one track of `fmt` playing a distinct DC level per channel (0.1, 0.2, …).
 fn multichannel_session(fmt: ChannelFormat, main: ChannelFormat, frames: usize) -> (Session, TrackId) {
     let mut s = Session::default();

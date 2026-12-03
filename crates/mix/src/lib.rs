@@ -388,7 +388,12 @@ impl MixEngine {
     pub fn render(&mut self, s: &Session, pos: Samples, frames: usize, out: &mut [Vec<f32>]) {
         let frames = frames.min(self.max_block);
         self.begin_block(s, pos, frames);
-        let blk = Block { pos, frames, any_solo: any_solo(s), automation_suspended: s.edit.flag(soundcraft_model::AUTOMATION_SUSPENDED) };
+        // A stopped transport would play the same part of a beat on every monitoring block.
+        // Only playback enables the metronome. Offline renders never print it.
+        let click_enabled = self.metronome && !self.monitor_only && s.edit.click && (!s.edit.flag("click.only_during_record") || self.recording);
+        let click_track = click_enabled.then(|| soundcraft_model::metronome::routed_track(s)).flatten();
+        let blk =
+            Block { pos, frames, any_solo: any_solo(s), automation_suspended: s.edit.flag(soundcraft_model::AUTOMATION_SUSPENDED), click_track };
         let order = std::mem::take(&mut self.order);
         // Phase 1: independent strips (audio, instrument, MIDI), in parallel except on the audio thread.
         let mut work = std::mem::take(&mut self.work);
@@ -420,7 +425,11 @@ impl MixEngine {
         self.render_auxes(s, &order, blk);
         self.order = order;
         self.render_masters(s, blk);
-        self.write_output(s, blk, out);
+        // Projects with the standalone metronome retain their post-master click.
+        if click_enabled && click_track.is_none() {
+            click::render(s, pos, frames, &mut self.main);
+        }
+        self.write_output(frames, out);
     }
 
     /// The live audio and MIDI input of the block.
@@ -592,16 +601,8 @@ impl MixEngine {
         }
     }
 
-    /// Add the metronome and copy the main mix to `out`.
-    fn write_output(&mut self, s: &Session, blk: Block, out: &mut [Vec<f32>]) {
-        let Block { pos, frames, .. } = blk;
-        // Metronome: summed after the master fader, so it reaches the speakers without passing
-        // through any track, send or insert. Only the playback engine sets `metronome`.
-        // Not while monitoring only (transport stopped): the position does not advance there, so the
-        // start of the same beat would repeat every block as a buzz.
-        if self.metronome && !self.monitor_only && s.edit.click && (!s.edit.flag("click.only_during_record") || self.recording) {
-            click::render(s, pos, frames, &mut self.main);
-        }
+    /// Copy the main mix to `out`.
+    fn write_output(&mut self, frames: usize, out: &mut [Vec<f32>]) {
         // Output: min(out.len(), main channels) channels; any further output channels are silent.
         for (c, o) in out.iter_mut().enumerate() {
             let src = self.main.get(c);

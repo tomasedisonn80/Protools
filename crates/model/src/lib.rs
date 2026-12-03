@@ -60,6 +60,7 @@ impl AutomationWriteType {
     }
 }
 
+pub mod metronome;
 mod midi_input;
 mod waveform;
 

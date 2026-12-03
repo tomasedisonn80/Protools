@@ -160,3 +160,43 @@ fn removing_one_recent_survives_loading_saved_preferences() {
     reopened.state_mut().run("session.open", json!({"path": paths[0]})).unwrap();
     assert_eq!(reopened.state().engine.session().name, "First");
 }
+
+#[test]
+fn automatic_click_preference_applies_to_new_sessions_only() {
+    let scratch = Scratch::new("auto-click");
+    let old_project = scratch.0.join("Original.scraft");
+    Engine::default().execute("session.save_as", &json!({"path": old_project})).unwrap();
+
+    let mut h =
+        harness(UiState { show_preferences: true, preferences_page: soundcraft_ui_egui::preferences::PreferencesPage::Midi, ..Default::default() });
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::CheckBox, "Create a click track in new sessions").click();
+    h.run_steps(4);
+    assert!(!h.state().ui.auto_click_track, "the preference remains staged until accepted");
+    click(&mut h, "OK");
+
+    let prefs: UiState = serde_json::from_value(serde_json::to_value(&h.state().ui).unwrap()).unwrap();
+    let mut h = harness(prefs);
+    for name in ["One", "Two"] {
+        h.state_mut().run("session.new", json!({"name": name, "location": scratch.0})).unwrap();
+        let path = h.state().engine.path.clone();
+        h.state_mut().run("session.open", json!({"path": path})).unwrap();
+        let session = h.state().engine.session();
+        let route = soundcraft_model::metronome::routed_track(session).unwrap();
+        let track = session.track(route).unwrap();
+        assert_eq!(track.name, "Click");
+        assert_eq!(track.mixer.output, soundcraft_model::Route::Main);
+        assert_eq!(session.tracks.len(), 1);
+    }
+
+    let app = h.state_mut();
+    app.run("session.open", json!({"path": old_project})).unwrap();
+    assert!(app.engine.session().tracks.is_empty());
+    assert!(!app.engine.is_dirty());
+    app.run("ui.auto_click_track", json!({"value": false})).unwrap();
+    app.run("session.new", json!({})).unwrap();
+    assert!(app.engine.session().tracks.is_empty());
+    app.run("track.create_click", json!({})).unwrap();
+    assert_eq!(app.engine.session().tracks.len(), 1);
+    assert!(app.engine.session().edit.click);
+}

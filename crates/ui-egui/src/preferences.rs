@@ -210,6 +210,7 @@ struct PreferencesDraft {
     reduce_visual_effects: ReduceVisualEffects,
     undo_levels: usize,
     auto_name_separated_clips: bool,
+    auto_click_track: bool,
     sends_default: SendsDefault,
     zoom_toggle: ZoomToggleSettings,
     edit_length_seconds: u32,
@@ -223,6 +224,7 @@ struct PreferencesDraft {
     reduce_visual_effects_edited: bool,
     undo_levels_edited: bool,
     auto_name_separated_clips_edited: bool,
+    auto_click_track_edited: bool,
     sends_default_edited: bool,
     last_zoom_scale_edited: bool,
     collapse_zoom_range_edited: bool,
@@ -243,6 +245,7 @@ impl PreferencesDraft {
             reduce_visual_effects: app.ui.reduce_visual_effects,
             undo_levels: app.ui.undo_levels,
             auto_name_separated_clips: app.ui.auto_name_separated_clips,
+            auto_click_track: app.ui.auto_click_track,
             sends_default: app.ui.sends_default,
             zoom_toggle: app.ui.zoom_toggle,
             edit_length_seconds: app.ui.edit_length_seconds,
@@ -256,6 +259,7 @@ impl PreferencesDraft {
             reduce_visual_effects_edited: false,
             undo_levels_edited: false,
             auto_name_separated_clips_edited: false,
+            auto_click_track_edited: false,
             sends_default_edited: false,
             last_zoom_scale_edited: false,
             collapse_zoom_range_edited: false,
@@ -282,6 +286,9 @@ impl PreferencesDraft {
         }
         if !self.auto_name_separated_clips_edited {
             self.auto_name_separated_clips = app.ui.auto_name_separated_clips;
+        }
+        if !self.auto_click_track_edited {
+            self.auto_click_track = app.ui.auto_click_track;
         }
         if !self.sends_default_edited {
             self.sends_default = app.ui.sends_default;
@@ -321,6 +328,7 @@ impl PreferencesDraft {
         self.reduce_visual_effects_edited |= self.reduce_visual_effects != before.reduce_visual_effects;
         self.undo_levels_edited |= self.undo_levels != before.undo_levels;
         self.auto_name_separated_clips_edited |= self.auto_name_separated_clips != before.auto_name_separated_clips;
+        self.auto_click_track_edited |= self.auto_click_track != before.auto_click_track;
         self.sends_default_edited |= self.sends_default != before.sends_default;
         self.last_zoom_scale_edited |= self.zoom_toggle.last_scale != before.zoom_toggle.last_scale;
         self.collapse_zoom_range_edited |= self.zoom_toggle.collapse_range != before.zoom_toggle.collapse_range;
@@ -364,6 +372,7 @@ enum Control {
     ReduceVisualEffects,
     UndoLevels,
     AutoNameSeparatedClips,
+    AutoClickTrack,
     SendsDefault,
     ZoomHorizontal,
     CollapseZoomRange,
@@ -390,6 +399,7 @@ impl Control {
             Self::ReduceVisualEffects => "Reduce Visual Effects",
             Self::UndoLevels => "Levels of Undo",
             Self::AutoNameSeparatedClips => "Auto-Name Separated Clips",
+            Self::AutoClickTrack => "Create a click track in new sessions",
             Self::SendsDefault => "Sends Default to",
             Self::ZoomHorizontal => "Horizontal Zoom",
             Self::CollapseZoomRange => "Remove Range Selection after Zooming In",
@@ -821,7 +831,7 @@ const MIDI: &[Section] = &[
             Control::Check("Use MIDI to Tap Tempo"),
             Control::Check("Display Events as Modified by Real-Time Properties"),
             Control::Check("Use F11 for Wait for Note"),
-            Control::Check("Automatically Create Click Track in New Sessions"),
+            Control::AutoClickTrack,
             Control::Check("MIDI Input Monitoring Follows Selected Track"),
             Control::Value("Pencil Resolution for Controller Data", "30 ms"),
             Control::Value("Global MIDI Playback Offset", "0 samples"),
@@ -1020,6 +1030,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let _ = app.run("ui.reduce_visual_effects", json!({"mode": draft.reduce_visual_effects.id()}));
             let _ = app.run("ui.undo_levels", json!({"levels": draft.undo_levels}));
             let _ = app.run("ui.auto_name_separated_clips", json!({"value": draft.auto_name_separated_clips}));
+            let _ = app.run("ui.auto_click_track", json!({"value": draft.auto_click_track}));
             let _ = app.run("ui.sends_default", json!({"level": draft.sends_default.id()}));
             let _ = app.run("ui.zoom_toggle_settings", json!(draft.zoom_toggle));
             let _ = app.run(
@@ -1184,6 +1195,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::AutoNameSeparatedClips => {
             ui.checkbox(&mut draft.auto_name_separated_clips, label(control.label()));
+        }
+        Control::AutoClickTrack => {
+            ui.checkbox(&mut draft.auto_click_track, label(control.label()));
         }
         Control::SendsDefault => {
             egui::ComboBox::new(id, label("Sends Default to")).selected_text(crate::localization::text(draft.sends_default.label())).show_ui(

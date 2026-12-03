@@ -11,7 +11,7 @@ use soundcraft_time::SampleRate;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(noundo "session.new", "New...", ["File"], Some("Cmd+N"), "{name?: 'Untitled', sample_rate?: 48000, bit_depth?: 16|24|32f, template?: blank|demo, location?: existing parent folder}", always, new_session),
+        cmd!(noundo "session.new", "New...", ["File"], Some("Cmd+N"), "{name?: 'Untitled', sample_rate?: 48000, bit_depth?: 16|24|32f, template?: blank|demo, location?: existing parent folder, create_click_track?: false}", always, new_session),
         cmd!(noundo "session.open", "Open Session...", ["File"], Some("Cmd+O"), "{path}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.open", "`path` required"))?.to_string();
             let missing = crate::io::open_session(e, &path)?;
@@ -237,6 +237,9 @@ fn new_session(e: &mut Engine, p: &Value) -> Result<Value> {
             "32" | "32f" => soundcraft_model::BitDepthSetting::Float32,
             _ => soundcraft_model::BitDepthSetting::Int24,
         };
+    }
+    if bool_or(p, "create_click_track", false) {
+        super::track::create_routed_click(&mut s);
     }
     if let Some(location) = location {
         crate::io::create_saved_session(e, s, location)?;

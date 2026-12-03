@@ -85,6 +85,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.reduce_visual_effects", "Reduce Visual Effects", "", None),
     ("ui.undo_levels", "Levels of Undo", "", None),
     ("ui.auto_name_separated_clips", "Auto-Name Separated Clips", "", None),
+    ("ui.auto_click_track", "Create a click track in new sessions", "", None),
     ("ui.sends_default", "Sends Default to", "", None),
     ("ui.zoom_toggle_settings", "Zoom Toggle Settings", "", None),
 ];
@@ -891,6 +892,18 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
                 app.ui.auto_name_separated_clips = value;
             }
             json!({"value": app.ui.auto_name_separated_clips})
+        }
+        "ui.auto_click_track" => {
+            if let Some(value) = p.get("value") {
+                let Some(value) = value.as_bool() else {
+                    return Some(Err("`value` must be a boolean".into()));
+                };
+                if app.ui.auto_click_track != value {
+                    app.ui.auto_click_track = value;
+                    app.recent_changed = true;
+                }
+            }
+            json!({"value": app.ui.auto_click_track})
         }
         "ui.sends_default" => {
             // No `level` reads the value back; a `level` that is not a string is an error, so

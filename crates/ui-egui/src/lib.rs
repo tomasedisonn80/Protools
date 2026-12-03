@@ -152,6 +152,8 @@ pub struct UiState {
     pub reduce_visual_effects: preferences::ReduceVisualEffects,
     pub undo_levels: usize,
     pub auto_name_separated_clips: bool,
+    /// Create a routed Click track when starting a session (Preferences › MIDI).
+    pub auto_click_track: bool,
     /// The level a send made in the Mix window starts at (Preferences › Mixing).
     pub sends_default: preferences::SendsDefault,
     pub zoom_toggle: preferences::ZoomToggleSettings,
@@ -242,6 +244,7 @@ impl Default for UiState {
             reduce_visual_effects: preferences::ReduceVisualEffects::default(),
             undo_levels: 64,
             auto_name_separated_clips: false,
+            auto_click_track: false,
             sends_default: preferences::SendsDefault::default(),
             zoom_toggle: preferences::ZoomToggleSettings::default(),
             edit_length_seconds: 30,

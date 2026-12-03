@@ -873,6 +873,10 @@ fn reroute_deleted_bus(s: &mut Session, bus: soundcraft_model::BusId, replacemen
 fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "track.delete", p)?;
     let s = e.session_mut();
+    if soundcraft_model::metronome::routed_track(s).is_some_and(|click| tracks.contains(&click)) {
+        soundcraft_model::metronome::set_routed_track(s, None);
+        s.edit.click = false;
+    }
     let removed_busses: Vec<_> = tracks
         .iter()
         .filter_map(|folder| {
@@ -1094,13 +1098,26 @@ fn bypass_inserts(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn create_click(e: &mut Engine, _: &Value) -> Result<Value> {
-    let s = e.session_mut();
+    Ok(json!({"track": add_click_track(e.session_mut())}))
+}
+
+fn add_click_track(s: &mut Session) -> TrackId {
     let id = s.add_track(TrackKind::Aux, ChannelFormat::Mono, Some("Click"));
     if let Some(t) = s.track_mut(id) {
         t.comments = "click".into();
     }
     s.edit.click = true;
-    Ok(json!({"track": id}))
+    id
+}
+
+/// Route a new session's metronome through an existing Click strip or create one.
+pub(super) fn create_routed_click(s: &mut Session) {
+    let track = soundcraft_model::metronome::routed_track(s)
+        .filter(|id| s.track(*id).is_some())
+        .or_else(|| s.tracks.iter().find(|track| track.kind == TrackKind::Aux && track.comments == "click").map(|track| track.id))
+        .unwrap_or_else(|| add_click_track(s));
+    soundcraft_model::metronome::set_routed_track(s, Some(track));
+    s.edit.click = true;
 }
 
 fn new_playlist(e: &mut Engine, p: &Value, dup: bool) -> Result<Value> {
