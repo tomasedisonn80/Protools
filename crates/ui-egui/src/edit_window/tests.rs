@@ -3585,7 +3585,8 @@ fn marker_lane_tint_starts_and_stops_at_its_own_visible_markers() {
     crate::fonts::install(&context, true);
     for on in [false, true, false] {
         app.run("view.marker_ruler_lane_color", json!({"value": on})).unwrap();
-        let output = context.run_ui(egui::RawInput::default(), |ui| draw_rulers(&mut app, ui, area, timeline, &rulers));
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| draw_rulers(&mut app, ui, area, timeline, &rulers));
+        output.textures_delta.clear();
         for (color, (left, right, line)) in colors.into_iter().zip([(100.0, 200.0, 1), (200.0, 560.0, 1), (560.0, 900.0, 1), (150.0, 900.0, 2)]) {
             let top = 3.0 + line as f32 * RULER_H;
             let want = Rect::from_min_max(pos2(left, top), pos2(right, top + RULER_H));
