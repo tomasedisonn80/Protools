@@ -22,6 +22,7 @@ mod disk_allocation;
 mod duplicate_tracks;
 mod fades;
 mod files;
+mod group_link_presets;
 mod import_presets;
 mod session_credits;
 mod session_import_matches;
@@ -35,6 +36,7 @@ use audiosuite::SPEED_RAMP_CHOICES;
 use audiosuite::audiosuite_window;
 pub use files::{NotUnicode, ask_to_save, open_path, open_session_bytes, run_or_ask, takes_path, unicode};
 use files::{OPEN_PENDING, default_dir, open_pending_session, path_dialog};
+pub use group_link_presets::GroupLinkPreset;
 pub use session_credits::CreditsDraft;
 pub use session_import_matches::MatchDraft;
 pub use session_import_profiles::SessionImportAttribute;
@@ -274,6 +276,7 @@ pub enum Dialog {
         edit: bool,
         mix: bool,
         playlists: bool,
+        preset_name: String,
         send_levels: [bool; soundcraft_model::SEND_SLOTS],
         insert_params: [bool; soundcraft_model::INSERT_SLOTS],
         members: Vec<(u64, String, bool)>,
@@ -576,7 +579,17 @@ impl Dialogs {
         let insert_params =
             soundcraft_model::INSERT_PARAM_GROUP_ATTRIBUTES.map(|attr| g.attributes.iter().any(|configured| configured.as_str() == attr));
         let playlists = g.attributes.iter().any(|attribute| attribute == soundcraft_model::GROUP_PLAYLIST_ATTRIBUTE);
-        self.set(Dialog::Group { id: Some(id), name: g.name.clone(), edit: g.edit, mix: g.mix, playlists, send_levels, insert_params, members });
+        self.set(Dialog::Group {
+            id: Some(id),
+            name: g.name.clone(),
+            edit: g.edit,
+            mix: g.mix,
+            playlists,
+            preset_name: String::new(),
+            send_levels,
+            insert_params,
+            members,
+        });
         true
     }
 
@@ -834,6 +847,7 @@ impl Dialogs {
                     edit: true,
                     mix: true,
                     playlists: false,
+                    preset_name: String::new(),
                     send_levels: [false; soundcraft_model::SEND_SLOTS],
                     insert_params: [false; soundcraft_model::INSERT_SLOTS],
                     members,
@@ -1640,7 +1654,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::CopyToSends(copy) => {
                     action = copy_to_sends_form(ui, copy, enter);
                 }
-                Dialog::Group { id, name, edit, mix, playlists, send_levels, insert_params, members } => {
+                Dialog::Group { id, name, edit, mix, playlists, preset_name, send_levels, insert_params, members } => {
                     ui.horizontal(|ui| {
                         ui.label(crate::localization::text("Name"));
                         crate::widgets::named_text_field(ui.text_edit_singleline(name), crate::localization::text("Name"));
@@ -1650,7 +1664,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         crate::widgets::checkbox(ui, mix, crate::localization::text("Mix group"));
                     });
                     crate::widgets::checkbox(ui, playlists, crate::localization::text("Link playlist selection"));
-                    ui.add_enabled_ui(*mix, |ui| {
+                    let preset_name_focused = ui.add_enabled_ui(*mix, |ui| {
+                        let focused = group_link_presets::show(app, ui, preset_name, send_levels, insert_params);
                         ui.label(crate::localization::text("Link send levels"));
                         ui.horizontal_wrapped(|ui| {
                             for (slot, on) in send_levels.iter_mut().enumerate() {
@@ -1664,7 +1679,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                                 }
                             });
                         });
-                    });
+                        focused
+                    }).inner;
                     ui.label(crate::localization::text("Tracks"));
                     egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
                         for (_, n, on) in members.iter_mut() {
@@ -1673,7 +1689,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     });
                     let ids: Vec<u64> = members.iter().filter(|m| m.2).map(|m| m.0).collect();
                     // Both commands reject an empty group, so don't offer an OK that can only fail.
-                    if buttons_enabled(ui, "OK", enter, !ids.is_empty()) {
+                    if buttons_enabled(ui, "OK", enter && !preset_name_focused, !ids.is_empty()) {
                         let levels: Vec<_> = send_levels.iter().enumerate().filter_map(|(slot, on)| on.then_some(slot)).collect();
                         let inserts: Vec<_> = insert_params.iter().enumerate().filter_map(|(slot, on)| on.then_some(slot)).collect();
                         let mut params = json!({

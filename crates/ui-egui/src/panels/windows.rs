@@ -520,6 +520,7 @@ fn configurations(app: &mut SoundApp, ctx: &egui::Context) {
             snap.configurations.clear();
             snap.favorite_plugins.clear();
             snap.insert_default_presets.clear();
+            snap.group_link_presets.clear();
             snap.docking_version = crate::docking::LAYOUT_VERSION;
             if let Ok(v) = serde_json::to_value(&snap) {
                 app.ui.configurations.push((format!("Configuration {n}"), v));
@@ -589,6 +590,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.recent_sessions = app.ui.recent_sessions.clone();
     st.favorite_plugins = app.ui.favorite_plugins.clone();
     st.insert_default_presets = app.ui.insert_default_presets.clone();
+    st.group_link_presets = app.ui.group_link_presets.clone();
     st.session_locations = app.ui.session_locations.clone();
     st.session_templates = app.ui.session_templates.clone();
     st.historical_checkpoints = app.ui.historical_checkpoints;
