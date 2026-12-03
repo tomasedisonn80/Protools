@@ -30,13 +30,13 @@ pub fn specs() -> Vec<CommandSpec> {
             let written = crate::io::save_session(e, &path)?;
             Ok(json!({"path": path, "audio_files_written": written}))
         }),
-        cmd!(noundo "session.save_copy", "Save Session Copy In...", ["File"], None, "{path, replace?: false, include_picture?: false, format?: wav|aiff (enables conversion), bit_depth?: 16|24|32f (default: session depth), dither?: true (integer audio only)}", always, save_session_copy),
+        cmd!(noundo "session.save_copy", "Save Session Copy In...", ["File"], None, "{path, replace?: false, include_picture?: false, preserve_folders?: false, format?: wav|aiff (enables conversion), bit_depth?: 16|24|32f (default: session depth), dither?: true (integer audio only)}", always, save_session_copy),
         cmd!(noundo "session.save_template", "Save As Template...", ["File"], None, "{path, replace?: false, include_media?: false}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.save_template", "`path` required"))?.to_string();
             let file = crate::io::session_file(&path);
             refuse_replacing(e, "session.save_template", &file, p)?;
             if bool_or(p, "include_media", false) {
-                let (_, path) = crate::io::save_portable_session(e, &path, bool_or(p, "replace", false), true, None)?;
+                let (_, path) = crate::io::save_portable_session(e, &path, bool_or(p, "replace", false), true, None, false)?;
                 return Ok(json!({"path": path}));
             }
             let mut s = e.session().clone();
@@ -263,8 +263,13 @@ fn save_session_copy(e: &mut Engine, p: &Value) -> Result<Value> {
         None
     };
     let pictures = bool_or(p, "include_picture", false);
-    let written = if pictures || audio.is_some() {
-        crate::io::save_portable_session(e, path, bool_or(p, "replace", false), pictures, audio)?.0
+    let folders = p
+        .get("preserve_folders")
+        .map(|value| value.as_bool().ok_or_else(|| bad(id, "`preserve_folders` must be a boolean")))
+        .transpose()?
+        .unwrap_or(false);
+    let written = if pictures || audio.is_some() || folders {
+        crate::io::save_portable_session(e, path, bool_or(p, "replace", false), pictures, audio, folders)?.0
     } else {
         crate::io::save_session_copy(e, path)?
     };

@@ -99,6 +99,7 @@ pub enum Dialog {
     SaveSessionCopy {
         path: String,
         include_picture: bool,
+        preserve_folders: bool,
         convert_audio: bool,
         audio_format: EncodeFormat,
         bit_depth: BitDepthSetting,
@@ -480,6 +481,7 @@ impl Dialogs {
             "session.save_copy" => Dialog::SaveSessionCopy {
                 path: if home.is_empty() { format!("{name} Copy.scraft") } else { format!("{home}/{name} Copy/{name}.scraft") },
                 include_picture: false,
+                preserve_folders: false,
                 convert_audio: false,
                 audio_format: EncodeFormat::Wav,
                 bit_depth: e.session().bit_depth,
@@ -1509,9 +1511,12 @@ fn new_session_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, 
 }
 
 fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<(String, Value)> {
-    let Dialog::SaveSessionCopy { path, include_picture, convert_audio, audio_format, bit_depth, dither } = dialog else { return None };
+    let Dialog::SaveSessionCopy { path, include_picture, preserve_folders, convert_audio, audio_format, bit_depth, dither } = dialog else {
+        return None;
+    };
     if !cfg!(target_arch = "wasm32") {
         crate::widgets::checkbox(ui, include_picture, crate::localization::text("Include linked picture files"));
+        crate::widgets::checkbox(ui, preserve_folders, crate::localization::text("Preserve audio source folders"));
         crate::widgets::checkbox(ui, convert_audio, crate::localization::text("Convert audio files"));
         ui.add_enabled_ui(*convert_audio, |ui| {
             egui::ComboBox::from_label(crate::localization::text("Audio format")).selected_text(audio_format.container().name()).show_ui(ui, |ui| {
@@ -1537,6 +1542,7 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
     }
     path_prompt_form(app, ui, "session.save_copy", path, "path", enter).map(|(cmd, mut params)| {
         params["include_picture"] = json!(include_picture);
+        params["preserve_folders"] = json!(preserve_folders);
         if *convert_audio {
             params["format"] = json!(audio_format.extension());
             params["bit_depth"] = json!(session_depth_arg(*bit_depth));

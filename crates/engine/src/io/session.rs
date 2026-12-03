@@ -60,6 +60,7 @@ pub(crate) fn save_portable_session(
     replace: bool,
     pictures: bool,
     audio: Option<craft_audio::EncodeOptions>,
+    preserve_folders: bool,
 ) -> Result<(usize, PathBuf)> {
     if cfg!(target_arch = "wasm32") {
         return Err(EngineError::Io("Saving a portable copy requires the desktop filesystem".into()));
@@ -70,7 +71,8 @@ pub(crate) fn save_portable_session(
         return Err(EngineError::Io("Choose a different file for the portable copy".into()));
     }
     let preserve_compatible = audio.is_none();
-    let options = SaveOptions { pictures, audio, complete_audio: true, exclusive_file: !replace, preserve_compatible, ..Default::default() };
+    let options =
+        SaveOptions { pictures, audio, complete_audio: true, exclusive_file: !replace, preserve_compatible, preserve_folders, ..Default::default() };
     write_session_files(e.session(), path, options).map(|(_, audio_count, path)| (audio_count, path))
 }
 
@@ -561,6 +563,38 @@ mod save_tests {
         let rendered = soundcraft_mix::render_range(copied.session(), Range::new(98_000, 103_000), 256);
         assert!(rendered[0][1200] > 0.0);
         assert!(rendered[0][3200] < 0.0);
+    }
+
+    #[test]
+    fn portable_session_copy_keeps_duplicate_names_in_separate_source_trees() {
+        use craft_audio::{BitDepth, EncodeFormat, EncodeOptions};
+        let scratch = Scratch::new("copy-source-folders");
+        let originals = scratch.0.join("external-media");
+        let mut fixtures = Vec::new();
+        let mut engine = Engine::default();
+        for (tree, level, preserve_native) in [("First team", 0.375, false), ("Second team", -0.25, true)] {
+            let folder = originals.join(tree).join("Day 2");
+            std::fs::create_dir_all(&folder).unwrap();
+            let input = folder.join("Interview.wav");
+            let audio = AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 1024]] };
+            let bytes = craft_audio::encode(&audio, &EncodeOptions::new(EncodeFormat::Wav).with_bit_depth(BitDepth::Int16)).unwrap();
+            std::fs::write(&input, &bytes).unwrap();
+            engine.execute("file.import_audio", &json!({"path": input, "preserve_native": preserve_native})).unwrap();
+            fixtures.push((tree, level, bytes));
+        }
+        let copy = scratch.0.join("copy");
+        let dest = copy.join("Interview.scraft");
+        engine.execute("session.save_copy", &json!({"path": dest, "preserve_folders": true})).unwrap();
+        let moved = scratch.0.join("moved-copy");
+        std::fs::rename(&copy, &moved).unwrap();
+        std::fs::rename(&originals, scratch.0.join("offline-originals")).unwrap();
+        let mut copied = reopen(moved.join("Interview.scraft").to_str().unwrap());
+        copied.execute("session.save", &json!({})).unwrap();
+        for (src, (tree, level, bytes)) in copied.session().sources.iter().zip(fixtures) {
+            assert_eq!(src.path, format!("Audio Files/{tree}/Day 2/Interview.wav"));
+            assert_eq!(std::fs::read(moved.join(&src.path)).unwrap(), bytes);
+            assert_eq!(copied.session().pool.get(src.id).unwrap().buffer.channels[0][0], level);
+        }
     }
 
     #[test]

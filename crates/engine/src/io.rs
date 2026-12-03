@@ -20,6 +20,7 @@ mod picture_copy;
 mod record;
 mod render;
 mod session;
+mod source_folders;
 pub(crate) mod split_source;
 mod strip;
 
@@ -714,6 +715,7 @@ struct SaveOptions {
     pictures: bool,
     complete_audio: bool,
     preserve_compatible: bool,
+    preserve_folders: bool,
     audio: Option<EncodeOptions>,
 }
 
@@ -722,6 +724,7 @@ struct PendingAudio {
     audio: Arc<SourceAudio>,
     format: craft_audio::EncodeFormat,
     compatible_source: Option<PathBuf>,
+    folder: PathBuf,
     sources: Vec<usize>,
 }
 
@@ -783,6 +786,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         return Err(EngineError::Io(format!("{}: audio is offline", src.name)));
     }
     let mut media = MediaWrites::default();
+    let folders = if options.preserve_folders { source_folders::plan(session) } else { Default::default() };
     let split_sources: HashMap<_, _> = s.sources.iter().filter_map(|src| split_source::channel_paths(&s, src).map(|paths| (src.id, paths))).collect();
     let native: HashMap<_, _> =
         s.sources.iter().filter_map(|src| native_source::digest(&s, src.id).map(|digest| (src.id, digest.to_owned()))).collect();
@@ -822,26 +826,31 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     let mut pending_native = Vec::new();
     let mut split_links = Vec::new();
     for (i, src) in s.sources.iter_mut().enumerate() {
+        let folder = folders.get(&src.id).map(PathBuf::as_path).unwrap_or(Path::new(""));
         if !convert && let Some(digest) = native.get(&src.id) {
             let from_doc = from.as_deref().unwrap_or(Path::new(".")).join("session.scraft");
             let file = stored_path(&src.path, &from_doc).map_err(|why| EngineError::Io(format!("{}: {why}", src.path)))?;
-            if let Some(name) = managed_audio_name(&file, &audio_dir).filter(|_| !options.complete_audio && !src.unsaved) {
-                src.path = format!("Audio Files/{name}");
+            if !options.complete_audio
+                && !src.unsaved
+                && let Some(path) = managed_audio_path(&file, &audio_dir)
+            {
+                src.path = path;
                 continue;
             }
             let extension =
                 native_source::extension(src.format).ok_or_else(|| EngineError::Io(format!("{}: unsupported native file format", src.name)))?;
-            let stem = sanitize_name(&src.name);
-            src.path = format!("Audio Files/{stem}_9999.{extension}");
+            let stem = copy_stem(&src.name, options.preserve_folders);
+            src.path = source_folders::audio_path(folder, &format!("{stem}_9999.{extension}"));
             src.unsaved = false;
-            pending_native.push((i, file, stem, extension, digest));
+            pending_native.push((i, file, stem, extension, digest, folder.to_owned()));
             continue;
         }
         if let Some(paths) = split_sources.get(&src.id) {
             let from_doc = from.as_deref().unwrap_or(Path::new(".")).join("session.scraft");
             let format = if !convert && src.format == FileFormat::Aiff { EncodeFormat::Aiff } else { encoding.format };
             let reuse = same_dir && !options.complete_audio && !src.unsaved;
-            let (paths, planned) = plan_split_source(src, &from_doc, &audio_dir, reuse, format, s.pool.get(src.id).cloned(), paths)?;
+            let destination = SplitDestination { audio_dir: &audio_dir, folder, reuse, format, portable: options.preserve_folders };
+            let (paths, planned) = plan_split_source(src, &from_doc, destination, s.pool.get(src.id).cloned(), paths)?;
             pending_split.extend(planned);
             split_links.push((src.id, paths));
             continue;
@@ -875,7 +884,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         } else {
             None
         };
-        let key = (Arc::as_ptr(audio), encode_format, compatible_source.clone());
+        let key = (Arc::as_ptr(audio), encode_format, compatible_source.clone(), folder);
         if let Some(path) = files.get(&key) {
             src.path.clone_from(path);
             src.unsaved = false;
@@ -884,13 +893,13 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         }
         if let Some(item) = queued.get(&key).and_then(|&k| pending.get_mut(k)) {
             // As long as any name the file can get, so the size checked is an upper bound.
-            src.path = format!("Audio Files/{}_9999.{extension}", item.stem);
+            src.path = source_folders::audio_path(folder, &format!("{}_9999.{extension}", item.stem));
             src.unsaved = false;
             src.format = format;
             item.sources.push(i);
             continue;
         }
-        let mut stem = sanitize_name(&src.name);
+        let mut stem = copy_stem(&src.name, options.preserve_folders);
         if options.overwrite {
             // One file per source id so autosaves never collide or pile up.
             // (With only an automation write root, `file_found` cannot read an existing file, so each save
@@ -905,11 +914,18 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
                 continue;
             }
         }
-        src.path = format!("Audio Files/{stem}_9999.{extension}");
+        src.path = source_folders::audio_path(folder, &format!("{stem}_9999.{extension}"));
         src.unsaved = false;
         src.format = format;
         queued.insert(key, pending.len());
-        pending.push(PendingAudio { stem, audio: Arc::clone(audio), format: encode_format, compatible_source, sources: vec![i] });
+        pending.push(PendingAudio {
+            stem,
+            audio: Arc::clone(audio),
+            format: encode_format,
+            compatible_source,
+            folder: folder.to_owned(),
+            sources: vec![i],
+        });
     }
     for (source, paths) in split_links {
         split_source::set_paths(&mut s, source, &paths)?;
@@ -956,26 +972,20 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             let opts = encoding.clone().with_format(item.format);
             craft_audio::encode(&item.audio.buffer, &opts).map_err(|err| EngineError::Io(format!("{}: {err}", item.stem)))?
         };
-        let (name, new) = store_audio(&audio_dir, &item.stem, item.format.extension(), &bytes)?;
-        if new && track_created {
-            media.files.push(audio_dir.join(&name));
-        }
+        let (path, new) = write_managed_audio(&audio_dir, &item.folder, &item.stem, item.format.extension(), &bytes, track_created, &mut media)?;
         for i in item.sources {
-            s.sources[i].path = format!("Audio Files/{name}");
+            s.sources[i].path.clone_from(&path);
         }
         written += usize::from(new);
     }
     for planned in pending_split {
         written += write_split_audio(&mut s, &audio_dir, &encoding, &mut media, planned)?;
     }
-    for (i, file, stem, extension, digest) in pending_native {
+    for (i, file, stem, extension, digest, folder) in pending_native {
         let bytes = native_source::verified_bytes(&file, digest)?;
-        let (name, new) = store_audio(&audio_dir, &stem, extension, &bytes)?;
-        if new {
-            media.files.push(audio_dir.join(&name));
-        }
+        let (path, new) = write_managed_audio(&audio_dir, &folder, &stem, extension, &bytes, true, &mut media)?;
         written += usize::from(new);
-        s.sources[i].path = format!("Audio Files/{name}");
+        s.sources[i].path = path;
     }
     if written > 0 {
         sync_dir(&audio_dir);
@@ -1023,9 +1033,18 @@ fn finish_session_file(
     Ok(())
 }
 
+struct SplitDestination<'a> {
+    audio_dir: &'a Path,
+    folder: &'a Path,
+    reuse: bool,
+    format: craft_audio::EncodeFormat,
+    portable: bool,
+}
+
 struct SplitWrite {
     id: SourceId,
     names: Vec<String>,
+    folder: PathBuf,
     audio: Arc<SourceAudio>,
     format: craft_audio::EncodeFormat,
 }
@@ -1033,14 +1052,13 @@ struct SplitWrite {
 fn plan_split_source(
     source: &mut Source,
     document: &Path,
-    audio_dir: &Path,
-    reuse: bool,
-    format: craft_audio::EncodeFormat,
+    destination: SplitDestination<'_>,
     audio: Option<Arc<SourceAudio>>,
     paths: &[String],
 ) -> Result<(Vec<String>, Option<SplitWrite>)> {
+    let SplitDestination { audio_dir, folder, reuse, format, portable } = destination;
     let files = split_source::resolve(paths, document)?;
-    if reuse && let Some(retained) = retained_split_paths(&files, audio_dir)? {
+    if reuse && let Some(retained) = files.iter().map(|file| managed_audio_path(file, audio_dir)).collect::<Option<Vec<_>>>() {
         source.path.clone_from(&retained[0]);
         return Ok((retained, None));
     }
@@ -1054,47 +1072,55 @@ fn plan_split_source(
         return Err(EngineError::Io(format!("{}: split take channel count changed", source.name)));
     }
     let extension = format.extension();
-    let names = split_output_names(&sanitize_name(&source.name), extension, channels);
-    let placeholders: Vec<_> = names.iter().map(|name| format!("Audio Files/{name}_9999.{extension}")).collect();
+    let names = split_output_names(&copy_stem(&source.name, portable), extension, channels);
+    let placeholders: Vec<_> = names.iter().map(|name| source_folders::audio_path(folder, &format!("{name}_9999.{extension}"))).collect();
     source.path.clone_from(&placeholders[0]);
     source.unsaved = false;
     source.format = if format == craft_audio::EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
-    Ok((placeholders, Some(SplitWrite { id: source.id, names, audio, format })))
-}
-
-fn retained_split_paths(files: &[PathBuf], audio_dir: &Path) -> Result<Option<Vec<String>>> {
-    let base =
-        std::path::absolute(if audio_dir.is_absolute() { audio_dir } else { Path::new(".") }).map_err(|error| EngineError::Io(error.to_string()))?;
-    let audio_base = if audio_dir.is_absolute() { base } else { base.join(audio_dir) };
-    Ok(files
-        .iter()
-        .map(|file| {
-            let name = file.strip_prefix(&audio_base).ok()?.to_str()?;
-            (file_found(file) && !name.contains(['/', '\\'])).then(|| format!("Audio Files/{name}"))
-        })
-        .collect())
+    Ok((placeholders, Some(SplitWrite { id: source.id, names, folder: folder.to_owned(), audio, format })))
 }
 
 fn write_split_audio(session: &mut Session, audio_dir: &Path, encoding: &EncodeOptions, media: &mut MediaWrites, write: SplitWrite) -> Result<usize> {
-    let SplitWrite { id, names, audio, format } = write;
+    let SplitWrite { id, names, folder, audio, format } = write;
     let opts = encoding.clone().with_format(format);
     let mut paths = Vec::with_capacity(names.len());
     let mut written = 0;
     for (stem, samples) in names.iter().zip(&audio.buffer.channels) {
         let mono = AudioBuffer { sample_rate: audio.buffer.sample_rate, channels: vec![samples.clone()] };
         let bytes = craft_audio::encode(&mono, &opts).map_err(|err| EngineError::Io(format!("{stem}: {err}")))?;
-        let (name, new) = store_audio(audio_dir, stem, format.extension(), &bytes)?;
-        if new {
-            media.files.push(audio_dir.join(&name));
-        }
+        let (path, new) = write_managed_audio(audio_dir, &folder, stem, format.extension(), &bytes, true, media)?;
         written += usize::from(new);
-        paths.push(format!("Audio Files/{name}"));
+        paths.push(path);
     }
     if let Some(src) = session.sources.iter_mut().find(|src| src.id == id) {
         src.path.clone_from(&paths[0]);
     }
     split_source::set_paths(session, id, &paths)?;
     Ok(written)
+}
+
+fn copy_stem(name: &str, portable: bool) -> String {
+    if portable { source_folders::portable_component(name) } else { sanitize_name(name) }
+}
+
+fn write_managed_audio(
+    audio_dir: &Path,
+    folder: &Path,
+    stem: &str,
+    extension: &str,
+    bytes: &[u8],
+    tracked: bool,
+    media: &mut MediaWrites,
+) -> Result<(String, bool)> {
+    let dir = source_folders::make_subfolder(audio_dir, folder, media)?;
+    let (name, new) = store_audio(&dir, stem, extension, bytes)?;
+    if new && tracked {
+        media.files.push(dir.join(&name));
+    }
+    if new && !folder.as_os_str().is_empty() {
+        sync_dir(&dir);
+    }
+    Ok((source_folders::audio_path(folder, &name), new))
 }
 
 fn split_output_names(stem: &str, extension: &str, channels: usize) -> Vec<String> {
@@ -1107,12 +1133,18 @@ fn split_output_names(stem: &str, extension: &str, channels: usize) -> Vec<Strin
         .collect()
 }
 
-fn managed_audio_name<'a>(path: &'a Path, audio_dir: &Path) -> Option<&'a str> {
+fn managed_audio_path(path: &Path, audio_dir: &Path) -> Option<String> {
     let dir = std::path::absolute(audio_dir).ok()?;
-    if path.parent()? != dir.as_path() || !file_found(path) || !is_managed_file(path, &dir) {
+    let relative = path.strip_prefix(&dir).ok()?;
+    if !file_found(path) || !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
         return None;
     }
-    path.file_name()?.to_str()
+    for parent in path.parent()?.ancestors().take_while(|parent| parent.starts_with(&dir)) {
+        if crate::file_access::check_read(parent).is_err() || !std::fs::symlink_metadata(parent).is_ok_and(|metadata| metadata.is_dir()) {
+            return None;
+        }
+    }
+    Some(source_folders::audio_path(relative.parent()?, relative.file_name()?.to_str()?))
 }
 
 /// Portable writes may share a directory with other projects. Claim a fresh temporary name
