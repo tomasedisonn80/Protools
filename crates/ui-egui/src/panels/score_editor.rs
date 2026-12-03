@@ -1189,7 +1189,10 @@ mod tests {
         app.ui.show_score = true;
         app.run("file.score_setup", json!({"title": "Night Signals", "composer": "Jules Vale"})).unwrap();
         let mut harness = Harness::builder()
-            .with_context_setup(crate::framework::install_headless)
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, false);
+            })
             .with_size(egui::vec2(1200.0, 800.0))
             .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
         harness.run_steps(3);
