@@ -217,7 +217,8 @@ fn the_piano_roll_leaves_modified_arrows_to_the_shortcuts() {
     }
     let body = ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique("soundcraft-midi-body"))).unwrap();
     frame(&mut app, vec![Event::PointerMoved(body.center())]);
-    app.midi.selected = vec![0];
+    let clip = soundcraft_ui_egui::midi_editor::target_clip(&app).unwrap();
+    app.midi.selected = vec![soundcraft_ui_egui::midi_editor::NoteRef { clip, index: 0 }];
     let pitch = |app: &SoundApp| {
         let clip = soundcraft_ui_egui::midi_editor::target_clip(app).unwrap();
         match &app.engine.session().find_clip(clip).unwrap().1.content {
@@ -266,12 +267,14 @@ fn the_piano_roll_selection_follows_notes_the_arrows_move_past_others() {
     };
     // The first chord's lowest note, an octave up, sorts after the other chord notes.
     let first = notes(&app)[0];
-    app.midi.selected = vec![0];
+    let clip = soundcraft_ui_egui::midi_editor::target_clip(&app).unwrap();
+    app.midi.selected = vec![soundcraft_ui_egui::midi_editor::NoteRef { clip, index: 0 }];
     for octaves in 1..=2u8 {
         frame(&mut app, keys(Key::ArrowUp, Modifiers::SHIFT));
-        let &[i] = app.midi.selected.as_slice() else { panic!("selection {:?}", app.midi.selected) };
-        assert_ne!(i, 0);
-        assert_eq!((notes(&app)[i].start, notes(&app)[i].pitch), (first.start, first.pitch + 12 * octaves));
+        let &[note] = app.midi.selected.as_slice() else { panic!("selection {:?}", app.midi.selected) };
+        assert_eq!(note.clip, clip);
+        assert_ne!(note.index, 0);
+        assert_eq!((notes(&app)[note.index].start, notes(&app)[note.index].pitch), (first.start, first.pitch + 12 * octaves));
     }
 }
 

@@ -87,6 +87,9 @@ impl SoundApp {
                 if replacing || (id.starts_with("session.save") && !self.engine.is_dirty()) {
                     self.release_autosave(false);
                 }
+                if (id == "edit.undo" && v["undone"] == true) || (id == "edit.redo" && v["redone"] == true) {
+                    self.midi.clear_selection();
+                }
                 if id == "app.quit" {
                     self.quit_requested = true;
                 }

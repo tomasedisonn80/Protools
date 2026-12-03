@@ -4,9 +4,9 @@ use crate::SoundApp;
 use crate::theme::{Tokens, bold, regular};
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
-use soundcraft_model::{ClipContent, ClipId, MidiInput, Tool, TrackId};
+use soundcraft_model::{Clip, ClipContent, ClipId, MidiInput, Session, Tool, TrackId};
 use soundcraft_time::{GridValue, NoteValue, TICKS_PER_QUARTER};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 const KEY_W: f32 = 48.0;
 const DEFAULT_ROW_H: f32 = 9.0;
@@ -16,10 +16,12 @@ const VEL_H: f32 = 64.0;
 
 #[derive(Debug, Clone)]
 pub struct MidiEditorState {
-    pub selected: Vec<usize>,
+    pub selected: Vec<NoteRef>,
     pub drag: Option<NoteDrag>,
     pub scroll: f32,
     pub clip: Option<ClipId>,
+    visible_clips: Vec<ClipId>,
+    velocity_drag: Option<NoteRef>,
     /// Rubber-band selection start (screen position).
     pub band: Option<egui::Pos2>,
     row_height: f32,
@@ -40,6 +42,8 @@ impl Default for MidiEditorState {
             drag: None,
             scroll: 0.0,
             clip: None,
+            visible_clips: Vec::new(),
+            velocity_drag: None,
             band: None,
             row_height: DEFAULT_ROW_H,
             fit_pitches: false,
@@ -60,21 +64,54 @@ impl MidiEditorState {
         self.fit_pitches = true;
     }
 
-    /// Start editing `id`. Note indices only mean something inside one clip, so the selection and
-    /// any gesture in progress are dropped when the clip changes.
-    fn switch_clip(&mut self, id: ClipId) {
-        if self.clip != Some(id) {
-            self.selected.clear();
-            self.drag = None;
-            self.band = None;
+    /// Change the visible parts. Keep selected notes only while their clip stays visible.
+    fn switch_clips(&mut self, visible: Vec<ClipId>) -> bool {
+        let primary = visible.first().copied();
+        self.clip = primary;
+        if self.visible_clips == visible {
+            return false;
         }
-        self.clip = Some(id);
+        self.selected.retain(|note| visible.contains(&note.clip));
+        self.drag = None;
+        self.velocity_drag = None;
+        self.band = None;
+        self.visible_clips = visible;
+        true
     }
+
+    fn follow_edited_note(&mut self, old: NoteRef, index: usize) {
+        let new = NoteRef { index, ..old };
+        for note in self.selected.iter_mut().filter(|note| note.clip == old.clip) {
+            if *note == old {
+                *note = new;
+            } else if (old.index < note.index) && (note.index <= index) {
+                note.index -= 1;
+            } else if (index <= note.index) && (note.index < old.index) {
+                note.index += 1;
+            }
+        }
+        if self.velocity_drag == Some(old) {
+            self.velocity_drag = Some(new);
+        }
+    }
+
+    pub(crate) fn clear_selection(&mut self) {
+        self.selected.clear();
+        self.drag = None;
+        self.velocity_drag = None;
+        self.band = None;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoteRef {
+    pub clip: ClipId,
+    pub index: usize,
 }
 
 #[derive(Debug, Clone)]
 pub struct NoteDrag {
-    pub index: usize,
+    pub note: NoteRef,
     pub resize: bool,
     pub start: egui::Pos2,
     pub dx_ticks: i64,
@@ -102,6 +139,58 @@ pub fn target_clip(app: &SoundApp) -> Option<ClipId> {
         .map(|c| c.id)
 }
 
+/// Explicit MIDI clip selection takes priority. With a track selection, display one
+/// relevant part per selected MIDI track, retaining the existing single-clip target.
+fn visible_clips(app: &SoundApp) -> Vec<ClipId> {
+    let s = app.engine.session();
+    let selected: Vec<_> = s
+        .edit
+        .selected_clips
+        .iter()
+        .copied()
+        .filter(|id| s.find_clip(*id).is_some_and(|(_, clip)| matches!(clip.content, ClipContent::Midi { .. })))
+        .collect();
+    if !selected.is_empty() {
+        return selected;
+    }
+    let Some(primary) = target_clip(app) else { return Vec::new() };
+    let mut clips = vec![primary];
+    let primary_track = s.find_clip(primary).map(|(track, _)| track);
+    let selection = s.edit.selection;
+    for track in s.tracks.iter().filter(|track| track.kind.is_midi() && s.edit.selected_tracks.contains(&track.id)) {
+        if Some(track.id) != primary_track
+            && let Some(clip) = track
+                .clips()
+                .iter()
+                .find(|clip| clip.range().contains(selection.start) || clip.range().overlaps(&selection))
+                .or_else(|| track.clips().first())
+        {
+            clips.push(clip.id);
+        }
+    }
+    clips
+}
+
+struct Part<'a> {
+    clip: &'a Clip,
+    track: TrackId,
+    sequence: &'a soundcraft_midi::Sequence,
+    start: i64,
+    length: i64,
+    color: Color32,
+}
+
+impl<'a> Part<'a> {
+    fn of(session: &'a Session, id: ClipId) -> Option<Self> {
+        let (track, clip) = session.find_clip(id)?;
+        let ClipContent::Midi { sequence } = &clip.content else { return None };
+        let start = session.tempo.samples_to_ticks(clip.start, session.sample_rate);
+        let end = session.tempo.samples_to_ticks(clip.end(), session.sample_rate);
+        let [r, g, b] = session.track(track).map_or([120, 120, 200], |track| track.color);
+        Some(Self { clip, track, sequence, start, length: end.saturating_sub(start).max(1), color: Color32::from_rgb(r, g, b) })
+    }
+}
+
 fn is_black(p: u8) -> bool {
     matches!(p % 12, 1 | 3 | 6 | 8 | 10)
 }
@@ -109,7 +198,8 @@ fn is_black(p: u8) -> bool {
 /// The piano roll's geometry: where it is drawn and how ticks and pitches map onto it.
 #[derive(Clone, Copy)]
 struct Roll<'a> {
-    sequence: &'a soundcraft_midi::Sequence,
+    parts: &'a [Part<'a>],
+    origin: i64,
     roll: Rect,
     keys: Rect,
     vel: Rect,
@@ -126,6 +216,25 @@ impl Roll<'_> {
         self.roll.min.x + tick as f32 * self.px_per_tick
     }
 
+    fn offset(&self, part: &Part<'_>) -> i64 {
+        part.start.saturating_sub(self.origin)
+    }
+
+    fn part_x(&self, part: &Part<'_>, tick: i64) -> f32 {
+        self.x_of(self.offset(part).saturating_add(tick))
+    }
+
+    fn notes(&self) -> impl DoubleEndedIterator<Item = (NoteRef, &Part<'_>, &soundcraft_midi::Note)> {
+        self.parts
+            .iter()
+            .flat_map(|part| part.sequence.notes.iter().enumerate().map(move |(index, note)| (NoteRef { clip: part.clip.id, index }, part, note)))
+    }
+
+    fn note(&self, key: NoteRef) -> Option<(&Part<'_>, &soundcraft_midi::Note)> {
+        let part = self.parts.iter().find(|part| part.clip.id == key.clip)?;
+        Some((part, part.sequence.notes.get(key.index)?))
+    }
+
     fn y_of_row(&self, row: usize) -> f32 {
         self.roll.min.y + row as f32 * self.row_height - self.scroll
     }
@@ -138,18 +247,23 @@ impl Roll<'_> {
         self.pitches.get(self.row_at(y)).copied()
     }
 
-    fn note_rect(&self, start: i64, length: i64, pitch: u8) -> Option<Rect> {
+    fn note_rect(&self, part: &Part<'_>, start: i64, length: i64, pitch: u8) -> Option<Rect> {
         let row = pitch_row(self.pitches, pitch)?;
-        let x = self.x_of(start);
+        let end = start.saturating_add(length).min(part.length);
+        if end <= start.max(0) {
+            return None;
+        }
+        let x = self.part_x(part, start.max(0));
         let y = self.y_of_row(row);
-        Some(Rect::from_min_max(pos2(x, y), pos2(self.x_of(start.saturating_add(length)).max(x + 3.0), y + self.row_height)))
+        let right = self.part_x(part, end).max(x + 3.0).min(self.part_x(part, part.length));
+        Some(Rect::from_min_max(pos2(x, y), pos2(right, y + self.row_height)))
     }
 
     /// The note under `pos` and whether `pos` is on its resize edge.
-    fn hit(&self, pos: egui::Pos2) -> Option<(usize, bool)> {
-        self.sequence.notes.iter().enumerate().rev().find_map(|(i, n)| {
-            let r = self.note_rect(n.start, n.length, n.pitch)?;
-            r.contains(pos).then_some((i, pos.x > r.max.x - 5.0))
+    fn hit(&self, pos: egui::Pos2, only: Option<ClipId>) -> Option<(NoteRef, bool)> {
+        self.notes().rev().filter(|(key, _, _)| only.is_none_or(|id| key.clip == id)).find_map(|(key, part, n)| {
+            let r = self.note_rect(part, n.start, n.length, n.pitch)?;
+            r.contains(pos).then_some((key, pos.x > r.max.x - 5.0))
         })
     }
 
@@ -163,11 +277,20 @@ fn pitch_row(pitches: &[u8], pitch: u8) -> Option<usize> {
     pitches.binary_search_by(|probe| pitch.cmp(probe)).ok()
 }
 
-fn used_pitches(sequence: &soundcraft_midi::Sequence, recorded: Option<&[bool; 128]>) -> Vec<u8> {
-    let mut used = recorded.copied().unwrap_or([false; 128]);
-    for note in &sequence.notes {
-        if let Some(present) = used.get_mut(usize::from(note.pitch)) {
-            *present = true;
+fn used_pitches(parts: &[Part<'_>], recorded: &HashMap<TrackId, [bool; 128]>) -> Vec<u8> {
+    let mut used = [false; 128];
+    for part in parts {
+        if let Some(recorded) = recorded.get(&part.track) {
+            for (used, recorded) in used.iter_mut().zip(recorded) {
+                *used |= *recorded;
+            }
+        }
+        for note in &part.sequence.notes {
+            if note.start < part.length
+                && let Some(present) = used.get_mut(usize::from(note.pitch))
+            {
+                *present = true;
+            }
         }
     }
     (0..=127u8).rev().filter(|pitch| used[usize::from(*pitch)]).collect()
@@ -188,38 +311,37 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
         bold(11.5),
         t.header_text,
     );
-    let Some(cid) = target_clip(app) else {
+    let visible = visible_clips(app);
+    let clips_changed = app.midi.switch_clips(visible);
+    let s = app.engine.session_arc();
+    let parts: Vec<_> = app.midi.visible_clips.iter().filter_map(|id| Part::of(&s, *id)).collect();
+    let Some(primary) = parts.first() else {
         empty_state(app, ui, full, header);
         return;
     };
-    let Some((track, clip)) = app.engine.session().find_clip(cid).map(|(t, c)| (t, c.clone())) else { return };
-    let ClipContent::Midi { sequence } = &clip.content else { return };
-    let track_color = app.engine.session().track(track).map_or([120, 120, 200], |t| t.color);
-    let clip_changed = app.midi.clip != Some(cid);
-    app.midi.switch_clip(cid);
+    let names = parts.iter().map(|part| part.clip.name.as_str()).collect::<Vec<_>>().join(", ");
     let title = crate::localized_format!(
         "{clip} · {count} notes · {selected} selected",
-        clip = clip.name,
-        count = sequence.notes.len(),
+        clip = names,
+        count = parts.iter().map(|part| part.sequence.notes.len()).sum::<usize>(),
         selected = app.midi.selected.len()
     );
-    let live = live_note_readout(app, ui, track);
+    let live = live_note_readout(app, ui, primary.track);
     header_detail(ui, header, Some(title), live);
     let old_height = app.midi.row_height;
     let old_focus = app.midi.used_pitches_only;
-    let toolbar_bottom = midi_toolbar(app, ui, header, cid);
+    let toolbar_bottom = midi_toolbar(app, ui, header, &parts);
     let grid_ticks = grid_ticks_of(app);
-    let s = app.engine.session_arc();
-    let sr = s.sample_rate;
-    let base_tick = s.tempo.samples_to_ticks(clip.start, sr);
-    let len_ticks = (s.tempo.samples_to_ticks(clip.end(), sr) - base_tick).max(1);
+    let origin = parts.iter().map(|part| part.start).min().unwrap_or(primary.start);
+    let end = parts.iter().map(|part| part.start.saturating_add(part.length)).max().unwrap_or(origin);
+    let len_ticks = end.saturating_sub(origin).max(1);
     let roll = Rect::from_min_max(pos2(full.min.x + KEY_W, toolbar_bottom), pos2(full.max.x - 4.0, full.max.y - VEL_H - 4.0));
     if roll.width() <= 0.0 || roll.height() <= 0.0 {
         return;
     }
     let keys = Rect::from_min_max(pos2(full.min.x, roll.min.y), pos2(roll.min.x, roll.max.y));
     let vel = Rect::from_min_max(pos2(roll.min.x, roll.max.y + 4.0), pos2(roll.max.x, full.max.y - 2.0));
-    let used = used_pitches(sequence, app.midi.recorded_pitches.get(&track));
+    let used = used_pitches(&parts, &app.midi.recorded_pitches);
     let pitches: Vec<u8> = if app.midi.used_pitches_only && !used.is_empty() { used.clone() } else { (0..=127).rev().collect() };
     let first = used.first().and_then(|pitch| pitch_row(&pitches, *pitch)).unwrap_or(55);
     let last = used.last().and_then(|pitch| pitch_row(&pitches, *pitch)).unwrap_or(79);
@@ -229,7 +351,7 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
         app.midi.row_height = (height / (last - first + 1) as f32).min(MAX_ROW_H);
     }
     let row_height = app.midi.row_height;
-    if fit || clip_changed || old_focus != app.midi.used_pitches_only {
+    if fit || clips_changed || old_focus != app.midi.used_pitches_only {
         app.midi.scroll = (first + last + 1) as f32 * row_height / 2.0 - height / 2.0;
     } else if row_height != old_height {
         // Keep the same pitch at the centre as the row height changes.
@@ -240,14 +362,14 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     }
     app.midi.scroll = app.midi.scroll.clamp(0.0, (pitches.len() as f32 * row_height - height).max(0.0));
     let px_per_tick = roll.width() / len_ticks as f32;
-    let g = Roll { sequence, roll, keys, vel, px_per_tick, len_ticks, scroll: app.midi.scroll, grid_ticks, pitches: &pitches, row_height };
+    let g =
+        Roll { parts: &parts, origin, roll, keys, vel, px_per_tick, len_ticks, scroll: app.midi.scroll, grid_ticks, pitches: &pitches, row_height };
     let painter = ui.painter().with_clip_rect(roll.union(keys));
     draw_roll_background(ui, &painter, &g, app.midi.flats);
-    let base = egui::Color32::from_rgb(track_color[0], track_color[1], track_color[2]);
-    draw_notes(app, &painter, &g, base);
-    note_pointer(app, ui, &g, cid, s.edit.tool == Tool::Pencil);
-    note_keys(app, ui, &g, cid);
-    velocity_lane(app, ui, &g, cid, base, full.min.x + 6.0);
+    draw_notes(app, &painter, &g);
+    note_pointer(app, ui, &g, primary, s.edit.tool == Tool::Pencil);
+    note_keys(app, ui, &g);
+    velocity_lane(app, ui, &g, full.min.x + 6.0);
 }
 
 fn header_detail(ui: &mut Ui, header: Rect, title: Option<String>, live: Option<String>) {
@@ -375,7 +497,7 @@ fn grid_selector(ui: &mut Ui, grid: &mut Option<GridValue>) {
 }
 
 /// Whole-clip operations and piano-roll display controls.
-fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, cid: ClipId) -> f32 {
+fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>]) -> f32 {
     let bar = Rect::from_min_max(pos2(header.min.x + 6.0, header.max.y), pos2(header.max.x - 6.0, ui.max_rect().max.y));
     let mut tb = ui.new_child(egui::UiBuilder::new().id_salt("midi_toolbar").max_rect(bar).layout(egui::Layout::top_down(egui::Align::Min)));
     let mut op = None;
@@ -414,8 +536,10 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, cid: ClipId) -> f
         });
     });
     if let Some((id, mut params)) = op {
-        params["clips"] = json!([cid.0]);
-        let _ = app.run(id, params);
+        params["clips"] = json!(parts.iter().map(|part| part.clip.id.0).collect::<Vec<_>>());
+        if app.run(id, params).is_ok() {
+            app.midi.clear_selection();
+        }
     }
     tb.min_rect().bottom() + 3.0
 }
@@ -465,7 +589,8 @@ fn draw_roll_background(ui: &Ui, painter: &egui::Painter, g: &Roll<'_>, flats: b
             [pos2(x, roll.min.y), pos2(x, roll.max.y)],
             Stroke::new(1.0, if bar { Color32::from_rgb(80, 80, 86) } else { Color32::from_rgb(50, 50, 54) }),
         );
-        tick = tick.saturating_add(step);
+        let Some(next) = tick.checked_add(step) else { break };
+        tick = next;
     }
 }
 
@@ -493,59 +618,82 @@ fn grid_stride(grid_ticks: i64, px_per_tick: f32) -> i64 {
 }
 
 /// The notes, with a drag in progress applied.
-fn draw_notes(app: &SoundApp, painter: &egui::Painter, g: &Roll<'_>, base: Color32) {
-    let Roll { sequence, grid_ticks, row_height, .. } = *g;
-    let drag = &app.midi.drag;
+fn draw_notes(app: &SoundApp, painter: &egui::Painter, g: &Roll<'_>) {
+    let row_height = g.row_height;
     let theme = Tokens::current();
-    for (i, n) in sequence.notes.iter().enumerate() {
-        let (mut st, mut ln, mut p) = (n.start, n.length, n.pitch);
-        if let Some(d) = drag
-            && (d.index == i || (!d.resize && app.midi.selected.contains(&i) && app.midi.selected.contains(&d.index)))
-        {
-            if d.resize {
-                if d.index == i {
-                    ln = (ln + d.dx_ticks).max(grid_ticks.min(ln).max(1));
-                }
-            } else {
-                st = (st + d.dx_ticks).max(0);
-                p = (i64::from(p) + d.dy_semi).clamp(0, 127) as u8;
+    for (key, part, note) in g.notes() {
+        let (mut start, mut length, mut pitch) = (note.start, note.length, note.pitch);
+        let selected = app.midi.selected.contains(&key);
+        if let Some(drag) = &app.midi.drag {
+            if drag.resize && key == drag.note {
+                length = length.saturating_add(drag.dx_ticks).max(1);
+            } else if !drag.resize && selected {
+                start = start.saturating_add(drag.dx_ticks).max(0);
+                pitch = i64::from(pitch).saturating_add(drag.dy_semi).clamp(0, 127) as u8;
             }
         }
-        let Some(r) = g.note_rect(st, ln, p) else { continue };
-        let r = r.shrink2(vec2(0.0, (row_height / 4.0).min(1.0)));
-        let selected = app.midi.selected.contains(&i);
-        let amount = f32::from(n.velocity) / 127.0;
+        let Some(rect) = g.note_rect(part, start, length, pitch) else { continue };
+        let rect = rect.shrink2(vec2(0.0, (row_height / 4.0).min(1.0)));
+        let amount = f32::from(note.velocity) / 127.0;
         let fill = if app.midi.velocity_colors {
             theme.midi_velocity_low.lerp_to_gamma(theme.midi_velocity_high, amount)
         } else if selected {
             Color32::WHITE
         } else {
+            let base = part.color;
             let k = 0.45 + 0.55 * amount;
             Color32::from_rgb((f32::from(base.r()) * k) as u8, (f32::from(base.g()) * k) as u8, (f32::from(base.b()) * k) as u8)
         };
         let border = if app.midi.velocity_colors && selected { Color32::WHITE } else { Color32::BLACK };
-        painter.rect(r, 2.0, fill, Stroke::new((row_height / 4.0).min(1.0), border), StrokeKind::Inside);
+        painter.rect(rect, 2.0, fill, Stroke::new((row_height / 4.0).min(1.0), border), StrokeKind::Inside);
+    }
+}
+
+fn selected_parts(selected: &[NoteRef]) -> Vec<serde_json::Value> {
+    let mut grouped: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+    for note in selected {
+        grouped.entry(note.clip.0).or_default().push(note.index);
+    }
+    grouped.into_iter().map(|(clip, indices)| json!({"clip": clip, "indices": indices})).collect()
+}
+
+fn move_selected(app: &mut SoundApp, ticks: i64, semitones: i64) {
+    let parts = selected_parts(&app.midi.selected);
+    if let Ok(result) = app.run("midi.notes_move", json!({"parts": parts, "ticks": ticks, "semitones": semitones})) {
+        // A move can re-sort each sequence. Follow notes in the clip whose indices were returned.
+        app.midi.selected = result["parts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|part| {
+                let clip = part["clip"].as_u64().map(ClipId);
+                part["indices"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(move |index| Some(NoteRef { clip: clip?, index: usize::try_from(index.as_u64()?).ok()? }))
+            })
+            .collect();
     }
 }
 
 /// Pointer interaction on the roll: note and band selection, drags and clicks.
-fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, cid: ClipId, pencil: bool) {
-    let Roll { sequence, roll, px_per_tick, grid_ticks, .. } = *g;
-    // Interaction.
-    let resp = ui.interact(roll, ui.scope_id().with(("roll", cid.0)), Sense::click_and_drag());
+fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>, pencil: bool) {
+    let Roll { roll, px_per_tick, grid_ticks, .. } = *g;
+    let only = pencil.then_some(target.clip.id);
+    let resp = ui.interact(roll, ui.scope_id().with("midi_roll"), Sense::click_and_drag());
     if resp.drag_started()
         && let Some(p) = ui.input(|input| input.pointer.press_origin())
     {
-        if let Some((i, edge)) = g.hit(p) {
-            if !app.midi.selected.contains(&i) {
-                app.midi.selected = vec![i];
+        if let Some((note, edge)) = g.hit(p, only) {
+            if !app.midi.selected.contains(&note) {
+                app.midi.selected = vec![note];
             }
-            app.midi.drag = Some(NoteDrag { index: i, resize: edge, start: p, dx_ticks: 0, dy_semi: 0 });
+            app.midi.drag = Some(NoteDrag { note, resize: edge, start: p, dx_ticks: 0, dy_semi: 0 });
         } else {
             app.midi.band = Some(p);
         }
     }
-    // Rubber-band selection on empty space.
     if let (Some(a), Some(b)) = (app.midi.band, ui.ctx().pointer_latest_pos()) {
         let band = Rect::from_two_pos(a, b);
         ui.painter().rect(
@@ -556,72 +704,77 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, cid: ClipId, penc
             StrokeKind::Inside,
         );
         if resp.drag_stopped() {
-            app.midi.selected = sequence
-                .notes
-                .iter()
-                .enumerate()
-                .filter(|(_, n)| g.note_rect(n.start, n.length, n.pitch).is_some_and(|r| r.intersects(band)))
-                .map(|(i, _)| i)
+            app.midi.selected = g
+                .notes()
+                .filter(|(_, part, note)| g.note_rect(part, note.start, note.length, note.pitch).is_some_and(|rect| rect.intersects(band)))
+                .map(|(key, _, _)| key)
                 .collect();
             app.midi.band = None;
         }
     }
     if resp.dragged()
-        && let (Some(d), Some(p)) = (&mut app.midi.drag, resp.interact_pointer_pos())
+        && let (Some(drag), Some(p)) = (&mut app.midi.drag, resp.interact_pointer_pos())
     {
-        d.dx_ticks = g.snap((p.x - d.start.x) / px_per_tick);
-        if let Some(note) = sequence.notes.get(d.index)
-            && let Some(row) = pitch_row(g.pitches, note.pitch)
-        {
-            let offset = ((p.y - d.start.y) / g.row_height).round() as isize;
-            let target = g.pitches[row.saturating_add_signed(offset).min(g.pitches.len() - 1)];
-            d.dy_semi = i64::from(target) - i64::from(note.pitch);
+        drag.dx_ticks = g.snap((p.x - drag.start.x) / px_per_tick);
+        if !drag.resize {
+            if let Some(earliest) = app.midi.selected.iter().filter_map(|key| g.note(*key)).map(|(_, note)| note.start).min() {
+                drag.dx_ticks = drag.dx_ticks.max(0i64.saturating_sub(earliest).min(0));
+            }
+            if let Some((_, note)) = g.note(drag.note)
+                && let Some(row) = pitch_row(g.pitches, note.pitch)
+            {
+                let offset = ((p.y - drag.start.y) / g.row_height).round() as isize;
+                let pitch = g.pitches[row.saturating_add_signed(offset).min(g.pitches.len() - 1)];
+                drag.dy_semi = i64::from(pitch) - i64::from(note.pitch);
+            }
         }
     }
     if resp.drag_stopped()
-        && let Some(d) = app.midi.drag.take()
+        && let Some(drag) = app.midi.drag.take()
     {
-        if d.resize {
-            if let Some(n) = sequence.notes.get(d.index) {
-                let _ = app.run("midi.note_edit", json!({"clip": cid.0, "index": d.index, "length_ticks": (n.length + d.dx_ticks).max(1)}));
+        if drag.resize {
+            if let Some((part, note)) = g.note(drag.note) {
+                let length = note.length.saturating_add(drag.dx_ticks).max(1);
+                let params = json!({"clip": part.clip.id.0, "index": drag.note.index, "length_ticks": length});
+                if let Ok(result) = app.run("midi.note_edit", params) {
+                    follow_edit_result(app, drag.note, &result);
+                }
             }
-        } else if d.dx_ticks != 0 || d.dy_semi != 0 {
-            let _ = app.run("midi.notes_move", json!({"clip": cid.0, "indices": app.midi.selected, "ticks": d.dx_ticks, "semitones": d.dy_semi}));
-            app.midi.selected.clear();
+        } else if drag.dx_ticks != 0 || drag.dy_semi != 0 {
+            move_selected(app, drag.dx_ticks, drag.dy_semi);
         }
     }
     if resp.clicked()
         && let Some(p) = resp.interact_pointer_pos()
     {
-        match g.hit(p) {
-            Some((i, _)) => {
-                if ui.input(|x| x.modifiers.shift) {
-                    if !app.midi.selected.contains(&i) {
-                        app.midi.selected.push(i);
-                    }
-                } else {
-                    app.midi.selected = vec![i];
+        if let Some((note, _)) = g.hit(p, only) {
+            if ui.input(|input| input.modifiers.shift) {
+                if !app.midi.selected.contains(&note) {
+                    app.midi.selected.push(note);
                 }
-                // Audition on the instrument would go here (needs a live MIDI input path).
+            } else {
+                app.midi.selected = vec![note];
             }
-            None => {
-                if pencil && let Some(pitch) = g.pitch_at(p.y) {
-                    let start = (((p.x - roll.min.x) / px_per_tick) as i64 / grid_ticks) * grid_ticks;
+        } else {
+            if pencil && let Some(pitch) = g.pitch_at(p.y) {
+                let tick = ((p.x - roll.min.x) / px_per_tick) as i64;
+                let offset = g.offset(target);
+                if (offset..offset.saturating_add(target.length)).contains(&tick) {
+                    let start = ((tick / grid_ticks) * grid_ticks).saturating_sub(offset).max(0);
                     let _ = app.run(
                         "midi.note_add",
-                        json!({"clip": cid.0, "pitch": pitch, "start_ticks": start.max(0), "length_ticks": grid_ticks, "velocity": app.midi.insertion_velocity}),
+                        json!({"clip": target.clip.id.0, "pitch": pitch, "start_ticks": start, "length_ticks": grid_ticks, "velocity": app.midi.insertion_velocity}),
                     );
                 }
-                app.midi.selected.clear();
             }
+            app.midi.selected.clear();
         }
     }
 }
 
 /// Keyboard: select all, move and delete notes.
-fn note_keys(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, cid: ClipId) {
-    let Roll { sequence, roll, grid_ticks, .. } = *g;
-    // Keyboard: Cmd+A select all; arrows transpose (Shift = octave) and move by the grid.
+fn note_keys(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>) {
+    let Roll { roll, grid_ticks, .. } = *g;
     if ui.rect_contains_pointer(roll) && !crate::framework::widget_has_keyboard(ui.ctx()) {
         let (all, up, down, left, right, shift) = ui.input(|i| {
             let arrows = !i.modifiers.alt && !i.modifiers.command && !i.modifiers.ctrl;
@@ -635,60 +788,78 @@ fn note_keys(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, cid: ClipId) {
             )
         });
         if all {
-            app.midi.selected = (0..sequence.notes.len()).collect();
+            app.midi.selected = g.notes().filter(|(_, part, note)| note.start < part.length).map(|(key, _, _)| key).collect();
         }
-        let semi = if up {
-            1
-        } else if down {
-            -1
-        } else {
-            0
-        } * if shift { 12 } else { 1 };
-        let ticks = if right {
-            grid_ticks
-        } else if left {
-            -grid_ticks
-        } else {
-            0
-        };
-        if (semi != 0 || ticks != 0) && !app.midi.selected.is_empty() {
-            let moved = app.run("midi.notes_move", json!({"clip": cid.0, "indices": app.midi.selected, "ticks": ticks, "semitones": semi}));
-            // The engine re-sorts the notes: follow the moved ones to their new indices, so the
-            // selection never points at other notes and the arrows can keep nudging it.
-            app.midi.selected = moved.ok().and_then(|v| serde_json::from_value(v["indices"].clone()).ok()).unwrap_or_default();
+        let semitones = (i64::from(up) - i64::from(down)) * if shift { 12 } else { 1 };
+        let ticks = (i64::from(right) - i64::from(left)) * grid_ticks;
+        if (semitones != 0 || ticks != 0) && !app.midi.selected.is_empty() {
+            move_selected(app, ticks, semitones);
         }
     }
     if !app.midi.selected.is_empty()
         && !crate::framework::widget_has_keyboard(ui.ctx())
         && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
     {
-        let _ = app.run("midi.note_delete", json!({"clip": cid.0, "indices": app.midi.selected}));
-        app.midi.selected.clear();
+        let parts = selected_parts(&app.midi.selected);
+        if app.run("midi.note_delete", json!({"parts": parts})).is_ok() {
+            app.midi.clear_selection();
+        }
+    }
+}
+
+fn follow_edit_result(app: &mut SoundApp, note: NoteRef, result: &serde_json::Value) {
+    if let Some(index) = result["index"].as_u64().and_then(|index| usize::try_from(index).ok()) {
+        app.midi.follow_edited_note(note, index);
     }
 }
 
 /// The velocity lane under the roll.
-fn velocity_lane(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, cid: ClipId, base: Color32, label_x: f32) {
-    let Roll { sequence, vel, .. } = *g;
+fn velocity_lane(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, label_x: f32) {
+    let vel = g.vel;
     let t = Tokens::current();
-    // Velocity lane.
-    ui.painter().rect_filled(vel, 0.0, Color32::from_rgb(28, 28, 30));
+    let painter = ui.painter().with_clip_rect(vel);
+    painter.rect_filled(vel, 0.0, Color32::from_rgb(28, 28, 30));
     ui.painter().text(pos2(label_x, vel.center().y), Align2::LEFT_CENTER, crate::localization::text("Velocity"), regular(10.0), t.text_dim);
-    let vresp = ui.interact(vel, ui.scope_id().with(("vel", cid.0)), Sense::click_and_drag());
-    for (i, n) in sequence.notes.iter().enumerate() {
-        let x = g.x_of(n.start);
-        let h = (vel.height() - 4.0) * f32::from(n.velocity) / 127.0;
-        let col = if app.midi.selected.contains(&i) { Color32::WHITE } else { base };
-        ui.painter().line_segment([pos2(x + 1.0, vel.max.y - 2.0), pos2(x + 1.0, vel.max.y - 2.0 - h)], Stroke::new(3.0, col));
-        ui.painter().circle_filled(pos2(x + 1.0, vel.max.y - 2.0 - h), 2.5, col);
+    let closest = |x: f32, selected: &[NoteRef]| {
+        g.notes()
+            .rev()
+            .filter(|(_, part, note)| note.start < part.length)
+            .filter_map(|(key, part, note)| {
+                let distance = (g.part_x(part, note.start) - x).abs();
+                (distance < 8.0).then_some((key, distance))
+            })
+            .min_by_key(|(key, distance)| (((distance * 10.0) as i64), !selected.contains(key)))
+            .map(|(key, _)| key)
+    };
+    let response = ui.interact(vel, ui.scope_id().with("midi_velocity"), Sense::click_and_drag());
+    for (key, part, note) in g.notes().filter(|(_, part, note)| note.start < part.length) {
+        let x = g.part_x(part, note.start);
+        let h = (vel.height() - 4.0) * f32::from(note.velocity) / 127.0;
+        let color = if app.midi.selected.contains(&key) { Color32::WHITE } else { part.color };
+        painter.line_segment([pos2(x + 1.0, vel.max.y - 2.0), pos2(x + 1.0, vel.max.y - 2.0 - h)], Stroke::new(3.0, color));
+        painter.circle_filled(pos2(x + 1.0, vel.max.y - 2.0 - h), 2.5, color);
     }
-    if (vresp.clicked() || vresp.dragged())
-        && let Some(p) = vresp.interact_pointer_pos()
-        && let Some((i, n)) = sequence.notes.iter().enumerate().min_by_key(|(_, n)| ((g.x_of(n.start) - p.x).abs() * 10.0) as i64)
-        && (g.x_of(n.start) - p.x).abs() < 8.0
+    if response.drag_started() {
+        app.midi.velocity_drag = ui.input(|input| input.pointer.press_origin()).and_then(|p| closest(p.x, &app.midi.selected));
+    }
+    if (response.clicked() || response.dragged())
+        && let Some(p) = response.interact_pointer_pos()
     {
-        let v = (((vel.max.y - 2.0 - p.y) / (vel.height() - 4.0)) * 127.0).round().clamp(1.0, 127.0) as i64;
-        let _ = app.engine.execute_merged("midi.note_edit", &json!({"clip": cid.0, "index": i, "velocity": v}), &format!("vel:{}", cid.0));
+        let key = if response.clicked() { closest(p.x, &app.midi.selected) } else { app.midi.velocity_drag };
+        if let Some(key) = key {
+            let velocity = (((vel.max.y - 2.0 - p.y) / (vel.height() - 4.0)) * 127.0).round().clamp(1.0, 127.0) as i64;
+            let params = json!({"clip": key.clip.0, "index": key.index, "velocity": velocity});
+            if response.dragged() {
+                if let Ok(result) = app.engine.execute_merged("midi.note_edit", &params, &format!("velocity:{}", key.clip.0)) {
+                    follow_edit_result(app, key, &result);
+                }
+            } else if let Ok(result) = app.run("midi.note_edit", params) {
+                follow_edit_result(app, key, &result);
+            }
+        }
+    }
+    if response.drag_stopped() && app.midi.velocity_drag.take().is_some() {
+        app.engine.end_merge();
     }
 }
 
@@ -715,13 +886,21 @@ mod tests {
     }
 
     #[test]
-    fn switching_clip_drops_selection_and_gestures() {
-        let mut st = MidiEditorState { selected: vec![0, 2], clip: Some(ClipId(1)), band: Some(pos2(1.0, 2.0)), ..Default::default() };
-        st.switch_clip(ClipId(1));
-        assert_eq!(st.selected, vec![0, 2]);
-        st.switch_clip(ClipId(2));
-        assert!(st.selected.is_empty());
+    fn switching_clips_retains_only_selection_on_visible_parts() {
+        let a = NoteRef { clip: ClipId(1), index: 0 };
+        let b = NoteRef { clip: ClipId(2), index: 0 };
+        let mut st = MidiEditorState {
+            selected: vec![a, b],
+            clip: Some(a.clip),
+            visible_clips: vec![a.clip, b.clip],
+            band: Some(pos2(1.0, 2.0)),
+            ..Default::default()
+        };
+        assert!(!st.switch_clips(vec![a.clip, b.clip]));
+        assert_eq!(st.selected, vec![a, b]);
+        assert!(st.switch_clips(vec![b.clip]));
+        assert_eq!(st.selected, vec![b]);
         assert!(st.drag.is_none() && st.band.is_none());
-        assert_eq!(st.clip, Some(ClipId(2)));
+        assert_eq!(st.clip, Some(b.clip));
     }
 }

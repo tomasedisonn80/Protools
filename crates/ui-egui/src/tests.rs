@@ -45,8 +45,9 @@ fn the_status_names_a_plugin_the_engine_took_out() {
 fn replacing_the_session_drops_the_midi_note_selection() {
     for command in ["session.new", "session.close"] {
         let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, Services::default());
-        app.midi.selected = vec![0, 1];
-        app.midi.clip = Some(soundcraft_model::ClipId(1));
+        let clip = soundcraft_model::ClipId(1);
+        app.midi.selected = [0, 1].map(|index| crate::midi_editor::NoteRef { clip, index }).to_vec();
+        app.midi.clip = Some(clip);
         app.run(command, json!({})).unwrap();
         assert!(app.midi.selected.is_empty() && app.midi.clip.is_none(), "{command}");
     }

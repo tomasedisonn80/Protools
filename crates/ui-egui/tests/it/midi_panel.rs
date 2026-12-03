@@ -168,23 +168,22 @@ fn used_pitch_mode_removes_unused_rows_and_accepts_notes_in_a_new_row() {
     assert_eq!(notes["notes"].as_array().unwrap().iter().filter(|note| note["pitch"] == 65).count(), 2);
 }
 
-fn note_colors(h: &Harness<'_, SoundApp>, pitches: &[&str]) -> Vec<egui::Color32> {
-    pitches
+fn drawn_note(h: &Harness<'_, SoundApp>, pitch: &str) -> egui::epaint::RectShape {
+    let key = h.get_by_value(pitch).rect();
+    h.output()
+        .shapes
         .iter()
-        .map(|name| {
-            let key = h.get_by_value(name).rect();
-            h.output()
-                .shapes
-                .iter()
-                .filter_map(|shape| match &shape.shape {
-                    egui::Shape::Rect(rect) => Some(rect),
-                    _ => None,
-                })
-                .find(|rect| rect.rect.left() > key.right() && rect.rect.bottom() < key.bottom() && rect.rect.top() > key.top())
-                .unwrap()
-                .fill
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) => Some(rect),
+            _ => None,
         })
-        .collect()
+        .find(|rect| rect.rect.left() > key.right() && rect.rect.bottom() < key.bottom() && rect.rect.top() > key.top())
+        .cloned()
+        .unwrap()
+}
+
+fn note_colors(h: &Harness<'_, SoundApp>, pitches: &[&str]) -> Vec<egui::Color32> {
+    pitches.iter().map(|pitch| drawn_note(h, pitch).fill).collect()
 }
 
 #[test]
@@ -270,4 +269,54 @@ fn routed_live_keys_show_a_note_a_chord_and_unrecognized_notes_until_release() {
     h.state_mut().set_midi_input_enabled("Keyboard", false);
     h.run_steps(2);
     assert!(h.query_by_label_contains("Held notes ·").is_none());
+}
+
+fn click_roll(h: &mut Harness<'_, SoundApp>, pos: Pos2, modifiers: egui::Modifiers) {
+    h.event(Event::ModifiersChanged(modifiers));
+    h.hover_at(pos);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers });
+        h.run_steps(1);
+    }
+    h.event(Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(1);
+}
+
+#[test]
+fn moving_notes_in_one_or_more_parts_uses_each_notes_clip_identity() {
+    let (mut h, first) = roll_harness(&[60]);
+    let second = {
+        let app = h.state_mut();
+        app.run("track.new", json!({"name": "Second MIDI", "kind": "midi"})).unwrap();
+        let clip = app.run("midi.new_clip", json!({"track": "Second MIDI", "start": 48_000, "end": 144_000})).unwrap()["clip"].clone();
+        app.run("midi.note_add", json!({"clip": clip, "pitch": 64, "start_ticks": 0, "length_ticks": 120})).unwrap();
+        app.run("edit.select", json!({"clips": [first, clip]})).unwrap();
+        clip
+    };
+    h.run_steps(5);
+    let left = drawn_note(&h, "C3").rect;
+    let right = drawn_note(&h, "E3").rect;
+    assert!(left.right() < right.left(), "equal local onsets align to their clip positions");
+    click_roll(&mut h, right.center(), egui::Modifiers::NONE);
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(2);
+    let read = |h: &mut Harness<'_, SoundApp>, clip: &serde_json::Value| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let first_before = read(&mut h, &first);
+    let second_before = read(&mut h, &second);
+    assert_eq!(first_before["notes"][0]["pitch"], 60);
+    assert_eq!(second_before["notes"][0]["pitch"], 65);
+    let left = drawn_note(&h, "C3").rect;
+    click_roll(&mut h, left.center(), egui::Modifiers::SHIFT);
+    assert_eq!(h.state().midi.selected.len(), 2);
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    for (clip, before) in [(&first, &first_before), (&second, &second_before)] {
+        let moved = read(&mut h, clip);
+        assert!(moved["notes"][0]["start"].as_i64().unwrap() > before["notes"][0]["start"].as_i64().unwrap());
+    }
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&mut h, &first), first_before);
+    assert_eq!(read(&mut h, &second), second_before);
+    assert!(h.state().midi.selected.is_empty());
 }

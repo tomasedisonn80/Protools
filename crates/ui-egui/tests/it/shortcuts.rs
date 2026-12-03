@@ -182,11 +182,12 @@ fn the_piano_roll_keeps_the_plain_arrows() {
     }
     let body = ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("soundcraft-midi-body"))).unwrap();
     app_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(body.center())]);
-    app.midi.selected = vec![0];
+    let clip = soundcraft_ui_egui::midi_editor::target_clip(&app).unwrap();
+    app.midi.selected = vec![soundcraft_ui_egui::midi_editor::NoteRef { clip, index: 0 }];
     let note_start = |app: &SoundApp| {
-        let clip = soundcraft_ui_egui::midi_editor::target_clip(app).unwrap();
-        match &app.engine.session().find_clip(clip).unwrap().1.content {
-            soundcraft_model::ClipContent::Midi { sequence } => sequence.notes[app.midi.selected[0]].start,
+        let note = app.midi.selected[0];
+        match &app.engine.session().find_clip(note.clip).unwrap().1.content {
+            soundcraft_model::ClipContent::Midi { sequence } => sequence.notes[note.index].start,
             _ => panic!("not a MIDI clip"),
         }
     };
@@ -253,7 +254,8 @@ fn delete_with_the_midi_editor_behind_another_tab_clears_the_edit_selection() {
     assert_ne!(app.ui.docking.layout().panel_state(&soundcraft_ui_egui::docking::Panel::Midi), craft_behavior::dock::PanelState::Front);
     let before = clip_ids(&app);
     assert!(!before.is_empty());
-    app.midi.selected = vec![0, 1];
+    let clip = soundcraft_ui_egui::midi_editor::target_clip(&app).unwrap();
+    app.midi.selected = [0, 1].map(|index| soundcraft_ui_egui::midi_editor::NoteRef { clip, index }).to_vec();
     app_frame(&ctx, &mut app, arrow(Key::Delete));
     assert_eq!(clips(&app), 0, "Delete cleared the Edit selection");
     app.run("edit.undo", json!({})).unwrap();
@@ -280,7 +282,8 @@ fn delete_right_after_a_tab_covers_the_midi_editor_clears_the_edit_selection() {
     app.run("ui.dock", json!({"operation": "move", "panel": "history", "target": "midi", "zone": "tab"})).unwrap();
     assert_ne!(app.ui.docking.layout().panel_state(&soundcraft_ui_egui::docking::Panel::Midi), craft_behavior::dock::PanelState::Front);
     assert!(clips(&app) > 0);
-    app.midi.selected = vec![0, 1];
+    let clip = soundcraft_ui_egui::midi_editor::target_clip(&app).unwrap();
+    app.midi.selected = [0, 1].map(|index| soundcraft_ui_egui::midi_editor::NoteRef { clip, index }).to_vec();
     app_frame(&ctx, &mut app, arrow(Key::Delete));
     assert_eq!(clips(&app), 0, "Delete cleared the Edit selection");
 }
