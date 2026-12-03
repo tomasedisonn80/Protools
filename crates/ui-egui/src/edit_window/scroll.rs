@@ -101,23 +101,33 @@ pub fn zoom_toggle(app: &mut SoundApp) {
             "collapse_range": settings.collapse_range,
             "waveforms_and_notes": settings.waveforms_and_notes,
             "separate_grid": settings.separate_grid,
+            "follow_selection": settings.follow_selection,
         }),
     );
 }
 
-/// Zoom Toggle scrolls the first track it fitted to the top, and back when it turns off.
+/// Zoom Toggle keeps the first fitted track visible, then restores the previous vertical scroll.
 pub(super) fn follow_zoom_toggle(app: &mut SoundApp) {
     let l = &mut app.edit_layout;
-    match (&app.engine.session().edit.zoom_toggle, l.zoom_back) {
-        (Some(z), None) => {
-            l.zoom_back = Some(l.scroll_y);
-            let content_top = l.rows.first().map_or(0.0, |(_, r)| r[1]);
-            if let Some((_, r)) = l.rows.iter().find(|(id, _)| z.heights.iter().any(|(t, _)| t.0 == *id)) {
-                l.scroll_y = r[1] - content_top;
-            }
+    let Some(zoom) = &app.engine.session().edit.zoom_toggle else {
+        if let Some(scroll) = l.zoom_back.take() {
+            l.scroll_y = scroll;
         }
-        (None, Some(y)) => (l.scroll_y, l.zoom_back) = (y, None),
-        _ => {}
+        l.zoom_tracks.clear();
+        return;
+    };
+    let entering = l.zoom_back.is_none();
+    l.zoom_back.get_or_insert(l.scroll_y);
+    let changed = !l.zoom_tracks.iter().eq(zoom.heights.iter().map(|(id, _)| id));
+    if entering || changed {
+        l.zoom_tracks.clear();
+        l.zoom_tracks.extend(zoom.heights.iter().map(|(id, _)| *id));
+        if let Some(&id) = l.zoom_tracks.first() {
+            let view_height = l.timeline[3] - l.timeline[1];
+            scroll_into_view(app, id, view_height);
+        } else if let Some(scroll) = l.zoom_back {
+            l.scroll_y = scroll;
+        }
     }
 }
 

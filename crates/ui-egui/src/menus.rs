@@ -935,6 +935,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
                 ("collapse_range", &mut next.collapse_range),
                 ("waveforms_and_notes", &mut next.waveforms_and_notes),
                 ("separate_grid", &mut next.separate_grid),
+                ("follow_selection", &mut next.follow_selection),
             ] {
                 if let Some(input) = p.get(key) {
                     let Some(flag) = input.as_bool() else {

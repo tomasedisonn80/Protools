@@ -268,10 +268,14 @@ fn has_last_selection(e: &Engine) -> std::result::Result<(), String> {
 /// Remember the selection `before` had when a command changed it, for Restore Last Selection.
 pub(crate) fn remember_selection(e: &mut Engine, before: &Session) {
     let (old, new) = (&before.edit, &e.session().edit);
-    if old.selection == new.selection && old.selected_tracks == new.selected_tracks {
+    let tracks_changed = old.selected_tracks != new.selected_tracks;
+    if old.selection == new.selection && !tracks_changed {
         return;
     }
     e.last_selection = Some((old.selection, old.selected_tracks.clone()));
+    if tracks_changed {
+        super::zoom_toggle::follow_selected_tracks(e);
+    }
 }
 
 /// Swaps in the previous selection; `remember_selection` then keeps the one replaced, so

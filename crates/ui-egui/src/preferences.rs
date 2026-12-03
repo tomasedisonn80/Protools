@@ -203,6 +203,7 @@ pub struct ZoomToggleSettings {
     pub collapse_range: bool,
     pub waveforms_and_notes: bool,
     pub separate_grid: bool,
+    pub follow_selection: bool,
 }
 
 /// Values edited in the window before the user applies or cancels them.
@@ -233,6 +234,7 @@ struct PreferencesDraft {
     collapse_zoom_range_edited: bool,
     zoom_track_view_edited: bool,
     separate_zoom_grid_edited: bool,
+    follow_zoom_selection_edited: bool,
     edit_length_edited: bool,
     release_input_edited: bool,
     after_write_edited: bool,
@@ -272,6 +274,7 @@ impl PreferencesDraft {
             collapse_zoom_range_edited: false,
             zoom_track_view_edited: false,
             separate_zoom_grid_edited: false,
+            follow_zoom_selection_edited: false,
             edit_length_edited: false,
             release_input_edited: false,
             after_write_edited: false,
@@ -315,6 +318,9 @@ impl PreferencesDraft {
         if !self.separate_zoom_grid_edited {
             self.zoom_toggle.separate_grid = app.ui.zoom_toggle.separate_grid;
         }
+        if !self.follow_zoom_selection_edited {
+            self.zoom_toggle.follow_selection = app.ui.zoom_toggle.follow_selection;
+        }
         if !self.edit_length_edited {
             self.edit_length_seconds = app.ui.edit_length_seconds;
         }
@@ -353,6 +359,7 @@ impl PreferencesDraft {
         self.collapse_zoom_range_edited |= self.zoom_toggle.collapse_range != before.zoom_toggle.collapse_range;
         self.zoom_track_view_edited |= self.zoom_toggle.waveforms_and_notes != before.zoom_toggle.waveforms_and_notes;
         self.separate_zoom_grid_edited |= self.zoom_toggle.separate_grid != before.zoom_toggle.separate_grid;
+        self.follow_zoom_selection_edited |= self.zoom_toggle.follow_selection != before.zoom_toggle.follow_selection;
         self.edit_length_edited |= self.edit_length_seconds != before.edit_length_seconds;
         self.release_input_edited |= self.release_input_on_disarm != before.release_input_on_disarm;
         self.after_write_edited |= self.after_write != before.after_write;
@@ -400,6 +407,7 @@ enum Control {
     CollapseZoomRange,
     ZoomTrackView,
     SeparateZoomGrid,
+    FollowZoomSelection,
     EditLength,
     ReleaseInputOnDisarm,
     AfterWrite,
@@ -430,6 +438,7 @@ impl Control {
             Self::CollapseZoomRange => "Remove Range Selection after Zooming In",
             Self::ZoomTrackView => "Track View",
             Self::SeparateZoomGrid => "Separate Grid Settings when Zoomed In",
+            Self::FollowZoomSelection => "Zoom Toggle Follows Edit Selection",
             Self::EditLength => "Edit Window Default Length",
             Self::ReleaseInputOnDisarm => "Disable Input Monitoring when Disarming a Stopped Track",
             Self::AfterWrite => "After Write Pass, Switch To",
@@ -658,7 +667,7 @@ const EDITING: &[Section] = &[
             Control::Choice("Track Height", "Fit to Window"),
             Control::ZoomTrackView,
             Control::SeparateZoomGrid,
-            Control::Check("Zoom Toggle Follows Edit Selection"),
+            Control::FollowZoomSelection,
         ],
     },
     Section {
@@ -1259,6 +1268,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::SeparateZoomGrid => {
             ui.checkbox(&mut draft.zoom_toggle.separate_grid, label(control.label()));
+        }
+        Control::FollowZoomSelection => {
+            ui.checkbox(&mut draft.zoom_toggle.follow_selection, label(control.label()));
         }
         Control::EditLength => {
             ui.horizontal(|ui| {

@@ -1,7 +1,7 @@
 //! Zoom Toggle: zoom in on the edit selection, then back out to the view before. Cancel Zoom Toggle turns it off
 //! and keeps the current view.
 use super::{CommandSpec, always, bool_or, f64_or};
-use soundcraft_model::{EditState, Session, TimelineAxis, TrackHeight, TrackId, TrackKind, ZoomToggle};
+use soundcraft_model::{EditState, Session, TimelineAxis, Track, TrackHeight, TrackId, TrackKind, ZoomToggle};
 use soundcraft_time::{GridValue, MAX_POSITION, Range};
 
 use crate::{Engine, Result, cmd};
@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 const ORIGINAL_VIEW: &str = "view.zoom_toggle.original_track_view.";
 const NORMAL_GRID: &str = "view.zoom_toggle.grid.normal.";
 const ZOOMED_GRID: &str = "view.zoom_toggle.grid.zoomed.";
+const FOLLOW_HEIGHT: &str = "view.zoom_toggle.follow_height_px";
+const FOLLOW_DATA_VIEWS: &str = "view.zoom_toggle.follow_data_views";
 
 /// Settings read by the Grid control, grid drawing, and snapping. Nudge is separate.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -49,7 +51,7 @@ impl GridSnapshot {
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(noundo "view.zoom_toggle", "Zoom Toggle", [], None, "{width_px?: 1200, height_px?: 600, last_scale?: false, collapse_range?: false, waveforms_and_notes?: false, separate_grid?: false}", always, toggle),
+        cmd!(noundo "view.zoom_toggle", "Zoom Toggle", [], None, "{width_px?: 1200, height_px?: 600, last_scale?: false, collapse_range?: false, waveforms_and_notes?: false, separate_grid?: false, follow_selection?: false}", always, toggle),
         cmd!(noundo "view.zoom_toggle_cancel", "Cancel Zoom Toggle", [], Some("Alt+Shift+E"), "{}", always, cancel),
     ]
 }
@@ -60,6 +62,7 @@ fn cancel(e: &mut Engine, _: &Value) -> Result<Value> {
     let s = e.session_mut();
     let was_on = s.edit.zoom_toggle.take().is_some();
     s.edit.flags.retain(|flag| !flag.starts_with(ORIGINAL_VIEW));
+    clear_follow(&mut s.edit);
     if was_on {
         leave_zoom_grid(&mut s.edit, true);
     }
@@ -73,40 +76,89 @@ fn remember_scale(e: &mut Engine) {
     }
 }
 
-fn switch_track_views(s: &mut Session) {
-    let targets = s
-        .tracks
-        .iter()
-        .filter(|t| s.edit.selected_tracks.contains(&t.id) && s.track_shown(t))
-        .filter_map(|t| match t.kind {
-            TrackKind::Audio => Some((t.id, "waveform")),
-            TrackKind::Midi | TrackKind::Instrument => Some((t.id, "notes")),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    for (id, view) in targets {
-        if let Some(track) = s.track_mut(id) {
-            let original = std::mem::replace(&mut track.view, view.to_owned());
-            s.edit.flags.insert(format!("{ORIGINAL_VIEW}{}.{original}", id.0));
-        }
-    }
+fn switch_track_view(track: &mut Track) -> Option<String> {
+    let view = match track.kind {
+        TrackKind::Audio => "waveform",
+        TrackKind::Midi | TrackKind::Instrument => "notes",
+        _ => return None,
+    };
+    Some(std::mem::replace(&mut track.view, view.to_owned()))
 }
 
-fn restore_track_views(s: &mut Session) {
+fn clear_follow(edit: &mut EditState) {
+    edit.values.remove(FOLLOW_HEIGHT);
+    edit.flags.remove(FOLLOW_DATA_VIEWS);
+}
+
+fn selected_zoom_tracks(s: &Session, follow: bool) -> Vec<TrackId> {
+    s.tracks.iter().filter(|t| !t.hidden && s.edit.selected_tracks.contains(&t.id) && (!follow || s.track_shown(t))).map(|t| t.id).collect()
+}
+
+/// Keep the original settings for tracks that stay selected and restore those leaving the fit.
+fn fit_tracks(
+    s: &mut Session,
+    previous: &[(TrackId, TrackHeight)],
+    targets: &[TrackId],
+    height_px: f64,
+    data_views: bool,
+) -> Vec<(TrackId, TrackHeight)> {
+    for &(id, height) in previous.iter().filter(|(id, _)| !targets.contains(id)) {
+        if let Some(track) = s.track_mut(id) {
+            track.height = height;
+        }
+    }
+    restore_track_views(s, |id| !targets.contains(&id));
+    // Rows sit 1 point apart.
+    let each = height_px / targets.len().max(1) as f64 - 1.0;
+    let fit = TrackHeight::Fit(each.clamp(16.0, f64::from(u16::MAX)) as u16);
+    let mut heights = Vec::with_capacity(targets.len());
+    for &id in targets {
+        let saved_height = previous.iter().find(|(track, _)| *track == id).map(|(_, height)| *height);
+        let switch_view = data_views && saved_height.is_none() && s.track(id).is_some_and(|t| s.track_shown(t));
+        if let Some(track) = s.track_mut(id) {
+            heights.push((id, saved_height.unwrap_or(track.height)));
+            track.height = fit;
+            if switch_view && let Some(original) = switch_track_view(track) {
+                s.edit.flags.insert(format!("{ORIGINAL_VIEW}{}.{original}", id.0));
+            }
+        }
+    }
+    heights
+}
+
+fn restore_track_views(s: &mut Session, restore: impl Fn(TrackId) -> bool) {
     let mut original = Vec::new();
     s.edit.flags.retain(|flag| {
         let Some(value) = flag.strip_prefix(ORIGINAL_VIEW) else { return true };
-        if let Some((id, view)) = value.split_once('.')
-            && let Ok(id) = id.parse::<u64>()
-        {
-            original.push((TrackId(id), view.to_owned()));
+        let Some((id, view)) = value.split_once('.') else { return false };
+        let Ok(id) = id.parse::<u64>().map(TrackId) else { return false };
+        if !restore(id) {
+            return true;
         }
+        original.push((id, view.to_owned()));
         false
     });
     for (id, view) in original {
         if let Some(track) = s.track_mut(id) {
             track.view = view;
         }
+    }
+}
+
+pub(super) fn follow_selected_tracks(e: &mut Engine) {
+    let s = e.session();
+    let Some(back) = &s.edit.zoom_toggle else { return };
+    let Some(height_px) = s.edit.values.get(FOLLOW_HEIGHT).copied().filter(|n| n.is_finite()) else { return };
+    let targets = selected_zoom_tracks(s, true);
+    if back.heights.iter().map(|(id, _)| id).eq(&targets) {
+        return;
+    }
+    let previous = back.heights.clone();
+    let data_views = s.edit.flag(FOLLOW_DATA_VIEWS);
+    let s = e.session_mut();
+    let heights = fit_tracks(s, &previous, &targets, height_px, data_views);
+    if let Some(back) = &mut s.edit.zoom_toggle {
+        back.heights = heights;
     }
 }
 
@@ -131,11 +183,13 @@ fn toggle(e: &mut Engine, p: &Value) -> Result<Value> {
         for t in &mut s.tracks {
             t.height = back.heights.iter().find(|(id, _)| *id == t.id).map_or(t.height, |(_, h)| *h);
         }
-        restore_track_views(s);
+        restore_track_views(s, |_| true);
         leave_zoom_grid(&mut s.edit, false);
+        clear_follow(&mut s.edit);
         return Ok(json!({"on": false}));
     }
     s.edit.flags.retain(|flag| !flag.starts_with(ORIGINAL_VIEW));
+    clear_follow(&mut s.edit);
     s.edit.flags.retain(|flag| !flag.starts_with(NORMAL_GRID));
     if bool_or(p, "separate_grid", false) {
         GridSnapshot::capture(&s.edit).store(&mut s.edit, NORMAL_GRID);
@@ -143,16 +197,15 @@ fn toggle(e: &mut Engine, p: &Value) -> Result<Value> {
             zoomed.apply(&mut s.edit);
         }
     }
-    if bool_or(p, "waveforms_and_notes", false) {
-        switch_track_views(s);
+    let data_views = bool_or(p, "waveforms_and_notes", false);
+    let follow = bool_or(p, "follow_selection", false);
+    let height_px = f64_or(p, "height_px", 600.0);
+    if follow {
+        s.edit.values.insert(FOLLOW_HEIGHT.to_owned(), height_px);
+        s.edit.set_flag(FOLLOW_DATA_VIEWS, data_views);
     }
-    let heights: Vec<_> = s.tracks.iter().filter(|t| !t.hidden && s.edit.selected_tracks.contains(&t.id)).map(|t| (t.id, t.height)).collect();
-    // Rows sit 1 point apart.
-    let each = f64_or(p, "height_px", 600.0) / heights.len().max(1) as f64 - 1.0;
-    let fit = TrackHeight::Fit(each.clamp(16.0, f64::from(u16::MAX)) as u16);
-    for t in s.tracks.iter_mut().filter(|t| heights.iter().any(|(id, _)| *id == t.id)) {
-        t.height = fit;
-    }
+    let targets = selected_zoom_tracks(s, follow);
+    let heights = fit_tracks(s, &[], &targets, height_px, data_views);
     let r = s.edit.selection;
     let axis = TimelineAxis::new(s);
     let span = axis.project(r.end) - axis.project(r.start);
@@ -298,6 +351,66 @@ mod tests {
         e.execute("view.zoom_toggle", &json!({})).unwrap();
         e.execute("view.zoom_toggle", &json!({})).unwrap();
         assert_eq!(e.session().track(audio).unwrap().view, "waveform");
+    }
+
+    #[test]
+    fn zoom_toggle_follows_audio_and_midi_selection_only_when_enabled() {
+        for follow in [false, true] {
+            let mut s = Session::default();
+            let audio = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Voice"));
+            let midi = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Keys"));
+            let audio_view = (TrackHeight::Small, "volume");
+            let midi_view = (Large, "regions");
+            for (id, (height, view)) in [(audio, audio_view), (midi, midi_view)] {
+                let track = s.track_mut(id).unwrap();
+                track.height = height;
+                track.view = view.to_owned();
+            }
+            let mode = |e: &Engine, id: TrackId| {
+                let track = e.session().track(id).unwrap();
+                (track.height, track.view.clone())
+            };
+            let owned = |(height, view): (TrackHeight, &str)| (height, view.to_owned());
+            let mut e = Engine::new(s);
+            e.execute("view.grid", &json!({"value": "1/2"})).unwrap();
+            let normal_grid = GridSnapshot::capture(&e.session().edit);
+            e.execute("edit.select", &json!({"tracks": [audio], "start": 48_000, "end": 96_000})).unwrap();
+            let mut zoom = json!({"height_px": 400, "width_px": 800, "waveforms_and_notes": true, "separate_grid": true});
+            if follow {
+                zoom["follow_selection"] = json!(true);
+            }
+            e.execute("view.zoom_toggle", &zoom).unwrap();
+            e.execute("view.zoom_in", &json!({})).unwrap();
+            e.execute("view.grid", &json!({"value": "1/32t"})).unwrap();
+            let horizontal = (view(&e).0, view(&e).1);
+            let zoom_grid = GridSnapshot::capture(&e.session().edit);
+            assert_eq!(mode(&e, audio), owned((Fit(399), "waveform")));
+            assert_eq!(mode(&e, midi), owned(midi_view));
+
+            e.execute("edit.select", &json!({"tracks": [audio, midi]})).unwrap();
+            if follow {
+                assert_eq!(mode(&e, audio), owned((Fit(199), "waveform")));
+                assert_eq!(mode(&e, midi), owned((Fit(199), "notes")));
+            }
+            e.execute("edit.select", &json!({"tracks": [midi], "start": 120_000})).unwrap();
+            if follow {
+                assert_eq!(mode(&e, audio), owned(audio_view));
+                assert_eq!(mode(&e, midi), owned((Fit(399), "notes")));
+            } else {
+                assert_eq!(mode(&e, audio), owned((Fit(399), "waveform")));
+                assert_eq!(mode(&e, midi), owned(midi_view));
+            }
+            assert_eq!((view(&e).0, view(&e).1), horizontal);
+            assert_eq!(GridSnapshot::capture(&e.session().edit), zoom_grid);
+
+            e.execute("view.zoom_toggle", &json!({})).unwrap();
+            assert_eq!(mode(&e, audio), owned(audio_view));
+            assert_eq!(mode(&e, midi), owned(midi_view));
+            assert_eq!(GridSnapshot::capture(&e.session().edit), normal_grid);
+            assert_eq!(e.session().edit.selected_tracks, [midi]);
+            assert!(!e.session().edit.values.contains_key(FOLLOW_HEIGHT));
+            assert!(!e.session().edit.flag(FOLLOW_DATA_VIEWS));
+        }
     }
 
     #[test]

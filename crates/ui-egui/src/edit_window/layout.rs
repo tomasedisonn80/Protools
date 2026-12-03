@@ -1,4 +1,4 @@
-use super::{Rect, Samples, Session, Track, pos2};
+use super::{Rect, Samples, Session, Track, TrackId, pos2};
 use soundcraft_model::{TimelineAxis, TimelineScale};
 
 pub const HEADER_W: f32 = 136.0;
@@ -49,6 +49,9 @@ pub struct EditLayout {
     pub content_h: f32,
     /// While Zoom Toggle is on: the vertical scroll to go back to.
     pub(super) zoom_back: Option<f32>,
+    /// Fitted tracks on the previous frame.
+    #[serde(skip)]
+    pub(super) zoom_tracks: Vec<TrackId>,
     /// Follow-hold: the view was moved by something other than the playhead
     /// follow (a manual pan, scrollbar, universe jump, or programmatic
     /// scroll) during playback, so timeline auto-scroll stays paused until
@@ -76,6 +79,7 @@ impl EditLayout {
     /// Clears the vertical scroll position Zoom Toggle would restore, so Cancel Zoom Toggle keeps the current scroll.
     pub(crate) fn forget_zoom_back(&mut self) {
         self.zoom_back = None;
+        self.zoom_tracks.clear();
     }
 }
 

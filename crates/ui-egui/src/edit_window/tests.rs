@@ -276,6 +276,29 @@ fn a_cancel_with_zoom_toggle_off_keeps_the_scroll_to_restore() {
 }
 
 #[test]
+fn zoom_toggle_scrolls_a_newly_fitted_track_into_view() {
+    let mut h = harness(12);
+    let tracks = row_ids(&h);
+    let app = h.state_mut();
+    app.run("ui.zoom_toggle_settings", json!({"follow_selection": true})).unwrap();
+    app.run("edit.select", json!({"tracks": [tracks[0]], "start": 48_000, "end": 96_000})).unwrap();
+    super::zoom_toggle(app);
+    h.run_steps(2);
+    assert_eq!(h.state().edit_layout.scroll_y, 0.0);
+
+    h.state_mut().run("edit.select", json!({"tracks": [tracks[11]]})).unwrap();
+    h.run_steps(2);
+    let tl = timeline(&h);
+    let focused = row(&h, 11);
+    assert!((focused.min.y - tl.min.y).abs() <= 1.0);
+    assert!(focused.height() > row(&h, 0).height());
+
+    super::zoom_toggle(h.state_mut());
+    h.run_steps(2);
+    assert_eq!(h.state().edit_layout.scroll_y, 0.0);
+}
+
+#[test]
 fn zoom_toggle_distinguishes_notes_view_and_restores_the_midi_clip_thumbnail() {
     let mut s = Session::default();
     let track = s.add_track(TrackKind::Midi, soundcraft_model::ChannelFormat::Mono, Some("Phrase"));
