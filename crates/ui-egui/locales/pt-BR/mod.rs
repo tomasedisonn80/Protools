@@ -1,6 +1,9 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Safe" => "Protegido",
+        "auto {} · Safe" => "auto {} · protegido",
+        "Automation Safe" => "Proteção de automação",
         "Frame rate mismatch · session {rate} fps" => "Taxas de quadros diferentes · sessão {rate} qps",
         "Favorite Folders" => "Pastas favoritas",
         "Add Current Folder to Favorites" => "Adicionar a pasta atual aos favoritos",

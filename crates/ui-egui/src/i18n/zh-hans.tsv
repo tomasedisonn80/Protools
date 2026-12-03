@@ -1941,3 +1941,6 @@ automation	trim	微调
 	Noise Shaping	噪声整形
 	First Order	一阶
 	Second Order	二阶
+	Automation Safe	自动化写入保护
+	auto {} · Safe	自动化 {} · 已保护
+	Safe	已保护
