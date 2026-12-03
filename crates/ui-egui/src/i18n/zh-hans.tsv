@@ -1611,3 +1611,32 @@ automation	trim	微调
 	Copy Markers in Range	复制范围内的标记
 	Marker ruler actions	标记标尺操作
 	Paste Markers at Range Start	在范围起点粘贴标记
+	+ View	+ 视图
+	Absolute	绝对
+	Add Track Marker	添加轨道标记
+	Apply duration ramp	应用时值渐变
+	Apply to	应用于
+	Close	关闭
+	Duration ramp curve	时值渐变曲线
+	Duration settings	时值设置
+	Edited Clip	已编辑的片段
+	End length (ticks)	结束时值（刻度）
+	Musical	音乐时间
+	Output destination for {}	{} 的输出目标
+	Reading file properties…	正在读取文件属性…
+	Recording folder	录音文件夹
+	Release velocity offset	释键力度偏移
+	Reveal Source in Workspace	在工作区中显示源文件
+	Same-pitch overlap gap (ticks)	同音高重叠间隔（刻度）
+	Save zoom and track heights	保存缩放和轨道高度
+	Send {} destination for {}	发送 {} 的目标（轨道 {}）
+	Session Audio Files	会话音频文件
+	Session default	会话默认
+	Show Track Markers	显示轨道标记
+	Source Properties…	源文件属性…
+	Start length (ticks)	起始时值（刻度）
+	The recording folder path must be valid Unicode.	录音文件夹路径必须使用有效的 Unicode。
+	Trim same-pitch overlaps	修剪同音高重叠
+	Unknown	未知
+	Use Default Folder	使用默认文件夹
+	{seconds:.3} s	{seconds:.3} 秒
