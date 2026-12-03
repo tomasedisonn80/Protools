@@ -191,6 +191,78 @@ fn assert_printed_score_gaps(svg: &str, staff_gap: f64, system_gap: f64) {
     }
 }
 
+#[test]
+fn export_writes_a_b_flat_parts_transposition_without_changing_playback_notes() {
+    use soundcraft_midi::{Note, Sequence};
+    use soundcraft_model::Clip;
+
+    let dir = std::env::temp_dir().join(format!("sc-written-transposition-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::default();
+    s.key_signatures.extend([(0, "Bb major".into()), (96_000, "Eb major".into())]);
+    let pitches = vec![
+        Note { start: 960, length: 480, pitch: 58, velocity: 96, release_velocity: 64, channel: 0 },
+        Note { start: 4800, length: 480, pitch: 58, velocity: 89, release_velocity: 50, channel: 0 },
+    ];
+    let mut tracks = Vec::new();
+    let mut clips = Vec::new();
+    for name in ["Clarinet", "Piano"] {
+        let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some(name));
+        let clip = s.new_clip_id();
+        let sequence = Sequence { notes: pitches.clone(), ..Default::default() };
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(clip, "Unison", 0, 192_000, sequence));
+        tracks.push(track);
+        clips.push(clip);
+    }
+    let mut e = Engine::new(s);
+    let printed_heads = |engine: &mut Engine, name| {
+        let path = dir.join(format!("{name}.svg"));
+        engine.execute("file.print_score", &json!({"path": path})).unwrap();
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("<ellipse "))
+            .map(|line| line.split_once(" cy=\"").unwrap().1.split_once('"').unwrap().0.parse::<f64>().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let concert_heads = printed_heads(&mut e, "concert");
+    e.execute("file.score_transposition", &json!({"track": tracks[0].0, "transposition": "bb"})).unwrap();
+    let saved = dir.join("score.scraft");
+    e.execute("session.save_as", &json!({"path": saved})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path": saved})).unwrap();
+    let settings = |engine: &mut Engine, track: TrackId| {
+        engine.execute("file.score_transposition", &json!({"track": track.0})).unwrap()["transposition"].clone()
+    };
+    assert_eq!(settings(&mut reopened, tracks[0]), "bb");
+    assert_eq!(settings(&mut reopened, tracks[1]), "concert");
+
+    let xml_path = dir.join("parts.musicxml");
+    reopened.execute("file.export_sibelius", &json!({"path": xml_path})).unwrap();
+    let xml = std::fs::read_to_string(xml_path).unwrap();
+    let clarinet = xml.split_once("<part id=\"P1\">").unwrap().1.split_once("</part>").unwrap().0;
+    let piano = xml.split_once("<part id=\"P2\">").unwrap().1.split_once("</part>").unwrap().0;
+    assert_eq!(clarinet.matches("<pitch><step>C</step><octave>4</octave></pitch>").count(), 2);
+    assert!(clarinet.contains("<fifths>0</fifths><mode>major</mode>"));
+    assert!(clarinet.contains("<fifths>-1</fifths><mode>major</mode>"));
+    assert!(clarinet.contains("<transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose>"));
+    assert_eq!(piano.matches("<pitch><step>A</step><alter>1</alter><octave>3</octave></pitch>").count(), 2);
+    assert!(!piano.contains("<transpose>"));
+
+    let written_heads = printed_heads(&mut reopened, "written");
+    assert_eq!(concert_heads.len(), 4);
+    assert_eq!(written_heads.len(), 4);
+    assert!(written_heads[..2].iter().zip(&concert_heads[..2]).all(|(written, concert)| written < concert));
+    assert_eq!(written_heads[2..], concert_heads[2..]);
+
+    for id in clips {
+        let (_, clip) = reopened.session().find_clip(id).unwrap();
+        let soundcraft_model::ClipContent::Midi { sequence } = &clip.content else { panic!("expected MIDI clip") };
+        assert_eq!(sequence.notes, pitches);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Issue #597: the app decodes on a worker thread and hands the audio over; the command then
 /// only places it. Audio decoded for another rate is ignored and the file is read again.
 #[test]

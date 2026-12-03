@@ -229,6 +229,15 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             score_final_bar
         ),
+        cmd!(
+            "file.score_transposition",
+            "Written Score Transposition",
+            [],
+            None,
+            "{track, transposition?: concert|bb|eb|f} — written pitch only",
+            always,
+            score_transposition
+        ),
         cmd!("file.score_overlap", "Engrave Note Overlaps", [], None, "{track, mode?: tie|truncate}", always, |e, p| {
             let id = "file.score_overlap";
             let track = track_param(e, id, p, "track")?
@@ -598,6 +607,21 @@ fn score_final_bar(e: &mut crate::Engine, p: &Value) -> Result<Value> {
     Ok(json!({"show": e.session().edit.flag(flag)}))
 }
 
+fn score_transposition(e: &mut Engine, p: &Value) -> Result<Value> {
+    use crate::score::WrittenTransposition;
+
+    let command = "file.score_transposition";
+    let track = track_param(e, command, p, "track")?.ok_or_else(|| bad(command, "track required"))?;
+    if e.session().track(track).is_none_or(|track| !track.kind.is_midi()) {
+        return Err(bad(command, "select a MIDI or instrument track"));
+    }
+    if let Some(value) = p.get("transposition") {
+        let value = value.as_str().and_then(WrittenTransposition::parse).ok_or_else(|| bad(command, "transposition must be concert, bb, eb or f"))?;
+        value.store(e.session_mut(), track);
+    }
+    Ok(json!({"track": track.0, "transposition": WrittenTransposition::for_track(e.session(), track).id()}))
+}
+
 fn score_setup(e: &mut Engine, p: &Value) -> Result<Value> {
     let mut setup = crate::score::ScoreSetup::from_session(e.session());
     let mut credits = crate::score::ScoreEditorCredits::from_session(e.session());
@@ -701,7 +725,7 @@ fn write_score(e: &mut Engine, p: &Value, id: &str, svg: bool) -> Result<Value> 
         let paper = crate::score::ScorePaper::from_session(e.session());
         (crate::score::print_svg(&parts, &setup, paper).map_err(|m| bad(id, m))?, "svg")
     } else {
-        (crate::score::musicxml(&parts, &setup).map_err(|m| bad(id, m))?, "musicxml")
+        (crate::score::session_musicxml(e.session(), &tracks, &parts, &setup).map_err(|m| bad(id, m))?, "musicxml")
     };
     let path = match str_param(p, "path") {
         Some(p) => p.to_string(),

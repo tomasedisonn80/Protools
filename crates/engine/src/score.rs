@@ -309,6 +309,132 @@ impl OverlapNotation {
     }
 }
 
+/// Written transposition for common transposing instruments, owned by the score.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum WrittenTransposition {
+    #[default]
+    Concert,
+    BFlat,
+    EFlat,
+    F,
+}
+
+impl WrittenTransposition {
+    fn key(track: TrackId) -> String {
+        format!("score.written_transposition.{}", track.0)
+    }
+
+    pub fn for_track(session: &Session, track: TrackId) -> Self {
+        match session.edit.value(&Self::key(track), 0.0) {
+            2.0 => Self::BFlat,
+            9.0 => Self::EFlat,
+            7.0 => Self::F,
+            _ => Self::Concert,
+        }
+    }
+
+    pub fn store(self, session: &mut Session, track: TrackId) {
+        let key = Self::key(track);
+        if self == Self::Concert {
+            session.edit.values.remove(&key);
+        } else {
+            session.edit.values.insert(key, f64::from(self.semitones()));
+        }
+    }
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Concert => "concert",
+            Self::BFlat => "bb",
+            Self::EFlat => "eb",
+            Self::F => "f",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        match id {
+            "concert" => Some(Self::Concert),
+            "bb" => Some(Self::BFlat),
+            "eb" => Some(Self::EFlat),
+            "f" => Some(Self::F),
+            _ => None,
+        }
+    }
+
+    const fn semitones(self) -> u8 {
+        match self {
+            Self::Concert => 0,
+            Self::BFlat => 2,
+            Self::EFlat => 9,
+            Self::F => 7,
+        }
+    }
+
+    const fn steps(self) -> usize {
+        match self {
+            Self::Concert => 0,
+            Self::BFlat => 1,
+            Self::EFlat => 5,
+            Self::F => 4,
+        }
+    }
+
+    pub fn written_pitch(self, sounding: u8) -> u8 {
+        sounding.saturating_add(self.semitones())
+    }
+
+    pub fn sounding_pitch(self, written: u8) -> Option<u8> {
+        written.checked_sub(self.semitones()).filter(|pitch| *pitch <= 127)
+    }
+
+    pub fn written_key(self, concert: ScoreKey) -> ScoreKey {
+        let mut key = concert;
+        for (letter, natural) in NATURAL_PITCHES.into_iter().enumerate() {
+            let next = letter + self.steps();
+            let destination = NATURAL_PITCHES[next % 7] + if next >= 7 { 12 } else { 0 };
+            key.alterations[next % 7] = natural + concert.alterations[letter] + i16::from(self.semitones()) - destination;
+        }
+        key
+    }
+}
+
+pub const NATURAL_PITCHES: [i16; 7] = [0, 2, 4, 5, 7, 9, 11];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ScoreKey {
+    pub alterations: [i16; 7],
+    pub minor: bool,
+}
+
+impl ScoreKey {
+    pub fn parse(key: &str) -> Option<Self> {
+        let (tonic, mode) = key.trim().split_once(char::is_whitespace)?;
+        let mut name = tonic.chars();
+        let first = name.next()?.to_ascii_uppercase();
+        let letter = "CDEFGAB".chars().position(|c| c == first)?;
+        let alteration = match name.as_str() {
+            "" => 0,
+            "#" | "♯" => 1,
+            "b" | "♭" => -1,
+            _ => return None,
+        };
+        let minor = match mode.trim().to_ascii_lowercase().as_str() {
+            "major" | "maj" => false,
+            "minor" | "min" => true,
+            _ => return None,
+        };
+        let intervals = if minor { [0, 2, 3, 5, 7, 8, 10] } else { [0, 2, 4, 5, 7, 9, 11] };
+        let mut alterations = [0; 7];
+        for (degree, interval) in intervals.into_iter().enumerate() {
+            let pitch = NATURAL_PITCHES[letter] + alteration + interval;
+            let degree_letter = (letter + degree) % 7;
+            let natural = NATURAL_PITCHES[degree_letter] + if letter + degree >= 7 { 12 } else { 0 };
+            alterations[degree_letter] = pitch - natural;
+        }
+        Some(Self { alterations, minor })
+    }
+}
+
 /// Cap each written note at the next distinct onset. Simultaneous notes keep their chord.
 pub fn truncate_overlaps<T>(notes: &mut [(i64, i64, T)]) {
     notes.sort_by_key(|note| note.0);
@@ -323,14 +449,16 @@ pub fn truncate_overlaps<T>(notes: &mut [(i64, i64, T)]) {
     }
 }
 
+fn score_tracks<'a>(s: &'a Session, tracks: &'a [TrackId]) -> impl Iterator<Item = &'a soundcraft_model::Track> {
+    s.tracks.iter().filter(|t| matches!(t.kind, TrackKind::Midi | TrackKind::Instrument) && (tracks.is_empty() || tracks.contains(&t.id)))
+}
+
 /// Lay out the MIDI (and instrument) tracks `tracks` (all of them when empty).
 pub fn layout(s: &Session, tracks: &[TrackId]) -> Vec<Part> {
     let sr = s.sample_rate;
     let mut raw: Vec<_> = Vec::new();
-    for t in &s.tracks {
-        if !matches!(t.kind, TrackKind::Midi | TrackKind::Instrument) || (!tracks.is_empty() && !tracks.contains(&t.id)) {
-            continue;
-        }
+    for t in score_tracks(s, tracks) {
+        let written = WrittenTransposition::for_track(s, t.id);
         let mut notes = Vec::new();
         for c in t.clips() {
             let ClipContent::Midi { sequence } = &c.content else { continue };
@@ -349,7 +477,7 @@ pub fn layout(s: &Session, tracks: &[TrackId]) -> Vec<Part> {
                 }
                 let a = quantize(st);
                 let b = quantize(st.saturating_add(n.length).min(end)).max(a + 1);
-                notes.push((a, b, n.pitch));
+                notes.push((a, b, written.written_pitch(n.pitch)));
             }
         }
         raw.push((t, notes));
@@ -589,6 +717,112 @@ fn shared_setup(setup: &ScoreSetup) -> craft_score::ScoreSetup {
 /// MusicXML 4.0 (partwise), written by the shared score serializer.
 pub fn musicxml(parts: &[Part], setup: &ScoreSetup) -> Result<String, String> {
     craft_score::musicxml(parts, &shared_setup(setup))
+}
+
+/// Keep written pitches in MusicXML and tell readers how to play each transposing part.
+pub fn session_musicxml(s: &Session, tracks: &[TrackId], parts: &[Part], setup: &ScoreSetup) -> Result<String, String> {
+    let xml = musicxml(parts, setup)?;
+    let transpositions: Vec<_> = score_tracks(s, tracks).map(|track| WrittenTransposition::for_track(s, track.id)).collect();
+    if transpositions.iter().all(|value| *value == WrittenTransposition::Concert) {
+        return Ok(xml);
+    }
+    let keys = concert_keys_for_measures(s, parts.iter().map(|part| part.measures.len()).max().unwrap_or(0));
+    let mut output = String::with_capacity(xml.len());
+    let mut chunks = xml.split_inclusive("  </part>\n");
+    for transposition in transpositions {
+        let part = chunks.next().ok_or("Score MusicXML is missing a part")?;
+        if transposition == WrittenTransposition::Concert {
+            output.push_str(part);
+        } else {
+            write_transposed_part(&mut output, part, &keys, transposition)?;
+        }
+    }
+    for chunk in chunks {
+        output.push_str(chunk);
+    }
+    if output.len() > MAX_OUTPUT_BYTES {
+        return Err("Score MusicXML exceeds the export size limit".into());
+    }
+    Ok(output)
+}
+
+fn concert_keys_for_measures(s: &Session, count: usize) -> Vec<ScoreKey> {
+    let mut events: Vec<_> = s.key_signatures.iter().collect();
+    events.sort_by_key(|(sample, _)| *sample);
+    let mut events = events.into_iter().peekable();
+    let mut key = ScoreKey::default();
+    measure_grid(s, i64::MAX)
+        .into_iter()
+        .take(count)
+        .map(|(start, _, _, _)| {
+            let at = s.tempo.tick_to_samples(start.saturating_mul(UNIT), s.sample_rate);
+            while events.peek().is_some_and(|(sample, _)| *sample <= at) {
+                if let Some((_, name)) = events.next() {
+                    key = ScoreKey::parse(name).unwrap_or_default();
+                }
+            }
+            key
+        })
+        .collect()
+}
+
+fn write_transposed_part(output: &mut String, part: &str, keys: &[ScoreKey], transposition: WrittenTransposition) -> Result<(), String> {
+    let mut lines = part.split_inclusive('\n').peekable();
+    let mut previous = None;
+    let mut index = 0;
+    while let Some(line) = lines.next() {
+        output.push_str(line);
+        if !line.starts_with("    <measure ") {
+            continue;
+        }
+        let key = transposition.written_key(keys.get(index).copied().unwrap_or_default());
+        let first = index == 0;
+        index += 1;
+        if previous == Some(key) {
+            continue;
+        }
+        previous = Some(key);
+        let attributes = if lines.peek().is_some_and(|line| line.starts_with("      <attributes>")) { lines.next() } else { None };
+        write_transposed_attributes(output, attributes, key, first.then_some(transposition))?;
+    }
+    Ok(())
+}
+
+fn write_transposed_attributes(
+    output: &mut String,
+    attributes: Option<&str>,
+    key: ScoreKey,
+    opening: Option<WrittenTransposition>,
+) -> Result<(), String> {
+    use std::fmt::Write;
+    let fifths = key.alterations.iter().sum::<i16>();
+    let mode = if key.minor { "minor" } else { "major" };
+    let key = format!("<key><fifths>{fifths}</fifths><mode>{mode}</mode></key>");
+    output.push_str("      <attributes>");
+    if let Some(attributes) = attributes {
+        let inner = attributes
+            .trim()
+            .strip_prefix("<attributes>")
+            .and_then(|line| line.strip_suffix("</attributes>"))
+            .ok_or("Score MusicXML has invalid attributes")?;
+        if let Some((before, after)) = inner.split_once("<key><fifths>0</fifths></key>") {
+            output.push_str(before);
+            output.push_str(&key);
+            output.push_str(after);
+        } else {
+            output.push_str(&key);
+            output.push_str(inner);
+        }
+    } else {
+        output.push_str(&key);
+    }
+    if let Some(transposition) = opening {
+        let diatonic = -(transposition.steps() as i16);
+        let chromatic = -i16::from(transposition.semitones());
+        let _ = write!(output, "<transpose><diatonic>{diatonic}</diatonic><chromatic>{chromatic}</chromatic></transpose>");
+    }
+    output.push_str("</attributes>\n");
+    Ok(())
 }
 
 /// A printable SVG page, written by the shared score serializer.
