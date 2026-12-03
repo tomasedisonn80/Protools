@@ -2271,16 +2271,22 @@ fn display_on_all_channels_repeats_only_names_with_room_in_the_waveform() {
         track.height = TrackHeight::from_points(height);
         track.view = view.into();
         h.run_steps(2);
+        let s = h.state().engine.session();
+        let track = s.track(id).unwrap();
+        let tl = timeline(&h);
+        let lane = lane_rect(track, row(&h, 0), tl);
+        let waveform =
+            Rect::from_min_max(pos2(x_of(s, tl, clip.start).max(lane.min.x), lane.min.y), pos2(x_of(s, tl, clip.end()).min(lane.max.x), lane.max.y));
         let labels: Vec<_> = h
             .output()
             .shapes
             .iter()
             .filter_map(|shape| match &shape.shape {
-                Shape::Text(text) if text.galley.text() == clip.name => Some(text.pos.y),
+                Shape::Text(text) if text.galley.text() == clip.name && waveform.contains(text.pos) => Some(text.pos.y),
                 _ => None,
             })
             .collect();
-        assert_eq!(labels.len(), count);
+        assert_eq!(labels.len(), count, "all channels {all_channels}, show name {show_name}, view {view}, height {height}");
         if count == 3 {
             assert!(labels.windows(2).all(|pair| ((pair[1] - pair[0]) - (height - 2.0) / 3.0).abs() < 1.0));
         }
