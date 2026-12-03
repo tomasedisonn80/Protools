@@ -3,7 +3,9 @@ use crate::localization::text;
 use egui::{Context, Ui};
 use serde_json::json;
 use soundcraft_engine::Engine;
-use soundcraft_engine::cmd::{ClipTempoEstimate, ClipTempoInput, clip_ids_param, elastic_ratio};
+use soundcraft_engine::cmd::{
+    ClipSourceMeter, ClipTempoEstimate, ClipTempoInput, clip_ids_param, declared_clip_meter, declared_clip_tempo, elastic_ratio, valid_declared_tempo,
+};
 use soundcraft_model::ClipId;
 use std::sync::{Arc, OnceLock};
 
@@ -23,6 +25,11 @@ pub struct ElasticProperties {
     name: String,
     initial_ratio: f64,
     ratio: f64,
+    initial_source_bpm: Option<f64>,
+    source_bpm: String,
+    initial_meter: Option<ClipSourceMeter>,
+    meter: ClipSourceMeter,
+    meter_declared: bool,
     analysis: Analysis,
 }
 
@@ -34,11 +41,63 @@ impl ElasticProperties {
         let first = *clips.first()?;
         let (_, clip) = s.find_clip(first)?;
         let ratio = elastic_ratio(s, first)?;
-        Some(Self { clips, first, name: clip.name.clone(), initial_ratio: ratio, ratio, analysis: Analysis::Ready })
+        let initial_source_bpm = declared_clip_tempo(s, first);
+        let source_bpm = initial_source_bpm.map(|bpm| bpm.to_string()).unwrap_or_default();
+        let initial_meter = declared_clip_meter(s, first);
+        let meter = initial_meter.unwrap_or(ClipSourceMeter { numerator: 4, denominator: 4 });
+        Some(Self {
+            clips,
+            first,
+            name: clip.name.clone(),
+            initial_ratio: ratio,
+            ratio,
+            initial_source_bpm,
+            source_bpm,
+            initial_meter,
+            meter,
+            meter_declared: initial_meter.is_some(),
+            analysis: Analysis::Ready,
+        })
     }
 
     pub(super) fn show(&mut self, app: &SoundApp, ui: &mut Ui, enter: bool) -> Option<DialogCommand> {
         ui.heading(&self.name);
+        if let Some(action) = self.source_meter_controls(ui) {
+            return Some(action);
+        }
+        self.analysis_controls(app, ui);
+
+        if let Some(action) = self.source_tempo_controls(ui) {
+            return Some(action);
+        }
+
+        let label = text("Stretch ratio");
+        ui.horizontal(|ui| {
+            ui.label(label);
+            ui.add(egui::DragValue::new(&mut self.ratio).range(0.05..=20.0).speed(0.01).fixed_decimals(2)).accessible_name(label);
+        });
+        let changed = self.ratio != self.initial_ratio || self.clips.len() > 1;
+        buttons_enabled(ui, "Apply Stretch", enter, changed)
+            .then(|| ("clip.elastic_properties".into(), json!({"clips": self.clips, "ratio": self.ratio})))
+    }
+
+    fn source_meter_controls(&mut self, ui: &mut Ui) -> Option<DialogCommand> {
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.meter_declared, text("Declare Source Meter"));
+            ui.add_enabled_ui(self.meter_declared, |ui| {
+                ui.add(egui::DragValue::new(&mut self.meter.numerator).range(1..=64)).accessible_name(text("Source meter beats"));
+                ui.label("/");
+                ui.add(egui::DragValue::new(&mut self.meter.denominator).range(1..=64)).accessible_name(text("Source meter beat denominator"));
+            });
+            let meter = self.meter_declared.then_some(self.meter);
+            ui.add_enabled(meter != self.initial_meter, egui::Button::new(text("Save Source Meter")))
+                .clicked()
+                .then(|| ("clip.set_source_meter".into(), json!({"clip": self.first, "meter": meter})))
+        })
+        .inner
+    }
+
+    fn analysis_controls(&mut self, app: &SoundApp, ui: &mut Ui) {
         if ui.add_enabled(matches!(self.analysis, Analysis::Ready | Analysis::Unavailable), egui::Button::new(text("Analyze Source Tempo"))).clicked()
         {
             self.analysis = ClipTempoInput::from_clip(app.engine.session(), self.first)
@@ -57,21 +116,51 @@ impl ElasticProperties {
                         |bpm| crate::localized_format!("Estimated source tempo: {bpm:.1} BPM", bpm = bpm),
                     );
                     ui.label(label);
+                    if let Some(meter) = estimate.meter {
+                        ui.label(crate::localized_format!(
+                            "Complete source bars: {count} ({numerator}/{denominator})",
+                            count = estimate.bars.len(),
+                            numerator = meter.numerator,
+                            denominator = meter.denominator
+                        ));
+                    }
+                    if let Some(bpm) = estimate.bpm
+                        && ui.button(text("Use Estimated Tempo")).clicked()
+                    {
+                        self.source_bpm = format!("{bpm:.3}");
+                    }
                 }
                 None => {
                     ui.label(text("Analyzing source tempo…"));
                 }
             },
         }
+    }
 
-        let label = text("Stretch ratio");
+    fn source_tempo_controls(&mut self, ui: &mut Ui) -> Option<DialogCommand> {
+        ui.separator();
+        let label = text("Declared source tempo (BPM)");
         ui.horizontal(|ui| {
             ui.label(label);
-            ui.add(egui::DragValue::new(&mut self.ratio).range(0.05..=20.0).speed(0.01).fixed_decimals(2)).accessible_name(label);
+            ui.add(egui::TextEdit::singleline(&mut self.source_bpm).desired_width(95.0))
+                .accessible_name(label)
+                .on_hover_text(text("Leave blank to clear the declared tempo."));
         });
-        let changed = self.ratio != self.initial_ratio || self.clips.len() > 1;
-        buttons_enabled(ui, "Apply Stretch", enter, changed)
-            .then(|| ("clip.elastic_properties".into(), json!({"clips": self.clips, "ratio": self.ratio})))
+        let value = self.source_bpm.trim();
+        let bpm = value.parse::<f64>().ok().filter(|bpm| valid_declared_tempo(*bpm));
+        let valid = value.is_empty() || bpm.is_some();
+        ui.horizontal(|ui| {
+            let save = ui.add_enabled(valid && bpm != self.initial_source_bpm, egui::Button::new(text("Save Source Tempo"))).clicked();
+            let conform = ui.add_enabled(bpm.is_some(), egui::Button::new(text("Match Clip to Session Tempo"))).clicked();
+            if save {
+                return Some(("clip.set_source_tempo".into(), json!({"clip": self.first, "bpm": bpm})));
+            }
+            if conform && let Some(bpm) = bpm {
+                return Some(("clip.conform_to_tempo".into(), json!({"clip": self.first, "source_bpm": bpm})));
+            }
+            None
+        })
+        .inner
     }
 }
 
@@ -136,5 +225,104 @@ mod tests {
         assert!(h.query_by_label("Estimated source tempo: 120.0 BPM").is_some());
         assert!(h.state().0.engine.session() == &original, "source analysis should leave the session unchanged");
         assert!(!h.state().0.engine.can_undo());
+    }
+
+    #[test]
+    fn elastic_properties_saves_a_tempo_separately_from_matching_the_session() {
+        use egui::accesskit::Role;
+        let mut s = Session::default();
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Loop"));
+        let source = soundcraft_engine::io::add_source(
+            &mut s,
+            "Loop",
+            AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.0; 96_000]] },
+            None,
+            FileFormat::Wav,
+        );
+        let id = s.new_clip_id();
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(id, "Loop", source, 0, 0, 96_000));
+        s.edit.selected_clips.push(id);
+        let app = crate::SoundApp::new(Engine::new(s), None, crate::Services::default());
+        let properties = ElasticProperties::new(&app.engine).unwrap();
+        let mut h = Harness::builder().build_ui_state(
+            |ui, (app, draft, action)| {
+                if let Some(submit) = draft.show(app, ui, false) {
+                    *action = Some(submit);
+                }
+            },
+            (app, properties, None),
+        );
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::TextInput, "Declared source tempo (BPM)").click();
+        h.run_steps(1);
+        h.event(egui::Event::Text("90".into()));
+        h.run_steps(1);
+        h.get_by_label("Save Source Tempo").click();
+        h.run_steps(2);
+        assert_eq!(h.state_mut().2.take(), Some(("clip.set_source_tempo".into(), json!({"clip": id, "bpm": 90.0}))));
+
+        h.get_by_label("Match Clip to Session Tempo").click();
+        h.run_steps(2);
+        assert_eq!(h.state_mut().2.take(), Some(("clip.conform_to_tempo".into(), json!({"clip": id, "source_bpm": 90.0}))));
+    }
+
+    #[test]
+    fn elastic_properties_declares_a_seven_pulse_source_bar_and_uses_its_estimate() {
+        use egui::accesskit::Role;
+        let mut s = Session::default();
+        let rate = s.sample_rate.hz() as usize;
+        let period = rate / 3;
+        let mut samples = vec![0.0; 7 * period];
+        for beat in 0..7 {
+            samples[beat * period..beat * period + 96].fill(0.5);
+        }
+        let length = samples.len() as i64;
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Seven pulse loop"));
+        let audio = AudioBuffer { sample_rate: rate as u32, channels: vec![samples] };
+        let source = soundcraft_engine::io::add_source(&mut s, "Seven pulse loop", audio, None, FileFormat::Wav);
+        let id = s.new_clip_id();
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(id, "Seven pulse loop", source, 0, 0, length));
+        s.edit.selected_clips.push(id);
+        let app = crate::SoundApp::new(Engine::new(s), None, crate::Services::default());
+        let project_map = app.engine.session().tempo.clone();
+        let properties = ElasticProperties::new(&app.engine).unwrap();
+        let mut h = Harness::builder().build_ui_state(
+            |ui, (app, draft, action)| {
+                if let Some(submit) = draft.show(app, ui, false) {
+                    *action = Some(submit);
+                }
+            },
+            (app, properties, None),
+        );
+        h.run_steps(2);
+        h.get_by_label("Declare Source Meter").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::SpinButton, "Source meter beats").set_value_accesskit(7.0);
+        h.run_steps(1);
+        h.get_by_role_and_label(Role::SpinButton, "Source meter beat denominator").set_value_accesskit(8.0);
+        h.run_steps(1);
+        h.get_by_label("Save Source Meter").click();
+        h.run_steps(2);
+        let (app, draft, action) = h.state_mut();
+        let (command, params) = action.take().unwrap();
+        assert_eq!(command, "clip.set_source_meter");
+        assert_eq!(params, json!({"clip": id, "meter": {"numerator": 7, "denominator": 8}}));
+        app.engine.execute(&command, &params).unwrap();
+        *draft = ElasticProperties::new(&app.engine).unwrap();
+
+        h.run_steps(2);
+        h.get_by_label("Analyze Source Tempo").click();
+        h.run_steps(1);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while h.query_by_label("Complete source bars: 1 (7/8)").is_none() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            h.run_steps(1);
+        }
+        assert!(h.query_by_label("Complete source bars: 1 (7/8)").is_some());
+        h.get_by_label("Use Estimated Tempo").click();
+        h.run_steps(2);
+        let bpm = h.get_by_role_and_label(Role::TextInput, "Declared source tempo (BPM)").value().unwrap().parse::<f64>().unwrap();
+        assert!((bpm - 90.0).abs() < 0.15);
+        assert_eq!(h.state().0.engine.session().tempo, project_map);
     }
 }

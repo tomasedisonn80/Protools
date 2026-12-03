@@ -9,6 +9,7 @@ use soundcraft_model::{AutoParam, AutomationPoint, Clip, ClipContent, ClipId, Fa
 use soundcraft_time::{Range, SampleRate, Samples, TempoMap};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+pub(crate) mod playlist_cycle;
 mod split_fades;
 
 /// Edit-state flag: the Edit cursor and selections snap to the grid in Shuffle, Slip and Spot.
@@ -26,6 +27,15 @@ pub(crate) fn elastic_key(id: ClipId, field: &str) -> String {
 pub fn clip_has_elastic_processing(s: &Session, clip: &Clip) -> bool {
     let active = |ratio: f64| ratio.is_finite() && ratio > 0.0 && ratio != 1.0;
     clip.is_audio() && (active(clip.stretch) || s.edit.values.get(&elastic_key(clip.id, "ratio")).copied().is_some_and(active))
+}
+
+pub(crate) fn clip_needs_elastic_resolution(s: &Session, clip: &Clip) -> bool {
+    clip.is_audio() && (clip_has_elastic_processing(s, clip) || s.edit.values.contains_key(&elastic_key(clip.id, "src")))
+}
+
+/// Whether disabling Elastic on a track has existing timing to keep or restore.
+pub fn track_needs_elastic_resolution(s: &Session, track: &Track) -> bool {
+    track.playlists.iter().flat_map(|playlist| &playlist.clips).any(|clip| clip_needs_elastic_resolution(s, clip))
 }
 
 /// Whether the current span of a rendered elastic clip exceeds full scale on any channel.

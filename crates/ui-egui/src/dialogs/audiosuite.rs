@@ -66,16 +66,33 @@ pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
         }
         ui.ctx().memory_mut(|m| m.data.insert_temp(key, params.clone()));
         let mut handle_seconds = 0.0;
+        let mut continuous = false;
         if soundcraft_engine::cmd::audio_process_supports_handles(&process) {
-            let handle_key = egui::Id::unique("audiosuite_handle_seconds");
-            handle_seconds = ui.ctx().data(|data| data.get_temp::<f64>(handle_key)).unwrap_or_default();
-            ui.horizontal(|ui| {
-                let label = ui.label(crate::localization::text("Handle length (seconds)"));
-                ui.add(egui::DragValue::new(&mut handle_seconds).range(0.0..=60.0).speed(0.01).fixed_decimals(3)).labelled_by(label.id);
-            });
-            ui.ctx().data_mut(|data| data.insert_temp(handle_key, handle_seconds));
+            let continuous_key = egui::Id::unique("audiosuite_continuous_selection");
+            continuous = ui.ctx().data(|data| data.get_temp::<bool>(continuous_key)).unwrap_or(false);
+            ui.checkbox(&mut continuous, crate::localization::text("Continuous selection"));
+            ui.ctx().data_mut(|data| data.insert_temp(continuous_key, continuous));
+            if !continuous {
+                let handle_key = egui::Id::unique("audiosuite_handle_seconds");
+                handle_seconds = ui.ctx().data(|data| data.get_temp::<f64>(handle_key)).unwrap_or_default();
+                ui.horizontal(|ui| {
+                    let label = ui.label(crate::localization::text("Handle length (seconds)"));
+                    ui.add(egui::DragValue::new(&mut handle_seconds).range(0.0..=60.0).speed(0.01).fixed_decimals(3)).labelled_by(label.id);
+                });
+                ui.ctx().data_mut(|data| data.insert_temp(handle_key, handle_seconds));
+            }
         }
-        let hint = if soundcraft_dsp::is_generator(&process) {
+        let playlist_key = egui::Id::unique("audiosuite_use_in_playlist");
+        let mut use_in_playlist = ui.ctx().data(|data| data.get_temp::<bool>(playlist_key)).unwrap_or(true);
+        ui.checkbox(&mut use_in_playlist, crate::localization::text("Use in playlist"));
+        ui.ctx().data_mut(|data| data.insert_temp(playlist_key, use_in_playlist));
+        let hint = if continuous && !use_in_playlist {
+            crate::localization::text("Adds one file per selected audio track to the Clip List.")
+        } else if continuous {
+            crate::localization::text("Renders the entire edit range on each selected audio track.")
+        } else if !use_in_playlist {
+            crate::localization::text("Adds the processed audio to the Clip List for later use.")
+        } else if soundcraft_dsp::is_generator(&process) {
             crate::localization::text("Fills the selection on the selected tracks with a new clip.")
         } else {
             crate::localization::text("Processes the selected clips and replaces them with rendered audio.")
@@ -83,7 +100,13 @@ pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
         ui.label(egui::RichText::new(hint).small());
         if ui.button(egui::RichText::new(crate::localization::text("Render")).strong()).clicked() {
             let p: serde_json::Map<String, Value> = params.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-            let _ = app.run("audiosuite.process", json!({"process": process, "params": p, "handle_seconds": handle_seconds}));
+            let _ = app.run(
+                "audiosuite.process",
+                json!({
+                    "process": process, "params": p, "handle_seconds": handle_seconds,
+                    "use_in_playlist": use_in_playlist, "continuous": continuous,
+                }),
+            );
         }
     });
     if !open {
@@ -99,6 +122,170 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
     use soundcraft_model::{ChannelFormat, Clip, Fade, FadeShape, FileFormat, Session, TrackKind};
     use soundcraft_time::Range;
+
+    fn continuous_delay_fixture() -> (SoundApp, soundcraft_model::TrackId, Clip, Range) {
+        let mut s = Session::default();
+        let rate = s.sample_rate.hz();
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Delay fixture"));
+        let source = |s: &mut Session, name: &str, at: usize, value: f32| {
+            let mut pcm = vec![0.0; 1_024];
+            pcm[at] = value;
+            soundcraft_engine::io::add_source(s, name, craft_audio::AudioBuffer { sample_rate: rate, channels: vec![pcm] }, None, FileFormat::Wav)
+        };
+        let a = source(&mut s, "First impulse", 64, 0.8);
+        let b = source(&mut s, "Second impulse", 128, -0.5);
+        let first = Clip::audio(s.new_clip_id(), "First", a, 0, 5_200, 1_024);
+        let second = Clip::audio(s.new_clip_id(), "Second", b, 0, 19_000, 1_024);
+        let outside = Clip::audio(s.new_clip_id(), "Outside", b, 0, 35_000, 1_024);
+        for clip in [first, second, outside.clone()] {
+            soundcraft_engine::edit::place_clip(&mut s, track, clip);
+        }
+        let range = Range::new(4_000, 34_000);
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, crate::Services::default());
+        app.run("edit.select", json!({"tracks": [track.0], "start": range.start, "end": range.end})).unwrap();
+        (app, track, outside, range)
+    }
+
+    #[test]
+    fn continuous_audiosuite_delay_carries_the_first_clip_into_the_gap_and_keeps_exact_selection_bounds() {
+        for use_in_playlist in [true, false] {
+            let (mut app, track, outside, range) = continuous_delay_fixture();
+            let before = app.engine.session_arc();
+            let history = app.engine.undo_history().len();
+            crate::menus::invoke_menu(&mut app, "audiosuite.process", "AudioSuite > Delay > Mod Delay III");
+            let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1400.0, 900.0)).build_ui_state(
+                |ui, app| {
+                    let ctx = ui.ctx().clone();
+                    app.logic(&ctx);
+                    app.ui(ui);
+                },
+                app,
+            );
+            h.run_steps(4);
+            h.get_by_role_and_label(Role::CheckBox, "Continuous selection").hover();
+            h.run_steps(2);
+            h.get_by_role_and_label(Role::CheckBox, "Continuous selection").click();
+            h.run_steps(2);
+            assert!(h.query_by_label("Handle length (seconds)").is_none());
+            if !use_in_playlist {
+                h.get_by_role_and_label(Role::CheckBox, "Use in playlist").hover();
+                h.run_steps(2);
+                h.get_by_role_and_label(Role::CheckBox, "Use in playlist").click();
+                h.run_steps(2);
+            }
+            h.get_by_role_and_label(Role::Button, "Render").hover();
+            h.run_steps(2);
+            h.get_by_role_and_label(Role::Button, "Render").click();
+            h.run_steps(2);
+
+            let s = h.state().engine.session();
+            assert_eq!(s.edit.selection, range);
+            assert_eq!(s.sources.len(), before.sources.len() + 1);
+            let source = s.sources.last().unwrap().id;
+            let pcm = &s.pool.get(source).unwrap().buffer.channels[0];
+            assert_eq!(pcm.len(), range.len() as usize);
+            assert!(pcm[..1_264].iter().all(|sample| *sample == 0.0), "the head of the selection is silent");
+            assert!(pcm[13_264] > 0.12, "the first delay repeat carries into the internal gap");
+            assert!(pcm[25_264] > 0.025, "the feedback continues after the second clip");
+            assert!(pcm[27_128] < -0.08, "the second clip has its own repeat in the trailing selection");
+            if use_in_playlist {
+                let [rendered, untouched] = s.track(track).unwrap().clips() else {
+                    panic!("expected one processed clip and the original outside clip")
+                };
+                assert_eq!((rendered.range(), rendered.source(), rendered.source_offset()), (range, Some(source), 0));
+                assert_eq!(untouched, &outside);
+                assert_eq!(soundcraft_mix::render_clips(s, track, range)[0], *pcm);
+            } else {
+                assert_eq!(s.tracks, before.tracks);
+                assert_eq!(s.edit, before.edit);
+                assert_eq!(s.clips_using(source).count(), 0);
+            }
+            assert_eq!(h.state().engine.undo_history().len(), history + 1);
+            assert!(h.state_mut().engine.undo());
+            assert_eq!(h.state().engine.session(), before.as_ref());
+        }
+    }
+
+    #[test]
+    fn audio_render_can_add_a_reusable_file_without_replacing_the_selected_clip() {
+        let mut s = Session::default();
+        let rate = s.sample_rate.hz();
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Source only"));
+        let inputs: Vec<Vec<f32>> = vec![(0..2_000).map(|i| (i as f32 * 0.02).sin() * 0.3).collect(), vec![0.4; 2_000]];
+        let source = soundcraft_engine::io::add_source(
+            &mut s,
+            "Original audio",
+            craft_audio::AudioBuffer { sample_rate: rate, channels: inputs.clone() },
+            None,
+            FileFormat::Wav,
+        );
+        let clip = Clip::audio(s.new_clip_id(), "Reusable edit", source, 200, 4_800, 1_200);
+        let id = clip.id;
+        soundcraft_engine::edit::place_clip(&mut s, track, clip.clone());
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, crate::Services::default());
+        app.run("edit.select", json!({"clips": [id.0]})).unwrap();
+        let before = app.engine.session_arc();
+        let history = app.engine.undo_history().len();
+        crate::menus::invoke_menu(&mut app, "audiosuite.process", "AudioSuite > Other > Invert");
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::CheckBox, "Use in playlist").hover();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::CheckBox, "Use in playlist").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Button, "Render").hover();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Button, "Render").click();
+        h.run_steps(2);
+
+        let rendered = h.state().engine.session_arc();
+        assert_eq!(rendered.tracks, before.tracks);
+        assert_eq!(rendered.edit, before.edit);
+        assert_eq!(rendered.pool.get(source).unwrap().buffer.channels, inputs);
+        assert_eq!(rendered.sources.len(), before.sources.len() + 1);
+        let wet = rendered.sources.last().unwrap();
+        let wet_id = wet.id;
+        let expected: Vec<Vec<_>> = inputs.iter().map(|channel| channel[200..1_400].iter().map(|sample| -*sample).collect()).collect();
+        assert_eq!(rendered.pool.get(wet_id).unwrap().buffer.channels, expected);
+        assert_eq!(rendered.clips_using(wet_id).count(), 0);
+        assert_eq!(h.state().engine.undo_history().len(), history + 1);
+
+        let (bundle, _) = soundcraft_engine::io::session_bundle(&rendered).unwrap();
+        let mut reopened = soundcraft_engine::Engine::default();
+        soundcraft_engine::io::open_session_bytes(&mut reopened, "Reusable.scraftz", &bundle).unwrap();
+        assert_eq!(reopened.session().clips_using(wet_id).count(), 0);
+        assert_eq!(reopened.session().pool.get(wet_id).unwrap().buffer.channels, expected);
+
+        h.state_mut().run("window.close", json!({})).unwrap();
+        h.run_steps(3);
+        let label = format!("Whole file {} (2ch)", wet.name);
+        h.get_by_label(&label).hover();
+        h.run_steps(2);
+        h.get_by_label(&label).click_secondary();
+        h.run_steps(3);
+        h.get_by_label("Place on New Track").hover();
+        h.run_steps(2);
+        h.get_by_label("Place on New Track").click();
+        h.run_steps(2);
+        let s = h.state().engine.session();
+        assert_eq!(s.find_clip(id).unwrap().1, &clip);
+        assert_eq!(s.tracks.len(), before.tracks.len() + 1);
+        let target = s.tracks.last().unwrap();
+        let placed = &target.clips()[0];
+        assert_eq!((placed.source(), placed.source_offset(), placed.length), (Some(wet_id), 0, 1_200));
+        assert_eq!(soundcraft_mix::render_clips(s, target.id, placed.range()), expected);
+        assert!(h.state_mut().engine.undo());
+        assert_eq!(h.state().engine.session(), rendered.as_ref());
+        assert!(h.state_mut().engine.undo());
+        assert_eq!(h.state().engine.session(), before.as_ref());
+    }
 
     #[test]
     fn rendered_audiosuite_handles_can_be_exposed_by_both_trim_edges() {

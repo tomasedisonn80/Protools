@@ -183,6 +183,8 @@ pub const AUDIOSUITE: &[(&str, &str)] = &[
 const DIALOG_COMMANDS: &[&str] = &[
     "clip.clear",
     "clip.pitch_shift",
+    "clip.replace_field_recorder_channel",
+    "clip.expand_field_recorder",
     "track.new",
     "track.rename_batch",
     "track.duplicate",
@@ -341,6 +343,8 @@ pub fn tree() -> Vec<MenuNode> {
     if let Some(clip) = roots.iter_mut().find(|n| n.path == "Clip") {
         clip.children.rotate_right(1);
     }
+    insert_path(&mut roots, "Clip > Replace with Field Recorder Channel...");
+    insert_path(&mut roots, "Clip > Expand Field Recorder Channels...");
     for (path, _) in MENU_WINDOWS {
         insert_path(&mut roots, path);
     }
@@ -912,6 +916,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             }
             let mut snap = app.ui.clone();
             snap.configurations.clear();
+            snap.workspace_favorite_folders.clear();
             snap.group_link_presets.clear();
             snap.docking_version = crate::docking::LAYOUT_VERSION;
             let v = serde_json::to_value(&snap).unwrap_or_default();

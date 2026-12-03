@@ -1,6 +1,6 @@
 use crate::localization::text;
 use soundcraft_engine::file_access::{self, AutomationRoots};
-use soundcraft_engine::io::{WorkspaceMatches, search_track_presets, search_workspace};
+use soundcraft_engine::io::{WorkspaceAudioFilter, WorkspaceMatches, search_track_presets, search_workspace, search_workspace_audio};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +17,8 @@ pub(crate) struct WorkspaceSearch {
     pub(super) result: Option<Result<WorkspaceMatches, String>>,
     pub(super) presets: bool,
     pub(super) selected_preset: Option<PathBuf>,
+    pub(super) stereo_only: bool,
+    pub(super) sample_rate: String,
     generation: u64,
     pending: Option<Request>,
     active: Option<Worker>,
@@ -27,6 +29,7 @@ struct Request {
     folder: PathBuf,
     query: String,
     presets: bool,
+    audio: WorkspaceAudioFilter,
     roots: Option<Arc<AutomationRoots>>,
 }
 
@@ -43,6 +46,10 @@ impl Drop for Worker {
 }
 
 impl WorkspaceSearch {
+    pub(super) fn requested(&self) -> bool {
+        !self.query.trim().is_empty() || !self.presets && (self.stereo_only || !self.sample_rate.trim().is_empty())
+    }
+
     pub(crate) fn set_preset_mode(&mut self, presets: bool) {
         if self.presets != presets {
             self.clear();
@@ -68,16 +75,28 @@ impl WorkspaceSearch {
     fn replace_request(&mut self, root: &str) {
         self.cancel();
         root.clone_into(&mut self.root);
-        let query = self.query.trim();
-        if !query.is_empty() {
-            self.pending = Some(Request {
-                generation: self.generation,
-                folder: PathBuf::from(root),
-                query: query.to_owned(),
-                presets: self.presets,
-                roots: file_access::current(),
-            });
+        if !self.requested() {
+            return;
         }
+        let rate = self.sample_rate.trim();
+        let sample_rate = if self.presets || rate.is_empty() {
+            None
+        } else if let Ok(rate) = rate.parse::<u32>()
+            && rate > 0
+        {
+            Some(rate)
+        } else {
+            self.result = Some(Err(text("Enter the sample rate as a positive whole number in Hz.").into()));
+            return;
+        };
+        self.pending = Some(Request {
+            generation: self.generation,
+            folder: PathBuf::from(root),
+            query: self.query.trim().to_owned(),
+            presets: self.presets,
+            audio: WorkspaceAudioFilter { channels: self.stereo_only.then_some(2), sample_rate },
+            roots: file_access::current(),
+        });
     }
 
     pub(super) fn cancel(&mut self) {
@@ -91,10 +110,12 @@ impl WorkspaceSearch {
     }
 
     pub(super) fn clear(&mut self) {
-        if !self.query.is_empty() || !self.root.is_empty() {
+        if !self.query.is_empty() || !self.root.is_empty() || self.stereo_only || !self.sample_rate.is_empty() {
             self.cancel();
             self.query.clear();
             self.root.clear();
+            self.stereo_only = false;
+            self.sample_rate.clear();
         }
     }
 
@@ -117,14 +138,20 @@ impl WorkspaceSearch {
 }
 
 fn start_worker(request: Request, ctx: egui::Context) -> std::io::Result<Worker> {
-    let Request { generation, folder, query, presets, roots } = request;
+    let Request { generation, folder, query, presets, audio, roots } = request;
     let canceled = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&canceled);
     let (tx, result) = channel();
     std::thread::Builder::new().name("workspace-search".into()).spawn(move || {
         let search = || {
             let canceled = || stop.load(Ordering::Relaxed);
-            let result = if presets { search_track_presets(&folder, &query, canceled) } else { search_workspace(&folder, &query, canceled) };
+            let result = if presets {
+                search_track_presets(&folder, &query, canceled)
+            } else if audio.active() {
+                search_workspace_audio(&folder, &query, audio, canceled)
+            } else {
+                search_workspace(&folder, &query, canceled)
+            };
             result.map_err(|error| error.to_string())
         };
         let completed = match roots.as_ref() {
@@ -151,7 +178,7 @@ mod tests {
     }
 
     fn completed(path: &str) -> Completion {
-        Ok(Some(WorkspaceMatches { paths: vec![PathBuf::from(path)], skipped: 0, limited: false }))
+        Ok(Some(WorkspaceMatches { paths: vec![PathBuf::from(path)], metadata_unavailable: Vec::new(), skipped: 0, limited: false }))
     }
 
     #[test]

@@ -152,7 +152,11 @@ pub(super) fn path_dialog(id: &str, home: &str, name: &str) -> Option<Dialog> {
     };
     let path = if importing || key == "dir" { format!("{home}/") } else { format!("{home}/{name}{ext}") };
     let title = format!("{} — {}", spec.menu.last().copied().unwrap_or("File"), spec.label.trim_end_matches("..."));
-    Some(Dialog::PathPrompt { cmd: id.into(), title, path, key: key.into() })
+    if id == "file.export_aaf" {
+        Some(Dialog::ExportAaf { title, path, render_fades: false })
+    } else {
+        Some(Dialog::PathPrompt { cmd: id.into(), title, path, key: key.into() })
+    }
 }
 
 pub(super) fn default_dir() -> String {

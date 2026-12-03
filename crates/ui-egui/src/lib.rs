@@ -251,6 +251,8 @@ pub struct UiState {
     pub show_video_universe: bool,
     pub video_burn_in: bool,
     pub workspace_dir: String,
+    /// Saved paths for the Workspace’s Favorite Folders menu on this machine.
+    pub workspace_favorite_folders: Vec<String>,
     pub configurations: Vec<(String, Value)>,
     /// Interface language (`ui.language`).
     pub language: localization::Language,
@@ -374,6 +376,7 @@ impl Default for UiState {
             show_video_universe: false,
             video_burn_in: false,
             workspace_dir: String::new(),
+            workspace_favorite_folders: Vec::new(),
             configurations: Vec::new(),
             language: localization::Language::default(),
             english_automatic_names: true,

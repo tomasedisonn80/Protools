@@ -117,6 +117,15 @@ pub fn specs() -> Vec<CommandSpec> {
             |e, p| performance(e, p, true)
         ),
         cmd!(noundo "event.midi_track_offsets", "MIDI Track Offsets", ["Event"], None, "{track?, offset?: samples|{seconds}} — sets (or lists) per-track MIDI playback offsets", always, midi_offsets),
+        cmd!(
+            "event.midi_clip_rtp",
+            "MIDI Clip Real-Time Properties",
+            [],
+            None,
+            "{clip? | clips?, velocity?: ±127, transpose?: ±127, duration?: percent, clear?: bool}",
+            always,
+            midi_clip_rtp
+        ),
         cmd!(noundo "event.midi_rtp", "MIDI Real-Time Properties", ["Event"], None, "{tracks?, velocity?: ±127, transpose?: ±127, duration?: % (100), delay?: ticks | delay_ms?: milliseconds, quantize?: bool, quantize_grid?: note value | ticks, clear?: bool}", always, midi_rtp),
         cmd!(
             "event.extract_chords",
@@ -610,6 +619,40 @@ fn midi_rtp(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"rtp": values_with_prefix(&s.edit, "rtp.")}))
+}
+
+fn midi_clip_rtp(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_mix::MIDI_CLIP_RTP_PREFIX;
+
+    let command = "event.midi_clip_rtp";
+    let session = e.session();
+    let clips: Vec<_> = super::clip_ids_param(e, p)
+        .into_iter()
+        .filter(|&id| session.find_clip(id).is_some_and(|(_, clip)| matches!(clip.content, ClipContent::Midi { .. })))
+        .collect();
+    if clips.is_empty() {
+        return Err(bad(command, "select at least one MIDI clip"));
+    }
+    let clear = bool_or(p, "clear", false);
+    for clip in &clips {
+        let prefix = format!("{MIDI_CLIP_RTP_PREFIX}{}.", clip.0);
+        if clear {
+            if e.session().edit.values.range(prefix.clone()..).next().is_some_and(|(key, _)| key.starts_with(&prefix)) {
+                e.session_mut().edit.values.retain(|key, _| !key.starts_with(&prefix));
+            }
+            continue;
+        }
+        for (name, min, max) in [("velocity", -127.0, 127.0), ("transpose", -127.0, 127.0), ("duration", 1.0, 1000.0)] {
+            if let Some(value) = p.get(name).and_then(Value::as_f64).filter(|value| value.is_finite()) {
+                let key = format!("{prefix}{name}");
+                let value = value.clamp(min, max);
+                if e.session().edit.values.get(&key).copied() != Some(value) {
+                    e.session_mut().edit.values.insert(key, value);
+                }
+            }
+        }
+    }
+    Ok(json!({"clips": clips}))
 }
 
 const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];

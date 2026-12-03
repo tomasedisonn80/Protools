@@ -1,9 +1,11 @@
+use super::clip_filters::{CLIP_EQ_BYPASS, ClipInputCut, CutState};
 use super::{Bound, Clip, ClipContent, Plugin, Range, Samples, Session, TrackId, db_to_gain, itu_stereo_fold};
 use soundcraft_model::ClipId;
 
 const EQ_PREFIX: &str = "eq.";
 pub const CLIP_DYNAMICS_MODE: &str = "dynamics.mode";
 pub const CLIP_FX_INPUT_TRIM: &str = "input_trim";
+pub const CLIP_FX_INPUT_INVERT: &str = "input_invert";
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ClipDynamics {
@@ -66,7 +68,10 @@ fn clip_dynamics_mode<'a>(mut params: impl Iterator<Item = (&'a str, f32)>) -> O
 /// The configured processing sections and bypass state for an audio clip.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ClipEffectsStatus {
+    pub input_inverted: bool,
     pub input_trim: bool,
+    pub input_cuts: bool,
+    pub eq_bypassed: bool,
     pub eq: bool,
     pub dynamics: bool,
     pub gain: bool,
@@ -80,8 +85,11 @@ pub fn clip_effects_status(s: &Session, clip: ClipId) -> ClipEffectsStatus {
         let mode = clip_dynamics_mode(params.clone());
         let prefix = mode.unwrap_or_default().prefix();
         status.dynamics = mode.is_some();
-        for (key, _) in params {
+        for (key, value) in params {
+            status.input_inverted |= key == CLIP_FX_INPUT_INVERT && value == 1.0;
             status.input_trim |= key == CLIP_FX_INPUT_TRIM;
+            status.input_cuts |= value == 1.0 && (key == ClipInputCut::Low.enabled_key() || key == ClipInputCut::High.enabled_key());
+            status.eq_bypassed |= key == CLIP_EQ_BYPASS && value == 1.0;
             status.eq |= key.starts_with(EQ_PREFIX);
             status.dynamics |= key.starts_with(prefix);
             status.gain |= key == "gain";
@@ -90,11 +98,15 @@ pub fn clip_effects_status(s: &Session, clip: ClipId) -> ClipEffectsStatus {
     status
 }
 
-/// Input trim, EQ, dynamics and output gain configured by the clip's stored effects settings.
+/// Input trim, input cuts, EQ, dynamics and output gain from the clip's stored settings.
 pub(crate) struct ClipFx {
     eq: Option<Box<dyn Plugin>>,
+    low_cut: CutState,
+    high_cut: CutState,
+    eq_bypassed: bool,
     dynamics: Option<(ClipDynamics, Box<dyn Plugin>)>,
     input_trim_db: f32,
+    input_inverted: bool,
     gain_db: f32,
     sr: f32,
     ch: usize,
@@ -112,7 +124,7 @@ fn clip_fx_bypassed(s: &Session, clip: u64) -> bool {
     Key::new(format_args!("clip_fx.bypass.{clip}")).is_none_or(|k| s.edit.flag(k.as_str()))
 }
 
-fn configured_clip_fx_params(s: &Session, clip: u64) -> Option<impl Iterator<Item = (&str, f32)> + Clone> {
+pub(crate) fn configured_clip_fx_params(s: &Session, clip: u64) -> Option<impl Iterator<Item = (&str, f32)> + Clone> {
     let pre = Key::new(format_args!("clip_fx.{clip}."))?;
     let mut params = s
         .edit
@@ -156,14 +168,31 @@ impl std::fmt::Write for Key {
 
 impl ClipFx {
     pub(crate) fn new(sr: f32, ch: usize) -> ClipFx {
-        ClipFx { eq: None, dynamics: None, input_trim_db: 0.0, gain_db: 0.0, sr, ch }
+        ClipFx {
+            eq: None,
+            low_cut: CutState::default(),
+            high_cut: CutState::default(),
+            eq_bypassed: false,
+            dynamics: None,
+            input_trim_db: 0.0,
+            input_inverted: false,
+            gain_db: 0.0,
+            sr,
+            ch,
+        }
     }
     /// Clear filter, detector and lookahead history (transport stop / locate).
     pub(crate) fn reset(&mut self) {
+        self.reset_cuts();
         for plugin in self.eq.iter_mut().chain(self.dynamics.iter_mut().map(|(_, plugin)| plugin)) {
             plugin.reset();
         }
     }
+    pub(crate) fn reset_cuts(&mut self) {
+        self.low_cut.reset();
+        self.high_cut.reset();
+    }
+
     fn make(&self, id: &str) -> Option<Box<dyn Plugin>> {
         soundcraft_dsp::create(id).map(|mut p| {
             p.prepare(self.sr, 16_384, self.ch.max(1));
@@ -173,7 +202,9 @@ impl ClipFx {
     /// Legacy modules exist only when a parameter is set. A selected dynamics mode is explicit.
     pub(crate) fn configure<'a>(&mut self, params: impl Iterator<Item = (&'a str, f32)> + Clone) {
         self.input_trim_db = 0.0;
+        self.input_inverted = false;
         self.gain_db = 0.0;
+        self.configure_input_filters(params.clone());
         let has_eq = params.clone().any(|(k, _)| k.starts_with(EQ_PREFIX));
         let mode = clip_dynamics_mode(params.clone());
         let selected = mode.unwrap_or_default();
@@ -200,6 +231,8 @@ impl ClipFx {
                 {
                     c.set_param(p, v);
                 }
+            } else if k == CLIP_FX_INPUT_INVERT {
+                self.input_inverted = v == 1.0;
             } else if k == CLIP_FX_INPUT_TRIM {
                 self.input_trim_db = clamp_clip_fx_gain(v);
             } else if k == "gain" {
@@ -207,19 +240,46 @@ impl ClipFx {
             }
         }
     }
+    fn configure_input_filters<'a>(&mut self, params: impl Iterator<Item = (&'a str, f32)>) {
+        let low = ClipInputCut::Low;
+        let high = ClipInputCut::High;
+        let mut low_settings = (false, low.default_hz());
+        let mut high_settings = (false, high.default_hz());
+        let mut eq_bypassed = false;
+        for (key, value) in params {
+            if key.starts_with("filter.") {
+                low.read_param(&mut low_settings, key, value);
+                high.read_param(&mut high_settings, key, value);
+            }
+            eq_bypassed |= key == CLIP_EQ_BYPASS && value == 1.0;
+        }
+        self.low_cut.configure(low, low_settings, self.ch, self.sr);
+        self.high_cut.configure(high, high_settings, self.ch, self.sr);
+        if self.eq_bypassed != eq_bypassed {
+            self.eq_bypassed = eq_bypassed;
+            if let Some(eq) = &mut self.eq {
+                eq.reset();
+            }
+        }
+    }
+
     /// Whether a configured module needs time to settle.
     pub(crate) fn has_smoothed_modules(&self) -> bool {
-        self.eq.is_some() || self.dynamics.is_some()
+        (!self.eq_bypassed && self.eq.is_some()) || self.dynamics.is_some()
     }
     pub(crate) fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
-        apply_clip_fx_gain(io, frames, self.input_trim_db);
-        if let Some(eq) = &mut self.eq {
+        apply_clip_fx_gain(io, frames, self.input_trim_db, self.input_inverted);
+        self.low_cut.process(io, frames);
+        self.high_cut.process(io, frames);
+        if let Some(eq) = &mut self.eq
+            && !self.eq_bypassed
+        {
             eq.process(io, frames);
         }
         if let Some((_, dynamics)) = &mut self.dynamics {
             dynamics.process(io, frames);
         }
-        apply_clip_fx_gain(io, frames, self.gain_db);
+        apply_clip_fx_gain(io, frames, self.gain_db, false);
     }
 }
 
@@ -227,9 +287,9 @@ fn clamp_clip_fx_gain(db: f32) -> f32 {
     if db.is_nan() { 0.0 } else { db.clamp(soundcraft_dsp::MIN_DB, crate::CLIP_FX_MAX_GAIN_DB) }
 }
 
-fn apply_clip_fx_gain(io: &mut [Vec<f32>], frames: usize, db: f32) {
-    if db.abs() > 1e-6 {
-        let gain = db_to_gain(db);
+fn apply_clip_fx_gain(io: &mut [Vec<f32>], frames: usize, db: f32, inverted: bool) {
+    if inverted || db.abs() > 1e-6 {
+        let gain = db_to_gain(db) * if inverted { -1.0 } else { 1.0 };
         for channel in io {
             channel.iter_mut().take(frames).for_each(|sample| *sample *= gain);
         }
@@ -250,6 +310,13 @@ fn source_sample(src: &[f32], offset: Samples, rel: Samples, stretch: f64) -> f3
         let a = sample(x0);
         a + (sample(x0 + 1.0) - a) * (f - x0) as f32
     }
+}
+
+/// Materialize one source channel through the same sample mapping used by clip playback.
+/// The caller bounds the offline render and applies clip fades and effects separately.
+pub fn render_clip_source_channel(src: &[f32], clip: &Clip, offset: Samples) -> Vec<f32> {
+    let stretch = clip_stretch(clip);
+    (0..clip.length).map(|frame| source_sample(src, offset, frame, stretch)).collect()
 }
 
 /// Render a directional span of one track's clip audio into stereo audition frames. A span is
@@ -367,7 +434,7 @@ mod tests {
         s.edit.values.insert("clip_fx.12.eq.low_shelf_gain".into(), 6.0);
         s.edit.values.insert("clip_fx.12.comp.threshold".into(), -20.0);
         s.edit.values.insert("clip_fx.120.gain".into(), 8.0);
-        let expected = ClipEffectsStatus { input_trim: false, eq: true, dynamics: true, gain: false, bypassed: false };
+        let expected = ClipEffectsStatus { eq: true, dynamics: true, ..Default::default() };
         assert_eq!(clip_effects_status(&s, id), expected);
         assert_eq!(clip_fx_params(&s, id.0).map(Iterator::count), Some(2));
 

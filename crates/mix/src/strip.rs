@@ -66,6 +66,8 @@ pub(crate) struct Strip {
     /// Live controllers moved the instrument and were let go: the next block sends it the clips'
     /// controllers again, without striking the notes already sounding (that is `chase`).
     pub(crate) restore_controllers: bool,
+    /// A clip property changed while notes were held. Release their old pitches before chasing.
+    pub(crate) restart_clip_notes: bool,
     /// The last block played the clips: stopped monitoring has their sustain pedal to let go of.
     pub(crate) clips_played: bool,
     pub(crate) muted: bool,
@@ -228,6 +230,7 @@ impl Strip {
             chase: true,
             note_onsets_from: None,
             restore_controllers: false,
+            restart_clip_notes: false,
             clips_played: false,
             muted: false,
             gr: 0.0,
@@ -372,7 +375,12 @@ fn render_audio_clips(s: &Session, t: &Track, strip: &mut Strip, blk: Block) {
             continue;
         }
         match clip_fx_params(s, clip.id.0) {
-            None => render_clip(s, clip, pos, frames, &mut strip.buf, &mut strip.scratch),
+            None => {
+                if let Some(fx) = strip.clip_fx.get_mut(&clip.id.0) {
+                    fx.reset_cuts();
+                }
+                render_clip(s, clip, pos, frames, &mut strip.buf, &mut strip.scratch);
+            }
             Some(params) => {
                 let nch = strip.buf.len();
                 if strip.clipbuf.len() != nch || strip.clipbuf.first().map_or(0, Vec::len) < frames {
@@ -435,7 +443,15 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
         // Whether the clips' controller values were sent to the instrument for this block.
         // A start or seek: notes already sounding are struck again too (not when only a live
         // source went away, below; those notes are still held).
-        let chase = std::mem::take(&mut strip.chase);
+        let restart = std::mem::take(&mut strip.restart_clip_notes);
+        if restart {
+            for pitch in strip.held.drain(..) {
+                if !strip.live.holds(pitch) {
+                    inst.plugin.note_off(0, pitch);
+                }
+            }
+        }
+        let chase = std::mem::take(&mut strip.chase) || restart;
         if chase {
             strip.note_onsets_from = (!midi_note_chase_enabled(s, t.id)).then_some(pos);
         }
@@ -558,7 +574,7 @@ fn run_inserts(t: &Track, strip: &mut Strip, blk: Block, transport: &Transport, 
 }
 
 /// Fader gain (volume, trim and VCA automation), read at every sample of the block.
-fn apply_fader(t: &Track, vca: Option<&Track>, strip: &mut Strip, blk: Block) {
+fn apply_fader(t: &Track, vca: Option<&Track>, strip: &mut Strip, blk: Block, edit: &soundcraft_model::EditState) {
     let Block { pos, frames, .. } = blk;
     // Trim automation (an offset on top of the volume curve).
     let trim = t
@@ -568,12 +584,8 @@ fn apply_fader(t: &Track, vca: Option<&Track>, strip: &mut Strip, blk: Block) {
         .filter(|l| !blk.automation_suspended && !l.points.is_empty())
         .map_or(Level::Fixed(0.0), |l| Level::Lane(l, 0.0));
     // VCA master: its fader offsets the member's, and its mute mutes the member.
-    let vca_level = vca.map_or(Level::Fixed(0.0), |master| volume_level(master, blk.automation_suspended));
-    let levels = if strip.muted {
-        [Level::Fixed(-144.0), Level::Fixed(0.0), Level::Fixed(0.0)]
-    } else {
-        [volume_level(t, blk.automation_suspended), trim, vca_level]
-    };
+    let vca_level = vca.map_or(Level::Fixed(0.0), |master| volume_level(master, edit));
+    let levels = if strip.muted { [Level::Fixed(-144.0), Level::Fixed(0.0), Level::Fixed(0.0)] } else { [volume_level(t, edit), trim, vca_level] };
     apply_gain(&levels, pos, frames, 12.0, &mut strip.buf);
 }
 
@@ -662,7 +674,7 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
         }
     }
     let fader_block = Block { pos: pos.saturating_sub(strip.key_program_delay as Samples), ..blk };
-    apply_fader(t, vca, strip, fader_block);
+    apply_fader(t, vca, strip, fader_block, &s.edit);
     gate_mute_automation(t, vca, strip, fader_block);
 }
 

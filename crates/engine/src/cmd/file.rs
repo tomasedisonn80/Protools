@@ -55,6 +55,18 @@ pub fn specs() -> Vec<CommandSpec> {
                 crate::io::substitute_missing_audio(e, source, std::path::Path::new(file))
             }
         ),
+        cmd!(
+            "file.collect_audio_source",
+            "Copy Audio Source into Project",
+            [],
+            None,
+            "{source?: ID of one selected external PCM source} — collect the original media under Audio Files; save the new link with the session",
+            always,
+            |e, p| {
+                let source = relink_source(e, p, "file.collect_audio_source")?;
+                crate::io::collect_audio_source(e, source)
+            }
+        ),
         cmd!(noundo "session.close", "Close Session", ["File"], Some("Cmd+Shift+W"), "{}", always, |e, _| { e.replace_session(Session::default()); e.path = None; Ok(json!({})) }),
         cmd!(noundo "session.save", "Save Session", ["File"], Some("Cmd+S"), "{path?, replace?: false}", always, |e, p| {
             let path = str_param(p, "path").map(str::to_string).or_else(|| e.path.clone()).ok_or_else(|| bad("session.save", "no path yet: pass `path` (Save As)"))?;

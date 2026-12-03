@@ -62,6 +62,7 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 mod automation;
+mod clip_filters;
 mod clips;
 mod console;
 mod instances;
@@ -77,16 +78,18 @@ mod strip;
 mod threads;
 
 use automation::{copy_with_gain, pan_at, pan_segment, send_level, transport_at, volume_level};
+pub use clip_filters::{CLIP_CUT_MAX_HZ, CLIP_CUT_MIN_HZ, CLIP_EQ_BYPASS, ClipInputCut};
 pub use clips::{
-    CLIP_DYNAMICS_MODE, CLIP_FX_INPUT_TRIM, ClipDynamics, ClipEffectsStatus, clip_effects_status, render_clip_scrub_span, render_scrub_span,
+    CLIP_DYNAMICS_MODE, CLIP_FX_INPUT_INVERT, CLIP_FX_INPUT_TRIM, ClipDynamics, ClipEffectsStatus, clip_effects_status, render_clip_scrub_span,
+    render_clip_source_channel, render_scrub_span,
 };
 pub use instances::{INSTRUMENT_SLOT, InstanceSpec, NewInstance, PluginFailures, PreparedInstance, create_instance, instance_specs, is_third_party};
 pub use live_midi::{LiveMidi, MAX_MIDI_PORTS, MAX_OWNERS, MidiPorts, midi_port_bit, midi_thru, midi_thru_for, midi_thru_target};
 pub use meter::{StripDelay, StripMeter};
 use midi::sync_sample;
 pub use midi::{
-    MIDI_NOTE_CHASE_DISABLED_PREFIX, MIDI_RTP_MAX_DELAY_MS, MidiPlaybackNote, MidiPlaybackTransform, MidiRtpQuantize, midi_note_chase_enabled,
-    midi_rtp_delay_ms, midi_rtp_quantize,
+    MIDI_CLIP_RTP_PREFIX, MIDI_NOTE_CHASE_DISABLED_PREFIX, MIDI_RTP_MAX_DELAY_MS, MidiClipRtp, MidiPlaybackNote, MidiPlaybackTransform,
+    MidiRtpQuantize, midi_clip_rtp, midi_note_chase_enabled, midi_rtp_delay_ms, midi_rtp_quantize,
 };
 pub use offline::{
     MAX_RENDER_SAMPLES, RangeRender, fold_down_stereo, render_bus, render_clips, render_range, render_track_pre_fader, source_channels,
@@ -316,6 +319,7 @@ impl MixEngine {
                 }
             }
             s.held.clear();
+            s.restart_clip_notes = false;
             s.chase = true;
             s.live.clear();
             s.console_tone.clear();
@@ -394,6 +398,7 @@ impl MixEngine {
             strip.ignore_reported_delay = false;
             strip.manual_delay = 0;
             if strip.buf.len() != ch || strip.buf.first().map_or(0, Vec::len) != mb {
+                strip.clip_fx.clear();
                 strip.buf = vec![vec![0.0; mb]; ch];
                 strip.console_tone.clear();
             }
@@ -615,6 +620,21 @@ impl MixEngine {
         }
     }
 
+    /// Release held notes that used previous clip properties, without resetting other tracks or live input.
+    pub fn refresh_midi_clip_rtp(&mut self, previous: &Session, next: &Session, pos: Samples) {
+        if !midi::midi_clip_rtp_changed(previous, next) {
+            return;
+        }
+        for track in &previous.tracks {
+            if let Some(strip) = self.strips.get_mut(&track.id)
+                && !strip.held.is_empty()
+                && midi::held_clip_rtp_changed(previous, next, track, pos, &strip.held)
+            {
+                strip.restart_clip_notes = true;
+            }
+        }
+    }
+
     /// Whether a stopped block is needed to release a monitored instrument or render an audition tail.
     pub fn has_pending_live_midi(&self, session: &Session) -> bool {
         session.tracks.iter().filter(|track| track.kind.is_midi() && !track.inactive).any(|track| {
@@ -636,6 +656,7 @@ impl MixEngine {
                         i.plugin.all_notes_off();
                     }
                     st.held.clear();
+                    st.restart_clip_notes = false;
                     st.chase = true;
                     st.live.clear();
                     st.console_tone.clear();
@@ -793,7 +814,7 @@ impl MixEngine {
                     }
                 }
                 // Read at every sample, like track faders: a breakpoint acts on its own sample.
-                copy_with_gain(&[volume_level(t, blk.automation_suspended)], pos, frames, f32::INFINITY, &strip.buf, &mut self.main);
+                copy_with_gain(&[volume_level(t, &s.edit)], pos, frames, f32::INFINITY, &strip.buf, &mut self.main);
                 let m = self.meters.entry(t.id).or_default();
                 m.measure(&self.main, frames, 0.0);
                 m.plugin_failures = strip.failures;

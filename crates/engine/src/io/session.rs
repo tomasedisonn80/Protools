@@ -1425,6 +1425,67 @@ mod save_tests {
     }
 
     #[test]
+    fn collecting_a_shared_external_source_preserves_playback_after_save_and_reopen() {
+        let scratch = Scratch::new("collect-linked-audio");
+        let donor_path = scratch.0.join("Donor/Donor.scraft");
+        let mut donor = with_take(0.5);
+        save_session(&mut donor, donor_path.to_str().unwrap()).unwrap();
+        let original = super::super::audio_source_file(&donor, donor.session().sources[0].id).unwrap();
+        let original_bytes = std::fs::read(&original).unwrap();
+
+        let project = scratch.0.join("Project");
+        let document = project.join("Project.scraft");
+        let mut linked = Engine::default();
+        linked.execute("file.import_session_data", &json!({"path": donor_path, "media": "link"})).unwrap();
+        let source = linked.session().sources[0].id;
+        let track = linked.session().tracks[0].id;
+        linked.execute("clip.place_source", &json!({"source": source, "track": track, "at": 9600})).unwrap();
+        linked.execute("session.save", &json!({"path": document})).unwrap();
+        let mut linked = reopen(document.to_str().unwrap());
+        let clips: Vec<_> = linked.session().all_clips().cloned().collect();
+        assert_eq!(clips.len(), 2);
+        assert!(clips.iter().all(|clip| clip.source() == Some(source)));
+
+        let before = scratch.0.join("before.wav");
+        linked.execute("file.bounce_mix", &json!({"path": before, "start": 0, "end": 14400, "dither": false})).unwrap();
+        let media = project.join("Audio Files");
+        std::fs::create_dir(&media).unwrap();
+        let collision = media.join(original.file_name().unwrap());
+        std::fs::write(&collision, b"previous media").unwrap();
+        let params = json!({"source": source});
+        let clean = linked.session_arc();
+        let read_only = crate::file_access::AutomationRoots::new(&[&scratch.0], &[&scratch.0.join("Donor")]).unwrap();
+        let denied = crate::file_access::confine(read_only.as_ref(), || linked.execute("file.collect_audio_source", &params));
+        assert!(denied.is_err());
+        assert!(Arc::ptr_eq(&clean, &linked.session_arc()));
+        assert_eq!(std::fs::read_dir(&media).unwrap().count(), 1);
+
+        assert!(super::super::can_collect_audio_source(&linked, source));
+        let collected = linked.execute("file.collect_audio_source", &params).unwrap();
+        let managed = super::super::audio_source_file(&linked, source).unwrap();
+        assert_eq!(managed.parent(), Some(media.as_path()));
+        assert_ne!(managed, collision);
+        assert_eq!(collected["file"].as_str(), managed.to_str());
+        assert_eq!(std::fs::read(&managed).unwrap(), original_bytes);
+        assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
+        assert_eq!(std::fs::read(&collision).unwrap(), b"previous media");
+        assert!(!super::super::can_collect_audio_source(&linked, source));
+        linked.execute("session.save", &json!({})).unwrap();
+
+        std::fs::rename(&original, original.with_extension("offline")).unwrap();
+        let mut reopened = reopen(document.to_str().unwrap());
+        assert_eq!(super::super::audio_source_file(&reopened, source).unwrap(), managed);
+        assert_eq!(reopened.session().all_clips().cloned().collect::<Vec<_>>(), clips);
+        let after = scratch.0.join("after.wav");
+        reopened.execute("file.bounce_mix", &json!({"path": after, "start": 0, "end": 14400, "dither": false})).unwrap();
+        let (_, output) = craft_audio::decode(&std::fs::read(&after).unwrap(), Some("wav")).unwrap();
+        let (_, baseline) = craft_audio::decode(&std::fs::read(&before).unwrap(), Some("wav")).unwrap();
+        assert_eq!(output.channels, baseline.channels);
+        assert!(output.channels[0][2400].abs() > 0.1);
+        assert!(output.channels[0][12000].abs() > 0.1);
+    }
+
+    #[test]
     fn range_automation_anchors_both_edges_and_import_preserves_surrounding_ramps() {
         use soundcraft_model::{AutoParam, AutomationPoint};
 

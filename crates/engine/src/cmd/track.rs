@@ -11,6 +11,7 @@ use soundcraft_model::{ChannelFormat, ClipContent, Group, GroupId, Playlist, Rou
 use std::collections::{HashMap, HashSet};
 
 mod duplicate_vca;
+mod elastic;
 mod width;
 
 /// Returns the track command specifications exposed to UI and automation clients.
@@ -313,19 +314,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "Elastic Audio",
             [],
             None,
-            "{tracks?, algorithm?: polyphonic|rhythmic|monophonic|varispeed|x-form|none}",
+            "{tracks?, algorithm?: polyphonic|rhythmic|monophonic|varispeed|x-form|none, on_disable?: keep|revert}",
             has_selection,
-            |e, p| {
-                let tracks = tracks_required(e, "track.elastic", p)?;
-                let alg = str_param(p, "algorithm").filter(|a| *a != "none").map(str::to_string);
-                let s = e.session_mut();
-                for t in tracks {
-                    if let Some(tr) = s.track_mut(t) {
-                        tr.elastic = alg.clone();
-                    }
-                }
-                Ok(json!({"algorithm": alg}))
-            }
+            elastic::set
         ),
     ]
 }

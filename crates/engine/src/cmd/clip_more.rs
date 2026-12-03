@@ -6,7 +6,6 @@ use super::more_util::{render_stretched, replace_clip};
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{Clip, ClipContent, ClipId, Session, TrackId};
-use soundcraft_time::Samples;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -33,9 +32,18 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Clip Effects",
             [],
             None,
-            "{clips?, dynamics?: compressor|gate, params?: {name: number}} — Set clip effects. input_trim and gain are pre/post-stage dB values, comp.* and gate.* control dynamics",
+            "{clips?, dynamics?: compressor|gate, params?: {name: number}} — Set clip effects. input_trim and gain use dB. Set eq_bypass, filter.low_cut_on and filter.high_cut_on to 0 or 1. Frequencies use filter.low_cut_hz and filter.high_cut_hz.",
             has_selection,
             effects_set
+        ),
+        cmd!(
+            "clip.effects_polarity",
+            "Invert Clip Effects Input Polarity",
+            [],
+            None,
+            "{clips?, value?: bool} (toggles when omitted)",
+            has_selection,
+            effects_polarity
         ),
         cmd!(
             "clip.effects_bypass",
@@ -203,7 +211,7 @@ fn unloop(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn effects_set(e: &mut Engine, p: &Value) -> Result<Value> {
-    use soundcraft_mix::{CLIP_DYNAMICS_MODE, CLIP_FX_INPUT_TRIM, ClipDynamics};
+    use soundcraft_mix::{CLIP_CUT_MAX_HZ, CLIP_CUT_MIN_HZ, CLIP_DYNAMICS_MODE, CLIP_FX_INPUT_TRIM, ClipDynamics, ClipInputCut};
 
     let command = "clip.effects_set";
     let ids = clip_ids_param(e, p);
@@ -224,10 +232,12 @@ fn effects_set(e: &mut Engine, p: &Value) -> Result<Value> {
         .filter(|(key, _)| key.as_str() != CLIP_DYNAMICS_MODE)
         .filter_map(|(k, v)| v.as_f64().filter(|x| x.is_finite()).map(|x| (k.chars().take(64).collect::<String>(), x)))
         .map(|(k, v)| {
-            let v = if matches!(k.as_str(), "gain" | CLIP_FX_INPUT_TRIM) {
-                v.clamp(f64::from(soundcraft_dsp::MIN_DB), f64::from(soundcraft_mix::CLIP_FX_MAX_GAIN_DB))
-            } else {
-                v
+            let v = match k.as_str() {
+                "gain" | CLIP_FX_INPUT_TRIM => v.clamp(f64::from(soundcraft_dsp::MIN_DB), f64::from(soundcraft_mix::CLIP_FX_MAX_GAIN_DB)),
+                key if [ClipInputCut::Low.frequency_key(), ClipInputCut::High.frequency_key()].contains(&key) => {
+                    v.clamp(f64::from(CLIP_CUT_MIN_HZ), f64::from(CLIP_CUT_MAX_HZ))
+                }
+                _ => v,
             };
             (k, v)
         })
@@ -242,6 +252,31 @@ fn effects_set(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"clips": ids.len(), "params": vals.len()}))
+}
+
+fn effects_polarity(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_mix::{CLIP_FX_INPUT_INVERT, clip_effects_status};
+
+    let command = "clip.effects_polarity";
+    let ids = clip_ids_param(e, p);
+    let session = e.session();
+    if ids.is_empty() || ids.iter().any(|&id| session.find_clip(id).is_none_or(|(_, clip)| !clip.is_audio())) {
+        return Err(bad(command, "select audio clips to invert polarity"));
+    }
+    let inverted = match p.get("value") {
+        Some(value) => value.as_bool().ok_or_else(|| bad(command, "`value` must be a boolean"))?,
+        None => !ids.iter().all(|&id| clip_effects_status(session, id).input_inverted),
+    };
+    let edit = &mut e.session_mut().edit;
+    for clip in &ids {
+        let key = format!("clip_fx.{}.{CLIP_FX_INPUT_INVERT}", clip.0);
+        if inverted {
+            edit.values.insert(key, 1.0);
+        } else {
+            edit.values.remove(&key);
+        }
+    }
+    Ok(json!({"clips": ids.len(), "inverted": inverted}))
 }
 
 fn effects_bypass(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -278,37 +313,49 @@ fn effects_render(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn conform(e: &mut Engine, p: &Value) -> Result<Value> {
+    use super::clip::{forget_rendered_warp, pitch_preserving_elastic, render_elastic, unwarped_clip, warp_original};
+    use super::clip_tempo::{declared_clip_tempo, store_declaration, valid_declared_tempo};
+
     let id = "clip.conform_to_tempo";
     let ids = clip_ids_param(e, p);
     let given = p.get("source_bpm").and_then(Value::as_f64).filter(|b| b.is_finite());
-    if let Some(b) = given
-        && !(5.0..=1000.0).contains(&b)
-    {
+    if given.is_some_and(|bpm| !valid_declared_tempo(bpm)) {
         return Err(bad(id, "source_bpm must be 5..1000"));
     }
     let s = e.session_mut();
     let mut out = Vec::new();
     for cid in ids {
-        let Some((_, c)) = s.find_clip(cid).map(|(t, c)| (t, c.clone())) else { continue };
-        if !c.is_audio() || c.edit_locked {
+        let Some((track, clip)) = s.find_clip(cid).map(|(track, clip)| (track, clip.clone())) else { continue };
+        if !clip.is_audio() || clip.edit_locked {
             continue;
         }
-        let bpm_key = format!("clip.bpm.{}", cid.0);
+        let origin = warp_original(s, cid);
+        let mut base = unwarped_clip(s, clip);
         let len_key = format!("clip.len0.{}", cid.0);
-        let stretch = if c.stretch.is_finite() && c.stretch > 0.0 { c.stretch } else { 1.0 };
-        let now = s.tempo.tempo_at_tick(s.tempo.samples_to_ticks(c.start, s.sample_rate));
-        let src_bpm = given.unwrap_or_else(|| s.edit.value(&bpm_key, now));
-        let len0 = s.edit.value(&len_key, c.length as f64 / stretch).max(1.0);
-        s.edit.values.insert(bpm_key, src_bpm);
-        s.edit.values.insert(len_key, len0);
+        let stretch = if base.stretch.is_finite() && base.stretch > 0.0 { base.stretch } else { 1.0 };
+        let len0 = origin.map_or_else(|| s.edit.value(&len_key, base.length as f64 / stretch), |(_, _, len)| len as f64).max(1.0);
+        let now = s.tempo.tempo_at_tick(s.tempo.samples_to_ticks(base.start, s.sample_rate));
+        let src_bpm = given.or_else(|| declared_clip_tempo(s, cid)).unwrap_or(now);
         let ratio = (src_bpm / now).clamp(0.05, 20.0);
-        let new_len = ((len0 * ratio).round() as Samples).max(1);
-        if let Some(cl) = s.find_clip_mut(cid) {
-            cl.stretch = ratio;
-            cl.length = new_len;
-            cl.fade_in.len = cl.fade_in.len.min(new_len);
-            cl.fade_out.len = cl.fade_out.len.min(new_len);
+        if pitch_preserving_elastic(s, track) {
+            base.length = soundcraft_time::to_samples(len0).max(1);
+            base.stretch = 1.0;
+            if !render_elastic(s, track, base, ratio, id)? {
+                return Err(bad(id, "original clip audio is unavailable"));
+            }
+        } else {
+            if origin.is_some() {
+                forget_rendered_warp(s, cid);
+            }
+            if let Some(clip) = s.find_clip_mut(cid) {
+                clip.content = base.content;
+                clip.stretch = ratio;
+                clip.length = soundcraft_time::to_samples(len0 * ratio).max(1);
+                clip.clamp_fades();
+            }
         }
+        s.edit.values.insert(len_key, len0);
+        store_declaration(s, cid, Some(src_bpm));
         out.push(json!({"clip": cid, "source_bpm": src_bpm, "bpm": now, "stretch": ratio}));
     }
     Ok(json!({"clips": out}))
@@ -343,6 +390,7 @@ fn remove_pitch_shift(e: &mut Engine, p: &Value) -> Result<Value> {
 mod tests {
     use super::*;
     use soundcraft_model::{ChannelFormat, SourceId, TrackKind};
+    use soundcraft_time::Samples;
 
     fn engine_with(clips: &[(Samples, Samples, Samples)]) -> (Engine, TrackId, Vec<ClipId>) {
         let mut s = Session::default();
@@ -362,6 +410,97 @@ mod tests {
         let (mut e, _t, ids) = engine_with(&[(0, 100, 0)]);
         e.execute("clip.effects_set", &json!({"clip": ids[0].0, "params": {"gain": 500.0}})).unwrap();
         assert_eq!(e.session().edit.values.get(&format!("clip_fx.{}.gain", ids[0].0)).copied(), Some(24.0));
+    }
+
+    #[test]
+    fn clip_eq_bypass_keeps_the_compressor_and_restores_the_configured_response() {
+        const FRAMES: i64 = 24_000;
+        let (mut engine, track, ids) = engine_with(&[(0, FRAMES, 0)]);
+        let clip = ids[0];
+        let tone = (0..FRAMES).map(|frame| 0.5 * (std::f32::consts::TAU * frame as f32 / 48.0).sin()).collect();
+        let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![tone] };
+        engine.session_mut().pool.insert(SourceId(9), std::sync::Arc::new(soundcraft_model::SourceAudio::new(audio)));
+        let render = |engine: &Engine| soundcraft_mix::render_clips(engine.session(), track, soundcraft_time::Range::new(0, FRAMES));
+        let peak = |samples: &[f32]| samples[12_000..].iter().map(|sample| sample.abs()).fold(0.0, f32::max);
+        let dry = render(&engine);
+        engine
+            .execute(
+                "clip.effects_set",
+                &json!({"clip": clip, "dynamics": "compressor", "params": {
+                    "comp.threshold": -24.0, "comp.ratio": 6.0, "comp.attack": 0.1, "comp.knee": 0.0,
+                }}),
+            )
+            .unwrap();
+        let compressed = render(&engine);
+        assert!(peak(&compressed[0]) < 0.5 * peak(&dry[0]));
+        engine.execute("clip.effects_set", &json!({"clip": clip, "params": {"eq.mid_freq": 1000.0, "eq.mid_gain": -12.0}})).unwrap();
+        let engaged = render(&engine);
+        assert_ne!(engaged, compressed);
+
+        engine.execute("clip.effects_set", &json!({"clip": clip, "params": {"eq_bypass": 1.0}})).unwrap();
+        let status = soundcraft_mix::clip_effects_status(engine.session(), clip);
+        assert!(status.eq && status.eq_bypassed && status.dynamics);
+        assert_eq!(render(&engine), compressed);
+        let parameters = &engine.session().edit.values;
+        assert_eq!(parameters.get(&format!("clip_fx.{}.eq.mid_gain", clip.0)), Some(&-12.0));
+        assert_eq!(parameters.get(&format!("clip_fx.{}.eq.mid_freq", clip.0)), Some(&1000.0));
+        assert_eq!(parameters.get(&format!("clip_fx.{}.comp.threshold", clip.0)), Some(&-24.0));
+
+        engine.execute("clip.effects_set", &json!({"clip": clip, "params": {"eq_bypass": 0.0}})).unwrap();
+        assert_eq!(render(&engine), engaged);
+    }
+
+    #[test]
+    fn clip_input_cuts_and_eq_bypass_are_stored_independently() {
+        use soundcraft_mix::{ClipInputCut, clip_effects_status};
+
+        let (mut engine, _, ids) = engine_with(&[(0, 100, 0), (100, 100, 0)]);
+        let clip = ids[0];
+        engine
+            .execute(
+                "clip.effects_set",
+                &json!({
+                    "clip": clip,
+                    "params": {
+                        "eq.mid_gain": 12.0,
+                        "eq_bypass": 1.0,
+                        "filter.low_cut_on": 1.0,
+                        "filter.low_cut_hz": 750.0,
+                        "filter.high_cut_on": 1.0,
+                        "filter.high_cut_hz": 30000.0
+                    }
+                }),
+            )
+            .unwrap();
+        let reopened = Session::from_json(&engine.session().to_json().unwrap()).unwrap();
+        let status = clip_effects_status(&reopened, clip);
+        assert!(status.eq && status.eq_bypassed && status.input_cuts);
+        assert_eq!(ClipInputCut::Low.settings(&reopened, clip), (true, 750.0));
+        assert_eq!(ClipInputCut::High.settings(&reopened, clip), (true, 20_000.0));
+        assert!(!clip_effects_status(&reopened, ids[1]).input_cuts);
+        engine.execute("clip.effects_set", &json!({"clip": clip, "params": {"eq_bypass": 0.0, "filter.low_cut_on": 0.0}})).unwrap();
+        assert_eq!(ClipInputCut::Low.settings(engine.session(), clip), (false, 750.0));
+        assert_eq!(ClipInputCut::High.settings(engine.session(), clip), (true, 20_000.0));
+        assert_eq!(engine.session().edit.values.get(&format!("clip_fx.{}.eq.mid_gain", clip.0)), Some(&12.0));
+        assert!(!clip_effects_status(engine.session(), clip).eq_bypassed);
+    }
+
+    #[test]
+    fn clip_input_polarity_toggles_undoes_and_preserves_the_original_source() {
+        use soundcraft_mix::clip_effects_status;
+
+        let (mut engine, _, ids) = engine_with(&[(0, 100, 0), (100, 100, 0)]);
+        let [target, other] = ids[..] else { panic!("fixture must contain two clips") };
+        assert!(engine.execute("clip.effects_polarity", &json!({"clip": target, "value": "true"})).is_err());
+        assert!(!clip_effects_status(engine.session(), target).input_inverted);
+        assert_eq!(engine.execute("clip.effects_polarity", &json!({"clip": target})).unwrap()["inverted"], true);
+        assert_eq!(engine.execute("clip.effects_polarity", &json!({"clip": target})).unwrap()["inverted"], false);
+        engine.execute("edit.undo", &json!({})).unwrap();
+        let reopened = Session::from_json(&engine.session().to_json().unwrap()).unwrap();
+        assert!(clip_effects_status(&reopened, target).input_inverted);
+        assert!(!clip_effects_status(&reopened, other).input_inverted);
+        assert_eq!(reopened.find_clip(target).unwrap().1.source(), Some(SourceId(9)));
+        assert_eq!(reopened.find_clip(other).unwrap().1.source(), Some(SourceId(9)));
     }
 
     #[test]

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use soundcraft_engine::cmd::MAX_POSITION;
 use soundcraft_engine::edit::first_movable;
 use soundcraft_model::SessionPosition;
+use soundcraft_model::source_timestamp::{clip_user_timestamp, source_user_timestamp};
 use soundcraft_model::{ClipId, Session, SourceId, TrackId};
 use soundcraft_time::{Samples, TimeFormat, format_length};
 
@@ -26,6 +27,7 @@ pub struct Spot {
     pub len: Samples,
     sync: Samples,
     stamp: Option<Samples>,
+    user_stamp: Option<Samples>,
     format: TimeFormat,
     text: [String; 3],
     fresh: bool,
@@ -34,29 +36,31 @@ pub struct Spot {
 const FIELDS: [&str; 3] = ["Start", "Sync Point", "End"];
 
 impl Spot {
-    fn new(s: &Session, target: Target, start: Samples, len: Samples, sync: Samples, stamp: Option<Samples>) -> Spot {
-        Spot { target, start, len, sync, stamp, format: s.edit.main_counter, text: Default::default(), fresh: true }
+    fn new(s: &Session, target: Target, start: Samples, len: Samples, sync: Samples, stamp: Option<Samples>, user_stamp: Option<Samples>) -> Spot {
+        let user_stamp = user_stamp.and_then(|at| at.checked_sub(s.timecode_start)).filter(|at| (-MAX_POSITION..=MAX_POSITION).contains(at));
+        Spot { target, start, len, sync, stamp, user_stamp, format: s.edit.main_counter, text: Default::default(), fresh: true }
     }
 
     /// Clicked or dragged clips, moved `delta` so far.
     pub fn clips(s: &Session, clips: Vec<ClipId>, track: Option<TrackId>, delta: Samples) -> Option<Spot> {
         let c = first_movable(s, &clips)?;
         let stamp = c.source().and_then(|id| s.source(id)).map(|src| recorded_at(s, src.time_reference).saturating_add(c.source_offset()));
-        Some(Spot::new(s, Target::Clips { clips, track }, c.start.saturating_add(delta), c.length, c.sync_point, stamp))
+        let user_stamp = clip_user_timestamp(s, c);
+        Some(Spot::new(s, Target::Clips { clips, track }, c.start.saturating_add(delta), c.length, c.sync_point, stamp, user_stamp))
     }
 
     /// A clip's start or end edge, dragged to `to`.
     pub fn trim(s: &Session, clip: ClipId, start: bool, to: Samples) -> Option<Spot> {
         let (_, c) = s.find_clip(clip)?;
         let (a, b) = if start { (to.min(c.end().saturating_sub(1)), c.end()) } else { (c.start, to.max(c.start.saturating_add(1))) };
-        Some(Spot::new(s, Target::Trim { clip, start }, a, b.saturating_sub(a), 0, None))
+        Some(Spot::new(s, Target::Trim { clip, start }, a, b.saturating_sub(a), 0, None, None))
     }
 
     /// An audio file from the Clip List, dropped at `at`.
     pub fn source(s: &Session, source: SourceId, track: TrackId, at: Samples) -> Option<Spot> {
         let src = s.source(source)?;
         let len = i64::try_from(src.frames).unwrap_or(0);
-        Some(Spot::new(s, Target::Source { source, track }, at, len, 0, Some(recorded_at(s, src.time_reference))))
+        Some(Spot::new(s, Target::Source { source, track }, at, len, 0, Some(recorded_at(s, src.time_reference)), source_user_timestamp(s, source)))
     }
 
     fn value(&self, field: usize) -> Samples {
@@ -141,11 +145,22 @@ fn spot_field_row(ui: &mut Ui, s: &Session, d: &mut Spot, i: usize, label: &str)
     ui.end_row();
 }
 
-fn original_time_stamp_row(ui: &mut Ui, s: &Session, d: &mut Spot, at: Samples) {
-    ui.label(crate::localization::text("Original Time Stamp"));
+#[derive(Clone, Copy)]
+enum StampKind {
+    Original,
+    User,
+}
+
+fn time_stamp_row(ui: &mut Ui, s: &Session, d: &mut Spot, at: Samples, kind: StampKind) {
+    use crate::localization::text;
+    let (label, button, tooltip) = match kind {
+        StampKind::Original => (text("Original Time Stamp"), text("Use"), text("Spot to where it was recorded")),
+        StampKind::User => (text("User Time Stamp"), text("Use User Time Stamp"), text("Spot to the saved user time stamp")),
+    };
+    ui.label(label);
     ui.horizontal(|ui| {
         ui.label(RichText::new(s.format_timeline_position(at, TimeFormat::Timecode)).font(mono(13.0)));
-        if ui.button(crate::localization::text("Use")).on_hover_text(crate::localization::text("Spot to where it was recorded")).clicked() {
+        if ui.button(button).on_hover_text(tooltip).clicked() {
             d.start = at;
         }
     });
@@ -173,7 +188,10 @@ pub fn fields(ui: &mut Ui, s: &Session, d: &mut Spot) {
         ui.label(RichText::new(format_length(d.start, d.len, d.format, s.sample_rate, &s.tempo, s.frame_rate)).font(mono(13.0)));
         ui.end_row();
         if let Some(at) = d.stamp {
-            original_time_stamp_row(ui, s, d, at);
+            time_stamp_row(ui, s, d, at, StampKind::Original);
+        }
+        if let Some(at) = d.user_stamp {
+            time_stamp_row(ui, s, d, at, StampKind::User);
         }
     });
 }
@@ -182,4 +200,51 @@ fn select_all(ui: &Ui, id: Id, text: &str) {
     let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
     state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::default(), egui::text::CCursor::new(text.chars().count()))));
     state.store(ui.ctx(), id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackKind};
+
+    #[test]
+    fn spot_uses_a_reopened_user_time_stamp_without_changing_the_original_stamp() {
+        let mut session = Session { timecode_start: 48_000, ..Session::default() };
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Voice"));
+        let buffer = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 4096]] };
+        let source = soundcraft_engine::io::add_source(&mut session, "Voice", buffer, None, FileFormat::Wav);
+        let original = 72_000;
+        session.sources[0].time_reference = original;
+        let clip = session.new_clip_id();
+        let offset = 12;
+        let length = 1_200;
+        session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(clip, "Line", source, offset, 20_000, length));
+        let mut engine = soundcraft_engine::Engine::new(session);
+        let user = 134_000;
+        engine.execute("clip.set_user_timestamp", &json!({"source": source, "timestamp": user})).unwrap();
+        engine.execute("edit.move_clips", &json!({"clips": [clip], "by": 4_000})).unwrap();
+        let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Spot-Time-Stamp").unwrap();
+        let path = root.join("Voice.scraft");
+        engine.execute("session.save_as", &json!({"path": path})).unwrap();
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("session.open", &json!({"path": path})).unwrap();
+        let session = engine.session_arc();
+        let state = Spot::clips(&session, vec![clip], None, 0).unwrap();
+        assert_eq!(state.start, 24_000);
+        assert_eq!(state.stamp, Some(original as Samples - session.timecode_start + offset));
+        let mut ui =
+            Harness::builder().with_context_setup(crate::framework::install_headless).build_ui_state(|ui, state| fields(ui, &session, state), state);
+        ui.get_by_label("Use User Time Stamp").click();
+        ui.run_steps(3);
+        let (command, params) = ui.state().command(&session).unwrap();
+        engine.execute(&command, &params).unwrap();
+        let (_, moved) = engine.session().find_clip(clip).unwrap();
+        assert_eq!(moved.start, user - session.timecode_start + offset);
+        assert_eq!(moved.length, length);
+        assert_eq!(moved.source_offset(), offset);
+        assert_eq!(engine.session().sources[0].time_reference, original);
+        assert_eq!(source_user_timestamp(engine.session(), source), Some(user));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

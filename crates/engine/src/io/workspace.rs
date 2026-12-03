@@ -2,7 +2,7 @@
 
 use super::{
     ChannelFormat, EngineError, Path, PathBuf, Result, TRACK_PRESET_FORMAT, WorkspaceEntry, open_checked_file, open_workspace_preview,
-    workspace_children,
+    probe_audio_file_properties, workspace_children,
 };
 use craft_audio::{AudioBuffer, DecodeOptions, Decoder};
 use serde::{Deserialize, Serialize};
@@ -12,10 +12,26 @@ const MAX_MATCHES: usize = 1_000;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_DEPTH: usize = 32;
 const MAX_PRESET_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_METADATA_PROBES: usize = 2_000;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceAudioFilter {
+    pub channels: Option<u16>,
+    pub sample_rate: Option<u32>,
+}
+
+impl WorkspaceAudioFilter {
+    pub fn active(self) -> bool {
+        self.channels.is_some() || self.sample_rate.is_some()
+    }
+}
 
 #[derive(Debug, Serialize)]
 pub struct WorkspaceMatches {
     pub paths: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub metadata_unavailable: Vec<PathBuf>,
     pub skipped: usize,
     pub limited: bool,
 }
@@ -28,7 +44,43 @@ pub fn search_workspace(root: &Path, query: &str, canceled: impl Fn() -> bool) -
     }
     let root = std::path::absolute(root).map_err(|error| EngineError::Io(error.to_string()))?;
     let query = query.trim().to_lowercase();
-    walk(&root, canceled, workspace_children, |path| media_matches(path, &query))
+    walk(&root, canceled, workspace_children, |path| media_matches(path, &query).map(EntryMatch::from))
+}
+
+/// Search audio headers without decoding audio blocks. Results with unknown properties are
+/// reported separately from confirmed matches, and one scan opens at most 2,000 audio files.
+pub fn search_workspace_audio(
+    root: &Path,
+    query: &str,
+    filter: WorkspaceAudioFilter,
+    canceled: impl Fn() -> bool,
+) -> Result<Option<WorkspaceMatches>> {
+    if !filter.active() {
+        return search_workspace(root, query, canceled);
+    }
+    if filter.channels == Some(0) || filter.sample_rate == Some(0) {
+        return Err(EngineError::BadParams("workspace.search".into(), "audio properties must be positive integers".into()));
+    }
+    let root = std::path::absolute(root).map_err(|error| EngineError::Io(error.to_string()))?;
+    let query = query.trim().to_lowercase();
+    let mut probes = 0;
+    walk(&root, canceled, workspace_children, |path| {
+        if !craft_audio::DECODE_EXTENSIONS.contains(&extension(path).as_str())
+            || !path.file_name().unwrap_or_default().to_string_lossy().to_lowercase().contains(&query)
+        {
+            return Ok(EntryMatch::Excluded);
+        }
+        crate::file_access::check_read(path).map_err(EngineError::Io)?;
+        if probes == MAX_METADATA_PROBES {
+            return Ok(EntryMatch::Limit);
+        }
+        probes += 1;
+        let Ok(properties) = probe_audio_file_properties(path) else { return Ok(EntryMatch::MetadataUnavailable) };
+        Ok(EntryMatch::from(
+            filter.channels.is_none_or(|channels| channels == properties.channels)
+                && filter.sample_rate.is_none_or(|rate| rate == properties.sample_rate),
+        ))
+    })
 }
 
 /// Find saved track presets bearing the exact tag, ignoring case and surrounding whitespace.
@@ -38,19 +90,32 @@ pub fn search_track_presets(root: &Path, tag: &str, canceled: impl Fn() -> bool)
         return Err(EngineError::BadParams("workspace.search".into(), "enter a preset tag to search for".into()));
     }
     let root = std::path::absolute(root).map_err(|error| EngineError::Io(error.to_string()))?;
-    walk(&root, canceled, workspace_children, |path| preset_matches(path, &tag))
+    walk(&root, canceled, workspace_children, |path| preset_matches(path, &tag).map(EntryMatch::from))
+}
+
+enum EntryMatch {
+    Excluded,
+    Confirmed,
+    MetadataUnavailable,
+    Limit,
+}
+
+impl From<bool> for EntryMatch {
+    fn from(matched: bool) -> Self {
+        if matched { Self::Confirmed } else { Self::Excluded }
+    }
 }
 
 fn walk<I>(
     root: &Path,
     canceled: impl Fn() -> bool,
     mut children: impl FnMut(&Path) -> Result<I>,
-    mut matches: impl FnMut(&Path) -> Result<bool>,
+    mut matches: impl FnMut(&Path) -> Result<EntryMatch>,
 ) -> Result<Option<WorkspaceMatches>>
 where
     I: Iterator<Item = std::io::Result<WorkspaceEntry>>,
 {
-    let mut report = WorkspaceMatches { paths: Vec::new(), skipped: 0, limited: false };
+    let mut report = WorkspaceMatches { paths: Vec::new(), metadata_unavailable: Vec::new(), skipped: 0, limited: false };
     if canceled() {
         return Ok(None);
     }
@@ -88,24 +153,28 @@ where
             }
         } else if entry.file {
             match matches(&entry.path) {
-                Ok(false) => continue,
-                Err(_) => {
-                    report.skipped += 1;
-                    continue;
+                Ok(EntryMatch::Excluded) => {}
+                Err(_) => report.skipped += 1,
+                Ok(EntryMatch::MetadataUnavailable) => {
+                    if report.metadata_unavailable.len() < MAX_MATCHES {
+                        report.metadata_unavailable.push(entry.path);
+                    } else {
+                        report.limited = true;
+                    }
                 }
-                Ok(true) => {}
+                Ok(EntryMatch::Confirmed) if report.paths.len() < MAX_MATCHES => report.paths.push(entry.path),
+                Ok(EntryMatch::Confirmed | EntryMatch::Limit) => {
+                    report.limited = true;
+                    break;
+                }
             }
-            if report.paths.len() == MAX_MATCHES {
-                report.limited = true;
-                break;
-            }
-            report.paths.push(entry.path);
         }
     }
     if canceled() {
         return Ok(None);
     }
     report.paths.sort_by_cached_key(|path| path.to_string_lossy().to_lowercase());
+    report.metadata_unavailable.sort_by_cached_key(|path| path.to_string_lossy().to_lowercase());
     Ok(Some(report))
 }
 
@@ -141,8 +210,12 @@ fn preset_matches(path: &Path, tag: &str) -> Result<bool> {
 }
 
 fn is_workspace_media(path: &Path) -> bool {
-    let extension = path.extension().and_then(std::ffi::OsStr::to_str).unwrap_or_default().to_ascii_lowercase();
+    let extension = extension(path);
     craft_audio::DECODE_EXTENSIONS.contains(&extension.as_str()) || ["mid", "midi", soundcraft_model::SESSION_EXTENSION].contains(&extension.as_str())
+}
+
+fn extension(path: &Path) -> String {
+    path.extension().and_then(std::ffi::OsStr::to_str).unwrap_or_default().to_ascii_lowercase()
 }
 
 /// Decode only a bounded prefix for Workspace audition. No session sources or tracks are created.
@@ -222,7 +295,7 @@ mod tests {
             |path| {
                 if path.ends_with("Unavailable") { Err(EngineError::Io("permission denied".into())) } else { workspace_children(path) }
             },
-            |path| media_matches(path, "harp"),
+            |path| media_matches(path, "harp").map(super::EntryMatch::from),
         )
         .unwrap()
         .unwrap();
@@ -240,7 +313,7 @@ mod tests {
         let children = |_: &Path| {
             Ok((0..MAX_MATCHES + 2).map(move |i| Ok(WorkspaceEntry { path: root.join(format!("Tone {i}.wav")), directory: false, file: true })))
         };
-        let matches = |path: &Path| media_matches(path, "tone");
+        let matches = |path: &Path| media_matches(path, "tone").map(super::EntryMatch::from);
         let report = walk(root, || false, children, matches).unwrap().unwrap();
         assert_eq!(report.paths.len(), MAX_MATCHES);
         assert!(report.limited);
@@ -251,6 +324,29 @@ mod tests {
             count > 3
         };
         assert!(walk(root, canceled, children, matches).unwrap().is_none());
+    }
+
+    #[test]
+    fn workspace_combines_audio_properties_and_reports_unknown_metadata_separately() {
+        let root = crate::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Audio-Properties").unwrap();
+        std::fs::create_dir(root.join("Nested")).unwrap();
+        for (path, sample_rate, channels) in [("Nested/Match.wav", 48_000, 2), ("Wrong Rate.wav", 44_100, 2), ("Wrong Width.wav", 48_000, 1)] {
+            let audio = craft_audio::AudioBuffer { sample_rate, channels: vec![vec![0.25; 96]; channels] };
+            let bytes = craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap();
+            std::fs::write(root.join(path), bytes).unwrap();
+        }
+        std::fs::write(root.join("Broken.wav"), b"not a WAV file").unwrap();
+        std::fs::write(root.join("Legacy.mid"), b"not audio").unwrap();
+
+        let filter = super::WorkspaceAudioFilter { channels: Some(2), sample_rate: Some(48_000) };
+        let report = super::search_workspace_audio(&root, "", filter, || false).unwrap().unwrap();
+        assert_eq!(report.paths, [root.join("Nested/Match.wav")]);
+        assert_eq!(report.metadata_unavailable, [root.join("Broken.wav")]);
+        assert!(super::search_workspace_audio(&root, "match", filter, || false).unwrap().unwrap().metadata_unavailable.is_empty());
+        assert!(super::search_workspace_audio(&root, "", filter, || true).unwrap().is_none());
+        let roots = AutomationRoots::new(&[&root.join("Nested")], &[]).unwrap().unwrap();
+        assert!(confine(Some(&roots), || super::search_workspace_audio(&root, "", filter, || false)).is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

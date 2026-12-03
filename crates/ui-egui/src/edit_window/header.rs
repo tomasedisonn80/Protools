@@ -1,8 +1,8 @@
 use super::layout::STRIP_W;
 use super::tracks::{click_track, folder_depth, height_targets, in_edit_window, track_context_menu, view_label, view_menu};
 use super::{
-    Align2, AutoParam, Color32, Pos2, Rect, Sense, Shape, SoundApp, Stroke, StrokeKind, Tokens, Track, TrackHeight, TrackId, TrackKind, Ui, bold,
-    groove, json, level_pos, meter_pos, pos2, raised_key, regular, rgb, shade, vec2,
+    Align2, AutoParam, Clip, Color32, Pos2, Rect, Sense, Shape, SoundApp, Stroke, StrokeKind, Tokens, Track, TrackHeight, TrackId, TrackKind, Ui,
+    bold, groove, json, level_pos, meter_pos, pos2, raised_key, regular, rgb, shade, vec2,
 };
 use crate::widgets::TooltipResponse;
 
@@ -238,8 +238,26 @@ fn playlist_menu(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect, hea
                 let _ = app.run("track.playlist_select", json!({"track": id.0, "index": i}));
             }
         }
+        audition_alternate_range(app, ui, track);
         assign_alternate_playlist(app, ui, track);
     });
+}
+
+fn audition_alternate_range(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
+    let selection = app.engine.session().edit.selection;
+    if track.kind != TrackKind::Audio
+        || selection.is_empty()
+        || !track.playlists.iter().enumerate().any(|(index, take)| index != track.active_playlist && take.clips_in(selection).any(Clip::is_audio))
+    {
+        return;
+    }
+    ui.separator();
+    for (label, direction) in [("Audition Previous Take in Selection", "previous"), ("Audition Next Take in Selection", "next")] {
+        if ui.button(crate::localization::text(label)).clicked() {
+            let _ = app.run("track.playlist_cycle_range", json!({"track": track.id, "direction": direction}));
+            ui.close();
+        }
+    }
 }
 
 fn assign_alternate_playlist(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
@@ -474,14 +492,20 @@ fn field_row(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect, head_bg
                         t.text,
                     );
                 }
-                egui::Popup::menu(&resp.function_tip(crate::localization::text("Elastic Audio"))).show(|ui| {
-                    for alg in ["none", "polyphonic", "rhythmic", "monophonic", "varispeed", "x-form"] {
-                        let current = track.elastic.as_deref().unwrap_or("none") == alg;
-                        if ui.selectable_label(current, soundcraft_engine::feature_names::display_label(alg)).clicked() {
-                            let _ = app.run("track.elastic", json!({"tracks": [id.0], "algorithm": alg}));
-                        }
-                    }
-                });
+                egui::Popup::menu(&resp.function_tip(crate::localization::text("Elastic Audio"))).show(|ui| elastic_menu(app, ui, track));
+            }
+        }
+    }
+}
+
+fn elastic_menu(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
+    for alg in ["none", "polyphonic", "rhythmic", "monophonic", "varispeed", "x-form"] {
+        let current = track.elastic.as_deref().unwrap_or("none") == alg;
+        if ui.selectable_label(current, soundcraft_engine::feature_names::display_label(alg)).clicked() {
+            if alg == "none" && soundcraft_engine::edit::track_needs_elastic_resolution(app.engine.session(), track) {
+                app.dialogs.open_disable_elastic(track.id);
+            } else {
+                let _ = app.run("track.elastic", json!({"tracks": [track.id], "algorithm": alg}));
             }
         }
     }

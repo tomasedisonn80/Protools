@@ -5,7 +5,8 @@ use crate::localization::text;
 use crate::theme::Tokens;
 use egui::{Pos2, Rect, Sense, Stroke, Ui, pos2};
 use serde_json::json;
-use soundcraft_midi::{CtrlEvent, CtrlKind};
+use soundcraft_engine::cmd::MidiTabLane;
+use soundcraft_midi::CtrlEvent;
 use soundcraft_model::{ClipId, Session};
 use std::collections::BTreeMap;
 
@@ -136,11 +137,9 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, grid: &Roll<'_>, part: &Part
     painter.rect_filled(plot, 0.0, theme.panel_bg2);
     let controller = lane.controller;
     let channel = lane.channel - 1;
-    let events = || {
-        part.sequence.ctrls.iter().enumerate().filter(|(_, cc)| {
-            cc.channel == channel && cc.kind == CtrlKind::Cc(controller) && (0..part.length).contains(&cc.tick) && (0..=127).contains(&cc.value)
-        })
-    };
+    let shown = MidiTabLane { clip: part.clip.id, controller, channel };
+    ui.ctx().data_mut(|data| data.insert_temp(super::controller_tab_lane_id(), shown));
+    let events = || part.sequence.ctrls.iter().enumerate().filter(|(_, cc)| shown.displays(cc, part.length));
     let hit = |pos: Pos2| events().rev().find(|(_, cc)| to_pos(grid, part, plot, cc.tick, cc.value as u8).distance(pos) <= 6.0);
     let mut previous: Option<Pos2> = None;
     for (_, event) in events() {

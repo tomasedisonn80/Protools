@@ -1450,6 +1450,32 @@ fn sidechain_delay_keeps_gain_reduction_on_the_program_event() {
 }
 
 #[test]
+fn automation_safe_write_track_reads_its_volume_until_global_suspension() {
+    use soundcraft_model::{AUTOMATION_SUSPENDED, automation_write_safe_flag};
+
+    let (mut session, protected) = session_with_dc(0.5, 4096);
+    let writer = add_dc_track(&mut session, 0.5, 4096);
+    session.edit.click = false;
+    for (id, pan) in [(protected, -1.0), (writer, 1.0)] {
+        let track = session.track_mut(id).unwrap();
+        track.mixer.pan = vec![pan];
+        track.mixer.automation_mode = AutomationMode::Write;
+        track.lane_mut(&AutoParam::Volume).set_point(0, -18.0);
+        track.lane_mut(&AutoParam::Volume).set_point(4095, -6.0);
+    }
+    let render = |s: &Session| render_range(s, Range::new(0, 4096), 257);
+    let unprotected = render(&session);
+    session.edit.set_flag(&automation_write_safe_flag(protected), true);
+    let protected_mix = render(&session);
+    assert_eq!(protected_mix[1], unprotected[1]);
+    assert!((protected_mix[0][0] - unprotected[0][0] * db_to_gain(-18.0)).abs() < 1e-6);
+    assert!((protected_mix[0][4095] - unprotected[0][4095] * db_to_gain(-6.0)).abs() < 1e-6);
+    assert_eq!(session.track(protected).unwrap().mixer.automation_mode, AutomationMode::Write);
+    session.edit.set_flag(AUTOMATION_SUSPENDED, true);
+    assert_eq!(render(&session), unprotected);
+}
+
+#[test]
 fn delay_compensation_aligns_latent_tracks() {
     let mut s = Session::default();
     let mut imp = vec![0.0f32; 48_000];
@@ -2638,6 +2664,139 @@ fn render_clips_full_span(s: &Session, track: TrackId, range: Range) -> Vec<Vec<
 }
 
 #[test]
+fn clip_input_cuts_shape_the_signal_when_eq_is_bypassed_and_leave_neighbor_audio_alone() {
+    use crate::{CLIP_EQ_BYPASS, ClipInputCut, clip_effects_status};
+
+    let mut session = Session::default();
+    session.edit.click = false;
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    let target = session.new_clip_id();
+    let neighbor = session.new_clip_id();
+    let source = SourceId(900);
+    let frequencies = [125.0f64, 1500.0, 12_000.0];
+    let signal: Vec<f32> = (0..24_000)
+        .map(|frame| frequencies.iter().map(|&hz| (std::f64::consts::TAU * frame as f64 * hz / 48_000.0).sin() * 0.12).sum::<f64>() as f32)
+        .collect();
+    session.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![signal] })));
+    let lane = session.track_mut(track).unwrap();
+    lane.mixer.pan = vec![-1.0];
+    lane.playlist_mut()
+        .unwrap()
+        .clips
+        .extend([Clip::audio(target, "Input cuts", source, 0, 0, 24_000), Clip::audio(neighbor, "Adjacent clip", source, 0, 32_000, 24_000)]);
+    let range = Range::new(0, 56_000);
+    let rendered = |session: &Session| render_range(session, range, 251);
+    let set = |session: &mut Session, param: &str, value| session.edit.values.insert(format!("clip_fx.{}.{param}", target.0), value);
+    let magnitude = |out: &[f32], hz: f64| {
+        let (mut x, mut y) = (0.0_f64, 0.0_f64);
+        // An integer-period window for all three tones, well after the filters settle.
+        for (offset, &sample) in out[9600..19_200].iter().enumerate() {
+            let (sine, cosine) = (std::f64::consts::TAU * offset as f64 * hz / 48_000.0).sin_cos();
+            x += f64::from(sample) * cosine;
+            y += f64::from(sample) * sine;
+        }
+        x.hypot(y)
+    };
+    let dry = rendered(&session);
+    let relative = |out: &[f32], index: usize| magnitude(out, frequencies[index]) / magnitude(&dry[0], frequencies[index]);
+    for (key, value) in [("eq.mid_freq", 1500.0), ("eq.mid_gain", 12.0), (CLIP_EQ_BYPASS, 1.0)] {
+        set(&mut session, key, value);
+    }
+    let low = ClipInputCut::Low;
+    let high = ClipInputCut::High;
+    set(&mut session, low.frequency_key(), 400.0);
+    set(&mut session, high.frequency_key(), 6000.0);
+    set(&mut session, low.enabled_key(), 1.0);
+    let low_cut = rendered(&session);
+    assert!(relative(&low_cut[0], 0) < 0.12);
+    assert!(relative(&low_cut[0], 2) > 0.99);
+
+    set(&mut session, low.enabled_key(), 0.0);
+    set(&mut session, high.enabled_key(), 1.0);
+    let high_cut = rendered(&session);
+    assert!(relative(&high_cut[0], 0) > 0.99);
+    assert!(relative(&high_cut[0], 2) < 0.22);
+
+    set(&mut session, low.enabled_key(), 1.0);
+    let both = rendered(&session);
+    let offline = render_clips(&session, track, range);
+    for output in [&both[0], &offline[0]] {
+        assert!(relative(output, 0) < 0.12);
+        assert!(relative(output, 1) > 0.97 && relative(output, 1) < 1.01);
+        assert!(relative(output, 2) < 0.22);
+        assert_eq!(&output[32_000..], &dry[0][32_000..]);
+    }
+    assert!(clip_effects_status(&session, target).eq_bypassed);
+    assert!(clip_effects_status(&session, target).input_cuts);
+    assert!(!clip_effects_status(&session, neighbor).input_cuts);
+    set(&mut session, CLIP_EQ_BYPASS, 0.0);
+    let eq_restored = rendered(&session);
+    assert!(relative(&eq_restored[0], 1) > 3.0);
+    assert_eq!(&eq_restored[0][32_000..], &dry[0][32_000..]);
+}
+
+#[test]
+fn clip_input_polarity_nulls_a_matching_clip_and_preserves_its_shared_source() {
+    use crate::{CLIP_FX_INPUT_INVERT, CLIP_FX_INPUT_TRIM, clip_effects_status};
+
+    let mut session = Session::default();
+    session.edit.click = false;
+    let source = SourceId(900);
+    let frames = 8192usize;
+    let samples: Vec<_> = (0..frames)
+        .map(|frame| {
+            let phase = std::f32::consts::TAU * frame as f32 / 128.0;
+            0.42 * phase.sin() + 0.12 * (7.0 * phase).cos()
+        })
+        .collect();
+    session.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![samples] })));
+    let mut add_clip = |name| {
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
+        let clip = session.new_clip_id();
+        let lane = session.track_mut(track).unwrap();
+        lane.mixer.pan = vec![-1.0];
+        lane.playlist_mut().unwrap().clips.push(Clip::audio(clip, name, source, 0, 0, frames as i64));
+        for (param, value) in
+            [(CLIP_FX_INPUT_TRIM, -3.0), ("eq.low_shelf_gain", -7.0), ("comp.threshold", -15.0), ("comp.ratio", 5.0), ("gain", -2.0)]
+        {
+            session.edit.values.insert(format!("clip_fx.{}.{param}", clip.0), value);
+        }
+        (track, clip)
+    };
+    let (target_track, target) = add_clip("Flip");
+    let (other_track, other) = add_clip("Reference");
+    let range = Range::new(0, frames as i64);
+    let render = |s: &Session| render_range(s, range, 251);
+    let reference = render(&session);
+    assert!(reference[0].iter().any(|x| x.abs() > 0.2), "the matched signals should be audible without inversion");
+
+    let key = format!("clip_fx.{}.{CLIP_FX_INPUT_INVERT}", target.0);
+    session.edit.values.insert(key.clone(), 1.0);
+    let cancelled = render(&session);
+    assert!(cancelled[0].iter().all(|x| x.abs() < 1e-8));
+    let target_bake = render_clips(&session, target_track, range);
+    let other_bake = render_clips(&session, other_track, range);
+    assert!(target_bake[0].iter().zip(&other_bake[0]).all(|(a, b)| (a + b).abs() < 1e-8));
+    assert!(!clip_effects_status(&session, other).input_inverted);
+    let mut reopened = Session::from_json(&session.to_json().unwrap()).unwrap();
+    reopened.pool = session.pool.clone();
+    assert!(clip_effects_status(&reopened, target).input_inverted);
+    for clip in [target, other] {
+        assert_eq!(reopened.find_clip(clip).unwrap().1.source(), Some(source));
+    }
+    assert_eq!(render(&reopened), cancelled);
+
+    let bypass = format!("clip_fx.bypass.{}", target.0);
+    reopened.edit.set_flag(&bypass, true);
+    assert!(clip_effects_status(&reopened, target).input_inverted);
+    assert!(render(&reopened)[0].iter().any(|x| x.abs() > 0.2));
+    reopened.edit.set_flag(&bypass, false);
+    assert_eq!(render(&reopened), cancelled);
+    reopened.edit.values.remove(&key);
+    assert_eq!(render(&reopened), reference);
+}
+
+#[test]
 fn clip_effects_input_trim_changes_detector_activity_but_output_gain_does_not() {
     let (mut session, track) = session_with_dc(0.5, 4096);
     session.edit.click = false;
@@ -3330,4 +3489,36 @@ fn a_clip_volume_moved_earlier_by_the_track_delay_counts_as_set_when_a_device_go
     eng.midi_lost = midi_port_bit(0);
     render_block(&mut eng, &s, 1024);
     assert_eq!(std::mem::take(&mut *heard.lock().unwrap()), vec![(0, [0xB0, 121, 0]), (0, [0xB0, 7, 80])], "the clip's volume, not the default");
+}
+
+#[test]
+fn changing_clip_transpose_while_a_note_sounds_releases_its_old_pitch() {
+    const BLOCK: usize = 500;
+    let original = synth_session(-6.0);
+    let id = original.tracks[0].clips()[0].id;
+    let mut edited = original.clone();
+    edited.edit.values.insert(format!("{MIDI_CLIP_RTP_PREFIX}{}.transpose", id.0), 12.0);
+
+    // The expected playback before and after the change, authored as two notes around its sample boundary.
+    let mut reference = original.clone();
+    let boundary = reference.tempo.samples_to_ticks(BLOCK as i64, reference.sample_rate);
+    let ClipContent::Midi { sequence } = &mut reference.find_clip_mut(id).unwrap().content else { panic!("MIDI clip required") };
+    let source = sequence.notes[0];
+    sequence.notes[0].length = boundary;
+    sequence.notes.push(soundcraft_midi::Note { start: boundary, pitch: source.pitch + 12, length: source.length - boundary, ..source });
+
+    let mut played = MixEngine::new(48_000.0, BLOCK);
+    let mut expected = MixEngine::new(48_000.0, BLOCK);
+    let mut played_audio = vec![vec![0.0; BLOCK]; 2];
+    let mut expected_audio = played_audio.clone();
+    played.render(&original, 0, BLOCK, &mut played_audio);
+    expected.render(&reference, 0, BLOCK, &mut expected_audio);
+    assert_eq!(played_audio, expected_audio);
+    assert!(played_audio.iter().flatten().any(|sample| sample.abs() > 0.001));
+    played.refresh_midi_clip_rtp(&original, &edited, BLOCK as i64);
+    for start in (BLOCK as i64..26_000).step_by(BLOCK) {
+        played.render(&edited, start, BLOCK, &mut played_audio);
+        expected.render(&reference, start, BLOCK, &mut expected_audio);
+        assert_eq!(played_audio, expected_audio, "different sounding notes at sample {start}");
+    }
 }

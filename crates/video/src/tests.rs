@@ -36,6 +36,7 @@ fn h264_info_and_exact_frames() {
     assert!(info.decodable && !info.has_audio && !info.quicktime);
     assert_eq!(info.frame_count, 30);
     assert!((info.frame_rate - 24.0).abs() < 1e-9);
+    assert_eq!(m.nominal_frame_rate(), Some((2_400, 100)));
     assert!((info.duration - 1.25).abs() < 1e-9);
     // Sequential playback: every frame exact, decoding forward (one decode per frame).
     for i in 0..30 {

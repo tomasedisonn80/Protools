@@ -1569,3 +1569,136 @@ fn controller_pencil_preference_changes_density_of_the_same_half_second_gesture(
     }
     assert_eq!(densities, [51, 11]);
 }
+
+#[test]
+fn tab_to_transients_visits_visible_sustain_and_notes_in_both_directions() {
+    use soundcraft_midi::{CtrlEvent, CtrlKind};
+    use soundcraft_model::{ClipContent, ClipId};
+
+    let (mut h, clip) = roll_harness(&[60, 64]);
+    let id = ClipId(clip.as_u64().unwrap());
+    let (track, source) = h.state().engine.session().find_clip(id).unwrap();
+    let ClipContent::Midi { sequence } = &source.content else { panic!("MIDI clip required") };
+    // Original fixture: two notes, sustain on two channels and modulation between note stops.
+    let mut original = sequence.clone();
+    original.notes[0].start = 240;
+    original.notes[1].start = 720;
+    let cc = |tick, channel, number, value| CtrlEvent { tick, channel, kind: CtrlKind::Cc(number), value };
+    original.ctrls = vec![cc(300, 0, 1, 64), cc(480, 0, 64, 127), cc(600, 1, 64, 127), cc(660, 0, 64, 0)];
+    h.state_mut().engine.session_mut().find_clip_mut(id).unwrap().content = ClipContent::Midi { sequence: original.clone() };
+    h.state_mut().run("options.tab_to_transient", json!({"value": true})).unwrap();
+    h.state_mut().run("edit.select", json!({"tracks": [track.0], "start": 0})).unwrap();
+    h.run_steps(3);
+
+    let toggle_lane = |h: &mut Harness<'_, SoundApp>| {
+        h.get_by_label("Piano roll view").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::CheckBox, "Show MIDI controller lane").click();
+        h.run_steps(2);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+    };
+    toggle_lane(&mut h);
+    h.get_by_role_and_label(Role::SpinButton, "Controller number").set_value_accesskit(64.0);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Canvas, "Session").focus();
+    h.run_steps(2);
+    let history = h.state().engine.undo_history().len();
+    let move_to = |h: &mut Harness<'_, SoundApp>, tick, back| {
+        h.key_press_modifiers(if back { egui::Modifiers::ALT } else { egui::Modifiers::NONE }, egui::Key::Tab);
+        h.run_steps(2);
+        let session = h.state().engine.session();
+        let position = session.tempo.tick_to_samples(tick, session.sample_rate);
+        assert_eq!(session.edit.selection.start, position, "expected tick {tick}");
+        assert_eq!(session.edit.playhead, position);
+    };
+    for tick in [240, 360, 480, 660, 720, 840] {
+        move_to(&mut h, tick, false);
+    }
+    for tick in [720, 660, 480, 360, 240] {
+        move_to(&mut h, tick, true);
+    }
+    toggle_lane(&mut h);
+    h.get_by_role_and_label(Role::Canvas, "Session").focus();
+    h.run_steps(2);
+    for tick in [360, 720] {
+        move_to(&mut h, tick, false);
+    }
+    let (_, clip) = h.state().engine.session().find_clip(id).unwrap();
+    assert_eq!(clip.content, ClipContent::Midi { sequence: original });
+    assert_eq!(h.state().engine.undo_history().len(), history);
+}
+
+#[test]
+fn piano_roll_key_names_are_independent_per_track_and_survive_session_reopen() {
+    use soundcraft_engine::Engine;
+
+    let (mut h, first) = roll_harness(&[60]);
+    h.state_mut().run("track.new", json!({"name": "Layer", "kind": "instrument"})).unwrap();
+    let layer = h.state_mut().run("midi.new_clip", json!({"track": "Layer", "start": 0, "end": 48_000})).unwrap()["clip"].clone();
+    h.state_mut()
+        .run("midi.note_add", json!({"clip": layer, "pitch": 60, "start_ticks": 240, "length_ticks": 360, "velocity": 75, "channel": 4}))
+        .unwrap();
+    let read = |h: &mut Harness<'_, SoundApp>| -> [serde_json::Value; 2] {
+        [&first, &layer].map(|clip| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap())
+    };
+    let original_notes = read(&mut h);
+    let selected = |h: &mut Harness<'_, SoundApp>, clip: &serde_json::Value| {
+        h.state_mut().run("edit.select", json!({"clips": [clip]})).unwrap();
+        h.run_steps(4);
+    };
+    let name = |h: &mut Harness<'_, SoundApp>, value: &str| {
+        h.get_by_role_and_label(Role::TextInput, "Piano key name").click();
+        h.step();
+        h.event(Event::Text(value.to_owned()));
+        h.run_steps(2);
+        h.get_by_label("Apply Key Name").click();
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::Button, value);
+    };
+    let open_from_key = |h: &mut Harness<'_, SoundApp>, label: &str| {
+        let at = h.get_by_role_and_label(Role::Button, label).rect().center();
+        h.event(Event::PointerMoved(at));
+        h.step();
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+            h.step();
+        }
+        h.run_steps(4);
+    };
+    selected(&mut h, &first);
+    open_from_key(&mut h, "C3");
+    name(&mut h, "Kick A");
+    selected(&mut h, &layer);
+    h.get_by_role_and_label(Role::Button, "C3").click();
+    h.run_steps(2);
+    h.get_by_label("Piano roll view").click();
+    h.run_steps(3);
+    h.get_by_label("Name Piano Key…").click();
+    h.run_steps(4);
+    name(&mut h, "Tom B");
+    assert_eq!(read(&mut h), original_notes);
+
+    let folder = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-MIDI-key-names").unwrap();
+    let path = folder.join("Named keys.scraft");
+    h.state_mut().run("session.save_as", json!({"path": path})).unwrap();
+    let mut engine = Engine::default();
+    engine.execute("session.open", &json!({"path": path})).unwrap();
+    let mut reopened = SoundApp::new(engine, None, Services::default());
+    reopened.ui.show_midi_editor = true;
+    *h.state_mut() = reopened;
+    for (clip, label) in [(&first, "Kick A"), (&layer, "Tom B")] {
+        selected(&mut h, clip);
+        h.get_by_role_and_label(Role::Button, label);
+    }
+    assert_eq!(read(&mut h), original_notes);
+
+    open_from_key(&mut h, "Tom B");
+    h.get_by_label("Restore Standard Name").click();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "C3");
+    selected(&mut h, &first);
+    h.get_by_role_and_label(Role::Button, "Kick A");
+    assert_eq!(read(&mut h), original_notes);
+    std::fs::remove_dir_all(folder).unwrap();
+}

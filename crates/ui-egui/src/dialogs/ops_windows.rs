@@ -62,6 +62,8 @@ pub struct OpsState {
     pub step_tuplet_notes: u8,
     pub step_tuplet_in_time_of: u8,
     pub step_gate_percent: u8,
+    #[serde(skip)]
+    rtp_clip_scope: bool,
     pub rtp_velocity: i64,
     pub rtp_transpose: i64,
     pub rtp_duration: f64,
@@ -126,6 +128,7 @@ impl Default for OpsState {
             step_tuplet_notes: 1,
             step_tuplet_in_time_of: 1,
             step_gate_percent: 100,
+            rtp_clip_scope: false,
             rtp_velocity: 0,
             rtp_transpose: 0,
             rtp_duration: 100.0,
@@ -581,9 +584,12 @@ fn groove_quantize(app: &mut SoundApp, ui: &mut egui::Ui) {
     }
 }
 
+const CLIP_RTP_GESTURE: &str = "clip.midi_rtp";
+
 fn rtp(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_rtp;
     if !open {
+        end_clip_rtp_gesture(app, ctx);
         return;
     }
     let targets = app.engine.target_tracks();
@@ -593,6 +599,14 @@ fn rtp(app: &mut SoundApp, ctx: &egui::Context) {
         .open(&mut open)
         .default_size(vec2(340.0, 200.0))
         .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut app.ops.rtp_clip_scope, false, crate::localization::text("MIDI tracks"));
+                ui.radio_value(&mut app.ops.rtp_clip_scope, true, crate::localization::text("Selected MIDI clips"));
+            });
+            if app.ops.rtp_clip_scope {
+                clip_rtp_form(app, ui);
+                return;
+            }
             ui.label(crate::localization::text("Non-destructive, applied at playback to the selected MIDI tracks."));
             let mut changed = RtpChanged::default();
             changed.velocity =
@@ -647,6 +661,49 @@ fn rtp(app: &mut SoundApp, ctx: &egui::Context) {
             });
         });
     app.ui.show_rtp = open;
+    end_clip_rtp_gesture(app, ctx);
+}
+
+fn end_clip_rtp_gesture(app: &mut SoundApp, ctx: &egui::Context) {
+    if app.engine.merge_key() == Some(CLIP_RTP_GESTURE) && !ctx.input(|input| input.pointer.primary_down()) {
+        app.engine.end_merge();
+    }
+}
+
+fn clip_rtp_form(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let session = app.engine.session();
+    let clips: Vec<_> = session
+        .edit
+        .selected_clips
+        .iter()
+        .copied()
+        .filter(|&id| session.find_clip(id).is_some_and(|(_, clip)| matches!(clip.content, soundcraft_model::ClipContent::Midi { .. })))
+        .collect();
+    let Some(&first) = clips.first() else {
+        ui.label(crate::localization::text("Select a MIDI clip."));
+        return;
+    };
+    ui.label(crate::localization::text("Clip adjustments apply after the track’s playback settings."));
+    let soundcraft_mix::MidiClipRtp { mut velocity, mut transpose, mut duration_percent } = soundcraft_mix::midi_clip_rtp(session, first);
+    let mut params = serde_json::Map::new();
+    if ui.add(egui::Slider::new(&mut velocity, -127..=127).text(crate::localization::text("Clip Velocity +"))).changed() {
+        params.insert("velocity".to_owned(), json!(velocity));
+    }
+    if ui.add(egui::Slider::new(&mut transpose, -127..=127).text(crate::localization::text("Clip Transpose"))).changed() {
+        params.insert("transpose".to_owned(), json!(transpose));
+    }
+    if ui.add(egui::Slider::new(&mut duration_percent, 1.0..=1000.0).text(crate::localization::text("Clip Duration %"))).changed() {
+        params.insert("duration".to_owned(), json!(duration_percent));
+    }
+    if !params.is_empty() {
+        params.insert("clips".to_owned(), json!(clips));
+        if let Err(error) = app.engine.execute_merged("event.midi_clip_rtp", &Value::Object(params), CLIP_RTP_GESTURE) {
+            app.ui.status = error.to_string();
+        }
+    }
+    if ui.button(crate::localization::text("Clear Clip Adjustments")).clicked() {
+        let _ = app.run("event.midi_clip_rtp", json!({"clips": clips, "clear": true}));
+    }
 }
 
 /// Which of the form's controls the user changed this frame.

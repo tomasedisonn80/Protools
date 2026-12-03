@@ -715,6 +715,11 @@
 	Route as an immersive object or to the bed	作为沉浸声对象或送入底层声床
 	Sample Rate	采样率
 	Sample rate	采样率
+	Stereo only	仅立体声
+	Sample rate (Hz)	采样率 (Hz)
+	Any	不限
+	Enter the sample rate as a positive whole number in Hz.	请输入大于零的整数采样率，单位为 Hz。
+	{} · Metadata unavailable	{} · 元数据不可用
 	Save	保存
 	Scan CLAP	扫描 CLAP
 	Scan VST3	扫描 VST3
@@ -1867,3 +1872,92 @@ automation	trim	微调
 	Source tempo could not be determined.	无法估算源速度。
 	Analyzing source audio…	正在分析源音频…
 	Save Translation Report…	保存转换报告…
+	Render fades to linked audio	将淡化渲染为链接音频
+	Adds one file per selected audio track to the Clip List.	为每条选中的音频轨道向片段列表添加一个文件。
+	Adds the processed audio to the Clip List for later use.	将处理后的音频添加到片段列表以供后续使用。
+	Continuous selection	连续选区
+	Renders the entire edit range on each selected audio track.	渲染每条选中的音频轨道上的完整编辑范围。
+	Use in playlist	在播放列表中使用
+	Scene {scene} • Take {take}	场次 {scene} • 镜次 {take}
+	Source offset: {offset} samples	源偏移：{offset} 个采样
+	{index} — {name}	{index} — {name}
+	Auditioning take {}	正在试听录次 {}
+	Replace with Field Recorder Channel…	用现场录音机通道替换…
+	Name Piano Key…	为钢琴键命名…
+	Bypass EQ	旁路均衡器
+	Invert Input Polarity	反转输入极性
+	Low Cut	低切
+	High Cut	高切
+	Low Cut Frequency (Hz)	低切频率（Hz）
+	High Cut Frequency (Hz)	高切频率（Hz）
+	Match Field Recorder Channel	匹配现场录音机通道
+	Choose a channel	选择通道
+	Name Piano Key	为钢琴键命名
+	Declare Source Meter	声明源拍号
+	Source meter beats	源拍号分子
+	Source meter beat denominator	源拍号分母
+	Save Source Meter	保存源拍号
+	Source tempo analysis is unavailable.	源速度分析不可用。
+	Not enough regular transients to estimate a source tempo.	没有足够的规律瞬态来估算源速度。
+	Complete source bars: {count} ({numerator}/{denominator})	完整源小节：{count}（{numerator}/{denominator}）
+	Use Estimated Tempo	使用估算速度
+	Analyzing source tempo…	正在分析源速度…
+	Declared source tempo (BPM)	声明的源速度（BPM）
+	Leave blank to clear the declared tempo.	留空可清除声明的速度。
+	Save Source Tempo	保存源速度
+	Match Clip to Session Tempo	使片段匹配会话速度
+	Audition Next Take in Selection	试听选区内的下一录次
+	Audition Previous Take in Selection	试听选区内的上一录次
+	Recording for {clip}	{clip} 的录音
+	Missing guide clip	缺少引导片段
+	Select guide clips to expand onto microphone tracks.	请选择要展开到麦克风轨道的引导片段。
+	Expand Microphone Tracks	展开麦克风轨道
+	No imported recording covers this guide edit.	没有导入的录音覆盖此引导编辑。
+	Choose a recording	选择录音
+	Expand Field Recorder Channels	展开现场录音机通道
+	Disable Elastic Audio	禁用弹性音频
+	Keep the current clip timing or restore the original source timing?	保留当前片段时序，还是恢复原始源时序？
+	Keep Timing	保留时序
+	Restore Original Timing	恢复原始时序
+	Clear Clip Adjustments	清除片段调整
+	Clip Duration %	片段时长百分比
+	Clip Transpose	片段移调
+	Clip Velocity +	片段力度偏移
+	Clip adjustments apply after the track’s playback settings.	应用轨道播放设置后，再应用片段调整。
+	MIDI tracks	MIDI 轨道
+	Selected MIDI clips	选定的 MIDI 片段
+	Audition playlist {}	试听播放列表 {}
+	Stop auditioning playlist {}	停止试听播放列表 {}
+	{:.0} Hz, {:.1} dB	{:.0} Hz，{:.1} dB
+	Configured EQ Response (Bypassed)	设定的均衡器响应（已旁路）
+	EQ Response	均衡器响应
+	Clip EQ frequency response	片段均衡器频率响应
+	Low Shelf EQ Band	低架均衡频段
+	Low Mid EQ Band	中低频均衡频段
+	Mid EQ Band	中频均衡频段
+	High Mid EQ Band	中高频均衡频段
+	High Shelf EQ Band	高架均衡频段
+	Frame rate mismatch · session {rate} fps	帧率不匹配 · 会话 {rate} 帧/秒
+	Favorite Folders	收藏的文件夹
+	Add Current Folder to Favorites	将当前文件夹加入收藏
+	No favorite folders.	没有收藏的文件夹。
+	Remove favorite {}	取消收藏 {}
+	Could not open favorite folder {}	无法打开收藏的文件夹 {}
+	Noise Shaping	噪声整形
+	First Order	一阶
+	Second Order	二阶
+	Automation Safe	自动化写入保护
+	auto {} · Safe	自动化 {} · 已保护
+	Safe	已保护
+	Use User Time Stamp	使用用户时间戳
+	Spot to the saved user time stamp	定位到保存的用户时间戳
+	Early Reflections	早期反射
+	Late Tail	后期混响尾音
+	Write Capture to Next Breakpoints	将捕获的自动化写入至下一断点
+	Skipped {} captured controls with no later breakpoint.	已跳过 {} 个没有后续断点的已捕获控件。
+	Copy Audio Source into Project	将音频源复制到项目
+	Audio collected. Save the session to keep the new link.	音频已收集。请保存会话以保留新链接。
+	Filter Type	滤波器类型
+	Low Pass	低通
+	High Pass	高通
+	Band Pass	带通

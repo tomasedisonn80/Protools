@@ -138,3 +138,11 @@ The two digits `ss` count hundredths from the start of the decoded frame and `N`
 `file.preview_aaf` and `file.import_aaf` return a `translation_report` object. Pass it as `report` to `file.export_aaf_report` with a new `path` to save it as JSON. The command preserves existing files.
 
 Each entry in `skipped_edits` includes the donor track name and zero-based index, the media path and the reason. `start_sample` is inclusive and `end_sample` is exclusive at the reported `sample_rate`. An analysis report measures intervals from the composition start. An import report lists skipped edits only on selected tracks and measures intervals from the destination session start after the requested time mapping and offset.
+
+## Field recorder channel matching
+
+`clip.field_recorder_matches` takes a guide clip ID in `clip`, or uses the single selected clip. It lists imported recordings with the same iXML scene and take whose original BWF reference covers the entire guide edit. Each result provides the synchronized source offset and available one-based channel indexes. Channel names come from the interleave order in iXML.
+
+Pass an offered recording ID as `source` and its channel index as `channel` to `clip.replace_field_recorder_channel`. The replacement leaves the guide's timeline boundaries and clip settings in place and uses the original recording clocks to align the audio. Multi-channel recordings contribute a managed mono source containing the whole selected channel, with handles available for later edits.
+
+To expand guide clips to new microphone tracks, call `clip.expand_field_recorder` with `clips` or select the guide edits first. A unique recording match is selected automatically. Pass `recordings: [{clip, source}]` to choose between eligible recordings for a guide clip. Named microphones stay on the same track across takes when the interleave order changes. Each microphone gets its own track per guide track, and an unavailable microphone leaves a gap at that edit. The original guide tracks stay intact and the expansion has one undo step.

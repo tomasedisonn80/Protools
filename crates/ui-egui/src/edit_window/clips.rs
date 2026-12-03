@@ -477,15 +477,17 @@ fn draw_clip_overlays(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
 fn draw_effects_status(painter: &egui::Painter, s: &Session, id: ClipId, visible: Rect) {
     let status = soundcraft_mix::clip_effects_status(s, id);
     let sections = [
-        (status.input_trim, "Input Trim", "Input Trim Bypassed"),
-        (status.eq, "EQ", "EQ Bypassed"),
-        (status.dynamics, "Dynamics", "Dynamics Bypassed"),
-        (status.gain, "Gain", "Gain Bypassed"),
+        (status.input_inverted, "Polarity Inverted", "Polarity Bypassed", false),
+        (status.input_trim, "Input Trim", "Input Trim Bypassed", false),
+        (status.input_cuts, "Input Filters", "Input Filters Bypassed", false),
+        (status.eq, "EQ", "EQ Bypassed", status.eq_bypassed),
+        (status.dynamics, "Dynamics", "Dynamics Bypassed", false),
+        (status.gain, "Gain", "Gain Bypassed", false),
     ];
     let text = sections
         .into_iter()
-        .filter(|(configured, _, _)| *configured)
-        .map(|(_, active, bypassed)| crate::localization::text(if status.bypassed { bypassed } else { active }))
+        .filter(|(configured, ..)| *configured)
+        .map(|(_, active, bypassed, bypass)| crate::localization::text(if status.bypassed || bypass { bypassed } else { active }))
         .collect::<Vec<_>>()
         .join(" · ");
     if !text.is_empty() {

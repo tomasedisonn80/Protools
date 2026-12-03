@@ -611,44 +611,55 @@ fn io_section(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) ->
             },
         );
         route_popup(app, &resp, id, false);
-        // Automation mode.
         let am_r = Rect::from_min_size(pos2(x0 + 2.0, sec.min.y + 15.0 + 2.0 * 18.0), vec2(inner_w - 4.0, 16.0));
-        ui.painter().text(pos2(am_r.center().x, am_r.min.y - 1.0), Align2::CENTER_BOTTOM, "", regular(9.0), t.text_dim);
-        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(am_r));
-        let mode = track.mixer.automation_mode;
-        let col = if mode == soundcraft_model::AutomationMode::Read {
-            t.auto_read
-        } else if mode == soundcraft_model::AutomationMode::Off {
-            t.text_dim
-        } else {
-            t.auto_write
-        };
-        let full_label = crate::localized_format!("auto {}", crate::localization::text(mode.label()));
-        let label = if mode == soundcraft_model::AutomationMode::TouchLatch {
-            if narrow { "t/l" } else { crate::localization::text(mode.label()) }
-        } else if narrow {
-            crate::localization::text(mode.label())
-        } else {
-            &full_label
-        };
-        let resp = selector_box_named(
-            &mut c,
-            am_r.width(),
-            am_r.height(),
-            label,
-            col,
-            SelectorLabels { name: &crate::localized_format!("Automation mode for {}", track.name), value: &full_label, tooltip: &full_label },
-        );
-        egui::Popup::menu(&resp).show(|ui| {
-            for m in soundcraft_model::AutomationMode::ALL {
-                if ui.selectable_label(m == mode, crate::localization::text(m.label())).clicked() {
-                    let _ = app.run("mix.automation_mode", json!({"track": id.0, "mode": m.label()}));
-                }
-            }
-        });
+        automation_selector(app, ui, cx, am_r);
         y = sec.max.y + 4.0;
     }
     y
+}
+
+fn automation_selector(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, rect: Rect) {
+    use soundcraft_model::{AutomationMode, automation_write_safe};
+
+    let StripCtx { track, id, narrow, .. } = *cx;
+    let mode = track.mixer.automation_mode;
+    let mut safe = automation_write_safe(&app.engine.session().edit, id);
+    let tokens = Tokens::current();
+    let color = if mode == AutomationMode::Off {
+        tokens.text_dim
+    } else if mode == AutomationMode::Read || safe {
+        tokens.auto_read
+    } else {
+        tokens.auto_write
+    };
+    let mode_label = crate::localization::text(mode.label());
+    let full_label = if safe { crate::localized_format!("auto {} · Safe", mode_label) } else { crate::localized_format!("auto {}", mode_label) };
+    let label = match (safe, narrow, mode) {
+        (true, _, _) => crate::localization::text("Safe"),
+        (false, true, AutomationMode::TouchLatch) => "t/l",
+        (false, true, _) | (false, false, AutomationMode::TouchLatch) => mode_label,
+        _ => &full_label,
+    };
+    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let response = selector_box_named(
+        &mut row,
+        rect.width(),
+        rect.height(),
+        label,
+        color,
+        SelectorLabels { name: &crate::localized_format!("Automation mode for {}", track.name), value: &full_label, tooltip: &full_label },
+    );
+    egui::Popup::menu(&response).show(|ui| {
+        for choice in AutomationMode::ALL {
+            if ui.selectable_label(choice == mode, crate::localization::text(choice.label())).clicked() {
+                let _ = app.run("mix.automation_mode", json!({"track": id, "mode": choice.label()}));
+            }
+        }
+        ui.separator();
+        if ui.checkbox(&mut safe, crate::localization::text("Automation Safe")).changed() {
+            let _ = app.run("automation.track_safe", json!({"track": id, "value": safe}));
+        }
+    });
 }
 
 /// The group selector.

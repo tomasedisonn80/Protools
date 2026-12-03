@@ -4,6 +4,7 @@ use crate::SoundApp;
 use crate::theme::{Tokens, bold, regular};
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
+use soundcraft_engine::cmd::{MAX_MIDI_KEY_NAME, midi_key_names};
 use soundcraft_midi::ops::DurationCurve;
 use soundcraft_mix::MidiPlaybackTransform;
 use soundcraft_model::{Clip, ClipContent, ClipId, MidiInput, Session, Tool, TrackId};
@@ -40,6 +41,21 @@ struct DurationRampSettings {
 }
 
 #[derive(Debug, Clone)]
+struct KeyNameDraft {
+    track: TrackId,
+    pitch: u8,
+    name: String,
+    error: Option<String>,
+}
+
+impl KeyNameDraft {
+    fn new(session: &Session, track: TrackId, pitch: u8) -> Self {
+        let name = midi_key_names(session, track).get(&pitch).copied().unwrap_or_default().to_owned();
+        Self { track, pitch, name, error: None }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct MidiEditorState {
     pub selected: Vec<NoteRef>,
     pub drag: Option<NoteDrag>,
@@ -50,6 +66,7 @@ pub struct MidiEditorState {
     velocity_drag: Option<NoteRef>,
     pencil_drag: Option<PencilDrag>,
     pitch_anchor: Option<u8>,
+    key_name_draft: Option<KeyNameDraft>,
     traversal: Option<NoteTraversal>,
     note_start_input: String,
     note_start_error: Option<String>,
@@ -87,6 +104,7 @@ impl Default for MidiEditorState {
             velocity_drag: None,
             pencil_drag: None,
             pitch_anchor: None,
+            key_name_draft: None,
             traversal: None,
             note_start_input: String::new(),
             note_start_error: None,
@@ -133,6 +151,7 @@ impl MidiEditorState {
         self.pencil_drag = None;
         self.cc_lane.cancel();
         self.pitch_anchor = None;
+        self.key_name_draft = None;
         self.traversal = None;
         self.band = None;
         self.visible_clips = visible;
@@ -447,7 +466,58 @@ fn used_pitches(parts: &[Part<'_>], recorded: &HashMap<TrackId, [bool; 128]>, pr
     (0..=127u8).rev().filter(|pitch| used[usize::from(*pitch)]).collect()
 }
 
+fn key_name_editor(app: &mut SoundApp, ctx: &egui::Context) {
+    use crate::localization::text;
+
+    let Some(mut draft) = app.midi.key_name_draft.take() else { return };
+    let session = app.engine.session_arc();
+    let Some(track) = session.track(draft.track) else { return };
+    let mut open = true;
+    let mut apply = None;
+    egui::Window::new(text("Name Piano Key")).id(egui::Id::unique("name-piano-key")).open(&mut open).resizable(false).show(ctx, |ui| {
+        ui.label(&track.name);
+        ui.horizontal(|ui| {
+            let pitch = ui.label(text("MIDI pitch"));
+            if ui.add(egui::DragValue::new(&mut draft.pitch).range(0..=127)).labelled_by(pitch.id).changed() {
+                draft = KeyNameDraft::new(&session, draft.track, draft.pitch);
+            }
+            ui.label(soundcraft_midi::spelled_note_name(draft.pitch, app.midi.flats));
+        });
+        let name = ui.label(text("Piano key name"));
+        ui.add(egui::TextEdit::singleline(&mut draft.name).char_limit(MAX_MIDI_KEY_NAME)).labelled_by(name.id);
+        if let Some(error) = &draft.error {
+            ui.colored_label(Tokens::current().rec, error);
+        }
+        ui.horizontal(|ui| {
+            if ui.button(text("Apply Key Name")).clicked() {
+                apply = Some(draft.name.trim().to_owned());
+            }
+            if ui.button(text("Restore Standard Name")).clicked() {
+                apply = Some(String::new());
+            }
+        });
+    });
+    if let Some(name) = apply {
+        match app.run("track.midi_key_name", json!({"track": draft.track.0, "pitch": draft.pitch, "name": name})) {
+            Ok(_) => return,
+            Err(error) => draft.error = Some(error),
+        }
+    }
+    if open {
+        app.midi.key_name_draft = Some(draft);
+    }
+}
+
+fn controller_tab_lane_id() -> egui::Id {
+    egui::Id::unique("visible MIDI controller lane")
+}
+
+pub(crate) fn visible_controller_tab_lane(ctx: &egui::Context) -> Option<soundcraft_engine::cmd::MidiTabLane> {
+    ctx.data(|data| data.get_temp(controller_tab_lane_id()))
+}
+
 pub fn show(app: &mut SoundApp, ui: &mut Ui) {
+    ui.ctx().data_mut(|data| data.remove::<soundcraft_engine::cmd::MidiTabLane>(controller_tab_lane_id()));
     // Painter-only contents do not advance the layout. Claim the resized space.
     ui.take_available_space();
     let t = Tokens::current();
@@ -538,7 +608,11 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     };
     let painter = ui.painter().with_clip_rect(roll.union(keys));
     draw_piano_rulers(ui, &g, &s, toolbar_bottom, app.midi.rulers);
-    let pitch_focused = draw_roll_background(ui, &painter, &g, &mut app.midi);
+    let key_names = midi_key_names(&s, pencil_target.track);
+    let (pitch_focused, rename) = draw_roll_background(ui, &painter, &g, &mut app.midi, &key_names);
+    if let Some(pitch) = rename {
+        app.midi.key_name_draft = Some(KeyNameDraft::new(&s, pencil_target.track, pitch));
+    }
     draw_notes(app, &painter, &g);
     draw_playback_preview(&painter.with_clip_rect(roll), &g, &preview);
     note_pointer(app, ui, &g, pencil_target, s.edit.tool == Tool::Pencil);
@@ -548,6 +622,7 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     } else {
         velocity_lane(app, ui, &g, full.min.x + 6.0);
     }
+    key_name_editor(app, ui.ctx());
 }
 
 fn header_detail(ui: &mut Ui, header: Rect, title: Option<String>, live: Option<String>) {
@@ -877,6 +952,12 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
             ui.separator();
             ui.checkbox(&mut app.midi.audition_edits, crate::localization::text("Audition note edits"))
                 .on_hover_text(crate::localization::text("Preview edits through the track instrument while stopped."));
+            if ui.button(crate::localization::text("Name Piano Key…")).clicked()
+                && let Some(part) = parts.iter().find(|part| Some(part.clip.id) == app.midi.pencil_target).or_else(|| parts.first())
+            {
+                app.midi.key_name_draft = Some(KeyNameDraft::new(app.engine.session(), part.track, app.midi.pitch_anchor.unwrap_or(60)));
+                ui.close();
+            }
             if ui.checkbox(&mut app.midi.cc_lane.open, crate::localization::text("Show MIDI controller lane")).changed() {
                 app.midi.cc_lane.cancel();
             }
@@ -1031,9 +1112,16 @@ fn ruler_mark(ui: &mut Ui, row: Rect, x: f32, accent: Color32, label: String) {
 }
 
 /// Background rows, piano keys and the grid.
-fn draw_roll_background(ui: &Ui, painter: &egui::Painter, g: &Roll<'_>, state: &mut MidiEditorState) -> bool {
+fn draw_roll_background(
+    ui: &Ui,
+    painter: &egui::Painter,
+    g: &Roll<'_>,
+    state: &mut MidiEditorState,
+    key_names: &BTreeMap<u8, &str>,
+) -> (bool, Option<u8>) {
     let Roll { roll, keys, px_per_tick, len_ticks, grid_ticks, row_height, pitches, .. } = *g;
     let mut pitch_focused = false;
+    let mut rename = None;
     let mut selected_pitches = [false; 128];
     for (_, note) in state.selected.iter().filter_map(|key| g.note(*key)) {
         if let Some(selected) = selected_pitches.get_mut(usize::from(note.pitch)) {
@@ -1053,8 +1141,12 @@ fn draw_roll_background(ui: &Ui, painter: &egui::Painter, g: &Roll<'_>, state: &
             1.0,
             if black { Color32::from_rgb(20, 20, 20) } else { Color32::from_rgb(225, 225, 225) },
         );
-        let name = soundcraft_midi::spelled_note_name(pitch, state.flats);
+        let custom = key_names.get(&pitch).copied();
+        let name = custom.map(str::to_owned).unwrap_or_else(|| soundcraft_midi::spelled_note_name(pitch, state.flats));
         let response = ui.interact(key.intersect(keys), ui.scope_id().with(("pitch", pitch)), Sense::click());
+        if response.secondary_clicked() {
+            rename = Some(pitch);
+        }
         if response.clicked() {
             let anchor = if ui.input(|input| input.modifiers.shift) { state.pitch_anchor.unwrap_or(pitch) } else { pitch };
             let range = anchor.min(pitch)..=anchor.max(pitch);
@@ -1077,14 +1169,17 @@ fn draw_roll_background(ui: &Ui, painter: &egui::Painter, g: &Roll<'_>, state: &
             );
         }
         if row_height >= 8.0 {
-            painter.text(
-                pos2(key.max.x - 3.0, key.center().y),
-                Align2::RIGHT_CENTER,
-                name,
-                regular(row_height.mul_add(0.5, 3.5).min(12.0)),
-                if black { Color32::from_gray(220) } else { Color32::from_gray(40) },
-            );
-        } else {
+            let font = regular(row_height.mul_add(0.5, 3.5).min(12.0));
+            let color = if black { Color32::from_gray(220) } else { Color32::from_gray(40) };
+            if let Some(custom) = custom {
+                let galley = egui::WidgetText::from(custom).into_galley(ui, Some(egui::TextWrapMode::Truncate), key.width() - 6.0, font);
+                let pos = pos2(key.right() - 3.0 - galley.size().x, key.center().y - galley.size().y * 0.5);
+                painter.with_clip_rect(key.intersect(keys)).galley(pos, galley, color);
+            } else {
+                painter.text(pos2(key.max.x - 3.0, key.center().y), Align2::RIGHT_CENTER, &name, font, color);
+            }
+        }
+        if row_height < 8.0 || custom.is_some() {
             response.on_hover_text_at_pointer(name);
         }
         if pitch % 12 == 0 {
@@ -1106,7 +1201,7 @@ fn draw_roll_background(ui: &Ui, painter: &egui::Painter, g: &Roll<'_>, state: &
         let Some(next) = tick.checked_add(step) else { break };
         tick = next;
     }
-    pitch_focused
+    (pitch_focused, rename)
 }
 
 /// Closest lines the grid draws, in points.

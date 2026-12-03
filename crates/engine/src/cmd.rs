@@ -24,6 +24,7 @@ mod edit;
 mod edit_more;
 mod event;
 mod event_more;
+mod field_recorder;
 mod file;
 mod groove;
 mod health;
@@ -54,13 +55,15 @@ mod zoom_toggle;
 
 pub use clip::elastic_ratio;
 pub use clip_pitch::selected_pitch_shift;
-pub use clip_tempo::{ClipTempoEstimate, ClipTempoInput};
+pub use clip_tempo::{
+    ClipSourceBar, ClipSourceMeter, ClipTempoEstimate, ClipTempoInput, declared_clip_meter, declared_clip_tempo, valid_declared_tempo,
+};
 pub(crate) use event::project_musical_markers;
 pub use event::{marker_has_zoom_layout, marker_is_musical, marker_recall_tracks_enabled};
 pub use event_more::{held_chord_name, input_quantize_options};
 pub use groove::{GrooveInfo, GrooveSettings, MAX_GROOVE_COMMENT, groove_infos, groove_names};
 pub use marker_batch::{MarkerRename, plan_marker_numbering, ruler_markers_in_range};
-pub use midi::{trim_note_end_delta, trim_note_start_delta};
+pub use midi::{MAX_MIDI_KEY_NAME, midi_key_names, trim_note_end_delta, trim_note_start_delta};
 pub use view_more::{marker_ruler_name, track_marker_visibility};
 
 #[cfg(test)]
@@ -91,7 +94,7 @@ pub use file::bounce_job;
 
 pub(crate) use edit::remember_selection;
 pub use strip_silence::strip_silence_scan;
-pub use tab::tab_stop_ahead;
+pub use tab::{MidiTabLane, tab_stop_ahead};
 pub use track_more::PresetRecall;
 pub use track_more::playlist_assignment_compatible;
 
@@ -182,6 +185,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(track_more::specs());
         v.extend(clip_more::specs());
         v.extend(clip_list::specs());
+        v.extend(field_recorder::specs());
         v.extend(auto_rename::specs());
         v.extend(event_more::specs());
         v.extend(setup_more::specs());

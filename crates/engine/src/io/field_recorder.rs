@@ -5,6 +5,12 @@ use serde::{Deserialize, Serialize};
 use soundcraft_model::{Session, SourceId};
 use std::collections::BTreeMap;
 
+mod conform;
+mod matching;
+pub(crate) use conform::expand_field_recorder;
+pub(crate) use matching::replace_field_recorder_channel;
+pub use matching::{FieldRecorderChannel, FieldRecorderMatches, FieldRecorderRecording, field_recorder_matches};
+
 const MAX_IXML_BYTES: usize = 256 * 1024;
 const MAX_SAVED_BYTES: usize = 64 * 1024;
 
@@ -14,6 +20,12 @@ pub struct FieldRecorderMetadata {
     pub take: Option<String>,
     /// Channel names indexed by their one-based position in the audio file.
     pub channels: BTreeMap<u16, String>,
+    /// Distinguishes midnight samples from a source without a stored BWF reference.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_sync_reference: bool,
+    /// A managed extraction of one recorder channel, rather than another original take.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extracted_channel: bool,
 }
 
 fn prefix(source: SourceId) -> String {
@@ -75,7 +87,13 @@ pub(super) fn parse_wave(bytes: &[u8], channels: u16) -> Option<FieldRecorderMet
             }
         }
     }
-    (scene.is_some() || take.is_some() || !names.is_empty()).then_some(FieldRecorderMetadata { scene, take, channels: names })
+    (scene.is_some() || take.is_some() || !names.is_empty()).then_some(FieldRecorderMetadata {
+        scene,
+        take,
+        channels: names,
+        has_sync_reference: false,
+        extracted_channel: false,
+    })
 }
 
 fn field(element: &El, name: &str) -> Option<String> {
@@ -115,6 +133,8 @@ mod tests {
             scene: Some("37B & 38".into()),
             take: Some("04".into()),
             channels: [(1, "Long Boom".into()), (2, "Close Lav".into())].into(),
+            has_sync_reference: false,
+            extracted_channel: false,
         };
         let path = std::env::temp_dir().join(format!("soundcraft-production-{}-unrelated.wav", std::process::id()));
         std::fs::write(&path, &bytes).unwrap();

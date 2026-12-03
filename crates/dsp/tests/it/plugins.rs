@@ -353,6 +353,36 @@ fn reverb_has_tail_and_decays() {
 }
 
 #[test]
+fn early_reflection_level_changes_only_early_reverb_and_tail_can_be_muted_independently() {
+    const LATE_START: usize = 4_800;
+    let mut impulse = vec![vec![0.0; 48_000]; 2];
+    impulse[0][0] = 1.0;
+    impulse[1][0] = 0.5;
+    for id in ["room_reverb", "plate_reverb"] {
+        let render = |early, late| {
+            let mut reverb = prepared(id);
+            assert!(reverb.set_param("mix", 100.0));
+            assert!(reverb.set_param("early_reflections", early));
+            assert!(reverb.set_param("late_tail", late));
+            reverb.reset();
+            run(reverb.as_mut(), &impulse)
+        };
+        let tail = render(0.0, 100.0);
+        let combined = render(100.0, 100.0);
+        let early = render(100.0, 0.0);
+        for channel in 0..2 {
+            assert!(peak(&early[channel][..LATE_START]) > 0.1, "{id} has no early reflections");
+            assert!(peak(&tail[channel][LATE_START..]) > 1e-4, "{id} needs a measurable tail in the test window");
+            assert_eq!(&combined[channel][LATE_START..], &tail[channel][LATE_START..], "{id} early gain changed the decay");
+            assert_eq!(peak(&early[channel][LATE_START..]), 0.0, "{id} late tail is muted");
+            let difference: Vec<_> = combined[channel][..LATE_START].iter().zip(&tail[channel]).map(|(wet, tail)| wet - tail).collect();
+            assert!(rms(&difference) > 0.002, "{id} early level did not change the early window");
+            assert!(difference.iter().zip(&early[channel]).all(|(difference, early)| (difference - early).abs() < 1e-7));
+        }
+    }
+}
+
+#[test]
 fn delay_repeats_at_time() {
     let mut p = prepared("mod_delay");
     p.set_param("time", 100.0);
@@ -951,5 +981,48 @@ fn freq_shifter_parameter_changes_do_not_click() {
             let step = max_step(&across);
             assert!(step <= limit, "{id} {from} -> {to}, channel {c}: step {step}, limit {limit}");
         }
+    }
+}
+
+#[test]
+fn dither_profiles_keep_the_bit_depth_and_change_the_noise_spectrum() {
+    const FRAMES: usize = 32_768;
+    const LSB: f32 = 1.0 / 32_768.0;
+    let input = vec![sine(997.0, 1.75 * LSB, FRAMES)];
+    let spectra: Vec<_> = [0.0, 1.0, 2.0]
+        .into_iter()
+        .map(|profile| {
+            let mut plugin = prepared("dither");
+            assert!(plugin.set_param("bits", 0.0));
+            assert!(plugin.set_param("noise_shaping", profile));
+            let rendered = run(&mut *plugin, &input);
+            let overload = run(&mut *plugin, &[vec![f32::MAX, LSB, -f32::MAX, -LSB, f32::NAN, 0.0]]);
+            assert!(overload[0].iter().all(|sample| sample.is_finite() && (-1.0..1.0).contains(sample)));
+            assert_eq!(&overload[0][4..], &[0.0, 0.0]);
+            let error: Vec<_> = rendered[0]
+                .iter()
+                .zip(&input[0])
+                .map(|(output, source)| {
+                    assert_eq!(output / LSB, (output / LSB).round());
+                    (output - source) / LSB
+                })
+                .collect();
+            // FFT magnitudes are floored, so measure the quiet error in LSB units.
+            soundcraft_dsp::spectrum::magnitude_db(&error, FRAMES)
+        })
+        .collect();
+    let band_power = |spectrum: &[f32], start: f32, end: f32| {
+        spectrum
+            .iter()
+            .enumerate()
+            .filter(|(bin, _)| (start..end).contains(&soundcraft_dsp::spectrum::bin_hz(*bin, FRAMES, SR)))
+            .map(|(_, db)| 10.0_f64.powf(f64::from(*db) / 10.0))
+            .sum::<f64>()
+    };
+    for (lighter, stronger) in [(0, 1), (1, 2)] {
+        let low = band_power(&spectra[stronger], 300.0, 3000.0) / band_power(&spectra[lighter], 300.0, 3000.0);
+        let high = band_power(&spectra[stronger], 15_000.0, 22_000.0) / band_power(&spectra[lighter], 15_000.0, 22_000.0);
+        assert!(low < 0.25, "profile {stronger} relative lower-band power was {low}");
+        assert!(high > 2.0, "profile {stronger} relative upper-band power was {high}");
     }
 }

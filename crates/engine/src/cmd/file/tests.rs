@@ -118,11 +118,14 @@ fn print_score_controls_staff_and_system_spacing_independently() {
     for (name, pitch) in [("Upper", 67), ("Lower", 55)] {
         let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some(name));
         let id = s.new_clip_id();
-        let notes =
-            [0, 3840, 7680].into_iter().map(|start| Note { start, length: 960, pitch, velocity: 90, release_velocity: 64, channel: 0 }).collect();
+        let notes = [(0, 960), (3840, 480), (7680, 1920)]
+            .into_iter()
+            .map(|(start, length)| Note { start, length, pitch, velocity: 90, release_velocity: 64, channel: 0 })
+            .collect();
         let sequence = Sequence { notes, ..Default::default() };
         s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "Three bars", 0, 288_000, sequence));
     }
+    let authored_tracks = s.tracks.clone();
     let mut e = Engine::new(s);
     let margins = json!({"top": 13.0, "bottom": 29.0, "left": 11.0, "right": 19.0});
     e.execute(
@@ -153,10 +156,19 @@ fn print_score_controls_staff_and_system_spacing_independently() {
     assert_eq!(settings["margins_mm"], margins);
     let system_changed = print(&mut opened, "system");
 
-    for (svg, staff_gap, system_gap) in [(before, 5.0, 10.0), (staff_changed, 12.0, 10.0), (system_changed, 12.0, 18.0)] {
-        assert_printed_score_gaps(&svg, staff_gap, system_gap);
+    for (svg, staff_gap, system_gap) in [(&before, 5.0, 10.0), (&staff_changed, 12.0, 10.0), (&system_changed, 12.0, 18.0)] {
+        assert_printed_score_gaps(svg, staff_gap, system_gap);
     }
+    // Removing the page and staff placement wrappers leaves the exact local pitch and rhythm engraving.
+    let notation = score_spacing_engraving(&before);
+    assert_eq!(score_spacing_engraving(&staff_changed), notation);
+    assert_eq!(score_spacing_engraving(&system_changed), notation);
+    assert_eq!(opened.session().tracks, authored_tracks);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+fn score_spacing_engraving(svg: &str) -> Vec<&str> {
+    svg.lines().filter(|line| !line.starts_with("<svg ") && !line.starts_with("<g transform=\"translate(0 ")).collect()
 }
 
 fn assert_printed_score_gaps(svg: &str, staff_gap: f64, system_gap: f64) {

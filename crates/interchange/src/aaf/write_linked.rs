@@ -11,15 +11,20 @@ use std::io::{Cursor, Write};
 pub fn write_linked_aaf(document: &Document, options: &WriteOptions<'_>, report: &mut Report) -> Result<Vec<u8>> {
     let bytes = craft_aaf::aaf::write(document, options, report).map_err(|error| fail(error.to_string()))?;
     let stereo = document.sources.iter().filter(|source| source.channel.is_none() && source.file_channels == 2 && source.channels == 2).count();
-    if stereo == 0 {
+    let repair_gain = super::write_gain::has_gain(document);
+    if stereo == 0 && !repair_gain {
         return Ok(bytes);
     }
     let mut store = Store::open(Cursor::new(bytes))?;
     let root = store.object("/")?;
     let header = store.strong(&root, PID_HEADER, "Header")?;
     let content = store.strong(&header, PID_HEADER_CONTENT, "ContentStorage")?;
+    let mobs = store.set(&content, PID_CONTENT_MOBS, "mobs")?;
+    if repair_gain {
+        super::write_gain::repair(&mut store, document, &header, &mobs)?;
+    }
     let mut marked = 0;
-    for mob in store.set(&content, PID_CONTENT_MOBS, "mobs")? {
+    for mob in mobs {
         if !mob.is(CLASS_SOURCE_MOB) {
             continue;
         }

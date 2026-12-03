@@ -214,6 +214,8 @@ fn a_small_ctrl_drag_at_the_low_end_of_a_log_slider_with_a_value_box_moves_the_v
     let attack = slider_params("compressor")[2];
     assert_eq!(attack.id, "attack");
     let key = format!("clip_fx.{}.comp.attack", clip.0);
+    h.get_by_role_and_label(Role::Slider, attack.name).scroll_to_me();
+    h.run_steps(6);
     let from = h.get_by_role_and_label(Role::Slider, attack.name).rect().left_center() + vec2(1.0, 0.0);
     hold(&mut h, Modifiers::COMMAND);
     move_to(&mut h, from);
