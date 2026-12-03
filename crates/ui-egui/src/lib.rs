@@ -98,6 +98,8 @@ pub struct UiState {
     pub recent_sessions: Vec<String>,
     /// Project parent folders used by New Session, most recently used first.
     pub session_locations: Vec<String>,
+    /// Desktop template catalog. File contents stay in the user's chosen location.
+    pub session_templates: std::collections::BTreeMap<String, Vec<String>>,
     pub docking: docking::Workspace,
     #[serde(default = "docking::mix_default")]
     pub mix_docking: docking::Workspace,
@@ -203,6 +205,7 @@ impl Default for UiState {
         UiState {
             recent_sessions: Vec::new(),
             session_locations: Vec::new(),
+            session_templates: Default::default(),
             docking: docking::edit_default(),
             mix_docking: docking::mix_default(),
             docking_version: docking::LAYOUT_VERSION,

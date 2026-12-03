@@ -80,6 +80,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.bounce_dialog", "Bounce Mix…", "", None),
     ("ui.set", "Set UI State", "", None),
     ("ui.recent.remove", "Remove Recent Session", "", None),
+    ("ui.save_session_template", "Save Session Template in Category", "", None),
     ("ui.language", "Language", "", None),
     ("ui.theme", "Appearance", "", None),
     ("ui.reduce_visual_effects", "Reduce Visual Effects", "", None),
@@ -628,6 +629,9 @@ fn wants_dialog(id: &str) -> bool {
 
 /// Handle UI-layer commands. Returns None when `id` is not a UI command.
 pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
+    if id == "ui.save_session_template" {
+        return Some(crate::dialogs::session_templates::save_in_category(app, p));
+    }
     if id == "window.import_aaf" {
         return Some(crate::aaf_import::command(app, p));
     }

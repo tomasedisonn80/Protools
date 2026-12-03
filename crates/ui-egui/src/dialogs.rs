@@ -7,7 +7,9 @@ use egui::{Align2, vec2};
 use serde_json::{Value, json};
 use soundcraft_engine::Engine;
 use soundcraft_engine::io::StripNames;
-use soundcraft_model::{BeatRhythm, BeatUnit, BitDepthSetting, ClipId, GroupId, MeterClick, Session, SessionPosition, SourceId, TempoNotation, TrackId};
+use soundcraft_model::{
+    BeatRhythm, BeatUnit, BitDepthSetting, ClipId, GroupId, MeterClick, Session, SessionPosition, SourceId, TempoNotation, TrackId,
+};
 use soundcraft_time::Samples;
 use std::sync::Arc;
 
@@ -16,6 +18,7 @@ mod duplicate_tracks;
 mod fades;
 mod files;
 mod session_credits;
+pub(crate) mod session_templates;
 mod strip_silence;
 
 #[cfg(test)]
@@ -68,35 +71,134 @@ pub enum KeyPitchEdit {
 pub enum Dialog {
     NewTracks(new_tracks::NewTracks),
     DuplicateTracks(duplicate_tracks::DuplicateTracks),
-    NewSession { name: String, sample_rate: u32, bit_depth: BitDepthSetting, demo: bool, location: String, template_path: String },
+    NewSession {
+        name: String,
+        sample_rate: u32,
+        bit_depth: BitDepthSetting,
+        demo: bool,
+        location: String,
+        template_path: String,
+        template_category: Option<String>,
+    },
+    SaveSessionTemplate {
+        path: String,
+        category: String,
+    },
     SessionCredits(CreditsDraft),
-    Bounce { path: String, format: EncodeFormat, bit_depth: String, normalize: bool, dither: bool },
-    RenameTrack { id: TrackId, name: String },
-    RenameClip { id: ClipId, name: String },
-    RenameMarker { id: soundcraft_model::MarkerId, name: String },
-    ClearClips { clips: Vec<ClipId>, sources: Vec<SourceId>, message: String },
-    PathPrompt { cmd: String, title: String, path: String, key: String },
-    Number { cmd: String, title: String, key: String, value: f64, suffix: String },
-    TempoChange { at: Samples, bpm: f64, unit: BeatUnit }, // from double-clicking the tempo ruler
-    TempoStretch { ticks: Vec<i64>, seconds: f64 },
-    MeterChange { at: Samples, numerator: u32, denominator: u32, exact: bool, click_unit: Option<BeatUnit> },
-    RenumberBars { at: Samples, bar: i64 },
-    KeyChange { at: Samples, tonic: String, minor: bool, pitch_edit: KeyPitchEdit },
+    Bounce {
+        path: String,
+        format: EncodeFormat,
+        bit_depth: String,
+        normalize: bool,
+        dither: bool,
+    },
+    RenameTrack {
+        id: TrackId,
+        name: String,
+    },
+    RenameClip {
+        id: ClipId,
+        name: String,
+    },
+    RenameMarker {
+        id: soundcraft_model::MarkerId,
+        name: String,
+    },
+    ClearClips {
+        clips: Vec<ClipId>,
+        sources: Vec<SourceId>,
+        message: String,
+    },
+    PathPrompt {
+        cmd: String,
+        title: String,
+        path: String,
+        key: String,
+    },
+    Number {
+        cmd: String,
+        title: String,
+        key: String,
+        value: f64,
+        suffix: String,
+    },
+    TempoChange {
+        at: Samples,
+        bpm: f64,
+        unit: BeatUnit,
+    }, // from double-clicking the tempo ruler
+    TempoStretch {
+        ticks: Vec<i64>,
+        seconds: f64,
+    },
+    MeterChange {
+        at: Samples,
+        numerator: u32,
+        denominator: u32,
+        exact: bool,
+        click_unit: Option<BeatUnit>,
+    },
+    RenumberBars {
+        at: Samples,
+        bar: i64,
+    },
+    KeyChange {
+        at: Samples,
+        tonic: String,
+        minor: bool,
+        pitch_edit: KeyPitchEdit,
+    },
     Spot(crate::spot::Spot),
-    Fades { shape: String },
-    StripSilence { threshold: f64, min_ms: f64, pre_ms: f64, post_ms: f64 },
+    Fades {
+        shape: String,
+    },
+    StripSilence {
+        threshold: f64,
+        min_ms: f64,
+        pre_ms: f64,
+        post_ms: f64,
+    },
     // Strip Silence › Rename: `strip` holds the Strip Silence values to return to.
-    StripSilenceRename { strip: [f64; 4], names: StripNames },
+    StripSilenceRename {
+        strip: [f64; 4],
+        names: StripNames,
+    },
     // Clip List › Auto Rename: the names that editing gives the clips it separates from `clips`.
-    AutoRename { clips: Vec<ClipId>, names: StripNames },
+    AutoRename {
+        clips: Vec<ClipId>,
+        names: StripNames,
+    },
     // `id: None` creates (Track › Group…); `id: Some` modifies that group (Groups list › Modify Group…).
-    Group { id: Option<GroupId>, name: String, edit: bool, mix: bool, members: Vec<(u64, String, bool)> },
-    Session { frame_rate: String, bit_depth: String },
+    Group {
+        id: Option<GroupId>,
+        name: String,
+        edit: bool,
+        mix: bool,
+        members: Vec<(u64, String, bool)>,
+    },
+    Session {
+        frame_rate: String,
+        bit_depth: String,
+    },
     // Clip › Loop…: `length` is typed in `format`, measured from `start` (the first selected clip's).
     // `filled` is the text the field opened with and the exact length it stands for.
-    Loop { by: LoopBy, count: u32, length: String, format: soundcraft_time::TimeFormat, start: Samples, filled: (String, Samples) },
-    ScoreSetup { title: String, composer: String, bars_per_system: u32, show_track_names: bool },
-    SaveChanges { then: (String, Value) },
+    Loop {
+        by: LoopBy,
+        count: u32,
+        length: String,
+        format: soundcraft_time::TimeFormat,
+        start: Samples,
+        filled: (String, Samples),
+    },
+    ScoreSetup {
+        title: String,
+        composer: String,
+        bars_per_system: u32,
+        show_track_names: bool,
+    },
+    SaveChanges {
+        then: (String, Value),
+    },
 }
 
 /// The Clip Looping dialog's choice of how far a clip is looped.
@@ -134,6 +236,7 @@ impl Dialogs {
             Dialog::NewTracks(_) => "new_tracks",
             Dialog::DuplicateTracks(_) => "duplicate_tracks",
             Dialog::NewSession { .. } => "new_session",
+            Dialog::SaveSessionTemplate { .. } => "save_session_template",
             Dialog::SessionCredits(_) => "session_credits",
             Dialog::Bounce { .. } => "bounce",
             Dialog::RenameTrack { .. } => "rename_track",
@@ -261,6 +364,7 @@ impl Dialogs {
                 demo: false,
                 location: String::new(),
                 template_path: String::new(),
+                template_category: None,
             },
             "file.bounce_mix" => {
                 let dir = e
@@ -280,11 +384,9 @@ impl Dialogs {
             "file.import_audio" => Dialog::PathPrompt { cmd: id.into(), title: "Import Audio".into(), path: home, key: "path".into() },
             "file.import_midi" => Dialog::PathPrompt { cmd: id.into(), title: "Import MIDI".into(), path: home, key: "path".into() },
             "session.open" => Dialog::PathPrompt { cmd: id.into(), title: "Open Session".into(), path: home, key: "path".into() },
-            "session.save_template" => Dialog::PathPrompt {
-                cmd: id.into(),
-                title: "Save Session Template".into(),
+            "session.save_template" => Dialog::SaveSessionTemplate {
                 path: if home.is_empty() { format!("{name} Template.scraft") } else { format!("{home}/{name} Template.scraft") },
-                key: "path".into(),
+                category: String::new(),
             },
             "session.save" if e.path.is_some() => return false,
             "session.save" | "session.save_as" | "session.save_copy" => Dialog::PathPrompt {
@@ -584,6 +686,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::NewTracks(_) => "New Tracks",
         Dialog::DuplicateTracks(_) => "Duplicate Tracks",
         Dialog::NewSession { .. } => "New Session",
+        Dialog::SaveSessionTemplate { .. } => "Save Session Template",
         Dialog::SessionCredits(_) => "Edit Session Metadata",
         Dialog::Bounce { .. } => "Bounce Mix",
         Dialog::RenameTrack { .. } => "Rename Track",
@@ -637,13 +740,13 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some(("track.duplicate".into(), params));
                     }
                 }
-                Dialog::NewSession { name, sample_rate, bit_depth, demo, location, template_path } => {
+                Dialog::NewSession { name, sample_rate, bit_depth, demo, location, template_path, template_category } => {
                     ui.horizontal(|ui| {
                         ui.label(crate::localization::text("Name"));
                         crate::widgets::named_text_field(ui.text_edit_singleline(name), crate::localization::text("Name"));
                     });
                     if !cfg!(target_arch = "wasm32") {
-                        session_template_path(app, ui, template_path);
+                        session_templates::choose(app, ui, template_path, template_category);
                     }
                     let saved_template = !template_path.trim().is_empty();
                     ui.add_enabled_ui(!saved_template && !*demo, |ui| {
@@ -690,6 +793,19 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     if let Some(params) = draft.form(ui) {
                         action = Some(("session.set_metadata".into(), params));
                     }
+                }
+                Dialog::SaveSessionTemplate { path, category } => {
+                    if !cfg!(target_arch = "wasm32") {
+                        session_templates::category_control(app, ui, category);
+                    }
+                    action = path_prompt_form(app, ui, "session.save_template", path, "path", enter).map(|(cmd, mut params)| {
+                        if category.trim().is_empty() {
+                            (cmd, params)
+                        } else {
+                            params["category"] = json!(category.trim());
+                            ("ui.save_session_template".into(), params)
+                        }
+                    });
                 }
                 Dialog::Bounce { path, format, bit_depth, normalize, dither } => {
                     bounce_file_row(app, ui, path, format);
@@ -1079,7 +1195,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Ok(_) => {}
                 Err(e) => {
                     app.ui.status = e;
-                    keep = matches!(d, Dialog::NewSession { .. } | Dialog::SessionCredits(_));
+                    keep = matches!(d, Dialog::NewSession { .. } | Dialog::SessionCredits(_) | Dialog::SaveSessionTemplate { .. });
                 }
             }
         }
@@ -1138,23 +1254,6 @@ fn new_session_location(app: &mut SoundApp, ui: &mut egui::Ui, location: &mut St
             });
     }
     ui.label(crate::localization::text("Leave the location blank to create an unsaved session."));
-}
-
-fn session_template_path(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String) {
-    let label = crate::localization::text("Template file (optional)");
-    ui.label(label);
-    ui.horizontal(|ui| {
-        crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(path).desired_width(280.0)), label);
-        if let Some(pick) = &app.services.pick_open
-            && ui.button(crate::localization::text("Browse templates…")).clicked()
-            && let Some(template) = pick("session.open", &[soundcraft_model::SESSION_EXTENSION])
-        {
-            match unicode(&template) {
-                Ok(template) => *path = template.into(),
-                Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
-            }
-        }
-    });
 }
 
 /// Cancel/OK row; returns true when OK was pressed (or Enter).

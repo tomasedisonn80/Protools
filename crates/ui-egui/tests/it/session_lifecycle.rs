@@ -246,3 +246,40 @@ fn saved_template_creates_independent_projects_with_routing_and_groups() {
     assert_eq!(app.engine.session().tracks.len(), 2);
     assert_eq!(std::fs::read(path).unwrap(), template);
 }
+
+#[test]
+fn saved_templates_remain_browsable_in_their_categories_after_preferences_reload() {
+    let scratch = Scratch::new("template-categories");
+    let mut h = harness(UiState::default());
+    for (category, template, track) in [("Recording", "Solo recording", "Vocal"), ("Mixing", "Stereo mix", "Keys")] {
+        h.state_mut().run("session.new", json!({})).unwrap();
+        h.state_mut().run("track.new", json!({"name": track})).unwrap();
+        menus::invoke_menu(h.state_mut(), "session.save_template", "File > Save As Template...");
+        h.run_steps(4);
+        let path = scratch.0.join(format!("{template}.scraft"));
+        if let Some(soundcraft_ui_egui::dialogs::Dialog::SaveSessionTemplate { path: draft, .. }) = &mut h.state_mut().dialogs.open {
+            *draft = path.to_str().unwrap().into();
+        }
+        h.run_steps(2);
+        type_text(&mut h, "Category (optional)", category);
+        click(&mut h, "OK");
+        assert!(path.is_file());
+    }
+
+    let prefs: UiState = serde_json::from_value(serde_json::to_value(&h.state().ui).unwrap()).unwrap();
+    let mut h = harness(prefs);
+    for (category, template, not_in_category, track) in
+        [("Recording", "Solo recording", "Stereo mix", "Vocal"), ("Mixing", "Stereo mix", "Solo recording", "Keys")]
+    {
+        new_session(&mut h);
+        h.get_by_role_and_label(Role::ComboBox, "Template category").click();
+        h.run_steps(4);
+        click(&mut h, category);
+        h.get_by_role_and_label(Role::ComboBox, "Saved templates").click();
+        h.run_steps(4);
+        assert!(h.query_by_label(not_in_category).is_none());
+        click(&mut h, template);
+        click(&mut h, "Create");
+        assert!(h.state().engine.session().track_by_name(track).is_some());
+    }
+}
