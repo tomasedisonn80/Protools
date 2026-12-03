@@ -1,5 +1,9 @@
 //! AAF boundary: the reusable interchange crate constructs the source document, then this module
 //! verifies and decodes media and maps new tracks into the destination as one undoable edit.
+mod export;
+
+pub(crate) use export::{LinkedAudio, write_export};
+
 use crate::{EngineError, Result};
 use serde_json::{Value, json};
 use soundcraft_interchange::{Plan, build_session};

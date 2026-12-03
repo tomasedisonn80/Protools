@@ -1,6 +1,7 @@
-use super::{CommandSpec, always, bad, str_param};
+use super::{CommandSpec, always, bad, has_selection, range_param, str_param, tracks_required};
 use crate::Engine;
 use crate::cmd;
+use std::path::Path;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -8,6 +9,14 @@ pub fn specs() -> Vec<CommandSpec> {
             let path = str_param(p,"path").ok_or_else(|| bad("file.preview_aaf","path required"))?;
             let media = str_param(p,"media_dir").ok_or_else(|| bad("file.preview_aaf","media_dir required"))?;
             crate::aaf::preview(path,media,str_param(p,"composition"))
+        }),
+        cmd!(noundo "file.export_aaf", "Selected Tracks as AAF...", ["File", "Export"], None,
+            "{path, tracks?, start?, end?} — editable mono or stereo tracks with linked WAV media", has_selection, |e,p| {
+            const ID: &str = "file.export_aaf";
+            let path = str_param(p, "path").ok_or_else(|| bad(ID, "`path` required"))?;
+            let tracks = tracks_required(e, ID, p)?;
+            let range = range_param(e, ID, p)?;
+            crate::aaf::write_export(e.session(), Path::new(path), &tracks, range)
         }),
         cmd!(
             "file.import_aaf",

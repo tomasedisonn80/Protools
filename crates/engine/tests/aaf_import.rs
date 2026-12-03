@@ -332,6 +332,65 @@ fn rust_reader_imports_constant_gain_as_a_single_editable_clip_adjustment() {
 }
 
 #[test]
+fn export_selected_aaf_keeps_sample_positions_offsets_and_linked_channel_order() {
+    use soundcraft_model::{Clip, FileFormat};
+    let fixture = AafFolder::new();
+    let mut session = Session::new("Dub delivery", SampleRate::HZ_48000);
+    session.frame_rate = soundcraft_time::FrameRate::Fps25;
+    session.timecode_start = 3600 * 48_000;
+    for (name, layout, levels, start, offset) in [
+        ("Dialog", ChannelFormat::Mono, vec![0.125], 4099, 311),
+        ("Atmosphere", ChannelFormat::Stereo, vec![0.25, -0.5], 5099, 800),
+        ("Unselected", ChannelFormat::Mono, vec![0.75], 4301, 100),
+    ] {
+        let track = session.add_track(TrackKind::Audio, layout, Some(name));
+        let audio = AudioBuffer { sample_rate: 48_000, channels: levels.into_iter().map(|level| vec![level; 8_000]).collect() };
+        let source = soundcraft_engine::io::add_source(&mut session, name, audio, None, FileFormat::Wav);
+        let clip = Clip::audio(session.new_clip_id(), name, source, offset, start, 3_000);
+        soundcraft_engine::edit::place_clip(&mut session, track, clip);
+    }
+    let mut engine = Engine::new(session);
+    engine.execute("edit.select", &json!({"tracks": ["Dialog", "Atmosphere"], "start": 4301, "end": 7200})).unwrap();
+    let before = engine.session().to_json().unwrap();
+    let path = fixture.dir.join("Selected Dub.aaf");
+    let collision = fixture.dir.join("Selected Dub-source-2.wav");
+    std::fs::write(&collision, b"another export").unwrap();
+    assert!(engine.execute("file.export_aaf", &json!({"path": path})).is_err());
+    assert_eq!(std::fs::read(&collision).unwrap(), b"another export");
+    assert!(!fixture.dir.join("Selected Dub-source-1.wav").exists());
+    assert!(!path.exists());
+    std::fs::remove_file(collision).unwrap();
+    let exported = engine.execute("file.export_aaf", &json!({"path": path})).unwrap();
+    assert_eq!(exported["tracks"], 2);
+    assert_eq!(exported["clips"], 2);
+    let media = exported["media"].as_array().unwrap();
+    assert_eq!(media.len(), 2);
+    assert_eq!(engine.session().to_json().unwrap(), before);
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(engine.execute("file.export_aaf", &json!({"path": path})).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+    let mut round_trip = Engine::default();
+    let plan = round_trip.execute("file.preview_aaf", &json!({"path": path, "media_dir": fixture.dir})).unwrap();
+    round_trip.execute("file.import_aaf", &json!({"plan": plan["plan"], "media_dir": fixture.dir, "selected":[0,1]})).unwrap();
+    let restored = round_trip.session();
+    assert_eq!(restored.timecode_start, engine.session().timecode_start);
+    assert_eq!(restored.tracks.iter().map(|track| track.name.as_str()).collect::<Vec<_>>(), ["Dialog", "Atmosphere"]);
+    for (track, expected) in restored.tracks.iter().zip([(4301, 2798, 513), (5099, 2101, 800)]) {
+        let clip = &track.clips()[0];
+        assert_eq!((clip.start, clip.length, clip.source_offset()), expected);
+    }
+    for (file, levels) in media.iter().zip([vec![0.125], vec![0.25, -0.5]]) {
+        let (_, audio) = craft_audio::decode(&std::fs::read(file.as_str().unwrap()).unwrap(), Some("wav")).unwrap();
+        assert_eq!(audio.frames(), 8_000);
+        assert_eq!(audio.num_channels(), levels.len());
+        for (channel, level) in audio.channels.iter().zip(levels) {
+            assert!((channel[1_000] - level).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
 fn missing_media_is_reported_and_its_edits_skipped_without_failing_the_import() {
     let f = AafFolder::new();
     std::fs::remove_file(f.dir.join("Diálogo á #1.wav")).unwrap();
