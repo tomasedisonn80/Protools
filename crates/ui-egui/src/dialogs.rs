@@ -21,6 +21,7 @@ mod batch_rename;
 mod disk_allocation;
 mod duplicate_tracks;
 mod fades;
+pub use fades::FadePreset;
 mod files;
 mod group_link_presets;
 mod import_presets;
@@ -250,6 +251,7 @@ pub enum Dialog {
     Fades {
         shape: String,
         adjust_existing_shape: bool,
+        preset_name: String,
     },
     CopyToSends(CopyToSends),
     CreateSendReturn {
@@ -835,7 +837,7 @@ impl Dialogs {
                     envelopes: false,
                 })
             }
-            "edit.fades_create" => Dialog::Fades { shape: "equal power".into(), adjust_existing_shape: false },
+            "edit.fades_create" => Dialog::Fades { shape: "equal power".into(), adjust_existing_shape: false, preset_name: String::new() },
             "edit.strip_silence" => {
                 let StripValues([threshold, min_ms, pre_ms, post_ms]) = self.strip_values;
                 Dialog::StripSilence { threshold, min_ms, pre_ms, post_ms }
@@ -1636,7 +1638,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = d.command(app.engine.session());
                     }
                 }
-                Dialog::Fades { shape, adjust_existing_shape } => {
+                Dialog::Fades { shape, adjust_existing_shape, preset_name } => {
+                    let preset_enter = fades::preset_controls(ui, app, shape, adjust_existing_shape, preset_name, enter);
                     ui.checkbox(adjust_existing_shape, crate::localization::text("Adjust Existing Crossfade Shape"));
                     for s in soundcraft_model::FadeShape::ALL {
                         ui.radio_value(shape, s.label().to_lowercase(), crate::localization::text(s.label()));
@@ -1645,7 +1648,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         fades::audition_controls(ui, app, proposed, *adjust_existing_shape);
                         fades::waveform_preview(ui, &app.engine, proposed, *adjust_existing_shape);
                     }
-                    if buttons(ui, "OK", enter) {
+                    if buttons(ui, "OK", enter && !preset_enter) {
                         action = Some(("edit.fades_create".into(), json!({"shape": shape, "adjust_existing_shape": adjust_existing_shape})));
                     }
                 }
