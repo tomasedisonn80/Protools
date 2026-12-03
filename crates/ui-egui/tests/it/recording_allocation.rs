@@ -3,6 +3,8 @@ use serde_json::json;
 use soundcraft_engine::Engine;
 use soundcraft_playback::record::Recorder;
 use soundcraft_ui_egui::{Services, SoundApp};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 #[test]
 fn an_unavailable_allocation_records_only_after_confirming_a_replacement() {
@@ -27,20 +29,26 @@ fn an_unavailable_allocation_records_only_after_confirming_a_replacement() {
     }
     app.run("session.save", json!({})).unwrap();
     std::fs::remove_dir(&missing).unwrap();
-    let (recorder, mut input) = Recorder::callback_fixture(48_000, 2);
-    app.recorder = Some(recorder);
+    let (recorder, input) = Recorder::callback_fixture(48_000, 2);
+    let input = Rc::new(RefCell::new(input));
+    let heartbeat = Rc::clone(&input);
     let mut h =
         Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1440.0, 900.0)).build_ui_state(
-            |ui, app: &mut SoundApp| {
+            move |ui, app: &mut SoundApp| {
+                // Keep the simulated device alive across UI frames without recording extra samples.
+                heartbeat.borrow_mut()(&[]);
                 app.logic(&ui.ctx().clone());
                 app.ui(ui);
             },
             app,
         );
+    // The new session's deferred transport reset releases the previous document's recorder.
+    h.run_steps(2);
+    h.state_mut().recorder = Some(recorder);
 
     h.state_mut().run("transport.record", json!({})).unwrap();
     h.run_steps(3);
-    assert_eq!(h.state().dialogs.open_name(), Some("recover_recording"));
+    assert_eq!(h.state().dialogs.open_name(), Some("recover_recording"), "{}", h.state().ui.status);
     assert!(!h.state().engine.transport.recording);
     assert!(!missing.exists());
     assert_eq!(std::fs::read_dir(&healthy).unwrap().count(), 0);
@@ -56,7 +64,7 @@ fn an_unavailable_allocation_records_only_after_confirming_a_replacement() {
     h.run_steps(2);
     assert!(h.state().engine.transport.recording, "{}", h.state().ui.status);
     let frames = 2400;
-    input(&[0.5, -0.25].repeat(frames));
+    input.borrow_mut()(&[0.5, -0.25].repeat(frames));
     h.state_mut().run("transport.stop", json!({})).unwrap();
     h.run_steps(3);
     assert!(!h.state().engine.transport.recording);
