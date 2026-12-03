@@ -85,12 +85,12 @@ pub(crate) fn route_popup(app: &mut SoundApp, resp: &egui::Response, id: TrackId
     let midi = input && app.engine.session().track(id).is_some_and(|t| t.kind.is_midi());
     egui::Popup::menu(resp)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| if midi { midi_input_menu(app, ui, id) } else { route_menu(app, ui, id, input) });
+        .show(|ui| if midi { midi_input_menu(app, ui, id) } else { route_menu(app, ui, resp.id, id, input) });
 }
 
 /// Input or output menu: no route and buses on both, plus the main output (outputs) or inputs 1-8
 /// (inputs). Its search field takes typing at once and finds any of them, not just the buses.
-fn route_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, input: bool) {
+fn route_menu(app: &mut SoundApp, ui: &mut Ui, selector: egui::Id, id: TrackId, input: bool) {
     let key = if input { "input" } else { "output" };
     let cmd = if input { "track.input" } else { "track.output" };
     let hint = crate::localization::text(if input { "Search inputs…" } else { "Search outputs…" });
@@ -103,7 +103,7 @@ fn route_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, input: bool) {
         ui.close();
         return;
     }
-    let search = MenuSearch::show(ui, egui::Id::unique(("route-search", id.0, input)), hint);
+    let search = MenuSearch::show(ui, selector.with(("route-search", id.0, input)), hint);
     let busses: Vec<String> = app.engine.session().busses.iter().map(|b| b.name.clone()).collect();
     let main_name = app.engine.session().outputs.first().map_or_else(|| "Out 1-2".to_string(), |o| o.name.clone());
     // (label, the route the command is given)

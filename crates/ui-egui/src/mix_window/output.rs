@@ -1,9 +1,10 @@
 //! The Output window, as in Pro Tools: one track's volume fader and readout, pan, Solo and Mute,
 //! floating over the Edit window. The fader button beside a track's Output selector opens it.
 
-use super::routing::route_name;
+use super::routing::{route_name, route_popup};
 use super::sends::{Readout, editable_readout, parse_db, parse_pan};
 use super::{SoundApp, Tokens, TrackId, TrackKind, db_text, fader, json, pan_knob, pan_text, pos2, surround_panned, text_toggle, vec2};
+use crate::widgets::{SelectorLabels, selector_box_named};
 
 /// Open the Output window on `track`, or close it when it already shows that track.
 pub(crate) fn toggle_output_window(app: &mut SoundApp, track: TrackId) {
@@ -46,7 +47,15 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.set_width(150.0);
             ui.vertical_centered(|ui| {
-                ui.label(egui::RichText::new(route_name(app, &track.mixer.output)).color(t.counter_text));
+                let route = route_name(app, &track.mixer.output);
+                let label = crate::localized_format!("Output destination for {}", name);
+                let destination = ui
+                    .push_id(("output_destination", doc, id.0), |ui| {
+                        let width = ui.available_width();
+                        selector_box_named(ui, width, 18.0, &route, t.counter_text, SelectorLabels { name: &label, value: &route, tooltip: &label })
+                    })
+                    .inner;
+                route_popup(app, &destination, id, false);
                 if track.kind != TrackKind::Master {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -232,6 +241,43 @@ mod tests {
         h.run_steps(2);
         assert_eq!(h.state().ui.output_window, None, "a second click closes it");
         assert!(h.query_by_label("Kick output level").is_none());
+    }
+
+    #[test]
+    fn floating_output_destination_updates_the_track_selector_and_preserves_the_fader() {
+        let _palette = crate::theme::lock_test_palette();
+        let (mut h, kick) = edit_window_with_io();
+        let app = h.state_mut();
+        app.run("mix.new_bus", json!({"name": "Output destination test bus"})).unwrap();
+        app.run("mix.volume", json!({"track": kick, "db": -6.0})).unwrap();
+        app.run("automation.set_point", json!({"track": kick, "at": 1200, "param": "volume", "value": -12.0})).unwrap();
+        let before = app.engine.session_arc();
+        let old = before.track(kick).unwrap();
+        let bus = before.bus_by_name("Output destination test bus").unwrap().id;
+
+        h.get_by_label("Output window for Kick").click();
+        h.run_steps(2);
+        h.get_by_label("Output destination for Kick").click();
+        h.run_steps(2);
+        h.get_by_label("Output destination test bus").click();
+        h.run_steps(2);
+        assert_eq!(h.get_by_label("Output destination for Kick").value().as_deref(), Some("Output destination test bus"));
+        assert_eq!(h.get_by_label("Output for Kick").value().as_deref(), Some("Output destination test bus"));
+
+        h.state_mut().ui.window = MainWindow::Mix;
+        h.state_mut().ui.mix_views.push("io".into());
+        h.run_steps(2);
+        assert_eq!(h.get_by_label("Output for Kick").value().as_deref(), Some("Output destination test bus"));
+
+        let app = h.state_mut();
+        let current = app.engine.session().track(kick).unwrap();
+        let mut expected = old.mixer.clone();
+        expected.output = soundcraft_model::Route::Bus(bus);
+        assert_eq!(current.mixer, expected);
+        assert_eq!(current.automation, old.automation);
+        assert_eq!(app.ui.output_window, Some(kick));
+        assert!(app.engine.undo());
+        assert_eq!(app.engine.session().track(kick).unwrap().mixer, old.mixer);
     }
 
     /// Escape closes the Output window, and so does deleting its track.

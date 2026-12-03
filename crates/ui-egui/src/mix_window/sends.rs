@@ -5,28 +5,31 @@ use super::{
     Align2, Rect, Route, Sense, SoundApp, Stroke, StrokeKind, Tokens, Track, TrackId, TrackKind, Ui, db_text, fader, json, pan_knob, pan_text, pos2,
     regular, text_toggle, vec2,
 };
+use crate::widgets::{SelectorLabels, selector_box_named};
 
 /// Draw one send slot: the route area picks a destination, while the level area opens or edits the send level.
 pub(crate) fn send_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: usize, r: Rect) {
     let t = Tokens::current();
     let id = track.id;
-    let snd = track.mixer.sends.get(slot).cloned().flatten();
+    let current = track.mixer.sends.get(slot).and_then(Option::as_ref).map(|send| (send, route_name(app, &send.target)));
     let compact = r.width() < COMPACT_SLOT;
     // As in Pro Tools, only the fader icon opens a send's level; the rest of the slot picks its
     // destination. A short track's square has no icon, so all of it is the level.
     let level_r = if compact { r } else { level_icon(r).expand2(vec2(3.0, 0.0)).with_min_y(r.min.y).with_max_y(r.max.y) };
     let route_r = Rect::from_min_max(r.min, pos2((level_r.min.x - 1.0).max(r.min.x), r.max.y));
-    let route_resp = ui.interact(if snd.is_some() { route_r } else { r }, ui.scope_id().with(("snd-route", id.0, slot)), Sense::click());
+    let route_resp = ui.interact(if current.is_some() { route_r } else { r }, ui.scope_id().with(("snd-route", id.0, slot)), Sense::click());
     route_resp.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, true, crate::localized_format!("Send {} for {}", (b'A' + slot as u8) as char, track.name))
+        let mut info =
+            egui::WidgetInfo::labeled(egui::Role::Button, true, crate::localized_format!("Send {} for {}", (b'A' + slot as u8) as char, track.name));
+        info.current_text_value = current.as_ref().map(|(_, name)| name.clone());
+        info
     });
     let mark = if compact { Mark::Arrow } else { Mark::Letter((b'a' + slot as u8) as char) };
-    match &snd {
-        Some(s) => {
-            let name = route_name(app, &s.target);
+    match &current {
+        Some((s, name)) => {
             let level = soundcraft_model::fader_db_to_pos(s.level_db);
             let color = if s.mute { t.mute } else { t.text };
-            used_slot(ui.painter(), r, t.slot_face, mark, &name, color, Some(SendSlotFace { level, pre_fader: s.pre_fader }));
+            used_slot(ui.painter(), r, t.slot_face, mark, name, color, Some(SendSlotFace { level, pre_fader: s.pre_fader }));
             let mode = crate::localization::text(if s.pre_fader { "Pre-fader" } else { "Post-fader" });
             route_resp.ctx.accesskit_node_builder(route_resp.id, |node| node.set_description(mode));
             let which = (b'A' + slot as u8) as char;
@@ -71,7 +74,6 @@ pub(crate) fn send_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: us
         }
         None => empty_slot(ui.painter(), r, ui.rect_contains_pointer(r), mark),
     }
-    let current = snd.as_ref().map(|send| (send, route_name(app, &send.target)));
     send_route_menu(app, ui, &route_resp, id, slot, current);
 }
 
@@ -108,7 +110,15 @@ fn send_window_contents(app: &mut SoundApp, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.set_width(150.0);
             ui.vertical_centered(|ui| {
-                ui.label(egui::RichText::new(route_name(app, &send.target)).color(t.counter_text));
+                let route = route_name(app, &send.target);
+                let label = crate::localized_format!("Send {} destination for {}", char::from(b'A' + slot as u8), name);
+                let destination = ui
+                    .push_id(("send_destination", app.doc_epoch, id.0, slot), |ui| {
+                        let width = ui.available_width();
+                        selector_box_named(ui, width, 18.0, &route, t.counter_text, SelectorLabels { name: &label, value: &route, tooltip: &label })
+                    })
+                    .inner;
+                send_route_menu(app, ui, &destination, id, slot, Some((&send, route)));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     ui.add_space(((ui.available_width() - 62.0) / 2.0).max(0.0));
@@ -476,7 +486,7 @@ fn send_route_menu(
                 ui.strong(crate::localized_format!("Send {which} · Choose destination", which = which));
             }
         }
-        let search = MenuSearch::show(ui, egui::Id::unique(("send-bus-search", id.0, slot)), crate::localization::text("Search buses…"));
+        let search = MenuSearch::show(ui, field.id.with(("send-bus-search", id.0, slot)), crate::localization::text("Search buses…"));
         let busses = &app.engine.session().busses;
         let visible: Vec<_> = busses.iter().filter(|bus| search.matches(&bus.name)).collect();
         (search, visible)
@@ -675,6 +685,7 @@ mod tests {
                         send_slot(app, ui, &track, slot, r);
                     }
                 }
+                send_window_contents(app, ui.ctx());
             },
             (app, kick),
         );
@@ -766,6 +777,39 @@ mod tests {
         assert!(app.engine.undo());
         h.run();
         assert_eq!(shown_mode(&h, "Send B for Kick").as_deref(), Some("Post-fader"));
+    }
+
+    #[test]
+    fn floating_send_destination_updates_the_slot_and_preserves_its_envelope() {
+        let _palette = crate::theme::lock_test_palette();
+        let (mut h, kick) = kick_send_harness(true);
+        let app = &mut h.state_mut().0;
+        app.run("mix.send_level", json!({"track": kick, "slot": "a", "db": -9.0, "pan": 0.5, "pre_fader": true})).unwrap();
+        app.run("automation.set_point", json!({"track": kick, "at": 1200, "param": "send_a_level", "value": -15.0})).unwrap();
+        app.ui.send_window = Some((kick, 0));
+        let before = app.engine.session_arc();
+        let old = before.track(kick).unwrap();
+        let bus = before.bus_by_name("Aux").unwrap().id;
+
+        h.run();
+        let selector = "Send A destination for Kick";
+        assert_eq!(h.get_by_label(selector).value().as_deref(), Some("Other"));
+        h.get_by_label(selector).click();
+        h.run();
+        h.get_by_label("Aux").click();
+        h.run();
+        assert_eq!(h.get_by_label(selector).value().as_deref(), Some("Aux"));
+        assert_eq!(h.get_by_label("Send A for Kick").value().as_deref(), Some("Aux"));
+
+        let app = &mut h.state_mut().0;
+        let current = app.engine.session().track(kick).unwrap();
+        let mut expected = old.mixer.clone();
+        expected.sends[0].as_mut().unwrap().target = Route::Bus(bus);
+        assert_eq!(current.mixer, expected);
+        assert_eq!(current.automation, old.automation);
+        assert_eq!(app.ui.send_window, Some((kick, 0)));
+        assert!(app.engine.undo());
+        assert_eq!(app.engine.session().track(kick).unwrap().mixer, old.mixer);
     }
 
     /// Moving an existing send to another bus keeps the Send window as it was.
