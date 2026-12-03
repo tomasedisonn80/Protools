@@ -88,7 +88,6 @@ fn field(element: &El, name: &str) -> Option<String> {
 mod tests {
     use super::*;
     use craft_audio::{AudioBuffer, BitDepth, EncodeFormat, EncodeOptions};
-    use std::path::PathBuf;
 
     fn wave_with_ixml(xml: &[u8]) -> Vec<u8> {
         let audio = AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.125; 1200], vec![-0.5; 1200]] };
@@ -96,7 +95,7 @@ mod tests {
         bytes.extend_from_slice(b"iXML");
         bytes.extend_from_slice(&(xml.len() as u32).to_le_bytes());
         bytes.extend_from_slice(xml);
-        if xml.len() % 2 != 0 {
+        if !xml.len().is_multiple_of(2) {
             bytes.push(0);
         }
         let len = (bytes.len() - 8) as u32;
@@ -117,7 +116,7 @@ mod tests {
             take: Some("04".into()),
             channels: [(1, "Long Boom".into()), (2, "Close Lav".into())].into(),
         };
-        let path = PathBuf::from(std::env::temp_dir()).join(format!("soundcraft-production-{}-unrelated.wav", std::process::id()));
+        let path = std::env::temp_dir().join(format!("soundcraft-production-{}-unrelated.wav", std::process::id()));
         std::fs::write(&path, &bytes).unwrap();
         let mut engine = crate::Engine::default();
         let response = engine.execute("file.import_audio", &serde_json::json!({"path": path})).unwrap();
