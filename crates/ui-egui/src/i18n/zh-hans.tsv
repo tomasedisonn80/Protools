@@ -1734,3 +1734,13 @@ automation	trim	微调
 	Set {} as Default	将 {} 设为默认
 	Time reference for memory location {}	记忆位置 {} 的时间参照
 	Use Factory Settings	使用出厂设置
+	Adjust Existing Crossfade Shape	调整现有交叉淡化的形状
+	Capture at {} Hz, {}-bit float	以 {} Hz、{} 位浮点格式录制
+	Include audio clip starts	包括音频片段的起点
+	Keep Score Editor on top	将乐谱编辑器保持在最上层
+	Quantize recorded MIDI	量化录制的 MIDI
+	Save in Session	保存到会话
+	Saved {} in the session	已将 {} 保存到会话
+	Session Presets	会话预设
+	Start a new recording to recover its allocation.	开始新的录制以恢复其分配位置。
+	Unavailable for {}: {}	{} 不可用：{}

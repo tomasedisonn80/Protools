@@ -1485,7 +1485,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     if let Some(file) = app.engine.session().source(*source) {
                         ui.label(&file.name);
                     }
-                    let (command, field) = if *substitute { ("file.substitute_missing_audio", "path") } else { ("file.relink_audio_identity", "dir") };
+                    let (command, field) =
+                        if *substitute { ("file.substitute_missing_audio", "path") } else { ("file.relink_audio_identity", "dir") };
                     action = path_prompt_form(app, ui, command, location, field, enter).map(|(cmd, mut params)| {
                         params["source"] = json!(source);
                         (cmd, params)
@@ -1583,7 +1584,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         });
                     }
                     if buttons(ui, "OK", enter) {
-                        action = Some(("event.input_quantize".into(), json!({"enabled": enabled, "grid": grid, "strength": strength, "swing": swing})));
+                        action =
+                            Some(("event.input_quantize".into(), json!({"enabled": enabled, "grid": grid, "strength": strength, "swing": swing})));
                     }
                 }
                 Dialog::Quantize { strength, releases, random } => {
@@ -1604,7 +1606,13 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some(("event.quantize".into(), json!({"strength": strength, "target": target, "random": random})));
                     }
                 }
-                dialog @ (Dialog::TempoChange { .. } | Dialog::TempoStretch { .. } | Dialog::MeterChange { .. } | Dialog::RenumberBars { .. } | Dialog::BeatAnchor { .. } | Dialog::MoveBeatAnchor { .. } | Dialog::KeyChange { .. }) => {
+                dialog @ (Dialog::TempoChange { .. }
+                | Dialog::TempoStretch { .. }
+                | Dialog::MeterChange { .. }
+                | Dialog::RenumberBars { .. }
+                | Dialog::BeatAnchor { .. }
+                | Dialog::MoveBeatAnchor { .. }
+                | Dialog::KeyChange { .. }) => {
                     action = conductor_form(app, ui, dialog, enter);
                 }
                 Dialog::Spot(d) => {

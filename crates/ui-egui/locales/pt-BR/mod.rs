@@ -678,6 +678,17 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Set {} as Default" => "Definir {} como padrão",
         "Time reference for memory location {}" => "Referência de tempo do local de memória {}",
         "Use Factory Settings" => "Usar configurações de fábrica",
+        "Adjust Existing Crossfade Shape" => "Ajustar a forma dos crossfades existentes",
+        "Capture at {} Hz, {}-bit float" => "Captura a {} Hz, ponto flutuante de {} bits",
+        "Include audio clip starts" => "Incluir inícios de clipes de áudio",
+        "Keep Score Editor on top" => "Manter o Editor de Partitura em primeiro plano",
+        "Quantize recorded MIDI" => "Quantizar MIDI gravado",
+        "Save in Session" => "Salvar na sessão",
+        "Saved {} in the session" => "{} salvo na sessão",
+        "Session Presets" => "Presets da sessão",
+        "Session file: {path}" => "Arquivo da sessão: {path}",
+        "Start a new recording to recover its allocation." => "Inicie uma nova gravação para recuperar sua alocação.",
+        "Unavailable for {}: {}" => "Indisponível para {}: {}",
         _ => return menu_translate(source),
     })
 }
