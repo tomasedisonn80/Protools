@@ -119,6 +119,15 @@ pub fn specs() -> Vec<CommandSpec> {
             paste_merge_markers
         ),
         cmd!(
+            "edit.paste_merge_automation",
+            "Merge Automation",
+            ["Edit", "Paste Special"],
+            None,
+            "{tracks?, at?} — merges clipboard points into matching lanes; copied values win at matching times",
+            has_automation_clipboard,
+            paste_merge_automation
+        ),
+        cmd!(
             "edit.paste_to_current_automation",
             "To Current Automation Type",
             ["Edit", "Paste Special"],
@@ -522,6 +531,46 @@ fn map_value(v: f32, from: &AutoParam, to: &AutoParam) -> f32 {
         return v;
     }
     b0 + (v - a0) / (a1 - a0) * (b1 - b0)
+}
+
+fn paste_merge_automation(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "edit.paste_merge_automation";
+    let tracks = tracks_required(e, id, p)?;
+    has_automation_clipboard(e).map_err(|why| bad(id, why))?;
+    let at = position_param(e, id, p, "at")?.unwrap_or(e.session().edit.selection.start).max(0);
+    let automation = e.clipboard.automation.clone();
+    let s = e.session_mut();
+    let mut written = 0;
+    for (i, track) in tracks.iter().enumerate() {
+        let Some(sources) = automation.get(i % automation.len().max(1)) else { continue };
+        let Some(track) = s.track_mut(*track) else { continue };
+        for source in sources {
+            let (Some(first), Some(last)) = (source.points.first(), source.points.last()) else { continue };
+            let lane = track.lane_mut(&source.param);
+            let start = lane.points.partition_point(|pt| pt.at < at.saturating_add(first.at));
+            let end = lane.points.partition_point(|pt| pt.at <= at.saturating_add(last.at));
+            // Merge the overlapping slice in order without shifting the lane for each point.
+            let mut existing = lane.points[start..end].iter().copied().peekable();
+            let mut merged = Vec::<soundcraft_model::AutomationPoint>::with_capacity(end - start + source.points.len());
+            for copied in &source.points {
+                let pos = at.saturating_add(copied.at);
+                while let Some(point) = existing.next_if(|pt| pt.at <= pos) {
+                    if point.at != pos {
+                        merged.push(point);
+                    }
+                }
+                if let Some(point) = merged.last_mut().filter(|pt| pt.at == pos) {
+                    point.value = copied.value;
+                } else {
+                    merged.push(soundcraft_model::AutomationPoint { at: pos, value: copied.value });
+                }
+                written += 1;
+            }
+            merged.extend(existing);
+            lane.points.splice(start..end, merged);
+        }
+    }
+    Ok(json!({"points": written}))
 }
 
 fn paste_to_current_automation(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -957,6 +1006,53 @@ fn paste_merge_markers(e: &mut Engine, p: &Value) -> Result<Value> {
 mod tests {
     use super::*;
     use soundcraft_model::{ChannelFormat, SourceId, TrackKind};
+
+    #[test]
+    fn merge_automation_keeps_interleaved_points_and_all_audio_and_midi_clips() {
+        let mut s = Session::default();
+        s.edit.edit_mode = EditMode::Shuffle;
+        let audio_source = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Audio source"));
+        let midi_source = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("MIDI source"));
+        let audio_dest = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Audio destination"));
+        let midi_dest = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("MIDI destination"));
+        for (track, start) in [(audio_source, 0), (audio_dest, 100)] {
+            let clip = Clip::audio(s.new_clip_id(), "Audio", SourceId(1), 0, start, 100);
+            s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        }
+        for (track, start) in [(midi_source, 0), (midi_dest, 100)] {
+            let clip = Clip::midi(s.new_clip_id(), "MIDI", start, 100, soundcraft_midi::Sequence::default());
+            s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        }
+        for (track, param, points) in [
+            (audio_source, AutoParam::Volume, [(20, -3.0), (60, -9.0), (80, -4.0)]),
+            (midi_source, AutoParam::Pan(0), [(25, -0.5), (50, 0.4), (60, 0.1)]),
+            (audio_dest, AutoParam::Volume, [(110, -11.0), (140, -12.0), (160, -13.0)]),
+            (midi_dest, AutoParam::Pan(0), [(110, -0.1), (140, -0.2), (160, -0.3)]),
+        ] {
+            let lane = s.track_mut(track).unwrap().lane_mut(&param);
+            for (at, value) in points {
+                lane.set_point(at, value);
+            }
+        }
+        let mut e = Engine::new(s);
+        e.execute("edit.copy", &json!({"tracks": [audio_source.0, midi_source.0], "start": 0, "end": 100})).unwrap();
+        assert_eq!(e.clipboard.tracks.iter().flatten().count(), 2);
+        let clips: Vec<_> = e.session().tracks.iter().map(|track| track.clips().to_vec()).collect();
+        let old_audio = e.session().track(audio_dest).unwrap().automation.clone();
+        let old_midi = e.session().track(midi_dest).unwrap().automation.clone();
+
+        let written = e.execute("edit.paste_merge_automation", &json!({"tracks": [audio_dest.0, midi_dest.0], "at": 100})).unwrap();
+        assert_eq!(written["points"], 6);
+        let points = |track, param| {
+            e.session().track(track).unwrap().lane(&param).unwrap().points.iter().map(|point| (point.at, point.value)).collect::<Vec<_>>()
+        };
+        assert_eq!(points(audio_dest, AutoParam::Volume), [(110, -11.0), (120, -3.0), (140, -12.0), (160, -9.0), (180, -4.0)]);
+        assert_eq!(points(midi_dest, AutoParam::Pan(0)), [(110, -0.1), (125, -0.5), (140, -0.2), (150, 0.4), (160, 0.1)]);
+        assert!(e.session().tracks.iter().zip(&clips).all(|(track, old)| track.clips() == old.as_slice()));
+        assert!(e.undo());
+        assert_eq!(e.session().track(audio_dest).unwrap().automation, old_audio);
+        assert_eq!(e.session().track(midi_dest).unwrap().automation, old_midi);
+    }
 
     #[test]
     fn merge_markers_pastes_copied_markers_once() {
