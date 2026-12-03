@@ -380,10 +380,11 @@ impl MixEngine {
             }
         }
         let console_post_inserts: HashSet<_> = soundcraft_model::console::post_insert_tracks(&s.edit).collect();
+        let console_bypassed: HashSet<_> = soundcraft_model::console::bypassed_tracks(&s.edit).collect();
         for t in &s.tracks {
             let ch = strip_channels(t, main_ch);
             let strip = self.strips.entry(t.id).or_insert_with(Strip::new);
-            strip.set_console_post_insert(console_post_inserts.contains(&t.id));
+            strip.set_console_track(console_post_inserts.contains(&t.id), console_bypassed.contains(&t.id));
             strip.ignore_reported_delay = false;
             strip.manual_delay = 0;
             if strip.buf.len() != ch || strip.buf.first().map_or(0, Vec::len) != mb {

@@ -1081,12 +1081,12 @@ fn console_drive_is_neutral_at_zero_and_gives_two_audio_tracks_distinct_harmonic
 
     let render = |s: &Session| render_range(s, Range::new(0, frames as i64), 256);
     let dry = render(&s);
-    ConsoleColoration { enabled: true, drive: 0.0, tone: 0.0, character: ConsoleCharacter::Firm }.store(&mut s.edit);
+    ConsoleColoration { enabled: true, bypass: false, drive: 0.0, tone: 0.0, character: ConsoleCharacter::Firm }.store(&mut s.edit);
     assert_eq!(render(&s), dry, "neutral drive preserves the complete mix on both channels");
 
-    ConsoleColoration { enabled: true, drive: 100.0, tone: 0.0, character: ConsoleCharacter::Soft }.store(&mut s.edit);
+    ConsoleColoration { enabled: true, bypass: false, drive: 100.0, tone: 0.0, character: ConsoleCharacter::Soft }.store(&mut s.edit);
     let soft = render(&s);
-    ConsoleColoration { enabled: true, drive: 100.0, tone: 0.0, character: ConsoleCharacter::Firm }.store(&mut s.edit);
+    ConsoleColoration { enabled: true, bypass: false, drive: 100.0, tone: 0.0, character: ConsoleCharacter::Firm }.store(&mut s.edit);
     let firm = render(&s);
     for (i, bin) in bins.into_iter().enumerate() {
         let third_to_fundamental = |samples: &[f32]| console_tone_amplitude(samples, 3 * bin) / console_tone_amplitude(samples, bin);
@@ -1098,7 +1098,7 @@ fn console_drive_is_neutral_at_zero_and_gives_two_audio_tracks_distinct_harmonic
 
     for character in [ConsoleCharacter::Soft, ConsoleCharacter::Firm] {
         let mut reference = [vec![1.0, -1.0, 0.00001]];
-        super::console::apply(ConsoleColoration { enabled: true, drive: 100.0, tone: 0.0, character }, &mut reference, 3);
+        super::console::apply(ConsoleColoration { enabled: true, bypass: false, drive: 100.0, tone: 0.0, character }, &mut reference, 3);
         assert_eq!(&reference[0][..2], [0.5, -0.5], "{character:?}");
         assert!((reference[0][2] - 0.00001).abs() < 2e-10, "small-signal unity for {character:?}");
     }
@@ -1154,7 +1154,7 @@ fn console_tone_changes_the_upper_spectrum_without_changing_drive_or_inserts() {
     let inserts: Vec<_> = s.tracks.iter().map(|track| track.mixer.inserts.clone()).collect();
     let render = |s: &Session| render_range(s, Range::new(0, frames as i64), 256);
     let dry = render(&s);
-    let mut settings = ConsoleColoration { enabled: true, drive: 60.0, tone: -100.0, character: ConsoleCharacter::Soft };
+    let mut settings = ConsoleColoration { enabled: true, bypass: false, drive: 60.0, tone: -100.0, character: ConsoleCharacter::Soft };
     settings.store(&mut s.edit);
     let dark = render(&s);
     settings.tone = 100.0;
@@ -1197,7 +1197,7 @@ fn moving_console_around_a_gain_insert_changes_only_the_selected_track() {
     let (mut s, left) = session_with_dc(dry, frames);
     let right = add_dc_track(&mut s, dry, frames);
     s.edit.click = false;
-    let color = ConsoleColoration { enabled: true, drive: 100.0, tone: 0.0, character: ConsoleCharacter::Soft };
+    let color = ConsoleColoration { enabled: true, bypass: false, drive: 100.0, tone: 0.0, character: ConsoleCharacter::Soft };
     color.store(&mut s.edit);
     for (id, pan) in [(left, -1.0), (right, 1.0)] {
         let track = s.track_mut(id).unwrap();
@@ -1237,6 +1237,53 @@ fn moving_console_around_a_gain_insert_changes_only_the_selected_track() {
     let bounced = render_range(&reopened, Range::new(0, frames as i64), 512);
     assert!((bounced[0][frames - 1] - post_level).abs() < 1e-4);
     assert!((bounced[1][frames - 1] - pre_level).abs() < 1e-4);
+}
+
+#[test]
+fn console_global_bypass_restores_only_tracks_without_local_bypass() {
+    use soundcraft_model::console::{ConsoleCharacter, ConsoleColoration, ConsolePlacement, set_track_bypass, track_bypassed};
+
+    let (mut s, left) = session_with_dc(0.6, 8 * 512);
+    let right = add_dc_track(&mut s, 0.6, 8 * 512);
+    s.edit.click = false;
+    s.track_mut(left).unwrap().mixer.pan = vec![-1.0];
+    s.track_mut(right).unwrap().mixer.pan = vec![1.0];
+    ConsolePlacement::Post.store(&mut s.edit, left);
+    let mut mixer = MixEngine::new(48_000.0, 512);
+    let mut pos = 0;
+    let mut output = [vec![0.0; 512], vec![0.0; 512]];
+    let mut next_levels = |session: &Session| {
+        mixer.render(session, pos, 512, &mut output);
+        pos += 512;
+        [output[0][511], output[1][511]]
+    };
+    let dry = next_levels(&s);
+    let configured = ConsoleColoration { enabled: true, bypass: false, drive: 82.0, tone: 37.0, character: ConsoleCharacter::Firm };
+    configured.store(&mut s.edit);
+    let processed = next_levels(&s);
+    assert!((dry[0] - processed[0]).abs() > 0.05 && (dry[1] - processed[1]).abs() > 0.05);
+
+    set_track_bypass(&mut s.edit, left, true);
+    let live = next_levels(&s);
+    assert_eq!(live[0], dry[0]);
+    assert_eq!(live[1], processed[1]);
+
+    for _ in 0..2 {
+        let bypassed = ConsoleColoration { bypass: true, ..configured };
+        bypassed.store(&mut s.edit);
+        assert_eq!(next_levels(&s), dry);
+        let saved = Session::from_json(&s.to_json().unwrap()).unwrap();
+        assert_eq!(ConsoleColoration::of(&saved.edit), bypassed);
+        assert!(track_bypassed(&saved.edit, left));
+        assert!(!track_bypassed(&saved.edit, right));
+        assert_eq!(ConsolePlacement::of(&saved.edit, left), ConsolePlacement::Post);
+
+        configured.store(&mut s.edit);
+        assert_eq!(next_levels(&s), live);
+        assert!(track_bypassed(&s.edit, left));
+        assert!(!track_bypassed(&s.edit, right));
+        assert_eq!(ConsoleColoration::of(&s.edit), configured);
+    }
 }
 
 #[test]

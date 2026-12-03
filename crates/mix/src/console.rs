@@ -6,7 +6,7 @@ use soundcraft_model::console::{ConsoleCharacter, ConsoleColoration};
 /// Soft uses a first-order magnitude term, and Firm uses a squared term for a different
 /// harmonic balance. The dry path at zero drive is bit-for-bit unchanged.
 pub(crate) fn apply(settings: ConsoleColoration, channels: &mut [Vec<f32>], frames: usize) {
-    if !settings.enabled || settings.drive == 0.0 {
+    if !settings.active() {
         return;
     }
     let drive = settings.drive * 0.01;
@@ -33,7 +33,7 @@ pub(crate) struct ToneFilter {
 
 impl ToneFilter {
     pub(crate) fn new(settings: ConsoleColoration, sample_rate: f32) -> Option<Self> {
-        if !settings.enabled || settings.drive == 0.0 || settings.tone == 0.0 || !sample_rate.is_finite() || sample_rate <= 0.0 {
+        if !settings.active() || settings.tone == 0.0 || !sample_rate.is_finite() || sample_rate <= 0.0 {
             return None;
         }
         Some(Self {

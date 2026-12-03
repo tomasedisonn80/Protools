@@ -141,7 +141,7 @@ fn analog_saturation_controls(app: &mut SoundApp, ui: &mut Ui) {
     if !app.ui.mix_views.iter().any(|view| view == "analog_saturation") {
         return;
     }
-    let ConsoleColoration { mut enabled, mut drive, mut tone, mut character } = ConsoleColoration::of(&app.engine.session().edit);
+    let ConsoleColoration { mut enabled, mut bypass, mut drive, mut tone, mut character } = ConsoleColoration::of(&app.engine.session().edit);
     let character_label = |character| {
         crate::localization::text(match character {
             ConsoleCharacter::Soft => "Soft",
@@ -151,6 +151,9 @@ fn analog_saturation_controls(app: &mut SoundApp, ui: &mut Ui) {
     ui.horizontal(|ui| {
         if ui.checkbox(&mut enabled, crate::localization::text("Analog Saturation")).changed() {
             let _ = app.run("options.analog_saturation", json!({"value": enabled}));
+        }
+        if ui.checkbox(&mut bypass, crate::localization::text("Bypass Analog Saturation")).changed() {
+            let _ = app.run("mix.console_coloration", json!({"bypass": bypass}));
         }
         let field = ui
             .add(egui::DragValue::new(&mut drive).range(0.0..=100.0).speed(1.0).suffix("%"))
@@ -322,7 +325,7 @@ fn strip(app: &mut SoundApp, ui: &mut Ui, id: TrackId, snap: Option<&MeterSnapsh
     y = preamp_section(app, ui, &cx, y);
     y = instrument_section(app, ui, &cx, y);
     y = object_section(app, ui, &cx, y);
-    y = console_placement_section(app, ui, &cx, y);
+    y = console_track_section(app, ui, &cx, y);
     y = slot_sections(app, ui, &cx, y);
     y = eq_section(ui, &cx, y);
     y = comments_section(app, ui, &cx, y);
@@ -335,14 +338,16 @@ fn strip(app: &mut SoundApp, ui: &mut Ui, id: TrackId, snap: Option<&MeterSnapsh
     name_and_readout(app, ui, &cx);
 }
 
-fn console_placement_section(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) -> f32 {
-    use soundcraft_model::console::ConsolePlacement;
+fn console_track_section(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) -> f32 {
+    use soundcraft_model::console::{ConsolePlacement, track_bypassed};
 
     if !cx.views.iter().any(|view| view == "analog_saturation") {
         return y;
     }
     if cx.track.kind == TrackKind::Audio {
-        let placement = ConsolePlacement::of(&app.engine.session().edit, cx.id);
+        let edit = &app.engine.session().edit;
+        let placement = ConsolePlacement::of(edit, cx.id);
+        let bypass = track_bypassed(edit, cx.id);
         let post = placement == ConsolePlacement::Post;
         let text = crate::localization::text(if post { "Post Inserts" } else { "Pre Inserts" });
         let label = crate::localized_format!("Analog Saturation placement for {}", cx.track.name);
@@ -353,8 +358,15 @@ fn console_placement_section(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>,
             let next = if post { ConsolePlacement::Pre } else { ConsolePlacement::Post };
             let _ = app.run("mix.console_placement", json!({"track": cx.id, "position": next.id()}));
         }
+        let label = crate::localized_format!("Bypass Analog Saturation for {}", cx.track.name);
+        let area = area.translate(vec2(0.0, 19.0));
+        let mut row = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        let button = text_toggle(&mut row, area.size(), crate::localization::text("Bypass"), bypass, Tokens::current().accent, &label);
+        if button.clicked() {
+            let _ = app.run("mix.console_track_bypass", json!({"track": cx.id, "bypass": !bypass}));
+        }
     }
-    y + 21.0
+    y + 40.0
 }
 
 /// Input gain stage ahead of the inserts (the track's trim).
@@ -1092,6 +1104,42 @@ mod tests {
         let edit = &h.state().engine.session().edit;
         assert_eq!(ConsolePlacement::of(edit, a), ConsolePlacement::Post);
         assert_eq!(ConsolePlacement::of(edit, b), ConsolePlacement::Pre);
+    }
+
+    #[test]
+    fn console_bypass_controls_show_global_and_track_states_independently() {
+        use egui::accesskit::Toggled;
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        app.run("window.mix", json!({})).unwrap();
+        app.run("view.mix_section", json!({"section": "analog_saturation"})).unwrap();
+        app.run("track.new", json!({"name": "Local"})).unwrap();
+        app.run("track.new", json!({"name": "Other"})).unwrap();
+        app.run("mix.console_coloration", json!({"enabled": true, "drive": 50})).unwrap();
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1280.0, 900.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        let local = "Bypass Analog Saturation for Local";
+        let other = "Bypass Analog Saturation for Other";
+        let global = "Bypass Analog Saturation";
+        h.get_by_label(local).click();
+        h.run_steps(2);
+        for state in [Toggled::True, Toggled::False, Toggled::True, Toggled::False] {
+            h.get_by_label(global).click();
+            h.run_steps(2);
+            assert_eq!(h.get_by_label(global).accesskit_node().toggled(), Some(state));
+            assert_eq!(h.get_by_label(local).accesskit_node().toggled(), Some(Toggled::True));
+            assert_eq!(h.get_by_label(other).accesskit_node().toggled(), Some(Toggled::False));
+        }
     }
 
     #[test]

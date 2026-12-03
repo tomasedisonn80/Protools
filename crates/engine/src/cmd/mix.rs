@@ -30,7 +30,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Analog Saturation Settings",
             [],
             None,
-            "{enabled?: bool, drive?: 0..100, tone?: -100..100, character?: soft|firm} (omitted: read current settings)",
+            "{enabled?: bool, bypass?: bool, drive?: 0..100, tone?: -100..100, character?: soft|firm} (omitted: read current settings)",
             always,
             console_coloration
         ),
@@ -42,6 +42,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{track?, position?: pre|post} (omitted: read current placement)",
             has_selection,
             console_placement
+        ),
+        cmd!(
+            "mix.console_track_bypass",
+            "Analog Saturation Track Bypass",
+            [],
+            None,
+            "{track?, bypass?: bool} (omitted: read current bypass)",
+            has_selection,
+            console_track_bypass
         ),
         cmd!("mix.volume", "Set Volume", [], None, "{tracks?, db: -144..12 | delta_db}", has_selection, volume),
         cmd!(
@@ -669,6 +678,9 @@ fn console_coloration(e: &mut Engine, p: &Value) -> Result<Value> {
     if let Some(enabled) = p.get("enabled") {
         settings.enabled = enabled.as_bool().ok_or_else(|| bad(command, "`enabled` must be a boolean"))?;
     }
+    if let Some(bypass) = p.get("bypass") {
+        settings.bypass = bypass.as_bool().ok_or_else(|| bad(command, "`bypass` must be a boolean"))?;
+    }
     if let Some(drive) = p.get("drive") {
         settings.drive =
             drive.as_f64().filter(|drive| (0.0..=100.0).contains(drive)).ok_or_else(|| bad(command, "`drive` must be between 0 and 100"))? as f32;
@@ -683,7 +695,9 @@ fn console_coloration(e: &mut Engine, p: &Value) -> Result<Value> {
     if settings != current {
         settings.store(&mut e.session_mut().edit);
     }
-    Ok(json!({"enabled": settings.enabled, "drive": settings.drive, "tone": settings.tone, "character": settings.character.id()}))
+    Ok(
+        json!({"enabled": settings.enabled, "bypass": settings.bypass, "drive": settings.drive, "tone": settings.tone, "character": settings.character.id()}),
+    )
 }
 
 fn console_placement(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -703,6 +717,25 @@ fn console_placement(e: &mut Engine, p: &Value) -> Result<Value> {
         placement.store(&mut e.session_mut().edit, track);
     }
     Ok(json!({"track": track, "position": placement.id()}))
+}
+
+fn console_track_bypass(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::console::{set_track_bypass, track_bypassed};
+
+    let command = "mix.console_track_bypass";
+    let track = tracks_required(e, command, p)?.first().copied().ok_or_else(|| bad(command, "no track"))?;
+    if e.session().track(track).is_none_or(|track| track.kind != soundcraft_model::TrackKind::Audio) {
+        return Err(bad(command, "select an audio track"));
+    }
+    let current = track_bypassed(&e.session().edit, track);
+    let bypass = match p.get("bypass") {
+        Some(bypass) => bypass.as_bool().ok_or_else(|| bad(command, "`bypass` must be a boolean"))?,
+        None => current,
+    };
+    if bypass != current {
+        set_track_bypass(&mut e.session_mut().edit, track, bypass);
+    }
+    Ok(json!({"track": track, "bypass": bypass}))
 }
 
 fn insert(e: &mut Engine, p: &Value) -> Result<Value> {

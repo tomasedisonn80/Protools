@@ -77,6 +77,7 @@ pub(crate) struct Strip {
     pub(crate) reported_latency: usize,
     pub(crate) console_tone: super::console::ToneState,
     console_post_insert: bool,
+    console_bypass: bool,
     pub(crate) ignore_reported_delay: bool,
     pub(crate) manual_delay: i32,
     /// Sample ages of the selected send taps after their actual applied alignment.
@@ -182,14 +183,18 @@ impl Strip {
         floor.saturating_sub(self.compensation_latency()).saturating_add_signed(self.manual_delay as isize).min(MAX_LATENCY)
     }
 
-    pub(crate) fn set_console_post_insert(&mut self, post_insert: bool) {
-        if self.console_post_insert != post_insert {
+    pub(crate) fn set_console_track(&mut self, post_insert: bool, bypass: bool) {
+        if (self.console_post_insert, self.console_bypass) != (post_insert, bypass) {
             self.console_post_insert = post_insert;
+            self.console_bypass = bypass;
             self.console_tone.clear();
         }
     }
 
     fn apply_console(&mut self, blk: Block) {
+        if self.console_bypass {
+            return;
+        }
         super::console::apply(blk.console, &mut self.buf, blk.frames);
         self.console_tone.process(blk.console_tone, &mut self.buf, blk.frames);
     }
@@ -220,6 +225,7 @@ impl Strip {
             reported_latency: 0,
             console_tone: Default::default(),
             console_post_insert: false,
+            console_bypass: false,
             ignore_reported_delay: false,
             manual_delay: 0,
             send_pre_age: SignalAge::Known(0),
