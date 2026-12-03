@@ -158,13 +158,14 @@ pub(crate) fn expand_field_recorder(session: &mut Session, clips: &[ClipId], rec
     if keys.is_empty() {
         return Err(bad("Select at least one guide clip"));
     }
-    let mut guides =
-        clips.iter().map(|id| guide(session, *id).map_err(|error| bad(format!("Guide clip {}: {error}", id.0)))).collect::<Result<Vec<_>>>()?;
-    let track_order: HashMap<_, _> = session.tracks.iter().enumerate().map(|(index, track)| (track.id, index)).collect();
-    guides.sort_by_key(|guide| (track_order.get(&guide.track).copied(), guide.clip.start, guide.clip.id));
+    let guides: Vec<_> = session.tracks.iter().flat_map(|track| track.clips()).filter(|clip| keys.contains(&clip.id)).collect();
+    if guides.len() != keys.len() {
+        return Err(bad("Every guide clip must be on an active playlist"));
+    }
     let mut plan = ConformPlan::default();
-    for guide in guides {
-        let recording = choose_recording(session, &guide, recordings.get(&guide.clip.id).copied())?;
+    for clip in guides {
+        let guide = guide(session, clip.id).map_err(|error| bad(format!("Guide clip {}: {error}", clip.id.0)))?;
+        let recording = choose_recording(session, &guide, recordings.get(&clip.id).copied())?;
         plan.add_recording(session, guide, recording)?;
     }
     plan.apply(session)

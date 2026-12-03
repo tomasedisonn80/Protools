@@ -228,4 +228,15 @@ fn expands_two_takes_to_named_microphone_tracks_without_changing_the_guide_comp(
     let mut reopened = Engine::default();
     io::open_session_bytes(&mut reopened, "Conformed Production.scraftz", &bundle).unwrap();
     verify(&reopened);
+
+    assert!(engine.undo());
+    let playlist = engine.session_mut().track_mut(guide_track).unwrap().playlist_mut().unwrap();
+    playlist.clips.reverse();
+    playlist.clips[0].start = playlist.clips[1].start;
+    let result = engine.execute("clip.expand_field_recorder", &json!({"clips": guide_ids, "recordings": [choices[1]]})).unwrap();
+    for track in result["tracks"].as_array().unwrap() {
+        let track = engine.session().track(TrackId(track.as_u64().unwrap())).unwrap();
+        assert_eq!(track.clips().iter().map(|clip| clip.name.as_str()).collect::<Vec<_>>(), ["Guide edit 05", "Guide edit 04"]);
+        assert_eq!(track.clips()[0].start, track.clips()[1].start);
+    }
 }
