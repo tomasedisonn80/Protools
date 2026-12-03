@@ -202,42 +202,15 @@ fn editor_label(ui: &mut Ui, label: Rect, editor: &mut Editor, viewport: BpmView
     apply_draft
 }
 
-pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &Session, tl: Rect, row: Rect, label: Rect) {
-    let t = Tokens::current();
-    let evs = s.tempo.tempos();
-    let editor = &mut app.edit_layout.tempo_editor;
-    if editor.epoch != app.doc_epoch {
-        *editor = Editor { epoch: app.doc_epoch, ..Editor::default() };
-    }
-    editor.selected.retain(|tick| evs.binary_search_by_key(tick, |ev| ev.tick).is_ok());
-    let mut viewport = editor.viewport.unwrap_or_else(|| BpmViewport::fit(&s.tempo));
-    let pencil = s.edit.tool == soundcraft_model::Tool::Pencil;
-    if editor.interval_ticks == 0 {
-        editor.interval_ticks = TICKS_PER_QUARTER / 2;
-    }
-    let apply_draft = editor_label(ui, label, editor, viewport, pencil);
-    viewport = editor.viewport.unwrap_or_else(|| BpmViewport::fit(&s.tempo));
-
-    let id = ui.scope_id().with("tempo_editor");
-    let response = ui.interact(row, id, Sense::click_and_drag());
-    editor.focus = Some(id);
-    if response.hovered() && editor.drag.is_none() && !editor.draft.drawing {
-        let (zoom, scroll, y) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta.y, i.pointer.hover_pos().map(|p| p.y)));
-        if zoom != 1.0 && zoom.is_finite() && zoom > 0.0 {
-            viewport = viewport.zoom(f64::from(zoom), y.map_or(0.5, |y| viewport.fraction_at(row, y).clamp(0.0, 1.0)));
-            editor.viewport = Some(viewport);
-        } else if scroll != 0.0 && scroll.is_finite() {
-            viewport = viewport.pan(-f64::from(scroll) / 120.0);
-            editor.viewport = Some(viewport);
-        }
-    }
-    let point_of = |ev: &TempoEvent| pos2(x_of(s, tl, s.tempo.tick_to_samples(ev.tick, s.sample_rate)), viewport.y_of(row, ev.bpm));
-    let hit = |point: Pos2| {
-        evs.iter()
-            .filter(|ev| point_of(ev).distance_sq(point) <= 64.0)
-            .min_by(|a, b| point_of(a).distance_sq(point).total_cmp(&point_of(b).distance_sq(point)))
-    };
-
+fn select_with_keyboard(
+    ui: &mut Ui,
+    response: &egui::Response,
+    editor: &mut Editor,
+    evs: &[TempoEvent],
+    row: Rect,
+    point_of: impl Fn(&TempoEvent) -> Pos2,
+) {
+    let id = response.id;
     if response.has_focus() {
         crate::framework::host_canvas(ui.ctx(), id, false);
         ui.memory_mut(|memory| memory.set_focus_lock_filter(id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
@@ -266,25 +239,9 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: 
             select(editor, next.tick, extend);
         }
     }
+}
 
-    response.widget_info(|| {
-        let name = crate::localized_format!("Tempo Editor, {count} events selected", count = editor.selected.len());
-        egui::WidgetInfo::labeled(egui::Role::ListBox, true, name)
-    });
-    ui.ctx().accesskit_node_builder(id, |node| {
-        node.set_multiselectable();
-        node.set_description(if pencil {
-            text("Drag to draw a tempo curve. Preview it and move its handles before applying.")
-        } else {
-            text("Drag a point to move it or a selected group to scale it. Left and Right select events. Shift extends the selection. Plus and Minus nudge it. Copy and paste use the edit cursor.")
-        });
-    });
-    let (alt, extend, command) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift, i.modifiers.command));
-    let may_draw = pencil && !alt && !editor.draft.pending();
-    let point_at = |point: Pos2| TempoEvent {
-        tick: s.tempo.samples_to_ticks(sample_at(s, tl, point.x.clamp(row.left(), row.right())).max(0), s.sample_rate),
-        bpm: viewport.bpm_at(row, point.y).clamp(MIN_BPM, MAX_BPM),
-    };
+fn curve_input(ui: &Ui, response: &egui::Response, editor: &mut Editor, may_draw: bool, point_at: impl Fn(Pos2) -> TempoEvent) {
     if may_draw
         && response.drag_started_by(egui::PointerButton::Primary)
         && let Some(start) = ui.input(|i| i.pointer.press_origin())
@@ -311,6 +268,65 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: 
             editor.draft = Draft::default();
         }
     }
+}
+
+pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &Session, tl: Rect, row: Rect, label: Rect) {
+    let t = Tokens::current();
+    let evs = s.tempo.tempos();
+    let editor = &mut app.edit_layout.tempo_editor;
+    if editor.epoch != app.doc_epoch {
+        *editor = Editor { epoch: app.doc_epoch, ..Editor::default() };
+    }
+    editor.selected.retain(|tick| evs.binary_search_by_key(tick, |ev| ev.tick).is_ok());
+    let mut viewport = editor.viewport.unwrap_or_else(|| BpmViewport::fit(&s.tempo));
+    let pencil = s.edit.tool == soundcraft_model::Tool::Pencil;
+    if editor.interval_ticks == 0 {
+        editor.interval_ticks = TICKS_PER_QUARTER / 2;
+    }
+    let mut apply_draft = editor_label(ui, label, editor, viewport, pencil);
+    viewport = editor.viewport.unwrap_or_else(|| BpmViewport::fit(&s.tempo));
+
+    let id = ui.scope_id().with("tempo_editor");
+    let response = ui.interact(row, id, Sense::click_and_drag());
+    editor.focus = Some(id);
+    if response.hovered() && editor.drag.is_none() && !editor.draft.drawing {
+        let (zoom, scroll, y) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta.y, i.pointer.hover_pos().map(|p| p.y)));
+        if zoom != 1.0 && zoom.is_finite() && zoom > 0.0 {
+            viewport = viewport.zoom(f64::from(zoom), y.map_or(0.5, |y| viewport.fraction_at(row, y).clamp(0.0, 1.0)));
+            editor.viewport = Some(viewport);
+        } else if scroll != 0.0 && scroll.is_finite() {
+            viewport = viewport.pan(-f64::from(scroll) / 120.0);
+            editor.viewport = Some(viewport);
+        }
+    }
+    let point_of = |ev: &TempoEvent| pos2(x_of(s, tl, s.tempo.tick_to_samples(ev.tick, s.sample_rate)), viewport.y_of(row, ev.bpm));
+    let hit = |point: Pos2| {
+        evs.iter()
+            .filter(|ev| point_of(ev).distance_sq(point) <= 64.0)
+            .min_by(|a, b| point_of(a).distance_sq(point).total_cmp(&point_of(b).distance_sq(point)))
+    };
+
+    select_with_keyboard(ui, &response, editor, evs, row, point_of);
+
+    response.widget_info(|| {
+        let name = crate::localized_format!("Tempo Editor, {count} events selected", count = editor.selected.len());
+        egui::WidgetInfo::labeled(egui::Role::ListBox, true, name)
+    });
+    ui.ctx().accesskit_node_builder(id, |node| {
+        node.set_multiselectable();
+        node.set_description(if pencil {
+            text("Drag to draw a tempo curve. Preview it and move its handles before applying.")
+        } else {
+            text("Drag a point to move it or a selected group to scale it. Left and Right select events. Shift extends the selection. Plus and Minus nudge it. Copy and paste use the edit cursor.")
+        });
+    });
+    let (alt, extend, command) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift, i.modifiers.command));
+    let may_draw = pencil && !alt && !editor.draft.pending();
+    let point_at = |point: Pos2| TempoEvent {
+        tick: s.tempo.samples_to_ticks(sample_at(s, tl, point.x.clamp(row.left(), row.right())).max(0), s.sample_rate),
+        bpm: viewport.bpm_at(row, point.y).clamp(MIN_BPM, MAX_BPM),
+    };
+    curve_input(ui, &response, editor, may_draw, point_at);
     let editing_curve = editor.draft.drawing || editor.draft.pending();
 
     if !pencil
