@@ -57,6 +57,7 @@ pub enum Dialog {
     PathPrompt { cmd: String, title: String, path: String, key: String },
     Number { cmd: String, title: String, key: String, value: f64, suffix: String },
     TempoChange { at: Samples, bpm: f64, unit: BeatUnit }, // from double-clicking the tempo ruler
+    TempoStretch { ticks: Vec<i64>, seconds: f64 },
     MeterChange { at: Samples, numerator: u32, denominator: u32, exact: bool, click_unit: Option<BeatUnit> },
     RenumberBars { at: Samples, bar: i64 },
     Spot(crate::spot::Spot),
@@ -120,6 +121,7 @@ impl Dialogs {
             Dialog::PathPrompt { .. } => "path",
             Dialog::Number { .. } => "number",
             Dialog::TempoChange { .. } => "tempo_change",
+            Dialog::TempoStretch { .. } => "tempo_stretch",
             Dialog::MeterChange { .. } => "meter_change",
             Dialog::RenumberBars { .. } => "renumber_bars",
             Dialog::Spot(_) => "spot",
@@ -555,6 +557,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::ClearClips { .. } => "Clear",
         Dialog::PathPrompt { title, .. } | Dialog::Number { title, .. } => title.as_str(),
         Dialog::TempoChange { .. } => "Tempo Change (BPM)",
+        Dialog::TempoStretch { .. } => "Stretch Selected Tempos",
         Dialog::MeterChange { .. } => "Change Meter",
         Dialog::RenumberBars { .. } => "Renumber Bars",
         Dialog::Spot(_) => "Spot",
@@ -730,6 +733,18 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     });
                     if buttons(ui, "OK", enter) {
                         action = Some(tempo_change_action(*at, *bpm, *unit));
+                    }
+                }
+                Dialog::TempoStretch { ticks, seconds } => {
+                    let label = crate::localization::text("New span in seconds");
+                    let sr = app.engine.session().sample_rate;
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        let limit = sr.seconds(soundcraft_engine::cmd::MAX_POSITION);
+                        ui.add(egui::DragValue::new(seconds).speed(0.05).range(1.0 / sr.as_f64()..=limit)).accessible_name(label);
+                    });
+                    if buttons(ui, "OK", enter) {
+                        action = Some(("event.tempo_stretch".into(), json!({"ticks": ticks, "length": {"seconds": seconds}})));
                     }
                 }
                 Dialog::MeterChange { at, numerator, denominator, exact, click_unit } => {
@@ -989,6 +1004,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Ok(v) if cmd == "file.export_clips" => {
                     app.ui.status = crate::localized_format!("Exported {} clip(s) to {}", v["written"], v["dir"].as_str().unwrap_or_default());
                 }
+                Ok(v) if cmd == "event.tempo_stretch" => app.edit_layout.tempo_editor.follow_moved_events(&v),
                 Ok(_) => {}
                 Err(e) => {
                     app.ui.status = e;

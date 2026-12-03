@@ -255,6 +255,80 @@ fn tempo_nudge(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"ticks": moved, "by_ticks": offset}))
 }
 
+/// Stretch selected steps in sample time while leaving their piecewise rates intact. The first
+/// selected tick anchors the pattern. Integrate the rebuilt map in event order because converting
+/// each destination through the original map would use the wrong preceding tempo after a move.
+pub(super) fn stretch_tempo_events(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "event.tempo_stretch";
+    let s = e.session();
+    let map = &s.tempo;
+    let selected = selected_tempo_ticks(p, id, map)?;
+    let first = selected.first().copied().ok_or_else(|| bad(id, "select tempo events to stretch"))?;
+    let last = selected.last().copied().filter(|last| *last > first).ok_or_else(|| bad(id, "select at least two tempo events"))?;
+    let events = map.tempos();
+    let start = events.partition_point(|event| event.tick < first);
+    let end = events.partition_point(|event| event.tick <= last);
+    let region = &events[start..end];
+    let samples_per_minute = s.sample_rate.as_f64() * 60.0 / TICKS_PER_QUARTER as f64;
+    let intervals: Vec<_> = region
+        .windows(2)
+        .map(|pair| {
+            let samples_per_tick = samples_per_minute / pair[0].bpm;
+            ((pair[1].tick - pair[0].tick) as f64 * samples_per_tick, samples_per_tick)
+        })
+        .collect();
+    let original_span = intervals.iter().map(|(length, _)| length).sum::<f64>();
+    let factor = match position_param(e, id, p, "length")? {
+        Some(length) if length > 0 => length as f64 / original_span,
+        Some(_) => return Err(bad(id, "give a positive pattern length")),
+        None => f64_or(p, "factor", f64::NAN),
+    };
+    if !factor.is_finite() || factor <= 0.0 {
+        return Err(bad(id, "give a positive factor or a new pattern length"));
+    }
+    if map.tick_to_samples(first, s.sample_rate) as f64 + original_span * factor > super::MAX_POSITION as f64 {
+        return Err(bad(id, "the stretched pattern would extend beyond the session"));
+    }
+
+    let mut other = events[start + 1..].iter().filter(|event| !selected.contains(&event.tick)).peekable();
+    let mut moves = Vec::new();
+    let mut new_ticks = vec![first];
+    let mut tempos = events.to_vec();
+    let (mut src, mut dst, mut previous) = (0.0, 0.0, first);
+    for (event, (duration, samples_per_tick)) in tempos[start + 1..end].iter_mut().zip(intervals) {
+        src += duration;
+        let tick = event.tick;
+        let destination = if selected.contains(&tick) {
+            let step = soundcraft_time::to_samples((src * factor - dst) / samples_per_tick);
+            let next = previous.saturating_add(step);
+            if next <= previous || other.peek().is_some_and(|event| next >= event.tick) {
+                return Err(bad(id, "stretched events would collide or cross another tempo change"));
+            }
+            if next > super::MAX_POSITION {
+                return Err(bad(id, "the stretched pattern would extend beyond the session"));
+            }
+            if next != tick {
+                moves.push((tick, next));
+            }
+            new_ticks.push(next);
+            next
+        } else {
+            other.next();
+            tick
+        };
+        event.tick = destination;
+        dst += (destination - previous) as f64 * samples_per_tick;
+        previous = destination;
+    }
+    if !moves.is_empty() {
+        let new_map = conductor_map(id, &tempos, map.meters())?;
+        let s = e.session_mut();
+        s.tempo = new_map;
+        s.relocate_tempo_units(&moves);
+    }
+    Ok(json!({"ticks": new_ticks, "factor": factor, "length": soundcraft_time::to_samples(dst)}))
+}
+
 fn tempo_constant(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "event.tempo_constant";
     let r = range_param(e, id, p)?;
@@ -830,6 +904,41 @@ mod tests {
         assert_eq!(e.session().tempo.tempos(), edited.as_slice());
         assert!(e.undo());
         assert_eq!(e.session().tempo.tempos(), &original);
+    }
+
+    #[test]
+    fn stretching_selected_tempo_events_resizes_absolute_intervals_at_the_same_rates() {
+        let (mut e, original) = tempo_fixture();
+        let snapshot = e.session_arc();
+        let ticks = [960, 1920, 2880];
+        let samples = |tick| snapshot.tempo.tick_to_samples(tick, snapshot.sample_rate);
+        let length = (samples(ticks[2]) - samples(ticks[0])) * 5 / 4;
+        let result = e.execute("event.tempo_stretch", &json!({"ticks": ticks, "length": length})).unwrap();
+        let s = e.session();
+        let map = &s.tempo;
+        let stretched = map.tempos();
+        let moved = &stretched[1..4];
+        assert_eq!(map.tick_to_samples(moved[0].tick, s.sample_rate), samples(ticks[0]));
+        for (old, new) in original[1..4].iter().zip(moved) {
+            assert_eq!(old.bpm, new.bpm);
+            let old_gap = samples(old.tick) - samples(ticks[0]);
+            let new_gap = map.tick_to_samples(new.tick, s.sample_rate) - samples(ticks[0]);
+            assert_eq!(new_gap, old_gap * 5 / 4);
+        }
+        assert_eq!((stretched[0], stretched[4]), (original[0], original[4]));
+        assert_eq!(result["length"], length);
+        assert!(e.undo());
+        assert_eq!(e.session().tempo.tempos(), original.as_slice());
+    }
+
+    #[test]
+    fn stretching_rejects_crossing_an_unselected_tempo_and_leaves_the_map_intact() {
+        let (mut e, original) = tempo_fixture();
+        for (ticks, factor) in [([960, 1920], 2.0), ([960, 2880], 0.1)] {
+            let err = e.execute("event.tempo_stretch", &json!({"ticks": ticks, "factor": factor})).unwrap_err();
+            assert!(err.to_string().contains("collide or cross"), "{err}");
+            assert_eq!(e.session().tempo.tempos(), original.as_slice());
+        }
     }
 
     #[test]

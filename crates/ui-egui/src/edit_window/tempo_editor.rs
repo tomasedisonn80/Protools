@@ -88,6 +88,13 @@ impl Editor {
     pub(crate) fn focused(&self, ctx: &egui::Context) -> bool {
         self.focus.is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
     }
+
+    pub(crate) fn follow_moved_events(&mut self, result: &serde_json::Value) {
+        if let Some(ticks) = result["ticks"].as_array() {
+            self.selected = ticks.iter().filter_map(|tick| tick.as_i64()).collect();
+            self.cursor = self.selected.first().copied();
+        }
+    }
 }
 
 fn select(editor: &mut Editor, tick: i64, extend: bool) {
@@ -106,11 +113,8 @@ pub(crate) fn nudge(app: &mut SoundApp, direction: i64) {
     let ticks = &app.edit_layout.tempo_editor.selected;
     if !ticks.is_empty()
         && let Ok(result) = app.run("event.tempo_nudge", json!({"ticks": ticks, "direction": direction}))
-        && let Some(moved) = result["ticks"].as_array()
     {
-        let editor = &mut app.edit_layout.tempo_editor;
-        editor.selected = moved.iter().filter_map(|tick| tick.as_i64()).collect();
-        editor.cursor = editor.selected.first().copied();
+        app.edit_layout.tempo_editor.follow_moved_events(&result);
     }
 }
 
@@ -326,12 +330,21 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: 
         }
     }
     let has_selection = !editor.selected.is_empty();
+    let can_stretch = editor.selected.len() >= 2;
     response.context_menu(|ui| {
         for (label, factor) in [("Increase Selected Tempos", 1.05), ("Decrease Selected Tempos", 1.0 / 1.05)] {
             if ui.add_enabled(has_selection, egui::Button::new(text(label))).clicked() {
                 scale(app, factor);
                 ui.close();
             }
+        }
+        if ui.add_enabled(can_stretch, egui::Button::new(text("Stretch Selected Tempos…"))).clicked() {
+            let ticks: Vec<_> = app.edit_layout.tempo_editor.selected.iter().copied().collect();
+            if let (Some(first), Some(last)) = (ticks.first(), ticks.last()) {
+                let span = s.tempo.tick_to_samples(*last, s.sample_rate) - s.tempo.tick_to_samples(*first, s.sample_rate);
+                app.dialogs.set(crate::dialogs::Dialog::TempoStretch { ticks, seconds: s.sample_rate.seconds(span) });
+            }
+            ui.close();
         }
         for (label, dir) in [("Nudge Tempos Earlier", -1), ("Nudge Tempos Later", 1)] {
             if ui.add_enabled(has_selection, egui::Button::new(text(label))).clicked() {

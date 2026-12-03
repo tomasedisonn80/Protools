@@ -75,7 +75,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Stretch...",
             ["Event", "Tempo Operations"],
             None,
-            "{start?, end?, factor? | length?: new length} — scales the tempo inside the selection so it lasts `factor` times as long",
+            "{ticks?: [tempo event tick], start?, end?, factor? | length?: new sample length} — with ticks resizes event spacing at original BPM; otherwise scales BPM in the selection",
             always,
             tempo_stretch
         ),
@@ -291,6 +291,9 @@ fn tempo_curve(e: &mut Engine, p: &Value, curve: Curve, id: &str) -> Result<Valu
 }
 
 fn tempo_stretch(e: &mut Engine, p: &Value) -> Result<Value> {
+    if p.get("ticks").is_some() {
+        return super::event::stretch_tempo_events(e, p);
+    }
     let id = "event.tempo_stretch";
     // Here `length` is the new length of the selection, not part of the range.
     let mut range_params = p.clone();
