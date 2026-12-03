@@ -1,7 +1,7 @@
 //! Secondary floating windows (Window menu).
 
 use crate::SoundApp;
-use crate::theme::{Tokens, mono, rgb};
+use crate::theme::{Tokens, mono};
 use egui::{Color32, Sense, vec2};
 use serde_json::{Value, json};
 use soundcraft_model::{AutomationMode, ClipContent, SESSION_EXTENSION};
@@ -9,10 +9,13 @@ use soundcraft_playback::AudioConfig;
 use soundcraft_playback::devices::{AudioSystem, DeviceInfo};
 use std::sync::Arc;
 
+mod color_palette;
+pub(crate) use color_palette::ColorPaletteState;
+
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     audio_health(app, ctx);
     automation(app, ctx);
-    color_palette(app, ctx);
+    color_palette::show(app, ctx);
     disk_usage(app, ctx);
     system_usage(app, ctx);
     task_manager(app, ctx);
@@ -133,31 +136,6 @@ fn automation(app: &mut SoundApp, ctx: &egui::Context) {
         }
     });
     app.ui.show_automation = open;
-}
-
-fn color_palette(app: &mut SoundApp, ctx: &egui::Context) {
-    let mut open = app.ui.show_color_palette;
-    win(ctx, &mut open, "Color Palette", vec2(300.0, 140.0), |ui| {
-        ui.label(crate::localization::text("Apply to selected tracks (Shift: selected clips)"));
-        ui.horizontal_wrapped(|ui| {
-            for (i, c) in soundcraft_model::TRACK_COLORS.iter().enumerate() {
-                let (r, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
-                ui.painter().rect_filled(r, 3.0, rgb(*c));
-                if resp.clicked() {
-                    if ui.input(|x| x.modifiers.shift) {
-                        let _ = app.run("clip.color", json!({"color": c}));
-                    } else {
-                        let _ = app.run("track.color", json!({"color": i}));
-                    }
-                }
-            }
-        });
-        ui.separator();
-        ui.add(
-            egui::Slider::new(&mut app.ui.track_tint, 0.0..=1.0).show_value(false).text(crate::localization::text("Track tint in the Edit window")),
-        );
-    });
-    app.ui.show_color_palette = open;
 }
 
 fn disk_usage(app: &mut SoundApp, ctx: &egui::Context) {
