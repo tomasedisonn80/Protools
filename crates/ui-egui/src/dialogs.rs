@@ -314,6 +314,7 @@ pub enum Dialog {
         format: soundcraft_time::TimeFormat,
         start: Samples,
         filled: (String, Samples),
+        crossfade: Option<LoopFadeDialog>,
     },
     ScoreSetup {
         title: String,
@@ -939,13 +940,15 @@ impl Dialogs {
                 Dialog::RenameClip { id: clip.id, name: clip.name.clone() }
             }
             "clip.loop" => {
-                let target = soundcraft_engine::cmd::clip_ids_param(e, &json!({})).first().and_then(|id| e.session().find_clip(*id));
-                let Some((_, clip)) = target else { return false };
+                let clips = soundcraft_engine::cmd::clip_ids_param(e, &json!({}));
                 let s = e.session();
+                let mut clips = clips.iter().filter_map(|id| s.find_clip(*id).map(|(_, clip)| clip));
+                let Some(clip) = clips.next() else { return false };
+                let crossfade = (clip.is_audio() || clips.any(|clip| clip.is_audio())).then(LoopFadeDialog::default);
                 let format = s.edit.main_counter;
                 let exact = clip.length.saturating_mul(4);
                 let length = soundcraft_time::format_length(clip.start, exact, format, s.sample_rate, &s.tempo, s.frame_rate);
-                Dialog::Loop { by: LoopBy::Count, count: 4, length: length.clone(), format, start: clip.start, filled: (length, exact) }
+                Dialog::Loop { by: LoopBy::Count, count: 4, length: length.clone(), format, start: clip.start, filled: (length, exact), crossfade }
             }
             _ => match path_dialog(id, &home, &name) {
                 Some(d) => d,
@@ -1818,7 +1821,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 dialog @ Dialog::Session { .. } => {
                     action = session_setup_form(app, ui, dialog, enter);
                 }
-                Dialog::Loop { by, count, length, format, start, filled } => {
+                Dialog::Loop { by, count, length, format, start, filled, crossfade } => {
                     let s = app.engine.session();
                     ui.horizontal(|ui| {
                         let count_label = ui.radio_value(by, LoopBy::Count, crate::localization::text("Number of Loops"));
@@ -1830,7 +1833,16 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         ui.label(crate::localization::text(format.label()));
                     });
                     ui.radio_value(by, LoopBy::Fill, crate::localization::text("Loop Until End of Session or Next Clip"));
-                    let params = loop_params(s, *by, *count, length, *format, *start, filled);
+                    if let Some(crossfade) = crossfade {
+                        crossfade.show(ui);
+                    }
+                    let params = loop_params(s, *by, *count, length, *format, *start, filled).map(|mut params| {
+                        if let Some(crossfade) = crossfade.as_ref().filter(|crossfade| crossfade.enabled) {
+                            params["crossfade_ms"] = json!(crossfade.ms);
+                            params["crossfade_shape"] = json!(crossfade.shape.label());
+                        }
+                        params
+                    });
                     if buttons_enabled(ui, "OK", enter, params.is_some()) {
                         action = params.map(|p| ("clip.loop".into(), p));
                     }
@@ -2692,6 +2704,41 @@ pub(crate) fn beat_unit_label(unit: BeatUnit) -> String {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct LoopFadeDialog {
+    enabled: bool,
+    ms: f64,
+    shape: soundcraft_model::FadeShape,
+}
+
+impl Default for LoopFadeDialog {
+    fn default() -> Self {
+        Self { enabled: false, ms: 5.0, shape: soundcraft_model::FadeShape::EqualPower }
+    }
+}
+
+impl LoopFadeDialog {
+    fn show(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.enabled, crate::localization::text("Enable Crossfade"));
+        if self.enabled {
+            ui.horizontal(|ui| {
+                let duration = ui.label(crate::localization::text("Crossfade length (ms)"));
+                ui.add(egui::DragValue::new(&mut self.ms).range(0.1..=1000.0).speed(0.1)).labelled_by(duration.id);
+            });
+            let label = crate::localization::text("Crossfade shape");
+            egui::ComboBox::from_id_salt("loop_crossfade_shape")
+                .selected_text(crate::localization::text(self.shape.label()))
+                .show_ui(ui, |ui| {
+                    for shape in soundcraft_model::FadeShape::ALL {
+                        ui.selectable_value(&mut self.shape, shape, crate::localization::text(shape.label()));
+                    }
+                })
+                .response
+                .accessible_name(label);
+        }
+    }
+}
+
 /// The `clip.loop` params the Clip Looping dialog's OK sends; None while the typed length does not
 /// read as a duration longer than zero. An untouched length field sends the exact length it was
 /// filled with, which its text can round.
@@ -3257,8 +3304,9 @@ mod tests {
         e.execute("edit.select", &json!({"clips": [clip.id.0]})).unwrap();
         assert!(d.open_for_command(&e, "clip.loop"));
         assert_eq!(d.open_name(), Some("clip_looping"));
-        let Some(Dialog::Loop { by, count, length, format, start, filled }) = &d.open else { panic!("{:?}", d.open) };
+        let Some(Dialog::Loop { by, count, length, format, start, filled, crossfade }) = &d.open else { panic!("{:?}", d.open) };
         assert_eq!((*by, *count, *start), (LoopBy::Count, 4, clip.start));
+        assert!(crossfade.as_ref().is_some_and(|fade| !fade.enabled));
         assert_eq!(*format, e.session().edit.main_counter);
         // OK on the untouched field loops exactly four times, whatever its text rounds to.
         let sent = loop_params(e.session(), LoopBy::Length, *count, length, *format, *start, filled);

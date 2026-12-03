@@ -6,6 +6,7 @@ use soundcraft_time::Samples;
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 
+pub(super) mod loop_fades;
 mod rename_batch;
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -74,7 +75,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Loop...",
             ["Clip"],
             Some("Cmd+Alt+L"),
-            "{clips?, count?: n, length?: samples, fill?: bool}: count is the clip plus its loops; length is the whole looped clip, with the last loop cut short to fit; fill loops up to the next clip on the track, or else to the session end",
+            "{clips?, count?: n, length?: samples, fill?: bool, crossfade_ms?, crossfade_shape?}: count includes the original; length and fill end exactly at the requested boundary; crossfade_ms enables audio crossfades between iterations",
             has_selection,
             loop_clips
         ),
@@ -329,6 +330,7 @@ fn loop_clips(e: &mut Engine, p: &Value) -> Result<Value> {
     let count = i64_or(p, "count", 4).clamp(1, MAX_LOOPS);
     let total = position_param(e, "clip.loop", p, "length")?;
     let fill = p.get("fill").and_then(Value::as_bool).unwrap_or(false);
+    let fade = loop_fades::Settings::parse(e.session(), p)?;
     let s = e.session_mut();
     let session_end = s.content_end();
     let mut made = 0;
@@ -361,13 +363,17 @@ fn loop_clips(e: &mut Engine, p: &Value) -> Result<Value> {
             }
             None => ((count - 1).clamp(0, MAX_LOOPS), len),
         };
-        if reps > 0 && c.loop_id.is_none() {
+        if reps == 0 {
+            continue;
+        }
+        if c.loop_id.is_none() {
             let lid = s.alloc();
             if let Some(src) = s.find_clip_mut(id) {
                 src.loop_id = Some(lid);
             }
             c.loop_id = Some(lid);
         }
+        let faded = fade.map(|fade| fade.sources(s, &c, reps, last)).transpose()?.unwrap_or_default();
         let mut copies = Vec::new();
         for k in 1..=reps {
             let mut nc = c.clone();
@@ -376,6 +382,7 @@ fn loop_clips(e: &mut Engine, p: &Value) -> Result<Value> {
                 // `start` is 0 here, so the end is the length; the trim also shortens the fades to fit and removes a sync point past the cut.
                 nc.trim_end_to(last);
             }
+            faded.apply(&mut nc, k == reps);
             copies.push((c.start + c.length * k, nc));
         }
         for (at, nc) in copies {
