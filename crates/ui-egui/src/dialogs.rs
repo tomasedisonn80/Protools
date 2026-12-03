@@ -24,6 +24,7 @@ mod duplicate_tracks;
 mod elastic_properties;
 mod fades;
 mod field_recorder;
+mod field_recorder_expand;
 pub use fades::FadePreset;
 mod files;
 mod group_link_presets;
@@ -247,6 +248,7 @@ pub enum Dialog {
     SourceProperties(source_properties::SourceProperties),
     ElasticProperties(elastic_properties::ElasticProperties),
     FieldRecorderMatch(field_recorder::FieldRecorderMatch),
+    FieldRecorderExpansion(field_recorder_expand::FieldRecorderExpansion),
     ImportPresets(import_presets::ImportPresets),
     PresetReceiver {
         source: TrackId,
@@ -533,6 +535,7 @@ impl Dialogs {
             Dialog::ElasticProperties(_) => "elastic_properties",
             Dialog::PathPrompt { .. } | Dialog::ExportAaf { .. } => "path",
             Dialog::FieldRecorderMatch(_) => "field_recorder_match",
+            Dialog::FieldRecorderExpansion(_) => "field_recorder_expand",
             Dialog::TrackPreset { include_members: Some(_), .. } => "folder_preset",
             Dialog::TrackPreset { .. } => "track_preset",
             Dialog::ImportPresets(_) => "import_presets",
@@ -806,6 +809,7 @@ impl Dialogs {
                 self.open_missing_plugins(e, soundcraft_engine::io::missing_plugins(e.session()));
                 return true;
             }
+            "clip.expand_field_recorder" => Dialog::FieldRecorderExpansion(field_recorder_expand::FieldRecorderExpansion::new(e)),
             "clip.replace_field_recorder_channel" => {
                 let [clip] = e.session().edit.selected_clips.as_slice() else { return false };
                 self.open_field_recorder_match(e, *clip);
@@ -1524,6 +1528,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::ElasticProperties(_) => "Elastic Properties",
         Dialog::PathPrompt { title, .. } | Dialog::ExportAaf { title, .. } | Dialog::Number { title, .. } => title.as_str(),
         Dialog::FieldRecorderMatch(_) => "Match Field Recorder Channel",
+        Dialog::FieldRecorderExpansion(_) => "Expand Field Recorder Channels",
         Dialog::TrackPreset { include_members: Some(_), .. } => "Save Folder Preset",
         Dialog::TrackPreset { .. } => "Save Track Preset",
         Dialog::ImportPresets(_) => "Import Track Presets",
@@ -1651,6 +1656,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::SourceProperties(properties) => keep = !properties.show(app, ui, enter),
                 Dialog::ElasticProperties(properties) => action = properties.show(app, ui, enter),
+                Dialog::FieldRecorderExpansion(expansion) => {
+                    action = expansion.show(ui, enter).map(|params| ("clip.expand_field_recorder".into(), params));
+                    keep = !ui.button(crate::localization::text("Cancel")).clicked();
+                }
                 Dialog::FieldRecorderMatch(matches) => {
                     action = matches.show(ui, enter).map(|params| ("clip.replace_field_recorder_channel".into(), params));
                     keep = !ui.button(crate::localization::text("Cancel")).clicked();
@@ -2246,6 +2255,7 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
                         | Dialog::MissingPlugins { .. }
                         | Dialog::RelinkAudio { .. }
                         | Dialog::FieldRecorderMatch(_)
+                        | Dialog::FieldRecorderExpansion(_)
                         | Dialog::ScoreSetup { .. }
                         | Dialog::ElasticProperties(_)
                 );

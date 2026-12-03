@@ -4,7 +4,7 @@ use super::{FieldRecorderMetadata, field_recorder_metadata, store};
 use crate::{EngineError, Result};
 use craft_audio::AudioBuffer;
 use serde::Serialize;
-use soundcraft_model::{Clip, ClipContent, ClipId, FileFormat, Session, Source, SourceAudio, SourceId};
+use soundcraft_model::{Clip, ClipContent, ClipId, FileFormat, Session, Source, SourceAudio, SourceId, TrackId};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct FieldRecorderMatches {
@@ -28,8 +28,9 @@ pub struct FieldRecorderChannel {
     pub name: Option<String>,
 }
 
-struct Guide<'a> {
-    clip: &'a Clip,
+pub(super) struct Guide<'a> {
+    pub(super) track: TrackId,
+    pub(super) clip: &'a Clip,
     source: SourceId,
     scene: String,
     take: String,
@@ -37,11 +38,11 @@ struct Guide<'a> {
     first_sample: i128,
 }
 
-struct Synchronized<'a> {
-    source: &'a Source,
+pub(super) struct Synchronized<'a> {
+    pub(super) source: &'a Source,
     audio: &'a SourceAudio,
     metadata: FieldRecorderMetadata,
-    offset: i64,
+    pub(super) offset: i64,
     end: usize,
 }
 
@@ -49,8 +50,8 @@ fn bad(message: &'static str) -> EngineError {
     EngineError::BadParams("clip.replace_field_recorder_channel".into(), message.into())
 }
 
-fn guide(session: &Session, id: ClipId) -> Result<Guide<'_>> {
-    let (_, clip) = session.find_clip(id).ok_or_else(|| bad("guide clip is not on an active playlist"))?;
+pub(super) fn guide(session: &Session, id: ClipId) -> Result<Guide<'_>> {
+    let (track, clip) = session.find_clip(id).ok_or_else(|| bad("guide clip is not on an active playlist"))?;
     if clip.edit_locked || clip.length <= 0 || clip.stretch != 1.0 || clip.source_offset() < 0 {
         return Err(bad("choose an unlocked, unstretched guide edit"));
     }
@@ -61,7 +62,7 @@ fn guide(session: &Session, id: ClipId) -> Result<Guide<'_>> {
     let metadata = field_recorder_metadata(session, source.id).ok_or_else(|| bad("guide source has no field recorder metadata"))?;
     let reference = source_reference(source, &metadata).ok_or_else(|| bad("guide source has no original synchronization time reference"))?;
     let (Some(scene), Some(take)) = (metadata.scene, metadata.take) else { return Err(bad("guide source needs both a scene and a take tag")) };
-    Ok(Guide { clip, source: source.id, scene, take, first_sample: reference + i128::from(clip.source_offset()) })
+    Ok(Guide { track, clip, source: source.id, scene, take, first_sample: reference + i128::from(clip.source_offset()) })
 }
 
 fn source_reference(source: &Source, metadata: &FieldRecorderMetadata) -> Option<i128> {
@@ -69,7 +70,7 @@ fn source_reference(source: &Source, metadata: &FieldRecorderMetadata) -> Option
     (metadata.has_sync_reference || source.time_reference != 0).then_some(i128::from(source.time_reference))
 }
 
-fn synchronized<'a>(session: &'a Session, guide: &Guide<'_>, source: &'a Source) -> Option<Synchronized<'a>> {
+pub(super) fn synchronized<'a>(session: &'a Session, guide: &Guide<'_>, source: &'a Source) -> Option<Synchronized<'a>> {
     if source.id == guide.source || source.sample_rate != session.sample_rate.hz() {
         return None;
     }
@@ -93,7 +94,7 @@ impl Synchronized<'_> {
         self.audio.channel(zero_based).filter(|samples| samples.len() >= self.end)
     }
 
-    fn recording(&self) -> Option<FieldRecorderRecording> {
+    pub(super) fn recording(&self) -> Option<FieldRecorderRecording> {
         let channels: Vec<_> = (1..=self.source.channels)
             .filter(|index| self.channel(*index).is_some())
             .map(|index| FieldRecorderChannel { index, name: self.metadata.channels.get(&index).cloned() })
@@ -121,28 +122,35 @@ pub(crate) fn replace_field_recorder_channel(session: &mut Session, clip: ClipId
         .source(source)
         .and_then(|source| synchronized(session, &guide, source))
         .ok_or_else(|| bad("recording must match the guide scene and take and cover the complete synchronized edit"))?;
-    let samples = candidate.channel(channel).ok_or_else(|| bad("recording channel is unavailable over the complete synchronized edit"))?;
+    candidate.channel(channel).ok_or_else(|| bad("recording channel is unavailable over the complete synchronized edit"))?;
     let offset = candidate.offset;
-    let source = if candidate.source.channels == 1 {
-        candidate.source.id
-    } else {
-        let channel_name = candidate.metadata.channels.get(&channel).cloned();
-        let suffix = channel_name.as_ref().map_or_else(|| format!("Channel {channel}"), String::clone);
-        let name: String = format!("{} - {suffix}", candidate.source.name).chars().take(soundcraft_model::MAX_NAME_CHARS).collect();
-        let timestamp = candidate.source.time_reference;
-        let audio = AudioBuffer { sample_rate: session.sample_rate.hz(), channels: vec![samples.to_vec()] };
-        let mut metadata = candidate.metadata;
-        metadata.extracted_channel = true;
-        metadata.has_sync_reference = true;
-        metadata.channels = channel_name.into_iter().map(|name| (1, name)).collect();
-        let source = super::super::add_source(session, &format!("{name}.wav"), audio, None, FileFormat::Wav);
-        if let Some(entry) = session.sources.last_mut() {
-            entry.time_reference = timestamp;
-        }
-        store(session, source, metadata);
-        source
-    };
+    let source = materialize_channel(session, source, channel)?;
     let clip = session.find_clip_mut(clip).ok_or_else(|| bad("guide clip disappeared before replacement"))?;
     clip.content = ClipContent::Audio { source, offset };
     Ok((source, offset))
+}
+
+/// Materialize the entire verified channel, so subsequent trims can reveal original handles.
+pub(super) fn materialize_channel(session: &mut Session, source: SourceId, channel: u16) -> Result<SourceId> {
+    let recording = session.source(source).ok_or_else(|| bad("recording source is unavailable"))?;
+    if recording.channels == 1 && channel == 1 {
+        return Ok(source);
+    }
+    let index = usize::from(channel.checked_sub(1).ok_or_else(|| bad("invalid recorder channel"))?);
+    let samples = session.pool.get(source).and_then(|audio| audio.channel(index)).ok_or_else(|| bad("recording channel is unavailable"))?;
+    let mut metadata = field_recorder_metadata(session, source).ok_or_else(|| bad("recording metadata is unavailable"))?;
+    let channel_name = metadata.channels.get(&channel).cloned();
+    let suffix = channel_name.as_ref().map_or_else(|| format!("Channel {channel}"), String::clone);
+    let name: String = format!("{} - {suffix}", recording.name).chars().take(soundcraft_model::MAX_NAME_CHARS).collect();
+    let timestamp = recording.time_reference;
+    let audio = AudioBuffer { sample_rate: session.sample_rate.hz(), channels: vec![samples.to_vec()] };
+    metadata.extracted_channel = true;
+    metadata.has_sync_reference = true;
+    metadata.channels = channel_name.into_iter().map(|name| (1, name)).collect();
+    let source = super::super::add_source(session, &format!("{name}.wav"), audio, None, FileFormat::Wav);
+    if let Some(entry) = session.sources.last_mut() {
+        entry.time_reference = timestamp;
+    }
+    store(session, source, metadata);
+    Ok(source)
 }

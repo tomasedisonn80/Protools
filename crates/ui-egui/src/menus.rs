@@ -184,6 +184,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "clip.clear",
     "clip.pitch_shift",
     "clip.replace_field_recorder_channel",
+    "clip.expand_field_recorder",
     "track.new",
     "track.rename_batch",
     "track.duplicate",
@@ -343,6 +344,7 @@ pub fn tree() -> Vec<MenuNode> {
         clip.children.rotate_right(1);
     }
     insert_path(&mut roots, "Clip > Replace with Field Recorder Channel...");
+    insert_path(&mut roots, "Clip > Expand Field Recorder Channels...");
     for (path, _) in MENU_WINDOWS {
         insert_path(&mut roots, path);
     }

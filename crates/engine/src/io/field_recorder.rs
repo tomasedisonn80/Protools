@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use soundcraft_model::{Session, SourceId};
 use std::collections::BTreeMap;
 
+mod conform;
 mod matching;
+pub(crate) use conform::expand_field_recorder;
 pub(crate) use matching::replace_field_recorder_channel;
 pub use matching::{FieldRecorderChannel, FieldRecorderMatches, FieldRecorderRecording, field_recorder_matches};
 
