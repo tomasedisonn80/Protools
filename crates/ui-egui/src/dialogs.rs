@@ -1932,8 +1932,9 @@ fn session_setup_form(app: &SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, en
     ui.horizontal(|ui| {
         ui.label(crate::localization::text("Total mix delay"));
         let delay = app.meter_snapshot.output_delay_samples;
+        let rate = app.engine.session().sample_rate.hz();
         let value =
-            delay.map_or_else(|| crate::localization::text("Unavailable").to_owned(), |samples| crate::localized_format!("{} samples", samples));
+            delay.map_or_else(|| crate::localization::text("Unavailable").to_owned(), |samples| app.ui.delay_time_mode.format_samples(samples, rate));
         ui.label(value);
     });
     egui::ComboBox::from_label(crate::localization::text("Timecode Rate")).selected_text(crate::localization::text(frame_rate.as_str())).show_ui(

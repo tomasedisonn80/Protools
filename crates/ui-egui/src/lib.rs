@@ -201,6 +201,8 @@ pub struct UiState {
     pub sends_default: preferences::SendsDefault,
     /// Set linked panners to the adjusted value instead of moving them by the same amount.
     pub absolute_group_pan: bool,
+    /// Display and entry units for delay compensation.
+    pub delay_time_mode: preferences::DelayTimeMode,
     pub zoom_toggle: preferences::ZoomToggleSettings,
     pub edit_length_seconds: u32,
     pub release_input_on_disarm: bool,
@@ -332,6 +334,7 @@ impl Default for UiState {
             edit_selection_follows_clip_list: true,
             sends_default: preferences::SendsDefault::default(),
             absolute_group_pan: false,
+            delay_time_mode: Default::default(),
             zoom_toggle: preferences::ZoomToggleSettings::default(),
             edit_length_seconds: 30,
             release_input_on_disarm: false,

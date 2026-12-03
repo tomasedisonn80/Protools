@@ -75,6 +75,50 @@ impl ReduceVisualEffects {
     }
 }
 
+/// Unit used to display and enter delay compensation without changing sample-based storage.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DelayTimeMode {
+    #[default]
+    Samples,
+    Milliseconds,
+}
+
+impl DelayTimeMode {
+    const ALL: [Self; 2] = [Self::Samples, Self::Milliseconds];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Samples => "Samples",
+            Self::Milliseconds => "Milliseconds",
+        }
+    }
+
+    pub(crate) fn samples_per_unit(self, rate: u32) -> Option<f64> {
+        match self {
+            Self::Samples => Some(1.0),
+            Self::Milliseconds => (rate != 0).then_some(f64::from(rate) / 1000.0),
+        }
+    }
+
+    pub(crate) fn format_number(self, value: f64) -> String {
+        match self {
+            Self::Samples => format!("{value:.0}"),
+            Self::Milliseconds => format!("{value:.3}").trim_end_matches('0').trim_end_matches('.').to_owned(),
+        }
+    }
+
+    pub(crate) fn format_samples(self, samples: usize, rate: u32) -> String {
+        match self {
+            Self::Samples => crate::localized_format!("{} samples", samples),
+            Self::Milliseconds => self.samples_per_unit(rate).map_or_else(
+                || crate::localization::text("Unavailable").to_owned(),
+                |scale| crate::localized_format!("{} ms", self.format_number(samples as f64 / scale)),
+            ),
+        }
+    }
+}
+
 /// The level a send made in the Mix window starts at (Mixing › Sends Default to).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SendsDefault {
@@ -275,6 +319,7 @@ struct PreferencesDraft {
     edit_selection_follows_clip_list: bool,
     sends_default: SendsDefault,
     absolute_group_pan: bool,
+    delay_time_mode: DelayTimeMode,
     zoom_toggle: ZoomToggleSettings,
     edit_length_seconds: u32,
     release_input_on_disarm: bool,
@@ -311,6 +356,7 @@ struct PreferencesDraft {
     edit_selection_follows_clip_list_edited: bool,
     sends_default_edited: bool,
     absolute_group_pan_edited: bool,
+    delay_time_mode_edited: bool,
     last_zoom_scale_edited: bool,
     collapse_zoom_range_edited: bool,
     zoom_track_view_edited: bool,
@@ -358,6 +404,7 @@ impl PreferencesDraft {
             edit_selection_follows_clip_list: app.ui.edit_selection_follows_clip_list,
             sends_default: app.ui.sends_default,
             absolute_group_pan: app.ui.absolute_group_pan,
+            delay_time_mode: app.ui.delay_time_mode,
             zoom_toggle: app.ui.zoom_toggle,
             edit_length_seconds: app.ui.edit_length_seconds,
             release_input_on_disarm: app.ui.release_input_on_disarm,
@@ -394,6 +441,7 @@ impl PreferencesDraft {
             edit_selection_follows_clip_list_edited: false,
             sends_default_edited: false,
             absolute_group_pan_edited: false,
+            delay_time_mode_edited: false,
             last_zoom_scale_edited: false,
             collapse_zoom_range_edited: false,
             zoom_track_view_edited: false,
@@ -509,6 +557,9 @@ impl PreferencesDraft {
     }
 
     fn sync_unedited_playback(&mut self, live: &crate::UiState) {
+        if !self.delay_time_mode_edited {
+            self.delay_time_mode = live.delay_time_mode;
+        }
         if !self.noise_burst_protection_edited {
             self.noise_burst_protection = live.noise_burst_protection;
         }
@@ -566,6 +617,7 @@ impl PreferencesDraft {
         self.keep_hidden_track_numbers_edited |= self.keep_hidden_track_numbers != before.keep_hidden_track_numbers;
         self.edit_selection_follows_clip_list_edited |= self.edit_selection_follows_clip_list != before.edit_selection_follows_clip_list;
         self.absolute_group_pan_edited |= self.absolute_group_pan != before.absolute_group_pan;
+        self.delay_time_mode_edited |= self.delay_time_mode != before.delay_time_mode;
         self.sends_default_edited |= self.sends_default != before.sends_default;
         self.last_zoom_scale_edited |= self.zoom_toggle.last_scale != before.zoom_toggle.last_scale;
         self.collapse_zoom_range_edited |= self.zoom_toggle.collapse_range != before.zoom_toggle.collapse_range;
@@ -638,6 +690,7 @@ enum Control {
     EditFollowsClipList,
     SendsDefault,
     AbsoluteGroupPan,
+    DelayTimeMode,
     ZoomHorizontal,
     CollapseZoomRange,
     ZoomTrackView,
@@ -694,6 +747,7 @@ impl Control {
             Self::EditFollowsClipList => EDIT_FOLLOWS_CLIP_LIST_LABEL,
             Self::SendsDefault => "Sends Default to",
             Self::AbsoluteGroupPan => "Use Absolute Pan Linking",
+            Self::DelayTimeMode => "Time Mode",
             Self::ZoomHorizontal => "Horizontal Zoom",
             Self::CollapseZoomRange => "Remove Range Selection after Zooming In",
             Self::ZoomTrackView => "Track View",
@@ -737,6 +791,7 @@ impl Control {
                 let levels = SendsDefault::ALL.map(|level| both(level.label())).join(" ");
                 format!("{} {levels}", both(self.label()))
             }
+            Self::DelayTimeMode => format!("{} {} {}", both(self.label()), both("Samples"), both("Milliseconds")),
             Self::ClipGainNudge => {
                 let steps = CLIP_GAIN_NUDGE_STEPS.map(|db| format!("{db} dB")).join(" ");
                 format!("{} {steps}", both(self.label()))
@@ -1010,7 +1065,7 @@ const MIXING: &[Section] = &[
     },
     Section {
         title: "Delay Compensation",
-        controls: &[Control::Choice("Time Mode", "Samples"), Control::Check("Compensate Side Chains"), Control::Check("Compensate Hardware Inputs")],
+        controls: &[Control::DelayTimeMode, Control::Check("Compensate Side Chains"), Control::Check("Compensate Hardware Inputs")],
     },
     Section {
         title: "Routing Coefficients",
@@ -1389,6 +1444,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 json!({
                     "after_write": draft.after_write,
                     "absolute_group_pan": draft.absolute_group_pan,
+                    "delay_time_mode": draft.delay_time_mode,
                     "clear_range_on_musical_editor_open": draft.clear_range_on_musical_editor_open,
                     "automation_match_ms": draft.automation_match_ms,
                     "edit_length_seconds": draft.edit_length_seconds,
@@ -1625,6 +1681,13 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::AbsoluteGroupPan => {
             ui.checkbox(&mut draft.absolute_group_pan, label(control.label()));
+        }
+        Control::DelayTimeMode => {
+            egui::ComboBox::new(id, label(control.label())).selected_text(label(draft.delay_time_mode.label())).show_ui(ui, |ui| {
+                for mode in DelayTimeMode::ALL {
+                    ui.selectable_value(&mut draft.delay_time_mode, mode, label(mode.label()));
+                }
+            });
         }
         Control::SendsDefault => {
             egui::ComboBox::new(id, label("Sends Default to")).selected_text(crate::localization::text(draft.sends_default.label())).show_ui(
@@ -2033,6 +2096,7 @@ mod tests {
             assert!(app.run("ui.reduce_visual_effects", json!({"mode": "always"})).is_ok());
             assert!(app.run("ui.undo_levels", json!({"levels": 17})).is_ok());
             assert!(app.run("ui.sends_default", json!({"level": "0"})).is_ok());
+            assert!(app.run("ui.set", json!({"delay_time_mode": "milliseconds"})).is_ok());
         }
         harness.run_steps(2);
         harness.get_by_label("OK").click();
@@ -2043,6 +2107,7 @@ mod tests {
         assert_eq!(app.ui.reduce_visual_effects, ReduceVisualEffects::Always);
         assert_eq!((app.ui.undo_levels, app.engine.history_limit), (17, 17));
         assert_eq!(app.ui.sends_default, SendsDefault::Unity);
+        assert_eq!(app.ui.delay_time_mode, DelayTimeMode::Milliseconds);
         assert!(!app.ui.show_preferences);
     }
 

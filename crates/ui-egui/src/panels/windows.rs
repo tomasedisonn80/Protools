@@ -566,6 +566,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.edit_selection_follows_clip_list = app.ui.edit_selection_follows_clip_list;
     st.sends_default = app.ui.sends_default;
     st.absolute_group_pan = app.ui.absolute_group_pan;
+    st.delay_time_mode = app.ui.delay_time_mode;
     st.zoom_toggle = app.ui.zoom_toggle;
     st.edit_length_seconds = app.ui.edit_length_seconds;
     st.release_input_on_disarm = app.ui.release_input_on_disarm;

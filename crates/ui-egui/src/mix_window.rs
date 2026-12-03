@@ -1,6 +1,7 @@
 //! The Mix window: one channel strip per track.
 
 use crate::SoundApp;
+use crate::preferences::DelayTimeMode;
 use crate::theme::{Tokens, bold, regular, rgb};
 use crate::widgets::{
     PannerEdit, PannerSpeaker, SelectorLabels, db_text, fader, fader_slot, groove, inset, meter, meter_scale, multi_meter, pan_knob, pan_text,
@@ -665,6 +666,8 @@ fn delay_readouts(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) ->
     if !cx.shows("delay_compensation") {
         return y;
     }
+    let mode = app.ui.delay_time_mode;
+    let rate = app.engine.session().sample_rate.hz();
     let delay = app.meter_snapshot.tracks.get(&cx.id).and_then(|meter| meter.delay).filter(|_| !cx.track.inactive);
     let mut column = ui.new_child(
         egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(cx.x0, y), vec2(cx.inner_w, 82.0))).layout(egui::Layout::top_down(egui::Align::Min)),
@@ -680,9 +683,13 @@ fn delay_readouts(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) ->
         ),
         ("Comp", crate::localized_format!("Applied delay compensation for {}", cx.track.name), delay.map(|delay| delay.compensation), 0),
     ] {
-        let number = value.map_or_else(|| "–".into(), |samples| samples.to_string());
         let accessible_value =
-            value.map_or_else(|| crate::localization::text("Unavailable").to_owned(), |samples| crate::localized_format!("{} samples", samples));
+            value.map_or_else(|| crate::localization::text("Unavailable").to_owned(), |samples| mode.format_samples(samples, rate));
+        let number = match mode {
+            DelayTimeMode::Samples => value.map_or_else(|| "–".into(), |samples| samples.to_string()),
+            DelayTimeMode::Milliseconds if value.is_some() => accessible_value.clone(),
+            DelayTimeMode::Milliseconds => "–".into(),
+        };
         let (r, resp) = column.allocate_exact_size(vec2(cx.inner_w, 14.0), Sense::hover());
         inset(column.painter(), r, t.counter_bg);
         let painter = column.painter().with_clip_rect(r);
@@ -705,7 +712,13 @@ fn delay_readouts(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) ->
             info
         });
         if excess > 0 {
-            let warning = crate::localized_format!("{} samples above the compensation limit", excess);
+            let warning = if mode == DelayTimeMode::Milliseconds
+                && let Some(scale) = mode.samples_per_unit(rate)
+            {
+                crate::localized_format!("{} ms above the compensation limit", mode.format_number(excess as f64 / scale))
+            } else {
+                crate::localized_format!("{} samples above the compensation limit", excess)
+            };
             resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(warning.clone()));
             resp.on_hover_text(format!("{label} · {accessible_value}\n{warning}"));
         } else {
@@ -728,15 +741,32 @@ fn manual_delay_controls(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>) {
     if !soundcraft_model::supports_manual_delay(cx.track.kind) {
         return;
     }
-    let (mut samples, bypassed) = soundcraft_model::manual_delay(&app.engine.session().edit, cx.id);
-    let label = crate::localized_format!("Manual delay offset for {} in samples", cx.track.name);
-    let max = soundcraft_model::MAX_DELAY_COMPENSATION_SAMPLES;
+    let (samples, bypassed) = soundcraft_model::manual_delay(&app.engine.session().edit, cx.id);
+    let mode = app.ui.delay_time_mode;
+    let rate = app.engine.session().sample_rate.hz();
+    let Some(scale) = mode.samples_per_unit(rate) else { return };
+    let (label, suffix) = match mode {
+        DelayTimeMode::Samples => (crate::localized_format!("Manual delay offset for {} in samples", cx.track.name), ""),
+        DelayTimeMode::Milliseconds => (crate::localized_format!("Manual delay offset for {} in milliseconds", cx.track.name), " ms"),
+    };
+    let mut value = f64::from(samples) / scale;
+    let max = f64::from(soundcraft_model::MAX_DELAY_COMPENSATION_SAMPLES) / scale;
     let field = ui
-        .add_sized(vec2(cx.inner_w, 17.0), egui::DragValue::new(&mut samples).range(-max..=max).speed(1.0))
-        .accessible_name(&label)
-        .on_hover_text(label);
-    if field.changed() {
-        let _ = app.engine.execute_merged("mix.manual_delay", &json!({"track": cx.id, "samples": samples}), &format!("manual_delay:{}", cx.id.0));
+        .push_id(("manual_delay_time_mode", mode), |ui| {
+            let input = egui::DragValue::new(&mut value)
+                .range(-max..=max)
+                .speed(1.0 / scale)
+                .max_decimals(if mode == DelayTimeMode::Samples { 0 } else { 3 })
+                .update_while_editing(mode == DelayTimeMode::Samples)
+                .custom_formatter(move |value, _| mode.format_number(value))
+                .suffix(suffix);
+            ui.add_sized(vec2(cx.inner_w, 17.0), input).accessible_name(&label).on_hover_text(label)
+        })
+        .inner;
+    let edited_samples = (value * scale).round() as i32;
+    if field.changed() && edited_samples != samples {
+        let _ =
+            app.engine.execute_merged("mix.manual_delay", &json!({"track": cx.id, "samples": edited_samples}), &format!("manual_delay:{}", cx.id.0));
     }
     if field.drag_stopped() || field.lost_focus() {
         app.engine.end_merge();
@@ -915,6 +945,52 @@ mod tests {
         h.get_by_label("Bypass manual delay offset for Latent").click();
         h.run_steps(2);
         assert_eq!(soundcraft_model::manual_delay(&h.state().engine.session().edit, slow), (-23, false));
+    }
+
+    #[test]
+    fn delay_units_convert_readouts_and_enter_equivalent_offsets_without_changing_storage() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        app.run("session.new", json!({"sample_rate": 48000})).unwrap();
+        app.run("window.mix", json!({})).unwrap();
+        let track = app.run("track.new", json!({"name": "Latency"})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
+        app.run("view.mix_section", json!({"section": "delay_compensation"})).unwrap();
+        app.run("mix.manual_delay", json!({"track": track, "samples": 480})).unwrap();
+        app.meter_snapshot.tracks.entry(track).or_default().delay = Some(soundcraft_mix::StripDelay { reported: 480, compensation: 240 });
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1280.0, 900.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        let reported = "Reported insert delay for Latency";
+        let applied = "Applied delay compensation for Latency";
+        let offset_ms = "Manual delay offset for Latency in milliseconds";
+        assert_eq!(h.get_by_label(reported).value().as_deref(), Some("480 samples"));
+        assert_eq!(h.get_by_label("Manual delay offset for Latency in samples").value().as_deref(), Some("480"));
+        h.state_mut().run("ui.set", json!({"delay_time_mode": "milliseconds"})).unwrap();
+        h.run_steps(2);
+        assert_eq!(h.get_by_label(reported).value().as_deref(), Some("10 ms"));
+        assert_eq!(h.get_by_label(applied).value().as_deref(), Some("5 ms"));
+        assert_eq!(h.get_by_label(offset_ms).value().as_deref(), Some("10 ms"));
+        assert_eq!(soundcraft_model::manual_delay(&h.state().engine.session().edit, track), (480, false));
+
+        h.state_mut().run("mix.manual_delay", json!({"track": track, "samples": 0})).unwrap();
+        h.run_steps(2);
+        h.get_by_label(offset_ms).click();
+        h.run_steps(2);
+        h.event(Event::Text("10".into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(soundcraft_model::manual_delay(&h.state().engine.session().edit, track), (480, false));
+
+        h.state_mut().run("ui.set", json!({"delay_time_mode": "samples"})).unwrap();
+        h.run_steps(2);
+        assert_eq!(h.get_by_label("Manual delay offset for Latency in samples").value().as_deref(), Some("480"));
     }
 
     #[test]

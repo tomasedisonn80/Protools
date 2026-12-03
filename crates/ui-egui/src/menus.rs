@@ -1181,7 +1181,8 @@ fn set_ui_state(app: &mut SoundApp, patch: &Value) -> Result<Value, String> {
         || app.ui.favorite_plugins != next.favorite_plugins
         || app.ui.insert_default_presets != next.insert_default_presets
         || app.ui.group_link_presets != next.group_link_presets
-        || app.ui.absolute_group_pan != next.absolute_group_pan;
+        || app.ui.absolute_group_pan != next.absolute_group_pan
+        || app.ui.delay_time_mode != next.delay_time_mode;
     if app.ui.edit_selection_follows_clip_list != next.edit_selection_follows_clip_list {
         app.clip_list_selection = None;
         app.recent_changed = true;
