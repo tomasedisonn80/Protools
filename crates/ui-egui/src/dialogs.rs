@@ -11,7 +11,7 @@ use soundcraft_engine::io::StripNames;
 use soundcraft_engine::score::ScoreEditorCredits;
 use soundcraft_model::recording::RecordingFormat;
 use soundcraft_model::{
-    BeatRhythm, BeatUnit, BitDepthSetting, ClipId, GroupId, MeterClick, SEND_SLOTS, Session, SessionPosition, SourceId, TempoNotation, TrackId,
+    BeatRhythm, BeatUnit, BitDepthSetting, BusId, ClipId, GroupId, MeterClick, SEND_SLOTS, Session, SessionPosition, SourceId, TempoNotation, TrackId,
 };
 use soundcraft_time::Samples;
 use std::sync::Arc;
@@ -144,7 +144,7 @@ pub enum Dialog {
     Bounce {
         path: String,
         default_folder: String,
-        source: Option<soundcraft_model::BusId>,
+        source: Option<BusId>,
         format: EncodeFormat,
         bit_depth: String,
         normalize: bool,
@@ -616,8 +616,37 @@ impl Dialogs {
         self.set(meter_change_dialog(s, at));
     }
 
+    pub(crate) fn open_bounce(&mut self, e: &Engine, source: Option<BusId>) {
+        self.after_save = None;
+        let path = soundcraft_engine::cmd::project_bounce_path(e, "wav").map_or_else(
+            || {
+                let dir = e
+                    .path
+                    .as_deref()
+                    .and_then(|p| std::path::Path::new(p).parent())
+                    .filter(|d| !d.as_os_str().is_empty())
+                    .map_or_else(default_dir, |d| d.display().to_string());
+                format!("{dir}/{} Bounce.wav", e.session().name)
+            },
+            |path| path.to_string_lossy().into_owned(),
+        );
+        self.set(Dialog::Bounce {
+            path,
+            default_folder: soundcraft_engine::cmd::bounce_folder(e.session()).unwrap_or_default(),
+            source,
+            format: EncodeFormat::Wav,
+            bit_depth: "24".into(),
+            normalize: false,
+            dither: false,
+        });
+    }
+
     /// Open the dialog for a command; false when the command has no dialog.
     pub fn open_for_command(&mut self, e: &Engine, id: &str) -> bool {
+        if id == "file.bounce_mix" {
+            self.open_bounce(e, None);
+            return true;
+        }
         self.after_save = None;
         if id == "file.import_audio" {
             self.preserve_native_audio = false;
@@ -659,24 +688,6 @@ impl Dialogs {
                 template_path: String::new(),
                 template_category: None,
             },
-            "file.bounce_mix" => {
-                let dir = e
-                    .path
-                    .as_deref()
-                    .and_then(|p| std::path::Path::new(p).parent())
-                    .filter(|d| !d.as_os_str().is_empty())
-                    .map_or(home.clone(), |d| d.display().to_string());
-                Dialog::Bounce {
-                    path: soundcraft_engine::cmd::project_bounce_path(e, "wav")
-                        .map_or_else(|| format!("{dir}/{name} Bounce.wav"), |path| path.to_string_lossy().into_owned()),
-                    default_folder: soundcraft_engine::cmd::bounce_folder(e.session()).unwrap_or_default(),
-                    source: None,
-                    format: EncodeFormat::Wav,
-                    bit_depth: "24".into(),
-                    normalize: false,
-                    dither: false,
-                }
-            }
             "file.import_audio" => Dialog::PathPrompt { cmd: id.into(), title: "Import Audio".into(), path: home, key: "path".into() },
             "file.import_midi" => Dialog::PathPrompt { cmd: id.into(), title: "Import MIDI".into(), path: home, key: "path".into() },
             "file.import_session_data" => Dialog::ImportSessionData {
@@ -2212,7 +2223,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
     None
 }
 
-fn bounce_source_form(ui: &mut egui::Ui, session: &Session, source: &mut Option<soundcraft_model::BusId>) -> bool {
+fn bounce_source_form(ui: &mut egui::Ui, session: &Session, source: &mut Option<BusId>) -> bool {
     let main = crate::localization::text("Main Mix");
     let selected = match *source {
         None => main,
