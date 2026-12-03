@@ -1,4 +1,4 @@
-use super::layout::track_height;
+use super::layout::displayed_track_height;
 use super::tracks::in_edit_window;
 use super::universe::content_end;
 use super::{Rect, Samples, Sense, SoundApp, Tokens, TrackId, Ui, json, pos2, vec2};
@@ -12,9 +12,9 @@ pub(super) fn scroll_into_view(app: &mut SoundApp, id: TrackId, view_h: f32) {
     for t in s.tracks.iter().filter(|t| in_edit_window(s, t)) {
         found |= t.id == id;
         if !found {
-            top += track_height(t) + 1.0;
+            top += displayed_track_height(t, &app.playlist_visibility) + 1.0;
         }
-        total += track_height(t) + 1.0;
+        total += displayed_track_height(t, &app.playlist_visibility) + 1.0;
     }
     if found {
         let l = &mut app.edit_layout;

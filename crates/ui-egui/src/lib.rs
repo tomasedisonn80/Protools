@@ -522,6 +522,7 @@ pub struct SoundApp {
     pub(crate) color_palette: panels::windows::ColorPaletteState,
     pub preferences: preferences::PreferencesState,
     clip_list_selection: Option<panels::ClipListSelection>,
+    playlist_visibility: edit_window::PlaylistVisibility,
     /// Bring the separate Mix window to the front on the next frame.
     pub(crate) focus_mix: bool,
     /// Scroll Into View: the track each window brings to its top (Edit) or left (Mix) when it

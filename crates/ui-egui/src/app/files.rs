@@ -25,6 +25,7 @@ impl SoundApp {
         // replacement (run, Recover, a session the browser read) goes through here.
         self.midi = midi_editor::MidiEditorState::default();
         self.clip_list_selection = None;
+        self.playlist_visibility = Default::default();
         if matches!(self.dialogs.open, Some(crate::dialogs::Dialog::SessionCredits(_))) {
             self.dialogs.open = None;
         }

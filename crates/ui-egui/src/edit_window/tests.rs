@@ -1,6 +1,9 @@
 use super::*;
 use egui::accesskit::Role;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 
 /// A trim cannot snap to the clip's own old boundary in Clips/Markers mode.
 #[test]
@@ -2460,6 +2463,50 @@ fn the_rating_stars_follow_the_rating_switch_whatever_the_name_switch_says() {
         h.step();
         let stars = h.output().shapes.iter().filter(|c| matches!(&c.shape, Shape::Text(t) if t.galley.text() == "★★★")).count();
         assert_eq!(stars > 0, show_rating, "names {show_name}, rating {show_rating}: {stars} rated clips drew their stars");
+    }
+}
+
+#[test]
+fn track_list_can_hide_and_reveal_one_alternate_playlist_lane() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let s = engine.session_mut();
+    let track_id = s.add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Playlist track"));
+    let alternates =
+        ["Take one", "Take two"].map(|name| soundcraft_model::Playlist { name: name.into(), clips: vec![test_clip(s.new_clip_id().0, 2000, 1000)] });
+    let track = s.track_mut(track_id).unwrap();
+    track.view = "playlists".into();
+    track.playlists.extend(alternates);
+    let original = track.playlists.clone();
+    let active = track.active_playlist;
+    let mut h = harness_with(engine);
+
+    let lane_is_shown = |h: &Harness<'_, SoundApp>, name: &str| h.query_by_role_and_label(Role::Group, &format!("Playlist lane {name}")).is_some();
+    for name in ["Take one", "Take two"] {
+        assert!(lane_is_shown(&h, name));
+    }
+    let full_height = row(&h, 0).height();
+    let pos = h
+        .query_all_by_role_and_label(Role::Button, "Playlist track")
+        .map(|node| node.rect().center())
+        .min_by(|left, right| left.x.total_cmp(&right.x))
+        .expect("Track List row must exist");
+    for shown in [false, true] {
+        if h.query_by_role_and_label(Role::CheckBox, "Take one").is_none() {
+            h.event(egui::Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+                h.run_steps(1);
+            }
+            h.run_steps(2);
+        }
+        h.get_by_role_and_label(Role::CheckBox, "Take one").click();
+        h.run_steps(3);
+        assert_eq!(lane_is_shown(&h, "Take one"), shown);
+        assert!(lane_is_shown(&h, "Take two"));
+        assert_eq!(row(&h, 0).height(), if shown { full_height } else { full_height - LANE_H });
+        let track = h.state().engine.session().track(track_id).unwrap();
+        assert_eq!(track.playlists, original);
+        assert_eq!(track.active_playlist, active);
     }
 }
 

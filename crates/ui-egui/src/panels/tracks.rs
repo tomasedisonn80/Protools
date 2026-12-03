@@ -211,9 +211,25 @@ fn draw_track_row(app: &mut SoundApp, ui: &mut Ui, row: &TrackRow, order: &[Trac
     if resp.clicked() {
         crate::edit_window::click_track(app, row.id, ui.input(|i| i.modifiers), |s, track| list_depth(s, track).is_some());
     }
+    let session = app.engine.session_arc();
+    if let Some(track) = session.track(row.id).filter(|track| track.playlists.len() > 1) {
+        resp.context_menu(|ui| alternate_lane_items(app, ui, track));
+    }
     if resp.dragged() || resp.drag_stopped() {
         drag_track(app, ui, r, row.id, order, resp.drag_stopped());
     }
+}
+
+fn alternate_lane_items(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
+    ui.label(crate::localization::text("Alternate Playlist Lanes"));
+    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+        for (index, playlist) in track.playlists.iter().enumerate().filter(|(index, _)| *index != track.active_playlist) {
+            let mut shown = app.playlist_visibility.is_shown(track, index);
+            if ui.push_id(index, |ui| ui.checkbox(&mut shown, &playlist.name)).inner.changed() {
+                app.playlist_visibility.set_shown(track, index, shown);
+            }
+        }
+    });
 }
 
 /// The strip down the Tracks panel's right edge: the lists' scroll bars, and a clear line between
