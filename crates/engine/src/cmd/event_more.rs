@@ -117,7 +117,7 @@ pub fn specs() -> Vec<CommandSpec> {
             |e, p| performance(e, p, true)
         ),
         cmd!(noundo "event.midi_track_offsets", "MIDI Track Offsets", ["Event"], None, "{track?, offset?: samples|{seconds}} — sets (or lists) per-track MIDI playback offsets", always, midi_offsets),
-        cmd!(noundo "event.midi_rtp", "MIDI Real-Time Properties", ["Event"], None, "{tracks?, velocity?: ±127, transpose?: ±127, duration?: % (100), delay?: ticks | delay_ms?: milliseconds, clear?: bool}", always, midi_rtp),
+        cmd!(noundo "event.midi_rtp", "MIDI Real-Time Properties", ["Event"], None, "{tracks?, velocity?: ±127, transpose?: ±127, duration?: % (100), delay?: ticks | delay_ms?: milliseconds, quantize?: bool, quantize_grid?: note value | ticks, clear?: bool}", always, midi_rtp),
         cmd!(
             "event.extract_chords",
             "Extract Chords from Selection",
@@ -593,6 +593,13 @@ fn midi_rtp(e: &mut Engine, p: &Value) -> Result<Value> {
         store_value(&mut s.edit, p, "velocity", &track_key("rtp", *t, "velocity"), -127.0, 127.0);
         store_value(&mut s.edit, p, "transpose", &track_key("rtp", *t, "transpose"), -127.0, 127.0);
         store_value(&mut s.edit, p, "duration", &track_key("rtp", *t, "duration"), 1.0, 1000.0);
+        if let Some(enabled) = p.get("quantize").and_then(Value::as_bool) {
+            s.edit.values.insert(track_key("rtp", *t, "quantize"), f64::from(u8::from(enabled)));
+        }
+        if let Some(grid) = p.get("quantize_grid") {
+            let ticks = note_ticks(Some(grid), TICKS_PER_QUARTER / 4).min(TICKS_PER_QUARTER * 16);
+            s.edit.values.insert(track_key("rtp", *t, "quantize_grid_ticks"), ticks as f64);
+        }
         if let Some(ms) = ms {
             let limit = soundcraft_mix::MIDI_RTP_MAX_DELAY_MS;
             s.edit.values.remove(&track_key("rtp", *t, "delay"));

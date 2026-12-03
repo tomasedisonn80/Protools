@@ -9,7 +9,7 @@ use super::more_util::{clip_db, render_stretched, replace_clip, set_clip_env, ta
 use crate::edit as ops;
 use crate::{Clipboard, Engine, Result, TransportRequest, cmd};
 use serde_json::{Value, json};
-use soundcraft_model::{AutoParam, AutomationLane, Clip, ClipContent, ClipId, EditMode, Playlist, Session};
+use soundcraft_model::{AutoParam, AutomationLane, Clip, ClipContent, ClipId, EditMode, Playlist, Session, TrackId};
 use soundcraft_time::{Range, Samples};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -244,7 +244,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "TCE Edit to Timeline Selection",
             ["Edit"],
             None,
-            "{clip?, start?, end?} — time-stretches the clip to fill the timeline selection (pitch preserved)",
+            "{clip?, clips?, start?, end?} — stretches audio to fit the timeline selection with one shared ratio (pitch preserved)",
             has_selection,
             tce
         ),
@@ -866,29 +866,79 @@ fn tce(e: &mut Engine, p: &Value) -> Result<Value> {
     if target.is_empty() || target.start < 0 {
         return Err(bad(id, "make a timeline selection first"));
     }
-    let ids = clip_ids_param(e, p);
-    let Some((t, c)) = ids.iter().find_map(|cid| e.session().find_clip(*cid).filter(|(_, c)| c.is_audio()).map(|(t, c)| (t, c.clone()))) else {
-        return Err(bad(id, "select an audio clip"));
-    };
-    if c.time_locked || c.edit_locked {
+    let audio: Vec<_> = clip_ids_param(e, p)
+        .into_iter()
+        .filter_map(|cid| e.session().find_clip(cid).filter(|(_, c)| c.is_audio()).map(|(t, c)| (t, c.clone())))
+        .collect();
+    match audio.as_slice() {
+        [] => Err(bad(id, "select an audio clip")),
+        [(track, clip)] => {
+            let ratio = target.len() as f64 / clip.length.max(1) as f64;
+            let s = e.session_mut();
+            let fitted = fit_tce_clip(s, id, clip, target, ratio)?;
+            let source = fitted.source();
+            replace_clip(s, *track, clip.id, fitted);
+            s.edit.selected_clips = vec![clip.id];
+            Ok(json!({"clip": clip.id, "source": source, "ratio": ratio}))
+        }
+        _ => tce_group(e, id, &audio, target),
+    }
+}
+
+fn tce_group(e: &mut Engine, id: &str, audio: &[(TrackId, Clip)], target: Range) -> Result<Value> {
+    let edit = e.session().edit.selection;
+    let enclosing = audio.iter().map(|(_, clip)| clip.range()).reduce(|a, b| Range::new(a.start.min(b.start), a.end.max(b.end)));
+    let Some(enclosing) = enclosing else { return Err(bad(id, "select an audio clip")) };
+    let source = if edit.is_empty() { enclosing } else { edit };
+    if source.is_empty() || enclosing.start < source.start || enclosing.end > source.end {
+        return Err(bad(id, "the edit selection must cover all selected audio clips"));
+    }
+    let ratio = target.len() as f64 / source.len() as f64;
+    let position = |at| target.start.saturating_add(soundcraft_time::to_samples((at - source.start) as f64 * ratio));
+    let s = e.session_mut();
+    let mut fitted = Vec::with_capacity(audio.len());
+    for (track, clip) in audio {
+        let span = Range::new(position(clip.start), position(clip.end()));
+        fitted.push((*track, fit_tce_clip(s, id, clip, span, ratio)?));
+    }
+    let selected: Vec<_> = fitted.iter().map(|(_, clip)| clip.id).collect();
+    let old_ids: std::collections::HashSet<_> = selected.iter().copied().collect();
+    let tracks: std::collections::HashSet<_> = fitted.iter().map(|(track, _)| *track).collect();
+    let sources: Vec<_> = fitted.iter().map(|(_, clip)| clip.source()).collect();
+    for track in s.tracks.iter_mut().filter(|track| tracks.contains(&track.id)) {
+        if let Some(playlist) = track.playlist_mut() {
+            playlist.clips.retain(|clip| !old_ids.contains(&clip.id));
+        }
+    }
+    // Clear destinations before placing any fitted clips, preserving overlaps between them.
+    ops::put_clips(s, fitted);
+    super::tab::set_selection(s, target);
+    s.edit.selected_clips = selected;
+    Ok(json!({
+        "clip": s.edit.selected_clips[0],
+        "source": sources[0],
+        "clips": s.edit.selected_clips,
+        "sources": sources,
+        "ratio": ratio
+    }))
+}
+
+fn fit_tce_clip(s: &mut Session, id: &str, clip: &Clip, span: Range, ratio: f64) -> Result<Clip> {
+    if ops::locked(clip) {
         return Err(bad(id, "the clip is locked"));
     }
-    let s = e.session_mut();
-    let Some(src) = render_stretched(s, id, &c, target.len())? else { return Err(bad(id, "the clip's audio is not loaded")) };
-    let ratio = target.len() as f64 / c.length.max(1) as f64;
+    let Some(source) = render_stretched(s, id, clip, span.len())? else { return Err(bad(id, "the clip's audio is not loaded")) };
     let scale = |x: Samples| soundcraft_time::to_samples(x as f64 * ratio);
-    let mut nc = c.clone();
-    nc.content = ClipContent::Audio { source: src, offset: 0 };
-    nc.start = target.start;
-    nc.length = target.len();
-    nc.stretch = 1.0;
-    nc.gain_env = c.gain_env.iter().map(|&(o, v)| (scale(o), v)).collect();
-    nc.fade_in.len = scale(c.fade_in.len).clamp(0, nc.length);
-    nc.fade_out.len = scale(c.fade_out.len).clamp(0, nc.length);
-    nc.sync_point = scale(c.sync_point).clamp(0, nc.length);
-    replace_clip(s, t, c.id, nc);
-    s.edit.selected_clips = vec![c.id];
-    Ok(json!({"clip": c.id, "source": src, "ratio": ratio}))
+    let mut fitted = clip.clone();
+    fitted.content = ClipContent::Audio { source, offset: 0 };
+    fitted.start = span.start;
+    fitted.length = span.len();
+    fitted.stretch = 1.0;
+    fitted.gain_env = clip.gain_env.iter().map(|&(o, v)| (scale(o), v)).collect();
+    fitted.fade_in.len = scale(clip.fade_in.len).clamp(0, fitted.length);
+    fitted.fade_out.len = scale(clip.fade_out.len).clamp(0, fitted.length);
+    fitted.sync_point = scale(clip.sync_point).clamp(0, fitted.length);
+    Ok(fitted)
 }
 
 fn volume_at(lane: Option<&AutomationLane>, fader: f32, at: Samples) -> f32 {
@@ -1537,6 +1587,61 @@ mod tests {
             _ => 0,
         };
         assert_eq!(after, before + copied);
+    }
+
+    #[test]
+    fn tce_uses_one_edit_to_timeline_ratio_for_staggered_clips_on_two_tracks() {
+        use soundcraft_model::FileFormat;
+
+        let mut s = Session::default();
+        let rate = s.sample_rate.hz();
+        let mut tracks = Vec::new();
+        let mut clips = Vec::new();
+        let mut sources = Vec::new();
+        for (name, start, length, frequency) in [("Outgoing", 2_000, 4_000, 240.0), ("Incoming", 7_000, 3_000, 360.0)] {
+            let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
+            let channels = vec![(0..8_000).map(|i| (i as f32 * frequency * std::f32::consts::TAU / rate as f32).sin() * 0.4).collect()];
+            let source = crate::io::add_source(&mut s, name, craft_audio::AudioBuffer { sample_rate: rate, channels }, None, FileFormat::Wav);
+            let clip = s.new_clip_id();
+            ops::place_clip(&mut s, track, Clip::audio(clip, name, source, 1_000, start, length));
+            tracks.push(track);
+            clips.push(clip);
+            sources.push(source);
+        }
+        // Neither leading nor trailing silence belongs to the clips; both belong to the edit range.
+        s.edit.link_timeline_edit = false;
+        s.edit.selected_tracks = tracks.clone();
+        s.edit.selection = Range::new(1_000, 11_000);
+        s.edit.timeline_selection = Range::new(20_000, 35_000);
+        let mut e = Engine::new(s);
+        let before = e.session_arc();
+        let undo = e.undo_history().len();
+        let fitted = e.execute("edit.tce_to_timeline", &json!({})).unwrap();
+        assert_eq!(fitted["ratio"], 1.5);
+        assert_eq!(fitted["clips"], json!(clips));
+        let after = e.session();
+        let fitted_ranges: Vec<_> = clips.iter().map(|&id| after.find_clip(id).unwrap().1.range()).collect();
+        assert_eq!(fitted_ranges, [Range::new(21_500, 27_500), Range::new(29_000, 33_500)]);
+        assert_eq!(after.edit.selected_tracks, tracks);
+        assert_eq!(after.edit.selection, before.edit.timeline_selection);
+        assert_eq!(after.edit.timeline_selection, before.edit.timeline_selection);
+        for ((id, source), length) in clips.into_iter().zip(sources).zip([6_000, 4_500]) {
+            let clip = after.find_clip(id).unwrap().1;
+            let rendered = clip.source().unwrap();
+            assert_ne!(rendered, source);
+            assert_eq!(clip.source_offset(), 0);
+            assert_eq!(after.source(rendered).unwrap().frames, length);
+            assert!(after.pool.get(rendered).unwrap().buffer.channels[0].iter().any(|sample| sample.abs() > 0.1));
+            assert!(std::sync::Arc::ptr_eq(after.pool.get(source).unwrap(), before.pool.get(source).unwrap()));
+        }
+        assert_eq!(e.undo_history().len(), undo + 1);
+        assert!(e.undo());
+        assert_eq!(e.session(), before.as_ref());
+
+        e.execute("edit.select", &json!({"start": 2_500, "end": 11_000})).unwrap();
+        let partial = e.session_arc();
+        assert!(e.execute("edit.tce_to_timeline", &json!({})).is_err());
+        assert_eq!(e.session(), partial.as_ref());
     }
 
     #[test]

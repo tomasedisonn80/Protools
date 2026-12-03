@@ -112,6 +112,9 @@ pub fn plugin_automation_write_enabled(edit: &EditState, track: &Track, insert: 
         && edit.flag(&plugin_automation_arm_flag(track.id, slot, param))
 }
 
+/// Session flag for the built-in group's same-type Mix links.
+pub const ALL_MIX_GROUP_ACTIVE: &str = "track.groups.all_mix";
+
 /// Basic Mix controls a group can link independently.
 pub const CORE_MIX_GROUP_ATTRIBUTES: [&str; 4] = ["volume", "mute", "solo", "record"];
 /// Opt-in link for corresponding stereo or mono panners.
@@ -216,6 +219,26 @@ pub fn bypassed_manual_delays(edit: &EditState) -> impl Iterator<Item = TrackId>
     edit.flags
         .range::<str, _>((Included(DELAY_OFFSET_BYPASS_PREFIX), Unbounded))
         .map_while(|flag| flag.strip_prefix(DELAY_OFFSET_BYPASS_PREFIX))
+        .filter_map(|id| id.parse().ok().map(TrackId))
+}
+
+const INACTIVE_OUTPUT_PREFIX: &str = "mix.output.inactive.";
+
+pub fn inactive_output_flag(track: TrackId) -> String {
+    format!("{INACTIVE_OUTPUT_PREFIX}{}", track.0)
+}
+
+/// Existing main and bus assignments can be switched off independently of track processing.
+pub fn supports_output_deactivation(track: &Track) -> bool {
+    !matches!(track.kind, TrackKind::Master | TrackKind::Vca) && matches!(track.mixer.output, Route::Main | Route::Bus(_))
+}
+
+/// Track outputs with a stored assignment that is temporarily disabled.
+pub fn inactive_outputs(edit: &EditState) -> impl Iterator<Item = TrackId> + '_ {
+    use std::ops::Bound::{Included, Unbounded};
+    edit.flags
+        .range::<str, _>((Included(INACTIVE_OUTPUT_PREFIX), Unbounded))
+        .map_while(|flag| flag.strip_prefix(INACTIVE_OUTPUT_PREFIX))
         .filter_map(|id| id.parse().ok().map(TrackId))
 }
 

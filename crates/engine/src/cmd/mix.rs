@@ -351,9 +351,14 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-/// `t` plus the members of its active mix groups that share `attr`.
+/// `t` plus eligible same-type tracks in the built-in group and members of named groups that link `attr`.
 fn grouped_ids(s: &Session, t: TrackId, attr: &str) -> Vec<TrackId> {
     let mut ids = vec![t];
+    if s.edit.flag(soundcraft_model::ALL_MIX_GROUP_ACTIVE)
+        && let Some(source) = s.track(t).filter(|track| !track.inactive && track.kind != soundcraft_model::TrackKind::Video)
+    {
+        ids.extend(s.tracks.iter().filter(|track| track.id != t && !track.inactive && track.kind == source.kind).map(|track| track.id));
+    }
     for g in &s.groups {
         if g.active && g.mix && g.members.contains(&t) && g.attributes.iter().any(|a| a == attr) {
             for m in &g.members {

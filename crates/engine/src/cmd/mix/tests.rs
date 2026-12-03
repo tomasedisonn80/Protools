@@ -653,6 +653,33 @@ fn clip_gain_to_volume_with_a_large_envelope_stays_fast() {
 /// A stereo track has a panner per channel. `mix.pan` without `index` used to move only the left
 /// one, which folded the left channel into the right.
 #[test]
+fn built_in_all_group_links_only_active_tracks_of_the_same_type() {
+    let mut e = Engine::default();
+    e.execute(
+        "track.new",
+        &json!({"rows": [
+            {"name": "Lead"}, {"name": "Double"}, {"name": "Inactive audio"}, {"name": "Keys", "kind": "instrument"}
+        ]}),
+    )
+    .unwrap();
+    e.execute("track.make_inactive", &json!({"track": "Inactive audio"})).unwrap();
+    e.execute("mix.volume", &json!({"track": "Double", "db": -6.0})).unwrap();
+    let levels = |e: &Engine| ["Lead", "Double", "Inactive audio", "Keys"].map(|name| e.session().track_by_name(name).unwrap().mixer.volume_db);
+    assert_eq!(levels(&e), [0.0, -6.0, 0.0, 0.0]);
+
+    e.execute("track.group_all", &json!({"active": true})).unwrap();
+    e.execute("mix.volume", &json!({"track": "Lead", "delta_db": -3.0})).unwrap();
+    assert_eq!(levels(&e), [-3.0, -9.0, 0.0, 0.0]);
+    assert!(e.session().groups.is_empty());
+
+    assert!(e.execute("track.group_all", &json!({"active": 1})).is_err());
+    assert!(e.session().edit.flag(soundcraft_model::ALL_MIX_GROUP_ACTIVE));
+    e.execute("track.group_all", &json!({})).unwrap();
+    e.execute("mix.volume", &json!({"track": "Lead", "delta_db": -3.0})).unwrap();
+    assert_eq!(levels(&e), [-6.0, -9.0, 0.0, 0.0]);
+}
+
+#[test]
 fn grouped_pan_can_preserve_offsets_or_align_values() {
     let mut e = Engine::default();
     e.execute("track.new", &json!({"rows": [{"name": "First", "format": "mono"}, {"name": "Second", "format": "mono"}]})).unwrap();

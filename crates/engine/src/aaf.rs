@@ -11,6 +11,8 @@ use std::{
     sync::Arc,
 };
 
+const MAX_AAF_SAMPLES: u64 = 1 << 27;
+
 fn bad(message: impl Into<String>) -> EngineError {
     EngineError::Io(message.into())
 }
@@ -59,6 +61,11 @@ pub fn import_into(destination: &Session, params: &Value) -> Result<(Session, Va
     });
     let used: HashSet<String> = plan.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.source.clone())).collect();
     plan.sources.retain(|s| used.contains(&s.key));
+    let empty = destination.tracks.is_empty() && destination.sources.is_empty();
+    if !empty {
+        plan.sample_rate = destination.sample_rate.hz();
+    }
+    let original_media: Vec<_> = plan.sources.iter().map(|source| (source.sample_rate, source.channels, source.frames)).collect();
     let built = build_session(plan).map_err(|e| bad(e.to_string()))?;
     let mut incoming = built.session;
     let media = params.get("media").and_then(Value::as_str).unwrap_or("copy");
@@ -73,10 +80,6 @@ pub fn import_into(destination: &Session, params: &Value) -> Result<(Session, Va
         None => 0,
         Some(v) => v.as_i64().filter(|n| n.abs_diff(0) <= MAX_POSITION as u64).ok_or_else(|| bad("invalid track offset in samples"))?,
     };
-    let empty = destination.tracks.is_empty() && destination.sources.is_empty();
-    if !empty && incoming.sample_rate != destination.sample_rate {
-        return Err(bad("sample rates differ; sample-rate conversion is not implemented"));
-    }
     let origin = if empty { incoming.timecode_start } else { destination.timecode_start };
     let shift = if mapping == "absolute" { incoming.timecode_start.checked_sub(origin) } else { Some(0) }
         .and_then(|n| n.checked_add(offset))
@@ -93,26 +96,7 @@ pub fn import_into(destination: &Session, params: &Value) -> Result<(Session, Va
             }
         }
     }
-    let mut total_samples = 0u64;
-    for src in &incoming.sources {
-        if !Path::new(&src.path).is_absolute() {
-            return Err(bad("source paths must be absolute"));
-        }
-        total_samples = total_samples
-            .checked_add(src.frames.saturating_mul(u64::from(src.channels)))
-            .filter(|n| *n <= 1 << 27)
-            .ok_or_else(|| bad("selected media exceeds the decoded import memory limit (512 MiB)"))?;
-        crate::io::check_in_media_dir(Path::new(&src.path), Path::new(media_dir))?;
-        let bytes = crate::io::read_interchange_file(Path::new(&src.path), 512 * 1024 * 1024)?;
-        let info = craft_audio::probe(&bytes, Some("wav")).map_err(|e| bad(e.to_string()))?;
-        if (info.sample_rate, info.channels, info.frames) != (src.sample_rate, src.channels, src.frames)
-            || soundcraft_model::FileFormat::of(&info) != soundcraft_model::FileFormat::Wav
-        {
-            return Err(bad(format!("media changed since analysis: {}", src.path)));
-        }
-        let (_, buffer) = craft_audio::decode(&bytes, Some("wav")).map_err(|e| bad(e.to_string()))?;
-        incoming.pool.insert(src.id, Arc::new(SourceAudio::new(buffer)));
-    }
+    load_media(&mut incoming, Path::new(media_dir), original_media)?;
     let mut target = destination.clone();
     if empty {
         target.sample_rate = incoming.sample_rate;
@@ -153,4 +137,34 @@ pub fn import_into(destination: &Session, params: &Value) -> Result<(Session, Va
     let first_clip = target.tracks.iter().filter(|t| track_ids.contains(&t.id)).flat_map(|t| t.clips()).map(|c| c.start).min();
     let report = json!({"first_clip_sample":first_clip,"tracks":track_ids,"sources":source_ids.len(),"warnings":built.report.warnings,"handles":built.report.handles,"mapping":mapping,"shift_samples":shift,"media":media});
     Ok((target, report))
+}
+
+fn load_media(session: &mut Session, media_dir: &Path, original_media: Vec<(u32, u16, u64)>) -> Result<()> {
+    let mut total_samples = 0u64;
+    for (source, original) in session.sources.iter().zip(original_media) {
+        let path = Path::new(&source.path);
+        if !path.is_absolute() {
+            return Err(bad("source paths must be absolute"));
+        }
+        let original_samples = original.2.saturating_mul(u64::from(original.1));
+        total_samples = total_samples.saturating_add(source.frames.saturating_mul(u64::from(source.channels)));
+        if original_samples.max(total_samples) > MAX_AAF_SAMPLES {
+            return Err(bad("selected media exceeds the decoded import memory limit (512 MiB)"));
+        }
+        crate::io::check_in_media_dir(path, media_dir)?;
+        let bytes = crate::io::read_interchange_file(path, 512 * 1024 * 1024)?;
+        let info = craft_audio::probe(&bytes, Some("wav")).map_err(|error| bad(error.to_string()))?;
+        if (info.sample_rate, info.channels, info.frames) != original || soundcraft_model::FileFormat::of(&info) != soundcraft_model::FileFormat::Wav
+        {
+            return Err(bad(format!("media changed since analysis: {}", source.path)));
+        }
+        let (_, buffer) = craft_audio::decode(&bytes, Some("wav")).map_err(|error| bad(error.to_string()))?;
+        let converted = crate::io::at_rate(buffer, source.sample_rate, MAX_AAF_SAMPLES as usize)
+            .map_err(|error| bad(error.message("selected media exceeds the decoded import memory limit (512 MiB)")))?;
+        if converted.frames() as u64 != source.frames {
+            return Err(bad(format!("converted media length does not match the source duration: {}", source.path)));
+        }
+        session.pool.insert(source.id, Arc::new(SourceAudio::new(converted)));
+    }
+    Ok(())
 }

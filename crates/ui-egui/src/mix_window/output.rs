@@ -1,7 +1,7 @@
 //! The Output window, as in Pro Tools: one track's volume fader and readout, pan, Solo and Mute,
 //! floating over the Edit window. The fader button beside a track's Output selector opens it.
 
-use super::routing::{destination_meter, route_name, route_popup};
+use super::routing::{destination_meter, output_name, route_popup};
 use super::sends::{Readout, editable_readout, parse_db, parse_pan};
 use super::{SoundApp, Tokens, TrackId, TrackKind, db_text, fader, json, pan_knob, pan_text, surround_panned, text_toggle, vec2};
 use crate::widgets::{SelectorLabels, selector_box_named};
@@ -46,7 +46,7 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, 
         .show(ctx, |ui| {
             ui.set_width(150.0);
             ui.vertical_centered(|ui| {
-                let route = route_name(app, &track.mixer.output);
+                let route = output_name(app, &track);
                 let label = crate::localized_format!("Output destination for {}", name);
                 let destination = ui
                     .push_id(("output_destination", doc, id.0), |ui| {
@@ -268,6 +268,38 @@ mod tests {
         assert_eq!(app.ui.output_windows, [kick]);
         assert!(app.engine.undo());
         assert_eq!(app.engine.session().track(kick).unwrap().mixer, old.mixer);
+    }
+
+    #[test]
+    fn floating_output_deactivation_retains_its_destination_and_automation() {
+        let _palette = crate::theme::lock_test_palette();
+        let (mut h, kick) = edit_window_with_io();
+        let app = h.state_mut();
+        app.run("track.output", json!({"track": kick, "output": "Output assignment test"})).unwrap();
+        app.run("automation.set_point", json!({"track": kick, "at": 1200, "param": "volume", "value": -12.0})).unwrap();
+        let original = app.engine.session().track(kick).unwrap().clone();
+
+        h.run_steps(2);
+        h.get_by_label("Output window for Kick").click();
+        h.run_steps(2);
+        for (action, display, active) in [
+            ("Deactivate Output Assignment", "Output assignment test (inactive)", false),
+            ("Activate Output Assignment", "Output assignment test", true),
+        ] {
+            h.get_by_label("Output destination for Kick").click();
+            h.run_steps(2);
+            h.get_by_label(action).click();
+            h.run_steps(2);
+            assert_eq!(h.get_by_label("Output for Kick").value().as_deref(), Some(display));
+            assert_eq!(h.get_by_label("Output destination for Kick").value().as_deref(), Some(display));
+            let session = h.state().engine.session();
+            assert_eq!(!session.edit.flag(&soundcraft_model::inactive_output_flag(kick)), active);
+            let current = session.track(kick).unwrap();
+            assert_eq!(current.mixer, original.mixer);
+            assert_eq!(current.automation, original.automation);
+        }
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert!(h.state().engine.session().edit.flag(&soundcraft_model::inactive_output_flag(kick)));
     }
 
     #[test]

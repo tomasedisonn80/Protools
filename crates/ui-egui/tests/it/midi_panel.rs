@@ -193,6 +193,43 @@ fn velocity_coloring_tracks_live_velocity_edits_without_changing_track_color() {
 }
 
 #[test]
+fn piano_roll_previews_transpose_and_delay_without_editing_the_source_notes() {
+    let (mut h, clip) = roll_harness(&[60, 64]);
+    h.state_mut().run("event.midi_rtp", json!({"track": "Test MIDI", "transpose": 5, "delay": 240})).unwrap();
+    h.run_steps(3);
+    let notes = h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let original = drawn_note(&h, "C3").rect;
+    let shifted_x = drawn_note(&h, "E3").rect.left();
+    assert!(shifted_x > original.left());
+
+    h.get_by_label("Piano roll view").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, "Show real-time note changes").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    let shifted = drawn_note(&h, "F3");
+    assert_eq!(shifted.fill, egui::Color32::TRANSPARENT);
+    assert!(shifted.stroke.width > 0.0);
+    assert!((shifted.rect.left() - shifted_x).abs() < 1.0);
+    assert!((shifted.rect.width() - original.width()).abs() < 1.0);
+    assert_eq!(drawn_note(&h, "C3").rect.left(), original.left());
+    assert_eq!(h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap(), notes);
+
+    h.get_by_label("Piano roll view").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, "Show real-time note changes").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    let f3 = h.get_by_role_and_label(Role::Button, "F3").rect();
+    assert!(h.output().shapes.iter().all(|shape| match &shape.shape {
+        egui::Shape::Rect(rect) => !(rect.rect.left() > f3.right() && rect.rect.bottom() < f3.bottom() && rect.rect.top() > f3.top()),
+        _ => true,
+    }));
+}
+
+#[test]
 fn pencil_inserts_an_eighth_note_without_changing_sixteenth_note_snap() {
     let (mut h, clip) = roll_harness(&[60, 64]);
     h.get_by_role_and_label(Role::ComboBox, "Piano roll grid").click();

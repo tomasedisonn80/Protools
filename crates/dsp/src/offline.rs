@@ -325,7 +325,9 @@ pub fn resampled_len(len: usize, from: u32, to: u32) -> usize {
     if from == 0 || to == 0 || from == to {
         return len;
     }
-    ((len as f64 * (f64::from(to) / f64::from(from))).round() as usize).min(MAX_OFFLINE_SAMPLES)
+    let denominator = u128::from(from);
+    let rounded = (len as u128 * u128::from(to) + denominator / 2) / denominator;
+    rounded.min(MAX_OFFLINE_SAMPLES as u128) as usize
 }
 
 /// High-quality windowed-sinc sample-rate conversion from `from` Hz to `to` Hz.

@@ -120,8 +120,8 @@ fn frame_rate(tc: &TimecodeRate) -> Result<FrameRate> {
         })
         .ok_or_else(|| invalid("unsupported frame rate/drop combination"))
 }
-/// Build transactionally. On any error no partial session is returned. The caller must verify
-/// media bytes against the metadata before using the plan; see the CLI for a bounded probe.
+/// Build transactionally on the session's sample grid. Source lengths describe the converted
+/// audio. The caller must verify the original media metadata and convert the PCM before use.
 pub fn build_session(plan: Plan) -> Result<Imported> {
     if plan.schema_version != 1 {
         return Err(invalid("unsupported interchange schema"));
@@ -140,11 +140,15 @@ pub fn build_session(plan: Plan) -> Result<Imported> {
     for m in &plan.sources {
         name(&m.name)?;
         layout(m.channels)?;
-        if m.sample_rate != sr.hz() || m.frames == 0 || m.frames > MAX_POSITION as u64 || m.path.is_empty() {
-            return Err(invalid("invalid media metadata or mixed sample rates (resampling unsupported)"));
+        if SampleRate::new(m.sample_rate).is_err() || m.frames == 0 || m.frames > MAX_POSITION as u64 || m.path.is_empty() {
+            return Err(invalid("invalid media metadata"));
+        }
+        let frames = Rational(m.frames as i64, i64::from(m.sample_rate)).samples(sr.hz())? as u64;
+        if frames == 0 {
+            return Err(invalid("media is shorter than one sample at the session rate"));
         }
         let id = SourceId(s.alloc());
-        if ids.insert(m.key.as_str(), (id, m.frames, m.channels)).is_some() {
+        if ids.insert(m.key.as_str(), (id, frames, m.channels)).is_some() {
             return Err(invalid("duplicate source key"));
         }
         s.sources.push(Source {
@@ -152,8 +156,8 @@ pub fn build_session(plan: Plan) -> Result<Imported> {
             name: m.name.clone(),
             path: m.path.clone(),
             channels: m.channels,
-            frames: m.frames,
-            sample_rate: m.sample_rate,
+            frames,
+            sample_rate: sr.hz(),
             format: soundcraft_model::FileFormat::Wav,
             time_reference: 0,
             unsaved: false,
@@ -268,7 +272,7 @@ mod tests {
         p.tracks[0].clips[0].offset = Rational(9, 1);
         assert!(build_session(p).is_err());
         let mut p = plan();
-        p.sources[0].sample_rate = 44100;
+        p.sources[0].sample_rate = 0;
         assert!(build_session(p).is_err());
         assert!(Rational(1, 0).samples(48000).is_err());
         assert!(Rational(i64::MAX, 1).samples(48000).is_err());

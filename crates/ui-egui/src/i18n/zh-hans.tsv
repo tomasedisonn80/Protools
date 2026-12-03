@@ -1441,6 +1441,8 @@ automation	trim	微调
 	Clear Latch Primes	清除锁存预备项
 	Clear Punch	清除切入点
 	Color notes by velocity	按力度为音符着色
+	Show real-time note changes	显示音符的实时变化
+	Outlines show playback positions. Edit the filled source notes.	轮廓表示播放位置，实心音符可编辑。
 	Convert audio files	转换音频文件
 	Copying pan requires a mono track sending to a stereo bus.	复制声像需要一条发送到立体声总线的单声道轨道。
 	Crossfade Waveforms	交叉淡变波形
@@ -1754,3 +1756,23 @@ automation	trim	微调
 	Millisecond delay	毫秒延迟
 	Score playback scrolling	乐谱播放滚动
 	Tick delay	刻度延迟
+	A4	A4
+	Adds silence from the surrounding session timecode frame edges to the bounce range.	在导出范围两端添加静音，使其对齐会话时间码的帧边界。
+	Automatic height	自动高度
+	Landscape	横向
+	Letter	Letter
+	Manual delay offset for {} in milliseconds	{} 的手动延迟偏移（毫秒）
+	Pad to picture frames	填充到画面帧边界
+	Playback grid (ticks)	播放网格（刻度）
+	Playback quantize	播放量化
+	Portrait	纵向
+	Score page orientation	乐谱页面方向
+	Score page size	乐谱页面尺寸
+	{} ms	{} 毫秒
+	{} ms above the compensation limit	超出补偿上限 {} 毫秒
+	{} (inactive)	{}（未启用）
+	Import bounce into session	将导出的混音导入会话
+	Places the delivered audio on a new track at the bounce start.	在导出范围的起点将成品音频放入新轨道。
+	Bounce saved, but audio import failed: {error}	混音已保存，但导入音频失败：{error}
+	Bounced and imported {name}	已导出并导入 {name}
+	Link Same-Type Tracks	链接同类型轨道

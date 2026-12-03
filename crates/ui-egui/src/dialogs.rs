@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use soundcraft_engine::Engine;
 use soundcraft_engine::cmd::PresetRecall;
 use soundcraft_engine::io::StripNames;
-use soundcraft_engine::score::ScoreEditorCredits;
+use soundcraft_engine::score::{ScoreEditorCredits, ScoreLengthUnit, ScoreOrientation, ScorePaper, ScorePaperSize};
 use soundcraft_model::recording::RecordingFormat;
 use soundcraft_model::{
     BeatRhythm, BeatUnit, BitDepthSetting, BusId, ClipId, GroupId, MeterClick, SEND_SLOTS, Session, SessionPosition, SourceId, TempoNotation, TrackId,
@@ -21,6 +21,7 @@ mod batch_rename;
 mod disk_allocation;
 mod duplicate_tracks;
 mod fades;
+pub use fades::FadePreset;
 mod files;
 mod group_link_presets;
 mod import_presets;
@@ -154,6 +155,8 @@ pub enum Dialog {
         format: EncodeFormat,
         bit_depth: String,
         sum_mono: bool,
+        pad_to_frame: bool,
+        import_back: bool,
         normalize: bool,
         dither: bool,
     },
@@ -250,6 +253,7 @@ pub enum Dialog {
     Fades {
         shape: String,
         adjust_existing_shape: bool,
+        preset_name: String,
     },
     CopyToSends(CopyToSends),
     CreateSendReturn {
@@ -308,6 +312,7 @@ pub enum Dialog {
         bars_per_system: u32,
         show_track_names: bool,
         credits: ScoreEditorCredits,
+        paper: ScorePaper,
     },
     SaveChanges {
         then: (String, Value),
@@ -659,6 +664,8 @@ impl Dialogs {
             format: EncodeFormat::Wav,
             bit_depth: "24".into(),
             sum_mono: false,
+            pad_to_frame: false,
+            import_back: false,
             normalize: false,
             dither: false,
         });
@@ -835,7 +842,7 @@ impl Dialogs {
                     envelopes: false,
                 })
             }
-            "edit.fades_create" => Dialog::Fades { shape: "equal power".into(), adjust_existing_shape: false },
+            "edit.fades_create" => Dialog::Fades { shape: "equal power".into(), adjust_existing_shape: false, preset_name: String::new() },
             "edit.strip_silence" => {
                 let StripValues([threshold, min_ms, pre_ms, post_ms]) = self.strip_values;
                 Dialog::StripSilence { threshold, min_ms, pre_ms, post_ms }
@@ -869,6 +876,7 @@ impl Dialogs {
                     bars_per_system: s.bars_per_system,
                     show_track_names: s.show_track_names,
                     credits: ScoreEditorCredits::from_session(e.session()),
+                    paper: ScorePaper::from_session(e.session()),
                 }
             }
             "clip.auto_rename" => return self.open_auto_rename(e, e.session().edit.selected_clips.clone()),
@@ -1636,7 +1644,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = d.command(app.engine.session());
                     }
                 }
-                Dialog::Fades { shape, adjust_existing_shape } => {
+                Dialog::Fades { shape, adjust_existing_shape, preset_name } => {
+                    let preset_enter = fades::preset_controls(ui, app, shape, adjust_existing_shape, preset_name, enter);
                     ui.checkbox(adjust_existing_shape, crate::localization::text("Adjust Existing Crossfade Shape"));
                     for s in soundcraft_model::FadeShape::ALL {
                         ui.radio_value(shape, s.label().to_lowercase(), crate::localization::text(s.label()));
@@ -1645,7 +1654,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         fades::audition_controls(ui, app, proposed, *adjust_existing_shape);
                         fades::waveform_preview(ui, &app.engine, proposed, *adjust_existing_shape);
                     }
-                    if buttons(ui, "OK", enter) {
+                    if buttons(ui, "OK", enter && !preset_enter) {
                         action = Some(("edit.fades_create".into(), json!({"shape": shape, "adjust_existing_shape": adjust_existing_shape})));
                     }
                 }
@@ -1749,7 +1758,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = params.map(|p| ("clip.loop".into(), p));
                     }
                 }
-                Dialog::ScoreSetup { title, composer, bars_per_system, show_track_names, credits } => {
+                Dialog::ScoreSetup { title, composer, bars_per_system, show_track_names, credits, paper } => {
                     egui::Grid::new("score_setup").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
                         ui.label(crate::localization::text("Title"));
                         // The painted label is not an accesskit name; name the field itself.
@@ -1762,6 +1771,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         ui.add(egui::DragValue::new(bars_per_system).range(1..=16)).accessible_name(crate::localization::text("Bars per system"));
                         ui.end_row();
                     });
+                    score_paper_controls(ui, paper);
                     crate::widgets::checkbox(ui, show_track_names, crate::localization::text("Show track names"));
                     crate::widgets::checkbox(ui, &mut credits.show_title, crate::localization::text("Show title in Score Editor"));
                     crate::widgets::checkbox(ui, &mut credits.show_composer, crate::localization::text("Show composer in Score Editor"));
@@ -1774,7 +1784,15 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                                 "bars_per_system": bars_per_system,
                                 "show_track_names": show_track_names,
                                 "show_editor_title": credits.show_title,
-                                "show_editor_composer": credits.show_composer
+                                "show_editor_composer": credits.show_composer,
+                                "paper_size": paper.size.id(),
+                                "orientation": paper.orientation.id(),
+                                "margins_mm": {
+                                    "top": paper.margins_mm.top, "bottom": paper.margins_mm.bottom,
+                                    "left": paper.margins_mm.left, "right": paper.margins_mm.right
+                                },
+                                "staff_height_mm": paper.staff_height_mm,
+                                "units": paper.display_unit.id()
                             }),
                         ));
                     }
@@ -1878,13 +1896,106 @@ fn relink_audio_form(
     })
 }
 
+fn score_paper_controls(ui: &mut egui::Ui, paper: &mut ScorePaper) {
+    let text = crate::localization::text;
+    let paper_name = |size| {
+        text(match size {
+            ScorePaperSize::Automatic => "Automatic height",
+            ScorePaperSize::A4 => "A4",
+            ScorePaperSize::Letter => "Letter",
+        })
+    };
+    let orientation_name = |orientation| {
+        text(match orientation {
+            ScoreOrientation::Portrait => "Portrait",
+            ScoreOrientation::Landscape => "Landscape",
+        })
+    };
+    ui.horizontal_wrapped(|ui| {
+        egui::ComboBox::from_label(text("Score page size"))
+            .selected_text(paper_name(paper.size))
+            .show_ui(ui, |ui| {
+                for size in [ScorePaperSize::Automatic, ScorePaperSize::A4, ScorePaperSize::Letter] {
+                    ui.selectable_value(&mut paper.size, size, paper_name(size));
+                }
+            })
+            .response
+            .accessible_name(text("Score page size"));
+        ui.add_enabled_ui(paper.size != ScorePaperSize::Automatic, |ui| {
+            egui::ComboBox::from_label(text("Score page orientation"))
+                .selected_text(orientation_name(paper.orientation))
+                .show_ui(ui, |ui| {
+                    for orientation in [ScoreOrientation::Portrait, ScoreOrientation::Landscape] {
+                        ui.selectable_value(&mut paper.orientation, orientation, orientation_name(orientation));
+                    }
+                })
+                .response
+                .accessible_name(text("Score page orientation"));
+        });
+    });
+    if paper.size != ScorePaperSize::Automatic {
+        score_staff_and_margin_controls(ui, paper);
+    }
+}
+
+fn score_staff_and_margin_controls(ui: &mut egui::Ui, paper: &mut ScorePaper) {
+    let text = crate::localization::text;
+    egui::Grid::new("score_print_measurements").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
+        let label = text("Print measurement units");
+        ui.label(label);
+        let unit_name = |unit| {
+            text(match unit {
+                ScoreLengthUnit::Millimeters => "Millimeters",
+                ScoreLengthUnit::Inches => "Inches",
+            })
+        };
+        egui::ComboBox::from_id_salt("score_measurement_units")
+            .selected_text(unit_name(paper.display_unit))
+            .show_ui(ui, |ui| {
+                for unit in [ScoreLengthUnit::Millimeters, ScoreLengthUnit::Inches] {
+                    ui.selectable_value(&mut paper.display_unit, unit, unit_name(unit));
+                }
+            })
+            .response
+            .accessible_name(label);
+        ui.end_row();
+        let scale = paper.display_unit.millimeters_per_unit();
+        for (label, mm) in [
+            ("Staff height (0 fits page)", &mut paper.staff_height_mm),
+            ("Top print margin", &mut paper.margins_mm.top),
+            ("Bottom print margin", &mut paper.margins_mm.bottom),
+            ("Left print margin", &mut paper.margins_mm.left),
+            ("Right print margin", &mut paper.margins_mm.right),
+        ] {
+            let label = text(label);
+            ui.label(label);
+            let mut shown = *mm / scale;
+            if ui
+                .add(
+                    egui::DragValue::new(&mut shown)
+                        .range(0.0..=f64::INFINITY)
+                        .speed(0.1 / scale)
+                        .fixed_decimals(3)
+                        .suffix(format!(" {}", paper.display_unit.id())),
+                )
+                .accessible_name(label)
+                .changed()
+            {
+                *mm = shown * scale;
+            }
+            ui.end_row();
+        }
+    });
+}
+
 fn session_setup_form(app: &SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<DialogCommand> {
     let Dialog::Session { frame_rate, bit_depth, recording_format, split_mono, pan_depth_db } = dialog else { return None };
     ui.horizontal(|ui| {
         ui.label(crate::localization::text("Total mix delay"));
         let delay = app.meter_snapshot.output_delay_samples;
+        let rate = app.engine.session().sample_rate.hz();
         let value =
-            delay.map_or_else(|| crate::localization::text("Unavailable").to_owned(), |samples| crate::localized_format!("{} samples", samples));
+            delay.map_or_else(|| crate::localization::text("Unavailable").to_owned(), |samples| app.ui.delay_time_mode.format_samples(samples, rate));
         ui.label(value);
     });
     egui::ComboBox::from_label(crate::localization::text("Timecode Rate")).selected_text(crate::localization::text(frame_rate.as_str())).show_ui(
@@ -1997,6 +2108,7 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
                         | Dialog::CreateSendReturn { .. }
                         | Dialog::MissingPlugins { .. }
                         | Dialog::RelinkAudio { .. }
+                        | Dialog::ScoreSetup { .. }
                 );
             }
         }
@@ -2300,7 +2412,9 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
 }
 
 fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<Value> {
-    let Dialog::Bounce { path, default_folder, source, format, bit_depth, sum_mono, normalize, dither } = dialog else { return None };
+    let Dialog::Bounce { path, default_folder, source, format, bit_depth, sum_mono, pad_to_frame, import_back, normalize, dither } = dialog else {
+        return None;
+    };
     bounce_file_row(app, ui, path, format);
     if !cfg!(target_arch = "wasm32") && app.engine.path.is_some() {
         bounce_default_folder_form(app, ui, path, default_folder, *format);
@@ -2320,7 +2434,13 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
     });
     crate::widgets::checkbox(ui, sum_mono, crate::localization::text("Sum to mono"))
         .on_hover_text(crate::localization::text("Averages left and right into one channel. Surround sources are folded to stereo first."));
+    crate::widgets::checkbox(ui, pad_to_frame, crate::localization::text("Pad to picture frames"))
+        .on_hover_text(crate::localization::text("Adds silence from the surrounding session timecode frame edges to the bounce range."));
     crate::widgets::checkbox(ui, normalize, crate::localization::text("Normalize to -0.1 dBFS"));
+    if !cfg!(target_arch = "wasm32") {
+        crate::widgets::checkbox(ui, import_back, crate::localization::text("Import bounce into session"))
+            .on_hover_text(crate::localization::text("Places the delivered audio on a new track at the bounce start."));
+    }
     // 32-bit float keeps every sample as it is: there is nothing to dither.
     ui.add_enabled_ui(bit_depth.as_str() != "32f", |ui| {
         crate::widgets::checkbox(ui, dither, crate::localization::text("Dither (TPDF)")).on_hover_text(crate::localization::text(
@@ -2340,6 +2460,12 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
         }
         if *sum_mono {
             params["fold_down"] = json!("mono");
+        }
+        if *pad_to_frame {
+            params["pad_to_frame"] = json!(true);
+        }
+        if *import_back {
+            params["import_back"] = json!(true);
         }
         return Some(params);
     }
@@ -2505,6 +2631,39 @@ fn loop_length(s: &Session, text: &str, format: soundcraft_time::TimeFormat, sta
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn score_print_measurements_display_equivalent_inches() {
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+        use soundcraft_engine::score::{ScoreLengthUnit, ScoreMargins, ScorePaper};
+
+        let paper = ScorePaper {
+            staff_height_mm: 6.35,
+            margins_mm: ScoreMargins { top: 12.7, bottom: 25.4, left: 19.05, right: 31.75 },
+            ..Default::default()
+        };
+        let mut h = Harness::builder().build_ui_state(super::score_staff_and_margin_controls, paper);
+        h.run_steps(2);
+        let number = |h: &Harness<'_, ScorePaper>, label| h.query_all_by_label(label).find_map(|node| node.accesskit_node().numeric_value()).unwrap();
+        assert_eq!(number(&h, "Staff height (0 fits page)"), 6.35);
+        h.query_all_by_label("Print measurement units").find(|node| node.accesskit_node().role() == egui::Role::ComboBox).unwrap().click();
+        h.run_steps(2);
+        h.get_by_label("Inches").click();
+        h.run_steps(2);
+        for (label, inches) in [
+            ("Staff height (0 fits page)", 0.25),
+            ("Top print margin", 0.5),
+            ("Bottom print margin", 1.0),
+            ("Left print margin", 0.75),
+            ("Right print margin", 1.25),
+        ] {
+            assert!((number(&h, label) - inches).abs() < 1e-9);
+        }
+        assert_eq!(*h.state(), ScorePaper { display_unit: ScoreLengthUnit::Inches, ..paper });
+    }
+
     use super::*;
 
     #[test]

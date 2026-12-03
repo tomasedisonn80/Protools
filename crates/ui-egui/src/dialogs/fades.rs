@@ -7,6 +7,56 @@ use soundcraft_model::{Clip, FadeShape, Session, SourceAudio};
 use soundcraft_time::{Range, Samples};
 use std::sync::Arc;
 
+/// A named Fades recipe saved with the application's preferences.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct FadePreset {
+    shape: FadeShape,
+    adjust_existing_shape: bool,
+}
+
+pub(super) fn preset_controls(
+    ui: &mut Ui,
+    app: &mut crate::SoundApp,
+    shape: &mut String,
+    adjust_existing_shape: &mut bool,
+    name: &mut String,
+    enter: bool,
+) -> bool {
+    let label = crate::localization::text;
+    ui.horizontal_wrapped(|ui| {
+        ui.add_enabled_ui(!app.ui.fade_presets.is_empty(), |ui| {
+            ui.menu_button(label("Recall Fade Preset"), |ui| {
+                for (name, preset) in &app.ui.fade_presets {
+                    if ui.button(name).clicked() {
+                        *shape = preset.shape.label().to_lowercase();
+                        *adjust_existing_shape = preset.adjust_existing_shape;
+                        ui.close();
+                    }
+                }
+            });
+        });
+        let prompt = label("Fade Preset Name");
+        let input = egui::TextEdit::singleline(name).hint_text(prompt).desired_width(140.0).char_limit(soundcraft_model::MAX_NAME_CHARS);
+        let input = crate::widgets::named_text_field(ui.add(input), prompt);
+        let save_with_enter = enter && (input.has_focus() || input.lost_focus());
+        let preset = FadeShape::from_id(shape).map(|shape| FadePreset { shape, adjust_existing_shape: *adjust_existing_shape });
+        let trimmed_name = name.trim();
+        let can_save = preset.is_some() && !trimmed_name.is_empty() && !trimmed_name.chars().any(char::is_control);
+        let action = if app.ui.fade_presets.contains_key(trimmed_name) { "Update Fade Preset" } else { "Save Fade Preset" };
+        let save = ui.add_enabled(can_save, egui::Button::new(label(action))).clicked();
+        if can_save
+            && (save || save_with_enter)
+            && let Some(preset) = preset
+        {
+            let previous = app.ui.fade_presets.insert(trimmed_name.to_owned(), preset);
+            app.recent_changed |= previous != Some(preset);
+            name.clear();
+        }
+        save_with_enter
+    })
+    .inner
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Mode {
     #[default]
@@ -362,9 +412,14 @@ mod tests {
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
         h.run_steps(3);
         h.get_by_role_and_label(Role::CheckBox, "Adjust Existing Crossfade Shape").click();
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::RadioButton, "S-Curve").hover();
         h.run_steps(2);
         h.get_by_role_and_label(Role::RadioButton, "S-Curve").click();
         h.run_steps(2);
+        assert!(
+            matches!(h.state().dialogs.open, Some(crate::dialogs::Dialog::Fades { ref shape, adjust_existing_shape: true, .. }) if shape == "s-curve")
+        );
         assert!(h.query_by_label("Outgoing waveform").is_some());
         assert!(h.query_by_label("Incoming waveform").is_some());
         assert_eq!(h.state().engine.session(), before.as_ref());
@@ -421,6 +476,80 @@ mod tests {
             assert!(Arc::ptr_eq(&h.state().engine.session_arc(), &before));
             assert_eq!(h.state().engine.undo_history().len(), history);
         }
+    }
+
+    #[test]
+    fn named_fade_preset_reloads_into_a_fresh_dialog_and_applies_the_saved_recipe() {
+        const PRESET: &str = "Dialogue transition";
+        let open_fades = |engine, settings| {
+            let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+            app.ui = settings;
+            let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_context_setup(crate::framework::install_headless).build_ui_state(
+                |ui, app| {
+                    let ctx = ui.ctx().clone();
+                    app.logic(&ctx);
+                    app.ui(ui);
+                },
+                app,
+            );
+            h.run_steps(4);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+            h.run_steps(3);
+            h
+        };
+
+        let mut h = open_fades(pair(), crate::UiState::default());
+        let unchanged = h.state().engine.session_arc();
+        h.get_by_role_and_label(Role::CheckBox, "Adjust Existing Crossfade Shape").click();
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::RadioButton, "S-Curve").hover();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::RadioButton, "S-Curve").click();
+        h.run_steps(2);
+        assert!(
+            matches!(h.state().dialogs.open, Some(crate::dialogs::Dialog::Fades { ref shape, adjust_existing_shape: true, .. }) if shape == "s-curve")
+        );
+        h.get_by_role_and_label(Role::TextInput, "Fade Preset Name").focus();
+        h.step();
+        h.event(egui::Event::Text(PRESET.into()));
+        h.step();
+        h.get_by_role_and_label(Role::Button, "Save Fade Preset").click();
+        h.run_steps(2);
+        assert_eq!(h.state().dialogs.open_name(), Some("fades"));
+        assert!(Arc::ptr_eq(&unchanged, &h.state().engine.session_arc()));
+        assert!(h.state_mut().take_recent_changed());
+        let saved = serde_json::to_vec(&h.state().ui).unwrap();
+        h.get_by_role_and_label(Role::Button, "Cancel").click();
+        h.run_steps(2);
+
+        let mut fresh = pair();
+        fresh.execute("edit.fades_create", &json!({"shape": "linear"})).unwrap();
+        let mut expected = fresh.session().tracks[0].clips().to_vec();
+        expected[0].fade_out.shape = FadeShape::SCurve;
+        expected[1].fade_in.shape = FadeShape::SCurve;
+        let mut reopened = open_fades(fresh, serde_json::from_slice(&saved).unwrap());
+        let before_recall = reopened.state().engine.session_arc();
+        let history = reopened.state().engine.undo_history().len();
+        reopened.get_by_label("Recall Fade Preset").click();
+        reopened.run_steps(4);
+        reopened.get_by_label(PRESET).hover();
+        reopened.run_steps(2);
+        reopened.get_by_label(PRESET).click();
+        reopened.run_steps(2);
+        assert!(
+            matches!(reopened.state().dialogs.open, Some(crate::dialogs::Dialog::Fades { ref shape, adjust_existing_shape: true, .. }) if shape == "s-curve")
+        );
+        assert!(reopened.query_by_label("Outgoing waveform").is_some());
+        assert!(Arc::ptr_eq(&before_recall, &reopened.state().engine.session_arc()));
+        // Recall opens the waveform preview and moves the action row. Let the pointer leave
+        // the popup on its own frame, then press the button at the current position.
+        reopened.get_by_role_and_label(Role::Button, "OK").hover();
+        reopened.run_steps(2);
+        reopened.get_by_role_and_label(Role::Button, "OK").click();
+        reopened.run_steps(2);
+        assert_eq!(reopened.state().dialogs.open_name(), None);
+        assert_eq!(reopened.state().engine.session().tracks[0].clips(), expected);
+        assert_eq!(reopened.state().engine.undo_history().len(), history + 1);
     }
 
     #[test]

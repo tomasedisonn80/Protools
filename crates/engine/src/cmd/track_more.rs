@@ -488,6 +488,7 @@ pub struct Rtp {
     pub duration_pct: f64,
     pub delay_ticks: i64,
     pub delay_samples: Samples,
+    pub quantize: soundcraft_mix::MidiRtpQuantize,
 }
 
 pub fn rtp_of(s: &Session, t: TrackId) -> Rtp {
@@ -499,6 +500,7 @@ pub fn rtp_of(s: &Session, t: TrackId) -> Rtp {
         duration_pct: v("duration", 100.0).clamp(1.0, 1000.0),
         delay_ticks: if delay_ms.is_some() { 0 } else { v("delay", 0.0).clamp(-1e7, 1e7) as i64 },
         delay_samples: delay_ms.map_or(0, |ms| s.sample_rate.samples(ms / 1000.0)),
+        quantize: soundcraft_mix::midi_rtp_quantize(s, t),
     }
 }
 
@@ -546,12 +548,14 @@ fn write_rtp(e: &mut Engine, p: &Value) -> Result<Value> {
         let r = rtp_of(s, *t);
         let Some(pl) = s.track_mut(*t).and_then(Track::playlist_mut) else { continue };
         for c in &mut pl.clips {
+            let base = tempo.samples_to_ticks(c.start, rate);
+            let end = tempo.samples_to_ticks(c.end(), rate).saturating_sub(base);
             let ClipContent::Midi { sequence } = &mut c.content else { continue };
             for n in &mut sequence.notes {
                 n.velocity = (i64::from(n.velocity) + r.velocity).clamp(1, 127) as u8;
                 n.pitch = (i64::from(n.pitch) + r.transpose).clamp(0, 127) as u8;
                 n.length = ((n.length as f64 * r.duration_pct / 100.0).round() as i64).max(1);
-                n.start = n.start.saturating_add(r.delay_ticks).max(0);
+                n.start = r.quantize.start(n.start, base, end).saturating_add(r.delay_ticks).max(0);
                 notes += 1;
             }
             // Playback delays controller events too, but ignores those before tick 0 (hidden by a start trim).

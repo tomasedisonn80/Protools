@@ -1,7 +1,9 @@
 use super::clips::Key;
 use super::live_midi::LiveNotes;
 use super::strip::{PluginSlot, Strip};
-use super::{ClipContent, CtrlKind, Range, SampleSource, Samples, Session, SourceAudio, Track, TrackId};
+use super::{Clip, ClipContent, CtrlKind, Range, SampleSource, Samples, Session, SourceAudio, Track, TrackId};
+use soundcraft_midi::{Note, ops::QuantizeOptions};
+use soundcraft_time::TICKS_PER_QUARTER;
 use std::sync::Arc;
 
 /// The track's MIDI Track Offset (`midi.offset.<id>` in the edit values), in samples. Looked up
@@ -37,6 +39,109 @@ fn rtp_offset(s: &Session, t: &Track) -> (Samples, i64) {
     }
     let ticks = Key::new(format_args!("rtp.{}.delay", t.id.0)).map_or(0.0, |k| s.edit.value(k.as_str(), 0.0)).clamp(-1e7, 1e7) as i64;
     (offset, ticks)
+}
+
+/// Playback-only note quantization. Bypass keeps the selected grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MidiRtpQuantize {
+    pub enabled: bool,
+    pub grid_ticks: i64,
+}
+
+impl MidiRtpQuantize {
+    /// Find the clip-local snapped onset on the session grid. Notes cannot leave the clip.
+    pub fn start(self, start: i64, clip_base: i64, clip_end: i64) -> i64 {
+        if !self.enabled || !(0..clip_end).contains(&start) {
+            return start;
+        }
+        let grid = QuantizeOptions { grid_ticks: self.grid_ticks, ..QuantizeOptions::default() };
+        grid.nearest_grid_line(clip_base.saturating_add(start))
+            .map(|tick| tick.saturating_sub(clip_base))
+            .filter(|tick| (0..clip_end).contains(tick))
+            .unwrap_or(start)
+    }
+}
+
+pub fn midi_rtp_quantize(s: &Session, track: TrackId) -> MidiRtpQuantize {
+    let value = |property, default| Key::new(format_args!("rtp.{}.{property}", track.0)).map_or(default, |key| s.edit.value(key.as_str(), default));
+    let grid = (TICKS_PER_QUARTER / 4) as f64;
+    MidiRtpQuantize {
+        enabled: value("quantize", 0.0) != 0.0,
+        grid_ticks: (value("quantize_grid_ticks", grid) as i64).clamp(1, TICKS_PER_QUARTER * 16),
+    }
+}
+
+/// The note span and pitch sent to an instrument, in absolute session samples.
+pub struct MidiPlaybackNote {
+    pub on: Samples,
+    pub off: Samples,
+    pub pitch: u8,
+}
+
+/// Track playback properties shared by the scheduler and MIDI editor.
+pub struct MidiPlaybackTransform {
+    offset: Samples,
+    delay: i64,
+    quantize: MidiRtpQuantize,
+    velocity: i64,
+    transpose: i64,
+    duration: f64,
+}
+
+impl MidiPlaybackTransform {
+    pub fn new(s: &Session, track: &Track) -> Self {
+        let (offset, delay) = rtp_offset(s, track);
+        let value =
+            |name: &str, default| Key::new(format_args!("rtp.{}.{name}", track.id.0)).map_or(default, |key| s.edit.value(key.as_str(), default));
+        Self {
+            offset,
+            delay,
+            quantize: midi_rtp_quantize(s, track.id),
+            velocity: value("velocity", 0.0).clamp(-127.0, 127.0) as i64,
+            transpose: value("transpose", 0.0).clamp(-127.0, 127.0) as i64,
+            duration: value("duration", 100.0).clamp(1.0, 1000.0) / 100.0,
+        }
+    }
+
+    /// Positions that differ from the source note bars when real-time properties apply.
+    pub fn preview_notes<'a>(&'a self, s: &'a Session, clip: &'a Clip, notes: &'a [Note]) -> impl Iterator<Item = MidiPlaybackNote> + 'a {
+        let base = s.tempo.samples_to_ticks(clip.start, s.sample_rate);
+        let end_tick = self.end_tick(s, clip, base);
+        notes.iter().filter_map(move |note| {
+            if clip.muted {
+                return None;
+            }
+            let mapped = self.map_note(*note, base, end_tick);
+            if self.offset == 0 && mapped.start == note.start.max(0) && mapped.pitch == note.pitch && mapped.length == note.length {
+                return None;
+            }
+            let (on, off) = Self::span(s, clip, mapped, base)?;
+            Some(MidiPlaybackNote { on: on.saturating_add(self.offset), off: off.saturating_add(self.offset), pitch: mapped.pitch })
+        })
+    }
+
+    fn end_tick(&self, s: &Session, clip: &Clip, base: i64) -> i64 {
+        if self.quantize.enabled { s.tempo.samples_to_ticks(clip.end(), s.sample_rate).saturating_sub(base) } else { i64::MAX }
+    }
+
+    fn map_note(&self, mut note: Note, base: i64, end_tick: i64) -> Note {
+        note.velocity = (i64::from(note.velocity) + self.velocity).clamp(1, 127) as u8;
+        note.pitch = (i64::from(note.pitch) + self.transpose).clamp(0, 127) as u8;
+        note.length = ((note.length as f64 * self.duration) as i64).max(1);
+        note.start = self.quantize.start(note.start, base, end_tick).saturating_add(self.delay).max(0);
+        note
+    }
+
+    fn span(s: &Session, clip: &Clip, note: Note, base: i64) -> Option<(Samples, Samples)> {
+        let sr = s.sample_rate;
+        let on = s.tempo.tick_to_samples(base.saturating_add(note.start), sr);
+        // Skip the release too: an unplayed note must not cut off a later note of the same pitch.
+        if on >= clip.end() {
+            return None;
+        }
+        let off = s.tempo.tick_to_samples(base.saturating_add(note.start).saturating_add(note.length), sr).min(clip.end());
+        Some((on, off))
+    }
 }
 
 /// Session flag prefix for tracks that skip note-ons before a playback start.
@@ -76,10 +181,10 @@ pub(crate) fn schedule_notes(
     let sr = s.sample_rate;
     // MIDI Track Offsets: the track's notes sound `offset` samples later (earlier if negative), so
     // the block looks that far back into the clips.
-    let (offset, delay) = rtp_offset(s, t);
-    let pos = pos.saturating_sub(offset);
+    let transform = MidiPlaybackTransform::new(s, t);
+    let pos = pos.saturating_sub(transform.offset);
     let end = pos.saturating_add(frames as i64);
-    let onsets_from = playback.onsets_from.map(|start| start.saturating_sub(offset));
+    let onsets_from = playback.onsets_from.map(|start| start.saturating_sub(transform.offset));
     for clip in t.clips() {
         if clip.muted {
             continue;
@@ -91,35 +196,19 @@ pub(crate) fn schedule_notes(
             continue;
         }
         let base = s.tempo.samples_to_ticks(clip.start, sr);
-        // MIDI Real-Time Properties (non-destructive velocity/transpose/duration/delay).
-        let rtp = |name: &str, d: f64| Key::new(format_args!("rtp.{}.{name}", t.id.0)).map_or(d, |k| s.edit.value(k.as_str(), d));
-        let (dv, dp, dur) = if s.edit.values.is_empty() {
-            (0i64, 0i64, 1.0f64)
-        } else {
-            (
-                rtp("velocity", 0.0).clamp(-127.0, 127.0) as i64,
-                rtp("transpose", 0.0).clamp(-127.0, 127.0) as i64,
-                rtp("duration", 100.0).clamp(1.0, 1000.0) / 100.0,
-            )
-        };
+        let end_tick = transform.end_tick(s, clip, base);
         // The block in clip ticks, one tick wider on each side so rounding never drops an event.
         let near = s.tempo.samples_to_ticks(pos, sr).saturating_sub(base).saturating_sub(1)
             ..=s.tempo.samples_to_ticks(end, sr).saturating_sub(base).saturating_add(1);
         for n0 in &sequence.notes {
-            let mut n = *n0;
-            n.velocity = (i64::from(n.velocity) + dv).clamp(1, 127) as u8;
-            n.pitch = (i64::from(n.pitch) + dp).clamp(0, 127) as u8;
-            n.length = ((n.length as f64 * dur) as i64).max(1);
-            n.start = n.start.saturating_add(delay).max(0);
+            let n = transform.map_note(*n0, base, end_tick);
             // A note whose on and off both fall outside the block sends nothing: skip it before
             // converting its positions, so a long sequence costs a comparison per note per block.
             if n.start > *near.end() || n.start.saturating_add(n.length) < *near.start() {
                 continue;
             }
-            let on = s.tempo.tick_to_samples(base.saturating_add(n.start), sr);
-            let off = s.tempo.tick_to_samples(base.saturating_add(n.start).saturating_add(n.length), sr).min(clip.end());
-            // Skip the release too: an unplayed note must not cut off a later note of the same pitch.
-            if on >= clip.end() || onsets_from.is_some_and(|start| on < start) {
+            let Some((on, off)) = MidiPlaybackTransform::span(s, clip, n, base) else { continue };
+            if onsets_from.is_some_and(|start| on < start) {
                 continue;
             }
             if (on >= pos && on < end) || (playback.chase && on < pos && off > pos) {
@@ -140,13 +229,13 @@ pub(crate) fn schedule_notes(
         }
         // Events before tick 0 are what a start trim hid: they don't play.
         for c in sequence.ctrls.iter().filter(|c| c.tick >= 0) {
-            let tick = c.tick.saturating_add(delay).max(0);
+            let tick = c.tick.saturating_add(transform.delay).max(0);
             if !near.contains(&tick) {
                 continue;
             }
             let at = s.tempo.tick_to_samples(base.saturating_add(tick), sr);
             if at >= pos && at < end && at < clip.end() {
-                inst.plugin.midi(usize::try_from(at - pos).unwrap_or(0), ctrl_message(c.kind, c.value, dp));
+                inst.plugin.midi(usize::try_from(at - pos).unwrap_or(0), ctrl_message(c.kind, c.value, transform.transpose));
             }
         }
     }

@@ -184,11 +184,19 @@ pub(super) fn decode_import_bytes(name: &str, bytes: &[u8], rate: u32, preserve_
 /// Decode and place an audio file. With no target track, a new track of matching width is made.
 pub fn import_audio_bytes(e: &mut Engine, name: &str, bytes: &[u8], path: Option<&str>, target: Option<TrackId>, at: Samples) -> Result<Value> {
     let (info, audio) = decode_import_bytes(name, bytes, e.session().sample_rate.hz(), false)?;
-    place_import(e, name, &info, audio, (path, None, None), target, at)
+    place_import(e, name, &info, audio, (path, None, None), AudioImportPlacement { target, at, source_offset: 0 })
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AudioImportPlacement {
+    pub target: Option<TrackId>,
+    pub at: Samples,
+    /// Samples at the session rate, after any import resampling.
+    pub source_offset: Samples,
 }
 
 /// Place audio from [`decode_import`] (made for this session's rate) as `import_audio_bytes` does.
-pub(crate) fn place_decoded(e: &mut Engine, name: &str, d: DecodedImport, path: Option<&str>, target: Option<TrackId>, at: Samples) -> Result<Value> {
+pub(crate) fn place_decoded(e: &mut Engine, name: &str, d: DecodedImport, path: Option<&str>, placement: AudioImportPlacement) -> Result<Value> {
     let source_path = if path.is_some() {
         let path = std::path::absolute(&d.key).map_err(|error| EngineError::Io(error.to_string()))?;
         match path.to_str() {
@@ -199,7 +207,7 @@ pub(crate) fn place_decoded(e: &mut Engine, name: &str, d: DecodedImport, path: 
     } else {
         None
     };
-    place_import(e, name, &d.info, d.audio, (source_path.as_deref().or(path), d.native_digest.as_deref(), d.native_depth), target, at)
+    place_import(e, name, &d.info, d.audio, (source_path.as_deref().or(path), d.native_digest.as_deref(), d.native_depth), placement)
 }
 
 fn place_import(
@@ -208,11 +216,15 @@ fn place_import(
     info: &craft_audio::AudioInfo,
     audio: Arc<SourceAudio>,
     (path, native_digest, depth): (Option<&str>, Option<&str>, Option<super::pcm_depth::Depth>),
-    target: Option<TrackId>,
-    at: Samples,
+    placement: AudioImportPlacement,
 ) -> Result<Value> {
+    let AudioImportPlacement { target, at, source_offset } = placement;
     let channels = audio.buffer.channels.len();
     let file_rate = info.sample_rate;
+    let frames = i64::try_from(audio.frames()).unwrap_or(0).saturating_sub(source_offset);
+    if frames <= 0 || source_offset < 0 {
+        return Err(EngineError::BadParams("file.import_audio".into(), "source offset must lie inside the audio file".into()));
+    }
     let s = e.session_mut();
     let session_rate = s.sample_rate.hz();
     // An explicit non-audio target cannot play the clip: refuse it before registering
@@ -230,7 +242,6 @@ fn place_import(
     if let (Some(bwf), Some(sx)) = (info.bwf.as_ref(), s.sources.last_mut()) {
         sx.time_reference = stamp_at_rate(bwf.time_reference, file_rate, session_rate);
     }
-    let frames = s.source(src).map_or(0, |x| i64::try_from(x.frames).unwrap_or(0));
     let track = match target {
         Some(t) => t,
         None => {
@@ -241,7 +252,7 @@ fn place_import(
     };
     let cid = s.new_clip_id();
     let stem = s.source(src).map(|x| x.name.clone()).unwrap_or_default();
-    crate::edit::place_clip(s, track, Clip::audio(cid, stem, src, 0, at, frames));
+    crate::edit::place_clip(s, track, Clip::audio(cid, stem, src, source_offset, at, frames));
     Ok(json!({"track": track, "clip": cid, "source": src, "frames": frames, "channels": channels}))
 }
 

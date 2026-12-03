@@ -184,6 +184,7 @@ pub struct UiState {
     /// Per-machine increment for the Clip Gain Nudge shortcuts, in dB.
     pub clip_gain_nudge_db: f64,
     pub audio_clip_double_click: preferences::AudioClipDoubleClick,
+    pub fade_presets: std::collections::BTreeMap<String, dialogs::FadePreset>,
     pub midi_clip_double_click_separate: bool,
     pub new_tracks_tick_timebase: bool,
     pub new_playlists_at_top: bool,
@@ -200,6 +201,8 @@ pub struct UiState {
     pub sends_default: preferences::SendsDefault,
     /// Set linked panners to the adjusted value instead of moving them by the same amount.
     pub absolute_group_pan: bool,
+    /// Display and entry units for delay compensation.
+    pub delay_time_mode: preferences::DelayTimeMode,
     pub zoom_toggle: preferences::ZoomToggleSettings,
     pub edit_length_seconds: u32,
     pub release_input_on_disarm: bool,
@@ -320,6 +323,7 @@ impl Default for UiState {
             auto_marker_color: false,
             clip_gain_nudge_db: 1.0,
             audio_clip_double_click: preferences::AudioClipDoubleClick::default(),
+            fade_presets: std::collections::BTreeMap::new(),
             midi_clip_double_click_separate: false,
             new_tracks_tick_timebase: false,
             new_playlists_at_top: false,
@@ -330,6 +334,7 @@ impl Default for UiState {
             edit_selection_follows_clip_list: true,
             sends_default: preferences::SendsDefault::default(),
             absolute_group_pan: false,
+            delay_time_mode: Default::default(),
             zoom_toggle: preferences::ZoomToggleSettings::default(),
             edit_length_seconds: 30,
             release_input_on_disarm: false,
@@ -679,7 +684,7 @@ pub struct SoundApp {
     /// Movies for the Video window and Video track (decoded in the background).
     pub video: video_track::VideoPool,
     /// The Bounce Mix in progress, rendered a slice per frame.
-    pub bounce: Option<soundcraft_engine::io::Bounce>,
+    pub bounce: Option<bounce::RunningBounce>,
     /// Audio files importing in the background (issue #597).
     pub imports: import::Imports,
     /// Test-only: owns the process-wide palette lock while this app exists, so frames painted

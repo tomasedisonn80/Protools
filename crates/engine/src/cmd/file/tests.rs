@@ -12,6 +12,101 @@ fn tone_wav(dir: &std::path::Path, name: &str) -> String {
     path.to_string_lossy().into_owned()
 }
 
+fn score_print_fixture() -> Engine {
+    use soundcraft_midi::{Note, Sequence};
+    use soundcraft_model::Clip;
+
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Piano"));
+    let clip = s.new_clip_id();
+    let notes = [(0, 60), (960, 67), (4_800, 72)]
+        .into_iter()
+        .map(|(start, pitch)| Note { start, pitch, length: 960, velocity: 90, release_velocity: 64, channel: 0 })
+        .collect();
+    let sequence = Sequence { notes, ..Default::default() };
+    s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(clip, "Original phrase", 0, 192_000, sequence));
+    Engine::new(s)
+}
+
+#[test]
+fn print_score_uses_saved_page_size_and_orientation() {
+    let dir = std::env::temp_dir().join(format!("sc-score-paper-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = score_print_fixture();
+    e.execute("file.score_setup", &json!({"title": "Paper size fixture"})).unwrap();
+
+    let print = |e: &mut Engine, stem| {
+        let path = dir.join(format!("{stem}.svg"));
+        e.execute("file.print_score", &json!({"path": path})).unwrap();
+        std::fs::read_to_string(path).unwrap()
+    };
+    let automatic = print(&mut e, "automatic");
+    for (stem, page, orientation, dimensions) in
+        [("a4", "a4", "portrait", "width=\"210mm\" height=\"297mm\""), ("letter", "letter", "landscape", "width=\"279.4mm\" height=\"215.9mm\"")]
+    {
+        e.execute("file.score_setup", &json!({"paper_size": page, "orientation": orientation})).unwrap();
+        assert!(e.execute("file.score_setup", &json!({"paper_size": "automatic", "orientation": "invalid"})).is_err());
+        let session_path = dir.join(format!("{stem}.scraft"));
+        e.execute("session.save_as", &json!({"path": session_path})).unwrap();
+        let mut reopened = Engine::default();
+        reopened.execute("session.open", &json!({"path": session_path})).unwrap();
+        let settings = reopened.execute("file.score_setup", &json!({})).unwrap();
+        assert_eq!(settings["paper_size"], page);
+        assert_eq!(settings["orientation"], orientation);
+
+        let output = print(&mut reopened, stem);
+        let (header, drawing) = output.split_once('\n').unwrap();
+        let (original_header, original_drawing) = automatic.split_once('\n').unwrap();
+        assert!(header.contains(dimensions), "{header}");
+        assert!(header.contains("preserveAspectRatio=\"xMidYMid meet\""));
+        assert_eq!(header.split_once("viewBox=").unwrap().1, original_header.split_once("viewBox=").unwrap().1);
+        assert_eq!(drawing, original_drawing);
+        assert!(drawing.contains("<ellipse"));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn print_score_preserves_physical_staff_height_and_asymmetric_margins() {
+    let dir = std::env::temp_dir().join(format!("sc-score-margins-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("score.scraft");
+    let mut e = score_print_fixture();
+    let margins = json!({"top": 13.0, "bottom": 29.0, "left": 11.0, "right": 19.0});
+    e.execute("file.score_setup", &json!({"paper_size": "a4", "margins_mm": margins, "staff_height_mm": 5.6})).unwrap();
+    assert!(e.execute("file.score_setup", &json!({"margins_mm": {"left": 191.0}})).is_err());
+    e.execute("session.save_as", &json!({"path": path})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    let settings = reopened.execute("file.score_setup", &json!({"units": "in"})).unwrap();
+    assert_eq!(settings["margins_mm"], margins);
+    assert_eq!(settings["staff_height_mm"], 5.6);
+    assert_eq!(settings["units"], "in");
+
+    let output = dir.join("printed.svg");
+    reopened.execute("file.print_score", &json!({"path": output})).unwrap();
+    let svg = std::fs::read_to_string(&output).unwrap();
+    let inner = svg.lines().filter(|line| line.starts_with("<svg ")).nth(1).unwrap();
+    let number_after = |line: &str, key: &str| line.split_once(key).unwrap().1.split_once('"').unwrap().0.parse::<f64>().unwrap();
+    let x = number_after(inner, " x=\"");
+    let y = number_after(inner, " y=\"");
+    let width = number_after(inner, " width=\"");
+    let height = number_after(inner, " height=\"");
+    assert!(x >= 11.0 && 210.0 - x - width >= 19.0);
+    assert!(y >= 13.0 && 297.0 - y - height >= 29.0);
+    assert!((x - (210.0 - x - width) - (11.0 - 19.0)).abs() < 1e-8);
+    assert!((y - (297.0 - y - height) - (13.0 - 29.0)).abs() < 1e-8);
+    let lines: Vec<_> = svg.lines().filter(|line| line.starts_with("<line ")).take(5).map(|line| number_after(line, " y1=\"")).collect();
+    assert_eq!(lines.len(), 5);
+    let view_width = inner.split_once("viewBox=\"0 0 ").unwrap().1.split_whitespace().next().unwrap().parse::<f64>().unwrap();
+    assert!(((lines[4] - lines[0]) * width / view_width - 5.6).abs() < 1e-8);
+
+    reopened.execute("file.score_setup", &json!({"staff_height_mm": 20.0})).unwrap();
+    assert!(reopened.execute("file.print_score", &json!({"path": output})).is_err());
+    assert_eq!(std::fs::read_to_string(output).unwrap(), svg);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Issue #597: the app decodes on a worker thread and hands the audio over; the command then
 /// only places it. Audio decoded for another rate is ignored and the file is read again.
 #[test]
@@ -281,6 +376,26 @@ fn bounce_source_renders_the_named_bus() {
     assert!(invalid.to_string().contains("unknown bus ID"), "{invalid}");
     assert!(!missing.exists());
     assert!(std::fs::remove_dir_all(&dir).is_ok());
+}
+
+#[test]
+fn bounce_frame_padding_preserves_an_exact_exclusive_end_at_fractional_rates() {
+    let dir = crate::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Bounce-Frames").unwrap();
+    let file = dir.join("Fractional.wav");
+    let mut e = Engine::default();
+    e.session_mut().frame_rate = soundcraft_time::FrameRate::Fps29_97Drop;
+    // 48 kHz at 30000/1001 fps has sample boundaries 0, 1602, 3204, 4805 and so on.
+    let result = e
+        .execute("file.bounce_mix", &json!({"path": file, "start": 1650, "end": 3204, "pad_to_frame": true, "normalize": true, "dither": false}))
+        .unwrap();
+    assert_eq!(result["requested_range"], json!({"start": 1650, "end": 3204}));
+    assert_eq!(result["delivery_range"], json!({"start": 1602, "end": 3204}));
+    assert_eq!(result["padding"], json!({"before_samples": 48, "after_samples": 0}));
+    let bytes = std::fs::read(&file).unwrap();
+    let (_, audio) = craft_audio::decode(&bytes, Some("wav")).unwrap();
+    assert_eq!(audio.frames(), 1602);
+    assert_eq!(craft_audio::probe(&bytes, None).unwrap().bwf.unwrap().time_reference, 1602);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 fn remove_media(dir: &std::path::Path) {

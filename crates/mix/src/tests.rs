@@ -4,7 +4,7 @@
 
 use super::*;
 use craft_audio::AudioBuffer;
-use soundcraft_model::{Insert, SourceAudio, SourceId};
+use soundcraft_model::{AutomationMode, Insert, SourceAudio, SourceId};
 use std::sync::Arc;
 
 fn synth_session(level_db: f32) -> Session {
@@ -674,6 +674,43 @@ impl Plugin for Keys {
 }
 
 #[test]
+fn playback_quantization_snaps_the_sounding_attack_and_bypass_restores_it() {
+    use crate::live_midi::LiveNotes;
+    use crate::midi::{NotePlayback, schedule_notes};
+    use crate::strip::PluginSlot;
+    use soundcraft_midi::{Note, Sequence};
+
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+    let id = session.new_clip_id();
+    let note = Note { pitch: 62, start: 205, length: 38, velocity: 82, release_velocity: 24, channel: 0 };
+    let start = session.tempo.tick_to_samples(100, session.sample_rate);
+    let block = session.tempo.tick_to_samples(240, session.sample_rate);
+    let original = Sequence { notes: vec![note], ..Sequence::default() };
+    session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "Off-grid note", start, 24_000, original.clone()));
+    session.edit.values.insert(format!("rtp.{}.quantize_grid_ticks", track.0), 240.0);
+    let timed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let keys = Keys { inner: soundcraft_dsp::create("gain").unwrap(), heard: Arc::default(), timed: Some(Arc::clone(&timed)) };
+    let mut inst = PluginSlot::test_instance("clap:test.keys".into(), 2, Box::new(keys));
+    for (enabled, offset) in [(true, 0), (false, 1625)] {
+        session.edit.values.insert(format!("rtp.{}.quantize", track.0), f64::from(u8::from(enabled)));
+        schedule_notes(
+            &session,
+            session.track(track).unwrap(),
+            block,
+            4096,
+            &mut inst,
+            &mut Vec::new(),
+            &mut LiveNotes::default(),
+            NotePlayback { chase: false, onsets_from: None },
+        );
+        assert_eq!(std::mem::take(&mut *timed.lock().unwrap()), [(offset, 62)]);
+        let ClipContent::Midi { sequence } = &session.find_clip(id).unwrap().1.content else { panic!("MIDI clip required") };
+        assert_eq!(*sequence, original);
+    }
+}
+
+#[test]
 fn fixed_midi_delay_stays_twenty_milliseconds_across_a_tempo_change() {
     use crate::live_midi::LiveNotes;
     use crate::midi::{NotePlayback, schedule_notes};
@@ -698,8 +735,17 @@ fn fixed_midi_delay_stays_twenty_milliseconds_across_a_tempo_change() {
     for (mode, value, offsets) in [("delay_ms", 20.0, [960, 960]), ("delay", 48.0, [1200, 2400])] {
         session.edit.values.clear();
         session.edit.values.insert(format!("rtp.{}.{mode}", track.0), value);
-        for note in &sequence.notes {
+        session.edit.values.insert(format!("rtp.{}.transpose", track.0), 5.0);
+        let owner = session.track(track).unwrap();
+        let clip = session.find_clip(clip).unwrap().1;
+        let playback = MidiPlaybackTransform::new(&session, owner);
+        let preview: Vec<_> = playback.preview_notes(&session, clip, &sequence.notes).collect();
+        assert_eq!(preview.len(), sequence.notes.len());
+        for ((note, shown), offset) in sequence.notes.iter().zip(&preview).zip(offsets) {
             let pos = session.tempo.tick_to_samples(note.start, session.sample_rate);
+            assert_eq!(shown.on, pos + offset);
+            assert_eq!(shown.off, session.tempo.tick_to_samples(note.end(), session.sample_rate) + offset);
+            assert_eq!(shown.pitch, note.pitch + 5);
             schedule_notes(
                 &session,
                 session.track(track).unwrap(),
@@ -711,7 +757,7 @@ fn fixed_midi_delay_stays_twenty_milliseconds_across_a_tempo_change() {
                 NotePlayback { chase: false, onsets_from: None },
             );
         }
-        assert_eq!(std::mem::take(&mut *timed.lock().unwrap()), [(offsets[0], 60), (offsets[1], 62)]);
+        assert_eq!(std::mem::take(&mut *timed.lock().unwrap()), [(offsets[0] as usize, 65), (offsets[1] as usize, 67)]);
     }
     let ClipContent::Midi { sequence: stored } = &session.find_clip(clip).unwrap().1.content else { panic!("MIDI clip required") };
     assert_eq!(*stored, sequence);
@@ -1030,6 +1076,49 @@ fn delay_compensation_aligns_latent_tracks() {
     s.edit.delay_compensation = false;
     let out = render_range(&s, Range::new(0, 8000), 512);
     assert_ne!(argmax(&out[0]), argmax(&out[1]));
+}
+
+#[test]
+fn inactive_output_keeps_its_route_automation_and_independent_send() {
+    let (mut s, a) = session_with_dc(0.25, 1024);
+    let b = add_dc_track(&mut s, 0.25, 1024);
+    let shared = s.add_bus("Shared output", ChannelFormat::Stereo);
+    let cue = s.add_bus("Independent send", ChannelFormat::Stereo);
+    for id in [a, b] {
+        let track = s.track_mut(id).unwrap();
+        track.mixer.output = Route::Bus(shared);
+        track.mixer.pan = vec![-1.0];
+    }
+    let track = s.track_mut(a).unwrap();
+    let mut send = soundcraft_model::SendSlot::new(Route::Bus(cue));
+    send.level_db = 0.0;
+    send.pan = -1.0;
+    track.mixer.sends[0] = Some(send);
+    track.mixer.automation_mode = AutomationMode::Read;
+    track.lane_mut(&AutoParam::Volume).set_point(0, -6.0);
+    let original_settings = track.mixer.clone();
+    let original_automation = track.automation.clone();
+
+    let mut eng = MixEngine::new(48_000.0, 512);
+    render_block(&mut eng, &s, 0);
+    let levels = |eng: &MixEngine| (eng.busses[&shared].buf[0][100], eng.busses[&cue].buf[0][100]);
+    let (combined, send_level) = levels(&eng);
+    assert!((0.05..0.2).contains(&send_level) && (combined - send_level - 0.25).abs() < 1e-6);
+
+    let flag = soundcraft_model::inactive_output_flag(a);
+    s.edit.set_flag(&flag, true);
+    render_block(&mut eng, &s, 0);
+    assert_eq!(levels(&eng), (0.25, send_level));
+    assert_eq!(s.track(a).unwrap().mixer, original_settings);
+    assert_eq!(s.track(a).unwrap().automation, original_automation);
+
+    let restored = Session::from_json(&s.to_json().unwrap()).unwrap();
+    assert!(restored.edit.flag(&flag));
+    assert_eq!(restored.track(a).unwrap().mixer.output, Route::Bus(shared));
+
+    s.edit.set_flag(&flag, false);
+    render_block(&mut eng, &s, 0);
+    assert_eq!(levels(&eng), (combined, send_level));
 }
 
 #[test]

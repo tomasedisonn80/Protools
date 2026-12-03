@@ -33,8 +33,8 @@ pub use audio_relink::{can_substitute_audio, has_audio_identity};
 pub(crate) use audio_relink::{relink_audio_identity, substitute_missing_audio};
 use bundle::BundleLimits;
 pub use bundle::{BUNDLE_EXTENSION, open_session_bytes, session_bundle};
+pub(crate) use import::{AudioImportPlacement, MAX_IMPORT_SAMPLES, at_rate, place_decoded};
 pub use import::{DecodedImport, add_source, decode_import, decode_import_with_format, import_audio_bytes, load_sampler_bytes, relink_videos};
-pub(crate) use import::{MAX_IMPORT_SAMPLES, at_rate, place_decoded};
 pub use midi::{export_midi, import_midi_bytes};
 pub use midi_take::{
     MAX_MIDI_TAKE_EVENTS, MidiPass, MidiTake, MidiTakeEvent, add_midi_recording, add_midi_recording_from, midi_record_inputs, records_midi,
@@ -442,7 +442,8 @@ pub struct Bounce {
     session: Arc<Session>,
     path: PathBuf,
     part: PathBuf,
-    range: Range,
+    span: BounceSpan,
+    leading_silence: Samples,
     bus: Option<BusId>,
     fold_from: Option<ChannelFormat>,
     sum_mono: bool,
@@ -481,6 +482,37 @@ pub(crate) enum BounceFoldDown {
     Mono,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct BounceSpan {
+    pub audio: Range,
+    pub delivery: Range,
+}
+
+impl BounceSpan {
+    pub fn new(audio: Range, session: &Session, pad_to_frame: bool) -> Self {
+        let mut delivery = audio;
+        if pad_to_frame && !audio.is_empty() {
+            let origin = session.timecode_start;
+            let rate = session.frame_rate;
+            let sample_rate = session.sample_rate;
+            let first = rate.frames_at(audio.start.saturating_add(origin), sample_rate);
+            let last = rate.frames_at((audio.end - 1).saturating_add(origin), sample_rate);
+            let start = rate.samples_at_frame(first, sample_rate).saturating_sub(origin);
+            let end = rate.samples_at_frame(last.saturating_add(1), sample_rate).saturating_sub(origin);
+            delivery = Range::new(start.min(audio.start), end.max(audio.end));
+        }
+        Self { audio, delivery }
+    }
+
+    pub(crate) fn leading(self) -> Samples {
+        self.audio.start.saturating_sub(self.delivery.start)
+    }
+
+    pub(crate) fn trailing(self) -> Samples {
+        self.delivery.end.saturating_sub(self.audio.end)
+    }
+}
+
 impl Bounce {
     /// Starts a bounce of `s`'s main mix, or of `bus`, over `r` to `path`: every channel (SMPTE/WAV
     /// order, with the WAV speaker mask of its format), or an ITU stereo fold-down when
@@ -495,19 +527,20 @@ impl Bounce {
         fold_stereo: bool,
     ) -> Result<Bounce> {
         let fold = if fold_stereo { BounceFoldDown::Stereo } else { BounceFoldDown::None };
-        Self::new_with_fold(s, path, r, opts, bus, normalize, fold)
+        let span = BounceSpan::new(r, &s, false);
+        Self::new_with_fold(s, path, span, opts, bus, normalize, fold)
     }
 
     pub(crate) fn new_with_fold(
         s: Arc<Session>,
         path: &Path,
-        r: Range,
+        span: BounceSpan,
         opts: &EncodeOptions,
         bus: Option<BusId>,
         normalize: bool,
         fold: BounceFoldDown,
     ) -> Result<Bounce> {
-        if r.len() > s.sample_rate.samples(MAX_BOUNCE_SECS) {
+        if span.delivery.len() > s.sample_rate.samples(MAX_BOUNCE_SECS) {
             return Err(EngineError::BadParams("file.bounce_mix".into(), "bounces are limited to 4 hours".into()));
         }
         let (fmt, channels, fold_from, sum_mono) = bounce_layout(&s, bus, fold);
@@ -518,33 +551,34 @@ impl Bounce {
         // A WAV bounce says where it starts on the session's timecode, as other DAWs' bounces do,
         // so post and broadcast tools can place it (only WAV has a `bext` chunk to say it in).
         let mut opts = opts.clone();
-        opts.bwf.get_or_insert_with(|| time_stamp(&s, r.start));
+        opts.bwf.get_or_insert_with(|| time_stamp(&s, span.delivery.start));
         // The speakers of the format's channels (none for Ambisonics), for the WAV speaker mask.
         let wide = u16::try_from(channels).unwrap_or(u16::MAX);
         let opts = &opts.with_layout(craft_audio::ChannelLayout::from_mask_and_channels(fmt.channel_mask(), wide));
         let enc = (|| -> std::result::Result<_, craft_audio::AudioError> {
             let enc = craft_audio::FileEncoder::new(Out::create(&part)?, opts, s.sample_rate.hz(), wide)?;
-            enc.check_room(u64::try_from(r.len()).unwrap_or(0))?;
+            enc.check_room(u64::try_from(span.delivery.len()).unwrap_or(0))?;
             Ok(enc)
         })()
         .map_err(|err| {
             let _ = std::fs::remove_file(&part);
             EngineError::Io(format!("{}: {err}", path.display()))
         })?;
-        let render = soundcraft_mix::RangeRender::new(&s, bus, r, 1024);
+        let render = soundcraft_mix::RangeRender::new(&s, bus, span.audio, BOUNCE_BLOCK_FRAMES);
         let meter = soundcraft_dsp::meter::LoudnessMeter::new(s.sample_rate.as_f64() as f32, channels);
         Ok(Bounce {
             session: s,
             path: path.to_path_buf(),
             part,
-            range: r,
+            span,
+            leading_silence: span.leading(),
             bus,
             fold_from,
             sum_mono,
             normalize,
             measuring: normalize,
             render,
-            block: Vec::new(),
+            block: vec![Vec::new(); channels],
             done: 0,
             gain: 1.0,
             peak: 0.0,
@@ -558,12 +592,16 @@ impl Bounce {
     }
 
     pub fn range(&self) -> Range {
-        self.range
+        self.span.delivery
+    }
+
+    pub(crate) fn span(&self) -> BounceSpan {
+        self.span
     }
 
     /// How far along the bounce is, from 0 to 1.
     pub fn progress(&self) -> f32 {
-        let pass = (self.done as f64 / self.range.len().max(1) as f64).min(1.0) as f32;
+        let pass = (self.done as f64 / self.span.audio.len().max(1) as f64).min(1.0) as f32;
         match (self.normalize, self.measuring) {
             (false, _) => pass,
             (true, true) => pass / 2.0,
@@ -575,16 +613,17 @@ impl Bounce {
     /// bounce once its file is complete.
     pub fn step(&mut self, mut more: impl FnMut() -> bool) -> Result<Option<Bounced>> {
         loop {
+            if !self.measuring && self.leading_silence > 0 {
+                let leading = std::mem::take(&mut self.leading_silence);
+                self.write_silence(leading)?;
+            }
             match self.render.next_block(&self.session) {
                 Some((chunk, n)) => {
                     fill(&mut self.block, chunk, n, self.fold_from, self.sum_mono, self.gain);
                     self.done += n;
                     self.peak = self.peak.max(soundcraft_dsp::offline::peak(&self.block));
                     if !self.measuring {
-                        self.meter.process(&self.block, n);
-                        if let Some(enc) = &mut self.enc {
-                            enc.write(&self.block, n).map_err(|err| EngineError::Io(format!("{}: {err}", self.path.display())))?;
-                        }
+                        self.write_block(n)?;
                     }
                 }
                 None if self.measuring => {
@@ -592,7 +631,7 @@ impl Bounce {
                     self.peak = 0.0;
                     self.done = 0;
                     self.measuring = false;
-                    self.render = soundcraft_mix::RangeRender::new(&self.session, self.bus, self.range, 1024);
+                    self.render = soundcraft_mix::RangeRender::new(&self.session, self.bus, self.span.audio, BOUNCE_BLOCK_FRAMES);
                 }
                 None => return self.finish().map(Some),
             }
@@ -600,6 +639,27 @@ impl Bounce {
                 return Ok(None);
             }
         }
+    }
+
+    fn write_block(&mut self, frames: usize) -> Result<()> {
+        self.meter.process(&self.block, frames);
+        if let Some(enc) = &mut self.enc {
+            enc.write(&self.block, frames).map_err(|error| EngineError::Io(format!("{}: {error}", self.path.display())))?;
+        }
+        Ok(())
+    }
+
+    fn write_silence(&mut self, mut frames: Samples) -> Result<()> {
+        while frames > 0 {
+            let n = frames.min(BOUNCE_BLOCK_FRAMES as Samples) as usize;
+            for channel in &mut self.block {
+                channel.clear();
+                channel.resize(n, 0.0);
+            }
+            self.write_block(n)?;
+            frames -= n as Samples;
+        }
+        Ok(())
     }
 
     /// Renders the whole bounce (see [`Bounce::step`]).
@@ -612,6 +672,9 @@ impl Bounce {
     }
 
     fn finish(&mut self) -> Result<Bounced> {
+        if self.enc.is_some() {
+            self.write_silence(self.span.trailing())?;
+        }
         let bytes = match self.enc.take() {
             Some(enc) => enc.finish().map_err(|err| EngineError::Io(format!("{}: {err}", self.path.display())))?.complete(&self.part, &self.path)?,
             None => 0,
@@ -701,6 +764,7 @@ impl std::io::Seek for Out {
 }
 
 const MAX_BOUNCE_SECS: f64 = 4.0 * 3600.0;
+const BOUNCE_BLOCK_FRAMES: usize = 1024;
 
 /// The output layout, the source layout if stereo folding is needed, and whether to sum L/R.
 fn bounce_layout(s: &Session, bus: Option<BusId>, fold: BounceFoldDown) -> (ChannelFormat, usize, Option<ChannelFormat>, bool) {

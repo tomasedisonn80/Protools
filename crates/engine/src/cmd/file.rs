@@ -4,7 +4,7 @@ use super::{
     tracks_param, tracks_required,
 };
 
-use crate::io::BounceFoldDown;
+use crate::io::{BounceFoldDown, BounceSpan};
 use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{BusId, Session, SourceId, TrackId, TrackKind};
@@ -107,7 +107,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Audio...",
             ["File", "Import"],
             Some("Cmd+Shift+I"),
-            "{path | paths: [..], track?: target track, at?: position, new_tracks?: true (false uses `track` or the selected audio track), preserve_native?: false (same-rate PCM WAV/AIFF)}",
+            "{path | paths: [..], track?: target track, at?: position, source_offset?: nonnegative samples after resampling, new_tracks?: true (false uses `track` or the selected audio track), preserve_native?: false (same-rate PCM WAV/AIFF)}",
             always,
             import_audio
         ),
@@ -141,7 +141,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             super::bounce_destination::configure
         ),
-        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, source?: main|bus name|bus ID, normalize?: false, dither?: true, fold_down?: stereo|mono}", always, bounce),
+        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, source?: main|bus name|bus ID, normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames)}", always, bounce),
         cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
             let dir = str_param(p, "dir").ok_or_else(|| bad("file.bounce_stems", "`dir` required"))?.to_string();
             let r = range_param(e, "file.bounce_stems", p)?;
@@ -216,41 +216,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "Score Setup...",
             ["File"],
             None,
-            "{title?, composer?, bars_per_system?: 1..16, show_track_names?: bool, show_editor_title?: bool, show_editor_composer?: bool} — returns the current setup",
+            "{title?, composer?, bars_per_system?: 1..16, show_track_names?: bool, show_editor_title?: bool, show_editor_composer?: bool, paper_size?: automatic|a4|letter, orientation?: portrait|landscape, margins_mm?: {top?, bottom?, left?, right?}, staff_height_mm?: number (0 fits the page), units?: mm|in} — returns the current setup",
             always,
-            |e, p| {
-                let mut setup = crate::score::ScoreSetup::from_session(e.session());
-                let mut credits = crate::score::ScoreEditorCredits::from_session(e.session());
-                if let Some(t) = str_param(p, "title") {
-                    setup.title = t.to_string();
-                }
-                if let Some(c) = str_param(p, "composer") {
-                    setup.composer = c.to_string();
-                }
-                if let Some(b) = p.get("bars_per_system").and_then(serde_json::Value::as_f64) {
-                    setup.bars_per_system = if b.is_finite() { b.clamp(1.0, 16.0) as u32 } else { 4 };
-                }
-                if let Some(b) = p.get("show_track_names").and_then(serde_json::Value::as_bool) {
-                    setup.show_track_names = b;
-                }
-                if let Some(show) = p.get("show_editor_title").and_then(Value::as_bool) {
-                    credits.show_title = show;
-                }
-                if let Some(show) = p.get("show_editor_composer").and_then(Value::as_bool) {
-                    credits.show_composer = show;
-                }
-                let session = e.session_mut();
-                setup.store(session);
-                credits.store(session);
-                Ok(json!({
-                    "title": setup.title,
-                    "composer": setup.composer,
-                    "bars_per_system": setup.bars_per_system,
-                    "show_track_names": setup.show_track_names,
-                    "show_editor_title": credits.show_title,
-                    "show_editor_composer": credits.show_composer
-                }))
-            }
+            score_setup
         ),
         cmd!(
             "file.score_final_bar",
@@ -496,6 +464,10 @@ fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let at = position_param(e, "file.import_audio", p, "at")?.unwrap_or(0).max(0);
     let target = import_audio_target(e, p)?;
+    let source_offset = p.get("source_offset").map_or(Ok(0), |value| {
+        value.as_i64().filter(|offset| *offset >= 0).ok_or_else(|| bad("file.import_audio", "`source_offset` must be nonnegative samples"))
+    })?;
+    let placement = crate::io::AudioImportPlacement { target, at, source_offset };
     let preserve_native = p
         .get("preserve_native")
         .map(|value| value.as_bool().ok_or_else(|| bad("file.import_audio", "`preserve_native` must be a boolean")))
@@ -512,7 +484,7 @@ fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {
             Some(decoded) => decoded,
             None => crate::io::decode_import_with_format(path, rate, preserve_native)?,
         };
-        out.push(crate::io::place_decoded(e, &name, decoded, Some(path.as_str()), target, at)?);
+        out.push(crate::io::place_decoded(e, &name, decoded, Some(path.as_str()), placement)?);
     }
     Ok(json!({"imported": out}))
 }
@@ -564,15 +536,22 @@ fn fold_down_param(p: &Value, id: &str) -> Result<BounceFoldDown> {
 fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
     let job = bounce_job(e, p)?;
     let (path, seconds) = (job.path().to_string_lossy().into_owned(), e.session().sample_rate.seconds(job.range().len()));
+    let span = job.span();
     let done = job.run()?;
-    Ok(json!({
+    let mut result = json!({
         "path": path,
         "bytes": done.bytes,
         "seconds": seconds,
         "peak_db": done.peak_db,
         "lufs": done.lufs,
         "true_peak_db": done.true_peak_db,
-    }))
+    });
+    if bool_or(p, "pad_to_frame", false) {
+        result["requested_range"] = json!(span.audio);
+        result["delivery_range"] = json!(span.delivery);
+        result["padding"] = json!({"before_samples": span.leading(), "after_samples": span.trailing()});
+    }
+    Ok(result)
 }
 
 /// The bounce `file.bounce_mix` runs for `p`, not rendered yet.
@@ -584,6 +563,9 @@ pub fn bounce_job(e: &Engine, p: &Value) -> Result<crate::io::Bounce> {
     };
     let r = range_param(e, "file.bounce_mix", p)?;
     let r = if r.is_empty() { soundcraft_time::Range::new(0, e.session().content_end().max(1)) } else { r };
+    let pad_to_frame =
+        p.get("pad_to_frame").map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad("file.bounce_mix", "`pad_to_frame` must be a boolean")))?;
+    let span = BounceSpan::new(r, e.session(), pad_to_frame);
     let ext = path.and_then(|path| std::path::Path::new(path).extension()).and_then(std::ffi::OsStr::to_str).unwrap_or("wav").to_ascii_lowercase();
     let format_name = str_param(p, "format").unwrap_or(ext.as_str());
     let format = craft_audio::encode_format_for(format_name).ok_or_else(|| {
@@ -600,7 +582,7 @@ pub fn bounce_job(e: &Engine, p: &Value) -> Result<crate::io::Bounce> {
     let fold = fold_down_param(p, "file.bounce_mix")?;
     let bus = bounce_bus(e, p)?;
     let destination = super::bounce_destination::destination(e, path, format.extension())?;
-    let start = || crate::io::Bounce::new_with_fold(e.session_arc(), &destination.path, r, &opts, bus, normalize, fold);
+    let start = || crate::io::Bounce::new_with_fold(e.session_arc(), &destination.path, span, &opts, bus, normalize, fold);
     match destination.project.as_ref() {
         Some((root, folder)) => crate::io::with_project_bounce_folder(root, std::path::Path::new(folder), start),
         None => start(),
@@ -616,6 +598,92 @@ fn score_final_bar(e: &mut crate::Engine, p: &Value) -> Result<Value> {
     Ok(json!({"show": e.session().edit.flag(flag)}))
 }
 
+fn score_setup(e: &mut Engine, p: &Value) -> Result<Value> {
+    let mut setup = crate::score::ScoreSetup::from_session(e.session());
+    let mut credits = crate::score::ScoreEditorCredits::from_session(e.session());
+    let paper = score_paper(e.session(), p)?;
+    if let Some(t) = str_param(p, "title") {
+        setup.title = t.to_string();
+    }
+    if let Some(c) = str_param(p, "composer") {
+        setup.composer = c.to_string();
+    }
+    if let Some(b) = p.get("bars_per_system").and_then(serde_json::Value::as_f64) {
+        setup.bars_per_system = if b.is_finite() { b.clamp(1.0, 16.0) as u32 } else { 4 };
+    }
+    if let Some(b) = p.get("show_track_names").and_then(serde_json::Value::as_bool) {
+        setup.show_track_names = b;
+    }
+    if let Some(show) = p.get("show_editor_title").and_then(Value::as_bool) {
+        credits.show_title = show;
+    }
+    if let Some(show) = p.get("show_editor_composer").and_then(Value::as_bool) {
+        credits.show_composer = show;
+    }
+    let session = e.session_mut();
+    setup.store(session);
+    credits.store(session);
+    paper.store(session);
+    Ok(json!({
+        "title": setup.title,
+        "composer": setup.composer,
+        "bars_per_system": setup.bars_per_system,
+        "show_track_names": setup.show_track_names,
+        "show_editor_title": credits.show_title,
+        "show_editor_composer": credits.show_composer,
+        "paper_size": paper.size.id(),
+        "orientation": paper.orientation.id(),
+        "margins_mm": {"top": paper.margins_mm.top, "bottom": paper.margins_mm.bottom, "left": paper.margins_mm.left, "right": paper.margins_mm.right},
+        "staff_height_mm": paper.staff_height_mm,
+        "units": paper.display_unit.id()
+    }))
+}
+
+fn score_paper(session: &Session, p: &Value) -> Result<crate::score::ScorePaper> {
+    let mut paper = crate::score::ScorePaper::from_session(session);
+    if let Some(size) = p.get("paper_size") {
+        paper.size = size
+            .as_str()
+            .and_then(crate::score::ScorePaperSize::parse)
+            .ok_or_else(|| bad("file.score_setup", "paper_size must be automatic, a4 or letter"))?;
+    }
+    if let Some(orientation) = p.get("orientation") {
+        paper.orientation = orientation
+            .as_str()
+            .and_then(crate::score::ScoreOrientation::parse)
+            .ok_or_else(|| bad("file.score_setup", "orientation must be portrait or landscape"))?;
+    }
+    if let Some(unit) = p.get("units") {
+        paper.display_unit =
+            unit.as_str().and_then(crate::score::ScoreLengthUnit::parse).ok_or_else(|| bad("file.score_setup", "units must be mm or in"))?;
+    }
+    if let Some(height) = p.get("staff_height_mm") {
+        paper.staff_height_mm = score_length_mm(height)?;
+    }
+    if let Some(margins) = p.get("margins_mm") {
+        let margins = margins.as_object().ok_or_else(|| bad("file.score_setup", "margins_mm must contain named margins"))?;
+        for (name, value) in margins {
+            let field = match name.as_str() {
+                "top" => &mut paper.margins_mm.top,
+                "bottom" => &mut paper.margins_mm.bottom,
+                "left" => &mut paper.margins_mm.left,
+                "right" => &mut paper.margins_mm.right,
+                _ => return Err(bad("file.score_setup", "unknown print margin")),
+            };
+            *field = score_length_mm(value)?;
+        }
+    }
+    paper.printable_area_mm().map_err(|message| bad("file.score_setup", message))?;
+    Ok(paper)
+}
+
+fn score_length_mm(value: &Value) -> Result<f64> {
+    value
+        .as_f64()
+        .filter(|mm| mm.is_finite() && *mm >= 0.0)
+        .ok_or_else(|| bad("file.score_setup", "print dimensions must be nonnegative millimeters"))
+}
+
 fn write_score(e: &mut Engine, p: &Value, id: &str, svg: bool) -> Result<Value> {
     let tracks = if p.get("tracks").is_some() || p.get("track").is_some() { tracks_param(e, id, p)? } else { Vec::new() };
     let parts = crate::score::layout(e.session(), &tracks);
@@ -624,7 +692,8 @@ fn write_score(e: &mut Engine, p: &Value, id: &str, svg: bool) -> Result<Value> 
     }
     let setup = crate::score::ScoreSetup::from_session(e.session());
     let (text, ext) = if svg {
-        (crate::score::svg(&parts, &setup).map_err(|m| bad(id, m))?, "svg")
+        let paper = crate::score::ScorePaper::from_session(e.session());
+        (crate::score::print_svg(&parts, &setup, paper).map_err(|m| bad(id, m))?, "svg")
     } else {
         (crate::score::musicxml(&parts, &setup).map_err(|m| bad(id, m))?, "musicxml")
     };

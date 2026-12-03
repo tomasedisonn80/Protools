@@ -566,6 +566,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.edit_selection_follows_clip_list = app.ui.edit_selection_follows_clip_list;
     st.sends_default = app.ui.sends_default;
     st.absolute_group_pan = app.ui.absolute_group_pan;
+    st.delay_time_mode = app.ui.delay_time_mode;
     st.zoom_toggle = app.ui.zoom_toggle;
     st.edit_length_seconds = app.ui.edit_length_seconds;
     st.release_input_on_disarm = app.ui.release_input_on_disarm;
@@ -574,6 +575,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.auto_marker_color = app.ui.auto_marker_color;
     st.clip_gain_nudge_db = app.ui.clip_gain_nudge_db;
     st.audio_clip_double_click = app.ui.audio_clip_double_click;
+    st.fade_presets = app.ui.fade_presets.clone();
     st.midi_clip_double_click_separate = app.ui.midi_clip_double_click_separate;
     st.new_tracks_tick_timebase = app.ui.new_tracks_tick_timebase;
     st.new_playlists_at_top = app.ui.new_playlists_at_top;

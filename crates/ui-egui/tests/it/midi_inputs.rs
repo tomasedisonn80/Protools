@@ -301,3 +301,26 @@ fn midi_real_time_properties_switches_between_fixed_and_musical_delay() {
     assert!(!edit.values.contains_key(&key("delay_ms")));
     assert!(edit.values.contains_key(&key("delay")));
 }
+
+#[test]
+fn midi_real_time_quantize_bypass_preserves_the_configured_grid_and_stored_note() {
+    use serde_json::json;
+    let (mut h, synth, _) = recording_harness();
+    let app = h.state_mut();
+    let clip = app.run("midi.new_clip", json!({"track":synth,"start":0,"end":96000})).unwrap()["clip"].clone();
+    app.run("midi.note_add", json!({"clip":clip,"pitch":62,"start_ticks":305,"length_ticks":38,"velocity":82})).unwrap();
+    app.run("edit.select", json!({"tracks":[synth]})).unwrap();
+    let original = app.run("midi.notes", json!({"clip":clip})).unwrap();
+    app.ui.show_rtp = true;
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::SpinButton, "Playback grid (ticks)").set_value_accesskit(480.0);
+    h.run_steps(3);
+    for enabled in [true, false, true] {
+        h.get_by_role_and_label(Role::CheckBox, "Playback quantize").click();
+        h.run_steps(3);
+        let app = h.state_mut();
+        let settings = soundcraft_mix::midi_rtp_quantize(app.engine.session(), soundcraft_model::TrackId(synth));
+        assert_eq!((settings.enabled, settings.grid_ticks), (enabled, 480));
+        assert_eq!(app.run("midi.notes", json!({"clip":clip})).unwrap(), original);
+    }
+}
