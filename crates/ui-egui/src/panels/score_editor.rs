@@ -2,13 +2,14 @@
 //!
 //! A readable sketch rather than an engraving engine: note heads by duration (whole, half,
 //! quarter, eighth with flags), stems, accidentals (sharps), ledger lines, bar lines from the
-//! meter map, and the clef split at middle C.
+//! meter map, rests for silent spans, and the clef split at middle C.
 
 use crate::SoundApp;
 use crate::theme::{bold, regular};
 use egui::{Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
+use soundcraft_midi::Note;
 use soundcraft_model::ClipContent;
-use soundcraft_time::TICKS_PER_QUARTER;
+use soundcraft_time::{TICKS_PER_QUARTER, TempoMap};
 
 const STEP: f32 = 6.0; // half the distance between staff lines
 
@@ -33,6 +34,121 @@ fn diatonic(pitch: u8) -> (i32, bool) {
     (oct * 7 + step, sharp)
 }
 
+#[derive(Clone, Copy)]
+struct ScoreMeasure {
+    bar: i64,
+    start: i64,
+    end: i64,
+    complete: bool,
+}
+
+fn score_measures(map: &TempoMap, base: i64, length: i64) -> Vec<ScoreMeasure> {
+    let first = map.bar_beat_at_tick(base).bar;
+    let mut measures = Vec::new();
+    for bar in first..first.saturating_add(2000) {
+        let head = map.bar_start_tick(bar).saturating_sub(base);
+        let tail = map.bar_start_tick(bar + 1).saturating_sub(base);
+        if head >= length || tail <= head {
+            break;
+        }
+        measures.push(ScoreMeasure { bar, start: head.max(0), end: tail.min(length), complete: head >= 0 && tail <= length });
+    }
+    measures
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScoreRest {
+    start: i64,
+    length: i64,
+    whole_measure: bool,
+}
+
+fn score_rests(notes: &[Note], measures: &[ScoreMeasure]) -> Vec<ScoreRest> {
+    const Q: i64 = TICKS_PER_QUARTER;
+    const VALUES: [i64; 11] = [4 * Q, 3 * Q, 2 * Q, 3 * Q / 2, Q, 3 * Q / 4, Q / 2, 3 * Q / 8, Q / 4, Q / 8, Q / 16];
+    let end = measures.last().map_or(0, |m| m.end);
+    let mut spans: Vec<_> = notes
+        .iter()
+        .filter_map(|n| {
+            let from = n.start.max(0);
+            let to = n.end().min(end);
+            (to > from).then_some((from, to))
+        })
+        .collect();
+    spans.sort_unstable();
+    spans.push((end, end));
+
+    let mut rests = Vec::new();
+    let mut measure_index = 0;
+    let mut previous_end = 0;
+    for (next_start, next_end) in spans {
+        let mut start = previous_end;
+        previous_end = previous_end.max(next_end);
+        while start < next_start {
+            while measure_index < measures.len() && measures[measure_index].end <= start {
+                measure_index += 1;
+            }
+            let Some(measure) = measures.get(measure_index) else { break };
+            let tail = measure.end.min(next_start);
+            let whole_measure = measure.complete && start == measure.start && tail == measure.end;
+            let remaining = tail - start;
+            let length = if whole_measure { remaining } else { VALUES.into_iter().find(|&length| length <= remaining).unwrap_or(remaining) };
+            rests.push(ScoreRest { start, length, whole_measure });
+            start += length;
+        }
+    }
+    rests
+}
+
+fn draw_rest(p: &egui::Painter, x: f32, y: f32, rest: ScoreRest, ink: Color32) {
+    const Q: i64 = TICKS_PER_QUARTER;
+    let line = Stroke::new(1.6, ink);
+    let box_size = vec2(10.0, 4.0);
+    let dotted = [3 * Q, 3 * Q / 2, 3 * Q / 4, 3 * Q / 8].contains(&rest.length);
+    let value = if dotted { rest.length * 2 / 3 } else { rest.length };
+    match value {
+        _ if rest.whole_measure || value == 4 * Q => {
+            p.rect_filled(Rect::from_center_size(pos2(x, y - 10.0), box_size), 0.0, ink);
+        }
+        _ if value == 2 * Q => {
+            p.rect_filled(Rect::from_center_size(pos2(x, y - 2.0), box_size), 0.0, ink);
+        }
+        Q => {
+            p.add(Shape::line(
+                vec![
+                    pos2(x - 2.0, y - 9.0),
+                    pos2(x + 2.0, y - 4.0),
+                    pos2(x - 2.0, y),
+                    pos2(x + 2.0, y + 4.0),
+                    pos2(x - 2.0, y + 3.0),
+                    pos2(x - 3.0, y + 8.0),
+                ],
+                line,
+            ));
+        }
+        _ if value < Q / 16 => {
+            p.line_segment([pos2(x, y), pos2(x + 3.0, y)], line);
+        }
+        _ => {
+            p.line_segment([pos2(x + 3.0, y - 5.0), pos2(x - 2.0, y + 11.0)], line);
+            let flags = match value {
+                v if v >= Q / 2 => 1,
+                v if v >= Q / 4 => 2,
+                v if v >= Q / 8 => 3,
+                _ => 4,
+            };
+            for flag in 0..flags {
+                let fy = y - 4.0 + (flag as f32) * 4.0;
+                p.circle_filled(pos2(x - 2.5, fy), 1.8, ink);
+                p.line_segment([pos2(x - 2.5, fy), pos2(x + 2.5 - (flag as f32), fy + 2.0)], line);
+            }
+        }
+    }
+    if dotted && !rest.whole_measure {
+        p.circle_filled(pos2(x + 8.0, y - 1.0), 1.6, ink);
+    }
+}
+
 /// Read-only score view for the target MIDI clip, drawing its notes as notation; notes are edited in the MIDI Editor
 /// or Event List.
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
@@ -54,7 +170,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let ClipContent::Midi { sequence } = &clip.content else { return };
             let title = s.track(tid).map_or(String::new(), |t| t.name.clone());
             ui.label(egui::RichText::new(format!("{title} — {}", clip.name)).font(bold(13.0)));
-            let len_ticks = (s.tempo.samples_to_ticks(clip.end(), s.sample_rate) - s.tempo.samples_to_ticks(clip.start, s.sample_rate)).max(1);
+            let base = s.tempo.samples_to_ticks(clip.start, s.sample_rate);
+            let len_ticks = s.tempo.samples_to_ticks(clip.end(), s.sample_rate).saturating_sub(base).max(1);
+            let measures = score_measures(&s.tempo, base, len_ticks);
             let px_per_tick = 0.07f32;
             let width = (len_ticks as f32 * px_per_tick + 120.0).max(ui.available_width());
             egui::ScrollArea::horizontal().show(ui, |ui| {
@@ -85,18 +203,22 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 p.circle_filled(pos2(f.x + 14.0, y_of(-3)), 1.8, ink);
                 p.circle_filled(pos2(f.x + 14.0, y_of(-5)), 1.8, ink);
                 p.line_segment([pos2(r.min.x + 10.0, y_of(10)), pos2(r.min.x + 10.0, y_of(-10))], Stroke::new(2.0, ink));
-                // Bar lines.
-                let base = s.tempo.samples_to_ticks(clip.start, s.sample_rate);
-                let mut bar_tick = 0i64;
-                let mut guard = 0;
-                while bar_tick <= len_ticks && guard < 2000 {
-                    let x = left + bar_tick as f32 * px_per_tick;
+                for measure in &measures {
+                    let x = left + measure.start as f32 * px_per_tick;
                     p.line_segment([pos2(x - 8.0, y_of(10)), pos2(x - 8.0, y_of(-10))], Stroke::new(1.0, ink));
-                    let m = s.tempo.meter_at_tick(base + bar_tick);
-                    let bb = s.tempo.bar_beat_at_tick(base + bar_tick);
-                    p.text(pos2(x - 6.0, y_of(12)), Align2::LEFT_BOTTOM, bb.bar.to_string(), regular(9.0), Color32::from_rgb(120, 110, 100));
-                    bar_tick += m.ticks_per_bar().max(1);
-                    guard += 1;
+                    let bar = measure.bar.saturating_add(s.bar_number_offset()).to_string();
+                    p.text(pos2(x - 6.0, y_of(12)), Align2::LEFT_BOTTOM, bar, regular(9.0), Color32::from_rgb(120, 110, 100));
+                }
+                if let Some(last) = measures.last() {
+                    let x = left + last.end as f32 * px_per_tick - 8.0;
+                    p.line_segment([pos2(x, y_of(10)), pos2(x, y_of(-10))], Stroke::new(1.0, ink));
+                }
+                for rest in score_rests(&sequence.notes, &measures) {
+                    let tick = if rest.whole_measure { rest.start + rest.length / 2 } else { rest.start };
+                    let x = left + tick as f32 * px_per_tick;
+                    if (ui.clip_rect().min.x - 12.0..=ui.clip_rect().max.x + 12.0).contains(&x) {
+                        draw_rest(&p, x, y_of(6), rest, ink);
+                    }
                 }
                 // Notes.
                 for n in &sequence.notes {
@@ -164,6 +286,42 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
+    use super::{Note, ScoreRest, TICKS_PER_QUARTER, TempoMap, score_measures, score_rests};
+
+    #[test]
+    fn score_shows_exact_partial_rests_and_a_silent_measure_without_editing_midi() {
+        const Q: i64 = TICKS_PER_QUARTER;
+        let mut map = TempoMap::default();
+        map.set_meter(4 * Q, 6, 8).unwrap();
+        let note = |start, length, pitch| Note { pitch, velocity: 92, release_velocity: 64, channel: 0, start, length };
+        let notes = vec![note(7 * Q, Q, 64), note(Q, Q, 60), note(Q + Q / 2, Q / 2, 67), note(3 * Q, Q, 62)];
+        let before = notes.clone();
+        let measures = score_measures(&map, 0, 10 * Q);
+        assert_eq!(measures.iter().map(|m| (m.start, m.end)).collect::<Vec<_>>(), [(0, 4 * Q), (4 * Q, 7 * Q), (7 * Q, 10 * Q)]);
+        assert_eq!(
+            score_rests(&notes, &measures),
+            [
+                ScoreRest { start: 0, length: Q, whole_measure: false },
+                ScoreRest { start: 2 * Q, length: Q, whole_measure: false },
+                ScoreRest { start: 4 * Q, length: 3 * Q, whole_measure: true },
+                ScoreRest { start: 8 * Q, length: 2 * Q, whole_measure: false }
+            ]
+        );
+        assert_eq!(notes, before);
+    }
+
+    #[test]
+    fn cropped_score_measures_follow_the_session_meter_boundary() {
+        const Q: i64 = TICKS_PER_QUARTER;
+        let map = serde_json::from_value(serde_json::json!({
+            "tempos": [{"tick": 0, "bpm": 120.0}],
+            "meters": [{"tick": 0, "numerator": 4, "denominator": 4}, {"tick": 2 * Q, "numerator": 3, "denominator": 4}]
+        }))
+        .unwrap();
+        let measures = score_measures(&map, Q, 3 * Q);
+        assert_eq!(measures.iter().map(|m| (m.bar, m.start, m.end, m.complete)).collect::<Vec<_>>(), [(1, 0, Q, false), (2, Q, 3 * Q, false)]);
+    }
+
     #[test]
     fn diatonic_steps() {
         assert_eq!(super::diatonic(60), (0, false));
