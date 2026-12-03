@@ -112,6 +112,9 @@ pub fn plugin_automation_write_enabled(edit: &EditState, track: &Track, insert: 
         && edit.flag(&plugin_automation_arm_flag(track.id, slot, param))
 }
 
+/// Session flag for the built-in group's same-type Mix links.
+pub const ALL_MIX_GROUP_ACTIVE: &str = "track.groups.all_mix";
+
 /// Basic Mix controls a group can link independently.
 pub const CORE_MIX_GROUP_ATTRIBUTES: [&str; 4] = ["volume", "mute", "solo", "record"];
 /// Opt-in link for corresponding stereo or mono panners.

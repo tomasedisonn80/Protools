@@ -48,6 +48,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("track.ungroup", "Delete Group", [], None, "{group: id|name}", always, delete_group),
         cmd!("track.delete_active_groups", "Delete Active Groups", [], None, "{}", always, delete_active_groups),
         cmd!("track.group_toggle", "Toggle Group Active", [], None, "{group: id|name}", always, toggle_group),
+        cmd!("track.group_all", "Link Same-Type Tracks", [], None, "{active?: bool — toggle by default}", always, toggle_all_group),
         cmd!(
             "track.group_modify",
             "Modify Group",
@@ -509,6 +510,19 @@ fn delete_active_groups(e: &mut Engine, _: &Value) -> Result<Value> {
         e.session_mut().groups.retain(|group| !group.active);
     }
     Ok(json!({"groups": deleted}))
+}
+
+fn toggle_all_group(e: &mut Engine, p: &Value) -> Result<Value> {
+    let flag = soundcraft_model::ALL_MIX_GROUP_ACTIVE;
+    let current = e.session().edit.flag(flag);
+    let active = match p.get("active") {
+        None => !current,
+        Some(value) => value.as_bool().ok_or_else(|| bad("track.group_all", "`active` must be a boolean"))?,
+    };
+    if active != current {
+        e.session_mut().edit.set_flag(flag, active);
+    }
+    Ok(json!({"active": active}))
 }
 
 fn toggle_group(e: &mut Engine, p: &Value) -> Result<Value> {

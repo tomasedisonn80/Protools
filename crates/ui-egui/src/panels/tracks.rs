@@ -232,6 +232,41 @@ fn alternate_lane_items(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
     });
 }
 
+fn draw_all_group_row(app: &mut SoundApp, ui: &mut Ui) -> bool {
+    let t = Tokens::current();
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 17.0), Sense::hover());
+    let toggle_rect = Rect::from_center_size(pos2(r.min.x + 11.0, r.center().y), vec2(16.0, r.height()));
+    let toggle = ui.interact(toggle_rect, ui.scope_id().with("group_all_mix"), Sense::click());
+    let active = app.engine.session().edit.flag(soundcraft_model::ALL_MIX_GROUP_ACTIVE);
+    let description = crate::localization::text("Link Same-Type Tracks");
+    toggle.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), active, description));
+    let color = if active { t.visible_dot } else { Color32::TRANSPARENT };
+    ui.painter().circle(toggle_rect.center(), 4.0, color, Stroke::new(1.0, t.text_dim));
+    let toggle = toggle.on_hover_text(description);
+    if toggle.clicked() {
+        let _ = app.run("track.group_all", json!({"active": !active}));
+    }
+
+    ui.painter().text(pos2(r.min.x + 30.0, r.center().y), Align2::LEFT_CENTER, crate::localization::text("<ALL>"), regular(11.5), t.text);
+    let all = ui.interact(r.with_min_x(toggle_rect.max.x), ui.scope_id().with("group_all"), Sense::click());
+    all.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), crate::localization::text("<ALL>")));
+    if all.double_clicked() {
+        let _ = app.run("edit.select_all", json!({}));
+    }
+    all.context_menu(|ui| {
+        if ui.button(crate::localization::text("New Group…")).clicked() {
+            let _ = app.dialogs.open_for_command(&app.engine, "track.group");
+            ui.close();
+        }
+        let has_active = app.engine.session().groups.iter().any(|group| group.active);
+        if ui.add_enabled(has_active, egui::Button::new(crate::localization::text("Delete Active Groups"))).clicked() {
+            let _ = app.run("track.delete_active_groups", json!({}));
+            ui.close();
+        }
+    });
+    all.has_focus() || toggle.has_focus()
+}
+
 /// The strip down the Tracks panel's right edge: the lists' scroll bars, and a clear line between
 /// the panel and the window beside it.
 const GUTTER_W: f32 = 10.0;
@@ -321,25 +356,7 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
         .collect();
     let groups_area = with_pending_offset(egui::ScrollArea::vertical().id_salt("groups_scroll"), ui, "groups_scroll");
     let out = groups_area.auto_shrink([false, false]).scroll_bar_visibility(hidden).show(ui, |ui| {
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 17.0), Sense::hover());
-        ui.painter().text(pos2(r.min.x + 30.0, r.center().y), Align2::LEFT_CENTER, crate::localization::text("<ALL>"), regular(11.5).clone(), t.text);
-        let all = ui.interact(r, ui.scope_id().with("group_all"), Sense::click());
-        all.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, crate::localization::text("<ALL>")));
-        let mut focused = all.has_focus();
-        if all.double_clicked() {
-            let _ = app.run("edit.select_all", json!({}));
-        }
-        all.context_menu(|ui| {
-            if ui.button(crate::localization::text("New Group…")).clicked() {
-                let _ = app.dialogs.open_for_command(&app.engine, "track.group");
-                ui.close();
-            }
-            let has_active = app.engine.session().groups.iter().any(|group| group.active);
-            if ui.add_enabled(has_active, egui::Button::new(crate::localization::text("Delete Active Groups"))).clicked() {
-                let _ = app.run("track.delete_active_groups", json!({}));
-                ui.close();
-            }
-        });
+        let mut focused = draw_all_group_row(app, ui);
         for (id, letter, name, active, color, selection) in groups {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 17.0), Sense::click());
             focused |= resp.has_focus();
@@ -396,5 +413,51 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
     gutter_scroll(ui, gutter, &out);
     if out.inner || focus_button.has_focus() {
         handle_group_keys(app, ui.ctx(), filter);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::draw_all_group_row;
+    use crate::{Services, SoundApp};
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
+    use serde_json::json;
+
+    #[test]
+    fn all_group_row_enables_same_type_fader_gestures() {
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+        app.run("track.new", json!({"rows": [{"name": "Lead"}, {"name": "Double"}, {"name": "Keys", "kind": "instrument"}]})).unwrap();
+        app.run("mix.volume", json!({"track": "Double", "db": -6.0})).unwrap();
+        let id = app.engine.session().track_by_name("Lead").unwrap().id;
+        let selected = app.engine.session().edit.selected_tracks.clone();
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, false);
+            })
+            .build_ui_state(
+                |ui, app| {
+                    draw_all_group_row(app, ui);
+                },
+                app,
+            );
+        h.run_steps(3);
+
+        let label = "Link Same-Type Tracks";
+        assert_eq!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::False));
+        h.get_by_role_and_label(Role::CheckBox, label).click();
+        h.run_steps(3);
+        assert_eq!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::True));
+        h.state_mut().move_track_fader(id, -3.0, true);
+
+        let session = h.state().engine.session();
+        assert_eq!(session.edit.selected_tracks, selected);
+        assert_eq!(session.track_by_name("Lead").unwrap().mixer.volume_db, -3.0);
+        assert_eq!(session.track_by_name("Double").unwrap().mixer.volume_db, -9.0);
+        assert_eq!(session.track_by_name("Keys").unwrap().mixer.volume_db, 0.0);
     }
 }
