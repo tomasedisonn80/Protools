@@ -2,13 +2,22 @@ use super::{SoundApp, Value, bounce, menus};
 
 impl SoundApp {
     /// Run a command; errors go to the status line. Returns the result.
-    pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+    pub fn run(&mut self, id: &str, mut params: Value) -> Result<Value, String> {
         let _language = crate::localization::enter(self.ui.language);
         if matches!(id, "session.new" | "session.open" | "session.close" | "session.revert") && bounce::refuses_session_switch(self) {
             return Err(self.ui.status.clone());
         }
         if let Some(r) = menus::run_ui_command(self, id, &params) {
             return r;
+        }
+        if matches!(id, "view.zoom_fit" | "view.zoom_fit_all")
+            && let Some(params) = params.as_object_mut()
+        {
+            let [left, _, right, _] = self.edit_layout.timeline;
+            let width = right - left;
+            if width.is_finite() && width > 0.0 {
+                params.entry("width_px").or_insert_with(|| Value::from(width));
+            }
         }
         if id.starts_with("session.save") || id.starts_with("file.bounce") || id == "track.save_preset" {
             // Third-party plugins keep state the session can't see: store it first.
@@ -44,6 +53,10 @@ impl SoundApp {
                 }
                 if id == "view.zoom_toggle_cancel" && v["canceled"] == true {
                     self.edit_layout.forget_zoom_back();
+                }
+                if id == "view.zoom_fit_all" {
+                    self.edit_layout.tempo_editor.viewport = None;
+                    self.midi.fit_pitches();
                 }
                 if id == "track.clear_clip_indicators" {
                     self.meters.values_mut().chain([&mut self.main_meter]).for_each(|m| m.clip = false);

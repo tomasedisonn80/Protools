@@ -150,9 +150,8 @@ fn zoom_group(app: &mut SoundApp, ui: &mut Ui) {
                 if icon_button(ui, vec2(28.0, 22.0), "plus", false, "Zoom in (Cmd+])").clicked() {
                     let _ = app.run("view.zoom_in", json!({}));
                 }
-                if icon_button(ui, vec2(28.0, 22.0), "zoom", false, "Fill window with session (Alt+A)").clicked() {
-                    let w = ui.ctx().content_rect().width() - 420.0;
-                    let _ = app.run("view.zoom_fit", json!({"width_px": w}));
+                if icon_button(ui, vec2(28.0, 22.0), "zoom", false, "Fit session and reset scales (Alt+A)").clicked() {
+                    let _ = app.run("view.zoom_fit_all", json!({}));
                 }
             });
             ui.horizontal(|ui| {

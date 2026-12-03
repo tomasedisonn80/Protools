@@ -39,15 +39,8 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({}))
         }),
-        cmd!(view "view.zoom_fit", "Fill Window With Session", [], Some("Alt+A"), "{width_px?: 1200}", always, |e, p| {
-            let w = f64_or(p, "width_px", 1200.0).max(100.0);
-            let s = e.session();
-            let end = s.content_end().max(s.sample_rate.samples(30.0));
-            let z = e.zoom_mut();
-            z.samples_per_px = (end as f64 * 1.05 / w).clamp(MIN_SPP, MAX_SPP);
-            z.scroll = 0;
-            Ok(json!({}))
-        }),
+        cmd!(view "view.zoom_fit", "Fit Session Horizontally", ["View"], Some("Ctrl+Alt+A"), "{width_px?: 1200}", always, |e, p| zoom_fit(e, p, false)),
+        cmd!(view "view.zoom_fit_all", "Fit Session and Reset Scales", ["View"], Some("Alt+A"), "{width_px?: 1200}", always, |e, p| zoom_fit(e, p, true)),
         cmd!(view "view.scroll", "Scroll Timeline", [], None, "{to?: position, by_px?: n}", always, |e, p| {
             let to = position_param(e, "view.scroll", p, "to")?;
             let by = f64_or(p, "by_px", 0.0);
@@ -138,6 +131,19 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"nudge": g.label(), "format": g.scale().id(), "follow_main": edit.nudge_follow_main}))
         }),
     ]
+}
+
+fn zoom_fit(e: &mut Engine, p: &Value, reset_waveform: bool) -> Result<Value> {
+    let width = f64_or(p, "width_px", 1200.0).max(100.0);
+    let s = e.session();
+    let end = s.content_end().max(s.sample_rate.samples(30.0));
+    let zoom = e.zoom_mut();
+    zoom.samples_per_px = (end as f64 * 1.05 / width).clamp(MIN_SPP, MAX_SPP);
+    zoom.scroll = 0;
+    if reset_waveform {
+        zoom.waveform_zoom = 1.0;
+    }
+    Ok(json!({}))
 }
 
 const MIN_SPP: f64 = 0.25;
@@ -248,6 +254,21 @@ pub fn grid_param(p: &Value, key: &str) -> Option<GridValue> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn full_session_fit_resets_waveform_zoom_without_changing_horizontal_fit() {
+        let mut engine = Engine::default();
+        engine.execute("view.waveform_zoom", &json!({"value": 4.0})).unwrap();
+        engine.execute("view.zoom_fit", &json!({"width_px": 900})).unwrap();
+        let horizontal_fit = engine.session().edit.zoom.samples_per_px;
+        assert_eq!(engine.session().edit.zoom.waveform_zoom, 4.0);
+
+        engine.execute("view.zoom_in", &json!({})).unwrap();
+        engine.execute("view.zoom_fit_all", &json!({"width_px": 900})).unwrap();
+        let zoom = engine.session().edit.zoom;
+        assert_eq!((zoom.samples_per_px, zoom.scroll), (horizontal_fit, 0));
+        assert_eq!(zoom.waveform_zoom, 1.0);
+    }
+
     use super::*;
     use soundcraft_time::Samples;
     /// Grid values accept compact and word-form musical modifiers plus every absolute scale.
