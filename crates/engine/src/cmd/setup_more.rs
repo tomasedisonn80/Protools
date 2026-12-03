@@ -140,7 +140,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Session Data...",
             ["File", "Import"],
             Some("Alt+Shift+I"),
-            "{path, tracks?: [names], destination_track?: id|name (one donor), attributes?: [clips|comments|inserts], playlist_mode?: replace|overlay, media?: copy|link, timecode_mapping?: relative|absolute|specified, destination_timecode?: 'HH:MM:SS:FF'}. Overlay uses the donor and destination active playlists. Without a destination, adds new tracks. Pass automation_from and automation_to for a saved automation range, or marker_rulers: [1..5] and marker_offset?: signed samples to import only marker rulers.",
+            "{path, tracks?: [names], destination_track?: id|name (one donor), attributes?: [clips|comments|inserts], playlist_mode?: replace|overlay, media?: copy|link, timecode_mapping?: relative|absolute|specified, destination_timecode?: 'HH:MM:SS:FF'}. Overlay uses the donor and destination active playlists. Full-track imports retain playlist-selection groups between imported tracks. Pass automation_from and automation_to for a saved automation range, or marker_rulers: [1..5] and marker_offset?: signed samples to import only marker rulers.",
             always,
             import_session_data
         ),
@@ -551,10 +551,13 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
         return Ok(json!({"tracks": ids, "sources": map.len(), "missing": missing}));
     }
     let mut out = Vec::new();
+    let mut imported_tracks = BTreeMap::new();
     // The donor's Auto Rename schemes come along under new keys, shared as they were.
     let mut names = BTreeMap::new();
     for mut tr in picked {
+        let donor_id = tr.id;
         tr.id = TrackId(s.alloc());
+        imported_tracks.entry(donor_id).or_insert(tr.id);
         tr.name = s.unique_track_name(&tr.name);
         tr.folder = None;
         tr.mixer.vca = None;
@@ -579,6 +582,7 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
         out.push(tr.id);
         s.tracks.insert(pos, tr);
     }
+    super::playlist_groups::import(s, &other, &imported_tracks);
     s.edit.selected_tracks = out.clone();
     Ok(json!({"tracks": out, "sources": map.len(), "missing": missing}))
 }

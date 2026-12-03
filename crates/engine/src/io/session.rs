@@ -703,6 +703,78 @@ mod save_tests {
     }
 
     #[test]
+    fn session_data_preserves_imported_playlist_groups_without_linking_unrelated_tracks() {
+        let scratch = Scratch::new("import-playlist-groups");
+        let path = scratch.0.join("Donor/Donor.scraft");
+        let mut donor = Engine::default();
+        let donor_names = ["Donor A", "Donor B", "Donor C"];
+        for name in donor_names {
+            donor.execute("track.new", &json!({"name": name, "format": "mono"})).unwrap();
+        }
+        donor
+            .execute(
+                "track.group",
+                &json!({
+                    "tracks": donor_names, "name": "Take group", "playlists": true, "edit": false, "mix": true,
+                    "send_levels": [0], "insert_params": [1],
+                }),
+            )
+            .unwrap();
+        donor.execute("track.playlist_new", &json!({"tracks": donor_names})).unwrap();
+        let session = donor.session_mut();
+        let source = add_source(session, "Three takes", AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.5; 4800]] }, None, FileFormat::Wav);
+        for (index, name) in donor_names.into_iter().enumerate() {
+            let take = Clip::audio(session.new_clip_id(), name, source, index as i64 * 480, 0, 480);
+            let track = session.track_by_name(name).unwrap().id;
+            session.track_mut(track).unwrap().playlists[1].clips.push(take);
+        }
+        donor.execute("track.playlist_select", &json!({"track": "Donor A", "index": 0})).unwrap();
+        assert!(donor.session().tracks.iter().all(|track| track.active_playlist == 0));
+        save_session(&mut donor, path.to_str().unwrap()).unwrap();
+
+        let mut destination = Engine::default();
+        let unrelated = ["Room", "Donor C"];
+        for name in unrelated {
+            destination.execute("track.new", &json!({"name": name, "format": "mono"})).unwrap();
+        }
+        destination.execute("track.group", &json!({"tracks": unrelated, "name": "Take group", "playlists": true})).unwrap();
+        destination.execute("track.playlist_new", &json!({"tracks": unrelated})).unwrap();
+        destination.execute("track.playlist_select", &json!({"track": "Room", "index": 0})).unwrap();
+        let existing = destination.session().groups[0].clone();
+        destination.execute("file.import_session_data", &json!({"path": path, "tracks": ["Donor A", "Donor B"]})).unwrap();
+        let session = destination.session();
+        let a = session.track_by_name("Donor A").unwrap().id;
+        let b = session.track_by_name("Donor B").unwrap().id;
+        assert_eq!(session.groups.len(), 2);
+        assert_eq!(session.groups[0], existing);
+        let imported = &session.groups[1];
+        assert_ne!(imported.id, existing.id);
+        assert_ne!(imported.name, existing.name);
+        assert_ne!(imported.letter, existing.letter);
+        assert_eq!(imported.members, [a, b]);
+        assert_eq!(imported.attributes, donor.session().groups[0].attributes);
+        let group = imported.id;
+
+        let destination_path = scratch.0.join("Destination/Destination.scraft");
+        save_session(&mut destination, destination_path.to_str().unwrap()).unwrap();
+        let mut reopened = reopen(destination_path.to_str().unwrap());
+        reopened.execute("track.playlist_select", &json!({"track": a.0, "index": 1})).unwrap();
+        let session = reopened.session();
+        let sibling = session.track(b).unwrap();
+        assert_eq!(sibling.active_playlist, 1);
+        assert_eq!(sibling.clips()[0].source_offset(), 480);
+        assert!(unrelated.iter().all(|name| session.track_by_name(name).unwrap().active_playlist == 0));
+        reopened.execute("track.group_toggle", &json!({"group": group.0})).unwrap();
+        reopened.execute("track.playlist_select", &json!({"track": a.0, "index": 0})).unwrap();
+        assert_eq!(reopened.session().track(b).unwrap().active_playlist, 1);
+        reopened.execute("track.group_modify", &json!({"group": group.0, "playlists": false})).unwrap();
+        let attributes = &reopened.session().group(group).unwrap().attributes;
+        assert!(attributes.iter().any(|attr| attr == soundcraft_model::SEND_LEVEL_GROUP_ATTRIBUTES[0]));
+        assert!(attributes.iter().any(|attr| attr == soundcraft_model::INSERT_PARAM_GROUP_ATTRIBUTES[1]));
+        assert!(!attributes.iter().any(|attr| attr == soundcraft_model::GROUP_PLAYLIST_ATTRIBUTE));
+    }
+
+    #[test]
     fn session_data_imports_only_the_chosen_marker_ruler_at_the_requested_offset() {
         use soundcraft_model::MarkerKind;
 

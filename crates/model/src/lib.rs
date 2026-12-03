@@ -162,3 +162,6 @@ pub fn track_uses_bus(track: &Track, bus: BusId) -> bool {
 pub fn send_pan_width_compatible(track: &Track, destination: ChannelFormat) -> bool {
     track.channels() == 1 && destination == ChannelFormat::Stereo
 }
+
+/// Group attribute for linked selection of an available playlist at the same index.
+pub const GROUP_PLAYLIST_ATTRIBUTE: &str = "playlists";

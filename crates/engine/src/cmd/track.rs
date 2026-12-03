@@ -1,4 +1,5 @@
 //! Track menu commands.
+use super::playlist_groups;
 use super::{
     CommandSpec, always, bad, bool_or, has_selection, has_tracks, i64_or, range_param, str_param, track_param, tracks_param, tracks_required,
 };
@@ -38,7 +39,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Group...",
             ["Track"],
             Some("Cmd+G"),
-            "{name?, tracks?, edit?: true, mix?: true, send_levels?: [slot], insert_params?: [slot]}",
+            "{name?, tracks?, edit?: true, mix?: true, playlists?: false, send_levels?: [slot], insert_params?: [slot]}",
             has_selection,
             group
         ),
@@ -50,7 +51,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Modify Group",
             [],
             None,
-            "{group: id|name, name?, tracks?, edit?, mix?, send_levels?: [slot], insert_params?: [slot]}",
+            "{group: id|name, name?, tracks?, edit?, mix?, playlists?, send_levels?: [slot], insert_params?: [slot]}",
             always,
             modify_group
         ),
@@ -189,7 +190,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("track.create_click", "Create Click Track", ["Track"], None, "{}", always, create_click),
         cmd!("track.playlist_new", "New Playlist", [], None, "{track?, name?}", has_selection, |e, p| new_playlist(e, p, false)),
         cmd!("track.playlist_duplicate", "Duplicate Playlist", [], None, "{track?, name?}", has_selection, |e, p| new_playlist(e, p, true)),
-        cmd!("track.playlist_select", "Select Playlist", [], None, "{track?, index | name}", has_selection, select_playlist),
+        cmd!(
+            "track.playlist_select",
+            "Select Playlist",
+            [],
+            None,
+            "{track?, index | name} — active playlist-linked group members also select the corresponding index when available",
+            has_selection,
+            select_playlist
+        ),
         cmd!("track.playlist_delete_unused", "Delete Unused Playlists", [], None, "{track?}", has_selection, |e, p| {
             let tracks = tracks_required(e, "track.playlist_delete_unused", p)?;
             let s = e.session_mut();
@@ -404,22 +413,16 @@ fn group(e: &mut Engine, p: &Value) -> Result<Value> {
     ] {
         attributes.extend(group_slot_attrs(p, "track.group", key, attrs)?.unwrap_or_default());
     }
+    let playlists = group_playlist_link(p, "track.group")?.unwrap_or(false);
     let s = e.session_mut();
     let id = GroupId(s.alloc());
     let letter = (b'a'..=b'z').map(char::from).find(|c| !s.groups.iter().any(|g| g.letter == *c)).unwrap_or('z');
     let name = str_param(p, "name").map_or_else(|| format!("Group {}", s.groups.len() + 1), str::to_string);
     let color = s.next_track_color();
-    s.groups.push(Group {
-        id,
-        name,
-        letter,
-        members: tracks,
-        edit: bool_or(p, "edit", true),
-        mix: bool_or(p, "mix", true),
-        active: true,
-        color,
-        attributes,
-    });
+    let mut group =
+        Group { id, name, letter, members: tracks, edit: bool_or(p, "edit", true), mix: bool_or(p, "mix", true), active: true, color, attributes };
+    playlist_groups::set_link(&mut group, playlists);
+    s.groups.push(group);
     Ok(json!({"group": id}))
 }
 
@@ -466,6 +469,7 @@ fn modify_group(e: &mut Engine, p: &Value) -> Result<Value> {
     let insert_attrs = soundcraft_model::INSERT_PARAM_GROUP_ATTRIBUTES;
     let send_levels = group_slot_attrs(p, CMD, "send_levels", &send_attrs)?;
     let insert_params = group_slot_attrs(p, CMD, "insert_params", &insert_attrs)?;
+    let playlists = group_playlist_link(p, CMD)?;
     // Absent `tracks` leaves membership alone; present, it replaces it. Only an array counts, so a
     // mistyped param can't silently swap the members for whatever happens to be selected.
     let members = match p.get("tracks") {
@@ -514,7 +518,14 @@ fn modify_group(e: &mut Engine, p: &Value) -> Result<Value> {
             gr.attributes.extend(slots);
         }
     }
+    if let Some(playlists) = playlists {
+        playlist_groups::set_link(gr, playlists);
+    }
     Ok(json!({"group": g, "name": gr.name, "tracks": gr.members, "edit": gr.edit, "mix": gr.mix}))
+}
+
+fn group_playlist_link(params: &Value, command: &str) -> Result<Option<bool>> {
+    params.get("playlists").map(|value| value.as_bool().ok_or_else(|| bad(command, "`playlists` must be a boolean"))).transpose()
 }
 
 fn assign_vca(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -1300,17 +1311,26 @@ fn new_playlist(e: &mut Engine, p: &Value, dup: bool) -> Result<Value> {
 }
 
 fn select_playlist(e: &mut Engine, p: &Value) -> Result<Value> {
-    let tracks = tracks_required(e, "track.playlist_select", p)?;
-    let idx = p.get("index").and_then(Value::as_u64).map(|i| i as usize);
-    let name = str_param(p, "name").map(str::to_string);
+    const COMMAND: &str = "track.playlist_select";
+    let tracks = tracks_required(e, COMMAND, p)?;
+    let idx = p.get("index").and_then(Value::as_u64).and_then(|index| usize::try_from(index).ok());
+    let name = str_param(p, "name");
+    let s = e.session();
+    let explicit = tracks
+        .into_iter()
+        .filter_map(|id| s.track(id))
+        .map(|track| {
+            idx.or_else(|| name.and_then(|name| track.playlists.iter().position(|playlist| playlist.name == name)))
+                .filter(|index| *index < track.playlists.len())
+                .map(|index| (track.id, index))
+                .ok_or_else(|| bad(COMMAND, "no such playlist"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let choices = playlist_groups::expand(s, &explicit);
     let s = e.session_mut();
-    for t in &tracks {
-        if let Some(tr) = s.track_mut(*t) {
-            let i = idx.or_else(|| name.as_ref().and_then(|n| tr.playlists.iter().position(|p| &p.name == n)));
-            match i {
-                Some(i) if i < tr.playlists.len() => tr.active_playlist = i,
-                _ => return Err(bad("track.playlist_select", "no such playlist")),
-            }
+    for (id, index) in choices {
+        if let Some(track) = s.track_mut(id) {
+            track.active_playlist = index;
         }
     }
     Ok(json!({}))

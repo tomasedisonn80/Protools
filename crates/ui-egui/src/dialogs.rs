@@ -239,6 +239,7 @@ pub enum Dialog {
         name: String,
         edit: bool,
         mix: bool,
+        playlists: bool,
         send_levels: [bool; soundcraft_model::SEND_SLOTS],
         insert_params: [bool; soundcraft_model::INSERT_SLOTS],
         members: Vec<(u64, String, bool)>,
@@ -497,7 +498,8 @@ impl Dialogs {
         let send_levels = soundcraft_model::SEND_LEVEL_GROUP_ATTRIBUTES.map(|attr| g.attributes.iter().any(|configured| configured.as_str() == attr));
         let insert_params =
             soundcraft_model::INSERT_PARAM_GROUP_ATTRIBUTES.map(|attr| g.attributes.iter().any(|configured| configured.as_str() == attr));
-        self.set(Dialog::Group { id: Some(id), name: g.name.clone(), edit: g.edit, mix: g.mix, send_levels, insert_params, members });
+        let playlists = g.attributes.iter().any(|attribute| attribute == soundcraft_model::GROUP_PLAYLIST_ATTRIBUTE);
+        self.set(Dialog::Group { id: Some(id), name: g.name.clone(), edit: g.edit, mix: g.mix, playlists, send_levels, insert_params, members });
         true
     }
 
@@ -714,6 +716,7 @@ impl Dialogs {
                     name: format!("Group {}", s.groups.len() + 1),
                     edit: true,
                     mix: true,
+                    playlists: false,
                     send_levels: [false; soundcraft_model::SEND_SLOTS],
                     insert_params: [false; soundcraft_model::INSERT_SLOTS],
                     members,
@@ -1397,7 +1400,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some((command.into(), json!({"tracks": tracks, "sends": sends, "parameters": parameters})));
                     }
                 }
-                Dialog::Group { id, name, edit, mix, send_levels, insert_params, members } => {
+                Dialog::Group { id, name, edit, mix, playlists, send_levels, insert_params, members } => {
                     ui.horizontal(|ui| {
                         ui.label(crate::localization::text("Name"));
                         crate::widgets::named_text_field(ui.text_edit_singleline(name), crate::localization::text("Name"));
@@ -1406,6 +1409,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         crate::widgets::checkbox(ui, edit, crate::localization::text("Edit group"));
                         crate::widgets::checkbox(ui, mix, crate::localization::text("Mix group"));
                     });
+                    crate::widgets::checkbox(ui, playlists, crate::localization::text("Link playlist selection"));
                     ui.add_enabled_ui(*mix, |ui| {
                         ui.label(crate::localization::text("Link send levels"));
                         ui.horizontal_wrapped(|ui| {
@@ -1433,7 +1437,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         let levels: Vec<_> = send_levels.iter().enumerate().filter_map(|(slot, on)| on.then_some(slot)).collect();
                         let inserts: Vec<_> = insert_params.iter().enumerate().filter_map(|(slot, on)| on.then_some(slot)).collect();
                         let mut params = json!({
-                            "name": name, "edit": edit, "mix": mix, "tracks": ids, "send_levels": levels, "insert_params": inserts,
+                            "name": name, "edit": edit, "mix": mix, "playlists": playlists, "tracks": ids, "send_levels": levels, "insert_params": inserts,
                         });
                         let cmd = match id {
                             Some(g) => {

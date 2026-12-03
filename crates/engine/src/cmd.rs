@@ -28,6 +28,7 @@ mod midi;
 mod mix;
 mod more_util;
 mod options;
+mod playlist_groups;
 mod plugin_state;
 mod query;
 mod room_tone;
