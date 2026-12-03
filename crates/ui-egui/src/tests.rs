@@ -2306,6 +2306,58 @@ fn automation_fader_preview_auditions_cancels_and_commits_one_edit() {
 }
 
 #[test]
+fn automation_preview_audition_switch_preserves_proposals_for_commit() {
+    use soundcraft_model::AutoParam;
+    use soundcraft_time::Range;
+    let (mut s, track, duration) = touch_mute_playback_fixture(&[]);
+    let lane = s.track_mut(track).unwrap().lane_mut(&AutoParam::Volume);
+    lane.set_point(0, -18.0);
+    lane.set_point(duration as i64, -18.0);
+    let render = |s| soundcraft_mix::render_range(s, Range::new(0, duration as i64), 64);
+    let stored_pcm = render(&s);
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+    app.run("edit.select", json!({"track": track.0, "start": 640, "end": 1280})).unwrap();
+    app.run("transport.play", json!({"from": 640})).unwrap();
+    app.handle_transport(0.0);
+
+    app.run("automation.preview", json!({"action": "begin"})).unwrap();
+    app.move_track_fader(track, -6.0, true);
+    let proposed_pcm = render(&app.playback_session());
+    assert_ne!(proposed_pcm, stored_pcm);
+    let original = app.engine.session_arc();
+    let rev = app.engine.revision;
+    let history = app.engine.undo_history().len();
+
+    for _ in 0..2 {
+        let status = app.run("automation.preview", json!({"action": "audition_stored"})).unwrap();
+        assert_eq!(status, json!({"active": true, "controls": 1, "audition": "stored"}));
+        assert_eq!(app.displayed_volume(original.track(track).unwrap()), -18.0);
+        assert_eq!(render(&app.playback_session()), stored_pcm);
+        app.write_automation();
+
+        let status = app.run("automation.preview", json!({"action": "audition_proposed"})).unwrap();
+        assert_eq!(status, json!({"active": true, "controls": 1, "audition": "proposed"}));
+        assert_eq!(app.displayed_volume(original.track(track).unwrap()), -6.0);
+        assert_eq!(render(&app.playback_session()), proposed_pcm);
+        app.write_automation();
+
+        assert!(std::sync::Arc::ptr_eq(&original, &app.engine.session_arc()));
+        assert_eq!(app.engine.revision, rev);
+        assert_eq!(app.engine.undo_history().len(), history);
+    }
+
+    app.run("automation.preview", json!({"action": "audition_stored"})).unwrap();
+    app.run("automation.preview", json!({"action": "commit"})).unwrap();
+    let lane = app.engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap();
+    assert_eq!(lane.value_at(640, 0.0), -6.0);
+    assert_eq!(lane.value_at(1279, 0.0), -6.0);
+    assert_eq!(lane.value_at(1280, 0.0), -18.0);
+    assert_eq!(app.engine.undo_history().len(), history + 1);
+    assert!(app.engine.undo());
+    assert_eq!(render(&app.playback_session()), stored_pcm);
+}
+
+#[test]
 fn automation_mute_touch_hold_renders_the_held_samples_and_preserves_other_events() {
     use soundcraft_time::Range;
     let (s, track, duration) = touch_mute_playback_fixture(&[(0, 0.0), (250, 1.0), (400, 0.0), (1300, 1.0), (1500, 0.0)]);

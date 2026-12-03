@@ -393,6 +393,12 @@ struct MuteHold {
     pointer: bool,
 }
 
+#[derive(Default)]
+struct VolumePreview {
+    proposals: std::collections::BTreeMap<TrackId, f32>,
+    audition_stored: bool,
+}
+
 pub struct SoundApp {
     pub engine: Engine,
     /// The session path as of the last frame, and whether the recent list changed since the host
@@ -566,7 +572,7 @@ pub struct SoundApp {
     touched: std::collections::HashSet<TrackId>,
     held_mutes: std::collections::BTreeMap<u64, MuteHold>,
     /// Proposed fader values, applied only to the monitor session until committed.
-    volume_preview: Option<std::collections::BTreeMap<TrackId, f32>>,
+    volume_preview: Option<VolumePreview>,
     /// Latch controls prepared while stopped for the next playback pass.
     latch_primes: std::collections::BTreeSet<(u64, soundcraft_model::AutoParam)>,
     /// Selected start sample for the pending Latch write.

@@ -357,7 +357,11 @@ impl SoundApp {
     }
 
     pub(crate) fn volume_preview_controls(&self) -> Option<usize> {
-        self.volume_preview.as_ref().map(|proposals| proposals.len())
+        self.volume_preview.as_ref().map(|preview| preview.proposals.len())
+    }
+
+    pub(crate) fn preview_auditions_stored(&self) -> bool {
+        self.volume_preview.as_ref().is_some_and(|preview| preview.audition_stored)
     }
 
     pub(crate) fn automation_preview_command(&mut self, params: &serde_json::Value) -> Result<serde_json::Value, String> {
@@ -371,12 +375,22 @@ impl SoundApp {
                 self.volume_preview = Some(Default::default());
             }
             Some("begin") => {}
+            Some(action @ ("audition_stored" | "audition_proposed")) => {
+                let preview = self.volume_preview.as_mut().ok_or("Fader preview is inactive.")?;
+                preview.audition_stored = action == "audition_stored";
+                self.refresh_automation_monitor();
+            }
             Some("cancel") => {
                 self.volume_preview = None;
                 self.refresh_automation_monitor();
             }
             Some("commit") => {
-                let proposals = self.volume_preview.as_ref().filter(|proposals| !proposals.is_empty()).ok_or("Move a fader in Preview first.")?;
+                let proposals = self
+                    .volume_preview
+                    .as_ref()
+                    .map(|preview| &preview.proposals)
+                    .filter(|proposals| !proposals.is_empty())
+                    .ok_or("Move a fader in Preview first.")?;
                 let values: Vec<_> = proposals.iter().map(|(track, db)| json!({"track": track.0, "db": db})).collect();
                 let mut range = self.engine.session().edit.selection;
                 if range.is_empty() {
@@ -389,9 +403,10 @@ impl SoundApp {
                 self.volume_preview = None;
                 self.refresh_automation_monitor();
             }
-            _ => return Err("Choose begin, cancel, commit, or status.".into()),
+            _ => return Err("Choose begin, audition_stored, audition_proposed, cancel, commit, or status.".into()),
         }
-        Ok(json!({"active": self.volume_preview.is_some(), "controls": self.volume_preview_controls().unwrap_or_default()}))
+        let audition = self.volume_preview.as_ref().map(|preview| if preview.audition_stored { "stored" } else { "proposed" });
+        Ok(json!({"active": self.volume_preview.is_some(), "controls": self.volume_preview_controls().unwrap_or_default(), "audition": audition}))
     }
 
     /// The strip, Edit and Output faders share the same preview and normal drag path.
@@ -432,8 +447,8 @@ impl SoundApp {
             clamped |= !(-144.0..=12.0).contains(&value);
             volumes.push((id, db));
         }
-        let proposals = self.volume_preview.as_mut().ok_or("Fader preview is inactive.")?;
-        proposals.extend(volumes.iter().copied());
+        let preview = self.volume_preview.as_mut().ok_or("Fader preview is inactive.")?;
+        preview.proposals.extend(volumes.iter().copied());
         self.refresh_automation_monitor();
         let reported: Vec<_> = volumes.iter().map(|(id, db)| json!({"track": id.0, "db": db})).collect();
         Ok(json!({"tracks": reported.len(), "volumes": reported, "clamped": clamped}))
@@ -442,8 +457,10 @@ impl SoundApp {
     /// Position of a Touch fader during playback, including its written return to the curve.
     pub(crate) fn displayed_volume(&self, track: &soundcraft_model::Track) -> f32 {
         let value = track.mixer.volume_db;
-        if let Some(proposals) = &self.volume_preview {
-            if let Some(db) = proposals.get(&track.id) {
+        if let Some(preview) = &self.volume_preview {
+            if !preview.audition_stored
+                && let Some(db) = preview.proposals.get(&track.id)
+            {
                 return *db;
             }
             if track.mixer.automation_mode.reads()
@@ -724,7 +741,11 @@ impl SoundApp {
     /// Overlay temporary monitor values without mutating the document or its lanes.
     pub(crate) fn playback_session(&self) -> std::sync::Arc<soundcraft_model::Session> {
         let mut session = self.engine.session_arc();
-        let proposals = self.volume_preview.as_ref().filter(|proposals| !proposals.is_empty());
+        let proposals = self
+            .volume_preview
+            .as_ref()
+            .filter(|preview| !preview.audition_stored && !preview.proposals.is_empty())
+            .map(|preview| &preview.proposals);
         if !self.held_mutes.is_empty() || proposals.is_some() {
             let session = std::sync::Arc::make_mut(&mut session);
             if let Some(proposals) = proposals {
