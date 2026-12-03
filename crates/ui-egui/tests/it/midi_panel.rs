@@ -504,3 +504,42 @@ fn alternate_arrows_step_through_chord_tones_and_extend_selection_without_editin
     assert_eq!(selected(&h), [64, 67]);
     assert_eq!(h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap(), before);
 }
+
+#[test]
+fn dragging_one_selected_release_changes_only_the_selected_note_lengths() {
+    use soundcraft_time::TICKS_PER_QUARTER;
+
+    let (mut h, clip) = roll_harness(&[60, 64, 67]);
+    let step_ticks = TICKS_PER_QUARTER / 4;
+    h.state_mut().run("view.grid", json!({"value": "1/16"})).unwrap();
+    h.state_mut().run("midi.note_edit", json!({"clip": clip, "index": 1, "length_ticks": 360})).unwrap();
+    h.run_steps(3);
+    let first = drawn_note(&h, "C3").rect;
+    let second = drawn_note(&h, "E3").rect;
+    let step_px = second.left() - first.left();
+    click_roll(&mut h, first.center(), egui::Modifiers::NONE);
+    click_roll(&mut h, second.center(), egui::Modifiers::SHIFT);
+    assert_eq!(h.state().midi.selected.len(), 2);
+
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let before = read(&mut h);
+    assert_ne!(before["notes"][0]["length"], before["notes"][1]["length"]);
+    let edge = pos2(first.right() - 1.0, first.center().y);
+    let release = edge + vec2(step_px, 0.0);
+    h.hover_at(edge);
+    h.run_steps(1);
+    h.event(button(edge, true));
+    h.run_steps(1);
+    h.hover_at(release);
+    h.run_steps(2);
+    h.event(button(release, false));
+    h.run_steps(2);
+
+    let mut expected = before.clone();
+    for note in &mut expected["notes"].as_array_mut().unwrap()[..2] {
+        note["length"] = json!(note["length"].as_i64().unwrap() + step_ticks);
+    }
+    assert_eq!(read(&mut h), expected);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&mut h), before);
+}

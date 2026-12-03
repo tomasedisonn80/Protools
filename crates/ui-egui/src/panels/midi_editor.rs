@@ -321,7 +321,7 @@ impl Roll<'_> {
 
     /// `tk` ticks, rounded to the grid.
     fn snap(&self, tk: f32) -> i64 {
-        ((tk / self.grid_ticks as f32).round() as i64) * self.grid_ticks
+        ((tk / self.grid_ticks as f32).round() as i64).saturating_mul(self.grid_ticks)
     }
 }
 
@@ -861,7 +861,7 @@ fn draw_notes(app: &SoundApp, painter: &egui::Painter, g: &Roll<'_>) {
         let (mut start, mut length, mut pitch) = (note.start, note.length, note.pitch);
         let selected = app.midi.selected.contains(&key);
         if let Some(drag) = &app.midi.drag {
-            if drag.resize && key == drag.note {
+            if drag.resize && selected {
                 length = length.saturating_add(drag.dx_ticks).max(1);
             } else if !drag.resize && selected {
                 start = start.saturating_add(drag.dx_ticks).max(0);
@@ -951,11 +951,14 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
             app.midi.band = None;
         }
     }
-    if resp.dragged()
+    if (resp.dragged() || resp.drag_stopped())
         && let (Some(drag), Some(p)) = (&mut app.midi.drag, resp.interact_pointer_pos())
     {
         drag.dx_ticks = g.snap((p.x - drag.start.x) / px_per_tick);
-        if !drag.resize {
+        if drag.resize {
+            let notes = app.midi.selected.iter().filter_map(|key| g.note(*key)).map(|(_, note)| note);
+            drag.dx_ticks = soundcraft_engine::cmd::trim_note_end_delta(notes, drag.dx_ticks);
+        } else {
             if let Some(earliest) = app.midi.selected.iter().filter_map(|key| g.note(*key)).map(|(_, note)| note.start).min() {
                 drag.dx_ticks = drag.dx_ticks.max(0i64.saturating_sub(earliest).min(0));
             }
@@ -972,12 +975,8 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
         && let Some(drag) = app.midi.drag.take()
     {
         if drag.resize {
-            if let Some((part, note)) = g.note(drag.note) {
-                let length = note.length.saturating_add(drag.dx_ticks).max(1);
-                let params = json!({"clip": part.clip.id.0, "index": drag.note.index, "length_ticks": length});
-                if let Ok(result) = app.run("midi.note_edit", params) {
-                    follow_edit_result(app, drag.note, &result);
-                }
+            if drag.dx_ticks != 0 {
+                apply_selected_note_edit(app, "midi.notes_trim_end", json!({"ticks": drag.dx_ticks}));
             }
         } else if drag.dx_ticks != 0 || drag.dy_semi != 0 {
             apply_selected_note_edit(app, "midi.notes_move", json!({"ticks": drag.dx_ticks, "semitones": drag.dy_semi}));
