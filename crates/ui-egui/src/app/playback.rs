@@ -587,7 +587,11 @@ impl SoundApp {
         let (kind, value) = match *param {
             AutoParam::Volume if tr.mixer.automation_mode == M::Latch => (W::Volume, tr.mixer.volume_db),
             AutoParam::SendLevel(slot) | AutoParam::SendPan(slot) => {
-                let send = tr.mixer.sends.get(usize::from(slot))?.as_ref()?;
+                let slot = usize::from(slot);
+                if session.edit.flag(&soundcraft_model::inactive_send_flag(track, slot)) {
+                    return None;
+                }
+                let send = tr.mixer.sends.get(slot)?.as_ref()?;
                 let Route::Bus(bus) = send.target else { return None };
                 let format = session.bus(bus)?.format;
                 if matches!(param, AutoParam::SendPan(_)) {
@@ -904,6 +908,8 @@ impl SoundApp {
                 self.touch_volume = Some(crate::TouchVolume { track: *track, previous, last_at: pos });
             }
         }
+        let edit = &self.engine.session().edit;
+        self.touched_sends.retain(|&(track, slot)| !edit.flag(&soundcraft_model::inactive_send_flag(track, slot)));
         let send_writes: Vec<(TrackId, M, usize, f32)> = self
             .engine
             .session()
@@ -915,6 +921,9 @@ impl SoundApp {
                 t.mixer.sends.iter().enumerate().filter_map(move |(slot, s)| s.as_ref().map(|s| (t.id, m, slot, s.level_db)))
             })
             .filter(|&(t, m, slot, _)| {
+                if edit.flag(&soundcraft_model::inactive_send_flag(t, slot)) {
+                    return false;
+                }
                 let touched_now = dragging && send_fader == Some((t, slot));
                 match m {
                     M::Write => playing || self.wrote_tracks.contains(&t),
@@ -927,10 +936,7 @@ impl SoundApp {
                 }
             })
             .collect();
-        let points = writes
-            .iter()
-            .map(|&(t, mode, v)| (t, "volume".to_string(), v, if volume_uses_touch(mode) { touch_from } else { volume_from }))
-            .chain(send_writes.iter().map(|&(t, _, slot, v)| (t, format!("send_{}_level", (b'a' + slot as u8) as char), v, send_from)));
+        let points = writes.iter().map(|&(t, mode, v)| (t, "volume".to_string(), v, if volume_uses_touch(mode) { touch_from } else { volume_from }));
         for &(t, mode, _) in &writes {
             self.touched.insert(t);
             if playing && mode == M::Write {
@@ -947,6 +953,14 @@ impl SoundApp {
         self.send_write_at = (playing && !send_writes.is_empty()).then_some(pos);
         for (t, param, v, from) in points {
             self.write_automation_point(t, param, pos, from, v);
+        }
+        for &(track, _, slot, value) in &send_writes {
+            let param = format!("send_{}_level", (b'a' + slot as u8) as char);
+            // A different send may have kept writing across this send's inactive interval.
+            let from = send_from.filter(|at| {
+                self.written_automation.get(&(track.0, param.clone())).and_then(|spans| spans.last()).is_some_and(|span| span.end == *at)
+            });
+            self.write_automation_point(track, param, pos, from, value);
         }
         if send_pan_armed {
             self.write_send_pan_automation(pos, playing);
@@ -1155,6 +1169,7 @@ impl SoundApp {
             _ => None,
         };
         let s = self.engine.session();
+        self.touched_send_pans.retain(|&(track, slot), _| !s.edit.flag(&soundcraft_model::inactive_send_flag(track, slot)));
         let mut writes = Vec::new();
         for track in s.tracks.iter().filter(|track| !track.inactive && track.channels() == 1) {
             let mode = track.mixer.automation_mode;
@@ -1163,6 +1178,9 @@ impl SoundApp {
             }
             for (slot, send) in track.mixer.sends.iter().enumerate() {
                 let Some(send) = send else { continue };
+                if s.edit.flag(&soundcraft_model::inactive_send_flag(track.id, slot)) {
+                    continue;
+                }
                 let Route::Bus(bus) = send.target else { continue };
                 if !s.bus(bus).is_some_and(|bus| send_pan_width_compatible(track, bus.format)) {
                     continue;

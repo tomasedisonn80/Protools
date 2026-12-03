@@ -312,6 +312,49 @@ fn copy_to_send_rejects_an_invalid_send_slot() {
 }
 
 #[test]
+fn an_inactive_send_stops_feeding_its_bus_and_reactivates_with_all_settings() {
+    use soundcraft_model::Route;
+    let (mut e, source) = tone_session(&[]);
+    let s = e.session_mut();
+    let bus = s.add_bus("Monitored Send", ChannelFormat::Mono);
+    let return_track = s.add_track(TrackKind::Aux, ChannelFormat::Mono, Some("Return"));
+    s.track_mut(return_track).unwrap().mixer.input = Route::Bus(bus);
+    let track = s.track_mut(source).unwrap();
+    track.mixer.output = Route::None;
+    let mut send = SendSlot::new(Route::Bus(bus));
+    send.level_db = -9.0;
+    send.pre_fader = true;
+    track.mixer.sends[0] = Some(send.clone());
+    track.lane_mut(&AutoParam::SendLevel(0)).set_point(0, -6.0);
+    track.lane_mut(&AutoParam::SendLevel(0)).set_point(512, -10.0);
+    let automation = track.automation.clone();
+    let mut mix = soundcraft_mix::MixEngine::new(48_000.0, 128);
+    let mut render = |s: &Session| {
+        let mut out = vec![vec![0.0; 128]; 2];
+        mix.render(s, 0, 128, &mut out);
+        out
+    };
+    let active = render(e.session());
+    assert!(active.iter().flatten().any(|sample| sample.abs() > 0.01));
+    assert_eq!(e.execute("mix.send_active", &json!({"track": source, "slot": "a"})).unwrap()["active"], true);
+    let history = e.undo_history().len();
+
+    e.execute("mix.send_active", &json!({"track": source, "slot": "a", "active": false})).unwrap();
+    assert!(render(e.session()).iter().flatten().all(|sample| *sample == 0.0));
+    let disabled = e.session().track(source).unwrap();
+    assert_eq!(disabled.mixer.sends[0], Some(send));
+    assert_eq!(disabled.automation, automation);
+    let persisted: Session = serde_json::from_value(serde_json::to_value(e.session()).unwrap()).unwrap();
+    assert!(persisted.edit.flag(&soundcraft_model::inactive_send_flag(source, 0)));
+    assert_eq!(e.undo_history().len(), history + 1);
+    assert!(e.undo());
+    assert_eq!(render(e.session()), active);
+    assert!(e.redo());
+    e.execute("mix.send_active", &json!({"track": source, "slot": "a", "active": true})).unwrap();
+    assert_eq!(render(e.session()), active);
+}
+
+#[test]
 fn session_pan_depth_changes_center_gain_and_preserves_hard_panned_level() {
     use soundcraft_model::Route;
     let (mut e, track) = tone_session(&[]);

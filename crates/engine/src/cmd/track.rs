@@ -670,6 +670,11 @@ fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
             if s.edit.track_unpitched(t) {
                 s.edit.set_track_unpitched(track.id, true);
             }
+            for (slot, send) in track.mixer.sends.iter().enumerate() {
+                if send.is_some() && s.edit.flag(&soundcraft_model::inactive_send_flag(t, slot)) {
+                    s.edit.set_flag(&soundcraft_model::inactive_send_flag(track.id, slot), true);
+                }
+            }
             out.push(track.id);
             s.tracks.insert(idx + offset, track);
         }
@@ -1086,6 +1091,9 @@ fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
     s.tracks.retain(|t| !tracks.contains(&t.id));
     for &track in &tracks {
         s.edit.set_track_unpitched(track, false);
+        for slot in 0..soundcraft_model::SEND_SLOTS {
+            s.edit.set_flag(&soundcraft_model::inactive_send_flag(track, slot), false);
+        }
     }
     s.edit.selected_tracks.retain(|t| !tracks.contains(t));
     s.edit.selected_clips.retain(|clip| !removed_clips.contains(clip));

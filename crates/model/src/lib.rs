@@ -153,6 +153,24 @@ pub fn send_automation_slot(param: &AutoParam) -> Option<usize> {
     }
 }
 
+const INACTIVE_SEND_PREFIX: &str = "mix.send.inactive.";
+
+pub fn inactive_send_flag(track: TrackId, slot: usize) -> String {
+    format!("{INACTIVE_SEND_PREFIX}{}.{slot}", track.0)
+}
+
+/// The deactivated send assignments, without allocating keys on the playback thread.
+pub fn inactive_send_slots(edit: &EditState) -> impl Iterator<Item = (TrackId, usize)> + '_ {
+    use std::ops::Bound::{Included, Unbounded};
+    edit.flags.range::<str, _>((Included(INACTIVE_SEND_PREFIX), Unbounded)).map_while(|flag| flag.strip_prefix(INACTIVE_SEND_PREFIX)).filter_map(
+        |flag| {
+            let (track, slot) = flag.split_once('.')?;
+            let slot: usize = slot.parse().ok()?;
+            (slot < SEND_SLOTS).then_some((TrackId(track.parse().ok()?), slot))
+        },
+    )
+}
+
 /// An Aux return can receive a direct send through its matching input bus, or through a new
 /// bus when the input is unassigned. Inputs from hardware and other paths are left as assigned.
 pub fn send_aux_destination_available(session: &Session, source: TrackId, target: &Track) -> bool {
