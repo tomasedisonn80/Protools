@@ -1,6 +1,7 @@
 use crate::{SoundApp, localization::text};
 use soundcraft_model::{
-    CORE_MIX_GROUP_ATTRIBUTES, INSERT_PARAM_GROUP_ATTRIBUTES, INSERT_SLOTS, MAX_NAME_CHARS, SEND_LEVEL_GROUP_ATTRIBUTES, SEND_SLOTS,
+    CORE_MIX_GROUP_ATTRIBUTES, INSERT_PARAM_GROUP_ATTRIBUTES, INSERT_SLOTS, MAX_NAME_CHARS, MIX_GROUP_PAN_ATTRIBUTE, SEND_LEVEL_GROUP_ATTRIBUTES,
+    SEND_SLOTS,
 };
 
 /// Mix link settings that can be recalled independently of a group's name and membership.
@@ -8,6 +9,8 @@ use soundcraft_model::{
 pub struct GroupLinkPreset {
     #[serde(default = "default_core_links")]
     pub mix_controls: [bool; CORE_MIX_GROUP_ATTRIBUTES.len()],
+    #[serde(default)]
+    pub pan: bool,
     pub send_levels: [bool; SEND_SLOTS],
     pub insert_params: [bool; INSERT_SLOTS],
 }
@@ -18,7 +21,7 @@ const fn default_core_links() -> [bool; CORE_MIX_GROUP_ATTRIBUTES.len()] {
 
 impl Default for GroupLinkPreset {
     fn default() -> Self {
-        Self { mix_controls: default_core_links(), send_levels: [false; SEND_SLOTS], insert_params: [false; INSERT_SLOTS] }
+        Self { mix_controls: default_core_links(), pan: false, send_levels: [false; SEND_SLOTS], insert_params: [false; INSERT_SLOTS] }
     }
 }
 
@@ -27,9 +30,18 @@ impl GroupLinkPreset {
         let linked = |name| attributes.iter().any(|attribute| attribute == name);
         Self {
             mix_controls: CORE_MIX_GROUP_ATTRIBUTES.map(linked),
+            pan: linked(MIX_GROUP_PAN_ATTRIBUTE),
             send_levels: SEND_LEVEL_GROUP_ATTRIBUTES.map(linked),
             insert_params: INSERT_PARAM_GROUP_ATTRIBUTES.map(linked),
         }
+    }
+
+    pub(super) fn enabled_mix_controls(self) -> impl Iterator<Item = &'static str> {
+        CORE_MIX_GROUP_ATTRIBUTES
+            .into_iter()
+            .zip(self.mix_controls)
+            .filter_map(|(attribute, on)| on.then_some(attribute))
+            .chain(self.pan.then_some(MIX_GROUP_PAN_ATTRIBUTE))
     }
 }
 
@@ -40,6 +52,7 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui, name: &mut String, lin
         for (label, on) in ["Volume", "Mute", "Solo", "Record Enable"].into_iter().zip(&mut links.mix_controls) {
             crate::widgets::checkbox(ui, on, text(label));
         }
+        crate::widgets::checkbox(ui, &mut links.pan, text("Pan"));
     });
     ui.label(text("Link send levels"));
     ui.horizontal_wrapped(|ui| {

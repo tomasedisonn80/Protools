@@ -653,6 +653,43 @@ fn clip_gain_to_volume_with_a_large_envelope_stays_fast() {
 /// A stereo track has a panner per channel. `mix.pan` without `index` used to move only the left
 /// one, which folded the left channel into the right.
 #[test]
+fn grouped_panners_link_matching_channels_then_become_independent() {
+    let mut e = Engine::default();
+    e.execute(
+        "track.new",
+        &json!({"rows": [
+            {"name": "First", "format": "stereo"},
+            {"name": "Second", "format": "stereo"},
+            {"name": "Mono member", "format": "mono"},
+            {"name": "Outside", "format": "stereo"}
+        ]}),
+    )
+    .unwrap();
+    let group = e.execute("track.group", &json!({"tracks": ["First", "Second", "Mono member"], "mix_controls": ["pan"]})).unwrap();
+    let id = group["group"].as_u64().unwrap();
+    let snapshot = |e: &Engine, name| e.session().track_by_name(name).unwrap().mixer.pan.clone();
+
+    e.execute("mix.pan", &json!({"track": "First", "pan": 0.25, "index": 1})).unwrap();
+    assert_eq!(snapshot(&e, "First"), [-1.0, 0.25]);
+    assert_eq!(snapshot(&e, "Second"), [-1.0, 0.25]);
+    assert_eq!(snapshot(&e, "Mono member"), [0.0]);
+    assert_eq!(snapshot(&e, "Outside"), [-1.0, 1.0]);
+
+    e.execute("mix.pan", &json!({"track": "First", "pan": -0.5, "index": 0})).unwrap();
+    assert_eq!(snapshot(&e, "Second"), [-0.5, 0.25]);
+    assert_eq!(snapshot(&e, "Mono member"), [0.0]);
+
+    assert!(e.execute("mix.pan", &json!({"tracks": ["First", "Mono member"], "pan": 0.9, "index": 1})).is_err());
+    assert_eq!(snapshot(&e, "First"), [-0.5, 0.25]);
+    assert_eq!(snapshot(&e, "Second"), [-0.5, 0.25]);
+
+    e.execute("track.group_modify", &json!({"group": id, "mix_controls": []})).unwrap();
+    e.execute("mix.pan", &json!({"track": "First", "pan": 0.75, "index": 1})).unwrap();
+    assert_eq!(snapshot(&e, "First"), [-0.5, 0.75]);
+    assert_eq!(snapshot(&e, "Second"), [-0.5, 0.25]);
+}
+
+#[test]
 fn panning_a_stereo_track_names_the_channel() {
     let mut e = Engine::default();
     e.execute("track.new", &json!({"name": "Pad", "format": "stereo"})).unwrap();

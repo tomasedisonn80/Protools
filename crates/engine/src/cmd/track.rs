@@ -39,7 +39,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Group...",
             ["Track"],
             Some("Cmd+G"),
-            "{name?, tracks?, edit?: true, mix?: true, playlists?: false, mix_controls?: [volume|mute|solo|record], send_levels?: [slot], insert_params?: [slot]}",
+            "{name?, tracks?, edit?: true, mix?: true, playlists?: false, mix_controls?: [volume|mute|solo|record|pan], send_levels?: [slot], insert_params?: [slot]}",
             has_selection,
             group
         ),
@@ -53,7 +53,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Modify Group",
             [],
             None,
-            "{group: id|name, name?, tracks?, edit?, mix?, playlists?, mix_controls?: [volume|mute|solo|record], send_levels?: [slot], insert_params?: [slot]}",
+            "{group: id|name, name?, tracks?, edit?, mix?, playlists?, mix_controls?: [volume|mute|solo|record|pan], send_levels?: [slot], insert_params?: [slot]}",
             always,
             modify_group
         ),
@@ -411,13 +411,13 @@ fn group_slot_attrs(p: &Value, cmd: &str, key: &str, attrs: &[&str]) -> Result<O
 fn group_core_attrs(p: &Value, cmd: &str) -> Result<Option<Vec<String>>> {
     let Some(value) = p.get("mix_controls") else { return Ok(None) };
     let values = value.as_array().ok_or_else(|| bad(cmd, "`mix_controls` must be an array of control names"))?;
-    let known = soundcraft_model::CORE_MIX_GROUP_ATTRIBUTES;
+    let known = soundcraft_model::CORE_MIX_GROUP_ATTRIBUTES.into_iter().chain([soundcraft_model::MIX_GROUP_PAN_ATTRIBUTE]);
     for value in values {
-        if !value.as_str().is_some_and(|name| known.contains(&name)) {
+        if !value.as_str().is_some_and(|name| known.clone().any(|attr| attr == name)) {
             return Err(bad(cmd, format!("invalid control {value} in `mix_controls`")));
         }
     }
-    Ok(Some(known.into_iter().filter(|name| values.iter().any(|value| value.as_str() == Some(*name))).map(str::to_owned).collect()))
+    Ok(Some(known.filter(|name| values.iter().any(|value| value.as_str() == Some(*name))).map(str::to_owned).collect()))
 }
 
 fn group(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -526,7 +526,6 @@ fn toggle_group(e: &mut Engine, p: &Value) -> Result<Value> {
 fn modify_group(e: &mut Engine, p: &Value) -> Result<Value> {
     const CMD: &str = "track.group_modify";
     let g = find_group(e, p, CMD)?;
-    let core_attrs = soundcraft_model::CORE_MIX_GROUP_ATTRIBUTES;
     let controls = group_core_attrs(p, CMD)?;
     let send_attrs = soundcraft_model::SEND_LEVEL_GROUP_ATTRIBUTES;
     let insert_attrs = soundcraft_model::INSERT_PARAM_GROUP_ATTRIBUTES;
@@ -575,7 +574,13 @@ fn modify_group(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     gr.edit = bool_or(p, "edit", gr.edit);
     gr.mix = bool_or(p, "mix", gr.mix);
-    for (attrs, enabled) in [(core_attrs.as_slice(), controls), (send_attrs.as_slice(), send_levels), (insert_attrs.as_slice(), insert_params)] {
+    if let Some(controls) = controls {
+        gr.attributes.retain(|attr| {
+            !soundcraft_model::CORE_MIX_GROUP_ATTRIBUTES.contains(&attr.as_str()) && attr != soundcraft_model::MIX_GROUP_PAN_ATTRIBUTE
+        });
+        gr.attributes.extend(controls);
+    }
+    for (attrs, enabled) in [(send_attrs.as_slice(), send_levels), (insert_attrs.as_slice(), insert_params)] {
         if let Some(enabled) = enabled {
             gr.attributes.retain(|attr| !attrs.contains(&attr.as_str()));
             gr.attributes.extend(enabled);

@@ -114,6 +114,8 @@ pub fn plugin_automation_write_enabled(edit: &EditState, track: &Track, insert: 
 
 /// Basic Mix controls a group can link independently.
 pub const CORE_MIX_GROUP_ATTRIBUTES: [&str; 4] = ["volume", "mute", "solo", "record"];
+/// Opt-in link for corresponding stereo or mono panners.
+pub const MIX_GROUP_PAN_ATTRIBUTE: &str = "pan";
 
 /// Mix-group attributes for linking each send fader by slot.
 pub const SEND_LEVEL_GROUP_ATTRIBUTES: [&str; SEND_SLOTS] = [

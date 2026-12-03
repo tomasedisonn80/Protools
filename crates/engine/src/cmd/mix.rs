@@ -450,7 +450,7 @@ fn pan(e: &mut Engine, p: &Value) -> Result<Value> {
             Some(usize::try_from(i64_or(p, "index", -1)).ok().filter(|n| whole && *n <= 1).ok_or_else(|| bad("mix.pan", "`index` must be 0 or 1"))?)
         }
     };
-    let s = e.session_mut();
+    let s = e.session();
     for tr in tracks.iter().filter_map(|t| s.track(*t)) {
         match (idx, tr.mixer.pan.len()) {
             (None, 2) => return Err(bad("mix.pan", format!("`{}` is stereo: give `index` 0 (left channel) or 1 (right channel)", tr.name))),
@@ -459,11 +459,17 @@ fn pan(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     let idx = idx.unwrap_or(0);
-    for t in &tracks {
-        if let Some(tr) = s.track_mut(*t)
-            && let Some(slot) = tr.mixer.pan.get_mut(idx)
-        {
-            *slot = v;
+    let mut targets = std::collections::HashSet::new();
+    for track in tracks.iter().filter_map(|t| s.track(*t)).filter(|track| track.mixer.pan.get(idx).is_some()) {
+        let linked = grouped_ids(s, track.id, soundcraft_model::MIX_GROUP_PAN_ATTRIBUTE);
+        targets.extend(linked.into_iter().filter(|id| s.track(*id).is_some_and(|member| member.format == track.format)));
+    }
+    if !targets.is_empty() {
+        let s = e.session_mut();
+        for id in targets {
+            if let Some(slot) = s.track_mut(id).and_then(|track| track.mixer.pan.get_mut(idx)) {
+                *slot = v;
+            }
         }
     }
     Ok(json!({"pan": v}))

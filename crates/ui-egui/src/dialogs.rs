@@ -1697,11 +1697,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     let ids: Vec<u64> = members.iter().filter(|m| m.2).map(|m| m.0).collect();
                     // Both commands reject an empty group, so don't offer an OK that can only fail.
                     if buttons_enabled(ui, "OK", enter && !preset_name_focused, !ids.is_empty()) {
-                        let controls: Vec<_> = soundcraft_model::CORE_MIX_GROUP_ATTRIBUTES
-                            .into_iter()
-                            .zip(links.mix_controls)
-                            .filter_map(|(attribute, on)| on.then_some(attribute))
-                            .collect();
+                        let controls: Vec<_> = links.enabled_mix_controls().collect();
                         let levels: Vec<_> = links.send_levels.iter().enumerate().filter_map(|(slot, on)| on.then_some(slot)).collect();
                         let inserts: Vec<_> = links.insert_params.iter().enumerate().filter_map(|(slot, on)| on.then_some(slot)).collect();
                         let mut params = json!({

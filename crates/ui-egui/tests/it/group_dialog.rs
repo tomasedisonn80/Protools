@@ -95,8 +95,9 @@ fn saved_mix_link_preset_restarts_and_applies_to_different_members() {
     let old = track(s, "Original member");
     let left = track(s, "New left");
     let right = track(s, "New right");
-    let group =
-        engine.execute("track.group", &json!({"tracks": [old], "mix_controls": ["volume"], "send_levels": [1], "insert_params": [0]})).unwrap();
+    let group = engine
+        .execute("track.group", &json!({"tracks": [old], "mix_controls": ["volume", "pan"], "send_levels": [1], "insert_params": [0]}))
+        .unwrap();
     let original_id = soundcraft_model::GroupId(group["group"].as_u64().unwrap());
     let original = engine.session().group(original_id).unwrap().clone();
     let mut app = SoundApp::new(engine, None, Services::default());
