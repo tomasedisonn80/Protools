@@ -278,7 +278,7 @@ fn read_preset(dir: &std::path::Path, name: &str, info: &soundcraft_dsp::PluginI
     Some(crate::InsertDefaultPreset { name: name.to_owned(), params })
 }
 
-/// Factory default plus user presets for a plugin insert; user presets need a desktop preset directory.
+/// Presets in the session and in the desktop user's preset library.
 fn preset_menu(
     app: &mut SoundApp,
     ui: &mut Ui,
@@ -291,6 +291,19 @@ fn preset_menu(
         let defaults: serde_json::Map<String, serde_json::Value> = info.params.iter().map(|p| (p.id.to_string(), json!(p.default))).collect();
         let _ = app.run("mix.insert_params", json!({"track": tid.0, "slot": slot, "params": defaults, "preset": "<factory default>"}));
         ui.close();
+    }
+    let session_presets = app.engine.session_insert_preset_names(info.id);
+    if !session_presets.is_empty() {
+        ui.menu_button(crate::localization::text("Session Presets"), |ui| {
+            for name in &session_presets {
+                if ui.button(name).clicked() {
+                    if let Err(error) = app.run("mix.session_preset_load", json!({"track": tid, "slot": slot, "name": name})) {
+                        app.ui.status = error;
+                    }
+                    ui.close();
+                }
+            }
+        });
     }
     let dir = preset_dir(app, info.id);
     let mut names: Vec<String> = dir
@@ -326,32 +339,32 @@ fn preset_menu(
             }
         });
     }
-    let Some(dir) = dir else {
-        ui.label(crate::localization::text("User presets need the desktop app."));
-        return;
-    };
-    for name in &names {
-        if ui.button(name).clicked() {
-            if let Some(preset) = read_preset(&dir, name, info) {
-                let _ = app.run("mix.insert_params", json!({"track": tid.0, "slot": slot, "params": preset.params, "preset": preset.name}));
-            } else {
-                app.ui.status = crate::localization::text("Could not read the preset").into();
+    if let Some(dir) = &dir {
+        for name in &names {
+            if ui.button(name).clicked() {
+                if let Some(preset) = read_preset(dir, name, info) {
+                    let _ = app.run("mix.insert_params", json!({"track": tid.0, "slot": slot, "params": preset.params, "preset": preset.name}));
+                } else {
+                    app.ui.status = crate::localization::text("Could not read the preset").into();
+                }
+                ui.close();
             }
-            ui.close();
         }
     }
     ui.separator();
-    let key = egui::Id::unique(("preset_name", tid.0, slot));
+    let key = egui::Id::unique(("preset_name", app.doc_epoch, tid.0, slot));
     let mut name: String = ui.ctx().memory(|m| m.data.get_temp(key)).unwrap_or_else(|| format!("{} preset", info.name));
     ui.horizontal(|ui| {
         crate::widgets::named_text_field(
             ui.add(egui::TextEdit::singleline(&mut name).desired_width(140.0)),
             crate::localization::text("Preset name"),
         );
-        if ui.button(crate::localization::text("Save")).clicked() {
+        if let Some(dir) = &dir
+            && ui.button(crate::localization::text("Save")).clicked()
+        {
             let clean = soundcraft_engine::io::sanitize_name(&name);
             let body = json!({"format": "soundcraft-plugin-preset", "plugin": info.id, "params": ins.params});
-            let ok = save_preset(&dir, &clean, &body).is_ok();
+            let ok = save_preset(dir, &clean, &body).is_ok();
             app.ui.status = if ok {
                 crate::localized_format!("Saved preset {clean}", clean = clean)
             } else {
@@ -359,6 +372,15 @@ fn preset_menu(
             };
             if ok {
                 let _ = app.run("mix.insert_params", json!({"track": tid.0, "slot": slot, "params": {}, "preset": clean}));
+            }
+        }
+        if ui.button(crate::localization::text("Save in Session")).clicked() {
+            match app.run("mix.session_preset_save", json!({"track": tid, "slot": slot, "name": name})) {
+                Ok(_) => {
+                    app.ui.status = crate::localized_format!("Saved {} in the session", name.trim());
+                    ui.close();
+                }
+                Err(error) => app.ui.status = error,
             }
         }
     });
