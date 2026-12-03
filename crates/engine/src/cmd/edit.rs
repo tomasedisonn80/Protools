@@ -108,6 +108,8 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "edit.move_selection_right", "Move Edit Right", ["Edit", "Selection"], Some("Cmd+Alt+'"), "{}", always, |e, _| shift_selection(e, 1)),
         cmd!(noundo "edit.halve_selection", "Halve Edit", ["Edit", "Selection"], None, "{}", always, |e, _| scale_selection(e, 0.5)),
         cmd!(noundo "edit.double_selection", "Double Edit", ["Edit", "Selection"], None, "{}", always, |e, _| scale_selection(e, 2.0)),
+        cmd!(noundo "edit.move_selection_up", "Move Edit Selection Up", ["Edit", "Selection"], None, "{}", has_tracks, |e, _| move_selection_track(e, -1)),
+        cmd!(noundo "edit.move_selection_down", "Move Edit Selection Down", ["Edit", "Selection"], None, "{}", has_tracks, |e, _| move_selection_track(e, 1)),
         cmd!(noundo "edit.extend_selection_up", "Extend Edit Up", ["Edit", "Selection"], Some("Ctrl+Shift+P"), "{}", has_tracks, |e, _| extend_tracks(e, -1)),
         cmd!(noundo "edit.extend_selection_down", "Extend Edit Down", ["Edit", "Selection"], Some("Ctrl+Shift+;"), "{}", has_tracks, |e, _| extend_tracks(e, 1)),
         cmd!(noundo "edit.remove_selection_top", "Remove Edit from Top", ["Edit", "Selection"], None, "{}", has_tracks, |e, _| {
@@ -533,6 +535,37 @@ mod closed_folder_tests {
     use soundcraft_model::{FileFormat, TrackKind};
 
     #[test]
+    fn registered_selection_movement_skips_hidden_and_collapsed_tracks() {
+        let mut e = Engine::default();
+        let add = |e: &mut Engine, name: &str, kind: &str| {
+            e.execute("track.new", &json!({"name": name, "kind": kind})).unwrap()["tracks"][0].as_u64().unwrap()
+        };
+        let before = add(&mut e, "Before", "audio");
+        let hidden = add(&mut e, "Hidden", "audio");
+        let folder = add(&mut e, "Group", "folder");
+        let child = add(&mut e, "Child", "audio");
+        let after = add(&mut e, "After", "audio");
+        e.session_mut().track_mut(TrackId(hidden)).unwrap().hidden = true;
+        e.session_mut().track_mut(TrackId(folder)).unwrap().folder_open = false;
+        e.session_mut().track_mut(TrackId(child)).unwrap().folder = Some(TrackId(folder));
+        e.execute("edit.select", &json!({"tracks": [before], "start": 1000, "end": 2600})).unwrap();
+        let undo = e.undo_history().len();
+        let selection = e.session().edit.selection;
+        for (command, expected) in [
+            ("edit.move_selection_down", folder),
+            ("edit.move_selection_down", after),
+            ("edit.move_selection_down", after),
+            ("edit.move_selection_up", folder),
+            ("edit.move_selection_up", before),
+        ] {
+            e.execute(command, &json!({})).unwrap();
+            assert_eq!(e.session().edit.selected_tracks, [TrackId(expected)]);
+            assert_eq!(e.session().edit.selection, selection);
+            assert_eq!(e.undo_history().len(), undo);
+        }
+    }
+
+    #[test]
     fn clear_from_closed_folder_edits_visible_members_and_undoes_together() {
         let mut e = Engine::default();
         e.execute(
@@ -808,6 +841,19 @@ fn scale_selection(e: &mut Engine, f: f64) -> Result<Value> {
 }
 
 /// Adds the nearest track above (`dir` < 0) or below the selected ones that the Edit window shows.
+fn move_selection_track(e: &mut Engine, direction: i64) -> Result<Value> {
+    let session = e.session();
+    let mut shown: Vec<_> = session.tracks.iter().filter(|track| session.track_shown(track)).map(|track| track.id).collect();
+    if direction < 0 {
+        shown.reverse();
+    }
+    let current = session.edit.selected_tracks.first();
+    let next = shown.windows(2).find(|pair| pair.first() == current).map(|pair| pair[1]);
+    let Some(next) = next else { return Ok(json!({"moved": false})) };
+    let range = session.edit.selection;
+    select(e, &json!({"tracks": [next], "start": range.start, "end": range.end, "exact": true}))
+}
+
 fn extend_tracks(e: &mut Engine, dir: i64) -> Result<Value> {
     let s = e.session();
     let shown = |t: &&soundcraft_model::Track| !t.hidden && t.folder.and_then(|f| s.track(f)).is_none_or(|f| f.folder_open);

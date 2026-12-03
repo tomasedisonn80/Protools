@@ -316,6 +316,11 @@ fn fixed_more(app: &mut SoundApp, key: Key, m: Modifiers, mac: bool) -> bool {
             let _ = app.run(id, if tracks.is_empty() { json!({}) } else { json!({"tracks": tracks}) });
             true
         }
+        Key::P | Key::Semicolon if mac && m.ctrl && !m.command && !m.shift && !m.alt && app.ui.window == MainWindow::Edit => {
+            let id = if key == Key::P { "edit.move_selection_up" } else { "edit.move_selection_down" };
+            let _ = app.run(id, json!({}));
+            true
+        }
         // Extend Edit Down is Control+Shift+;, which macOS sends as Control+:.
         Key::Semicolon | Key::Colon if mac && m.ctrl && m.shift && !m.alt && !m.command => {
             let _ = app.run("edit.extend_selection_down", json!({}));
@@ -481,14 +486,8 @@ fn commands_focus(app: &mut SoundApp, key: Key, shift: bool) -> bool {
             let _ = app.run("view.zoom_preset", json!({"preset": digit(key)}));
             return true;
         }
-        Key::P => {
-            move_selection_track(app, -1);
-            return true;
-        }
-        Key::Semicolon => {
-            move_selection_track(app, 1);
-            return true;
-        }
+        Key::P => "edit.move_selection_up",
+        Key::Semicolon => "edit.move_selection_down",
         Key::L | Key::Quote => {
             tab_clip(app, key == Key::L);
             return true;
@@ -501,19 +500,6 @@ fn commands_focus(app: &mut SoundApp, key: Key, shift: bool) -> bool {
     };
     let _ = app.run(id, json!({}));
     true
-}
-
-/// Move the edit selection to the track above/below (P / ;).
-fn move_selection_track(app: &mut SoundApp, dir: i64) {
-    let s = app.engine.session();
-    let visible: Vec<u64> = s.tracks.iter().filter(|t| !t.hidden).map(|t| t.id.0).collect();
-    let Some(cur) = s.edit.selected_tracks.first().map(|t| t.0) else { return };
-    let Some(i) = visible.iter().position(|t| *t == cur) else { return };
-    let j = (i as i64 + dir).clamp(0, visible.len() as i64 - 1) as usize;
-    if let Some(t) = visible.get(j) {
-        let sel = s.edit.selection;
-        let _ = app.run("edit.select", json!({"tracks": [t], "start": sel.start, "end": sel.end, "exact": true}));
-    }
 }
 
 /// Tab to the previous/next clip boundary on the selected tracks (L / ').
