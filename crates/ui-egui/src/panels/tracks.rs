@@ -2,7 +2,124 @@ use super::{
     Align2, Color32, Rect, Sense, SoundApp, Stroke, Tokens, Ui, bold, gutter_scroll, json, panel_header, pos2, regular, rgb, vec2,
     with_pending_offset,
 };
-use soundcraft_model::{Session, Track, TrackId};
+use soundcraft_model::{Group, Session, Track, TrackId};
+use std::collections::HashSet;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum GroupFilter {
+    #[default]
+    All,
+    Edit,
+    Mix,
+}
+
+impl GroupFilter {
+    fn includes(self, group: &Group) -> bool {
+        match self {
+            Self::All => true,
+            Self::Edit => group.edit,
+            Self::Mix => group.mix,
+        }
+    }
+}
+
+fn group_filter_menu(ui: &mut Ui, header: Rect) -> GroupFilter {
+    let key = egui::Id::unique("group_list_filter");
+    let mut filter: GroupFilter = ui.ctx().data(|data| data.get_temp(key)).unwrap_or_default();
+    let options = Rect::from_center_size(pos2(header.max.x - 13.0, header.center().y), vec2(18.0, 18.0));
+    let menu = crate::widgets::icon_button(
+        &mut ui.new_child(egui::UiBuilder::new().max_rect(options)),
+        options.size(),
+        "triangle_down",
+        filter != GroupFilter::All,
+        "Filter Groups",
+    );
+    egui::Popup::menu(&menu).show(|ui| {
+        for (kind, label) in [(GroupFilter::All, "All Groups"), (GroupFilter::Edit, "Edit Groups"), (GroupFilter::Mix, "Mix Groups")] {
+            if ui.selectable_value(&mut filter, kind, crate::localization::text(label)).clicked() {
+                ui.close();
+            }
+        }
+    });
+    ui.ctx().data_mut(|data| data.insert_temp(key, filter));
+    filter
+}
+
+fn group_keyboard_button(ui: &mut Ui, header: Rect) -> egui::Response {
+    let rect = Rect::from_center_size(pos2(header.max.x - 38.0, header.center().y), vec2(24.0, 18.0));
+    let mut button = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let response = button.add_sized(rect.size(), egui::Button::new("a-z"));
+    let label = crate::localization::text("Group Keyboard Focus");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    if response.clicked() {
+        response.request_focus();
+    }
+    response.on_hover_text(label)
+}
+
+fn group_letter_press(event: &egui::Event) -> Option<char> {
+    let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = event else { return None };
+    if modifiers.alt || modifiers.ctrl || modifiers.command || modifiers.mac_cmd {
+        return None;
+    }
+    let [letter] = key.name().as_bytes() else { return None };
+    letter.is_ascii_alphabetic().then(|| char::from(letter.to_ascii_lowercase()))
+}
+
+fn handle_group_keys(app: &mut SoundApp, ctx: &egui::Context, filter: GroupFilter) {
+    if crate::framework::overlay_open(app, ctx) || ctx.text_edit_focused() {
+        return;
+    }
+    let letters =
+        ctx.input(|input| if input.pointer.any_pressed() { Vec::new() } else { input.events.iter().filter_map(group_letter_press).collect() });
+    for letter in letters {
+        let id = app.engine.session().groups.iter().find(|group| filter.includes(group) && group.letter == letter).map(|group| group.id);
+        if let Some(id) = id {
+            let _ = app.run("track.group_toggle", json!({"group": id}));
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GroupSelection {
+    None,
+    Partial,
+    MembersOnly,
+    MembersAndOthers,
+}
+
+fn group_selection(members: &[TrackId], selected: &HashSet<TrackId>) -> GroupSelection {
+    let contained = selected.iter().filter(|id| members.contains(id)).count();
+    if contained == 0 {
+        GroupSelection::None
+    } else if members.iter().any(|id| !selected.contains(id)) {
+        GroupSelection::Partial
+    } else if contained < selected.len() {
+        GroupSelection::MembersAndOthers
+    } else {
+        GroupSelection::MembersOnly
+    }
+}
+
+fn draw_group_selection(ui: &Ui, row: Rect, response: &egui::Response, state: GroupSelection) -> Rect {
+    let (label, description) = match state {
+        GroupSelection::None => (None, "No group tracks selected"),
+        GroupSelection::Partial => (Some("Partial"), "Some group tracks selected"),
+        GroupSelection::MembersOnly => (Some("All"), "Only the group tracks are selected"),
+        GroupSelection::MembersAndOthers => (Some("All + Others"), "The group tracks and other tracks are selected"),
+    };
+    let description = crate::localization::text(description);
+    ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(description));
+    let Some(label) = label else { return row };
+    response.clone().on_hover_text(description);
+    let t = Tokens::current();
+    let painter = ui.painter().with_clip_rect(row);
+    let galley = painter.layout_no_wrap(crate::localization::text(label).to_owned(), regular(10.0), t.text);
+    let left = (row.max.x - 4.0 - galley.size().x).max(row.min.x + 30.0);
+    let position = pos2(left, row.center().y - galley.size().y * 0.5);
+    painter.galley(position, galley, t.text);
+    row.with_max_x(left - 4.0)
+}
 
 fn list_depth(s: &Session, track: &Track) -> Option<usize> {
     let mut current = track.folder;
@@ -94,9 +211,25 @@ fn draw_track_row(app: &mut SoundApp, ui: &mut Ui, row: &TrackRow, order: &[Trac
     if resp.clicked() {
         crate::edit_window::click_track(app, row.id, ui.input(|i| i.modifiers), |s, track| list_depth(s, track).is_some());
     }
+    let session = app.engine.session_arc();
+    if let Some(track) = session.track(row.id).filter(|track| track.playlists.len() > 1) {
+        resp.context_menu(|ui| alternate_lane_items(app, ui, track));
+    }
     if resp.dragged() || resp.drag_stopped() {
         drag_track(app, ui, r, row.id, order, resp.drag_stopped());
     }
+}
+
+fn alternate_lane_items(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
+    ui.label(crate::localization::text("Alternate Playlist Lanes"));
+    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+        for (index, playlist) in track.playlists.iter().enumerate().filter(|(index, _)| *index != track.active_playlist) {
+            let mut shown = app.playlist_visibility.is_shown(track, index);
+            if ui.push_id(index, |ui| ui.checkbox(&mut shown, &playlist.name)).inner.changed() {
+                app.playlist_visibility.set_shown(track, index, shown);
+            }
+        }
+    });
 }
 
 /// The strip down the Tracks panel's right edge: the lists' scroll bars, and a clear line between
@@ -174,15 +307,25 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
     });
     gutter_scroll(ui, gutter, &out);
     ui.add_space(4.0);
+    let group_header = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 22.0));
     panel_header(ui, "GROUPS");
-    let groups: Vec<(u64, char, String, bool, [u8; 3])> =
-        app.engine.session().groups.iter().map(|g| (g.id.0, g.letter, g.name.clone(), g.active, g.color)).collect();
+    let filter = group_filter_menu(ui, group_header);
+    let focus_button = group_keyboard_button(ui, group_header);
+    let s = app.engine.session();
+    let selected = s.edit.selected_tracks.iter().copied().collect();
+    let groups: Vec<_> = s
+        .groups
+        .iter()
+        .filter(|group| filter.includes(group))
+        .map(|group| (group.id.0, group.letter, group.name.clone(), group.active, group.color, group_selection(&group.members, &selected)))
+        .collect();
     let groups_area = with_pending_offset(egui::ScrollArea::vertical().id_salt("groups_scroll"), ui, "groups_scroll");
     let out = groups_area.auto_shrink([false, false]).scroll_bar_visibility(hidden).show(ui, |ui| {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 17.0), Sense::hover());
         ui.painter().text(pos2(r.min.x + 30.0, r.center().y), Align2::LEFT_CENTER, crate::localization::text("<ALL>"), regular(11.5).clone(), t.text);
         let all = ui.interact(r, ui.scope_id().with("group_all"), Sense::click());
         all.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, crate::localization::text("<ALL>")));
+        let mut focused = all.has_focus();
         if all.double_clicked() {
             let _ = app.run("edit.select_all", json!({}));
         }
@@ -197,8 +340,9 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
                 ui.close();
             }
         });
-        for (id, letter, name, active, color) in groups {
+        for (id, letter, name, active, color, selection) in groups {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 17.0), Sense::click());
+            focused |= resp.has_focus();
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, active, &name));
             if active {
                 ui.painter().rect_filled(Rect::from_min_size(pos2(r.min.x + 4.0, r.min.y + 2.0), vec2(14.0, 13.0)), 1.0, rgb(color));
@@ -210,7 +354,8 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
                 bold(10.0),
                 if active { t.text_dark } else { t.text_dim },
             );
-            ui.painter().with_clip_rect(r).text(pos2(r.min.x + 30.0, r.center().y), Align2::LEFT_CENTER, &name, regular(11.5), t.text);
+            let name_area = draw_group_selection(ui, r, &resp, selection);
+            ui.painter().with_clip_rect(name_area).text(pos2(r.min.x + 30.0, r.center().y), Align2::LEFT_CENTER, &name, regular(11.5), t.text);
             if resp.clicked() {
                 let _ = app.run("track.group_toggle", json!({"group": id}));
             }
@@ -224,6 +369,10 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
                     let _ = app.run("edit.select", json!({"tracks": members, "exact": true}));
                     ui.close();
                 }
+                if ui.add_enabled(!members.is_empty(), egui::Button::new(crate::localization::text("Show Only Group Tracks"))).clicked() {
+                    let _ = app.run("track.group_show_only", json!({"group": id}));
+                    ui.close();
+                }
                 if ui.button(crate::localization::text(if active { "Disable" } else { "Enable" })).clicked() {
                     let _ = app.run("track.group_toggle", json!({"group": id}));
                     ui.close();
@@ -232,12 +381,20 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
                     let _ = app.dialogs.open_modify_group(&app.engine, soundcraft_model::GroupId(id));
                     ui.close();
                 }
+                if ui.button(crate::localization::text("Duplicate Group")).clicked() {
+                    let _ = app.run("track.group_duplicate", json!({"group": id}));
+                    ui.close();
+                }
                 if ui.button(crate::localization::text("Delete Group")).clicked() {
                     let _ = app.run("track.ungroup", json!({"group": id}));
                     ui.close();
                 }
             });
         }
+        focused
     });
     gutter_scroll(ui, gutter, &out);
+    if out.inner || focus_button.has_focus() {
+        handle_group_keys(app, ui.ctx(), filter);
+    }
 }

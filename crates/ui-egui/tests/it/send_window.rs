@@ -1,6 +1,5 @@
-//! A send's level opens its Send window, as in Pro Tools: a fader with Alt-click for 0 dB, moved to
-//! another send by clicking that send's level, closed by clicking the same one again. Creating a send
-//! opens it too.
+//! A send's level opens its own floating controls. Alt-click resets the fader to 0 dB, and
+//! clicking the same strip control again closes just that window.
 
 use egui::{Event, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
@@ -50,10 +49,10 @@ fn a_sends_level_opens_its_send_window() {
     let (mut h, vox) = harness();
     h.get_by_label("Send A level for Vox").click();
     h.run_steps(3);
-    assert_eq!(h.state().ui.send_window, Some((vox, 0)));
+    assert_eq!(h.state().ui.send_windows, [(vox, 0)]);
     assert!(h.query_by_label_contains("Vox · Send A").is_some());
 
-    let fader = h.get_by_label("Send level").rect();
+    let fader = h.get_by_label("Send A level control for Vox").rect();
     h.hover_at(fader.center());
     press(&mut h, fader.center(), true, Modifiers::ALT);
     press(&mut h, fader.center(), false, Modifiers::ALT);
@@ -72,16 +71,17 @@ fn a_sends_level_opens_its_send_window() {
 
     h.get_by_label("Send B level for Vox").click();
     h.run_steps(3);
-    assert_eq!(h.state().ui.send_window, Some((vox, 1)), "another send's level moves the window there");
+    assert_eq!(h.state().ui.send_windows, [(vox, 0), (vox, 1)]);
     assert!(h.query_by_label_contains("Vox · Send B").is_some());
     h.get_by_label("Send B level for Vox").click();
     h.run_steps(3);
-    assert_eq!(h.state().ui.send_window, None, "clicking the same send again closes it");
-    assert!(h.query_by_label_contains("Vox · Send").is_none());
+    assert_eq!(h.state().ui.send_windows, [(vox, 0)]);
+    assert!(h.query_by_label_contains("Vox · Send B").is_none());
+    assert!(h.query_by_label_contains("Vox · Send A").is_some());
 }
 
 /// Creating a send opens its Send window, so the new send's fader is on screen right away (#1269). The
-/// window moves there from the send it was showing, and undoing the new send closes it.
+/// new controls open alongside existing Send windows, and Undo closes the removed send's controls.
 #[test]
 fn a_new_send_shows_its_fader_at_once() {
     let (mut h, vox) = harness();
@@ -95,16 +95,43 @@ fn a_new_send_shows_its_fader_at_once() {
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Verb").click();
     h.run_steps(3);
     assert!(h.state().engine.session().tracks[0].mixer.sends[2].is_some(), "send C was created");
-    assert_eq!(h.state().ui.send_window, Some((vox, 2)));
+    assert_eq!(h.state().ui.send_windows, [(vox, 0), (vox, 2)]);
     assert!(h.query_by_label_contains("Vox · Send C").is_some(), "the window shows the new send");
-    assert!(h.query_by_label_contains("Vox · Send A").is_none(), "and no longer send A");
-    assert!(h.query_by_label("Send level").is_some(), "the new send's fader is on screen");
+    assert!(h.query_by_label_contains("Vox · Send A").is_some());
+    assert!(h.query_by_label("Send C level control for Vox").is_some(), "the new send's fader is on screen");
 
     h.state_mut().engine.execute("edit.undo", &json!({})).unwrap();
     h.run_steps(3);
     assert!(h.state().engine.session().tracks[0].mixer.sends[2].is_none(), "the send was undone");
-    assert_eq!(h.state().ui.send_window, None, "undoing the send closes its window");
-    assert!(h.query_by_label_contains("Vox · Send").is_none());
+    assert_eq!(h.state().ui.send_windows, [(vox, 0)], "undoing the send closes only its window");
+    assert!(h.query_by_label_contains("Vox · Send C").is_none());
+}
+
+#[test]
+fn two_send_windows_keep_fader_changes_on_their_own_slots() {
+    let (mut h, vox) = harness();
+    h.get_by_label("Send A level for Vox").click();
+    h.run_steps(3);
+    h.get_by_label("Send B level for Vox").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.send_windows, [(vox, 0), (vox, 1)]);
+    assert!(h.query_by_label("Send A level control for Vox").is_some());
+
+    let fader = h.get_by_label("Send B level control for Vox").rect().center();
+    h.hover_at(fader);
+    press(&mut h, fader, true, Modifiers::ALT);
+    press(&mut h, fader, false, Modifiers::ALT);
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(2);
+    assert_eq!(level(&h, 0), -10.0);
+    assert_eq!(level(&h, 1), 0.0);
+    assert_eq!(h.state().ui.send_windows, [(vox, 0), (vox, 1)]);
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.send_windows, [(vox, 0)]);
+    assert!(h.query_by_label("Send A level control for Vox").is_some());
+    assert!(h.query_by_label("Send B level control for Vox").is_none());
 }
 
 /// Escape first closes a send menu or cancels level typing, then a further Escape closes the send window.
@@ -121,27 +148,27 @@ fn escape_closes_the_send_window_after_menus_and_typing() {
         h.event(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
     }
     h.run_steps(3);
-    // The window's own PRE toggle is a button labelled "Pre-fader"; the menu's is a checkbox.
+    // The menu has a Pre-fader checkbox.
     assert!(h.query_by_role_and_label(egui::accesskit::Role::CheckBox, "Pre-fader").is_some(), "the send's options menu is open");
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert!(h.query_by_role_and_label(egui::accesskit::Role::CheckBox, "Pre-fader").is_none());
-    assert_eq!(h.state().ui.send_window, Some((vox, 0)), "that Escape only closed the menu");
+    assert_eq!(h.state().ui.send_windows, [(vox, 0)], "that Escape only closed the menu");
 
     // So does typing a level in the window.
-    let fader = h.get_by_label("Send level").rect();
+    let fader = h.get_by_label("Send A level control for Vox").rect();
     let field = egui::pos2(fader.center().x, fader.max.y + 10.0);
     h.hover_at(field);
     press(&mut h, field, true, Modifiers::NONE);
     press(&mut h, field, false, Modifiers::NONE);
     h.run_steps(3);
-    assert!(h.state().ui.send_window.is_some());
+    assert_eq!(h.state().ui.send_windows, [(vox, 0)]);
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
-    assert_eq!(h.state().ui.send_window, Some((vox, 0)), "that Escape only cancelled the typing");
+    assert_eq!(h.state().ui.send_windows, [(vox, 0)], "that Escape only cancelled the typing");
 
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
-    assert_eq!(h.state().ui.send_window, None);
+    assert!(h.state().ui.send_windows.is_empty());
     assert_eq!(level(&h, 0), -10.0);
 }

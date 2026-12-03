@@ -1,6 +1,8 @@
 use super::audio::{age_meters, feed_meter};
 use super::plugins::failed_plugin_status;
 use super::{Gesture, MainWindow, MeterDisplay, Range, Samples, SoundApp, TrackId, TransportRequest, json};
+use soundcraft_engine::io::{RecordingFallback, TakePlanError};
+use std::path::{Path, PathBuf};
 
 const AUTOMATION_PASS: &str = "automation_pass";
 
@@ -131,7 +133,18 @@ impl SoundApp {
         self.edit_layout.follow_hold = false;
     }
 
-    fn start_recording(&mut self) {
+    pub(crate) fn retry_recording_allocation(&mut self, document: u64, tracks: &[TrackId], directory: &Path) -> bool {
+        if self.doc_epoch != document || self.engine.transport.recording {
+            self.ui.status = crate::localization::text("Start a new recording to recover its allocation.").into();
+            return true;
+        }
+        self.start_recording(Some(RecordingFallback { tracks, directory }))
+    }
+
+    fn start_recording(&mut self, fallback: Option<RecordingFallback<'_>>) -> bool {
+        if fallback.is_none() && matches!(self.dialogs.open, Some(crate::dialogs::Dialog::RecoverRecording(_))) {
+            return false;
+        }
         let armed = self.engine.session().tracks.iter().any(|t| t.mixer.record_arm);
         if !armed {
             let why = if self.engine.session().tracks.is_empty() {
@@ -141,7 +154,7 @@ impl SoundApp {
             };
             self.ui.status = why.into();
             self.record_hint = Some((self.last_frame.unwrap_or_default(), why));
-            return;
+            return false;
         }
         // A pass records audio, MIDI or both: it needs one of them ready. The audio input is
         // only opened for audio tracks. An inactive track keeps its record button but takes no
@@ -154,7 +167,7 @@ impl SoundApp {
                 "Cannot record: the audio engine has not finished the previous record pass yet (is the audio device running?)",
             )
             .into();
-            return;
+            return false;
         }
         if audio_tracks {
             self.ensure_input();
@@ -162,11 +175,16 @@ impl SoundApp {
         let takes = if audio_tracks {
             // An audio track is record-enabled: its audio has to be recordable. A pass that would
             // quietly record only the MIDI tracks is refused, with the reason.
-            match self.arm_recorder() {
+            match self.arm_recorder(fallback) {
                 Ok(takes) => takes,
+                Err(TakePlanError::Unavailable(failures)) => {
+                    let directory = self.suggest_recording_fallback();
+                    self.dialogs.open_recording_recovery(self.doc_epoch, failures, directory);
+                    return false;
+                }
                 Err(err) => {
                     self.ui.status = crate::localized_format!("Cannot record: {err}", err = err);
-                    return;
+                    return false;
                 }
             }
         } else if midi_ready {
@@ -175,8 +193,13 @@ impl SoundApp {
         } else {
             self.ui.status =
                 crate::localization::text("Cannot record: no MIDI input device is connected (Setup > Playback Engine lists them)").into();
-            return;
+            return false;
         };
+        self.begin_recording(takes);
+        true
+    }
+
+    fn begin_recording(&mut self, takes: Vec<soundcraft_engine::io::Take>) {
         self.lost_shown = 0;
         self.begin_midi_take();
         if let Some(p) = &self.player {
@@ -228,7 +251,8 @@ impl SoundApp {
 
     /// Arm the input for the record-enabled tracks; a session never saved records into its
     /// autosave folder. Returns the takes it records.
-    fn arm_recorder(&mut self) -> Result<Vec<soundcraft_engine::io::Take>, String> {
+    fn arm_recorder(&mut self, fallback: Option<RecordingFallback<'_>>) -> Result<Vec<soundcraft_engine::io::Take>, TakePlanError> {
+        let error = soundcraft_engine::EngineError::Io;
         let name = soundcraft_engine::io::sanitize_name(&self.engine.session().name);
         // Without a settings folder the takes go under the temporary folder, in a folder of this
         // run's own that nobody else could have made first.
@@ -236,24 +260,20 @@ impl SoundApp {
             Some(d) => d.join(name),
             // A saved session records beside its file: `plan_takes` never uses this folder.
             None if self.engine.path.is_some() => std::path::PathBuf::new(),
-            None => self.fallback_take_dir()?,
+            None => self.fallback_take_dir().map_err(error)?,
         };
-        let Some(r) = &mut self.recorder else { return Err(crate::localization::text("no audio input device").into()) };
-        let plan = soundcraft_engine::io::plan_takes(&self.engine, &unsaved_dir, r.channels).map_err(|error| error.to_string())?;
+        let Some(r) = &mut self.recorder else { return Err(error(crate::localization::text("no audio input device").into()).into()) };
+        let plan = soundcraft_engine::io::plan_takes_with_fallback(&self.engine, &unsaved_dir, r.channels, fallback)?;
         let split_mono = soundcraft_model::recording::split_mono(self.engine.session());
-        if plan.is_empty() {
-            return Err(crate::localization::text("no audio track is record-enabled").into());
+        if plan.takes.is_empty() {
+            return Err(error(crate::localization::text("no audio track is record-enabled").into()).into());
         }
         // The takes are unsaved work: on Unix the folder they go into is owner-only, like the
         // autosaves, before the recorder makes anything in it (other systems get the folder's
         // inherited access: no ACLs are set, so the temporary folder's own per-user access applies).
-        if self.engine.path.is_none() {
-            let private_folder = unsaved_dir.join("Audio Files");
-            if plan.iter().any(|(_, _, path)| path.parent() == Some(private_folder.as_path())) {
-                soundcraft_engine::autosave::create_folder(&private_folder).map_err(|e| format!("{}: {e}", private_folder.display()))?;
-            }
-        }
+        plan.prepare_default_folder(self.engine.path.is_none())?;
         let takes = plan
+            .takes
             .iter()
             .map(|(track, inputs, path)| soundcraft_engine::io::Take {
                 track: *track,
@@ -267,8 +287,21 @@ impl SoundApp {
             samples: soundcraft_engine::io::take_file_samples(r.sample_rate, self.engine.session().sample_rate.hz()),
             part: soundcraft_engine::io::take_part,
         };
-        r.arm_with_layout(plan, files, split_mono)?;
+        r.arm_in_existing_folders(plan.takes, files, split_mono).map_err(error)?;
         Ok(takes)
+    }
+
+    fn suggest_recording_fallback(&mut self) -> Option<PathBuf> {
+        if let Some(document) = self.engine.path.as_deref() {
+            let parent = Path::new(document).parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            for folder in [parent.join("Audio Files"), parent.to_path_buf()] {
+                if let Ok(folder) = soundcraft_engine::io::existing_recording_folder(&folder) {
+                    return Some(folder);
+                }
+            }
+        }
+        let folder = self.fallback_take_dir().ok()?;
+        soundcraft_engine::io::existing_recording_folder(&folder).ok()
     }
 
     /// The folder for the takes of a session never saved when there is no autosave folder, made on
@@ -587,7 +620,11 @@ impl SoundApp {
         let (kind, value) = match *param {
             AutoParam::Volume if tr.mixer.automation_mode == M::Latch => (W::Volume, tr.mixer.volume_db),
             AutoParam::SendLevel(slot) | AutoParam::SendPan(slot) => {
-                let send = tr.mixer.sends.get(usize::from(slot))?.as_ref()?;
+                let slot = usize::from(slot);
+                if session.edit.flag(&soundcraft_model::inactive_send_flag(track, slot)) {
+                    return None;
+                }
+                let send = tr.mixer.sends.get(slot)?.as_ref()?;
                 let Route::Bus(bus) = send.target else { return None };
                 let format = session.bus(bus)?.format;
                 if matches!(param, AutoParam::SendPan(_)) {
@@ -904,6 +941,8 @@ impl SoundApp {
                 self.touch_volume = Some(crate::TouchVolume { track: *track, previous, last_at: pos });
             }
         }
+        let edit = &self.engine.session().edit;
+        self.touched_sends.retain(|&(track, slot)| !edit.flag(&soundcraft_model::inactive_send_flag(track, slot)));
         let send_writes: Vec<(TrackId, M, usize, f32)> = self
             .engine
             .session()
@@ -915,6 +954,9 @@ impl SoundApp {
                 t.mixer.sends.iter().enumerate().filter_map(move |(slot, s)| s.as_ref().map(|s| (t.id, m, slot, s.level_db)))
             })
             .filter(|&(t, m, slot, _)| {
+                if edit.flag(&soundcraft_model::inactive_send_flag(t, slot)) {
+                    return false;
+                }
                 let touched_now = dragging && send_fader == Some((t, slot));
                 match m {
                     M::Write => playing || self.wrote_tracks.contains(&t),
@@ -927,10 +969,7 @@ impl SoundApp {
                 }
             })
             .collect();
-        let points = writes
-            .iter()
-            .map(|&(t, mode, v)| (t, "volume".to_string(), v, if volume_uses_touch(mode) { touch_from } else { volume_from }))
-            .chain(send_writes.iter().map(|&(t, _, slot, v)| (t, format!("send_{}_level", (b'a' + slot as u8) as char), v, send_from)));
+        let points = writes.iter().map(|&(t, mode, v)| (t, "volume".to_string(), v, if volume_uses_touch(mode) { touch_from } else { volume_from }));
         for &(t, mode, _) in &writes {
             self.touched.insert(t);
             if playing && mode == M::Write {
@@ -947,6 +986,14 @@ impl SoundApp {
         self.send_write_at = (playing && !send_writes.is_empty()).then_some(pos);
         for (t, param, v, from) in points {
             self.write_automation_point(t, param, pos, from, v);
+        }
+        for &(track, _, slot, value) in &send_writes {
+            let param = format!("send_{}_level", (b'a' + slot as u8) as char);
+            // A different send may have kept writing across this send's inactive interval.
+            let from = send_from.filter(|at| {
+                self.written_automation.get(&(track.0, param.clone())).and_then(|spans| spans.last()).is_some_and(|span| span.end == *at)
+            });
+            self.write_automation_point(track, param, pos, from, value);
         }
         if send_pan_armed {
             self.write_send_pan_automation(pos, playing);
@@ -1155,6 +1202,7 @@ impl SoundApp {
             _ => None,
         };
         let s = self.engine.session();
+        self.touched_send_pans.retain(|&(track, slot), _| !s.edit.flag(&soundcraft_model::inactive_send_flag(track, slot)));
         let mut writes = Vec::new();
         for track in s.tracks.iter().filter(|track| !track.inactive && track.channels() == 1) {
             let mode = track.mixer.automation_mode;
@@ -1163,6 +1211,9 @@ impl SoundApp {
             }
             for (slot, send) in track.mixer.sends.iter().enumerate() {
                 let Some(send) = send else { continue };
+                if s.edit.flag(&soundcraft_model::inactive_send_flag(track.id, slot)) {
+                    continue;
+                }
                 let Route::Bus(bus) = send.target else { continue };
                 if !s.bus(bus).is_some_and(|bus| send_pan_width_compatible(track, bus.format)) {
                     continue;
@@ -1376,7 +1427,7 @@ impl SoundApp {
                             self.stop_play();
                         }
                     } else {
-                        self.start_recording();
+                        self.start_recording(None);
                     }
                 }
                 TransportRequest::Locate(at) => {

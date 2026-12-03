@@ -4,9 +4,10 @@ use super::{
     tracks_param, tracks_required,
 };
 
+use crate::io::BounceFoldDown;
 use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_model::{Session, TrackId, TrackKind};
+use soundcraft_model::{BusId, Session, SourceId, TrackId, TrackKind};
 use soundcraft_time::SampleRate;
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -26,6 +27,34 @@ pub fn specs() -> Vec<CommandSpec> {
             let count = crate::io::export_missing_plugins(e.session(), path)?;
             Ok(json!({"path": path, "missing_plugins": count}))
         }),
+        cmd!(
+            "file.relink_audio_identity",
+            "Relink Audio by Identity…",
+            [],
+            None,
+            "{dir, source?: ID of one selected audio source} — searches one folder for the exact saved audio identity",
+            always,
+            |e, p| {
+                let id = "file.relink_audio_identity";
+                let folder = str_param(p, "dir").filter(|path| !path.trim().is_empty()).ok_or_else(|| bad(id, "choose a media folder"))?;
+                let source = relink_source(e, p, id)?;
+                crate::io::relink_audio_identity(e, source, std::path::Path::new(folder))
+            }
+        ),
+        cmd!(
+            "file.substitute_missing_audio",
+            "Substitute Missing Audio…",
+            [],
+            None,
+            "{path, source?: ID of one selected offline audio source} — explicitly relinks to a compatible PCM file",
+            always,
+            |e, p| {
+                let id = "file.substitute_missing_audio";
+                let file = str_param(p, "path").filter(|path| !path.trim().is_empty()).ok_or_else(|| bad(id, "choose a substitute audio file"))?;
+                let source = relink_source(e, p, id)?;
+                crate::io::substitute_missing_audio(e, source, std::path::Path::new(file))
+            }
+        ),
         cmd!(noundo "session.close", "Close Session", ["File"], Some("Cmd+Shift+W"), "{}", always, |e, _| { e.replace_session(Session::default()); e.path = None; Ok(json!({})) }),
         cmd!(noundo "session.save", "Save Session", ["File"], Some("Cmd+S"), "{path?, replace?: false}", always, |e, p| {
             let path = str_param(p, "path").map(str::to_string).or_else(|| e.path.clone()).ok_or_else(|| bad("session.save", "no path yet: pass `path` (Save As)"))?;
@@ -103,7 +132,16 @@ pub fn specs() -> Vec<CommandSpec> {
                 crate::io::import_video_bytes(e, &path, bytes, at)
             }
         ),
-        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, source?: main|bus name, normalize?: false, dither?: true, fold_down?: stereo}", always, bounce),
+        cmd!(
+            "session.bounce_folder",
+            "Default Project Bounce Folder",
+            [],
+            None,
+            "{folder?: relative path (empty clears)} — edits the current session's default bounce folder",
+            always,
+            super::bounce_destination::configure
+        ),
+        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, source?: main|bus name|bus ID, normalize?: false, dither?: true, fold_down?: stereo|mono}", always, bounce),
         cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
             let dir = str_param(p, "dir").ok_or_else(|| bad("file.bounce_stems", "`dir` required"))?.to_string();
             let r = range_param(e, "file.bounce_stems", p)?;
@@ -121,7 +159,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 Some("32") | Some("32f") => craft_audio::BitDepth::Float32,
                 _ => craft_audio::BitDepth::Int24,
             };
-            let fold = fold_down_param(p, "file.bounce_stems")?;
+            let fold = fold_down_param(p, "file.bounce_stems")? == BounceFoldDown::Stereo;
             let files = crate::io::bounce_stems_with(e, &dir, r, &craft_audio::EncodeOptions::new(format).with_bit_depth(bit_depth).with_dither(bool_or(p, "dither", true)), fold)?;
             Ok(json!({"files": files}))
         }),
@@ -132,14 +170,15 @@ pub fn specs() -> Vec<CommandSpec> {
             crate::io::write_file(&path, &bytes)?;
             Ok(json!({"path": path, "bytes": bytes.len()}))
         }),
-        cmd!(noundo "file.export_session_text", "Session Info as Text...", ["File", "Export"], None, "{path?, replace?: false}", always, |e, p| {
-            let text = crate::inspect::session_text(e);
-            if let Some(path) = str_param(p, "path") {
-                refuse_replacing(e, "file.export_session_text", std::path::Path::new(path), p)?;
-                crate::io::write_file(path, text.as_bytes())?;
-            }
-            Ok(json!({"text": text}))
-        }),
+        cmd!(
+            noundo "file.export_session_text",
+            "Session Info as Text...",
+            ["File", "Export"],
+            None,
+            "{path?, replace?: false, tracks?: [id|name, ...], track?: id|name, include_files?: true, include_edits?: true, include_markers?: true, include_plugins?: false}",
+            always,
+            export_session_text
+        ),
         cmd!(noundo "file.export_clips", "Export Clips as Files...", [], Some("Cmd+Shift+K"), "{dir, clips?, format?: wav}", always, |e, p| {
             let dir = str_param(p, "dir").ok_or_else(|| bad("file.export_clips", "`dir` required"))?.to_string();
             let ids = clip_ids_param(e, p);
@@ -213,6 +252,15 @@ pub fn specs() -> Vec<CommandSpec> {
                 }))
             }
         ),
+        cmd!(
+            "file.score_final_bar",
+            "Show Final Double Bar",
+            [],
+            None,
+            "{show?: bool} — end the Score Editor at the last occupied measure",
+            always,
+            score_final_bar
+        ),
         cmd!("file.score_overlap", "Engrave Note Overlaps", [], None, "{track, mode?: tie|truncate}", always, |e, p| {
             let id = "file.score_overlap";
             let track = track_param(e, id, p, "track")?
@@ -266,6 +314,43 @@ fn refuse_replacing(e: &Engine, id: &str, file: &std::path::Path, p: &Value) -> 
         return Err(bad(id, format!("{} already exists: pass `replace: true` to replace it", file.display())));
     }
     Ok(())
+}
+
+fn export_session_text(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "file.export_session_text";
+    if p.get("tracks").is_some_and(|tracks| !tracks.is_array()) {
+        return Err(bad(id, "`tracks` must be a list of track IDs or names"));
+    }
+    let tracks = (p.get("tracks").is_some() || p.get("track").is_some()).then(|| tracks_param(e, id, p)).transpose()?;
+    let include = |key, default| -> Result<bool> {
+        p.get(key).map_or(Ok(default), |value| value.as_bool().ok_or_else(|| bad(id, format!("`{key}` must be a boolean"))))
+    };
+    let options = crate::inspect::SessionTextOptions {
+        tracks: tracks.as_deref(),
+        files: include("include_files", true)?,
+        edits: include("include_edits", true)?,
+        markers: include("include_markers", true)?,
+        plugins: include("include_plugins", false)?,
+    };
+    let path = str_param(p, "path");
+    if let Some(path) = path {
+        refuse_replacing(e, id, std::path::Path::new(path), p)?;
+    }
+    let text = crate::inspect::session_text_with(e, &options);
+    if let Some(path) = path {
+        crate::io::write_file(path, text.as_bytes())?;
+    }
+    Ok(json!({"text": text}))
+}
+
+fn relink_source(engine: &Engine, params: &Value, command: &str) -> Result<SourceId> {
+    match params.get("source") {
+        Some(value) => value.as_u64().map(SourceId).ok_or_else(|| bad(command, "`source` must be an audio source ID")),
+        None => match engine.session().edit.selected_sources.as_slice() {
+            [source] => Ok(*source),
+            _ => Err(bad(command, "select one audio source in the Clip List")),
+        },
+    }
 }
 
 fn save_session_copy(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -447,23 +532,32 @@ fn import_audio_target(e: &Engine, p: &Value) -> Result<Option<TrackId>> {
     selected.map(Some).ok_or_else(|| bad("file.import_audio", "`new_tracks: false` needs `track` or a selected audio track"))
 }
 
-/// `source` omitted or `main` is the main mix. Any other name is a bus, and an unknown bus is an error.
-fn bounce_bus(e: &Engine, p: &Value) -> Result<Option<soundcraft_model::BusId>> {
-    let Some(name) = str_param(p, "source").map(str::trim).filter(|s| !s.is_empty()) else {
+/// An absent source is the main mix. Bus IDs disambiguate a bus named "Main" and survive renames.
+fn bounce_bus(e: &Engine, p: &Value) -> Result<Option<BusId>> {
+    let Some(source) = p.get("source").filter(|value| !value.is_null()) else {
         return Ok(None);
     };
-    if name.eq_ignore_ascii_case("main") {
+    if let Some(id) = source.as_u64() {
+        return e.session().bus(BusId(id)).map(|bus| Some(bus.id)).ok_or_else(|| bad("file.bounce_mix", format!("unknown bus ID {id}")));
+    }
+    let name = source.as_str().ok_or_else(|| bad("file.bounce_mix", "`source` must be main, a bus name or a bus ID"))?.trim();
+    if name.is_empty() || name.eq_ignore_ascii_case("main") {
         return Ok(None);
     }
     e.session().bus_by_name(name).map(|b| Some(b.id)).ok_or_else(|| bad("file.bounce_mix", format!("unknown bus `{name}`")))
 }
 
-/// `fold_down: "stereo"` bounces an ITU stereo fold-down of a surround mix.
-fn fold_down_param(p: &Value, id: &str) -> Result<bool> {
+/// Stereo folds a wider source to ITU stereo. Mono averages L/R after that fold when needed.
+fn fold_down_param(p: &Value, id: &str) -> Result<BounceFoldDown> {
+    let allow_mono = id == "file.bounce_mix";
     match str_param(p, "fold_down").map(str::trim) {
-        None | Some("") | Some("none") => Ok(false),
-        Some(f) if f.eq_ignore_ascii_case("stereo") => Ok(true),
-        Some(f) => Err(bad(id, format!("unknown fold_down `{f}` (use \"stereo\")"))),
+        None | Some("") | Some("none") => Ok(BounceFoldDown::None),
+        Some(f) if f.eq_ignore_ascii_case("stereo") => Ok(BounceFoldDown::Stereo),
+        Some(f) if allow_mono && f.eq_ignore_ascii_case("mono") => Ok(BounceFoldDown::Mono),
+        Some(f) => {
+            let choices = if allow_mono { "\"stereo\" or \"mono\"" } else { "\"stereo\"" };
+            Err(bad(id, format!("unknown fold_down `{f}` (use {choices})")))
+        }
     }
 }
 
@@ -483,10 +577,14 @@ fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
 
 /// The bounce `file.bounce_mix` runs for `p`, not rendered yet.
 pub fn bounce_job(e: &Engine, p: &Value) -> Result<crate::io::Bounce> {
-    let path = str_param(p, "path").ok_or_else(|| bad("file.bounce_mix", "`path` required"))?.to_string();
+    let path = if let Some(value) = p.get("path") {
+        Some(value.as_str().ok_or_else(|| bad("file.bounce_mix", "`path` must be a file path"))?)
+    } else {
+        None
+    };
     let r = range_param(e, "file.bounce_mix", p)?;
     let r = if r.is_empty() { soundcraft_time::Range::new(0, e.session().content_end().max(1)) } else { r };
-    let ext = std::path::Path::new(&path).extension().and_then(std::ffi::OsStr::to_str).unwrap_or("wav").to_ascii_lowercase();
+    let ext = path.and_then(|path| std::path::Path::new(path).extension()).and_then(std::ffi::OsStr::to_str).unwrap_or("wav").to_ascii_lowercase();
     let format_name = str_param(p, "format").unwrap_or(ext.as_str());
     let format = craft_audio::encode_format_for(format_name).ok_or_else(|| {
         let supported = craft_audio::ENCODE_EXTENSIONS.join(", ");
@@ -501,10 +599,23 @@ pub fn bounce_job(e: &Engine, p: &Value) -> Result<crate::io::Bounce> {
     let normalize = bool_or(p, "normalize", false);
     let fold = fold_down_param(p, "file.bounce_mix")?;
     let bus = bounce_bus(e, p)?;
-    crate::io::Bounce::new(e.session_arc(), std::path::Path::new(&path), r, &opts, bus, normalize, fold)
+    let destination = super::bounce_destination::destination(e, path, format.extension())?;
+    let start = || crate::io::Bounce::new_with_fold(e.session_arc(), &destination.path, r, &opts, bus, normalize, fold);
+    match destination.project.as_ref() {
+        Some((root, folder)) => crate::io::with_project_bounce_folder(root, std::path::Path::new(folder), start),
+        None => start(),
+    }
 }
 
 /// Write the score of the chosen MIDI tracks as MusicXML (or SVG when `svg`).
+fn score_final_bar(e: &mut crate::Engine, p: &Value) -> Result<Value> {
+    let flag = crate::score::EDITOR_FINAL_BAR;
+    if let Some(show) = p.get("show").and_then(Value::as_bool) {
+        e.session_mut().edit.set_flag(flag, show);
+    }
+    Ok(json!({"show": e.session().edit.flag(flag)}))
+}
+
 fn write_score(e: &mut Engine, p: &Value, id: &str, svg: bool) -> Result<Value> {
     let tracks = if p.get("tracks").is_some() || p.get("track").is_some() { tracks_param(e, id, p)? } else { Vec::new() };
     let parts = crate::score::layout(e.session(), &tracks);

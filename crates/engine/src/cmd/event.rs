@@ -6,9 +6,9 @@ use super::{
 
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_midi::ops::{DEFAULT_SEED, DurationCurve, DurationOp, QuantizeOptions, VelocityOp, VelocityTransform};
+use soundcraft_midi::ops::{DEFAULT_SEED, DiatonicKey, DurationCurve, DurationOp, QuantizeOptions, VelocityOp, VelocityTransform};
 use soundcraft_model::{
-    BeatUnit, ClipContent, MarkerId, MarkerKind, MeterClick, Session, SessionPosition, TempoNotation, TrackId, TrackPitch, ZoomToggle,
+    BeatUnit, ClipContent, ClipId, MarkerId, MarkerKind, MeterClick, Session, SessionPosition, TempoNotation, TrackId, TrackPitch, ZoomToggle,
 };
 use soundcraft_time::{GridValue, MeterEvent, NoteValue, TICKS_PER_QUARTER, TempoEvent, TempoMap};
 use std::collections::{BTreeMap, BTreeSet};
@@ -164,7 +164,6 @@ pub(crate) fn project_musical_markers(e: &mut Engine) {
         s.markers.sort_by_key(|m| m.start);
     }
 }
-
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -242,20 +241,25 @@ pub fn specs() -> Vec<CommandSpec> {
             "Quantize...",
             ["Event", "MIDI Operations"],
             Some("Alt+0"),
-            "{grid?: 1/16 | ticks, strength?: 100, swing?: 0, origin_ticks?: signed offset, include_within?: percent of half grid (default 100), exclude_within?: percent of half grid (default 0), clips?}",
+            "{grid?: 1/16 | ticks, strength?: 100, swing?: 0, target?: starts|releases, origin_ticks?: signed offset, include_within?: percent of half grid (default 100), exclude_within?: percent of half grid (default 0), random?: percent of half grid (default 0), seed?: u64, include_audio?: bool (session grid, attacks only), clips?, parts?}",
             has_selection,
             quantize
         ),
-        cmd!("event.transpose", "Transpose...", ["Event", "MIDI Operations"], Some("Alt+T"), "{semitones, clips?}", has_selection, |e, p| {
-            let st = i64_or(p, "semitones", 0).clamp(-127, 127) as i32;
-            midi_op(e, p, move |n| soundcraft_midi::ops::transpose(n, st))
-        }),
+        cmd!(
+            "event.transpose",
+            "Transpose...",
+            ["Event", "MIDI Operations"],
+            Some("Alt+T"),
+            "{semitones, clips?} | {degrees, clips? | parts?} (uses the session key at each attack)",
+            has_selection,
+            transpose
+        ),
         cmd!(
             "event.change_velocity",
             "Change Velocity...",
             ["Event", "MIDI Operations"],
             None,
-            "{set?|add?|scale?|min?,max?|release_add?: signed note-off offset, clips?} | {scale?, add?, humanize: 0..127, min?, max?, seed?, clips? | parts?}",
+            "{set?|add?|scale?|min?,max?|release_add?: signed note-off offset, clips?} | {scale?, add?, humanize: 0..127, min?, max?, seed?, clips? | parts?} | {ramp: {from, to}, clips? | parts?}",
             has_selection,
             velocity
         ),
@@ -1030,19 +1034,192 @@ fn grid_ticks(p: &Value) -> i64 {
 }
 
 fn quantize(e: &mut Engine, p: &Value) -> Result<Value> {
+    let releases = match p.get("target") {
+        None => false,
+        Some(value) if value.as_str() == Some("starts") => false,
+        Some(value) if value.as_str() == Some("releases") => true,
+        Some(_) => return Err(bad("event.quantize", "`target` must be starts or releases")),
+    };
     let opts = QuantizeOptions {
         grid_ticks: grid_ticks(p),
         origin_ticks: i64_or(p, "origin_ticks", 0),
+        quantize_starts: !releases,
+        quantize_ends: releases,
         strength: (f32_or(p, "strength", 100.0) / 100.0).clamp(0.0, 1.0),
         swing: (f32_or(p, "swing", 0.0) / 100.0).clamp(0.0, 1.0),
         include_within: (f32_or(p, "include_within", 100.0) / 100.0).clamp(0.0, 1.0),
         exclude_within: (f32_or(p, "exclude_within", 0.0) / 100.0).clamp(0.0, 1.0),
+        random: (f32_or(p, "random", 0.0) / 100.0).clamp(0.0, 1.0),
         ..QuantizeOptions::default()
     };
-    midi_op(e, p, move |n| soundcraft_midi::ops::quantize(n, &opts))
+    let seed = match p.get("seed") {
+        None => DEFAULT_SEED,
+        Some(value) => value.as_u64().ok_or_else(|| bad("event.quantize", "`seed` must be an unsigned integer"))?,
+    };
+    if bool_or(p, "include_audio", false) {
+        if releases {
+            return Err(bad("event.quantize", "mixed quantization moves note attacks and audio clip starts"));
+        }
+        return quantize_mixed(e, p, opts, seed);
+    }
+    midi_op(e, p, move |n| soundcraft_midi::ops::quantize_with_seed(n, &opts, seed))
+}
+
+fn mixed_audio_starts(session: &Session, ids: &[ClipId], options: &QuantizeOptions, seed: u64) -> Vec<(TrackId, ClipId, i64)> {
+    let clips: Vec<_> =
+        ids.iter().filter_map(|id| session.find_clip(*id)).filter(|(_, clip)| clip.is_audio() && !crate::edit::locked(clip)).collect();
+    // Feed clip starts through the same strength, phase, swing, and timing windows as notes.
+    let mut starts: Vec<_> = clips
+        .iter()
+        .map(|(_, clip)| soundcraft_midi::Note {
+            start: session.tempo.samples_to_ticks(clip.start, session.sample_rate),
+            length: 1,
+            pitch: 0,
+            velocity: 1,
+            release_velocity: 0,
+            channel: 0,
+        })
+        .collect();
+    soundcraft_midi::ops::quantize_with_seed(&mut starts, options, seed);
+    clips
+        .into_iter()
+        .zip(starts)
+        .filter_map(|((track, clip), start)| {
+            let original_tick = session.tempo.samples_to_ticks(clip.start, session.sample_rate);
+            let grid_sample = session.tempo.tick_to_samples(start.start, session.sample_rate);
+            let at = if start.start != original_tick {
+                grid_sample
+            } else if options.exclude_within == 0.0 && options.is_grid_line(original_tick) {
+                // Audio can lie between MIDI ticks even when its rounded tick is on the grid.
+                let delta = grid_sample.saturating_sub(clip.start);
+                clip.start.saturating_add((delta as f64 * f64::from(options.strength)).round() as i64)
+            } else {
+                return None;
+            };
+            (at != clip.start && (0..=soundcraft_time::MAX_POSITION.saturating_sub(clip.length)).contains(&at)).then_some((track, clip.id, at))
+        })
+        .collect()
+}
+
+fn quantize_mixed(e: &mut Engine, p: &Value, options: QuantizeOptions, seed: u64) -> Result<Value> {
+    use super::midi::{NotePart, note_parts, sort_and_follow_notes};
+    use std::collections::HashSet;
+
+    let command = "event.quantize";
+    let ids = clip_ids_param(e, p);
+    let audio = mixed_audio_starts(e.session(), &ids, &options, seed);
+    let mut parts = note_parts(p, command)?.unwrap_or_else(|| {
+        ids.iter()
+            .filter_map(|id| {
+                let (_, clip) = e.session().find_clip(*id)?;
+                let ClipContent::Midi { sequence } = &clip.content else { return None };
+                Some(NotePart { clip: *id, indices: (0..sequence.notes.len()).collect() })
+            })
+            .collect()
+    });
+    let mut changed = 0;
+    let mut outside = 0;
+    let mut followed = Vec::with_capacity(parts.len());
+    for part in &mut parts {
+        part.indices.sort_unstable();
+        part.indices.dedup();
+        let session = e.session();
+        let (_, clip) = session.find_clip(part.clip).ok_or_else(|| bad(command, "no such MIDI clip"))?;
+        let ClipContent::Midi { sequence } = &clip.content else { return Err(bad(command, "not a MIDI clip")) };
+        let mut notes = part
+            .indices
+            .iter()
+            .map(|&index| sequence.notes.get(index).copied().ok_or_else(|| bad(command, "note index out of range")))
+            .collect::<Result<Vec<_>>>()?;
+        let mut indices = part.indices.clone();
+        if !crate::edit::locked(clip) && !notes.is_empty() {
+            let base = session.tempo.samples_to_ticks(clip.start, session.sample_rate);
+            let end = session.tempo.samples_to_ticks(clip.end(), session.sample_rate).saturating_sub(base);
+            let local_grid = QuantizeOptions { origin_ticks: options.origin_ticks.saturating_sub(base), ..options };
+            soundcraft_midi::ops::quantize_with_seed(&mut notes, &local_grid, seed);
+            let mut moves = Vec::new();
+            for (&index, target) in part.indices.iter().zip(notes) {
+                let original = sequence.notes[index].start;
+                if original != target.start && (0..end).contains(&original) {
+                    if (0..end).contains(&target.start) {
+                        moves.push((index, target.start));
+                    } else {
+                        outside += 1;
+                    }
+                }
+            }
+            if !moves.is_empty()
+                && let Some(clip) = e.session_mut().find_clip_mut(part.clip)
+                && let ClipContent::Midi { sequence } = &mut clip.content
+            {
+                changed += moves.len();
+                for (index, start) in moves {
+                    sequence.notes[index].start = start;
+                }
+                indices = sort_and_follow_notes(sequence, &indices.into_iter().collect());
+            }
+        }
+        followed.push(json!({"clip": part.clip.0, "indices": indices}));
+    }
+
+    let audio_count = audio.len();
+    if !audio.is_empty() {
+        let session = e.session_mut();
+        let mut tracks = HashSet::new();
+        for (track, id, at) in audio {
+            if let Some(clip) = session.find_clip_mut(id) {
+                clip.start = at;
+                tracks.insert(track);
+            }
+        }
+        for track in tracks {
+            if let Some(playlist) = session.track_mut(track).and_then(|track| track.playlist_mut()) {
+                playlist.sort();
+            }
+        }
+    }
+    Ok(json!({"notes": changed, "audio_clips": audio_count, "notes_outside_clip": outside, "parts": followed}))
+}
+
+fn transpose(e: &mut Engine, p: &Value) -> Result<Value> {
+    let command = "event.transpose";
+    let Some(value) = p.get("degrees") else {
+        let semitones = i64_or(p, "semitones", 0).clamp(-127, 127) as i32;
+        return midi_op(e, p, move |notes| soundcraft_midi::ops::transpose(notes, semitones));
+    };
+    let degrees = value.as_i64().ok_or_else(|| bad(command, "`degrees` must be a signed integer"))?.clamp(-127, 127) as i32;
+    let s = e.session();
+    let mut keys: Vec<_> = s
+        .key_signatures
+        .iter()
+        .filter_map(|(at, name)| {
+            let key = DiatonicKey::parse(name)?;
+            Some((s.tempo.samples_to_ticks(*at, s.sample_rate), key))
+        })
+        .collect();
+    keys.sort_by_key(|&(tick, _)| tick);
+    super::midi::apply_to_selected_notes(e, p, command, true, |notes| {
+        for note in notes {
+            let key_at_attack = keys.partition_point(|(tick, _)| *tick <= note.start);
+            let key = key_at_attack.checked_sub(1).and_then(|index| keys.get(index)).map_or(DiatonicKey::default(), |(_, key)| *key);
+            note.pitch = key.transpose(note.pitch, degrees);
+        }
+    })
 }
 
 fn velocity(e: &mut Engine, p: &Value) -> Result<Value> {
+    if let Some(ramp) = p.get("ramp") {
+        let command = "event.change_velocity";
+        let endpoint = |key| {
+            ramp.get(key)
+                .and_then(Value::as_u64)
+                .filter(|v| (1..=127).contains(v))
+                .map(|v| v as u8)
+                .ok_or_else(|| bad(command, format!("`ramp.{key}` must be an integer from 1 to 127")))
+        };
+        let op = VelocityOp::Ramp { from: endpoint("from")?, to: endpoint("to")? };
+        return super::midi::apply_to_selected_notes(e, p, command, true, |notes| soundcraft_midi::ops::change_velocity(notes, op));
+    }
     if let Some(value) = p.get("release_add") {
         let offset = value.as_i64().ok_or_else(|| bad("event.change_velocity", "`release_add` must be an integer"))?;
         let offset = offset.clamp(-127, 127) as i32;
@@ -1061,7 +1238,7 @@ fn velocity(e: &mut Engine, p: &Value) -> Result<Value> {
         let seed = p.get("seed").and_then(Value::as_u64).unwrap_or(DEFAULT_SEED);
         let apply = |notes: &mut [soundcraft_midi::Note]| soundcraft_midi::ops::transform_velocity(notes, settings, seed);
         if p.get("parts").is_some() {
-            return super::midi::apply_to_selected_velocities(e, p, "event.change_velocity", apply);
+            return super::midi::apply_to_selected_notes(e, p, "event.change_velocity", false, apply);
         }
         return midi_op(e, p, apply);
     }

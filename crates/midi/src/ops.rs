@@ -35,7 +35,9 @@ pub struct QuantizeOptions {
     /// Notes closer than this fraction of half a grid step to their target are left alone
     /// (0 = none excluded).
     pub exclude_within: f32,
-    /// Also quantize note ends to the grid.
+    /// Quantize note attacks. With this off, thresholds and randomization apply to releases.
+    pub quantize_starts: bool,
+    /// Quantize note releases to the grid.
     pub quantize_ends: bool,
     /// Keep each note's length when its start moves (otherwise the end stays put). Ignored when
     /// `quantize_ends` is set.
@@ -53,6 +55,7 @@ impl Default for QuantizeOptions {
             swing: 0.0,
             include_within: 1.0,
             exclude_within: 0.0,
+            quantize_starts: true,
             quantize_ends: false,
             preserve_duration: true,
             random: 0.0,
@@ -79,7 +82,14 @@ fn nearest_line(t: i64, grid: i64, origin: i64, swing: f64) -> i64 {
     best
 }
 
-/// Quantizes note starts (and optionally ends) to a grid. See [`QuantizeOptions`].
+impl QuantizeOptions {
+    /// Whether `tick` is an exact line on this shifted, swung grid.
+    pub fn is_grid_line(&self, tick: i64) -> bool {
+        self.grid_ticks > 0 && nearest_line(tick, self.grid_ticks, self.origin_ticks, unit(self.swing)) == tick
+    }
+}
+
+/// Quantizes the configured note attacks and releases to a grid. See [`QuantizeOptions`].
 pub fn quantize(notes: &mut [Note], opts: &QuantizeOptions) {
     quantize_with_seed(notes, opts, DEFAULT_SEED);
 }
@@ -87,7 +97,7 @@ pub fn quantize(notes: &mut [Note], opts: &QuantizeOptions) {
 /// [`quantize`] with an explicit seed for the `random` component.
 pub fn quantize_with_seed(notes: &mut [Note], opts: &QuantizeOptions, seed: u64) {
     let grid = opts.grid_ticks;
-    if grid <= 0 {
+    if grid <= 0 || (!opts.quantize_starts && !opts.quantize_ends) {
         return;
     }
     let strength = unit(opts.strength);
@@ -101,8 +111,9 @@ pub fn quantize_with_seed(notes: &mut [Note], opts: &QuantizeOptions, seed: u64)
     for n in notes.iter_mut() {
         let old_start = n.start;
         let old_end = n.end();
-        let target = nearest_line(old_start, grid, opts.origin_ticks, swing);
-        let d = target.saturating_sub(old_start);
+        let anchor = if opts.quantize_starts { old_start } else { old_end };
+        let target = nearest_line(anchor, grid, opts.origin_ticks, swing);
+        let d = target.saturating_sub(anchor);
         let dist = d.unsigned_abs() as f64;
         if include < 1.0 && dist > include * half {
             continue;
@@ -110,10 +121,15 @@ pub fn quantize_with_seed(notes: &mut [Note], opts: &QuantizeOptions, seed: u64)
         if dist < exclude * half {
             continue;
         }
-        let mut new_start = old_start.saturating_add(round_i64(d as f64 * strength));
+        let mut new_position = anchor.saturating_add(round_i64(d as f64 * strength));
         if random > 0.0 {
-            new_start = new_start.saturating_add(round_i64(rng.next_signed() * random * half));
+            new_position = new_position.saturating_add(round_i64(rng.next_signed() * random * half));
         }
+        if !opts.quantize_starts {
+            n.length = new_position.saturating_sub(old_start).max(1);
+            continue;
+        }
+        let new_start = new_position;
         n.start = new_start;
         n.length = if opts.quantize_ends {
             let end_target = nearest_line(old_end, grid, opts.origin_ticks, swing);
@@ -133,6 +149,55 @@ pub fn quantize_with_seed(notes: &mut [Note], opts: &QuantizeOptions, seed: u64)
 pub fn transpose(notes: &mut [Note], semitones: i32) {
     for n in notes.iter_mut() {
         n.pitch = i32::from(n.pitch).saturating_add(semitones).clamp(0, 127) as u8;
+    }
+}
+
+/// A major or natural-minor scale from a session key signature.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DiatonicKey {
+    tonic: i64,
+    minor: bool,
+}
+
+impl DiatonicKey {
+    /// Recognizes key signatures such as C major, F♯ minor, Bb, and Am.
+    pub fn parse(signature: &str) -> Option<Self> {
+        let mut chars = signature.trim().chars();
+        let tonic: i64 = match chars.next()?.to_ascii_uppercase() {
+            'C' => 0,
+            'D' => 2,
+            'E' => 4,
+            'F' => 5,
+            'G' => 7,
+            'A' => 9,
+            'B' => 11,
+            _ => return None,
+        };
+        let (accidental, mode) = match chars.as_str().strip_prefix(['♯', '#']) {
+            Some(mode) => (1, mode),
+            None => match chars.as_str().strip_prefix(['♭', 'b']) {
+                Some(mode) => (-1, mode),
+                None => (0, chars.as_str()),
+            },
+        };
+        let minor = match mode.trim().to_ascii_lowercase().as_str() {
+            "" | "maj" | "major" => false,
+            "m" | "min" | "minor" => true,
+            _ => return None,
+        };
+        Some(Self { tonic: (tonic + accidental).rem_euclid(12), minor })
+    }
+
+    /// Moves a pitch by scale degrees, retaining a chromatic offset above its lower scale tone.
+    pub fn transpose(self, pitch: u8, degrees: i32) -> u8 {
+        let scale = if self.minor { [0, 2, 3, 5, 7, 8, 10] } else { [0, 2, 4, 5, 7, 9, 11] };
+        let relative = i64::from(pitch) - self.tonic;
+        let chromatic = relative.rem_euclid(12);
+        let degree = scale.partition_point(|&interval| interval <= chromatic).saturating_sub(1);
+        let accidental = chromatic - scale[degree];
+        let target = relative.div_euclid(12) * 7 + degree as i64 + i64::from(degrees);
+        let pitch = self.tonic + target.div_euclid(7) * 12 + scale[target.rem_euclid(7) as usize] + accidental;
+        pitch.clamp(0, 127) as u8
     }
 }
 

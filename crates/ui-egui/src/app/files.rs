@@ -18,14 +18,22 @@ impl SoundApp {
     /// one's pixels, so every replacement path bumps the epoch.
     pub(crate) fn document_replaced(&mut self) {
         self.doc_epoch = self.doc_epoch.wrapping_add(1);
+        crate::dialogs::stop_fade_audition(self);
+        if let Some(player) = &self.player {
+            player.stop_note_audition();
+        }
         // Note indices and gestures belong to the old session's clips (#443); every document
         // replacement (run, Recover, a session the browser read) goes through here.
         self.midi = midi_editor::MidiEditorState::default();
-        if matches!(self.dialogs.open, Some(crate::dialogs::Dialog::SessionCredits(_))) {
+        self.clip_list_selection = None;
+        self.playlist_visibility = Default::default();
+        if matches!(self.dialogs.open, Some(crate::dialogs::Dialog::SessionCredits(_) | crate::dialogs::Dialog::RecoverRecording(_))) {
             self.dialogs.open = None;
         }
-        // Output controls belong to the old session. New tracks can reuse the same ids.
+        // Routing controls belong to the old session. New tracks can reuse the same ids.
         self.ui.output_windows.clear();
+        self.ui.send_windows.clear();
+        self.meter_snapshot.output_delay_samples = None;
         self.bus_users_filter = None;
         self.clear_latch_primes();
         self.held_mutes.clear();

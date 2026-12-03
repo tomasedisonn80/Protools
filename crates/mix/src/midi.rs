@@ -18,6 +18,27 @@ fn midi_offset(s: &Session, t: &Track) -> i64 {
         .map_or(0, |v| v as i64)
 }
 
+/// Maximum fixed-time MIDI Real-Time Properties delay, matching the track offset range.
+pub const MIDI_RTP_MAX_DELAY_MS: f64 = 10_000.0;
+
+/// An explicit fixed delay switches this track from musical ticks to milliseconds.
+pub fn midi_rtp_delay_ms(s: &Session, track: TrackId) -> Option<f64> {
+    let key = Key::new(format_args!("rtp.{}.delay_ms", track.0))?;
+    s.edit.values.get(key.as_str()).copied().filter(|value| value.is_finite()).map(|value| value.clamp(-MIDI_RTP_MAX_DELAY_MS, MIDI_RTP_MAX_DELAY_MS))
+}
+
+fn rtp_offset(s: &Session, t: &Track) -> (Samples, i64) {
+    if s.edit.values.is_empty() {
+        return (0, 0);
+    }
+    let offset = midi_offset(s, t);
+    if let Some(ms) = midi_rtp_delay_ms(s, t.id) {
+        return (offset.saturating_add(s.sample_rate.samples(ms / 1000.0)), 0);
+    }
+    let ticks = Key::new(format_args!("rtp.{}.delay", t.id.0)).map_or(0.0, |k| s.edit.value(k.as_str(), 0.0)).clamp(-1e7, 1e7) as i64;
+    (offset, ticks)
+}
+
 /// Session flag prefix for tracks that skip note-ons before a playback start.
 pub const MIDI_NOTE_CHASE_DISABLED_PREFIX: &str = "midi.note_chase_disabled.";
 
@@ -55,7 +76,7 @@ pub(crate) fn schedule_notes(
     let sr = s.sample_rate;
     // MIDI Track Offsets: the track's notes sound `offset` samples later (earlier if negative), so
     // the block looks that far back into the clips.
-    let offset = midi_offset(s, t);
+    let (offset, delay) = rtp_offset(s, t);
     let pos = pos.saturating_sub(offset);
     let end = pos.saturating_add(frames as i64);
     let onsets_from = playback.onsets_from.map(|start| start.saturating_sub(offset));
@@ -72,14 +93,13 @@ pub(crate) fn schedule_notes(
         let base = s.tempo.samples_to_ticks(clip.start, sr);
         // MIDI Real-Time Properties (non-destructive velocity/transpose/duration/delay).
         let rtp = |name: &str, d: f64| Key::new(format_args!("rtp.{}.{name}", t.id.0)).map_or(d, |k| s.edit.value(k.as_str(), d));
-        let (dv, dp, dur, delay) = if s.edit.values.is_empty() {
-            (0i64, 0i64, 1.0f64, 0i64)
+        let (dv, dp, dur) = if s.edit.values.is_empty() {
+            (0i64, 0i64, 1.0f64)
         } else {
             (
                 rtp("velocity", 0.0).clamp(-127.0, 127.0) as i64,
                 rtp("transpose", 0.0).clamp(-127.0, 127.0) as i64,
                 rtp("duration", 100.0).clamp(1.0, 1000.0) / 100.0,
-                rtp("delay", 0.0).clamp(-1e7, 1e7) as i64,
             )
         };
         // The block in clip ticks, one tick wider on each side so rounding never drops an event.
@@ -153,17 +173,11 @@ fn ctrl_message(kind: CtrlKind, value: i32, transpose: i64) -> [u8; 3] {
 /// `n` for CC `n`.
 pub(crate) fn chase_controllers(s: &Session, t: &Track, pos: Samples, inst: &mut PluginSlot) -> u128 {
     inst.plugin.midi(0, [0xB0, 121, 0]);
-    let pos = pos.saturating_sub(midi_offset(s, t));
+    let (offset, delay) = rtp_offset(s, t);
+    let pos = pos.saturating_sub(offset);
     const BEND: usize = 128;
     const PRESSURE: usize = 129;
     const PROGRAM: usize = 130;
-    // MIDI Real-Time Properties: the delay moves the track's controllers as it does when they
-    // are played (`schedule_notes`), so a value is in the past here when it was already sent.
-    let delay = if s.edit.values.is_empty() {
-        0i64
-    } else {
-        Key::new(format_args!("rtp.{}.delay", t.id.0)).map_or(0.0, |k| s.edit.value(k.as_str(), 0.0)).clamp(-1e7, 1e7) as i64
-    };
     let mut last = [(i64::MIN, 0i32); 131];
     let mut sent = 0u128;
     let sr = s.sample_rate;

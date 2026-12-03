@@ -229,3 +229,75 @@ fn a_midi_pass_without_a_connected_device_says_so() {
     assert!(!h.state().engine.transport.recording);
     assert!(h.state().ui.status.contains("no MIDI input device is connected"), "{}", h.state().ui.status);
 }
+
+#[test]
+fn input_quantize_dialog_controls_the_ordinary_midi_recording_path() {
+    use serde_json::json;
+    use soundcraft_engine::io::{MidiTakeEvent, add_midi_recording};
+    use soundcraft_time::Range;
+    let (mut h, synth, _) = recording_harness();
+    arm(&mut h, synth, true);
+    let params = h.state_mut().run("event.input_quantize", json!({})).unwrap();
+    assert_eq!(params["enabled"], false);
+    soundcraft_ui_egui::menus::invoke_menu(h.state_mut(), "event.input_quantize", "Event > MIDI Operations > Input Quantize...");
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, "Quantize recorded MIDI").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::SpinButton, "Input grid (ticks)").set_value_accesskit(960.0);
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let app = h.state_mut();
+    let params = app.run("event.input_quantize", json!({})).unwrap();
+    assert_eq!(params["enabled"], true);
+    assert_eq!(params["grid_ticks"], json!(960.0));
+
+    let s = app.engine.session();
+    let tick = |tick| s.tempo.tick_to_samples(tick, s.sample_rate);
+    let on = MidiTakeEvent { at: tick(1260), device: 0, status: 0x90, data1: 62, data2: 81 };
+    let off = MidiTakeEvent { at: tick(1380), status: 0x80, data2: 24, ..on };
+    let take = add_midi_recording(&mut app.engine, Range::new(0, 96_000), &[on, off], &["Keys".into()], false);
+    assert_eq!(take.clips.len(), 1);
+    let notes = app.run("midi.notes", json!({"clip": take.clips[0]})).unwrap();
+    let note = &notes["notes"][0];
+    assert_eq!((note["start"].as_i64(), note["pitch"].as_u64(), note["velocity"].as_u64()), (Some(960), Some(62), Some(81)));
+}
+
+#[test]
+fn fit_midi_recordings_to_bars_is_a_checked_session_option() {
+    use soundcraft_ui_egui::menus::{command_for_path, invoke_menu, item_state};
+    const PATH: &str = "Options > Fit MIDI Recordings to Bars";
+    const COMMAND: &str = "options.midi_record_bar_bounds";
+    let (mut h, _, _) = recording_harness();
+    assert_eq!(command_for_path(PATH, &[]).as_deref(), Some(COMMAND));
+    let app = h.state_mut();
+    assert_eq!(item_state(app, PATH, Some(COMMAND)), (true, false));
+    invoke_menu(app, COMMAND, PATH);
+    assert_eq!(item_state(app, PATH, Some(COMMAND)), (true, true));
+    invoke_menu(app, COMMAND, PATH);
+    assert_eq!(item_state(app, PATH, Some(COMMAND)), (true, false));
+}
+
+#[test]
+fn midi_real_time_properties_switches_between_fixed_and_musical_delay() {
+    use serde_json::json;
+    let (mut h, synth, _) = recording_harness();
+    let app = h.state_mut();
+    app.run("edit.select", json!({"tracks":[synth]})).unwrap();
+    app.run("event.midi_rtp", json!({"track": synth, "delay": 48})).unwrap();
+    app.ui.show_rtp = true;
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::RadioButton, "Millisecond delay").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::SpinButton, "Delay (ms)").set_value_accesskit(20.0);
+    h.run_steps(3);
+    let key = |key| format!("rtp.{synth}.{key}");
+    let edit = &h.state().engine.session().edit;
+    assert_eq!(edit.values.get(&key("delay_ms")), Some(&20.0));
+    assert!(!edit.values.contains_key(&key("delay")));
+    h.get_by_role_and_label(Role::RadioButton, "Tick delay").click();
+    h.run_steps(3);
+    let edit = &h.state().engine.session().edit;
+    assert!(!edit.values.contains_key(&key("delay_ms")));
+    assert!(edit.values.contains_key(&key("delay")));
+}

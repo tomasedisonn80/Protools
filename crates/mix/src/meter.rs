@@ -1,5 +1,20 @@
 use super::instances::PluginFailures;
 
+/// Processing and compensation delays along a track's output path, in session samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StripDelay {
+    /// Processor-reported delay before applying the mixer's alignment budget.
+    pub reported: usize,
+    pub compensation: usize,
+}
+
+impl StripDelay {
+    /// The portion of the reported processor delay above this strip's compensation budget.
+    pub fn excess(self) -> usize {
+        self.reported.saturating_sub(super::strip::MAX_LATENCY)
+    }
+}
+
 /// Peak meter values for one strip (linear, per channel). [`MixEngine`] measures one block; a
 /// realtime host folds blocks together with [`StripMeter::accumulate`] so a reader polling less
 /// often than blocks arrive sees the highest peak since it last looked, not just the latest block.
@@ -12,6 +27,7 @@ pub struct StripMeter {
     /// Gain reduction of the first dynamics insert, dB.
     pub gain_reduction_db: f32,
     pub plugin_failures: PluginFailures,
+    pub delay: Option<StripDelay>,
 }
 
 impl StripMeter {
@@ -21,6 +37,7 @@ impl StripMeter {
         self.peaks.clone_from(&o.peaks);
         self.gain_reduction_db = o.gain_reduction_db;
         self.plugin_failures = o.plugin_failures;
+        self.delay = o.delay;
     }
 
     /// Fold another (later) measurement in: per-channel peaks and the gain reduction keep their
@@ -41,6 +58,7 @@ impl StripMeter {
         }
         self.gain_reduction_db = max_level(self.gain_reduction_db, o.gain_reduction_db);
         self.plugin_failures = o.plugin_failures;
+        self.delay = o.delay;
     }
 
     /// Zero the levels (peaks and gain reduction) after a reader took them, keeping the channel

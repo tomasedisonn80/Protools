@@ -88,10 +88,12 @@ fn midi_operations_fixture(notes: &[(u8, i64)], grid: &str) -> (Harness<'static,
             app,
         );
     h.run_steps(5);
-    h.get_by_role_and_label(Role::ComboBox, "Grid").click();
-    h.run_steps(3);
-    h.get_by_label(grid).click();
-    h.run_steps(3);
+    if grid != "1/16" {
+        h.get_by_role_and_label(Role::ComboBox, "Grid").click();
+        h.run_steps(3);
+        h.get_by_label(grid).click();
+        h.run_steps(3);
+    }
     (h, clip)
 }
 
@@ -134,4 +136,97 @@ fn midi_operations_quantize_include_and_exclude_windows_select_near_or_far_notes
         h.state_mut().run("edit.undo", json!({})).unwrap();
         assert_eq!(read(&mut h), original);
     }
+}
+
+#[test]
+fn midi_operations_quantize_note_releases_keeps_attacks_and_positive_lengths() {
+    let (mut h, clip) = midi_operations_fixture(&[(60, 5), (61, 800)], "1/4");
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let original = read(&mut h);
+    h.get_by_role_and_label(Role::RadioButton, "Note releases").click();
+    h.run_steps(2);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+
+    let mut expected = original.clone();
+    expected["notes"][0]["length"] = json!(1);
+    expected["notes"][1]["length"] = json!(160);
+    assert_eq!(read(&mut h), expected);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&mut h), original);
+}
+
+#[test]
+fn midi_operations_quantize_applies_bounded_deterministic_timing_variation() {
+    let (mut h, clip) = midi_operations_fixture(&[(60, 230), (61, 470), (62, 715)], "1/16");
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let original = read(&mut h);
+    for (range, expected_starts) in [(0.0, [240, 480, 720]), (25.0, [256, 451, 699]), (25.0, [256, 451, 699])] {
+        h.get_by_role_and_label(Role::SpinButton, "Randomize timing (% of half grid)").set_value_accesskit(range);
+        h.run_steps(2);
+        h.get_by_label("Apply").click();
+        h.run_steps(3);
+        let mut expected = original.clone();
+        for (note, start) in expected["notes"].as_array_mut().unwrap().iter_mut().zip(expected_starts) {
+            note["start"] = json!(start);
+        }
+        assert_eq!(read(&mut h), expected);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(read(&mut h), original);
+    }
+}
+
+#[test]
+fn one_mixed_quantize_aligns_audio_starts_and_selected_midi_attacks_with_one_undo() {
+    use soundcraft_model::{ChannelFormat, Clip, ClipId, FileFormat, TrackKind};
+    use soundcraft_ui_egui::midi_editor::NoteRef;
+
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    let session = app.engine.session_mut();
+    let tick = |tick| session.tempo.tick_to_samples(tick, session.sample_rate);
+    let (audio_at, midi_at, aligned) = (tick(900), tick(100), tick(960));
+    let stereo = craft_audio::AudioBuffer { sample_rate: session.sample_rate.hz(), channels: vec![vec![0.2; 8192], vec![-0.4; 8192]] };
+    let source = soundcraft_engine::io::add_source(session, "Mixed source.wav", stereo, None, FileFormat::Wav);
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Audio take"));
+    let audio = session.new_clip_id();
+    let original_audio = Clip::audio(audio, "Off-grid audio", source, 20, audio_at, 3000);
+    session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(original_audio.clone());
+    app.run("track.new", json!({"name": "MIDI take", "kind": "midi"})).unwrap();
+    let midi = app.run("midi.new_clip", json!({"track": "MIDI take", "start": midi_at, "end": 96_000})).unwrap()["clip"].as_u64().unwrap();
+    for (pitch, start) in [(62, 810), (65, 1120)] {
+        app.run("midi.note_add", json!({"clip": midi, "pitch": pitch, "start_ticks": start, "length_ticks": 180, "velocity": 84})).unwrap();
+    }
+    app.run("edit.select", json!({"clips": [audio.0, midi]})).unwrap();
+    let before = app.engine.session().clone();
+    let original_notes = app.run("midi.notes", json!({"clip": midi})).unwrap();
+    app.ui.show_midi_ops = true;
+    app.ui.show_midi_editor = true;
+    app.midi.selected = vec![NoteRef { clip: ClipId(midi), index: 0 }];
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+    h.get_by_role_and_label(Role::ComboBox, "Grid").click();
+    h.run_steps(3);
+    h.get_by_label("1/4").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, "Include audio clip starts").click();
+    h.run_steps(2);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+
+    let app = h.state_mut();
+    let mut expected_notes = original_notes;
+    expected_notes["notes"][0]["start"] = json!(860);
+    assert_eq!(app.run("midi.notes", json!({"clip": midi})).unwrap(), expected_notes);
+    let mut expected_audio = original_audio;
+    expected_audio.start = aligned;
+    assert_eq!(*app.engine.session().find_clip(audio).unwrap().1, expected_audio);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(*app.engine.session(), before);
 }

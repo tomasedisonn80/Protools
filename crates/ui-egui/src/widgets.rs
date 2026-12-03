@@ -4,6 +4,57 @@ use crate::icons;
 use crate::theme::{Tokens, bold, regular};
 use egui::{Align2, Color32, CornerRadius, Mesh, Painter, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
+/// Application settings for optional control tips and expanded field values.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct TooltipSettings {
+    pub functions: bool,
+    pub details: bool,
+}
+
+impl Default for TooltipSettings {
+    fn default() -> Self {
+        Self { functions: true, details: true }
+    }
+}
+
+impl TooltipSettings {
+    pub(crate) fn bind(self, ctx: &egui::Context) {
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("soundcraft_tooltips"), self));
+    }
+
+    fn for_context(ctx: &egui::Context) -> Self {
+        ctx.data(|data| data.get_temp(egui::Id::unique("soundcraft_tooltips"))).unwrap_or_default()
+    }
+}
+
+pub(crate) trait TooltipResponse {
+    fn function_tip(self, text: impl Into<egui::WidgetText>) -> Self;
+    fn detail_tip(self, text: impl Into<egui::WidgetText>) -> Self;
+}
+
+impl TooltipResponse for Response {
+    fn function_tip(self, text: impl Into<egui::WidgetText>) -> Self {
+        let show = TooltipSettings::for_context(&self.ctx).functions;
+        optional_tip(self, text, show)
+    }
+
+    fn detail_tip(self, text: impl Into<egui::WidgetText>) -> Self {
+        let show = TooltipSettings::for_context(&self.ctx).details;
+        optional_tip(self, text, show)
+    }
+}
+
+fn optional_tip(response: Response, text: impl Into<egui::WidgetText>, show: bool) -> Response {
+    if show {
+        response.on_hover_text(text)
+    } else {
+        // egui uses hover text to fill in missing accessible names and descriptions.
+        response.describe_for_accessibility(text.into().text());
+        response
+    }
+}
+
 /// `c` moved towards white (`k > 0`) or black (`k < 0`).
 pub fn shade(c: Color32, k: f32) -> Color32 {
     if k >= 0.0 { c.lerp_to_gamma(Color32::WHITE, k) } else { c.lerp_to_gamma(Color32::BLACK, -k) }
@@ -231,7 +282,7 @@ pub fn icon_button(ui: &mut Ui, size: egui::Vec2, icon: &str, on: bool, tip: &st
     if !description.is_empty() {
         resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(description));
     }
-    resp.on_hover_text(tip)
+    resp.function_tip(tip)
 }
 
 /// A compact close/delete button whose cross is painted, not typeset.
@@ -251,9 +302,7 @@ pub fn close_button(ui: &mut Ui, label: &str) -> Response {
         corner_radius: CornerRadius::same(3),
         focus_stroke: Stroke::new(1.0, t.accent),
     };
-    IconButton::new(label, size, &style)
-        .show(ui, |ui, r, tint| icons::draw(ui.painter(), r.shrink(size.x * 0.28), "close", tint))
-        .on_hover_text(label)
+    IconButton::new(label, size, &style).show(ui, |ui, r, tint| icons::draw(ui.painter(), r.shrink(size.x * 0.28), "close", tint)).function_tip(label)
 }
 
 /// Square text toggle used for S / M / I / record etc.
@@ -264,7 +313,7 @@ pub fn text_toggle(ui: &mut Ui, size: egui::Vec2, text: &str, on: bool, on_color
     key(ui.painter(), r, &resp, if on { on_color } else { key_fill(&resp) });
     let col = if on { t.text_dark } else { t.text };
     ui.painter().text(r.center(), Align2::CENTER_CENTER, text, bold((size.y * 0.62).clamp(8.0, 13.0)), col);
-    resp.on_hover_text(tip)
+    resp.function_tip(tip)
 }
 
 /// Record-enable button (red dot); the caller owns track arming and command dispatch.
@@ -287,7 +336,7 @@ pub fn rec_toggle(ui: &mut Ui, size: egui::Vec2, on: bool, tip: &str) -> Respons
         }
         ui.painter().circle_stroke(r.center(), rad, Stroke::new(1.0, Color32::from_black_alpha(90)));
     });
-    resp.on_hover_text(tip)
+    resp.function_tip(tip)
 }
 
 /// A dropdown-looking selector box. Returns the response (caller opens a menu on click).
@@ -332,9 +381,15 @@ pub(crate) fn selector_box_named(ui: &mut Ui, width: f32, height: f32, text: &st
     job.wrap.break_anywhere = true;
     job.wrap.overflow_character = Some('…');
     let galley = ui.painter().layout_job(job);
+    let condensed = galley.elided || text != value;
     let pos = text_rect.center() - galley.size() * 0.5;
     ui.painter().with_clip_rect(r.shrink(1.0)).galley(pos, galley, color);
-    resp.on_hover_text(tooltip)
+    if tooltip == value {
+        resp.detail_tip(tooltip)
+    } else {
+        let resp = resp.function_tip(tooltip);
+        if condensed { resp.detail_tip(value) } else { resp }
+    }
 }
 
 /// Rotary knob for pan / send pan (-1..1). Drag vertically; double-click resets.
@@ -373,7 +428,7 @@ pub fn pan_knob(ui: &mut Ui, size: f32, value: &mut f32, tip: &str) -> Response 
     p.circle_stroke(c, rad - 0.75, Stroke::new(1.5, t.knob_ring));
     let d = vec2(at.cos(), at.sin());
     p.line_segment([c + d * rad * 0.15, c + d * (rad - 2.5)], Stroke::new(2.0, t.knob_pointer));
-    resp.on_hover_text(tip)
+    resp.function_tip(tip)
 }
 
 /// Format a pan value like a console: "<45", "0", "45>".
@@ -787,7 +842,7 @@ pub fn surround_panner(ui: &mut Ui, size: f32, speakers: &[PannerSpeaker], puck:
     }
     painter.circle(pp, 5.0, t.counter_text, Stroke::new(1.0, Color32::BLACK));
     let tip = crate::localization::text("Surround pan: drag the puck · double-click: front centre · Alt-drag: divergence");
-    let _ = resp.on_hover_text(tip);
+    let _ = resp.function_tip(tip);
     // Sliders below: divergence, then elevation for height formats.
     let mut sliders: Vec<(&str, f32, u8)> = vec![("div", div, 0)];
     if let Some(z) = z {
@@ -813,7 +868,7 @@ pub fn surround_panner(ui: &mut Ui, size: f32, speakers: &[PannerSpeaker], puck:
             edit = Some(if kind == 0 { PannerEdit::Divergence(0.0) } else { PannerEdit::Height(0.0) });
         }
         let _ =
-            sresp.on_hover_text(crate::localization::text(if kind == 0 { "Divergence (0 = point source)" } else { "Elevation (height speakers)" }));
+            sresp.function_tip(crate::localization::text(if kind == 0 { "Divergence (0 = point source)" } else { "Elevation (height speakers)" }));
     }
     edit
 }

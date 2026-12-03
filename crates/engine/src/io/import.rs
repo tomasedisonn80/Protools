@@ -125,6 +125,7 @@ pub struct DecodedImport {
     info: craft_audio::AudioInfo,
     audio: Arc<SourceAudio>,
     native_digest: Option<String>,
+    native_depth: Option<super::pcm_depth::Depth>,
 }
 
 impl DecodedImport {
@@ -155,7 +156,8 @@ pub fn decode_import_with_format(path: &str, rate: u32, preserve_native: bool) -
     let name = Path::new(path).file_name().and_then(OsStr::to_str).unwrap_or("Audio");
     let (info, audio) = decode_import_bytes(name, &bytes, rate, preserve_native)?;
     let native_digest = preserve_native.then(|| super::native_source::fingerprint(&bytes));
-    Ok(DecodedImport { key: file_key(Path::new(path)), rate, info, audio, native_digest })
+    let native_depth = native_digest.as_ref().and_then(|_| super::pcm_depth::read(&bytes, FileFormat::of(&info)));
+    Ok(DecodedImport { key: file_key(Path::new(path)), rate, info, audio, native_digest, native_depth })
 }
 
 pub(super) fn decode_import_bytes(name: &str, bytes: &[u8], rate: u32, preserve_native: bool) -> Result<(craft_audio::AudioInfo, Arc<SourceAudio>)> {
@@ -182,7 +184,7 @@ pub(super) fn decode_import_bytes(name: &str, bytes: &[u8], rate: u32, preserve_
 /// Decode and place an audio file. With no target track, a new track of matching width is made.
 pub fn import_audio_bytes(e: &mut Engine, name: &str, bytes: &[u8], path: Option<&str>, target: Option<TrackId>, at: Samples) -> Result<Value> {
     let (info, audio) = decode_import_bytes(name, bytes, e.session().sample_rate.hz(), false)?;
-    place_import(e, name, &info, audio, (path, None), target, at)
+    place_import(e, name, &info, audio, (path, None, None), target, at)
 }
 
 /// Place audio from [`decode_import`] (made for this session's rate) as `import_audio_bytes` does.
@@ -197,7 +199,7 @@ pub(crate) fn place_decoded(e: &mut Engine, name: &str, d: DecodedImport, path: 
     } else {
         None
     };
-    place_import(e, name, &d.info, d.audio, (source_path.as_deref().or(path), d.native_digest.as_deref()), target, at)
+    place_import(e, name, &d.info, d.audio, (source_path.as_deref().or(path), d.native_digest.as_deref(), d.native_depth), target, at)
 }
 
 fn place_import(
@@ -205,7 +207,7 @@ fn place_import(
     name: &str,
     info: &craft_audio::AudioInfo,
     audio: Arc<SourceAudio>,
-    (path, native_digest): (Option<&str>, Option<&str>),
+    (path, native_digest, depth): (Option<&str>, Option<&str>, Option<super::pcm_depth::Depth>),
     target: Option<TrackId>,
     at: Samples,
 ) -> Result<Value> {
@@ -223,6 +225,7 @@ fn place_import(
     let src = add_source_audio(s, name, audio, path, FileFormat::of(info));
     if let Some(digest) = native_digest {
         super::native_source::set_digest(s, src, digest);
+        super::pcm_depth::set(s, src, depth);
     }
     if let (Some(bwf), Some(sx)) = (info.bwf.as_ref(), s.sources.last_mut()) {
         sx.time_reference = stamp_at_rate(bwf.time_reference, file_rate, session_rate);

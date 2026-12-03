@@ -557,7 +557,7 @@ fn notes_held_across_a_seek_are_struck_again() {
     let cid = s.new_clip_id();
     s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(cid, "m", 0, 96_000, seq));
     let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let keys = Keys { inner: soundcraft_dsp::create("gain").unwrap(), heard: Arc::clone(&heard) };
+    let keys = Keys { inner: soundcraft_dsp::create("gain").unwrap(), heard: Arc::clone(&heard), timed: None };
     let mut eng = MixEngine::new(48_000.0, 512);
     eng.set_external_instances(true);
     eng.adopt(vec![PreparedInstance { track: t, slot: INSTRUMENT_SLOT, id: "clap:test.keys".into(), ch: 2, plugin: Box::new(keys) }]);
@@ -643,6 +643,7 @@ fn controllers_play_at_their_offsets_and_are_chased_after_a_seek() {
 struct Keys {
     inner: Box<dyn Plugin>,
     heard: Arc<std::sync::Mutex<Vec<(u8, u8)>>>,
+    timed: Option<Arc<std::sync::Mutex<Vec<(usize, u8)>>>>,
 }
 
 impl Plugin for Keys {
@@ -664,9 +665,56 @@ impl Plugin for Keys {
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
         self.inner.process(io, frames);
     }
-    fn note_on(&mut self, _offset: usize, note: u8, velocity: u8) {
+    fn note_on(&mut self, offset: usize, note: u8, velocity: u8) {
         self.heard.lock().unwrap().push((note, velocity));
+        if let Some(timed) = &self.timed {
+            timed.lock().unwrap().push((offset, note));
+        }
     }
+}
+
+#[test]
+fn fixed_midi_delay_stays_twenty_milliseconds_across_a_tempo_change() {
+    use crate::live_midi::LiveNotes;
+    use crate::midi::{NotePlayback, schedule_notes};
+    use crate::strip::PluginSlot;
+    use soundcraft_midi::{Note, Sequence};
+    let mut session = Session::default();
+    session.tempo.set_tempo(3840, 60.0).unwrap();
+    let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+    let clip = session.new_clip_id();
+    let sequence = Sequence {
+        notes: [(960, 60), (4800, 62)]
+            .map(|(start, pitch)| Note { pitch, start, length: 120, velocity: 82, release_velocity: 24, channel: 0 })
+            .to_vec(),
+        ..Sequence::default()
+    };
+    let playback_end = session.tempo.tick_to_samples(6720, session.sample_rate);
+    session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(clip, "Two tempi", 0, playback_end, sequence.clone()));
+    let timed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let keys = Keys { inner: soundcraft_dsp::create("gain").unwrap(), heard: Arc::default(), timed: Some(Arc::clone(&timed)) };
+    let mut inst = PluginSlot::test_instance("clap:test.keys".into(), 2, Box::new(keys));
+    let mut live = LiveNotes::default();
+    for (mode, value, offsets) in [("delay_ms", 20.0, [960, 960]), ("delay", 48.0, [1200, 2400])] {
+        session.edit.values.clear();
+        session.edit.values.insert(format!("rtp.{}.{mode}", track.0), value);
+        for note in &sequence.notes {
+            let pos = session.tempo.tick_to_samples(note.start, session.sample_rate);
+            schedule_notes(
+                &session,
+                session.track(track).unwrap(),
+                pos,
+                4096,
+                &mut inst,
+                &mut Vec::new(),
+                &mut live,
+                NotePlayback { chase: false, onsets_from: None },
+            );
+        }
+        assert_eq!(std::mem::take(&mut *timed.lock().unwrap()), [(offsets[0], 60), (offsets[1], 62)]);
+    }
+    let ClipContent::Midi { sequence: stored } = &session.find_clip(clip).unwrap().1.content else { panic!("MIDI clip required") };
+    assert_eq!(*stored, sequence);
 }
 
 #[test]
@@ -681,7 +729,7 @@ fn real_time_properties_reach_the_instrument() {
     s.edit.values.insert(format!("rtp.{}.transpose", t.0), 12.0);
     s.edit.values.insert(format!("rtp.{}.velocity", t.0), -20.0);
     let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let keys = Keys { inner: soundcraft_dsp::create("gain").unwrap(), heard: Arc::clone(&heard) };
+    let keys = Keys { inner: soundcraft_dsp::create("gain").unwrap(), heard: Arc::clone(&heard), timed: None };
     let mut eng = MixEngine::new(48_000.0, 512);
     eng.set_external_instances(true);
     eng.adopt(vec![PreparedInstance { track: t, slot: INSTRUMENT_SLOT, id: "clap:test.keys".into(), ch: 2, plugin: Box::new(keys) }]);
@@ -984,6 +1032,112 @@ fn delay_compensation_aligns_latent_tracks() {
     assert_ne!(argmax(&out[0]), argmax(&out[1]));
 }
 
+#[test]
+fn disregarding_one_reported_delay_keeps_its_effect_running_and_other_tracks_aligned() {
+    let mut s = Session::default();
+    s.edit.delay_compensation = true;
+    let source = SourceId(900);
+    let mut impulse = vec![0.0; 1024];
+    impulse[64] = 0.125;
+    s.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![impulse] })));
+    let [slow, short, dry] = [(-1.0, 5.0), (1.0, 2.0), (1.0, 0.0)].map(|(pan, lookahead)| {
+        let id = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let clip = Clip::audio(s.new_clip_id(), "Generated impulse", source, 0, 0, 1024);
+        let track = s.track_mut(id).unwrap();
+        track.playlist_mut().unwrap().clips.push(clip);
+        track.mixer.pan = vec![pan];
+        if lookahead > 0.0 {
+            let mut effect = Insert::new("compressor");
+            effect.params.insert("lookahead".into(), lookahead);
+            track.mixer.inserts[0] = Some(effect);
+        }
+        id
+    });
+    let mut eng = MixEngine::new(48_000.0, 1024);
+    let mut out = [vec![0.0; 1024], vec![0.0; 1024]];
+    let hits = |channel: &[f32]| channel.iter().enumerate().filter_map(|(pos, value)| (value.abs() > 0.01).then_some(pos)).collect::<Vec<_>>();
+
+    eng.render(&s, 0, 1024, &mut out);
+    let baseline = eng.meters[&slow].delay.unwrap().reported;
+    let short_delay = eng.meters[&short].delay.unwrap().reported;
+    assert!(baseline > short_delay && short_delay > 0);
+    assert_eq!(hits(&out[0]), [64 + baseline]);
+    assert_eq!(hits(&out[1]), [64 + baseline]);
+
+    let flag = soundcraft_model::ignore_reported_delay_flag(slow);
+    s.edit.set_flag(&flag, true);
+    assert_eq!(eng.reported_path_latency(&s, 0), short_delay);
+    assert_eq!(eng.meters[&slow].delay.unwrap().reported, baseline);
+    assert_eq!(eng.meters[&dry].delay.unwrap().compensation, short_delay);
+    eng.render(&s, 0, 1024, &mut out);
+    assert_eq!(eng.latency, short_delay);
+    assert_eq!(hits(&out[0]), [64 + short_delay + baseline], "the ignored processor still delays its signal");
+    assert_eq!(hits(&out[1]), [64 + short_delay], "the two other tracks still line up");
+    assert_eq!(eng.meters[&short].delay.unwrap().reported, short_delay);
+    assert_eq!(eng.meters[&dry].delay.unwrap().compensation, short_delay);
+
+    s.edit.set_flag(&flag, false);
+    eng.render(&s, 0, 1024, &mut out);
+    assert_eq!(eng.latency, baseline);
+    assert_eq!(hits(&out[0]), [64 + baseline]);
+    assert_eq!(hits(&out[1]), [64 + baseline]);
+}
+
+#[test]
+fn signed_manual_delay_offsets_shift_one_track_and_bypass_preserves_the_offset() {
+    let mut s = Session::default();
+    let source = SourceId(901);
+    let mut impulse = vec![0.0; 1024];
+    impulse[128] = 0.125;
+    s.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![impulse] })));
+    let [adjusted, peer] = [-1.0, 1.0].map(|pan| {
+        let id = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let clip = Clip::audio(s.new_clip_id(), "Generated impulse", source, 0, 0, 1024);
+        let track = s.track_mut(id).unwrap();
+        track.playlist_mut().unwrap().clips.push(clip);
+        track.mixer.pan = vec![pan];
+        id
+    });
+    let mut effect = Insert::new("compressor");
+    effect.params.insert("lookahead".into(), 2.0);
+    s.track_mut(adjusted).unwrap().mixer.inserts[0] = Some(effect);
+    let mut eng = MixEngine::new(48_000.0, 1024);
+    let mut out = [vec![0.0; 1024], vec![0.0; 1024]];
+    let hits = |out: &[Vec<f32>; 2]| out.each_ref().map(|channel| channel.iter().position(|value| value.abs() > 0.01).unwrap());
+
+    eng.render(&s, 0, 1024, &mut out);
+    let initial = eng.latency;
+    assert!(initial > 0);
+    let aligned = 128 + initial;
+    assert_eq!(hits(&out), [aligned, aligned]);
+
+    soundcraft_model::set_manual_delay(&mut s.edit, adjusted, 17, false);
+    eng.render(&s, 0, 1024, &mut out);
+    assert_eq!(hits(&out), [aligned + 17, aligned]);
+    assert_eq!(eng.reported_path_latency(&s, 0), initial);
+    assert_eq!(eng.meters[&adjusted].delay.unwrap().compensation, 17);
+
+    soundcraft_model::set_manual_delay(&mut s.edit, adjusted, -23, false);
+    eng.render(&s, 0, 1024, &mut out);
+    assert_eq!(hits(&out), [aligned, aligned + 23]);
+    assert_eq!(eng.latency, initial + 23);
+    assert_eq!(eng.reported_path_latency(&s, 0), initial + 23);
+    assert_eq!(eng.meters[&peer].delay.unwrap().compensation, initial + 23);
+
+    soundcraft_model::set_manual_delay(&mut s.edit, adjusted, -23, true);
+    eng.render(&s, 0, 1024, &mut out);
+    assert_eq!(hits(&out), [aligned, aligned]);
+    let saved = Session::from_json(&s.to_json().unwrap()).unwrap();
+    assert_eq!(soundcraft_model::manual_delay(&saved.edit, adjusted), (-23, true));
+
+    soundcraft_model::set_manual_delay(&mut s.edit, adjusted, -23, false);
+    eng.render(&s, 0, 1024, &mut out);
+    assert_eq!(hits(&out), [aligned, aligned + 23]);
+    s.edit.delay_compensation = false;
+    eng.render(&s, 0, 1024, &mut out);
+    assert_eq!(hits(&out), [aligned, 128]);
+}
+
 /// A reset (stop, locate) must not leave the previous position's audio in the alignment delay.
 #[test]
 fn reset_clears_delay_compensation_history() {
@@ -1138,6 +1292,7 @@ fn a_plugins_bogus_latency_is_capped() {
     }
     let (mut s, t) = session_with_dc(0.5, 48_000);
     let aux = s.add_track(TrackKind::Aux, ChannelFormat::Mono, None);
+    let bounded = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Bounded"));
     let mut eng = MixEngine::new(48_000.0, 512);
     eng.set_external_instances(true);
     for track in [t, aux] {
@@ -1148,6 +1303,17 @@ fn a_plugins_bogus_latency_is_capped() {
     }
     render_block(&mut eng, &s, 0);
     assert_eq!((eng.track_latency, eng.latency), (MAX_LATENCY, 2 * MAX_LATENCY));
+    let report = eng.meters[&t].delay.unwrap();
+    assert_eq!(report.reported, u32::MAX as usize);
+    assert_eq!(report.excess(), u32::MAX as usize - MAX_LATENCY);
+    assert_eq!(report.compensation, MAX_LATENCY);
+    let peer = eng.meters[&bounded].delay.unwrap();
+    assert_eq!(peer.excess(), 0);
+    assert_eq!(peer.compensation, 2 * MAX_LATENCY);
+
+    assert_eq!(eng.reported_path_latency(&s, 0), 2 * MAX_LATENCY);
+    assert_eq!(eng.meters[&t].delay, Some(report));
+    assert_eq!(eng.meters[&bounded].delay, Some(peer));
 }
 
 #[test]

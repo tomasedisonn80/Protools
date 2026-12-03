@@ -23,14 +23,21 @@ pub struct OpsState {
     pub midi_op: String,
     pub quant_grid: String,
     pub quant_origin_ticks: i64,
+    pub quantize_releases: bool,
+    pub quantize_audio_starts: bool,
     pub quant_strength: f64,
     pub quant_swing: f64,
     pub quant_include_within: u8,
     pub quant_exclude_within: u8,
+    pub quant_random: u8,
     pub transpose: i64,
+    pub transpose_by_degrees: bool,
+    pub transpose_degrees: i64,
     pub velocity_add: i64,
     pub velocity_scale: u16,
     pub velocity_random: u8,
+    pub velocity_ramp_from: u8,
+    pub velocity_ramp_to: u8,
     pub velocity_min: u8,
     pub velocity_max: u8,
     pub release_velocity_add: i64,
@@ -42,10 +49,13 @@ pub struct OpsState {
     pub rtp_transpose: i64,
     pub rtp_duration: f64,
     pub rtp_delay: i64,
+    pub rtp_delay_ms: f64,
+    pub rtp_delay_in_ms: bool,
     /// The MIDI tracks the Real-Time Properties form was last filled from, and the values it read:
     /// the form re-reads the tracks when either changes (#444).
     pub rtp_targets: Vec<soundcraft_model::TrackId>,
     pub rtp_loaded: Option<RtpValues>,
+    pub rtp_loaded_ms: Option<f64>,
     pub identify_bars: u32,
 }
 
@@ -66,14 +76,21 @@ impl Default for OpsState {
             midi_op: "quantize".into(),
             quant_grid: "1/16".into(),
             quant_origin_ticks: 0,
+            quantize_releases: false,
+            quantize_audio_starts: false,
             quant_strength: 100.0,
             quant_swing: 0.0,
             quant_include_within: 100,
             quant_exclude_within: 0,
+            quant_random: 0,
             transpose: 12,
+            transpose_by_degrees: false,
+            transpose_degrees: 1,
             velocity_add: 10,
             velocity_scale: 100,
             velocity_random: 0,
+            velocity_ramp_from: 30,
+            velocity_ramp_to: 90,
             velocity_min: 1,
             velocity_max: 127,
             release_velocity_add: 10,
@@ -85,8 +102,11 @@ impl Default for OpsState {
             rtp_transpose: 0,
             rtp_duration: 100.0,
             rtp_delay: 0,
+            rtp_delay_ms: 0.0,
+            rtp_delay_in_ms: false,
             rtp_targets: Vec::new(),
             rtp_loaded: None,
+            rtp_loaded_ms: None,
             identify_bars: 1,
         }
     }
@@ -282,7 +302,15 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
             egui::ComboBox::from_label(crate::localization::text("Operation")).selected_text(crate::localization::text(&app.ops.midi_op)).show_ui(
                 ui,
                 |ui| {
-                    for c in ["quantize", "transpose", "change velocity", "change release velocity", "flatten performance", "restore performance"] {
+                    for c in [
+                        "quantize",
+                        "transpose",
+                        "change velocity",
+                        "velocity ramp",
+                        "change release velocity",
+                        "flatten performance",
+                        "restore performance",
+                    ] {
                         ui.selectable_value(&mut app.ops.midi_op, c.to_string(), crate::localization::text(c));
                     }
                 },
@@ -294,12 +322,21 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                             ui.selectable_value(&mut app.ops.quant_grid, g.to_string(), g);
                         }
                     });
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut app.ops.quantize_releases, false, crate::localization::text("Note attacks"));
+                        ui.radio_value(&mut app.ops.quantize_releases, true, crate::localization::text("Note releases"));
+                    });
+                    ui.add_enabled(
+                        !app.ops.quantize_releases,
+                        egui::Checkbox::new(&mut app.ops.quantize_audio_starts, crate::localization::text("Include audio clip starts")),
+                    );
                     ui.add(egui::Slider::new(&mut app.ops.quant_strength, 0.0..=100.0).text(crate::localization::text("Strength %")));
                     ui.add(egui::Slider::new(&mut app.ops.quant_swing, 0.0..=100.0).text(crate::localization::text("Swing %")));
                     for (label, field) in [
                         ("Grid offset (ticks)", egui::DragValue::new(&mut app.ops.quant_origin_ticks)),
                         ("Include within (% of half grid)", egui::DragValue::new(&mut app.ops.quant_include_within).range(0..=100)),
                         ("Exclude within (% of half grid)", egui::DragValue::new(&mut app.ops.quant_exclude_within).range(0..=100)),
+                        ("Randomize timing (% of half grid)", egui::DragValue::new(&mut app.ops.quant_random).range(0..=100)),
                     ] {
                         ui.horizontal(|ui| {
                             let label = ui.label(crate::localization::text(label));
@@ -308,7 +345,16 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                     }
                 }
                 "transpose" => {
-                    ui.add(egui::Slider::new(&mut app.ops.transpose, -48..=48).text(crate::localization::text("Semitones")));
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut app.ops.transpose_by_degrees, false, crate::localization::text("Semitones"));
+                        ui.radio_value(&mut app.ops.transpose_by_degrees, true, crate::localization::text("Scale degrees"));
+                    });
+                    if app.ops.transpose_by_degrees {
+                        let label = ui.label(crate::localization::text("Scale degree shift"));
+                        ui.add(egui::DragValue::new(&mut app.ops.transpose_degrees).range(-28..=28)).labelled_by(label.id);
+                    } else {
+                        ui.add(egui::Slider::new(&mut app.ops.transpose, -48..=48).text(crate::localization::text("Semitones")));
+                    }
                 }
                 "change velocity" => {
                     for (label, field) in [
@@ -324,6 +370,14 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                         });
                     }
                 }
+                "velocity ramp" => {
+                    for (label, value) in [("Start velocity", &mut app.ops.velocity_ramp_from), ("End velocity", &mut app.ops.velocity_ramp_to)] {
+                        ui.horizontal(|ui| {
+                            let label = ui.label(crate::localization::text(label));
+                            ui.add(egui::DragValue::new(value).range(1..=127)).labelled_by(label.id);
+                        });
+                    }
+                }
                 "change release velocity" => {
                     ui.add(
                         egui::Slider::new(&mut app.ops.release_velocity_add, -127..=127).text(crate::localization::text("Release velocity offset")),
@@ -331,8 +385,15 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 _ => {}
             }
-            let selected_notes = app.ops.midi_op == "change velocity" && app.ui.show_midi_editor && !app.midi.selected.is_empty();
-            let target = if selected_notes {
+            let supports_notes = matches!(app.ops.midi_op.as_str(), "change velocity" | "velocity ramp")
+                || (app.ops.midi_op == "transpose" && app.ops.transpose_by_degrees);
+            let mixed_quantize = app.ops.midi_op == "quantize" && app.ops.quantize_audio_starts && !app.ops.quantize_releases;
+            let selected_notes = (supports_notes || mixed_quantize) && app.ui.show_midi_editor && !app.midi.selected.is_empty();
+            let target = if mixed_quantize && selected_notes {
+                "Applies to the selected piano roll notes and audio clips."
+            } else if mixed_quantize {
+                "Applies to audio clip starts and MIDI notes in the edit selection."
+            } else if selected_notes {
                 "Applies to the selected piano roll notes."
             } else {
                 "Applies to the selected MIDI clips (or those under the selection)."
@@ -340,29 +401,47 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
             ui.label(egui::RichText::new(crate::localization::text(target)).small());
             if ui.button(egui::RichText::new(crate::localization::text("Apply")).strong()).clicked() {
                 let r = match app.ops.midi_op.as_str() {
-                    "quantize" => app.run(
-                        "event.quantize",
-                        json!({
+                    "quantize" => {
+                        let params = json!({
                             "grid": app.ops.quant_grid,
                             "strength": app.ops.quant_strength,
                             "swing": app.ops.quant_swing,
                             "origin_ticks": app.ops.quant_origin_ticks,
+                            "target": if app.ops.quantize_releases { "releases" } else { "starts" },
                             "include_within": app.ops.quant_include_within,
                             "exclude_within": app.ops.quant_exclude_within,
-                        }),
-                    ),
-                    "transpose" => app.run("event.transpose", json!({"semitones": app.ops.transpose})),
-                    "change velocity" => {
-                        let params = json!({
-                            "scale": f32::from(app.ops.velocity_scale) / 100.0,
-                            "add": app.ops.velocity_add,
-                            "humanize": app.ops.velocity_random,
-                            "min": app.ops.velocity_min,
-                            "max": app.ops.velocity_max,
+                            "random": app.ops.quant_random,
+                            "include_audio": mixed_quantize,
                         });
+                        if mixed_quantize && selected_notes {
+                            crate::midi_editor::apply_selected_note_edit(app, "event.quantize", params)
+                        } else {
+                            app.run("event.quantize", params)
+                        }
+                    }
+                    "transpose" if app.ops.transpose_by_degrees => {
+                        let params = json!({"degrees": app.ops.transpose_degrees});
+                        if selected_notes {
+                            crate::midi_editor::apply_selected_note_edit(app, "event.transpose", params)
+                        } else {
+                            app.run("event.transpose", params)
+                        }
+                    }
+                    "transpose" => app.run("event.transpose", json!({"semitones": app.ops.transpose})),
+                    "change velocity" | "velocity ramp" => {
+                        let params = if app.ops.midi_op == "velocity ramp" {
+                            json!({"ramp":{"from": app.ops.velocity_ramp_from, "to": app.ops.velocity_ramp_to}})
+                        } else {
+                            json!({
+                                "scale": f32::from(app.ops.velocity_scale) / 100.0,
+                                "add": app.ops.velocity_add,
+                                "humanize": app.ops.velocity_random,
+                                "min": app.ops.velocity_min,
+                                "max": app.ops.velocity_max,
+                            })
+                        };
                         if selected_notes {
                             crate::midi_editor::apply_selected_note_edit(app, "event.change_velocity", params)
-                                .map(|()| json!({"notes": app.midi.selected.len()}))
                         } else {
                             app.run("event.change_velocity", params)
                         }
@@ -397,7 +476,22 @@ fn rtp(app: &mut SoundApp, ctx: &egui::Context) {
                 ui.add(egui::Slider::new(&mut app.ops.rtp_transpose, -48..=48).text(crate::localization::text("Transpose"))).changed();
             changed.duration =
                 ui.add(egui::Slider::new(&mut app.ops.rtp_duration, 1.0..=400.0).text(crate::localization::text("Duration %"))).changed();
-            changed.delay = ui.add(egui::Slider::new(&mut app.ops.rtp_delay, -960..=960).text(crate::localization::text("Delay (ticks)"))).changed();
+            let was_ms = app.ops.rtp_delay_in_ms;
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut app.ops.rtp_delay_in_ms, false, crate::localization::text("Tick delay"));
+                ui.radio_value(&mut app.ops.rtp_delay_in_ms, true, crate::localization::text("Millisecond delay"));
+            });
+            let value_changed = if app.ops.rtp_delay_in_ms {
+                let limit = soundcraft_mix::MIDI_RTP_MAX_DELAY_MS;
+                ui.horizontal(|ui| {
+                    let label = ui.label(crate::localization::text("Delay (ms)"));
+                    ui.add(egui::DragValue::new(&mut app.ops.rtp_delay_ms).range(-limit..=limit).speed(0.1)).labelled_by(label.id).changed()
+                })
+                .inner
+            } else {
+                ui.add(egui::Slider::new(&mut app.ops.rtp_delay, -960..=960).text(crate::localization::text("Delay (ticks)"))).changed()
+            };
+            changed.delay = was_ms != app.ops.rtp_delay_in_ms || value_changed;
             if let Some(p) = rtp_params(changed, &app.ops) {
                 let _ = app.engine.execute_merged("event.midi_rtp", &p, "rtp");
             }
@@ -411,6 +505,8 @@ fn rtp(app: &mut SoundApp, ctx: &egui::Context) {
                     app.ops.rtp_transpose = 0;
                     app.ops.rtp_duration = 100.0;
                     app.ops.rtp_delay = 0;
+                    app.ops.rtp_delay_ms = 0.0;
+                    app.ops.rtp_delay_in_ms = false;
                 }
             });
         });
@@ -440,7 +536,8 @@ fn rtp_params(changed: RtpChanged, ops: &OpsState) -> Option<Value> {
         p.insert("duration".into(), json!(ops.rtp_duration));
     }
     if changed.delay {
-        p.insert("delay".into(), json!(ops.rtp_delay));
+        let (key, delay) = if ops.rtp_delay_in_ms { ("delay_ms", json!(ops.rtp_delay_ms)) } else { ("delay", json!(ops.rtp_delay)) };
+        p.insert(key.into(), delay);
     }
     (!p.is_empty()).then_some(Value::Object(p))
 }
@@ -453,14 +550,19 @@ pub type RtpValues = (i64, i64, f64, i64);
 /// values (#444). A slider being dragged keeps its value until it is released.
 fn sync_rtp_form(ops: &mut OpsState, s: &soundcraft_model::Session, targets: Vec<soundcraft_model::TrackId>, dragging: bool) {
     let values = rtp_form_values(s, &targets);
-    if ops.rtp_targets != targets || (ops.rtp_loaded != Some(values) && !dragging) {
+    let delay_ms = targets.first().and_then(|&track| soundcraft_mix::midi_rtp_delay_ms(s, track));
+    let changed = ops.rtp_loaded != Some(values) || ops.rtp_loaded_ms != delay_ms;
+    if ops.rtp_targets != targets || (changed && !dragging) {
         let (velocity, transpose, duration, delay) = values;
         ops.rtp_targets = targets;
         ops.rtp_loaded = Some(values);
+        ops.rtp_loaded_ms = delay_ms;
         ops.rtp_velocity = velocity;
         ops.rtp_transpose = transpose;
         ops.rtp_duration = duration;
         ops.rtp_delay = delay;
+        ops.rtp_delay_ms = delay_ms.unwrap_or(0.0);
+        ops.rtp_delay_in_ms = delay_ms.is_some();
     }
 }
 

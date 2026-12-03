@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 
 const MAX_SWEEP_FRAMES: usize = 4_096;
 const MAX_QUEUED_FRAMES: usize = 2 * MAX_SWEEP_FRAMES;
+const MAX_AUDITION_FRAMES: usize = 1_440_000;
 
 /// Device-rate preview samples. The producer renders and allocates on the UI thread. The
 /// callback only tries the lock and mixes whatever frames were already produced.
@@ -18,8 +19,18 @@ impl ScrubOutput {
         queue.extend(frames.iter().copied());
     }
 
+    pub(crate) fn replace(&self, frames: Vec<[f32; 2]>) {
+        let mut queue = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *queue = frames.into();
+    }
+
     pub(crate) fn clear(&self) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        let mut queue = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if queue.capacity() > MAX_QUEUED_FRAMES {
+            *queue = VecDeque::new();
+        } else {
+            queue.clear();
+        }
     }
 
     pub(crate) fn mix_into(&self, out: &mut [f32], channels: usize) {
@@ -59,6 +70,25 @@ pub(crate) fn render(
     } else {
         soundcraft_mix::render_scrub_span(session, track, from, to, &mut frames);
     }
+    declick(&mut frames, rate);
+    frames
+}
+
+/// Render a full-speed stopped audition, bounded by a fixed device-rate frame budget.
+pub(crate) fn render_audition(session: &Session, track: TrackId, range: soundcraft_time::Range, rate: u32) -> Vec<[f32; 2]> {
+    let ratio = f64::from(rate.max(1)) / session.sample_rate.as_f64();
+    let max_samples = (MAX_AUDITION_FRAMES as f64 / ratio).floor() as Samples;
+    let start = range.start.max(0);
+    let length = range.end.saturating_sub(start).clamp(0, max_samples);
+    let count = (length as f64 * ratio).round() as usize;
+    let mut frames = vec![[0.0; 2]; count];
+    soundcraft_mix::render_scrub_span(session, track, start, start.saturating_add(length), &mut frames);
+    declick(&mut frames, rate);
+    frames
+}
+
+fn declick(frames: &mut [[f32; 2]], rate: u32) {
+    let count = frames.len();
     let ramp = (rate as usize / 1_000).min(count / 4);
     if ramp > 0 {
         for (i, frame) in frames.iter_mut().enumerate() {
@@ -67,5 +97,4 @@ pub(crate) fn render(
             frame[1] *= gain;
         }
     }
-    frames
 }

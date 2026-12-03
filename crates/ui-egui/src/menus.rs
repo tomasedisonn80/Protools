@@ -95,6 +95,10 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.auto_name_separated_clips", "Auto-Name Separated Clips", "", None),
     ("ui.auto_name_memory_locations", "Auto-Name Memory Locations when Playing", "", None),
     ("ui.auto_marker_color", "Randomize Marker Color Upon Creation", "", None),
+    ("ui.clip_gain_nudge", "Clip Gain Nudge Value", "", None),
+    ("ui.audio_clip_double_click", "Double-Clicking an Audio Clip Opens", "", None),
+    ("ui.new_tracks_tick_timebase", "New Tracks Default to Tick Timebase", "", None),
+    ("ui.new_playlists_at_top", "Add New Playlists", "", None),
     ("ui.auto_click_track", "Create a click track in new sessions", "", None),
     ("ui.session_checkpoints", "Session Checkpoints", "", None),
     ("ui.score_entry", "Score Entry Defaults", "", None),
@@ -125,6 +129,7 @@ fn mix_view_aliases() -> &'static [(&'static str, &'static str)] {
             "Comments",
             "EQ Curve",
             "Meters and Faders",
+            "Delay Compensation",
             "All",
             "Minimal",
             "Mic Preamps",
@@ -179,6 +184,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "track.duplicate",
     "track.delete",
     "file.bounce_mix",
+    "file.export_session_text",
     "session.new",
     "file.import_audio",
     "file.import_midi",
@@ -195,6 +201,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "automation.copy_to_send",
     "setup.session",
     "setup.disk_allocation",
+    "event.input_quantize",
     "event.quantize",
     "event.transpose",
     "event.meter",
@@ -204,6 +211,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "edit.strip_silence",
     "clip.auto_rename",
     "clip.rename",
+    "clip.rename_batch",
     "clip.loop",
 ];
 
@@ -301,6 +309,7 @@ pub fn tree() -> Vec<MenuNode> {
     insert_path(&mut roots, "Edit > Selection > Select Clips Overlapping Edit Range");
     insert_path(&mut roots, "Edit > Selection > Convert Selected Clips to Edit Range");
     insert_path(&mut roots, "Options > Monitor MIDI on Selected Instrument");
+    insert_path(&mut roots, "Options > Fit MIDI Recordings to Bars");
     insert_path(&mut roots, "View > Waveforms > Increase Selected Track Scale");
     insert_path(&mut roots, "View > Waveforms > Decrease Selected Track Scale");
     insert_path(&mut roots, "View > Waveforms > Match to Top Audio Track");
@@ -518,6 +527,7 @@ fn checked_state(app: &SoundApp, path: &str, id: Option<&str>) -> bool {
         Some("options.markers_follow_edit") => e.markers_follow_edit,
         Some("options.click") => e.click,
         Some("options.midi_follow_selection") => e.flag("options.midi_follow_selection"),
+        Some("options.midi_record_bar_bounds") => e.flag("options.midi_record_bar_bounds"),
         Some("options.delay_compensation") => e.delay_compensation,
         Some("options.pre_fader_metering") => e.pre_fader_metering,
         Some("view.ruler") => path.rsplit(" > ").next().map(ruler_id).is_some_and(|r| e.rulers.iter().any(|x| x == r)),
@@ -562,6 +572,7 @@ fn mix_section_id(label: &str) -> &'static str {
         "Comments" => "comments",
         "EQ Curve" => "eq_curve",
         "Meters and Faders" => "meters",
+        "Delay Compensation" => "delay_compensation",
         "All" => "all",
         "Minimal" => "minimal",
         "Mic Preamps" => "mic_preamps",
@@ -890,6 +901,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             }
             let mut snap = app.ui.clone();
             snap.configurations.clear();
+            snap.group_link_presets.clear();
             snap.docking_version = crate::docking::LAYOUT_VERSION;
             let v = serde_json::to_value(&snap).unwrap_or_default();
             if id == "window.config_update" && !app.ui.configurations.is_empty() {
@@ -924,6 +936,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             app.ui.show_automation = false;
             app.ui.plugin_windows.clear();
             app.ui.output_windows.clear();
+            app.ui.send_windows.clear();
             app.ui.audiosuite = None;
             json!({})
         }
@@ -993,7 +1006,17 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             }
             json!({"levels": app.ui.undo_levels})
         }
-        "ui.score_entry" => return Some(app.ui.score_entry.command(p)),
+        "ui.score_entry" => {
+            let was_enabled = app.ui.score_entry.audition;
+            let result = app.ui.score_entry.command(p);
+            if was_enabled
+                && !app.ui.score_entry.audition
+                && let Some(player) = &app.player
+            {
+                player.stop_note_audition();
+            }
+            return Some(result);
+        }
         "ui.auto_name_separated_clips" => {
             if let Some(value) = p.get("value") {
                 let Some(value) = value.as_bool() else {
@@ -1026,6 +1049,54 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
                 }
             }
             json!({"value": app.ui.auto_marker_color})
+        }
+        "ui.clip_gain_nudge" => {
+            if let Some(value) = p.get("step_db") {
+                let Some(step) = value.as_f64().filter(|step| step.is_finite() && *step > 0.0) else {
+                    return Some(Err("`step_db` must be positive and finite".into()));
+                };
+                if app.ui.clip_gain_nudge_db != step {
+                    app.ui.clip_gain_nudge_db = step;
+                    app.recent_changed = true;
+                }
+            }
+            json!({"step_db": app.ui.clip_gain_nudge_db})
+        }
+        "ui.audio_clip_double_click" => {
+            if let Some(action) = p.get("action") {
+                let Ok(action) = serde_json::from_value::<crate::preferences::AudioClipDoubleClick>(action.clone()) else {
+                    return Some(Err("`action` must be select, name_dialog, or clip_effects".into()));
+                };
+                if app.ui.audio_clip_double_click != action {
+                    app.ui.audio_clip_double_click = action;
+                    app.recent_changed = true;
+                }
+            }
+            json!({"action": app.ui.audio_clip_double_click})
+        }
+        "ui.new_tracks_tick_timebase" => {
+            if let Some(value) = p.get("value") {
+                let Some(value) = value.as_bool() else {
+                    return Some(Err("`value` must be boolean".into()));
+                };
+                if app.ui.new_tracks_tick_timebase != value {
+                    app.ui.new_tracks_tick_timebase = value;
+                    app.recent_changed = true;
+                }
+            }
+            json!({"value": app.ui.new_tracks_tick_timebase})
+        }
+        "ui.new_playlists_at_top" => {
+            if let Some(value) = p.get("value") {
+                let Some(value) = value.as_bool() else {
+                    return Some(Err("`value` must be boolean".into()));
+                };
+                if app.ui.new_playlists_at_top != value {
+                    app.ui.new_playlists_at_top = value;
+                    app.recent_changed = true;
+                }
+            }
+            json!({"value": app.ui.new_playlists_at_top})
         }
         "ui.auto_click_track" => {
             if let Some(value) = p.get("value") {
@@ -1081,65 +1152,68 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
         "automation.write_back_to_punch" => return Some(app.write_back_to_punch()),
         "automation.write_to_end_on_stop" => return Some(app.write_to_end_command(p)),
         "ui.save_logs" => return Some(save_logs(app, p)),
-        "ui.set" => match serde_json::to_value(&app.ui) {
-            Ok(mut cur) => {
-                if let (Some(obj), Some(patch)) = (cur.as_object_mut(), p.as_object()) {
-                    for (k, v) in patch {
-                        obj.insert(k.clone(), v.clone());
-                    }
-                }
-                match serde_json::from_value::<crate::UiState>(cur) {
-                    Ok(ns) => {
-                        if ns.automation_match_ms > crate::preferences::MAX_AUTOMATION_MATCH_MS {
-                            return Some(Err(format!("automation_match_ms must be 0 to {}", crate::preferences::MAX_AUTOMATION_MATCH_MS)));
-                        }
-                        if !(1..=86_400).contains(&ns.edit_length_seconds) {
-                            return Some(Err("edit_length_seconds must be 1 to 86400".into()));
-                        }
-                        if !(0.0..=100.0).contains(&ns.automation_thin_tolerance) {
-                            return Some(Err("automation_thin_tolerance must be 0 to 100 dB".into()));
-                        }
-                        if let Err(error) = crate::docking::validate(&ns.docking).and_then(|()| crate::docking::validate_mix(&ns.mix_docking)) {
-                            return Some(Err(error));
-                        }
-                        let closed_preferences = app.ui.show_preferences && !ns.show_preferences;
-                        let opened_editor = (!app.ui.show_midi_editor && ns.show_midi_editor) || (!app.ui.show_score && ns.show_score);
-                        app.recent_changed |= app.ui.clear_range_on_musical_editor_open != ns.clear_range_on_musical_editor_open;
-                        crate::docking::cancel_replaced_state(app, &ns);
-                        app.recent_changed |= app.ui.console_monitor_indicators != ns.console_monitor_indicators
-                            || app.ui.mute_armed_while_stopped != ns.mute_armed_while_stopped;
-                        let was_allowed = app.automation_recording_allowed();
-                        app.ui = ns;
-                        if opened_editor {
-                            app.clear_musical_editor_range();
-                        }
-                        let allowed = app.automation_recording_allowed();
-                        if was_allowed != allowed {
-                            app.reset_record_automation_span();
-                            if allowed {
-                                app.clamp_latch_punch_to_playhead(app.engine.transport.position);
-                            }
-                        }
-                        if !app.ui.allow_latch_prime_in_stop {
-                            app.clear_latch_primes();
-                        }
-                        app.ui.undo_levels = app.ui.undo_levels.clamp(1, 64);
-                        app.engine.set_history_limit(app.ui.undo_levels);
-                        // The list is newest first, so this keeps the newest, as `recent::note` does.
-                        app.ui.recent_sessions.truncate(crate::dialogs::recent::MAX_RECENT);
-                        if closed_preferences {
-                            app.preferences.discard_draft();
-                        }
-                        json!({"ui": app.ui})
-                    }
-                    Err(e) => return Some(Err(format!("bad ui state: {e}"))),
-                }
-            }
-            Err(e) => return Some(Err(e.to_string())),
-        },
+        "ui.set" => return Some(set_ui_state(app, p)),
         _ => return None,
     };
     Some(Ok(r))
+}
+
+fn set_ui_state(app: &mut SoundApp, patch: &Value) -> Result<Value, String> {
+    let mut current = serde_json::to_value(&app.ui).map_err(|error| error.to_string())?;
+    if let (Some(current), Some(patch)) = (current.as_object_mut(), patch.as_object()) {
+        current.extend(patch.iter().map(|(key, value)| (key.clone(), value.clone())));
+    }
+    let next: crate::UiState = serde_json::from_value(current).map_err(|error| format!("bad ui state: {error}"))?;
+    if next.automation_match_ms > crate::preferences::MAX_AUTOMATION_MATCH_MS {
+        return Err(format!("automation_match_ms must be 0 to {}", crate::preferences::MAX_AUTOMATION_MATCH_MS));
+    }
+    if !(1..=86_400).contains(&next.edit_length_seconds) {
+        return Err("edit_length_seconds must be 1 to 86400".into());
+    }
+    if !(0.0..=100.0).contains(&next.automation_thin_tolerance) {
+        return Err("automation_thin_tolerance must be 0 to 100 dB".into());
+    }
+    crate::docking::validate(&next.docking).and_then(|()| crate::docking::validate_mix(&next.mix_docking))?;
+
+    let closed_preferences = app.ui.show_preferences && !next.show_preferences;
+    let opened_editor = (!app.ui.show_midi_editor && next.show_midi_editor) || (!app.ui.show_score && next.show_score);
+    app.recent_changed |= app.ui.clear_range_on_musical_editor_open != next.clear_range_on_musical_editor_open
+        || app.ui.favorite_plugins != next.favorite_plugins
+        || app.ui.insert_default_presets != next.insert_default_presets
+        || app.ui.group_link_presets != next.group_link_presets
+        || app.ui.absolute_group_pan != next.absolute_group_pan;
+    if app.ui.edit_selection_follows_clip_list != next.edit_selection_follows_clip_list {
+        app.clip_list_selection = None;
+        app.recent_changed = true;
+    }
+    crate::docking::cancel_replaced_state(app, &next);
+    app.recent_changed |= app.ui.console_monitor_indicators != next.console_monitor_indicators
+        || app.ui.mute_armed_while_stopped != next.mute_armed_while_stopped
+        || app.ui.noise_burst_protection != next.noise_burst_protection;
+    let was_allowed = app.automation_recording_allowed();
+    app.ui = next;
+
+    if opened_editor {
+        app.clear_musical_editor_range();
+    }
+    let allowed = app.automation_recording_allowed();
+    if was_allowed != allowed {
+        app.reset_record_automation_span();
+        if allowed {
+            app.clamp_latch_punch_to_playhead(app.engine.transport.position);
+        }
+    }
+    if !app.ui.allow_latch_prime_in_stop {
+        app.clear_latch_primes();
+    }
+    app.ui.undo_levels = app.ui.undo_levels.clamp(1, 64);
+    app.engine.set_history_limit(app.ui.undo_levels);
+    // The list is newest first, so this keeps the newest, as `recent::note` does.
+    app.ui.recent_sessions.truncate(crate::dialogs::recent::MAX_RECENT);
+    if closed_preferences {
+        app.preferences.discard_draft();
+    }
+    Ok(json!({"ui": app.ui}))
 }
 
 /// Parity including UI-layer commands.
@@ -1365,10 +1439,16 @@ mod tests {
     fn mix_view_aliases_are_allocated_once() {
         let first = ui_aliases();
         let second = ui_aliases();
-        let a = first.iter().find(|(path, _)| path.contains("Mix Window Views > All")).map(|(path, _)| *path).unwrap();
-        let b = second.iter().find(|(path, _)| path.contains("Mix Window Views > All")).map(|(path, _)| *path).unwrap();
-        assert!(std::ptr::eq(a, b));
-        assert_eq!(first.iter().filter(|(path, _)| path.contains("Mix Window Views")).count(), 14);
+        let prefix = "View > Mix Window Views > ";
+        let mut paths = std::collections::BTreeSet::new();
+        for (path, command) in first.iter().filter(|(path, _)| path.starts_with(prefix)) {
+            let (other, _) = second.iter().find(|(candidate, _)| candidate == path).unwrap();
+            assert!(std::ptr::eq(*path, *other));
+            assert_eq!(*command, "view.mix_section");
+            assert!(paths.insert(*path), "duplicate alias {path}");
+        }
+        assert!(paths.contains("View > Mix Window Views > All"));
+        assert!(paths.contains("View > Mix Window Views > Mic Preamps"));
     }
 
     #[test]

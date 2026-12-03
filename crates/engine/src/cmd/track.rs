@@ -39,10 +39,12 @@ pub fn specs() -> Vec<CommandSpec> {
             "Group...",
             ["Track"],
             Some("Cmd+G"),
-            "{name?, tracks?, edit?: true, mix?: true, playlists?: false, send_levels?: [slot], insert_params?: [slot]}",
+            "{name?, tracks?, edit?: true, mix?: true, playlists?: false, mix_controls?: [volume|mute|solo|record|pan], send_levels?: [slot], insert_params?: [slot]}",
             has_selection,
             group
         ),
+        cmd!("track.group_duplicate", "Duplicate Group", [], None, "{group: id|name}", always, duplicate_group),
+        cmd!("track.group_show_only", "Show Only Group Tracks", [], None, "{group: id|name}", always, show_only_group),
         cmd!("track.ungroup", "Delete Group", [], None, "{group: id|name}", always, delete_group),
         cmd!("track.delete_active_groups", "Delete Active Groups", [], None, "{}", always, delete_active_groups),
         cmd!("track.group_toggle", "Toggle Group Active", [], None, "{group: id|name}", always, toggle_group),
@@ -51,7 +53,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Modify Group",
             [],
             None,
-            "{group: id|name, name?, tracks?, edit?, mix?, playlists?, send_levels?: [slot], insert_params?: [slot]}",
+            "{group: id|name, name?, tracks?, edit?, mix?, playlists?, mix_controls?: [volume|mute|solo|record|pan], send_levels?: [slot], insert_params?: [slot]}",
             always,
             modify_group
         ),
@@ -188,8 +190,10 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("track.clear_clip_indicators", "Clear All Clip Indicators", ["Track"], Some("Alt+C"), "{}", always, |_, _| Ok(json!({"cleared": true}))),
         cmd!("track.clear_trim_automation", "Clear Trim Automation", ["Track"], None, "{tracks?}", has_selection, super::track_more::clear_trim),
         cmd!("track.create_click", "Create Click Track", ["Track"], None, "{}", always, create_click),
-        cmd!("track.playlist_new", "New Playlist", [], None, "{track?, name?}", has_selection, |e, p| new_playlist(e, p, false)),
-        cmd!("track.playlist_duplicate", "Duplicate Playlist", [], None, "{track?, name?}", has_selection, |e, p| new_playlist(e, p, true)),
+        cmd!("track.playlist_new", "New Playlist", [], None, "{track?, name?, at_top?: false}", has_selection, |e, p| new_playlist(e, p, false)),
+        cmd!("track.playlist_duplicate", "Duplicate Playlist", [], None, "{track?, name?, at_top?: false}", has_selection, |e, p| new_playlist(
+            e, p, true
+        )),
         cmd!(
             "track.playlist_select",
             "Select Playlist",
@@ -404,9 +408,21 @@ fn group_slot_attrs(p: &Value, cmd: &str, key: &str, attrs: &[&str]) -> Result<O
         .transpose()
 }
 
+fn group_core_attrs(p: &Value, cmd: &str) -> Result<Option<Vec<String>>> {
+    let Some(value) = p.get("mix_controls") else { return Ok(None) };
+    let values = value.as_array().ok_or_else(|| bad(cmd, "`mix_controls` must be an array of control names"))?;
+    let known = soundcraft_model::CORE_MIX_GROUP_ATTRIBUTES.into_iter().chain([soundcraft_model::MIX_GROUP_PAN_ATTRIBUTE]);
+    for value in values {
+        if !value.as_str().is_some_and(|name| known.clone().any(|attr| attr == name)) {
+            return Err(bad(cmd, format!("invalid control {value} in `mix_controls`")));
+        }
+    }
+    Ok(Some(known.filter(|name| values.iter().any(|value| value.as_str() == Some(*name))).map(str::to_owned).collect()))
+}
+
 fn group(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "track.group", p)?;
-    let mut attributes: Vec<_> = ["volume", "mute", "solo", "record"].into_iter().map(str::to_string).collect();
+    let mut attributes = group_core_attrs(p, "track.group")?.unwrap_or_else(|| soundcraft_model::CORE_MIX_GROUP_ATTRIBUTES.map(str::to_owned).into());
     for (key, attrs) in [
         ("send_levels", soundcraft_model::SEND_LEVEL_GROUP_ATTRIBUTES.as_slice()),
         ("insert_params", soundcraft_model::INSERT_PARAM_GROUP_ATTRIBUTES.as_slice()),
@@ -416,7 +432,7 @@ fn group(e: &mut Engine, p: &Value) -> Result<Value> {
     let playlists = group_playlist_link(p, "track.group")?.unwrap_or(false);
     let s = e.session_mut();
     let id = GroupId(s.alloc());
-    let letter = (b'a'..=b'z').map(char::from).find(|c| !s.groups.iter().any(|g| g.letter == *c)).unwrap_or('z');
+    let letter = group_letter(s);
     let name = str_param(p, "name").map_or_else(|| format!("Group {}", s.groups.len() + 1), str::to_string);
     let color = s.next_track_color();
     let mut group =
@@ -424,6 +440,10 @@ fn group(e: &mut Engine, p: &Value) -> Result<Value> {
     playlist_groups::set_link(&mut group, playlists);
     s.groups.push(group);
     Ok(json!({"group": id}))
+}
+
+fn group_letter(s: &Session) -> char {
+    (b'a'..=b'z').map(char::from).find(|c| !s.groups.iter().any(|g| g.letter == *c)).unwrap_or('z')
 }
 
 fn find_group(e: &Engine, p: &Value, cmd: &str) -> Result<GroupId> {
@@ -434,6 +454,47 @@ fn find_group(e: &Engine, p: &Value, cmd: &str) -> Result<GroupId> {
         _ => None,
     };
     g.map(|g| g.id).ok_or_else(|| bad(cmd, "unknown `group`"))
+}
+
+fn duplicate_group(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "track.group_duplicate";
+    let id = find_group(e, p, CMD)?;
+    let s = e.session();
+    let mut copy = s.group(id).cloned().ok_or_else(|| bad(CMD, "unknown `group`"))?;
+    copy.name = group_copy_name(s, &copy.name);
+    copy.letter = group_letter(s);
+    let s = e.session_mut();
+    copy.id = GroupId(s.alloc());
+    let result = json!({"group": copy.id, "name": copy.name});
+    s.groups.push(copy);
+    Ok(result)
+}
+
+fn show_only_group(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "track.group_show_only";
+    let id = find_group(e, p, CMD)?;
+    let s = e.session();
+    let group = s.group(id).ok_or_else(|| bad(CMD, "unknown `group`"))?;
+    let members: Vec<_> = s.tracks.iter().filter(|track| group.members.contains(&track.id)).map(|track| track.id).collect();
+    if members.is_empty() {
+        return Err(bad(CMD, "the group has no tracks to show"));
+    }
+    show_only_tracks(e, &members);
+    Ok(json!({"tracks": members}))
+}
+
+fn group_copy_name(s: &Session, name: &str) -> String {
+    let mut n = 1usize;
+    loop {
+        let suffix = if n == 1 { " Copy".to_string() } else { format!(" Copy {n}") };
+        let max = soundcraft_model::MAX_NAME_CHARS.saturating_sub(suffix.chars().count());
+        let mut candidate: String = name.chars().take(max).collect();
+        candidate.push_str(&suffix);
+        if !s.groups.iter().any(|group| group.name == candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
 }
 
 fn delete_group(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -465,6 +526,7 @@ fn toggle_group(e: &mut Engine, p: &Value) -> Result<Value> {
 fn modify_group(e: &mut Engine, p: &Value) -> Result<Value> {
     const CMD: &str = "track.group_modify";
     let g = find_group(e, p, CMD)?;
+    let controls = group_core_attrs(p, CMD)?;
     let send_attrs = soundcraft_model::SEND_LEVEL_GROUP_ATTRIBUTES;
     let insert_attrs = soundcraft_model::INSERT_PARAM_GROUP_ATTRIBUTES;
     let send_levels = group_slot_attrs(p, CMD, "send_levels", &send_attrs)?;
@@ -512,10 +574,16 @@ fn modify_group(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     gr.edit = bool_or(p, "edit", gr.edit);
     gr.mix = bool_or(p, "mix", gr.mix);
-    for (attrs, slots) in [(send_attrs.as_slice(), send_levels), (insert_attrs.as_slice(), insert_params)] {
-        if let Some(slots) = slots {
+    if let Some(controls) = controls {
+        gr.attributes.retain(|attr| {
+            !soundcraft_model::CORE_MIX_GROUP_ATTRIBUTES.contains(&attr.as_str()) && attr != soundcraft_model::MIX_GROUP_PAN_ATTRIBUTE
+        });
+        gr.attributes.extend(controls);
+    }
+    for (attrs, enabled) in [(send_attrs.as_slice(), send_levels), (insert_attrs.as_slice(), insert_params)] {
+        if let Some(enabled) = enabled {
             gr.attributes.retain(|attr| !attrs.contains(&attr.as_str()));
-            gr.attributes.extend(slots);
+            gr.attributes.extend(enabled);
         }
     }
     if let Some(playlists) = playlists {
@@ -622,6 +690,11 @@ fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
             }
             if s.edit.track_unpitched(t) {
                 s.edit.set_track_unpitched(track.id, true);
+            }
+            for (slot, send) in track.mixer.sends.iter().enumerate() {
+                if send.is_some() && s.edit.flag(&soundcraft_model::inactive_send_flag(t, slot)) {
+                    s.edit.set_flag(&soundcraft_model::inactive_send_flag(track.id, slot), true);
+                }
             }
             out.push(track.id);
             s.tracks.insert(idx + offset, track);
@@ -734,10 +807,16 @@ fn show_in_selection(e: &mut Engine, _: &Value) -> Result<Value> {
     let s = e.session();
     let matches: Vec<_> =
         s.tracks.iter().filter(|track| track.clips().iter().any(|clip| clip.range().overlaps(&range))).map(|track| track.id).collect();
-    let matching: HashSet<_> = matches.iter().copied().collect();
+    show_only_tracks(e, &matches);
+    Ok(json!({"tracks": matches}))
+}
+
+fn show_only_tracks(e: &mut Engine, tracks: &[TrackId]) {
+    let s = e.session();
+    let matching: HashSet<_> = tracks.iter().copied().collect();
     // Keep the folder headers needed to reveal a matching member in the Edit window.
     let mut ancestors = HashSet::new();
-    for &id in &matches {
+    for &id in tracks {
         let mut parent = s.track(id).and_then(|track| track.folder);
         while let Some(folder) = parent.filter(|id| ancestors.insert(*id)) {
             parent = s.track(folder).and_then(|track| track.folder);
@@ -750,7 +829,6 @@ fn show_in_selection(e: &mut Engine, _: &Value) -> Result<Value> {
             track.folder_open |= ancestors.contains(&track.id);
         }
     }
-    Ok(json!({"tracks": matches}))
 }
 
 /// A routing folder owns its summing bus; never reuse a user bus with the same name.
@@ -1034,6 +1112,9 @@ fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
     s.tracks.retain(|t| !tracks.contains(&t.id));
     for &track in &tracks {
         s.edit.set_track_unpitched(track, false);
+        for slot in 0..soundcraft_model::SEND_SLOTS {
+            s.edit.set_flag(&soundcraft_model::inactive_send_flag(track, slot), false);
+        }
     }
     s.edit.selected_tracks.retain(|t| !tracks.contains(t));
     s.edit.selected_clips.retain(|clip| !removed_clips.contains(clip));
@@ -1292,6 +1373,7 @@ pub(super) fn create_routed_click(s: &mut Session) {
 fn new_playlist(e: &mut Engine, p: &Value, dup: bool) -> Result<Value> {
     let tracks = tracks_required(e, "track.playlist_new", p)?;
     let name = str_param(p, "name").map(str::to_string);
+    let at_top = bool_or(p, "at_top", false);
     let s = e.session_mut();
     for t in &tracks {
         let mut clips = Vec::new();
@@ -1303,11 +1385,27 @@ fn new_playlist(e: &mut Engine, p: &Value, dup: bool) -> Result<Value> {
         }
         if let Some(tr) = s.track_mut(*t) {
             let n = name.clone().unwrap_or_else(|| format!("{}.{:02}", tr.name, tr.playlists.len() + 1));
-            tr.playlists.push(Playlist { name: n, clips });
-            tr.active_playlist = tr.playlists.len() - 1;
+            let index = if at_top { 0 } else { tr.playlists.len() };
+            tr.playlists.insert(index, Playlist { name: n, clips });
+            tr.active_playlist = index;
+            if at_top {
+                shift_playlist_designations(s, *t);
+            }
         }
     }
     Ok(json!({"tracks": tracks}))
+}
+
+// Indexed designations still refer to the same playlists after inserting at the top.
+fn shift_playlist_designations(s: &mut Session, track: TrackId) {
+    for kind in ["target", "recent"] {
+        if let Some(index) = s.edit.values.get_mut(&format!("playlist.{kind}.{}", track.0))
+            && index.is_finite()
+            && *index >= 0.0
+        {
+            *index += 1.0;
+        }
+    }
 }
 
 fn select_playlist(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -1752,6 +1850,30 @@ mod tests {
     }
 
     #[test]
+    fn group_links_only_the_named_mix_controls() {
+        let mut e = Engine::default();
+        e.execute("track.new", &json!({"rows": [{"name": "First"}, {"name": "Second"}]})).unwrap();
+        let result = e.execute("track.group", &json!({"tracks": ["First", "Second"], "mix_controls": ["volume"]})).unwrap();
+        let id = GroupId(result["group"].as_u64().unwrap());
+        assert_eq!(e.session().group(id).unwrap().attributes, ["volume"]);
+
+        e.execute("mix.volume", &json!({"track": "First", "delta_db": -3.0})).unwrap();
+        e.execute("mix.mute", &json!({"track": "First", "value": true})).unwrap();
+        let first = &e.session().track_by_name("First").unwrap().mixer;
+        let second = &e.session().track_by_name("Second").unwrap().mixer;
+        assert_eq!(first.volume_db, -3.0);
+        assert_eq!(second.volume_db, -3.0);
+        assert!(first.mute);
+        assert!(!second.mute);
+
+        let previous = e.session().group(id).unwrap().clone();
+        assert!(e.execute("track.group_modify", &json!({"group": id,"mix_controls": ["bogus"], "name": "Rejected"})).is_err());
+        assert_eq!(e.session().group(id), Some(&previous));
+        e.execute("track.group_modify", &json!({"group": id, "mix_controls": []})).unwrap();
+        assert!(e.session().group(id).unwrap().attributes.is_empty());
+    }
+
+    #[test]
     fn group_modify_changes_name_membership_and_linking() {
         let mut e = crate::demo::demo_engine();
         let g = e.execute("track.group", &json!({"tracks": ["Kick", "Snare"], "name": "Drums"})).unwrap()["group"].as_u64().unwrap();
@@ -1864,6 +1986,89 @@ mod tests {
         assert_eq!(kick.mixer.output, Route::Main);
         assert!(e.session().bus(inner_bus).is_none(), "the deleted folder's owned bus must be removed");
         assert!(e.session().bus(outer_bus).is_some(), "the surviving parent folder's bus must remain");
+    }
+
+    #[test]
+    fn showing_only_group_tracks_preserves_routing_selection_and_audio() {
+        use soundcraft_model::{Clip, FileFormat};
+
+        let mut e = Engine::default();
+        e.execute("track.new", &json!({"rows": [{"kind": "folder", "name": "Band"}, {"name": "Lead"}, {"name": "Drums"}, {"name": "Room"}]}))
+            .unwrap();
+        e.execute("track.move_to_folder", &json!({"folder": "Band", "track": "Lead"})).unwrap();
+        e.execute("track.folder_toggle", &json!({"track": "Band", "open": false})).unwrap();
+        e.execute("track.hide", &json!({"track": "Lead", "hidden": true})).unwrap();
+        e.execute("track.group", &json!({"name": "Live", "tracks": ["Lead", "Drums"]})).unwrap();
+        e.execute("track.group_toggle", &json!({"group": "Live"})).unwrap();
+        e.execute("edit.select", &json!({"track": "Room"})).unwrap();
+
+        let frames = 128;
+        let s = e.session_mut();
+        s.edit.click = false;
+        let rate = s.sample_rate.hz();
+        let buffer = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.1; frames]] };
+        let source = crate::io::add_source(s, "Signal.wav", buffer, None, FileFormat::Wav);
+        for name in ["Lead", "Drums", "Room"] {
+            let clip = Clip::audio(s.new_clip_id(), name, source, 0, 0, frames as i64);
+            let id = s.track_by_name(name).unwrap().id;
+            s.track_mut(id).unwrap().playlist_mut().unwrap().clips.push(clip);
+        }
+        let render = |s: &Session| {
+            let mut mix = soundcraft_mix::MixEngine::new(rate as f32, frames);
+            let mut output = vec![vec![0.0; frames]; 2];
+            mix.render(s, 0, frames, &mut output);
+            output
+        };
+        let before = e.session_arc();
+        let expected = render(&before);
+        assert!(expected[0].iter().any(|sample| *sample > 0.0));
+        let undo = e.undo_history().len();
+        e.execute("track.group_show_only", &json!({"group": "Live"})).unwrap();
+        let s = e.session();
+        let visible = s.tracks.iter().filter(|track| s.track_shown(track)).map(|track| track.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(visible, ["Band", "Lead", "Drums"]);
+        assert_eq!(s.groups, before.groups);
+        assert_eq!(s.edit.selected_tracks, before.edit.selected_tracks);
+        assert_eq!(render(s), expected);
+        assert_eq!(e.undo_history().len(), undo + 1);
+        assert!(e.undo());
+        assert!(e.session().track_by_name("Lead").unwrap().hidden);
+        assert!(!e.session().track_by_name("Band").unwrap().folder_open);
+        assert!(!e.session().track_by_name("Room").unwrap().hidden);
+    }
+
+    #[test]
+    fn duplicate_group_preserves_inactive_state_and_custom_attributes_independently() {
+        let mut e = Engine::default();
+        e.execute("track.new", &json!({"rows": [{"name": "Kick"}, {"name": "Snare"}, {"name": "Room"}]})).unwrap();
+        let result = e.execute("track.group", &json!({"tracks": ["Snare", "Kick"], "name": "Rhythm", "edit": false})).unwrap();
+        let original_id = GroupId(result["group"].as_u64().unwrap());
+        e.execute("track.group_toggle", &json!({"group": original_id})).unwrap();
+        e.execute("track.group", &json!({"track": "Room", "name": "Rhythm Copy"})).unwrap();
+        let original = e.session_mut().groups.iter_mut().find(|group| group.id == original_id).unwrap();
+        original.attributes = vec!["pan".into(), "volume".into()];
+        original.color = [15, 90, 130];
+        let original = original.clone();
+        let undo = e.undo_history().len();
+
+        let result = e.execute("track.group_duplicate", &json!({"group": "Rhythm"})).unwrap();
+        let id = GroupId(result["group"].as_u64().unwrap());
+        let copy = e.session().group(id).unwrap();
+        assert_eq!(copy.name, "Rhythm Copy 2");
+        assert_ne!(copy.id, original.id);
+        assert_ne!(copy.letter, original.letter);
+        assert_eq!(copy, &Group { id, letter: copy.letter, name: copy.name.clone(), ..original.clone() });
+        assert_eq!(e.undo_history().len(), undo + 1);
+        e.run("edit.undo").unwrap();
+        assert!(e.session().group(id).is_none());
+        e.run("edit.redo").unwrap();
+
+        e.execute("track.group_modify", &json!({"group": id, "tracks": ["Room"], "name": "Room Subset", "edit": true, "mix": false})).unwrap();
+        e.execute("track.group_toggle", &json!({"group": id})).unwrap();
+        assert_eq!(e.session().group(original.id), Some(&original));
+        let copy = e.session().group(id).unwrap();
+        assert!(copy.edit && copy.active && !copy.mix);
+        assert_eq!(copy.members, [e.session().track_by_name("Room").unwrap().id]);
     }
 
     #[test]

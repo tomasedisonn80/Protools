@@ -68,13 +68,21 @@ pub(super) fn empty_slot(p: &egui::Painter, r: Rect, hovered: bool, mark: Mark) 
 pub(super) struct SendSlotFace {
     pub level: f32,
     pub pre_fader: bool,
+    pub active: bool,
 }
 
 /// Paint the mode at the right edge of the label area and return the space it takes.
-fn draw_send_mode(p: &egui::Painter, r: Rect, pre_fader: bool, compact: bool) -> f32 {
+fn draw_send_status(p: &egui::Painter, r: Rect, send: &SendSlotFace, compact: bool) -> f32 {
     let t = Tokens::current();
-    let label = crate::localization::text(if pre_fader { "PRE" } else { "POST" });
-    let color = if pre_fader { t.accent } else { t.text_dim };
+    let text = if !send.active {
+        "OFF"
+    } else if send.pre_fader {
+        "PRE"
+    } else {
+        "POST"
+    };
+    let label = crate::localization::text(text);
+    let color = if send.active && send.pre_fader { t.accent } else { t.text_dim };
     let galley = p.layout_no_wrap(label.to_owned(), bold(if compact { 6.5 } else { 7.5 }), color);
     let size = galley.size();
     let y = if compact { r.max.y - size.y - 1.0 } else { r.center().y - size.y * 0.5 };
@@ -92,7 +100,7 @@ pub(super) fn used_slot(p: &egui::Painter, r: Rect, faces: [Color32; 2], mark: M
     draw_mark(p, r, mark, if matches!(mark, Mark::Dot) { t.slot_mark.lerp_to_gamma(color, 0.35) } else { color });
     if r.width() < COMPACT_SLOT {
         if let Some(send) = send {
-            draw_send_mode(p, r, send.pre_fader, true);
+            draw_send_status(p, r, &send, true);
         }
         return;
     }
@@ -106,7 +114,7 @@ pub(super) fn used_slot(p: &egui::Painter, r: Rect, faces: [Color32; 2], mark: M
         p.rect_filled(inner, 0.0, Color32::from_rgb(36, 38, 8));
         p.rect_filled(inner.with_min_y(inner.max.y - inner.height() * send.level.clamp(0.0, 1.0)), 0.0, Color32::from_rgb(51, 49, 11));
         text.max.x = well.min.x - 1.0;
-        text.max.x = (text.max.x - draw_send_mode(p, text, send.pre_fader, false)).max(text.min.x);
+        text.max.x = (text.max.x - draw_send_status(p, text, &send, false)).max(text.min.x);
     }
     let g = p.layout_no_wrap(name.to_string(), bold(NAME_SIZE), color);
     let x = if g.size().x <= text.width() { text.center().x - g.size().x / 2.0 } else { text.min.x + 1.0 };

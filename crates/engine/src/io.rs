@@ -11,21 +11,26 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod audio_relink;
 mod bundle;
 mod import;
 mod midi;
 mod midi_take;
 mod missing_plugins;
 pub(crate) mod native_source;
+mod pcm_depth;
 mod picture_copy;
 mod range_copy;
 mod record;
+mod recording_time;
 mod render;
 mod session;
 mod source_folders;
 pub(crate) mod split_source;
 mod strip;
 
+pub use audio_relink::{can_substitute_audio, has_audio_identity};
+pub(crate) use audio_relink::{relink_audio_identity, substitute_missing_audio};
 use bundle::BundleLimits;
 pub use bundle::{BUNDLE_EXTENSION, open_session_bytes, session_bundle};
 pub use import::{DecodedImport, add_source, decode_import, decode_import_with_format, import_audio_bytes, load_sampler_bytes, relink_videos};
@@ -38,6 +43,7 @@ pub(crate) use missing_plugins::export_missing_plugins;
 pub use missing_plugins::{MissingPlugin, missing_plugins};
 pub(crate) use range_copy::{exported_range, splice_automation};
 pub use record::{Recording, Take, add_recording, live_span, place_recording, take_file_samples, take_part};
+pub use recording_time::{RecordingTime, RecordingVolume, UnavailableRecordingTarget, recording_time};
 pub use render::{commit_track, consolidate, refuse_longer, render_clip_gain, render_limit, sanitize_name};
 pub(crate) use session::{DecodedFiles, create_saved_session, decode_file, load_session_template, open_session_linked, save_portable_session};
 pub use session::{open_session, save_copy, save_session, save_session_copy};
@@ -304,6 +310,60 @@ pub(crate) fn canonical_path(path: impl AsRef<Path>) -> Result<PathBuf> {
     std::fs::canonicalize(path).map_err(|err| EngineError::Io(format!("{}: {err}", path.display())))
 }
 
+/// Find an exact native-media fingerprint in one user-selected folder. Only regular files of
+/// the expected size are hashed, and hashing never allocates a full candidate in memory.
+fn find_identified_audio(folder: &Path, bytes: u64, sha256: &str) -> Result<PathBuf> {
+    const MAX_ENTRIES: usize = 4096;
+    crate::file_access::check_read(folder).map_err(EngineError::Io)?;
+    let folder = std::path::absolute(folder).map_err(|error| EngineError::Io(format!("{}: {error}", folder.display())))?;
+    let entries = std::fs::read_dir(&folder).map_err(|error| EngineError::Io(format!("{}: {error}", folder.display())))?;
+    let mut candidates = Vec::new();
+    for (index, entry) in entries.enumerate() {
+        if index == MAX_ENTRIES {
+            return Err(EngineError::Io("Choose a media folder with fewer entries".into()));
+        }
+        let entry = entry.map_err(|error| EngineError::Io(format!("{}: {error}", folder.display())))?;
+        let file = entry.path();
+        if crate::file_access::check_read(&file).is_ok() && entry.metadata().is_ok_and(|info| info.is_file() && info.len() == bytes) {
+            candidates.push(file);
+        }
+    }
+    candidates.sort_unstable();
+    let mut remaining = native_source::MAX_NATIVE_BYTES * 2;
+    for candidate in candidates {
+        remaining = remaining.checked_sub(bytes).ok_or_else(|| EngineError::Io("Choose a media folder with fewer same-size candidates".into()))?;
+        if audio_hash(&candidate, bytes).is_ok_and(|hash| hash == sha256) {
+            return Ok(candidate);
+        }
+    }
+    Err(EngineError::Io("No file in the selected folder matches the saved audio identity".into()))
+}
+
+fn audio_hash(path: &Path, expected_bytes: u64) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    crate::file_access::check_read(path).map_err(EngineError::Io)?;
+    if !std::fs::symlink_metadata(path).is_ok_and(|info| info.is_file() && info.len() == expected_bytes) {
+        return Err(EngineError::Io(format!("{}: file changed during relink", path.display())));
+    }
+    let error = |err| EngineError::Io(format!("{}: {err}", path.display()));
+    let mut file = std::fs::File::open(path).map_err(error)?.take(expected_bytes + 1);
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 16384];
+    loop {
+        let count = file.read(&mut buffer).map_err(error)?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    if file.limit() != 1 {
+        return Err(EngineError::Io(format!("{}: file size changed during relink", path.display())));
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
 /// Write `bytes` to the file at `path`, inside the automation write root when there is one.
 pub(crate) fn write_path(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> Result<()> {
     let path = path.as_ref();
@@ -384,7 +444,8 @@ pub struct Bounce {
     part: PathBuf,
     range: Range,
     bus: Option<BusId>,
-    fold: Option<ChannelFormat>,
+    fold_from: Option<ChannelFormat>,
+    sum_mono: bool,
     normalize: bool,
     /// Measuring the peak to normalize to, the first of two passes.
     measuring: bool,
@@ -413,6 +474,13 @@ pub struct Bounced {
     pub true_peak_db: f32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BounceFoldDown {
+    None,
+    Stereo,
+    Mono,
+}
+
 impl Bounce {
     /// Starts a bounce of `s`'s main mix, or of `bus`, over `r` to `path`: every channel (SMPTE/WAV
     /// order, with the WAV speaker mask of its format), or an ITU stereo fold-down when
@@ -426,10 +494,23 @@ impl Bounce {
         normalize: bool,
         fold_stereo: bool,
     ) -> Result<Bounce> {
+        let fold = if fold_stereo { BounceFoldDown::Stereo } else { BounceFoldDown::None };
+        Self::new_with_fold(s, path, r, opts, bus, normalize, fold)
+    }
+
+    pub(crate) fn new_with_fold(
+        s: Arc<Session>,
+        path: &Path,
+        r: Range,
+        opts: &EncodeOptions,
+        bus: Option<BusId>,
+        normalize: bool,
+        fold: BounceFoldDown,
+    ) -> Result<Bounce> {
         if r.len() > s.sample_rate.samples(MAX_BOUNCE_SECS) {
             return Err(EngineError::BadParams("file.bounce_mix".into(), "bounces are limited to 4 hours".into()));
         }
-        let (fmt, channels, fold) = bounce_layout(&s, bus, fold_stereo);
+        let (fmt, channels, fold_from, sum_mono) = bounce_layout(&s, bus, fold);
         let name = path.file_name().map_or_else(|| "bounce".into(), |n| n.to_string_lossy().into_owned());
         let part = path.with_file_name(format!("{name}.part"));
         crate::file_access::check_write(path).map_err(EngineError::Io)?;
@@ -458,7 +539,8 @@ impl Bounce {
             part,
             range: r,
             bus,
-            fold,
+            fold_from,
+            sum_mono,
             normalize,
             measuring: normalize,
             render,
@@ -495,7 +577,7 @@ impl Bounce {
         loop {
             match self.render.next_block(&self.session) {
                 Some((chunk, n)) => {
-                    fill(&mut self.block, chunk, n, self.fold, self.gain);
+                    fill(&mut self.block, chunk, n, self.fold_from, self.sum_mono, self.gain);
                     self.done += n;
                     self.peak = self.peak.max(soundcraft_dsp::offline::peak(&self.block));
                     if !self.measuring {
@@ -620,23 +702,32 @@ impl std::io::Seek for Out {
 
 const MAX_BOUNCE_SECS: f64 = 4.0 * 3600.0;
 
-/// The format, channel count and fold-down source of a bounce of the main mix or `bus`: every
-/// channel (a mono or stereo main mix as stereo), or an ITU stereo fold-down of a surround source
-/// when `fold_stereo`.
-fn bounce_layout(s: &Session, bus: Option<BusId>, fold_stereo: bool) -> (ChannelFormat, usize, Option<ChannelFormat>) {
+/// The output layout, the source layout if stereo folding is needed, and whether to sum L/R.
+fn bounce_layout(s: &Session, bus: Option<BusId>, fold: BounceFoldDown) -> (ChannelFormat, usize, Option<ChannelFormat>, bool) {
     let nch = soundcraft_mix::source_channels(s, bus);
     let fmt = match bus {
         Some(id) => s.bus(id).map_or(ChannelFormat::Stereo, |b| b.format),
         None if nch <= 2 => ChannelFormat::Stereo,
         None => s.main_format(),
     };
-    if fold_stereo && nch > 2 { (ChannelFormat::Stereo, 2, Some(fmt)) } else { (fmt, nch, None) }
+    let fold_from = (fold != BounceFoldDown::None && nch > 2).then_some(fmt);
+    match fold {
+        BounceFoldDown::Mono => (ChannelFormat::Mono, 1, fold_from, nch > 1),
+        BounceFoldDown::Stereo if fold_from.is_some() => (ChannelFormat::Stereo, 2, fold_from, false),
+        _ => (fmt, nch, None, false),
+    }
 }
 
-/// The first `n` frames of `chunk`, folded down from `fold` when set and scaled by `gain`.
-fn fill(block: &mut Vec<Vec<f32>>, chunk: &[Vec<f32>], n: usize, fold: Option<ChannelFormat>, gain: f32) {
-    let folded = fold.map(|from| soundcraft_mix::fold_down_stereo(from, chunk));
+/// The first `n` frames of `chunk`, folded as requested and scaled by `gain`.
+fn fill(block: &mut Vec<Vec<f32>>, chunk: &[Vec<f32>], n: usize, fold_from: Option<ChannelFormat>, sum_mono: bool, gain: f32) {
+    let folded = fold_from.map(|from| soundcraft_mix::fold_down_stereo(from, chunk));
     let src = folded.as_deref().unwrap_or(chunk);
+    if sum_mono && let [left, right] = src {
+        block.resize_with(1, Vec::new);
+        block[0].clear();
+        block[0].extend(left.iter().zip(right).take(n).map(|(l, r)| (l * 0.5 + r * 0.5) * gain));
+        return;
+    }
     block.resize_with(src.len(), Vec::new);
     for (d, c) in block.iter_mut().zip(src) {
         d.clear();
@@ -839,6 +930,22 @@ fn configure_converted_session(session: &mut Session, encoding: &EncodeOptions, 
     session.edit.set_flag(picture_copy::PORTABLE_PICTURE, pictures && !session.videos.is_empty());
 }
 
+/// Prepare a configured bounce folder without following symlinks below the project root.
+pub(crate) fn with_project_bounce_folder<T>(root: &Path, folder: &Path, start: impl FnOnce() -> Result<T>) -> Result<T> {
+    let mut created = MediaWrites::default();
+    let mut destination = root.to_path_buf();
+    for segment in folder.components() {
+        let std::path::Component::Normal(name) = segment else {
+            return Err(EngineError::Io("The bounce folder must stay within the project".into()));
+        };
+        destination.push(name);
+        created.mkdir(&destination, false)?;
+    }
+    let job = start()?;
+    created.commit();
+    Ok(job)
+}
+
 fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> Result<(Session, usize, PathBuf)> {
     use craft_audio::EncodeFormat;
     use std::collections::HashMap;
@@ -992,11 +1099,13 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     for (source, paths) in split_links {
         split_source::set_paths(&mut s, source, &paths)?;
     }
-    let mut picture_links = Vec::new();
-    if options.pictures && !s.videos.is_empty() {
-        make_dir(&dir)?;
-        picture_links = picture_copy::copy_pictures(&mut s, &dir, options.exclusive, &mut media)?;
+    // Reserve the exact metadata field length before the document-size check. Byte-preserving
+    // copies fill in the original width once the bytes are read for writing.
+    for index in pending.iter().flat_map(|item| item.sources.iter().copied()) {
+        let source = s.sources[index].id;
+        pcm_depth::set(&mut s, source, pcm_depth::for_encoding(encoding.bit_depth));
     }
+    let picture_links = picture_copy::copy_pictures(&mut s, &dir, options.pictures, options.exclusive, &mut media)?;
     s.folder = Some(dir.clone());
     if !options.overwrite
         && !options.exclusive
@@ -1078,8 +1187,12 @@ fn write_interleaved_audio(
             craft_audio::encode(&item.audio.buffer, &opts).map_err(|err| EngineError::Io(format!("{}: {err}", item.stem)))?
         };
         let (path, new) = write_managed_audio(audio_dir, &item.folder, &item.stem, item.format.extension(), &bytes, tracked, media)?;
+        let depth = pcm_depth::read(&bytes, file_format);
         for i in item.sources {
-            session.sources[i].path.clone_from(&path);
+            let source = &mut session.sources[i];
+            source.path.clone_from(&path);
+            let id = source.id;
+            pcm_depth::set(session, id, depth);
         }
         written += usize::from(new);
     }
@@ -1587,20 +1700,78 @@ pub(crate) fn set_recording_folder(s: &mut Session, track: Option<TrackId>, fold
 }
 
 fn recording_directory(s: &Session, track: TrackId, document: &Path) -> Result<PathBuf> {
-    let Some(folder) = recording_folder(s, Some(track)).or_else(|| recording_folder(s, None)) else {
+    let Some(folder) = allocated_recording_folder(s, track) else {
         return Ok(document.with_file_name("Audio Files"));
     };
-    if folder == "Audio Files" {
-        return Ok(document.with_file_name(folder));
-    }
     let path = stored_path(folder, document).map_err(EngineError::Io)?;
-    crate::file_access::check_write(&path).map_err(EngineError::Io)?;
-    let present = canonical_path(&path)?;
+    existing_recording_folder(&path)
+}
+
+fn allocated_recording_folder(s: &Session, track: TrackId) -> Option<&str> {
+    recording_folder(s, Some(track)).or_else(|| recording_folder(s, None)).filter(|folder| *folder != "Audio Files")
+}
+
+/// Resolve a chosen capture directory without creating or redirecting it.
+pub fn existing_recording_folder(path: &Path) -> Result<PathBuf> {
+    crate::file_access::check_write(path).map_err(EngineError::Io)?;
+    let present = canonical_path(path)?;
     if !std::fs::metadata(&present).is_ok_and(|meta| meta.is_dir()) {
         return Err(EngineError::Io(format!("{}: recording allocation must be a folder", path.display())));
     }
     // Use the spelling understood by the workspace's document-path resolver on Windows.
     Ok(crate::file_access::plain(present))
+}
+
+#[derive(Clone)]
+struct VolumeSpace {
+    key: String,
+    available_bytes: u64,
+}
+
+/// The default Audio Files directory may not exist yet. Ask its nearest existing ancestor's volume.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd", windows))]
+fn probe_directory(path: &Path) -> std::io::Result<PathBuf> {
+    crate::file_access::check_write(path).map_err(std::io::Error::other)?;
+    crate::file_access::check_read(path).map_err(std::io::Error::other)?;
+    let path = std::path::absolute(path)?;
+    for ancestor in path.ancestors() {
+        match std::fs::metadata(ancestor) {
+            Ok(meta) if meta.is_dir() => return std::fs::canonicalize(ancestor),
+            Ok(_) => return Err(std::io::ErrorKind::NotADirectory.into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !ancestor.is_symlink() => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::ErrorKind::NotFound.into())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+fn volume_space(path: &Path) -> std::io::Result<VolumeSpace> {
+    use std::os::unix::fs::MetadataExt;
+    let path = probe_directory(path)?;
+    let stat = rustix::fs::statvfs(&path)?;
+    if stat.f_flag.contains(rustix::fs::StatVfsMountFlags::RDONLY) {
+        return Err(std::io::ErrorKind::ReadOnlyFilesystem.into());
+    }
+    let key = std::fs::metadata(path)?.dev().to_string();
+    Ok(VolumeSpace { key, available_bytes: stat.f_bavail.saturating_mul(stat.f_frsize) })
+}
+
+#[cfg(windows)]
+fn volume_space(path: &Path) -> std::io::Result<VolumeSpace> {
+    let path = probe_directory(path)?;
+    let path = path.to_str().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "recording folder is not Unicode"))?;
+    let io_error = |error: winsafe::co::ERROR| std::io::Error::other(error.to_string());
+    let key = winsafe::GetVolumePathName(path).map_err(io_error)?;
+    let mut available_bytes = 0;
+    let directory = if path.ends_with('\\') { path.to_owned() } else { format!("{path}\\") };
+    winsafe::GetDiskFreeSpaceEx(Some(&directory), Some(&mut available_bytes), None, None).map_err(io_error)?;
+    Ok(VolumeSpace { key: key.to_lowercase(), available_bytes })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd", windows)))]
+fn volume_space(_path: &Path) -> std::io::Result<VolumeSpace> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 fn take_inputs(track: &soundcraft_model::Track, input_channels: usize) -> Vec<usize> {
@@ -1618,21 +1789,106 @@ fn take_inputs(track: &soundcraft_model::Track, input_channels: usize) -> Vec<us
 
 pub type PlannedTake = (TrackId, Vec<usize>, PathBuf);
 
+pub struct ReadyTakes {
+    pub takes: Vec<PlannedTake>,
+    default_folder: Option<PathBuf>,
+}
+
+impl ReadyTakes {
+    /// Only the project/default capture directory may be created. Missing allocated folders
+    /// must stay missing so an unmounted volume cannot silently turn into a local directory.
+    pub fn prepare_default_folder(&self, unsaved: bool) -> Result<()> {
+        let Some(path) = &self.default_folder else { return Ok(()) };
+        crate::file_access::check_write(path).map_err(EngineError::Io)?;
+        let creating = if unsaved { crate::autosave::create_folder(path) } else { std::fs::create_dir(path) };
+        match creating {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
+            Err(error) => Err(EngineError::Io(format!("{}: {error}", path.display()))),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TakePlanError {
+    #[error("a recording allocation is unavailable")]
+    Unavailable(Vec<UnavailableRecordingTarget>),
+    #[error(transparent)]
+    Other(#[from] EngineError),
+}
+
+/// A one-pass approval for specific tracks whose configured destination is unavailable.
+pub struct RecordingFallback<'a> {
+    pub tracks: &'a [TrackId],
+    pub directory: &'a Path,
+}
+
+fn recording_tracks(s: &Session) -> impl Iterator<Item = &soundcraft_model::Track> {
+    s.tracks.iter().filter(|track| track.mixer.record_arm && track.kind == TrackKind::Audio && !track.inactive)
+}
+
 /// Record-enabled audio tracks, their device input channels and a fresh take path in their
 /// allocated folder. The default is the project's Audio Files folder, or the unsaved take folder.
 pub fn plan_takes(e: &Engine, unsaved_dir: &Path, input_channels: usize) -> Result<Vec<PlannedTake>> {
+    match plan_takes_with_fallback(e, unsaved_dir, input_channels, None) {
+        Ok(plan) => Ok(plan.takes),
+        Err(TakePlanError::Unavailable(failures)) => {
+            let errors = failures.iter().map(|failure| format!("{}: {}", failure.name, failure.error)).collect::<Vec<_>>();
+            Err(EngineError::Io(errors.join("\n")))
+        }
+        Err(TakePlanError::Other(error)) => Err(error),
+    }
+}
+
+pub fn plan_takes_with_fallback(
+    e: &Engine,
+    unsaved_dir: &Path,
+    input_channels: usize,
+    fallback: Option<RecordingFallback<'_>>,
+) -> std::result::Result<ReadyTakes, TakePlanError> {
     let scratch_document = unsaved_dir.join("session.scraft");
     let document = e.path.as_deref().map_or(scratch_document.as_path(), Path::new);
     let s = e.session();
+    let alternate = fallback.map(|choice| existing_recording_folder(choice.directory).map(|directory| (choice.tracks, directory))).transpose()?;
+    let mut failures = Vec::new();
+    let mut needs_confirmation = false;
+    let mut default_folder = None;
+    let mut destinations = Vec::new();
+    for track in recording_tracks(s) {
+        match recording_directory(s, track.id, document) {
+            Ok(directory) => {
+                if allocated_recording_folder(s, track.id).is_none() {
+                    default_folder = Some(directory.clone());
+                }
+                destinations.push((track, directory));
+            }
+            Err(error) => {
+                failures.push(UnavailableRecordingTarget { track: track.id, name: track.name.clone(), error: error.to_string() });
+                if let Some((tracks, directory)) = &alternate
+                    && tracks.contains(&track.id)
+                {
+                    destinations.push((track, directory.clone()));
+                } else {
+                    needs_confirmation = true;
+                }
+            }
+        }
+    }
+    if needs_confirmation {
+        return Err(TakePlanError::Unavailable(failures));
+    }
+    let takes = take_paths(s, destinations, input_channels)?;
+    Ok(ReadyTakes { takes, default_folder })
+}
+
+fn take_paths(s: &Session, destinations: Vec<(&soundcraft_model::Track, PathBuf)>, input_channels: usize) -> Result<Vec<PlannedTake>> {
     let extension = soundcraft_model::recording::RecordingFormat::of(s).extension();
     let split_mono = soundcraft_model::recording::split_mono(s);
     let take_no = s.sources.len() + 1;
     let mut reserved = std::collections::HashSet::new();
-    s.tracks
-        .iter()
-        .filter(|track| track.mixer.record_arm && track.kind == TrackKind::Audio && !track.inactive)
-        .map(|track| {
-            let dir = recording_directory(s, track.id, document)?;
+    destinations
+        .into_iter()
+        .map(|(track, dir)| {
             let stem = sanitize_name(&track.name);
             for number in take_no..take_no + 1_000 {
                 let path = dir.join(format!("{stem}_{number:02}.{extension}"));

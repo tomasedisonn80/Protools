@@ -9,6 +9,14 @@ pub use craft_scraft_format::*;
 /// Session edit flag for globally bypassing automation playback and pass writing.
 pub const AUTOMATION_SUSPENDED: &str = "automation.suspended";
 
+/// Session setting and supported center gains for stereo panners.
+pub const STEREO_PAN_DEPTH: &str = "mix.stereo_pan_depth_db";
+pub const STEREO_PAN_DEPTHS: [f64; 4] = [0.0, -3.0, -4.5, -6.0];
+
+pub fn stereo_pan_depth(edit: &EditState) -> Option<f64> {
+    edit.values.get(STEREO_PAN_DEPTH).copied().filter(|depth| STEREO_PAN_DEPTHS.contains(depth))
+}
+
 mod bar_numbering;
 mod beat_anchors;
 mod conductor;
@@ -104,6 +112,11 @@ pub fn plugin_automation_write_enabled(edit: &EditState, track: &Track, insert: 
         && edit.flag(&plugin_automation_arm_flag(track.id, slot, param))
 }
 
+/// Basic Mix controls a group can link independently.
+pub const CORE_MIX_GROUP_ATTRIBUTES: [&str; 4] = ["volume", "mute", "solo", "record"];
+/// Opt-in link for corresponding stereo or mono panners.
+pub const MIX_GROUP_PAN_ATTRIBUTE: &str = "pan";
+
 /// Mix-group attributes for linking each send fader by slot.
 pub const SEND_LEVEL_GROUP_ATTRIBUTES: [&str; SEND_SLOTS] = [
     "send_level:a",
@@ -143,6 +156,85 @@ pub fn send_automation_slot(param: &AutoParam) -> Option<usize> {
         AutoParam::SendLevel(slot) | AutoParam::SendPan(slot) | AutoParam::SendMute(slot) => Some(usize::from(*slot)),
         _ => None,
     }
+}
+
+const IGNORE_REPORTED_DELAY_PREFIX: &str = "mix.delay.ignore_reported.";
+
+pub fn ignore_reported_delay_flag(track: TrackId) -> String {
+    format!("{IGNORE_REPORTED_DELAY_PREFIX}{}", track.0)
+}
+
+/// Tracks whose processor delays are excluded from compensation, without allocating flag keys.
+pub fn ignored_reported_delays(edit: &EditState) -> impl Iterator<Item = TrackId> + '_ {
+    use std::ops::Bound::{Included, Unbounded};
+    edit.flags
+        .range::<str, _>((Included(IGNORE_REPORTED_DELAY_PREFIX), Unbounded))
+        .map_while(|flag| flag.strip_prefix(IGNORE_REPORTED_DELAY_PREFIX))
+        .filter_map(|value| value.parse().ok().map(TrackId))
+}
+
+/// Maximum samples in one mixer's compensation delay line.
+pub const MAX_DELAY_COMPENSATION_SAMPLES: i32 = 1 << 20;
+const DELAY_OFFSET_PREFIX: &str = "mix.delay.manual.";
+const DELAY_OFFSET_BYPASS_PREFIX: &str = "mix.delay.manual_bypass.";
+
+pub fn supports_manual_delay(kind: TrackKind) -> bool {
+    !matches!(kind, TrackKind::Master | TrackKind::Vca)
+}
+
+fn clamp_manual_delay(samples: f64) -> i32 {
+    let max = f64::from(MAX_DELAY_COMPENSATION_SAMPLES);
+    if samples.is_finite() { samples.clamp(-max, max) as i32 } else { 0 }
+}
+
+pub fn manual_delay(edit: &EditState, track: TrackId) -> (i32, bool) {
+    let samples = edit.values.get(&format!("{DELAY_OFFSET_PREFIX}{}", track.0)).map_or(0, |&samples| clamp_manual_delay(samples));
+    let bypassed = edit.flag(&format!("{DELAY_OFFSET_BYPASS_PREFIX}{}", track.0));
+    (samples, bypassed)
+}
+
+pub fn set_manual_delay(edit: &mut EditState, track: TrackId, samples: i32, bypassed: bool) {
+    let key = format!("{DELAY_OFFSET_PREFIX}{}", track.0);
+    if samples == 0 {
+        edit.values.remove(&key);
+    } else {
+        edit.values.insert(key, f64::from(samples.clamp(-MAX_DELAY_COMPENSATION_SAMPLES, MAX_DELAY_COMPENSATION_SAMPLES)));
+    }
+    edit.set_flag(&format!("{DELAY_OFFSET_BYPASS_PREFIX}{}", track.0), bypassed);
+}
+
+pub fn manual_delay_offsets(edit: &EditState) -> impl Iterator<Item = (TrackId, i32)> + '_ {
+    use std::ops::Bound::{Included, Unbounded};
+    edit.values
+        .range::<str, _>((Included(DELAY_OFFSET_PREFIX), Unbounded))
+        .map_while(|(key, &samples)| key.strip_prefix(DELAY_OFFSET_PREFIX).map(|id| (id, samples)))
+        .filter_map(|(id, samples)| Some((TrackId(id.parse().ok()?), clamp_manual_delay(samples))))
+}
+
+pub fn bypassed_manual_delays(edit: &EditState) -> impl Iterator<Item = TrackId> + '_ {
+    use std::ops::Bound::{Included, Unbounded};
+    edit.flags
+        .range::<str, _>((Included(DELAY_OFFSET_BYPASS_PREFIX), Unbounded))
+        .map_while(|flag| flag.strip_prefix(DELAY_OFFSET_BYPASS_PREFIX))
+        .filter_map(|id| id.parse().ok().map(TrackId))
+}
+
+const INACTIVE_SEND_PREFIX: &str = "mix.send.inactive.";
+
+pub fn inactive_send_flag(track: TrackId, slot: usize) -> String {
+    format!("{INACTIVE_SEND_PREFIX}{}.{slot}", track.0)
+}
+
+/// The deactivated send assignments, without allocating keys on the playback thread.
+pub fn inactive_send_slots(edit: &EditState) -> impl Iterator<Item = (TrackId, usize)> + '_ {
+    use std::ops::Bound::{Included, Unbounded};
+    edit.flags.range::<str, _>((Included(INACTIVE_SEND_PREFIX), Unbounded)).map_while(|flag| flag.strip_prefix(INACTIVE_SEND_PREFIX)).filter_map(
+        |flag| {
+            let (track, slot) = flag.split_once('.')?;
+            let slot: usize = slot.parse().ok()?;
+            (slot < SEND_SLOTS).then_some((TrackId(track.parse().ok()?), slot))
+        },
+    )
 }
 
 /// An Aux return can receive a direct send through its matching input bus, or through a new

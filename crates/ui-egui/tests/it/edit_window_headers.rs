@@ -178,11 +178,11 @@ fn only_a_sends_fader_icon_opens_its_level() {
     // The right of the name, where the level used to start, picks the destination.
     click(&mut h, send_a(50.0));
     assert!(h.query_by_label("DESTINATION").is_some());
-    assert_eq!(h.state().ui.send_window, None);
+    assert!(h.state().ui.send_windows.is_empty());
     click(&mut h, pos2(800.0, 990.0));
 
     click(&mut h, send_a(65.5));
-    assert_eq!(h.state().ui.send_window, Some((snare, 0)));
+    assert_eq!(h.state().ui.send_windows, [(snare, 0)]);
     assert!(h.query_by_label("DESTINATION").is_none());
 }
 

@@ -959,7 +959,7 @@ fn protocol_send_pan_drags_write_a_stereo_sweep_and_release_by_mode() {
 
         let (mut app, ctx) = (SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default()), egui::Context::default());
         app.ui.window = crate::MainWindow::Mix;
-        app.ui.send_window = Some((track, 0));
+        app.ui.send_windows.push((track, 0));
         app.run("mix.automation_mode", json!({"track": track.0, "mode": mode})).unwrap();
         app.advance_test_clock(Duration::ZERO);
         crate::framework::install_headless(&ctx);
@@ -973,7 +973,7 @@ fn protocol_send_pan_drags_write_a_stereo_sweep_and_release_by_mode() {
             .nodes
             .iter()
             .find_map(|(_, node)| {
-                (node.role() == egui::accesskit::Role::Slider && node.label() == Some("Send pan (drag; double-click centres)"))
+                (node.role() == egui::accesskit::Role::Slider && node.label() == Some("Send A pan for Send source (drag; double-click centres)"))
                     .then(|| node.bounds())
                     .flatten()
             })
