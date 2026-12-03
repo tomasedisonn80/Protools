@@ -1,0 +1,60 @@
+use super::{Mutex, PoisonError, Samples, Session, TrackId};
+use std::collections::VecDeque;
+
+const MAX_SWEEP_FRAMES: usize = 4_096;
+const MAX_QUEUED_FRAMES: usize = 2 * MAX_SWEEP_FRAMES;
+
+/// Device-rate preview samples. The producer renders and allocates on the UI thread. The
+/// callback only tries the lock and mixes whatever frames were already produced.
+#[derive(Default)]
+pub(crate) struct ScrubOutput(Mutex<VecDeque<[f32; 2]>>);
+
+impl ScrubOutput {
+    pub(crate) fn push(&self, frames: &[[f32; 2]]) {
+        let mut queue = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let frames = &frames[frames.len().saturating_sub(MAX_QUEUED_FRAMES)..];
+        let drop = (queue.len() + frames.len()).saturating_sub(MAX_QUEUED_FRAMES);
+        queue.drain(..drop);
+        queue.extend(frames.iter().copied());
+    }
+
+    pub(crate) fn clear(&self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+
+    pub(crate) fn mix_into(&self, out: &mut [f32], channels: usize) {
+        let Ok(mut queue) = self.0.try_lock() else { return };
+        for frame in out.chunks_exact_mut(channels.max(1)) {
+            let Some([left, right]) = queue.pop_front() else { break };
+            if let [mono] = frame {
+                *mono = super::callback::out_sample(*mono + 0.5 * left + 0.5 * right);
+            } else if let [l, r, ..] = frame {
+                *l = super::callback::out_sample(*l + left);
+                *r = super::callback::out_sample(*r + right);
+            }
+        }
+    }
+}
+
+/// At slow pointer speeds the preview keeps the original pitch. Long sweeps shorten to a
+/// bounded burst, still traversing the span in the direction the user moved.
+pub(crate) fn render(session: &Session, track: TrackId, from: Samples, to: Samples, rate: u32) -> Vec<[f32; 2]> {
+    let from = from.max(0);
+    let to = to.max(0);
+    if from == to {
+        return Vec::new();
+    }
+    let samples = from.abs_diff(to) as f64 * f64::from(rate.max(1)) / session.sample_rate.as_f64();
+    let count = (samples.round() as usize).clamp(1, MAX_SWEEP_FRAMES);
+    let mut frames = vec![[0.0; 2]; count];
+    soundcraft_mix::render_scrub_span(session, track, from, to, &mut frames);
+    let ramp = (rate as usize / 1_000).min(count / 4);
+    if ramp > 0 {
+        for (i, frame) in frames.iter_mut().enumerate() {
+            let gain = i.min(count - 1 - i).min(ramp) as f32 / ramp as f32;
+            frame[0] *= gain;
+            frame[1] *= gain;
+        }
+    }
+    frames
+}

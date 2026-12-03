@@ -149,6 +149,7 @@ pub(crate) struct AudioState {
     pub(crate) device_rate: f64,
     input: Option<Arc<record::InputRing>>,
     recording: bool,
+    scrub: Option<Arc<super::scrub::ScrubOutput>>,
     midi: Option<Arc<midi::MidiFeed>>,
     /// Live MIDI events of this callback not played yet: frames (session rate) until each is due.
     midi_pending: Vec<(i64, LiveMidi)>,
@@ -243,6 +244,7 @@ impl AudioState {
             device_rate,
             input: None,
             recording: false,
+            scrub: None,
             midi: None,
             midi_pending: Vec::with_capacity(MIDI_EVENTS),
             midi_delay: 0,
@@ -268,6 +270,7 @@ impl AudioState {
         while let Ok(c) = self.rx.try_recv() {
             match c {
                 Cmd::Input(r) => self.input = Some(r),
+                Cmd::ScrubOutput(output) => self.scrub = Some(output),
                 Cmd::Midi(f) => {
                     self.mix.midi_ports = Some(Arc::clone(f.ports()));
                     self.midi = Some(f);
@@ -757,6 +760,7 @@ impl AudioState {
             if let Ok(mut m) = self.shared.meters.try_lock() {
                 m.silence();
             }
+            self.mix_scrub(out, channels);
             return;
         }
         let quantum = ((callback_frames as f64 * step).ceil() as usize).clamp(1, BLOCK);
@@ -787,6 +791,16 @@ impl AudioState {
             };
             write_frame(frame, channels, nch, sounding, &self.fold, sample);
             self.read += step;
+        }
+        self.mix_scrub(out, channels);
+    }
+
+    fn mix_scrub(&self, out: &mut [f32], channels: usize) {
+        if !self.playing
+            && !self.recording
+            && let Some(scrub) = &self.scrub
+        {
+            scrub.mix_into(out, channels);
         }
     }
 }
@@ -973,7 +987,7 @@ fn write_frame(frame: &mut [f32], channels: usize, nch: usize, sounding: bool, f
 }
 
 /// Clamp to the device range, mapping NaN and infinities to silence.
-fn out_sample(v: f32) -> f32 {
+pub(crate) fn out_sample(v: f32) -> f32 {
     if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 }
 }
 

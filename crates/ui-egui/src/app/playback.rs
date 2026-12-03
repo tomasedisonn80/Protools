@@ -29,6 +29,15 @@ impl SoundApp {
         self.engine.transport.playing
     }
 
+    pub(crate) fn cancel_scrub(&mut self) {
+        if matches!(self.gesture, Some(Gesture::Scrub { .. })) {
+            self.gesture = None;
+            if let Some(player) = &self.player {
+                player.stop_scrub();
+            }
+        }
+    }
+
     /// Why the last Record press did nothing, for a few seconds and while it still holds.
     pub(crate) fn record_hint(&self) -> Option<&'static str> {
         let (at, why) = self.record_hint?;
@@ -42,6 +51,7 @@ impl SoundApp {
     }
 
     fn start_play(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
+        self.cancel_scrub();
         if let Some(p) = &self.player {
             p.update_session(self.playback_session());
             p.play(from, end, looped);
@@ -66,6 +76,7 @@ impl SoundApp {
 
     pub(crate) fn stop_play(&mut self) {
         self.finish_mute_holds();
+        self.cancel_scrub();
         if let Some(p) = &self.player {
             // Half-speed is a separate command. Stop must not leave that rate for the next Play.
             p.set_speed(1.0);

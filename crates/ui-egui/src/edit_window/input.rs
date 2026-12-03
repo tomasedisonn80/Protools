@@ -302,7 +302,10 @@ fn start_gesture(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::
                 _ if at_origin - c.start < c.end() - at_origin => Gesture::TrimStart { clip: c.id, track: track.id, to: c.start },
                 _ => Gesture::TrimEnd { clip: c.id, track: track.id, to: c.end() },
             }),
-            Tool::Scrubber => Some(Gesture::Scrub { last: at }),
+            Tool::Scrubber if resp.drag_started_by(egui::PointerButton::Primary) && !app.is_playing() && !app.engine.transport.recording => {
+                Some(Gesture::Scrub { track: track.id, last: at_origin })
+            }
+            Tool::Scrubber => None,
             Tool::Pencil if auto_view.is_none() && track.kind.is_midi() => {
                 hit.is_none().then_some(Gesture::MidiClip { track: track.id, from: at_origin, to: at_origin })
             }

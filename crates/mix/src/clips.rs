@@ -1,4 +1,4 @@
-use super::{Bound, Clip, ClipContent, Plugin, Range, Samples, Session, db_to_gain};
+use super::{Bound, Clip, ClipContent, Plugin, Range, Samples, Session, TrackId, db_to_gain, itu_stereo_fold};
 
 /// Clip Effects: an EQ and a compressor per clip, configured from `edit.values`
 /// (`clip_fx.<clip>.eq.<param>`, `clip_fx.<clip>.comp.<param>`, `clip_fx.<clip>.gain`).
@@ -125,6 +125,69 @@ impl ClipFx {
     }
 }
 
+fn clip_stretch(clip: &Clip) -> f64 {
+    if clip.stretch.is_finite() && clip.stretch > 0.0 { clip.stretch } else { 1.0 }
+}
+
+fn source_sample(src: &[f32], offset: Samples, rel: Samples, stretch: f64) -> f32 {
+    if (stretch - 1.0).abs() < 1e-9 {
+        usize::try_from(offset.saturating_add(rel)).ok().and_then(|x| src.get(x)).copied().unwrap_or(0.0)
+    } else {
+        let f = offset as f64 + rel as f64 / stretch;
+        let x0 = f.floor();
+        let sample = |x: f64| if x >= 0.0 { src.get(x as usize).copied().unwrap_or(0.0) } else { 0.0 };
+        let a = sample(x0);
+        a + (sample(x0 + 1.0) - a) * (f - x0) as f32
+    }
+}
+
+/// Render a directional span of one track's clip audio into stereo audition frames. A span is
+/// half-open on the timeline in either direction, so consecutive sweeps share no boundary sample.
+/// A long span can be traversed in a shorter preview buffer without reversing its order.
+pub fn render_scrub_span(s: &Session, track: TrackId, from: Samples, to: Samples, out: &mut [[f32; 2]]) {
+    out.fill([0.0; 2]);
+    let range = Range::new(from.max(0), to.max(0));
+    let Some(t) = s.track(track).filter(|t| !t.inactive) else { return };
+    if range.is_empty() || out.is_empty() {
+        return;
+    }
+    let forward = from < to;
+    let distance = i128::from(range.len());
+    let frames = out.len() as i128;
+    let index = |samples: Samples| ((i128::from(samples) * frames + distance - 1) / distance) as usize;
+    let channels = t.channels();
+    let speakers = t.format.speakers();
+    for clip in t.clips().iter().filter(|clip| !clip.muted) {
+        let ClipContent::Audio { source, offset } = clip.content else { continue };
+        let Some(hit) = clip.range().intersect(&range) else { continue };
+        let Some(audio) = s.pool.get(source).filter(|audio| !audio.buffer.channels.is_empty()) else { continue };
+        let (first, last) = if forward { (hit.start - range.start, hit.end - range.start) } else { (range.end - hit.end, range.end - hit.start) };
+        let first = index(first);
+        let stretch = clip_stretch(clip);
+        for (c, source) in audio.buffer.channels.iter().cycle().take(channels).enumerate() {
+            let (left, right) = match channels {
+                1 => (1.0, 1.0),
+                2 if c == 0 => (1.0, 0.0),
+                2 => (0.0, 1.0),
+                _ => speakers.get(c).copied().map(itu_stereo_fold).unwrap_or((0.0, 0.0)),
+            };
+            if left == 0.0 && right == 0.0 {
+                continue;
+            }
+            for (i, frame) in (first..).zip(out.get_mut(first..index(last)).unwrap_or_default()) {
+                let delta = (i as i128 * distance / frames) as Samples;
+                let at = if forward { range.start + delta } else { range.end - 1 - delta };
+                let rel = at - clip.start;
+                let sample = source_sample(source, offset, rel, stretch) * clip.gain_at(rel);
+                if sample.is_finite() {
+                    frame[0] += sample * left;
+                    frame[1] += sample * right;
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn render_clip(s: &Session, clip: &Clip, pos: Samples, frames: usize, buf: &mut [Vec<f32>], _scratch: &mut [f32]) {
     let ClipContent::Audio { source, offset } = clip.content else { return };
     let block = Range { start: pos, end: pos.saturating_add(frames as i64) };
@@ -134,7 +197,7 @@ pub(crate) fn render_clip(s: &Session, clip: &Clip, pos: Samples, frames: usize,
     if nsrc == 0 {
         return;
     }
-    let stretch = if clip.stretch.is_finite() && clip.stretch > 0.0 { clip.stretch } else { 1.0 };
+    let stretch = clip_stretch(clip);
     let i0 = usize::try_from(isect.start - pos).unwrap_or(0);
     let i1 = usize::try_from(isect.end - pos).unwrap_or(0).min(frames);
     // Gain is evaluated every 32 samples and interpolated (fades and envelopes stay smooth).
@@ -153,16 +216,7 @@ pub(crate) fn render_clip(s: &Session, clip: &Clip, pos: Samples, frames: usize,
             let n = (seg_end - i).saturating_sub(1).max(1) as f32;
             for k in i..seg_end {
                 let rel = pos.saturating_add(k as i64).saturating_sub(clip.start);
-                let v = if (stretch - 1.0).abs() < 1e-9 {
-                    usize::try_from(offset.saturating_add(rel)).ok().and_then(|x| src.get(x)).copied().unwrap_or(0.0)
-                } else {
-                    let f = offset as f64 + rel as f64 / stretch;
-                    let x0 = f.floor();
-                    let fr = (f - x0) as f32;
-                    let a = if x0 >= 0.0 { src.get(x0 as usize).copied().unwrap_or(0.0) } else { 0.0 };
-                    let b = if x0 + 1.0 >= 0.0 { src.get((x0 + 1.0) as usize).copied().unwrap_or(0.0) } else { 0.0 };
-                    a + (b - a) * fr
-                };
+                let v = source_sample(src, offset, rel, stretch);
                 let t = (k - i) as f32 / n;
                 if let Some(d) = dst.get_mut(k) {
                     *d += v * (g0 + (g1 - g0) * t);

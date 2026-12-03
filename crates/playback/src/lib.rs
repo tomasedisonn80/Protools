@@ -54,6 +54,7 @@ pub use callback::AudioHealth;
 pub use soundcraft_mix::{mark_audio_thread, on_audio_thread};
 
 mod callback;
+mod scrub;
 mod stream;
 
 use callback::{AudioState, Fault, Side, take_meter_snapshot};
@@ -131,6 +132,7 @@ enum Cmd {
     Session(Arc<Session>, Vec<PreparedInstance>),
     /// Where the callback sends the snapshots it replaces (freeing one takes thousands of frees).
     OldSessions(SyncSender<Arc<Session>>),
+    ScrubOutput(Arc<scrub::ScrubOutput>),
     Input(Arc<record::InputRing>),
     Midi(Arc<midi::MidiFeed>),
     /// Recording on or off. Switching it off carries the number of the pass that ends
@@ -175,6 +177,7 @@ pub struct Player {
     watch: Mutex<Option<(u64, std::time::Instant)>>,
     tx: Sender<Cmd>,
     side: Mutex<Side>,
+    scrub: Arc<scrub::ScrubOutput>,
     #[cfg(not(target_arch = "wasm32"))]
     _stream: Option<cpal::Stream>,
     #[cfg(target_arch = "wasm32")]
@@ -204,6 +207,7 @@ impl Player {
     pub fn with_config(session: Arc<Session>, cfg: &AudioConfig) -> Player {
         let p = Player::open(Arc::clone(&session), cfg);
         p.side().return_old_sessions(&p.tx);
+        let _ = p.tx.send(Cmd::ScrubOutput(Arc::clone(&p.scrub)));
         // Hand the initial session's third-party plugins over.
         p.update_session(session);
         p
@@ -303,6 +307,7 @@ impl Player {
                             watch: Mutex::new(None),
                             tx,
                             side: new_side(grx),
+                            scrub: Arc::default(),
                             _stream: Some(stream),
                             device_name: name,
                             device_rate: rate,
@@ -382,6 +387,7 @@ impl Player {
             watch: Mutex::new(None),
             tx,
             side,
+            scrub: Arc::default(),
             _stream: None,
             device_name: "No audio device (silent)".into(),
             device_rate: rate,
@@ -407,6 +413,7 @@ impl Player {
             fault: Arc::default(),
             tx,
             side,
+            scrub: Arc::default(),
             _stream: None,
             device_name: "No audio device".into(),
             device_rate: session.sample_rate.hz(),
@@ -508,6 +515,7 @@ impl Player {
 
     /// Start playback at `from`, stopping at `end`, or looping `looped`.
     pub fn play(&self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
+        self.stop_scrub();
         self.shared.position.store(from, Ordering::Relaxed);
         self.shared.playing.store(true, Ordering::Relaxed);
         let _ = self.tx.send(Cmd::Play { from, end, looped });
@@ -524,6 +532,7 @@ impl Player {
     }
 
     pub fn set_recording(&self, on: bool) {
+        self.stop_scrub();
         let _ = self.tx.send(Cmd::Recording(on, 0));
     }
 
@@ -531,17 +540,32 @@ impl Player {
     /// audio thread answers on the feed once the MIDI played up to here is written down
     /// ([`midi::MidiFeed::captured`]).
     pub fn end_recording(&self, pass: u64) {
+        self.stop_scrub();
         let _ = self.tx.send(Cmd::Recording(false, pass));
     }
 
     pub fn stop(&self) {
+        self.stop_scrub();
         self.shared.playing.store(false, Ordering::Relaxed);
         let _ = self.tx.send(Cmd::Stop);
     }
 
     pub fn locate(&self, at: Samples) {
+        self.stop_scrub();
         self.shared.position.store(at, Ordering::Relaxed);
         let _ = self.tx.send(Cmd::Locate(at));
+    }
+
+    /// Audition a stopped pointer traversal without advancing the transport. Main-thread only.
+    pub fn scrub(&self, session: &Session, track: TrackId, from: Samples, to: Samples) {
+        if !self.is_playing() && !self.silent && from != to {
+            self.scrub.push(&scrub::render(session, track, from, to, self.device_rate));
+        }
+    }
+
+    /// Discard any preview audio the device has not yet requested.
+    pub fn stop_scrub(&self) {
+        self.scrub.clear();
     }
 
     pub fn set_speed(&self, speed: f32) {

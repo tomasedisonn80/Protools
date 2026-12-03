@@ -206,6 +206,9 @@ impl SoundApp {
         // or hold a transient fader gesture (loss of visibility cancels a Touch drag by design).
         // `ui` (the known UI phase) caches this pass's real state for the next `logic` call.
         let hidden = !ctx.input(|i| i.viewport().visible()).unwrap_or(true);
+        if hidden || self.ui.window != MainWindow::Edit || self.quit_requested {
+            self.cancel_scrub();
+        }
         if hidden {
             self.plugin_param_drag = None;
             self.pointer_down = false;

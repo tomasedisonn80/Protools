@@ -38,6 +38,15 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
         return;
     }
     let (s, tl) = (app.engine.session_arc(), rect(app.edit_layout.timeline));
+    if matches!(app.gesture, Some(Gesture::Scrub { .. }))
+        && (!ctx.input(|i| i.focused && i.pointer.primary_down() && !i.key_pressed(egui::Key::Escape))
+            || s.edit.tool != soundcraft_model::Tool::Scrubber
+            || app.is_playing()
+            || app.engine.transport.recording)
+    {
+        app.cancel_scrub();
+        return;
+    }
     let p = ctx.pointer_latest_pos();
     if !ctx.input(|i| i.pointer.any_down()) {
         finish_drag(app, &s, tl, p);
@@ -86,7 +95,10 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
                 invalid_fade = true;
             }
         }
-        Some(Gesture::Scrub { last }) => {
+        Some(Gesture::Scrub { track, last }) if at != *last => {
+            if let Some(player) = &app.player {
+                player.scrub(&s, *track, *last, at);
+            }
             *last = at;
             let _ = app.engine.execute("transport.locate", &json!({"at": at}));
         }

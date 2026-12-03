@@ -1521,9 +1521,33 @@ fn a_drag_keeps_going_when_its_row_scrolls_away() {
 #[test]
 fn a_gesture_left_over_after_the_release_is_dropped() {
     let mut h = harness(1);
-    h.state_mut().gesture = Some(Gesture::Scrub { last: 0 });
+    let track = row_ids(&h)[0];
+    h.state_mut().gesture = Some(Gesture::Scrub { track, last: 0 });
     h.step();
     assert!(h.state().gesture.is_none());
+}
+
+#[test]
+fn scrubber_drag_tracks_both_directions_and_releases_while_stopped() {
+    let mut h = harness(1);
+    h.state_mut().engine.execute("edit.tool", &json!({"tool": "scrubber"})).unwrap();
+    let start = lane_point(&h, 0);
+    start_drag(&mut h, start);
+    let track = row_ids(&h)[0];
+    assert!(matches!(h.state().gesture, Some(Gesture::Scrub { track: id, .. }) if id == track));
+    let right = start + vec2(120.0, 0.0);
+    h.hover_at(right);
+    h.step();
+    let forward = h.state().engine.session().edit.playhead;
+    assert!(forward > 0);
+    h.hover_at(start);
+    h.step();
+    assert!(h.state().engine.session().edit.playhead < forward);
+    assert!(!h.state().engine.transport.playing);
+    h.drop_at(start);
+    h.step();
+    assert!(h.state().gesture.is_none());
+    assert!(!h.state().engine.transport.playing);
 }
 
 #[test]

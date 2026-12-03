@@ -154,6 +154,50 @@ fn spike_session(spike_at: usize) -> (Arc<Shared>, AudioState, std::sync::mpsc::
 }
 
 #[test]
+fn scrub_output_reverses_two_generated_transients_without_starting_transport() {
+    use soundcraft_model::{ChannelFormat, Clip, SourceAudio, SourceId, TrackKind};
+
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Transient pair"));
+    let source = SourceId(90);
+    let mut samples = vec![0.0; 12_000];
+    samples[1_800..1_832].fill(0.7);
+    samples[4_800..4_832].fill(-0.5);
+    let buffer = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![samples] };
+    s.pool.insert(source, Arc::new(SourceAudio::new(buffer)));
+    let clip = Clip::audio(s.new_clip_id(), "Transients", source, 0, 0, 12_000);
+    s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+    let s = Arc::new(s);
+    let shared = Arc::new(Shared {
+        position: AtomicI64::new(123),
+        playing: AtomicBool::new(false),
+        speed: AtomicU32::new(1000),
+        meters: Mutex::new(MeterSnapshot::default()),
+    });
+    let (tx, rx) = channel();
+    let mut state = AudioState::new(rx, Arc::clone(&shared), Arc::clone(&s), 48_000.0, channel().0);
+    let queue = Arc::new(scrub::ScrubOutput::default());
+    tx.send(Cmd::ScrubOutput(Arc::clone(&queue))).unwrap();
+    for (from, to) in [(0, 6_000), (6_000, 0)] {
+        let frames = scrub::render(&s, track, from, to, 48_000);
+        assert!(frames.len() < 6_000, "fast scrubs use a bounded burst");
+        queue.push(&frames);
+        let mut out = vec![0.0; frames.len()];
+        state.fill(&mut out, 1);
+        let high = out.iter().position(|&sample| sample > 0.6).unwrap();
+        let low = out.iter().position(|&sample| sample < -0.4).unwrap();
+        assert_eq!(high < low, from < to);
+        assert!(!shared.playing.load(Ordering::Relaxed));
+        assert_eq!(shared.position.load(Ordering::Relaxed), 123);
+    }
+    queue.push(&scrub::render(&s, track, 0, 6_000, 48_000));
+    queue.clear();
+    let mut out = [1.0; 512];
+    state.fill(&mut out, 1);
+    assert!(out.iter().all(|&sample| sample == 0.0), "release discards the pending preview");
+}
+
+#[test]
 fn a_spike_in_one_block_among_quiet_ones_reaches_the_ui() {
     // Eight 512-frame blocks per callback, as between two UI polls; the spike is in the 3rd.
     let (shared, mut st, _tx, t) = spike_session(2 * 512 + 100);
