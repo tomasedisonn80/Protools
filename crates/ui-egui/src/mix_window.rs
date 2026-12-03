@@ -820,7 +820,10 @@ mod tests {
 
     #[test]
     fn mix_strip_shows_processor_delay_and_compensation_for_each_track() {
-        use egui_kittest::{Harness, kittest::Queryable};
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
         let _palette = crate::theme::lock_test_palette();
         let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
         app.run("window.mix", json!({})).unwrap();
@@ -853,7 +856,7 @@ mod tests {
         let over_limit_readout = h.get_by_label("Reported insert delay for Latent");
         let warning = format!("{} samples above the compensation limit", over_limit.excess());
         assert_eq!(over_limit_readout.value().as_deref(), Some("4294967295 samples"));
-        assert_eq!(over_limit_readout.accesskit_node().description().as_deref(), Some(warning.as_str()));
+        assert_eq!(over_limit_readout.accesskit_node().description(), Some(warning));
         assert_eq!(h.get_by_label("Applied delay compensation for Latent").value().as_deref(), Some("0 samples"));
         assert!(
             h.get_by_label("Reported insert delay for Aligned")

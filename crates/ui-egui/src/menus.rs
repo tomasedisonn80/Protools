@@ -1147,72 +1147,66 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
         "automation.write_back_to_punch" => return Some(app.write_back_to_punch()),
         "automation.write_to_end_on_stop" => return Some(app.write_to_end_command(p)),
         "ui.save_logs" => return Some(save_logs(app, p)),
-        "ui.set" => match serde_json::to_value(&app.ui) {
-            Ok(mut cur) => {
-                if let (Some(obj), Some(patch)) = (cur.as_object_mut(), p.as_object()) {
-                    for (k, v) in patch {
-                        obj.insert(k.clone(), v.clone());
-                    }
-                }
-                match serde_json::from_value::<crate::UiState>(cur) {
-                    Ok(ns) => {
-                        if ns.automation_match_ms > crate::preferences::MAX_AUTOMATION_MATCH_MS {
-                            return Some(Err(format!("automation_match_ms must be 0 to {}", crate::preferences::MAX_AUTOMATION_MATCH_MS)));
-                        }
-                        if !(1..=86_400).contains(&ns.edit_length_seconds) {
-                            return Some(Err("edit_length_seconds must be 1 to 86400".into()));
-                        }
-                        if !(0.0..=100.0).contains(&ns.automation_thin_tolerance) {
-                            return Some(Err("automation_thin_tolerance must be 0 to 100 dB".into()));
-                        }
-                        if let Err(error) = crate::docking::validate(&ns.docking).and_then(|()| crate::docking::validate_mix(&ns.mix_docking)) {
-                            return Some(Err(error));
-                        }
-                        let closed_preferences = app.ui.show_preferences && !ns.show_preferences;
-                        let opened_editor = (!app.ui.show_midi_editor && ns.show_midi_editor) || (!app.ui.show_score && ns.show_score);
-                        app.recent_changed |= app.ui.clear_range_on_musical_editor_open != ns.clear_range_on_musical_editor_open
-                            || app.ui.favorite_plugins != ns.favorite_plugins
-                            || app.ui.insert_default_presets != ns.insert_default_presets;
-                        if app.ui.edit_selection_follows_clip_list != ns.edit_selection_follows_clip_list {
-                            app.clip_list_selection = None;
-                            app.recent_changed = true;
-                        }
-                        crate::docking::cancel_replaced_state(app, &ns);
-                        app.recent_changed |= app.ui.console_monitor_indicators != ns.console_monitor_indicators
-                            || app.ui.mute_armed_while_stopped != ns.mute_armed_while_stopped
-                            || app.ui.noise_burst_protection != ns.noise_burst_protection;
-                        let was_allowed = app.automation_recording_allowed();
-                        app.ui = ns;
-                        if opened_editor {
-                            app.clear_musical_editor_range();
-                        }
-                        let allowed = app.automation_recording_allowed();
-                        if was_allowed != allowed {
-                            app.reset_record_automation_span();
-                            if allowed {
-                                app.clamp_latch_punch_to_playhead(app.engine.transport.position);
-                            }
-                        }
-                        if !app.ui.allow_latch_prime_in_stop {
-                            app.clear_latch_primes();
-                        }
-                        app.ui.undo_levels = app.ui.undo_levels.clamp(1, 64);
-                        app.engine.set_history_limit(app.ui.undo_levels);
-                        // The list is newest first, so this keeps the newest, as `recent::note` does.
-                        app.ui.recent_sessions.truncate(crate::dialogs::recent::MAX_RECENT);
-                        if closed_preferences {
-                            app.preferences.discard_draft();
-                        }
-                        json!({"ui": app.ui})
-                    }
-                    Err(e) => return Some(Err(format!("bad ui state: {e}"))),
-                }
-            }
-            Err(e) => return Some(Err(e.to_string())),
-        },
+        "ui.set" => return Some(set_ui_state(app, p)),
         _ => return None,
     };
     Some(Ok(r))
+}
+
+fn set_ui_state(app: &mut SoundApp, patch: &Value) -> Result<Value, String> {
+    let mut current = serde_json::to_value(&app.ui).map_err(|error| error.to_string())?;
+    if let (Some(current), Some(patch)) = (current.as_object_mut(), patch.as_object()) {
+        current.extend(patch.iter().map(|(key, value)| (key.clone(), value.clone())));
+    }
+    let next: crate::UiState = serde_json::from_value(current).map_err(|error| format!("bad ui state: {error}"))?;
+    if next.automation_match_ms > crate::preferences::MAX_AUTOMATION_MATCH_MS {
+        return Err(format!("automation_match_ms must be 0 to {}", crate::preferences::MAX_AUTOMATION_MATCH_MS));
+    }
+    if !(1..=86_400).contains(&next.edit_length_seconds) {
+        return Err("edit_length_seconds must be 1 to 86400".into());
+    }
+    if !(0.0..=100.0).contains(&next.automation_thin_tolerance) {
+        return Err("automation_thin_tolerance must be 0 to 100 dB".into());
+    }
+    crate::docking::validate(&next.docking).and_then(|()| crate::docking::validate_mix(&next.mix_docking))?;
+
+    let closed_preferences = app.ui.show_preferences && !next.show_preferences;
+    let opened_editor = (!app.ui.show_midi_editor && next.show_midi_editor) || (!app.ui.show_score && next.show_score);
+    app.recent_changed |= app.ui.clear_range_on_musical_editor_open != next.clear_range_on_musical_editor_open
+        || app.ui.favorite_plugins != next.favorite_plugins
+        || app.ui.insert_default_presets != next.insert_default_presets;
+    if app.ui.edit_selection_follows_clip_list != next.edit_selection_follows_clip_list {
+        app.clip_list_selection = None;
+        app.recent_changed = true;
+    }
+    crate::docking::cancel_replaced_state(app, &next);
+    app.recent_changed |= app.ui.console_monitor_indicators != next.console_monitor_indicators
+        || app.ui.mute_armed_while_stopped != next.mute_armed_while_stopped
+        || app.ui.noise_burst_protection != next.noise_burst_protection;
+    let was_allowed = app.automation_recording_allowed();
+    app.ui = next;
+
+    if opened_editor {
+        app.clear_musical_editor_range();
+    }
+    let allowed = app.automation_recording_allowed();
+    if was_allowed != allowed {
+        app.reset_record_automation_span();
+        if allowed {
+            app.clamp_latch_punch_to_playhead(app.engine.transport.position);
+        }
+    }
+    if !app.ui.allow_latch_prime_in_stop {
+        app.clear_latch_primes();
+    }
+    app.ui.undo_levels = app.ui.undo_levels.clamp(1, 64);
+    app.engine.set_history_limit(app.ui.undo_levels);
+    // The list is newest first, so this keeps the newest, as `recent::note` does.
+    app.ui.recent_sessions.truncate(crate::dialogs::recent::MAX_RECENT);
+    if closed_preferences {
+        app.preferences.discard_draft();
+    }
+    Ok(json!({"ui": app.ui}))
 }
 
 /// Parity including UI-layer commands.
