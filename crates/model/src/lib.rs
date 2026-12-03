@@ -145,6 +145,19 @@ pub fn send_automation_slot(param: &AutoParam) -> Option<usize> {
     }
 }
 
+/// An Aux return can receive a direct send through its matching input bus, or through a new
+/// bus when the input is unassigned. Inputs from hardware and other paths are left as assigned.
+pub fn send_aux_destination_available(session: &Session, source: TrackId, target: &Track) -> bool {
+    target.id != source
+        && target.kind == TrackKind::Aux
+        && !target.inactive
+        && match target.mixer.input {
+            Route::None => true,
+            Route::Bus(bus) => session.bus(bus).is_some_and(|bus| bus.format == target.format),
+            _ => false,
+        }
+}
+
 /// A destination is free only when neither a send nor recorded automation occupies it.
 pub fn send_transfer_destination_available(track: &Track, slot: usize) -> bool {
     !matches!(track.kind, TrackKind::Master | TrackKind::Vca | TrackKind::Video)

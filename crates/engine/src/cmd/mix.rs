@@ -169,6 +169,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             send_to_new_aux
         ),
+        cmd!("mix.send_to_aux", "Send to Existing Aux Return", [], None, "{track?, slot, aux: track id|name, level_db?}", has_selection, send_to_aux),
         cmd!("mix.send_move", "Move Send", [], None, "{track?, slot, to_track?, to_slot} (empty destination)", has_selection, |e, p| transfer_send(
             e, p, false
         )),
@@ -814,6 +815,45 @@ fn send_to_new_aux(e: &mut Engine, p: &Value) -> Result<Value> {
     if let Some(aux) = s.track_mut(auxiliary) {
         aux.mixer.input = Route::Bus(bus);
     }
+    if let Some(send) = s.track_mut(source).and_then(|track| track.mixer.sends.get_mut(slot)) {
+        assign_send(send, bus, p);
+    }
+    Ok(json!({"track": source, "slot": slot, "aux": auxiliary, "bus": bus, "new_send": new_send}))
+}
+
+fn send_to_aux(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::{Route, TrackKind, send_aux_destination_available};
+    let id = "mix.send_to_aux";
+    let (source, slot) = track_slot(e, p, id, SEND_SLOTS)?;
+    let auxiliary = super::track_param(e, id, p, "aux")?.ok_or_else(|| bad(id, "`aux` required"))?;
+    let s = e.session();
+    let target = s.track(auxiliary).ok_or_else(|| bad(id, "no such Aux return"))?;
+    if !send_aux_destination_available(s, source, target) {
+        return Err(bad(id, "choose an active Aux return with an unassigned input or a matching bus"));
+    }
+    let source_track = s.track(source).ok_or_else(|| bad(id, "no source track"))?;
+    if matches!(source_track.kind, TrackKind::Master | TrackKind::Vca | TrackKind::Video) {
+        return Err(bad(id, "this track cannot feed an Aux return"));
+    }
+    let existing_send = source_track.mixer.sends.get(slot).ok_or_else(|| bad(id, "missing send slot"))?;
+    let new_send = existing_send.is_none();
+    let target_format = target.format;
+    let route = target.mixer.input.clone();
+    let target_name = target.name.clone();
+
+    let s = e.session_mut();
+    let bus = if let Route::Bus(bus) = route {
+        bus
+    } else {
+        let base = format!("{target_name} Input");
+        let bus_name =
+            std::iter::once(base.clone()).chain((2..).map(|n| format!("{base} {n}"))).find(|name| s.bus_by_name(name).is_none()).unwrap_or(base);
+        let bus = s.add_bus(&bus_name, target_format);
+        if let Some(target) = s.track_mut(auxiliary) {
+            target.mixer.input = Route::Bus(bus);
+        }
+        bus
+    };
     if let Some(send) = s.track_mut(source).and_then(|track| track.mixer.sends.get_mut(slot)) {
         assign_send(send, bus, p);
     }

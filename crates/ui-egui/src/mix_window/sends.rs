@@ -424,6 +424,7 @@ enum SendFooter {
     /// A new bus in this format (`mono` or `stereo`), with the send going to it.
     NewBus(&'static str),
     NewAuxReturn,
+    ExistingAux(TrackId),
     RemoveSend,
     SetPreFader(bool),
     ShowBusUsers(soundcraft_model::BusId),
@@ -524,6 +525,24 @@ fn send_route_menu(
                 ui.close();
                 return Some(SendFooter::NewAuxReturn);
             }
+            let session = app.engine.session();
+            let mut returns = session.tracks.iter().filter(|track| soundcraft_model::send_aux_destination_available(session, id, track)).peekable();
+            if returns.peek().is_some() {
+                let mut picked = None;
+                ui.menu_button(crate::localization::text("Send to Existing Aux…"), |ui| {
+                    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                        for track in returns {
+                            if ui.button(crate::localized_format!("Send to {}", track.name)).clicked() {
+                                picked = Some(SendFooter::ExistingAux(track.id));
+                                egui::Popup::close_all(ui.ctx());
+                            }
+                        }
+                    });
+                });
+                if picked.is_some() {
+                    return picked;
+                }
+            }
             if let Some(Route::Bus(bus)) = target
                 && let Some(bus) = app.engine.session().bus(*bus)
             {
@@ -591,6 +610,15 @@ fn send_route_menu(
             if let Some(track) = app.engine.session().track(id) {
                 let name = crate::localized_format!("{} Send {}", track.name, which);
                 app.dialogs.set(crate::dialogs::Dialog::CreateSendReturn { track: id, slot, name, mono: false });
+            }
+        }
+        Some(SendFooter::ExistingAux(aux)) => {
+            let mut params = json!({"track": id, "slot": slot, "aux": aux});
+            if !has_send {
+                params["level_db"] = json!(app.ui.sends_default.level_db());
+            }
+            if app.run("mix.send_to_aux", params).is_ok() {
+                show_new_send(app);
             }
         }
         Some(SendFooter::Transfer { copy, track, slot: destination }) => {
@@ -748,6 +776,28 @@ mod tests {
         assert_eq!(send.target, Route::Bus(bus.id));
         assert_eq!(send.level_db, 0.0);
         assert_eq!(app.ui.send_window, Some((kick, 0)));
+    }
+
+    #[test]
+    fn the_send_chooser_can_pick_an_existing_aux_by_track_name() {
+        let _palette = crate::theme::lock_test_palette();
+        let (mut h, kick) = kick_send_harness(false);
+        let app = &mut h.state_mut().0;
+        app.run("track.new", json!({"kind": "aux", "name": "Cue Receiver"})).unwrap();
+        app.run("track.input", json!({"track": "Cue Receiver", "input": "Other"})).unwrap();
+        h.run();
+        h.get_by_label("Send A for Kick").click();
+        h.run();
+        h.get_by_label("Send to Existing Aux…").click();
+        h.run();
+        h.get_by_label("Send to Cue Receiver").click();
+        h.run();
+
+        let (app, _) = h.state();
+        let s = app.engine.session();
+        let route = &s.track_by_name("Cue Receiver").unwrap().mixer.input;
+        assert_eq!(route, &Route::Bus(s.bus_by_name("Other").unwrap().id));
+        assert_eq!(&s.track(kick).unwrap().mixer.sends[0].as_ref().unwrap().target, route);
     }
 
     /// So does a send made with "new stereo bus".

@@ -312,6 +312,49 @@ fn copy_to_send_rejects_an_invalid_send_slot() {
 }
 
 #[test]
+fn a_send_can_target_an_existing_aux_without_changing_other_inputs() {
+    use soundcraft_model::Route;
+    let (mut e, source) = tone_session(&[]);
+    let s = e.session_mut();
+    s.track_mut(source).unwrap().mixer.output = Route::None;
+    let existing = s.add_track(TrackKind::Aux, ChannelFormat::Mono, Some("Current Return"));
+    let unassigned = s.add_track(TrackKind::Aux, ChannelFormat::Mono, Some("Spare Return"));
+    let unrelated = s.add_track(TrackKind::Aux, ChannelFormat::Mono, Some("Unrelated"));
+    let old_bus = s.add_bus("Current Return Input", ChannelFormat::Mono);
+    let other_bus = s.add_bus("Spare Return Input", ChannelFormat::Mono);
+    s.track_mut(existing).unwrap().mixer.input = Route::Bus(old_bus);
+    s.track_mut(unrelated).unwrap().mixer.input = Route::Bus(other_bus);
+    let before = e.session_arc();
+    let history = e.undo_history().len();
+    let range = Range::new(0, 1024);
+
+    let first = e.execute("mix.send_to_aux", &json!({"track": source, "slot": "a", "aux": existing, "level_db": -6.0})).unwrap();
+    assert_eq!(first["bus"], json!(old_bus));
+    assert_eq!(e.session().busses, before.busses);
+    let expected = soundcraft_mix::render_range(e.session(), range, 128);
+    assert!(expected[0].iter().any(|sample| sample.abs() > 0.01));
+    let assigned = e.session_arc();
+    let second = e.execute("mix.send_to_aux", &json!({"track": source, "slot": "a", "aux": "Spare Return"})).unwrap();
+    let new_bus: soundcraft_model::BusId = serde_json::from_value(second["bus"].clone()).unwrap();
+    let s = e.session();
+    assert_eq!(s.tracks.len(), before.tracks.len());
+    assert_eq!(s.bus(new_bus).unwrap().name, "Spare Return Input 2");
+    assert_eq!(s.track(unassigned).unwrap().mixer.input, Route::Bus(new_bus));
+    assert_eq!(s.track(existing).unwrap().mixer.input, Route::Bus(old_bus));
+    assert_eq!(s.track(unrelated).unwrap().mixer.input, Route::Bus(other_bus));
+    let mut send = assigned.track(source).unwrap().mixer.sends[0].clone().unwrap();
+    send.target = Route::Bus(new_bus);
+    assert_eq!(s.track(source).unwrap().mixer.sends[0], Some(send));
+    assert_eq!(soundcraft_mix::render_range(s, range, 128), expected);
+
+    assert_eq!(e.undo_history().len(), history + 2);
+    assert!(e.undo());
+    assert_eq!(e.session(), assigned.as_ref());
+    assert!(e.undo());
+    assert_eq!(e.session(), before.as_ref());
+}
+
+#[test]
 fn creating_a_send_return_connects_and_preserves_the_source_send_in_one_undo() {
     use soundcraft_model::Route;
     let (mut e, source) = tone_session(&[]);
