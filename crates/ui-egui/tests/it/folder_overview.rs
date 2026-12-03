@@ -59,7 +59,7 @@ fn selecting_the_folded_overview_and_clearing_edits_the_tracks_it_represents() {
     h.run_steps(3);
     let edit = &h.state().engine.session().edit;
     let selection = edit.selection;
-    assert!(!selection.is_empty());
+    assert_eq!((selection.start, selection.end), (800, 2400));
     assert_eq!(edit.selected_tracks, [folder]);
     let undo = h.state().engine.undo_history().len();
     soundcraft_ui_egui::menus::invoke_menu(h.state_mut(), "edit.clear", "Edit > Clear");
