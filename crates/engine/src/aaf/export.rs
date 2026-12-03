@@ -17,6 +17,21 @@ const MAX_EXPORT_SAMPLES: u64 = 1 << 27;
 
 pub(crate) type LinkedAudio = (String, Arc<SourceAudio>);
 
+#[derive(Clone, Copy)]
+pub(crate) enum ExportFormat {
+    Aaf,
+    Omf,
+}
+
+impl ExportFormat {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Aaf => "aaf",
+            Self::Omf => "omf",
+        }
+    }
+}
+
 #[derive(Default)]
 struct LinkedSources {
     slots: HashMap<SourceId, usize>,
@@ -24,6 +39,7 @@ struct LinkedSources {
     waves: Vec<LinkedAudio>,
     samples: u64,
     clips: usize,
+    last_end: i64,
     report: Report,
 }
 
@@ -115,17 +131,19 @@ impl LinkedSources {
             items.push(CItem::Clip(CClip { len: tick(length), source, start: tick(offset), gain, name: clip.name.clone() }));
             cursor = end;
         }
+        self.last_end = self.last_end.max(cursor);
         Ok((!items.is_empty()).then_some(CTrack { kind: CKind::Sound, name: track.name.clone(), number, channels, items }))
     }
 }
 
 /// Export active, selected audio playlists with their whole source files and original timeline positions.
-pub(crate) fn write_export(session: &Session, path: &Path, selected: &[TrackId], range: Range) -> Result<Value> {
+pub(crate) fn write_export(session: &Session, path: &Path, selected: &[TrackId], range: Range, format: ExportFormat) -> Result<Value> {
     if cfg!(target_arch = "wasm32") {
         return Err(bad("Linked AAF export is available in the desktop build"));
     }
-    if !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("aaf")) {
-        return Err(bad("Choose an .aaf destination"));
+    let extension = format.extension();
+    if !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case(extension)) {
+        return Err(bad(format!("Choose a .{extension} destination")));
     }
     if selected.len() > MAX_EXPORT_TRACKS || session.timecode_start < 0 {
         return Err(bad("AAF export requires a nonnegative timecode start and no more than 128 tracks"));
@@ -152,6 +170,9 @@ pub(crate) fn write_export(session: &Session, path: &Path, selected: &[TrackId],
     let track_count = tracks.len();
     let name = session.name.clone();
     let start_tc = session.frame_rate.frames_at(session.timecode_start, session.sample_rate);
+    if matches!(format, ExportFormat::Omf) && (i32::try_from(sources.last_end).is_err() || i32::try_from(start_tc).is_err()) {
+        return Err(bad("OMF timeline or timecode exceeds its 32-bit position range"));
+    }
     if session.frame_rate.samples_at_frame(start_tc, session.sample_rate) != session.timecode_start {
         sources.report.warn("AAF stores the session start on a whole timecode frame");
     }
@@ -175,8 +196,27 @@ pub(crate) fn write_export(session: &Session, path: &Path, selected: &[TrackId],
         platform: std::env::consts::OS,
         product_id: *b"SoundCraft-aaf01",
     };
-    let bytes = write(&doc, &WriteOptions { identity, small_sectors: false }, &mut sources.report).map_err(|error| bad(error.to_string()))?;
-    let media = crate::io::write_aaf_and_linked_media(path, &bytes, sources.waves)?;
+    let bytes = match format {
+        ExportFormat::Aaf => write(&doc, &WriteOptions { identity, small_sectors: false }, &mut sources.report),
+        ExportFormat::Omf => craft_aaf::omf::write(&doc, &identity, &mut sources.report),
+    }
+    .map_err(|error| bad(error.to_string()))?;
+    let manifest = if matches!(format, ExportFormat::Omf) {
+        let document = path.file_name().and_then(|name| name.to_str()).ok_or_else(|| bad("Invalid OMF export name"))?;
+        let tracks = doc.compositions.iter().flat_map(|composition| composition.tracks.iter().map(|track| track.name.as_str())).collect::<Vec<_>>();
+        let media = doc
+            .sources
+            .iter()
+            .map(|source| json!({"file": source.path, "channels": source.channels, "sample_rate": source.sample_rate, "depth": source.bits}))
+            .collect::<Vec<_>>();
+        let write = serde_json::to_vec_pretty(&json!({"schema": 1, "document": document, "tracks": tracks, "media": media}))
+            .map_err(|error| bad(error.to_string()))?;
+        Some((path.with_extension("omf-media.json"), write))
+    } else {
+        None
+    };
+    let manifest_path = manifest.as_ref().map(|(path, _)| path.clone());
+    let media = crate::io::write_linked_audio_export(path, &bytes, sources.waves, manifest)?;
     Ok(json!({"path": path, "tracks": track_count, "clips": sources.clips, "media": media,
-        "warnings": sources.report.warnings().map(|entry| entry.message.as_str()).collect::<Vec<_>>() }))
+        "manifest": manifest_path, "warnings": sources.report.warnings().map(|entry| entry.message.as_str()).collect::<Vec<_>>() }))
 }

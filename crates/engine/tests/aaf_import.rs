@@ -486,6 +486,55 @@ fn omf_rejects_unsupported_transitions_without_appending_any_tracks() {
 }
 
 #[test]
+fn omf_exports_selected_edits_order_offsets_and_relative_media_manifest() {
+    use craft_aaf::omf::bento::Container;
+    use soundcraft_model::Clip;
+    let fixture = AafFolder::new();
+    let original = generated_omf(&fixture.dir, false);
+    let mut engine = Engine::default();
+    engine.execute("file.import_omf", &json!({"path": original})).unwrap();
+    let session = engine.session_mut();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Unselected"));
+    let source = session.sources[0].id;
+    let clip = Clip::audio(session.new_clip_id(), "Skipped", source, 0, 1_000, 900);
+    soundcraft_engine::edit::place_clip(session, track, clip);
+    let path = fixture.dir.join("Selected legacy edits.omf");
+    let report = engine.execute("file.export_omf", &json!({"path": path, "tracks": ["Room", "Voice"], "start": 1000, "end": 1800})).unwrap();
+    assert_eq!(report["tracks"], 2);
+    assert_eq!(report["clips"], 2);
+    let manifest_path = report["manifest"].as_str().unwrap();
+    let manifest: Value = serde_json::from_slice(&std::fs::read(manifest_path).unwrap()).unwrap();
+    assert_eq!(manifest["document"], "Selected legacy edits.omf");
+    assert_eq!(manifest["tracks"], json!(["Voice", "Room"]));
+    let waves = manifest["media"].as_array().unwrap();
+    assert_eq!(waves.len(), 2);
+    for wave in waves {
+        let file = std::path::Path::new(wave["file"].as_str().unwrap());
+        assert_eq!(file.components().count(), 1);
+        let audio = craft_audio::probe(&std::fs::read(fixture.dir.join(file)).unwrap(), Some("wav")).unwrap();
+        assert_eq!((audio.sample_rate, audio.channels, audio.frames), (48_000, 1, 8_000));
+    }
+
+    // Inspect the Bento track descriptors directly as well as reopening the editable sequence.
+    let bytes = std::fs::read(&path).unwrap();
+    let bento = Container::open(&bytes).unwrap();
+    let names: Vec<_> = bento.object_ids().filter_map(|id| bento.get(id, "OMFI:TRKD:TrackName")).collect();
+    assert!(names.iter().any(|name| name.starts_with(b"Voice\0")));
+    assert!(names.iter().any(|name| name.starts_with(b"Room\0")));
+    assert!(names.iter().all(|name| !name.starts_with(b"Unselected\0")));
+    let mut reopened = Engine::default();
+    reopened.execute("file.import_omf", &json!({"path": path})).unwrap();
+    let session = reopened.session();
+    assert_eq!(session.tracks.len(), 2);
+    for (track, (name, offset, level)) in session.tracks.iter().zip([("Voice", 580, 0.25), ("Room", 540, -0.5)]) {
+        assert_eq!(track.name, name);
+        let clip = &track.clips()[0];
+        assert_eq!((clip.start, clip.length, clip.source_offset()), (1_000, 800, offset));
+        assert_eq!(session.pool.get(clip.source().unwrap()).unwrap().channel(0).unwrap()[offset as usize], level);
+    }
+}
+
+#[test]
 fn missing_media_is_reported_and_its_edits_skipped_without_failing_the_import() {
     let f = AafFolder::new();
     std::fs::remove_file(f.dir.join("Diálogo á #1.wav")).unwrap();

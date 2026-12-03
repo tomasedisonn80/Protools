@@ -994,11 +994,16 @@ impl Drop for MediaWrites {
     }
 }
 
-/// Publish the AAF last. A failed export removes its own new WAVs and leaves prior files intact.
-pub(crate) fn write_aaf_and_linked_media(path: &Path, aaf: &[u8], sources: Vec<crate::aaf::LinkedAudio>) -> Result<Vec<PathBuf>> {
+/// Publish the interchange file last. Failure removes newly created companions and leaves prior files intact.
+pub(crate) fn write_linked_audio_export(
+    path: &Path,
+    data: &[u8],
+    sources: Vec<crate::aaf::LinkedAudio>,
+    manifest: Option<(PathBuf, Vec<u8>)>,
+) -> Result<Vec<PathBuf>> {
     crate::file_access::check_write(path).map_err(EngineError::Io)?;
     if std::fs::symlink_metadata(path).is_ok() {
-        return Err(EngineError::Io(format!("{} already exists; choose a new AAF file", path.display())));
+        return Err(EngineError::Io(format!("{} already exists; choose a new export file", path.display())));
     }
     let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let opts = EncodeOptions::new(craft_audio::EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Int24);
@@ -1009,8 +1014,12 @@ pub(crate) fn write_aaf_and_linked_media(path: &Path, aaf: &[u8], sources: Vec<c
         write_new_session_file(&target, &bytes)?;
         created.files.push(target);
     }
-    write_new_session_file(path, aaf)?;
-    let published = std::mem::take(&mut created.files);
+    let published = created.files.clone();
+    if let Some((path, bytes)) = manifest {
+        write_new_session_file(&path, &bytes)?;
+        created.files.push(path);
+    }
+    write_new_session_file(path, data)?;
     created.commit();
     Ok(published)
 }

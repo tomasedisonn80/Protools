@@ -3,7 +3,7 @@
 mod export;
 mod omf;
 
-pub(crate) use export::{LinkedAudio, write_export};
+pub(crate) use export::{ExportFormat, LinkedAudio, write_export};
 pub(crate) use omf::import_omf;
 
 use crate::{EngineError, Result};

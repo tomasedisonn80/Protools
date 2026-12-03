@@ -1049,6 +1049,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
             | "track.save_preset"
             | "session.export_missing_plugins"
             | "file.export_aaf"
+            | "file.export_omf"
             | "file.export_session_text"
     );
     let extensions: &[&str] = if cmd == "file.import_omf" { &["omf"] } else { &[] };
