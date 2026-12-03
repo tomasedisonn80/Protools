@@ -216,7 +216,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Score Setup...",
             ["File"],
             None,
-            "{title?, composer?, bars_per_system?: 1..16, show_track_names?: bool, show_editor_title?: bool, show_editor_composer?: bool, paper_size?: automatic|a4|letter, orientation?: portrait|landscape, margins_mm?: {top?, bottom?, left?, right?}, staff_height_mm?: number (0 fits the page), units?: mm|in} — returns the current setup",
+            "{title?, composer?, bars_per_system?: 1..16, show_track_names?: bool, show_editor_title?: bool, show_editor_composer?: bool, paper_size?: automatic|a4|letter, orientation?: portrait|landscape, margins_mm?: {top?, bottom?, left?, right?}, staff_height_mm?: number (0 fits the page), staff_gap_mm?: number, system_gap_mm?: number (0 uses default spacing), units?: mm|in} — returns the current setup",
             always,
             score_setup
         ),
@@ -635,6 +635,8 @@ fn score_setup(e: &mut Engine, p: &Value) -> Result<Value> {
         "orientation": paper.orientation.id(),
         "margins_mm": {"top": paper.margins_mm.top, "bottom": paper.margins_mm.bottom, "left": paper.margins_mm.left, "right": paper.margins_mm.right},
         "staff_height_mm": paper.staff_height_mm,
+        "staff_gap_mm": paper.staff_gap_mm,
+        "system_gap_mm": paper.system_gap_mm,
         "units": paper.display_unit.id()
     }))
 }
@@ -657,8 +659,12 @@ fn score_paper(session: &Session, p: &Value) -> Result<crate::score::ScorePaper>
         paper.display_unit =
             unit.as_str().and_then(crate::score::ScoreLengthUnit::parse).ok_or_else(|| bad("file.score_setup", "units must be mm or in"))?;
     }
-    if let Some(height) = p.get("staff_height_mm") {
-        paper.staff_height_mm = score_length_mm(height)?;
+    for (key, length) in
+        [("staff_height_mm", &mut paper.staff_height_mm), ("staff_gap_mm", &mut paper.staff_gap_mm), ("system_gap_mm", &mut paper.system_gap_mm)]
+    {
+        if let Some(value) = p.get(key) {
+            *length = score_length_mm(value)?;
+        }
     }
     if let Some(margins) = p.get("margins_mm") {
         let margins = margins.as_object().ok_or_else(|| bad("file.score_setup", "margins_mm must contain named margins"))?;

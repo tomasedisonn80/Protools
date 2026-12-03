@@ -107,6 +107,90 @@ fn print_score_preserves_physical_staff_height_and_asymmetric_margins() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn print_score_controls_staff_and_system_spacing_independently() {
+    use soundcraft_midi::{Note, Sequence};
+    use soundcraft_model::Clip;
+
+    let dir = std::env::temp_dir().join(format!("sc-score-spacing-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::default();
+    for (name, pitch) in [("Upper", 67), ("Lower", 55)] {
+        let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some(name));
+        let id = s.new_clip_id();
+        let notes =
+            [0, 3840, 7680].into_iter().map(|start| Note { start, length: 960, pitch, velocity: 90, release_velocity: 64, channel: 0 }).collect();
+        let sequence = Sequence { notes, ..Default::default() };
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "Three bars", 0, 288_000, sequence));
+    }
+    let mut e = Engine::new(s);
+    let margins = json!({"top": 13.0, "bottom": 29.0, "left": 11.0, "right": 19.0});
+    e.execute(
+        "file.score_setup",
+        &json!({
+            "paper_size": "a4", "margins_mm": margins, "staff_height_mm": 5.6, "bars_per_system": 1, "staff_gap_mm": 5.0, "system_gap_mm": 10.0,
+        }),
+    )
+    .unwrap();
+
+    let print = |e: &mut Engine, stem| {
+        let output = dir.join(format!("{stem}.svg"));
+        e.execute("file.print_score", &json!({"path": output})).unwrap();
+        std::fs::read_to_string(output).unwrap()
+    };
+    let before = print(&mut e, "before");
+    e.execute("file.score_setup", &json!({"staff_gap_mm": 12.0})).unwrap();
+    let staff_changed = print(&mut e, "staff");
+    e.execute("file.score_setup", &json!({"system_gap_mm": 18.0})).unwrap();
+    let saved = dir.join("score.scraft");
+    e.execute("session.save_as", &json!({"path": saved})).unwrap();
+    let mut opened = Engine::default();
+    opened.execute("session.open", &json!({"path": saved})).unwrap();
+    let settings = opened.execute("file.score_setup", &json!({})).unwrap();
+    assert_eq!(settings["staff_gap_mm"], 12.0);
+    assert_eq!(settings["system_gap_mm"], 18.0);
+    assert_eq!(settings["staff_height_mm"], 5.6);
+    assert_eq!(settings["margins_mm"], margins);
+    let system_changed = print(&mut opened, "system");
+
+    for (svg, staff_gap, system_gap) in [(before, 5.0, 10.0), (staff_changed, 12.0, 10.0), (system_changed, 12.0, 18.0)] {
+        assert_printed_score_gaps(&svg, staff_gap, system_gap);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn assert_printed_score_gaps(svg: &str, staff_gap: f64, system_gap: f64) {
+    let number_after = |line: &str, key: &str| {
+        line.split_once(key).unwrap().1.split(|ch: char| ch == '"' || ch == ')' || ch.is_whitespace()).next().unwrap().parse::<f64>().unwrap()
+    };
+    let inner = svg.lines().filter(|line| line.starts_with("<svg ")).nth(1).unwrap();
+    let width = number_after(inner, " width=\"");
+    let scale = width / number_after(inner, "viewBox=\"0 0 ");
+    let x = number_after(inner, " x=\"");
+    let y = number_after(inner, " y=\"");
+    assert!(x >= 11.0 && 210.0 - x - width >= 19.0);
+    assert!(y >= 13.0 && 297.0 - y - number_after(inner, " height=\"") >= 29.0);
+
+    let staff_edges: Vec<_> = svg
+        .split("<g transform=\"translate(0 ")
+        .skip(1)
+        .map(|staff| {
+            let shift = staff.split_once(')').unwrap().0.parse::<f64>().unwrap();
+            let mut lines =
+                staff.lines().filter(|line| line.starts_with("<line ")).take(5).map(|line| (number_after(line, " y1=\"") + shift) * scale + y);
+            let top = lines.next().unwrap();
+            let bottom = lines.last().unwrap();
+            assert!((bottom - top - 5.6).abs() < 1e-8);
+            (top, bottom)
+        })
+        .collect();
+    assert_eq!(staff_edges.len(), 6);
+    for (i, pair) in staff_edges.windows(2).enumerate() {
+        let expected = if i % 2 == 0 { staff_gap } else { system_gap };
+        assert!((pair[1].0 - pair[0].1 - expected).abs() < 1e-8);
+    }
+}
+
 /// Issue #597: the app decodes on a worker thread and hands the audio over; the command then
 /// only places it. Audio decoded for another rate is ignored and the file is read again.
 #[test]

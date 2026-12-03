@@ -15,7 +15,6 @@ const UNIT: i64 = TICKS_PER_QUARTER / 4;
 /// Upper bound on engraved measures, so a hostile session cannot make a huge document.
 const MAX_MEASURES: usize = 2000;
 /// Upper bound on output size, so a hostile session cannot make a huge document.
-#[cfg(test)]
 const MAX_OUTPUT_BYTES: usize = 256 * 1024 * 1024; // 256 MiB
 /// Upper bound on items per measure, so a hostile session cannot make a huge document.
 const MAX_ITEMS_PER_MEASURE: usize = 128;
@@ -159,6 +158,9 @@ pub struct ScorePaper {
     pub margins_mm: ScoreMargins,
     /// Distance between the outside staff lines. Zero scales the engraving to fit.
     pub staff_height_mm: f64,
+    /// Space between the outside lines of adjacent staves or systems. Zero uses engraving defaults.
+    pub staff_gap_mm: f64,
+    pub system_gap_mm: f64,
     pub display_unit: ScoreLengthUnit,
 }
 
@@ -184,7 +186,15 @@ impl ScorePaper {
         };
         let staff_height_mm = measure("score.paper.staff_height_mm");
         let display_unit = if s.edit.flag("score.paper.inches") { ScoreLengthUnit::Inches } else { ScoreLengthUnit::Millimeters };
-        Self { size, orientation, margins_mm, staff_height_mm, display_unit }
+        Self {
+            size,
+            orientation,
+            margins_mm,
+            staff_height_mm,
+            staff_gap_mm: measure("score.paper.staff_gap_mm"),
+            system_gap_mm: measure("score.paper.system_gap_mm"),
+            display_unit,
+        }
     }
 
     pub fn store(self, s: &mut Session) {
@@ -198,6 +208,8 @@ impl ScorePaper {
             ("score.paper.left_mm", self.margins_mm.left),
             ("score.paper.right_mm", self.margins_mm.right),
             ("score.paper.staff_height_mm", self.staff_height_mm),
+            ("score.paper.staff_gap_mm", self.staff_gap_mm),
+            ("score.paper.system_gap_mm", self.system_gap_mm),
         ] {
             if mm == 0.0 {
                 s.edit.values.remove(key);
@@ -217,7 +229,15 @@ impl ScorePaper {
     }
 
     pub(crate) fn printable_area_mm(self) -> Result<Option<(f64, f64)>, &'static str> {
-        let values = [self.staff_height_mm, self.margins_mm.top, self.margins_mm.bottom, self.margins_mm.left, self.margins_mm.right];
+        let values = [
+            self.staff_height_mm,
+            self.staff_gap_mm,
+            self.system_gap_mm,
+            self.margins_mm.top,
+            self.margins_mm.bottom,
+            self.margins_mm.left,
+            self.margins_mm.right,
+        ];
         if !values.into_iter().all(|mm| mm.is_finite() && mm >= 0.0) {
             return Err("Print dimensions must be nonnegative millimeters");
         }
@@ -584,24 +604,27 @@ pub fn print_svg(parts: &[Part], setup: &ScoreSetup, paper: ScorePaper) -> Resul
     let header = output.lines().next().ok_or("score SVG is missing its header")?;
     let start = header.find(" width=").ok_or("score SVG is missing its width")?;
     let end = header.find(" viewBox=").filter(|&end| end > start).ok_or("score SVG is missing its viewBox")?;
-    if paper.margins_mm == ScoreMargins::default() && paper.staff_height_mm == 0.0 {
+    let spacing = PrintSpacing::new(parts, setup, paper);
+    if paper.margins_mm == ScoreMargins::default() && paper.staff_height_mm == 0.0 && !spacing.custom() {
         output.replace_range(start..end, &format!(" width=\"{width}mm\" height=\"{height}mm\" preserveAspectRatio=\"xMidYMid meet\""));
         return Ok(output);
     }
 
     let (native_width, native_height) = native_svg_size(header)?;
     let (horizontal, vertical) = paper.printable_area_mm()?.ok_or("Select a physical page size")?;
-    let fit = (horizontal / native_width).min(vertical / native_height);
-    // The shared engraving draws five staff lines at seven viewBox units apart.
-    const STAFF_HEIGHT: f64 = 28.0;
-    let scale = if paper.staff_height_mm > 0.0 { paper.staff_height_mm / STAFF_HEIGHT } else { fit };
-    if scale > fit + 1e-9 {
+    let (scalable_height, fixed_height_mm) = spacing.heights(native_height);
+    let fit = (horizontal / native_width).min((vertical - fixed_height_mm) / scalable_height);
+    let scale = if paper.staff_height_mm > 0.0 { paper.staff_height_mm / PRINT_STAFF_HEIGHT } else { fit };
+    if fit <= 0.0 || scale > fit + 1e-9 {
         return Err(
             "The score does not fit this sheet at the requested staff height. Reduce the staff height or margins, or choose larger paper.".into()
         );
     }
     let fitted_width = native_width * scale;
-    let fitted_height = native_height * scale;
+    let fitted_height = scalable_height * scale + fixed_height_mm;
+    if spacing.custom() {
+        output = spacing.reposition(&output, native_width, fitted_height / scale, scale)?;
+    }
     let x = paper.margins_mm.left + (horizontal - fitted_width) * 0.5;
     let y = paper.margins_mm.top + (vertical - fitted_height) * 0.5;
     output.replace_range(start..end, &format!(" x=\"{x}\" y=\"{y}\" width=\"{fitted_width}\" height=\"{fitted_height}\" overflow=\"hidden\""));
@@ -613,6 +636,123 @@ pub fn print_svg(parts: &[Part], setup: &ScoreSetup, paper: ScorePaper) -> Resul
     );
     output.push_str("</svg>\n");
     Ok(output)
+}
+
+// Vertical geometry of the shared SVG engraver, in viewBox units.
+const PRINT_STAFF_HEIGHT: f64 = 28.0;
+const PRINT_STAFF_ADVANCE: f64 = 70.0;
+const PRINT_SYSTEM_GAP: f64 = 82.0;
+const PRINT_TOP: f64 = 110.0;
+const PRINT_MARGIN: f64 = 48.0;
+
+struct PrintSpacing {
+    staves: usize,
+    systems: usize,
+    staff_gap_mm: f64,
+    system_gap_mm: f64,
+    track_names: bool,
+}
+
+impl PrintSpacing {
+    fn new(parts: &[Part], setup: &ScoreSetup, paper: ScorePaper) -> Self {
+        let staves = parts.len();
+        let measures = parts.iter().map(|part| part.measures.len()).max().unwrap_or(0);
+        let systems = measures.div_ceil(setup.bars_per_system.clamp(1, 16) as usize).max(1);
+        Self {
+            staves,
+            systems,
+            staff_gap_mm: if staves > 1 { paper.staff_gap_mm } else { 0.0 },
+            system_gap_mm: if staves > 0 && systems > 1 { paper.system_gap_mm } else { 0.0 },
+            track_names: setup.show_track_names,
+        }
+    }
+
+    fn custom(&self) -> bool {
+        self.staff_gap_mm > 0.0 || self.system_gap_mm > 0.0
+    }
+
+    // Automatic staff height still has to leave room for gaps with fixed millimeter sizes.
+    fn heights(&self, mut scalable: f64) -> (f64, f64) {
+        let mut fixed = 0.0;
+        if self.staff_gap_mm > 0.0 {
+            let gaps = (self.systems * (self.staves - 1)) as f64;
+            scalable -= gaps * (PRINT_STAFF_ADVANCE - PRINT_STAFF_HEIGHT);
+            fixed += gaps * self.staff_gap_mm;
+        }
+        if self.system_gap_mm > 0.0 {
+            let gaps = (self.systems - 1) as f64;
+            scalable -= gaps * PRINT_SYSTEM_GAP;
+            fixed += gaps * self.system_gap_mm;
+        }
+        (scalable, fixed)
+    }
+
+    fn system_advance(&self, staff_advance: f64, system_gap: f64) -> f64 {
+        (self.staves - 1) as f64 * staff_advance + PRINT_STAFF_HEIGHT + system_gap
+    }
+
+    /// The shared SVG writes each staff and its complete notation consecutively. Locate the long
+    /// horizontal rules at the expected staff origins, then move whole groups of existing artwork.
+    fn boundaries(&self, output: &str, width: f64) -> Result<Vec<usize>, String> {
+        let native_system = self.system_advance(PRINT_STAFF_ADVANCE, PRINT_SYSTEM_GAP);
+        let name_column = if self.track_names { 70.0 } else { 0.0 };
+        // The staff rules start 30 units before the music, inside its 34-unit clef column.
+        let left = PRINT_MARGIN + name_column + 4.0;
+        let right = width - PRINT_MARGIN;
+        let rules = (0..self.systems).flat_map(|system| {
+            (0..self.staves).map(move |staff| {
+                let y = PRINT_TOP + system as f64 * native_system + staff as f64 * PRINT_STAFF_ADVANCE;
+                format!("<line x1=\"{left:.1}\" y1=\"{y:.1}\" x2=\"{right:.1}\" y2=\"{y:.1}\"")
+            })
+        });
+        let mut rules = rules.peekable();
+        let mut boundaries = Vec::with_capacity(self.systems * self.staves + 1);
+        let mut offset = 0;
+        for line in output.split_inclusive('\n') {
+            if rules.peek().is_some_and(|rule| line.starts_with(rule.as_str())) {
+                let start = if self.track_names && boundaries.len() < self.staves {
+                    let y = PRINT_TOP + boundaries.len() as f64 * PRINT_STAFF_ADVANCE + 18.0;
+                    let label = format!("<text x=\"{PRINT_MARGIN}\" y=\"{y:.1}\" font-size=\"11\">");
+                    output[..offset].rfind(&label).ok_or("The score SVG has no track label at the expected position")?
+                } else {
+                    offset
+                };
+                boundaries.push(start);
+                rules.next();
+            }
+            offset += line.len();
+        }
+        if rules.peek().is_some() {
+            return Err("The score SVG does not expose the expected staff positions".into());
+        }
+        boundaries.push(output.rfind("</svg>").ok_or("The score SVG has no closing tag")?);
+        Ok(boundaries)
+    }
+
+    fn reposition(&self, output: &str, width: f64, height: f64, scale: f64) -> Result<String, String> {
+        use std::fmt::Write;
+        let boundaries = self.boundaries(output, width)?;
+        let staff_advance = if self.staff_gap_mm > 0.0 { PRINT_STAFF_HEIGHT + self.staff_gap_mm / scale } else { PRINT_STAFF_ADVANCE };
+        let system_gap = if self.system_gap_mm > 0.0 { self.system_gap_mm / scale } else { PRINT_SYSTEM_GAP };
+        let system_advance = self.system_advance(staff_advance, system_gap);
+        let native_system = self.system_advance(PRINT_STAFF_ADVANCE, PRINT_SYSTEM_GAP);
+        let mut spaced = String::with_capacity(output.len());
+        let (prefix, viewbox) = output[..boundaries[0]].split_once(" viewBox=\"").ok_or("score SVG is missing its viewBox")?;
+        let (_, suffix) = viewbox.split_once('"').ok_or("score SVG has an invalid viewBox")?;
+        let _ = write!(spaced, "{prefix} viewBox=\"0 0 {width} {height}\"{suffix}");
+        for (index, bounds) in boundaries.windows(2).enumerate() {
+            let (system, staff) = (index / self.staves, index % self.staves);
+            let delta = system as f64 * (system_advance - native_system) + staff as f64 * (staff_advance - PRINT_STAFF_ADVANCE);
+            let _ = writeln!(spaced, "<g transform=\"translate(0 {delta})\">");
+            spaced.push_str(&output[bounds[0]..bounds[1]]);
+            spaced.push_str("</g>\n");
+        }
+        spaced.push_str(&output[*boundaries.last().ok_or("The score SVG has no staff boundaries")?..]);
+        if spaced.len() > MAX_OUTPUT_BYTES {
+            return Err("Score SVG exceeds the export size limit".into());
+        }
+        Ok(spaced)
+    }
 }
 
 /// Read the intrinsic engraving bounds from the renderer's root viewBox.

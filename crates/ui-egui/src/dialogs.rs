@@ -1817,6 +1817,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                                     "left": paper.margins_mm.left, "right": paper.margins_mm.right
                                 },
                                 "staff_height_mm": paper.staff_height_mm,
+                                "staff_gap_mm": paper.staff_gap_mm,
+                                "system_gap_mm": paper.system_gap_mm,
                                 "units": paper.display_unit.id()
                             }),
                         ));
@@ -1987,6 +1989,8 @@ fn score_staff_and_margin_controls(ui: &mut egui::Ui, paper: &mut ScorePaper) {
         let scale = paper.display_unit.millimeters_per_unit();
         for (label, mm) in [
             ("Staff height (0 fits page)", &mut paper.staff_height_mm),
+            ("Staff spacing (0 uses default)", &mut paper.staff_gap_mm),
+            ("System spacing (0 uses default)", &mut paper.system_gap_mm),
             ("Top print margin", &mut paper.margins_mm.top),
             ("Bottom print margin", &mut paper.margins_mm.bottom),
             ("Left print margin", &mut paper.margins_mm.left),
@@ -2666,6 +2670,8 @@ mod tests {
 
         let paper = ScorePaper {
             staff_height_mm: 6.35,
+            staff_gap_mm: 7.62,
+            system_gap_mm: 10.16,
             margins_mm: ScoreMargins { top: 12.7, bottom: 25.4, left: 19.05, right: 31.75 },
             ..Default::default()
         };
@@ -2679,6 +2685,8 @@ mod tests {
         h.run_steps(2);
         for (label, inches) in [
             ("Staff height (0 fits page)", 0.25),
+            ("Staff spacing (0 uses default)", 0.3),
+            ("System spacing (0 uses default)", 0.4),
             ("Top print margin", 0.5),
             ("Bottom print margin", 1.0),
             ("Left print margin", 0.75),
