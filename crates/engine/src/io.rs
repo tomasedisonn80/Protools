@@ -234,6 +234,22 @@ pub fn stored_path(stored: &str, session: &Path) -> std::result::Result<PathBuf,
     craft_docpath::resolve_absolute(stored, Some(&session)).map_err(|why| format!("not opened: {why}"))
 }
 
+/// Locate a source's existing disk file using the session's native media path rules.
+pub fn audio_source_file(e: &Engine, id: soundcraft_model::SourceId) -> std::result::Result<PathBuf, String> {
+    let s = e.session();
+    let source = s.source(id).ok_or_else(|| "Audio source not found".to_string())?;
+    let stored = Path::new(&source.path);
+    let session = e.path.as_deref().map(PathBuf::from).or_else(|| s.folder.as_ref().map(|folder| folder.join("Session.scraft")));
+    if source.path.is_empty() || (!stored.is_absolute() && (session.is_none() || source.unsaved)) {
+        return Err(format!("Audio source {} has no saved file", source.name));
+    }
+    let path = stored_path(&source.path, session.as_deref().unwrap_or(Path::new("Session.scraft")))?;
+    if !file_found(&path) {
+        return Err(format!("Audio source file is unavailable at {}", path.display()));
+    }
+    Ok(path)
+}
+
 /// Create `dir` and its parents, inside the automation write root when there is one. The browser
 /// has no folders: there each file is delivered by its name ([`write_file`]) and this does nothing.
 pub(crate) fn make_dir(dir: impl AsRef<Path>) -> Result<()> {

@@ -169,6 +169,7 @@ pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
                     }
                     ui.separator();
                 }
+                reveal_source_item(app, ui, id, whole);
                 if !whole && ui.button(crate::localization::text("Auto Rename…")).clicked() {
                     // The selected clips when the row is one of them, otherwise the row's clip.
                     let clips = if selected { app.engine.session().edit.selected_clips.clone() } else { vec![ClipId(id)] };
@@ -204,6 +205,26 @@ pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
             }
         }
     });
+}
+
+fn audio_row_source(s: &soundcraft_model::Session, id: u64, whole: bool) -> Option<SourceId> {
+    if whole {
+        return Some(SourceId(id));
+    }
+    let (_, clip) = s.find_clip(ClipId(id))?;
+    if clip.is_audio() { clip.source() } else { None }
+}
+
+fn reveal_source_item(app: &mut SoundApp, ui: &mut Ui, id: u64, whole: bool) {
+    if !cfg!(target_arch = "wasm32")
+        && let Some(source) = audio_row_source(app.engine.session(), id, whole)
+        && ui.button(crate::localization::text("Reveal Source in Workspace")).clicked()
+    {
+        if let Err(error) = super::windows::reveal_source_folder(app, ui.ctx(), source) {
+            app.ui.status = crate::localization::error_text(&error);
+        }
+        ui.close();
+    }
 }
 
 #[cfg(test)]
@@ -312,5 +333,61 @@ mod tests {
             assert_eq!(h.state().engine.session().edit.selected_clips, [selected]);
             assert_eq!(h.state().engine.revision, revision);
         }
+    }
+
+    #[test]
+    fn reveal_from_clip_list_selects_saved_source_and_reports_missing_path() {
+        let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-clip-reveal").unwrap();
+        struct TestFolder(std::path::PathBuf);
+        impl Drop for TestFolder {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TestFolder(dir);
+        let mut engine = soundcraft_engine::Engine::default();
+        let s = engine.session_mut();
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Source fixture"));
+        let rate = s.sample_rate.hz();
+        let buffer = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.1; 128]] };
+        let id = soundcraft_engine::io::add_source(s, "Reveal.wav", buffer, None, soundcraft_model::FileFormat::Wav);
+        let clip = Clip::audio(s.new_clip_id(), "Trimmed audio", id, 25, 0, 50);
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        let session = dir.0.join("Reveal.scraft");
+        soundcraft_engine::io::save_session(&mut engine, session.to_str().unwrap()).unwrap();
+        let source = soundcraft_engine::io::audio_source_file(&engine, id).unwrap();
+        let label = format!("🔊 {}", source.file_name().unwrap().to_string_lossy());
+        let app = SoundApp::new(engine, None, crate::Services::default());
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(800.0, 600.0)).build_ui_state(
+            |ui, app| {
+                clip_list(app, ui);
+                super::super::windows::show(app, &ui.ctx().clone());
+            },
+            app,
+        );
+        h.run_steps(3);
+        let reveal = |h: &mut Harness<'_, SoundApp>| {
+            let pos = h.get_by_label("Clip Trimmed audio").rect().center();
+            h.event(egui::Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+                h.run_steps(1);
+            }
+            h.get_by_label("Reveal Source in Workspace").click();
+            h.run_steps(3);
+        };
+        reveal(&mut h);
+        assert_eq!(std::path::Path::new(&h.state().ui.workspace_dir), source.parent().unwrap());
+        assert_eq!(h.get_by_label(&label).accesskit_node().toggled(), Some(Toggled::True));
+
+        std::fs::remove_file(&source).unwrap();
+        let previous = dir.0.to_str().unwrap();
+        h.state_mut().ui.show_workspace = false;
+        h.state_mut().ui.workspace_dir = previous.to_owned();
+        h.run_steps(2);
+        reveal(&mut h);
+        assert_eq!(h.state().ui.workspace_dir, previous);
+        assert!(!h.state().ui.show_workspace);
+        assert!(h.state().ui.status.contains(source.to_str().unwrap()));
     }
 }

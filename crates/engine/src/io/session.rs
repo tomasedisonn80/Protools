@@ -1132,6 +1132,25 @@ mod save_tests {
     }
 
     #[test]
+    fn saved_audio_source_file_resolves_relative_media_and_reports_missing_files() {
+        let dir = Scratch::new("source-file");
+        let mut e = Engine::default();
+        let s = e.session_mut();
+        let rate = s.sample_rate.hz();
+        let tone = AudioBuffer { sample_rate: rate, channels: vec![vec![0.1; 128]] };
+        let id = add_source(s, "Signal.wav", tone, None, FileFormat::Wav);
+        assert!(super::super::audio_source_file(&e, id).unwrap_err().contains("no saved file"));
+        let session = dir.0.join("Sources.scraft");
+        save_session(&mut e, session.to_str().unwrap()).unwrap();
+        let source = super::super::audio_source_file(&e, id).unwrap();
+        assert_eq!(source.parent(), Some(dir.0.join("Audio Files").as_path()));
+        std::fs::remove_file(&source).unwrap();
+        let error = super::super::audio_source_file(&e, id).unwrap_err();
+        assert!(error.contains("unavailable"));
+        assert!(error.contains(source.to_str().unwrap()));
+    }
+
+    #[test]
     fn a_session_file_too_large_to_parse_is_refused_unread() {
         // #892: a session file is read whole and parsed; past the cap it is refused by its size.
         // The file's length is set, not written, so it takes no time or space to make.

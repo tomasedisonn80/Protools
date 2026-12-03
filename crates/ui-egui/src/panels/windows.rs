@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use soundcraft_model::{AutomationMode, ClipContent, SESSION_EXTENSION};
 use soundcraft_playback::AudioConfig;
 use soundcraft_playback::devices::{AudioSystem, DeviceInfo};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 mod color_palette;
@@ -409,11 +410,55 @@ fn midi_keyboard(app: &mut SoundApp, ctx: &egui::Context) {
     app.ui.show_midi_keyboard = open;
 }
 
+#[derive(Clone)]
+struct WorkspaceReveal {
+    path: PathBuf,
+    scroll: bool,
+}
+
+pub(crate) fn reveal_source_folder(app: &mut SoundApp, ctx: &egui::Context, source: soundcraft_model::SourceId) -> Result<(), String> {
+    let path = soundcraft_engine::io::audio_source_file(&app.engine, source)?;
+    let folder = path.parent().ok_or_else(|| "Audio source has no parent folder".to_string())?;
+    soundcraft_engine::file_access::check_read(folder)?;
+    app.ui.workspace_dir = crate::dialogs::unicode(folder).map_err(|error| error.to_string())?.to_owned();
+    app.ui.show_workspace = true;
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("workspace_reveal"), WorkspaceReveal { path, scroll: true }));
+    Ok(())
+}
+
+fn workspace_entries(dir: &str, revealed: Option<&Path>) -> Vec<(PathBuf, String, bool)> {
+    // Names stay paths: a name that is not valid Unicode is shown lossily, and opening it says so.
+    let mut entries: Vec<(PathBuf, String, bool)> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    let path = e.path();
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if revealed == Some(path.as_path()) {
+                        return Some((path, name, false));
+                    }
+                    if name.starts_with('.') {
+                        return None;
+                    }
+                    let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+                    let ext = path.extension().and_then(std::ffi::OsStr::to_str).unwrap_or("").to_ascii_lowercase();
+                    (is_dir || craft_audio::DECODE_EXTENSIONS.contains(&ext.as_str()) || ["mid", "midi", SESSION_EXTENSION].contains(&ext.as_str()))
+                        .then_some((path, name, is_dir))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    entries.sort_by(|a, b| b.2.cmp(&a.2).then(a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+    entries
+}
+
 fn workspace(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_workspace;
     if !open {
         return;
     }
+    let reveal_key = egui::Id::unique("workspace_reveal");
+    let reveal = ctx.data(|data| data.get_temp::<WorkspaceReveal>(reveal_key));
     egui::Window::new(crate::localization::text("Workspace"))
         .id(egui::Id::unique("Workspace"))
         .open(&mut open)
@@ -423,38 +468,26 @@ fn workspace(app: &mut SoundApp, ctx: &egui::Context) {
                 if app.ui.workspace_dir.is_empty() { std::env::var("HOME").unwrap_or_else(|_| ".".into()) } else { app.ui.workspace_dir.clone() };
             ui.horizontal(|ui| {
                 if ui.button(crate::localization::text("⬆")).on_hover_text(crate::localization::text("Parent folder")).clicked()
-                    && let Some(p) = std::path::Path::new(&dir).parent()
+                    && let Some(p) = Path::new(&dir).parent()
                 {
                     app.ui.workspace_dir = p.to_string_lossy().into_owned();
                 }
                 ui.label(egui::RichText::new(&dir).small());
             });
             ui.separator();
-            // Names stay paths: a name that is not valid Unicode is shown lossily, and opening it says so.
-            let mut entries: Vec<(std::path::PathBuf, String, bool)> = std::fs::read_dir(&dir)
-                .map(|rd| {
-                    rd.flatten()
-                        .filter_map(|e| {
-                            let path = e.path();
-                            let name = e.file_name().to_string_lossy().into_owned();
-                            if name.starts_with('.') {
-                                return None;
-                            }
-                            let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
-                            let ext = path.extension().and_then(std::ffi::OsStr::to_str).unwrap_or("").to_ascii_lowercase();
-                            (is_dir
-                                || craft_audio::DECODE_EXTENSIONS.contains(&ext.as_str())
-                                || ["mid", "midi", SESSION_EXTENSION].contains(&ext.as_str()))
-                            .then_some((path, name, is_dir))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            entries.sort_by(|a, b| b.2.cmp(&a.2).then(a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+            let entries = workspace_entries(&dir, reveal.as_ref().map(|target| target.path.as_path()));
             egui::ScrollArea::vertical().show(ui, |ui| {
-                for (path, name, is_dir) in entries.into_iter().take(2000) {
+                for (index, (path, name, is_dir)) in entries.into_iter().enumerate() {
+                    let selected = reveal.as_ref().is_some_and(|target| target.path == path);
+                    if index >= 2000 && !selected {
+                        continue;
+                    }
                     let label = if is_dir { format!("📁 {name}") } else { format!("🔊 {name}") };
-                    let r = ui.selectable_label(false, label);
+                    let r = ui.selectable_label(selected, label);
+                    if selected && let Some(WorkspaceReveal { scroll: true, .. }) = &reveal {
+                        r.scroll_to_me(Some(egui::Align::Center));
+                        ctx.data_mut(|data| data.insert_temp(reveal_key, WorkspaceReveal { path: path.clone(), scroll: false }));
+                    }
                     if r.double_clicked() {
                         if is_dir {
                             // The folder is kept as text in the preferences.
