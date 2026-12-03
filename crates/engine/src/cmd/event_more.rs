@@ -12,7 +12,7 @@ use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_midi::Note;
 use soundcraft_midi::ops::QuantizeOptions;
-use soundcraft_model::{BeatUnit, TempoNotation};
+use soundcraft_model::{BeatUnit, MeterClick, TempoNotation};
 use soundcraft_model::{ChannelFormat, Clip, ClipContent, ClipId, MarkerKind, Session, TrackId, TrackKind};
 use soundcraft_time::{MAX_POSITION, Range, Samples, TICKS_PER_QUARTER, TempoMap};
 
@@ -163,7 +163,10 @@ fn time_state(s: &Session) -> Value {
             let unit = s.tempo_unit(event.tick);
             json!({"tick": event.tick, "bpm": event.bpm, "beat_unit": unit.id(), "authored_bpm": event.bpm / unit.quarter_ratio()})
         }).collect::<Vec<_>>(),
-        "meters": s.tempo.meters(),
+        "meters": s.tempo.meters().iter().map(|event| {
+            let unit = s.meter_click_unit(event.tick).map_or_else(|| "meter_beat".into(), BeatUnit::id);
+            json!({"tick": event.tick, "numerator": event.numerator, "denominator": event.denominator, "click_unit": unit})
+        }).collect::<Vec<_>>(),
         "song_start": s.edit.value("song.start", 0.0),
         "selection": s.edit.selection,
         "sample_rate": s.sample_rate.hz(),
@@ -213,8 +216,16 @@ fn move_song_start(e: &mut Engine, p: &Value) -> Result<Value> {
         map.set_meter((m.tick + dticks).max(1), m.numerator, m.denominator).map_err(|err| bad(id, err.to_string()))?;
     }
     let tempo_moves: Vec<_> = old.tempos().iter().filter(|event| event.tick > 0).map(|event| (event.tick, (event.tick + dticks).max(1))).collect();
+    let meter_moves: Vec<_> = old
+        .meters()
+        .iter()
+        .skip(1)
+        .zip(map.meters().iter().skip(1))
+        .filter_map(|(from, to)| (from.tick != to.tick).then_some((from.tick, to.tick)))
+        .collect();
     s.tempo = map;
     s.relocate_tempo_units(&tempo_moves);
+    s.relocate_meter_click_units(&meter_moves);
     let mut moved = 0;
     for tr in s.tracks.iter_mut().filter(|t| t.ticks_timebase && t.kind.has_playlist()) {
         if let Some(pl) = tr.playlist_mut() {

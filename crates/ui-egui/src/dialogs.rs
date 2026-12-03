@@ -7,7 +7,7 @@ use egui::{Align2, vec2};
 use serde_json::{Value, json};
 use soundcraft_engine::Engine;
 use soundcraft_engine::io::StripNames;
-use soundcraft_model::{BeatRhythm, BeatUnit, BitDepthSetting, ClipId, GroupId, Session, SessionPosition, SourceId, TempoNotation, TrackId};
+use soundcraft_model::{BeatRhythm, BeatUnit, BitDepthSetting, ClipId, GroupId, MeterClick, Session, SessionPosition, SourceId, TempoNotation, TrackId};
 use soundcraft_time::Samples;
 use std::sync::Arc;
 
@@ -34,8 +34,13 @@ pub mod recovery;
 pub mod spot;
 
 fn meter_change_dialog(s: &Session, at: Samples) -> Dialog {
-    let meter = s.tempo.meter_at_tick(s.tempo.samples_to_ticks(at, s.sample_rate));
-    Dialog::MeterChange { at, numerator: meter.numerator, denominator: meter.denominator, exact: false }
+    let tick = s.tempo.samples_to_ticks(at, s.sample_rate);
+    let meter = s.tempo.meter_at_tick(tick);
+    let exact = tick == meter.tick && tick > 0 && {
+        let previous = s.tempo.meter_at_tick(tick - 1);
+        (tick - previous.tick).rem_euclid(previous.ticks_per_bar()) != 0
+    };
+    Dialog::MeterChange { at, numerator: meter.numerator, denominator: meter.denominator, exact, click_unit: s.meter_click_unit(meter.tick) }
 }
 
 #[derive(Debug, Clone)]
@@ -52,7 +57,7 @@ pub enum Dialog {
     PathPrompt { cmd: String, title: String, path: String, key: String },
     Number { cmd: String, title: String, key: String, value: f64, suffix: String },
     TempoChange { at: Samples, bpm: f64, unit: BeatUnit }, // from double-clicking the tempo ruler
-    MeterChange { at: Samples, numerator: u32, denominator: u32, exact: bool },
+    MeterChange { at: Samples, numerator: u32, denominator: u32, exact: bool, click_unit: Option<BeatUnit> },
     RenumberBars { at: Samples, bar: i64 },
     Spot(crate::spot::Spot),
     Fades { shape: String },
@@ -727,7 +732,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some(tempo_change_action(*at, *bpm, *unit));
                     }
                 }
-                Dialog::MeterChange { at, numerator, denominator, exact } => {
+                Dialog::MeterChange { at, numerator, denominator, exact, click_unit } => {
                     let text = crate::localization::text;
                     ui.horizontal(|ui| {
                         ui.label(text("Beats per measure"));
@@ -738,9 +743,20 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                             ui.selectable_value(denominator, den, den.to_string());
                         }
                     });
+                    let meter_beat = text("Meter beat");
+                    let click_label = click_unit.map_or_else(|| meter_beat.into(), beat_unit_label);
+                    egui::ComboBox::from_label(text("Click interval")).selected_text(click_label).show_ui(ui, |ui| {
+                        ui.selectable_value(click_unit, None, meter_beat);
+                        for unit in BeatUnit::choices() {
+                            ui.selectable_value(click_unit, Some(unit), beat_unit_label(unit));
+                        }
+                    });
                     ui.checkbox(exact, text("Allow a partial measure"));
                     if buttons(ui, "OK", enter) {
-                        action = Some(("event.meter".into(), json!({"at": at, "numerator": numerator, "denominator": denominator, "exact": exact})));
+                        let click_unit = click_unit.map_or_else(|| "meter_beat".into(), BeatUnit::id);
+                        action = Some(("event.meter".into(), json!({
+                            "at": at, "numerator": numerator, "denominator": denominator, "exact": exact, "click_unit": click_unit,
+                        })));
                     }
                 }
                 Dialog::RenumberBars { at, bar } => {

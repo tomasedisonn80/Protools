@@ -166,7 +166,16 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
                 if response.double_clicked()
                     && let Some(point) = response.interact_pointer_pos()
                 {
-                    let at = snap(&s, sample_at(&s, tl, point.x).max(0));
+                    let at = s
+                        .tempo
+                        .meters()
+                        .iter()
+                        .map(|event| s.tempo.tick_to_samples(event.tick, sr))
+                        .find(|at| {
+                            let offset = point.x - x_of(&s, tl, *at);
+                            (-2.0..=30.0).contains(&offset)
+                        })
+                        .unwrap_or_else(|| snap(&s, sample_at(&s, tl, point.x).max(0)));
                     app.dialogs.open_meter_change(&s, at);
                 }
                 let meters = s.tempo.meters();

@@ -178,6 +178,8 @@ const DIALOG_COMMANDS: &[&str] = &[
     "setup.session",
     "event.quantize",
     "event.transpose",
+    "event.meter",
+    "event.renumber_bars",
     "edit.strip_silence",
     "clip.auto_rename",
     "clip.rename",

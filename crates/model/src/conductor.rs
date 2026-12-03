@@ -5,6 +5,7 @@ use crate::soundcraft_time::{NoteValue, TICKS_PER_QUARTER};
 use std::io::Write;
 
 const TEMPO_UNIT: &str = "tempo.beat_unit.";
+const CLICK_UNIT: &str = "meter.click_unit.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BeatRhythm {
@@ -106,6 +107,32 @@ impl TempoNotation for Session {
         }
         for (to, unit) in units {
             self.set_tempo_unit(to, unit);
+        }
+    }
+}
+
+pub trait MeterClick {
+    fn meter_click_unit(&self, tick: i64) -> Option<BeatUnit>;
+    fn set_meter_click_unit(&mut self, tick: i64, unit: Option<BeatUnit>);
+    fn relocate_meter_click_units(&mut self, moves: &[(i64, i64)]);
+}
+
+impl MeterClick for Session {
+    fn meter_click_unit(&self, tick: i64) -> Option<BeatUnit> {
+        stored_unit(self, CLICK_UNIT, tick)
+    }
+
+    fn set_meter_click_unit(&mut self, tick: i64, unit: Option<BeatUnit>) {
+        store_unit(self, CLICK_UNIT, tick, unit);
+    }
+
+    fn relocate_meter_click_units(&mut self, moves: &[(i64, i64)]) {
+        let units: Vec<_> = moves.iter().map(|(from, to)| (*to, self.meter_click_unit(*from))).collect();
+        for (from, _) in moves {
+            self.set_meter_click_unit(*from, None);
+        }
+        for (to, unit) in units {
+            self.set_meter_click_unit(to, unit);
         }
     }
 }

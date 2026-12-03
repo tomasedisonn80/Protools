@@ -6,7 +6,7 @@ use super::{
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_midi::ops::{DurationOp, QuantizeOptions, VelocityOp};
-use soundcraft_model::{BeatUnit, ClipContent, MarkerKind, SessionPosition, TempoNotation};
+use soundcraft_model::{BeatUnit, ClipContent, MarkerKind, MeterClick, SessionPosition, TempoNotation};
 use soundcraft_time::{GridValue, MeterEvent, NoteValue, TICKS_PER_QUARTER, TempoEvent, TempoMap};
 use std::collections::BTreeSet;
 
@@ -36,7 +36,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change Meter...",
             ["Event", "Time Operations"],
             None,
-            "{numerator, denominator, at?: position, exact?: bool}",
+            "{numerator, denominator, at?: position, exact?: bool, click_unit?: meter_beat|1/4.|1/8|etc.}",
             always,
             meter
         ),
@@ -283,28 +283,62 @@ fn tempo_constant(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn meter(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "event.meter";
     let num = i64_or(p, "numerator", 4).clamp(1, 64) as u32;
     let den = i64_or(p, "denominator", 4).clamp(1, 64) as u32;
-    let at = position_param(e, "event.meter", p, "at")?.unwrap_or(0);
-    let s = e.session_mut();
-    let tick = s.tempo.samples_to_ticks(at, s.sample_rate);
-    let id = "event.meter";
-    if super::bool_or(p, "exact", false) {
-        // The ordinary meter operation keeps existing meter events at their bar numbers.
-        // An exact change leaves the other events at their ticks and can shorten its preceding bar.
-        TempoMap::new(120.0, num, den).map_err(|err| bad(id, err.to_string()))?;
-        let tick = tick.clamp(0, super::MAX_POSITION);
-        let mut meters = s.tempo.meters().to_vec();
-        let event = MeterEvent { tick, numerator: num, denominator: den };
-        match meters.binary_search_by_key(&tick, |ev| ev.tick) {
-            Ok(i) => meters[i] = event,
-            Err(i) => meters.insert(i, event),
+    let unit = match p.get("click_unit").map(Value::as_str) {
+        None => None,
+        Some(Some("meter_beat")) => Some(None),
+        Some(Some(unit)) => Some(Some(BeatUnit::by_id(unit).ok_or_else(|| bad(id, "invalid click note value"))?)),
+        Some(None) => return Err(bad(id, "click_unit must be a note value or meter_beat")),
+    };
+    let at = position_param(e, id, p, "at")?.unwrap_or(0);
+    let s = e.session();
+    let map = &s.tempo;
+    let raw_tick = map.samples_to_ticks(at, s.sample_rate).clamp(0, super::MAX_POSITION);
+    let exact = super::bool_or(p, "exact", false);
+    let tick = if exact { raw_tick } else { map.bar_start_tick(map.bar_beat_at_tick(raw_tick).bar) };
+    let event = MeterEvent { tick, numerator: num, denominator: den };
+    let mut new_map = None;
+    let mut moves = Vec::new();
+    if map.meter_at_tick(tick) != event {
+        if exact {
+            // An exact change keeps other events at their ticks and can shorten its preceding bar.
+            TempoMap::new(120.0, num, den).map_err(|err| bad(id, err.to_string()))?;
+            let mut meters = map.meters().to_vec();
+            match meters.binary_search_by_key(&tick, |ev| ev.tick) {
+                Ok(i) => meters[i] = event,
+                Err(i) => meters.insert(i, event),
+            }
+            new_map = Some(conductor_map(id, map.tempos(), &meters)?);
+        } else {
+            // The regular operation may reflow later changes to new ticks at their original bars.
+            let mut rebuilt = map.clone();
+            rebuilt.set_meter(tick, num, den).map_err(|err| bad(id, err.to_string()))?;
+            moves = map
+                .meters()
+                .iter()
+                .filter(|meter| meter.tick > tick)
+                .zip(rebuilt.meters().iter().filter(|meter| meter.tick > tick))
+                .filter_map(|(before, after)| (before.tick != after.tick).then_some((before.tick, after.tick)))
+                .collect();
+            new_map = Some(rebuilt);
         }
-        s.tempo = conductor_map(id, s.tempo.tempos(), &meters)?;
-    } else {
-        s.tempo.set_meter(tick, num, den).map_err(|err| bad(id, err.to_string()))?;
     }
-    Ok(json!({"meter": format!("{num}/{den}")}))
+    if let Some(map) = new_map {
+        let s = e.session_mut();
+        s.tempo = map;
+        if !moves.is_empty() {
+            s.relocate_meter_click_units(&moves);
+        }
+    }
+    if let Some(unit) = unit
+        && unit != e.session().meter_click_unit(tick)
+    {
+        e.session_mut().set_meter_click_unit(tick, unit);
+    }
+    let click_unit = e.session().meter_click_unit(tick).map_or_else(|| "meter_beat".into(), BeatUnit::id);
+    Ok(json!({"meter": format!("{num}/{den}"), "tick": tick, "click_unit": click_unit}))
 }
 
 fn renumber_bars(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -625,7 +659,7 @@ fn step_marker(e: &mut Engine, dir: i64) -> Result<Value> {
 mod tests {
     use crate::demo::demo_engine;
     use serde_json::json;
-    use soundcraft_model::{BeatUnit, SessionPosition, TempoNotation};
+    use soundcraft_model::{BeatUnit, MeterClick, SessionPosition, TempoNotation};
     use soundcraft_time::TICKS_PER_QUARTER;
 
     #[test]
@@ -747,6 +781,26 @@ mod tests {
         let moved = e.execute("event.tempo_nudge", &json!({"ticks": [tick], "step_ticks": 240})).unwrap();
         assert_eq!(e.session().tempo_unit(moved["ticks"][0].as_i64().unwrap()), dotted);
         assert_eq!(e.session().tempo_unit(tick), BeatUnit::QUARTER);
+    }
+
+    #[test]
+    fn meter_click_unit_changes_independently_and_follows_the_event_when_an_earlier_meter_reflows() {
+        let mut e = crate::Engine::default();
+        let at = "bars_beats:3|1|0";
+        e.execute("event.meter", &json!({"at": at, "numerator": 6, "denominator": 8, "click_unit": "1/4."})).unwrap();
+        let before = e.session().tempo.clone();
+        let tick = before.bar_start_tick(3);
+        e.execute("event.meter", &json!({"at": at, "numerator": 6, "denominator": 8, "click_unit": "1/8"})).unwrap();
+        assert_eq!(e.session().tempo, before);
+        assert_eq!(e.session().meter_click_unit(tick), BeatUnit::by_id("1/8"));
+        e.execute("event.meter", &json!({"numerator": 5, "denominator": 4})).unwrap();
+        let new_tick = e.session().tempo.bar_start_tick(3);
+        assert_ne!(new_tick, tick);
+        assert_eq!(e.session().meter_click_unit(tick), None);
+        let saved = e.session().to_json().unwrap();
+        let reopened = soundcraft_model::Session::from_json(&saved).unwrap();
+        assert_eq!(reopened.meter_click_unit(new_tick), BeatUnit::by_id("1/8"));
+        assert_eq!(reopened.meter_click_unit(0), None);
     }
 
     fn tempo_fixture() -> (crate::Engine, Vec<soundcraft_time::TempoEvent>) {
