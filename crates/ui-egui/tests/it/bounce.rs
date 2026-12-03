@@ -301,7 +301,7 @@ fn bounce_mix_browses_to_mp3_and_delivers_the_selected_stereo_audio() {
     let session = app.engine.session_mut();
     let frames = 24 * 1152;
     let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Generated music"));
-    let tone = |hz| (0..frames).map(|sample| (sample as f32 * std::f32::consts::TAU * hz / 48_000.0).sin() * 0.25).collect();
+    let tone = |hz: f32| (0..frames).map(|sample| (sample as f32 * std::f32::consts::TAU * hz / 48_000.0).sin() * 0.25).collect();
     let signal = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![tone(440.0_f32), tone(650.0_f32)] };
     let source = soundcraft_engine::io::add_source(session, "Generated music", signal, None, FileFormat::Wav);
     let clip = Clip::audio(session.new_clip_id(), "Music", source, 0, 0, frames as i64);
