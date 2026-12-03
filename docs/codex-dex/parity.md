@@ -341,6 +341,69 @@ These page references use the [Pro Tools 2026.11 guide][guide-new].
 | DX-218 | Shift a crossfade within its available source handles | Fade gestures change length or shape at a clip edge. There is no independent offset move. P. 960. [Timeline gestures][edit-drag] | Shift an overlap transition by one nudge step. Check its unchanged duration, valid contributing source handles and one-step undo. |
 | DX-219 | Link crossfade curves using a selected gain relationship | Curvature editing changes one fade side independently. Pp. 948–949. [Timeline gestures][edit-drag] · [Fade editing][edit-engine] | Adjust one side of a linked transition and verify its complement follows the selected gain law. With the link off, only the chosen side changes. |
 
+## Elastic timing and source analysis
+
+These page references use the [Pro Tools 2026.11 guide][guide-new].
+
+| ID | User outcome | Baseline and reference | Acceptance |
+|---|---|---|---|
+| DX-220 | Enable elastic timing by default only for newly created audio tracks | Track creation accepts format, kind and timebase. Elastic mode is assigned only by a separate track command. P. 1341. [Track commands][track-cmd] | Set a default mode for new audio tracks and create audio and MIDI tracks. Verify the audio track receives it while existing tracks and MIDI tracks are unchanged. |
+| DX-221 | Inspect detected audio events on an editable analysis lane | The DSP includes onset detection but edit track views do not expose an elastic event lane. Pp. 1343, 1357–1358. [Offline DSP][offline-dsp] · [Edit lanes][lanes] | Analyze a generated transient pattern and verify displayed markers correspond to source onsets without changing clip timing. |
+| DX-222 | Display the estimated original tempo of a rhythmic audio source | Elastic properties use a supplied stretch ratio and do not report inferred source tempo. Pp. 1343, 1360. [Clip commands][clip] | Analyze two generated click patterns at declared tempos and verify the estimates are within tolerance. A tone with no periodic events reports insufficient evidence. |
+| DX-223 | Filter detected warp candidates by event confidence | Onset detection accepts sensitivity and returns sample positions. No confidence-bearing event list is exposed for clip analysis. Pp. 1344, 1361. [Offline DSP][offline-dsp] | Raise the event threshold for an original pattern of strong and weak onsets. Weak markers disappear while expected strong markers and source audio remain. |
+| DX-224 | Add a missing analysis marker without creating a warp anchor | The clip stretch path has no editable analysis-marker state. P. 1358. [Clip commands][clip] | Insert an analysis marker at a manually identified event, save and reopen. The added event appears without modifying render time. |
+| DX-225 | Reposition an analysis marker to the correct source transient | The clip command stores the original source and one ratio, not editable source events. P. 1358. [Clip commands][clip] | Shift one inferred event to the intended source sample while retaining the other marker positions and unchanged playback timing. |
+| DX-226 | Promote an analysis marker to an editable warp anchor | The elastic command has no distinction between analyzed events and intentional warp anchors. P. 1358. [Clip commands][clip] | Promote one event and drag it while the adjacent analysis-only events remain tied to source time. Verify undo restores the previous anchor state. |
+| DX-227 | Suppress a false transient from the source analysis | The detection result is regenerated as a list of positions with no persisted exclusion. P. 1359. [Offline DSP][offline-dsp] · [Clip commands][clip] | Remove a false event and reopen. Other markers remain and the suppression persists. |
+| DX-228 | Warp an interior event while keeping surrounding anchors fixed | The existing stretch applies one ratio to the entire clip. Pp. 1351, 1354–1355. [Clip commands][clip] | Move an interior anchor between two fixed pins in an original transient fixture. Verify only the two adjacent timing segments change. |
+| DX-229 | Warp a selected time range with shared boundaries | The engine can stretch a clip to fill a range but does not create local range boundaries on an existing warp map. P. 1355. [Extended edit commands][edit-more] | Warp an interior interval between implicit boundary anchors. Verify expected timing changes inside and unchanged audio positions outside. |
+| DX-230 | Apply the same time adjustment across grouped audio tracks | Clip warping iterates selected clip IDs independently and has no shared marker-gesture behavior. P. 1357. [Clip commands][clip] | Move one drum event on two phase-aligned tracks in an active edit group. Verify the relative delay between tracks is preserved and one undo restores both. |
+| DX-231 | Follow tempo changes using a source-to-musical warp map | Elastic processing renders a supplied constant ratio. There are no tempo-derived warp points inside a clip. P. 1352. [Clip commands][clip] | Change tempo during a tick-based source with markers on successive beats. Verify each event stays mapped to its intended beat around the internal tempo change. |
+| DX-232 | Change an elastic clip's declared source tempo | The clip command accepts a ratio but has no independent source-tempo property. P. 1360. [Clip commands][clip] | Override an incorrect source tempo, verify alignment with the session grid and preserve the source audio. |
+| DX-233 | Set a musical source meter for a warped clip | The stretch model carries a ratio and source reference but no per-clip source meter. P. 1361. [Clip commands][clip] | Declare 7/8 for a generated seven-beat loop and verify its warp analysis uses the intended bar group while session meter remains unchanged. |
+| DX-234 | Choose real-time or pre-rendered processing per elastic track | The track command stores algorithm choice. The non-varispeed clip command creates a rendered source at edit time. Pp. 1344–1346. [Track commands][track-cmd] · [Clip commands][clip] | Switch an edited track between supported modes and verify the target duration and pitch hold, with a durable render only when required by the selected mode. |
+| DX-235 | Disable elastic processing and explicitly keep or revert the result | Setting the track algorithm to none only changes the track setting. Removing an individual clip warp uses a separate command. P. 1342. [Track commands][track-cmd] · [Clip commands][clip] | Disable processing with both choices on test clips. Keep retains rendered timing, revert restores authored source timing and either result reopens correctly. |
+
+## Track navigation and routing controls
+
+| ID | User outcome | Baseline and reference | Acceptance |
+|---|---|---|---|
+| DX-236 | Rename an assigned path from a track routing selector | Routing selectors search and assign paths. Path rename exists in setup, without an action from the track selector. P. 361. [Routing selector][routing-ui] · [Setup commands][setup] | Rename a bus from one track's selector. Verify the new name appears on other assignments and their signals remain routed. |
+| DX-237 | Temporarily disable one track's route while retaining its assignment | Track routing can replace an assignment with none. It does not expose inactivity for an individual assignment. P. 362. [Track commands][track-cmd] · [Routing selector][routing-ui] | Disable one track's input or output, leaving another track on the same path active. Re-enable it and verify the original destination is restored. |
+| DX-238 | Pin all members of a group as one operation | The pin command sets a flag for its track targets; the grouping workflow does not pin a group. Depends on the pinned lane behavior. P. 381. [Track commands][track-cmd] · [Tracks panel][tracks-panel] | Pin an existing group, verify all intended members remain visible during scroll and restore the prior member pin state with one undo. |
+| DX-239 | Resize the pinned track area independently of normal track scroll | Current lane layout has no functional pinned area or size control. Depends on pinned track navigation. P. 381. [Edit layout][edit-layout] | Resize the pinned region so it shows a different number of pinned tracks. Preserve normal track scroll and horizontal timing alignment. |
+
+## Tempo editing and beat mapping
+
+These page references use the [Pro Tools 2026.11 guide][guide-new].
+
+| ID | User outcome | Baseline and reference | Acceptance |
+|---|---|---|---|
+| DX-240 | Set tempo by tapping an input rhythm | Preferences list MIDI tap tempo and tempo commands expect an explicit BPM. P. 1154. [Preferences][preferences] · [Event commands][events-cmd] | Tap periodic input at a known tempo, verify the measured BPM updates the active tempo and that one stray interval cannot create an invalid value. |
+| DX-241 | Draw a continuous tempo gesture in the graph | The graphic ruler accepts click add and alternate-click remove. It does not trace a freehand gesture. P. 1159. [Rulers][rulers] | Draw a non-monotonic tempo change through a selected region. Verify playback follows the trace and outside tempo events remain unchanged. |
+| DX-242 | Choose sampling density for drawn tempo events | The ruler inserts one event per click and does not expose a curve event interval. P. 1160. [Rulers][rulers] | Apply the same drawn curve at two supported densities. Verify different point spacing and the same end tempo. |
+| DX-243 | Drag an existing tempo point to a new location and value | Existing ruler interactions add and remove points but do not drag-move one. Pp. 1159, 1164. [Rulers][rulers] | Drag an existing point to a new musical location and BPM. The old event is removed, unrelated points remain, and undo restores it. |
+| DX-244 | Copy a selected group of tempo changes to another musical position | The tempo ruler has no range clipboard interaction. P. 1164. [Rulers][rulers] | Copy three changes and paste at another bar. Verify relative beat offsets and rates are maintained and source events remain unchanged. |
+| DX-245 | Anchor a user-selected bar and beat to a specific audio sample | Identify Beat calculates a BPM from selection length and inserts a tempo event. It does not retain a positional beat anchor. Pp. 1174–1177. [Extended event commands][events-more] | Anchor two known musical positions to generated transients. Reopen and confirm each anchor still binds its selected beat to its original sample. |
+| DX-246 | Adjust a beat anchor visually while retaining neighboring anchors | The ruler has no draggable Bar/Beat marker type. Depends on positional beat anchors. P. 1175. [Rulers][rulers] · [Extended event commands][events-more] | Move the middle of three anchors and verify neighboring bar/sample bindings remain and local tempo changes consistently. |
+
+## Session recovery and alternate takes
+
+| ID | User outcome | Baseline and reference | Acceptance |
+|---|---|---|---|
+| DX-247 | Create historical session checkpoints on a configurable schedule | Desktop autosave refreshes crash-recovery data. Historical backups are associated with changed explicit saves. P. 145. [Desktop file lifecycle][desktop-files] · [Session writer][audio-io] | Advance a fake clock with dirty edits and no manual saves. Separate checkpoints appear at the chosen interval and stop when the schedule is disabled. |
+| DX-248 | Configure retention for historical session backups | Historical backups are pruned to a fixed count. P. 145. [Session writer][audio-io] | Configure retention of three, make five history writes and verify only the newest three managed entries remain. |
+| DX-249 | Open a historical backup with the original media links intact | A historical copy stores the old session file under the backup folder. Ordinary open resolves relative links beside the opened file. P. 222. [Session writer][audio-io] · [Session loading][session-io] | Open a generated historical copy from its backup folder. Verify audio resolves and the current session and media remain untouched. |
+| DX-250 | Open a session with plugin instances disabled for troubleshooting | The file open command accepts a path only. Plugin preparation loads configured instances. P. 232. [Session commands][session-cmd] · [Plugin instances][instances] | Open a fixture with a loader probe in safe mode. Audio clips still play and no plugins load; normal reopen restores instance loading and settings. |
+| DX-251 | Assign an unused playlist to a different compatible track | Playlist selection indexes the target track's own playlist vector. P. 967. [Track commands][track-cmd] | Reassign an inactive take to a second compatible track and verify clips, media and timebase are retained with no unintended duplicate assignment. |
+| DX-252 | Keep a deleted track's playlists available for reassignment | Deleting a track removes the track object and its private playlists. P. 968. [Track commands][track-cmd] | Delete a disposable track with preservation enabled. Reopen and reassign its retained take without resurrecting the track. |
+| DX-253 | Rename one alternate take without changing the active playlist | Alternate lane names are rendered as labels and playlist operations primarily create, select or delete. P. 981. [Playlist lanes][lanes] · [Track commands][track-cmd] | Rename one alternate and reopen. Track name, active take and referenced clip identities stay unchanged. |
+| DX-254 | Delete selected inactive playlists without removing every alternate | The unused-playlist command removes all inactive playlists on its targets. P. 968. [Track commands][track-cmd] | Delete one of three alternate takes. Retain the active and other alternate takes and preserve or explicitly clear any target-playlist reference. |
+| DX-255 | Reorder alternate take lanes while keeping active content intact | Alternate lanes follow vector order and offer clip promotion instead of lane reordering. P. 980. [Playlist lanes][lanes] | Move one lane around two others. Verify order survives reopen and active and target take identities and clip timing stay fixed. |
+| DX-256 | Resize one alternate playlist lane | Alternate lanes share a fixed height. P. 981. [Playlist lanes][lanes] · [Edit layout][edit-layout] | Enlarge one lane and verify other heights and active clip-hit targets remain correct. |
+| DX-257 | Keep take generations synchronized across tracks added to a group | New playlists derive numbers per requested track; there is no shared generation record. P. 969. [Track commands][track-cmd] | Add a track after two takes, create another shared take and switch to an earlier generation. The original tracks select matching takes and the late track shows the appropriate empty or unavailable state. |
+| DX-258 | Find a matching alternate take for a clip by position and rating | Promotion requires an explicit playlist or directly clicked clip. No candidate matching view combines position and rating. Pp. 983–986. [Playlist lanes][lanes] · [Track commands][track-cmd] | Supply alternatives with distinct times and ratings. Offer the eligible matching take, replace the nominated edit at the correct anchor and keep unchosen takes intact. |
+
 ## Verification and builds
 
 1. Check each candidate against current code and tests before implementation. Update its baseline evidence when a command or workflow already provides some of the behavior.
@@ -415,3 +478,9 @@ These page references use the [Pro Tools 2026.11 guide][guide-new].
 [edit-drag]: ../../crates/ui-egui/src/edit_window/drag.rs
 [edit-input]: ../../crates/ui-egui/src/edit_window/input.rs
 [mix-clips]: ../../crates/mix/src/clips.rs
+[offline-dsp]: ../../crates/dsp/src/offline.rs
+[routing-ui]: ../../crates/ui-egui/src/mix_window/routing.rs
+[tracks-panel]: ../../crates/ui-egui/src/panels/tracks.rs
+[rulers]: ../../crates/ui-egui/src/edit_window/rulers.rs
+[events-more]: ../../crates/engine/src/cmd/event_more.rs
+[desktop-files]: ../../crates/ui-egui/src/app/files.rs
