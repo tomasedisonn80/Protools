@@ -1,6 +1,14 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "{} (inactive)" => "{} (inativo)",
+        "Import bounce into session" => "Importar a mixagem renderizada na sessão",
+        "Places the delivered audio on a new track at the bounce start." => "Coloca o áudio renderizado em uma nova faixa no início da renderização.",
+        "Bounce saved, but audio import failed: {error}" => "Mixagem salva, mas a importação do áudio falhou: {error}",
+        "Bounced and imported {name}" => "Mixagem renderizada e importada: {name}",
+        "Show real-time note changes" => "Mostrar alterações de notas em tempo real",
+        "Outlines show playback positions. Edit the filled source notes." => "Os contornos indicam as posições de reprodução. Edite as notas preenchidas da origem.",
+        "Link Same-Type Tracks" => "Vincular faixas do mesmo tipo",
         "+ Marker" => "+ Marcador",
         "+ Selection" => "+ Seleção",
         "+" => "+",
