@@ -1,5 +1,5 @@
 //! MIDI note editing (MIDI Editor, pencil on MIDI tracks).
-use super::{CommandSpec, always, bad, clip_id, has_selection, has_tracks, i64_or, range_param, tracks_required};
+use super::{CommandSpec, always, bad, clip_id, has_selection, has_tracks, i64_or, range_param, str_param, tracks_required};
 
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
@@ -320,7 +320,7 @@ fn parse_note_start(tempo: &TempoMap, input: &str) -> Option<i64> {
         return None;
     }
     let tick = tempo.tick_at_bar_beat(position);
-    (tick >= 0 && tick < i64::MAX && tempo.bar_beat_at_tick(tick) == position).then_some(tick)
+    ((0..i64::MAX).contains(&tick) && tempo.bar_beat_at_tick(tick) == position).then_some(tick)
 }
 
 fn notes_set_start(e: &mut Engine, p: &Value) -> Result<Value> {
