@@ -10,6 +10,7 @@ mod fader_merge_full_history;
 mod field_recorder;
 mod hostile_params;
 mod hostile_sessions;
+mod instrument_filters;
 mod long_renders;
 mod midi_offset;
 mod min_secs_with_timecode_counter;
