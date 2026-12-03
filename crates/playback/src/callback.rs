@@ -671,7 +671,7 @@ impl AudioState {
         self.mix.render(&self.session, self.pos, n, &mut self.pending);
         self.send_garbage();
         self.pending_len = n;
-        self.publish_meters();
+        self.publish_meters(n);
         if self.playing {
             self.pos += n as i64;
             self.shared.position.store(self.pos, Ordering::Relaxed);
@@ -690,11 +690,13 @@ impl AudioState {
 
     /// Hand this block's meters to the UI without blocking: they are folded (max) into what the
     /// UI has not taken yet. If the UI holds the snapshot right now, they wait in `unsent`.
-    fn publish_meters(&mut self) {
+    fn publish_meters(&mut self, frames: usize) {
         self.unsent.accumulate(&self.mix.main_meter, &self.mix.meters);
+        self.unsent.accumulate_busses(self.mix.measure_bus_peaks(frames));
         self.forget_meters();
         if let Ok(mut m) = self.shared.meters.try_lock() {
             m.accumulate(&self.unsent.main, &self.unsent.tracks);
+            m.accumulate_busses(&self.unsent.busses);
             self.unsent.reset_levels();
         }
     }
@@ -1083,8 +1085,9 @@ impl Side {
 /// `false` when no block was rendered since the last take (`out` keeps its readings).
 pub(crate) fn take_meter_snapshot(source: &mut MeterSnapshot, out: &mut MeterSnapshot) -> bool {
     if !source.fresh {
-        // No block since the last take: keep the readings, but not those of deleted tracks.
+        // No block since the last take: keep readings for destinations still in the snapshot.
         out.tracks.retain(|id, _| source.tracks.contains_key(id));
+        out.busses.retain(|id, _| source.busses.contains_key(id));
         return false;
     }
     copy_meter_snapshot(source, out);
@@ -1098,6 +1101,10 @@ pub(crate) fn copy_meter_snapshot(source: &MeterSnapshot, out: &mut MeterSnapsho
         out.tracks.entry(*id).or_default().copy_from(meter);
     }
     out.main.copy_from(&source.main);
+    out.busses.retain(|id, _| source.busses.contains_key(id));
+    for (id, meter) in &source.busses {
+        out.busses.entry(*id).or_default().copy_from(meter);
+    }
 }
 
 impl Side {

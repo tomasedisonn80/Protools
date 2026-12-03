@@ -10,6 +10,26 @@ pub(crate) fn route_name(app: &SoundApp, r: &Route) -> String {
     }
 }
 
+/// Meter the route's summed destination rather than the source strip.
+pub(super) fn destination_meter(app: &SoundApp, ui: &mut Ui, route: &Route, label: &str) {
+    let meter = match route {
+        Route::Bus(id) => app.meter_snapshot.busses.get(id),
+        Route::Main => Some(&app.meter_snapshot.main),
+        _ => return,
+    };
+    let peak = if app.meters_live() { meter.map_or(0.0, |meter| meter.peaks.iter().copied().fold(0.0_f32, f32::max)) } else { 0.0 };
+    let db = crate::widgets::db_text(soundcraft_dsp::gain_to_db(peak));
+    let value = crate::localized_format!("{} dBFS", db);
+    let text = crate::localized_format!("Destination peak {}", value);
+    let width = ui.available_width();
+    let resp = ui.add(egui::ProgressBar::new(crate::widgets::level_pos(peak)).desired_width(width).text(text));
+    resp.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Meter, true, label);
+        info.current_text_value = Some(value.clone());
+        info
+    });
+}
+
 /// The input selector's text on a MIDI or instrument track.
 pub(crate) fn midi_input_name(track: &Track) -> String {
     let input = soundcraft_model::MidiInput::of(&track.mixer.input);

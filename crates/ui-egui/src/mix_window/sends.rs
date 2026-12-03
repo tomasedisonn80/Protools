@@ -1,5 +1,5 @@
 use super::plugin_menu::{MenuSearch, menu_row};
-use super::routing::route_name;
+use super::routing::{destination_meter, route_name};
 use super::slots::{COMPACT_SLOT, Mark, SendSlotFace, empty_slot, level_icon, used_slot};
 use super::{
     Align2, Rect, Route, Sense, SoundApp, Stroke, StrokeKind, Tokens, Track, TrackId, TrackKind, Ui, db_text, fader, json, pan_knob, pan_text, pos2,
@@ -119,6 +119,8 @@ fn send_window_contents(app: &mut SoundApp, ctx: &egui::Context) {
                     })
                     .inner;
                 send_route_menu(app, ui, &destination, id, slot, Some((&send, route)));
+                let meter_label = crate::localized_format!("Send {} destination meter for {}", char::from(b'A' + slot as u8), name);
+                destination_meter(app, ui, &send.target, &meter_label);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     ui.add_space(((ui.available_width() - 62.0) / 2.0).max(0.0));
@@ -777,6 +779,26 @@ mod tests {
         assert!(app.engine.undo());
         h.run();
         assert_eq!(shown_mode(&h, "Send B for Kick").as_deref(), Some("Post-fader"));
+    }
+
+    #[test]
+    fn floating_send_displays_the_snapshots_destination_peak() {
+        let _palette = crate::theme::lock_test_palette();
+        let (mut h, kick) = kick_send_harness(true);
+        let app = &mut h.state_mut().0;
+        let bus = app.engine.session().bus_by_name("Other").unwrap().id;
+        app.ui.send_window = Some((kick, 0));
+        app.engine.transport.playing = true;
+        app.meter_snapshot.main.peaks = vec![1.0, 1.0];
+        app.meter_snapshot.tracks.entry(kick).or_default().peaks = vec![0.25];
+        app.meter_snapshot.busses.entry(bus).or_default().peaks = vec![0.5];
+        h.run();
+        let label = "Send A destination meter for Kick";
+        assert_eq!(h.get_by_label(label).value().as_deref(), Some("-6.0 dBFS"));
+
+        h.state_mut().0.meter_snapshot.busses.get_mut(&bus).unwrap().peaks[0] = 0.125;
+        h.run();
+        assert_eq!(h.get_by_label(label).value().as_deref(), Some("-18.1 dBFS"));
     }
 
     #[test]

@@ -36,7 +36,7 @@ pub use devices::AudioConfig;
 
 use soundcraft_dsp::{Plugin, PluginEditor, PluginStateReader};
 use soundcraft_mix::{MAX_CHANNELS, MixEngine, PreparedInstance, StripMeter, itu_stereo_fold, main_channels};
-use soundcraft_model::{Session, SourceId, TrackId};
+use soundcraft_model::{BusId, Session, SourceId, TrackId};
 use soundcraft_time::{Range, Samples};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
@@ -75,6 +75,7 @@ use stream::{Opened, build_output, first_started, open_device, running_buffer, s
 pub struct MeterSnapshot {
     pub tracks: HashMap<TrackId, StripMeter>,
     pub main: StripMeter,
+    pub busses: HashMap<BusId, StripMeter>,
     /// Something was written since the UI last took the values.
     fresh: bool,
 }
@@ -94,10 +95,18 @@ impl MeterSnapshot {
         self.fresh = true;
     }
 
+    fn accumulate_busses(&mut self, busses: &HashMap<BusId, StripMeter>) {
+        self.busses.retain(|id, _| busses.contains_key(id));
+        for (id, meter) in busses {
+            self.busses.entry(*id).or_default().accumulate(meter);
+        }
+    }
+
     /// Start a new accumulation period, keeping every entry and its storage.
     fn reset_levels(&mut self) {
         self.main.reset_levels();
         self.tracks.values_mut().for_each(StripMeter::reset_levels);
+        self.busses.values_mut().for_each(StripMeter::reset_levels);
         self.fresh = false;
     }
 

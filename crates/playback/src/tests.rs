@@ -275,6 +275,56 @@ fn a_spike_in_one_block_among_quiet_ones_reaches_the_ui() {
 }
 
 #[test]
+fn bus_destination_meter_reports_the_sum_and_drops_a_muted_contribution() {
+    use soundcraft_model::{ChannelFormat, Clip, Route, SendSlot, SourceAudio, SourceId, TrackKind};
+    let mut s = Session::default();
+    s.edit.click = false;
+    let bus = s.add_bus("Destination", ChannelFormat::Mono);
+    let unrelated_bus = s.add_bus("Unrelated", ChannelFormat::Mono);
+    let frames = 4096;
+    let mut tracks = Vec::new();
+    for (index, level) in [0.125, 0.375].into_iter().enumerate() {
+        let source = SourceId(50 + index as u64);
+        s.pool.insert(source, Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; frames]] })));
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let clip = Clip::audio(s.new_clip_id(), "Contribution", source, 0, 0, frames as i64);
+        let member = s.track_mut(track).unwrap();
+        member.playlist_mut().unwrap().clips.push(clip);
+        member.mixer.output = Route::None;
+        let mut send = SendSlot::new(Route::Bus(bus));
+        send.level_db = 0.0;
+        member.mixer.sends[0] = Some(send);
+        tracks.push(track);
+    }
+    let shared = Arc::new(Shared {
+        position: AtomicI64::new(0),
+        playing: AtomicBool::new(false),
+        speed: AtomicU32::new(1000),
+        meters: Mutex::new(MeterSnapshot::default()),
+    });
+    let (tx, rx) = channel();
+    let mut state = AudioState::new(rx, Arc::clone(&shared), Arc::new(s.clone()), 48_000.0, channel().0);
+    tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
+    let mut output = [0.0; BLOCK * 2];
+    let mut ui = MeterSnapshot::default();
+    state.fill(&mut output, 2);
+    assert!(take_meter_snapshot(&mut shared.meters.lock().unwrap(), &mut ui));
+    assert!((ui.busses[&bus].peaks[0] - 0.5).abs() < 1e-6);
+    assert_eq!(ui.busses[&unrelated_bus].peaks, [0.0]);
+    assert_eq!(ui.main.peak, [0.0, 0.0]);
+
+    s.track_mut(tracks[1]).unwrap().mixer.mute = true;
+    s.busses.retain(|b| b.id != unrelated_bus);
+    tx.send(Cmd::Session(Arc::new(s), Vec::new())).unwrap();
+    state.fill(&mut output, 2);
+    assert!(take_meter_snapshot(&mut shared.meters.lock().unwrap(), &mut ui));
+    assert!((ui.busses[&bus].peaks[0] - 0.125).abs() < 1e-6);
+    assert!(!ui.busses.contains_key(&unrelated_bus));
+    ui.clear_levels();
+    assert_eq!(ui.busses[&bus].peaks, [0.0]);
+}
+
+#[test]
 fn a_spike_rendered_while_the_ui_holds_the_meters_arrives_later() {
     let (shared, mut st, _tx, t) = spike_session(100);
     let mut out = vec![0.0f32; 2 * 512];
