@@ -22,6 +22,7 @@ mod fades;
 mod files;
 mod import_presets;
 mod session_credits;
+pub(crate) mod session_import_profiles;
 pub(crate) mod session_templates;
 mod strip_silence;
 
@@ -31,6 +32,7 @@ use audiosuite::audiosuite_window;
 pub use files::{NotUnicode, ask_to_save, open_path, open_session_bytes, run_or_ask, takes_path, unicode};
 use files::{OPEN_PENDING, default_dir, open_pending_session, path_dialog};
 pub use session_credits::CreditsDraft;
+pub use session_import_profiles::SessionImportAttribute;
 use strip_silence::{AUTO_NAME_LABELS, STRIP_NAME_LABELS, StripRectangles, StripValues, auto_rename_action, strip_name_fields, strip_silence_action};
 pub use strip_silence::{StripRects, strip_silence_rectangles};
 
@@ -305,25 +307,36 @@ pub struct SessionImportAttributes {
     clips: bool,
     comments: bool,
     inserts: bool,
+    profile_name: String,
 }
 
 impl Default for SessionImportAttributes {
     fn default() -> Self {
-        Self { custom: false, clips: true, comments: false, inserts: false }
+        Self { custom: false, clips: true, comments: false, inserts: false, profile_name: String::new() }
     }
 }
 
 impl SessionImportAttributes {
-    fn selected(&self) -> Option<Vec<&'static str>> {
+    fn selected(&self) -> Option<Vec<SessionImportAttribute>> {
+        use SessionImportAttribute::{Clips, Comments, Inserts};
+
         self.custom.then(|| {
-            [(self.clips, "clips"), (self.comments, "comments"), (self.inserts, "inserts")]
+            [(self.clips, Clips), (self.comments, Comments), (self.inserts, Inserts)]
                 .into_iter()
                 .filter_map(|(on, name)| on.then_some(name))
                 .collect()
         })
     }
 
-    fn show(&mut self, ui: &mut egui::Ui) {
+    fn show(&mut self, app: &mut SoundApp, ui: &mut egui::Ui) {
+        use SessionImportAttribute::{Clips, Comments, Inserts};
+
+        if let Some(attributes) = session_import_profiles::choose(app, ui, &mut self.profile_name) {
+            self.custom = true;
+            self.clips = attributes.contains(&Clips);
+            self.comments = attributes.contains(&Comments);
+            self.inserts = attributes.contains(&Inserts);
+        }
         crate::widgets::checkbox(ui, &mut self.custom, crate::localization::text("Choose track attributes"));
         if self.custom {
             ui.horizontal_wrapped(|ui| {
@@ -331,6 +344,9 @@ impl SessionImportAttributes {
                 crate::widgets::checkbox(ui, &mut self.comments, crate::localization::text("Track comments"));
                 crate::widgets::checkbox(ui, &mut self.inserts, crate::localization::text("Insert chain"));
             });
+        }
+        if let Some(attributes) = self.selected() {
+            session_import_profiles::save_control(app, ui, &mut self.profile_name, &attributes);
         }
     }
 }
@@ -920,7 +936,7 @@ fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialo
             });
     }
     if *mode != AutomationRange {
-        attributes.show(ui);
+        attributes.show(app, ui);
         if *mode == ExistingTrack && (!attributes.custom || attributes.clips) {
             ui.label(crate::localization::text("Donor playlists replace the destination playlists."));
         }

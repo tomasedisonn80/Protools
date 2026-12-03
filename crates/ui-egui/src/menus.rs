@@ -82,6 +82,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.save_logs", "Save Logs", "", None),
     ("ui.recent.remove", "Remove Recent Session", "", None),
     ("ui.save_session_template", "Save Session Template in Category", "", None),
+    ("ui.session_import_profile", "Session Import Profile", "", None),
     ("ui.language", "Language", "", None),
     ("ui.theme", "Appearance", "", None),
     ("ui.reduce_visual_effects", "Reduce Visual Effects", "", None),
@@ -709,6 +710,9 @@ fn set_session_checkpoints(app: &mut SoundApp, p: &Value) -> Result<Value, Strin
 pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
     if id == "ui.save_session_template" {
         return Some(crate::dialogs::session_templates::save_in_category(app, p));
+    }
+    if id == crate::dialogs::session_import_profiles::COMMAND {
+        return Some(crate::dialogs::session_import_profiles::command(app, p));
     }
     if id == "window.import_aaf" {
         return Some(crate::aaf_import::command(app, p));

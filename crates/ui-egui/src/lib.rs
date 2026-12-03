@@ -100,6 +100,9 @@ pub struct UiState {
     pub session_locations: Vec<String>,
     /// Desktop template catalog. File contents stay in the user's chosen location.
     pub session_templates: std::collections::BTreeMap<String, Vec<String>>,
+    /// Named attribute choices used by Session Data import.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub session_import_profiles: std::collections::BTreeMap<String, Vec<dialogs::SessionImportAttribute>>,
     pub docking: docking::Workspace,
     #[serde(default = "docking::mix_default")]
     pub mix_docking: docking::Workspace,
@@ -224,6 +227,7 @@ impl Default for UiState {
             recent_sessions: Vec::new(),
             session_locations: Vec::new(),
             session_templates: Default::default(),
+            session_import_profiles: Default::default(),
             docking: docking::edit_default(),
             mix_docking: docking::mix_default(),
             docking_version: docking::LAYOUT_VERSION,
