@@ -100,14 +100,14 @@ fn roll_harness(pitches: &[u8]) -> (Harness<'static, SoundApp>, serde_json::Valu
 fn spelling_switch_renames_black_keys_without_editing_midi() {
     let (mut h, clip) = roll_harness(&[61]);
     let original_notes = h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
-    let sharp = h.get_by_value("C#3").rect();
+    let sharp = h.get_by_role_and_label(Role::Button, "C#3").rect();
     h.get_by_label("Piano roll view").click();
     h.run_steps(3);
     h.get_by_role_and_label(Role::CheckBox, "Spell notes with flats").click();
     h.run_steps(3);
-    let flat = h.get_by_value("D♭3").rect();
+    let flat = h.get_by_role_and_label(Role::Button, "D♭3").rect();
     assert!(sharp.intersects(flat));
-    assert!(h.query_by_value("C#3").is_none());
+    assert!(h.query_by_role_and_label(Role::Button, "C#3").is_none());
     assert_eq!(h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap(), original_notes);
 }
 
@@ -125,17 +125,17 @@ fn pencil_note(h: &mut Harness<'_, SoundApp>, row: Rect) {
 #[test]
 fn pitch_fit_resizes_rows_and_preserves_edit_targeting() {
     let (mut h, clip) = roll_harness(&[60, 76]);
-    let start_height = h.get_by_value("G#3").rect().height();
+    let start_height = h.get_by_role_and_label(Role::Button, "G#3").rect().height();
     let before = h.state().engine.session().edit.zoom;
     h.get_by_label("Piano roll view").click();
     h.run_steps(3);
     h.get_by_role_and_label(Role::Slider, "Pitch row height").set_value_accesskit(30.0);
     h.run_steps(3);
-    assert!(h.get_by_value("G#3").rect().height() > start_height);
+    assert!(h.get_by_role_and_label(Role::Button, "G#3").rect().height() > start_height);
     h.get_by_label("Fit pitches").click();
     h.run_steps(3);
-    let low = h.get_by_value("C3").rect();
-    let high = h.get_by_value("E4").rect();
+    let low = h.get_by_role_and_label(Role::Button, "C3").rect();
+    let high = h.get_by_role_and_label(Role::Button, "E4").rect();
     assert!(high.bottom() < low.top());
     assert_eq!(h.state().engine.session().edit.zoom, before);
 
@@ -147,21 +147,21 @@ fn pitch_fit_resizes_rows_and_preserves_edit_targeting() {
 #[test]
 fn used_pitch_mode_removes_unused_rows_and_accepts_notes_in_a_new_row() {
     let (mut h, clip) = roll_harness(&[60, 64, 67]);
-    h.get_by_value("F3");
+    h.get_by_role_and_label(Role::Button, "F3");
     h.get_by_label("Piano roll view").click();
     h.run_steps(3);
     h.get_by_role_and_label(Role::CheckBox, "Show used pitches only").click();
     h.run_steps(2);
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
-    assert!(h.query_by_value("F3").is_none());
-    let c = h.get_by_value("C3").rect();
-    let e = h.get_by_value("E3").rect();
-    let g = h.get_by_value("G3").rect();
+    assert!(h.query_by_role_and_label(Role::Button, "F3").is_none());
+    let c = h.get_by_role_and_label(Role::Button, "C3").rect();
+    let e = h.get_by_role_and_label(Role::Button, "E3").rect();
+    let g = h.get_by_role_and_label(Role::Button, "G3").rect();
     assert!(g.bottom() <= e.top() && e.bottom() <= c.top());
     h.state_mut().run("midi.note_add", json!({"clip": clip, "pitch": 65, "start_ticks": 960, "length_ticks": 120})).unwrap();
     h.run_steps(3);
-    let f = h.get_by_value("F3").rect();
+    let f = h.get_by_role_and_label(Role::Button, "F3").rect();
     assert!(g.bottom() <= f.top() && f.bottom() <= c.top());
     pencil_note(&mut h, f);
     let notes = h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
@@ -169,7 +169,7 @@ fn used_pitch_mode_removes_unused_rows_and_accepts_notes_in_a_new_row() {
 }
 
 fn drawn_note(h: &Harness<'_, SoundApp>, pitch: &str) -> egui::epaint::RectShape {
-    let key = h.get_by_value(pitch).rect();
+    let key = h.get_by_role_and_label(Role::Button, pitch).rect();
     h.output()
         .shapes
         .iter()
@@ -218,7 +218,7 @@ fn each_pencil_note_uses_the_current_insertion_velocity() {
     for (pitch, velocity) in [("C3", 30.0), ("D3", 90.0)] {
         h.get_by_role_and_label(Role::SpinButton, "New note velocity").set_value_accesskit(velocity);
         h.run_steps(2);
-        let row = h.get_by_value(pitch).rect();
+        let row = h.get_by_role_and_label(Role::Button, pitch).rect();
         pencil_note(&mut h, row);
     }
     let notes = h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
@@ -394,4 +394,34 @@ fn local_rulers_align_conductor_events_to_notes_without_changing_edit_rulers() {
         assert!((label.left() - note.left()).abs() < 12.0, "{event} and {pitch} should align");
         assert!(label.bottom() < note.top(), "{event} should be in a ruler above the notes");
     }
+}
+
+#[test]
+fn piano_keys_select_all_notes_of_a_pitch_and_extend_across_adjacent_pitches() {
+    let (mut h, clip) = roll_harness(&[60, 62, 60, 61, 65]);
+    let id = soundcraft_model::ClipId(clip.as_u64().unwrap());
+    let before = h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let read = |h: &Harness<'_, SoundApp>| {
+        let (_, clip) = h.state().engine.session().find_clip(id).unwrap();
+        let soundcraft_model::ClipContent::Midi { sequence } = &clip.content else { panic!("expected MIDI clip") };
+        let mut pitches: Vec<_> = h
+            .state()
+            .midi
+            .selected
+            .iter()
+            .map(|note| {
+                assert_eq!(note.clip, id);
+                sequence.notes[note.index].pitch
+            })
+            .collect();
+        pitches.sort_unstable();
+        pitches
+    };
+    let c = h.get_by_role_and_label(Role::Button, "C3").rect();
+    click_roll(&mut h, c.center(), egui::Modifiers::NONE);
+    assert_eq!(read(&h), [60, 60]);
+    let d = h.get_by_role_and_label(Role::Button, "D3").rect();
+    click_roll(&mut h, d.center(), egui::Modifiers::SHIFT);
+    assert_eq!(read(&h), [60, 60, 61, 62]);
+    assert_eq!(h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap(), before);
 }

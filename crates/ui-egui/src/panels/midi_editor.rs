@@ -37,6 +37,7 @@ pub struct MidiEditorState {
     visible_clips: Vec<ClipId>,
     pencil_target: Option<ClipId>,
     velocity_drag: Option<NoteRef>,
+    pitch_anchor: Option<u8>,
     /// Rubber-band selection start (screen position).
     pub band: Option<egui::Pos2>,
     row_height: f32,
@@ -61,6 +62,7 @@ impl Default for MidiEditorState {
             visible_clips: Vec::new(),
             pencil_target: None,
             velocity_drag: None,
+            pitch_anchor: None,
             band: None,
             row_height: DEFAULT_ROW_H,
             fit_pitches: false,
@@ -93,6 +95,7 @@ impl MidiEditorState {
         self.pencil_target = self.pencil_target.filter(|id| visible.contains(id));
         self.drag = None;
         self.velocity_drag = None;
+        self.pitch_anchor = None;
         self.band = None;
         self.visible_clips = visible;
         true
@@ -118,6 +121,7 @@ impl MidiEditorState {
         self.selected.clear();
         self.drag = None;
         self.velocity_drag = None;
+        self.pitch_anchor = None;
         self.band = None;
     }
 }
@@ -405,10 +409,10 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
         Roll { parts: &parts, origin, roll, keys, vel, px_per_tick, len_ticks, scroll: app.midi.scroll, grid_ticks, pitches: &pitches, row_height };
     let painter = ui.painter().with_clip_rect(roll.union(keys));
     draw_piano_rulers(ui, &g, &s, toolbar_bottom, app.midi.rulers);
-    draw_roll_background(ui, &painter, &g, app.midi.flats);
+    let pitch_focused = draw_roll_background(ui, &painter, &g, &mut app.midi);
     draw_notes(app, &painter, &g);
     note_pointer(app, ui, &g, pencil_target, s.edit.tool == Tool::Pencil);
-    note_keys(app, ui, &g);
+    note_keys(app, ui, &g, pitch_focused);
     velocity_lane(app, ui, &g, full.min.x + 6.0);
 }
 
@@ -724,8 +728,15 @@ fn ruler_mark(ui: &mut Ui, row: Rect, x: f32, accent: Color32, label: String) {
 }
 
 /// Background rows, piano keys and the grid.
-fn draw_roll_background(ui: &Ui, painter: &egui::Painter, g: &Roll<'_>, flats: bool) {
+fn draw_roll_background(ui: &Ui, painter: &egui::Painter, g: &Roll<'_>, state: &mut MidiEditorState) -> bool {
     let Roll { roll, keys, px_per_tick, len_ticks, grid_ticks, row_height, pitches, .. } = *g;
+    let mut pitch_focused = false;
+    let mut selected_pitches = [false; 128];
+    for (_, note) in state.selected.iter().filter_map(|key| g.note(*key)) {
+        if let Some(selected) = selected_pitches.get_mut(usize::from(note.pitch)) {
+            *selected = true;
+        }
+    }
     let top = g.row_at(roll.min.y);
     let bottom = (((roll.max.y - roll.min.y + g.scroll) / row_height).ceil() as usize).min(pitches.len());
     for (r, &pitch) in pitches.iter().enumerate().take(bottom).skip(top) {
@@ -739,9 +750,28 @@ fn draw_roll_background(ui: &Ui, painter: &egui::Painter, g: &Roll<'_>, flats: b
             1.0,
             if black { Color32::from_rgb(20, 20, 20) } else { Color32::from_rgb(225, 225, 225) },
         );
-        let name = soundcraft_midi::spelled_note_name(pitch, flats);
-        let key_response = ui.interact(key.intersect(keys), ui.scope_id().with(("pitch", pitch)), Sense::hover());
-        key_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
+        let name = soundcraft_midi::spelled_note_name(pitch, state.flats);
+        let response = ui.interact(key.intersect(keys), ui.scope_id().with(("pitch", pitch)), Sense::click());
+        if response.clicked() {
+            let anchor = if ui.input(|input| input.modifiers.shift) { state.pitch_anchor.unwrap_or(pitch) } else { pitch };
+            let range = anchor.min(pitch)..=anchor.max(pitch);
+            state.pitch_anchor = Some(anchor);
+            state.selected =
+                g.notes().filter(|(_, part, note)| note.start < part.length && range.contains(&note.pitch)).map(|(key, _, _)| key).collect();
+            response.request_focus();
+        }
+        let selected = selected_pitches[usize::from(pitch)];
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &name));
+        let focused = response.has_focus();
+        pitch_focused |= focused;
+        if selected || focused {
+            painter.rect_stroke(
+                key.shrink2(vec2(0.5, (row_height / 4.0).min(0.5))),
+                1.0,
+                Stroke::new(if focused { 2.0 } else { 1.0 }, if black { Color32::WHITE } else { Color32::BLACK }),
+                StrokeKind::Inside,
+            );
+        }
         if row_height >= 8.0 {
             painter.text(
                 pos2(key.max.x - 3.0, key.center().y),
@@ -751,7 +781,7 @@ fn draw_roll_background(ui: &Ui, painter: &egui::Painter, g: &Roll<'_>, flats: b
                 if black { Color32::from_gray(220) } else { Color32::from_gray(40) },
             );
         } else {
-            key_response.on_hover_text_at_pointer(name);
+            response.on_hover_text_at_pointer(name);
         }
         if pitch % 12 == 0 {
             painter
@@ -771,6 +801,7 @@ fn draw_roll_background(ui: &Ui, painter: &egui::Painter, g: &Roll<'_>, flats: b
         let Some(next) = tick.checked_add(step) else { break };
         tick = next;
     }
+    pitch_focused
 }
 
 /// Closest lines the grid draws, in points.
@@ -864,6 +895,7 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
     if resp.drag_started()
         && let Some(p) = ui.input(|input| input.pointer.press_origin())
     {
+        app.midi.pitch_anchor = None;
         if let Some((note, edge)) = g.hit(p, only) {
             if !app.midi.selected.contains(&note) {
                 app.midi.selected = vec![note];
@@ -926,6 +958,7 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
     if resp.clicked()
         && let Some(p) = resp.interact_pointer_pos()
     {
+        app.midi.pitch_anchor = None;
         if let Some((note, _)) = g.hit(p, only) {
             if ui.input(|input| input.modifiers.shift) {
                 if !app.midi.selected.contains(&note) {
@@ -952,9 +985,16 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
 }
 
 /// Keyboard: select all, move and delete notes.
-fn note_keys(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>) {
+fn note_keys(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, pitch_focused: bool) {
     let Roll { roll, grid_ticks, .. } = *g;
-    if ui.rect_contains_pointer(roll) && !crate::framework::widget_has_keyboard(ui.ctx()) {
+    let available = !crate::framework::overlay_open(app, ui.ctx()) && (pitch_focused || !crate::framework::widget_has_keyboard(ui.ctx()));
+    if pitch_focused && available {
+        let undo = ui.input(|input| (input.modifiers.command && input.key_pressed(egui::Key::Z)).then_some(input.modifiers.shift));
+        if let Some(redo) = undo {
+            let _ = app.run(if redo { "edit.redo" } else { "edit.undo" }, json!({}));
+        }
+    }
+    if available && (pitch_focused || ui.rect_contains_pointer(roll)) {
         let (all, up, down, left, right, shift) = ui.input(|i| {
             let arrows = !i.modifiers.alt && !i.modifiers.command && !i.modifiers.ctrl;
             (
@@ -975,10 +1015,7 @@ fn note_keys(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>) {
             move_selected(app, ticks, semitones);
         }
     }
-    if !app.midi.selected.is_empty()
-        && !crate::framework::widget_has_keyboard(ui.ctx())
-        && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
-    {
+    if !app.midi.selected.is_empty() && available && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) {
         let parts = selected_parts(&app.midi.selected);
         if app.run("midi.note_delete", json!({"parts": parts})).is_ok() {
             app.midi.clear_selection();
