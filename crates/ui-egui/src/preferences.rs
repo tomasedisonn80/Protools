@@ -1803,7 +1803,7 @@ mod tests {
     fn zoom_toggle_uses_the_applied_track_view_preference() {
         for (button, changes_view) in [("OK", true), ("Cancel", false)] {
             let mut harness = preferences_harness(egui::vec2(1280.0, 1000.0));
-            harness.state_mut().preferences.search = "waveforms and notes".into();
+            harness.state_mut().ui.preferences_page = PreferencesPage::Editing;
             harness.run_steps(4);
             harness.get_by_value("No Change").click();
             harness.run_steps(2);
@@ -1835,7 +1835,7 @@ mod tests {
         let label = "Separate Grid Settings when Zoomed In";
         for (button, separate) in [("OK", true), ("Cancel", false)] {
             let mut harness = preferences_harness(egui::vec2(1280.0, 1000.0));
-            harness.state_mut().preferences.search = label.into();
+            harness.state_mut().ui.preferences_page = PreferencesPage::Editing;
             harness.run_steps(4);
             harness.get_by_label(label).click();
             harness.run_steps(2);
