@@ -492,44 +492,48 @@ impl PreferencesDraft {
         if !self.edit_length_edited {
             self.edit_length_seconds = app.ui.edit_length_seconds;
         }
-        if !self.noise_burst_protection_edited {
-            self.noise_burst_protection = app.ui.noise_burst_protection;
-        }
-        if !self.mute_armed_while_stopped_edited {
-            self.mute_armed_while_stopped = app.ui.mute_armed_while_stopped;
-        }
-        if !self.console_monitor_indicators_edited {
-            self.console_monitor_indicators = app.ui.console_monitor_indicators;
-        }
-        if !self.release_input_edited {
-            self.release_input_on_disarm = app.ui.release_input_on_disarm;
-        }
-        if !self.after_write_edited {
-            self.after_write = app.ui.after_write;
-        }
-        if !self.automation_match_edited {
-            self.automation_match_ms = app.ui.automation_match_ms;
-        }
-        if !self.allow_latch_prime_edited {
-            self.allow_latch_prime_in_stop = app.ui.allow_latch_prime_in_stop;
-        }
-        if !self.automation_in_record_edited {
-            self.enable_automation_in_record = app.ui.enable_automation_in_record;
-        }
-        if !self.thin_automation_edited {
-            self.thin_automation_after_pass = app.ui.thin_automation_after_pass;
-        }
-        if !self.auto_arm_plugin_automation_edited {
-            self.auto_arm_plugin_automation = app.ui.auto_arm_plugin_automation;
-        }
-        if !self.automation_thin_tolerance_edited {
-            self.automation_thin_tolerance = app.ui.automation_thin_tolerance;
-        }
+        self.sync_unedited_playback(&app.ui);
         if !self.checkpoints_edited {
             self.checkpoints = app.ui.historical_checkpoints;
         }
         if !self.transport_step_edited {
             self.transport_step = TransportStep::for_session(app.engine.session());
+        }
+    }
+
+    fn sync_unedited_playback(&mut self, live: &crate::UiState) {
+        if !self.noise_burst_protection_edited {
+            self.noise_burst_protection = live.noise_burst_protection;
+        }
+        if !self.mute_armed_while_stopped_edited {
+            self.mute_armed_while_stopped = live.mute_armed_while_stopped;
+        }
+        if !self.console_monitor_indicators_edited {
+            self.console_monitor_indicators = live.console_monitor_indicators;
+        }
+        if !self.release_input_edited {
+            self.release_input_on_disarm = live.release_input_on_disarm;
+        }
+        if !self.after_write_edited {
+            self.after_write = live.after_write;
+        }
+        if !self.automation_match_edited {
+            self.automation_match_ms = live.automation_match_ms;
+        }
+        if !self.allow_latch_prime_edited {
+            self.allow_latch_prime_in_stop = live.allow_latch_prime_in_stop;
+        }
+        if !self.automation_in_record_edited {
+            self.enable_automation_in_record = live.enable_automation_in_record;
+        }
+        if !self.thin_automation_edited {
+            self.thin_automation_after_pass = live.thin_automation_after_pass;
+        }
+        if !self.auto_arm_plugin_automation_edited {
+            self.auto_arm_plugin_automation = live.auto_arm_plugin_automation;
+        }
+        if !self.automation_thin_tolerance_edited {
+            self.automation_thin_tolerance = live.automation_thin_tolerance;
         }
     }
 
