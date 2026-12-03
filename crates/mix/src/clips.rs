@@ -312,6 +312,13 @@ fn source_sample(src: &[f32], offset: Samples, rel: Samples, stretch: f64) -> f3
     }
 }
 
+/// Materialize one source channel through the same sample mapping used by clip playback.
+/// The caller bounds the offline render and applies clip fades and effects separately.
+pub fn render_clip_source_channel(src: &[f32], clip: &Clip, offset: Samples) -> Vec<f32> {
+    let stretch = clip_stretch(clip);
+    (0..clip.length).map(|frame| source_sample(src, offset, frame, stretch)).collect()
+}
+
 /// Render a directional span of one track's clip audio into stereo audition frames. A span is
 /// half-open on the timeline in either direction, so consecutive sweeps share no boundary sample.
 /// A long span can be traversed in a shorter preview buffer without reversing its order.

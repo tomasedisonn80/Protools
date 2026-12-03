@@ -81,7 +81,7 @@ use automation::{copy_with_gain, pan_at, pan_segment, send_level, transport_at, 
 pub use clip_filters::{CLIP_CUT_MAX_HZ, CLIP_CUT_MIN_HZ, CLIP_EQ_BYPASS, ClipInputCut};
 pub use clips::{
     CLIP_DYNAMICS_MODE, CLIP_FX_INPUT_INVERT, CLIP_FX_INPUT_TRIM, ClipDynamics, ClipEffectsStatus, clip_effects_status, render_clip_scrub_span,
-    render_scrub_span,
+    render_clip_source_channel, render_scrub_span,
 };
 pub use instances::{INSTRUMENT_SLOT, InstanceSpec, NewInstance, PluginFailures, PreparedInstance, create_instance, instance_specs, is_third_party};
 pub use live_midi::{LiveMidi, MAX_MIDI_PORTS, MAX_OWNERS, MidiPorts, midi_port_bit, midi_thru, midi_thru_for, midi_thru_target};

@@ -22,6 +22,7 @@ mod batch_track_rename;
 mod disk_allocation;
 mod duplicate_tracks;
 mod elastic_properties;
+mod elastic_timing;
 mod fades;
 mod field_recorder;
 mod field_recorder_expand;
@@ -249,6 +250,7 @@ pub enum Dialog {
     ElasticProperties(elastic_properties::ElasticProperties),
     FieldRecorderMatch(field_recorder::FieldRecorderMatch),
     FieldRecorderExpansion(field_recorder_expand::FieldRecorderExpansion),
+    DisableElastic(TrackId),
     ImportPresets(import_presets::ImportPresets),
     PresetReceiver {
         source: TrackId,
@@ -536,6 +538,7 @@ impl Dialogs {
             Dialog::PathPrompt { .. } | Dialog::ExportAaf { .. } => "path",
             Dialog::FieldRecorderMatch(_) => "field_recorder_match",
             Dialog::FieldRecorderExpansion(_) => "field_recorder_expand",
+            Dialog::DisableElastic(_) => "disable_elastic",
             Dialog::TrackPreset { include_members: Some(_), .. } => "folder_preset",
             Dialog::TrackPreset { .. } => "track_preset",
             Dialog::ImportPresets(_) => "import_presets",
@@ -705,6 +708,10 @@ impl Dialogs {
 
     pub fn open_meter_change(&mut self, s: &Session, at: Samples) {
         self.set(meter_change_dialog(s, at));
+    }
+
+    pub(crate) fn open_disable_elastic(&mut self, track: TrackId) {
+        self.open = Some(Dialog::DisableElastic(track));
     }
 
     pub(crate) fn open_bounce(&mut self, e: &Engine, source: Option<BusId>) {
@@ -1529,6 +1536,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::PathPrompt { title, .. } | Dialog::ExportAaf { title, .. } | Dialog::Number { title, .. } => title.as_str(),
         Dialog::FieldRecorderMatch(_) => "Match Field Recorder Channel",
         Dialog::FieldRecorderExpansion(_) => "Expand Field Recorder Channels",
+        Dialog::DisableElastic(_) => "Disable Elastic Audio",
         Dialog::TrackPreset { include_members: Some(_), .. } => "Save Folder Preset",
         Dialog::TrackPreset { .. } => "Save Track Preset",
         Dialog::ImportPresets(_) => "Import Track Presets",
@@ -1665,6 +1673,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     keep = !ui.button(crate::localization::text("Cancel")).clicked();
                 }
 
+                Dialog::DisableElastic(track) => (keep, action) = elastic_timing::show(ui, *track),
                 Dialog::PathPrompt { cmd, path, key, .. } => {
                     action = native_import_path_form(app, ui, cmd, path, key, enter);
                 }
@@ -2258,6 +2267,7 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
                         | Dialog::FieldRecorderExpansion(_)
                         | Dialog::ScoreSetup { .. }
                         | Dialog::ElasticProperties(_)
+                        | Dialog::DisableElastic(_)
                 );
             }
         }

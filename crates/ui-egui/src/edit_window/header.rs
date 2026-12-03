@@ -492,14 +492,20 @@ fn field_row(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect, head_bg
                         t.text,
                     );
                 }
-                egui::Popup::menu(&resp.function_tip(crate::localization::text("Elastic Audio"))).show(|ui| {
-                    for alg in ["none", "polyphonic", "rhythmic", "monophonic", "varispeed", "x-form"] {
-                        let current = track.elastic.as_deref().unwrap_or("none") == alg;
-                        if ui.selectable_label(current, soundcraft_engine::feature_names::display_label(alg)).clicked() {
-                            let _ = app.run("track.elastic", json!({"tracks": [id.0], "algorithm": alg}));
-                        }
-                    }
-                });
+                egui::Popup::menu(&resp.function_tip(crate::localization::text("Elastic Audio"))).show(|ui| elastic_menu(app, ui, track));
+            }
+        }
+    }
+}
+
+fn elastic_menu(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
+    for alg in ["none", "polyphonic", "rhythmic", "monophonic", "varispeed", "x-form"] {
+        let current = track.elastic.as_deref().unwrap_or("none") == alg;
+        if ui.selectable_label(current, soundcraft_engine::feature_names::display_label(alg)).clicked() {
+            if alg == "none" && soundcraft_engine::edit::track_needs_elastic_resolution(app.engine.session(), track) {
+                app.dialogs.open_disable_elastic(track.id);
+            } else {
+                let _ = app.run("track.elastic", json!({"tracks": [track.id], "algorithm": alg}));
             }
         }
     }

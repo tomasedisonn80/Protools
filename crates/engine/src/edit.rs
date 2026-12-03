@@ -29,6 +29,15 @@ pub fn clip_has_elastic_processing(s: &Session, clip: &Clip) -> bool {
     clip.is_audio() && (active(clip.stretch) || s.edit.values.get(&elastic_key(clip.id, "ratio")).copied().is_some_and(active))
 }
 
+pub(crate) fn clip_needs_elastic_resolution(s: &Session, clip: &Clip) -> bool {
+    clip.is_audio() && (clip_has_elastic_processing(s, clip) || s.edit.values.contains_key(&elastic_key(clip.id, "src")))
+}
+
+/// Whether disabling Elastic on a track has existing timing to keep or restore.
+pub fn track_needs_elastic_resolution(s: &Session, track: &Track) -> bool {
+    track.playlists.iter().flat_map(|playlist| &playlist.clips).any(|clip| clip_needs_elastic_resolution(s, clip))
+}
+
 /// Whether the current span of a rendered elastic clip exceeds full scale on any channel.
 pub fn clip_has_elastic_render_over(s: &Session, clip: &Clip) -> bool {
     if !s.edit.values.contains_key(&elastic_key(clip.id, "ratio")) {
