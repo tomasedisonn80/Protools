@@ -1270,16 +1270,27 @@ fn written_clef_control(ui: &mut egui::Ui, clef: WrittenClef) -> WrittenClef {
     selected
 }
 
-fn written_grid_control(ui: &mut egui::Ui, grid: WrittenRhythmGrid) -> WrittenRhythmGrid {
+pub(crate) fn written_grid_control(
+    ui: &mut egui::Ui,
+    label: &str,
+    grid: Option<WrittenRhythmGrid>,
+    inherited: Option<WrittenRhythmGrid>,
+) -> Option<WrittenRhythmGrid> {
     let text = crate::localization::text;
     let display = |grid: WrittenRhythmGrid| text(grid.value().map_or("Source timing", NoteValue::label));
-    let label = text("Score display grid");
     let mut selected = grid;
+    let current = grid.map_or_else(
+        || crate::localized_format!("Follow Score Setup ({grid})", grid = display(inherited.unwrap_or_default())),
+        |value| display(value).to_owned(),
+    );
     egui::ComboBox::from_label(label)
-        .selected_text(display(grid))
+        .selected_text(current)
         .show_ui(ui, |ui| {
+            if inherited.is_some() {
+                ui.selectable_value(&mut selected, None, text("Follow Score Setup"));
+            }
             for option in WrittenRhythmGrid::ALL {
-                ui.selectable_value(&mut selected, option, display(option));
+                ui.selectable_value(&mut selected, Some(option), display(option));
             }
         })
         .response
@@ -1390,7 +1401,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             if selected != overlap {
                 overlap_change = Some((tid, selected));
             }
-            let grid = WrittenRhythmGrid::for_track(s, tid);
+            let default_grid = WrittenRhythmGrid::session_default(s);
+            let track_grid = WrittenRhythmGrid::track_override(s, tid);
+            let grid = track_grid.unwrap_or(default_grid);
             let notes = engraved_notes(&sequence.notes, len_ticks, selected, grid, &s.tempo, base);
             let mut show_final_bar = s.edit.flag(EDITOR_FINAL_BAR);
             if ui.checkbox(&mut show_final_bar, text("Show final double bar")).changed() {
@@ -1407,11 +1420,15 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let clef = WrittenClef::for_track(s, tid);
             let (written, written_clef, display_grid) = ui
                 .horizontal_wrapped(|ui| {
-                    (written_transposition_control(ui, transposition), written_clef_control(ui, clef), written_grid_control(ui, grid))
+                    (
+                        written_transposition_control(ui, transposition),
+                        written_clef_control(ui, clef),
+                        written_grid_control(ui, text("Score display grid"), track_grid, Some(default_grid)),
+                    )
                 })
                 .inner;
-            if display_grid != grid {
-                grid_change = Some((tid, display_grid));
+            if display_grid != track_grid {
+                grid_change = Some((tid, display_grid.map_or("inherit", WrittenRhythmGrid::id)));
             }
             if written_clef != clef {
                 clef_change = Some((tid, written_clef));
@@ -1600,7 +1617,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         });
     }
     if let Some((track, value)) = grid_change {
-        let _ = app.run("file.score_display_grid", serde_json::json!({"track": track.0, "grid": value.id()}));
+        let _ = app.run("file.score_display_grid", serde_json::json!({"track": track.0, "grid": value}));
     }
     if let Some((track, value)) = clef_change {
         let _ = app.run("file.score_clef", serde_json::json!({"track": track.0, "clef": value.id()}));
@@ -1876,6 +1893,66 @@ mod tests {
         harness.run_steps(2);
         assert!(shape_span(&harness).is_empty());
         assert_eq!(harness.state_mut().run("midi.notes", json!({"clip": cid.0})).unwrap(), before);
+    }
+
+    #[test]
+    fn score_follow_setup_keeps_explicit_source_timing_separate() {
+        use egui::{Shape, vec2};
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::json;
+        use soundcraft_engine::Engine;
+        use soundcraft_model::{ChannelFormat, Clip, Session, TrackKind};
+
+        let mut s = Session::default();
+        let mut parts = Vec::new();
+        let note = glyph_note(620, 480, 60);
+        for name in ["Lead", "Counterline", "Solo"] {
+            let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some(name));
+            let id = s.new_clip_id();
+            let sequence = soundcraft_midi::Sequence { notes: vec![note], ..Default::default() };
+            s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "Passage", 0, 96_000, sequence));
+            s.edit.selected_tracks.push(track);
+            parts.push((track, id));
+        }
+        s.edit.selected_clips.push(parts[0].1);
+        let mut app = crate::SoundApp::new(Engine::new(s), None, crate::Services::default());
+        app.run("file.score_setup", json!({"display_grid": "1/8"})).unwrap();
+        app.run("file.score_display_grid", json!({"track": parts[2].0, "grid": "source"})).unwrap();
+        app.ui.show_score = true;
+        let mut h = Harness::builder()
+            .with_context_setup(setup_score_test)
+            .with_size(vec2(1280.0, 1000.0))
+            .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
+        h.run_steps(3);
+        let position = |h: &Harness<'_, crate::SoundApp>, label: &str| {
+            let staff = h.get_by_label(label).rect();
+            let x = h
+                .output()
+                .shapes
+                .iter()
+                .find_map(|draw| match &draw.shape {
+                    Shape::Ellipse(ellipse) if staff.contains(ellipse.center) => Some(ellipse.center.x),
+                    _ => None,
+                })
+                .unwrap();
+            ((x - staff.left() - 70.0) / super::PX_PER_TICK).round() as i64
+        };
+        let [lead, counterline, solo] = ["Score staff for Lead", "Score staff for Counterline", "Score staff for Solo"];
+        assert_eq!([position(&h, lead), position(&h, counterline)], [480, 480]);
+        h.state_mut().run("file.score_setup", json!({"display_grid": "1/4"})).unwrap();
+        h.run_steps(2);
+        assert_eq!([position(&h, lead), position(&h, counterline)], [960, 960]);
+
+        h.get_by_label("Show Counterline staff").click();
+        h.run_steps(2);
+        assert_eq!(position(&h, solo), 620);
+        h.state_mut().run("edit.select", json!({"clips": [parts[2].1, parts[0].1, parts[1].1]})).unwrap();
+        h.run_steps(2);
+        h.get_by_label("Score display grid").click();
+        h.run_steps(2);
+        h.get_by_label("Follow Score Setup").click();
+        h.run_steps(2);
+        assert_eq!(position(&h, solo), 960);
     }
 
     #[test]

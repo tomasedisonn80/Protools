@@ -217,7 +217,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Score Setup...",
             ["File"],
             None,
-            "{title?, composer?, bars_per_system?: 1..16, show_track_names?: bool, show_editor_title?: bool, show_editor_composer?: bool, paper_size?: automatic|a4|letter, orientation?: portrait|landscape, margins_mm?: {top?, bottom?, left?, right?}, staff_height_mm?: number (0 fits the page), staff_gap_mm?: number, system_gap_mm?: number (0 uses default spacing), units?: mm|in} — returns the current setup",
+            "{title?, composer?, bars_per_system?: 1..16, show_track_names?: bool, show_editor_title?: bool, show_editor_composer?: bool, paper_size?: automatic|a4|letter, orientation?: portrait|landscape, margins_mm?: {top?, bottom?, left?, right?}, staff_height_mm?: number (0 fits the page), staff_gap_mm?: number, system_gap_mm?: number (0 uses default spacing), units?: mm|in, display_grid?: source|1/16|1/8|1/4|1/2} — returns the current setup",
             always,
             score_setup
         ),
@@ -235,7 +235,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Score Display Grid",
             [],
             None,
-            "{track, grid?: source|1/16|1/8|1/4|1/2} — written timing only",
+            "{track, grid?: inherit|source|1/16|1/8|1/4|1/2} — returns the effective grid and per-track override",
             always,
             score_display_grid
         ),
@@ -641,10 +641,20 @@ fn score_display_grid(e: &mut Engine, p: &Value) -> Result<Value> {
         return Err(bad(command, "select a MIDI or instrument track"));
     }
     if let Some(value) = p.get("grid") {
-        let value = value.as_str().and_then(WrittenRhythmGrid::parse).ok_or_else(|| bad(command, "grid must be source, 1/16, 1/8, 1/4 or 1/2"))?;
-        value.store(e.session_mut(), track);
+        let selected = if value == "inherit" {
+            None
+        } else {
+            Some(
+                value
+                    .as_str()
+                    .and_then(WrittenRhythmGrid::parse)
+                    .ok_or_else(|| bad(command, "grid must be inherit, source, 1/16, 1/8, 1/4 or 1/2"))?,
+            )
+        };
+        WrittenRhythmGrid::store_track_override(e.session_mut(), track, selected);
     }
-    Ok(json!({"track": track.0, "grid": WrittenRhythmGrid::for_track(e.session(), track).id()}))
+    let override_id = WrittenRhythmGrid::track_override(e.session(), track).map_or("inherit", WrittenRhythmGrid::id);
+    Ok(json!({"track": track.0, "grid": WrittenRhythmGrid::for_track(e.session(), track).id(), "override": override_id}))
 }
 
 fn score_clef(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -678,9 +688,19 @@ fn score_transposition(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn score_setup(e: &mut Engine, p: &Value) -> Result<Value> {
+    use crate::score::WrittenRhythmGrid;
+
     let mut setup = crate::score::ScoreSetup::from_session(e.session());
     let mut credits = crate::score::ScoreEditorCredits::from_session(e.session());
     let paper = score_paper(e.session(), p)?;
+    let display_grid = if let Some(value) = p.get("display_grid") {
+        value
+            .as_str()
+            .and_then(WrittenRhythmGrid::parse)
+            .ok_or_else(|| bad("file.score_setup", "display_grid must be source, 1/16, 1/8, 1/4 or 1/2"))?
+    } else {
+        WrittenRhythmGrid::session_default(e.session())
+    };
     if let Some(t) = str_param(p, "title") {
         setup.title = t.to_string();
     }
@@ -703,7 +723,9 @@ fn score_setup(e: &mut Engine, p: &Value) -> Result<Value> {
     setup.store(session);
     credits.store(session);
     paper.store(session);
+    display_grid.store_session_default(session);
     Ok(json!({
+        "display_grid": display_grid.id(),
         "title": setup.title,
         "composer": setup.composer,
         "bars_per_system": setup.bars_per_system,

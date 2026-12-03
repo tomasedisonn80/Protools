@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use soundcraft_engine::Engine;
 use soundcraft_engine::cmd::PresetRecall;
 use soundcraft_engine::io::StripNames;
-use soundcraft_engine::score::{ScoreEditorCredits, ScoreLengthUnit, ScoreOrientation, ScorePaper, ScorePaperSize};
+use soundcraft_engine::score::{ScoreEditorCredits, ScoreLengthUnit, ScoreOrientation, ScorePaper, ScorePaperSize, WrittenRhythmGrid};
 use soundcraft_model::recording::RecordingFormat;
 use soundcraft_model::{
     BeatRhythm, BeatUnit, BitDepthSetting, BusId, ClipId, GroupId, MeterClick, SEND_SLOTS, Session, SessionPosition, SourceId, TempoNotation, TrackId,
@@ -323,6 +323,7 @@ pub enum Dialog {
         show_track_names: bool,
         credits: ScoreEditorCredits,
         paper: ScorePaper,
+        display_grid: WrittenRhythmGrid,
     },
     SaveChanges {
         then: (String, Value),
@@ -930,6 +931,7 @@ impl Dialogs {
                     show_track_names: s.show_track_names,
                     credits: ScoreEditorCredits::from_session(e.session()),
                     paper: ScorePaper::from_session(e.session()),
+                    display_grid: WrittenRhythmGrid::session_default(e.session()),
                 }
             }
             "clip.auto_rename" => return self.open_auto_rename(e, e.session().edit.selected_clips.clone()),
@@ -1848,7 +1850,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = params.map(|p| ("clip.loop".into(), p));
                     }
                 }
-                Dialog::ScoreSetup { title, composer, bars_per_system, show_track_names, credits, paper } => {
+                Dialog::ScoreSetup { title, composer, bars_per_system, show_track_names, credits, paper, display_grid } => {
                     egui::Grid::new("score_setup").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
                         ui.label(crate::localization::text("Title"));
                         // The painted label is not an accesskit name; name the field itself.
@@ -1861,6 +1863,13 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         ui.add(egui::DragValue::new(bars_per_system).range(1..=16)).accessible_name(crate::localization::text("Bars per system"));
                         ui.end_row();
                     });
+                    *display_grid = crate::score_editor::written_grid_control(
+                        ui,
+                        crate::localization::text("Default score display grid"),
+                        Some(*display_grid),
+                        None,
+                    )
+                    .unwrap_or_default();
                     score_paper_controls(ui, paper);
                     crate::widgets::checkbox(ui, show_track_names, crate::localization::text("Show track names"));
                     crate::widgets::checkbox(ui, &mut credits.show_title, crate::localization::text("Show title in Score Editor"));
@@ -1872,6 +1881,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                                 "title": title,
                                 "composer": composer,
                                 "bars_per_system": bars_per_system,
+                                "display_grid": display_grid.id(),
                                 "show_track_names": show_track_names,
                                 "show_editor_title": credits.show_title,
                                 "show_editor_composer": credits.show_composer,

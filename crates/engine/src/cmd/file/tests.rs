@@ -381,6 +381,62 @@ fn score_exports_only_the_chosen_parts_saved_display_quantization() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn score_setup_default_grid_updates_only_inheriting_parts_after_reopening() {
+    use soundcraft_midi::{Note, Sequence};
+    use soundcraft_model::Clip;
+
+    let dir = std::env::temp_dir().join(format!("sc-score-grid-default-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let note = Note { start: 620, length: 480, pitch: 60, velocity: 91, release_velocity: 63, channel: 0 };
+    let mut s = Session::default();
+    let mut parts = Vec::new();
+    for name in ["Lead", "Counterline", "Solo"] {
+        let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some(name));
+        let id = s.new_clip_id();
+        let sequence = Sequence { notes: vec![note], ..Default::default() };
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "Passage", 0, 96_000, sequence));
+        parts.push((track, id));
+    }
+    let mut e = Engine::new(s);
+    e.execute("file.score_setup", &json!({"display_grid": "1/8"})).unwrap();
+    e.execute("file.score_display_grid", &json!({"track": parts[2].0, "grid": "source"})).unwrap();
+    let export = |e: &mut Engine, stem| {
+        let path = dir.join(format!("{stem}.musicxml"));
+        e.execute("file.export_sibelius", &json!({"path": path})).unwrap();
+        let xml = std::fs::read_to_string(path).unwrap();
+        let read_part = |index| xml.split_once(&format!("<part id=\"P{index}\">")).unwrap().1.split_once("</part>").unwrap().0.to_owned();
+        [read_part(1), read_part(2), read_part(3)]
+    };
+    let before = export(&mut e, "before");
+    e.execute("file.score_setup", &json!({"display_grid": "1/4"})).unwrap();
+    let path = dir.join("score.scraft");
+    e.execute("session.save_as", &json!({"path": path})).unwrap();
+    let mut opened = Engine::default();
+    opened.execute("session.open", &json!({"path": path})).unwrap();
+    assert_eq!(opened.execute("file.score_setup", &json!({})).unwrap()["display_grid"], "1/4");
+
+    let written = export(&mut opened, "written");
+    let pitch = "<pitch><step>C</step><octave>4</octave></pitch>";
+    for index in 0..2 {
+        assert!(before[index].split_once(pitch).unwrap().0.contains("<rest/><duration>2</duration>"));
+        assert!(written[index].split_once(pitch).unwrap().0.contains("<rest/><duration>4</duration>"));
+        assert!(before[index].contains(&format!("{pitch}<duration>2</duration>")));
+        assert!(written[index].contains(&format!("{pitch}<duration>4</duration>")));
+    }
+    assert_eq!(written[2], before[2]);
+    for (index, (track, id)) in parts.into_iter().enumerate() {
+        let settings = opened.execute("file.score_display_grid", &json!({"track": track})).unwrap();
+        let expected = if index == 2 { ("source", "source") } else { ("1/4", "inherit") };
+        assert_eq!(settings["grid"], expected.0);
+        assert_eq!(settings["override"], expected.1);
+        let (_, clip) = opened.session().find_clip(id).unwrap();
+        let soundcraft_model::ClipContent::Midi { sequence } = &clip.content else { panic!("expected a MIDI clip") };
+        assert_eq!(sequence.notes, [note]);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Issue #597: the app decodes on a worker thread and hands the audio over; the command then
 /// only places it. Audio decoded for another rate is ignored and the file is read again.
 #[test]
