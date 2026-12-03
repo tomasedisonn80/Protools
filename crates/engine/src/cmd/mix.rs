@@ -16,6 +16,42 @@ mod session_presets;
 /// Commands for mixer controls, with live input toggles kept outside document history.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        cmd!(
+            "options.analog_saturation",
+            "Activate Analog Saturation",
+            ["Options"],
+            None,
+            "{value?: bool} (omitted: toggle)",
+            always,
+            toggle_console
+        ),
+        cmd!(
+            "mix.console_coloration",
+            "Analog Saturation Settings",
+            [],
+            None,
+            "{enabled?: bool, bypass?: bool, drive?: 0..100, tone?: -100..100, character?: soft|firm} (omitted: read current settings)",
+            always,
+            console_coloration
+        ),
+        cmd!(
+            "mix.console_placement",
+            "Analog Saturation Placement",
+            [],
+            None,
+            "{track?, position?: pre|post} (omitted: read current placement)",
+            has_selection,
+            console_placement
+        ),
+        cmd!(
+            "mix.console_track_bypass",
+            "Analog Saturation Track Bypass",
+            [],
+            None,
+            "{track?, bypass?: bool} (omitted: read current bypass)",
+            has_selection,
+            console_track_bypass
+        ),
         cmd!("mix.volume", "Set Volume", [], None, "{tracks?, db: -144..12 | delta_db}", has_selection, volume),
         cmd!(
             "mix.pan",
@@ -616,6 +652,90 @@ fn optional_slot(p: &Value, cmd: &str, max: usize) -> Result<Option<usize>> {
         None | Some(Value::Null) => Ok(None),
         Some(_) => slot_of(p, "slot", max).map(Some).ok_or_else(|| slot_error(cmd, max)),
     }
+}
+
+fn toggle_console(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::console::ConsoleColoration;
+
+    let mut settings = ConsoleColoration::of(&e.session().edit);
+    let enabled = match p.get("value") {
+        Some(value) => value.as_bool().ok_or_else(|| bad("options.analog_saturation", "`value` must be a boolean"))?,
+        None => !settings.enabled,
+    };
+    if settings.enabled != enabled {
+        settings.enabled = enabled;
+        settings.store(&mut e.session_mut().edit);
+    }
+    Ok(json!({"value": enabled}))
+}
+
+fn console_coloration(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::console::{ConsoleCharacter, ConsoleColoration};
+
+    let command = "mix.console_coloration";
+    let current = ConsoleColoration::of(&e.session().edit);
+    let mut settings = current;
+    if let Some(enabled) = p.get("enabled") {
+        settings.enabled = enabled.as_bool().ok_or_else(|| bad(command, "`enabled` must be a boolean"))?;
+    }
+    if let Some(bypass) = p.get("bypass") {
+        settings.bypass = bypass.as_bool().ok_or_else(|| bad(command, "`bypass` must be a boolean"))?;
+    }
+    if let Some(drive) = p.get("drive") {
+        settings.drive =
+            drive.as_f64().filter(|drive| (0.0..=100.0).contains(drive)).ok_or_else(|| bad(command, "`drive` must be between 0 and 100"))? as f32;
+    }
+    if let Some(tone) = p.get("tone") {
+        settings.tone =
+            tone.as_f64().filter(|tone| (-100.0..=100.0).contains(tone)).ok_or_else(|| bad(command, "`tone` must be between -100 and 100"))? as f32;
+    }
+    if let Some(character) = p.get("character") {
+        settings.character = character.as_str().and_then(ConsoleCharacter::parse).ok_or_else(|| bad(command, "`character` must be soft or firm"))?;
+    }
+    if settings != current {
+        settings.store(&mut e.session_mut().edit);
+    }
+    Ok(
+        json!({"enabled": settings.enabled, "bypass": settings.bypass, "drive": settings.drive, "tone": settings.tone, "character": settings.character.id()}),
+    )
+}
+
+fn console_placement(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::console::ConsolePlacement;
+
+    let command = "mix.console_placement";
+    let track = tracks_required(e, command, p)?.first().copied().ok_or_else(|| bad(command, "no track"))?;
+    if e.session().track(track).is_none_or(|track| track.kind != soundcraft_model::TrackKind::Audio) {
+        return Err(bad(command, "select an audio track"));
+    }
+    let current = ConsolePlacement::of(&e.session().edit, track);
+    let placement = match p.get("position") {
+        Some(position) => position.as_str().and_then(ConsolePlacement::parse).ok_or_else(|| bad(command, "`position` must be pre or post"))?,
+        None => current,
+    };
+    if placement != current {
+        placement.store(&mut e.session_mut().edit, track);
+    }
+    Ok(json!({"track": track, "position": placement.id()}))
+}
+
+fn console_track_bypass(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::console::{set_track_bypass, track_bypassed};
+
+    let command = "mix.console_track_bypass";
+    let track = tracks_required(e, command, p)?.first().copied().ok_or_else(|| bad(command, "no track"))?;
+    if e.session().track(track).is_none_or(|track| track.kind != soundcraft_model::TrackKind::Audio) {
+        return Err(bad(command, "select an audio track"));
+    }
+    let current = track_bypassed(&e.session().edit, track);
+    let bypass = match p.get("bypass") {
+        Some(bypass) => bypass.as_bool().ok_or_else(|| bad(command, "`bypass` must be a boolean"))?,
+        None => current,
+    };
+    if bypass != current {
+        set_track_bypass(&mut e.session_mut().edit, track, bypass);
+    }
+    Ok(json!({"track": track, "bypass": bypass}))
 }
 
 fn insert(e: &mut Engine, p: &Value) -> Result<Value> {

@@ -61,7 +61,10 @@ pub use scroll::zoom_toggle;
 #[cfg(test)]
 use scroll::{FollowFrame, follow_update};
 use scroll::{follow_zoom_toggle, hscrollbar, scroll_and_zoom, scroll_into_view};
-pub(crate) use tracks::{click_track, create_track_context_menu, create_track_from_last, height_targets, track_context_menu};
+pub(crate) use tracks::{
+    batch_rename_track_item, click_track, create_track_context_menu, create_track_from_last, height_targets, playlist_selection_filter_item,
+    track_context_menu,
+};
 use tracks::{in_edit_window, track_row};
 use universe::universe;
 
@@ -172,8 +175,9 @@ fn main_area_content(app: &mut SoundApp, ui: &mut Ui) {
     let mut y = tl.min.y - app.edit_layout.scroll_y;
     app.edit_layout.rows.clear();
     let mut content_h = 0.0;
-    for t in app.engine.session().tracks.iter().filter(|x| in_edit_window(app.engine.session(), x)) {
-        let h = layout::displayed_track_height(t, &app.playlist_visibility);
+    let session = app.engine.session();
+    for t in session.tracks.iter().filter(|track| in_edit_window(session, track)) {
+        let h = layout::displayed_track_height(t, &app.playlist_visibility, session.edit.selection);
         app.edit_layout.rows.push((t.id.0, [full.min.x, y, tl.max.x, y + h]));
         y += h + 1.0;
         content_h += h + 1.0;

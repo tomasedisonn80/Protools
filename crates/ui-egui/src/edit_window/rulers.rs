@@ -223,6 +223,9 @@ fn draw_marker_ruler(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s
     }
     // Click on the marker ruler: recall a marker; double-click renames it, or adds one.
     let resp = ui.interact(row, ui.scope_id().with(("marker_ruler", lane)), Sense::click());
+    if id != "chords" {
+        resp.context_menu(|ui| marker_numbering_row(app, ui, s, lane));
+    }
     if let Some(p) = resp.interact_pointer_pos() {
         let hit = s.markers.iter().filter(shown).find(|m| (x_of(s, tl, m.start) - p.x).abs() < 8.0);
         let modifiers = ui.input(|i| i.modifiers);
@@ -242,6 +245,18 @@ fn draw_marker_ruler(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s
                 let _ = app.run("markers.recall", json!({"number": m.number, "extend": modifiers.shift}));
             }
         }
+    }
+}
+
+fn marker_numbering_row(app: &mut SoundApp, ui: &mut Ui, s: &Session, lane: u8) {
+    let range = if s.edit.link_timeline_edit { s.edit.selection } else { s.edit.timeline_selection };
+    let mut markers = soundcraft_engine::cmd::ruler_markers_in_range(s, lane, range);
+    let first = markers.next();
+    let second = markers.next();
+    if ui.add_enabled(second.is_some(), egui::Button::new(crate::localization::text("Batch Rename Markers…"))).clicked() {
+        let ids = first.into_iter().chain(second).chain(markers).map(|marker| marker.id).collect();
+        app.dialogs.open_marker_numbering(ids);
+        ui.close();
     }
 }
 

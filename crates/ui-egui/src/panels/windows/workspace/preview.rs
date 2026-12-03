@@ -1,0 +1,192 @@
+use crate::localization::text;
+use soundcraft_engine::file_access::{self, AutomationRoots};
+use soundcraft_engine::io::decode_workspace_preview;
+use soundcraft_playback::Player;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+type PreviewFrames = Vec<[f32; 2]>;
+type Completion = Result<Option<PreviewFrames>, String>;
+
+#[derive(Default)]
+pub(crate) struct WorkspacePreview {
+    pub(super) selected: Option<PathBuf>,
+    folder: String,
+    pending: Option<Request>,
+    worker: Option<Worker>,
+    playing: Option<PathBuf>,
+    error: Option<String>,
+}
+
+struct Request {
+    path: PathBuf,
+    device_rate: u32,
+    roots: Option<Arc<AutomationRoots>>,
+}
+
+struct Worker {
+    path: PathBuf,
+    device_rate: u32,
+    canceled: Arc<AtomicBool>,
+    result: Receiver<Completion>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.canceled.store(true, Ordering::Relaxed);
+    }
+}
+
+impl WorkspacePreview {
+    pub(super) fn folder_changed(&mut self, folder: &str, player: Option<&Player>) {
+        if self.folder != folder {
+            self.stop(player);
+            folder.clone_into(&mut self.folder);
+            self.selected = None;
+        }
+    }
+
+    pub(super) fn select(&mut self, path: &Path) {
+        let ext = path.extension().and_then(std::ffi::OsStr::to_str).unwrap_or_default().to_ascii_lowercase();
+        self.selected = craft_audio::DECODE_EXTENSIONS.contains(&ext.as_str()).then(|| path.to_path_buf());
+        self.error = None;
+    }
+
+    pub(crate) fn stop(&mut self, player: Option<&Player>) {
+        self.pending = None;
+        if let Some(worker) = &self.worker {
+            worker.canceled.store(true, Ordering::Relaxed);
+        }
+        if self.playing.take().is_some()
+            && let Some(player) = player
+        {
+            player.stop_file_preview();
+        }
+        self.finish(None);
+        self.error = None;
+    }
+
+    fn play(&mut self, player: &Player) {
+        let Some(path) = self.selected.clone() else { return };
+        self.stop(Some(player));
+        self.pending = Some(Request { path, device_rate: player.device_rate, roots: file_access::current() });
+    }
+
+    fn loading(&self) -> bool {
+        self.pending.is_some() || self.worker.as_ref().is_some_and(|worker| !worker.canceled.load(Ordering::Relaxed))
+    }
+
+    pub(super) fn controls(&mut self, ui: &mut egui::Ui, player: Option<&Player>) {
+        let player = player.filter(|player| !player.silent);
+        self.poll(player, ui.ctx());
+        ui.horizontal_wrapped(|ui| {
+            let preview = ui
+                .add_enabled(player.is_some() && self.selected.is_some(), egui::Button::new(text("Play Preview")))
+                .on_hover_text(text("Play the beginning of the selected audio file."))
+                .on_disabled_hover_text(text("Select an audio file and enable an audio output device."));
+            if preview.clicked()
+                && let Some(player) = player
+            {
+                self.play(player);
+                self.poll(Some(player), ui.ctx());
+            }
+            if ui.add_enabled(self.loading() || self.playing.is_some(), egui::Button::new(text("Stop Preview"))).clicked() {
+                self.stop(player);
+            }
+            if self.loading() {
+                ui.label(text("Preparing preview…"));
+            } else if let Some(path) = &self.playing {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                ui.label(crate::localized_format!("Previewing {name}", name = name));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        });
+        if let Some(error) = &self.error {
+            ui.label(crate::localization::error_text(error));
+        }
+    }
+
+    fn poll(&mut self, player: Option<&Player>, ctx: &egui::Context) {
+        self.finish(player);
+        if self.playing.is_some() && player.is_none_or(|player| !player.file_preview_active()) {
+            self.playing = None;
+        }
+        if self.worker.is_none()
+            && let Some(request) = self.pending.take()
+        {
+            match spawn(request, ctx.clone()) {
+                Ok(worker) => self.worker = Some(worker),
+                Err(error) => self.error = Some(error.to_string()),
+            }
+        }
+    }
+
+    fn finish(&mut self, player: Option<&Player>) {
+        let Some(worker) = &self.worker else { return };
+        let result = match worker.result.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(text("Workspace preview stopped unexpectedly.").into()),
+        };
+        let Some(worker) = self.worker.take() else { return };
+        if worker.canceled.load(Ordering::Relaxed) {
+            return;
+        }
+        match result {
+            Ok(Some(frames)) => {
+                if let Some(player) = player.filter(|player| player.device_rate == worker.device_rate)
+                    && player.play_file_preview(frames)
+                {
+                    self.playing = Some(worker.path.clone());
+                } else {
+                    self.error = Some(text("The audio output changed. Start the preview again.").into());
+                }
+            }
+            Ok(None) => {}
+            Err(error) => self.error = Some(error),
+        }
+    }
+}
+
+fn spawn(request: Request, ctx: egui::Context) -> std::io::Result<Worker> {
+    let Request { path, device_rate, roots } = request;
+    let file = path.clone();
+    let canceled = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&canceled);
+    let (send, result) = channel();
+    std::thread::Builder::new().name("workspace-preview".into()).spawn(move || {
+        let decode = || decode_workspace_preview(&file, || stop.load(Ordering::Relaxed)).map_err(|error| error.to_string());
+        let decoded = match roots.as_ref() {
+            Some(roots) => file_access::confine(Some(roots), decode),
+            None => file_access::unconfined(decode),
+        };
+        let result =
+            decoded.map(|audio| audio.filter(|_| !stop.load(Ordering::Relaxed)).map(|audio| Player::prepare_file_preview(&audio, device_rate)));
+        let _ = send.send(result);
+        ctx.request_repaint();
+    })?;
+    Ok(Worker { path, device_rate, canceled, result })
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::{Arc, AtomicBool, PathBuf, Player, Worker, WorkspacePreview, channel};
+
+    #[test]
+    fn a_canceled_workspace_preview_never_reaches_the_device() {
+        let (player, mut render) = Player::callback_fixture(Arc::new(soundcraft_model::Session::default()));
+        let (send, result) = channel();
+        let worker = Worker { path: PathBuf::from("Pending.wav"), device_rate: 48_000, canceled: Arc::new(AtomicBool::new(false)), result };
+        let mut preview = WorkspacePreview { worker: Some(worker), ..WorkspacePreview::default() };
+        preview.stop(Some(&player));
+        send.send(Ok(Some(vec![[0.5, -0.5]; 512]))).unwrap();
+        preview.poll(Some(&player), &egui::Context::default());
+        assert!(!preview.loading());
+        assert!(!player.file_preview_active());
+        let mut output = [1.0; 512];
+        render(&mut output);
+        assert!(output.iter().all(|sample| *sample == 0.0));
+    }
+}

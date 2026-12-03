@@ -2,8 +2,8 @@
 //!
 //! Reads the AAF structured-storage object model directly (properties streams, strong
 //! reference vectors/sets and dictionary weak references) for a deliberately small subset:
-//! one CompositionMob whose timeline slots hold Sequences of SourceClip and Filler, resolved
-//! through MasterMobs to SourceMobs with a WAVE or PCM descriptor and one external NetworkLocator.
+//! one CompositionMob whose timeline slots hold Sequences of SourceClip, Filler and constant
+//! mono or stereo gain. Sources resolve through MasterMobs to external WAVE or PCM descriptors.
 //! Anything else in an audio slot aborts instead of producing a misleading montage.
 //!
 //! No filesystem access happens here: the caller passes the opened AAF and a [`MediaResolver`]
@@ -31,6 +31,9 @@
 //! - locator URLs are data: only local `file:` or scheme-less paths, never `..`, and a relative
 //!   locator resolves under the AAF's folder (see `locator_path`). A file that cannot be found
 //!   is reported and its edits skipped; it does not abort the import.
+mod write_linked;
+pub use write_linked::write_linked_aaf;
+
 use crate::{ImportClip, ImportError, ImportTrack, Media, Plan, Rational, TimecodeRate};
 use craft_aaf::aaf::linked_audio::{AudioFileDescriptor, DescriptorFieldError, DescriptorKind, DescriptorProperty};
 use craft_aaf::aaf::properties::{Properties, Property, PropertyError};
@@ -62,6 +65,8 @@ const CLASS_TIMELINE_SLOT: &str = "0d010101-0101-3b00-060e-2b3402060101";
 const CLASS_SEQUENCE: &str = "0d010101-0101-0f00-060e-2b3402060101";
 const CLASS_SOURCE_CLIP: &str = "0d010101-0101-1100-060e-2b3402060101";
 const CLASS_FILLER: &str = "0d010101-0101-0900-060e-2b3402060101";
+const CLASS_OPERATION_GROUP: &str = "0d010101-0101-0a00-060e-2b3402060101";
+const CLASS_CONSTANT_VALUE: &str = "0d010101-0101-3d00-060e-2b3402060101";
 const CLASS_TIMECODE: &str = "0d010101-0101-1400-060e-2b3402060101";
 const CLASS_TRANSITION: &str = "0d010101-0101-1700-060e-2b3402060101";
 const CLASS_WAVE_DESCRIPTOR: &str = "0d010101-0101-2c00-060e-2b3402060101";
@@ -69,6 +74,9 @@ const CLASS_WAVE_DESCRIPTOR: &str = "0d010101-0101-2c00-060e-2b3402060101";
 const PID_HEADER: u16 = 0x0002;
 const PID_COMPONENT_DATADEF: u16 = 0x0201;
 const PID_COMPONENT_LENGTH: u16 = 0x0202;
+const PID_OPERATION: u16 = 0x0B01;
+const PID_OPERATION_INPUTS: u16 = 0x0B02;
+const PID_OPERATION_PARAMETERS: u16 = 0x0B03;
 const PID_SEQUENCE_COMPONENTS: u16 = 0x1001;
 const PID_SOURCE_ID: u16 = 0x1101;
 const PID_SOURCE_SLOT_ID: u16 = 0x1102;
@@ -79,6 +87,7 @@ const PID_TIMECODE_DROP: u16 = 0x1503;
 const PID_CONTENT_MOBS: u16 = 0x1901;
 const PID_CONTENT_ESSENCE: u16 = 0x1902;
 const PID_DEF_NAME: u16 = 0x1B02;
+const PID_OPERATION_DEFINITIONS: u16 = 0x2603;
 const PID_ESSENCE_MOB_ID: u16 = 0x2701;
 const PID_DESCRIPTOR_LOCATORS: u16 = 0x2F01;
 const PID_HEADER_CONTENT: u16 = 0x3B03;
@@ -93,6 +102,14 @@ const PID_SLOT_SEGMENT: u16 = 0x4803;
 const PID_SLOT_PHYSICAL: u16 = 0x4804;
 const PID_SLOT_EDIT_RATE: u16 = 0x4B01;
 const PID_SLOT_ORIGIN: u16 = 0x4B02;
+const PID_PARAMETER_DEFINITION: u16 = 0x4C01;
+const PID_CONSTANT_VALUE: u16 = 0x4D01;
+
+// AAF dictionary AUID wire encodings for MonoAudioGain, StereoAudioGain, Amplitude and Rational.
+const MONO_GAIN: [u8; 16] = [0x94, 0xa8, 0x2e, 0x9d, 0x68, 0x09, 0xd3, 0x11, 0x8a, 0x38, 0, 0x50, 0x04, 0x0e, 0xf7, 0xd2];
+const STEREO_GAIN: [u8; 16] = [0x95, 0xa8, 0x2e, 0x9d, 0x68, 0x09, 0xd3, 0x11, 0x8a, 0x38, 0, 0x50, 0x04, 0x0e, 0xf7, 0xd2];
+const AMPLITUDE: [u8; 16] = [0x21, 0x23, 0x96, 0xe4, 0x67, 0x22, 0xd3, 0x11, 0x8a, 0x4c, 0, 0x50, 0x04, 0x0e, 0xf7, 0xd2];
+const RATIONAL: [u8; 16] = [0, 0x01, 0x01, 0x03, 0, 0, 0, 0, 0x06, 0x0e, 0x2b, 0x34, 0x01, 0x04, 0x01, 0x01];
 
 const SF_DATA: u16 = 0x82;
 const SF_STRONG_REF: u16 = 0x22;
@@ -147,7 +164,7 @@ const CLASS_NAMES: &[(&str, &str)] = &[
     (CLASS_TIMECODE, "Timecode"),
     (CLASS_TRANSITION, "Transition"),
     (CLASS_WAVE_DESCRIPTOR, "WAVEDescriptor"),
-    ("0d010101-0101-0a00-060e-2b3402060101", "OperationGroup"),
+    (CLASS_OPERATION_GROUP, "OperationGroup"),
     ("0d010101-0101-0e00-060e-2b3402060101", "Selector"),
     ("0d010101-0101-0b00-060e-2b3402060101", "NestedScope"),
     ("0d010101-0101-0d00-060e-2b3402060101", "ScopeReference"),
@@ -501,6 +518,51 @@ impl<F: Read + Seek> Store<F> {
     fn set(&mut self, parent: &Obj, pid: u16, what: &str) -> Result<Vec<Obj>> {
         let entries = self.set_entries(parent, pid, what)?;
         entries.into_iter().map(|(_, path)| self.object(&path)).collect()
+    }
+
+    fn clip_gain_input(&mut self, group: &Obj, len: i64) -> Result<(Obj, f32, u16)> {
+        let (_, reference) =
+            group.props.get(&PID_OPERATION).filter(|(form, _)| *form == SF_WEAK_REF).ok_or_else(|| fail("missing gain operation reference"))?;
+        let index = usize::from(read_u16(reference, 0)?);
+        if self.weakrefs.get(index).and_then(|path| path.last()) != Some(&PID_OPERATION_DEFINITIONS) {
+            return Err(fail("invalid gain operation reference"));
+        }
+        let channels = match reference.as_slice() {
+            [_, _, 0x01, 0x1b, 16, id @ ..] if id == MONO_GAIN => 1,
+            [_, _, 0x01, 0x1b, 16, id @ ..] if id == STEREO_GAIN => 2,
+            _ => return Err(fail("Unsupported audio operation; expected mono or stereo clip gain")),
+        };
+        let params = if Self::reference(group, PID_OPERATION_PARAMETERS, SF_STRONG_SET).is_some() {
+            self.set(group, PID_OPERATION_PARAMETERS, "gain parameters")?
+        } else {
+            self.vector(group, PID_OPERATION_PARAMETERS, "gain parameters", true)?
+        };
+        let [parameter] = params.as_slice() else { return Err(fail("clip gain requires one Amplitude parameter")) };
+        if !parameter.is(CLASS_CONSTANT_VALUE) || parameter.data(PID_PARAMETER_DEFINITION) != Some(AMPLITUDE.as_slice()) {
+            return Err(fail("only constant Amplitude clip gain is supported"));
+        }
+        let value = parameter.data(PID_CONSTANT_VALUE).ok_or_else(|| fail("missing constant clip gain"))?;
+        let [0x4c, kind @ .., n0, n1, n2, n3, d0, d1, d2, d3] = value else {
+            return Err(fail("invalid constant clip gain"));
+        };
+        if kind != RATIONAL {
+            return Err(fail("constant clip gain must be a little-endian rational"));
+        }
+        let numerator = i32::from_le_bytes([*n0, *n1, *n2, *n3]);
+        let denominator = i32::from_le_bytes([*d0, *d1, *d2, *d3]);
+        if numerator <= 0 || denominator <= 0 {
+            return Err(fail("clip gain amplitude must be positive"));
+        }
+        let gain = 20.0 * (f64::from(numerator) / f64::from(denominator)).log10();
+        if !(-144.0..=36.0).contains(&gain) {
+            return Err(fail("clip gain is outside the supported range"));
+        }
+        let inputs = self.vector(group, PID_OPERATION_INPUTS, "gain inputs", true)?;
+        let [input] = inputs.as_slice() else { return Err(fail("clip gain requires exactly one input SourceClip")) };
+        if !input.is(CLASS_SOURCE_CLIP) || input.length()? != len {
+            return Err(fail("clip gain input must be a SourceClip of the same length"));
+        }
+        Ok((input.clone(), gain as f32, channels))
     }
 
     /// Short name of a component's data definition (`DataDef_` prefix removed), as pyaaf2's
@@ -884,9 +946,14 @@ pub fn read_aaf<F: Read + Seek>(file: F, options: &AafOptions, media: &mut dyn M
                 cursor = cursor.checked_add(len).ok_or_else(|| fail("length overflow"))?;
                 continue;
             }
-            if !item.is(CLASS_SOURCE_CLIP) {
+            let (item, gain_db, gain_channels) = if item.is(CLASS_OPERATION_GROUP) {
+                let (clip, gain, channels) = b.store.clip_gain_input(&item, len)?;
+                (clip, Some(gain), Some(channels))
+            } else if item.is(CLASS_SOURCE_CLIP) {
+                (item, None, None)
+            } else {
                 return Err(fail(format!("Unsupported component in {name}: {}", item.kind())));
-            }
+            };
             let (sid, offset) = b.resolve(&item, rr, Q::int(0), &mut Vec::new())?;
             if let Some(m) = b.missing.iter_mut().find(|m| m.key == sid) {
                 m.edits += 1;
@@ -894,6 +961,9 @@ pub fn read_aaf<F: Read + Seek>(file: F, options: &AafOptions, media: &mut dyn M
                 continue;
             }
             let source = b.sources.iter().find(|s| s.key == sid).ok_or_else(|| fail("source missing"))?;
+            if gain_channels.is_some_and(|channels| channels != source.channels) {
+                return Err(fail("clip gain operation channel layout differs from its source"));
+            }
             if !formats.contains(&source.channels) {
                 formats.push(source.channels);
             }
@@ -911,6 +981,7 @@ pub fn read_aaf<F: Read + Seek>(file: F, options: &AafOptions, media: &mut dyn M
                 start: Q::int(cursor).div(rr)?.plan()?,
                 end: Q::int(end).div(rr)?.plan()?,
                 offset: offset.plan()?,
+                gain_db,
             });
             cursor = end;
         }

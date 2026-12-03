@@ -75,6 +75,10 @@ pub(crate) struct Strip {
     /// Total latency of the active inserts (samples).
     pub(crate) latency: usize,
     pub(crate) reported_latency: usize,
+    pub(crate) console_tone: super::console::ToneState,
+    console_post_insert: bool,
+    console_bypass: bool,
+    pub(crate) console_activity: Option<f32>,
     pub(crate) ignore_reported_delay: bool,
     pub(crate) manual_delay: i32,
     /// Sample ages of the selected send taps after their actual applied alignment.
@@ -180,6 +184,22 @@ impl Strip {
         floor.saturating_sub(self.compensation_latency()).saturating_add_signed(self.manual_delay as isize).min(MAX_LATENCY)
     }
 
+    pub(crate) fn set_console_track(&mut self, post_insert: bool, bypass: bool) {
+        if (self.console_post_insert, self.console_bypass) != (post_insert, bypass) {
+            self.console_post_insert = post_insert;
+            self.console_bypass = bypass;
+            self.console_tone.clear();
+        }
+    }
+
+    fn apply_console(&mut self, blk: Block) {
+        if self.console_bypass {
+            return;
+        }
+        self.console_activity = super::console::apply(blk.console, &mut self.buf, blk.frames);
+        self.console_tone.process(blk.console_tone, &mut self.buf, blk.frames);
+    }
+
     pub(crate) fn instrument_latency(&self) -> usize {
         self.instrument.as_ref().filter(|slot| !slot.failed).map_or(0, |slot| slot.plugin.latency())
     }
@@ -204,6 +224,10 @@ impl Strip {
             clipbuf: Vec::new(),
             latency: 0,
             reported_latency: 0,
+            console_tone: Default::default(),
+            console_post_insert: false,
+            console_bypass: false,
+            console_activity: None,
             ignore_reported_delay: false,
             manual_delay: 0,
             send_pre_age: SignalAge::Known(0),
@@ -286,6 +310,8 @@ pub(crate) struct Block {
     pub(crate) any_solo: bool,
     pub(crate) automation_suspended: bool,
     pub(crate) click_track: Option<soundcraft_model::TrackId>,
+    pub(crate) console: soundcraft_model::console::ConsoleColoration,
+    pub(crate) console_tone: Option<super::console::ToneFilter>,
 }
 
 fn zero_buf(buf: &mut [Vec<f32>], frames: usize) {
@@ -552,6 +578,7 @@ fn monitors_instrument(track: &Track, strip: &Strip, live: &LiveInput<'_>) -> bo
 
 pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &HashMap<BusId, BusBuf>, live: &LiveInput<'_>, blk: Block) {
     let Block { pos, frames, any_solo, click_track, .. } = blk;
+    strip.console_activity = None;
     zero_buf(&mut strip.buf, frames);
     let mut input_age = SignalAge::Known(0);
     let transport = transport_at(s, pos, !live.monitor_only, live.recording);
@@ -580,7 +607,14 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
             c.iter_mut().take(frames).for_each(|x| *x *= trim);
         }
     }
+    let audio = t.kind == TrackKind::Audio;
+    if audio && !strip.console_post_insert {
+        strip.apply_console(blk);
+    }
     run_inserts(t, strip, blk, &transport, input_age);
+    if audio && strip.console_post_insert {
+        strip.apply_console(blk);
+    }
     let soloed_out = solo_muted(s, t, any_solo);
     let vca = t.mixer.vca.and_then(|id| s.track(TrackId(id))).filter(|track| track.kind == TrackKind::Vca);
     strip.muted = t.mixer.mute || soloed_out || vca.is_some_and(|track| track.mixer.mute);

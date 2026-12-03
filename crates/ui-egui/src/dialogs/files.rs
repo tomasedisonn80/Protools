@@ -61,6 +61,8 @@ pub fn open_path(app: &mut SoundApp, path: &std::path::Path) {
         run_or_ask(app, "session.open", json!({"path": p}))
     } else if lower.ends_with(".aaf") {
         app.run("window.import_aaf", json!({"path": p}))
+    } else if lower.ends_with(".omf") {
+        app.run("file.import_omf", json!({"path": p}))
     } else if lower.ends_with(".mid") || lower.ends_with(".midi") || lower.ends_with(".smf") {
         app.run("file.import_midi", json!({"path": p}))
     } else {
@@ -139,6 +141,8 @@ pub(super) fn path_dialog(id: &str, home: &str, name: &str) -> Option<Dialog> {
     let importing = id.contains("import") || id.contains("open") || matches!(id, "track.load_preset" | "track.preset_receiver");
     let ext = match id {
         "file.export_midi" => ".mid",
+        "file.export_aaf" => ".aaf",
+        "file.export_omf" => ".omf",
         "file.export_sibelius" => ".musicxml",
         "file.print_score" => ".svg",
         "file.export_clip_groups" => ".scgrp",

@@ -130,6 +130,31 @@ fn reusable_meter_snapshot_updates_and_drops_stale_tracks() {
     assert_eq!(out.main, source.main);
 }
 
+#[test]
+fn meter_snapshot_tracks_saturation_for_the_latest_block() {
+    let quiet = TrackId(1);
+    let loud = TrackId(2);
+    let mut tracks = HashMap::new();
+    tracks.insert(quiet, StripMeter { console_activity: Some(0.125), ..StripMeter::default() });
+    tracks.insert(loud, StripMeter { console_activity: Some(0.5), ..StripMeter::default() });
+    let mut master = StripMeter { console_activity: Some(0.5), ..StripMeter::default() };
+    let mut accumulator = MeterSnapshot::default();
+    accumulator.accumulate(&master, &tracks);
+
+    // Bypassing a previously louder track drops its reading even between UI polls.
+    tracks.get_mut(&loud).unwrap().console_activity = None;
+    master.console_activity = Some(0.125);
+    accumulator.accumulate(&master, &tracks);
+    let mut snapshot = MeterSnapshot::default();
+    copy_meter_snapshot(&accumulator, &mut snapshot);
+    assert_eq!(snapshot.tracks[&quiet].console_activity, Some(0.125));
+    assert_eq!(snapshot.tracks[&loud].console_activity, None);
+    assert_eq!(snapshot.main.console_activity, Some(0.125));
+    snapshot.clear_levels();
+    assert_eq!(snapshot.tracks[&quiet].console_activity, None);
+    assert_eq!(snapshot.main.console_activity, None);
+}
+
 /// A mono track playing a quiet signal with one short spike in the block starting at
 /// `spike_at`, and an audio thread ready to play it.
 fn spike_session(spike_at: usize, amplitude: f32) -> (Arc<Shared>, AudioState, std::sync::mpsc::Sender<Cmd>, TrackId) {

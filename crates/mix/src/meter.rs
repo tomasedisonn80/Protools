@@ -26,6 +26,8 @@ pub struct StripMeter {
     pub peaks: Vec<f32>,
     /// Gain reduction of the first dynamics insert, dB.
     pub gain_reduction_db: f32,
+    /// Peak saturation change in full-scale units, or absent when the stage is inactive.
+    pub console_activity: Option<f32>,
     pub plugin_failures: PluginFailures,
     pub delay: Option<StripDelay>,
 }
@@ -36,6 +38,7 @@ impl StripMeter {
         self.peak = o.peak;
         self.peaks.clone_from(&o.peaks);
         self.gain_reduction_db = o.gain_reduction_db;
+        self.console_activity = o.console_activity;
         self.plugin_failures = o.plugin_failures;
         self.delay = o.delay;
     }
@@ -57,16 +60,19 @@ impl StripMeter {
             }
         }
         self.gain_reduction_db = max_level(self.gain_reduction_db, o.gain_reduction_db);
+        // Reflect the same block for tracks and the aggregate, including any bypass changes.
+        self.console_activity = o.console_activity;
         self.plugin_failures = o.plugin_failures;
         self.delay = o.delay;
     }
 
-    /// Zero the levels (peaks and gain reduction) after a reader took them, keeping the channel
+    /// Zero the signal levels after a reader took them, keeping the channel
     /// count and the plugin failure record. Never allocates.
     pub fn reset_levels(&mut self) {
         self.peak = [0.0; 2];
         self.peaks.iter_mut().for_each(|p| *p = 0.0);
         self.gain_reduction_db = 0.0;
+        self.console_activity = None;
     }
 
     pub(crate) fn measure(&mut self, bufs: &[Vec<f32>], frames: usize, gr: f32) {

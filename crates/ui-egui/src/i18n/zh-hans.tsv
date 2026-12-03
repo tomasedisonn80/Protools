@@ -271,6 +271,18 @@
 	MIDI Keyboard	MIDI 键盘
 	MIDI Live Mode	MIDI 实时模式
 	MIDI Operations	MIDI 操作
+	groove quantize	律动量化
+	New groove name	新律动名称
+	New groove comment	新律动备注
+	Recall saved groove settings	恢复已保存的律动设置
+	Groove duration %	律动音符时长 %
+	Groove velocity %	律动音符力度 %
+	Save Groove from Selected Clip	从所选片段保存律动
+	Saved groove	已保存的律动
+	No saved grooves	没有已保存的律动
+	Saved groove {name}	已保存律动 {name}
+	Apply Groove	应用律动
+	Applied groove {name}	已应用律动 {name}
 	MIDI Operations Window	MIDI 操作窗口
 	MIDI Real-Time Properties	MIDI 实时属性
 	MIDI Studio...	MIDI 工作室...
@@ -1776,3 +1788,46 @@ automation	trim	微调
 	Bounce saved, but audio import failed: {error}	混音已保存，但导入音频失败：{error}
 	Bounced and imported {name}	已导出并导入 {name}
 	Link Same-Type Tracks	链接同类型轨道
+	Recall Sends from Track Preset…	从轨道预设调用发送…
+	Recall Inserts from Track Preset…	从轨道预设调用插入…
+	Batch Rename Markers…	批量重命名标记…
+	Analog Saturation	模拟饱和
+	Analog Saturation Drive	模拟饱和驱动
+	Shared drive for audio tracks	音频轨道的共享驱动量
+	Tone 	音色
+	Analog Saturation Tone	模拟饱和音色
+	Negative values darken the sound. Positive values brighten it.	负值让声音更暗，正值让声音更亮。
+	Character	特性
+	Track: {}	轨道：{}
+	Existing Name	原名称
+	New Name	新名称
+	Current Preset	当前预设
+	Show Only Alternate Lanes with Clips in Selection	仅显示选区内含片段的备用轨道线
+	Select a time range to filter alternate lanes	选择时间范围以筛选备用轨道线
+	Bypass Analog Saturation	旁通模拟饱和
+	Master Saturation	主输出饱和
+	Master Saturation Activity	主输出饱和活动
+	Inactive	未启用
+	Peak signal change from saturation, shown as a percentage of full scale	饱和引起的信号峰值变化，以满量程百分比表示
+	Analog Saturation placement for {}	{} 的模拟饱和位置
+	Bypass Analog Saturation for {}	旁通 {} 的模拟饱和
+	Saturation Activity for {}	{} 的饱和活动
+	Enable Crossfade	启用交叉淡化
+	Crossfade length (ms)	交叉淡化时长（毫秒）
+	Crossfade shape	交叉淡化曲线
+	Track Settings	轨道设置
+	Track Preset	轨道预设
+	Preset path	预设路径
+	Edit MIDI Note	编辑 MIDI 音符
+	Apply Note Edit	应用音符编辑
+	Event type	事件类型
+	No events match the filter.	没有匹配筛选条件的事件。
+	Edit note {note} at tick {tick}	在刻度 {tick} 编辑音符 {note}
+	CC {number}	控制变化 {number}
+	Polyphonic Pressure {note}	复音压力 {note}
+	{count} bytes	{count} 字节
+	Audition note edits	试听音符编辑
+	Preview edits through the track instrument while stopped.	停止播放时，通过轨道乐器试听编辑结果。
+	Previewing {name}	正在试听 {name}
+	Recall Plugin Preset	调用插件预设
+	User Presets	用户预设

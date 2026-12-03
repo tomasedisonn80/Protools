@@ -1,6 +1,6 @@
 //! More Track menu commands: Convert Aux to Routing Folder, Extract MIDI, track presets, insert /
 //! send bypass subsets, MIDI real-time properties, trim/VCA coalescing and target playlists.
-use super::{CommandSpec, always, bad, has_selection, has_tracks, range_param, str_param, tracks_param, tracks_required};
+use super::{CommandSpec, always, bad, has_selection, has_tracks, range_param, str_param, track_param, tracks_param, tracks_required};
 
 use super::more_util::{activate_playlist, target_playlist, track_key};
 use crate::{Engine, EngineError, Result, cmd};
@@ -11,6 +11,7 @@ use soundcraft_time::{SampleRate, Samples, TempoMap};
 
 mod folder_preset;
 mod preset_receiver;
+mod preset_sends;
 mod recall;
 pub use recall::PresetRecall;
 
@@ -72,6 +73,24 @@ pub fn specs() -> Vec<CommandSpec> {
             "{path, tracks?, recall?: {mixer?, inserts?, sends?, instrument?, automation?, comments?}} — optionally override the preset's recall choices",
             always,
             load_preset
+        ),
+        cmd!(
+            "track.recall_preset_inserts",
+            "Recall Inserts from Track Preset...",
+            [],
+            None,
+            "{path, track} — replace only the existing track's insert chain from a single-track preset",
+            has_selection,
+            |e, p| recall_preset_component(e, p, RECALL_INSERTS, PresetRecall { inserts: true, ..PresetRecall::default() })
+        ),
+        cmd!(
+            "track.recall_preset_sends",
+            "Recall Sends from Track Preset...",
+            [],
+            None,
+            "{path, track} — replace sends on an existing track, with destinations resolved in the open session",
+            has_selection,
+            |e, p| recall_preset_component(e, p, RECALL_SENDS, PresetRecall { sends: true, ..PresetRecall::default() })
         ),
         cmd!(
             "track.import_presets",
@@ -325,6 +344,7 @@ fn save_preset(e: &mut Engine, p: &Value) -> Result<Value> {
             "width": tr.format.label(),
             "color": tr.color,
             "mixer": tr.mixer,
+            "send_routing": preset_sends::SavedSendRouting::capture(e.session(), tr),
             "instrument": tr.instrument,
             "elastic": tr.elastic,
             "comments": tr.comments,
@@ -345,6 +365,17 @@ fn save_preset(e: &mut Engine, p: &Value) -> Result<Value> {
 fn load_preset(e: &mut Engine, p: &Value) -> Result<Value> {
     let path = str_param(p, "path").ok_or_else(|| bad("track.load_preset", "`path` required"))?;
     let tracks = recall_preset(e, "track.load_preset", p, path, None)?;
+    Ok(json!({"tracks": tracks}))
+}
+
+const RECALL_INSERTS: &str = "track.recall_preset_inserts";
+const RECALL_SENDS: &str = "track.recall_preset_sends";
+
+fn recall_preset_component(e: &mut Engine, p: &Value, command: &str, recall: PresetRecall) -> Result<Value> {
+    let track = track_param(e, command, p, "track")?.ok_or_else(|| bad(command, "`track` required"))?;
+    let path = str_param(p, "path").ok_or_else(|| bad(command, "`path` required"))?;
+    let options = json!({"track": track, "recall": recall});
+    let tracks = recall_preset(e, command, &options, path, None)?;
     Ok(json!({"tracks": tracks}))
 }
 
@@ -376,6 +407,8 @@ fn recall_preset(e: &mut Engine, id: &str, p: &Value, path: &str, position: Opti
     let saved = recall::choices(&v, id)?;
     let choices = recall::choices(p, id)?.or(saved);
     match v.get("version").and_then(Value::as_u64) {
+        Some(folder_preset::VERSION) if id == RECALL_INSERTS => return Err(bad(id, "Choose a single-track preset to recall its inserts")),
+        Some(folder_preset::VERSION) if id == RECALL_SENDS => return Err(bad(id, "Choose a single-track preset to recall its sends")),
         Some(folder_preset::VERSION) => return folder_preset::restore_with_choices(e, v, choices.unwrap_or(PresetRecall::FOLDER), position),
         None | Some(1) => {}
         Some(version) => return Err(EngineError::Io(format!("{path}: unsupported track preset version {version}"))),
@@ -388,9 +421,21 @@ fn recall_preset(e: &mut Engine, id: &str, p: &Value, path: &str, position: Opti
     let mut mixer: soundcraft_model::Mixer =
         serde_json::from_value(v.get("mixer").cloned().unwrap_or(Value::Null)).map_err(|err| EngineError::Io(format!("{path}: {err}")))?;
     mixer.sanitize();
+    let send_routing: Option<preset_sends::SavedSendRouting> = if id == RECALL_SENDS {
+        let saved = v
+            .get("send_routing")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| bad(id, format!("Invalid send routing in the preset ({error})")))?;
+        preset_sends::map_destinations(e.session(), &mut mixer, saved.as_ref()).map_err(|error| bad(id, error))?;
+        saved
+    } else {
+        None
+    };
     if position.is_some() {
-        // A single-track preset has no portable bus mapping. Keep the send controls with an
-        // unassigned destination rather than attach to an unrelated bus with the same ID.
+        // Importing a new track leaves its saved bus sends unassigned. Explicit send recall
+        // validates and resolves the destination paths against the open session.
         for send in mixer.sends.iter_mut().flatten() {
             if matches!(send.target, Route::Bus(_)) {
                 send.target = Route::None;
@@ -412,6 +457,11 @@ fn recall_preset(e: &mut Engine, id: &str, p: &Value, path: &str, position: Opti
             if choices.instrument && tr.kind == TrackKind::Instrument && instrument.is_some() {
                 tr.instrument = instrument.clone();
             }
+        }
+    }
+    if let Some(routes) = send_routing {
+        for &track in &tracks {
+            routes.apply_activity(s, track);
         }
     }
     Ok(tracks)
@@ -871,6 +921,123 @@ mod tests {
         assert_eq!(to.automation, before.automation);
         assert_eq!(to.mixer.inserts, s.track(source).unwrap().mixer.inserts);
         assert_eq!(to.playlists, before.playlists);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recall_preset_inserts_replaces_only_the_chain_and_undo_restores_parameters() {
+        let dir = crate::autosave::create_unique_folder(&std::env::temp_dir(), "recall-inserts").unwrap();
+        let path = dir.join("preset.json");
+        let mut e = Engine::default();
+        let s = e.session_mut();
+        let donor = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Donor"));
+        let receiver = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Receiver"));
+        let bus = s.add_bus("Print", ChannelFormat::Stereo);
+        let clip = Clip::midi(s.new_clip_id(), "Take", 32, 64, soundcraft_midi::Sequence::default());
+        let mut saved = Insert::new("compressor");
+        saved.params.insert("threshold".into(), -20.0);
+        let source = s.track_mut(donor).unwrap();
+        source.mixer.inserts[1] = Some(saved);
+        source.mixer.volume_db = -24.0;
+        source.instrument = Some(Insert::new("subtractive_synth"));
+
+        let destination = s.track_mut(receiver).unwrap();
+        let mut old = Insert::new("eq_7band");
+        old.params.insert("gain".into(), 3.0);
+        destination.mixer.inserts[0] = Some(old);
+        destination.mixer.volume_db = -5.0;
+        destination.mixer.output = Route::Bus(bus);
+        let mut send = soundcraft_model::SendSlot::new(Route::Bus(bus));
+        send.level_db = -13.0;
+        destination.mixer.sends[0] = Some(send);
+        let mut synth = Insert::new("subtractive_synth");
+        synth.params.insert("attack".into(), 0.2);
+        destination.instrument = Some(synth);
+        destination.playlist_mut().unwrap().clips.push(clip);
+        let original = destination.clone();
+        let inserts = s.track(donor).unwrap().mixer.inserts.clone();
+
+        e.execute("edit.select", &json!({"track": donor})).unwrap();
+        e.execute("track.save_preset", &json!({"path": path, "track": donor, "recall": {"mixer": true, "inserts": false}})).unwrap();
+        let history = e.undo_history().len();
+        let mut expected = original.clone();
+        expected.mixer.inserts = inserts;
+        e.execute("track.recall_preset_inserts", &json!({"path": path, "track": receiver})).unwrap();
+        assert_eq!(e.session().track(receiver), Some(&expected));
+        assert_eq!(e.session().edit.selected_tracks, [donor]);
+        assert_eq!(e.undo_history().len(), history + 1);
+        assert!(e.undo());
+        assert_eq!(e.session().track(receiver), Some(&original));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recall_preset_sends_maps_saved_paths_and_rejects_missing_destinations_atomically() {
+        use soundcraft_model::{OutputPath, SendSlot, inactive_send_flag};
+        let dir = crate::autosave::create_unique_folder(&std::env::temp_dir(), "recall-sends").unwrap();
+        let path = dir.join("sends.json");
+        let mut source = Engine::default();
+        let s = source.session_mut();
+        let donor = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Donor"));
+        let recorded_bus = s.add_bus("Foldback", ChannelFormat::Mono);
+        let mut a = SendSlot::new(Route::Bus(recorded_bus));
+        a.level_db = -15.0;
+        a.pan = -0.25;
+        a.pre_fader = true;
+        a.follow_main_pan = false;
+        let mut b = SendSlot::new(Route::Hardware("Monitor pair".into()));
+        b.level_db = -19.0;
+        s.track_mut(donor).unwrap().mixer.sends[0] = Some(a.clone());
+        s.track_mut(donor).unwrap().mixer.sends[1] = Some(b.clone());
+        s.edit.set_flag(&inactive_send_flag(donor, 1), true);
+        source.execute("track.save_preset", &json!({"path": path, "track": donor, "recall": {"mixer": true}})).unwrap();
+
+        let mut e = Engine::default();
+        let s = e.session_mut();
+        let target = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Target"));
+        let unrelated = s.add_bus("Unrelated", ChannelFormat::Mono);
+        assert_eq!(unrelated, recorded_bus, "the target's numeric ID alone would route to the wrong bus");
+        let track = s.track_mut(target).unwrap();
+        track.mixer.inserts[0] = Some(Insert::new("eq_7band"));
+        track.mixer.volume_db = -6.0;
+        track.lane_mut(&AutoParam::Volume).set_point(100, -11.0);
+        track.mixer.sends[0] = Some(SendSlot::new(Route::Bus(unrelated)));
+        s.edit.set_flag(&inactive_send_flag(target, 0), true);
+        let params = json!({"path": path, "track": target});
+        let reject = |e: &mut Engine, reason: &str| {
+            let before = e.session_arc();
+            let undo = e.undo_history().len();
+            let error = e.execute("track.recall_preset_sends", &params).unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+            assert!(std::sync::Arc::ptr_eq(&before, &e.session_arc()));
+            assert_eq!(e.undo_history().len(), undo);
+        };
+        reject(&mut e, "Send A: Bus `Foldback`");
+        let mapped = e.session_mut().add_bus("Foldback", ChannelFormat::Mono);
+        assert_ne!(mapped, recorded_bus);
+        reject(&mut e, "Send B: output path `Monitor pair`");
+
+        let s = e.session_mut();
+        s.outputs.push(OutputPath { name: "Monitor pair".into(), first_channel: 2, format: ChannelFormat::Stereo });
+        let before = e.session_arc();
+        let undo = e.undo_history().len();
+        let mut expected = before.track(target).unwrap().clone();
+        a.target = Route::Bus(mapped);
+        expected.mixer.sends[0] = Some(a);
+        expected.mixer.sends[1] = Some(b);
+        e.execute("track.recall_preset_sends", &params).unwrap();
+        assert_eq!(e.session().track(target), Some(&expected));
+        assert!(!e.session().edit.flag(&inactive_send_flag(target, 0)));
+        assert!(e.session().edit.flag(&inactive_send_flag(target, 1)));
+        assert_eq!(e.undo_history().len(), undo + 1);
+        assert!(e.undo());
+        assert_eq!(e.session(), before.as_ref());
+
+        let mut legacy: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        legacy.as_object_mut().unwrap().remove("send_routing");
+        legacy["mixer"]["sends"][0]["target"] = json!(Route::Bus(soundcraft_model::BusId(9999)));
+        std::fs::write(&path, legacy.to_string()).unwrap();
+        reject(&mut e, "Send A: Bus ID 9999");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

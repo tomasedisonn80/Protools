@@ -95,10 +95,11 @@ fn session_with_dc(level: f32, frames: usize) -> (Session, TrackId) {
 fn add_dc_track(s: &mut Session, level: f32, frames: usize) -> TrackId {
     let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
     let buf = AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; frames]] };
-    s.pool.insert(SourceId(900), Arc::new(SourceAudio::new(buf)));
+    let source = (900..).map(SourceId).find(|id| s.pool.get(*id).is_none()).unwrap();
+    s.pool.insert(source, Arc::new(SourceAudio::new(buf)));
     let id = s.new_clip_id();
     if let Some(pl) = s.track_mut(t).and_then(|t| t.playlist_mut()) {
-        pl.clips.push(Clip::audio(id, "dc", SourceId(900), 0, 0, frames as i64));
+        pl.clips.push(Clip::audio(id, "dc", source, 0, 0, frames as i64));
     }
     t
 }
@@ -1048,6 +1049,277 @@ fn clip_effects_gain_and_trim_automation_apply() {
     s.track_mut(t).unwrap().lane_mut(&AutoParam::Plugin { slot: u8::MAX, param: "trim".into() }).set_point(0, -12.0);
     let out = render_range(&s, Range::new(0, 4800), 512);
     assert!(out[0][2000] < 0.2, "{}", out[0][2000]);
+}
+
+fn console_tone_amplitude(samples: &[f32], bin: usize) -> f64 {
+    let (sin, cos) = samples.iter().enumerate().fold((0.0, 0.0), |(sin, cos), (n, &value)| {
+        let (y, x) = (std::f64::consts::TAU * bin as f64 * n as f64 / samples.len() as f64).sin_cos();
+        (sin + f64::from(value) * y, cos + f64::from(value) * x)
+    });
+    sin.hypot(cos)
+}
+
+#[test]
+fn console_drive_is_neutral_at_zero_and_gives_two_audio_tracks_distinct_harmonics() {
+    use soundcraft_model::console::{ConsoleCharacter, ConsoleColoration};
+    use std::f64::consts::TAU;
+
+    let mut s = Session::default();
+    s.edit.click = false;
+    let frames = 4096;
+    let bins = [31, 47];
+    let tones = [0.8, 0.76];
+    for (i, (&bin, peak)) in bins.iter().zip(tones).enumerate() {
+        let source = SourceId(900 + i as u64);
+        let tone = (0..frames).map(|n| (TAU * bin as f64 * n as f64 / frames as f64).sin() as f32 * peak).collect();
+        s.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![tone] })));
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let clip = Clip::audio(s.new_clip_id(), "Generated test tone", source, 0, 0, frames as i64);
+        let track = s.track_mut(track).unwrap();
+        track.playlist_mut().unwrap().clips.push(clip);
+        track.mixer.pan = vec![if i == 0 { -1.0 } else { 1.0 }];
+    }
+
+    let render = |s: &Session| render_range(s, Range::new(0, frames as i64), 256);
+    let dry = render(&s);
+    ConsoleColoration { enabled: true, bypass: false, drive: 0.0, tone: 0.0, character: ConsoleCharacter::Firm }.store(&mut s.edit);
+    assert_eq!(render(&s), dry, "neutral drive preserves the complete mix on both channels");
+
+    ConsoleColoration { enabled: true, bypass: false, drive: 100.0, tone: 0.0, character: ConsoleCharacter::Soft }.store(&mut s.edit);
+    let soft = render(&s);
+    ConsoleColoration { enabled: true, bypass: false, drive: 100.0, tone: 0.0, character: ConsoleCharacter::Firm }.store(&mut s.edit);
+    let firm = render(&s);
+    for (i, bin) in bins.into_iter().enumerate() {
+        let third_to_fundamental = |samples: &[f32]| console_tone_amplitude(samples, 3 * bin) / console_tone_amplitude(samples, bin);
+        assert!(third_to_fundamental(&dry[i]) < 1e-6);
+        let soft_ratio = third_to_fundamental(&soft[i]);
+        let firm_ratio = third_to_fundamental(&firm[i]);
+        assert!(soft_ratio > 0.05 && firm_ratio - soft_ratio > 0.02, "track {i}: soft {soft_ratio}, firm {firm_ratio}");
+    }
+
+    for character in [ConsoleCharacter::Soft, ConsoleCharacter::Firm] {
+        let mut reference = [vec![1.0, -1.0, 0.00001]];
+        let _ = super::console::apply(ConsoleColoration { enabled: true, bypass: false, drive: 100.0, tone: 0.0, character }, &mut reference, 3);
+        assert_eq!(&reference[0][..2], [0.5, -0.5], "{character:?}");
+        assert!((reference[0][2] - 0.00001).abs() < 2e-10, "small-signal unity for {character:?}");
+    }
+
+    // The audio callback's regular mix path and the offline bounce use the same processor.
+    std::thread::spawn(move || {
+        mark_audio_thread();
+        let mut realtime = MixEngine::new(48_000.0, 256);
+        let mut block = [vec![0.0; 256], vec![0.0; 256]];
+        for offset in (0..frames).step_by(256) {
+            realtime.render(&s, offset as i64, 256, &mut block);
+            for channel in 0..2 {
+                assert_eq!(block[channel], firm[channel][offset..offset + 256]);
+            }
+        }
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn console_tone_changes_the_upper_spectrum_without_changing_drive_or_inserts() {
+    use soundcraft_model::console::{ConsoleCharacter, ConsoleColoration};
+    use std::f64::consts::TAU;
+
+    let mut s = Session::default();
+    s.edit.click = false;
+    let frames = 4096;
+    let analysis_frames = frames / 2;
+    let low_bin = 16;
+    let high_bin = 400;
+    for (i, pan) in [-1.0, 1.0].into_iter().enumerate() {
+        let source = SourceId(900 + i as u64);
+        let tone = (0..frames)
+            .map(|n| {
+                let phase = TAU * n as f64 / analysis_frames as f64;
+                let low = (low_bin as f64 * phase).sin();
+                let high = (high_bin as f64 * phase + i as f64).sin();
+                (0.18 * low + 0.12 * high) as f32
+            })
+            .collect();
+        s.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![tone] })));
+        let id = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let clip = Clip::audio(s.new_clip_id(), "Generated low and high bands", source, 0, 0, frames as i64);
+        let track = s.track_mut(id).unwrap();
+        track.playlist_mut().unwrap().clips.push(clip);
+        track.mixer.pan = vec![pan];
+        let mut gain = Insert::new("gain");
+        gain.params.insert("gain".into(), if i == 0 { -3.0 } else { 2.0 });
+        track.mixer.inserts[0] = Some(gain);
+    }
+
+    let inserts: Vec<_> = s.tracks.iter().map(|track| track.mixer.inserts.clone()).collect();
+    let render = |s: &Session| render_range(s, Range::new(0, frames as i64), 256);
+    let dry = render(&s);
+    let mut settings = ConsoleColoration { enabled: true, bypass: false, drive: 60.0, tone: -100.0, character: ConsoleCharacter::Soft };
+    settings.store(&mut s.edit);
+    let dark = render(&s);
+    settings.tone = 100.0;
+    settings.store(&mut s.edit);
+    let bright = render(&s);
+    for channel in 0..2 {
+        let bands = |audio: &[f32]| {
+            let settled = &audio[analysis_frames..];
+            (console_tone_amplitude(settled, low_bin), console_tone_amplitude(settled, high_bin))
+        };
+        let (dark_low, dark_high) = bands(&dark[channel]);
+        let (bright_low, bright_high) = bands(&bright[channel]);
+        assert!(dark_low > 0.0 && dark_high > 0.0);
+        assert!((bright_low / dark_low - 1.0).abs() < 0.06, "the low band stays near unity");
+        assert!((bright_high / bright_low) > 2.0 * (dark_high / dark_low), "channel {channel} upper band changes at fixed drive");
+    }
+    assert_eq!(s.tracks.iter().map(|track| &track.mixer.inserts).collect::<Vec<_>>(), inserts.iter().collect::<Vec<_>>());
+    assert_eq!(ConsoleColoration::of(&s.edit), settings);
+    let saved = Session::from_json(&s.to_json().unwrap()).unwrap();
+    assert_eq!(ConsoleColoration::of(&saved.edit), settings);
+
+    let mut realtime = MixEngine::new(48_000.0, 256);
+    let mut out = [vec![0.0; 256], vec![0.0; 256]];
+    realtime.render(&s, 0, 256, &mut out);
+    realtime.render(&s, frames as i64 * 2, 256, &mut out);
+    assert!(out.iter().flatten().all(|&sample| sample == 0.0), "seeking clears the filter history");
+
+    settings.drive = 0.0;
+    settings.store(&mut s.edit);
+    assert_eq!(render(&s), dry, "zero drive remains neutral even with tone configured");
+}
+
+#[test]
+fn moving_console_around_a_gain_insert_changes_only_the_selected_track() {
+    use soundcraft_model::console::{ConsoleCharacter, ConsoleColoration, ConsolePlacement};
+
+    // Measure after the gain insert's 20 ms parameter smoothing has settled.
+    let frames = 16_384;
+    let dry = 0.35;
+    let (mut s, left) = session_with_dc(dry, frames);
+    let right = add_dc_track(&mut s, dry, frames);
+    s.edit.click = false;
+    let color = ConsoleColoration { enabled: true, bypass: false, drive: 100.0, tone: 0.0, character: ConsoleCharacter::Soft };
+    color.store(&mut s.edit);
+    for (id, pan) in [(left, -1.0), (right, 1.0)] {
+        let track = s.track_mut(id).unwrap();
+        track.mixer.pan = vec![pan];
+        let mut gain = Insert::new("gain");
+        gain.params.insert("gain".into(), 6.0);
+        track.mixer.inserts[0] = Some(gain);
+    }
+
+    let gain = db_to_gain(6.0);
+    let soft = |sample: f32| sample / (1.0 + sample.abs());
+    let pre_level = soft(dry) * gain;
+    let post_level = soft(dry * gain);
+    let mut mixer = MixEngine::new(48_000.0, 512);
+    let mut block = [vec![0.0; 512], vec![0.0; 512]];
+    for offset in (0..frames).step_by(512) {
+        mixer.render(&s, offset as i64, 512, &mut block);
+    }
+    assert!((block[0][511] - pre_level).abs() < 1e-4, "{} vs {pre_level}", block[0][511]);
+    assert!((block[1][511] - pre_level).abs() < 1e-4, "{} vs {pre_level}", block[1][511]);
+
+    ConsolePlacement::Post.store(&mut s.edit, left);
+    for offset in (0..frames).step_by(512) {
+        mixer.render(&s, offset as i64, 512, &mut block);
+    }
+    assert!((block[0][511] - post_level).abs() < 1e-4, "post-insert coloration receives the hotter input");
+    assert!((block[1][511] - pre_level).abs() < 1e-4, "the neighboring insert order is unchanged");
+    assert!((pre_level - post_level).abs() > 0.05);
+    assert_eq!(ConsoleColoration::of(&s.edit), color);
+    assert_eq!(s.track(left).unwrap().mixer.inserts[0].as_ref().unwrap().params["gain"], 6.0);
+
+    let mut reopened = Session::from_json(&s.to_json().unwrap()).unwrap();
+    // The generated PCM is kept in memory by the fixture, independently of document serialization.
+    reopened.pool = s.pool.clone();
+    assert_eq!(ConsolePlacement::of(&reopened.edit, left), ConsolePlacement::Post);
+    assert_eq!(ConsolePlacement::of(&reopened.edit, right), ConsolePlacement::Pre);
+    let bounced = render_range(&reopened, Range::new(0, frames as i64), 512);
+    assert!((bounced[0][frames - 1] - post_level).abs() < 1e-4);
+    assert!((bounced[1][frames - 1] - pre_level).abs() < 1e-4);
+}
+
+#[test]
+fn console_global_bypass_restores_only_tracks_without_local_bypass() {
+    use soundcraft_model::console::{ConsoleCharacter, ConsoleColoration, ConsolePlacement, set_track_bypass, track_bypassed};
+
+    let (mut s, left) = session_with_dc(0.6, 8 * 512);
+    let right = add_dc_track(&mut s, 0.6, 8 * 512);
+    s.edit.click = false;
+    s.track_mut(left).unwrap().mixer.pan = vec![-1.0];
+    s.track_mut(right).unwrap().mixer.pan = vec![1.0];
+    ConsolePlacement::Post.store(&mut s.edit, left);
+    let mut mixer = MixEngine::new(48_000.0, 512);
+    let mut pos = 0;
+    let mut output = [vec![0.0; 512], vec![0.0; 512]];
+    let mut next_levels = |session: &Session| {
+        mixer.render(session, pos, 512, &mut output);
+        pos += 512;
+        [output[0][511], output[1][511]]
+    };
+    let dry = next_levels(&s);
+    let configured = ConsoleColoration { enabled: true, bypass: false, drive: 82.0, tone: 37.0, character: ConsoleCharacter::Firm };
+    configured.store(&mut s.edit);
+    let processed = next_levels(&s);
+    assert!((dry[0] - processed[0]).abs() > 0.05 && (dry[1] - processed[1]).abs() > 0.05);
+
+    set_track_bypass(&mut s.edit, left, true);
+    let live = next_levels(&s);
+    assert_eq!(live[0], dry[0]);
+    assert_eq!(live[1], processed[1]);
+
+    for _ in 0..2 {
+        let bypassed = ConsoleColoration { bypass: true, ..configured };
+        bypassed.store(&mut s.edit);
+        assert_eq!(next_levels(&s), dry);
+        let saved = Session::from_json(&s.to_json().unwrap()).unwrap();
+        assert_eq!(ConsoleColoration::of(&saved.edit), bypassed);
+        assert!(track_bypassed(&saved.edit, left));
+        assert!(!track_bypassed(&saved.edit, right));
+        assert_eq!(ConsolePlacement::of(&saved.edit, left), ConsolePlacement::Post);
+
+        configured.store(&mut s.edit);
+        assert_eq!(next_levels(&s), live);
+        assert!(track_bypassed(&s.edit, left));
+        assert!(!track_bypassed(&s.edit, right));
+        assert_eq!(ConsoleColoration::of(&s.edit), configured);
+    }
+}
+
+#[test]
+fn saturation_activity_reflects_signal_strength_and_excludes_bypassed_tracks() {
+    use soundcraft_model::console::{ConsoleCharacter, ConsoleColoration, set_track_bypass};
+
+    let (mut session, quiet) = session_with_dc(0.05, 5 * 512);
+    let loud = add_dc_track(&mut session, 0.75, 5 * 512);
+    session.edit.click = false;
+    let mut settings = ConsoleColoration { enabled: true, bypass: false, drive: 80.0, tone: 0.0, character: ConsoleCharacter::Soft };
+    settings.store(&mut session.edit);
+    let mut mixer = MixEngine::new(48_000.0, 512);
+    let mut pos = 0;
+    let mut output = [vec![0.0; 512], vec![0.0; 512]];
+    let mut activity = |session: &Session| {
+        mixer.render(session, pos, 512, &mut output);
+        pos += 512;
+        [mixer.meters[&quiet].console_activity, mixer.meters[&loud].console_activity, mixer.main_meter.console_activity]
+    };
+    let [quiet_activity, loud_activity, aggregate] = activity(&session);
+    let dry_wet_change = |dry| dry - dry / (1.0 + dry * 0.8);
+    assert!((quiet_activity.unwrap() - dry_wet_change(0.05f32)).abs() < 1e-6);
+    assert!((loud_activity.unwrap() - dry_wet_change(0.75f32)).abs() < 1e-6);
+    assert!(loud_activity > quiet_activity && quiet_activity > Some(0.0));
+    assert_eq!(aggregate, loud_activity);
+    set_track_bypass(&mut session.edit, loud, true);
+    assert_eq!(activity(&session), [quiet_activity, None, quiet_activity]);
+    settings.bypass = true;
+    settings.store(&mut session.edit);
+    assert_eq!(activity(&session), [None; 3]);
+    settings.bypass = false;
+    settings.store(&mut session.edit);
+    assert_eq!(activity(&session), [quiet_activity, None, quiet_activity]);
+    session.track_mut(quiet).unwrap().inactive = true;
+    assert_eq!(activity(&session), [None; 3]);
 }
 
 #[test]

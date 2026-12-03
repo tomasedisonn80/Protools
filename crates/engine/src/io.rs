@@ -28,6 +28,7 @@ mod session;
 mod source_folders;
 pub(crate) mod split_source;
 mod strip;
+mod workspace;
 
 pub use audio_relink::{can_substitute_audio, has_audio_identity};
 pub(crate) use audio_relink::{relink_audio_identity, substitute_missing_audio};
@@ -48,6 +49,7 @@ pub use render::{commit_track, consolidate, refuse_longer, render_clip_gain, ren
 pub(crate) use session::{DecodedFiles, create_saved_session, decode_file, load_session_template, open_session_linked, save_portable_session};
 pub use session::{open_session, save_copy, save_session, save_session_copy};
 pub use strip::{StripMode, StripNames, StripScan, bounded_to_track, name_stripped_clips, strip_silence, strip_silence_ranges, transients_in};
+pub use workspace::{WorkspaceMatches, decode_workspace_preview, search_workspace};
 
 // ─── Checked file access ──────────────────────────────────────────────────────────────────────
 //
@@ -63,6 +65,36 @@ pub use strip::{StripMode, StripNames, StripScan, bounded_to_track, name_strippe
 /// never end or never answer. Errors name the file.
 pub fn read_file(path: impl AsRef<Path>) -> Result<Vec<u8>> {
     read_file_within(path.as_ref(), false)
+}
+
+struct WorkspaceEntry {
+    path: PathBuf,
+    directory: bool,
+    file: bool,
+}
+
+/// Enumerate only an authorized directory. Entry kinds come from the directory entry itself,
+/// so recursive workspace scans never follow symbolic links below the chosen root.
+fn workspace_children(path: &Path) -> Result<impl Iterator<Item = std::io::Result<WorkspaceEntry>> + use<>> {
+    crate::file_access::check_read(path).map_err(EngineError::Io)?;
+    let children = std::fs::read_dir(path).map_err(|error| EngineError::Io(format!("{}: {error}", path.display())))?;
+    Ok(children.map(|entry| {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        Ok(WorkspaceEntry { path: entry.path(), directory: kind.is_dir(), file: kind.is_file() })
+    }))
+}
+
+/// Some codecs need the entire compressed stream even when the preview only decodes a prefix.
+fn open_workspace_preview(path: &Path) -> Result<craft_audio::ReadSeekSource<std::fs::File>> {
+    const MAX_PREVIEW_FILE_BYTES: u64 = 256 * 1024 * 1024;
+    let (file, _) = open_checked_file(path)?;
+    // Keep the observed length fixed even if another process appends to the file.
+    let source = craft_audio::ReadSeekSource::new(file).map_err(|error| EngineError::Io(format!("{}: {error}", path.display())))?;
+    if craft_audio::ByteSource::len(&source) > MAX_PREVIEW_FILE_BYTES {
+        return Err(EngineError::Io(format!("{}: file exceeds the 256 MiB Workspace preview limit", path.display())));
+    }
+    Ok(source)
 }
 
 /// [`read_file`]; a `session` file is refused ([`session_size`]) past [`session_limit`].
@@ -972,6 +1004,36 @@ impl Drop for MediaWrites {
             }
         }
     }
+}
+
+/// Publish the interchange file last. Failure removes newly created companions and leaves prior files intact.
+pub(crate) fn write_linked_audio_export(
+    path: &Path,
+    data: &[u8],
+    sources: Vec<crate::aaf::LinkedAudio>,
+    manifest: Option<(PathBuf, Vec<u8>)>,
+) -> Result<Vec<PathBuf>> {
+    crate::file_access::check_write(path).map_err(EngineError::Io)?;
+    if std::fs::symlink_metadata(path).is_ok() {
+        return Err(EngineError::Io(format!("{} already exists; choose a new export file", path.display())));
+    }
+    let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let opts = EncodeOptions::new(craft_audio::EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Int24);
+    let mut created = MediaWrites::default();
+    for (name, audio) in sources {
+        let target = parent.join(&name);
+        let bytes = craft_audio::encode(&audio.buffer, &opts).map_err(|error| EngineError::Io(format!("{name}: {error}")))?;
+        write_new_session_file(&target, &bytes)?;
+        created.files.push(target);
+    }
+    let published = created.files.clone();
+    if let Some((path, bytes)) = manifest {
+        write_new_session_file(&path, &bytes)?;
+        created.files.push(path);
+    }
+    write_new_session_file(path, data)?;
+    created.commit();
+    Ok(published)
 }
 
 /// A file can stay put for all the sources that name it, unless their audio differs.

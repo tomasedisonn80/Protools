@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 mod audiosuite;
 mod batch_rename;
+mod batch_track_rename;
 mod disk_allocation;
 mod duplicate_tracks;
 mod fades;
@@ -25,6 +26,7 @@ pub use fades::FadePreset;
 mod files;
 mod group_link_presets;
 mod import_presets;
+mod marker_numbering;
 mod recording_recovery;
 mod session_credits;
 mod session_import_matches;
@@ -95,6 +97,8 @@ pub enum Dialog {
     DuplicateTracks(duplicate_tracks::DuplicateTracks),
     DeleteFolderTracks(Vec<TrackId>),
     BatchRename(batch_rename::BatchRename),
+    NumberMarkers(marker_numbering::NumberMarkers),
+    BatchTrackRename(batch_track_rename::BatchTrackRename),
     NewSession {
         name: String,
         sample_rate: u32,
@@ -238,6 +242,11 @@ pub enum Dialog {
         source: TrackId,
         path: String,
     },
+    RecallPresetComponent {
+        track: TrackId,
+        path: String,
+        component: PresetComponent,
+    },
     InputQuantize {
         enabled: bool,
         grid: i64,
@@ -305,6 +314,7 @@ pub enum Dialog {
         format: soundcraft_time::TimeFormat,
         start: Samples,
         filled: (String, Samples),
+        crossfade: Option<LoopFadeDialog>,
     },
     ScoreSetup {
         title: String,
@@ -428,6 +438,13 @@ impl SessionImportPlacement {
     }
 }
 
+/// Which part of an existing track to replace from a preset.
+#[derive(Debug, Clone, Copy)]
+pub enum PresetComponent {
+    Inserts,
+    Sends,
+}
+
 #[derive(Default)]
 pub struct Dialogs {
     pub open: Option<Dialog>,
@@ -493,6 +510,8 @@ impl Dialogs {
             Dialog::RenameTrack { .. } => "rename_track",
             Dialog::RenameClip { .. } => "rename_clip",
             Dialog::BatchRename(_) => "batch_rename_clips",
+            Dialog::NumberMarkers(_) => "number_markers",
+            Dialog::BatchTrackRename(_) => "batch_rename_tracks",
             Dialog::RenameMarker { .. } => "rename_marker",
             Dialog::ClearClips { .. } => "clear_clips",
             Dialog::SourceProperties(_) => "source_properties",
@@ -501,6 +520,8 @@ impl Dialogs {
             Dialog::TrackPreset { .. } => "track_preset",
             Dialog::ImportPresets(_) => "import_presets",
             Dialog::PresetReceiver { .. } => "preset_receiver",
+            Dialog::RecallPresetComponent { component: PresetComponent::Inserts, .. } => "recall_preset_inserts",
+            Dialog::RecallPresetComponent { component: PresetComponent::Sends, .. } => "recall_preset_sends",
             Dialog::Number { .. } | Dialog::Quantize { .. } => "number",
             Dialog::InputQuantize { .. } => "input_quantize",
             Dialog::TempoChange { .. } => "tempo_change",
@@ -564,6 +585,14 @@ impl Dialogs {
         self.set(Dialog::PresetReceiver { source, path: format!("{}/", default_dir()) });
     }
 
+    pub(crate) fn open_recall_preset_inserts(&mut self, track: TrackId) {
+        self.set(Dialog::RecallPresetComponent { track, path: format!("{}/", default_dir()), component: PresetComponent::Inserts });
+    }
+
+    pub(crate) fn open_recall_preset_sends(&mut self, track: TrackId) {
+        self.set(Dialog::RecallPresetComponent { track, path: format!("{}/", default_dir()), component: PresetComponent::Sends });
+    }
+
     pub fn open_rename_clip(&mut self, id: ClipId, name: &str) {
         self.set(Dialog::RenameClip { id, name: name.to_string() });
     }
@@ -575,6 +604,10 @@ impl Dialogs {
         }
         self.set(Dialog::BatchRename(batch_rename::BatchRename::new(clips)));
         true
+    }
+
+    pub(crate) fn open_marker_numbering(&mut self, ids: Vec<soundcraft_model::MarkerId>) {
+        self.set(Dialog::NumberMarkers(marker_numbering::NumberMarkers::new(ids)));
     }
 
     pub fn open_rename_marker(&mut self, id: soundcraft_model::MarkerId, name: &str) {
@@ -690,6 +723,13 @@ impl Dialogs {
             }
             "setup.disk_allocation" => Dialog::DiskAllocation(disk_allocation::DiskAllocation::new(e.session())),
             "track.new" => Dialog::NewTracks(new_tracks::NewTracks::default()),
+            "track.rename_batch" => {
+                let tracks = e.target_tracks();
+                if tracks.is_empty() {
+                    return false;
+                }
+                Dialog::BatchTrackRename(batch_track_rename::BatchTrackRename::new(tracks))
+            }
             "track.duplicate" => {
                 self.open_duplicate_tracks(e.target_tracks());
                 return true;
@@ -705,6 +745,15 @@ impl Dialogs {
                     include_members: folder.then_some(true),
                     recall,
                 }
+            }
+            "track.recall_preset_inserts" | "track.recall_preset_sends" => {
+                let Some(track) = e.target_tracks().first().copied() else { return false };
+                if id == "track.recall_preset_inserts" {
+                    self.open_recall_preset_inserts(track);
+                } else {
+                    self.open_recall_preset_sends(track);
+                }
+                return true;
             }
             "track.import_presets" => Dialog::ImportPresets(import_presets::ImportPresets::default()),
             "session.new" => Dialog::NewSession {
@@ -791,6 +840,10 @@ impl Dialogs {
                 let at = s.edit.selection.start.max(0);
                 let bar = s.tempo.bar_beat_at(at, s.sample_rate).bar.saturating_add(s.bar_number_offset());
                 Dialog::RenumberBars { at, bar }
+            }
+            "clip.pitch_shift" => {
+                let Some(value) = soundcraft_engine::cmd::selected_pitch_shift(e) else { return false };
+                Dialog::Number { cmd: id.into(), title: "Pitch Shift".into(), key: "semitones".into(), value, suffix: "semitones".into() }
             }
             "event.transpose" => {
                 Dialog::Number { cmd: id.into(), title: "Transpose".into(), key: "semitones".into(), value: 12.0, suffix: "semitones".into() }
@@ -887,13 +940,15 @@ impl Dialogs {
                 Dialog::RenameClip { id: clip.id, name: clip.name.clone() }
             }
             "clip.loop" => {
-                let target = soundcraft_engine::cmd::clip_ids_param(e, &json!({})).first().and_then(|id| e.session().find_clip(*id));
-                let Some((_, clip)) = target else { return false };
+                let clips = soundcraft_engine::cmd::clip_ids_param(e, &json!({}));
                 let s = e.session();
+                let mut clips = clips.iter().filter_map(|id| s.find_clip(*id).map(|(_, clip)| clip));
+                let Some(clip) = clips.next() else { return false };
+                let crossfade = (clip.is_audio() || clips.any(|clip| clip.is_audio())).then(LoopFadeDialog::default);
                 let format = s.edit.main_counter;
                 let exact = clip.length.saturating_mul(4);
                 let length = soundcraft_time::format_length(clip.start, exact, format, s.sample_rate, &s.tempo, s.frame_rate);
-                Dialog::Loop { by: LoopBy::Count, count: 4, length: length.clone(), format, start: clip.start, filled: (length, exact) }
+                Dialog::Loop { by: LoopBy::Count, count: 4, length: length.clone(), format, start: clip.start, filled: (length, exact), crossfade }
             }
             _ => match path_dialog(id, &home, &name) {
                 Some(d) => d,
@@ -993,8 +1048,11 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
             | "session.save_template"
             | "track.save_preset"
             | "session.export_missing_plugins"
+            | "file.export_aaf"
+            | "file.export_omf"
             | "file.export_session_text"
     );
+    let extensions: &[&str] = if cmd == "file.import_omf" { &["omf"] } else { &[] };
     // Import Audio picks several files at once; every other open dialog takes one.
     let multi = cmd == "file.import_audio" && app.services.pick_open_many.is_some();
     if multi
@@ -1017,7 +1075,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         && !saving
         && key != "dir"
         && ui.button(crate::localization::text("Browse…")).clicked()
-        && let Some(p) = pick(cmd, &[])
+        && let Some(p) = pick(cmd, extensions)
     {
         picked = Some(p);
     }
@@ -1430,6 +1488,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::RenameTrack { .. } => "Rename Track",
         Dialog::RenameClip { .. } => "Rename Clip",
         Dialog::BatchRename(_) => "Batch Rename Clips",
+        Dialog::NumberMarkers(_) => "Number Marker Names",
+        Dialog::BatchTrackRename(_) => "Batch Rename Tracks",
         Dialog::RenameMarker { .. } => "Rename Marker",
         Dialog::ClearClips { .. } => "Clear",
         Dialog::SourceProperties(_) => "Audio Source Properties",
@@ -1438,6 +1498,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::TrackPreset { .. } => "Save Track Preset",
         Dialog::ImportPresets(_) => "Import Track Presets",
         Dialog::PresetReceiver { .. } => "Create Aux from Preset",
+        Dialog::RecallPresetComponent { component: PresetComponent::Inserts, .. } => "Recall Inserts from Track Preset",
+        Dialog::RecallPresetComponent { component: PresetComponent::Sends, .. } => "Recall Sends from Track Preset",
         Dialog::Quantize { .. } => "Quantize strength",
         Dialog::InputQuantize { .. } => "Input Quantize",
         Dialog::TempoChange { .. } => "Tempo Change (BPM)",
@@ -1481,10 +1543,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             match &mut d {
                 Dialog::NewTracks(tracks) => {
-                    let language = if app.ui.english_automatic_names { crate::localization::Language::English } else { app.ui.language };
-                    tracks.set_naming_language(language);
-                    tracks.set_default_timebase(app.ui.new_tracks_tick_timebase);
-                    action = tracks.show(ui, enter).map(|params| ("track.new".into(), params));
+                    action = new_tracks_form(app, ui, tracks, enter);
                 }
                 Dialog::DuplicateTracks(tracks) => {
                     action = tracks.show(ui, enter).map(|params| ("track.duplicate".into(), params));
@@ -1512,19 +1571,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     action = relink_audio_form(app, ui, *source, location, *substitute, enter);
                 }
                 Dialog::SaveSessionTemplate { path, category, include_media } => {
-                    if !cfg!(target_arch = "wasm32") {
-                        session_templates::category_control(app, ui, category);
-                        crate::widgets::checkbox(ui, include_media, crate::localization::text("Include audio, MIDI and picture"));
-                    }
-                    action = path_prompt_form(app, ui, "session.save_template", path, "path", enter).map(|(cmd, mut params)| {
-                        params["include_media"] = json!(include_media);
-                        if category.trim().is_empty() {
-                            (cmd, params)
-                        } else {
-                            params["category"] = json!(category.trim());
-                            ("ui.save_session_template".into(), params)
-                        }
-                    });
+                    action = save_template_form(app, ui, path, category, include_media, enter);
                 }
                 dialog @ Dialog::ImportSessionData { .. } => {
                     action = import_session_data_form(app, ui, dialog, enter);
@@ -1550,8 +1597,14 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some(("clip.rename".into(), json!({"clip": id.0, "name": name})));
                     }
                 }
+                Dialog::BatchTrackRename(rename) => {
+                    action = rename.show(app.engine.session(), ui, enter).map(|params| ("track.rename_batch".into(), params));
+                }
                 Dialog::BatchRename(rename) => {
                     action = rename.show(ui, enter).map(|params| ("clip.rename_batch".into(), params));
+                }
+                Dialog::NumberMarkers(numbering) => {
+                    action = numbering.show(ui, app.engine.session(), enter).map(|params| ("markers.rename_batch".into(), params));
                 }
                 Dialog::RenameMarker { id, name } => {
                     name_field(ui, name);
@@ -1566,7 +1619,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some(("clip.clear".into(), json!({"clips": clips, "sources": sources, "with_clips": true})));
                     }
                 }
-                Dialog::SourceProperties(properties) => keep = !properties.show(ui, enter),
+                Dialog::SourceProperties(properties) => keep = !properties.show(app, ui, enter),
                 Dialog::PathPrompt { cmd, path, key, .. } => {
                     action = native_import_path_form(app, ui, cmd, path, key, enter);
                 }
@@ -1576,6 +1629,19 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::ImportPresets(presets) => {
                     action = presets.show(app, ui, enter).map(|params| ("track.import_presets".into(), params));
                 }
+                Dialog::RecallPresetComponent { track, path, component } => {
+                    if let Some(destination) = app.engine.session().track(*track) {
+                        ui.label(crate::localized_format!("Track: {}", destination.name));
+                    }
+                    let command = match component {
+                        PresetComponent::Inserts => "track.recall_preset_inserts",
+                        PresetComponent::Sends => "track.recall_preset_sends",
+                    };
+                    action = path_prompt_form(app, ui, command, path, "path", enter).map(|(cmd, mut params)| {
+                        params["track"] = json!(track);
+                        (cmd, params)
+                    });
+                }
                 Dialog::PresetReceiver { source, path } => {
                     action = path_prompt_form(app, ui, "track.preset_receiver", path, "path", enter).map(|(cmd, mut params)| {
                         params["track"] = json!(source);
@@ -1584,8 +1650,11 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::Number { cmd, key, value, suffix, .. } => {
                     ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(value).speed(0.1))
-                            .accessible_name(crate::localized_format!("Value in {suffix}", suffix = suffix));
+                        let mut field = egui::DragValue::new(value).speed(0.1);
+                        if cmd.as_str() == "clip.pitch_shift" {
+                            field = field.range(-24.0..=24.0);
+                        }
+                        ui.add(field).accessible_name(crate::localized_format!("Value in {suffix}", suffix = suffix));
                         ui.label(suffix.as_str());
                     });
                     if buttons(ui, "OK", enter) {
@@ -1741,7 +1810,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 dialog @ Dialog::Session { .. } => {
                     action = session_setup_form(app, ui, dialog, enter);
                 }
-                Dialog::Loop { by, count, length, format, start, filled } => {
+                Dialog::Loop { by, count, length, format, start, filled, crossfade } => {
                     let s = app.engine.session();
                     ui.horizontal(|ui| {
                         let count_label = ui.radio_value(by, LoopBy::Count, crate::localization::text("Number of Loops"));
@@ -1753,7 +1822,16 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         ui.label(crate::localization::text(format.label()));
                     });
                     ui.radio_value(by, LoopBy::Fill, crate::localization::text("Loop Until End of Session or Next Clip"));
-                    let params = loop_params(s, *by, *count, length, *format, *start, filled);
+                    if let Some(crossfade) = crossfade {
+                        crossfade.show(ui);
+                    }
+                    let params = loop_params(s, *by, *count, length, *format, *start, filled).map(|mut params| {
+                        if let Some(crossfade) = crossfade.as_ref().filter(|crossfade| crossfade.enabled) {
+                            params["crossfade_ms"] = json!(crossfade.ms);
+                            params["crossfade_shape"] = json!(crossfade.shape.label());
+                        }
+                        params
+                    });
                     if buttons_enabled(ui, "OK", enter, params.is_some()) {
                         action = params.map(|p| ("clip.loop".into(), p));
                     }
@@ -1792,6 +1870,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                                     "left": paper.margins_mm.left, "right": paper.margins_mm.right
                                 },
                                 "staff_height_mm": paper.staff_height_mm,
+                                "staff_gap_mm": paper.staff_gap_mm,
+                                "system_gap_mm": paper.system_gap_mm,
                                 "units": paper.display_unit.id()
                             }),
                         ));
@@ -1962,6 +2042,8 @@ fn score_staff_and_margin_controls(ui: &mut egui::Ui, paper: &mut ScorePaper) {
         let scale = paper.display_unit.millimeters_per_unit();
         for (label, mm) in [
             ("Staff height (0 fits page)", &mut paper.staff_height_mm),
+            ("Staff spacing (0 uses default)", &mut paper.staff_gap_mm),
+            ("System spacing (0 uses default)", &mut paper.system_gap_mm),
             ("Top print margin", &mut paper.margins_mm.top),
             ("Bottom print margin", &mut paper.margins_mm.bottom),
             ("Left print margin", &mut paper.margins_mm.left),
@@ -2292,6 +2374,13 @@ fn conductor_form(app: &SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter:
     action
 }
 
+fn new_tracks_form(app: &mut SoundApp, ui: &mut egui::Ui, tracks: &mut new_tracks::NewTracks, enter: bool) -> Option<DialogCommand> {
+    let language = if app.ui.english_automatic_names { crate::localization::Language::English } else { app.ui.language };
+    tracks.set_naming_language(language);
+    tracks.set_default_timebase(app.ui.new_tracks_tick_timebase);
+    tracks.show(app, ui, enter)
+}
+
 fn new_session_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<(String, Value)> {
     let Dialog::NewSession { name, sample_rate, bit_depth, recording_format, split_mono, demo, location, template_path, template_category } = dialog
     else {
@@ -2348,6 +2437,29 @@ fn new_session_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, 
         return Some(("session.new".into(), params));
     }
     None
+}
+
+fn save_template_form(
+    app: &mut SoundApp,
+    ui: &mut egui::Ui,
+    path: &mut String,
+    category: &mut String,
+    include_media: &mut bool,
+    enter: bool,
+) -> Option<(String, Value)> {
+    if !cfg!(target_arch = "wasm32") {
+        session_templates::category_control(app, ui, category);
+        crate::widgets::checkbox(ui, include_media, crate::localization::text("Include audio, MIDI and picture"));
+    }
+    path_prompt_form(app, ui, "session.save_template", path, "path", enter).map(|(cmd, mut params)| {
+        params["include_media"] = json!(include_media);
+        if category.trim().is_empty() {
+            (cmd, params)
+        } else {
+            params["category"] = json!(category.trim());
+            ("ui.save_session_template".into(), params)
+        }
+    })
 }
 
 fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<(String, Value)> {
@@ -2604,6 +2716,41 @@ pub(crate) fn beat_unit_label(unit: BeatUnit) -> String {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct LoopFadeDialog {
+    enabled: bool,
+    ms: f64,
+    shape: soundcraft_model::FadeShape,
+}
+
+impl Default for LoopFadeDialog {
+    fn default() -> Self {
+        Self { enabled: false, ms: 5.0, shape: soundcraft_model::FadeShape::EqualPower }
+    }
+}
+
+impl LoopFadeDialog {
+    fn show(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.enabled, crate::localization::text("Enable Crossfade"));
+        if self.enabled {
+            ui.horizontal(|ui| {
+                let duration = ui.label(crate::localization::text("Crossfade length (ms)"));
+                ui.add(egui::DragValue::new(&mut self.ms).range(0.1..=1000.0).speed(0.1)).labelled_by(duration.id);
+            });
+            let label = crate::localization::text("Crossfade shape");
+            egui::ComboBox::from_id_salt("loop_crossfade_shape")
+                .selected_text(crate::localization::text(self.shape.label()))
+                .show_ui(ui, |ui| {
+                    for shape in soundcraft_model::FadeShape::ALL {
+                        ui.selectable_value(&mut self.shape, shape, crate::localization::text(shape.label()));
+                    }
+                })
+                .response
+                .accessible_name(label);
+        }
+    }
+}
+
 /// The `clip.loop` params the Clip Looping dialog's OK sends; None while the typed length does not
 /// read as a duration longer than zero. An untouched length field sends the exact length it was
 /// filled with, which its text can round.
@@ -2641,6 +2788,8 @@ mod tests {
 
         let paper = ScorePaper {
             staff_height_mm: 6.35,
+            staff_gap_mm: 7.62,
+            system_gap_mm: 10.16,
             margins_mm: ScoreMargins { top: 12.7, bottom: 25.4, left: 19.05, right: 31.75 },
             ..Default::default()
         };
@@ -2654,6 +2803,8 @@ mod tests {
         h.run_steps(2);
         for (label, inches) in [
             ("Staff height (0 fits page)", 0.25),
+            ("Staff spacing (0 uses default)", 0.3),
+            ("System spacing (0 uses default)", 0.4),
             ("Top print margin", 0.5),
             ("Bottom print margin", 1.0),
             ("Left print margin", 0.75),
@@ -3165,8 +3316,9 @@ mod tests {
         e.execute("edit.select", &json!({"clips": [clip.id.0]})).unwrap();
         assert!(d.open_for_command(&e, "clip.loop"));
         assert_eq!(d.open_name(), Some("clip_looping"));
-        let Some(Dialog::Loop { by, count, length, format, start, filled }) = &d.open else { panic!("{:?}", d.open) };
+        let Some(Dialog::Loop { by, count, length, format, start, filled, crossfade }) = &d.open else { panic!("{:?}", d.open) };
         assert_eq!((*by, *count, *start), (LoopBy::Count, 4, clip.start));
+        assert!(crossfade.as_ref().is_some_and(|fade| !fade.enabled));
         assert_eq!(*format, e.session().edit.main_counter);
         // OK on the untouched field loops exactly four times, whatever its text rounds to.
         let sent = loop_params(e.session(), LoopBy::Length, *count, length, *format, *start, filled);

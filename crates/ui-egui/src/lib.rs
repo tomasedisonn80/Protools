@@ -177,6 +177,7 @@ pub struct UiState {
     pub tooltips: widgets::TooltipSettings,
     pub undo_levels: usize,
     pub auto_name_separated_clips: bool,
+    pub preserve_fades_when_editing: bool,
     /// Use the displayed position for unnamed Memory Locations created during playback.
     pub auto_name_memory_locations: bool,
     /// Choose a palette swatch for new timed markers that do not specify a color.
@@ -319,6 +320,7 @@ impl Default for UiState {
             tooltips: widgets::TooltipSettings::default(),
             undo_levels: 64,
             auto_name_separated_clips: false,
+            preserve_fades_when_editing: false,
             auto_name_memory_locations: false,
             auto_marker_color: false,
             clip_gain_nudge_db: 1.0,
@@ -507,6 +509,8 @@ pub struct SoundApp {
     /// Temporary Mix view filter for bus users, independent of saved visibility.
     bus_users_filter: Option<soundcraft_model::BusId>,
     pub audio_health_report: Option<Result<Value, String>>,
+    pub(crate) midi_event_filter: panels::windows::MidiEventFilter,
+    pub(crate) midi_event_note: Option<panels::windows::EventListNoteDraft>,
     pub services: Services,
     /// Set only by a desktop host after installing an OS menu bar.
     pub native_menu_bar: bool,
@@ -541,6 +545,8 @@ pub struct SoundApp {
     pub extra: extra_windows::ExtraState,
     pub palette: palette::PaletteState,
     pub(crate) color_palette: panels::windows::ColorPaletteState,
+    pub(crate) workspace_search: panels::windows::WorkspaceSearch,
+    pub(crate) workspace_preview: panels::windows::WorkspacePreview,
     pub preferences: preferences::PreferencesState,
     clip_list_selection: Option<panels::ClipListSelection>,
     playlist_visibility: edit_window::PlaylistVisibility,

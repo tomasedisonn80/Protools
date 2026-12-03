@@ -1087,3 +1087,283 @@ fn scale_degree_transpose_uses_the_key_at_each_selected_notes_attack() {
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(read(&mut h), original);
 }
+
+#[test]
+fn groove_quantize_reuses_the_selected_performances_timing_on_selected_notes() {
+    use soundcraft_model::ClipId;
+
+    let (mut h, source) = roll_harness(&[]);
+    let target;
+    {
+        let app = h.state_mut();
+        target = app.run("midi.new_clip", json!({"track": "Test MIDI", "start": 96_000, "end": 144_000})).unwrap()["clip"].clone();
+        for (clip, hits) in [(&source, [(60, 12), (64, 217), (67, 503)]), (&target, [(60, 5), (64, 238), (67, 455)])] {
+            for (pitch, start) in hits {
+                app.run("midi.note_add", json!({"clip": clip, "pitch": pitch, "start_ticks": start, "length_ticks": 90})).unwrap();
+            }
+        }
+        app.ui.show_midi_ops = true;
+    }
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::ComboBox, "Operation").click();
+    h.run_steps(3);
+    h.get_by_label("groove quantize").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "New groove name").click();
+    h.step();
+    h.event(Event::Text("Studio take".to_owned()));
+    h.run_steps(2);
+    h.get_by_label("Save Groove from Selected Clip").click();
+    h.run_steps(3);
+    assert_eq!(soundcraft_engine::cmd::groove_names(h.state().engine.session()), ["Studio take"]);
+
+    h.state_mut().run("edit.select", json!({"clips": [target]})).unwrap();
+    h.run_steps(4);
+    let id = ClipId(target.as_u64().unwrap());
+    h.state_mut().midi.selected = [0, 1].map(|index| midi_editor::NoteRef { clip: id, index }).to_vec();
+    let original = h.state_mut().run("midi.notes", json!({"clip": target})).unwrap();
+    h.run_steps(2);
+    h.get_by_label("Apply Groove").click();
+    h.run_steps(3);
+    let mut expected = original.clone();
+    expected["notes"][0]["start"] = json!(12);
+    expected["notes"][1]["start"] = json!(217);
+    assert_eq!(h.state_mut().run("midi.notes", json!({"clip": target})).unwrap(), expected);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state_mut().run("midi.notes", json!({"clip": target})).unwrap(), original);
+}
+
+#[test]
+fn groove_recall_reloads_two_sets_of_sliders_and_applies_their_edits() {
+    use egui_kittest::kittest::NodeT;
+    use soundcraft_model::{ClipId, Session};
+
+    let (mut h, source) = roll_harness(&[]);
+    let (target, doc) = {
+        let app = h.state_mut();
+        let target = app.run("midi.new_clip", json!({"track": "Test MIDI", "start": 96_000, "end": 144_000})).unwrap()["clip"].clone();
+        for (clip, tick, length, velocity) in [(&source, 24, 120, 100), (&target, 0, 60, 60), (&target, 240, 90, 81)] {
+            app.run("midi.note_add", json!({"clip": clip, "pitch": 60, "start_ticks": tick, "length_ticks": length, "velocity": velocity})).unwrap();
+        }
+        for (name, comment, strength, duration, velocity) in
+            [("Soft take", "Rounder accents", 25, 100, 50), ("Firm take", "Shorter notes", 75, 25, 100)]
+        {
+            app.run("event.groove_extract", json!({
+                "clip": source, "name": name, "comment": comment, "strength": strength, "duration_strength": duration, "velocity_strength": velocity,
+            })).unwrap();
+        }
+        (target, app.engine.session().to_json().unwrap())
+    };
+    let mut reopened = SoundApp::new(soundcraft_engine::Engine::new(Session::from_json(&doc).unwrap()), None, Services::default());
+    reopened.run("edit.select", json!({"clips": [target]})).unwrap();
+    reopened.ui.show_midi_editor = true;
+    reopened.ui.show_midi_ops = true;
+    reopened.ops.midi_op = "groove quantize".into();
+    *h.state_mut() = reopened;
+    h.run_steps(5);
+
+    let id = ClipId(target.as_u64().unwrap());
+    let labels = ["Strength %", "Groove duration %", "Groove velocity %"];
+    let sliders =
+        |h: &Harness<'_, SoundApp>| labels.map(|label| h.get_by_role_and_label(Role::Slider, label).accesskit_node().numeric_value().unwrap());
+    let select = |h: &mut Harness<'_, SoundApp>, name: &str| {
+        h.get_by_role_and_label(Role::ComboBox, "Saved groove").click();
+        h.run_steps(3);
+        h.get_by_label(name).click();
+        h.run_steps(3);
+    };
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": target})).unwrap();
+    let original = read(&mut h);
+    assert_eq!(sliders(&h), [100.0, 0.0, 0.0]);
+    h.get_by_role_and_label(Role::CheckBox, "Recall saved groove settings").click();
+    h.run_steps(3);
+
+    for (name, comment, strengths, (start, duration, velocity)) in
+        [("Soft take", "Rounder accents", [25.0, 100.0, 50.0], (6, 120, 80)), ("Firm take", "Shorter notes", [75.0, 25.0, 100.0], (18, 75, 100))]
+    {
+        select(&mut h, name);
+        h.get(by().role(Role::Label).value(comment));
+        assert_eq!(sliders(&h), strengths);
+        h.state_mut().midi.selected = vec![midi_editor::NoteRef { clip: id, index: 0 }];
+        h.run_steps(2);
+        h.get_by_label("Apply Groove").click();
+        h.run_steps(3);
+        let mut expected = original.clone();
+        expected["notes"][0]["start"] = json!(start);
+        expected["notes"][0]["length"] = json!(duration);
+        expected["notes"][0]["velocity"] = json!(velocity);
+        assert_eq!(read(&mut h), expected);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(read(&mut h), original);
+    }
+    h.get_by_role_and_label(Role::CheckBox, "Recall saved groove settings").click();
+    h.run_steps(3);
+    for (label, value) in labels.into_iter().zip([50.0, 0.0, 0.0]) {
+        h.get_by_role_and_label(Role::Slider, label).set_value_accesskit(value);
+        h.run_steps(2);
+    }
+    select(&mut h, "Soft take");
+    assert_eq!(sliders(&h), [50.0, 0.0, 0.0]);
+    h.state_mut().midi.selected = vec![midi_editor::NoteRef { clip: id, index: 0 }];
+    h.run_steps(2);
+    h.get_by_label("Apply Groove").click();
+    h.run_steps(3);
+    let mut expected = original.clone();
+    expected["notes"][0]["start"] = json!(12);
+    assert_eq!(read(&mut h), expected);
+}
+
+#[test]
+fn midi_event_list_shows_only_cc_then_restores_notes_without_changing_playback() {
+    use soundcraft_engine::Engine;
+    use soundcraft_midi::{CtrlEvent, CtrlKind, Note, Sequence, SysExEvent};
+    use soundcraft_model::{ChannelFormat, Clip, ClipContent, Insert, Session, TrackKind};
+    use soundcraft_time::Range;
+
+    // Original fixture: one sounding note, two control changes, a bend and a SysEx test packet.
+    let events = Sequence {
+        notes: vec![Note { pitch: 60, velocity: 83, release_velocity: 46, channel: 0, start: 0, length: 960 }],
+        ctrls: vec![
+            CtrlEvent { tick: 120, channel: 0, kind: CtrlKind::Cc(1), value: 54 },
+            CtrlEvent { tick: 240, channel: 0, kind: CtrlKind::PitchBend, value: 1024 },
+            CtrlEvent { tick: 360, channel: 0, kind: CtrlKind::Cc(64), value: 110 },
+        ],
+        sysex: vec![SysExEvent { tick: 480, status: 0xf0, data: vec![0x7d, 0xf7] }],
+    };
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Event filter fixture"));
+    let id = session.new_clip_id();
+    let track = session.track_mut(track).unwrap();
+    track.instrument = Some(Insert::new("subtractive_synth"));
+    track.playlist_mut().unwrap().clips.push(Clip::midi(id, "Authored MIDI", 0, 48_000, events.clone()));
+    session.edit.selected_clips.push(id);
+    let range = Range::new(0, 32_000);
+    let baseline = soundcraft_mix::render_range(&session, range, 512);
+    assert!(baseline.iter().flatten().any(|sample| sample.abs() > 0.001));
+
+    let mut app = SoundApp::new(Engine::new(session), None, Services::default());
+    let persisted = app.engine.session().to_json().unwrap();
+    app.run("window.event_list", json!({})).unwrap();
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+    let visible = |h: &Harness<'_, SoundApp>, value: &str| h.query(by().role(Role::Label).value(value)).is_some();
+    for value in ["C3", "CC 1", "Pitch Bend", "CC 64", "System Exclusive"] {
+        assert!(visible(&h, value), "expected {value} before filtering");
+    }
+    let assert_unchanged = |h: &Harness<'_, SoundApp>| {
+        let session = h.state().engine.session();
+        let ClipContent::Midi { sequence } = &session.find_clip(id).unwrap().1.content else { panic!("MIDI clip required") };
+        assert_eq!(sequence, &events);
+        assert_eq!(session.to_json().unwrap(), persisted);
+        assert!(!h.state().engine.is_dirty());
+        assert_eq!(soundcraft_mix::render_range(session, range, 512), baseline);
+    };
+
+    h.get_by_role_and_label(Role::ComboBox, "Event type").click();
+    h.run_steps(3);
+    h.get_by_label("Control Changes (CC)").click();
+    h.run_steps(3);
+    for value in ["CC 1", "CC 64"] {
+        assert!(visible(&h, value), "expected {value} in the CC filter");
+    }
+    for value in ["C3", "Pitch Bend", "System Exclusive"] {
+        assert!(!visible(&h, value), "unexpected {value} in the CC filter");
+    }
+    assert_unchanged(&h);
+
+    h.get_by_label("Clear Filter").click();
+    h.run_steps(3);
+    for value in ["C3", "CC 1", "Pitch Bend", "CC 64", "System Exclusive"] {
+        assert!(visible(&h, value), "expected {value} after clearing the filter");
+    }
+    assert_unchanged(&h);
+}
+
+#[test]
+fn event_list_types_three_note_values_in_one_edit_and_keeps_row_identity_when_sorted() {
+    use soundcraft_engine::Engine;
+    use soundcraft_midi::{CtrlEvent, CtrlKind, Note, Sequence, SysExEvent};
+    use soundcraft_model::{ChannelFormat, Clip, ClipContent, Session, TrackKind};
+
+    // Original synthetic phrase with distinct note identities and interleaved non-note events.
+    let first = Note { pitch: 60, velocity: 81, release_velocity: 41, channel: 3, start: 24, length: 90 };
+    let second = Note { pitch: 64, velocity: 97, release_velocity: 59, channel: 5, start: 192, length: 72 };
+    let original = Sequence {
+        notes: vec![first, second],
+        ctrls: vec![CtrlEvent { kind: CtrlKind::Cc(64), tick: 120, channel: 3, value: 100 }],
+        sysex: vec![SysExEvent { tick: 240, status: 0xf0, data: vec![0x7d, 0xf7] }],
+    };
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Typed edit fixture"));
+    let id = session.new_clip_id();
+    session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "Typed phrase", 0, 48_000, original.clone()));
+    session.edit.selected_clips.push(id);
+    let mut app = SoundApp::new(Engine::new(session), None, Services::default());
+    app.midi.selected = [0, 1].map(|index| midi_editor::NoteRef { clip: id, index }).to_vec();
+    app.run("window.event_list", json!({})).unwrap();
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    let read = |h: &Harness<'_, SoundApp>| {
+        let (_, clip) = h.state().engine.session().find_clip(id).unwrap();
+        let ClipContent::Midi { sequence } = &clip.content else { panic!("MIDI clip required") };
+        sequence.clone()
+    };
+    h.get_by_role_and_label(Role::Button, "Edit note C3 at tick 24").click();
+    h.run_steps(3);
+    let type_field = |h: &mut Harness<'_, SoundApp>, label: &str, text: &str| {
+        h.get_by_role_and_label(Role::TextInput, label).click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.step();
+        h.event(Event::Text(text.to_owned()));
+        h.run_steps(2);
+    };
+    type_field(&mut h, "Note start (ticks)", "360");
+    type_field(&mut h, "Note pitch (MIDI number)", "130");
+    type_field(&mut h, "Note duration (ticks)", "144");
+    h.get_by_label("Apply Note Edit").click();
+    h.run_steps(3);
+    assert_eq!(read(&h), original);
+    h.get(by().role(Role::Label).value("Enter a MIDI pitch from 0 to 127."));
+
+    type_field(&mut h, "Note pitch (MIDI number)", "67");
+    h.get_by_label("Apply Note Edit").click();
+    h.run_steps(3);
+    let mut expected = original.clone();
+    expected.notes = vec![second, Note { pitch: 67, start: 360, length: 144, ..first }];
+    assert_eq!(read(&h), expected);
+    assert_eq!(h.state().midi.selected.iter().map(|note| note.index).collect::<Vec<_>>(), [1, 0]);
+    let earlier = h.get_by_role_and_label(Role::Button, "Edit note E3 at tick 192").rect();
+    let moved = h.get_by_role_and_label(Role::Button, "Edit note G3 at tick 360").rect();
+    assert!(earlier.top() < moved.top());
+
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(read(&h), original);
+    assert!(h.query_by_role_and_label(Role::Button, "Edit note G3 at tick 360").is_none());
+
+    h.get_by_role_and_label(Role::Button, "Edit note C3 at tick 24").click();
+    h.run_steps(3);
+    type_field(&mut h, "Note duration (ticks)", "200");
+    h.state_mut().run("midi.note_edit", json!({"clip": id.0, "index": 1, "start_ticks": 12})).unwrap();
+    let externally_edited = read(&h);
+    h.run_steps(2);
+    h.get_by_label("Apply Note Edit").click();
+    h.run_steps(3);
+    assert_eq!(read(&h), externally_edited);
+    h.get(by().role(Role::Label).value("The clip's notes changed. Reopen the note to edit it."));
+}

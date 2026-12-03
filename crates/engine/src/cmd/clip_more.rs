@@ -65,11 +65,20 @@ pub fn specs() -> Vec<CommandSpec> {
             conform
         ),
         cmd!(
+            "clip.pitch_shift",
+            "Pitch Shift...",
+            ["Clip"],
+            None,
+            "{clip?, semitones: -24..24} — correct an audio clip's pitch while keeping its length",
+            super::clip_pitch::can_shift,
+            super::clip_pitch::set
+        ),
+        cmd!(
             "clip.remove_pitch_shift",
             "Remove Pitch Shift",
             ["Clip"],
             None,
-            "{clips?} — re-renders vari-speed (stretched) clips with pitch preserved",
+            "{clips?} — removes a pitch correction, or renders a vari-speed clip with pitch preserved",
             has_selection,
             remove_pitch_shift
         ),
@@ -116,13 +125,13 @@ fn same_material(a: &Clip, b: &Clip) -> bool {
 /// it is shorter, and no clip of the loop starts where it ends, as the other half of a split clip
 /// does. When `full` is a whole copy (an iteration of the same length ends where it starts), that is
 /// enough. When `full` is the loop's origin alone, `short` also has to hold `full`'s material.
-fn cut_short(clips: &[Clip], full: &Clip, short: &Clip) -> bool {
+fn cut_short(s: &Session, clips: &[Clip], full: &Clip, short: &Clip) -> bool {
     let whole_copy = || clips.iter().any(|x| x.id != full.id && x.end() == full.start && same_material(x, full));
     full.loop_id.is_some()
         && full.loop_id == short.loop_id
         && short.length < full.length
         && !clips.iter().any(|x| x.loop_id == short.loop_id && x.start == short.end())
-        && (whole_copy() || same_content(full, short))
+        && (whole_copy() || same_content(full, short) || super::clip::loop_fades::is_faded_copy(s, full, short))
 }
 
 /// The loop a clip belongs to: back-to-back copies of the same material, the last of which can be
@@ -132,7 +141,7 @@ fn loop_chain(s: &Session, t: TrackId, id: ClipId) -> Vec<ClipId> {
     let clips = tr.clips();
     let Some(mut cur) = clips.iter().find(|c| c.id == id) else { return Vec::new() };
     let mut guard = 0;
-    while let Some(prev) = clips.iter().find(|x| x.id != cur.id && x.end() == cur.start && (same_material(x, cur) || cut_short(clips, x, cur))) {
+    while let Some(prev) = clips.iter().find(|x| x.id != cur.id && x.end() == cur.start && (same_material(x, cur) || cut_short(s, clips, x, cur))) {
         cur = prev;
         guard += 1;
         if guard > clips.len() {
@@ -144,7 +153,7 @@ fn loop_chain(s: &Session, t: TrackId, id: ClipId) -> Vec<ClipId> {
         chain.push(next.id);
         cur = next;
     }
-    if let Some(last) = clips.iter().find(|x| !chain.contains(&x.id) && x.start == cur.end() && cut_short(clips, cur, x)) {
+    if let Some(last) = clips.iter().find(|x| !chain.contains(&x.id) && x.start == cur.end() && cut_short(s, clips, cur, x)) {
         chain.push(last.id);
     }
     chain
@@ -291,6 +300,10 @@ fn remove_pitch_shift(e: &mut Engine, p: &Value) -> Result<Value> {
     for cid in ids {
         let Some((t, c)) = s.find_clip(cid).map(|(t, c)| (t, c.clone())) else { continue };
         s.edit.values.remove(&format!("clip.pitch.{}", cid.0));
+        if super::clip_pitch::restore(s, &c)? {
+            n += 1;
+            continue;
+        }
         if !c.is_audio() || (c.stretch - 1.0).abs() < 1e-9 || !c.stretch.is_finite() {
             continue;
         }
@@ -422,6 +435,32 @@ mod tests {
             e.execute("clip.unloop", &json!({"clip": id.0})).unwrap();
             assert_eq!(spans(&e, t), vec![(0, 100)], "edited loop {edited}");
         }
+    }
+
+    #[test]
+    fn unloop_removes_a_short_crossfaded_first_repetition() {
+        let mut s = Session::default();
+        let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let rate = s.sample_rate.hz();
+        let source = crate::io::add_source(
+            &mut s,
+            "Loop test",
+            craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.5; 128]] },
+            None,
+            soundcraft_model::FileFormat::Wav,
+        );
+        let origin = Clip::audio(s.new_clip_id(), "Original", source, 0, 0, 128);
+        crate::edit::place_clip(&mut s, t, origin.clone());
+        let mut e = Engine::new(s);
+        let args = json!({"clip": origin.id.0, "length": 168, "crossfade_ms": 0.5});
+        assert_eq!(e.execute("clip.loop", &args).unwrap()["loops"], 1);
+        assert_eq!(spans(&e, t), [(0, 128), (128, 40)]);
+        let repetition = &e.session().track(t).unwrap().clips()[1];
+        assert_ne!(repetition.source(), Some(source));
+        let repeat = repetition.id;
+        assert_eq!(e.execute("clip.unloop", &json!({"clip": repeat.0})).unwrap()["copies"], 1);
+        assert_eq!(spans(&e, t), [(0, 128)]);
+        assert_eq!(e.session().find_clip(origin.id).unwrap().1.source(), Some(source));
     }
 
     #[test]

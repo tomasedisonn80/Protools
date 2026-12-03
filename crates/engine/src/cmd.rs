@@ -18,13 +18,16 @@ mod clap;
 mod clip;
 mod clip_list;
 mod clip_more;
+mod clip_pitch;
 mod edit;
 mod edit_more;
 mod event;
 mod event_more;
 mod file;
+mod groove;
 mod health;
 mod instrument;
+mod marker_batch;
 mod midi;
 mod mix;
 mod more_util;
@@ -47,9 +50,12 @@ mod view_more;
 mod vst3;
 mod zoom_toggle;
 
+pub use clip_pitch::selected_pitch_shift;
 pub(crate) use event::project_musical_markers;
 pub use event::{marker_has_zoom_layout, marker_is_musical, marker_recall_tracks_enabled};
 pub use event_more::{held_chord_name, input_quantize_options};
+pub use groove::{GrooveInfo, GrooveSettings, MAX_GROOVE_COMMENT, groove_infos, groove_names};
+pub use marker_batch::{MarkerRename, plan_marker_numbering, ruler_markers_in_range};
 pub use midi::{trim_note_end_delta, trim_note_start_delta};
 pub use view_more::{marker_ruler_name, track_marker_visibility};
 
@@ -155,6 +161,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(track::specs());
         v.extend(clip::specs());
         v.extend(event::specs());
+        v.extend(groove::specs());
         v.extend(mix::specs());
         v.extend(automation_pattern::specs());
         v.extend(options::specs());

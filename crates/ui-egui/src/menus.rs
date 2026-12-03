@@ -130,6 +130,7 @@ fn mix_view_aliases() -> &'static [(&'static str, &'static str)] {
             "EQ Curve",
             "Meters and Faders",
             "Delay Compensation",
+            "HEAT",
             "All",
             "Minimal",
             "Mic Preamps",
@@ -180,7 +181,9 @@ pub const AUDIOSUITE: &[(&str, &str)] = &[
 /// Commands that open a dialog when invoked from a menu (programmatic calls never do).
 const DIALOG_COMMANDS: &[&str] = &[
     "clip.clear",
+    "clip.pitch_shift",
     "track.new",
+    "track.rename_batch",
     "track.duplicate",
     "track.delete",
     "file.bounce_mix",
@@ -529,6 +532,7 @@ fn checked_state(app: &SoundApp, path: &str, id: Option<&str>) -> bool {
         Some("options.midi_follow_selection") => e.flag("options.midi_follow_selection"),
         Some("options.midi_record_bar_bounds") => e.flag("options.midi_record_bar_bounds"),
         Some("options.delay_compensation") => e.delay_compensation,
+        Some("options.analog_saturation") => soundcraft_model::console::ConsoleColoration::of(e).enabled,
         Some("options.pre_fader_metering") => e.pre_fader_metering,
         Some("view.ruler") => path.rsplit(" > ").next().map(ruler_id).is_some_and(|r| e.rulers.iter().any(|x| x == r)),
         Some("view.main_counter") => path.rsplit(" > ").next().map(ruler_id).is_some_and(|r| e.main_counter.id() == r),
@@ -573,6 +577,7 @@ fn mix_section_id(label: &str) -> &'static str {
         "EQ Curve" => "eq_curve",
         "Meters and Faders" => "meters",
         "Delay Compensation" => "delay_compensation",
+        "HEAT" => "analog_saturation",
         "All" => "all",
         "Minimal" => "minimal",
         "Mic Preamps" => "mic_preamps",
@@ -1651,8 +1656,6 @@ mod tests {
             ("View > Transport > Ableton Link", "Tempo Sync"),
             ("Track > ARA Plugins > Melodyne", "No ARA plug-ins"),
             ("Clip > ARA Plugins > Melodyne", "No ARA plug-ins"),
-            ("View > Mix Window Views > HEAT", "Analog Saturation"),
-            ("Options > Activate HEAT", "Activate Analog Saturation"),
         ] {
             assert!(catalog::is_placeholder(path), "{path} is not listed as a placeholder");
             let node = leaf(&tree, path).unwrap_or_else(|| panic!("placeholder missing from the menu: {path}"));
@@ -1663,6 +1666,25 @@ mod tests {
         // The flag command behind Tempo Sync is still registered (ids stay), only its menu item is a
         // placeholder: nothing claims a synchronization protocol we do not implement.
         assert!(soundcraft_engine::find_command("view.transport_ableton_link").is_some());
+    }
+
+    #[test]
+    fn analog_saturation_menus_activate_processing_and_reveal_its_controls() {
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+        let view = "View > Mix Window Views > HEAT";
+        let activate = "Options > Activate HEAT";
+        let aliases = ui_aliases();
+        for (path, command, label) in
+            [(view, "view.mix_section", "Analog Saturation"), (activate, "options.analog_saturation", "Activate Analog Saturation")]
+        {
+            assert_eq!(command_for_path(path, &aliases).as_deref(), Some(command));
+            assert_eq!(display_menu_label(path, path.rsplit(" > ").next().unwrap()), label);
+            assert_eq!(item_state(&app, path, Some(command)), (true, false));
+            invoke_menu(&mut app, command, path);
+            assert_eq!(item_state(&app, path, Some(command)), (true, true));
+        }
+        assert!(app.ui.mix_views.iter().any(|view| view == "analog_saturation"));
+        assert!(soundcraft_model::console::ConsoleColoration::of(&app.engine.session().edit).enabled);
     }
 
     #[test]

@@ -134,7 +134,10 @@ pub(crate) fn insert_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: 
     let ins = track.mixer.inserts.get(slot).cloned().flatten();
     let resp = ui.interact(r, ui.scope_id().with(("ins", id.0, slot)), Sense::click());
     resp.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, true, crate::localized_format!("Insert {} for {}", (b'A' + slot as u8) as char, track.name))
+        let label = crate::localized_format!("Insert {} for {}", (b'A' + slot as u8) as char, track.name);
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Button, true, label);
+        info.current_text_value = ins.as_ref().filter(|insert| !insert.preset.is_empty()).map(|insert| insert.preset.clone());
+        info
     });
     let info = ins.as_ref().and_then(|i| plugin_info(&i.plugin));
     let name = ins.as_ref().map(|i| info.map_or(i.plugin.as_str(), |p| p.short_name)).unwrap_or_default();

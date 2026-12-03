@@ -80,6 +80,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let mut s = e.session().clone();
             for t in &mut s.tracks { for pl in &mut t.playlists { pl.clips.clear() } }
             s.sources.clear();
+            s.edit.values.retain(|key, _| !key.starts_with(soundcraft_model::source_timestamp::USER_TIMESTAMP_PREFIX));
             crate::io::split_source::clear(&mut s);
             crate::io::native_source::clear(&mut s);
             s.videos.clear();
@@ -175,7 +176,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Session Info as Text...",
             ["File", "Export"],
             None,
-            "{path?, replace?: false, tracks?: [id|name, ...], track?: id|name, include_files?: true, include_edits?: true, include_markers?: true, include_plugins?: false}",
+            "{path?, replace?: false, tracks?: [id|name, ...], track?: id|name, include_files?: true, include_edits?: true, include_markers?: true, include_plugins?: false, timecode_subframes?: false, include_user_timestamps?: false}",
             always,
             export_session_text
         ),
@@ -216,7 +217,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Score Setup...",
             ["File"],
             None,
-            "{title?, composer?, bars_per_system?: 1..16, show_track_names?: bool, show_editor_title?: bool, show_editor_composer?: bool, paper_size?: automatic|a4|letter, orientation?: portrait|landscape, margins_mm?: {top?, bottom?, left?, right?}, staff_height_mm?: number (0 fits the page), units?: mm|in} — returns the current setup",
+            "{title?, composer?, bars_per_system?: 1..16, show_track_names?: bool, show_editor_title?: bool, show_editor_composer?: bool, paper_size?: automatic|a4|letter, orientation?: portrait|landscape, margins_mm?: {top?, bottom?, left?, right?}, staff_height_mm?: number (0 fits the page), staff_gap_mm?: number, system_gap_mm?: number (0 uses default spacing), units?: mm|in} — returns the current setup",
             always,
             score_setup
         ),
@@ -228,6 +229,33 @@ pub fn specs() -> Vec<CommandSpec> {
             "{show?: bool} — end the Score Editor at the last occupied measure",
             always,
             score_final_bar
+        ),
+        cmd!(
+            "file.score_display_grid",
+            "Score Display Grid",
+            [],
+            None,
+            "{track, grid?: source|1/16|1/8|1/4|1/2} — written timing only",
+            always,
+            score_display_grid
+        ),
+        cmd!(
+            "file.score_clef",
+            "Written Score Clef",
+            [],
+            None,
+            "{track, clef?: automatic|treble|bass} — written clef for a MIDI part",
+            always,
+            score_clef
+        ),
+        cmd!(
+            "file.score_transposition",
+            "Written Score Transposition",
+            [],
+            None,
+            "{track, transposition?: concert|bb|eb|f} — written pitch only",
+            always,
+            score_transposition
         ),
         cmd!("file.score_overlap", "Engrave Note Overlaps", [], None, "{track, mode?: tie|truncate}", always, |e, p| {
             let id = "file.score_overlap";
@@ -299,6 +327,8 @@ fn export_session_text(e: &mut Engine, p: &Value) -> Result<Value> {
         edits: include("include_edits", true)?,
         markers: include("include_markers", true)?,
         plugins: include("include_plugins", false)?,
+        timecode_subframes: include("timecode_subframes", false)?,
+        user_timestamps: include("include_user_timestamps", false)?,
     };
     let path = str_param(p, "path");
     if let Some(path) = path {
@@ -598,6 +628,51 @@ fn score_final_bar(e: &mut crate::Engine, p: &Value) -> Result<Value> {
     Ok(json!({"show": e.session().edit.flag(flag)}))
 }
 
+fn score_display_grid(e: &mut Engine, p: &Value) -> Result<Value> {
+    use crate::score::WrittenRhythmGrid;
+
+    let command = "file.score_display_grid";
+    let track = track_param(e, command, p, "track")?.ok_or_else(|| bad(command, "track required"))?;
+    if e.session().track(track).is_none_or(|track| !track.kind.is_midi()) {
+        return Err(bad(command, "select a MIDI or instrument track"));
+    }
+    if let Some(value) = p.get("grid") {
+        let value = value.as_str().and_then(WrittenRhythmGrid::parse).ok_or_else(|| bad(command, "grid must be source, 1/16, 1/8, 1/4 or 1/2"))?;
+        value.store(e.session_mut(), track);
+    }
+    Ok(json!({"track": track.0, "grid": WrittenRhythmGrid::for_track(e.session(), track).id()}))
+}
+
+fn score_clef(e: &mut Engine, p: &Value) -> Result<Value> {
+    use crate::score::WrittenClef;
+
+    let command = "file.score_clef";
+    let track = track_param(e, command, p, "track")?.ok_or_else(|| bad(command, "track required"))?;
+    if e.session().track(track).is_none_or(|track| !track.kind.is_midi()) {
+        return Err(bad(command, "select a MIDI or instrument track"));
+    }
+    if let Some(value) = p.get("clef") {
+        let value = value.as_str().and_then(WrittenClef::parse).ok_or_else(|| bad(command, "clef must be automatic, treble or bass"))?;
+        value.store(e.session_mut(), track);
+    }
+    Ok(json!({"track": track.0, "clef": WrittenClef::for_track(e.session(), track).id()}))
+}
+
+fn score_transposition(e: &mut Engine, p: &Value) -> Result<Value> {
+    use crate::score::WrittenTransposition;
+
+    let command = "file.score_transposition";
+    let track = track_param(e, command, p, "track")?.ok_or_else(|| bad(command, "track required"))?;
+    if e.session().track(track).is_none_or(|track| !track.kind.is_midi()) {
+        return Err(bad(command, "select a MIDI or instrument track"));
+    }
+    if let Some(value) = p.get("transposition") {
+        let value = value.as_str().and_then(WrittenTransposition::parse).ok_or_else(|| bad(command, "transposition must be concert, bb, eb or f"))?;
+        value.store(e.session_mut(), track);
+    }
+    Ok(json!({"track": track.0, "transposition": WrittenTransposition::for_track(e.session(), track).id()}))
+}
+
 fn score_setup(e: &mut Engine, p: &Value) -> Result<Value> {
     let mut setup = crate::score::ScoreSetup::from_session(e.session());
     let mut credits = crate::score::ScoreEditorCredits::from_session(e.session());
@@ -635,6 +710,8 @@ fn score_setup(e: &mut Engine, p: &Value) -> Result<Value> {
         "orientation": paper.orientation.id(),
         "margins_mm": {"top": paper.margins_mm.top, "bottom": paper.margins_mm.bottom, "left": paper.margins_mm.left, "right": paper.margins_mm.right},
         "staff_height_mm": paper.staff_height_mm,
+        "staff_gap_mm": paper.staff_gap_mm,
+        "system_gap_mm": paper.system_gap_mm,
         "units": paper.display_unit.id()
     }))
 }
@@ -657,8 +734,12 @@ fn score_paper(session: &Session, p: &Value) -> Result<crate::score::ScorePaper>
         paper.display_unit =
             unit.as_str().and_then(crate::score::ScoreLengthUnit::parse).ok_or_else(|| bad("file.score_setup", "units must be mm or in"))?;
     }
-    if let Some(height) = p.get("staff_height_mm") {
-        paper.staff_height_mm = score_length_mm(height)?;
+    for (key, length) in
+        [("staff_height_mm", &mut paper.staff_height_mm), ("staff_gap_mm", &mut paper.staff_gap_mm), ("system_gap_mm", &mut paper.system_gap_mm)]
+    {
+        if let Some(value) = p.get(key) {
+            *length = score_length_mm(value)?;
+        }
     }
     if let Some(margins) = p.get("margins_mm") {
         let margins = margins.as_object().ok_or_else(|| bad("file.score_setup", "margins_mm must contain named margins"))?;
@@ -695,7 +776,7 @@ fn write_score(e: &mut Engine, p: &Value, id: &str, svg: bool) -> Result<Value> 
         let paper = crate::score::ScorePaper::from_session(e.session());
         (crate::score::print_svg(&parts, &setup, paper).map_err(|m| bad(id, m))?, "svg")
     } else {
-        (crate::score::musicxml(&parts, &setup).map_err(|m| bad(id, m))?, "musicxml")
+        (crate::score::session_musicxml(e.session(), &tracks, &parts, &setup).map_err(|m| bad(id, m))?, "musicxml")
     };
     let path = match str_param(p, "path") {
         Some(p) => p.to_string(),

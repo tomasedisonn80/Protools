@@ -23,6 +23,7 @@ pub mod score;
 pub mod session_metadata;
 pub mod tap_tempo;
 pub mod tempo_draw;
+pub mod track_names;
 
 use serde_json::{Value, json};
 use soundcraft_model::{BeatAnchors, ChannelFormat, Clip, Session, TrackId, TrackKind, ZoomState};

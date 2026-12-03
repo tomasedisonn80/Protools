@@ -7,17 +7,49 @@ use soundcraft_model::{ClipId, SourceId};
 use std::collections::BTreeSet;
 
 const CLEAR: &str = "clip.clear";
+const SET_USER_TIMESTAMP: &str = "clip.set_user_timestamp";
 
 pub fn specs() -> Vec<CommandSpec> {
-    vec![cmd!(
-        "clip.clear",
-        "Clear Clips",
-        [],
-        Some("Cmd+Shift+B"),
-        "{clips?: [id], sources?: [id], with_clips?: bool} — removes clips and audio files from the session (files stay on disk); default: the Clip List selection. A file still used on the timeline needs `with_clips: true`, which removes those clips too",
-        has_list_selection,
-        clear
-    )]
+    vec![
+        cmd!(
+            "clip.clear",
+            "Clear Clips",
+            [],
+            Some("Cmd+Shift+B"),
+            "{clips?: [id], sources?: [id], with_clips?: bool} — removes clips and audio files from the session (files stay on disk); default: the Clip List selection. A file still used on the timeline needs `with_clips: true`, which removes those clips too",
+            has_list_selection,
+            clear
+        ),
+        cmd!(
+            "clip.set_user_timestamp",
+            "Set User Timestamp",
+            [],
+            None,
+            "{source: id, timestamp: samples|null} — sets or clears the audio source’s absolute timecode timestamp",
+            super::always,
+            set_user_timestamp
+        ),
+    ]
+}
+
+fn set_user_timestamp(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::source_timestamp::set_source_user_timestamp;
+    use soundcraft_time::MAX_POSITION;
+
+    let source =
+        p.get("source").and_then(Value::as_u64).map(SourceId).ok_or_else(|| bad(SET_USER_TIMESTAMP, "`source` must be an audio source ID"))?;
+    if e.session().source(source).is_none() {
+        return Err(bad(SET_USER_TIMESTAMP, format!("no audio file with id {source}")));
+    }
+    let timestamp =
+        match p.get("timestamp") {
+            Some(Value::Null) => None,
+            value => Some(value.and_then(Value::as_i64).filter(|timestamp| (-MAX_POSITION..=MAX_POSITION).contains(timestamp)).ok_or_else(|| {
+                bad(SET_USER_TIMESTAMP, "`timestamp` must be an integer sample position within the session position limits, or null")
+            })?),
+        };
+    set_source_user_timestamp(e.session_mut(), source, timestamp);
+    Ok(json!({"source": source, "timestamp": timestamp}))
 }
 
 fn has_list_selection(e: &Engine) -> std::result::Result<(), String> {
@@ -58,6 +90,7 @@ fn clear(e: &mut Engine, p: &Value) -> Result<Value> {
     for source in &sources {
         crate::io::split_source::remove(s, *source);
         crate::io::native_source::remove(s, *source);
+        soundcraft_model::source_timestamp::set_source_user_timestamp(s, *source, None);
     }
     // The room tone plays one of the removed files: nothing is left for it to play.
     if s.room_tone.is_some_and(|t| sources.contains(&t.source)) {

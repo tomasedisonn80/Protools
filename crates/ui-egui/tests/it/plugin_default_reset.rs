@@ -483,3 +483,49 @@ fn automation_plugin_parameter_reports_off_read_and_writable_through_accesskit()
     h.run_steps(2);
     check(&h, "Automation off");
 }
+
+#[test]
+fn populated_slot_recalls_named_user_and_session_presets_without_opening_editor() {
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    let track = app.run("track.new", json!({"name": "Vocal"})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
+    let slope = param("eq_7band", "hpf_slope");
+    app.run("mix.insert", json!({"track": track, "slot": 0, "plugin": "eq_7band", "params": {"input_gain": 3.0, "hpf_slope": slope.min}})).unwrap();
+    app.run("mix.insert", json!({"track": track, "slot": 1, "plugin": "eq_7band", "params": {"input_gain": -6.0, "hpf_slope": slope.max}})).unwrap();
+    app.run("mix.session_preset_save", json!({"track": track, "slot": 1, "name": "Session voice"})).unwrap();
+    let donor = app.engine.session().track(track).unwrap().mixer.inserts[1].clone();
+
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "selector-plugin-presets").unwrap();
+    let dir = root.join(soundcraft_ui_egui::preset_folder_name("eq_7band"));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(
+        dir.join("Library voice.json"),
+        json!({"format": "soundcraft-plugin-preset", "plugin": "eq_7band", "params": {"input_gain": -9.0, "hpf_slope": slope.min}}).to_string(),
+    )
+    .unwrap();
+    app.preset_dir = Some(root.clone());
+    app.ui.window = soundcraft_ui_egui::MainWindow::Mix;
+    let mut h = harness(app);
+    let input = param("eq_7band", "input_gain");
+    let slot = "Insert A for Vocal";
+    let undo = undo_steps(&h);
+    for (name, gain, filter_slope) in [("Library voice", -9.0, slope.min), ("Session voice", -6.0, slope.max)] {
+        h.get_by_role_and_label(Role::Button, slot).click_secondary();
+        h.run_steps(3);
+        h.get_by_label("Recall Plugin Preset").hover();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, name).click();
+        h.run_steps(4);
+        assert_eq!(insert_param(&h, track, 0, input), gain);
+        assert_eq!(insert_param(&h, track, 0, slope), filter_slope);
+        assert_eq!(h.get_by_role_and_label(Role::Button, slot).value().as_deref(), Some(name));
+        assert!(h.state().ui.plugin_windows.is_empty());
+        assert_eq!(h.state().engine.session().track(track).unwrap().mixer.inserts[1], donor);
+    }
+    assert_eq!(undo_steps(&h), undo + 2);
+    h.get_by_role_and_label(Role::Button, slot).click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Current Preset");
+    h.get_by_label("Session voice");
+    assert!(h.state().ui.plugin_windows.is_empty());
+    std::fs::remove_dir_all(root).unwrap();
+}

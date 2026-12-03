@@ -5,6 +5,7 @@ use crate::SoundApp;
 use crate::theme::Tokens;
 use egui::vec2;
 use serde_json::{Value, json};
+use soundcraft_engine::cmd::{GrooveSettings, MAX_GROOVE_COMMENT, groove_infos};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -22,6 +23,22 @@ pub struct OpsState {
     pub meter_den: u32,
     pub midi_op: String,
     pub quant_grid: String,
+    #[serde(skip)]
+    groove_name: String,
+    #[serde(skip)]
+    groove_selected: String,
+    #[serde(skip)]
+    groove_result: Option<Result<String, String>>,
+    #[serde(skip)]
+    groove_comment: String,
+    #[serde(skip)]
+    groove_duration_strength: f64,
+    #[serde(skip)]
+    groove_velocity_strength: f64,
+    #[serde(skip)]
+    groove_recall: bool,
+    #[serde(skip)]
+    groove_recalled: Option<(String, GrooveSettings)>,
     pub quant_origin_ticks: i64,
     pub quantize_releases: bool,
     pub quantize_audio_starts: bool,
@@ -78,6 +95,14 @@ impl Default for OpsState {
             meter_den: 4,
             midi_op: "quantize".into(),
             quant_grid: "1/16".into(),
+            groove_name: String::new(),
+            groove_selected: String::new(),
+            groove_result: None,
+            groove_comment: String::new(),
+            groove_duration_strength: 0.0,
+            groove_velocity_strength: 0.0,
+            groove_recall: false,
+            groove_recalled: None,
             quant_origin_ticks: 0,
             quantize_releases: false,
             quantize_audio_starts: false,
@@ -310,6 +335,7 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                 |ui| {
                     for c in [
                         "quantize",
+                        "groove quantize",
                         "transpose",
                         "change velocity",
                         "velocity ramp",
@@ -321,13 +347,13 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                     }
                 },
             );
+            if app.ops.midi_op == "groove quantize" {
+                groove_quantize(app, ui);
+                return;
+            }
             match app.ops.midi_op.as_str() {
                 "quantize" => {
-                    egui::ComboBox::from_label(crate::localization::text("Grid")).selected_text(app.ops.quant_grid.clone()).show_ui(ui, |ui| {
-                        for g in ["1/1", "1/2", "1/4", "1/8", "1/8t", "1/16", "1/16t", "1/32"] {
-                            ui.selectable_value(&mut app.ops.quant_grid, g.to_string(), g);
-                        }
-                    });
+                    choose_quantize_grid(ui, &mut app.ops.quant_grid);
                     ui.horizontal(|ui| {
                         ui.radio_value(&mut app.ops.quantize_releases, false, crate::localization::text("Note attacks"));
                         ui.radio_value(&mut app.ops.quantize_releases, true, crate::localization::text("Note releases"));
@@ -460,6 +486,99 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
             }
         });
     app.ui.show_midi_ops = open;
+}
+
+fn choose_quantize_grid(ui: &mut egui::Ui, grid: &mut String) {
+    egui::ComboBox::from_label(crate::localization::text("Grid")).selected_text(grid.as_str()).show_ui(ui, |ui| {
+        for g in ["1/1", "1/2", "1/4", "1/8", "1/8t", "1/16", "1/16t", "1/32"] {
+            ui.selectable_value(grid, g.to_owned(), g);
+        }
+    });
+}
+
+fn groove_quantize(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let grooves = groove_infos(app.engine.session());
+    if !grooves.contains_key(&app.ops.groove_selected) {
+        app.ops.groove_selected = grooves.keys().next().cloned().unwrap_or_default();
+    }
+    ui.add_enabled_ui(!grooves.is_empty(), |ui| {
+        let selected_text = if app.ops.groove_selected.is_empty() { crate::localization::text("No saved grooves") } else { &app.ops.groove_selected };
+        egui::ComboBox::from_label(crate::localization::text("Saved groove")).selected_text(selected_text).show_ui(ui, |ui| {
+            for name in grooves.keys() {
+                ui.selectable_value(&mut app.ops.groove_selected, name.clone(), name);
+            }
+        });
+    });
+    ui.checkbox(&mut app.ops.groove_recall, crate::localization::text("Recall saved groove settings"));
+    let selected = grooves.get(&app.ops.groove_selected);
+    if let Some(info) = selected.filter(|info| !info.comment.is_empty()) {
+        ui.label(&info.comment);
+    }
+    let settings_to_recall = selected.filter(|_| app.ops.groove_recall).map(|info| (app.ops.groove_selected.clone(), info.settings));
+    if settings_to_recall != app.ops.groove_recalled {
+        if let Some((_, settings)) = &settings_to_recall {
+            app.ops.quant_strength = settings.strength;
+            app.ops.groove_duration_strength = settings.duration_strength;
+            app.ops.groove_velocity_strength = settings.velocity_strength;
+        }
+        app.ops.groove_recalled = settings_to_recall;
+    }
+    for (label, slider) in [
+        ("Strength %", &mut app.ops.quant_strength),
+        ("Groove duration %", &mut app.ops.groove_duration_strength),
+        ("Groove velocity %", &mut app.ops.groove_velocity_strength),
+    ] {
+        ui.add(egui::Slider::new(slider, 0.0..=100.0).text(crate::localization::text(label)));
+    }
+    let params = json!({
+        "strength": app.ops.quant_strength, "duration_strength": app.ops.groove_duration_strength, "velocity_strength": app.ops.groove_velocity_strength,
+    });
+    let selected_notes = app.ui.show_midi_editor && !app.midi.selected.is_empty();
+    let target = if selected_notes {
+        "Applies to the selected piano roll notes."
+    } else {
+        "Applies to the selected MIDI clips (or those under the selection)."
+    };
+    ui.label(egui::RichText::new(crate::localization::text(target)).small());
+    if ui.add_enabled(selected.is_some(), egui::Button::new(crate::localization::text("Apply Groove"))).clicked() {
+        let mut args = params.clone();
+        args["name"] = json!(app.ops.groove_selected);
+        let result = if selected_notes {
+            crate::midi_editor::apply_selected_note_edit(app, "event.groove_quantize", args)
+        } else {
+            app.run("event.groove_quantize", args)
+        };
+        let name = &app.ops.groove_selected;
+        app.ops.groove_result = Some(result.map(|_| crate::localized_format!("Applied groove {name}", name = name)));
+    }
+
+    ui.separator();
+    choose_quantize_grid(ui, &mut app.ops.quant_grid);
+    let label = ui.label(crate::localization::text("New groove name"));
+    ui.add(egui::TextEdit::singleline(&mut app.ops.groove_name).char_limit(80)).labelled_by(label.id);
+    let label = ui.label(crate::localization::text("New groove comment"));
+    ui.add(egui::TextEdit::multiline(&mut app.ops.groove_comment).desired_rows(2).char_limit(MAX_GROOVE_COMMENT)).labelled_by(label.id);
+    if ui.button(crate::localization::text("Save Groove from Selected Clip")).clicked() {
+        let name = app.ops.groove_name.trim().to_owned();
+        let mut args = params;
+        args["name"] = json!(name);
+        args["grid"] = json!(app.ops.quant_grid);
+        args["comment"] = json!(app.ops.groove_comment);
+        let result = app.run("event.groove_extract", args);
+        if result.is_ok() {
+            app.ops.groove_selected = name.clone();
+            app.ops.groove_name.clear();
+            app.ops.groove_comment.clear();
+        }
+        app.ops.groove_result = Some(result.map(|_| crate::localized_format!("Saved groove {name}", name = name)));
+    }
+    if let Some(result) = &app.ops.groove_result {
+        let (message, color) = match result {
+            Ok(message) => (message, Tokens::current().counter_text),
+            Err(error) => (error, Tokens::current().rec),
+        };
+        ui.colored_label(color, message.as_str());
+    }
 }
 
 fn rtp(app: &mut SoundApp, ctx: &egui::Context) {

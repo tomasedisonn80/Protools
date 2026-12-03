@@ -18,6 +18,7 @@ impl SoundApp {
     /// one's pixels, so every replacement path bumps the epoch.
     pub(crate) fn document_replaced(&mut self) {
         self.doc_epoch = self.doc_epoch.wrapping_add(1);
+        self.workspace_preview.stop(self.player.as_ref());
         crate::dialogs::stop_fade_audition(self);
         if let Some(player) = &self.player {
             player.stop_note_audition();

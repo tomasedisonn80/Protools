@@ -33,6 +33,10 @@ impl ScrubOutput {
         }
     }
 
+    pub(crate) fn active(&self) -> bool {
+        !self.0.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
+    }
+
     pub(crate) fn mix_into(&self, out: &mut [f32], channels: usize) {
         let Ok(mut queue) = self.0.try_lock() else { return };
         for frame in out.chunks_exact_mut(channels.max(1)) {
@@ -45,6 +49,28 @@ impl ScrubOutput {
             }
         }
     }
+}
+
+pub(crate) fn file_preview_frames(audio: &craft_audio::AudioBuffer, rate: u32) -> Vec<[f32; 2]> {
+    let Some(left) = audio.channels.first() else { return Vec::new() };
+    let right = audio.channels.get(1).unwrap_or(left);
+    let step = f64::from(audio.sample_rate.max(1)) / f64::from(rate.max(1));
+    let count = ((left.len().min(right.len()) as f64 / step).ceil() as usize).min(MAX_AUDITION_FRAMES);
+    let gain = if audio.num_channels() == 1 { std::f32::consts::FRAC_1_SQRT_2 } else { 1.0 };
+    let mut frames = Vec::with_capacity(count);
+    for frame in 0..count {
+        let position = frame as f64 * step;
+        let index = position as usize;
+        let fraction = (position - index as f64) as f32;
+        let read = |samples: &[f32]| {
+            let a = samples.get(index).copied().unwrap_or_default();
+            let b = samples.get(index + 1).copied().unwrap_or(a);
+            super::callback::out_sample((a + (b - a) * fraction) * gain)
+        };
+        frames.push([read(left), read(right)]);
+    }
+    declick(&mut frames, rate);
+    frames
 }
 
 /// At slow pointer speeds the preview keeps the original pitch. Long sweeps shorten to a

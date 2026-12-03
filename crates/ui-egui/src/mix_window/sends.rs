@@ -391,7 +391,7 @@ fn send_level_scale(ui: &mut Ui, db: f32) {
     ui.painter().line_segment([pos2(x, r.min.y), pos2(x, line_y + 3.0)], Stroke::new(2.0, t.counter_text));
 }
 
-/// The most height of the send menu's contents.
+/// Preferred height when the header and actions leave room for a longer destination list.
 const SEND_MENU_HEIGHT: f32 = 330.0;
 
 /// A menu under `field` that opens and closes on its clicks and closes on a click outside it: `header` stays at the
@@ -411,7 +411,7 @@ fn header_footer_menu<H, R, F>(
     let screen = ui.ctx().content_rect();
     let room = (screen.bottom() - field.rect.bottom()).max(field.rect.top() - screen.top());
     let frame = egui::Frame::popup(ui.style()).total_margin().sum().y;
-    let height = SEND_MENU_HEIGHT.min(room - frame).max(0.0);
+    let height = (room - frame).max(0.0);
     let flipped: &'static [egui::RectAlign] =
         if ui.ctx().global_style().right_to_left { &[egui::RectAlign::TOP_END] } else { &[egui::RectAlign::TOP_START] };
     let popup = egui::Popup::menu(field);
@@ -424,23 +424,32 @@ fn header_footer_menu<H, R, F>(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_min_width(ui.available_width());
-            // egui offers the popup last pass's height; offer the full height so a list that shrank (a search with
-            // no matches) grows back.
-            ui.set_max_height(height.min(ui.available_height()));
+            let space = height.min(ui.available_height());
+            let header_top = ui.cursor().top();
             let header = header(ui);
-            // The footer comes after the list; keep the room it took last pass.
-            let footer_room = ui.data(|d| d.get_temp::<f32>(footer_id)).unwrap_or(0.0) + ui.spacing().item_spacing.y;
-            // Labels widen a narrow menu rather than wrap early, as in egui's combo box.
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            let header_height = ui.cursor().top() - header_top;
+            let previous_footer = ui.data(|d| d.get_temp::<f32>(footer_id)).unwrap_or(0.0);
+            let footer_room = previous_footer + ui.spacing().item_spacing.y;
+            // Only the destination list shrinks. Footer buttons keep distinct hit areas even
+            // when a populated send exposes more actions than the preferred height can fit.
             let total = total_rows(&header);
-            let list = egui::ScrollArea::vertical()
-                .max_height((ui.available_height() - footer_room).max(0.0))
-                .show_rows(ui, row_height, total, |ui, range| rows(ui, range, header))
-                .inner;
+            let preferred_list = (SEND_MENU_HEIGHT - header_height - footer_room).max(row_height * total.min(3) as f32);
+            let list_room = preferred_list.min((space - header_height - footer_room).max(0.0));
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            let list = egui::ScrollArea::vertical().max_height(list_room).show_rows(ui, row_height, total, |ui, range| rows(ui, range, header)).inner;
             let top = ui.cursor().top();
-            let footer = footer(ui);
-            let footer_height = ui.min_rect().bottom() - top;
+            let remaining = (space - (top - header_top)).max(row_height);
+            let (footer, footer_height) = if previous_footer > remaining {
+                let scrolling = egui::ScrollArea::vertical().id_salt("send-actions").max_height(remaining).show(ui, footer);
+                (scrolling.inner, scrolling.content_size.y)
+            } else {
+                let selected = footer(ui);
+                (selected, ui.min_rect().bottom() - top)
+            };
             ui.data_mut(|d| d.insert_temp(footer_id, footer_height));
+            if (footer_height - previous_footer).abs() > 0.5 {
+                ui.ctx().request_repaint();
+            }
             (list, footer)
         })
         .map(|shown| shown.inner);
@@ -455,6 +464,7 @@ enum SendFooter {
     /// A new bus in this format (`mono` or `stereo`), with the send going to it.
     NewBus(&'static str),
     NewAuxReturn,
+    RecallPreset,
     ExistingAux(TrackId),
     RemoveSend,
     SetPreFader(bool),
@@ -547,6 +557,10 @@ fn send_route_menu(
             })
         },
         |ui| {
+            if ui.button(crate::localization::text("Recall Sends from Track Preset…")).clicked() {
+                ui.close();
+                return Some(SendFooter::RecallPreset);
+            }
             for (label, format) in [(crate::localization::text("new mono bus"), "mono"), (crate::localization::text("new stereo bus"), "stereo")] {
                 if ui.button(label).clicked() {
                     ui.close();
@@ -643,6 +657,7 @@ fn send_route_menu(
                 show_new_send(app);
             }
         }
+        Some(SendFooter::RecallPreset) => app.dialogs.open_recall_preset_sends(id),
         Some(SendFooter::NewAuxReturn) => {
             if let Some(track) = app.engine.session().track(id) {
                 let name = crate::localized_format!("{} Send {}", track.name, which);
@@ -767,12 +782,8 @@ mod tests {
                     return;
                 }
                 let track = app.engine.session().track(*kick).cloned().unwrap();
-                for slot in 0..2 {
-                    if slot == 0 || track.mixer.sends[slot].is_some() {
-                        let r = Rect::from_min_size(ui.max_rect().min + vec2(20.0, 20.0 + 30.0 * slot as f32), vec2(120.0, 24.0));
-                        send_slot(app, ui, &track, slot, r);
-                    }
-                }
+                let (r, _) = ui.allocate_exact_size(vec2(120.0, 24.0), Sense::hover());
+                send_slot(app, ui, &track, 0, r);
                 send_windows(app, ui.ctx());
                 crate::dialogs::show(app, ui.ctx());
             },
@@ -902,31 +913,44 @@ mod tests {
     #[test]
     fn collapsed_sends_show_and_change_pre_and_post_fader_modes() {
         let _palette = crate::theme::lock_test_palette();
-        let (mut h, kick) = kick_send_harness(true);
-        let app = &mut h.state_mut().0;
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+        app.run("window.mix", json!({})).unwrap();
+        let kick = TrackId(app.run("track.new", json!({"name": "Kick"})).unwrap()["tracks"][0].as_u64().unwrap());
+        app.run("mix.new_bus", json!({"name": "Other"})).unwrap();
+        app.run("mix.new_bus", json!({"name": "Aux"})).unwrap();
+        app.run("mix.send", json!({"track": kick, "slot": "a", "bus": "Other"})).unwrap();
         app.run("mix.send_level", json!({"track": kick, "slot": "a", "pre_fader": true, "db": -12.0})).unwrap();
         app.run("mix.send", json!({"track": kick, "slot": "b", "bus": "Aux", "level_db": -18.0})).unwrap();
-        h.run();
-        let shown_mode =
-            |h: &Harness<'_, (SoundApp, TrackId)>, label| h.get_by_label(label).accesskit_node().description().map(|mode| mode.to_string());
-        let painted = |h: &Harness<'_, (SoundApp, TrackId)>, mode: &str| {
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1280.0, 900.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        let shown_mode = |h: &Harness<'_, SoundApp>, label| h.get_by_label(label).accesskit_node().description().map(|mode| mode.to_string());
+        let painted = |h: &Harness<'_, SoundApp>, mode: &str| {
             h.output().shapes.iter().filter(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == mode)).count()
         };
-        assert_eq!(shown_mode(&h, "Send A for Kick").as_deref(), Some("Pre-fader"));
-        assert_eq!(shown_mode(&h, "Send B for Kick").as_deref(), Some("Post-fader"));
         assert_eq!(painted(&h, "PRE"), 1);
         assert_eq!(painted(&h, "POST"), 1);
-        assert!(h.state().0.ui.send_windows.is_empty());
+        assert_eq!(shown_mode(&h, "Send A for Kick").as_deref(), Some("Pre-fader"));
+        assert_eq!(shown_mode(&h, "Send B for Kick").as_deref(), Some("Post-fader"));
+        assert!(h.state().ui.send_windows.is_empty());
 
-        let before = h.state().0.engine.session_arc();
+        let before = h.state().engine.session_arc();
         h.get_by_label("Send B for Kick").click();
         h.run();
-        h.get_by_label("Set Pre-fader").click();
+        let pre_fader = h.get_by_label("Set Pre-fader");
+        let remove = h.get_by_label("Remove send");
+        assert!(pre_fader.rect().bottom() <= remove.rect().top());
+        pre_fader.click();
         h.run();
         assert_eq!(shown_mode(&h, "Send B for Kick").as_deref(), Some("Pre-fader"));
         assert_eq!(painted(&h, "PRE"), 2);
         assert_eq!(painted(&h, "POST"), 0);
-        let app = &mut h.state_mut().0;
+        let app = h.state_mut();
         let mut expected = before.track(kick).unwrap().mixer.sends.clone();
         expected[1].as_mut().unwrap().pre_fader = true;
         assert_eq!(app.engine.session().track(kick).unwrap().mixer.sends, expected);

@@ -90,3 +90,39 @@ fn track_context_menu_selects_only_siblings_of_the_clicked_track() {
     h.run_steps(3);
     assert_eq!(h.state().engine.session().edit.selected_tracks, ids);
 }
+
+#[test]
+fn numbered_track_rename_previews_the_session_order_and_applies_once() {
+    let mut engine = Engine::default();
+    engine.execute("track.new", &json!({"rows": [{"name": "Voice"}, {"name": "Room"}, {"name": "Double"}]})).unwrap();
+    let ids = ["Voice", "Double"].map(|name| engine.session().track_by_name(name).unwrap().id);
+    engine.execute("edit.select", &json!({"tracks": [ids[1], ids[0]], "exact": true})).unwrap();
+    let mut h = harness(engine);
+    let pos = h.get_by_role_and_label(egui::accesskit::Role::Button, "Voice").rect().center();
+    right_click(&mut h, pos);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Batch Rename…").click();
+    h.run_steps(4);
+    assert_eq!(h.state().dialogs.open_name(), Some("batch_rename_tracks"));
+    let undo = h.state().engine.undo_history().len();
+
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Base Name").click();
+    h.run_steps(2);
+    h.event(Event::Text("Dialogue".into()));
+    h.run_steps(3);
+    let first = h.get_by_label("Dialogue 01").rect().top();
+    let second = h.get_by_label("Dialogue 02").rect().top();
+    assert!(first < second);
+    assert!(h.state().engine.session().track_by_name("Dialogue 01").is_none());
+    assert_eq!(h.state().engine.undo_history().len(), undo);
+
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Rename").click();
+    h.run_steps(4);
+    let app = h.state_mut();
+    assert_eq!(app.engine.session().track(ids[0]).unwrap().name, "Dialogue 01");
+    assert_eq!(app.engine.session().track(ids[1]).unwrap().name, "Dialogue 02");
+    assert!(app.engine.session().track_by_name("Room").is_some());
+    assert_eq!(app.engine.undo_history().len(), undo + 1);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(app.engine.session().track(ids[0]).unwrap().name, "Voice");
+    assert_eq!(app.engine.session().track(ids[1]).unwrap().name, "Double");
+}

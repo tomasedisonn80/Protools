@@ -299,6 +299,242 @@ fn rust_reader_imports_mixed_rate_aaf_and_saves_converted_media() {
 }
 
 #[test]
+fn rust_reader_imports_constant_gain_as_a_single_editable_clip_adjustment() {
+    let fixture = AafFolder::new();
+    // pyaaf2 wrapped the first dialogue SourceClip in the standard MonoAudioGain operation
+    // with a Rational Amplitude of 1/2. Other edits and both sources are the same fixture.
+    let aaf = fixture.dir.join("Montaje sintético.aaf");
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/synthetic-static-gain.aaf"), &aaf).unwrap();
+    let mut engine = Engine::default();
+    let preview = fixture.preview().unwrap();
+    engine.execute("file.import_aaf", &json!({"plan": preview["plan"], "media_dir": fixture.dir, "selected": [0]})).unwrap();
+    let clip = &engine.session().tracks[0].clips()[0];
+    let (id, source, offset, start, end) = (clip.id, clip.source().unwrap(), clip.source_offset(), clip.start, clip.end());
+    assert!((clip.gain_db - 20.0 * 0.5_f32.log10()).abs() < 1e-5);
+    assert_eq!(engine.session().tracks[0].clips()[1].gain_db, 0.0);
+    assert_eq!(engine.session().pool.get(source).unwrap().channel(0).unwrap()[offset as usize], 0.25);
+    let media = fixture.dir.join("Diálogo á #1.wav");
+    let original = std::fs::read(&media).unwrap();
+    let render = |engine: &mut Engine, name| {
+        let path = fixture.dir.join(name);
+        engine.execute("file.bounce_mix", &json!({"path": path, "start": start + 1024, "end": end, "bit_depth": "32f"})).unwrap();
+        let (_, audio) = craft_audio::decode(&std::fs::read(path).unwrap(), Some("wav")).unwrap();
+        audio.channels[0][2048]
+    };
+    let adjusted = render(&mut engine, "Imported adjustment.wav");
+    engine.execute("clip.gain", &json!({"clips": [id], "db": 0})).unwrap();
+    let unity = render(&mut engine, "Unity adjustment.wav");
+    assert!(unity > 0.1);
+    assert!((adjusted / unity - 0.5).abs() < 1e-5, "adjusted {adjusted}, unity {unity}");
+    engine.execute("edit.undo", &json!({})).unwrap();
+    assert!((engine.session().find_clip(id).unwrap().1.gain_db - 20.0 * 0.5_f32.log10()).abs() < 1e-5);
+    assert_eq!(std::fs::read(media).unwrap(), original);
+}
+
+#[test]
+fn export_selected_aaf_keeps_sample_positions_offsets_and_linked_channel_order() {
+    use soundcraft_model::{Clip, FileFormat};
+    let fixture = AafFolder::new();
+    let mut session = Session::new("Dub delivery", SampleRate::HZ_48000);
+    session.frame_rate = soundcraft_time::FrameRate::Fps25;
+    session.timecode_start = 3600 * 48_000;
+    for (name, layout, levels, start, offset) in [
+        ("Dialog", ChannelFormat::Mono, vec![0.125], 4099, 311),
+        ("Atmosphere", ChannelFormat::Stereo, vec![0.25, -0.5], 5099, 800),
+        ("Unselected", ChannelFormat::Mono, vec![0.75], 4301, 100),
+    ] {
+        let track = session.add_track(TrackKind::Audio, layout, Some(name));
+        let audio = AudioBuffer { sample_rate: 48_000, channels: levels.into_iter().map(|level| vec![level; 8_000]).collect() };
+        let source = soundcraft_engine::io::add_source(&mut session, name, audio, None, FileFormat::Wav);
+        let clip = Clip::audio(session.new_clip_id(), name, source, offset, start, 3_000);
+        soundcraft_engine::edit::place_clip(&mut session, track, clip);
+    }
+    let mut engine = Engine::new(session);
+    engine.execute("edit.select", &json!({"tracks": ["Dialog", "Atmosphere"], "start": 4301, "end": 7200})).unwrap();
+    let before = engine.session().to_json().unwrap();
+    let path = fixture.dir.join("Selected Dub.aaf");
+    let collision = fixture.dir.join("Selected Dub-source-2.wav");
+    std::fs::write(&collision, b"another export").unwrap();
+    assert!(engine.execute("file.export_aaf", &json!({"path": path})).is_err());
+    assert_eq!(std::fs::read(&collision).unwrap(), b"another export");
+    assert!(!fixture.dir.join("Selected Dub-source-1.wav").exists());
+    assert!(!path.exists());
+    std::fs::remove_file(collision).unwrap();
+    let exported = engine.execute("file.export_aaf", &json!({"path": path})).unwrap();
+    assert_eq!(exported["tracks"], 2);
+    assert_eq!(exported["clips"], 2);
+    let media = exported["media"].as_array().unwrap();
+    assert_eq!(media.len(), 2);
+    assert_eq!(engine.session().to_json().unwrap(), before);
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(engine.execute("file.export_aaf", &json!({"path": path})).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+    let mut round_trip = Engine::default();
+    let plan = round_trip.execute("file.preview_aaf", &json!({"path": path, "media_dir": fixture.dir})).unwrap();
+    round_trip.execute("file.import_aaf", &json!({"plan": plan["plan"], "media_dir": fixture.dir, "selected":[0,1]})).unwrap();
+    let restored = round_trip.session();
+    assert_eq!(restored.timecode_start, engine.session().timecode_start);
+    assert_eq!(restored.tracks.iter().map(|track| track.name.as_str()).collect::<Vec<_>>(), ["Dialog", "Atmosphere"]);
+    for (track, expected) in restored.tracks.iter().zip([(4301, 2798, 513), (5099, 2101, 800)]) {
+        let clip = &track.clips()[0];
+        assert_eq!((clip.start, clip.length, clip.source_offset()), expected);
+    }
+    for (file, levels) in media.iter().zip([vec![0.125], vec![0.25, -0.5]]) {
+        let (_, audio) = craft_audio::decode(&std::fs::read(file.as_str().unwrap()).unwrap(), Some("wav")).unwrap();
+        assert_eq!(audio.frames(), 8_000);
+        assert_eq!(usize::from(audio.num_channels()), levels.len());
+        for (channel, level) in audio.channels.iter().zip(levels) {
+            assert!((channel[1_000] - level).abs() < 1e-6);
+        }
+    }
+}
+
+fn generated_omf(dir: &std::path::Path, transition: bool) -> PathBuf {
+    use craft_aaf::model::{CClip, CItem, CKind, CTrack, CTransition, Composition, Document, Source};
+    use craft_aaf::time::{FrameRate, Tick};
+    let tick = |frames| Tick::from_units(frames, 48_000);
+    let mut sources = Vec::new();
+    let mut tracks = Vec::new();
+    for (index, (name, level)) in [("Voice", 8192_i16), ("Room", -16384_i16)].into_iter().enumerate() {
+        let pcm: Vec<u8> = (0..8_000).flat_map(|_| level.to_le_bytes()).collect();
+        let external = index == 1;
+        let filename = "OMF room tone.wav";
+        if external {
+            std::fs::write(dir.join(filename), craft_audio::essence_pcm::wav_file(&pcm, 1, 48_000, 16)).unwrap();
+        }
+        sources.push(Source {
+            key: format!("test:{index}"),
+            name: name.into(),
+            kind: CKind::Sound,
+            path: external.then(|| filename.into()),
+            channel: None,
+            channels: 1,
+            file_channels: 1,
+            width: 0,
+            height: 0,
+            frame_rate: FrameRate::FPS_25,
+            sample_rate: 48_000,
+            bits: 16,
+            length: tick(8_000),
+            offset: Tick::ZERO,
+            start_tc: None,
+            tc_rate: FrameRate::FPS_25,
+            embedded: (!external).then_some(pcm),
+            markers: Vec::new(),
+            nested: None,
+        });
+        let clip = CClip { len: tick(1_440), source: index, start: tick(480 + index as i64 * 10), gain: None, name: format!("{name} edit") };
+        let mut items = vec![CItem::Filler(tick(900 + index as i64 * 50)), CItem::Clip(clip.clone())];
+        if transition && index == 0 {
+            items.push(CItem::Transition(CTransition { len: tick(240), cut: tick(120), effect: "constant_power".into() }));
+            items.push(CItem::Clip(clip));
+        }
+        tracks.push(CTrack { kind: CKind::Sound, name: name.into(), number: index as u32 + 1, channels: 1, items });
+    }
+    let composition = Composition {
+        name: "Generated OMF".into(),
+        aaf_mob_id: None,
+        rate: FrameRate::FPS_25,
+        sample_rate: 48_000,
+        width: 1920,
+        height: 1080,
+        start_tc: 90_000,
+        drop: false,
+        tracks,
+        markers: Vec::new(),
+    };
+    let document = Document { compositions: vec![composition], sources, ..Document::default() };
+    let id = craft_aaf::Identity { company: "Craft", product: "SoundCraft tests", version: "1", platform: "test", product_id: *b"soundcraft-test." };
+    let data = craft_aaf::omf::write(&document, &id, &mut craft_aaf::Report::default()).unwrap();
+    let path = dir.join(if transition { "Unsupported OMF transition.omf" } else { "PCM room tone.omf" });
+    std::fs::write(&path, data).unwrap();
+    path
+}
+
+#[test]
+fn omf_imports_embedded_and_linked_pcm_edits_with_source_offsets_and_one_undo() {
+    let fixture = AafFolder::new();
+    let path = generated_omf(&fixture.dir, false);
+    let mut engine = Engine::default();
+    let before = engine.session().to_json().unwrap();
+    let report = engine.execute("file.import_omf", &json!({"path": path})).unwrap();
+    assert_eq!(report["sources"], 2);
+    let session = engine.session();
+    assert_eq!(session.timecode_start, 172_800_000);
+    for (track, (name, start, offset, level)) in session.tracks.iter().zip([("Voice", 900, 480, 0.25), ("Room", 950, 490, -0.5)]) {
+        assert_eq!(track.name, name);
+        let clip = &track.clips()[0];
+        assert_eq!((clip.start, clip.length, clip.source_offset()), (start, 1_440, offset));
+        let audio = session.pool.get(clip.source().unwrap()).unwrap();
+        assert_eq!(audio.channel(0).unwrap()[offset as usize], level);
+    }
+    engine.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(engine.session().to_json().unwrap(), before);
+}
+
+#[test]
+fn omf_rejects_unsupported_transitions_without_appending_any_tracks() {
+    let fixture = AafFolder::new();
+    let path = generated_omf(&fixture.dir, true);
+    let mut engine = existing();
+    let before = engine.session().to_json().unwrap();
+    let error = engine.execute("file.import_omf", &json!({"path": path})).unwrap_err();
+    assert!(error.to_string().contains("OMF transitions are unsupported"), "{error}");
+    assert_eq!(engine.session().to_json().unwrap(), before);
+    assert!(engine.undo_label().is_none());
+}
+
+#[test]
+fn omf_exports_selected_edits_order_offsets_and_relative_media_manifest() {
+    use craft_aaf::omf::bento::Container;
+    use soundcraft_model::Clip;
+    let fixture = AafFolder::new();
+    let original = generated_omf(&fixture.dir, false);
+    let mut engine = Engine::default();
+    engine.execute("file.import_omf", &json!({"path": original})).unwrap();
+    let session = engine.session_mut();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Unselected"));
+    let source = session.sources[0].id;
+    let clip = Clip::audio(session.new_clip_id(), "Skipped", source, 0, 1_000, 900);
+    soundcraft_engine::edit::place_clip(session, track, clip);
+    let path = fixture.dir.join("Selected legacy edits.omf");
+    let report = engine.execute("file.export_omf", &json!({"path": path, "tracks": ["Room", "Voice"], "start": 1000, "end": 1800})).unwrap();
+    assert_eq!(report["tracks"], 2);
+    assert_eq!(report["clips"], 2);
+    let manifest_path = report["manifest"].as_str().unwrap();
+    let manifest: Value = serde_json::from_slice(&std::fs::read(manifest_path).unwrap()).unwrap();
+    assert_eq!(manifest["document"], "Selected legacy edits.omf");
+    assert_eq!(manifest["tracks"], json!(["Voice", "Room"]));
+    let waves = manifest["media"].as_array().unwrap();
+    assert_eq!(waves.len(), 2);
+    for wave in waves {
+        let file = std::path::Path::new(wave["file"].as_str().unwrap());
+        assert_eq!(file.components().count(), 1);
+        let audio = craft_audio::probe(&std::fs::read(fixture.dir.join(file)).unwrap(), Some("wav")).unwrap();
+        assert_eq!((audio.sample_rate, audio.channels, audio.frames), (48_000, 1, 8_000));
+    }
+
+    // Inspect the Bento track descriptors directly as well as reopening the editable sequence.
+    let bytes = std::fs::read(&path).unwrap();
+    let bento = Container::open(&bytes).unwrap();
+    let names: Vec<_> = bento.object_ids().filter_map(|id| bento.get(id, "OMFI:TRKD:TrackName")).collect();
+    assert!(names.iter().any(|name| name.starts_with(b"Voice\0")));
+    assert!(names.iter().any(|name| name.starts_with(b"Room\0")));
+    assert!(names.iter().all(|name| !name.starts_with(b"Unselected\0")));
+    let mut reopened = Engine::default();
+    reopened.execute("file.import_omf", &json!({"path": path})).unwrap();
+    let session = reopened.session();
+    assert_eq!(session.tracks.len(), 2);
+    for (track, (name, offset, level)) in session.tracks.iter().zip([("Voice", 580, 0.25), ("Room", 540, -0.5)]) {
+        assert_eq!(track.name, name);
+        let clip = &track.clips()[0];
+        assert_eq!((clip.start, clip.length, clip.source_offset()), (1_000, 800, offset));
+        assert_eq!(session.pool.get(clip.source().unwrap()).unwrap().channel(0).unwrap()[offset as usize], level);
+    }
+}
+
+#[test]
 fn missing_media_is_reported_and_its_edits_skipped_without_failing_the_import() {
     let f = AafFolder::new();
     std::fs::remove_file(f.dir.join("Diálogo á #1.wav")).unwrap();

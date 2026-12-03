@@ -10,11 +10,12 @@ pub(super) fn scroll_into_view(app: &mut SoundApp, id: TrackId, view_h: f32) {
     let s = app.engine.session();
     let (mut top, mut total, mut found) = (0.0, 0.0, false);
     for t in s.tracks.iter().filter(|t| in_edit_window(s, t)) {
+        let height = displayed_track_height(t, &app.playlist_visibility, s.edit.selection) + 1.0;
         found |= t.id == id;
         if !found {
-            top += displayed_track_height(t, &app.playlist_visibility) + 1.0;
+            top += height;
         }
-        total += displayed_track_height(t, &app.playlist_visibility) + 1.0;
+        total += height;
     }
     if found {
         let l = &mut app.edit_layout;

@@ -1,6 +1,8 @@
 //! Session information exported as a human-readable text report.
 
+use super::session_text_timecode;
 use crate::Engine;
+use soundcraft_model::source_timestamp::clip_user_timestamp;
 use soundcraft_model::{Session, Track, TrackId, TrackKind};
 use soundcraft_time::TimeFormat;
 use std::collections::{HashMap, HashSet};
@@ -12,11 +14,13 @@ pub(crate) struct SessionTextOptions<'a> {
     pub edits: bool,
     pub markers: bool,
     pub plugins: bool,
+    pub timecode_subframes: bool,
+    pub user_timestamps: bool,
 }
 
 impl Default for SessionTextOptions<'_> {
     fn default() -> Self {
-        Self { tracks: None, files: true, edits: true, markers: true, plugins: false }
+        Self { tracks: None, files: true, edits: true, markers: true, plugins: false, timecode_subframes: false, user_timestamps: false }
     }
 }
 
@@ -42,6 +46,9 @@ pub(crate) fn session_text_with(e: &Engine, options: &SessionTextOptions<'_>) ->
         audio_tracks().map(|track| track.clips().len()).sum::<usize>(),
         files().count(),
     );
+    if options.edits && options.timecode_subframes {
+        let _ = writeln!(out, "TIMECODE START SAMPLES:\t{}\n", s.timecode_start);
+    }
     if options.files {
         out.push_str("F I L E S  I N  S E S S I O N\nFilename\tLocation\n");
         for src in files() {
@@ -51,7 +58,7 @@ pub(crate) fn session_text_with(e: &Engine, options: &SessionTextOptions<'_>) ->
     if options.edits {
         out.push_str("\nT R A C K  L I S T I N G\n");
         for track in &tracks {
-            write_track_edits(&mut out, s, track);
+            write_track_edits(&mut out, s, track, options);
         }
     }
     if options.markers {
@@ -66,8 +73,11 @@ pub(crate) fn session_text_with(e: &Engine, options: &SessionTextOptions<'_>) ->
     out
 }
 
-fn write_track_edits(out: &mut String, s: &Session, t: &Track) {
-    let fmt = |x| s.format_position(x, TimeFormat::MinSecs);
+fn write_track_edits(out: &mut String, s: &Session, t: &Track, options: &SessionTextOptions<'_>) {
+    let timecode = |samples| session_text_timecode::format(samples, s.frame_rate, s.sample_rate);
+    let format_edit = |samples: i64, origin| {
+        if options.timecode_subframes { timecode(samples.saturating_add(origin)) } else { s.format_position(samples, TimeFormat::MinSecs) }
+    };
     let _ = writeln!(
         out,
         "TRACK NAME:\t{}\nCOMMENTS:\t{}\nSTATE:\t{}{}{}",
@@ -77,18 +87,30 @@ fn write_track_edits(out: &mut String, s: &Session, t: &Track) {
         if t.mixer.mute { "Muted " } else { "" },
         if t.mixer.solo { "Solo" } else { "" },
     );
-    out.push_str("CHANNEL\tEVENT\tCLIP NAME\tSTART TIME\tEND TIME\tDURATION\tSTATE\n");
+    out.push_str("CHANNEL\tEVENT\tCLIP NAME\tSTART TIME\tEND TIME\tDURATION\tSTATE");
+    if options.user_timestamps {
+        out.push_str("\tUSER TIMESTAMP");
+    }
+    out.push('\n');
     for (i, c) in t.clips().iter().enumerate() {
-        let _ = writeln!(
+        let _ = write!(
             out,
             "1\t{}\t{}\t{}\t{}\t{}\t{}",
             i + 1,
             c.name,
-            fmt(c.start),
-            fmt(c.end()),
-            fmt(c.length),
+            format_edit(c.start, s.timecode_start),
+            format_edit(c.end(), s.timecode_start),
+            format_edit(c.length, 0),
             if c.muted { "Muted" } else { "Unmuted" },
         );
+        if options.user_timestamps {
+            out.push('\t');
+            if let Some(timestamp) = clip_user_timestamp(s, c) {
+                let stamp = if options.timecode_subframes { timecode(timestamp) } else { timestamp.to_string() };
+                out.push_str(&stamp);
+            }
+        }
+        out.push('\n');
     }
     out.push('\n');
 }

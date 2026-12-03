@@ -185,6 +185,13 @@ impl SoundApp {
     }
 
     fn apply_editing_preferences(&self, id: &str, params: &mut Value) {
+        if id == "edit.separate"
+            && self.ui.preserve_fades_when_editing
+            && params.get("preserve_fades").is_none()
+            && (params.is_null() || params.is_object())
+        {
+            params["preserve_fades"] = Value::Bool(true);
+        }
         if id == "session.new" && self.ui.auto_click_track {
             if params.is_null() {
                 *params = serde_json::json!({});

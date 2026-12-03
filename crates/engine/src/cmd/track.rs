@@ -107,6 +107,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("track.delete", "Delete", ["Track"], None, "{tracks?, include_members?: false}", has_selection, delete),
         cmd!("track.rename", "Rename Track", [], None, "{track, name}", has_tracks, rename),
         cmd!(
+            "track.rename_batch",
+            "Batch Rename...",
+            [],
+            Some("Alt+Shift+R"),
+            "{tracks?, base?: string (empty keeps each track name), start?: 1, digits?: 2} — rename in session track order",
+            has_selection,
+            rename_batch
+        ),
+        cmd!(
             "track.unpitched",
             "Set Track Unpitched",
             [],
@@ -1183,7 +1192,7 @@ fn rename(e: &mut Engine, p: &Value) -> Result<Value> {
     let t = track_param(e, "track.rename", p, "track")?.ok_or_else(|| bad("track.rename", "`track` required"))?;
     let name = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad("track.rename", "`name` required"))?;
     // Validate the stored name, including its existing 64-character limit.
-    let name: String = name.chars().take(64).collect();
+    let name: String = name.chars().take(crate::track_names::TRACK_NAME_LIMIT).collect();
     let s = e.session();
     if s.tracks.iter().any(|x| x.name == name && x.id != t) {
         return Err(bad("track.rename", format!("a track named `{name}` already exists")));
@@ -1212,6 +1221,30 @@ fn rename(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"name": name}))
+}
+
+fn rename_batch(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "track.rename_batch";
+    let tracks = tracks_required(e, CMD, p)?;
+    let base = p.get("base").map(|value| value.as_str().ok_or_else(|| bad(CMD, "`base` must be a string"))).transpose()?.unwrap_or("");
+    let number = |key, default| {
+        p.get(key)
+            .map(|value| value.as_u64().ok_or_else(|| bad(CMD, format!("`{key}` must be a nonnegative integer"))))
+            .transpose()
+            .map(|value| value.unwrap_or(default))
+    };
+    let start = number("start", 1)?;
+    let digits = usize::try_from(number("digits", 2)?).map_err(|_| bad(CMD, "Number of places must be between 1 and 20"))?;
+    let renames = crate::track_names::numbered(e.session(), &tracks, base, start, digits).map_err(|error| bad(CMD, error))?;
+    if renames.iter().any(|row| row.original != row.name) {
+        let session = e.session_mut();
+        for row in &renames {
+            if let Some(track) = session.track_mut(row.track) {
+                track.name.clone_from(&row.name);
+            }
+        }
+    }
+    Ok(json!({"renames": renames}))
 }
 
 fn comments(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -1957,6 +1990,45 @@ mod tests {
         assert_eq!(folder.mixer.input, snare.mixer.output);
         assert_eq!(s.track_index(folder.id).unwrap() + 1, s.track_index(kick.id).unwrap());
         assert_eq!(s.track_index(kick.id).unwrap() + 1, s.track_index(snare.id).unwrap());
+    }
+
+    #[test]
+    fn numbered_track_rename_keeps_routes_and_clips_and_undoes_once() {
+        let mut e = Engine::default();
+        e.execute("track.new", &json!({"rows": [{"name": "Voice"}, {"name": "Room 007"}, {"name": "Double"}]})).unwrap();
+        let session = e.session_mut();
+        let voice = session.track_by_name("Voice").unwrap().id;
+        let double = session.track_by_name("Double").unwrap().id;
+        let bus = session.add_bus("Print", ChannelFormat::Mono);
+        let audio = soundcraft_model::Clip::audio(session.new_clip_id(), "Raw take", soundcraft_model::SourceId(1), 20, 80, 120);
+        let source = session.track_mut(voice).unwrap();
+        source.mixer.output = Route::Bus(bus);
+        source.playlist_mut().unwrap().clips.push(audio);
+        session.track_mut(double).unwrap().mixer.input = Route::Bus(bus);
+        session.edit.selected_tracks = vec![double, voice];
+        let before = e.session_arc();
+        let history = e.undo_history().len();
+        let revision = e.revision;
+
+        assert!(e.execute("track.rename_batch", &json!({"base": "Room", "start": 7, "digits": 3})).is_err());
+        assert!(std::sync::Arc::ptr_eq(&before, &e.session_arc()));
+        assert_eq!(e.revision, revision);
+        assert_eq!(e.undo_history().len(), history);
+
+        let preview = crate::track_names::numbered(e.session(), &[double, voice], "Dialogue", 7, 3).unwrap();
+        let result = e.execute("track.rename_batch", &json!({"base": "Dialogue", "start": 7, "digits": 3})).unwrap();
+        assert_eq!(result["renames"], json!(preview));
+        assert_eq!(e.undo_history().len(), history + 1);
+        assert_eq!(e.session().edit.selected_tracks, [double, voice]);
+        for (id, name) in [(voice, "Dialogue 007"), (double, "Dialogue 008")] {
+            let mut expected = before.track(id).unwrap().clone();
+            expected.name = name.into();
+            assert_eq!(e.session().track(id), Some(&expected));
+        }
+        assert_eq!(before.busses, e.session().busses);
+        assert_eq!(before.tracks[1], e.session().tracks[1]);
+        assert!(e.undo());
+        assert_eq!(e.session(), before.as_ref());
     }
 
     #[test]

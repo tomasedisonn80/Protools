@@ -140,7 +140,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "At Selection",
             ["Edit", "Separate"],
             Some("Cmd+E"),
-            "{tracks?, at?|start/end, number_pieces?: bool}",
+            "{tracks?, at?|start/end, number_pieces?: bool, preserve_fades?: bool}",
             has_selection,
             separate
         ),
@@ -1066,6 +1066,10 @@ fn separate(e: &mut Engine, p: &Value) -> Result<Value> {
         None => false,
         Some(value) => value.as_bool().ok_or_else(|| bad(cmd, "`number_pieces` must be boolean"))?,
     };
+    let preserve_fades = match p.get("preserve_fades") {
+        None => false,
+        Some(value) => value.as_bool().ok_or_else(|| bad(cmd, "`preserve_fades` must be boolean"))?,
+    };
     let tracks = tracks_required(e, cmd, p)?;
     let points: Vec<i64> = if let Some(at) = position_param(e, cmd, p, "at")? {
         vec![at]
@@ -1073,7 +1077,7 @@ fn separate(e: &mut Engine, p: &Value) -> Result<Value> {
         let r = range_param(e, cmd, p)?;
         if r.is_empty() { vec![r.start] } else { vec![r.start, r.end] }
     };
-    let n = ops::separate_at_edit(e.session_mut(), &tracks, &points, number_pieces);
+    let n = ops::separate_at_edit_with_fades(e.session_mut(), &tracks, &points, number_pieces, preserve_fades);
     Ok(json!({"separated": n}))
 }
 
@@ -2223,6 +2227,46 @@ mod tests {
             assert!(e.undo());
             assert_eq!(e.session(), before.as_ref());
         }
+    }
+
+    #[test]
+    fn separating_through_a_crossfade_keeps_both_sources_and_the_summed_transition() {
+        use soundcraft_model::{ChannelFormat, FadeShape, FileFormat, TrackKind};
+        use soundcraft_time::Range;
+
+        let mut s = Session::default();
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Crossfade"));
+        let rate = s.sample_rate.hz();
+        let pcm = (0..1_800).map(|i| if i < 800 { 0.5 } else { -0.22 }).collect();
+        let file = crate::io::add_source(
+            &mut s,
+            "Crossfade source",
+            craft_audio::AudioBuffer { sample_rate: rate, channels: vec![pcm] },
+            None,
+            FileFormat::Wav,
+        );
+        let mut first = Clip::audio(s.new_clip_id(), "Outgoing", file, 0, 0, 768);
+        let mut second = Clip::audio(s.new_clip_id(), "Incoming", file, 900, 512, 768);
+        first.fade_out = Fade { len: 256, shape: FadeShape::EqualPower, curvature: -0.3 };
+        second.fade_in = Fade { len: 256, shape: FadeShape::SCurve, curvature: 0.25 };
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips = vec![first, second];
+        let mut e = Engine::new(s);
+        let before = e.session_arc();
+        let range = Range::new(0, 1_280);
+        let original = soundcraft_mix::render_clips(e.session(), track, range);
+        let args = json!({"tracks": [track.0], "at": 640, "preserve_fades": true});
+        assert_eq!(e.execute("edit.separate", &args).unwrap()["separated"], 2);
+        let pieces = e.session().track(track).unwrap().clips();
+        assert_eq!(pieces.len(), 4);
+        assert!(pieces.iter().all(|p| p.source() == Some(file)));
+        let tail_offsets: std::collections::BTreeSet<_> = pieces.iter().filter(|p| p.start == 640).map(Clip::source_offset).collect();
+        assert_eq!(tail_offsets, [640, 1_028].into_iter().collect());
+
+        let separated = soundcraft_mix::render_clips(e.session(), track, range);
+        assert!(separated[0].iter().zip(&original[0]).all(|(actual, expected)| (actual - expected).abs() < 3e-5));
+        assert!(e.undo());
+        assert_eq!(e.session(), before.as_ref());
+        assert!(!e.undo());
     }
 
     #[test]

@@ -171,6 +171,7 @@ struct Shared {
     /// Speed × 1000.
     speed: AtomicU32,
     meters: Mutex<MeterSnapshot>,
+    file_preview: scrub::ScrubOutput,
 }
 
 impl Default for Shared {
@@ -182,6 +183,7 @@ impl Default for Shared {
             noise_burst_protection: AtomicBool::new(false),
             speed: AtomicU32::new(1000),
             meters: Mutex::new(MeterSnapshot::default()),
+            file_preview: scrub::ScrubOutput::default(),
         }
     }
 }
@@ -582,6 +584,29 @@ impl Player {
     /// Stop the current source audition without changing the transport.
     pub fn stop_audition(&self) {
         let _ = self.tx.send(Cmd::Audition(None));
+    }
+
+    /// Prepare device-rate stereo for a Workspace preview on a non-realtime thread.
+    pub fn prepare_file_preview(audio: &craft_audio::AudioBuffer, device_rate: u32) -> Vec<[f32; 2]> {
+        scrub::file_preview_frames(audio, device_rate)
+    }
+
+    /// Play prepared Workspace audio without moving or starting the project transport.
+    pub fn play_file_preview(&self, frames: Vec<[f32; 2]>) -> bool {
+        if self.silent || frames.is_empty() {
+            return false;
+        }
+        self.shared.file_preview.replace(frames);
+        true
+    }
+
+    /// Stop Workspace audio without affecting playback, scrubbing or Clip List audition.
+    pub fn stop_file_preview(&self) {
+        self.shared.file_preview.clear();
+    }
+
+    pub fn file_preview_active(&self) -> bool {
+        self.shared.file_preview.active()
     }
 
     /// Feed live input (from a `record::Recorder`) into the mix for input monitoring.

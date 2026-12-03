@@ -783,6 +783,7 @@ impl AudioState {
         if self.audition.as_mut().is_some_and(|audition| !audition.mix(&self.session, self.device_rate, out, channels)) {
             self.audition = None;
         }
+        self.shared.file_preview.mix_into(out, channels);
     }
 
     fn fill_session(&mut self, out: &mut [f32], channels: usize) {

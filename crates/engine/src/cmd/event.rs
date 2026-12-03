@@ -327,6 +327,15 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             edit_marker
         ),
+        cmd!(
+            "markers.rename_batch",
+            "Number Marker Names",
+            [],
+            None,
+            "{ids: [marker IDs], prefix?, start_number?: 1, digits?: 2}",
+            always,
+            super::marker_batch::rename
+        ),
         cmd!(noundo "markers.recall", "Recall Memory Location", [], Some("Period + n + Period"), "{number | id | name, extend?: bool}", always, recall_marker),
         cmd!(noundo "markers.next", "Go to Next Marker", [], None, "{}", always, |e, _| step_marker(e, 1)),
         cmd!(noundo "markers.previous", "Go to Previous Marker", [], None, "{}", always, |e, _| step_marker(e, -1)),
@@ -1014,7 +1023,7 @@ fn midi_op(e: &mut Engine, p: &Value, f: impl Fn(&mut [soundcraft_midi::Note])) 
     Ok(json!({"notes": n}))
 }
 
-fn grid_ticks(p: &Value) -> i64 {
+pub(super) fn grid_ticks(p: &Value) -> i64 {
     match p.get("grid") {
         Some(Value::Number(n)) => n.as_i64().unwrap_or(240).clamp(1, TICKS_PER_QUARTER * 16),
         Some(Value::String(s)) => match s.trim() {

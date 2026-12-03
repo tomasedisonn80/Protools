@@ -11,6 +11,19 @@ pub fn plugin_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, oc
         return;
     }
     if occupied {
+        let current = app.engine.session().track(id).and_then(|track| track.mixer.inserts.get(slot)).and_then(Option::as_ref);
+        if let Some(insert) = current {
+            let info = plugin_info(&insert.plugin);
+            if !insert.preset.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.label(crate::localization::text("Current Preset"));
+                    ui.strong(&insert.preset);
+                });
+            }
+            if let Some(info) = info {
+                crate::panels::recall_insert_preset_menu(app, ui, id, slot, info);
+            }
+        }
         if ui.button(crate::localization::text("Bypass")).clicked() {
             run_pick(app, ui, "mix.insert_bypass", json!({"track": id.0, "slot": slot}));
         }
@@ -18,6 +31,11 @@ pub fn plugin_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, oc
             run_pick(app, ui, "mix.insert_remove", json!({"track": id.0, "slot": slot}));
         }
         ui.separator();
+    }
+    if ui.button(crate::localization::text("Recall Inserts from Track Preset…")).clicked() {
+        app.dialogs.open_recall_preset_inserts(id);
+        ui.close();
+        return;
     }
     if let Some(plugin) = favorites_menu(app, ui, false) {
         pick_insert(app, ui, id, slot, &plugin);

@@ -4,6 +4,76 @@ use soundcraft_model::{ChannelFormat, Clip, SourceAudio, SourceId, TrackKind};
 use soundcraft_time::Range;
 use std::sync::Arc;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn console_placement_saves_and_reopens_as_a_per_track_setting() {
+    let mut e = Engine::default();
+    let a = e.execute("track.new", &json!({"name": "Post"})).unwrap()["tracks"][0].clone();
+    let b = e.execute("track.new", &json!({"name": "Pre"})).unwrap()["tracks"][0].clone();
+    let command = "mix.console_placement";
+    assert_eq!(e.execute(command, &json!({"track": a})).unwrap()["position"], "pre");
+    e.execute(command, &json!({"track": a, "position": "post"})).unwrap();
+    assert!(e.execute(command, &json!({"track": a, "position": "input"})).is_err());
+    assert_eq!(e.execute(command, &json!({"track": a})).unwrap()["position"], "post");
+    assert_eq!(e.execute(command, &json!({"track": b})).unwrap()["position"], "pre");
+
+    let dir = std::env::temp_dir().join(format!("sc-console-placement-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Placement.scraft");
+    e.execute("session.save_as", &json!({"path": path, "replace": true})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    assert_eq!(reopened.execute(command, &json!({"track": a})).unwrap()["position"], "post");
+    assert_eq!(reopened.execute(command, &json!({"track": b})).unwrap()["position"], "pre");
+    reopened.execute("setup.reset_edit_state", &json!({})).unwrap();
+    assert_eq!(reopened.execute(command, &json!({"track": a})).unwrap()["position"], "post");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn console_track_bypass_survives_global_bypass_and_edit_settings_reset() {
+    let mut e = Engine::default();
+    let track = e.execute("track.new", &json!({"name": "Bypassed"})).unwrap()["tracks"][0].clone();
+    let global = "mix.console_coloration";
+    let local = "mix.console_track_bypass";
+    let configured = json!({"enabled": true, "bypass": false, "drive": 82.0, "tone": 37.0, "character": "firm"});
+    e.execute(global, &configured).unwrap();
+    e.execute(local, &json!({"track": track, "bypass": true})).unwrap();
+    for _ in 0..2 {
+        e.execute(global, &json!({"bypass": true})).unwrap();
+        assert_eq!(e.execute(local, &json!({"track": track})).unwrap()["bypass"], true);
+        assert_eq!(e.execute(global, &json!({"bypass": false})).unwrap(), configured);
+        assert_eq!(e.execute(local, &json!({"track": track})).unwrap()["bypass"], true);
+    }
+    e.execute("setup.reset_edit_state", &json!({})).unwrap();
+    assert_eq!(e.execute(local, &json!({"track": track})).unwrap()["bypass"], true);
+    assert_eq!(e.execute(global, &json!({})).unwrap(), configured);
+}
+
+#[test]
+fn console_commands_store_sessions_settings_and_reject_invalid_updates_atomically() {
+    let mut e = Engine::default();
+    let command = "mix.console_coloration";
+    assert_eq!(e.execute(command, &json!({})).unwrap(), json!({"enabled": false, "bypass": false, "drive": 0.0, "tone": 0.0, "character": "soft"}));
+    let settings = json!({"enabled": true, "bypass": false, "drive": 37.5, "tone": -40.0, "character": "firm"});
+    assert_eq!(e.execute(command, &settings).unwrap(), settings);
+    assert!(e.execute(command, &json!({"enabled": false, "bypass": false, "drive": 101})).is_err());
+    assert_eq!(e.execute(command, &json!({})).unwrap(), settings);
+    assert!(e.execute(command, &json!({"drive": 11, "tone": -101})).is_err());
+    assert_eq!(e.execute(command, &json!({})).unwrap(), settings);
+
+    let serialized = e.session().to_json().unwrap();
+    let mut reopened = Engine::new(soundcraft_model::Session::from_json(&serialized).unwrap());
+    assert_eq!(reopened.execute(command, &json!({})).unwrap(), settings);
+    reopened.execute("setup.reset_edit_state", &json!({})).unwrap();
+    assert_eq!(reopened.execute(command, &json!({})).unwrap(), settings);
+    reopened.execute("options.analog_saturation", &json!({"value": false})).unwrap();
+    assert_eq!(
+        reopened.execute(command, &json!({})).unwrap(),
+        json!({"enabled": false, "bypass": false, "drive": 37.5, "tone": -40.0, "character": "firm"})
+    );
+}
+
 #[test]
 fn disarm_can_release_only_the_stopped_tracks_input_monitor() {
     let (mut engine, track) = tone_session(&[]);

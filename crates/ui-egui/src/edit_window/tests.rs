@@ -2508,6 +2508,126 @@ fn track_list_can_hide_and_reveal_one_alternate_playlist_lane() {
 }
 
 #[test]
+fn alternate_lanes_can_follow_the_current_edit_range_without_editing_contents() {
+    use egui_kittest::kittest::NodeT;
+
+    let mut engine = soundcraft_engine::Engine::default();
+    let s = engine.session_mut();
+    let id = s.add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Filter takes"));
+    let names = ["Take one", "Take two", "Take three"];
+    let takes = names
+        .into_iter()
+        .zip([50, 250, 500])
+        .map(|(name, start)| soundcraft_model::Playlist { name: name.into(), clips: vec![test_clip(s.new_clip_id().0, start, 76)] })
+        .collect::<Vec<_>>();
+    let track = s.track_mut(id).unwrap();
+    track.view = "playlists".into();
+    track.playlists.extend(takes);
+    let original = track.clone();
+    engine.execute("edit.select", &json!({"track": id, "start": 125, "end": 250})).unwrap();
+    let before = engine.session_arc();
+    let revision = engine.revision;
+    let mut h = harness_with(engine);
+    let lane_is_shown = |h: &Harness<'_, SoundApp>, name: &str| h.query_by_role_and_label(Role::Group, &format!("Playlist lane {name}")).is_some();
+    let open_filter = |h: &mut Harness<'_, SoundApp>| {
+        h.query_all_by_role_and_label(Role::Button, "Filter takes")
+            .min_by(|left, right| left.rect().min.x.total_cmp(&right.rect().min.x))
+            .expect("Track List row")
+            .click_secondary();
+        h.run_steps(3);
+    };
+    let full_height = row(&h, 0).height();
+    let toggle = "Show Only Alternate Lanes with Clips in Selection";
+    assert_eq!(names.map(|name| lane_is_shown(&h, name)), [true, true, true]);
+    open_filter(&mut h);
+    h.get_by_role_and_label(Role::CheckBox, toggle).click();
+    h.run_steps(3);
+    assert_eq!(names.map(|name| lane_is_shown(&h, name)), [true, false, false]);
+    assert_eq!(row(&h, 0).height(), full_height - 2.0 * LANE_H);
+    assert_eq!(h.state().engine.revision, revision);
+    assert!(std::sync::Arc::ptr_eq(&before, &h.state().engine.session_arc()));
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.state_mut().engine.execute("edit.select", &json!({"track": id, "start": 270, "end": 285})).unwrap();
+    h.run_steps(3);
+    assert_eq!(names.map(|name| lane_is_shown(&h, name)), [false, true, false]);
+    let after_selection = h.state().engine.session_arc();
+    open_filter(&mut h);
+    h.get_by_role_and_label(Role::CheckBox, toggle).click();
+    h.run_steps(3);
+    assert_eq!(names.map(|name| lane_is_shown(&h, name)), [true, true, true]);
+    assert_eq!(row(&h, 0).height(), full_height);
+    assert_eq!(h.state().engine.session().track(id), Some(&original));
+    assert!(std::sync::Arc::ptr_eq(&after_selection, &h.state().engine.session_arc()));
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.state_mut().engine.execute("edit.select", &json!({"track": id, "start": 270})).unwrap();
+    h.run_steps(3);
+    open_filter(&mut h);
+    assert!(h.get_by_role_and_label(Role::CheckBox, toggle).accesskit_node().is_disabled());
+}
+
+#[test]
+fn pitch_shift_changes_pcm_and_reopens_with_a_restorable_original_source() {
+    use soundcraft_model::{ChannelFormat, FileFormat};
+
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Pitch correction"));
+    let rate = s.sample_rate.hz();
+    let tone: Vec<_> = (0..24_000).map(|i| (i as f32 * std::f32::consts::TAU * 500.0 / rate as f32).sin() * 0.4).collect();
+    let source = soundcraft_engine::io::add_source(
+        &mut s,
+        "Original tone",
+        craft_audio::AudioBuffer { sample_rate: rate, channels: vec![tone.clone()] },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = Clip::audio(s.new_clip_id(), "Trimmed tone", source, 1_200, 5_000, 12_000);
+    let id = clip.id;
+    ops::place_clip(&mut s, track, clip.clone());
+    let mut e = soundcraft_engine::Engine::new(s);
+    e.execute("edit.select", &json!({"clips": [id.0]})).unwrap();
+    let mut h = harness_with(e);
+    crate::menus::invoke_menu(h.state_mut(), "clip.pitch_shift", "Clip > Pitch Shift...");
+    h.run_steps(3);
+    h.get_by_label("Value in semitones").set_value_accesskit(12.0);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(2);
+
+    let rendered = h.state().engine.session();
+    let shifted = rendered.find_clip(id).unwrap().1;
+    let shifted_source = shifted.source().unwrap();
+    assert_ne!(shifted_source, source);
+    let mut expected = clip.clone();
+    expected.content = soundcraft_model::ClipContent::Audio { source: shifted_source, offset: clip.source_offset() };
+    assert_eq!(shifted, &expected);
+    assert_eq!(rendered.source(shifted_source).unwrap().frames, 24_000);
+    assert_eq!(rendered.pool.get(source).unwrap().buffer.channels[0], tone);
+    let pcm = soundcraft_mix::render_clips(rendered, track, clip.range());
+    let energy_at = |frequency: f64| {
+        let (real, imaginary) = pcm[0][2_000..8_000].iter().enumerate().fold((0.0, 0.0), |(real, imaginary), (i, &sample)| {
+            let phase = i as f64 * std::f64::consts::TAU * frequency / f64::from(rate);
+            (real + f64::from(sample) * phase.cos(), imaginary + f64::from(sample) * phase.sin())
+        });
+        real.hypot(imaginary)
+    };
+    assert!(energy_at(1_000.0) > 4.0 * energy_at(500.0), "the octave shift must be audible");
+
+    let (bytes, _) = soundcraft_engine::io::session_bundle(rendered).unwrap();
+    let mut reopened = soundcraft_engine::Engine::default();
+    soundcraft_engine::io::open_session_bytes(&mut reopened, "Pitch.scraftz", &bytes).unwrap();
+    assert_eq!(reopened.session().find_clip(id).unwrap().1, &expected);
+    assert_eq!(soundcraft_engine::cmd::selected_pitch_shift(&reopened), Some(12.0));
+    assert_eq!(reopened.execute("clip.remove_pitch_shift", &json!({"clip": id.0})).unwrap()["clips"], 1);
+    assert_eq!(reopened.session().find_clip(id).unwrap().1, &clip);
+    assert_eq!(reopened.session().pool.get(source).unwrap().buffer.channels[0], tone);
+    assert_eq!(soundcraft_engine::cmd::selected_pitch_shift(&reopened), Some(0.0));
+}
+
+#[test]
 fn shift_arrow_cycles_each_edit_track_from_its_own_playlist() {
     let mut h = harness(3);
     let app = h.state_mut();
@@ -2886,6 +3006,8 @@ fn a_click_in_a_track_while_playing_moves_the_insertion_point_and_the_arrow_not_
     let (mut h, at) = playing_from_an_insertion_point();
     let (s, tl) = (h.state().engine.session(), timeline(&h));
     assert!(matches!(arrow_xs(&h)[..], [a] if (a - x_of(s, tl, at)).abs() < 0.01), "{:?} is not on the insertion point", arrow_xs(&h));
+    h.state_mut().advance_test_clock(std::time::Duration::ZERO);
+    h.step();
     let before = h.state().position();
     let b = lane_point(&h, 0) + vec2(300.0, 0.0);
     click(&mut h, b);
@@ -2895,12 +3017,12 @@ fn a_click_in_a_track_while_playing_moves_the_insertion_point_and_the_arrow_not_
     assert_eq!(s.edit.selected_tracks, row_ids(&h)[..1]);
     let x = x_of(s, timeline(&h), want);
     assert!(matches!(arrow_xs(&h)[..], [a] if (a - x).abs() < 0.01), "{:?} is not on {x}", arrow_xs(&h));
-    // Playback went on from where it was: it neither stopped nor jumped to the click. The harness steps
-    // 1/60 s per frame (800 samples at 48 kHz) and the click takes five of them (measured: 4 000 samples),
-    // so allow seven. The old bound, one second, let a seek up to 60 frames ahead pass.
-    let pos = h.state().position();
     assert!(h.state().is_playing());
-    assert!(pos >= before && pos < before + 7 * 800 && pos < want, "playback went from {before} to {pos}, the click is at {want}");
+    assert_eq!(h.state().position(), before);
+    h.state_mut().advance_test_clock(std::time::Duration::from_millis(50));
+    h.step();
+    let pos = h.state().position();
+    assert!(pos.abs_diff(before + 2_400) <= 1 && pos < want, "playback went from {before} to {pos}, the click is at {want}");
     step_to_insertion_on(&mut h);
     assert!(matches!(insertion_xs(&h)[..], [i] if (i - x).abs() < 0.01), "{:?} is not on {x}", insertion_xs(&h));
     assert_eq!(insertion_rows(&h), [0]);
@@ -3198,6 +3320,62 @@ fn marker_ruler_copy_and_paste_transfers_only_that_rulers_markers_and_keeps_clip
     assert_eq!(current.edit.selection, before.edit.selection);
     assert_eq!(h.state().engine.clipboard.tracks, clipboard_audio);
     assert_eq!(h.state().engine.undo_history().len(), undo + 1);
+}
+
+#[test]
+fn numbering_the_selected_ruler_markers_previews_and_saves_names_without_moving_locations() {
+    let mut engine = soundcraft_engine::Engine::default();
+    engine.session_mut().edit.rulers = vec!["markers2".into()];
+    engine.execute("options.link_timeline_edit", &json!({"value": false})).unwrap();
+    engine.execute("edit.select", &json!({"start": 100, "end": 900})).unwrap();
+    engine.execute("edit.select_timeline", &json!({"start": 10_000, "end": 35_000})).unwrap();
+    let later = engine
+        .execute(
+            "markers.add",
+            &json!({"name": "Original range", "kind": "selection", "start": 24_000, "end": 48_000, "ruler": 2, "reference": "musical"}),
+        )
+        .unwrap();
+    let earlier = engine.execute("markers.add", &json!({"name": "Original point", "at": 12_000, "ruler": 2})).unwrap();
+    engine.execute("markers.edit", &json!({"number": later["number"], "comments": "Keep range", "color": [50, 110, 80]})).unwrap();
+    engine.execute("markers.add", &json!({"name": "Other ruler", "at": 16_000, "ruler": 1})).unwrap();
+    engine.execute("markers.add", &json!({"name": "Range end", "at": 35_000, "ruler": 2})).unwrap();
+    let mut expected = engine.session().markers.clone();
+    for (number, name) in [(earlier["number"].as_u64().unwrap(), "Scene 01"), (later["number"].as_u64().unwrap(), "Scene 02")] {
+        expected.iter_mut().find(|marker| u64::from(marker.number) == number).unwrap().name = name.into();
+    }
+    let before = engine.session_arc();
+    let undo = engine.undo_history().len();
+    let mut h = harness_with(engine);
+    let timeline = timeline(&h);
+    let pos = pos2(x_of(h.state().engine.session(), timeline, 16_000), timeline.min.y - 11.5);
+    h.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+    }
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Batch Rename Markers…").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "Name Prefix").focus();
+    h.step();
+    h.event(egui::Event::Text("Scene ".into()));
+    h.run_steps(2);
+    h.get_by_label("Scene 01");
+    h.get_by_label("Scene 02");
+    assert!(h.query_by_label("Scene 03").is_none());
+    assert_eq!(h.state().engine.session(), before.as_ref());
+
+    h.get_by_role_and_label(Role::Button, "Rename").click();
+    h.run_steps(2);
+    let e = &h.state().engine;
+    assert_eq!(e.session().markers, expected);
+    assert_eq!(e.session().edit, before.edit);
+    assert_eq!(e.undo_history().len(), undo + 1);
+    let (bytes, _) = soundcraft_engine::io::session_bundle(e.session()).unwrap();
+    let mut reopened = soundcraft_engine::Engine::default();
+    soundcraft_engine::io::open_session_bytes(&mut reopened, "Marker names.scraftz", &bytes).unwrap();
+    assert_eq!(reopened.session().markers, expected);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state().engine.session(), before.as_ref());
 }
 
 #[test]
