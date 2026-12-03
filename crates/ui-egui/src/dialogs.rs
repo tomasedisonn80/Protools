@@ -823,6 +823,10 @@ impl Dialogs {
                 let bar = s.tempo.bar_beat_at(at, s.sample_rate).bar.saturating_add(s.bar_number_offset());
                 Dialog::RenumberBars { at, bar }
             }
+            "clip.pitch_shift" => {
+                let Some(value) = soundcraft_engine::cmd::selected_pitch_shift(e) else { return false };
+                Dialog::Number { cmd: id.into(), title: "Pitch Shift".into(), key: "semitones".into(), value, suffix: "semitones".into() }
+            }
             "event.transpose" => {
                 Dialog::Number { cmd: id.into(), title: "Transpose".into(), key: "semitones".into(), value: 12.0, suffix: "semitones".into() }
             }
@@ -1633,8 +1637,11 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::Number { cmd, key, value, suffix, .. } => {
                     ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(value).speed(0.1))
-                            .accessible_name(crate::localized_format!("Value in {suffix}", suffix = suffix));
+                        let mut field = egui::DragValue::new(value).speed(0.1);
+                        if cmd.as_str() == "clip.pitch_shift" {
+                            field = field.range(-24.0..=24.0);
+                        }
+                        ui.add(field).accessible_name(crate::localized_format!("Value in {suffix}", suffix = suffix));
                         ui.label(suffix.as_str());
                     });
                     if buttons(ui, "OK", enter) {

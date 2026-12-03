@@ -65,11 +65,20 @@ pub fn specs() -> Vec<CommandSpec> {
             conform
         ),
         cmd!(
+            "clip.pitch_shift",
+            "Pitch Shift...",
+            ["Clip"],
+            None,
+            "{clip?, semitones: -24..24} — correct an audio clip's pitch while keeping its length",
+            super::clip_pitch::can_shift,
+            super::clip_pitch::set
+        ),
+        cmd!(
             "clip.remove_pitch_shift",
             "Remove Pitch Shift",
             ["Clip"],
             None,
-            "{clips?} — re-renders vari-speed (stretched) clips with pitch preserved",
+            "{clips?} — removes a pitch correction, or renders a vari-speed clip with pitch preserved",
             has_selection,
             remove_pitch_shift
         ),
@@ -291,6 +300,10 @@ fn remove_pitch_shift(e: &mut Engine, p: &Value) -> Result<Value> {
     for cid in ids {
         let Some((t, c)) = s.find_clip(cid).map(|(t, c)| (t, c.clone())) else { continue };
         s.edit.values.remove(&format!("clip.pitch.{}", cid.0));
+        if super::clip_pitch::restore(s, &c)? {
+            n += 1;
+            continue;
+        }
         if !c.is_audio() || (c.stretch - 1.0).abs() < 1e-9 || !c.stretch.is_finite() {
             continue;
         }

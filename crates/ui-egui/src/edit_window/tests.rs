@@ -2508,6 +2508,64 @@ fn track_list_can_hide_and_reveal_one_alternate_playlist_lane() {
 }
 
 #[test]
+fn pitch_shift_changes_pcm_and_reopens_with_a_restorable_original_source() {
+    use soundcraft_model::{ChannelFormat, FileFormat};
+
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Pitch correction"));
+    let rate = s.sample_rate.hz();
+    let tone: Vec<_> = (0..24_000).map(|i| (i as f32 * std::f32::consts::TAU * 500.0 / rate as f32).sin() * 0.4).collect();
+    let source = soundcraft_engine::io::add_source(
+        &mut s,
+        "Original tone",
+        craft_audio::AudioBuffer { sample_rate: rate, channels: vec![tone.clone()] },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = Clip::audio(s.new_clip_id(), "Trimmed tone", source, 1_200, 5_000, 12_000);
+    let id = clip.id;
+    ops::place_clip(&mut s, track, clip.clone());
+    let mut e = soundcraft_engine::Engine::new(s);
+    e.execute("edit.select", &json!({"clips": [id.0]})).unwrap();
+    let mut h = harness_with(e);
+    crate::menus::invoke_menu(h.state_mut(), "clip.pitch_shift", "Clip > Pitch Shift...");
+    h.run_steps(3);
+    h.get_by_label("Value in semitones").set_value_accesskit(12.0);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(2);
+
+    let rendered = h.state().engine.session();
+    let shifted = rendered.find_clip(id).unwrap().1;
+    let shifted_source = shifted.source().unwrap();
+    assert_ne!(shifted_source, source);
+    let mut expected = clip.clone();
+    expected.content = soundcraft_model::ClipContent::Audio { source: shifted_source, offset: clip.source_offset() };
+    assert_eq!(shifted, &expected);
+    assert_eq!(rendered.source(shifted_source).unwrap().frames, 24_000);
+    assert_eq!(rendered.pool.get(source).unwrap().buffer.channels[0], tone);
+    let pcm = soundcraft_mix::render_clips(rendered, track, clip.range());
+    let energy_at = |frequency: f64| {
+        let (real, imaginary) = pcm[0][2_000..8_000].iter().enumerate().fold((0.0, 0.0), |(real, imaginary), (i, &sample)| {
+            let phase = i as f64 * std::f64::consts::TAU * frequency / f64::from(rate);
+            (real + f64::from(sample) * phase.cos(), imaginary + f64::from(sample) * phase.sin())
+        });
+        real.hypot(imaginary)
+    };
+    assert!(energy_at(1_000.0) > 4.0 * energy_at(500.0), "the octave shift must be audible");
+
+    let (bytes, _) = soundcraft_engine::io::session_bundle(rendered).unwrap();
+    let mut reopened = soundcraft_engine::Engine::default();
+    soundcraft_engine::io::open_session_bytes(&mut reopened, "Pitch.scraftz", &bytes).unwrap();
+    assert_eq!(reopened.session().find_clip(id).unwrap().1, &expected);
+    assert_eq!(soundcraft_engine::cmd::selected_pitch_shift(&reopened), Some(12.0));
+    assert_eq!(reopened.execute("clip.remove_pitch_shift", &json!({"clip": id.0})).unwrap()["clips"], 1);
+    assert_eq!(reopened.session().find_clip(id).unwrap().1, &clip);
+    assert_eq!(reopened.session().pool.get(source).unwrap().buffer.channels[0], tone);
+    assert_eq!(soundcraft_engine::cmd::selected_pitch_shift(&reopened), Some(0.0));
+}
+
+#[test]
 fn shift_arrow_cycles_each_edit_track_from_its_own_playlist() {
     let mut h = harness(3);
     let app = h.state_mut();
