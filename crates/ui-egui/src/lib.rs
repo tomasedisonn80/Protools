@@ -327,6 +327,7 @@ pub enum Gesture {
     Scrub { last: Samples },
     Fader { track: TrackId, start_db: f32 },
     SendFader { track: TrackId, slot: usize },
+    SendPan { track: TrackId, slot: usize },
     ClipGain { clip: soundcraft_model::ClipId, track: TrackId, pos: f32, anchor: (f32, f32), fine: bool, fader_bottom: egui::Pos2 },
     Pencil { track: TrackId, points: Vec<(Samples, f32)> },
     Breakpoint { track: TrackId, param: soundcraft_model::AutoParam, at: Samples },
@@ -526,6 +527,8 @@ pub struct SoundApp {
     written_automation: std::collections::BTreeMap<(u64, String), Vec<Range>>,
     /// Sends whose level was touched during this pass (Touch/Latch writing), as (track, slot).
     touched_sends: std::collections::HashSet<(TrackId, usize)>,
+    /// Send pans touched this pass. A previous sample only exists during a continuous write.
+    touched_send_pans: std::collections::HashMap<(TrackId, usize), Option<Samples>>,
     /// The pass's last point; `i64::MIN` after a stop or a jump, so the next point erases nothing it skipped.
     last_write_at: Samples,
     /// Last sample written to each type, reset independently when the type is disarmed.

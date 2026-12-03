@@ -345,15 +345,15 @@ impl SoundApp {
     }
 
     /// While playing, record volume automation from fader positions for tracks in Write mode, and
-    /// for Touch/Latch tracks whose fader is (or, for Latch, was) being moved. Send levels follow the
-    /// same rules, per send, from its slot or its floating send window. Each point replaces the
+    /// for Touch/Latch tracks whose fader is (or, for Latch, was) being moved. Send levels and
+    /// compatible send pans follow the same rules from their own controls. Each point replaces the
     /// automation since the previous one, and Stop writes a last point. A pass and whatever is
     /// dragged during it, its fader included, are one undo step.
     pub(crate) fn write_automation(&mut self) {
         use soundcraft_model::{AutomationMode as M, AutomationWriteType as W};
         if self.engine.session().edit.flag(soundcraft_model::AUTOMATION_SUSPENDED) {
             self.plugin_param_drag = None;
-            if self.last_write_at != i64::MIN || !self.touched.is_empty() || !self.touched_sends.is_empty() {
+            if self.last_write_at != i64::MIN || !self.touched.is_empty() || !self.touched_sends.is_empty() || !self.touched_send_pans.is_empty() {
                 self.clear_automation_pass();
             }
             return;
@@ -362,6 +362,7 @@ impl SoundApp {
         let edit = &self.engine.session().edit;
         let volume_armed = !edit.flag(W::Volume.disarmed_flag());
         let send_armed = !edit.flag(W::SendLevel.disarmed_flag());
+        let send_pan_armed = !edit.flag(W::SendPan.disarmed_flag());
         if edit.flag(W::Plugin.disarmed_flag()) {
             self.plugin_param_drag = None;
         }
@@ -372,11 +373,19 @@ impl SoundApp {
         if !send_armed {
             self.send_write_at = None;
         }
+        if !send_pan_armed {
+            self.touched_send_pans.values_mut().for_each(|at| *at = None);
+        }
         let may_write = playing
-            && (volume_armed || send_armed)
+            && (volume_armed || send_armed || send_pan_armed)
             && self.engine.session().tracks.iter().any(|t| matches!(t.mixer.automation_mode, M::Write | M::Touch | M::Latch | M::TouchLatch));
         self.engine.hold_merge(may_write.then_some(AUTOMATION_PASS));
-        if !playing && self.touched.is_empty() && self.touched_sends.is_empty() && self.written_automation.is_empty() {
+        if !playing
+            && self.touched.is_empty()
+            && self.touched_sends.is_empty()
+            && self.touched_send_pans.is_empty()
+            && self.written_automation.is_empty()
+        {
             self.break_automation_write_span();
             return;
         }
@@ -475,6 +484,9 @@ impl SoundApp {
         for (t, param, v, from) in points {
             self.write_automation_point(t, param, pos, from, v);
         }
+        if send_pan_armed {
+            self.write_send_pan_automation(pos, playing);
+        }
         if !playing {
             self.thin_completed_pass();
             if let Some(mode) = self.ui.after_write.mode() {
@@ -491,6 +503,49 @@ impl SoundApp {
                 }
             }
             self.clear_automation_pass();
+        }
+    }
+
+    fn write_send_pan_automation(&mut self, pos: Samples, playing: bool) {
+        use soundcraft_model::{AutomationMode as M, Route, send_pan_width_compatible};
+        let active = match self.gesture {
+            Some(Gesture::SendPan { track, slot }) if self.pointer_down => Some((track, slot)),
+            _ => None,
+        };
+        let s = self.engine.session();
+        let mut writes = Vec::new();
+        for track in s.tracks.iter().filter(|track| !track.inactive && track.channels() == 1) {
+            let mode = track.mixer.automation_mode;
+            if !matches!(mode, M::Write | M::Touch | M::Latch | M::TouchLatch) {
+                continue;
+            }
+            for (slot, send) in track.mixer.sends.iter().enumerate() {
+                let Some(send) = send else { continue };
+                let Route::Bus(bus) = send.target else { continue };
+                if !s.bus(bus).is_some_and(|bus| send_pan_width_compatible(track, bus.format)) {
+                    continue;
+                }
+                let key = (track.id, slot);
+                let previous = self.touched_send_pans.get(&key);
+                let write = match mode {
+                    M::Write => playing || previous.is_some(),
+                    M::Touch => active == Some(key),
+                    M::Latch | M::TouchLatch => active == Some(key) || previous.is_some(),
+                    _ => false,
+                };
+                if write {
+                    writes.push((key, mode, send.pan, previous.copied().flatten().filter(|last| *last <= pos)));
+                }
+            }
+        }
+        // Discontinuous Touch gestures must leave the intervening automation alone.
+        self.touched_send_pans.values_mut().for_each(|at| *at = None);
+        for ((track, slot), mode, value, from) in writes {
+            self.write_automation_point(track, format!("send_{}_pan", (b'a' + slot as u8) as char), pos, from, value);
+            self.touched_send_pans.insert((track, slot), Some(pos));
+            if playing && mode == M::Write {
+                self.wrote_tracks.insert(track);
+            }
         }
     }
 
@@ -566,6 +621,7 @@ impl SoundApp {
     fn clear_automation_pass(&mut self) {
         self.touched.clear();
         self.touched_sends.clear();
+        self.touched_send_pans.clear();
         self.wrote_tracks.clear();
         self.written_automation.clear();
         self.break_automation_write_span();
@@ -579,6 +635,7 @@ impl SoundApp {
         self.last_write_at = i64::MIN;
         self.volume_write_at = None;
         self.send_write_at = None;
+        self.touched_send_pans.values_mut().for_each(|at| *at = None);
     }
 
     /// Play from the selection, honouring loop playback and selection end.

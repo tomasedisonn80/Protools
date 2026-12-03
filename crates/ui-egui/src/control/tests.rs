@@ -929,3 +929,97 @@ fn shared_base64_retains_control_wire_bytes() {
         assert_eq!(craft_mime::base64::STANDARD.decode(&encoded).unwrap(), bytes[..len]);
     }
 }
+
+#[test]
+fn protocol_send_pan_drags_write_a_stereo_sweep_and_release_by_mode() {
+    use soundcraft_model::{AutoParam, ChannelFormat, Clip, Route, SendSlot, Session, SourceAudio, SourceId, TrackKind};
+    use soundcraft_time::Range;
+    for mode in ["touch", "latch"] {
+        let mut s = Session::default();
+        let rate = s.sample_rate;
+        let duration = rate.samples(1.2);
+        let source = SourceId(100);
+        s.pool.insert(
+            source,
+            Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: rate.hz(), channels: vec![vec![0.25; duration as usize]] })),
+        );
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Send source"));
+        let bus = s.add_bus("Stereo send", ChannelFormat::Stereo);
+        let clip = Clip::audio(s.new_clip_id(), "Steady signal", source, 0, 0, duration);
+        let t = s.track_mut(track).unwrap();
+        t.playlist_mut().unwrap().clips.push(clip);
+        let mut send = SendSlot::new(Route::Bus(bus));
+        send.level_db = -6.0;
+        send.pan = -1.0;
+        t.mixer.sends[0] = Some(send);
+        t.lane_mut(&AutoParam::SendLevel(0)).set_point(0, -6.0);
+        t.lane_mut(&AutoParam::Pan(0)).set_point(0, 0.4);
+        let original_level = t.lane(&AutoParam::SendLevel(0)).unwrap().clone();
+        let original_main_pan = t.lane(&AutoParam::Pan(0)).unwrap().clone();
+
+        let (mut app, ctx) = (SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default()), egui::Context::default());
+        app.ui.window = crate::MainWindow::Mix;
+        app.ui.send_window = Some((track, 0));
+        app.run("mix.automation_mode", json!({"track": track.0, "mode": mode})).unwrap();
+        app.advance_test_clock(Duration::ZERO);
+        crate::framework::install_headless(&ctx);
+        warm(&mut app, &ctx);
+        ctx.enable_accesskit();
+        let output = frame(&mut app, &ctx, raw_input(800.0, 600.0, 8192));
+        let knob = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::Slider && node.label() == Some("Send pan (drag; double-click centres)"))
+                    .then(|| node.bounds())
+                    .flatten()
+            })
+            .expect("the visible send pan knob has accessible bounds");
+        let x = ((knob.x0 + knob.x1) * 0.5) as f32;
+        let y = ((knob.y0 + knob.y1) * 0.5) as f32;
+        app.run("transport.play", json!({})).unwrap();
+        let (req, reply) = ControlRequest::new("ui.drag", json!({"x": x, "y": y, "to_x": x + 240.0, "to_y": y, "steps": 12}));
+        assert!(handle(&mut app, &ctx, &req).is_none());
+        for _ in 0..20 {
+            if !gesture_pending(&app) {
+                break;
+            }
+            app.advance_test_clock(Duration::from_millis(25));
+            let _ = frame(&mut app, &ctx, raw_input(800.0, 600.0, 8192));
+        }
+        assert_eq!(reply.try_recv().unwrap()["ok"], true);
+        let points = |app: &SoundApp| app.engine.session().track(track).unwrap().lane(&AutoParam::SendPan(0)).unwrap().points.clone();
+        let released = points(&app);
+        assert!(released.len() > 2);
+        assert!(released.first().unwrap().value < -0.5);
+        assert!(released.last().unwrap().value > 0.5);
+        for _ in 0..3 {
+            app.advance_test_clock(Duration::from_millis(40));
+            let _ = frame(&mut app, &ctx, raw_input(800.0, 600.0, 8192));
+        }
+        if mode == "touch" {
+            assert_eq!(points(&app), released);
+        } else {
+            assert!(points(&app).last().unwrap().at > released.last().unwrap().at);
+        }
+        app.run("transport.stop", json!({})).unwrap();
+        let _ = frame(&mut app, &ctx, raw_input(800.0, 600.0, 8192));
+        let stopped = points(&app);
+        app.advance_test_clock(Duration::from_millis(90));
+        let _ = frame(&mut app, &ctx, raw_input(800.0, 600.0, 8192));
+        assert_eq!(points(&app), stopped);
+
+        let s = app.engine.session();
+        let t = s.track(track).unwrap();
+        assert_eq!(t.lane(&AutoParam::SendLevel(0)), Some(&original_level));
+        assert_eq!(t.lane(&AutoParam::Pan(0)), Some(&original_main_pan));
+        assert_eq!(t.mixer.sends[0].as_ref().unwrap().level_db, -6.0);
+        let render = soundcraft_mix::render_bus(s, bus, Range::new(0, duration), 128);
+        let sample = |channel: usize, seconds| render[channel][rate.samples(seconds) as usize].abs();
+        assert!(sample(0, 0.05) > 2.0 * sample(1, 0.05));
+        assert!(sample(1, 0.85) > 2.0 * sample(0, 0.85));
+    }
+}

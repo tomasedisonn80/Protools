@@ -123,6 +123,7 @@ impl SoundApp {
             arrange_request: false,
             touched: std::collections::HashSet::new(),
             touched_sends: std::collections::HashSet::new(),
+            touched_send_pans: std::collections::HashMap::new(),
             wrote_tracks: std::collections::HashSet::new(),
             touch_volume: None,
             plugin_param_drag: None,
@@ -194,9 +195,7 @@ impl SoundApp {
             self.plugin_param_drag = None;
             self.pointer_down = false;
             self.wants_keyboard = false;
-            if matches!(self.gesture, Some(Gesture::Fader { .. } | Gesture::SendFader { .. })) {
-                self.gesture = None;
-            }
+            self.release_mixer_gesture();
         }
         // UI input time is stale on logic-only ticks and identical across passes of one frame.
         // Frame pacing and the transport simulation use a monotonic host clock instead.
@@ -215,9 +214,7 @@ impl SoundApp {
         }
         if !self.pointer_down {
             self.plugin_param_drag = None;
-            if matches!(self.gesture, Some(Gesture::Fader { .. } | Gesture::SendFader { .. })) {
-                self.gesture = None;
-            }
+            self.release_mixer_gesture();
             // Keep a running automation pass merged until playback stops.
             if !self.wants_keyboard && self.touched.is_empty() && self.touched_sends.is_empty() && self.written_automation.is_empty() {
                 self.engine.end_merge();
@@ -260,6 +257,18 @@ impl SoundApp {
         }
         if self.synthetic_batch.is_some() || !self.synthetic.is_empty() {
             ctx.request_repaint();
+        }
+    }
+
+    fn release_mixer_gesture(&mut self) {
+        if let Some(Gesture::SendPan { track, slot }) = self.gesture
+            && self.engine.session().track(track).is_some_and(|track| track.mixer.automation_mode == soundcraft_model::AutomationMode::Touch)
+            && let Some(at) = self.touched_send_pans.get_mut(&(track, slot))
+        {
+            *at = None;
+        }
+        if matches!(self.gesture, Some(Gesture::Fader { .. } | Gesture::SendFader { .. } | Gesture::SendPan { .. })) {
+            self.gesture = None;
         }
     }
 
