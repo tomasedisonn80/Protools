@@ -113,6 +113,8 @@ pub struct UiState {
     pub show_memory_locations: bool,
     pub show_big_counter: bool,
     pub show_undo_history: bool,
+    /// Display creation times beside Undo History entries.
+    pub undo_history_show_timestamps: bool,
     pub show_session_info: bool,
     pub show_audio_health: bool,
     pub show_about: bool,
@@ -232,6 +234,7 @@ impl Default for UiState {
             show_memory_locations: false,
             show_big_counter: false,
             show_undo_history: false,
+            undo_history_show_timestamps: false,
             show_session_info: false,
             show_audio_health: false,
             show_about: false,

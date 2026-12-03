@@ -29,6 +29,7 @@ use soundcraft_model::{BeatAnchors, ChannelFormat, Clip, Session, TrackId, Track
 use soundcraft_time::Samples;
 use std::cell::Cell;
 use std::sync::Arc;
+use web_time::SystemTime;
 
 use dirty::same_document;
 
@@ -186,6 +187,7 @@ impl Clipboard {
 #[derive(Debug, Clone)]
 struct HistoryEntry {
     label: String,
+    created: SystemTime,
     doc: Arc<Session>,
 }
 
@@ -387,6 +389,16 @@ impl Engine {
         self.undo.iter().map(|h| h.label.clone()).collect()
     }
 
+    /// Undo history in creation order, with the original edit time for each entry.
+    pub fn timed_undo_history(&self) -> Vec<(String, SystemTime)> {
+        self.undo.iter().map(|entry| (entry.label.clone(), entry.created)).collect()
+    }
+
+    /// The next redo entry and the time of its original edit.
+    pub fn timed_redo_entry(&self) -> Option<(&str, SystemTime)> {
+        self.redo.last().map(|entry| (entry.label.as_str(), entry.created))
+    }
+
     /// Bound Undo and Redo together, dropping farthest redo entries before oldest undo entries.
     pub fn set_history_limit(&mut self, limit: usize) {
         let limit = limit.max(1);
@@ -399,11 +411,11 @@ impl Engine {
 
     /// Restore the previous document while retaining current edit mode and live input flags.
     pub fn undo(&mut self) -> bool {
-        let Some(h) = self.undo.pop() else { return false };
-        let cur = std::mem::replace(&mut self.doc, h.doc);
-        self.keep_edit_mode(&cur);
-        self.keep_runtime_track_states(&cur);
-        self.redo.push(HistoryEntry { label: h.label, doc: cur });
+        let Some(mut h) = self.undo.pop() else { return false };
+        std::mem::swap(&mut self.doc, &mut h.doc);
+        self.keep_edit_mode(&h.doc);
+        self.keep_runtime_track_states(&h.doc);
+        self.redo.push(h);
         self.revision = self.revision.wrapping_add(1);
         self.dirty = true;
         true
@@ -411,11 +423,11 @@ impl Engine {
 
     /// Restore the next document while retaining current edit mode and live input flags.
     pub fn redo(&mut self) -> bool {
-        let Some(h) = self.redo.pop() else { return false };
-        let cur = std::mem::replace(&mut self.doc, h.doc);
-        self.keep_edit_mode(&cur);
-        self.keep_runtime_track_states(&cur);
-        self.undo.push(HistoryEntry { label: h.label, doc: cur });
+        let Some(mut h) = self.redo.pop() else { return false };
+        std::mem::swap(&mut self.doc, &mut h.doc);
+        self.keep_edit_mode(&h.doc);
+        self.keep_runtime_track_states(&h.doc);
+        self.undo.push(h);
         self.revision = self.revision.wrapping_add(1);
         self.dirty = true;
         true
@@ -456,10 +468,14 @@ impl Engine {
 
     /// Record an undo point manually (for interactive gestures committed by the UI).
     pub fn push_undo(&mut self, label: &str, before: Arc<Session>) {
+        self.push_undo_at(label, before, SystemTime::now());
+    }
+
+    fn push_undo_at(&mut self, label: &str, before: Arc<Session>, created: SystemTime) {
         if Arc::ptr_eq(&before, &self.doc) {
             return;
         }
-        self.undo.push(HistoryEntry { label: label.to_string(), doc: before });
+        self.undo.push(HistoryEntry { label: label.to_string(), created, doc: before });
         self.redo.clear();
         if self.undo.len() > self.history_limit {
             let excess = self.undo.len() - self.history_limit;
@@ -787,6 +803,27 @@ mod merge_tests {
 #[cfg(test)]
 mod dirty_tests {
     use super::*;
+
+    #[test]
+    fn undo_and_redo_preserve_original_history_times() {
+        use std::time::Duration;
+
+        let mut e = Engine::default();
+        let first = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+        let second = SystemTime::UNIX_EPOCH + Duration::from_secs(2);
+        for (name, time) in [("First edit", first), ("Second edit", second)] {
+            let before = e.session_arc();
+            e.session_mut().name = name.into();
+            e.push_undo_at(name, before, time);
+        }
+        let history = [(String::from("First edit"), first), (String::from("Second edit"), second)];
+        assert_eq!(e.timed_undo_history(), history);
+        assert!(e.undo());
+        assert_eq!(e.timed_undo_history(), history[..1]);
+        assert_eq!(e.timed_redo_entry(), Some(("Second edit", second)));
+        assert!(e.redo());
+        assert_eq!(e.timed_undo_history(), history);
+    }
 
     /// Lowering the cap immediately removes the oldest retained Undo steps.
     #[test]

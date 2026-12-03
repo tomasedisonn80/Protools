@@ -28,6 +28,7 @@ sha2 = "0.10"
 thiserror.workspace = true
 log.workspace = true
 craft-docpath.workspace = true
+web-time.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winsafe = { version = "0.0.29", features = ["kernel"] }

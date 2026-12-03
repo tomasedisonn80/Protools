@@ -6099,6 +6099,7 @@ dependencies = [
  "soundcraft-video",
  "soundcraft-vst3-host",
  "thiserror 2.0.21",
+ "web-time",
  "winsafe",
  "zip",
 ]
@@ -6175,6 +6176,7 @@ dependencies = [
 name = "soundcraft-ui-egui"
 version = "0.21.0"
 dependencies = [
+ "chrono",
  "craft-audio",
  "craft-behavior",
  "craft-host",
