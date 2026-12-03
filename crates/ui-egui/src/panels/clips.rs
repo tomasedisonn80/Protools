@@ -177,11 +177,8 @@ pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
                     ui.separator();
                 }
                 source_items(app, ui, id, whole);
-                if !whole && ui.button(crate::localization::text("Auto Rename…")).clicked() {
-                    // The selected clips when the row is one of them, otherwise the row's clip.
-                    let clips = if selected { app.engine.session().edit.selected_clips.clone() } else { vec![ClipId(id)] };
-                    app.dialogs.open_auto_rename(&app.engine, clips);
-                    ui.close();
+                if !whole {
+                    clip_name_items(app, ui, ClipId(id), selected);
                 }
                 if ui.button(crate::localization::text("Clear…")).clicked() {
                     let (clips, sources) = if whole { (vec![], vec![SourceId(id)]) } else { (vec![ClipId(id)], vec![]) };
@@ -208,10 +205,40 @@ pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
                 t.text,
             );
             if resp.clicked() {
-                let _ = app.run("edit.select", if whole { json!({"sources": [id]}) } else { json!({"clips": [id]}) });
+                select_clip_list_row(app, id, whole, ui.input(|input| input.modifiers.command));
             }
         }
     });
+}
+
+fn clip_name_items(app: &mut SoundApp, ui: &mut Ui, id: ClipId, selected: bool) {
+    let target_clips = |app: &SoundApp| if selected { app.engine.session().edit.selected_clips.clone() } else { vec![id] };
+    let audio = app.engine.session().find_clip(id).is_some_and(|(_, clip)| clip.is_audio());
+    if audio && ui.button(crate::localization::text("Batch Rename…")).clicked() {
+        let clips = target_clips(app);
+        app.dialogs.open_batch_rename(&app.engine, clips);
+        ui.close();
+    }
+    if ui.button(crate::localization::text("Auto Rename…")).clicked() {
+        let clips = target_clips(app);
+        app.dialogs.open_auto_rename(&app.engine, clips);
+        ui.close();
+    }
+}
+
+fn select_clip_list_row(app: &mut SoundApp, id: u64, whole: bool, additive: bool) {
+    if whole {
+        let _ = app.run("edit.select", json!({"sources": [id]}));
+    } else {
+        let id = ClipId(id);
+        let mut clips = if additive { app.engine.session().edit.selected_clips.clone() } else { Vec::new() };
+        if let Some(index) = clips.iter().position(|clip| *clip == id) {
+            clips.remove(index);
+        } else {
+            clips.push(id);
+        }
+        let _ = app.run("edit.select", json!({"clips": clips}));
+    }
 }
 
 fn audio_row_source(s: &soundcraft_model::Session, id: u64, whole: bool) -> Option<SourceId> {
@@ -421,6 +448,53 @@ mod tests {
             assert_eq!(h.state().engine.revision, revision);
             assert!(std::sync::Arc::ptr_eq(&h.state().engine.session_arc(), &before));
         }
+    }
+
+    #[test]
+    fn batch_rename_from_clip_list_uses_the_multi_selection() {
+        let mut engine = soundcraft_engine::Engine::default();
+        let s = engine.session_mut();
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Fixture"));
+        let clips = [("First", 0), ("Second", 100), ("Other", 200)].map(|(name, at)| Clip::audio(s.new_clip_id(), name, SourceId(1), 0, at, 64));
+        let [first, second, other] = clips.each_ref().map(|clip| clip.id);
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.extend(clips);
+        let undo = engine.undo_history().len();
+        let app = SoundApp::new(engine, None, crate::Services::default());
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(800.0, 600.0)).build_ui_state(
+            |ui, app| {
+                clip_list(app, ui);
+                crate::dialogs::show(app, &ui.ctx().clone());
+            },
+            app,
+        );
+        h.run_steps(3);
+        h.get_by_label("Clip First").click();
+        h.run_steps(2);
+        let pos = h.get_by_label("Clip Second").rect().center();
+        let modifiers = egui::Modifiers { ctrl: true, command: true, ..egui::Modifiers::NONE };
+        h.event(egui::Event::ModifiersChanged(modifiers));
+        h.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers });
+            h.run_steps(1);
+        }
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        h.run_steps(2);
+        assert_eq!(h.state().engine.session().edit.selected_clips, [first, second]);
+
+        open_clip_context_menu(&mut h, "Clip First");
+        h.get_by_label("Batch Rename…").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::TextInput, "Prefix").click();
+        h.run_steps(2);
+        h.event(egui::Event::Text("Scene ".into()));
+        h.run_steps(2);
+        h.get_by_label("Rename").click();
+        h.run_steps(3);
+        h.get_by_label("Clip Scene First");
+        h.get_by_label("Clip Scene Second");
+        assert_eq!(h.state().engine.session().find_clip(other).unwrap().1.name, "Other");
+        assert_eq!(h.state().engine.undo_history().len(), undo + 1);
     }
 
     #[test]

@@ -17,6 +17,7 @@ use soundcraft_time::Samples;
 use std::sync::Arc;
 
 mod audiosuite;
+mod batch_rename;
 mod disk_allocation;
 mod duplicate_tracks;
 mod fades;
@@ -88,6 +89,7 @@ pub enum Dialog {
     NewTracks(new_tracks::NewTracks),
     DuplicateTracks(duplicate_tracks::DuplicateTracks),
     DeleteFolderTracks(Vec<TrackId>),
+    BatchRename(batch_rename::BatchRename),
     NewSession {
         name: String,
         sample_rate: u32,
@@ -437,6 +439,7 @@ impl Dialogs {
             Dialog::Bounce { .. } => "bounce",
             Dialog::RenameTrack { .. } => "rename_track",
             Dialog::RenameClip { .. } => "rename_clip",
+            Dialog::BatchRename(_) => "batch_rename_clips",
             Dialog::RenameMarker { .. } => "rename_marker",
             Dialog::ClearClips { .. } => "clear_clips",
             Dialog::SourceProperties(_) => "source_properties",
@@ -509,6 +512,15 @@ impl Dialogs {
 
     pub fn open_rename_clip(&mut self, id: ClipId, name: &str) {
         self.set(Dialog::RenameClip { id, name: name.to_string() });
+    }
+
+    pub(crate) fn open_batch_rename(&mut self, engine: &Engine, mut clips: Vec<ClipId>) -> bool {
+        clips.retain(|id| engine.session().find_clip(*id).is_some_and(|(_, clip)| clip.is_audio()));
+        if clips.is_empty() {
+            return false;
+        }
+        self.set(Dialog::BatchRename(batch_rename::BatchRename::new(clips)));
+        true
     }
 
     pub fn open_rename_marker(&mut self, id: soundcraft_model::MarkerId, name: &str) {
@@ -768,6 +780,7 @@ impl Dialogs {
                 }
             }
             "clip.auto_rename" => return self.open_auto_rename(e, e.session().edit.selected_clips.clone()),
+            "clip.rename_batch" => return self.open_batch_rename(e, soundcraft_engine::cmd::clip_ids_param(e, &json!({}))),
             "clip.rename" => {
                 let target = soundcraft_engine::cmd::clip_ids_param(e, &json!({})).first().and_then(|id| e.session().find_clip(*id));
                 let Some((_, clip)) = target else { return false };
@@ -1244,6 +1257,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::Bounce { .. } => "Bounce Mix",
         Dialog::RenameTrack { .. } => "Rename Track",
         Dialog::RenameClip { .. } => "Rename Clip",
+        Dialog::BatchRename(_) => "Batch Rename Clips",
         Dialog::RenameMarker { .. } => "Rename Marker",
         Dialog::ClearClips { .. } => "Clear",
         Dialog::SourceProperties(_) => "Audio Source Properties",
@@ -1352,6 +1366,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     if buttons(ui, "OK", enter) {
                         action = Some(("clip.rename".into(), json!({"clip": id.0, "name": name})));
                     }
+                }
+                Dialog::BatchRename(rename) => {
+                    action = rename.show(ui, enter).map(|params| ("clip.rename_batch".into(), params));
                 }
                 Dialog::RenameMarker { id, name } => {
                     name_field(ui, name);
