@@ -114,18 +114,54 @@ fn invalid_inputs_fail_without_mutation() {
     assert_eq!(e.session().to_json().unwrap(), before);
 }
 #[test]
-fn sample_rate_changes_and_confined_media_are_rejected() {
+fn aaf_converts_audio_to_an_existing_session_rate_and_keeps_media_confined() {
     let f = Fixture::new();
     let mut s = Session::new("44.1", SampleRate::HZ_44100);
     s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Existing"));
     let mut e = Engine::new(s);
-    assert!(e.execute("file.import_aaf", &f.params).unwrap_err().to_string().contains("sample rates differ"));
+    e.execute("file.import_aaf", &f.params).unwrap();
+    let clip = &e.session().tracks[1].clips()[0];
+    assert_eq!((clip.start, clip.length, clip.source_offset()), (158_804_100, 88_200, 88_200));
+    assert_eq!(e.session().sample_rate, SampleRate::HZ_44100);
+    assert_eq!(e.session().sources[0].frames, 441_000);
     let restricted = f.dir.join("allowed");
     std::fs::create_dir(&restricted).unwrap();
     let roots = file_access::AutomationRoots::new(&[restricted.as_path()], &[]).unwrap();
     let mut e = existing();
     assert!(file_access::confine(roots.as_ref(), || e.execute("file.import_aaf", &f.params)).is_err());
     assert_eq!(e.session().tracks.len(), 1);
+}
+
+#[test]
+fn mixed_rate_aaf_media_preserves_edit_positions_offsets_and_pitch() {
+    let mut fixture = Fixture::new();
+    let path = fixture.dir.join("Tone 44.1k.wav");
+    let tone = |sample: usize, rate| (sample as f32 * 440.0 * std::f32::consts::TAU / rate).sin() * 0.5;
+    let audio = AudioBuffer { sample_rate: 44_100, channels: vec![(0..44_100).map(|sample| tone(sample, 44_100.0)).collect()] };
+    let bytes = craft_audio::encode(&audio, &EncodeOptions::new(craft_audio::EncodeFormat::Wav).with_bit_depth(BitDepth::Int16)).unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    fixture.params["plan"]["sources"].as_array_mut().unwrap().push(json!({
+        "key":"tone", "name":"Tone", "path":std::fs::canonicalize(path).unwrap(), "channels":1, "frames":44100, "sample_rate":44100
+    }));
+    fixture.params["plan"]["tracks"][1] = json!({"name":"Tone track", "channels":1, "clips":[{
+        "name":"Tone edit", "source":"tone", "start":[1,4], "end":[3,4], "offset":[1,10]
+    }]});
+    fixture.params["selected"] = json!([0, 1]);
+    fixture.params["mapping"] = json!("relative");
+    let mut engine = existing();
+    engine.execute("file.import_aaf", &fixture.params).unwrap();
+    let session = engine.session();
+    let unchanged = &session.tracks[1].clips()[0];
+    assert_eq!((unchanged.start, unchanged.length, unchanged.source_offset()), (48_000, 96_000, 96_000));
+    let clip = &session.tracks[2].clips()[0];
+    assert_eq!((clip.start, clip.length, clip.source_offset()), (12_000, 24_000, 4_800));
+    let source_id = clip.source().unwrap();
+    let source = session.source(source_id).unwrap();
+    assert_eq!((source.sample_rate, source.frames), (48_000, 48_000));
+    let converted = session.pool.get(source_id).unwrap().channel(0).unwrap();
+    for (index, sample) in converted.iter().enumerate().skip(4_800).take(512) {
+        assert!((sample - tone(index, 48_000.0)).abs() < 0.02, "sample {index}: {sample}");
+    }
 }
 #[test]
 fn import_confines_the_plans_media_to_the_media_folder_again() {
@@ -218,6 +254,48 @@ fn rust_reader_turns_an_aaf_file_into_editable_tracks() {
     assert_eq!(edits, [(48000, 96000, 48000), (192000, 48000, 168000), (0, 240000, 72000)]);
     assert_eq!(e.session().timecode_start, 3600 * 48000);
     assert_eq!(e.session().tracks[1].channels(), 2);
+}
+
+#[test]
+fn rust_reader_imports_mixed_rate_aaf_and_saves_converted_media() {
+    let fixture = AafFolder::new();
+    let aaf = fixture.dir.join("Montaje sintético.aaf");
+    let mut content = std::fs::read(&aaf).unwrap();
+    // This variant changes the ambience file slot and WAV descriptor rate, both durations,
+    // and the master clip's source start so it still points to the same time after conversion.
+    for (offset, before, after) in [
+        (0x6f430, [0x80, 0xbb], [0x44, 0xac]),
+        (0x6f4b7, [0x00, 0xdc], [0x20, 0x62]),
+        (0x6f522, [0x80, 0xbb], [0x44, 0xac]),
+        (0x6f52a, [0x00, 0xdc], [0x20, 0x62]),
+        (0x6f83f, [0xc0, 0x5d], [0x22, 0x56]),
+    ] {
+        assert_eq!(&content[offset..offset + 2], before);
+        content[offset..offset + 2].copy_from_slice(&after);
+    }
+    std::fs::write(aaf, content).unwrap();
+    let tone = AudioBuffer { sample_rate: 44_100, channels: vec![vec![0.25; 352_800], vec![-0.5; 352_800]] };
+    let options = EncodeOptions::new(craft_audio::EncodeFormat::Wav).with_bit_depth(BitDepth::Int16);
+    std::fs::write(fixture.dir.join("Ambiente estéreo.wav"), craft_audio::encode(&tone, &options).unwrap()).unwrap();
+
+    let preview = fixture.preview().unwrap();
+    assert_eq!(preview["sample_rate"], 48_000);
+    assert_eq!(preview["plan"]["sources"][1]["sample_rate"], 44_100);
+    let warnings = preview["warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|warning| warning.as_str().is_some_and(|text| text.contains("Mixed audio sample rates"))));
+    let mut engine = Engine::default();
+    engine.execute("file.import_aaf", &json!({"plan": preview["plan"], "media_dir": fixture.dir, "selected": [0, 1]})).unwrap();
+    let clip = &engine.session().tracks[1].clips()[0];
+    assert_eq!((clip.start, clip.length, clip.source_offset()), (0, 240_000, 72_000));
+    let id = clip.source().unwrap();
+    let save = fixture.dir.join("Saved/Converted.scraft");
+    soundcraft_engine::io::save_session(&mut engine, save.to_str().unwrap()).unwrap();
+    let source = engine.session().source(id).unwrap();
+    let data = std::fs::read(save.parent().unwrap().join(&source.path)).unwrap();
+    let (info, saved) = craft_audio::decode(&data, Some("wav")).unwrap();
+    assert_eq!((info.sample_rate, info.channels, info.frames), (48_000, 2, 384_000));
+    assert!((saved.channels[0][72_000] - 0.25).abs() < 0.01);
+    assert!((saved.channels[1][72_000] + 0.5).abs() < 0.01);
 }
 
 #[test]

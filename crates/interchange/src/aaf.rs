@@ -939,8 +939,13 @@ pub fn read_aaf<F: Read + Seek>(file: F, options: &AafOptions, media: &mut dyn M
     let mut rates: Vec<u32> = b.sources.iter().map(|s| s.sample_rate).collect();
     rates.sort_unstable();
     rates.dedup();
-    let [sample_rate] = rates.as_slice() else {
-        return Err(fail("Require at least one source and a single source sample rate; no resampling yet"));
+    let sample_rate = match rates.as_slice() {
+        [] => return Err(fail("Require at least one audio source")),
+        [rate] => *rate,
+        _ => {
+            b.warnings.push("Mixed audio sample rates: sources will be converted to the session rate".into());
+            48_000
+        }
     };
     if frame_rate.is_none() {
         b.warnings.push("No composition timecode: start=0, frame rate defaults to 30".into());
@@ -948,7 +953,7 @@ pub fn read_aaf<F: Read + Seek>(file: F, options: &AafOptions, media: &mut dyn M
     Ok(Plan {
         schema_version: 1,
         name: comp.string(PID_MOB_NAME).unwrap_or_else(|| options.default_name.to_string()),
-        sample_rate: *sample_rate,
+        sample_rate,
         timecode_start,
         frame_rate,
         sources: b.sources,

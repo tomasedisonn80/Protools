@@ -138,6 +138,8 @@ fn resample_preserves_frequency_and_length() {
     let down = offline::resample(&[hi], 48_000, 22_050);
     assert!(peak(&down[0][1000..20_000]) < 0.01, "alias {}", peak(&down[0][1000..20_000]));
     assert_eq!(offline::resample(&[vec![1.0; 10]], 0, 48_000)[0].len(), 10);
+    assert_eq!(offline::resampled_len(4_000, 8_000, 8_001), 4_001);
+    assert_eq!(offline::resample(&[vec![1.0; 4_000]], 8_000, 8_001)[0].len(), 4_001);
 }
 
 #[test]
