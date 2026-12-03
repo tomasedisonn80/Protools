@@ -59,6 +59,7 @@ pub struct MidiEditorState {
     used_pitches_only: bool,
     velocity_colors: bool,
     playback_preview: bool,
+    audition_edits: bool,
     quantize_strength: u8,
     insertion_velocity: u8,
     insertion_length: Option<NoteValue>,
@@ -93,6 +94,7 @@ impl Default for MidiEditorState {
             used_pitches_only: false,
             velocity_colors: false,
             playback_preview: false,
+            audition_edits: false,
             quantize_strength: 100,
             insertion_velocity: 100,
             insertion_length: None,
@@ -864,6 +866,8 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
                 ui.close();
             }
             ui.separator();
+            ui.checkbox(&mut app.midi.audition_edits, crate::localization::text("Audition note edits"))
+                .on_hover_text(crate::localization::text("Preview edits through the track instrument while stopped."));
             ui.checkbox(&mut app.midi.flats, crate::localization::text("Spell notes with flats"));
             ui.checkbox(&mut app.midi.used_pitches_only, crate::localization::text("Show used pitches only"));
             ui.checkbox(&mut app.midi.velocity_colors, crate::localization::text("Color notes by velocity"));
@@ -1304,7 +1308,7 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
         }
     }
     update_pencil_drag(app, ui, g, &resp);
-    update_note_drag(app, g, &resp);
+    update_note_drag(app, ui.ctx(), g, &resp);
     if resp.clicked()
         && let Some(p) = resp.interact_pointer_pos()
     {
@@ -1324,10 +1328,16 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
                 let offset = g.offset(target);
                 if (offset..offset.saturating_add(target.length)).contains(&tick) {
                     let (start, length) = pencil_note_timing(tick, offset, grid_ticks, app.midi.insertion_length);
-                    let _ = app.run(
-                        "midi.note_add",
-                        json!({"clip": target.clip.id.0, "pitch": pitch, "start_ticks": start, "length_ticks": length, "velocity": app.midi.insertion_velocity}),
-                    );
+                    let velocity = app.midi.insertion_velocity;
+                    if app
+                        .run(
+                            "midi.note_add",
+                            json!({"clip": target.clip.id.0, "pitch": pitch, "start_ticks": start, "length_ticks": length, "velocity": velocity}),
+                        )
+                        .is_ok()
+                    {
+                        audition_note_edit(app, ui.ctx(), target.track, pitch, velocity);
+                    }
                 }
             }
             app.midi.selected.clear();
@@ -1362,13 +1372,18 @@ fn update_pencil_drag(app: &mut SoundApp, ui: &Ui, g: &Roll<'_>, response: &egui
     let (first, count) = pencil_drag_span(drag.first_tick, tick, g.offset(part), part.length, drag.grid_ticks);
     if response.drag_stopped() {
         app.midi.pencil_drag = None;
-        let _ = app.run(
-            "midi.notes_paint",
-            json!({
-                "clip": drag.clip.0, "pitch": drag.pitch, "start_ticks": first, "count": count,
-                "step_ticks": drag.grid_ticks, "length_ticks": drag.length, "velocity": drag.velocity,
-            }),
-        );
+        if app
+            .run(
+                "midi.notes_paint",
+                json!({
+                    "clip": drag.clip.0, "pitch": drag.pitch, "start_ticks": first, "count": count,
+                    "step_ticks": drag.grid_ticks, "length_ticks": drag.length, "velocity": drag.velocity,
+                }),
+            )
+            .is_ok()
+        {
+            audition_note_edit(app, ui.ctx(), part.track, drag.pitch, drag.velocity);
+        }
     } else {
         let preview_step = (2.0 / (g.px_per_tick * drag.grid_ticks as f32)).ceil().max(1.0) as usize;
         let painter = ui.painter().with_clip_rect(g.roll);
@@ -1381,7 +1396,7 @@ fn update_pencil_drag(app: &mut SoundApp, ui: &Ui, g: &Roll<'_>, response: &egui
     }
 }
 
-fn update_note_drag(app: &mut SoundApp, g: &Roll<'_>, resp: &egui::Response) {
+fn update_note_drag(app: &mut SoundApp, ctx: &egui::Context, g: &Roll<'_>, resp: &egui::Response) {
     if (resp.dragged() || resp.drag_stopped())
         && let (Some(drag), Some(p)) = (&mut app.midi.drag, resp.interact_pointer_pos())
     {
@@ -1419,24 +1434,46 @@ fn update_note_drag(app: &mut SoundApp, g: &Roll<'_>, resp: &egui::Response) {
     if resp.drag_stopped()
         && let Some(drag) = app.midi.drag.take()
     {
-        match drag.edit {
+        let Some((part, note)) = g.note(drag.note) else { return };
+        let (mut pitch, mut velocity) = (note.pitch, note.velocity);
+        let result = match drag.edit {
             NoteDragEdit::Move { ticks, semitones } if ticks != 0 || semitones != 0 => {
-                let _ = apply_selected_note_edit(app, "midi.notes_move", json!({"ticks": ticks, "semitones": semitones}));
+                pitch = i64::from(pitch).saturating_add(semitones).clamp(0, 127) as u8;
+                apply_selected_note_edit(app, "midi.notes_move", json!({"ticks": ticks, "semitones": semitones}))
             }
-            NoteDragEdit::TrimStart { ticks } if ticks != 0 => {
-                let _ = apply_selected_note_edit(app, "midi.notes_trim_start", json!({"ticks": ticks}));
-            }
-            NoteDragEdit::TrimEnd { ticks } if ticks != 0 => {
-                let _ = apply_selected_note_edit(app, "midi.notes_trim_end", json!({"ticks": ticks}));
-            }
-            NoteDragEdit::Velocity(value) if g.note(drag.note).is_some_and(|(_, note)| note.velocity != value) => {
+            NoteDragEdit::TrimStart { ticks } if ticks != 0 => apply_selected_note_edit(app, "midi.notes_trim_start", json!({"ticks": ticks})),
+            NoteDragEdit::TrimEnd { ticks } if ticks != 0 => apply_selected_note_edit(app, "midi.notes_trim_end", json!({"ticks": ticks})),
+            NoteDragEdit::Velocity(value) if velocity != value => {
+                velocity = value;
                 let params = json!({"clip": drag.note.clip.0, "index": drag.note.index, "velocity": value});
-                if let Ok(result) = app.run("midi.note_edit", params) {
-                    follow_edit_result(app, drag.note, &result);
+                let result = app.run("midi.note_edit", params);
+                if let Ok(result) = &result {
+                    follow_edit_result(app, drag.note, result);
                 }
+                result
             }
-            _ => {}
+            _ => return,
+        };
+        if result.is_ok() {
+            audition_note_edit(app, ctx, part.track, pitch, velocity);
         }
+    }
+}
+
+fn audition_note_edit(app: &SoundApp, _ctx: &egui::Context, track: TrackId, pitch: u8, velocity: u8) {
+    if !app.midi.audition_edits
+        || app.engine.transport.playing
+        || app.engine.transport.recording
+        || !app.engine.session().track(track).is_some_and(|track| track.instrument.is_some() && !track.inactive)
+    {
+        return;
+    }
+    #[cfg(test)]
+    _ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<Vec<(TrackId, u8, u8)>>(egui::Id::unique("piano roll audition requests")).push((track, pitch, velocity));
+    });
+    if let Some(player) = &app.player {
+        player.audition_note(track, pitch, velocity);
     }
 }
 
@@ -1519,8 +1556,12 @@ fn note_keys(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, pitch_focused: bool)
         }
         let semitones = (i64::from(up) - i64::from(down)) * if shift { 12 } else { 1 };
         let ticks = (i64::from(right) - i64::from(left)) * grid_ticks;
-        if (semitones != 0 || ticks != 0) && !app.midi.selected.is_empty() {
-            let _ = apply_selected_note_edit(app, "midi.notes_move", json!({"ticks": ticks, "semitones": semitones}));
+        if (semitones != 0 || ticks != 0)
+            && let Some((part, note)) = app.midi.selected.first().and_then(|key| g.note(*key))
+            && apply_selected_note_edit(app, "midi.notes_move", json!({"ticks": ticks, "semitones": semitones})).is_ok()
+        {
+            let pitch = (i64::from(note.pitch) + semitones).clamp(0, 127) as u8;
+            audition_note_edit(app, ui.ctx(), part.track, pitch, note.velocity);
         }
     }
     if !app.midi.selected.is_empty() && available && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) {
@@ -1631,5 +1672,80 @@ mod tests {
         assert_eq!(st.selected, vec![b]);
         assert!(st.drag.is_none() && st.band.is_none());
         assert_eq!(st.clip, Some(b.clip));
+    }
+
+    #[test]
+    fn piano_roll_note_drag_auditions_the_edited_pitch_only_when_enabled() {
+        use egui::{Event, Modifiers, PointerButton, accesskit::Role};
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_engine::Engine;
+        use soundcraft_midi::{Note, Sequence};
+        use soundcraft_model::{ChannelFormat, Insert, TrackKind};
+
+        // Original test phrase: one movable note and a local synthesizer.
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Audition keys"));
+        let clip = session.new_clip_id();
+        let sequence = Sequence {
+            notes: vec![Note { pitch: 60, velocity: 83, release_velocity: 45, channel: 0, start: 480, length: 240 }],
+            ..Sequence::default()
+        };
+        let owner = session.track_mut(track).unwrap();
+        owner.instrument = Some(Insert::new("subtractive_synth"));
+        owner.playlist_mut().unwrap().clips.push(Clip::midi(clip, "Preview phrase", 0, 48_000, sequence));
+        session.edit.selected_clips.push(clip);
+        let app = SoundApp::new(Engine::new(session), None, crate::Services::default());
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, false);
+            })
+            .with_size(vec2(1400.0, 600.0))
+            .build_ui_state(|ui, app| super::show(app, ui), app);
+        h.run_steps(4);
+
+        let toggle = |h: &mut Harness<'_, SoundApp>| {
+            h.get_by_label("Piano roll view").click();
+            h.run_steps(3);
+            h.get_by_role_and_label(Role::CheckBox, "Audition note edits").click();
+            h.run_steps(2);
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+        };
+        let drag = |h: &mut Harness<'_, SoundApp>, from: &str, to: &str| {
+            let from_key = h.get_by_role_and_label(Role::Button, from).rect();
+            let to_key = h.get_by_role_and_label(Role::Button, to).rect();
+            let from = h
+                .output()
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(note)
+                        if note.rect.left() > from_key.right() && note.rect.top() > from_key.top() && note.rect.bottom() < from_key.bottom() =>
+                    {
+                        Some(note.rect.center())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let to = pos2(from.x, to_key.center().y);
+            let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            for event in [Event::PointerMoved(from), button(from, true), Event::PointerMoved(to), button(to, false)] {
+                h.event(event);
+                h.step();
+            }
+            h.run_steps(2);
+        };
+        toggle(&mut h);
+        drag(&mut h, "C3", "D3");
+        toggle(&mut h);
+        drag(&mut h, "D3", "E3");
+        let requests = h.ctx.data(|data| data.get_temp::<Vec<(TrackId, u8, u8)>>(egui::Id::unique("piano roll audition requests")).unwrap());
+        assert_eq!(requests, [(track, 62, 83)]);
+        let notes = h.state_mut().run("midi.notes", json!({"clip": clip.0})).unwrap();
+        assert_eq!(notes["notes"][0]["pitch"], 64);
+        assert_eq!(notes["notes"][0]["start"], 480);
+        assert!(!h.state().engine.transport.playing);
+        assert_eq!(h.state().engine.transport.position, 0);
     }
 }
