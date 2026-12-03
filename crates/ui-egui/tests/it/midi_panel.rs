@@ -856,3 +856,32 @@ fn velocity_ramp_updates_only_selected_notes_and_interpolates_by_onset() {
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(read(&mut h), original);
 }
+
+#[test]
+fn select_chord_voice_then_velocity_edits_only_the_chosen_extremes() {
+    let (mut h, clip) = roll_harness(&[]);
+    for (start, pitch) in [(240, 48), (240, 55), (240, 60), (960, 65), (960, 69), (960, 72), (1920, 76)] {
+        h.state_mut().run("midi.note_add", json!({"clip": clip, "start_ticks": start, "pitch": pitch, "velocity": 64})).unwrap();
+    }
+    h.run_steps(3);
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let original = read(&mut h);
+    let mut expected = original.clone();
+    for (action, indices, button, velocity) in [("Highest notes", [2_usize, 5], "Vel +10", 74), ("Lowest notes", [0, 3], "Vel −10", 54)] {
+        h.get_by_label("Select chord voice").click();
+        h.run_steps(3);
+        h.get_by_label(action).click();
+        h.run_steps(3);
+        assert_eq!(h.state().midi.selected.iter().map(|note| note.index).collect::<Vec<_>>(), indices);
+        h.get_by_label(button).click();
+        h.run_steps(3);
+        for index in indices {
+            expected["notes"][index]["velocity"] = json!(velocity);
+        }
+        assert_eq!(read(&mut h), expected);
+    }
+    for _ in 0..2 {
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+    }
+    assert_eq!(read(&mut h), original);
+}

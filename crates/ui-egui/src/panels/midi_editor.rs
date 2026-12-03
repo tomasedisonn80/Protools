@@ -697,12 +697,26 @@ fn duration_controls(ui: &mut Ui, midi: &mut MidiEditorState) -> Option<serde_js
     operation
 }
 
-/// Whole-clip operations and piano-roll display controls.
+fn select_chord_voice(notes: &mut [(i64, u8, NoteRef)], highest: bool) -> Vec<NoteRef> {
+    notes.sort_by_key(|&(start, pitch, _)| (start, pitch));
+    let mut selected = Vec::new();
+    for chord in notes.chunk_by(|a, b| a.0 == b.0).filter(|group| group.len() > 1) {
+        let extreme = if highest { chord.last() } else { chord.first() };
+        if let Some(&(_, pitch, _)) = extreme {
+            selected.extend(chord.iter().filter(|note| note.1 == pitch).map(|note| note.2));
+        }
+    }
+    selected
+}
+
+/// Piano-roll edit operations and display controls.
 fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>]) -> f32 {
     let bar = Rect::from_min_max(pos2(header.min.x + 6.0, header.max.y), pos2(header.max.x - 6.0, ui.max_rect().max.y));
     let mut tb = ui.new_child(egui::UiBuilder::new().id_salt("midi_toolbar").max_rect(bar).layout(egui::Layout::top_down(egui::Align::Min)));
     let mut op = None;
     let mut duplicate = None;
+    let mut velocity = None;
+    let mut chord_voice = None;
     tb.horizontal_wrapped(|ui| {
         grid_selector(ui, &mut app.midi.grid);
         if ui.small_button(crate::localization::text("Quantize")).on_hover_text(crate::localization::text("Quantize to the grid")).clicked() {
@@ -712,10 +726,10 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
         ui.add(egui::DragValue::new(&mut app.midi.quantize_strength).range(0..=100).suffix("%")).labelled_by(strength.id);
         ui.separator();
         if ui.small_button(crate::localization::text("Vel −10")).clicked() {
-            op = Some(("event.change_velocity", json!({"add": -10})));
+            velocity = Some(-10);
         }
         if ui.small_button(crate::localization::text("Vel +10")).clicked() {
-            op = Some(("event.change_velocity", json!({"add": 10})));
+            velocity = Some(10);
         }
         if let Some(params) = duration_controls(ui, &mut app.midi) {
             op = Some(("event.change_duration", params));
@@ -730,6 +744,14 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
                     }
                 }
             });
+        });
+        ui.menu_button(crate::localization::text("Select chord voice"), |ui| {
+            for (highest, label) in [(true, "Highest notes"), (false, "Lowest notes")] {
+                if ui.button(crate::localization::text(label)).clicked() {
+                    chord_voice = Some(highest);
+                    ui.close();
+                }
+            }
         });
         note_start_control(app, ui, parts);
         ui.separator();
@@ -754,6 +776,29 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
             ui.checkbox(&mut app.midi.rulers.meter, crate::localization::text("Show piano roll meter"));
         });
     });
+    if let Some(highest) = chord_voice {
+        let mut notes: Vec<_> = parts
+            .iter()
+            .flat_map(|part| {
+                part.sequence.notes.iter().enumerate().filter_map(|(index, note)| {
+                    (note.start < part.length && note.end() > 0).then_some((
+                        part.start.saturating_add(note.start),
+                        note.pitch,
+                        NoteRef { clip: part.clip.id, index },
+                    ))
+                })
+            })
+            .collect();
+        app.midi.clear_selection();
+        app.midi.selected = select_chord_voice(&mut notes, highest);
+    }
+    if let Some(add) = velocity {
+        if app.midi.selected.is_empty() {
+            op = Some(("event.change_velocity", json!({"add": add})));
+        } else {
+            let _ = apply_selected_note_edit(app, "event.change_velocity", json!({"add": add, "humanize": 0}));
+        }
+    }
     if let Some((id, mut params)) = op {
         params["clips"] = json!(parts.iter().map(|part| part.clip.id.0).collect::<Vec<_>>());
         if app.run(id, params).is_ok() {
