@@ -473,6 +473,17 @@ fn lane_click(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::Res
         let _ = app.run("edit.select", json!({"clips": [c.id.0]}));
         if eff == Tool::Grabber && matches!(c.content, ClipContent::Midi { .. }) {
             let _ = app.run("window.midi_front", json!({}));
+        } else if c.is_audio()
+            && matches!(eff, Tool::Selector | Tool::Grabber | Tool::Smart)
+            && auto_view.is_none()
+            && s.edit.edit_mode != EditMode::Spot
+        {
+            use crate::preferences::AudioClipDoubleClick;
+            match app.ui.audio_clip_double_click {
+                AudioClipDoubleClick::Select => {}
+                AudioClipDoubleClick::NameDialog => app.dialogs.open_rename_clip(c.id, &c.name),
+                AudioClipDoubleClick::ClipEffects => app.ui.show_clip_effects = true,
+            }
         }
     }
 }

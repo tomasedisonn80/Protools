@@ -132,6 +132,28 @@ pub enum AfterWrite {
     NoChange,
 }
 
+/// The action taken when double-clicking an audio clip with an ordinary editing tool.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioClipDoubleClick {
+    #[default]
+    Select,
+    NameDialog,
+    ClipEffects,
+}
+
+impl AudioClipDoubleClick {
+    const ALL: [Self; 3] = [Self::Select, Self::NameDialog, Self::ClipEffects];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Select => "Select Clip",
+            Self::NameDialog => "Name Dialog",
+            Self::ClipEffects => "Clip Effects",
+        }
+    }
+}
+
 impl AfterWrite {
     const ALL: [Self; 3] = [Self::Touch, Self::Latch, Self::NoChange];
 
@@ -239,6 +261,7 @@ struct PreferencesDraft {
     auto_name_memory_locations: bool,
     auto_marker_color: bool,
     clip_gain_nudge_db: f64,
+    audio_clip_double_click: AudioClipDoubleClick,
     auto_click_track: bool,
     clear_range_on_musical_editor_open: bool,
     keep_hidden_track_numbers: bool,
@@ -265,6 +288,7 @@ struct PreferencesDraft {
     auto_name_memory_locations_edited: bool,
     auto_marker_color_edited: bool,
     clip_gain_nudge_edited: bool,
+    audio_clip_double_click_edited: bool,
     auto_click_track_edited: bool,
     clear_range_on_musical_editor_open_edited: bool,
     keep_hidden_track_numbers_edited: bool,
@@ -303,6 +327,7 @@ impl PreferencesDraft {
             auto_name_memory_locations: app.ui.auto_name_memory_locations,
             auto_marker_color: app.ui.auto_marker_color,
             clip_gain_nudge_db: app.ui.clip_gain_nudge_db,
+            audio_clip_double_click: app.ui.audio_clip_double_click,
             auto_click_track: app.ui.auto_click_track,
             clear_range_on_musical_editor_open: app.ui.clear_range_on_musical_editor_open,
             keep_hidden_track_numbers: app.ui.keep_hidden_track_numbers,
@@ -329,6 +354,7 @@ impl PreferencesDraft {
             auto_name_memory_locations_edited: false,
             auto_marker_color_edited: false,
             clip_gain_nudge_edited: false,
+            audio_clip_double_click_edited: false,
             auto_click_track_edited: false,
             clear_range_on_musical_editor_open_edited: false,
             keep_hidden_track_numbers_edited: false,
@@ -377,6 +403,9 @@ impl PreferencesDraft {
         }
         if !self.clip_gain_nudge_edited {
             self.clip_gain_nudge_db = app.ui.clip_gain_nudge_db;
+        }
+        if !self.audio_clip_double_click_edited {
+            self.audio_clip_double_click = app.ui.audio_clip_double_click;
         }
         if !self.auto_click_track_edited {
             self.auto_click_track = app.ui.auto_click_track;
@@ -458,6 +487,7 @@ impl PreferencesDraft {
         self.auto_name_memory_locations_edited |= self.auto_name_memory_locations != before.auto_name_memory_locations;
         self.auto_marker_color_edited |= self.auto_marker_color != before.auto_marker_color;
         self.clip_gain_nudge_edited |= self.clip_gain_nudge_db != before.clip_gain_nudge_db;
+        self.audio_clip_double_click_edited |= self.audio_clip_double_click != before.audio_clip_double_click;
         self.auto_click_track_edited |= self.auto_click_track != before.auto_click_track;
         self.clear_range_on_musical_editor_open_edited |= self.clear_range_on_musical_editor_open != before.clear_range_on_musical_editor_open;
         self.english_automatic_names_edited |= self.english_automatic_names != before.english_automatic_names;
@@ -520,6 +550,7 @@ enum Control {
     AutoNameMemoryLocations,
     AutoMarkerColor,
     ClipGainNudge,
+    AudioClipDoubleClick,
     AutoClickTrack,
     ClearRangeOnMusicalEditorOpen,
     HiddenTrackNumbers,
@@ -566,6 +597,7 @@ impl Control {
             Self::AutoNameMemoryLocations => "Auto-Name Memory Locations when Playing",
             Self::AutoMarkerColor => "Randomize Marker Color Upon Creation",
             Self::ClipGainNudge => "Clip Gain Nudge Value",
+            Self::AudioClipDoubleClick => "Double-Clicking an Audio Clip Opens",
             Self::AutoClickTrack => "Create a click track in new sessions",
             Self::ClearRangeOnMusicalEditorOpen => "Remove Range Selection after Opening a MIDI or Score Editor",
             Self::HiddenTrackNumbers => HIDDEN_TRACK_NUMBERS_LABEL,
@@ -615,6 +647,10 @@ impl Control {
             Self::ClipGainNudge => {
                 let steps = CLIP_GAIN_NUDGE_STEPS.map(|db| format!("{db} dB")).join(" ");
                 format!("{} {steps}", both(self.label()))
+            }
+            Self::AudioClipDoubleClick => {
+                let actions = AudioClipDoubleClick::ALL.map(|action| both(action.label())).join(" ");
+                format!("{} {actions}", both(self.label()))
             }
             Self::ZoomHorizontal => format!("{} {} {}", both(self.label()), both("Selection"), both("Last Used")),
             Self::ZoomTrackView => format!("{} {} {}", both(self.label()), both("No Change"), both("Waveforms and Notes")),
@@ -777,7 +813,7 @@ const EDITING: &[Section] = &[
             Control::Check("Double-Click Selects Automation Breakpoints"),
             Control::ClipGainNudge,
             Control::Choice("Number Keys 1–5 Control", "Zoom Presets"),
-            Control::Choice("Double-Clicking an Audio Clip Opens", "Name Dialog"),
+            Control::AudioClipDoubleClick,
         ],
     },
     Section {
@@ -1224,6 +1260,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let _ = app.run("ui.auto_name_memory_locations", json!({"value": draft.auto_name_memory_locations}));
             let _ = app.run("ui.auto_marker_color", json!({"value": draft.auto_marker_color}));
             let _ = app.run("ui.clip_gain_nudge", json!({"step_db": draft.clip_gain_nudge_db}));
+            let _ = app.run("ui.audio_clip_double_click", json!({"action": draft.audio_clip_double_click}));
             let _ = app.run("ui.auto_click_track", json!({"value": draft.auto_click_track}));
             if draft.keep_hidden_track_numbers != app.ui.keep_hidden_track_numbers {
                 let _ = app.run("ui.set", json!({"keep_hidden_track_numbers": draft.keep_hidden_track_numbers}));
@@ -1425,6 +1462,13 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
             egui::ComboBox::new(id, label(control.label())).selected_text(format!("{} dB", draft.clip_gain_nudge_db)).show_ui(ui, |ui| {
                 for db in CLIP_GAIN_NUDGE_STEPS {
                     ui.selectable_value(&mut draft.clip_gain_nudge_db, db, format!("{db} dB"));
+                }
+            });
+        }
+        Control::AudioClipDoubleClick => {
+            egui::ComboBox::new(id, label(control.label())).selected_text(label(draft.audio_clip_double_click.label())).show_ui(ui, |ui| {
+                for action in AudioClipDoubleClick::ALL {
+                    ui.selectable_value(&mut draft.audio_clip_double_click, action, label(action.label()));
                 }
             });
         }
@@ -2301,6 +2345,71 @@ mod tests {
                 h.step();
             }
             assert_eq!(gain(&h), 0.0, "{os:?}");
+        }
+    }
+
+    #[test]
+    fn audio_clip_double_click_opens_the_applied_action_for_the_clicked_clip() {
+        use egui::{Event, Modifiers, PointerButton, os::OperatingSystem};
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackKind};
+
+        for (os, action) in [(OperatingSystem::Nix, AudioClipDoubleClick::NameDialog), (OperatingSystem::Mac, AudioClipDoubleClick::ClipEffects)] {
+            let mut h = preferences_harness(egui::vec2(1400.0, 920.0));
+            h.ctx.set_os(os);
+            h.state_mut().ui.preferences_page = PreferencesPage::Editing;
+            h.state_mut().preferences.search = "Double-Clicking an Audio Clip Opens".into();
+            h.run_steps(4);
+            h.get_by_value("Select Clip").click();
+            h.run_steps(2);
+            h.get_by_label(action.label()).click();
+            h.run_steps(2);
+            assert_eq!(h.state().ui.audio_clip_double_click, AudioClipDoubleClick::Select);
+            h.get_by_label("OK").click();
+            h.run_steps(2);
+            assert_eq!(h.state().ui.audio_clip_double_click, action);
+
+            let app = h.state_mut();
+            let s = app.engine.session_mut();
+            s.edit.zoom.samples_per_px = 64.0;
+            let rate = s.sample_rate.hz();
+            let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Generated phrases"));
+            let src = soundcraft_engine::io::add_source(
+                s,
+                "Generated audio",
+                craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.25; 16_000]] },
+                None,
+                FileFormat::Wav,
+            );
+            let first = s.new_clip_id();
+            let target = s.new_clip_id();
+            soundcraft_engine::edit::place_clip(s, track, Clip::audio(first, "First phrase", src, 0, 0, 8_000));
+            soundcraft_engine::edit::place_clip(s, track, Clip::audio(target, "Target phrase", src, 0, 16_000, 8_000));
+            app.run("edit.tool", json!({"tool": "grabber"})).unwrap();
+            app.run("edit.select", json!({"clips": [first.0]})).unwrap();
+            h.run_steps(3);
+
+            let app = h.state();
+            let timeline = crate::edit_window::rect(app.edit_layout.timeline);
+            let row = crate::edit_window::rect(app.edit_layout.rows.iter().find(|(id, _)| *id == track.0).unwrap().1);
+            let pos = pos2(crate::edit_window::x_of(app.engine.session(), timeline, 20_000), row.center().y);
+            h.event(Event::PointerMoved(pos));
+            for pressed in [true, false, true, false] {
+                h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+                h.step();
+            }
+            h.run_steps(2);
+            let app = h.state();
+            assert_eq!(app.engine.session().edit.selected_clips, [target]);
+            if action == AudioClipDoubleClick::NameDialog {
+                assert!(
+                    matches!(&app.dialogs.open, Some(crate::dialogs::Dialog::RenameClip { id, name }) if *id == target && name == "Target phrase")
+                );
+                assert!(!app.ui.show_clip_effects);
+            } else {
+                assert!(app.ui.show_clip_effects);
+                assert!(app.dialogs.open.is_none());
+            }
+            assert!(!app.ui.show_midi_editor);
         }
     }
 

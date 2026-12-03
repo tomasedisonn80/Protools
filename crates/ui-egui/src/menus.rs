@@ -96,6 +96,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.auto_name_memory_locations", "Auto-Name Memory Locations when Playing", "", None),
     ("ui.auto_marker_color", "Randomize Marker Color Upon Creation", "", None),
     ("ui.clip_gain_nudge", "Clip Gain Nudge Value", "", None),
+    ("ui.audio_clip_double_click", "Double-Clicking an Audio Clip Opens", "", None),
     ("ui.auto_click_track", "Create a click track in new sessions", "", None),
     ("ui.session_checkpoints", "Session Checkpoints", "", None),
     ("ui.score_entry", "Score Entry Defaults", "", None),
@@ -1041,6 +1042,18 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
                 }
             }
             json!({"step_db": app.ui.clip_gain_nudge_db})
+        }
+        "ui.audio_clip_double_click" => {
+            if let Some(action) = p.get("action") {
+                let Ok(action) = serde_json::from_value::<crate::preferences::AudioClipDoubleClick>(action.clone()) else {
+                    return Some(Err("`action` must be select, name_dialog, or clip_effects".into()));
+                };
+                if app.ui.audio_clip_double_click != action {
+                    app.ui.audio_clip_double_click = action;
+                    app.recent_changed = true;
+                }
+            }
+            json!({"action": app.ui.audio_clip_double_click})
         }
         "ui.auto_click_track" => {
             if let Some(value) = p.get("value") {
