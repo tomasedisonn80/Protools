@@ -1571,19 +1571,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     action = relink_audio_form(app, ui, *source, location, *substitute, enter);
                 }
                 Dialog::SaveSessionTemplate { path, category, include_media } => {
-                    if !cfg!(target_arch = "wasm32") {
-                        session_templates::category_control(app, ui, category);
-                        crate::widgets::checkbox(ui, include_media, crate::localization::text("Include audio, MIDI and picture"));
-                    }
-                    action = path_prompt_form(app, ui, "session.save_template", path, "path", enter).map(|(cmd, mut params)| {
-                        params["include_media"] = json!(include_media);
-                        if category.trim().is_empty() {
-                            (cmd, params)
-                        } else {
-                            params["category"] = json!(category.trim());
-                            ("ui.save_session_template".into(), params)
-                        }
-                    });
+                    action = save_template_form(app, ui, path, category, include_media, enter);
                 }
                 dialog @ Dialog::ImportSessionData { .. } => {
                     action = import_session_data_form(app, ui, dialog, enter);
@@ -2449,6 +2437,29 @@ fn new_session_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, 
         return Some(("session.new".into(), params));
     }
     None
+}
+
+fn save_template_form(
+    app: &SoundApp,
+    ui: &mut egui::Ui,
+    path: &mut String,
+    category: &mut String,
+    include_media: &mut bool,
+    enter: bool,
+) -> Option<(String, Value)> {
+    if !cfg!(target_arch = "wasm32") {
+        session_templates::category_control(app, ui, category);
+        crate::widgets::checkbox(ui, include_media, crate::localization::text("Include audio, MIDI and picture"));
+    }
+    path_prompt_form(app, ui, "session.save_template", path, "path", enter).map(|(cmd, mut params)| {
+        params["include_media"] = json!(include_media);
+        if category.trim().is_empty() {
+            (cmd, params)
+        } else {
+            params["category"] = json!(category.trim());
+            ("ui.save_session_template".into(), params)
+        }
+    })
 }
 
 fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<(String, Value)> {

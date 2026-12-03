@@ -536,30 +536,34 @@ impl PreferencesDraft {
         if !self.sends_default_edited {
             self.sends_default = app.ui.sends_default;
         }
-        if !self.last_zoom_scale_edited {
-            self.zoom_toggle.last_scale = app.ui.zoom_toggle.last_scale;
-        }
-        if !self.collapse_zoom_range_edited {
-            self.zoom_toggle.collapse_range = app.ui.zoom_toggle.collapse_range;
-        }
-        if !self.zoom_track_view_edited {
-            self.zoom_toggle.waveforms_and_notes = app.ui.zoom_toggle.waveforms_and_notes;
-        }
-        if !self.separate_zoom_grid_edited {
-            self.zoom_toggle.separate_grid = app.ui.zoom_toggle.separate_grid;
-        }
-        if !self.follow_zoom_selection_edited {
-            self.zoom_toggle.follow_selection = app.ui.zoom_toggle.follow_selection;
-        }
-        if !self.edit_length_edited {
-            self.edit_length_seconds = app.ui.edit_length_seconds;
-        }
+        self.sync_unedited_edit_view(&app.ui);
         self.sync_unedited_playback(&app.ui);
         if !self.checkpoints_edited {
             self.checkpoints = app.ui.historical_checkpoints;
         }
         if !self.transport_step_edited {
             self.transport_step = TransportStep::for_session(app.engine.session());
+        }
+    }
+
+    fn sync_unedited_edit_view(&mut self, live: &crate::UiState) {
+        if !self.last_zoom_scale_edited {
+            self.zoom_toggle.last_scale = live.zoom_toggle.last_scale;
+        }
+        if !self.collapse_zoom_range_edited {
+            self.zoom_toggle.collapse_range = live.zoom_toggle.collapse_range;
+        }
+        if !self.zoom_track_view_edited {
+            self.zoom_toggle.waveforms_and_notes = live.zoom_toggle.waveforms_and_notes;
+        }
+        if !self.separate_zoom_grid_edited {
+            self.zoom_toggle.separate_grid = live.zoom_toggle.separate_grid;
+        }
+        if !self.follow_zoom_selection_edited {
+            self.zoom_toggle.follow_selection = live.zoom_toggle.follow_selection;
+        }
+        if !self.edit_length_edited {
+            self.edit_length_seconds = live.edit_length_seconds;
         }
     }
 
