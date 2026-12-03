@@ -415,7 +415,8 @@ mod tests {
         select(&mut engine);
         assert!(engine.execute("edit.tab", &json!({"visible_cc": {"clip": id.0, "controller": 128, "channel": 0}})).is_err());
         assert_eq!(engine.session().edit.selection.start, clip_start);
-        for position in [at(1.15), at(1.25)] {
+        // Tick 288 and tick 480 from the clip start at 120 BPM and 48 kHz.
+        for position in [55_200, 60_000] {
             engine.execute("edit.tab", &json!({"visible_cc": lane})).unwrap();
             assert_eq!(engine.session().edit.selection.start, position);
         }
@@ -425,7 +426,7 @@ mod tests {
         engine.execute("edit.tab", &json!({"back": true, "visible_cc": lane})).unwrap();
         assert_eq!(engine.session().edit.selection.start, at(1.25));
         engine.execute("edit.tab", &json!({"back": true, "visible_cc": lane})).unwrap();
-        assert_eq!(engine.session().edit.selection.start, at(1.15));
+        assert_eq!(engine.session().edit.selection.start, 55_200);
         select(&mut engine);
         engine.execute("edit.tab", &json!({})).unwrap();
         assert_eq!(engine.session().edit.selection.start, clip_end);
