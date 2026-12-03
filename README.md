@@ -288,17 +288,16 @@ test captured two independent input channels to separate configured folders and 
 | --- | --- |
 | Windows x86 (32-bit) | [MSI installer and portable ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47190751930/artifacts/15769641155) |
 | Intel macOS | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47190751930/artifacts/15770841932) |
-| Apple Silicon | [App disk image and CLI ZIP, cross-built on Intel](https://github.com/tomasedisonn80/Protools/actions/runs/47186216251/artifacts/15768691558) |
+| Apple Silicon | [App disk image and CLI ZIP, cross-built on Intel](https://github.com/tomasedisonn80/Protools/actions/runs/47191849159/artifacts/15771370400) |
 
 The Windows and Intel Mac bundles were built from `9f1d9459`. Both include `SOURCE-COMMIT` and
 `SHA256SUMS`. The Windows packages are unsigned. The installer platform and both portable
 executables were verified as 32-bit x86. The Intel Mac app disk image and CLI ZIP were independently
 verified as x86_64. The macOS package uses ad-hoc signing and is unnotarized.
 
-The Apple Silicon bundle was built from `5677dd88` on an Intel Mac runner. Both packaged executables
-were independently verified as arm64 against the SHA-256 manifest and source commit. GitHub reported
-a native Apple Silicon runner capacity limit for `9f1d9459`. The Intel-hosted build of that snapshot
-is running. [Native platform run](https://github.com/tomasedisonn80/Protools/actions/runs/47190751930) · [Apple Silicon packaging run](https://github.com/tomasedisonn80/Protools/actions/runs/47191849159)
+The Apple Silicon bundle was built from `a8c50193`, which contains the same application source, on an
+Intel Mac runner. Both packaged executables were independently verified as arm64 against the SHA-256
+manifest and source commit. GitHub reported a native Apple Silicon runner capacity limit for `9f1d9459`. [Native platform run](https://github.com/tomasedisonn80/Protools/actions/runs/47190751930) · [Apple Silicon packaging run](https://github.com/tomasedisonn80/Protools/actions/runs/47191849159)
 
 ## Status and roadmap
 
