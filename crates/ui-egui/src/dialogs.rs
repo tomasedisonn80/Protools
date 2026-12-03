@@ -1537,10 +1537,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             match &mut d {
                 Dialog::NewTracks(tracks) => {
-                    let language = if app.ui.english_automatic_names { crate::localization::Language::English } else { app.ui.language };
-                    tracks.set_naming_language(language);
-                    tracks.set_default_timebase(app.ui.new_tracks_tick_timebase);
-                    action = tracks.show(ui, enter).map(|params| ("track.new".into(), params));
+                    action = new_tracks_form(app, ui, tracks, enter);
                 }
                 Dialog::DuplicateTracks(tracks) => {
                     action = tracks.show(ui, enter).map(|params| ("track.duplicate".into(), params));
@@ -2372,6 +2369,13 @@ fn conductor_form(app: &SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter:
         _ => {}
     }
     action
+}
+
+fn new_tracks_form(app: &SoundApp, ui: &mut egui::Ui, tracks: &mut new_tracks::NewTracks, enter: bool) -> Option<DialogCommand> {
+    let language = if app.ui.english_automatic_names { crate::localization::Language::English } else { app.ui.language };
+    tracks.set_naming_language(language);
+    tracks.set_default_timebase(app.ui.new_tracks_tick_timebase);
+    tracks.show(ui, enter).map(|params| ("track.new".into(), params))
 }
 
 fn new_session_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<(String, Value)> {
