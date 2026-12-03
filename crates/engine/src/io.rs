@@ -1722,6 +1722,58 @@ pub fn existing_recording_folder(path: &Path) -> Result<PathBuf> {
     Ok(crate::file_access::plain(present))
 }
 
+#[derive(Clone)]
+struct VolumeSpace {
+    key: String,
+    available_bytes: u64,
+}
+
+/// The default Audio Files directory may not exist yet. Ask its nearest existing ancestor's volume.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd", windows))]
+fn probe_directory(path: &Path) -> std::io::Result<PathBuf> {
+    crate::file_access::check_write(path).map_err(std::io::Error::other)?;
+    crate::file_access::check_read(path).map_err(std::io::Error::other)?;
+    let path = std::path::absolute(path)?;
+    for ancestor in path.ancestors() {
+        match std::fs::metadata(ancestor) {
+            Ok(meta) if meta.is_dir() => return std::fs::canonicalize(ancestor),
+            Ok(_) => return Err(std::io::ErrorKind::NotADirectory.into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !ancestor.is_symlink() => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::ErrorKind::NotFound.into())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+fn volume_space(path: &Path) -> std::io::Result<VolumeSpace> {
+    use std::os::unix::fs::MetadataExt;
+    let path = probe_directory(path)?;
+    let stat = rustix::fs::statvfs(&path)?;
+    if stat.f_flag.contains(rustix::fs::StatVfsMountFlags::RDONLY) {
+        return Err(std::io::ErrorKind::ReadOnlyFilesystem.into());
+    }
+    let key = std::fs::metadata(path)?.dev().to_string();
+    Ok(VolumeSpace { key, available_bytes: stat.f_bavail.saturating_mul(stat.f_frsize) })
+}
+
+#[cfg(windows)]
+fn volume_space(path: &Path) -> std::io::Result<VolumeSpace> {
+    let path = probe_directory(path)?;
+    let path = path.to_str().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "recording folder is not Unicode"))?;
+    let io_error = |error: winsafe::co::ERROR| std::io::Error::other(error.to_string());
+    let key = winsafe::GetVolumePathName(path).map_err(io_error)?;
+    let mut available_bytes = 0;
+    let directory = if path.ends_with('\\') { path.to_owned() } else { format!("{path}\\") };
+    winsafe::GetDiskFreeSpaceEx(Some(&directory), Some(&mut available_bytes), None, None).map_err(io_error)?;
+    Ok(VolumeSpace { key: key.to_lowercase(), available_bytes })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd", windows)))]
+fn volume_space(_path: &Path) -> std::io::Result<VolumeSpace> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
 fn take_inputs(track: &soundcraft_model::Track, input_channels: usize) -> Vec<usize> {
     if track.mixer.input == soundcraft_model::Route::None {
         return vec![crate::no_input::NO_INPUT_CHANNEL; track.channels()];

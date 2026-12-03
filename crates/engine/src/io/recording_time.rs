@@ -1,6 +1,6 @@
 //! Available recording time calculated from the same armed tracks and folders as take planning.
 
-use super::{Engine, Path, PathBuf, Session, TrackId, recording_directory, recording_tracks};
+use super::{Engine, Path, PathBuf, Session, TrackId, VolumeSpace, recording_directory, recording_tracks, volume_space};
 use serde::Serialize;
 use soundcraft_model::recording::TakeHeader;
 use std::collections::HashMap;
@@ -41,12 +41,6 @@ pub fn recording_time(engine: &Engine, unsaved_dir: &Path, input_rate: Option<u3
     estimate(session, document, rate, volume_space)
 }
 
-#[derive(Clone)]
-struct VolumeSpace {
-    key: String,
-    available_bytes: u64,
-}
-
 fn estimate(session: &Session, document: &Path, rate: u32, mut query: impl FnMut(&Path) -> io::Result<VolumeSpace>) -> RecordingTime {
     let mut report = RecordingTime { sample_rate: rate, bytes_per_sample: TakeHeader::SAMPLE_BYTES, volumes: Vec::new(), unavailable: Vec::new() };
     let mut folders = HashMap::new();
@@ -83,52 +77,6 @@ fn estimate(session: &Session, document: &Path, rate: u32, mut query: impl FnMut
         volume.seconds = volume.available_bytes.checked_div(bytes_per_second).unwrap_or(0);
     }
     report
-}
-
-/// The default Audio Files directory may not exist yet. Ask its nearest existing ancestor's volume.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd", windows))]
-fn probe_directory(path: &Path) -> io::Result<PathBuf> {
-    crate::file_access::check_write(path).map_err(io::Error::other)?;
-    crate::file_access::check_read(path).map_err(io::Error::other)?;
-    let path = std::path::absolute(path)?;
-    for ancestor in path.ancestors() {
-        match std::fs::metadata(ancestor) {
-            Ok(meta) if meta.is_dir() => return std::fs::canonicalize(ancestor),
-            Ok(_) => return Err(io::ErrorKind::NotADirectory.into()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound && !ancestor.is_symlink() => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Err(io::ErrorKind::NotFound.into())
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
-fn volume_space(path: &Path) -> io::Result<VolumeSpace> {
-    use std::os::unix::fs::MetadataExt;
-    let path = probe_directory(path)?;
-    let stat = rustix::fs::statvfs(&path)?;
-    if stat.f_flag.contains(rustix::fs::StatVfsMountFlags::RDONLY) {
-        return Err(io::ErrorKind::ReadOnlyFilesystem.into());
-    }
-    let key = std::fs::metadata(path)?.dev().to_string();
-    Ok(VolumeSpace { key, available_bytes: stat.f_bavail.saturating_mul(stat.f_frsize) })
-}
-
-#[cfg(windows)]
-fn volume_space(path: &Path) -> io::Result<VolumeSpace> {
-    let path = probe_directory(path)?;
-    let path = path.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "recording folder is not Unicode"))?;
-    let io_error = |error: winsafe::co::ERROR| io::Error::other(error.to_string());
-    let key = winsafe::GetVolumePathName(path).map_err(io_error)?;
-    let mut available_bytes = 0;
-    let directory = if path.ends_with('\\') { path.to_owned() } else { format!("{path}\\") };
-    winsafe::GetDiskFreeSpaceEx(Some(&directory), Some(&mut available_bytes), None, None).map_err(io_error)?;
-    Ok(VolumeSpace { key: key.to_lowercase(), available_bytes })
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd", windows)))]
-fn volume_space(_path: &Path) -> io::Result<VolumeSpace> {
-    Err(io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(test)]
