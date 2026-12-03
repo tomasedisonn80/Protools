@@ -3048,6 +3048,18 @@ fn middle_dragging_a_timebase_ruler_pans_without_locating_or_changing_selections
     }
 }
 
+fn overview_bounds(h: &Harness<SoundApp>) -> Rect {
+    let fill = Tokens::current().universe_bg;
+    h.output()
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            Shape::Rect(r) if r.fill == fill && r.rect.width() > 800.0 => Some(r.rect),
+            _ => None,
+        })
+        .expect("session overview")
+}
+
 #[test]
 fn resizing_the_session_overview_trades_vertical_space_with_the_lanes_at_the_same_zoom() {
     let _palette = crate::theme::lock_test_palette();
@@ -3055,21 +3067,10 @@ fn resizing_the_session_overview_trades_vertical_space_with_the_lanes_at_the_sam
     h.state_mut().ui.show_universe = true;
     h.state_mut().engine.execute("view.scroll", &json!({"to": 48_000})).unwrap();
     h.run_steps(3);
-    let fill = Tokens::current().universe_bg;
-    let overview = |h: &Harness<SoundApp>| {
-        h.output()
-            .shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                Shape::Rect(r) if r.fill == fill && r.rect.width() > 800.0 => Some(r.rect),
-                _ => None,
-            })
-            .expect("session overview")
-    };
     let zoom = h.state().engine.session().edit.zoom;
     let undo = h.state().engine.undo_history().len();
     for dy in [72.0, -88.0] {
-        let before = overview(&h);
+        let before = overview_bounds(&h);
         let lanes = timeline(&h);
         let edge = pos2(before.center().x, before.max.y + 1.0);
         h.hover_at(edge);
@@ -3083,7 +3084,7 @@ fn resizing_the_session_overview_trades_vertical_space_with_the_lanes_at_the_sam
         h.drop_at(edge + vec2(0.0, dy));
         h.run_steps(2);
 
-        let delta = overview(&h).height() - before.height();
+        let delta = overview_bounds(&h).height() - before.height();
         let after = timeline(&h);
         assert!((delta - dy).abs() <= 1.5, "overview height changed by {delta}, expected {dy}");
         assert!((after.height() - lanes.height() + delta).abs() <= 1.0);
@@ -3091,6 +3092,42 @@ fn resizing_the_session_overview_trades_vertical_space_with_the_lanes_at_the_sam
         assert_eq!(h.state().engine.session().edit.zoom, zoom);
         assert_eq!(h.state().engine.undo_history().len(), undo);
     }
+}
+
+#[test]
+fn clicking_a_lower_overview_row_scrolls_the_tracks_without_panning_time() {
+    let _palette = crate::theme::lock_test_palette();
+    let mut h = harness(80);
+    let app = h.state_mut();
+    app.ui.show_universe = true;
+    app.engine.session_mut().tracks[4].hidden = true;
+    app.engine.session_mut().edit.zoom.samples_per_px = 120.0;
+    app.engine.execute("view.scroll", &json!({"to": 48_000})).unwrap();
+    h.run_steps(3);
+    let before = h.state().engine.session_arc();
+    let position = h.state().engine.transport.position;
+    let index = 66;
+    let view = timeline(&h);
+    let full_row = row(&h, index);
+    assert!(full_row.top() > view.bottom());
+    let overview = overview_bounds(&h).shrink2(vec2(8.0, 4.0));
+    let y = (full_row.center().y - view.min.y) / h.state().edit_layout.content_h;
+    let p = pos2(overview.min.x + overview.width() * 0.8, overview.min.y + overview.height() * y);
+    click(&mut h, p);
+    h.step();
+
+    assert!(timeline(&h).y_range().contains(row(&h, index).center().y));
+    assert!(h.state().edit_layout.scroll_y > 0.0);
+    let edit = &h.state().engine.session().edit;
+    assert_eq!(edit.zoom, before.edit.zoom);
+    assert_eq!(edit.selection, before.edit.selection);
+    assert_eq!(edit.timeline_selection, before.edit.timeline_selection);
+    assert_eq!(h.state().engine.transport.position, position);
+
+    let scroll_y = h.state().edit_layout.scroll_y;
+    click(&mut h, p);
+    assert_eq!(h.state().edit_layout.scroll_y, scroll_y);
+    assert!(h.state().engine.session().edit.zoom.scroll > before.edit.zoom.scroll);
 }
 
 #[test]
