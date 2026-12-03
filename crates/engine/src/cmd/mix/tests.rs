@@ -1087,6 +1087,80 @@ fn captured_automation_writes_only_saved_controls_at_the_new_range() {
 }
 
 #[test]
+fn captured_values_stop_at_each_lanes_own_next_breakpoint() {
+    let mut session = Session::default();
+    let target = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    let other = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    let track = session.track_mut(target).unwrap();
+    track.mixer.automation_mode = AutomationMode::Read;
+    for (param, points) in [
+        (AutoParam::Volume, [(0, -18.0), (100, -12.0), (300, -8.0), (900, -16.0)]),
+        (AutoParam::Pan(0), [(0, 0.25), (100, 0.5), (700, -0.6), (1000, 0.8)]),
+    ] {
+        for (at, value) in points {
+            track.lane_mut(&param).set_point(at, value);
+        }
+    }
+    track.lane_mut(&AutoParam::Mute).set_point(50, 0.0);
+    session.track_mut(other).unwrap().lane_mut(&AutoParam::Volume).set_point(500, -3.0);
+    session.edit.selection = Range::new(1200, 1400);
+    let mut engine = Engine::new(session);
+    engine.execute("automation.capture_current", &json!({"track": target, "at": 0, "parameters": ["volume", "pan", "mute"]})).unwrap();
+    engine.transport.playing = true;
+    engine.transport.position = 100;
+    let before = engine.session_arc();
+    let history = engine.undo_history().len();
+    let result = engine.execute("automation.punch_capture_to_next", &json!({})).unwrap();
+    assert_eq!(
+        result,
+        json!({
+            "start": 100, "controls": 2, "skipped": 1,
+            "endpoints": [{"track": target, "param": "volume", "end": 300}, {"track": target, "param": "pan", "end": 700}]
+        })
+    );
+    let old = before.track(target).unwrap();
+    let updated = engine.session().track(target).unwrap();
+    for (param, captured, end) in [(AutoParam::Volume, -18.0, 300), (AutoParam::Pan(0), 0.25, 700)] {
+        let original = old.lane(&param).unwrap();
+        let lane = updated.lane(&param).unwrap();
+        for at in [100, 101, end - 1] {
+            assert_eq!(lane.value_at(at, 0.0), captured);
+        }
+        for at in [0, 50, 99, end, end + 10, 1200] {
+            assert!((lane.value_at(at, 0.0) - original.value_at(at, 0.0)).abs() < 1e-6);
+        }
+        let later = |lane: &AutomationLane| lane.points.iter().copied().filter(|point| point.at >= end).collect::<Vec<_>>();
+        assert_eq!(later(lane), later(original));
+    }
+    assert_eq!(updated.lane(&AutoParam::Mute), old.lane(&AutoParam::Mute));
+    assert_eq!(engine.session().track(other).unwrap().automation, before.track(other).unwrap().automation);
+    assert_eq!(engine.undo_history().len(), history + 1);
+    assert!(engine.undo());
+    assert_eq!(engine.session().track(target).unwrap().automation, old.automation);
+    assert_eq!(engine.captured_automation_count(), 3);
+}
+
+#[test]
+fn captured_write_without_a_later_breakpoint_is_a_noop() {
+    let mut session = Session::default();
+    let target = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    session.track_mut(target).unwrap().lane_mut(&AutoParam::Volume).set_point(100, -12.0);
+    session.edit.selection = Range::point(100);
+    let mut engine = Engine::new(session);
+    engine.execute("automation.capture_current", &json!({"track": target, "parameters": ["volume"]})).unwrap();
+    let before = engine.session_arc();
+    assert!(engine.execute("automation.punch_capture_to_next", &json!({})).is_err());
+    assert!(Arc::ptr_eq(&before, &engine.session_arc()));
+    assert!(!engine.can_undo());
+
+    // One writable sample: an explicit start just before the only existing point.
+    assert_eq!(engine.execute("automation.punch_capture_to_next", &json!({"start": 99})).unwrap()["controls"], 1);
+    let lane = engine.session().track(target).unwrap().lane(&AutoParam::Volume).unwrap();
+    assert_eq!(lane.value_at(100, 0.0), -12.0);
+    assert!(lane.points.iter().any(|point| point.at == 99));
+}
+
+#[test]
 fn appending_shown_automation_replaces_only_the_same_saved_control() {
     let mut s = Session::default();
     let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);

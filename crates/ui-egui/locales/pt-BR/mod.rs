@@ -1,6 +1,8 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Write Capture to Next Breakpoints" => "Gravar captura até os próximos pontos de automação",
+        "Skipped {} captured controls with no later breakpoint." => "Foram ignorados {} controles capturados sem um ponto de automação posterior.",
         "Early Reflections" => "Reflexões iniciais",
         "Late Tail" => "Cauda tardia",
         "Use User Time Stamp" => "Usar o registro de tempo do usuário",

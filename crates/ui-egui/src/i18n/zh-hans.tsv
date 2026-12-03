@@ -1953,3 +1953,5 @@ automation	trim	微调
 	Spot to the saved user time stamp	定位到保存的用户时间戳
 	Early Reflections	早期反射
 	Late Tail	后期混响尾音
+	Write Capture to Next Breakpoints	将捕获的自动化写入至下一断点
+	Skipped {} captured controls with no later breakpoint.	已跳过 {} 个没有后续断点的已捕获控件。

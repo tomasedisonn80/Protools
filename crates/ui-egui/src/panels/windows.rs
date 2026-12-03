@@ -182,20 +182,7 @@ fn automation(app: &mut SoundApp, ctx: &egui::Context) {
             app.ui.status = crate::localization::error_text(&error);
         }
         ui.separator();
-        if ui.button(crate::localization::text("Capture Shown Automation")).clicked() {
-            let _ = app.run("automation.capture_current", json!({}));
-        }
-        let captured = app.engine.captured_automation_count();
-        if captured > 0 {
-            ui.label(crate::localized_format!("Captured controls: {}", captured));
-            if ui.button(crate::localization::text("Add Shown Automation to Capture")).clicked() {
-                let _ = app.run("automation.capture_current", json!({"append": true}));
-            }
-        }
-        let capture_ready = captured > 0 && !app.engine.session().edit.selection.is_empty();
-        if ui.add_enabled(capture_ready, egui::Button::new(crate::localization::text("Write Captured Automation"))).clicked() {
-            let _ = app.run("automation.punch_capture", json!({}));
-        }
+        captured_automation_controls(app, ui);
         if ui.add_enabled(app.is_playing(), egui::Button::new(crate::localization::text("Write Back to Punch"))).clicked()
             && let Err(error) = app.run("automation.write_back_to_punch", json!({}))
         {
@@ -216,6 +203,68 @@ fn automation(app: &mut SoundApp, ctx: &egui::Context) {
         }
     });
     app.ui.show_automation = open;
+}
+
+fn captured_automation_controls(app: &mut SoundApp, ui: &mut Ui) {
+    if ui.button(crate::localization::text("Capture Shown Automation")).clicked() {
+        let _ = app.run("automation.capture_current", json!({}));
+    }
+    let captured = app.engine.captured_automation_count();
+    if captured > 0 {
+        ui.label(crate::localized_format!("Captured controls: {}", captured));
+        if ui.button(crate::localization::text("Add Shown Automation to Capture")).clicked() {
+            let _ = app.run("automation.capture_current", json!({"append": true}));
+        }
+    }
+    let capture_ready = captured > 0 && !app.engine.session().edit.selection.is_empty();
+    if ui.add_enabled(capture_ready, egui::Button::new(crate::localization::text("Write Captured Automation"))).clicked() {
+        let _ = app.run("automation.punch_capture", json!({}));
+    }
+    if ui.add_enabled(captured > 0, egui::Button::new(crate::localization::text("Write Capture to Next Breakpoints"))).clicked()
+        && let Ok(result) = app.run("automation.punch_capture_to_next", json!({}))
+        && let Some(skipped) = result["skipped"].as_u64().filter(|&n| n != 0)
+    {
+        app.ui.status = crate::localized_format!("Skipped {} captured controls with no later breakpoint.", skipped);
+    }
+}
+
+#[cfg(test)]
+mod captured_automation_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{AutoParam, ChannelFormat, TrackKind};
+    use soundcraft_time::Range;
+
+    #[test]
+    fn automation_window_writes_capture_to_next_from_an_insertion() {
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        let session = app.engine.session_mut();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let lane = session.track_mut(track).unwrap().lane_mut(&AutoParam::Volume);
+        lane.set_point(0, -18.0);
+        lane.set_point(100, -6.0);
+        lane.set_point(200, -10.0);
+        session.edit.selection = Range::point(50);
+        app.run("automation.capture_current", json!({"track": track, "parameters": ["volume"], "at": 0})).unwrap();
+
+        let mut harness = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(720.0, 420.0))
+            .build_ui_state(captured_automation_controls_ui, app);
+        harness.run_steps(2);
+        harness.get_by_label("Write Capture to Next Breakpoints").click();
+        harness.run_steps(2);
+        let lane = harness.state().engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap();
+        assert_eq!(lane.value_at(50, 0.0), -18.0);
+        assert_eq!(lane.value_at(99, 0.0), -18.0);
+        assert_eq!(lane.value_at(100, 0.0), -6.0);
+        assert_eq!(lane.value_at(200, 0.0), -10.0);
+    }
+
+    fn captured_automation_controls_ui(ui: &mut egui::Ui, app: &mut SoundApp) {
+        captured_automation_controls(app, ui);
+    }
 }
 
 fn system_usage(app: &mut SoundApp, ctx: &egui::Context) {

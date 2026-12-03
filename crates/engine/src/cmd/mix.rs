@@ -361,6 +361,15 @@ pub fn specs() -> Vec<CommandSpec> {
             punch_automation_capture
         ),
         cmd!(
+            "automation.punch_capture_to_next",
+            "Write Captured Automation to Next Breakpoints",
+            [],
+            None,
+            "{start?} — writes each captured control up to its own next point. Defaults to the playhead or edit insertion.",
+            has_automation_capture,
+            punch_automation_capture_to_next
+        ),
+        cmd!(
             "automation.commit_volume_preview",
             "Commit Volume Preview",
             [],
@@ -1490,32 +1499,72 @@ fn punch_automation_capture(e: &mut Engine, p: &Value) -> Result<Value> {
     if range.is_empty() || range.start < 0 {
         return Err(bad(id, "choose a nonempty, nonnegative automation range"));
     }
-    let capture = std::sync::Arc::clone(&e.automation_capture);
+    let capture = checked_captured_controls(e, id)?;
+    let s = e.session_mut();
     for control in capture.iter() {
+        write_captured_control(s, control, range);
+    }
+    Ok(json!({"controls": capture.len()}))
+}
+
+fn punch_automation_capture_to_next(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "automation.punch_capture_to_next";
+    has_automation_capture(e).map_err(|why| bad(id, why))?;
+    let start =
+        position_param(e, id, p, "start")?.unwrap_or(if e.transport.playing { e.transport.position } else { e.session().edit.selection.start });
+    if start < 0 {
+        return Err(bad(id, "choose a nonnegative starting position"));
+    }
+    let capture = checked_captured_controls(e, id)?;
+    let writes: Vec<_> = capture
+        .iter()
+        .filter_map(|control| {
+            let lane = e.session().track(control.track)?.lane(&control.param)?;
+            let next = lane.points.get(lane.points.partition_point(|point| point.at <= start))?;
+            Some((control, soundcraft_time::Range::new(start, next.at)))
+        })
+        .collect();
+    if writes.is_empty() {
+        return Err(bad(id, "no captured control has a later breakpoint"));
+    }
+    let session = e.session_mut();
+    let mut endpoints = Vec::with_capacity(writes.len());
+    for (control, range) in writes {
+        write_captured_control(session, control, range);
+        endpoints.push(json!({"track": control.track, "param": control.param.label(), "end": range.end}));
+    }
+    Ok(json!({"start": start, "controls": endpoints.len(), "skipped": capture.len() - endpoints.len(), "endpoints": endpoints}))
+}
+
+fn checked_captured_controls(e: &Engine, id: &str) -> Result<std::sync::Arc<[crate::CapturedAutomation]>> {
+    for control in e.automation_capture.iter() {
         let track = e.session().track(control.track).ok_or_else(|| bad(id, "a captured track no longer exists"))?;
         if !capture_parameter_available(track, &control.param) {
             return Err(bad(id, format!("{} no longer has its captured {} control", track.name, control.param.label())));
         }
     }
-    let s = e.session_mut();
-    for control in capture.iter() {
-        let Some(track) = s.track_mut(control.track) else { continue };
+    Ok(std::sync::Arc::clone(&e.automation_capture))
+}
+
+fn write_captured_control(s: &mut Session, control: &crate::CapturedAutomation, range: soundcraft_time::Range) {
+    if let Some(track) = s.track_mut(control.track) {
         let base = current_value(track, &control.param);
         write_automation_interval(track.lane_mut(&control.param), range, base, control.value);
     }
-    Ok(json!({"controls": capture.len()}))
 }
 
 fn write_automation_interval(lane: &mut AutomationLane, range: soundcraft_time::Range, base: f32, value: f32) {
     let before = lane.value_at(range.start.saturating_sub(1), base);
-    let after = lane.value_at(range.end, base);
+    let restore = lane.points.binary_search_by_key(&range.end, |point| point.at).is_err().then(|| lane.value_at(range.end, base));
     lane.clear_range(range.start, range.end);
     if range.start > 0 {
         lane.set_point(range.start - 1, before);
     }
     lane.set_point(range.start, value);
     lane.set_point(range.end - 1, value);
-    lane.set_point(range.end, after);
+    if let Some(value) = restore {
+        lane.set_point(range.end, value);
+    }
 }
 
 fn commit_volume_preview(e: &mut Engine, p: &Value) -> Result<Value> {
