@@ -756,12 +756,19 @@ mod tests {
     /// Kick's send A slot in a test harness, with buses "Aux" and "Other"; with `existing_send`, the
     /// slot already sends to "Other".
     fn kick_send_harness(existing_send: bool) -> (Harness<'static, (SoundApp, TrackId)>, TrackId) {
+        kick_send_harness_with_second(existing_send, false)
+    }
+
+    fn kick_send_harness_with_second(existing_send: bool, second_send: bool) -> (Harness<'static, (SoundApp, TrackId)>, TrackId) {
         let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, Services::default());
         app.run("mix.new_bus", json!({"name": "Aux"})).unwrap();
         app.run("mix.new_bus", json!({"name": "Other"})).unwrap();
         let kick = app.engine.session().track_by_name("Kick").unwrap().id;
         if existing_send {
             app.run("mix.send", json!({"track": kick.0, "slot": 0, "bus": "Other"})).unwrap();
+        }
+        if second_send {
+            app.run("mix.send", json!({"track": kick, "slot": "b", "bus": "Aux", "level_db": -18.0})).unwrap();
         }
         let mut ready = false;
         let h = Harness::builder().with_size(vec2(600.0, 800.0)).build_ui_state(
@@ -909,14 +916,10 @@ mod tests {
     #[test]
     fn collapsed_sends_show_and_change_pre_and_post_fader_modes() {
         let _palette = crate::theme::lock_test_palette();
-        let (mut h, kick) = kick_send_harness(true);
-        h.run();
-        let app = &mut h.state_mut().0;
-        app.run("mix.send_level", json!({"track": kick, "slot": "a", "pre_fader": true, "db": -12.0})).unwrap();
-        let send = app.run("mix.send", json!({"track": kick, "slot": "b", "bus": "Aux", "level_db": -18.0})).unwrap();
-        assert_eq!(send["slot"], 1);
-        assert!(app.engine.session().track(kick).unwrap().mixer.sends[1].is_some());
+        let (mut h, kick) = kick_send_harness_with_second(true, true);
+        h.state_mut().0.run("mix.send_level", json!({"track": kick, "slot": "a", "pre_fader": true, "db": -12.0})).unwrap();
         h.run_steps(3);
+        assert!(h.state().0.engine.session().track(kick).unwrap().mixer.sends[1].is_some());
         let shown_mode =
             |h: &Harness<'_, (SoundApp, TrackId)>, label| h.get_by_label(label).accesskit_node().description().map(|mode| mode.to_string());
         let painted = |h: &Harness<'_, (SoundApp, TrackId)>, mode: &str| {
