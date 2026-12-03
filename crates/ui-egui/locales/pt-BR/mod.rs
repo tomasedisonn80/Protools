@@ -483,9 +483,13 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Preserve original WAV or AIFF" => "Preservar WAV ou AIFF original",
         "Select a timeline range to enable this option." => "Selecione um intervalo na linha do tempo para ativar esta opção.",
         "Session checkpoint failed: {error}" => "Falha no ponto de restauração da sessão: {error}",
-        "Shift-drag to extend the edit selection from the insertion point" => "Arraste com Shift para estender a seleção de edição a partir da inserção",
+        "Shift-drag to extend the edit selection from the insertion point" => {
+            "Arraste com Shift para estender a seleção de edição a partir da inserção"
+        }
         "The autosave thread stopped." => "A tarefa de salvamento automático parou.",
-        "Use files at the session sample rate and keep them available until you save the session." => "Use arquivos na taxa de amostragem da sessão e mantenha-os disponíveis até salvar a sessão.",
+        "Use files at the session sample rate and keep them available until you save the session." => {
+            "Use arquivos na taxa de amostragem da sessão e mantenha-os disponíveis até salvar a sessão."
+        }
         "Write Back to Punch" => "Gravar automação até o início da passagem",
         "Write endpoint at sample {}" => "Fim da gravação na amostra {}",
         "Write to End on Stop" => "Gravar até o fim ao parar",
