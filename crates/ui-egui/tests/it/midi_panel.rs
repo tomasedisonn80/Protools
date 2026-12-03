@@ -738,3 +738,61 @@ fn change_velocity_scales_then_randomizes_and_enforces_final_limits_on_selected_
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(read(&mut h), original);
 }
+
+#[test]
+fn duration_can_convert_sustain_holds_and_optionally_remove_processed_events() {
+    use soundcraft_midi::{CtrlEvent, CtrlKind, Note, Sequence};
+    use soundcraft_model::{ClipContent, ClipId};
+
+    let (mut h, clip) = roll_harness(&[]);
+    let id = ClipId(clip.as_u64().unwrap());
+    let read = |app: &SoundApp| {
+        let (_, clip) = app.engine.session().find_clip(id).unwrap();
+        let ClipContent::Midi { sequence } = &clip.content else { panic!("MIDI clip required") };
+        sequence.clone()
+    };
+    let cc = |tick, channel, number, value| CtrlEvent { tick, channel, kind: CtrlKind::Cc(number), value };
+    let base = Note { pitch: 60, velocity: 77, release_velocity: 23, channel: 0, start: 0, length: 60 };
+    let channel_one = Note { pitch: 62, channel: 1, start: 60, length: 65, ..base };
+    let held = Note { pitch: 64, start: 60, length: 65, ..base };
+    let held_later = Note { pitch: 65, start: 180, length: 40, ..base };
+    let at_pedal_up = Note { pitch: 67, start: 260, length: 140, ..base };
+    let unfinished = Note { pitch: 69, start: 525, length: 35, ..base };
+    let mut original = Sequence {
+        notes: vec![base, channel_one, held, held_later, at_pedal_up, unfinished],
+        ctrls: vec![
+            cc(100, 0, 64, 127),
+            cc(150, 1, 64, 100),
+            cc(175, 0, 64, 90),
+            cc(200, 0, 1, 80),
+            cc(300, 1, 64, 0),
+            cc(400, 0, 64, 63),
+            cc(450, 0, 64, 65),
+            cc(475, 0, 64, 0),
+            cc(500, 0, 64, 127),
+        ],
+        ..Sequence::default()
+    };
+    original.sort();
+    let clip = h.state_mut().engine.session_mut().find_clip_mut(id).unwrap();
+    clip.content = ClipContent::Midi { sequence: original.clone() };
+    h.run_steps(3);
+
+    let mut expected = original.clone();
+    expected.notes[2].length = 340;
+    expected.notes[3].length = 220;
+    for remove_processed in [false, true] {
+        h.get_by_label("Duration settings").click();
+        h.run_steps(3);
+        if remove_processed {
+            h.get_by_role_and_label(Role::CheckBox, "Remove converted sustain events").click();
+            h.run_steps(2);
+            expected.ctrls.retain(|event| ![100, 175, 400].contains(&event.tick));
+        }
+        h.get_by_label("Convert sustain to note lengths").click();
+        h.run_steps(3);
+        assert_eq!(read(h.state()), expected);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(read(h.state()), original);
+    }
+}

@@ -60,6 +60,7 @@ pub struct MidiEditorState {
     insertion_velocity: u8,
     legato_gap: i64,
     overlap_gap: i64,
+    remove_baked_sustain: bool,
     duration_ramp: DurationRampSettings,
     grid: Option<GridValue>,
     rulers: MidiRulers,
@@ -90,6 +91,7 @@ impl Default for MidiEditorState {
             insertion_velocity: 100,
             legato_gap: 0,
             overlap_gap: 0,
+            remove_baked_sustain: false,
             duration_ramp: DurationRampSettings { from: TICKS_PER_QUARTER / 8, to: TICKS_PER_QUARTER / 2, curve: DurationCurve::Linear },
             grid: None,
             rulers: MidiRulers::default(),
@@ -683,6 +685,12 @@ fn duration_controls(ui: &mut Ui, midi: &mut MidiEditorState) -> Option<serde_js
         });
         if ui.button(crate::localization::text("Apply duration ramp")).clicked() {
             operation = Some(json!({"ramp": {"from": ramp.from, "to": ramp.to, "curve": ramp.curve.id()}}));
+            ui.close();
+        }
+        ui.separator();
+        ui.checkbox(&mut midi.remove_baked_sustain, crate::localization::text("Remove converted sustain events"));
+        if ui.button(crate::localization::text("Convert sustain to note lengths")).clicked() {
+            operation = Some(json!({"sustain": {"remove_processed": midi.remove_baked_sustain}}));
             ui.close();
         }
     });

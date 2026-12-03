@@ -230,7 +230,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change Duration...",
             ["Event", "MIDI Operations"],
             Some("Alt+P"),
-            "{set?|add?|scale?|legato?: signed gap in ticks (negative overlaps)|remove_overlap?: gap in ticks|ramp?: {from, to, curve?: linear|ease_in|ease_out}, clips?}",
+            "{set?|add?|scale?|legato?: signed gap in ticks (negative overlaps)|remove_overlap?: gap in ticks|ramp?: {from, to, curve?: linear|ease_in|ease_out}|sustain?: {remove_processed?: bool}, clips?}",
             has_selection,
             duration
         ),
@@ -1044,6 +1044,33 @@ fn velocity(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn duration(e: &mut Engine, p: &Value) -> Result<Value> {
+    if let Some(options) = p.get("sustain") {
+        let options = options.as_object().ok_or_else(|| bad("event.change_duration", "`sustain` must be an object"))?;
+        let remove_processed = match options.get("remove_processed") {
+            None => false,
+            Some(value) => value.as_bool().ok_or_else(|| bad("event.change_duration", "`sustain.remove_processed` must be true or false"))?,
+        };
+        let ids = clip_ids_param(e, p);
+        let session = e.session_mut();
+        let mut notes = 0;
+        let mut controllers = 0;
+        for id in ids {
+            let Some((_, clip)) = session.find_clip(id) else { continue };
+            let start = session.tempo.samples_to_ticks(clip.start, session.sample_rate);
+            let end = session.tempo.samples_to_ticks(clip.end(), session.sample_rate);
+            if let Some(clip) = session.find_clip_mut(id)
+                && let ClipContent::Midi { sequence } = &mut clip.content
+            {
+                let (extended, removed) = soundcraft_midi::ops::bake_sustain(sequence, end.saturating_sub(start), remove_processed);
+                if extended > 0 {
+                    sequence.sort();
+                }
+                notes += extended;
+                controllers += removed;
+            }
+        }
+        return Ok(json!({"notes": notes, "controllers_removed": controllers}));
+    }
     let op = if let Some(v) = p.get("set").and_then(Value::as_i64) {
         DurationOp::Set(v.max(1))
     } else if let Some(v) = p.get("add").and_then(Value::as_i64) {

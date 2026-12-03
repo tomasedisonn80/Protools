@@ -4,7 +4,7 @@
 //! can be applied to a selection. Randomised operations use a deterministic [`XorShift`] seeded
 //! with [`DEFAULT_SEED`] (or an explicit seed via the `*_with_seed` variants).
 
-use crate::{Note, XorShift};
+use crate::{CtrlKind, Note, Sequence, XorShift};
 
 /// Seed used by [`quantize`] and [`change_velocity`] for their random components.
 pub const DEFAULT_SEED: u64 = 0x5EED_50DC_4AF7_0001;
@@ -229,6 +229,73 @@ pub fn offset_release_velocity(notes: &mut [Note], offset: i32) {
     for note in notes {
         note.release_velocity = i32::from(note.release_velocity).saturating_add(offset).clamp(0, 127) as u8;
     }
+}
+
+struct SustainSpan {
+    down: i64,
+    up: i64,
+    controls: std::ops::RangeInclusive<usize>,
+    used: bool,
+}
+
+/// Converts complete sustain-pedal holds to longer notes on the same channel.
+/// Returns the number of extended notes and removed CC64 events.
+pub fn bake_sustain(sequence: &mut Sequence, clip_end: i64, remove_processed: bool) -> (usize, usize) {
+    let mut controls: [Vec<_>; 16] = std::array::from_fn(|_| Vec::new());
+    for (index, event) in sequence.ctrls.iter().enumerate() {
+        if event.kind == CtrlKind::Cc(64)
+            && event.tick <= clip_end
+            && let Some(channel) = controls.get_mut(usize::from(event.channel))
+        {
+            channel.push((event.tick, index, event.value >= 64));
+        }
+    }
+    let mut spans: [Vec<SustainSpan>; 16] = std::array::from_fn(|_| Vec::new());
+    for (controls, spans) in controls.iter_mut().zip(&mut spans) {
+        controls.sort_by_key(|&(tick, _, _)| tick);
+        let mut first = None;
+        for (index, &(tick, _, down)) in controls.iter().enumerate() {
+            if down {
+                first.get_or_insert(index);
+            } else if let Some(start) = first.take() {
+                spans.push(SustainSpan { down: controls[start].0, up: tick, controls: start..=index, used: false });
+            }
+        }
+    }
+
+    let mut extended = 0;
+    for note in &mut sequence.notes {
+        let Some(spans) = spans.get_mut(usize::from(note.channel)) else { continue };
+        let end = note.end();
+        let last_down = spans.partition_point(|span| span.down <= end);
+        if let Some(span) = last_down.checked_sub(1).and_then(|index| spans.get_mut(index))
+            && end < span.up
+        {
+            note.length = span.up.saturating_sub(note.start);
+            span.used = true;
+            extended += 1;
+        }
+    }
+    if extended == 0 || !remove_processed {
+        return (extended, 0);
+    }
+
+    let mut remove = vec![false; sequence.ctrls.len()];
+    for (controls, spans) in controls.iter().zip(spans) {
+        for span in spans.into_iter().filter(|span| span.used) {
+            for (_, index, _) in &controls[span.controls] {
+                remove[*index] = true;
+            }
+        }
+    }
+    let before = sequence.ctrls.len();
+    let mut index = 0;
+    sequence.ctrls.retain(|_| {
+        let keep = !remove[index];
+        index += 1;
+        keep
+    });
+    (extended, before - sequence.ctrls.len())
 }
 
 /// Shape of a duration ramp between its first and last note onsets.
