@@ -10,6 +10,7 @@ pub use craft_scraft_format::*;
 pub const AUTOMATION_SUSPENDED: &str = "automation.suspended";
 
 mod bar_numbering;
+mod beat_anchors;
 mod conductor;
 /// Automation categories the operator can disarm independently during a live write pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +68,7 @@ mod timeline_axis;
 mod waveform;
 
 pub use bar_numbering::SessionPosition;
+pub use beat_anchors::{BeatAnchor, BeatAnchors};
 pub use conductor::{BeatRhythm, BeatUnit, MeterClick, TempoNotation, TrackPitch};
 
 pub use midi_input::MidiInput;

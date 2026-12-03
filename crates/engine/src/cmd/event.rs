@@ -213,7 +213,7 @@ fn tempo_move(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 /// Compose an edited map through the shared session format so its derived tempo index is built once.
-fn conductor_map(id: &str, tempos: &[TempoEvent], meters: &[MeterEvent]) -> Result<TempoMap> {
+pub(super) fn conductor_map(id: &str, tempos: &[TempoEvent], meters: &[MeterEvent]) -> Result<TempoMap> {
     serde_json::from_value(json!({"tempos": tempos, "meters": meters})).map_err(|err| bad(id, err.to_string()))
 }
 

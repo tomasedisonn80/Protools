@@ -24,7 +24,7 @@ pub mod session_metadata;
 pub mod tempo_draw;
 
 use serde_json::{Value, json};
-use soundcraft_model::{ChannelFormat, Clip, Session, TrackId, TrackKind, ZoomState};
+use soundcraft_model::{BeatAnchors, ChannelFormat, Clip, Session, TrackId, TrackKind, ZoomState};
 use soundcraft_time::Samples;
 use std::cell::Cell;
 use std::sync::Arc;
@@ -486,6 +486,18 @@ impl Engine {
                 return Err(EngineError::Internal(id.to_string(), panic_message(&*p)));
             }
         };
+        let result = result.and_then(|value| {
+            let s = &self.doc;
+            if !matches!(id, "session.open" | "session.new" | "session.revert" | "session.close")
+                && !Arc::ptr_eq(&before, s)
+                && s.has_beat_anchors()
+                && (s.tempo != before.tempo || s.sample_rate != before.sample_rate)
+                && s.beat_anchors().iter().any(|a| s.tempo.tick_to_samples(a.tick, s.sample_rate) != a.sample)
+            {
+                return Err(cmd::bad(id, "this edit would detach a saved beat anchor"));
+            }
+            Ok(value)
+        });
         if !Arc::ptr_eq(&before, &self.doc) {
             // Only a change to the document ends a gesture, so Stop doesn't split the pass it ends.
             self.merge_key = None;

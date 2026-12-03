@@ -11,6 +11,7 @@ mod aaf;
 mod audio_midi;
 mod audiosuite;
 mod auto_rename;
+mod beat_anchors;
 mod clap;
 mod clip;
 mod clip_list;

@@ -12,7 +12,7 @@ use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_midi::Note;
 use soundcraft_midi::ops::QuantizeOptions;
-use soundcraft_model::{BeatUnit, MeterClick, TempoNotation};
+use soundcraft_model::{BeatAnchors, BeatUnit, MeterClick, TempoNotation};
 use soundcraft_model::{ChannelFormat, Clip, ClipContent, ClipId, MarkerKind, Session, TrackId, TrackKind};
 use soundcraft_time::{MAX_POSITION, Range, Samples, TICKS_PER_QUARTER, TempoMap};
 
@@ -141,10 +141,11 @@ pub fn specs() -> Vec<CommandSpec> {
             "Identify Beat...",
             ["Event"],
             Some("Cmd+I"),
-            "{start?, end?, bars?: 1, beats?: 0} — sets the tempo so the selection lasts that many bars",
-            has_range,
+            "{at, bar, beat?: 1, tick?: 0} anchors a beat to a sample; {start?, end?, bars?: 1, beats?: 0} sets tempo across the selection",
+            always,
             identify_beat
         ),
+        cmd!("event.beat_anchor_remove", "Remove Beat Anchor", [], None, "{tick: absolute musical tick}", always, super::beat_anchors::remove),
         cmd!(
             "event.retrospective_record",
             "Retrospective Record",
@@ -167,6 +168,7 @@ fn time_state(s: &Session) -> Value {
             let unit = s.meter_click_unit(event.tick).map_or_else(|| "meter_beat".into(), BeatUnit::id);
             json!({"tick": event.tick, "numerator": event.numerator, "denominator": event.denominator, "click_unit": unit})
         }).collect::<Vec<_>>(),
+        "beat_anchors": s.beat_anchors().iter().map(|anchor| json!({"tick": anchor.tick, "sample": anchor.sample})).collect::<Vec<_>>(),
         "song_start": s.edit.value("song.start", 0.0),
         "selection": s.edit.selection,
         "sample_rate": s.sample_rate.hz(),
@@ -781,7 +783,13 @@ fn beat_detective(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn identify_beat(e: &mut Engine, p: &Value) -> Result<Value> {
+    if p.get("bar").is_some() {
+        return super::beat_anchors::add(e, p);
+    }
     let id = "event.identify_beat";
+    if ["track", "tracks", "clip", "clips", "sources", "start", "end", "at"].iter().all(|key| p.get(key).is_none()) {
+        has_range(e).map_err(|err| crate::EngineError::Disabled(id.into(), err))?;
+    }
     let (r, t0, _) = selection_ticks(e, p, id)?;
     let s = e.session();
     let m = s.tempo.meter_at_tick(t0);

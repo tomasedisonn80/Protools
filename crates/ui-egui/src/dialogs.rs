@@ -47,6 +47,12 @@ fn meter_change_dialog(s: &Session, at: Samples) -> Dialog {
     Dialog::MeterChange { at, numerator: meter.numerator, denominator: meter.denominator, exact, click_unit: s.meter_click_unit(meter.tick) }
 }
 
+fn beat_anchor_dialog(s: &Session, at: Samples) -> Dialog {
+    let at = at.max(0);
+    let position = s.tempo.bar_beat_at(at, s.sample_rate);
+    Dialog::BeatAnchor { at, bar: position.bar.saturating_add(s.bar_number_offset()), beat: position.beat, tick: 0 }
+}
+
 const KEY_TONICS: &[&str] = &["C", "C#", "Db", "D", "D#", "Eb", "E", "F", "F#", "Gb", "G", "G#", "Ab", "A", "A#", "Bb", "B"];
 
 fn key_change_dialog(s: &Session, at: Samples) -> Dialog {
@@ -152,6 +158,12 @@ pub enum Dialog {
     RenumberBars {
         at: Samples,
         bar: i64,
+    },
+    BeatAnchor {
+        at: Samples,
+        bar: i64,
+        beat: i64,
+        tick: i64,
     },
     KeyChange {
         at: Samples,
@@ -279,6 +291,7 @@ impl Dialogs {
             Dialog::TempoStretch { .. } => "tempo_stretch",
             Dialog::MeterChange { .. } => "meter_change",
             Dialog::RenumberBars { .. } => "renumber_bars",
+            Dialog::BeatAnchor { .. } => "beat_anchor",
             Dialog::KeyChange { .. } => "key_change",
             Dialog::Spot(_) => "spot",
             Dialog::Fades { .. } => "fades",
@@ -363,6 +376,10 @@ impl Dialogs {
         let unit = s.tempo_unit(event_tick);
         let bpm = s.tempo.tempo_at_tick(tick) / unit.quarter_ratio();
         self.set(Dialog::TempoChange { at, bpm, unit });
+    }
+
+    pub fn open_beat_anchor(&mut self, s: &Session, at: Samples) {
+        self.set(beat_anchor_dialog(s, at));
     }
 
     pub fn open_key_change(&mut self, s: &Session, at: Samples) {
@@ -455,6 +472,7 @@ impl Dialogs {
                 Dialog::Number { cmd: id.into(), title: "Shift (seconds)".into(), key: "by_seconds".into(), value: 1.0, suffix: "s".into() }
             }
             "event.meter" => meter_change_dialog(e.session(), e.session().edit.selection.start),
+            "event.identify_beat" if e.session().edit.selection.is_empty() => beat_anchor_dialog(e.session(), e.session().edit.selection.start),
             "event.add_key_change" => key_change_dialog(e.session(), e.session().edit.selection.start),
             "event.renumber_bars" => {
                 let s = e.session();
@@ -790,6 +808,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::TempoStretch { .. } => "Stretch Selected Tempos",
         Dialog::MeterChange { .. } => "Change Meter",
         Dialog::RenumberBars { .. } => "Renumber Bars",
+        Dialog::BeatAnchor { .. } => "Anchor Beat",
         Dialog::KeyChange { .. } => "Add Key Change",
         Dialog::Spot(_) => "Spot",
         Dialog::Fades { .. } => "Fades",
@@ -1083,6 +1102,21 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     });
                     if buttons(ui, "OK", enter) {
                         action = Some(("event.renumber_bars".into(), json!({"at": at, "bar": bar})));
+                    }
+                }
+                Dialog::BeatAnchor { at, bar, beat, tick } => {
+                    let text = crate::localization::text;
+                    ui.label(crate::localized_format!("Audio sample {sample}", sample = at));
+                    ui.horizontal(|ui| {
+                        ui.label(text("Bar"));
+                        ui.add(egui::DragValue::new(bar).speed(0.05)).accessible_name(text("Bar"));
+                        ui.label(text("Beat"));
+                        ui.add(egui::DragValue::new(beat).range(1..=64)).accessible_name(text("Beat"));
+                        ui.label(text("Ticks"));
+                        ui.add(egui::DragValue::new(tick).range(0..=3840)).accessible_name(text("Ticks"));
+                    });
+                    if buttons(ui, "OK", enter) {
+                        action = Some(("event.identify_beat".into(), json!({"at": at, "bar": bar, "beat": beat, "tick": tick})));
                     }
                 }
                 Dialog::KeyChange { at, tonic, minor, pitch_edit } => {

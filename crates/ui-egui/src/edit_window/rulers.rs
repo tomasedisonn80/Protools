@@ -5,7 +5,7 @@ use super::{
     Align2, Color32, Gesture, GridValue, NoteValue, Range, Rect, Samples, Sense, Session, Shape, SoundApp, Stroke, StrokeKind, TimeFormat, Tokens,
     Tool, Ui, bold, format_position, json, pos2, regular, rgb, vec2,
 };
-use soundcraft_model::{BeatUnit, SessionPosition, TempoNotation, TimelineScale};
+use soundcraft_model::{BeatAnchors, BeatUnit, SessionPosition, TempoNotation, TimelineScale};
 
 // ---- rulers ----------------------------------------------------------------------------------
 
@@ -300,7 +300,7 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
             _ => {
                 if let Some(f) = fmt {
                     timebase_ruler(&painter, &s, &RulerRow { tl, row, view, bottom: i + 1 == rulers.len() }, f, s.frame_rate);
-                    timebase_input(app, ui, &painter, &s, tl, row, id);
+                    timebase_input(app, ui, &painter, &s, RulerRow { tl, row, view, bottom: i + 1 == rulers.len() }, id, f);
                 }
             }
         }
@@ -326,8 +326,12 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
 }
 
 /// The Zoom tool anchors clicks to the ruler pointer and previews a dragged time range.
-fn timebase_input(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &Session, tl: Rect, row: Rect, id: &str) {
+fn timebase_input(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &Session, layout: RulerRow, id: &str, format: TimeFormat) {
+    let RulerRow { tl, row, .. } = layout;
     let resp = ui.interact(row, ui.scope_id().with(("ruler", id)), Sense::click_and_drag());
+    if format == TimeFormat::BarsBeats {
+        beat_anchor_ruler(app, ui, painter, s, tl, row, &resp);
+    }
     let zoom = s.edit.tool == Tool::Zoom;
     let zoom_out = ui.input(|i| i.modifiers.alt);
     if zoom && resp.hovered() {
@@ -355,6 +359,51 @@ fn timebase_input(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &
             painter.rect(span, 0.0, t.selection, Stroke::new(1.0, t.accent), StrokeKind::Inside);
         }
     }
+}
+
+fn beat_anchor_ruler(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &Session, tl: Rect, row: Rect, response: &egui::Response) {
+    let anchors = s.beat_anchors();
+    let colour = Tokens::current().accent;
+    for anchor in &anchors {
+        let x = x_of(s, tl, anchor.sample);
+        if !row.x_range().contains(x) {
+            continue;
+        }
+        let y = row.top() + 4.0;
+        let points = vec![pos2(x, y - 3.0), pos2(x + 3.0, y), pos2(x, y + 3.0), pos2(x - 3.0, y)];
+        painter.add(Shape::convex_polygon(points, colour, Stroke::NONE));
+        let hit = Rect::from_center_size(pos2(x, y), vec2(14.0, 9.0)).intersect(row);
+        let label = crate::localized_format!(
+            "Beat anchor {beat} at sample {sample}",
+            beat = s.format_timeline_position(anchor.sample, TimeFormat::BarsBeats),
+            sample = anchor.sample
+        );
+        let marker = ui.interact(hit, response.id.with(anchor.tick), Sense::hover());
+        marker.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+        marker.on_hover_text(label);
+    }
+
+    let context = response.id.with("beat_anchor_target");
+    if response.secondary_clicked()
+        && let Some(point) = response.interact_pointer_pos()
+    {
+        let at = sample_at(s, tl, point.x).max(0);
+        let tick = anchors.iter().find(|a| (x_of(s, tl, a.sample) - point.x).abs() <= 6.0).map(|a| a.tick);
+        ui.ctx().data_mut(|data| data.insert_temp(context, (at, tick)));
+    }
+    response.context_menu(|ui| {
+        let (at, hit) = ui.ctx().data(|data| data.get_temp::<(Samples, Option<i64>)>(context)).unwrap_or((s.edit.selection.start, None));
+        if ui.button(crate::localization::text("Anchor Beat Here…")).clicked() {
+            app.dialogs.open_beat_anchor(s, at);
+            ui.close();
+        }
+        if let Some(tick) = hit
+            && ui.button(crate::localization::text("Remove Beat Anchor")).clicked()
+        {
+            let _ = app.run("event.beat_anchor_remove", json!({"tick": tick}));
+            ui.close();
+        }
+    });
 }
 
 /// Where a timebase ruler sits: the timeline, its row and the visible range, and whether it is the bottom ruler.

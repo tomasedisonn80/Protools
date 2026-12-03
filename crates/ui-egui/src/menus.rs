@@ -186,6 +186,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "event.meter",
     "event.renumber_bars",
     "event.add_key_change",
+    "event.identify_beat",
     "edit.strip_silence",
     "clip.auto_rename",
     "clip.rename",
