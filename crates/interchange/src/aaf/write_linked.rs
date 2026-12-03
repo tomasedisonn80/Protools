@@ -1,6 +1,10 @@
 //! Emit whole-file interleaved stereo references in SoundCraft's linked AAF export.
 
-use super::*;
+use super::{
+    CLASS_SOURCE_MOB, Obj, PID_CONTENT_MOBS, PID_HEADER, PID_HEADER_CONTENT, PID_MOB_SLOTS, PID_SLOT_PHYSICAL, PID_SOURCE_MOB_DESCRIPTOR, Result,
+    SF_DATA, Store, descriptor_error, fail, property_error,
+};
+use craft_aaf::aaf::properties::Properties;
 use craft_aaf::{Report, aaf::WriteOptions, model::Document};
 use std::io::{Cursor, Write};
 
