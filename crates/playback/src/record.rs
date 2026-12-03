@@ -298,12 +298,28 @@ impl Recorder {
     }
 
     pub fn arm_with_layout(&mut self, takes: Vec<(TrackId, Vec<usize>, PathBuf)>, files: TakeFiles, split_mono: bool) -> Result<(), String> {
+        self.arm_impl(takes, files, split_mono, true)
+    }
+
+    /// The caller has prepared the default folder and verified allocated folders already exist.
+    /// If a volume disappeared in the meantime, leave the missing folder untouched.
+    pub fn arm_in_existing_folders(&mut self, takes: Vec<(TrackId, Vec<usize>, PathBuf)>, files: TakeFiles, split_mono: bool) -> Result<(), String> {
+        self.arm_impl(takes, files, split_mono, false)
+    }
+
+    fn arm_impl(
+        &mut self,
+        takes: Vec<(TrackId, Vec<usize>, PathBuf)>,
+        files: TakeFiles,
+        split_mono: bool,
+        create_parent: bool,
+    ) -> Result<(), String> {
         if self.writer.is_some() {
             return Err("already recording".into());
         }
         let mut writers = Vec::<TakeWriter>::with_capacity(takes.len());
         for (id, inputs, path) in takes {
-            if let Err(error) = create_take_writers(&mut writers, id, inputs, path, self.sample_rate, files, split_mono) {
+            if let Err(error) = create_take_writers(&mut writers, id, inputs, path, self.sample_rate, files, split_mono, create_parent) {
                 for TakeWriter { file, path, .. } in writers {
                     drop(file);
                     let _ = std::fs::remove_file(path);
@@ -330,6 +346,34 @@ impl Recorder {
             }
         }
         Ok(())
+    }
+
+    /// A native test recorder whose input callback is advanced by the caller without a device.
+    #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+    #[doc(hidden)]
+    pub fn callback_fixture(sample_rate: u32, channels: usize) -> (Self, impl FnMut(&[f32])) {
+        let shared = Arc::new(Shared::new(CaptureRing::new(65_536)));
+        let recorder = Self {
+            shared: Arc::clone(&shared),
+            monitor: InputRing::new(channels, sample_rate),
+            #[cfg(not(target_os = "freebsd"))]
+            _stream: None,
+            device_name: "Fixture audio input".into(),
+            sample_rate,
+            channels,
+            writer: None,
+            seen: (0, Instant::now()),
+        };
+        let mut owed = 0;
+        (recorder, move |samples| {
+            shared.guarded(|| {
+                if shared.armed.load(Ordering::Acquire) {
+                    shared.capture(samples, &mut owed);
+                } else {
+                    owed = 0;
+                }
+            });
+        })
     }
 
     /// What the take recording onto `track` holds so far.
@@ -450,10 +494,11 @@ fn create_take_writers(
     rate: u32,
     files: TakeFiles,
     split_mono: bool,
+    create_parent: bool,
 ) -> Result<(), String> {
     let channels = inputs.len();
     if !split_mono || channels < 2 {
-        writers.push(TakeWriter::create(id, inputs, path, rate, files)?);
+        writers.push(TakeWriter::create_in(id, inputs, path, rate, files, create_parent)?);
         return Ok(());
     }
     let live = Arc::new(Mutex::new(vec![Vec::new(); channels]));
@@ -461,7 +506,7 @@ fn create_take_writers(
     let files = TakeFiles { samples: (files.samples / channels as u64).max(1), ..files };
     for (channel, input) in inputs.into_iter().enumerate() {
         let file = soundcraft_model::recording::split_channel_path(&path, channel, channels);
-        let mut take = TakeWriter::create(id, vec![input], file, rate, files)?;
+        let mut take = TakeWriter::create_in(id, vec![input], file, rate, files, create_parent)?;
         take.live = Arc::clone(&live);
         take.live_offset = channel;
         writers.push(take);
@@ -469,11 +514,14 @@ fn create_take_writers(
     Ok(())
 }
 
-/// A new take file at `path`, its folder made if needed; never one that's there already.
-fn create_take_file(path: &Path, header: &TakeHeader) -> Result<File, String> {
+/// A new take file at `path`; never one that's there already.
+fn create_take_file(path: &Path, header: &TakeHeader, create_parent: bool) -> Result<File, String> {
     let error = |e: std::io::Error| format!("{}: {e}", path.display());
     let empty = header.bytes(0).map_err(error)?;
-    let mut file = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| File::create_new(path)).map_err(error)?;
+    if create_parent && let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).map_err(error)?;
+    }
+    let mut file = File::create_new(path).map_err(error)?;
     if let Err(err) = file.write_all(&empty) {
         drop(file);
         let _ = std::fs::remove_file(path);
@@ -483,10 +531,15 @@ fn create_take_file(path: &Path, header: &TakeHeader) -> Result<File, String> {
 }
 
 impl TakeWriter {
+    #[cfg(test)]
     fn create(id: TrackId, inputs: Vec<usize>, path: PathBuf, rate: u32, files: TakeFiles) -> Result<TakeWriter, String> {
+        Self::create_in(id, inputs, path, rate, files, true)
+    }
+
+    fn create_in(id: TrackId, inputs: Vec<usize>, path: PathBuf, rate: u32, files: TakeFiles, create_parent: bool) -> Result<TakeWriter, String> {
         let format = RecordingFormat::from_path(&path);
         let header = TakeHeader::new(format, rate, inputs.len()).map_err(|error| format!("{}: {error}", path.display()))?;
-        let file = create_take_file(&path, &header)?;
+        let file = create_take_file(&path, &header, create_parent)?;
         let live = Arc::new(Mutex::new(vec![Vec::new(); inputs.len()]));
         let limit = (files.samples / inputs.len().max(1) as u64).max(1).min(header.frame_limit());
         let (full, part) = (Vec::new(), files.part);
@@ -528,7 +581,7 @@ impl TakeWriter {
         }
         let first = self.full.first().unwrap_or(&self.path);
         let next = (self.part)(first, self.full.len() + 2);
-        match create_take_file(&next, &self.header) {
+        match create_take_file(&next, &self.header, false) {
             Ok(file) => {
                 self.file = file;
                 self.full.push(std::mem::replace(&mut self.path, next));
@@ -646,6 +699,23 @@ mod tests {
             writer: None,
             seen: (0, Instant::now()),
         }
+    }
+
+    #[test]
+    fn a_missing_prepared_folder_rolls_back_other_takes_without_recreating_it() {
+        let root = std::env::temp_dir().join(format!("soundcraft-missing-prepared-volume-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir(&root).unwrap();
+        let healthy = root.join("Vox.wav");
+        let gone = root.join("Gone").join("Room.wav");
+        let shared = Arc::new(Shared::new(CaptureRing::new(64)));
+        let err = recorder(&shared)
+            .arm_in_existing_folders(vec![(TrackId(1), vec![0], healthy.clone()), (TrackId(2), vec![0], gone.clone())], ONE_FILE, false)
+            .unwrap_err();
+        assert!(err.contains("Room.wav"), "{err}");
+        assert!(!healthy.exists());
+        assert!(!gone.parent().unwrap().exists());
+        std::fs::remove_dir(root).unwrap();
     }
 
     /// A stalled armed input, a panicking callback and a lost device all surface as `Trouble`; a quiet input that is
@@ -808,7 +878,7 @@ mod tests {
         let base = dir.join("Stereo_01.wav");
         let files = TakeFiles { samples: 4, part };
         let mut writers = Vec::new();
-        create_take_writers(&mut writers, TrackId(1), vec![0, 1], base, 48_000, files, true).unwrap();
+        create_take_writers(&mut writers, TrackId(1), vec![0, 1], base, 48_000, files, true, true).unwrap();
         let left = writers[0].path.clone();
         let right = writers[1].path.clone();
         let occupied = part(&right, 2);

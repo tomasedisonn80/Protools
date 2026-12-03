@@ -1700,15 +1700,21 @@ pub(crate) fn set_recording_folder(s: &mut Session, track: Option<TrackId>, fold
 }
 
 fn recording_directory(s: &Session, track: TrackId, document: &Path) -> Result<PathBuf> {
-    let Some(folder) = recording_folder(s, Some(track)).or_else(|| recording_folder(s, None)) else {
+    let Some(folder) = allocated_recording_folder(s, track) else {
         return Ok(document.with_file_name("Audio Files"));
     };
-    if folder == "Audio Files" {
-        return Ok(document.with_file_name(folder));
-    }
     let path = stored_path(folder, document).map_err(EngineError::Io)?;
-    crate::file_access::check_write(&path).map_err(EngineError::Io)?;
-    let present = canonical_path(&path)?;
+    existing_recording_folder(&path)
+}
+
+fn allocated_recording_folder(s: &Session, track: TrackId) -> Option<&str> {
+    recording_folder(s, Some(track)).or_else(|| recording_folder(s, None)).filter(|folder| *folder != "Audio Files")
+}
+
+/// Resolve a chosen capture directory without creating or redirecting it.
+pub fn existing_recording_folder(path: &Path) -> Result<PathBuf> {
+    crate::file_access::check_write(path).map_err(EngineError::Io)?;
+    let present = canonical_path(path)?;
     if !std::fs::metadata(&present).is_ok_and(|meta| meta.is_dir()) {
         return Err(EngineError::Io(format!("{}: recording allocation must be a folder", path.display())));
     }
@@ -1731,6 +1737,40 @@ fn take_inputs(track: &soundcraft_model::Track, input_channels: usize) -> Vec<us
 
 pub type PlannedTake = (TrackId, Vec<usize>, PathBuf);
 
+pub struct ReadyTakes {
+    pub takes: Vec<PlannedTake>,
+    default_folder: Option<PathBuf>,
+}
+
+impl ReadyTakes {
+    /// Only the project/default capture directory may be created. Missing allocated folders
+    /// must stay missing so an unmounted volume cannot silently turn into a local directory.
+    pub fn prepare_default_folder(&self, unsaved: bool) -> Result<()> {
+        let Some(path) = &self.default_folder else { return Ok(()) };
+        crate::file_access::check_write(path).map_err(EngineError::Io)?;
+        let creating = if unsaved { crate::autosave::create_folder(path) } else { std::fs::create_dir(path) };
+        match creating {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
+            Err(error) => Err(EngineError::Io(format!("{}: {error}", path.display()))),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TakePlanError {
+    #[error("a recording allocation is unavailable")]
+    Unavailable(Vec<UnavailableRecordingTarget>),
+    #[error(transparent)]
+    Other(#[from] EngineError),
+}
+
+/// A one-pass approval for specific tracks whose configured destination is unavailable.
+pub struct RecordingFallback<'a> {
+    pub tracks: &'a [TrackId],
+    pub directory: &'a Path,
+}
+
 fn recording_tracks(s: &Session) -> impl Iterator<Item = &soundcraft_model::Track> {
     s.tracks.iter().filter(|track| track.mixer.record_arm && track.kind == TrackKind::Audio && !track.inactive)
 }
@@ -1738,16 +1778,65 @@ fn recording_tracks(s: &Session) -> impl Iterator<Item = &soundcraft_model::Trac
 /// Record-enabled audio tracks, their device input channels and a fresh take path in their
 /// allocated folder. The default is the project's Audio Files folder, or the unsaved take folder.
 pub fn plan_takes(e: &Engine, unsaved_dir: &Path, input_channels: usize) -> Result<Vec<PlannedTake>> {
+    match plan_takes_with_fallback(e, unsaved_dir, input_channels, None) {
+        Ok(plan) => Ok(plan.takes),
+        Err(TakePlanError::Unavailable(failures)) => {
+            let errors = failures.iter().map(|failure| format!("{}: {}", failure.name, failure.error)).collect::<Vec<_>>();
+            Err(EngineError::Io(errors.join("\n")))
+        }
+        Err(TakePlanError::Other(error)) => Err(error),
+    }
+}
+
+pub fn plan_takes_with_fallback(
+    e: &Engine,
+    unsaved_dir: &Path,
+    input_channels: usize,
+    fallback: Option<RecordingFallback<'_>>,
+) -> std::result::Result<ReadyTakes, TakePlanError> {
     let scratch_document = unsaved_dir.join("session.scraft");
     let document = e.path.as_deref().map_or(scratch_document.as_path(), Path::new);
     let s = e.session();
+    let alternate = fallback.map(|choice| existing_recording_folder(choice.directory).map(|directory| (choice.tracks, directory))).transpose()?;
+    let mut failures = Vec::new();
+    let mut needs_confirmation = false;
+    let mut default_folder = None;
+    let mut destinations = Vec::new();
+    for track in recording_tracks(s) {
+        match recording_directory(s, track.id, document) {
+            Ok(directory) => {
+                if allocated_recording_folder(s, track.id).is_none() {
+                    default_folder = Some(directory.clone());
+                }
+                destinations.push((track, directory));
+            }
+            Err(error) => {
+                failures.push(UnavailableRecordingTarget { track: track.id, name: track.name.clone(), error: error.to_string() });
+                if let Some((tracks, directory)) = &alternate
+                    && tracks.contains(&track.id)
+                {
+                    destinations.push((track, directory.clone()));
+                } else {
+                    needs_confirmation = true;
+                }
+            }
+        }
+    }
+    if needs_confirmation {
+        return Err(TakePlanError::Unavailable(failures));
+    }
+    let takes = take_paths(s, destinations, input_channels)?;
+    Ok(ReadyTakes { takes, default_folder })
+}
+
+fn take_paths(s: &Session, destinations: Vec<(&soundcraft_model::Track, PathBuf)>, input_channels: usize) -> Result<Vec<PlannedTake>> {
     let extension = soundcraft_model::recording::RecordingFormat::of(s).extension();
     let split_mono = soundcraft_model::recording::split_mono(s);
     let take_no = s.sources.len() + 1;
     let mut reserved = std::collections::HashSet::new();
-    recording_tracks(s)
-        .map(|track| {
-            let dir = recording_directory(s, track.id, document)?;
+    destinations
+        .into_iter()
+        .map(|(track, dir)| {
             let stem = sanitize_name(&track.name);
             for number in take_no..take_no + 1_000 {
                 let path = dir.join(format!("{stem}_{number:02}.{extension}"));

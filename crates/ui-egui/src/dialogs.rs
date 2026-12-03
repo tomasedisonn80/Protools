@@ -24,6 +24,7 @@ mod fades;
 mod files;
 mod group_link_presets;
 mod import_presets;
+mod recording_recovery;
 mod session_credits;
 mod session_import_matches;
 pub(crate) mod session_import_profiles;
@@ -129,6 +130,7 @@ pub enum Dialog {
         substitute: bool,
     },
     DiskAllocation(disk_allocation::DiskAllocation),
+    RecoverRecording(recording_recovery::RecordingRecovery),
     ImportSessionData {
         path: String,
         mode: SessionImportMode,
@@ -476,6 +478,7 @@ impl Dialogs {
             Dialog::MissingPlugins { .. } => "missing_plugins",
             Dialog::RelinkAudio { .. } => "relink_audio",
             Dialog::DiskAllocation(_) => "disk_allocation",
+            Dialog::RecoverRecording(_) => "recover_recording",
             Dialog::ImportSessionData { .. } => "import_session_data",
             Dialog::Bounce { .. } => "bounce",
             Dialog::RenameTrack { .. } => "rename_track",
@@ -605,6 +608,15 @@ impl Dialogs {
     pub(crate) fn set(&mut self, d: Dialog) {
         self.open = Some(d);
         self.shown = false;
+    }
+
+    pub(crate) fn open_recording_recovery(
+        &mut self,
+        document: u64,
+        failures: Vec<soundcraft_engine::io::UnavailableRecordingTarget>,
+        directory: Option<std::path::PathBuf>,
+    ) {
+        self.set(Dialog::RecoverRecording(recording_recovery::RecordingRecovery::new(document, failures, directory)));
     }
 
     /// Clip List › Auto Rename: the clips' naming scheme, filled in from the first clip's. False
@@ -1369,6 +1381,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let mut keep = true;
     let mut action: Option<(String, Value)> = None;
     let mut bounce_params: Option<Value> = None;
+    let mut record_to_replacement = false;
     let mut save_first: Option<(String, Value)> = None;
     let confirmed = matches!(d, Dialog::SaveChanges { .. });
     // Strip Silence's Rename button, and the naming scheme its dialog's OK keeps.
@@ -1387,6 +1400,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::RelinkAudio { substitute: false, .. } => "Relink Audio by Identity",
         Dialog::RelinkAudio { substitute: true, .. } => "Substitute Missing Audio",
         Dialog::DiskAllocation(_) => "Disk Allocation...",
+        Dialog::RecoverRecording(_) => "Recover Recording Allocation",
         Dialog::ImportSessionData { .. } => "Import Session Data",
         Dialog::Bounce { .. } => "Bounce Mix",
         Dialog::RenameTrack { .. } => "Rename Track",
@@ -1459,6 +1473,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::DiskAllocation(allocation) => {
                     action = allocation.show(app, ui, enter).map(|params| ("setup.disk_allocation".into(), params));
+                }
+                Dialog::RecoverRecording(recovery) => {
+                    record_to_replacement = recovery.show(app, ui, enter);
                 }
                 Dialog::SessionCredits(draft) => {
                     action = draft.form(ui).map(|params| ("session.set_metadata".into(), params));
@@ -1840,6 +1857,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         keep = false;
         action = None;
         bounce_params = None;
+        record_to_replacement = false;
         save_first = None;
         app.dialogs.after_save = None;
         app.dialogs.pending_session = None;
@@ -1875,6 +1893,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     if let Some(params) = bounce_params {
         keep = false;
         crate::bounce::start(app, &params);
+    }
+    if record_to_replacement && let Dialog::RecoverRecording(recovery) = &mut d {
+        keep = recovery.record(app);
     }
     if let Some((cmd, params)) = &action
         && !confirmed

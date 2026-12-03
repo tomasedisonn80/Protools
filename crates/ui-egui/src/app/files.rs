@@ -26,7 +26,7 @@ impl SoundApp {
         self.midi = midi_editor::MidiEditorState::default();
         self.clip_list_selection = None;
         self.playlist_visibility = Default::default();
-        if matches!(self.dialogs.open, Some(crate::dialogs::Dialog::SessionCredits(_))) {
+        if matches!(self.dialogs.open, Some(crate::dialogs::Dialog::SessionCredits(_) | crate::dialogs::Dialog::RecoverRecording(_))) {
             self.dialogs.open = None;
         }
         // Routing controls belong to the old session. New tracks can reuse the same ids.
