@@ -1438,10 +1438,16 @@ mod tests {
     fn mix_view_aliases_are_allocated_once() {
         let first = ui_aliases();
         let second = ui_aliases();
-        let a = first.iter().find(|(path, _)| path.contains("Mix Window Views > All")).map(|(path, _)| *path).unwrap();
-        let b = second.iter().find(|(path, _)| path.contains("Mix Window Views > All")).map(|(path, _)| *path).unwrap();
-        assert!(std::ptr::eq(a, b));
-        assert_eq!(first.iter().filter(|(path, _)| path.contains("Mix Window Views")).count(), 14);
+        let prefix = "View > Mix Window Views > ";
+        let mut paths = std::collections::BTreeSet::new();
+        for (path, command) in first.iter().filter(|(path, _)| path.starts_with(prefix)) {
+            let (other, _) = second.iter().find(|(candidate, _)| candidate == path).unwrap();
+            assert!(std::ptr::eq(*path, *other));
+            assert_eq!(*command, "view.mix_section");
+            assert!(paths.insert(*path), "duplicate alias {path}");
+        }
+        assert!(paths.contains("View > Mix Window Views > All"));
+        assert!(paths.contains("View > Mix Window Views > Mic Preamps"));
     }
 
     #[test]
