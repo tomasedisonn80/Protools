@@ -76,7 +76,7 @@ fn closing_a_folder_in_the_track_list_preserves_nested_disclosure_and_hidden_tra
     let mut h = harness_for(SoundApp::new(engine, None, Services::default()));
 
     let nested = h.get_by_role_and_label(Role::DisclosureTriangle, "Collapse members of Vocals");
-    assert_eq!(nested.accesskit_node().is_expanded(), Some(true));
+    assert_eq!(nested.accesskit_node().data().is_expanded(), Some(true));
     nested.click();
     h.run_steps(2);
     assert!(h.query_by_role_and_label(Role::Button, "Lead").is_none());
@@ -89,7 +89,7 @@ fn closing_a_folder_in_the_track_list_preserves_nested_disclosure_and_hidden_tra
     }
     assert!(h.query_by_role_and_label(Role::Button, "Outside").is_some());
     let outer = h.get_by_role_and_label(Role::DisclosureTriangle, "Expand members of Band");
-    assert_eq!(outer.accesskit_node().is_expanded(), Some(false));
+    assert_eq!(outer.accesskit_node().data().is_expanded(), Some(false));
     outer.click();
     h.run_steps(2);
 
