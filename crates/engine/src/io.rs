@@ -825,40 +825,10 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         }
         if let Some(paths) = split_sources.get(&src.id) {
             let from_doc = from.as_deref().unwrap_or(Path::new(".")).join("session.scraft");
-            let files = split_source::resolve(paths, &from_doc)?;
-            let keep = if same_dir && !options.complete_audio && !src.unsaved {
-                let base = std::path::absolute(if audio_dir.is_absolute() { audio_dir.as_path() } else { Path::new(".") })
-                    .map_err(|error| EngineError::Io(error.to_string()))?;
-                let audio_base = if audio_dir.is_absolute() { base } else { base.join(&audio_dir) };
-                files
-                    .iter()
-                    .map(|file| {
-                        let name = file.strip_prefix(&audio_base).ok()?.to_str()?;
-                        (file_found(file) && !name.contains(['/', '\\'])).then(|| format!("Audio Files/{name}"))
-                    })
-                    .collect::<Option<Vec<_>>>()
-            } else {
-                None
-            };
-            let paths = if let Some(paths) = keep {
-                paths
-            } else if let Some(audio) = s.pool.get(src.id) {
-                let format = if !convert && src.format == FileFormat::Aiff { EncodeFormat::Aiff } else { encoding.format };
-                let stem = sanitize_name(&src.name);
-                let channels = audio.buffer.channels.len();
-                if channels != paths.len() {
-                    return Err(EngineError::Io(format!("{}: split take channel count changed", src.name)));
-                }
-                let names = split_output_names(&stem, format.extension(), channels);
-                let placeholders = names.iter().map(|name| format!("Audio Files/{name}_9999.{}", format.extension())).collect();
-                pending_split.push((src.id, names, Arc::clone(audio), format));
-                src.unsaved = false;
-                src.format = if format == EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
-                placeholders
-            } else {
-                files.iter().map(|file| file.to_string_lossy().into_owned()).collect()
-            };
-            src.path.clone_from(&paths[0]);
+            let format = if !convert && src.format == FileFormat::Aiff { EncodeFormat::Aiff } else { encoding.format };
+            let reuse = same_dir && !options.complete_audio && !src.unsaved;
+            let (paths, planned) = plan_split_source(src, &from_doc, &audio_dir, reuse, format, s.pool.get(src.id).cloned(), paths)?;
+            pending_split.extend(planned);
             split_links.push((src.id, paths));
             continue;
         }
@@ -971,23 +941,8 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         }
         written += usize::from(new);
     }
-    for (id, names, audio, format) in pending_split {
-        let opts = encoding.clone().with_format(format);
-        let mut paths = Vec::with_capacity(names.len());
-        for (name, samples) in names.iter().zip(&audio.buffer.channels) {
-            let mono = AudioBuffer { sample_rate: audio.buffer.sample_rate, channels: vec![samples.clone()] };
-            let bytes = craft_audio::encode(&mono, &opts).map_err(|err| EngineError::Io(format!("{name}: {err}")))?;
-            let (name, new) = store_audio(&audio_dir, name, format.extension(), &bytes)?;
-            if new {
-                media.files.push(audio_dir.join(&name));
-            }
-            written += usize::from(new);
-            paths.push(format!("Audio Files/{name}"));
-        }
-        if let Some(src) = s.sources.iter_mut().find(|src| src.id == id) {
-            src.path.clone_from(&paths[0]);
-        }
-        split_source::set_paths(&mut s, id, &paths)?;
+    for planned in pending_split {
+        written += write_split_audio(&mut s, &audio_dir, &encoding, &mut media, planned)?;
     }
     for (i, file, stem, extension, digest) in pending_native {
         let bytes = native_source::verified_bytes(&file, digest)?;
@@ -1029,6 +984,80 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     }
     media.commit();
     Ok((s, written, p))
+}
+
+struct SplitWrite {
+    id: SourceId,
+    names: Vec<String>,
+    audio: Arc<SourceAudio>,
+    format: craft_audio::EncodeFormat,
+}
+
+fn plan_split_source(
+    source: &mut Source,
+    document: &Path,
+    audio_dir: &Path,
+    reuse: bool,
+    format: craft_audio::EncodeFormat,
+    audio: Option<Arc<SourceAudio>>,
+    paths: &[String],
+) -> Result<(Vec<String>, Option<SplitWrite>)> {
+    let files = split_source::resolve(paths, document)?;
+    if reuse && let Some(retained) = retained_split_paths(&files, audio_dir)? {
+        source.path.clone_from(&retained[0]);
+        return Ok((retained, None));
+    }
+    let Some(audio) = audio else {
+        let resolved: Vec<_> = files.iter().map(|file| file.to_string_lossy().into_owned()).collect();
+        source.path.clone_from(&resolved[0]);
+        return Ok((resolved, None));
+    };
+    let channels = audio.buffer.channels.len();
+    if channels != paths.len() {
+        return Err(EngineError::Io(format!("{}: split take channel count changed", source.name)));
+    }
+    let extension = format.extension();
+    let names = split_output_names(&sanitize_name(&source.name), extension, channels);
+    let placeholders: Vec<_> = names.iter().map(|name| format!("Audio Files/{name}_9999.{extension}")).collect();
+    source.path.clone_from(&placeholders[0]);
+    source.unsaved = false;
+    source.format = if format == craft_audio::EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
+    Ok((placeholders, Some(SplitWrite { id: source.id, names, audio, format })))
+}
+
+fn retained_split_paths(files: &[PathBuf], audio_dir: &Path) -> Result<Option<Vec<String>>> {
+    let base =
+        std::path::absolute(if audio_dir.is_absolute() { audio_dir } else { Path::new(".") }).map_err(|error| EngineError::Io(error.to_string()))?;
+    let audio_base = if audio_dir.is_absolute() { base } else { base.join(audio_dir) };
+    Ok(files
+        .iter()
+        .map(|file| {
+            let name = file.strip_prefix(&audio_base).ok()?.to_str()?;
+            (file_found(file) && !name.contains(['/', '\\'])).then(|| format!("Audio Files/{name}"))
+        })
+        .collect())
+}
+
+fn write_split_audio(session: &mut Session, audio_dir: &Path, encoding: &EncodeOptions, media: &mut MediaWrites, write: SplitWrite) -> Result<usize> {
+    let SplitWrite { id, names, audio, format } = write;
+    let opts = encoding.clone().with_format(format);
+    let mut paths = Vec::with_capacity(names.len());
+    let mut written = 0;
+    for (stem, samples) in names.iter().zip(&audio.buffer.channels) {
+        let mono = AudioBuffer { sample_rate: audio.buffer.sample_rate, channels: vec![samples.clone()] };
+        let bytes = craft_audio::encode(&mono, &opts).map_err(|err| EngineError::Io(format!("{stem}: {err}")))?;
+        let (name, new) = store_audio(audio_dir, stem, format.extension(), &bytes)?;
+        if new {
+            media.files.push(audio_dir.join(&name));
+        }
+        written += usize::from(new);
+        paths.push(format!("Audio Files/{name}"));
+    }
+    if let Some(src) = session.sources.iter_mut().find(|src| src.id == id) {
+        src.path.clone_from(&paths[0]);
+    }
+    split_source::set_paths(session, id, &paths)?;
+    Ok(written)
 }
 
 fn split_output_names(stem: &str, extension: &str, channels: usize) -> Vec<String> {
