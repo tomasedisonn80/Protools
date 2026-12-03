@@ -528,6 +528,8 @@ mod tests {
         expected[0].fade_out.shape = FadeShape::SCurve;
         expected[1].fade_in.shape = FadeShape::SCurve;
         let mut reopened = open_fades(fresh, serde_json::from_slice(&saved).unwrap());
+        let before_recall = reopened.state().engine.session_arc();
+        let history = reopened.state().engine.undo_history().len();
         reopened.get_by_label("Recall Fade Preset").click();
         reopened.run_steps(4);
         reopened.get_by_label(PRESET).hover();
@@ -538,9 +540,16 @@ mod tests {
             matches!(reopened.state().dialogs.open, Some(crate::dialogs::Dialog::Fades { ref shape, adjust_existing_shape: true, .. }) if shape == "s-curve")
         );
         assert!(reopened.query_by_label("Outgoing waveform").is_some());
+        assert!(Arc::ptr_eq(&before_recall, &reopened.state().engine.session_arc()));
+        // Recall opens the waveform preview and moves the action row. Let the pointer leave
+        // the popup on its own frame, then press the button at the current position.
+        reopened.get_by_role_and_label(Role::Button, "OK").hover();
+        reopened.run_steps(2);
         reopened.get_by_role_and_label(Role::Button, "OK").click();
         reopened.run_steps(2);
+        assert_eq!(reopened.state().dialogs.open_name(), None);
         assert_eq!(reopened.state().engine.session().tracks[0].clips(), expected);
+        assert_eq!(reopened.state().engine.undo_history().len(), history + 1);
     }
 
     #[test]
