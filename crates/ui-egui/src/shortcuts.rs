@@ -144,6 +144,11 @@ pub fn handle(app: &mut SoundApp, ctx: &egui::Context) {
 /// Run the registry or UI command whose shortcut is this chord. Returns whether one matched.
 fn registered(app: &mut SoundApp, key: Key, mods: Modifiers, mac: bool) -> bool {
     if let Some(id) = command_for(key, mods, mac) {
+        if matches!(id, "track.next_playlist" | "track.previous_playlist")
+            && (!(app.ui.mix_separate || app.ui.window == MainWindow::Edit) || piano_roll_has_pointer(app))
+        {
+            return true;
+        }
         if !crate::menus::invoke_shortcut_dialog(app, id) {
             let _ = app.run(id, json!({}));
         }

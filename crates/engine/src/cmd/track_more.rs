@@ -209,6 +209,24 @@ pub fn specs() -> Vec<CommandSpec> {
             show_target
         ),
         cmd!(
+            "track.next_playlist",
+            "Show Next Playlist",
+            ["Track"],
+            Some("Shift+Down"),
+            "{tracks?} — advances each track from its own active playlist",
+            has_selection,
+            |e, p| step_playlist(e, p, "track.next_playlist", true)
+        ),
+        cmd!(
+            "track.previous_playlist",
+            "Show Previous Playlist",
+            ["Track"],
+            Some("Shift+Up"),
+            "{tracks?} — steps back from each track's own active playlist",
+            has_selection,
+            |e, p| step_playlist(e, p, "track.previous_playlist", false)
+        ),
+        cmd!(
             "track.toggle_recent_playlist",
             "Toggle Recent Playlist",
             ["Track"],
@@ -648,6 +666,19 @@ fn show_target(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"shown": n}))
+}
+
+fn step_playlist(e: &mut Engine, p: &Value, id: &str, forward: bool) -> Result<Value> {
+    let tracks = tracks_required(e, id, p)?;
+    let s = e.session_mut();
+    let mut shown = 0;
+    for track in tracks {
+        let Some(tr) = s.track(track).filter(|tr| tr.playlists.len() > 1 && tr.active_playlist < tr.playlists.len()) else { continue };
+        let index =
+            if forward { (tr.active_playlist + 1) % tr.playlists.len() } else { tr.active_playlist.checked_sub(1).unwrap_or(tr.playlists.len() - 1) };
+        shown += usize::from(activate_playlist(s, track, index));
+    }
+    Ok(json!({"shown": shown}))
 }
 
 fn toggle_recent(e: &mut Engine, p: &Value) -> Result<Value> {

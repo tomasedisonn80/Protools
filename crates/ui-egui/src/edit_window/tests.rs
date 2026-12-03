@@ -2511,6 +2511,36 @@ fn track_list_can_hide_and_reveal_one_alternate_playlist_lane() {
 }
 
 #[test]
+fn shift_arrow_cycles_each_edit_track_from_its_own_playlist() {
+    let mut h = harness(3);
+    let app = h.state_mut();
+    let ids: Vec<_> = app.engine.session().tracks.iter().map(|track| track.id.0).collect();
+    for (id, count, active) in [(ids[0], 2, 0), (ids[1], 3, 2), (ids[2], 3, 1)] {
+        for _ in 1..count {
+            app.run("track.playlist_new", json!({"track": id})).unwrap();
+        }
+        app.run("track.playlist_select", json!({"track": id, "index": active})).unwrap();
+    }
+    app.run("edit.select", json!({"tracks": &ids[..2], "start": 12_000})).unwrap();
+    let playlists = |h: &Harness<SoundApp>| h.state().engine.session().tracks.iter().map(|track| track.active_playlist).collect::<Vec<_>>();
+    h.run_steps(3);
+    assert_eq!(playlists(&h), [0, 2, 1]);
+
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowDown);
+    h.run_steps(2);
+    assert_eq!(playlists(&h), [1, 0, 1]);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowUp);
+    h.run_steps(2);
+    assert_eq!(playlists(&h), [0, 2, 1]);
+    let edit = &h.state().engine.session().edit;
+    assert_eq!(edit.selection, Range::point(12_000));
+    assert_eq!(edit.selected_tracks.iter().map(|track| track.0).collect::<Vec<_>>(), &ids[..2]);
+
+    h.state_mut().run("track.toggle_recent_playlist", json!({})).unwrap();
+    assert_eq!(playlists(&h), [1, 0, 1]);
+}
+
+#[test]
 fn alternate_playlist_lanes_draw_only_the_clips_on_screen() {
     let mut h = harness(1);
     let tl = timeline(&h);
