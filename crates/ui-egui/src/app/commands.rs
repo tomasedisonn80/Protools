@@ -76,24 +76,8 @@ impl SoundApp {
         {
             params["number_pieces"] = Value::Bool(true);
         }
-        if id == "markers.add"
-            && self.ui.auto_name_memory_locations
-            && self.is_playing()
-            && (params.is_null() || params.is_object())
-            && params.get("kind").and_then(Value::as_str) != Some("none")
-        {
-            if params.get("name_from_position").is_none() {
-                params["name_from_position"] = Value::Bool(true);
-            }
-            // Recovery replays the actual location rather than depending on the host playhead.
-            if params.get("kind").and_then(Value::as_str) != Some("selection")
-                && ["at", "start", "end"].into_iter().all(|key| params.get(key).is_none())
-            {
-                params["at"] = Value::from(self.engine.transport.position);
-            }
-        }
-        if id == "markers.add" && self.ui.auto_marker_color && params.get("auto_color").is_none() && (params.is_null() || params.is_object()) {
-            params["auto_color"] = Value::Bool(true);
+        if id == "markers.add" {
+            self.apply_marker_creation_defaults(&mut params);
         }
         if matches!(id, "clip.gain_nudge_up" | "clip.gain_nudge_down") && params.get("step_db").is_none() && (params.is_null() || params.is_object())
         {
@@ -115,14 +99,7 @@ impl SoundApp {
                     self.document_replaced();
                 }
                 if id == "session.open" {
-                    // An explicit open counts even when it reopens the current path.
-                    self.recent_seen = None;
-                    self.note_recent_session();
-                    if let Ok(plugins) = serde_json::from_value::<Vec<soundcraft_engine::io::MissingPlugin>>(v["missing_plugins"].clone())
-                        && !plugins.is_empty()
-                    {
-                        self.dialogs.open_missing_plugins(&self.engine, plugins);
-                    }
+                    self.after_open(&v);
                 }
                 if replacing || (id.starts_with("session.save") && !self.engine.is_dirty()) {
                     self.release_autosave(false);
@@ -154,6 +131,36 @@ impl SoundApp {
                 log::warn!("{id}: {e}");
                 Err(e.to_string())
             }
+        }
+    }
+    fn after_open(&mut self, result: &Value) {
+        // An explicit open counts even when it reopens the current path.
+        self.recent_seen = None;
+        self.note_recent_session();
+        if let Ok(plugins) = serde_json::from_value::<Vec<soundcraft_engine::io::MissingPlugin>>(result["missing_plugins"].clone())
+            && !plugins.is_empty()
+        {
+            self.dialogs.open_missing_plugins(&self.engine, plugins);
+        }
+    }
+
+    fn apply_marker_creation_defaults(&self, params: &mut Value) {
+        if !(params.is_null() || params.is_object()) {
+            return;
+        }
+        if self.ui.auto_name_memory_locations && self.is_playing() && params.get("kind").and_then(Value::as_str) != Some("none") {
+            if params.get("name_from_position").is_none() {
+                params["name_from_position"] = Value::Bool(true);
+            }
+            // Recovery replays the actual location rather than depending on the host playhead.
+            if params.get("kind").and_then(Value::as_str) != Some("selection")
+                && ["at", "start", "end"].into_iter().all(|key| params.get(key).is_none())
+            {
+                params["at"] = Value::from(self.engine.transport.position);
+            }
+        }
+        if self.ui.auto_marker_color && params.get("auto_color").is_none() {
+            params["auto_color"] = Value::Bool(true);
         }
     }
 }

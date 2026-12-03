@@ -655,7 +655,10 @@ mod tests {
     use super::*;
     use crate::Services;
     use crate::preferences::SendsDefault;
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
     use soundcraft_model::ChannelFormat;
 
     /// Filtering the destination list to nothing shrinks the menu; clearing the filter grows it

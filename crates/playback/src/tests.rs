@@ -217,6 +217,7 @@ fn source_audition_isolates_channels_and_keeps_transport_still() {
     let shared = Arc::new(Shared {
         position: AtomicI64::new(700),
         playing: AtomicBool::new(false),
+        mute_armed_while_stopped: AtomicBool::new(false),
         speed: AtomicU32::new(500),
         meters: Mutex::new(MeterSnapshot::default()),
     });
@@ -348,6 +349,7 @@ fn bus_destination_meter_reports_the_sum_and_drops_a_muted_contribution() {
     let shared = Arc::new(Shared {
         position: AtomicI64::new(0),
         playing: AtomicBool::new(false),
+        mute_armed_while_stopped: AtomicBool::new(false),
         speed: AtomicU32::new(1000),
         meters: Mutex::new(MeterSnapshot::default()),
     });

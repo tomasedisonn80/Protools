@@ -1247,6 +1247,43 @@ fn strip_silence_form(
     (action, rename_from)
 }
 
+fn copy_to_sends_form(ui: &mut egui::Ui, draft: &mut CopyToSends, enter: bool) -> Option<(String, Value)> {
+    let CopyToSends { tracks, available, pan_compatible, sends, properties, envelopes } = draft;
+    ui.horizontal(|ui| {
+        ui.radio_value(envelopes, false, crate::localization::text("Current Mix Values"));
+        ui.radio_value(envelopes, true, crate::localization::text("Automation Envelopes"));
+    });
+    if !available.iter().any(|available| *available) {
+        ui.label(crate::localization::text("The selected tracks have no assigned send slots in common."));
+    }
+    ui.horizontal_wrapped(|ui| {
+        for (slot, selected) in sends.iter_mut().enumerate() {
+            if available[slot] {
+                ui.checkbox(selected, crate::localized_format!("Send {}", char::from(b'A' + slot as u8)));
+            }
+        }
+    });
+    let can_pan = sends.iter().zip(pan_compatible.iter()).all(|(selected, compatible)| !selected || *compatible);
+    if !can_pan {
+        properties[1] = false;
+    }
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut properties[0], crate::localization::text("Volume"));
+        ui.add_enabled(can_pan, egui::Checkbox::new(&mut properties[1], crate::localization::text("Pan")))
+            .on_disabled_hover_text(crate::localization::text("Copying pan requires a mono track sending to a stereo bus."));
+        ui.checkbox(&mut properties[2], crate::localization::text("Mute"));
+    });
+    let can_copy = sends.iter().any(|send| *send) && properties.iter().any(|property| *property);
+    if buttons_enabled(ui, "Copy", enter, can_copy) {
+        let sends: Vec<_> = sends.iter().enumerate().filter_map(|(slot, selected)| selected.then_some(slot)).collect();
+        let parameters: Vec<_> =
+            ["volume", "pan", "mute"].into_iter().zip(properties.iter()).filter_map(|(name, selected)| selected.then_some(name)).collect();
+        let command = if *envelopes { "automation.copy_to_send" } else { "mix.copy_current_to_sends" };
+        return Some((command.into(), json!({"tracks": tracks, "sends": sends, "parameters": parameters})));
+    }
+    None
+}
+
 fn draw_delete_folder_tracks(ui: &mut egui::Ui, tracks: &[TrackId], keep: &mut bool, action: &mut Option<(String, Value)>) {
     ui.label(crate::localization::text("Keep the member tracks or delete them along with their folders?"));
     ui.horizontal(|ui| {
@@ -1548,42 +1585,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some(("mix.send_to_new_aux".into(), params));
                     }
                 }
-                Dialog::CopyToSends(CopyToSends { tracks, available, pan_compatible, sends, properties, envelopes }) => {
-                    ui.horizontal(|ui| {
-                        ui.radio_value(envelopes, false, crate::localization::text("Current Mix Values"));
-                        ui.radio_value(envelopes, true, crate::localization::text("Automation Envelopes"));
-                    });
-                    if !available.iter().any(|available| *available) {
-                        ui.label(crate::localization::text("The selected tracks have no assigned send slots in common."));
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        for (slot, selected) in sends.iter_mut().enumerate() {
-                            if available[slot] {
-                                ui.checkbox(selected, crate::localized_format!("Send {}", char::from(b'A' + slot as u8)));
-                            }
-                        }
-                    });
-                    let can_pan = sends.iter().zip(pan_compatible.iter()).all(|(selected, compatible)| !selected || *compatible);
-                    if !can_pan {
-                        properties[1] = false;
-                    }
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut properties[0], crate::localization::text("Volume"));
-                        ui.add_enabled(can_pan, egui::Checkbox::new(&mut properties[1], crate::localization::text("Pan")))
-                            .on_disabled_hover_text(crate::localization::text("Copying pan requires a mono track sending to a stereo bus."));
-                        ui.checkbox(&mut properties[2], crate::localization::text("Mute"));
-                    });
-                    let can_copy = sends.iter().any(|send| *send) && properties.iter().any(|property| *property);
-                    if buttons_enabled(ui, "Copy", enter, can_copy) {
-                        let sends: Vec<_> = sends.iter().enumerate().filter_map(|(slot, selected)| selected.then_some(slot)).collect();
-                        let parameters: Vec<_> = ["volume", "pan", "mute"]
-                            .into_iter()
-                            .zip(properties.iter())
-                            .filter_map(|(name, selected)| selected.then_some(name))
-                            .collect();
-                        let command = if *envelopes { "automation.copy_to_send" } else { "mix.copy_current_to_sends" };
-                        action = Some((command.into(), json!({"tracks": tracks, "sends": sends, "parameters": parameters})));
-                    }
+                Dialog::CopyToSends(copy) => {
+                    action = copy_to_sends_form(ui, copy, enter);
                 }
                 Dialog::Group { id, name, edit, mix, playlists, send_levels, insert_params, members } => {
                     ui.horizontal(|ui| {

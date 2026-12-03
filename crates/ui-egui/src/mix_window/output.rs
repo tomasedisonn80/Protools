@@ -17,7 +17,7 @@ pub(crate) fn toggle_output_window(app: &mut SoundApp, track: TrackId) {
 }
 
 pub(super) fn output_window_id(document: u64, track: TrackId) -> egui::Id {
-    egui::Id::new(("output_window", document, track))
+    egui::Id::unique(("output_window", document, track))
 }
 
 pub(super) fn output_windows(app: &mut SoundApp, ctx: &egui::Context) {
