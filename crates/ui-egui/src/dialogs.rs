@@ -2669,25 +2669,26 @@ mod tests {
     fn automatic_track_names_follow_two_display_languages_and_keep_custom_unicode() {
         use crate::localization::Language;
         let custom = "世界 · Violão";
-        for (language, english_only, expected) in [
-            (Language::PortugueseBrazil, false, "Áudio"),
-            (Language::SimplifiedChinese, false, "音频"),
-            (Language::PortugueseBrazil, true, "Audio"),
-            (Language::SimplifiedChinese, true, "Audio"),
+        // The draft shows the localized base. Session creation numbers reserved English track names.
+        for (language, english_only, draft_name, track_name) in [
+            (Language::PortugueseBrazil, false, "Áudio", "Áudio"),
+            (Language::SimplifiedChinese, false, "音频", "音频"),
+            (Language::PortugueseBrazil, true, "Audio", "Audio 1"),
+            (Language::SimplifiedChinese, true, "Audio", "Audio 1"),
         ] {
             let (ctx, mut app) = tracks_dialog(egui::os::OperatingSystem::Nix);
             app.ui.language = language;
             app.ui.english_automatic_names = english_only;
             dialog_frame(&ctx, &mut app, vec![]);
-            assert_eq!(track_fields(&app).4, expected);
+            assert_eq!(track_fields(&app).4, draft_name);
             let add = egui::Modifiers { command: true, ctrl: true, shift: true, ..Default::default() };
             dialog_frame(&ctx, &mut app, vec![key(egui::Key::ArrowDown, add)]);
             let Some(Dialog::NewTracks(draft)) = &mut app.dialogs.open else { panic!("missing New Tracks dialog") };
-            assert_eq!(draft.rows[1].name, expected);
+            assert_eq!(draft.rows[1].name, draft_name);
             draft.rows[1].name = custom.into();
             dialog_frame(&ctx, &mut app, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
             let names: Vec<_> = app.engine.session().tracks.iter().map(|track| track.name.as_str()).collect();
-            assert_eq!(names, [expected, custom]);
+            assert_eq!(names, [track_name, custom]);
             let reloaded: crate::UiState = serde_json::from_value(serde_json::to_value(&app.ui).unwrap()).unwrap();
             assert_eq!(reloaded.english_automatic_names, english_only);
         }
