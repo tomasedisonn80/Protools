@@ -1,4 +1,28 @@
 use super::{Bound, Clip, ClipContent, Plugin, Range, Samples, Session, TrackId, db_to_gain, itu_stereo_fold};
+use soundcraft_model::ClipId;
+
+const EQ_PREFIX: &str = "eq.";
+const DYNAMICS_PREFIX: &str = "comp.";
+
+/// The configured processing sections and bypass state for an audio clip.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ClipEffectsStatus {
+    pub eq: bool,
+    pub dynamics: bool,
+    pub gain: bool,
+    pub bypassed: bool,
+}
+
+/// Read the same clip effect configuration used for playback and offline rendering.
+pub fn clip_effects_status(s: &Session, clip: ClipId) -> ClipEffectsStatus {
+    let mut status = ClipEffectsStatus { bypassed: clip_fx_bypassed(s, clip.0), ..Default::default() };
+    for (key, _) in configured_clip_fx_params(s, clip.0).into_iter().flatten() {
+        status.eq |= key.starts_with(EQ_PREFIX);
+        status.dynamics |= key.starts_with(DYNAMICS_PREFIX);
+        status.gain |= key == "gain";
+    }
+    status
+}
 
 /// Clip Effects: an EQ and a compressor per clip, configured from `edit.values`
 /// (`clip_fx.<clip>.eq.<param>`, `clip_fx.<clip>.comp.<param>`, `clip_fx.<clip>.gain`).
@@ -12,9 +36,17 @@ pub(crate) struct ClipFx {
 
 /// Clip-effect parameters of a clip, or None when it has none or they are bypassed.
 pub(crate) fn clip_fx_params(s: &Session, clip: u64) -> Option<impl Iterator<Item = (&str, f32)> + Clone> {
-    if s.edit.values.is_empty() || Key::new(format_args!("clip_fx.bypass.{clip}")).is_none_or(|k| s.edit.flag(k.as_str())) {
+    if s.edit.values.is_empty() || clip_fx_bypassed(s, clip) {
         return None;
     }
+    configured_clip_fx_params(s, clip)
+}
+
+fn clip_fx_bypassed(s: &Session, clip: u64) -> bool {
+    Key::new(format_args!("clip_fx.bypass.{clip}")).is_none_or(|k| s.edit.flag(k.as_str()))
+}
+
+fn configured_clip_fx_params(s: &Session, clip: u64) -> Option<impl Iterator<Item = (&str, f32)> + Clone> {
     let pre = Key::new(format_args!("clip_fx.{clip}."))?;
     let mut params = s
         .edit
@@ -75,8 +107,8 @@ impl ClipFx {
     /// Modules exist only when one of their parameters is set.
     pub(crate) fn configure<'a>(&mut self, params: impl Iterator<Item = (&'a str, f32)> + Clone) {
         self.gain_db = 0.0;
-        let has_eq = params.clone().any(|(k, _)| k.starts_with("eq."));
-        let has_comp = params.clone().any(|(k, _)| k.starts_with("comp."));
+        let has_eq = params.clone().any(|(k, _)| k.starts_with(EQ_PREFIX));
+        let has_comp = params.clone().any(|(k, _)| k.starts_with(DYNAMICS_PREFIX));
         if has_eq && self.eq.is_none() {
             self.eq = self.make("eq_7band");
         } else if !has_eq {
@@ -88,13 +120,13 @@ impl ClipFx {
             self.comp = None;
         }
         for (k, v) in params {
-            if let Some(p) = k.strip_prefix("eq.") {
+            if let Some(p) = k.strip_prefix(EQ_PREFIX) {
                 if let Some(eq) = &mut self.eq
                     && eq.param(p) != Some(v)
                 {
                     eq.set_param(p, v);
                 }
-            } else if let Some(p) = k.strip_prefix("comp.") {
+            } else if let Some(p) = k.strip_prefix(DYNAMICS_PREFIX) {
                 if let Some(c) = &mut self.comp
                     && c.param(p) != Some(v)
                 {
@@ -242,5 +274,26 @@ pub(crate) fn render_clip(s: &Session, clip: &Clip, pos: Samples, frames: usize,
             }
             i = seg_end;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clip_effects_status_reports_configured_sections_under_bypass() {
+        let mut s = Session::default();
+        let id = ClipId(12);
+        s.edit.values.insert("clip_fx.12.eq.low_shelf_gain".into(), 6.0);
+        s.edit.values.insert("clip_fx.12.comp.threshold".into(), -20.0);
+        s.edit.values.insert("clip_fx.120.gain".into(), 8.0);
+        let expected = ClipEffectsStatus { eq: true, dynamics: true, gain: false, bypassed: false };
+        assert_eq!(clip_effects_status(&s, id), expected);
+        assert_eq!(clip_fx_params(&s, id.0).map(Iterator::count), Some(2));
+
+        s.edit.set_flag("clip_fx.bypass.12", true);
+        assert_eq!(clip_effects_status(&s, id), ClipEffectsStatus { bypassed: true, ..expected });
+        assert!(clip_fx_params(&s, id.0).is_none());
     }
 }

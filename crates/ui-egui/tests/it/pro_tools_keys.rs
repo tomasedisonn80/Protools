@@ -93,6 +93,27 @@ fn commands_focus_nudges_matches_the_selections_plays_and_redoes() {
 }
 
 #[test]
+fn commands_focus_moves_the_edit_range_past_a_hidden_track() {
+    let (ctx, mut app) = rig(OperatingSystem::Nix);
+    app.run("track.hide", json!({"track": "Snare", "hidden": true})).unwrap();
+    app.run("options.keyboard_focus", json!({"focus": "commands"})).unwrap();
+    app.run("edit.select", json!({"tracks": ["Kick"], "start": 48_000, "end": 96_000})).unwrap();
+    let before = app.engine.session_arc();
+    let undo = app.engine.undo_history();
+
+    for (key, expected) in [(Key::Semicolon, "Hats"), (Key::P, "Kick")] {
+        press(&ctx, &mut app, key, Modifiers::NONE);
+        let after = app.engine.session();
+        assert_eq!(after.edit.selected_tracks, [after.track_by_name(expected).unwrap().id]);
+        assert_eq!(after.edit.selection, before.edit.selection);
+        for track in &after.tracks {
+            assert_eq!(track.playlists, before.track(track.id).unwrap().playlists);
+        }
+        assert_eq!(app.engine.undo_history(), undo);
+    }
+}
+
+#[test]
 fn commands_focus_shift_p_and_semicolon_extend_the_selection_onto_shown_tracks() {
     for (os, _) in OSES {
         let (ctx, mut app) = rig(os);

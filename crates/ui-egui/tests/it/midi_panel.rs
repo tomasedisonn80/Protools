@@ -1,25 +1,10 @@
-use egui::{Event, Id, PointerButton, Pos2, RawInput, Rect, accesskit::Role, pos2, vec2};
+use egui::{Event, PointerButton, Pos2, Rect, accesskit::Role, pos2, vec2};
 use egui_kittest::{
     Harness,
     kittest::{Queryable, by},
 };
 use serde_json::json;
 use soundcraft_ui_egui::{Services, SoundApp, midi_editor};
-
-fn frame(ctx: &egui::Context, app: &mut SoundApp, events: Vec<Event>) {
-    let raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))), events, ..Default::default() };
-    ctx.run_ui(raw, |ui| {
-        app.logic(ui.ctx());
-        app.ui(ui);
-    })
-    .textures_delta
-    .clear();
-}
-
-/// The MIDI editor's last laid-out body rectangle, stored by the dock.
-fn panel(ctx: &egui::Context) -> Rect {
-    ctx.data(|data| data.get_temp::<Rect>(Id::unique("soundcraft-midi-body"))).unwrap()
-}
 
 fn button(pos: Pos2, pressed: bool) -> Event {
     Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() }
@@ -47,33 +32,25 @@ fn a_selected_video_clip_is_not_a_midi_target() {
 
 #[test]
 fn only_pencil_inserts_notes_in_the_midi_roll() {
-    use soundcraft_model::{ClipContent, Tool};
+    use soundcraft_model::Tool;
 
-    let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, Services::default());
-    app.ui.show_midi_editor = true;
-    let created = app.run("midi.new_clip", json!({"track": "Keys", "start": 0, "length": 96000})).unwrap();
-    let clip = created["clip"].as_u64().unwrap();
-    app.run("edit.select", json!({"clips": [clip]})).unwrap();
-    let ctx = egui::Context::default();
-    soundcraft_ui_egui::framework::install_headless(&ctx);
-    for _ in 0..6 {
-        frame(&ctx, &mut app, vec![]);
-    }
-    let body = panel(&ctx);
-    let point = pos2(body.left() + 200.0, body.top() + 60.0);
+    let (mut h, clip) = roll_harness(&[]);
+    let row = h.get_by_role_and_label(Role::Button, "C3").rect();
+    let point = pos2(row.right() + 200.0, row.center().y);
     for tool in Tool::ALL.into_iter().filter(|tool| *tool != Tool::Pencil).chain([Tool::Pencil]) {
-        app.run("edit.tool", json!({"tool": tool.id()})).unwrap();
-        let before = app.engine.session().clone();
-        frame(&ctx, &mut app, vec![Event::PointerMoved(point)]);
-        frame(&ctx, &mut app, vec![button(point, true)]);
-        frame(&ctx, &mut app, vec![button(point, false)]);
-        let (_, edited) = app.engine.session().find_clip(soundcraft_model::ClipId(clip)).unwrap();
-        let ClipContent::Midi { sequence } = &edited.content else { panic!("MIDI clip required") };
+        h.state_mut().run("edit.tool", json!({"tool": tool.id()})).unwrap();
+        let before = h.state().engine.session_arc();
+        click_roll(&mut h, point, egui::Modifiers::NONE);
+        let notes = h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+        let notes = notes["notes"].as_array().unwrap();
         if tool == Tool::Pencil {
-            assert_eq!(sequence.notes.len(), 1);
-            app.run("edit.undo", json!({})).unwrap();
+            assert_eq!(notes.len(), 1);
+            assert_eq!(notes[0]["pitch"], 60);
+            h.state_mut().run("edit.undo", json!({})).unwrap();
+        } else {
+            assert!(notes.is_empty(), "{tool:?} click must not insert a note");
         }
-        assert!(*app.engine.session() == before, "{tool:?} click must not change the session");
+        assert!(*h.state().engine.session() == *before, "{tool:?} click must not change the session after undoing the Pencil insertion");
     }
 }
 
@@ -542,4 +519,99 @@ fn dragging_one_selected_release_changes_only_the_selected_note_lengths() {
     assert_eq!(read(&mut h), expected);
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(read(&mut h), before);
+}
+
+#[test]
+fn a_typed_musical_start_moves_the_selected_notes_by_one_exact_delta() {
+    use soundcraft_time::TICKS_PER_QUARTER;
+
+    let (mut h, clip) = roll_harness(&[60, 63, 67, 70]);
+    h.state_mut().run("view.main_counter", json!({"format": "samples"})).unwrap();
+    h.run_steps(3);
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let before = read(&mut h);
+    for (pitch, shift) in [("C3", false), ("D#3", true), ("G3", true)] {
+        let note = drawn_note(&h, pitch).rect;
+        click_roll(&mut h, note.center(), egui::Modifiers { shift, ..egui::Modifiers::NONE });
+    }
+    assert_eq!(h.state().midi.selected.len(), 3);
+
+    h.get_by_label("Set note start").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "Bar|Beat|Tick").set_text_value_accesskit("1|2|007");
+    h.run_steps(2);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+
+    let originals = before["notes"].as_array().unwrap();
+    let after = read(&mut h);
+    let edited = after["notes"].as_array().unwrap();
+    assert_eq!(edited.len(), originals.len());
+    let delta = TICKS_PER_QUARTER + 7 - originals[0]["start"].as_i64().unwrap();
+    for note in &originals[..3] {
+        let mut shifted = note.clone();
+        shifted["start"] = json!(note["start"].as_i64().unwrap() + delta);
+        assert!(edited.contains(&shifted), "the same exact tick delta must apply to each selected onset");
+    }
+    assert!(edited.contains(&originals[3]), "the unselected note stays in place");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&mut h), before);
+}
+
+#[test]
+fn dragging_a_chord_tones_body_with_alt_changes_only_its_velocity() {
+    let (mut h, clip) = roll_harness(&[60, 64]);
+    h.state_mut().run("midi.note_edit", json!({"clip": clip, "index": 1, "start_ticks": 0})).unwrap();
+    h.run_steps(3);
+    let c = drawn_note(&h, "C3").rect;
+    let e = drawn_note(&h, "E3").rect;
+    assert_eq!(c.left(), e.left(), "the two velocity stalks share an onset");
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let before = read(&mut h);
+
+    let origin = e.center();
+    let end = origin - vec2(0.0, 32.0);
+    let modifiers = egui::Modifiers { alt: true, ..egui::Modifiers::NONE };
+    h.event(Event::ModifiersChanged(modifiers));
+    h.hover_at(origin);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: origin, button: PointerButton::Primary, pressed: true, modifiers });
+    h.run_steps(1);
+    h.hover_at(end);
+    h.run_steps(2);
+    h.event(Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers });
+    h.run_steps(2);
+    h.event(Event::ModifiersChanged(egui::Modifiers::NONE));
+
+    let after = read(&mut h);
+    let velocity = after["notes"][1]["velocity"].as_i64().unwrap();
+    assert!(velocity > before["notes"][1]["velocity"].as_i64().unwrap());
+    let mut expected = before.clone();
+    expected["notes"][1]["velocity"] = json!(velocity);
+    assert_eq!(after, expected);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&mut h), before);
+}
+
+#[test]
+fn legato_settings_apply_both_overlap_and_gap_at_the_next_attack() {
+    let (mut h, clip) = roll_harness(&[60, 64, 67]);
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let before = read(&mut h);
+    for gap in [-30, 30] {
+        h.get_by_label("Legato settings").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::SpinButton, "Gap (+) or overlap (−) in ticks").set_value_accesskit(gap as f64);
+        h.run_steps(2);
+        h.get_by_label("Apply Legato").click();
+        h.run_steps(3);
+        let mut expected = before.clone();
+        let notes = expected["notes"].as_array_mut().unwrap();
+        for index in 0..notes.len() - 1 {
+            let start = notes[index]["start"].as_i64().unwrap();
+            let next = notes[index + 1]["start"].as_i64().unwrap();
+            notes[index]["length"] = json!(next - gap - start);
+        }
+        assert_eq!(read(&mut h), expected);
+    }
 }

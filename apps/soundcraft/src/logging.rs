@@ -148,6 +148,50 @@ fn numbered(dir: &Path, n: usize) -> PathBuf {
     if n == 0 { dir.join(LOG_FILE) } else { dir.join(format!("soundcraft.{n}.log")) }
 }
 
+/// Copy the known current and rotated logs into a fresh ZIP without modifying the originals.
+pub fn save_archive(dir: &Path, destination: &Path) -> Result<usize, String> {
+    use soundcraft_engine::file_access::{check_read, check_write};
+    use std::io::{Cursor, Read};
+
+    check_write(destination)?;
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let mut files = 0;
+    for n in 0..=KEEP {
+        let source = numbered(dir, n);
+        check_read(&source)?;
+        match std::fs::symlink_metadata(&source) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", source.display())),
+        }
+        let name = source.file_name().and_then(|value| value.to_str()).ok_or_else(|| format!("{}: invalid log name", source.display()))?;
+        let input = File::open(&source).map_err(|error| format!("{}: {error}", source.display()))?;
+        let mut bytes = Vec::new();
+        input.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(|error| format!("{}: {error}", source.display()))?;
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Err(format!("{}: log is larger than the supported archive limit", source.display()));
+        }
+        archive.start_file(name, options).map_err(|error| error.to_string())?;
+        archive.write_all(&bytes).map_err(|error| error.to_string())?;
+        files += 1;
+    }
+    if files == 0 {
+        return Err("No application logs are available.".to_owned());
+    }
+    let bytes = archive.finish().map_err(|error| error.to_string())?.into_inner();
+    let mut output =
+        std::fs::OpenOptions::new().write(true).create_new(true).open(destination).map_err(|error| format!("{}: {error}", destination.display()))?;
+    let result = output.write_all(&bytes).and_then(|()| output.sync_all());
+    drop(output);
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(destination);
+        return Err(format!("{}: {error}", destination.display()));
+    }
+    Ok(files)
+}
+
 /// Shift the previous logs up one (`.log` → `.1.log` → … → `.<KEEP>.log`, the oldest dropped)
 /// and create a fresh, empty log file in `dir` (created if missing).
 pub fn rotate(dir: &Path) -> std::io::Result<(PathBuf, File)> {

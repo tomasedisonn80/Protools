@@ -75,7 +75,7 @@ mod strip;
 mod threads;
 
 use automation::{copy_with_gain, pan_at, pan_segment, send_level, transport_at, volume_level};
-pub use clips::{render_clip_scrub_span, render_scrub_span};
+pub use clips::{ClipEffectsStatus, clip_effects_status, render_clip_scrub_span, render_scrub_span};
 pub use instances::{INSTRUMENT_SLOT, InstanceSpec, NewInstance, PluginFailures, PreparedInstance, create_instance, instance_specs, is_third_party};
 pub use live_midi::{LiveMidi, MAX_MIDI_PORTS, MAX_OWNERS, MidiPorts, midi_port_bit, midi_thru, midi_thru_for, midi_thru_target};
 pub use meter::StripMeter;
@@ -161,6 +161,8 @@ pub struct MixEngine {
     pub midi_lost: u64,
     /// Transport stopped: only monitored inputs sound (no clips).
     pub monitor_only: bool,
+    /// While stopped, live audio needs explicit monitoring even on an armed track.
+    pub mute_armed_while_stopped: bool,
     /// Recording: record-armed tracks hear their input (auto input).
     pub recording: bool,
     /// Mix the metronome (Options > Click) into the output. Playback turns this on; offline renders
@@ -203,6 +205,7 @@ impl MixEngine {
             midi_ports: None,
             midi_lost: 0,
             monitor_only: false,
+            mute_armed_while_stopped: false,
             recording: false,
             metronome: false,
             external: false,
@@ -483,6 +486,7 @@ impl MixEngine {
             midi_lost: self.midi_lost,
             midi_target,
             monitor_only: self.monitor_only,
+            mute_armed_while_stopped: self.mute_armed_while_stopped,
             recording: self.recording,
         }
     }

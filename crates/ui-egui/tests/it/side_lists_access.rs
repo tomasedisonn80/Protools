@@ -100,3 +100,82 @@ fn closing_a_folder_in_the_track_list_preserves_nested_disclosure_and_hidden_tra
     h.run_steps(2);
     assert!(h.query_by_role_and_label(Role::Button, "Lead").is_some());
 }
+
+#[test]
+fn tracks_list_visibility_menu_uses_the_time_selection() {
+    let mut engine = soundcraft_engine::demo::demo_engine();
+    engine.execute("track.new", &json!({"name": "Empty"})).unwrap();
+    engine.execute("track.hide", &json!({"track": "Hats", "hidden": true})).unwrap();
+    engine.execute("edit.select", &json!({"start": 0, "end": 16})).unwrap();
+    let mut h = harness_for(SoundApp::new(engine, None, Services::default()));
+
+    h.get_by_role_and_label(Role::Button, "Track List Options").click();
+    h.run_steps(2);
+    h.get_by_label("Show Tracks with Clips in Selection").click();
+    h.run_steps(2);
+    let session = h.state().engine.session();
+    assert!(!session.track_by_name("Hats").unwrap().hidden);
+    assert!(session.track_by_name("Kick").unwrap().hidden);
+    assert!(session.track_by_name("Empty").unwrap().hidden);
+}
+
+#[test]
+fn folder_delete_menu_can_keep_members_delete_the_subtree_or_cancel() {
+    for (button, removes_folder, removes_members) in [("Cancel", false, false), ("Keep Members", true, false), ("Delete Members", true, true)] {
+        let mut engine = soundcraft_engine::Engine::default();
+        engine
+            .execute(
+                "track.new",
+                &json!({"rows": [
+                    {"kind": "folder", "name": "Band"}, {"kind": "folder", "name": "Vocals"}, {"name": "Lead"}, {"name": "Outside"}
+                ]}),
+            )
+            .unwrap();
+        engine.execute("track.move_to_folder", &json!({"track": "Vocals", "folder": "Band"})).unwrap();
+        engine.execute("track.move_to_folder", &json!({"track": "Lead", "folder": "Vocals"})).unwrap();
+        engine.execute("edit.select", &json!({"tracks": ["Band"]})).unwrap();
+        let mut app = SoundApp::new(engine, None, Services::default());
+        soundcraft_ui_egui::menus::invoke_menu(&mut app, "track.delete", "Track > Delete");
+        assert_eq!(app.dialogs.open_name(), Some("delete_folder_tracks"));
+        let mut h = harness_for(app);
+
+        h.get_by_label(button).click();
+        h.run_steps(2);
+        let s = h.state().engine.session();
+        assert_eq!(s.track_by_name("Band").is_none(), removes_folder);
+        assert_eq!(s.track_by_name("Vocals").is_none(), removes_members);
+        assert_eq!(s.track_by_name("Lead").is_none(), removes_members);
+        assert!(s.track_by_name("Outside").is_some());
+        if removes_folder && !removes_members {
+            let vocals = s.track_by_name("Vocals").unwrap();
+            assert_eq!(vocals.folder, None);
+            assert_eq!(s.track_by_name("Lead").unwrap().folder, Some(vocals.id));
+        }
+    }
+}
+
+#[test]
+fn tracks_list_options_sort_by_name_and_type() {
+    let mut engine = soundcraft_engine::Engine::default();
+    engine
+        .execute(
+            "track.new",
+            &json!({"rows": [
+                {"name": "Zulu"}, {"kind": "aux", "name": "alpha"}, {"name": "Beta"}, {"kind": "midi", "name": "Delta"}
+            ]}),
+        )
+        .unwrap();
+    let mut h = harness_for(SoundApp::new(engine, None, Services::default()));
+
+    for (label, expected) in
+        [("Sort Tracks by Name", ["alpha", "Beta", "Delta", "Zulu"]), ("Sort Tracks by Type", ["Beta", "Zulu", "alpha", "Delta"])]
+    {
+        h.get_by_role_and_label(Role::Button, "Track List Options").click();
+        h.run_steps(2);
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        let positions = expected.map(|name| h.get_by_role_and_label(Role::Button, name).rect().top());
+        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(h.state().engine.session().tracks.iter().map(|track| track.name.as_str()).collect::<Vec<_>>(), expected);
+    }
+}

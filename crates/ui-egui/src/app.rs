@@ -125,6 +125,7 @@ impl SoundApp {
             arrange_request: false,
             touched: std::collections::HashSet::new(),
             held_mutes: std::collections::BTreeMap::new(),
+            volume_preview: None,
             latch_primes: std::collections::BTreeSet::new(),
             latch_punch_at: None,
             touched_sends: std::collections::HashSet::new(),
@@ -244,6 +245,9 @@ impl SoundApp {
         }
         self.watch_output();
         self.watch_input();
+        if let Some(player) = &self.player {
+            player.mute_armed_while_stopped(self.ui.mute_armed_while_stopped);
+        }
         // Stop the old playback before sending a replacement session to the audio thread.
         self.handle_transport(dt);
         if self.engine.revision != self.last_rev {

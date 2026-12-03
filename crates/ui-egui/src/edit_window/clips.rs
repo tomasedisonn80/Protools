@@ -2,8 +2,8 @@ use super::drag::fade_drag_preview;
 use super::input::{clip_gain_icon, near_fade_midpoint};
 use super::layout::{pixel_span, sample_at, x_of};
 use super::{
-    Align2, Clip, ClipContent, Color32, CornerRadius, Gesture, GridValue, NoteValue, Pos2, Range, Rect, Samples, Session, Shape, SoundApp, Stroke,
-    StrokeKind, TimeFormat, Tokens, Tool, Track, bold, clip_colors, format_position, pos2, regular, vec2,
+    Align2, Clip, ClipContent, ClipId, Color32, CornerRadius, Gesture, GridValue, NoteValue, Pos2, Range, Rect, Samples, Session, Shape, SoundApp,
+    Stroke, StrokeKind, TimeFormat, Tokens, Tool, Track, bold, clip_colors, format_position, pos2, regular, vec2,
 };
 use soundcraft_model::SessionPosition;
 use std::sync::Arc;
@@ -263,7 +263,7 @@ fn draw_clip_content(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
                         wave,
                         waveform_zoom,
                     );
-                    let n = track.channels().min(audio.peaks.len()).max(1);
+                    let n = crate::waveform::channel_count(audio, track.channels());
                     for k in 1..n {
                         let y = body_r.min.y + body_r.height() / n as f32 * k as f32;
                         painter.line_segment([pos2(vis.min.x, y), pos2(vis.max.x, y)], Stroke::new(1.0, body.gamma_multiply(0.7)));
@@ -442,8 +442,8 @@ fn draw_clip_overlays(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
     {
         painter.with_clip_rect(r.intersect(lane)).text(pos2(r.min.x.max(lane.min.x) + 4.0, r.max.y - 7.0), Align2::LEFT_CENTER, tt, regular(9.0), ov);
     }
-    if s.edit.flag("view.clip.effects_status") && s.edit.values.keys().any(|k| k.starts_with(&format!("clip_fx.{}.", clip.id.0))) {
-        painter.text(pos2(r.max.x - 6.0, r.max.y - 7.0), Align2::RIGHT_CENTER, "FX", bold(9.0), Color32::from_rgb(250, 230, 120));
+    if s.edit.flag("view.clip.effects_status") && clip.is_audio() {
+        draw_effects_status(painter, s, clip.id, r.intersect(lane));
     }
     if s.edit.flag("view.clip.overlap_shadows") {
         // Shade where a later clip covers this one (crossfades and layered edits). Only clips that
@@ -466,10 +466,47 @@ fn draw_clip_overlays(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
     // Video clips get their pills from `video_track::draw_lane`, after their thumbnails.
     if !clip.is_video() {
         draw_clip_labels(painter, s, tl, lane, clip);
+        repeat_waveform_labels(cl, clip, r);
     }
     if cut.left {
         // The cut's one line, on top of the waveform so it runs the full height.
         painter.rect_filled(Rect::from_min_size(r.min, vec2(1.0, r.height())), 0.0, CLIP_OUTLINE);
+    }
+}
+
+fn draw_effects_status(painter: &egui::Painter, s: &Session, id: ClipId, visible: Rect) {
+    let status = soundcraft_mix::clip_effects_status(s, id);
+    let sections = [(status.eq, "EQ", "EQ Bypassed"), (status.dynamics, "Dynamics", "Dynamics Bypassed"), (status.gain, "Gain", "Gain Bypassed")];
+    let text = sections
+        .into_iter()
+        .filter(|(configured, _, _)| *configured)
+        .map(|(_, active, bypassed)| crate::localization::text(if status.bypassed { bypassed } else { active }))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if !text.is_empty() {
+        let color = if status.bypassed { Color32::from_gray(220) } else { Color32::from_rgb(250, 230, 120) };
+        painter.with_clip_rect(painter.clip_rect().intersect(visible)).text(
+            pos2(visible.max.x - 6.0, visible.max.y - 7.0),
+            Align2::RIGHT_CENTER,
+            text,
+            bold(9.0),
+            color,
+        );
+    }
+}
+
+fn repeat_waveform_labels(cl: &ClipLane<'_>, clip: &Clip, rect: Rect) {
+    let ClipLane { painter, s, track, lane, .. } = *cl;
+    if !s.edit.flag("view.clip.all_channels") || !clip_name_shown(s, lane) || track.view == "blocks" {
+        return;
+    }
+    let ClipContent::Audio { source, .. } = clip.content else { return };
+    let Some(audio) = s.pool.get(source) else { return };
+    let channels = crate::waveform::channel_count(audio, track.channels());
+    for band in crate::waveform::bands(rect, channels).skip(1) {
+        if band.height() >= PILL_HEIGHT + 2.0 * PILL_INSET {
+            draw_clip_pills(painter, lane, band, Some(&clip.name), "");
+        }
     }
 }
 
@@ -508,8 +545,27 @@ pub(crate) fn draw_clip_labels(painter: &egui::Painter, s: &Session, tl: Rect, l
         return;
     }
     let show_name = clip_name_shown(s, lane);
-    let marks = clip_marks(clip, s.edit.flag("view.clip.rating"));
+    let mut marks = clip_marks(clip, s.edit.flag("view.clip.rating"));
+    if s.edit.flag("view.clip.processing_state")
+        && let Some(label) = elastic_processing_mark(s, clip)
+    {
+        if !marks.is_empty() {
+            marks.push(' ');
+        }
+        marks.push_str(crate::localization::text(label));
+    }
     draw_clip_pills(painter, lane, r, show_name.then_some(clip.name.as_str()), &marks);
+}
+
+fn elastic_processing_mark(s: &Session, clip: &Clip) -> Option<&'static str> {
+    let warped = soundcraft_engine::edit::clip_has_elastic_processing(s, clip);
+    let over = soundcraft_engine::edit::clip_has_elastic_render_over(s, clip);
+    match (warped, over) {
+        (true, true) => Some("Warped · Over 0 dBFS"),
+        (true, false) => Some("Warped"),
+        (false, true) => Some("Over 0 dBFS"),
+        (false, false) => None,
+    }
 }
 
 /// The marks a clip carries at its top-right: its star rating and a lock when edit- or time-locked.

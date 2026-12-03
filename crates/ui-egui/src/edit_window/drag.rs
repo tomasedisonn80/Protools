@@ -273,8 +273,8 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
     if invalid_fade {
         app.gesture = None;
     }
-    if let Some(Gesture::Select { anchor, tracks, .. }) = &app.gesture
-        && let Some(params) = drag_selection_params(&s, *anchor, at, tracks)
+    if let Some(Gesture::Select { track, anchor, tracks }) = &app.gesture
+        && let Some(params) = drag_selection_params(&s, *track, *anchor, at, tracks)
     {
         let _ = app.run("edit.select", params);
     }
@@ -300,10 +300,10 @@ fn track_span(rows: &[(u64, [f32; 4])], start: TrackId, end: TrackId) -> Option<
     Some(rows[a.min(b)..=a.max(b)].iter().map(|(id, _)| TrackId(*id)).collect())
 }
 
-fn drag_selection_params(s: &Session, anchor: Samples, at: Samples, tracks: &[TrackId]) -> Option<serde_json::Value> {
+fn drag_selection_params(s: &Session, origin: TrackId, anchor: Samples, at: Samples, tracks: &[TrackId]) -> Option<serde_json::Value> {
     let range = Range::new(anchor, snap(s, at));
     (tracks != s.edit.selected_tracks.as_slice() || range != s.edit.selection)
-        .then(|| json!({"tracks": tracks, "start": range.start, "end": range.end}))
+        .then(|| json!({"tracks": tracks, "start": range.start, "end": range.end, "origin_track": origin}))
 }
 
 fn finish_drag(app: &mut SoundApp, s: &Session, tl: Rect, p: Option<Pos2>, flip: bool) {
@@ -324,7 +324,7 @@ fn finish_drag(app: &mut SoundApp, s: &Session, tl: Rect, p: Option<Pos2>, flip:
                 let y = p.y.max(tl.min.y).min(tl.max.y);
                 let tracks = nearest_track(rows, y).and_then(|end| track_span(rows, track, end)).unwrap_or(tracks);
                 let at = sample_at(s, tl, p.x).max(0);
-                if let Some(params) = drag_selection_params(s, anchor, at, &tracks) {
+                if let Some(params) = drag_selection_params(s, track, anchor, at, &tracks) {
                     let _ = app.run("edit.select", params);
                 }
             }

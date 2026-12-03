@@ -109,7 +109,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change Duration...",
             ["Event", "MIDI Operations"],
             Some("Alt+P"),
-            "{set?|add?|scale?|legato?: gap, clips?}",
+            "{set?|add?|scale?|legato?: signed gap in ticks (negative overlaps), clips?}",
             has_selection,
             duration
         ),
@@ -875,7 +875,7 @@ fn duration(e: &mut Engine, p: &Value) -> Result<Value> {
     } else if let Some(v) = p.get("scale").and_then(Value::as_f64) {
         DurationOp::Scale((v as f32).clamp(0.01, 100.0))
     } else {
-        DurationOp::Legato { gap: i64_or(p, "legato", 0).max(0) }
+        DurationOp::Legato { gap: i64_or(p, "legato", 0) }
     };
     midi_op(e, p, move |n| soundcraft_midi::ops::change_duration(n, op))
 }

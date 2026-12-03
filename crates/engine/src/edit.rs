@@ -16,6 +16,31 @@ pub const SHUFFLE_LOCK: &str = "edit.shuffle_lock";
 /// Edit-state flag: the Grid mode last used was Relative, so choosing Grid again picks it.
 pub const RELATIVE_GRID: &str = "edit.relative_grid";
 
+pub(crate) fn elastic_key(id: ClipId, field: &str) -> String {
+    format!("elastic.{}.{field}", id.0)
+}
+
+/// Whether an audio clip has non-neutral varispeed or a rendered elastic warp.
+pub fn clip_has_elastic_processing(s: &Session, clip: &Clip) -> bool {
+    let active = |ratio: f64| ratio.is_finite() && ratio > 0.0 && ratio != 1.0;
+    clip.is_audio() && (active(clip.stretch) || s.edit.values.get(&elastic_key(clip.id, "ratio")).copied().is_some_and(active))
+}
+
+/// Whether the current span of a rendered elastic clip exceeds full scale on any channel.
+pub fn clip_has_elastic_render_over(s: &Session, clip: &Clip) -> bool {
+    if !s.edit.values.contains_key(&elastic_key(clip.id, "ratio")) {
+        return false;
+    }
+    let ClipContent::Audio { source, offset } = clip.content else { return false };
+    let Some(audio) = s.pool.get(source) else { return false };
+    let start = usize::try_from(offset.max(0)).unwrap_or(usize::MAX);
+    let end = usize::try_from(offset.saturating_add(clip.length).max(0)).unwrap_or(usize::MAX);
+    audio.peaks.iter().zip(&audio.buffer.channels).any(|(peaks, samples)| {
+        let (low, high) = peaks.minmax(samples, start, end);
+        low < -1.0 || high > 1.0
+    })
+}
+
 /// Whether `track` sits inside `folder`, directly or through nested folders.
 pub(crate) fn in_folder(s: &Session, track: TrackId, folder: TrackId) -> bool {
     folder_chain_contains(s, s.track(track).and_then(|track| track.folder), folder)
@@ -1116,6 +1141,25 @@ fn material_len(s: &Session, c: &Clip) -> Option<Samples> {
         ClipContent::Video { source, .. } => s.video(source).map(|v| s.sample_rate.samples(v.duration.clamp(0.0, 1e7))),
         ClipContent::Midi { .. } => None,
     }
+}
+
+/// Translate the content while the clip's timeline interval stays fixed.
+pub(crate) fn nudged_source_offset(s: &Session, c: &Clip, by: Samples) -> Option<Samples> {
+    if !c.is_audio() || locked(c) || c.length <= 0 {
+        return None;
+    }
+    let frames = material_len(s, c)?;
+    let stretch = if c.stretch.is_finite() && c.stretch > 0.0 { c.stretch } else { 1.0 };
+    let consumed = if (stretch - 1.0).abs() < 1e-9 { c.length } else { (c.length as f64 / stretch).ceil() as Samples };
+    let last = frames.checked_sub(consumed).filter(|last| *last >= 0)?;
+    // Selecting a later source window moves the audible material earlier on the timeline.
+    let offset = c.source_offset();
+    let source_step = source_len(by, stretch);
+    if source_step == 0 {
+        return None;
+    }
+    let next = offset.saturating_sub(source_step).clamp(0, last);
+    (next != offset).then_some(next)
 }
 
 fn crossfade_tail_handle(s: &Session, c: &Clip) -> Samples {

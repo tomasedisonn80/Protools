@@ -1550,4 +1550,66 @@ automation	trim	微调
 	Write Back to Punch	向前回写至切入点
 	Write endpoint at sample {}	写入终点位于采样点 {}
 	Write to End on Stop	停止时写入到终点
+	Add Shown Automation to Capture	将显示的自动化添加到捕获
+	Apply Legato	应用连奏
+	Bar|Beat|Tick	小节/拍/刻度
+	Cancel Preview	取消预览
+	Capture Shown Automation	捕获显示的自动化
+	Captured controls: {}	已捕获的控件：{}
+	Choose a file path.	请选择文件路径。
+	Choose track attributes	选择轨道属性
+	Clear Filter	清除筛选
+	Click above or below the box to scroll tracks. Drag horizontally to pan time.	单击框的上方或下方可滚动轨道。水平拖动可平移时间线。
+	Clip {name}	片段 {name}
+	Clips and playlists	片段和播放列表
+	Commit Preview	应用预览
+	Delete Active Groups	删除活动编组
+	Destination timecode	目标时间码
+	Destination track	目标轨道
+	Donor playlists replace the destination playlists.	源播放列表将替换目标播放列表。
+	Donor session start	源会话起点
+	Double-click the ruler to select all visible track material	双击标尺可选择所有可见轨道的素材
+	Enter a valid value in the main counter format.	请输入符合主计数器格式的有效值。
+	Find Clips	查找片段
+	Find memory locations	查找记忆位置
+	Gap (+) or overlap (−) in ticks	间隙 (+) 或重叠 (−)，单位为刻度
+	Insert chain	插入效果链
+	Insert {} parameters	插入效果 {} 的参数
+	Keep the member tracks or delete them along with their folders?	保留成员轨道，还是与文件夹一并删除？
+	Legato settings	连奏设置
+	Link insert controls	联动插入效果控件
+	Link send levels	联动发送电平
+	Link to the donor’s audio files	链接到源会话的音频文件
+	Marker offset (samples)	标记偏移量（采样）
+	Marker ruler name	标记标尺名称
+	Marker ruler {number}	标记标尺 {number}
+	Overlay the donor’s active playlist	叠加源会话的活动播放列表
+	Preview Faders	预览推子
+	Proposed faders: {}	预览中的推子：{}
+	Remove from VCA and Keep Automation	从 VCA 移除并保留自动化
+	Rename	重命名
+	Rename marker ruler	重命名标记标尺
+	Requires same-rate PCM WAV or AIFF. Leave unchecked to copy audio into this project.	需要采样率相同的 PCM WAV 或 AIFF 文件。取消勾选可将音频复制到此项目。
+	Save Logs	保存日志
+	Saved diagnostic logs to {path}	诊断日志已保存到 {path}
+	Saving logs is not available here.	此处无法保存日志。
+	Search names and comments	搜索名称和备注
+	Select a track	选择轨道
+	Send {} level	发送 {} 的电平
+	Set note start	设置音符起点
+	Show Tracks with Clips in Selection	显示所选范围内含有片段的轨道
+	Show composer in Score Editor	在乐谱编辑器中显示作曲者
+	Show title in Score Editor	在乐谱编辑器中显示标题
+	Sort by Name	按名称排序
+	Sort by Timeline Start	按时间线起点排序
+	Source track name	源轨道名称
+	Track Order	轨道顺序
+	Track comments	轨道备注
+	Use Default Name	使用默认名称
+	Vel {value}	力度 {value}
+	Whole file {name}	完整文件 {name}
+	Write Captured Automation	写入已捕获的自动化
+	Copy Markers in Range	复制范围内的标记
+	Marker ruler actions	标记标尺操作
+	Paste Markers at Range Start	在范围起点粘贴标记
 	Resize session overview	调整会话概览大小

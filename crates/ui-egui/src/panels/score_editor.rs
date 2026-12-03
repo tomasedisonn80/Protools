@@ -1,36 +1,244 @@
 //! Score Editor: the selected MIDI clip (or track) as notation on a grand staff.
 //!
 //! A readable sketch rather than an engraving engine: note heads by duration (whole, half,
-//! quarter, eighth with flags), stems, accidentals (sharps), ledger lines, bar lines from the
-//! meter map, and the clef split at middle C.
+//! quarter, eighth with flags), stems, key-aware accidentals, ledger lines, bar lines from the
+//! meter map, rests for silent spans, and the clef split at middle C.
 
 use crate::SoundApp;
 use crate::theme::{bold, regular};
 use egui::{Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
-use soundcraft_model::ClipContent;
-use soundcraft_time::TICKS_PER_QUARTER;
+use soundcraft_engine::score::{OverlapNotation, ScoreEditorCredits, ScoreSetup, truncate_overlaps};
+use soundcraft_midi::Note;
+use soundcraft_model::{ClipContent, SessionPosition};
+use soundcraft_time::{Samples, TICKS_PER_QUARTER, TempoMap};
+use std::borrow::Cow;
 
 const STEP: f32 = 6.0; // half the distance between staff lines
 
-/// Diatonic step of a MIDI pitch (C4 = 60 → 0) and whether it needs a sharp.
-fn diatonic(pitch: u8) -> (i32, bool) {
-    let p = i32::from(pitch);
-    let oct = p.div_euclid(12) - 5;
-    let (step, sharp) = match p.rem_euclid(12) {
-        0 => (0, false),
-        1 => (0, true),
-        2 => (1, false),
-        3 => (1, true),
-        4 => (2, false),
-        5 => (3, false),
-        6 => (3, true),
-        7 => (4, false),
-        8 => (4, true),
-        9 => (5, false),
-        10 => (5, true),
-        _ => (6, false),
-    };
-    (oct * 7 + step, sharp)
+type PitchSpelling = (usize, i16); // letter C–B, alteration from the natural pitch
+
+const NATURAL_PITCHES: [i16; 7] = [0, 2, 4, 5, 7, 9, 11];
+
+#[derive(Clone, Copy)]
+struct KeySpelling([PitchSpelling; 12]);
+
+impl KeySpelling {
+    const SHARPS: Self = Self([(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (3, 0), (3, 1), (4, 0), (4, 1), (5, 0), (5, 1), (6, 0)]);
+    const FLATS: Self = Self([(0, 0), (1, -1), (1, 0), (2, -1), (2, 0), (3, 0), (4, -1), (4, 0), (5, -1), (5, 0), (6, -1), (6, 0)]);
+
+    fn parse(key: &str) -> Option<Self> {
+        let (tonic, mode) = key.trim().split_once(char::is_whitespace)?;
+        let mut name = tonic.chars();
+        let first = name.next()?.to_ascii_uppercase();
+        let letter = "CDEFGAB".chars().position(|c| c == first)?;
+        let alteration = match name.as_str() {
+            "" => 0,
+            "#" | "♯" => 1,
+            "b" | "♭" => -1,
+            _ => return None,
+        };
+        let intervals = match mode.trim().to_ascii_lowercase().as_str() {
+            "major" | "maj" => [0, 2, 4, 5, 7, 9, 11],
+            "minor" | "min" => [0, 2, 3, 5, 7, 8, 10],
+            _ => return None,
+        };
+        let mut scale = [(0, 0, 0); 7];
+        let mut total = 0;
+        for (degree, interval) in intervals.into_iter().enumerate() {
+            let degree_letter = (letter + degree) % 7;
+            let pitch = NATURAL_PITCHES[letter] + alteration + interval;
+            let natural = NATURAL_PITCHES[degree_letter] + if letter + degree >= 7 { 12 } else { 0 };
+            let accidental = pitch - natural;
+            total += accidental;
+            scale[degree] = (pitch.rem_euclid(12) as usize, degree_letter, accidental);
+        }
+        let mut spelling = if total < 0 { Self::FLATS } else { Self::SHARPS };
+        for (pitch_class, letter, alteration) in scale {
+            spelling.0[pitch_class] = (letter, alteration);
+        }
+        Some(spelling)
+    }
+
+    /// Written diatonic step relative to C4, plus its accidental.
+    fn staff_pitch(self, pitch: u8) -> (i32, i16) {
+        let pitch = i16::from(pitch);
+        let (letter, alteration) = self.0[pitch.rem_euclid(12) as usize];
+        let octave = (pitch - alteration).div_euclid(12) - 5;
+        (i32::from(octave) * 7 + letter as i32, alteration)
+    }
+}
+
+fn score_keys(events: &[(Samples, String)]) -> Vec<(Samples, KeySpelling)> {
+    let mut keys: Vec<_> = events.iter().map(|(at, key)| (*at, KeySpelling::parse(key).unwrap_or(KeySpelling::SHARPS))).collect();
+    keys.sort_by_key(|(at, _)| *at);
+    keys
+}
+
+fn written_pitch(keys: &[(Samples, KeySpelling)], pitch: u8, onset: Samples) -> (i32, i16) {
+    let index = keys.partition_point(|(at, _)| *at <= onset);
+    keys[..index].last().map_or(KeySpelling::SHARPS, |(_, key)| *key).staff_pitch(pitch)
+}
+
+fn draw_accidental(painter: &egui::Painter, x: f32, y: f32, alteration: i16, ink: Color32) {
+    let stroke = Stroke::new(1.1, ink);
+    match alteration {
+        -2 | -1 => {
+            for sign in 0..alteration.unsigned_abs() {
+                let cx = x - 5.0 * f32::from(sign);
+                painter.line_segment([pos2(cx, y - 8.0), pos2(cx, y + 5.0)], stroke);
+                painter.add(Shape::line(
+                    vec![pos2(cx, y - 1.0), pos2(cx + 3.0, y - 3.0), pos2(cx + 4.0, y), pos2(cx + 2.5, y + 2.5), pos2(cx, y + 5.0)],
+                    stroke,
+                ));
+            }
+        }
+        1 => {
+            for dx in [-2.6, 1.2] {
+                painter.line_segment([pos2(x + dx - 1.0, y - 5.0), pos2(x + dx + 1.0, y + 5.0)], stroke);
+            }
+            for dy in [-1.8, 1.8] {
+                painter.line_segment([pos2(x - 5.0, y + dy), pos2(x + 5.0, y + dy - 1.0)], stroke);
+            }
+        }
+        2 => {
+            painter.line_segment([pos2(x - 3.5, y - 3.5), pos2(x + 3.5, y + 3.5)], Stroke::new(2.1, ink));
+            painter.line_segment([pos2(x + 3.5, y - 3.5), pos2(x - 3.5, y + 3.5)], Stroke::new(2.1, ink));
+        }
+        _ => {}
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ScoreMeasure {
+    bar: i64,
+    start: i64,
+    end: i64,
+    complete: bool,
+}
+
+fn score_measures(map: &TempoMap, base: i64, length: i64) -> Vec<ScoreMeasure> {
+    let first = map.bar_beat_at_tick(base).bar;
+    let mut measures = Vec::new();
+    for bar in first..first.saturating_add(2000) {
+        let head = map.bar_start_tick(bar).saturating_sub(base);
+        let tail = map.bar_start_tick(bar + 1).saturating_sub(base);
+        if head >= length || tail <= head {
+            break;
+        }
+        measures.push(ScoreMeasure { bar, start: head.max(0), end: tail.min(length), complete: head >= 0 && tail <= length });
+    }
+    measures
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScoreRest {
+    start: i64,
+    length: i64,
+    whole_measure: bool,
+}
+
+fn score_rests(notes: &[Note], measures: &[ScoreMeasure]) -> Vec<ScoreRest> {
+    const Q: i64 = TICKS_PER_QUARTER;
+    const VALUES: [i64; 11] = [4 * Q, 3 * Q, 2 * Q, 3 * Q / 2, Q, 3 * Q / 4, Q / 2, 3 * Q / 8, Q / 4, Q / 8, Q / 16];
+    let end = measures.last().map_or(0, |m| m.end);
+    let mut spans: Vec<_> = notes
+        .iter()
+        .filter_map(|n| {
+            let from = n.start.max(0);
+            let to = n.end().min(end);
+            (to > from).then_some((from, to))
+        })
+        .collect();
+    spans.sort_unstable();
+    spans.push((end, end));
+
+    let mut rests = Vec::new();
+    let mut measure_index = 0;
+    let mut previous_end = 0;
+    for (next_start, next_end) in spans {
+        let mut start = previous_end;
+        previous_end = previous_end.max(next_end);
+        while start < next_start {
+            while measure_index < measures.len() && measures[measure_index].end <= start {
+                measure_index += 1;
+            }
+            let Some(measure) = measures.get(measure_index) else { break };
+            let tail = measure.end.min(next_start);
+            let whole_measure = measure.complete && start == measure.start && tail == measure.end;
+            let remaining = tail - start;
+            let length = if whole_measure { remaining } else { VALUES.into_iter().find(|&length| length <= remaining).unwrap_or(remaining) };
+            rests.push(ScoreRest { start, length, whole_measure });
+            start += length;
+        }
+    }
+    rests
+}
+
+fn draw_rest(p: &egui::Painter, x: f32, y: f32, rest: ScoreRest, ink: Color32) {
+    const Q: i64 = TICKS_PER_QUARTER;
+    let line = Stroke::new(1.6, ink);
+    let box_size = vec2(10.0, 4.0);
+    let dotted = [3 * Q, 3 * Q / 2, 3 * Q / 4, 3 * Q / 8].contains(&rest.length);
+    let value = if dotted { rest.length * 2 / 3 } else { rest.length };
+    match value {
+        _ if rest.whole_measure || value == 4 * Q => {
+            p.rect_filled(Rect::from_center_size(pos2(x, y - 10.0), box_size), 0.0, ink);
+        }
+        _ if value == 2 * Q => {
+            p.rect_filled(Rect::from_center_size(pos2(x, y - 2.0), box_size), 0.0, ink);
+        }
+        Q => {
+            p.add(Shape::line(
+                vec![
+                    pos2(x - 2.0, y - 9.0),
+                    pos2(x + 2.0, y - 4.0),
+                    pos2(x - 2.0, y),
+                    pos2(x + 2.0, y + 4.0),
+                    pos2(x - 2.0, y + 3.0),
+                    pos2(x - 3.0, y + 8.0),
+                ],
+                line,
+            ));
+        }
+        _ if value < Q / 16 => {
+            p.line_segment([pos2(x, y), pos2(x + 3.0, y)], line);
+        }
+        _ => {
+            p.line_segment([pos2(x + 3.0, y - 5.0), pos2(x - 2.0, y + 11.0)], line);
+            let flags = match value {
+                v if v >= Q / 2 => 1,
+                v if v >= Q / 4 => 2,
+                v if v >= Q / 8 => 3,
+                _ => 4,
+            };
+            for flag in 0..flags {
+                let fy = y - 4.0 + (flag as f32) * 4.0;
+                p.circle_filled(pos2(x - 2.5, fy), 1.8, ink);
+                p.line_segment([pos2(x - 2.5, fy), pos2(x + 2.5 - (flag as f32), fy + 2.0)], line);
+            }
+        }
+    }
+    if dotted && !rest.whole_measure {
+        p.circle_filled(pos2(x + 8.0, y - 1.0), 1.6, ink);
+    }
+}
+
+fn engraved_notes(notes: &[Note], length: i64, overlap: OverlapNotation) -> Cow<'_, [Note]> {
+    if overlap == OverlapNotation::Tie {
+        return Cow::Borrowed(notes);
+    }
+    let mut spans: Vec<_> = notes
+        .iter()
+        .enumerate()
+        .filter(|(_, note)| (0..length).contains(&note.start) && note.length > 0)
+        .map(|(index, note)| (note.start, note.end(), index))
+        .collect();
+    truncate_overlaps(&mut spans);
+    let mut written = notes.to_vec();
+    for (start, end, index) in spans {
+        written[index].length = end - start;
+    }
+    Cow::Owned(written)
 }
 
 /// Read-only score view for the target MIDI clip, drawing its notes as notation; notes are edited in the MIDI Editor
@@ -40,21 +248,51 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     if !open {
         return;
     }
+    let mut overlap_change = None;
     egui::Window::new(crate::localization::text("Score Editor"))
         .id(egui::Id::unique("Score Editor"))
         .open(&mut open)
         .default_size(vec2(900.0, 340.0))
         .show(ctx, |ui| {
+            let s = app.engine.session();
+            let credits = ScoreEditorCredits::from_session(s);
+            let setup = ScoreSetup::from_session(s);
+            if credits.show_title && !setup.title.is_empty() {
+                ui.label(egui::RichText::new(setup.title).font(bold(18.0)));
+            }
+            if credits.show_composer && !setup.composer.is_empty() {
+                ui.label(egui::RichText::new(setup.composer).font(regular(13.0)));
+            }
             let Some(cid) = crate::midi_editor::target_clip(app) else {
                 ui.label(crate::localization::text("Select a MIDI clip or MIDI track."));
                 return;
             };
-            let s = app.engine.session();
             let Some((tid, clip)) = s.find_clip(cid).map(|(t, c)| (t, c.clone())) else { return };
             let ClipContent::Midi { sequence } = &clip.content else { return };
             let title = s.track(tid).map_or(String::new(), |t| t.name.clone());
             ui.label(egui::RichText::new(format!("{title} — {}", clip.name)).font(bold(13.0)));
-            let len_ticks = (s.tempo.samples_to_ticks(clip.end(), s.sample_rate) - s.tempo.samples_to_ticks(clip.start, s.sample_rate)).max(1);
+            let base = s.tempo.samples_to_ticks(clip.start, s.sample_rate);
+            let len_ticks = s.tempo.samples_to_ticks(clip.end(), s.sample_rate).saturating_sub(base).max(1);
+            let overlap = OverlapNotation::for_track(s, tid);
+            let mut selected = overlap;
+            let text = crate::localization::text;
+            let label = |mode| {
+                text(match mode {
+                    OverlapNotation::Tie => "Keep durations with ties",
+                    OverlapNotation::Truncate => "Truncate at next onset",
+                })
+            };
+            egui::ComboBox::from_label(text("Overlapping notes")).selected_text(label(selected)).show_ui(ui, |ui| {
+                for mode in [OverlapNotation::Tie, OverlapNotation::Truncate] {
+                    ui.selectable_value(&mut selected, mode, label(mode));
+                }
+            });
+            if selected != overlap {
+                overlap_change = Some((tid, selected));
+            }
+            let notes = engraved_notes(&sequence.notes, len_ticks, selected);
+            let measures = score_measures(&s.tempo, base, len_ticks);
+            let keys = score_keys(&s.key_signatures);
             let px_per_tick = 0.07f32;
             let width = (len_ticks as f32 * px_per_tick + 120.0).max(ui.available_width());
             egui::ScrollArea::horizontal().show(ui, |ui| {
@@ -85,23 +323,28 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 p.circle_filled(pos2(f.x + 14.0, y_of(-3)), 1.8, ink);
                 p.circle_filled(pos2(f.x + 14.0, y_of(-5)), 1.8, ink);
                 p.line_segment([pos2(r.min.x + 10.0, y_of(10)), pos2(r.min.x + 10.0, y_of(-10))], Stroke::new(2.0, ink));
-                // Bar lines.
-                let base = s.tempo.samples_to_ticks(clip.start, s.sample_rate);
-                let mut bar_tick = 0i64;
-                let mut guard = 0;
-                while bar_tick <= len_ticks && guard < 2000 {
-                    let x = left + bar_tick as f32 * px_per_tick;
+                for measure in &measures {
+                    let x = left + measure.start as f32 * px_per_tick;
                     p.line_segment([pos2(x - 8.0, y_of(10)), pos2(x - 8.0, y_of(-10))], Stroke::new(1.0, ink));
-                    let m = s.tempo.meter_at_tick(base + bar_tick);
-                    let bb = s.tempo.bar_beat_at_tick(base + bar_tick);
-                    p.text(pos2(x - 6.0, y_of(12)), Align2::LEFT_BOTTOM, bb.bar.to_string(), regular(9.0), Color32::from_rgb(120, 110, 100));
-                    bar_tick += m.ticks_per_bar().max(1);
-                    guard += 1;
+                    let bar = measure.bar.saturating_add(s.bar_number_offset()).to_string();
+                    p.text(pos2(x - 6.0, y_of(12)), Align2::LEFT_BOTTOM, bar, regular(9.0), Color32::from_rgb(120, 110, 100));
+                }
+                if let Some(last) = measures.last() {
+                    let x = left + last.end as f32 * px_per_tick - 8.0;
+                    p.line_segment([pos2(x, y_of(10)), pos2(x, y_of(-10))], Stroke::new(1.0, ink));
+                }
+                for rest in score_rests(&notes, &measures) {
+                    let tick = if rest.whole_measure { rest.start + rest.length / 2 } else { rest.start };
+                    let x = left + tick as f32 * px_per_tick;
+                    if (ui.clip_rect().min.x - 12.0..=ui.clip_rect().max.x + 12.0).contains(&x) {
+                        draw_rest(&p, x, y_of(6), rest, ink);
+                    }
                 }
                 // Notes.
-                for n in &sequence.notes {
+                for n in notes.iter() {
                     let x = left + n.start as f32 * px_per_tick;
-                    let (step, sharp) = diatonic(n.pitch);
+                    let onset = s.tempo.tick_to_samples(base.saturating_add(n.start), s.sample_rate);
+                    let (step, alteration) = written_pitch(&keys, n.pitch, onset);
                     let y = y_of(step);
                     // Ledger lines.
                     let ledgers: Vec<i32> = if step >= 12 {
@@ -124,16 +367,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     } else {
                         p.add(Shape::ellipse_filled(head.center(), head.size() * 0.5, ink));
                     }
-                    if sharp {
-                        // An original drawn sharp sign: no bundled family covers U+266F.
-                        let cx = x - 12.0;
-                        for dx in [-2.6, 1.2] {
-                            p.line_segment([pos2(cx + dx - 1.0, y - 5.0), pos2(cx + dx + 1.0, y + 5.0)], Stroke::new(1.1, ink));
-                        }
-                        for dy in [-1.8, 1.8] {
-                            p.line_segment([pos2(cx - 5.0, y + dy), pos2(cx + 5.0, y + dy - 1.0)], Stroke::new(1.1, ink));
-                        }
-                    }
+                    draw_accidental(&p, x - 12.0, y, alteration, ink);
                     if q < 3.5 {
                         // Stems up below the middle line of each staff, down above it.
                         let up = if step >= 0 { step < 6 } else { step < -6 };
@@ -160,16 +394,113 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             );
         });
     app.ui.show_score = open;
+    if let Some((track, mode)) = overlap_change {
+        let _ = app.run("file.score_overlap", serde_json::json!({"track": track.0, "mode": mode.id()}));
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{Note, ScoreRest, TICKS_PER_QUARTER, TempoMap, score_measures, score_rests};
+
     #[test]
-    fn diatonic_steps() {
-        assert_eq!(super::diatonic(60), (0, false));
-        assert_eq!(super::diatonic(61), (0, true));
-        assert_eq!(super::diatonic(72), (7, false));
-        assert_eq!(super::diatonic(48), (-7, false));
-        assert_eq!(super::diatonic(64), (2, false));
+    fn score_editor_credits_follow_saved_text_and_independent_visibility() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::json;
+        use soundcraft_engine::{Engine, score::ScoreSetup};
+        use soundcraft_model::{ChannelFormat, Clip, Session, TrackKind};
+
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Piano track"));
+        let cid = session.new_clip_id();
+        let clip = Clip::midi(cid, "Opening", 0, 48_000, soundcraft_midi::Sequence::default());
+        session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        session.edit.selected_clips.push(cid);
+        let mut app = crate::SoundApp::new(Engine::new(session), None, crate::Services::default());
+        app.ui.show_score = true;
+        app.run("file.score_setup", json!({"title": "Night Signals", "composer": "Jules Vale"})).unwrap();
+        let mut harness = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, false);
+            })
+            .with_size(egui::vec2(1200.0, 800.0))
+            .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Night Signals").is_some());
+        assert!(harness.query_by_label("Jules Vale").is_some());
+        assert!(harness.query_by_label("Piano track — Opening").is_some());
+
+        harness.state_mut().run("file.score_setup", json!({"show_editor_title": false})).unwrap();
+        let saved = harness.state().engine.session().to_json().unwrap();
+        harness.state_mut().engine.replace_session(Session::from_json(&saved).unwrap());
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Night Signals").is_none());
+        assert!(harness.query_by_label("Jules Vale").is_some());
+
+        harness.state_mut().run("file.score_setup", json!({"show_editor_title": true, "show_editor_composer": false})).unwrap();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Night Signals").is_some());
+        assert!(harness.query_by_label("Jules Vale").is_none());
+        let credits = ScoreSetup::from_session(harness.state().engine.session());
+        assert_eq!((credits.title.as_str(), credits.composer.as_str()), ("Night Signals", "Jules Vale"));
+    }
+
+    #[test]
+    fn score_shows_exact_partial_rests_and_a_silent_measure_without_editing_midi() {
+        const Q: i64 = TICKS_PER_QUARTER;
+        let mut map = TempoMap::default();
+        map.set_meter(4 * Q, 6, 8).unwrap();
+        let note = |start, length, pitch| Note { pitch, velocity: 92, release_velocity: 64, channel: 0, start, length };
+        let notes = vec![note(7 * Q, Q, 64), note(Q, Q, 60), note(Q + Q / 2, Q / 2, 67), note(3 * Q, Q, 62)];
+        let before = notes.clone();
+        let measures = score_measures(&map, 0, 10 * Q);
+        assert_eq!(measures.iter().map(|m| (m.start, m.end)).collect::<Vec<_>>(), [(0, 4 * Q), (4 * Q, 7 * Q), (7 * Q, 10 * Q)]);
+        assert_eq!(
+            score_rests(&notes, &measures),
+            [
+                ScoreRest { start: 0, length: Q, whole_measure: false },
+                ScoreRest { start: 2 * Q, length: Q, whole_measure: false },
+                ScoreRest { start: 4 * Q, length: 3 * Q, whole_measure: true },
+                ScoreRest { start: 8 * Q, length: 2 * Q, whole_measure: false }
+            ]
+        );
+        assert_eq!(notes, before);
+    }
+
+    #[test]
+    fn cropped_score_measures_follow_the_session_meter_boundary() {
+        const Q: i64 = TICKS_PER_QUARTER;
+        let map = serde_json::from_value(serde_json::json!({
+            "tempos": [{"tick": 0, "bpm": 120.0}],
+            "meters": [{"tick": 0, "numerator": 4, "denominator": 4}, {"tick": 2 * Q, "numerator": 3, "denominator": 4}]
+        }))
+        .unwrap();
+        let measures = score_measures(&map, Q, 3 * Q);
+        assert_eq!(measures.iter().map(|m| (m.bar, m.start, m.end, m.complete)).collect::<Vec<_>>(), [(1, 0, Q, false), (2, Q, 3 * Q, false)]);
+    }
+
+    #[test]
+    fn the_score_spells_one_pitch_differently_across_key_changes() {
+        let keys = super::score_keys(&[(48_000, "B major".into()), (0, "F major".into())]);
+        let notes = [
+            Note { pitch: 70, velocity: 89, release_velocity: 65, channel: 0, start: 0, length: 240 },
+            Note { pitch: 70, velocity: 89, release_velocity: 65, channel: 0, start: 1920, length: 240 },
+        ];
+        let map = TempoMap::default();
+        let rate = soundcraft_time::SampleRate::default();
+        let before = notes;
+        let written = notes.map(|n| super::written_pitch(&keys, n.pitch, map.tick_to_samples(n.start, rate)));
+        assert_eq!(written, [(6, -1), (5, 1)]); // B-flat 4, A-sharp 4
+        assert_eq!(notes, before);
+    }
+
+    #[test]
+    fn spelling_preserves_register_across_enharmonic_octave_boundaries() {
+        let c_flat = super::KeySpelling::parse("C♭ major").unwrap();
+        let c_sharp = super::KeySpelling::parse("C# major").unwrap();
+        assert_eq!(c_flat.staff_pitch(59), (0, -1)); // C-flat 4
+        assert_eq!(c_sharp.staff_pitch(60), (-1, 1)); // B-sharp 3
+        assert_eq!(super::written_pitch(&[], 61, 0), (0, 1)); // no key marker
     }
 }

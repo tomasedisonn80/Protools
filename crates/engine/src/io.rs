@@ -33,6 +33,7 @@ pub use midi::{export_midi, import_midi_bytes};
 pub use midi_take::{
     MAX_MIDI_TAKE_EVENTS, MidiPass, MidiTake, MidiTakeEvent, add_midi_recording, add_midi_recording_from, midi_record_inputs, records_midi,
 };
+pub(crate) use range_copy::{exported_range, splice_automation};
 pub use record::{Recording, Take, add_recording, live_span, place_recording, take_file_samples, take_part};
 pub use render::{commit_track, consolidate, refuse_longer, render_clip_gain, render_limit, sanitize_name};
 pub(crate) use session::{DecodedFiles, create_saved_session, decode_file, load_session_template, open_session_linked, save_portable_session};
@@ -773,9 +774,29 @@ impl Drop for MediaWrites {
     }
 }
 
+/// A file can stay put for all the sources that name it, unless their audio differs.
+fn divergent_source_paths(session: &Session) -> Vec<bool> {
+    use std::collections::{HashMap, HashSet};
+    let mut audio_by_path: HashMap<&str, HashSet<Option<*const SourceAudio>>> = HashMap::new();
+    for source in &session.sources {
+        audio_by_path.entry(&source.path).or_default().insert(session.pool.get(source.id).map(Arc::as_ptr));
+    }
+    session.sources.iter().map(|source| audio_by_path.get(source.path.as_str()).is_some_and(|audio| audio.len() > 1)).collect()
+}
+
+fn configure_converted_session(session: &mut Session, encoding: &EncodeOptions, pictures: bool) {
+    native_source::clear(session);
+    session.bit_depth = match encoding.bit_depth {
+        craft_audio::BitDepth::Int16 => soundcraft_model::BitDepthSetting::Int16,
+        craft_audio::BitDepth::Float32 => soundcraft_model::BitDepthSetting::Float32,
+        _ => soundcraft_model::BitDepthSetting::Int24,
+    };
+    session.edit.set_flag(picture_copy::PORTABLE_PICTURE, pictures && !session.videos.is_empty());
+}
+
 fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> Result<(Session, usize, PathBuf)> {
     use craft_audio::EncodeFormat;
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashMap;
     let p = session_file(path);
     // Before any audio is written: a session saved outside the write root changes nothing.
     crate::file_access::check_write(&p).map_err(EngineError::Io)?;
@@ -801,24 +822,11 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     let convert = options.audio.is_some();
     let encoding = options.audio.unwrap_or_else(|| EncodeOptions::new(EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Float32));
     if convert {
-        native_source::clear(&mut s);
-        s.bit_depth = match encoding.bit_depth {
-            craft_audio::BitDepth::Int16 => soundcraft_model::BitDepthSetting::Int16,
-            craft_audio::BitDepth::Float32 => soundcraft_model::BitDepthSetting::Float32,
-            _ => soundcraft_model::BitDepthSetting::Int24,
-        };
-        s.edit.set_flag(picture_copy::PORTABLE_PICTURE, options.pictures && !s.videos.is_empty());
+        configure_converted_session(&mut s, &encoding, options.pictures);
     }
     let from = s.folder.clone();
     let same_dir = from.as_deref().is_some_and(|f| same_path(f, &dir));
-    // A file can stay put for all the sources that name it, unless their audio differs.
-    let shared_paths: Vec<bool> = {
-        let mut audio_by_path: HashMap<&str, HashSet<Option<*const SourceAudio>>> = HashMap::new();
-        for src in &s.sources {
-            audio_by_path.entry(&src.path).or_default().insert(s.pool.get(src.id).map(Arc::as_ptr));
-        }
-        s.sources.iter().map(|src| audio_by_path.get(src.path.as_str()).is_some_and(|a| a.len() > 1)).collect()
-    };
+    let shared_paths = divergent_source_paths(&s);
     // Files for audio in this save: sources playing the same audio share one. The files still to
     // write (their stem, audio and the sources naming them) are written once the size is checked.
     let mut files = HashMap::new();
@@ -827,12 +835,19 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     let mut pending_split = Vec::new();
     let mut pending_native = Vec::new();
     let mut split_links = Vec::new();
+    let retain_external = !convert && !options.complete_audio && !options.preserve_compatible;
     for (i, src) in s.sources.iter_mut().enumerate() {
         let folder = folders.get(&src.id).map(PathBuf::as_path).unwrap_or(Path::new(""));
+        let external = native.contains_key(&src.id) && native_source::is_external_link(session, src.id);
+        if retain_external && external {
+            stored_path(&src.path, &p).map_err(|why| EngineError::Io(format!("{}: {why}", src.path)))?;
+            continue;
+        }
         if !convert && let Some(digest) = native.get(&src.id) {
             let from_doc = from.as_deref().unwrap_or(Path::new(".")).join("session.scraft");
             let file = stored_path(&src.path, &from_doc).map_err(|why| EngineError::Io(format!("{}: {why}", src.path)))?;
-            if !options.complete_audio
+            if !external
+                && !options.complete_audio
                 && !src.unsaved
                 && let Some(path) = managed_audio_path(&file, &audio_dir)
             {
@@ -974,6 +989,10 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         let (path, new) = write_managed_audio(&audio_dir, &folder, &stem, extension, &bytes, true, &mut media)?;
         written += usize::from(new);
         s.sources[i].path = path;
+        let source = session.sources[i].id;
+        if native_source::is_external_link(session, source) {
+            native_source::set_digest(&mut s, source, digest);
+        }
     }
     if written > 0 {
         sync_dir(&audio_dir);

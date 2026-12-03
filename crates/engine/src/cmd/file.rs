@@ -168,10 +168,11 @@ pub fn specs() -> Vec<CommandSpec> {
             "Score Setup...",
             ["File"],
             None,
-            "{title?, composer?, bars_per_system?: 1..16, show_track_names?: bool} — returns the current setup",
+            "{title?, composer?, bars_per_system?: 1..16, show_track_names?: bool, show_editor_title?: bool, show_editor_composer?: bool} — returns the current setup",
             always,
             |e, p| {
                 let mut setup = crate::score::ScoreSetup::from_session(e.session());
+                let mut credits = crate::score::ScoreEditorCredits::from_session(e.session());
                 if let Some(t) = str_param(p, "title") {
                     setup.title = t.to_string();
                 }
@@ -184,12 +185,41 @@ pub fn specs() -> Vec<CommandSpec> {
                 if let Some(b) = p.get("show_track_names").and_then(serde_json::Value::as_bool) {
                     setup.show_track_names = b;
                 }
-                setup.store(e.session_mut());
-                Ok(
-                    json!({"title": setup.title, "composer": setup.composer, "bars_per_system": setup.bars_per_system, "show_track_names": setup.show_track_names}),
-                )
+                if let Some(show) = p.get("show_editor_title").and_then(Value::as_bool) {
+                    credits.show_title = show;
+                }
+                if let Some(show) = p.get("show_editor_composer").and_then(Value::as_bool) {
+                    credits.show_composer = show;
+                }
+                let session = e.session_mut();
+                setup.store(session);
+                credits.store(session);
+                Ok(json!({
+                    "title": setup.title,
+                    "composer": setup.composer,
+                    "bars_per_system": setup.bars_per_system,
+                    "show_track_names": setup.show_track_names,
+                    "show_editor_title": credits.show_title,
+                    "show_editor_composer": credits.show_composer
+                }))
             }
         ),
+        cmd!("file.score_overlap", "Engrave Note Overlaps", [], None, "{track, mode?: tie|truncate}", always, |e, p| {
+            let id = "file.score_overlap";
+            let track = track_param(e, id, p, "track")?
+                .filter(|&track| e.session().track(track).is_some_and(|part| part.kind.is_midi()))
+                .ok_or_else(|| bad(id, "choose a MIDI or instrument track"))?;
+            let mode = match p.get("mode") {
+                None => crate::score::OverlapNotation::for_track(e.session(), track),
+                Some(value) => {
+                    value.as_str().and_then(crate::score::OverlapNotation::parse).ok_or_else(|| bad(id, "mode must be tie or truncate"))?
+                }
+            };
+            if mode != crate::score::OverlapNotation::for_track(e.session(), track) {
+                mode.store(e.session_mut(), track);
+            }
+            Ok(json!({"track": track.0, "mode": mode.id()}))
+        }),
         cmd!(noundo "file.export_clip_groups", "Export Clip Groups...", [], None, "{path, clips?} — writes a .scgrp clip group file with its audio", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("file.export_clip_groups", "`path` required"))?.to_string();
             let ids = clip_ids_param(e, p);

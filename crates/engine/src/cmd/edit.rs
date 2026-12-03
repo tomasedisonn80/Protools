@@ -71,7 +71,8 @@ pub fn specs() -> Vec<CommandSpec> {
             repeat_to_fill
         ),
         cmd!(noundo "edit.select_all", "Select All", ["Edit"], Some("Cmd+A"), "{}", always, select_all),
-        cmd!(noundo "edit.select", "Set Edit Selection", [], None, "{tracks?: [id|name], start?, end?, clips?: [id], sources?: [id] (Clip List files), exact?: bool (ignore edit groups)}", always, select),
+        cmd!(noundo "edit.select_visible_material", "Select All Visible Track Material", [], None, "{}", always, select_visible_material),
+        cmd!(noundo "edit.select", "Set Edit Selection", [], None, "{tracks?: [id|name], start?, end?, clips?: [id], sources?: [id] (Clip List files), origin_track?: id|name (timeline gesture origin), exact?: bool (ignore edit groups)}", always, select),
         cmd!(noundo "edit.select_timeline", "Set Timeline Selection", [], None, "{start: position, end: position}", always, |e, p| {
             let start = position_param(e, "edit.select_timeline", p, "start")?.ok_or_else(|| bad("edit.select_timeline", "`start` required"))?;
             let end = position_param(e, "edit.select_timeline", p, "end")?.ok_or_else(|| bad("edit.select_timeline", "`end` required"))?;
@@ -84,6 +85,11 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({"selection": range}))
         }),
+        cmd!(noundo "edit.capture_selection_start", "Mark Edit Start at Playhead", ["Edit", "Selection"], None, "{}", playing, |e, _| capture_selection_edge(e, true)),
+        cmd!(noundo "edit.capture_selection_end", "Mark Edit End at Playhead", ["Edit", "Selection"], None, "{}", playing, |e, _| capture_selection_edge(e, false)),
+        cmd!(noundo "edit.select_contained_clips", "Select Clips Inside Edit Range", ["Edit", "Selection"], None, "{}", has_range, |e, _| range_to_clips(e, false)),
+        cmd!(noundo "edit.select_overlapping_clips", "Select Clips Overlapping Edit Range", ["Edit", "Selection"], None, "{}", has_range, |e, _| range_to_clips(e, true)),
+        cmd!(noundo "edit.clips_to_range", "Convert Selected Clips to Edit Range", ["Edit", "Selection"], None, "{}", has_selected_clips, clips_to_range),
         cmd!(noundo "edit.select_none", "Deselect All", [], None, "{}", always, |e, _| {
             let s = e.session_mut();
             s.edit.selected_tracks.clear();
@@ -102,10 +108,16 @@ pub fn specs() -> Vec<CommandSpec> {
             s.edit.selection = s.edit.timeline_selection;
             Ok(json!({}))
         }),
+        cmd!(noundo "edit.copy_edit_start_to_timeline", "Edit Start to Timeline", ["Edit", "Selection", "Copy Range Endpoint"], None, "{}", unlinked_ranges, |e, _| copy_endpoint(e, true, true)),
+        cmd!(noundo "edit.copy_edit_end_to_timeline", "Edit End to Timeline", ["Edit", "Selection", "Copy Range Endpoint"], None, "{}", unlinked_ranges, |e, _| copy_endpoint(e, true, false)),
+        cmd!(noundo "edit.copy_timeline_start_to_edit", "Timeline Start to Edit", ["Edit", "Selection", "Copy Range Endpoint"], None, "{}", unlinked_ranges, |e, _| copy_endpoint(e, false, true)),
+        cmd!(noundo "edit.copy_timeline_end_to_edit", "Timeline End to Edit", ["Edit", "Selection", "Copy Range Endpoint"], None, "{}", unlinked_ranges, |e, _| copy_endpoint(e, false, false)),
         cmd!(noundo "edit.move_selection_left", "Move Edit Left", ["Edit", "Selection"], Some("Cmd+Alt+L"), "{}", always, |e, _| shift_selection(e, -1)),
         cmd!(noundo "edit.move_selection_right", "Move Edit Right", ["Edit", "Selection"], Some("Cmd+Alt+'"), "{}", always, |e, _| shift_selection(e, 1)),
         cmd!(noundo "edit.halve_selection", "Halve Edit", ["Edit", "Selection"], None, "{}", always, |e, _| scale_selection(e, 0.5)),
         cmd!(noundo "edit.double_selection", "Double Edit", ["Edit", "Selection"], None, "{}", always, |e, _| scale_selection(e, 2.0)),
+        cmd!(noundo "edit.move_selection_up", "Move Edit Selection Up", ["Edit", "Selection"], None, "{}", has_tracks, |e, _| move_selection_track(e, -1)),
+        cmd!(noundo "edit.move_selection_down", "Move Edit Selection Down", ["Edit", "Selection"], None, "{}", has_tracks, |e, _| move_selection_track(e, 1)),
         cmd!(noundo "edit.extend_selection_up", "Extend Edit Up", ["Edit", "Selection"], Some("Ctrl+Shift+P"), "{}", has_tracks, |e, _| extend_tracks(e, -1)),
         cmd!(noundo "edit.extend_selection_down", "Extend Edit Down", ["Edit", "Selection"], Some("Ctrl+Shift+;"), "{}", has_tracks, |e, _| extend_tracks(e, 1)),
         cmd!(noundo "edit.remove_selection_top", "Remove Edit from Top", ["Edit", "Selection"], None, "{}", has_tracks, |e, _| {
@@ -194,6 +206,24 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("edit.fade_to_start", "Fade to Start", ["Edit", "Fades"], Some("Cmd+Ctrl+D"), "{}", has_selection, |e, p| fade_to(e, p, true)),
         cmd!("edit.fade_to_end", "Fade to End", ["Edit", "Fades"], Some("Cmd+Ctrl+G"), "{}", has_selection, |e, p| fade_to(e, p, false)),
         cmd!("edit.nudge", "Nudge", [], Some("Plus/Minus"), "{direction: 1|-1, count?: n, next?: bool (next larger value)}", has_selection, nudge),
+        cmd!(noundo "edit.nudge_selection_left", "Nudge Edit Range Left", ["Edit", "Selection"], Some("Alt+Shift+Left"), "{count?, next?}", has_selection, |e, p| nudge_selection(e, p, -1)),
+        cmd!(noundo "edit.nudge_selection_right", "Nudge Edit Range Right", ["Edit", "Selection"], Some("Alt+Shift+Right"), "{count?, next?}", has_selection, |e, p| nudge_selection(e, p, 1)),
+        cmd!(noundo "edit.nudge_start_earlier", "Start Earlier", ["Edit", "Selection", "Nudge Edit Endpoint"], None, "{count?, next?}", has_selection, |e, p| nudge_endpoint(e, p, true, -1)),
+        cmd!(noundo "edit.nudge_start_later", "Start Later", ["Edit", "Selection", "Nudge Edit Endpoint"], None, "{count?, next?}", has_selection, |e, p| nudge_endpoint(e, p, true, 1)),
+        cmd!(noundo "edit.nudge_end_earlier", "End Earlier", ["Edit", "Selection", "Nudge Edit Endpoint"], None, "{count?, next?}", has_selection, |e, p| nudge_endpoint(e, p, false, -1)),
+        cmd!(noundo "edit.nudge_end_later", "End Later", ["Edit", "Selection", "Nudge Edit Endpoint"], None, "{count?, next?}", has_selection, |e, p| nudge_endpoint(e, p, false, 1)),
+        cmd!("edit.nudge_content_left", "Nudge Clip Content Left", ["Edit"], None, "{clip?, clips?, count?, next?}", has_nudgeable_audio, |e, p| {
+            nudge_content(e, p, -1)
+        }),
+        cmd!(
+            "edit.nudge_content_right",
+            "Nudge Clip Content Right",
+            ["Edit"],
+            None,
+            "{clip?, clips?, count?, next?}",
+            has_nudgeable_audio,
+            |e, p| nudge_content(e, p, 1)
+        ),
         cmd!(
             noundo "edit.mode",
             "Edit Mode",
@@ -517,6 +547,37 @@ mod closed_folder_tests {
     use soundcraft_model::{FileFormat, TrackKind};
 
     #[test]
+    fn registered_selection_movement_skips_hidden_and_collapsed_tracks() {
+        let mut e = Engine::default();
+        let add = |e: &mut Engine, name: &str, kind: &str| {
+            e.execute("track.new", &json!({"name": name, "kind": kind})).unwrap()["tracks"][0].as_u64().unwrap()
+        };
+        let before = add(&mut e, "Before", "audio");
+        let hidden = add(&mut e, "Hidden", "audio");
+        let folder = add(&mut e, "Group", "folder");
+        let child = add(&mut e, "Child", "audio");
+        let after = add(&mut e, "After", "audio");
+        e.session_mut().track_mut(TrackId(hidden)).unwrap().hidden = true;
+        e.session_mut().track_mut(TrackId(folder)).unwrap().folder_open = false;
+        e.session_mut().track_mut(TrackId(child)).unwrap().folder = Some(TrackId(folder));
+        e.execute("edit.select", &json!({"tracks": [before], "start": 1000, "end": 2600})).unwrap();
+        let undo = e.undo_history().len();
+        let selection = e.session().edit.selection;
+        for (command, expected) in [
+            ("edit.move_selection_down", folder),
+            ("edit.move_selection_down", after),
+            ("edit.move_selection_down", after),
+            ("edit.move_selection_up", folder),
+            ("edit.move_selection_up", before),
+        ] {
+            e.execute(command, &json!({})).unwrap();
+            assert_eq!(e.session().edit.selected_tracks, [TrackId(expected)]);
+            assert_eq!(e.session().edit.selection, selection);
+            assert_eq!(e.undo_history().len(), undo);
+        }
+    }
+
+    #[test]
     fn clear_from_closed_folder_edits_visible_members_and_undoes_together() {
         let mut e = Engine::default();
         e.execute(
@@ -685,10 +746,28 @@ fn select_all(e: &mut Engine, _: &Value) -> Result<Value> {
     Ok(json!({"tracks": s.edit.selected_tracks.len(), "end": end}))
 }
 
-/// Adds the members of every active edit group that touches `t`, then puts `t` in track order.
-fn add_group_members(s: &Session, t: &mut Vec<TrackId>) {
-    let extra: Vec<TrackId> =
-        s.groups.iter().filter(|g| g.active && g.edit && g.members.iter().any(|m| t.contains(m))).flat_map(|g| g.members.clone()).collect();
+fn select_visible_material(e: &mut Engine, _: &Value) -> Result<Value> {
+    let s = e.session();
+    let mut tracks = Vec::new();
+    let mut end = 0;
+    for track in s.tracks.iter().filter(|t| s.track_shown(t)) {
+        tracks.push(track.id.0);
+        if let Some(playlist) = track.playlist() {
+            end = end.max(playlist.end());
+        }
+    }
+    select(e, &json!({"tracks": tracks, "start": 0, "end": end, "exact": true}))
+}
+
+/// Adds eligible members of every selected active Edit group and returns tracks in timeline order.
+fn add_group_members(s: &Session, t: &mut Vec<TrackId>, automation: bool) {
+    let extra: Vec<TrackId> = s
+        .groups
+        .iter()
+        .filter(|g| g.active && g.edit && g.members.iter().any(|m| t.contains(m)))
+        .flat_map(|g| g.members.iter().copied())
+        .filter(|id| !automation || s.track(*id).and_then(soundcraft_model::shown_automation).is_some())
+        .collect();
     for m in extra {
         if !t.contains(&m) {
             t.push(m);
@@ -699,7 +778,7 @@ fn add_group_members(s: &Session, t: &mut Vec<TrackId>) {
 }
 
 /// Selecting clips also selects their range and tracks (Grabber click).
-fn select_clip_ids(s: &Session, ed: &mut soundcraft_model::EditState, c: Vec<ClipId>) {
+fn select_clip_ids(s: &Session, ed: &mut soundcraft_model::EditState, c: Vec<ClipId>) -> bool {
     let mut range: Option<soundcraft_time::Range> = None;
     let mut trs = Vec::new();
     for id in &c {
@@ -715,6 +794,7 @@ fn select_clip_ids(s: &Session, ed: &mut soundcraft_model::EditState, c: Vec<Cli
         ed.selected_tracks = trs;
     }
     ed.selected_clips = c;
+    range.is_some()
 }
 
 pub(super) fn select(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -727,12 +807,17 @@ pub(super) fn select(e: &mut Engine, p: &Value) -> Result<Value> {
         p.get("sources").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(soundcraft_model::SourceId).collect::<Vec<_>>());
     let list_changes = clips.is_some() || sources.is_some() || st.is_some();
     let exact = bool_or(p, "exact", false);
+    let origin = track_param(e, "edit.select", p, "origin_track")?;
     let s = e.session();
     let mut ed = s.edit.clone();
     if let Some(mut t) = tracks {
-        // Active edit groups select all their members together.
         if !exact {
-            add_group_members(s, &mut t);
+            let origin = origin.or_else(|| match t.as_slice() {
+                [track] if st.is_some() && clips.is_none() => Some(*track),
+                _ => None,
+            });
+            let automation = origin.and_then(|id| s.track(id)).and_then(soundcraft_model::shown_automation).is_some();
+            add_group_members(s, &mut t, automation);
         }
         ed.selected_tracks = t;
     }
@@ -760,6 +845,48 @@ pub(super) fn select(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
+fn range_to_clips(e: &mut Engine, include_partial: bool) -> Result<Value> {
+    let s = e.session();
+    let range = s.edit.selection;
+    let clips: Vec<_> = s
+        .tracks
+        .iter()
+        .filter(|t| s.edit.selected_tracks.contains(&t.id))
+        .flat_map(|t| t.clips())
+        .filter(|c| {
+            !range.is_empty()
+                && !c.range().is_empty()
+                && if include_partial { c.range().overlaps(&range) } else { range.start <= c.start && c.end() <= range.end }
+        })
+        .map(|c| c.id)
+        .collect();
+    if clips.is_empty() {
+        return Ok(json!({"selection": range, "tracks": s.edit.selected_tracks, "clips": s.edit.selected_clips, "sources": s.edit.selected_sources}));
+    }
+    select(e, &json!({"clips": clips}))
+}
+
+fn has_selected_clips(e: &Engine) -> std::result::Result<(), String> {
+    if e.session().edit.selected_clips.is_empty() { Err("select clip objects first".into()) } else { Ok(()) }
+}
+
+fn clips_to_range(e: &mut Engine, _: &Value) -> Result<Value> {
+    let s = e.session();
+    let mut edit = s.edit.clone();
+    let clips = std::mem::take(&mut edit.selected_clips);
+    if select_clip_ids(s, &mut edit, clips) {
+        edit.selected_clips.clear();
+        if edit.link_timeline_edit {
+            edit.timeline_selection = edit.selection;
+        }
+        let range = edit.selection;
+        e.session_mut().edit = edit;
+        Ok(json!({"selection": range}))
+    } else {
+        Ok(json!({"selection": s.edit.selection}))
+    }
+}
+
 fn shift_selection(e: &mut Engine, dir: i64) -> Result<Value> {
     let s = e.session_mut();
     let len = s.edit.selection.len().max(1);
@@ -770,6 +897,43 @@ fn shift_selection(e: &mut Engine, dir: i64) -> Result<Value> {
     Ok(json!({"selection": s.edit.selection}))
 }
 
+fn unlinked_ranges(e: &Engine) -> std::result::Result<(), String> {
+    if e.session().edit.link_timeline_edit { Err("unlink timeline and edit selection first".into()) } else { Ok(()) }
+}
+
+fn copy_endpoint(e: &mut Engine, to_timeline: bool, start: bool) -> Result<Value> {
+    let edit = &e.session().edit;
+    let (source, target) = if to_timeline { (edit.selection, edit.timeline_selection) } else { (edit.timeline_selection, edit.selection) };
+    let (a, b) = if start { (source.start, target.end) } else { (target.start, source.end) };
+    if a > b {
+        return Ok(json!({"selection": target, "copied": false}));
+    }
+    let selection = soundcraft_time::Range::new(a, b);
+    if selection != target {
+        let edit = &mut e.session_mut().edit;
+        if to_timeline {
+            edit.timeline_selection = selection;
+        } else {
+            edit.selection = selection;
+        }
+    }
+    Ok(json!({"selection": selection, "copied": true}))
+}
+
+fn playing(e: &Engine) -> std::result::Result<(), String> {
+    if e.transport.playing { Ok(()) } else { Err("start playback first".into()) }
+}
+
+fn capture_selection_edge(e: &mut Engine, start: bool) -> Result<Value> {
+    let current = e.session().edit.selection;
+    let at = e.transport.position.clamp(0, soundcraft_time::MAX_POSITION);
+    let range = if start { soundcraft_time::Range::new(at, current.end.max(at)) } else { soundcraft_time::Range::new(current.start.min(at), at) };
+    if range != current {
+        super::tab::set_selection(e.session_mut(), range);
+    }
+    Ok(json!({"selection": range}))
+}
+
 fn scale_selection(e: &mut Engine, f: f64) -> Result<Value> {
     let s = e.session_mut();
     let len = soundcraft_time::to_samples(s.edit.selection.len() as f64 * f);
@@ -778,6 +942,19 @@ fn scale_selection(e: &mut Engine, f: f64) -> Result<Value> {
 }
 
 /// Adds the nearest track above (`dir` < 0) or below the selected ones that the Edit window shows.
+fn move_selection_track(e: &mut Engine, direction: i64) -> Result<Value> {
+    let session = e.session();
+    let mut shown: Vec<_> = session.tracks.iter().filter(|track| session.track_shown(track)).map(|track| track.id).collect();
+    if direction < 0 {
+        shown.reverse();
+    }
+    let current = session.edit.selected_tracks.first();
+    let next = shown.windows(2).find(|pair| pair.first() == current).map(|pair| pair[1]);
+    let Some(next) = next else { return Ok(json!({"moved": false})) };
+    let range = session.edit.selection;
+    select(e, &json!({"tracks": [next], "start": range.start, "end": range.end, "exact": true}))
+}
+
 fn extend_tracks(e: &mut Engine, dir: i64) -> Result<Value> {
     let s = e.session();
     let shown = |t: &&soundcraft_model::Track| !t.hidden && t.folder.and_then(|f| s.track(f)).is_none_or(|f| f.folder_open);
@@ -1223,12 +1400,16 @@ fn fade_to(e: &mut Engine, p: &Value, to_start: bool) -> Result<Value> {
     Ok(json!({"fades": n}))
 }
 
-fn nudge(e: &mut Engine, p: &Value) -> Result<Value> {
-    let dir = i64_or(p, "direction", 1).signum();
+fn nudge_step(s: &Session, p: &Value, dir: Samples, at: Samples) -> Samples {
     let count = i64_or(p, "count", 1).clamp(1, 1000);
-    let s = e.session();
     let value = if bool_or(p, "next", false) { s.edit.nudge.stepped(true) } else { s.edit.nudge };
-    let step = value.step_samples(s.edit.selection.start, s.sample_rate, &s.tempo, s.frame_rate) * count * if dir == 0 { 1 } else { dir };
+    value.step_samples(at, s.sample_rate, &s.tempo, s.frame_rate).saturating_mul(count).saturating_mul(dir)
+}
+
+fn nudge(e: &mut Engine, p: &Value) -> Result<Value> {
+    let direction = if i64_or(p, "direction", 1) < 0 { -1 } else { 1 };
+    let s = e.session();
+    let step = nudge_step(s, p, direction, s.edit.selection.start);
     let ids = clip_ids_param(e, p);
     let s = e.session_mut();
     let n = if ids.is_empty() { 0 } else { ops::move_clips(s, &ids, step, &[]) };
@@ -1237,6 +1418,63 @@ fn nudge(e: &mut Engine, p: &Value) -> Result<Value> {
         s.edit.selection = s.edit.selection.shifted(-s.edit.selection.start);
     }
     Ok(json!({"moved": n, "by": step}))
+}
+
+fn nudge_selection(e: &mut Engine, p: &Value, direction: Samples) -> Result<Value> {
+    let s = e.session();
+    let range = s.edit.selection;
+    let min = range.start.saturating_neg().min(0);
+    let max = soundcraft_time::MAX_POSITION.saturating_sub(range.end).max(0);
+    let by = nudge_step(s, p, direction, range.start).clamp(min, max);
+    let selection = range.shifted(by);
+    if by != 0 {
+        super::tab::set_selection(e.session_mut(), selection);
+    }
+    Ok(json!({"selection": selection, "by": by}))
+}
+
+fn nudge_endpoint(e: &mut Engine, p: &Value, start: bool, direction: Samples) -> Result<Value> {
+    let s = e.session();
+    let range = s.edit.selection;
+    let at = if start { range.start } else { range.end };
+    let step = nudge_step(s, p, direction, at);
+    let to = at.saturating_add(step);
+    let selection = if start {
+        soundcraft_time::Range::new(to.max(0).min(range.end), range.end)
+    } else {
+        soundcraft_time::Range::new(range.start, to.min(soundcraft_time::MAX_POSITION).max(range.start))
+    };
+    if selection != range {
+        super::tab::set_selection(e.session_mut(), selection);
+    }
+    Ok(json!({"selection": selection}))
+}
+
+fn has_nudgeable_audio(e: &Engine) -> std::result::Result<(), String> {
+    let s = e.session();
+    if clip_ids_param(e, &Value::Null).iter().any(|id| s.find_clip(*id).is_some_and(|(_, c)| c.is_audio() && !ops::locked(c))) {
+        Ok(())
+    } else {
+        Err("select an unlocked audio clip".into())
+    }
+}
+
+fn nudge_content(e: &mut Engine, p: &Value, direction: Samples) -> Result<Value> {
+    let s = e.session();
+    let step = nudge_step(s, p, direction, s.edit.selection.start);
+    let offsets: Vec<_> =
+        clip_ids_param(e, p).into_iter().filter_map(|id| ops::nudged_source_offset(s, s.find_clip(id)?.1, step).map(|offset| (id, offset))).collect();
+    if !offsets.is_empty() {
+        let s = e.session_mut();
+        for &(id, next) in &offsets {
+            if let Some(c) = s.find_clip_mut(id)
+                && let soundcraft_model::ClipContent::Audio { offset, .. } = &mut c.content
+            {
+                *offset = next;
+            }
+        }
+    }
+    Ok(json!({"moved": offsets.len()}))
 }
 
 /// Same-track placement at the existing start is a no-op; quantization is a separate command.
@@ -1488,6 +1726,28 @@ mod tests {
     }
 
     #[test]
+    fn grouped_automation_range_expands_only_to_automation_views() {
+        let mut e = Engine::default();
+        let ids = e.execute("track.new", &json!({"count": 3})).unwrap()["tracks"].clone();
+        e.execute("track.view", &json!({"track": ids[0], "view": "volume"})).unwrap();
+        e.execute("track.view", &json!({"track": ids[1], "view": "pan"})).unwrap();
+        let group = e.execute("track.group", &json!({"tracks": ids})).unwrap()["group"].clone();
+        let history = e.undo_history();
+        let automation = e.execute("edit.select", &json!({"track": ids[0], "start": 100, "end": 400})).unwrap();
+        assert_eq!(automation["tracks"], json!([ids[0], ids[1]]));
+        assert_eq!(e.session().edit.selection, soundcraft_time::Range::new(100, 400));
+        let waveform = e.execute("edit.select", &json!({"track": ids[2], "start": 600, "end": 900})).unwrap();
+        assert_eq!(waveform["tracks"], ids);
+        assert_eq!(e.session().edit.selection, soundcraft_time::Range::new(600, 900));
+
+        assert_eq!(e.execute("edit.select", &json!({"tracks": [ids[0]]})).unwrap()["tracks"], ids);
+        assert_eq!(e.execute("edit.select", &json!({"track": ids[0], "start": 100, "end": 400, "exact": true})).unwrap()["tracks"], json!([ids[0]]));
+        assert_eq!(e.undo_history(), history);
+        e.execute("track.group_toggle", &json!({"group": group})).unwrap();
+        assert_eq!(e.execute("edit.select", &json!({"track": ids[0], "start": 100, "end": 400})).unwrap()["tracks"], json!([ids[0]]));
+    }
+
+    #[test]
     fn selecting_what_is_already_selected_leaves_the_document_alone() {
         let mut e = Engine::default();
         let ids = e.execute("track.new", &json!({"count": 2})).unwrap()["tracks"].clone();
@@ -1563,6 +1823,182 @@ mod tests {
 
     fn bounds(e: &Engine, t: TrackId) -> Vec<(Samples, Samples, Samples)> {
         e.session().track(t).unwrap().clips().iter().map(|c| (c.start, c.end(), c.source_offset())).collect()
+    }
+
+    #[test]
+    fn converting_edit_ranges_and_clip_objects_respects_overlap_policy_and_keeps_material() {
+        use soundcraft_time::Range;
+        for linked in [false, true] {
+            let (mut e, track, ids) = trim_session(&[(160, 60, 20), (250, 70, 100), (410, 70, 180), (500, 30, 250)]);
+            let s = e.session_mut();
+            let timeline = Range::new(700, 900);
+            s.edit.timeline_selection = timeline;
+            s.edit.link_timeline_edit = linked;
+            s.edit.playhead = 120;
+            let source = s.find_clip(ids[0]).unwrap().1.source().unwrap();
+            let outside_focus = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Other track"));
+            let other_id = s.new_clip_id();
+            ops::place_clip(s, outside_focus, Clip::audio(other_id, "Other clip", source, 0, 230, 35));
+            let before = e.session_arc();
+            let undo = e.undo_history().len();
+
+            for (command, expected_ids, expected_range) in [
+                ("edit.select_contained_clips", &ids[1..3], Range::new(250, 480)),
+                ("edit.select_overlapping_clips", &ids[..3], Range::new(160, 480)),
+            ] {
+                e.execute("edit.select", &json!({"tracks": [track.0], "start": 200, "end": 500, "exact": true})).unwrap();
+                e.execute(command, &json!({})).unwrap();
+                assert_eq!(e.session().edit.selected_clips, expected_ids);
+                assert_eq!(e.session().edit.selected_tracks, [track]);
+
+                e.execute("edit.clips_to_range", &json!({})).unwrap();
+                let after = e.session();
+                assert!(after.edit.selected_clips.is_empty());
+                assert_eq!(after.edit.selection, expected_range);
+                assert_eq!(after.edit.timeline_selection, if linked { expected_range } else { timeline });
+                assert_eq!(after.edit.selected_tracks, [track]);
+                assert_eq!(after.edit.playhead, before.edit.playhead);
+                assert_eq!(after.tracks, before.tracks);
+                assert_eq!(e.undo_history().len(), undo);
+            }
+        }
+    }
+
+    #[test]
+    fn nudging_an_edit_endpoint_moves_one_frame_and_stops_at_the_other_endpoint() {
+        use soundcraft_time::{FrameRate, GridValue, Range, TimecodeValue};
+
+        for linked in [false, true] {
+            let (mut e, track, _) = trim_session(&[(0, 30_000, 0)]);
+            let s = e.session_mut();
+            s.frame_rate = FrameRate::Fps25;
+            s.edit.nudge = GridValue::Timecode(TimecodeValue::Frame);
+            s.edit.link_timeline_edit = linked;
+            let timeline = Range::new(40_000, 42_000);
+            s.edit.timeline_selection = timeline;
+            let frame = s.frame_rate.samples_at_frame(1, s.sample_rate);
+            let before = e.session_arc();
+            let undo = e.undo_history().len();
+            let original = json!({"tracks": [track.0], "start": 2 * frame, "end": 5 * frame});
+            for (command, count, start, end) in [
+                ("edit.nudge_start_later", 1, 3, 5),
+                ("edit.nudge_start_earlier", 1, 1, 5),
+                ("edit.nudge_end_earlier", 1, 2, 4),
+                ("edit.nudge_end_later", 1, 2, 6),
+                ("edit.nudge_start_later", 10, 5, 5),
+                ("edit.nudge_end_earlier", 10, 2, 2),
+            ] {
+                e.execute("edit.select", &original).unwrap();
+                let expected = Range::new(start * frame, end * frame);
+                assert_eq!(e.execute(command, &json!({"count": count})).unwrap()["selection"], json!(expected));
+                let after = e.session();
+                assert_eq!(after.edit.selection, expected);
+                assert_eq!(after.edit.timeline_selection, if linked { expected } else { timeline });
+                assert_eq!(after.edit.selected_tracks, [track]);
+                assert_eq!(after.edit.playhead, before.edit.playhead);
+                assert_eq!(after.tracks, before.tracks);
+                assert_eq!(e.undo_history().len(), undo);
+            }
+        }
+    }
+
+    #[test]
+    fn copying_an_endpoint_between_unlinked_ranges_leaves_the_other_three_fixed() {
+        use soundcraft_time::Range;
+
+        let (mut e, track, _) = trim_session(&[(0, 300, 0)]);
+        e.execute("options.link_timeline_edit", &json!({"value": false})).unwrap();
+        let before = e.session_arc();
+        let undo = e.undo_history().len();
+        for pair in [
+            [
+                ("edit.copy_edit_end_to_timeline", Range::new(30, 50), Range::new(10, 50)),
+                ("edit.copy_timeline_start_to_edit", Range::new(10, 50), Range::new(10, 50)),
+            ],
+            [
+                ("edit.copy_edit_start_to_timeline", Range::new(30, 50), Range::new(30, 80)),
+                ("edit.copy_timeline_end_to_edit", Range::new(30, 80), Range::new(30, 80)),
+            ],
+        ] {
+            e.execute("edit.select", &json!({"tracks": [track.0], "start": 30, "end": 50})).unwrap();
+            e.execute("edit.select_timeline", &json!({"start": 10, "end": 80})).unwrap();
+            for (command, edit_range, timeline_range) in pair {
+                assert_eq!(e.execute(command, &json!({})).unwrap()["copied"], true);
+                let s = e.session();
+                assert_eq!(s.edit.selection, edit_range);
+                assert_eq!(s.edit.timeline_selection, timeline_range);
+                assert_eq!(s.edit.selected_tracks, [track]);
+                assert_eq!(s.edit.playhead, before.edit.playhead);
+                assert_eq!(s.tracks, before.tracks);
+                assert_eq!(e.undo_history().len(), undo);
+            }
+        }
+
+        e.execute("edit.select", &json!({"start": 100, "end": 150})).unwrap();
+        e.execute("edit.select_timeline", &json!({"start": 10, "end": 50})).unwrap();
+        let crossing = e.session_arc();
+        for command in ["edit.copy_edit_start_to_timeline", "edit.copy_timeline_end_to_edit"] {
+            assert_eq!(e.execute(command, &json!({})).unwrap()["copied"], false);
+            assert_eq!(e.session(), crossing.as_ref());
+        }
+        e.execute("options.link_timeline_edit", &json!({"value": true})).unwrap();
+        assert!(e.execute("edit.copy_edit_end_to_timeline", &json!({})).is_err());
+    }
+
+    #[test]
+    fn nudging_audio_contents_moves_the_transient_with_fixed_bounds_and_stops_at_both_source_edges() {
+        use soundcraft_model::FileFormat;
+        use soundcraft_time::GridValue;
+
+        for stretch in [1.0_f64, 2.0] {
+            let mut s = Session::default();
+            s.edit.nudge = GridValue::Samples(10);
+            let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Source nudge"));
+            let mut samples = vec![0.0; 128];
+            samples[36] = 1.0;
+            let sample_rate = s.sample_rate.hz();
+            let source =
+                crate::io::add_source(&mut s, "Transient", craft_audio::AudioBuffer { sample_rate, channels: vec![samples] }, None, FileFormat::Wav);
+            let id = s.new_clip_id();
+            let mut clip = Clip::audio(id, "Trimmed", source, 20, 100, 50);
+            clip.stretch = stretch;
+            ops::place_clip(&mut s, track, clip);
+            let peak = |s: &Session| {
+                let mut audio = [[0.0; 2]; 50];
+                soundcraft_mix::render_scrub_span(s, track, 100, 150, &mut audio);
+                let (at, frame) = audio.iter().enumerate().max_by(|(_, a), (_, b)| a[0].total_cmp(&b[0])).unwrap();
+                assert!(frame[0] > 0.0);
+                at as i64
+            };
+            let mut e = Engine::new(s);
+            e.execute("edit.select", &json!({"tracks": [track.0], "start": 100, "end": 150})).unwrap();
+            let before = e.session().clone();
+            let original_peak = peak(&before);
+            let undo = e.undo_history().len();
+            let source_step = (10.0 / stretch) as i64;
+
+            for (command, distance) in [("edit.nudge_content_right", 10_i64), ("edit.nudge_content_left", -10)] {
+                assert_eq!(e.execute(command, &json!({})).unwrap()["moved"], 1);
+                let actual = e.session();
+                let offset = 20 - distance.signum() * source_step;
+                assert_eq!(bounds(&e, track), vec![(100, 150, offset)]);
+                assert_eq!(peak(actual), original_peak + distance);
+                assert_eq!(actual.edit, before.edit);
+                assert_eq!(e.undo_history().len(), undo + 1);
+                assert!(e.undo());
+                assert_eq!(e.session(), &before);
+            }
+
+            let last = 128 - (50.0 / stretch) as i64;
+            for (command, edge) in [("edit.nudge_content_left", last), ("edit.nudge_content_right", 0)] {
+                assert_eq!(e.execute(command, &json!({"count": 100})).unwrap()["moved"], 1);
+                assert_eq!(bounds(&e, track), vec![(100, 150, edge)]);
+                let undo = e.undo_history().len();
+                assert_eq!(e.execute(command, &json!({})).unwrap()["moved"], 0);
+                assert_eq!(e.undo_history().len(), undo);
+                assert_eq!(bounds(&e, track), vec![(100, 150, edge)]);
+            }
+        }
     }
 
     #[test]

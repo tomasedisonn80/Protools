@@ -3,7 +3,8 @@
 //!
 //! Notes are quantized to sixteenths. Each part is a sequence of chords split at note onsets,
 //! note ends and bar lines. Per-pitch ties preserve the duration of each note, including
-//! overlapping notes. A chord keeps at most [`MAX_PITCHES_PER_CHORD`] pitches.
+//! overlapping notes by default. A part can instead truncate those overlaps in the notation.
+//! A chord keeps at most [`MAX_PITCHES_PER_CHORD`] pitches.
 
 pub use craft_score::{Item, Measure, Part};
 use soundcraft_model::{ClipContent, Session, TrackId, TrackKind};
@@ -60,10 +61,79 @@ impl ScoreSetup {
     }
 }
 
+/// Visibility of score credits in the editor. The printed credits use the saved text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScoreEditorCredits {
+    pub show_title: bool,
+    pub show_composer: bool,
+}
+
+impl ScoreEditorCredits {
+    pub fn from_session(session: &Session) -> Self {
+        Self { show_title: !session.edit.flag("score.editor_hide_title"), show_composer: !session.edit.flag("score.editor_hide_composer") }
+    }
+
+    pub fn store(self, session: &mut Session) {
+        session.edit.set_flag("score.editor_hide_title", !self.show_title);
+        session.edit.set_flag("score.editor_hide_composer", !self.show_composer);
+    }
+}
+
+/// How an individual part engraves notes that extend beyond the next distinct onset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OverlapNotation {
+    #[default]
+    Tie,
+    Truncate,
+}
+
+impl OverlapNotation {
+    fn key(track: TrackId) -> String {
+        format!("score.truncate_overlaps={}", track.0)
+    }
+
+    pub fn for_track(session: &Session, track: TrackId) -> Self {
+        if session.edit.flag(&Self::key(track)) { Self::Truncate } else { Self::Tie }
+    }
+
+    pub fn store(self, session: &mut Session, track: TrackId) {
+        session.edit.set_flag(&Self::key(track), self == Self::Truncate);
+    }
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Tie => "tie",
+            Self::Truncate => "truncate",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        match id {
+            "tie" => Some(Self::Tie),
+            "truncate" => Some(Self::Truncate),
+            _ => None,
+        }
+    }
+}
+
+/// Cap each written note at the next distinct onset. Simultaneous notes keep their chord.
+pub fn truncate_overlaps<T>(notes: &mut [(i64, i64, T)]) {
+    notes.sort_by_key(|note| note.0);
+    let mut onset = i64::MAX;
+    let mut next = i64::MAX;
+    for (start, end, _) in notes.iter_mut().rev() {
+        if *start != onset {
+            next = onset;
+            onset = *start;
+        }
+        *end = (*end).min(next);
+    }
+}
+
 /// Lay out the MIDI (and instrument) tracks `tracks` (all of them when empty).
 pub fn layout(s: &Session, tracks: &[TrackId]) -> Vec<Part> {
     let sr = s.sample_rate;
-    let mut raw: Vec<(String, Vec<(i64, i64, u8)>)> = Vec::new();
+    let mut raw: Vec<_> = Vec::new();
     for t in &s.tracks {
         if !matches!(t.kind, TrackKind::Midi | TrackKind::Instrument) || (!tracks.is_empty() && !tracks.contains(&t.id)) {
             continue;
@@ -89,14 +159,17 @@ pub fn layout(s: &Session, tracks: &[TrackId]) -> Vec<Part> {
                 notes.push((a, b, n.pitch));
             }
         }
-        raw.push((t.name.clone(), notes));
+        raw.push((t, notes));
     }
     let last = raw.iter().flat_map(|(_, n)| n.iter().map(|x| x.1)).max().unwrap_or(0);
     let bars = measure_grid(s, last);
     raw.into_iter()
-        .map(|(name, notes)| {
+        .map(|(track, mut notes)| {
+            if OverlapNotation::for_track(s, track.id) == OverlapNotation::Truncate {
+                truncate_overlaps(&mut notes);
+            }
             let avg = if notes.is_empty() { 60.0 } else { notes.iter().map(|n| f64::from(n.2)).sum::<f64>() / notes.len() as f64 };
-            Part { name, bass: avg < 57.0, measures: fill(&bars, &notes) }
+            Part { name: track.name.clone(), bass: avg < 57.0, measures: fill(&bars, &notes) }
         })
         .collect()
 }
@@ -350,6 +423,55 @@ mod tests {
             at = end;
         }
         assert_eq!(at, 80);
+    }
+
+    #[test]
+    fn score_overlap_mode_changes_the_written_boundary_and_ties_only_on_its_part() {
+        use soundcraft_midi::{Note, Sequence};
+        use soundcraft_model::{ChannelFormat, Clip};
+        const Q: i64 = TICKS_PER_QUARTER;
+        let mut session = Session::default();
+        let keys = session.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Keys"));
+        let pad = session.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Pad"));
+        let make_note = |pitch, start, length| Note { pitch, start, length, velocity: 90, release_velocity: 64, channel: 0 };
+        let notes = vec![make_note(61, 0, 2 * Q), make_note(64, 0, 2 * Q), make_note(69, Q, Q)];
+        let length = session.tempo.tick_to_samples(4 * Q, session.sample_rate);
+        for track in [keys, pad] {
+            let id = session.new_clip_id();
+            let sequence = Sequence { notes: notes.clone(), ..Sequence::default() };
+            crate::edit::place_clip(&mut session, track, Clip::midi(id, "Phrase", 0, length, sequence));
+        }
+        let mut engine = crate::Engine::new(session);
+        let before = layout(engine.session(), &[keys]);
+        assert_eq!(before[0].measures[0].items[0].tie_start, [61, 64]);
+        assert_eq!(before[0].measures[0].items[1].pitches, [61, 64, 69]);
+
+        engine.execute("file.score_overlap", &serde_json::json!({"track": keys.0, "mode": "truncate"})).unwrap();
+        let snapshot = engine.session().to_json().unwrap();
+        let reopened = Session::from_json(&snapshot).unwrap();
+        let after = layout(&reopened, &[keys]);
+        let other = layout(&reopened, &[pad]);
+        let early = &after[0].measures[0].items[0];
+        let next = &after[0].measures[0].items[1];
+        assert_eq!((early.units, early.pitches.as_slice()), (4, &[61, 64][..]));
+        assert_eq!((next.units, next.pitches.as_slice()), (4, &[69][..]));
+        assert!(after[0].measures[0].items.iter().all(|item| item.tie_start.is_empty() && item.tie_stop.is_empty()));
+        assert_eq!(other[0].measures[0].items[0].tie_start, [61, 64]);
+        let lengths = |parts: &[Part]| {
+            parts[0].measures.iter().map(|m| (m.numerator, m.denominator, m.items.iter().map(|item| item.units).sum::<u32>())).collect::<Vec<_>>()
+        };
+        assert_eq!(lengths(&before), lengths(&after));
+
+        let setup = ScoreSetup::from_session(&reopened);
+        let both = [musicxml(&before, &setup).unwrap(), musicxml(&after, &setup).unwrap()];
+        assert!(both[0].contains("<tie type=\"start\""));
+        assert!(!both[1].contains("<tie type=\"start\""));
+        assert!(both.iter().all(|xml| xml.contains("<alter>1</alter>")));
+        assert_ne!(svg(&before, &setup).unwrap(), svg(&after, &setup).unwrap());
+        let ClipContent::Midi { sequence } = &reopened.track(keys).unwrap().clips()[0].content else { panic!("expected a MIDI clip") };
+        assert_eq!(sequence.notes, notes);
+        assert!(engine.undo());
+        assert_eq!(OverlapNotation::for_track(engine.session(), keys), OverlapNotation::Tie);
     }
 
     #[test]

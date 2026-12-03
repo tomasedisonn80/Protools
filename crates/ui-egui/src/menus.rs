@@ -79,8 +79,10 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.new_tracks_dialog", "New Tracks…", "", None),
     ("ui.bounce_dialog", "Bounce Mix…", "", None),
     ("ui.set", "Set UI State", "", None),
+    ("ui.save_logs", "Save Logs", "", None),
     ("ui.recent.remove", "Remove Recent Session", "", None),
     ("ui.save_session_template", "Save Session Template in Category", "", None),
+    ("ui.session_import_profile", "Session Import Profile", "", None),
     ("ui.language", "Language", "", None),
     ("ui.theme", "Appearance", "", None),
     ("ui.reduce_visual_effects", "Reduce Visual Effects", "", None),
@@ -88,6 +90,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("automation.write_to_end_on_stop", "Write to End on Stop", "", None),
     ("automation.mute_hold", "Hold Mute in Touch", "", None),
     ("automation.latch_prime", "Prepare Latch Automation", "", None),
+    ("automation.preview", "Fader Automation Preview", "", None),
     ("ui.undo_levels", "Levels of Undo", "", None),
     ("ui.auto_name_separated_clips", "Auto-Name Separated Clips", "", None),
     ("ui.auto_click_track", "Create a click track in new sessions", "", None),
@@ -171,10 +174,12 @@ const DIALOG_COMMANDS: &[&str] = &[
     "clip.clear",
     "track.new",
     "track.duplicate",
+    "track.delete",
     "file.bounce_mix",
     "session.new",
     "file.import_audio",
     "file.import_midi",
+    "file.import_session_data",
     "session.open",
     "session.save",
     "session.save_as",
@@ -268,12 +273,36 @@ pub fn tree() -> Vec<MenuNode> {
     }
     insert_path(&mut roots, "Window > Reset Panel Layout");
     insert_path(&mut roots, "Edit > Clear Front Layer");
+    insert_path(&mut roots, "Edit > Nudge Clip Content Left");
+    insert_path(&mut roots, "Edit > Nudge Clip Content Right");
+    insert_path(&mut roots, "Edit > Selection > Shrink Edit Start to Next Edit Point");
+    insert_path(&mut roots, "Edit > Selection > Nudge Edit Range Left");
+    insert_path(&mut roots, "Edit > Selection > Nudge Edit Range Right");
+    for path in [
+        "Edit > Selection > Copy Range Endpoint > Edit Start to Timeline",
+        "Edit > Selection > Copy Range Endpoint > Edit End to Timeline",
+        "Edit > Selection > Copy Range Endpoint > Timeline Start to Edit",
+        "Edit > Selection > Copy Range Endpoint > Timeline End to Edit",
+        "Edit > Selection > Nudge Edit Endpoint > Start Earlier",
+        "Edit > Selection > Nudge Edit Endpoint > Start Later",
+        "Edit > Selection > Nudge Edit Endpoint > End Earlier",
+        "Edit > Selection > Nudge Edit Endpoint > End Later",
+    ] {
+        insert_path(&mut roots, path);
+    }
+    insert_path(&mut roots, "Edit > Selection > Mark Edit Start at Playhead");
+    insert_path(&mut roots, "Edit > Selection > Mark Edit End at Playhead");
+    insert_path(&mut roots, "Edit > Selection > Select Clips Inside Edit Range");
+    insert_path(&mut roots, "Edit > Selection > Select Clips Overlapping Edit Range");
+    insert_path(&mut roots, "Edit > Selection > Convert Selected Clips to Edit Range");
     insert_path(&mut roots, "Options > Monitor MIDI on Selected Instrument");
     insert_path(&mut roots, "View > Waveforms > Increase Selected Track Scale");
     insert_path(&mut roots, "View > Waveforms > Decrease Selected Track Scale");
     insert_path(&mut roots, "View > Waveforms > Match to Top Audio Track");
     insert_path(&mut roots, "Edit > Paste Special > Merge Automation");
     insert_path(&mut roots, "Edit > Automation > Glide and Hold to Next Breakpoint");
+    insert_path(&mut roots, "Edit > Automation > Add Breakpoint at Previous Value");
+    insert_path(&mut roots, "Edit > Automation > Add Breakpoint at Next Value");
     // Not in the observed catalog either; Pro Tools lists it right under Identify Sync Point.
     if let Some(clip) = roots.iter_mut().find(|n| n.path == "Clip") {
         let at = clip.children.iter().position(|n| n.path == "Clip > Identify Sync Point").map_or(clip.children.len(), |i| i + 1);
@@ -684,6 +713,9 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
     if id == "ui.save_session_template" {
         return Some(crate::dialogs::session_templates::save_in_category(app, p));
     }
+    if id == crate::dialogs::session_import_profiles::COMMAND {
+        return Some(crate::dialogs::session_import_profiles::command(app, p));
+    }
     if id == "window.import_aaf" {
         return Some(crate::aaf_import::command(app, p));
     }
@@ -1013,9 +1045,11 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             json!(next)
         }
         "automation.latch_prime" => return Some(app.latch_prime_command(p)),
+        "automation.preview" => return Some(app.automation_preview_command(p)),
         "automation.mute_hold" => return Some(app.mute_hold_command(p)),
         "automation.write_back_to_punch" => return Some(app.write_back_to_punch()),
         "automation.write_to_end_on_stop" => return Some(app.write_to_end_command(p)),
+        "ui.save_logs" => return Some(save_logs(app, p)),
         "ui.set" => match serde_json::to_value(&app.ui) {
             Ok(mut cur) => {
                 if let (Some(obj), Some(patch)) = (cur.as_object_mut(), p.as_object()) {
@@ -1041,7 +1075,8 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
                         let opened_editor = (!app.ui.show_midi_editor && ns.show_midi_editor) || (!app.ui.show_score && ns.show_score);
                         app.recent_changed |= app.ui.clear_range_on_musical_editor_open != ns.clear_range_on_musical_editor_open;
                         crate::docking::cancel_replaced_state(app, &ns);
-                        app.recent_changed |= app.ui.console_monitor_indicators != ns.console_monitor_indicators;
+                        app.recent_changed |= app.ui.console_monitor_indicators != ns.console_monitor_indicators
+                            || app.ui.mute_armed_while_stopped != ns.mute_armed_while_stopped;
                         let was_allowed = app.automation_recording_allowed();
                         app.ui = ns;
                         if opened_editor {
@@ -1080,6 +1115,22 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
 pub fn parity() -> Value {
     let extra = ui_aliases();
     catalog::parity_with(&extra)
+}
+
+fn save_logs(app: &mut SoundApp, params: &Value) -> Result<Value, String> {
+    use std::path::{Path, PathBuf};
+    let service = app.services.save_logs.as_ref().ok_or_else(|| crate::localization::text("Saving logs is not available here.").to_owned())?;
+    let path = match params.get("path") {
+        Some(value) => PathBuf::from(value.as_str().filter(|path| !path.is_empty()).ok_or_else(|| crate::localization::text("Choose a file path."))?),
+        None => {
+            let pick = app.services.pick_save.as_ref().ok_or_else(|| crate::localization::text("Choose a file path.").to_owned())?;
+            let Some(path) = pick("ui.save_logs", Path::new("SoundCraft Logs.zip")) else { return Ok(json!({"saved": false})) };
+            path
+        }
+    };
+    let files = service(&path)?;
+    app.ui.status = crate::localized_format!("Saved diagnostic logs to {path}", path = path.display());
+    Ok(json!({"saved": true, "path": path, "files": files}))
 }
 
 #[cfg(test)]

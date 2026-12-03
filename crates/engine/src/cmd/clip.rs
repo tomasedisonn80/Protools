@@ -204,7 +204,7 @@ fn elastic(e: &mut Engine, p: &Value) -> Result<Value> {
         let Some((t, c)) = s.find_clip(*id).map(|(t, c)| (t, c.clone())) else { continue };
         let elastic = s.track(t).and_then(|x| x.elastic.clone()).filter(|a| a != "varispeed");
         // Start from the unwarped original if this clip was warped before.
-        let key = |k: &str| format!("elastic.{}.{k}", id.0);
+        let key = |k: &str| crate::edit::elastic_key(*id, k);
         let orig = warp_original(s, *id);
         let mut base = c.clone();
         if let Some((src, off, len)) = orig {
@@ -244,7 +244,7 @@ fn remove_warp(e: &mut Engine, p: &Value) -> Result<Value> {
     let s = e.session_mut();
     let mut n = 0;
     for id in &ids {
-        let key = |k: &str| format!("elastic.{}.{k}", id.0);
+        let key = |k: &str| crate::edit::elastic_key(*id, k);
         let orig = warp_original(s, *id);
         if let Some(c) = s.find_clip_mut(*id) {
             c.stretch = 1.0;
@@ -264,7 +264,7 @@ fn remove_warp(e: &mut Engine, p: &Value) -> Result<Value> {
 
 /// The audio a warped clip was rendered from, while that file is still in the session.
 fn warp_original(s: &soundcraft_model::Session, id: ClipId) -> Option<(soundcraft_model::SourceId, Samples, Samples)> {
-    let v = |k: &str| s.edit.values.get(&format!("elastic.{}.{k}", id.0)).copied();
+    let v = |k: &str| s.edit.values.get(&crate::edit::elastic_key(id, k)).copied();
     let src = soundcraft_model::SourceId(v("src")? as u64);
     s.source(src)?;
     Some((src, v("off")? as i64, v("len")? as i64))
@@ -448,18 +448,25 @@ mod tests {
         let pad = e.session().track_by_name("Pad").map(|t| t.id.0).unwrap();
         e.execute("track.elastic", &json!({"track": pad, "algorithm": "polyphonic"})).unwrap();
         let cid = e.session().track(TrackId(pad)).unwrap().clips()[0].id.0;
-        let len0 = e.session().find_clip(ClipId(cid)).unwrap().1.length;
+        let s = e.session();
+        let original = s.find_clip(ClipId(cid)).unwrap().1;
+        let len0 = original.length;
+        assert!(!crate::edit::clip_has_elastic_processing(s, original));
         let r = e.execute("clip.elastic_properties", &json!({"clips": [cid], "ratio": 1.5})).unwrap();
         assert_eq!(r["rendered"], 1);
         let c = e.session().find_clip(ClipId(cid)).unwrap().1.clone();
         assert!((c.length as f64 - len0 as f64 * 1.5).abs() < 2.0, "{} vs {}", c.length, len0);
         assert_eq!(c.stretch, 1.0);
+        assert!(crate::edit::clip_has_elastic_processing(e.session(), &c));
         // Re-warping starts from the original, not the rendered audio.
         e.execute("clip.elastic_properties", &json!({"clips": [cid], "ratio": 0.5})).unwrap();
         let c = e.session().find_clip(ClipId(cid)).unwrap().1.clone();
         assert!((c.length as f64 - len0 as f64 * 0.5).abs() < 2.0);
         e.execute("clip.remove_warp", &json!({"clips": [cid]})).unwrap();
-        assert_eq!(e.session().find_clip(ClipId(cid)).unwrap().1.length, len0);
+        let s = e.session();
+        let restored = s.find_clip(ClipId(cid)).unwrap().1;
+        assert_eq!(restored.length, len0);
+        assert!(!crate::edit::clip_has_elastic_processing(s, restored));
     }
 
     /// A clip on an Elastic track playing `clip_len` samples of a source that is silent before `tone_at`.

@@ -68,7 +68,7 @@ mod timeline_axis;
 mod transport_step;
 mod waveform;
 
-pub use bar_numbering::SessionPosition;
+pub use bar_numbering::{SessionPosition, parse_timeline_duration};
 pub use beat_anchors::{BeatAnchor, BeatAnchors};
 pub use conductor::{BeatRhythm, BeatUnit, MeterClick, TempoNotation, TrackPitch};
 
@@ -102,6 +102,39 @@ pub fn plugin_automation_write_enabled(edit: &EditState, track: &Track, insert: 
         && !edit.flag(AutomationWriteType::Plugin.disarmed_flag())
         && !edit.flag(&plugin_automation_protected_flag(track.id, slot))
         && edit.flag(&plugin_automation_arm_flag(track.id, slot, param))
+}
+
+/// Mix-group attributes for linking each send fader by slot.
+pub const SEND_LEVEL_GROUP_ATTRIBUTES: [&str; SEND_SLOTS] = [
+    "send_level:a",
+    "send_level:b",
+    "send_level:c",
+    "send_level:d",
+    "send_level:e",
+    "send_level:f",
+    "send_level:g",
+    "send_level:h",
+    "send_level:i",
+    "send_level:j",
+];
+
+/// Mix-group attributes for linking compatible insert controls by slot.
+pub const INSERT_PARAM_GROUP_ATTRIBUTES: [&str; INSERT_SLOTS] = [
+    "insert_param:a",
+    "insert_param:b",
+    "insert_param:c",
+    "insert_param:d",
+    "insert_param:e",
+    "insert_param:f",
+    "insert_param:g",
+    "insert_param:h",
+    "insert_param:i",
+    "insert_param:j",
+];
+
+/// The automation drawn in the track's edit lane. Aux, Master and VCA show volume by default.
+pub fn shown_automation(track: &Track) -> Option<AutoParam> {
+    AutoParam::parse(&track.view).or_else(|| matches!(track.kind, TrackKind::Master | TrackKind::Aux | TrackKind::Vca).then_some(AutoParam::Volume))
 }
 
 /// Send lanes retain slot identity independently of the current route assignment.

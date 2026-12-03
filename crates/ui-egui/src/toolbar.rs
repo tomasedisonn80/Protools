@@ -8,7 +8,7 @@ use serde_json::json;
 use soundcraft_engine::edit::{SHUFFLE_LOCK, SNAP_TO_GRID};
 use soundcraft_model::SessionPosition;
 use soundcraft_model::{EditMode, EditState, Session, Tool};
-use soundcraft_time::{FeetFramesValue, GridScale, GridValue, NoteValue, TimeFormat, TimecodeValue, format_length};
+use soundcraft_time::{FeetFramesValue, GridScale, GridValue, MAX_POSITION, NoteValue, Range, TimeFormat, TimecodeValue, format_length};
 
 pub const HEIGHT: f32 = 78.0;
 
@@ -302,14 +302,16 @@ fn counters(app: &mut SoundApp, ui: &mut Ui) {
     // Start / End / Length.
     let s = app.engine.session();
     let rows = [
-        ("Start", fmt_pos(app, sel.start, main_fmt)),
-        ("End", fmt_pos(app, sel.end, main_fmt)),
-        ("Length", format_length(sel.start, sel.len(), main_fmt, s.sample_rate, &s.tempo, s.frame_rate)),
+        (SelectionCounter::Start, fmt_pos(app, sel.start, main_fmt)),
+        (SelectionCounter::End, fmt_pos(app, sel.end, main_fmt)),
+        (SelectionCounter::Length, format_length(sel.start, sel.len(), main_fmt, s.sample_rate, &s.tempo, s.frame_rate)),
     ];
-    for (i, (label, val)) in rows.iter().enumerate() {
+    for (i, (field, val)) in rows.into_iter().enumerate() {
         let y = r.min.y + 10.0 + i as f32 * 13.0;
-        ui.painter().text(pos2(r.min.x + 214.0, y), Align2::RIGHT_CENTER, crate::localization::text(label), regular(11.0), t.counter_label);
-        ui.painter().text(pos2(r.max.x - 8.0, y), Align2::RIGHT_CENTER, val, mono(11.0), t.counter_text);
+        let label = crate::localization::text(field.label());
+        ui.painter().text(pos2(r.min.x + 214.0, y), Align2::RIGHT_CENTER, label, regular(11.0), t.counter_label);
+        let row = Rect::from_min_max(pos2(r.min.x + 220.0, y - 6.0), pos2(r.max.x - 8.0, y + 6.0));
+        selection_counter(app, ui, row, field, main_fmt, val);
     }
     // Sub counter row.
     let y = r.max.y - 11.0;
@@ -329,6 +331,88 @@ fn counters(app: &mut SoundApp, ui: &mut Ui) {
         regular(10.0),
         t.text_dim,
     );
+}
+
+#[derive(Clone, Copy)]
+enum SelectionCounter {
+    Start,
+    End,
+    Length,
+}
+
+impl SelectionCounter {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Start => "Start",
+            Self::End => "End",
+            Self::Length => "Length",
+        }
+    }
+
+    fn range(self, s: &Session, text: &str, format: TimeFormat) -> Option<Range> {
+        let selection = s.edit.selection;
+        match self {
+            Self::Length => {
+                let length = soundcraft_model::parse_timeline_duration(s, text, format, selection.start).filter(|n| *n >= 0)?;
+                let end = selection.start.checked_add(length).filter(|at| *at <= MAX_POSITION)?;
+                Some(Range::new(selection.start, end))
+            }
+            Self::Start | Self::End => {
+                let at = s.parse_timeline_position(text, format).ok().filter(|at| (0..=MAX_POSITION).contains(at))?;
+                Some(if matches!(self, Self::Start) { Range::new(at, at.max(selection.end)) } else { Range::new(at.min(selection.start), at) })
+            }
+        }
+    }
+}
+
+fn selection_counter(app: &mut SoundApp, ui: &mut Ui, rect: Rect, field: SelectionCounter, format: TimeFormat, shown: String) {
+    let id = ui.scope_id().with(("selection_counter", field.label(), format.id()));
+    let draft = id.with("draft");
+    let focused = ui.memory(|m| m.has_focus(id));
+    let (enter, escape) = ui.input(|i| (focused && i.key_pressed(egui::Key::Enter), focused && i.key_pressed(egui::Key::Escape)));
+    let mut text = if focused { ui.ctx().data(|d| d.get_temp(draft)).unwrap_or_else(|| shown.clone()) } else { shown.clone() };
+    let response = ui.put(
+        rect,
+        egui::TextEdit::singleline(&mut text)
+            .id(id)
+            .font(mono(11.0))
+            .text_color(Tokens::current().counter_text)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .align(Align2::RIGHT_CENTER)
+            .desired_width(rect.width())
+            .min_size(rect.size())
+            .return_key(None),
+    );
+    ui.ctx().accesskit_node_builder(id, |node| node.set_label(crate::localization::text(field.label()).to_string()));
+    if response.gained_focus() {
+        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::select_all_str(&text)));
+        state.store(ui.ctx(), id);
+    }
+    let commit = if enter && !escape {
+        if text == shown {
+            true
+        } else if let Some(range) = field.range(app.engine.session(), text.trim(), format) {
+            app.run("edit.select", json!({"start": range.start, "end": range.end})).is_ok()
+        } else {
+            app.ui.status = crate::localization::text("Enter a valid value in the main counter format.").to_string();
+            false
+        }
+    } else {
+        false
+    };
+    if escape || commit {
+        ui.memory_mut(|m| m.surrender_focus(id));
+    }
+    let focused = response.has_focus();
+    ui.ctx().data_mut(|d| {
+        if focused {
+            d.insert_temp(draft, text);
+        } else {
+            d.remove::<String>(draft);
+        }
+    });
 }
 
 /// A counter's time-format menu: picking a format runs `command` (`view.main_counter` or
@@ -831,6 +915,46 @@ mod tests {
     fn open(harness: &mut Harness<SoundApp>, label: &str) {
         harness.get_by_label(label).click();
         harness.run_steps(3);
+    }
+
+    #[test]
+    fn selection_counters_edit_start_end_and_length_and_discard_an_uncommitted_draft() {
+        let mut engine = soundcraft_engine::Engine::default();
+        let s = engine.session_mut();
+        s.edit.main_counter = TimeFormat::MinSecs;
+        s.edit.link_timeline_edit = false;
+        let timeline = Range::new(800, 1_200);
+        s.edit.timeline_selection = timeline;
+        let rate = s.sample_rate;
+        engine.execute("edit.select", &json!({"start": rate.samples(1.0), "end": rate.samples(4.0)})).unwrap();
+        let app = SoundApp::new(engine, None, Services::default());
+        let mut h = Harness::builder()
+            .with_size(vec2(700.0, 500.0))
+            .with_context_setup(crate::framework::install_headless)
+            .build_ui_state(|ui, app| counters(app, ui), app);
+        h.run_steps(3);
+        for (field, text, start, end) in [("Start", "0:02.250", 2.25, 4.0), ("End", "0:05.500", 2.25, 5.5), ("Length", "0:01.250", 2.25, 3.5)] {
+            h.get_by_role_and_label(egui::accesskit::Role::TextInput, field).focus();
+            h.step();
+            h.event(egui::Event::Text(text.into()));
+            h.step();
+            h.key_press(egui::Key::Enter);
+            h.run_steps(2);
+            let edit = &h.state().engine.session().edit;
+            assert_eq!(edit.selection, Range::new(rate.samples(start), rate.samples(end)), "{field}");
+            assert_eq!(edit.timeline_selection, timeline);
+        }
+
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "End").focus();
+        h.step();
+        h.event(egui::Event::Text("0:07.000".into()));
+        h.step();
+        let current = Range::new(rate.samples(2.25), rate.samples(3.5));
+        assert_eq!(h.state().engine.session().edit.selection, current);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert_eq!(h.state().engine.session().edit.selection, current);
+        assert_eq!(h.state().engine.undo_history().len(), 0);
     }
 
     /// Compact values use their corresponding counter formats and symbols.

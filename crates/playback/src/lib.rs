@@ -152,6 +152,7 @@ enum Cmd {
 struct Shared {
     position: AtomicI64,
     playing: AtomicBool,
+    mute_armed_while_stopped: AtomicBool,
     /// Speed × 1000.
     speed: AtomicU32,
     meters: Mutex<MeterSnapshot>,
@@ -250,6 +251,7 @@ impl Player {
         let shared = Arc::new(Shared {
             position: AtomicI64::new(0),
             playing: AtomicBool::new(false),
+            mute_armed_while_stopped: AtomicBool::new(false),
             speed: AtomicU32::new(1000),
             meters: Mutex::new(MeterSnapshot::default()),
         });
@@ -542,6 +544,11 @@ impl Player {
     pub fn end_recording(&self, pass: u64) {
         self.stop_scrub();
         let _ = self.tx.send(Cmd::Recording(false, pass));
+    }
+
+    /// Suppress automatic stopped audio input while keeping explicit input monitoring available.
+    pub fn mute_armed_while_stopped(&self, enabled: bool) {
+        self.shared.mute_armed_while_stopped.store(enabled, Ordering::Relaxed);
     }
 
     pub fn stop(&self) {

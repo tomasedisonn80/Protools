@@ -1,5 +1,5 @@
 //! Tab and Tab to Transient: the insertion point or selection end to the next or previous clip boundary, transient or note.
-use super::{CommandSpec, always, bool_or};
+use super::{CommandSpec, always, bool_or, has_range};
 
 use crate::{Engine, Result, TransportRequest, cmd};
 use serde_json::{Value, json};
@@ -27,7 +27,23 @@ struct Analysed {
 }
 
 pub fn specs() -> Vec<CommandSpec> {
-    vec![cmd!(noundo "edit.tab", "Tab", [], None, "{back?: bool, extend?: bool (extend the selection)}", always, tab)]
+    vec![
+        cmd!(noundo "edit.tab", "Tab", [], None, "{back?: bool, extend?: bool (extend the selection)}", always, tab),
+        cmd!(noundo "edit.tab_shrink_start", "Shrink Edit Start to Next Edit Point", ["Edit", "Selection"], None, "{}", has_range, shrink_start),
+    ]
+}
+
+fn shrink_start(e: &mut Engine, _: &Value) -> Result<Value> {
+    let s = e.session();
+    let selection = s.edit.selection;
+    let mut result = selection;
+    if !selection.is_empty()
+        && let Some(start) = stop(s, selection.start, false).filter(|at| *at < selection.end)
+    {
+        result = Range::new(start, selection.end);
+        set_selection(e.session_mut(), result);
+    }
+    Ok(json!({"selection": result}))
 }
 
 fn tab(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -46,16 +62,20 @@ fn tab(e: &mut Engine, p: &Value) -> Result<Value> {
     };
     let Some(r) = next else { return Ok(json!({"selection": sel})) };
     let s = e.session_mut();
-    s.edit.selection = r;
-    s.edit.selected_clips.clear();
-    if s.edit.link_timeline_edit {
-        s.edit.timeline_selection = r;
-    }
+    set_selection(s, r);
     if !extend {
         s.edit.playhead = r.start;
         e.transport_requests.push(TransportRequest::Locate(r.start));
     }
     Ok(json!({"selection": r}))
+}
+
+pub(super) fn set_selection(s: &mut Session, r: Range) {
+    s.edit.selection = r;
+    s.edit.selected_clips.clear();
+    if s.edit.link_timeline_edit {
+        s.edit.timeline_selection = r;
+    }
 }
 
 /// Whether Tab has a stop after the insertion point or the selection's start. Every stop of a clip lies at or before
@@ -256,6 +276,35 @@ mod tests {
         e.execute("edit.select", &json!({"start": at(5.5), "end": at(7.0)})).unwrap();
         assert_eq!(tab(&mut e, true, true), (at(5.5), at(6.0)));
         assert_eq!(tab(&mut e, true, true), (at(5.0), at(6.0)));
+    }
+
+    #[test]
+    fn shrinking_the_edit_start_steps_only_through_strictly_internal_boundaries() {
+        for linked in [false, true] {
+            let mut s = Session::new("Shrink selection", SampleRate::HZ_48000);
+            let selected = audio_track(&mut s, "Selected", &[(1.0, 0.5), (2.0, 1.0)], vec![0.0; at(1.0) as usize]);
+            audio_track(&mut s, "Unselected", &[(0.9, 0.5)], vec![0.0; at(1.0) as usize]);
+            let timeline = soundcraft_time::Range::new(at(5.0), at(6.0));
+            s.edit.timeline_selection = timeline;
+            s.edit.link_timeline_edit = linked;
+            s.edit.playhead = at(0.25);
+            let mut e = Engine::new(s);
+            e.execute("edit.select", &json!({"tracks": [selected.0], "start": at(0.8), "end": at(2.0)})).unwrap();
+            let before = e.session_arc();
+            let history = e.undo_history().len();
+            for start in [1.0, 1.5, 1.5] {
+                let expected = soundcraft_time::Range::new(at(start), at(2.0));
+                assert_eq!(e.execute("edit.tab_shrink_start", &json!({})).unwrap()["selection"], json!(expected));
+                let s = e.session();
+                assert_eq!(s.edit.selection, expected);
+                assert_eq!(s.edit.timeline_selection, if linked { expected } else { timeline });
+                assert_eq!(s.edit.selected_tracks, [selected]);
+                assert_eq!(s.edit.playhead, before.edit.playhead);
+                assert_eq!(s.tracks, before.tracks);
+                assert!(e.transport_requests.is_empty());
+                assert_eq!(e.undo_history().len(), history);
+            }
+        }
     }
 
     #[test]

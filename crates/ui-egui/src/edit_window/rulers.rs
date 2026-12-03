@@ -32,6 +32,69 @@ fn ruler_label(id: &str) -> &'static str {
     }
 }
 
+fn marker_ruler_menu(app: &mut SoundApp, ui: &mut Ui, rect: Rect, ruler: &str, name: Option<&str>, fallback: &str) {
+    let lane = match ruler {
+        "markers" => 1,
+        "markers2" => 2,
+        "markers3" => 3,
+        "markers4" => 4,
+        "markers5" => 5,
+        _ => return,
+    };
+    let response = ui.interact(rect, ui.scope_id().with(("marker_ruler_name", ruler)), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.unwrap_or(fallback)));
+    let draft = response.id.with("name_draft");
+    let open = egui::Popup::menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        if lane != 1 {
+            marker_ruler_rename(app, ui, draft, ruler, name, fallback);
+            ui.separator();
+        }
+        let edit = &app.engine.session().edit;
+        let range = if edit.link_timeline_edit { edit.selection } else { edit.timeline_selection };
+        if ui.add_enabled(!range.is_empty(), egui::Button::new(crate::localization::text("Copy Markers in Range"))).clicked() {
+            let _ = app.run("edit.copy_ruler_markers", json!({"ruler": lane}));
+            ui.close();
+        }
+        if ui
+            .add_enabled(!app.engine.clipboard.markers.is_empty(), egui::Button::new(crate::localization::text("Paste Markers at Range Start")))
+            .clicked()
+        {
+            let _ = app.run("edit.paste_merge_markers", json!({"ruler": lane}));
+            ui.close();
+        }
+    });
+    if open.is_none() {
+        ui.ctx().data_mut(|d| d.remove::<String>(draft));
+    }
+    response.on_hover_text(crate::localization::text("Marker ruler actions"));
+}
+
+fn marker_ruler_rename(app: &mut SoundApp, ui: &mut Ui, draft: egui::Id, ruler: &str, name: Option<&str>, fallback: &str) {
+    let saved = ui.ctx().data(|d| d.get_temp::<String>(draft));
+    let opening = saved.is_none();
+    let mut text = saved.unwrap_or_else(|| name.unwrap_or_default().to_string());
+    let id = draft.with("field");
+    let enter = ui.memory(|m| m.has_focus(id)) && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let field = ui.add(egui::TextEdit::singleline(&mut text).id(id).hint_text(fallback).char_limit(200).return_key(None));
+    let field = crate::widgets::named_text_field(field, crate::localization::text("Marker ruler name"));
+    if opening {
+        field.request_focus();
+        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::select_all_str(&text)));
+        state.store(ui.ctx(), id);
+    }
+    if (ui.button(crate::localization::text("Rename")).clicked() || enter)
+        && app.run("view.rename_marker_ruler", json!({"ruler": ruler, "name": text})).is_ok()
+    {
+        ui.close();
+    }
+    if name.is_some() && ui.button(crate::localization::text("Use Default Name")).clicked() {
+        let _ = app.run("view.rename_marker_ruler", json!({"ruler": ruler, "name": ""}));
+        ui.close();
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(draft, text));
+}
+
 pub fn ruler_height(id: &str) -> f32 {
     if id == "tempo_editor" { 70.0 } else { RULER_H }
 }
@@ -95,6 +158,61 @@ pub(super) fn selection_markers(x0: f32, x1: f32, row: Rect, fill: Color32, outl
 }
 
 /// Draw each enabled ruler and handle its clicks and double-clicks against the visible sample range.
+fn draw_marker_ruler(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &Session, place: &RulerRow, id: &str) {
+    let (row, tl) = (place.row, place.tl);
+    let t = Tokens::current();
+    let lane: u8 = match id {
+        "markers2" | "chords" => 2,
+        "markers3" => 3,
+        "markers4" => 4,
+        "markers5" => 5,
+        _ => 1,
+    };
+    painter.rect_filled(row, 0.0, if id == "chords" { Color32::from_rgb(40, 56, 60) } else { t.marker_ruler });
+    for m in s.markers.iter().filter(|m| m.ruler == lane || (lane == 1 && m.ruler == 0)) {
+        let x = x_of(s, tl, m.start);
+        let col = m.color.map_or(Color32::from_rgb(232, 200, 64), rgb);
+        if m.kind == soundcraft_model::MarkerKind::Selection {
+            let x1 = x_of(s, tl, m.end);
+            painter.rect_filled(Rect::from_min_max(pos2(x, row.min.y + 3.0), pos2(x1, row.max.y - 3.0)), 2.0, col.gamma_multiply(0.5));
+        }
+        painter.add(Shape::convex_polygon(
+            vec![
+                pos2(x - 5.0, row.min.y + 2.0),
+                pos2(x + 5.0, row.min.y + 2.0),
+                pos2(x + 5.0, row.max.y - 6.0),
+                pos2(x, row.max.y - 2.0),
+                pos2(x - 5.0, row.max.y - 6.0),
+            ],
+            col,
+            Stroke::NONE,
+        ));
+        painter.text(pos2(x + 8.0, row.center().y), Align2::LEFT_CENTER, &m.name, bold(11.0), t.marker_text);
+    }
+    // Click on the marker ruler: recall a marker; double-click renames it, or adds one.
+    let resp = ui.interact(row, ui.scope_id().with(("marker_ruler", lane)), Sense::click());
+    if let Some(p) = resp.interact_pointer_pos() {
+        let hit = s.markers.iter().filter(|m| m.ruler == lane || (lane == 1 && m.ruler == 0)).find(|m| (x_of(s, tl, m.start) - p.x).abs() < 8.0);
+        let modifiers = ui.input(|i| i.modifiers);
+        if resp.double_clicked() && !modifiers.shift {
+            match hit {
+                Some(m) => app.dialogs.open_rename_marker(m.id, &m.name),
+                None => {
+                    let _ = app.run("markers.add", json!({"at": sample_at(s, tl, p.x).max(0), "ruler": lane}));
+                }
+            }
+        } else if resp.clicked()
+            && let Some(m) = hit
+        {
+            if modifiers.alt {
+                let _ = app.run("markers.delete", json!({"number": m.number}));
+            } else {
+                let _ = app.run("markers.recall", json!({"number": m.number, "extend": modifiers.shift}));
+            }
+        }
+    }
+}
+
 pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect, rulers: &[String]) {
     let t = Tokens::current();
     let s = app.engine.session_arc();
@@ -118,17 +236,28 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
         let lab = Rect::from_min_max(pos2(area.min.x, y0), pos2(area.min.x + HEADER_W, y0 + h));
         y0 += h;
         let painter = ui.painter().with_clip_rect(row);
-        ui.painter().text(
+        let fallback = crate::localization::text(ruler_label(id));
+        let name = soundcraft_engine::cmd::marker_ruler_name(&s, id);
+        ui.painter().with_clip_rect(lab).text(
             pos2(lab.max.x - 12.0, lab.center().y),
             Align2::RIGHT_CENTER,
-            crate::localization::text(ruler_label(id)),
+            name.as_deref().unwrap_or(fallback),
             bold(11.0),
             t.ruler_text,
         );
+        if matches!(id.as_str(), "markers" | "markers2" | "markers3" | "markers4" | "markers5") {
+            marker_ruler_menu(app, ui, lab.with_min_x(lab.min.x + 58.0), id, name.as_deref(), fallback);
+        }
         let fmt = TimeFormat::from_id(id);
         if fmt.is_some() || id == "timecode2" {
-            ui.interact(lab, ui.scope_id().with(("timebase_label", id)), Sense::hover())
-                .on_hover_text(crate::localization::text("Middle-drag the ruler to pan the timeline"));
+            let pan = crate::localization::text("Middle-drag the ruler to pan the timeline");
+            let tip = if s.edit.link_timeline_edit && s.edit.tool != Tool::Zoom {
+                let select = crate::localization::text("Double-click the ruler to select all visible track material");
+                format!("{pan}\n{select}")
+            } else {
+                pan.to_string()
+            };
+            ui.interact(lab, ui.scope_id().with(("timebase_label", id)), Sense::hover()).on_hover_text(tip);
         }
         match id.as_str() {
             "tempo" => {
@@ -252,60 +381,7 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
                 timebase_input(app, ui, &painter, &s, &place, id, i == main);
             }
             "markers" | "markers2" | "markers3" | "markers4" | "markers5" | "chords" => {
-                let lane: u8 = match id.as_str() {
-                    "markers2" | "chords" => 2,
-                    "markers3" => 3,
-                    "markers4" => 4,
-                    "markers5" => 5,
-                    _ => 1,
-                };
-                painter.rect_filled(row, 0.0, if id == "chords" { Color32::from_rgb(40, 56, 60) } else { t.marker_ruler });
-                for m in s.markers.iter().filter(|m| m.ruler == lane || (lane == 1 && m.ruler == 0)) {
-                    let x = x_of(&s, tl, m.start);
-                    let col = m.color.map_or(Color32::from_rgb(232, 200, 64), rgb);
-                    if m.kind == soundcraft_model::MarkerKind::Selection {
-                        let x1 = x_of(&s, tl, m.end);
-                        painter.rect_filled(Rect::from_min_max(pos2(x, row.min.y + 3.0), pos2(x1, row.max.y - 3.0)), 2.0, col.gamma_multiply(0.5));
-                    }
-                    painter.add(Shape::convex_polygon(
-                        vec![
-                            pos2(x - 5.0, row.min.y + 2.0),
-                            pos2(x + 5.0, row.min.y + 2.0),
-                            pos2(x + 5.0, row.max.y - 6.0),
-                            pos2(x, row.max.y - 2.0),
-                            pos2(x - 5.0, row.max.y - 6.0),
-                        ],
-                        col,
-                        Stroke::NONE,
-                    ));
-                    painter.text(pos2(x + 8.0, row.center().y), Align2::LEFT_CENTER, &m.name, bold(11.0), t.marker_text);
-                }
-                // Click on the marker ruler: recall a marker; double-click renames it, or adds one.
-                let resp = ui.interact(row, ui.scope_id().with(("marker_ruler", lane)), Sense::click());
-                if let Some(p) = resp.interact_pointer_pos() {
-                    let hit = s
-                        .markers
-                        .iter()
-                        .filter(|m| m.ruler == lane || (lane == 1 && m.ruler == 0))
-                        .find(|m| (x_of(&s, tl, m.start) - p.x).abs() < 8.0);
-                    let modifiers = ui.input(|i| i.modifiers);
-                    if resp.double_clicked() && !modifiers.shift {
-                        match hit {
-                            Some(m) => app.dialogs.open_rename_marker(m.id, &m.name),
-                            None => {
-                                let _ = app.run("markers.add", json!({"at": sample_at(&s, tl, p.x).max(0), "ruler": lane}));
-                            }
-                        }
-                    } else if resp.clicked()
-                        && let Some(m) = hit
-                    {
-                        if modifiers.alt {
-                            let _ = app.run("markers.delete", json!({"number": m.number}));
-                        } else {
-                            let _ = app.run("markers.recall", json!({"number": m.number, "extend": modifiers.shift}));
-                        }
-                    }
-                }
+                draw_marker_ruler(app, ui, &painter, &s, &place, id);
             }
             _ => {
                 if let Some(f) = fmt {
@@ -370,6 +446,10 @@ fn timebase_input(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &
         return;
     }
     let zoom = s.edit.tool == Tool::Zoom;
+    if !zoom && s.edit.link_timeline_edit && resp.double_clicked_by(egui::PointerButton::Primary) {
+        let _ = app.run("edit.select_visible_material", json!({}));
+        return;
+    }
     if id == "timecode2" && s.edit.link_timeline_edit && !zoom {
         return;
     }

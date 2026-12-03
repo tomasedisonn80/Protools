@@ -703,6 +703,435 @@ mod save_tests {
     }
 
     #[test]
+    fn session_data_imports_only_the_chosen_marker_ruler_at_the_requested_offset() {
+        use soundcraft_model::MarkerKind;
+
+        let scratch = Scratch::new("import-marker-rulers");
+        let path = scratch.0.join("Donor/Donor.scraft");
+        let mut donor = with_take(0.75);
+        let session = donor.session_mut();
+        let track = session.tracks[0].id;
+        let selected = session.add_marker("Donor selection", MarkerKind::Selection, 4800, 9600);
+        let unselected = session.add_marker("Donor other ruler", MarkerKind::Marker, 2400, 2400);
+        let track_marker = session.add_marker("Donor track marker", MarkerKind::Marker, 7200, 7200);
+        for marker in &mut session.markers {
+            if marker.id == selected {
+                marker.ruler = 2;
+                marker.comments = "Room tone".to_owned();
+                marker.color = Some([80, 120, 180]);
+            } else if marker.id == unselected {
+                marker.ruler = 3;
+            } else if marker.id == track_marker {
+                marker.ruler = 2;
+                marker.track = Some(track);
+            }
+        }
+        save_session(&mut donor, path.to_str().unwrap()).unwrap();
+        let audio = &donor.session().sources[0].path;
+        std::fs::remove_file(path.parent().unwrap().join(audio)).unwrap();
+
+        let mut destination = Engine::default();
+        destination.execute("session.new", &json!({"sample_rate": 44_100})).unwrap();
+        let session = destination.session_mut();
+        session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Destination"));
+        session.add_marker("Keep on ruler 1", MarkerKind::Marker, 100, 100);
+        let other = session.add_marker("Keep on ruler 3", MarkerKind::Marker, 900, 900);
+        session.markers.iter_mut().find(|marker| marker.id == other).unwrap().ruler = 3;
+        let before = destination.session_arc();
+        for invalid in [json!({"path": path, "marker_rulers": [6]}), json!({"path": path, "marker_rulers": [2], "marker_offset": i64::MAX})] {
+            assert!(destination.execute("file.import_session_data", &invalid).is_err());
+            assert!(Arc::ptr_eq(&before, &destination.session_arc()));
+        }
+        let returned =
+            destination.execute("file.import_session_data", &json!({"path": path, "marker_rulers": [2], "marker_offset": "-400"})).unwrap();
+        let after = destination.session();
+        assert_eq!(returned["tracks"], json!([]));
+        assert_eq!(returned["sources"], 0);
+        assert_eq!(after.tracks, before.tracks);
+        assert_eq!(after.sources, before.sources);
+        assert_eq!(after.markers.len(), before.markers.len() + 1);
+        assert!(before.markers.iter().all(|marker| after.markers.contains(marker)));
+        let imported = after.markers.iter().find(|marker| marker.name == "Donor selection").unwrap();
+        assert_eq!(returned["markers"], json!([imported.id]));
+        assert_ne!(imported.id, other);
+        assert_eq!((imported.ruler, imported.start, imported.end, imported.kind), (2, 4010, 8420, MarkerKind::Selection));
+        assert_eq!(imported.comments, "Room tone");
+        assert_eq!(imported.color, Some([80, 120, 180]));
+        assert!(after.edit.rulers.iter().any(|name| name == "markers2"));
+        destination.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(destination.session().markers, before.markers);
+    }
+
+    #[test]
+    fn session_data_overlays_only_covered_material_on_the_active_playlist() {
+        use soundcraft_model::{AutoParam, Playlist};
+        use soundcraft_time::FrameRate;
+
+        let scratch = Scratch::new("overlay-donor-playlist");
+        let path = scratch.0.join("Donor/Donor.scraft");
+        let mut donor = with_take(0.75);
+        let session = donor.session_mut();
+        let audio = session.sources[0].id;
+        let alternate_audio =
+            add_source(session, "Alternate", AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.125; 480]] }, None, FileFormat::Wav);
+        let alternate_clip = Clip::audio(session.new_clip_id(), "Unused alternate", alternate_audio, 0, 0, 480);
+        let mut second = Clip::audio(session.new_clip_id(), "Donor overlap", audio, 1000, 1100, 500);
+        second.fade_in.len = 200;
+        let track = &mut session.tracks[0];
+        track.name = "Donor".to_owned();
+        track.playlists[0].clips[0].trim_start_to(300);
+        track.playlists[0].clips[0].trim_end_to(1300);
+        track.playlists[0].clips[0].fade_out.len = 200;
+        track.playlists[0].clips.push(second);
+        let mut alternate = Playlist::new("Donor alternate");
+        alternate.clips.push(alternate_clip);
+        track.playlists.push(alternate);
+        save_session(&mut donor, path.to_str().unwrap()).unwrap();
+        let inactive = donor.session().source(alternate_audio).unwrap();
+        std::fs::remove_file(path.parent().unwrap().join(&inactive.path)).unwrap();
+
+        let mut destination = with_take(-0.25);
+        let session = destination.session_mut();
+        session.frame_rate = FrameRate::Fps30;
+        session.edit.automation_follows_edit = true;
+        let source = session.sources[0].id;
+        let unused = Clip::audio(session.new_clip_id(), "Destination alternate", source, 250, 500, 900);
+        let track = &mut session.tracks[0];
+        track.name = "Destination".to_owned();
+        track.mixer.volume_db = -1.5;
+        track.lane_mut(&AutoParam::Volume).set_point(2000, -2.0);
+        let mut alternate = Playlist::new("Destination alternate");
+        alternate.clips.push(unused);
+        track.playlists.push(alternate);
+        let original = &mut track.playlists[0].clips[0];
+        original.trim_start_to(200);
+        original.start = 0;
+        original.edit_locked = true;
+        let params = json!({"path": path, "tracks": ["Donor"], "destination_track": "Destination", "playlist_mode": "overlay",
+            "timecode_mapping": "specified", "destination_timecode": "00:00:00:01"});
+        let locked = destination.session_arc();
+        assert!(destination.execute("file.import_session_data", &params).unwrap_err().to_string().contains("locked"));
+        assert!(Arc::ptr_eq(&locked, &destination.session_arc()));
+
+        let track = &mut destination.session_mut().tracks[0];
+        track.playlists[0].clips[0].edit_locked = false;
+        let prior = track.clone();
+        let imported = destination.execute("file.import_session_data", &params).unwrap();
+        assert_eq!(imported["sources"], 1);
+        let session = destination.session();
+        let track = session.track(prior.id).unwrap();
+        assert_eq!(session.tracks.len(), 1);
+        assert_eq!(track.playlists[1], prior.playlists[1]);
+        assert_eq!(track.mixer, prior.mixer);
+        assert_eq!(track.automation, prior.automation);
+        let clips = track.clips();
+        let ends = clips.iter().map(|clip| (clip.start, clip.end(), clip.source_offset())).collect::<Vec<_>>();
+        assert_eq!(ends, [(0, 1900, 200), (1900, 2900, 300), (2700, 3200, 1000), (3200, 4600, 3400)]);
+        assert_eq!(clips[0].source(), Some(source));
+        assert_eq!(clips[3].source(), Some(source));
+        assert_eq!(clips[1].source(), clips[2].source());
+        assert_eq!((clips[1].fade_out.len, clips[2].fade_in.len), (200, 200));
+        let donor_sample = session.pool.get(clips[1].source().unwrap()).unwrap().buffer.channels[0][0];
+        assert_eq!(donor_sample, 0.75);
+        destination.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(destination.session().track(prior.id), Some(&prior));
+    }
+
+    #[test]
+    fn session_data_import_can_replace_only_the_insert_chain() {
+        use soundcraft_model::{AutoParam, Insert, Route, SendSlot};
+
+        let scratch = Scratch::new("filter-track-attributes");
+        let path = scratch.0.join("Donor/Donor.scraft");
+        let mut donor = with_take(0.75);
+        let track = &mut donor.session_mut().tracks[0];
+        track.name = "Donor".to_owned();
+        track.comments = "Donor notes".to_owned();
+        let mut compressor = Insert::new("compressor");
+        compressor.params.insert("threshold".to_owned(), -12.0);
+        compressor.bypass = true;
+        track.mixer.inserts[2] = Some(compressor);
+        let inserts = track.mixer.inserts.clone();
+        save_session(&mut donor, path.to_str().unwrap()).unwrap();
+        let donor_media = &donor.session().sources[0].path;
+        std::fs::remove_file(path.parent().unwrap().join(donor_media)).unwrap();
+
+        let mut engine = with_take(-0.25);
+        let session = engine.session_mut();
+        let bus = session.add_bus("Cue", ChannelFormat::Mono);
+        let target = &mut session.tracks[0];
+        target.name = "Destination".to_owned();
+        target.comments = "Destination notes".to_owned();
+        target.mixer.output = Route::Bus(bus);
+        target.mixer.sends[0] = Some(SendSlot::new(Route::Bus(bus)));
+        target.mixer.inserts[0] = Some(Insert::new("room_reverb"));
+        target.lane_mut(&AutoParam::Volume).set_point(1200, -6.0);
+        let previous = target.clone();
+        let before = engine.session_arc();
+
+        let mut params = json!({"path": path, "tracks": ["Donor"], "destination_track": "Destination", "attributes": ["inserts", "unknown"]});
+        assert!(engine.execute("file.import_session_data", &params).is_err());
+        assert!(Arc::ptr_eq(&before, &engine.session_arc()));
+        params["attributes"] = json!(["inserts"]);
+        let result = engine.execute("file.import_session_data", &params).unwrap();
+        assert_eq!(result["tracks"], json!([previous.id]));
+        assert_eq!(result["sources"], 0);
+        let after = engine.session();
+        let mut expected = previous.clone();
+        expected.mixer.inserts = inserts;
+        assert_eq!(after.tracks, [expected]);
+        assert_eq!(after.sources, before.sources);
+        let id = before.sources[0].id;
+        assert!(Arc::ptr_eq(after.pool.get(id).unwrap(), before.pool.get(id).unwrap()));
+        engine.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(engine.session().tracks, [previous]);
+    }
+
+    #[test]
+    fn session_data_replaces_selected_track_playlists_as_one_undo() {
+        use soundcraft_model::{AutoParam, Playlist, Route};
+
+        let scratch = Scratch::new("replace-donor-playlists");
+        let path = scratch.0.join("Donor/Donor.scraft");
+        let mut donor = with_take(0.75);
+        let session = donor.session_mut();
+        let alternate = Clip::audio(session.new_clip_id(), "Donor alternate clip", session.sources[0].id, 480, 960, 2400);
+        let track = &mut session.tracks[0];
+        track.name = "Donor dialogue".to_owned();
+        let mut playlist = Playlist::new("Donor alternate");
+        playlist.clips.push(alternate.clone());
+        track.playlists.push(playlist);
+        track.active_playlist = 1;
+        track.mixer.volume_db = 1.0;
+        save_session(&mut donor, path.to_str().unwrap()).unwrap();
+
+        let mut existing = with_take(-0.25);
+        let session = existing.session_mut();
+        let other = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Stereo destination"));
+        let track = &mut session.tracks[0];
+        track.name = "Existing dialogue".to_owned();
+        track.mixer.volume_db = -6.0;
+        track.mixer.output = Route::None;
+        track.lane_mut(&AutoParam::Volume).set_point(1500, -12.0);
+        let previous = track.clone();
+        let before = existing.session_arc();
+        let incompatible = json!({"path": path, "tracks": ["Donor dialogue"], "destination_track": other.0});
+        assert!(existing.execute("file.import_session_data", &incompatible).is_err());
+        assert!(Arc::ptr_eq(&before, &existing.session_arc()));
+
+        let params = json!({"path": path, "tracks": ["Donor dialogue"], "destination_track": previous.name});
+        let result = existing.execute("file.import_session_data", &params).unwrap();
+        assert_eq!(result["tracks"], json!([previous.id]));
+        assert_eq!(existing.session().tracks.len(), before.tracks.len());
+        assert_eq!(existing.session().track(other), before.track(other));
+        let imported = existing.session().track(previous.id).unwrap();
+        assert_eq!(imported.name, previous.name);
+        assert_eq!(imported.mixer, previous.mixer);
+        assert_eq!(imported.automation, previous.automation);
+        assert_eq!(imported.active_playlist, 1);
+        assert_eq!(imported.playlists.len(), 2);
+        assert_eq!(imported.playlists[1].name, "Donor alternate");
+        let clip = &imported.clips()[0];
+        assert_eq!((clip.name.as_str(), clip.start, clip.source_offset(), clip.length), (alternate.name.as_str(), 960, 480, 2400));
+        let audio = existing.session().pool.get(clip.source().unwrap()).unwrap();
+        assert_eq!(audio.buffer.channels[0][0], 0.75);
+        existing.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(existing.session().track(previous.id).unwrap(), &previous);
+        assert_eq!(existing.session().sources, before.sources);
+
+        let source = &donor.session().sources[0];
+        std::fs::remove_file(path.parent().unwrap().join(&source.path)).unwrap();
+        let before = existing.session_arc();
+        assert!(existing.execute("file.import_session_data", &params).is_err());
+        assert!(Arc::ptr_eq(&before, &existing.session_arc()));
+    }
+
+    #[test]
+    fn session_data_maps_donor_timecode_with_all_playlists_and_automation_aligned() {
+        use soundcraft_model::{AutoParam, Playlist};
+        use soundcraft_time::{FrameRate, TimeFormat};
+
+        let scratch = Scratch::new("map-donor-timecode");
+        let path = scratch.0.join("Donor/Donor.scraft");
+        let mut original = with_take(0.5);
+        let session = original.session_mut();
+        session.timecode_start = 12 * 48_000;
+        session.frame_rate = FrameRate::Fps30;
+        let alternate = Clip::audio(session.new_clip_id(), "Alternate take", session.sources[0].id, 425, 720, 1500);
+        let track = &mut session.tracks[0];
+        track.playlists[0].clips[0].trim_start_to(100);
+        let mut playlist = Playlist::new("Alternate");
+        playlist.clips.push(alternate);
+        track.playlists.push(playlist);
+        track.lane_mut(&AutoParam::Volume).set_point(200, -3.0);
+        track.lane_mut(&AutoParam::Volume).set_point(900, -9.0);
+        save_session(&mut original, path.to_str().unwrap()).unwrap();
+        let donor = &original.session().tracks[0];
+
+        for (mode, destination_start, specified, delta) in [
+            ("relative", 10, None, 0),
+            ("absolute", 10, None, 2 * 48_000),
+            ("absolute", 14, None, -2 * 48_000),
+            ("specified", 10, Some("00:00:15:00"), 5 * 48_000),
+        ] {
+            let mut engine = Engine::default();
+            let session = engine.session_mut();
+            session.timecode_start = destination_start * 48_000;
+            session.frame_rate = FrameRate::Fps30;
+            let mut params = json!({"path": path, "timecode_mapping": mode});
+            if let Some(specified) = specified {
+                params["destination_timecode"] = json!(specified);
+            }
+            engine.execute("file.import_session_data", &params).unwrap();
+            let session = engine.session();
+            let track = &session.tracks[0];
+            assert_eq!(session.timecode_start, destination_start * 48_000);
+            if mode == "absolute" {
+                assert_eq!(session.format_position(delta, TimeFormat::Timecode), original.session().format_position(0, TimeFormat::Timecode));
+            }
+            assert_eq!(track.playlists.len(), 2);
+            for (incoming, source) in track.playlists.iter().zip(&donor.playlists) {
+                let clip = &incoming.clips[0];
+                let original = &source.clips[0];
+                assert_eq!((clip.start, clip.length, clip.source_offset()), (original.start + delta, original.length, original.source_offset()));
+            }
+            let lane = track.lane(&AutoParam::Volume).unwrap();
+            assert_eq!((lane.points[0].at, lane.points[0].value), (200 + delta, -3.0));
+            assert_eq!((lane.points[1].at, lane.points[1].value), (900 + delta, -9.0));
+        }
+
+        let mut engine = Engine::default();
+        engine.session_mut().frame_rate = FrameRate::Fps25;
+        let before = engine.session_arc();
+        for p in [
+            json!({"path": path, "timecode_mapping": "absolute"}),
+            json!({"path": path, "timecode_mapping": "specified", "destination_timecode": "00:00:00:99"}),
+        ] {
+            assert!(engine.execute("file.import_session_data", &p).is_err());
+            assert!(Arc::ptr_eq(&before, &engine.session_arc()));
+        }
+    }
+
+    #[test]
+    fn session_data_import_can_link_or_copy_donor_audio() {
+        let scratch = Scratch::new("link-donor-audio");
+        let donor_dir = scratch.0.join("Donor");
+        let donor_path = donor_dir.join("Donor.scraft");
+        let mut donor = with_take(0.5);
+        let track = &mut donor.session_mut().tracks[0];
+        track.playlists[0].clips[0].trim_start_to(480);
+        save_session(&mut donor, donor_path.to_str().unwrap()).unwrap();
+        let donor_source = &donor.session().sources[0];
+        let donor_file = donor_dir.join(&donor_source.path);
+        let clip_offsets = donor.session().all_clips().map(|clip| (clip.start, clip.source_offset(), clip.length)).collect::<Vec<_>>();
+
+        let mut wrong_rate = Engine::default();
+        wrong_rate.execute("session.new", &json!({"sample_rate": 44_100})).unwrap();
+        let before = wrong_rate.session_arc();
+        let err = wrong_rate.execute("file.import_session_data", &json!({"path": donor_path, "media": "link"})).unwrap_err();
+        assert!(err.to_string().contains("requires 44100 Hz"), "{err}");
+        assert!(Arc::ptr_eq(&before, &wrong_rate.session_arc()));
+
+        let mut linked = Engine::default();
+        let linked_dir = scratch.0.join("Linked");
+        let linked_path = linked_dir.join("Linked.scraft");
+        linked.execute("file.import_session_data", &json!({"path": donor_path, "media": "link"})).unwrap();
+        assert_eq!(save_session(&mut linked, linked_path.to_str().unwrap()).unwrap(), 0);
+        assert!(!linked_dir.join("Audio Files").exists());
+        let reopened = reopen(linked_path.to_str().unwrap());
+        let source = &reopened.session().sources[0];
+        assert_eq!(Path::new(&source.path), donor_file.as_path());
+        assert_eq!(reopened.session().all_clips().map(|clip| (clip.start, clip.source_offset(), clip.length)).collect::<Vec<_>>(), clip_offsets);
+        assert_eq!(reopened.session().pool.get(source.id).unwrap().buffer.channels[0][0], 0.5);
+
+        let mut copied = Engine::default();
+        let copied_dir = scratch.0.join("Copied");
+        let copied_path = copied_dir.join("Copied.scraft");
+        copied.execute("file.import_session_data", &json!({"path": donor_path, "media": "copy"})).unwrap();
+        assert_eq!(save_session(&mut copied, copied_path.to_str().unwrap()).unwrap(), 1);
+        assert!(copied_dir.join(&copied.session().sources[0].path).is_file());
+
+        let portable_path = scratch.0.join("Portable/Portable.scraft");
+        linked.execute("session.save_copy", &json!({"path": portable_path})).unwrap();
+        std::fs::rename(donor_dir, scratch.0.join("Moved Donor")).unwrap();
+        let missing = open_session(&mut Engine::default(), &linked_path).unwrap();
+        assert_eq!(missing.len(), 1);
+        for path in [&copied_path, &portable_path] {
+            let engine = reopen(path.to_str().unwrap());
+            let source = &engine.session().sources[0];
+            assert_eq!(engine.session().pool.get(source.id).unwrap().buffer.channels[0][0], 0.5);
+        }
+    }
+
+    #[test]
+    fn range_automation_anchors_both_edges_and_import_preserves_surrounding_ramps() {
+        use soundcraft_model::{AutoParam, AutomationPoint};
+
+        let scratch = Scratch::new("range-automation");
+        let path = scratch.0.join("Segment.scraft");
+        let mut original = Engine::default();
+        let session = original.session_mut();
+        let id = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Source"));
+        let track = session.track_mut(id).unwrap();
+        for (param, points) in
+            [(AutoParam::Volume, [(0, -12.0), (300, 0.0), (600, -12.0)]), (AutoParam::Pan(0), [(0, -0.75), (300, 0.0), (600, 0.75)])]
+        {
+            let lane = track.lane_mut(&param);
+            for (at, value) in points {
+                lane.set_point(at, value);
+            }
+        }
+        let original_track = track.clone();
+        original.execute("session.save_copy", &json!({"path": path, "start": 100, "end": 500})).unwrap();
+        assert_eq!(original.session().track(id).unwrap(), &original_track);
+        let mut saved = reopen(path.to_str().unwrap());
+        for (lane, left, middle, right) in [(AutoParam::Volume, -8.0, 0.0, -8.0), (AutoParam::Pan(0), -0.5, 0.0, 0.5)] {
+            assert_eq!(
+                saved.session().track(id).unwrap().lane(&lane).unwrap().points,
+                [AutomationPoint { at: 100, value: left }, AutomationPoint { at: 300, value: middle }, AutomationPoint { at: 500, value: right },]
+            );
+        }
+        saved.execute("edit.select", &json!({"start": 200})).unwrap();
+        saved.execute("session.save", &json!({})).unwrap();
+
+        let mut destination = Engine::default();
+        let session = destination.session_mut();
+        let id = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Destination"));
+        let track = session.track_mut(id).unwrap();
+        for (param, points) in [
+            (AutoParam::Volume, [(0, 4.0), (50, 2.0), (250, -5.0), (550, -10.0), (600, -8.0)]),
+            (AutoParam::Pan(0), [(0, 0.25), (50, 0.5), (250, 0.9), (550, 0.0), (600, 0.125)]),
+        ] {
+            let lane = track.lane_mut(&param);
+            for (at, value) in points {
+                lane.set_point(at, value);
+            }
+        }
+        let import = json!({"path": path, "automation_from": "Source", "automation_to": id.0});
+        track.lane_mut(&AutoParam::Pan(0)).enabled = false;
+        let disabled = destination.session_arc();
+        assert!(destination.execute("file.import_session_data", &import).is_err());
+        assert!(Arc::ptr_eq(&disabled, &destination.session_arc()));
+        let track = destination.session_mut().track_mut(id).unwrap();
+        track.lane_mut(&AutoParam::Pan(0)).enabled = true;
+        let previous = track.clone();
+        let result = destination.execute("file.import_session_data", &import).unwrap();
+        assert_eq!(result["automation_lanes"], 2);
+        assert_eq!(destination.session().tracks.len(), 1);
+        let now = destination.session().track(id).unwrap();
+        for (new, old) in now.automation.iter().zip(&previous.automation) {
+            let source = original_track.lane(&new.param).unwrap();
+            for at in 0..=620 {
+                let expected = if (100..=500).contains(&at) { source } else { old }.value_at(at, 0.0);
+                assert!((new.value_at(at, 0.0) - expected).abs() < 0.000_001, "{} at {}", new.param.label(), at);
+            }
+            assert!(old.points.iter().filter(|point| point.at < 100 || point.at > 500).all(|point| new.points.contains(point)));
+        }
+        destination.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(destination.session().track(id).unwrap(), &previous);
+    }
+
+    #[test]
     fn a_session_file_too_large_to_parse_is_refused_unread() {
         // #892: a session file is read whole and parsed; past the cap it is refused by its size.
         // The file's length is set, not written, so it takes no time or space to make.

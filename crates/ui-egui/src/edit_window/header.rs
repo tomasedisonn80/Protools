@@ -1,8 +1,8 @@
 use super::layout::STRIP_W;
 use super::tracks::{click_track, folder_depth, height_targets, in_edit_window, track_context_menu, view_label, view_menu};
 use super::{
-    Align2, AutoParam, Color32, Gesture, Pos2, Rect, Sense, Shape, SoundApp, Stroke, StrokeKind, Tokens, Track, TrackHeight, TrackId, TrackKind, Ui,
-    bold, groove, json, level_pos, meter_pos, pos2, raised_key, regular, rgb, shade, vec2,
+    Align2, AutoParam, Color32, Pos2, Rect, Sense, Shape, SoundApp, Stroke, StrokeKind, Tokens, Track, TrackHeight, TrackId, TrackKind, Ui, bold,
+    groove, json, level_pos, meter_pos, pos2, raised_key, regular, rgb, shade, vec2,
 };
 
 /// Draw one track header: resize edge, selection and context menu, folder/options control, automation-lane toggle,
@@ -145,12 +145,9 @@ fn name_plate(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect, select
     if selected {
         ui.painter().rect_filled(name_r, 2.0, t.name_field_sel);
     }
-    let shown_name = if app.engine.session().edit.flag("edit_view.track_number") {
-        let n = app.engine.session().track_index(id).map_or(0, |i| i + 1);
-        format!("{n}  {}", track.name)
-    } else {
-        track.name.clone()
-    };
+    let s = app.engine.session();
+    let number = s.edit.flag("edit_view.track_number").then(|| displayed_track_number(s, id, app.ui.keep_hidden_track_numbers)).flatten();
+    let shown_name = if let Some(n) = number { format!("{n}  {}", track.name) } else { track.name.clone() };
     let name_color = if selected { t.text_dark } else { t.text.lerp_to_gamma(t.text_dim, 0.4) };
     let font = bold(12.5);
     let galley = ui.painter().layout_no_wrap(shown_name.clone(), font.clone(), name_color);
@@ -159,6 +156,9 @@ fn name_plate(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect, select
         if overflows { (pos2(name_r.min.x + 1.5, name_r.center().y), Align2::LEFT_CENTER) } else { (name_r.center(), Align2::CENTER_CENTER) };
     ui.painter().with_clip_rect(name_r).text(text_pos, align, &shown_name, font, name_color);
     let mut nresp = ui.interact(name_r, ui.scope_id().with(("name", id.0)), Sense::click_and_drag());
+    if number.is_some() {
+        nresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &shown_name));
+    }
     if overflows {
         nresp = nresp.on_hover_ui(|ui| {
             ui.label(&shown_name);
@@ -201,6 +201,11 @@ fn name_plate(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect, select
             let _ = app.run("track.move", json!({"track": id.0, "to": to}));
         }
     }
+}
+
+fn displayed_track_number(s: &soundcraft_model::Session, id: TrackId, keep_hidden: bool) -> Option<usize> {
+    let index = s.track_index(id)?;
+    Some(if keep_hidden { index + 1 } else { s.tracks[..=index].iter().filter(|track| in_edit_window(s, track)).count() })
 }
 
 /// The playlist menu button beside the name.
@@ -653,7 +658,8 @@ fn io_column(app: &mut SoundApp, ui: &mut Ui, track: &Track, r: Rect) {
         let pannable = !m.pan.is_empty() && track.kind != TrackKind::Vca && !crate::mix_window::surround_panned(app, track);
         let vol_row = Rect::from_x_y_ranges(vr.x_range(), vr.min.y + 1.5..=vr.min.y + 14.0).shrink2(vec2(1.5, 0.0));
         let pan_row = Rect::from_x_y_ranges(vr.x_range(), vr.min.y + 15.0..=vr.max.y - 1.5).shrink2(vec2(1.5, 0.0));
-        let vol_text = crate::widgets::db_text(m.volume_db);
+        let current_volume = if app.volume_preview_controls().is_some() { app.displayed_volume(track) } else { m.volume_db };
+        let vol_text = crate::widgets::db_text(current_volume);
         let vol = readout_button(
             &ui,
             vol_row,
@@ -673,9 +679,9 @@ fn io_column(app: &mut SoundApp, ui: &mut Ui, track: &Track, r: Rect) {
             )
         });
         let alt = ui.input(|i| i.modifiers.alt);
-        if vol.clicked() && alt && m.volume_db.abs() > f32::EPSILON {
+        if vol.clicked() && alt && current_volume.abs() > f32::EPSILON {
             // Merged, so a reset during an automation pass joins the pass's undo step; the merge ends by itself on the next frame.
-            let _ = app.engine.execute_merged("mix.volume", &json!({"track": id.0, "db": 0.0}), &format!("fader:{}", id.0));
+            app.move_track_fader(id, 0.0, false);
         }
         if let Some(resp) = &pan_resp
             && resp.clicked()
@@ -734,12 +740,11 @@ fn reset_pan(app: &mut SoundApp, track: &Track) {
 }
 
 /// The volume popup: a fader like the Mix window's, over a readout that takes a typed value.
-/// A drag is one undo step and goes through [`Gesture::Fader`], so Touch and Latch automation write it.
+/// A drag is one undo step and writes Touch and Latch automation when enabled.
 fn volume_fader(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
     let t = Tokens::current();
     let id = track.id;
     let db = app.displayed_volume(track);
-    let key = format!("fader:{}", id.0);
     let (well, _) = ui.allocate_exact_size(vec2(56.0, 16.0), Sense::hover());
     crate::widgets::inset(ui.painter(), well, t.counter_bg);
     let readout_id = ui.scope_id().with(("io-vol", id.0));
@@ -756,15 +761,13 @@ fn volume_fader(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
         },
     );
     if let Some(db) = typed {
-        let _ = app.engine.execute_merged("mix.volume", &json!({"track": id.0, "db": db}), &key);
+        app.move_track_fader(id, db, false);
     }
     ui.add_space(4.0);
     // ponytail: the fader is drawn, not focusable, so the keyboard sets the volume in the readout above it. Upgrade: arrow keys in `widgets::fader`.
     let (slot, _) = ui.allocate_exact_size(vec2(56.0, 170.0), Sense::hover());
     if let Some(moved) = crate::widgets::fader(ui, slot, db, ui.scope_id().with(("io-fader", id.0)), &format!("{} level", track.name)) {
-        app.gesture = Some(Gesture::Fader { track: id, start_db: db });
-        let _ = app.engine.execute_merged("mix.volume", &json!({"track": id.0, "db": moved}), &key);
-        app.remember_stopped_latch_gesture();
+        app.move_track_fader(id, moved, true);
     }
 }
 

@@ -150,6 +150,44 @@ fn automation(app: &mut SoundApp, ctx: &egui::Context) {
             }
         }
         ui.separator();
+        if let Some(controls) = app.volume_preview_controls() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(crate::localized_format!("Proposed faders: {}", controls));
+                let stored = app.preview_auditions_stored();
+                let (label, action) =
+                    if stored { ("Listen to Proposed Automation", "audition_proposed") } else { ("Listen to Stored Automation", "audition_stored") };
+                if ui.add_enabled(controls > 0, egui::Button::new(crate::localization::text(label))).clicked() {
+                    let _ = app.run("automation.preview", json!({"action": action}));
+                }
+                if ui.add_enabled(controls > 0, egui::Button::new(crate::localization::text("Commit Preview"))).clicked()
+                    && let Err(error) = app.run("automation.preview", json!({"action": "commit"}))
+                {
+                    app.ui.status = crate::localization::error_text(&error);
+                }
+                if ui.button(crate::localization::text("Cancel Preview")).clicked() {
+                    let _ = app.run("automation.preview", json!({"action": "cancel"}));
+                }
+            });
+        } else if ui.button(crate::localization::text("Preview Faders")).clicked()
+            && let Err(error) = app.run("automation.preview", json!({"action": "begin"}))
+        {
+            app.ui.status = crate::localization::error_text(&error);
+        }
+        ui.separator();
+        if ui.button(crate::localization::text("Capture Shown Automation")).clicked() {
+            let _ = app.run("automation.capture_current", json!({}));
+        }
+        let captured = app.engine.captured_automation_count();
+        if captured > 0 {
+            ui.label(crate::localized_format!("Captured controls: {}", captured));
+            if ui.button(crate::localization::text("Add Shown Automation to Capture")).clicked() {
+                let _ = app.run("automation.capture_current", json!({"append": true}));
+            }
+        }
+        let capture_ready = captured > 0 && !app.engine.session().edit.selection.is_empty();
+        if ui.add_enabled(capture_ready, egui::Button::new(crate::localization::text("Write Captured Automation"))).clicked() {
+            let _ = app.run("automation.punch_capture", json!({}));
+        }
         if ui.add_enabled(app.is_playing(), egui::Button::new(crate::localization::text("Write Back to Punch"))).clicked()
             && let Err(error) = app.run("automation.write_back_to_punch", json!({}))
         {
@@ -485,6 +523,8 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.preferences_window_pos = app.ui.preferences_window_pos;
     st.reduce_visual_effects = app.ui.reduce_visual_effects;
     st.undo_levels = app.ui.undo_levels.clamp(1, 64);
+    st.undo_history_show_timestamps = app.ui.undo_history_show_timestamps;
+    st.keep_hidden_track_numbers = app.ui.keep_hidden_track_numbers;
     st.sends_default = app.ui.sends_default;
     st.zoom_toggle = app.ui.zoom_toggle;
     st.edit_length_seconds = app.ui.edit_length_seconds;
@@ -493,6 +533,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.auto_click_track = app.ui.auto_click_track;
     st.enable_automation_in_record = app.ui.enable_automation_in_record;
     st.console_monitor_indicators = app.ui.console_monitor_indicators;
+    st.mute_armed_while_stopped = app.ui.mute_armed_while_stopped;
     st.clear_range_on_musical_editor_open = app.ui.clear_range_on_musical_editor_open;
     st.after_write = app.ui.after_write;
     st.automation_match_ms = app.ui.automation_match_ms;

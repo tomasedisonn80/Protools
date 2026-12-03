@@ -104,11 +104,9 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context) {
                 let (fr, _) = ui.allocate_exact_size(vec2(56.0, 220.0), egui::Sense::hover());
                 // Distinct from the strip's "<track> level", so a label query while the Mix window
                 // is open still picks one node.
-                if let Some(db) = fader(ui, fr, track.mixer.volume_db, ui.scope_id().with("output_fader"), &format!("{name} output level")) {
-                    app.gesture = Some(crate::Gesture::Fader { track: id, start_db: track.mixer.volume_db });
-                    // The strip's merge key: one undo step for a drag, whichever fader it uses.
-                    let _ = app.engine.execute_merged("mix.volume", &json!({"track": id.0, "db": db}), &format!("fader:{}", id.0));
-                    app.remember_stopped_latch_gesture();
+                let volume = if app.volume_preview_controls().is_some() { app.displayed_volume(&track) } else { track.mixer.volume_db };
+                if let Some(db) = fader(ui, fr, volume, ui.scope_id().with("output_fader"), &format!("{name} output level")) {
+                    app.move_track_fader(id, db, true);
                 }
                 let (rr, _) = ui.allocate_exact_size(vec2(64.0, 15.0), egui::Sense::hover());
                 ui.painter().rect_filled(rr, 1.0, t.counter_bg);
@@ -118,14 +116,14 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context) {
                     ui.scope_id().with(("output_volume_value", doc, id.0)),
                     Readout {
                         name: &format!("{name} output volume"),
-                        display: &db_text(track.mixer.volume_db),
-                        edit_initial: &format!("{:.1}", track.mixer.volume_db),
+                        display: &db_text(volume),
+                        edit_initial: &format!("{volume:.1}"),
                         parse: parse_db,
                         reset: 0.0,
                     },
                 );
                 if let Some(db) = typed {
-                    let _ = app.engine.execute_merged("mix.volume", &json!({"track": id.0, "db": db}), &format!("fader:{}", id.0));
+                    app.move_track_fader(id, db, false);
                 }
             });
         });

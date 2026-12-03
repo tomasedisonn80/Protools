@@ -7,6 +7,7 @@ pub(super) use crate::edit::in_folder;
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{ChannelFormat, ClipContent, Group, GroupId, Playlist, Route, Session, Track, TrackHeight, TrackId, TrackKind, TrackPitch};
+use std::collections::{HashMap, HashSet};
 
 mod duplicate_vca;
 mod width;
@@ -32,10 +33,27 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             new_from_last
         ),
-        cmd!("track.group", "Group...", ["Track"], Some("Cmd+G"), "{name?, tracks?, edit?: true, mix?: true}", has_selection, group),
+        cmd!(
+            "track.group",
+            "Group...",
+            ["Track"],
+            Some("Cmd+G"),
+            "{name?, tracks?, edit?: true, mix?: true, send_levels?: [slot], insert_params?: [slot]}",
+            has_selection,
+            group
+        ),
         cmd!("track.ungroup", "Delete Group", [], None, "{group: id|name}", always, delete_group),
+        cmd!("track.delete_active_groups", "Delete Active Groups", [], None, "{}", always, delete_active_groups),
         cmd!("track.group_toggle", "Toggle Group Active", [], None, "{group: id|name}", always, toggle_group),
-        cmd!("track.group_modify", "Modify Group", [], None, "{group: id|name, name?, tracks?, edit?, mix?}", always, modify_group),
+        cmd!(
+            "track.group_modify",
+            "Modify Group",
+            [],
+            None,
+            "{group: id|name, name?, tracks?, edit?, mix?, send_levels?: [slot], insert_params?: [slot]}",
+            always,
+            modify_group
+        ),
         cmd!(
             "track.duplicate",
             "Duplicate...",
@@ -82,7 +100,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             width::change_width
         ),
-        cmd!("track.delete", "Delete", ["Track"], None, "{tracks?}", has_selection, delete),
+        cmd!("track.delete", "Delete", ["Track"], None, "{tracks?, include_members?: false}", has_selection, delete),
         cmd!("track.rename", "Rename Track", [], None, "{track, name}", has_tracks, rename),
         cmd!(
             "track.unpitched",
@@ -118,8 +136,18 @@ pub fn specs() -> Vec<CommandSpec> {
             |t, v| t.hidden = v,
             |t| t.hidden
         )),
+        cmd!(
+            "track.show_in_selection",
+            "Show Tracks with Clips in Selection",
+            [],
+            None,
+            "{} — show tracks whose active clips overlap the timeline selection",
+            |e| if visibility_selection(e.session()).is_empty() { Err("make a timeline selection first".into()) } else { Ok(()) },
+            show_in_selection
+        ),
         cmd!("track.pin", "Pin Track", [], None, "{tracks?}", has_selection, |e, p| flag(e, p, "track.pin", |t, v| t.pinned = v, |t| t.pinned)),
         cmd!("track.move", "Move Track", [], None, "{track, to: index}", has_tracks, move_track),
+        cmd!("track.sort", "Sort Tracks", [], None, "{by: name|type} — sort tracks within each folder", has_tracks, sort_tracks),
         cmd!("track.freeze", "Freeze", ["Track"], None, "{tracks?}", has_selection, |e, p| flag(
             e,
             p,
@@ -186,25 +214,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_tracks,
             folder_toggle
         ),
-        cmd!("track.vca", "Assign to VCA", [], None, "{tracks?, vca: VCA track id|name | null}", has_selection, |e, p| {
-            let tracks = tracks_required(e, "track.vca", p)?;
-            let vca = match p.get("vca") {
-                Some(Value::Null) => None,
-                _ => track_param(e, "track.vca", p, "vca")?,
-            };
-            if let Some(v) = vca
-                && e.session().track(v).is_none_or(|t| t.kind != TrackKind::Vca)
-            {
-                return Err(bad("track.vca", "`vca` must be a VCA Master track"));
-            }
-            let s = e.session_mut();
-            for t in &tracks {
-                if let Some(tr) = s.track_mut(*t) {
-                    tr.mixer.vca = vca.map(|v| v.0);
-                }
-            }
-            Ok(json!({"vca": vca}))
-        }),
+        cmd!(
+            "track.vca",
+            "Assign to VCA",
+            [],
+            None,
+            "{tracks?, vca: VCA track id|name | null, preserve_automation?: false (coalesce level and mute when detaching)}",
+            has_selection,
+            assign_vca
+        ),
         cmd!(
             "track.playlist_promote",
             "Promote to Main Playlist",
@@ -363,8 +381,29 @@ fn new_track_row(e: &mut Engine, p: &Value) -> Result<Vec<TrackId>> {
     Ok(ids)
 }
 
+fn group_slot_attrs(p: &Value, cmd: &str, key: &str, attrs: &[&str]) -> Result<Option<Vec<String>>> {
+    p.get(key)
+        .map(|value| {
+            let slots = value.as_array().ok_or_else(|| bad(cmd, format!("`{key}` must be an array of slots")))?;
+            let mut selected = vec![false; attrs.len()];
+            for slot in slots {
+                let index = super::mix::slot_value(slot, attrs.len()).ok_or_else(|| bad(cmd, format!("invalid slot {slot} in `{key}`")))?;
+                selected[index] = true;
+            }
+            Ok(attrs.iter().zip(selected).filter(|(_, on)| *on).map(|(attr, _)| attr.to_string()).collect())
+        })
+        .transpose()
+}
+
 fn group(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "track.group", p)?;
+    let mut attributes: Vec<_> = ["volume", "mute", "solo", "record"].into_iter().map(str::to_string).collect();
+    for (key, attrs) in [
+        ("send_levels", soundcraft_model::SEND_LEVEL_GROUP_ATTRIBUTES.as_slice()),
+        ("insert_params", soundcraft_model::INSERT_PARAM_GROUP_ATTRIBUTES.as_slice()),
+    ] {
+        attributes.extend(group_slot_attrs(p, "track.group", key, attrs)?.unwrap_or_default());
+    }
     let s = e.session_mut();
     let id = GroupId(s.alloc());
     let letter = (b'a'..=b'z').map(char::from).find(|c| !s.groups.iter().any(|g| g.letter == *c)).unwrap_or('z');
@@ -379,7 +418,7 @@ fn group(e: &mut Engine, p: &Value) -> Result<Value> {
         mix: bool_or(p, "mix", true),
         active: true,
         color,
-        attributes: vec!["volume".into(), "mute".into(), "solo".into(), "record".into()],
+        attributes,
     });
     Ok(json!({"group": id}))
 }
@@ -400,6 +439,14 @@ fn delete_group(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({}))
 }
 
+fn delete_active_groups(e: &mut Engine, _: &Value) -> Result<Value> {
+    let deleted: Vec<_> = e.session().groups.iter().filter(|group| group.active).map(|group| group.id).collect();
+    if !deleted.is_empty() {
+        e.session_mut().groups.retain(|group| !group.active);
+    }
+    Ok(json!({"groups": deleted}))
+}
+
 fn toggle_group(e: &mut Engine, p: &Value) -> Result<Value> {
     let g = find_group(e, p, "track.group_toggle")?;
     let s = e.session_mut();
@@ -415,6 +462,10 @@ fn toggle_group(e: &mut Engine, p: &Value) -> Result<Value> {
 fn modify_group(e: &mut Engine, p: &Value) -> Result<Value> {
     const CMD: &str = "track.group_modify";
     let g = find_group(e, p, CMD)?;
+    let send_attrs = soundcraft_model::SEND_LEVEL_GROUP_ATTRIBUTES;
+    let insert_attrs = soundcraft_model::INSERT_PARAM_GROUP_ATTRIBUTES;
+    let send_levels = group_slot_attrs(p, CMD, "send_levels", &send_attrs)?;
+    let insert_params = group_slot_attrs(p, CMD, "insert_params", &insert_attrs)?;
     // Absent `tracks` leaves membership alone; present, it replaces it. Only an array counts, so a
     // mistyped param can't silently swap the members for whatever happens to be selected.
     let members = match p.get("tracks") {
@@ -457,7 +508,49 @@ fn modify_group(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     gr.edit = bool_or(p, "edit", gr.edit);
     gr.mix = bool_or(p, "mix", gr.mix);
+    for (attrs, slots) in [(send_attrs.as_slice(), send_levels), (insert_attrs.as_slice(), insert_params)] {
+        if let Some(slots) = slots {
+            gr.attributes.retain(|attr| !attrs.contains(&attr.as_str()));
+            gr.attributes.extend(slots);
+        }
+    }
     Ok(json!({"group": g, "name": gr.name, "tracks": gr.members, "edit": gr.edit, "mix": gr.mix}))
+}
+
+fn assign_vca(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "track.vca";
+    let tracks = tracks_required(e, id, p)?;
+    let vca = match p.get("vca") {
+        Some(Value::Null) => None,
+        _ => track_param(e, id, p, "vca")?,
+    };
+    let preserve_automation = bool_or(p, "preserve_automation", false);
+    if let Some(vca) = vca {
+        if e.session().track(vca).is_none_or(|track| track.kind != TrackKind::Vca) {
+            return Err(bad(id, "`vca` must be a VCA Master track"));
+        }
+        if preserve_automation {
+            return Err(bad(id, "preserve_automation requires removing the VCA assignment"));
+        }
+    }
+    let s = e.session_mut();
+    // Snapshot controllers before editing any targets so detaching several selected tracks
+    // always uses the original levels.
+    let controllers: std::collections::BTreeMap<_, _> = if preserve_automation {
+        let ids: std::collections::BTreeSet<_> = tracks.iter().filter_map(|id| s.track(*id)?.mixer.vca).collect();
+        ids.into_iter().filter_map(|id| s.track(TrackId(id)).filter(|track| track.kind == TrackKind::Vca).map(|track| (id, track.clone()))).collect()
+    } else {
+        Default::default()
+    };
+    for id in tracks {
+        if let Some(track) = s.track_mut(id) {
+            if let Some(controller) = track.mixer.vca.and_then(|id| controllers.get(&id)) {
+                duplicate_vca::coalesce(track, controller, true);
+            }
+            track.mixer.vca = vca.map(|vca| vca.0);
+        }
+    }
+    Ok(json!({"vca": vca}))
 }
 
 fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -616,6 +709,37 @@ fn flag(
         }
     }
     Ok(json!({"value": target, "tracks": tracks}))
+}
+
+fn visibility_selection(s: &Session) -> soundcraft_time::Range {
+    if s.edit.link_timeline_edit { s.edit.selection } else { s.edit.timeline_selection }
+}
+
+fn show_in_selection(e: &mut Engine, _: &Value) -> Result<Value> {
+    let range = visibility_selection(e.session());
+    if range.is_empty() {
+        return Err(bad("track.show_in_selection", "make a timeline selection first"));
+    }
+    let s = e.session();
+    let matches: Vec<_> =
+        s.tracks.iter().filter(|track| track.clips().iter().any(|clip| clip.range().overlaps(&range))).map(|track| track.id).collect();
+    let matching: HashSet<_> = matches.iter().copied().collect();
+    // Keep the folder headers needed to reveal a matching member in the Edit window.
+    let mut ancestors = HashSet::new();
+    for &id in &matches {
+        let mut parent = s.track(id).and_then(|track| track.folder);
+        while let Some(folder) = parent.filter(|id| ancestors.insert(*id)) {
+            parent = s.track(folder).and_then(|track| track.folder);
+        }
+    }
+    let hidden = |id| !matching.contains(&id) && !ancestors.contains(&id);
+    if s.tracks.iter().any(|track| track.hidden != hidden(track.id) || (ancestors.contains(&track.id) && !track.folder_open)) {
+        for track in &mut e.session_mut().tracks {
+            track.hidden = hidden(track.id);
+            track.folder_open |= ancestors.contains(&track.id);
+        }
+    }
+    Ok(json!({"tracks": matches}))
 }
 
 /// A routing folder owns its summing bus; never reuse a user bus with the same name.
@@ -846,7 +970,14 @@ fn reroute_deleted_bus(s: &mut Session, bus: soundcraft_model::BusId, replacemen
 }
 
 fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
-    let tracks = tracks_required(e, "track.delete", p)?;
+    let mut tracks = tracks_required(e, "track.delete", p)?;
+    let include = match p.get("include_members") {
+        Some(value) => value.as_bool().ok_or_else(|| bad("track.delete", "`include_members` must be true or false"))?,
+        None => false,
+    };
+    if include {
+        include_folder_members(e.session(), &mut tracks);
+    }
     let s = e.session_mut();
     if soundcraft_model::metronome::routed_track(s).is_some_and(|click| tracks.contains(&click)) {
         soundcraft_model::metronome::set_routed_track(s, None);
@@ -883,11 +1014,18 @@ fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
             }
         }
     }
+    let removed_clips: HashSet<_> = s
+        .tracks
+        .iter()
+        .filter(|track| tracks.contains(&track.id))
+        .flat_map(|track| track.playlists.iter().flat_map(|playlist| playlist.clips.iter().map(|clip| clip.id)))
+        .collect();
     s.tracks.retain(|t| !tracks.contains(&t.id));
     for &track in &tracks {
         s.edit.set_track_unpitched(track, false);
     }
     s.edit.selected_tracks.retain(|t| !tracks.contains(t));
+    s.edit.selected_clips.retain(|clip| !removed_clips.contains(clip));
     for g in &mut s.groups {
         g.members.retain(|t| !tracks.contains(t));
     }
@@ -916,6 +1054,14 @@ fn unpitched(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"tracks": tracks, "unpitched": unpitched}))
+}
+
+fn include_folder_members(s: &Session, tracks: &mut Vec<TrackId>) {
+    let folders: Vec<_> = tracks.iter().copied().filter(|id| s.track(*id).is_some_and(Track::is_folder)).collect();
+    let selected: HashSet<_> = tracks.iter().copied().collect();
+    tracks.extend(
+        s.tracks.iter().filter(|track| !selected.contains(&track.id) && folders.iter().any(|&folder| in_folder(s, track.id, folder))).map(|t| t.id),
+    );
 }
 
 fn rename(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -1042,6 +1188,43 @@ fn move_track(e: &mut Engine, p: &Value) -> Result<Value> {
         s.tracks.insert(to.min(s.tracks.len()), tr);
     }
     Ok(json!({}))
+}
+
+fn sort_tracks(e: &mut Engine, p: &Value) -> Result<Value> {
+    let s = e.session();
+    let mut children = HashMap::<Option<TrackId>, Vec<&Track>>::new();
+    let ids: HashSet<_> = s.tracks.iter().map(|track| track.id).collect();
+    for track in &s.tracks {
+        children.entry(track.folder.filter(|parent| ids.contains(parent))).or_default().push(track);
+    }
+    match str_param(p, "by") {
+        Some("name") => {
+            for peers in children.values_mut() {
+                peers.sort_by_cached_key(|track| track.name.to_lowercase());
+            }
+        }
+        Some("type") => {
+            for peers in children.values_mut() {
+                peers.sort_by_key(|track| TrackKind::ALL.iter().position(|kind| *kind == track.kind));
+            }
+        }
+        _ => return Err(bad("track.sort", "`by` must be name or type")),
+    }
+    // Walk the sorted sibling lists in order so entire folder subtrees move with their headers.
+    let mut pending: Vec<_> = children.remove(&None).unwrap_or_default().into_iter().rev().collect();
+    let mut order = Vec::with_capacity(s.tracks.len());
+    while let Some(track) = pending.pop() {
+        order.push(track.id);
+        pending.extend(children.remove(&Some(track.id)).into_iter().flatten().rev());
+    }
+    if order.len() != s.tracks.len() {
+        return Err(bad("track.sort", "the track folder hierarchy contains a cycle"));
+    }
+    if !s.tracks.iter().map(|track| track.id).eq(order.iter().copied()) {
+        let positions: HashMap<_, _> = order.iter().enumerate().map(|(index, &id)| (id, index)).collect();
+        e.session_mut().tracks.sort_by_key(|track| positions[&track.id]);
+    }
+    Ok(json!({"tracks": order}))
 }
 
 fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -1403,6 +1586,82 @@ mod tests {
     }
 
     #[test]
+    fn showing_tracks_in_selection_filters_active_clips_without_changing_playback() {
+        use soundcraft_model::{Clip, FileFormat};
+
+        let mut e = Engine::default();
+        e.execute(
+            "track.new",
+            &json!({"rows": [
+                {"kind": "folder", "name": "Band"}, {"name": "Overlap"}, {"name": "Touches start"},
+                {"name": "Touches end"}, {"name": "Empty"}, {"name": "Alternate only"}
+            ]}),
+        )
+        .unwrap();
+        e.execute("track.move_to_folder", &json!({"tracks": ["Overlap", "Touches start"], "folder": "Band"})).unwrap();
+        e.execute("track.folder_toggle", &json!({"track": "Band", "open": false})).unwrap();
+        e.execute("track.hide", &json!({"track": "Overlap", "hidden": true})).unwrap();
+        let undo = e.undo_history().len();
+        assert!(e.run("track.show_in_selection").is_err());
+        assert_eq!(e.undo_history().len(), undo);
+        e.execute("edit.select", &json!({"start": 400, "end": 450})).unwrap();
+
+        let frames = 512;
+        let s = e.session_mut();
+        s.edit.click = false;
+        s.edit.link_timeline_edit = false;
+        s.edit.timeline_selection = soundcraft_time::Range::new(100, 200);
+        s.edit.selected_tracks.clear();
+        let rate = s.sample_rate.hz();
+        let buffer = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.1; frames]] };
+        let source = crate::io::add_source(s, "Signal.wav", buffer, None, FileFormat::Wav);
+        for (name, start, len) in [("Overlap", 99, 20), ("Touches start", 0, 100), ("Touches end", 200, 100), ("Alternate only", 120, 20)] {
+            let clip = Clip::audio(s.new_clip_id(), name, source, 0, start, len);
+            let track = s.tracks.iter_mut().find(|track| track.name == name).unwrap();
+            if name == "Alternate only" {
+                track.playlists.push(Playlist { name: "Other take".into(), clips: vec![clip] });
+            } else {
+                track.playlist_mut().unwrap().clips.push(clip);
+            }
+        }
+        let render = |s: &Session| {
+            let mut mix = soundcraft_mix::MixEngine::new(rate as f32, frames);
+            let mut output = vec![vec![0.0; frames]; 2];
+            mix.render(s, 0, frames, &mut output);
+            output
+        };
+        let before = e.session().clone();
+        let playback = render(&before);
+        assert!(playback[0][25] > 0.0);
+        assert!(playback[0][110] > 0.0);
+        assert!(playback[0][250] > 0.0);
+
+        let undo = e.undo_history().len();
+        let result = e.run("track.show_in_selection").unwrap();
+        let s = e.session();
+        assert_eq!(result["tracks"], json!([s.track_by_name("Overlap").unwrap().id]));
+        let visible: Vec<_> = s.tracks.iter().filter(|track| s.track_shown(track)).map(|track| track.name.as_str()).collect();
+        assert_eq!(visible, ["Band", "Overlap"]);
+        assert_eq!(s.edit.selection, before.edit.selection);
+        assert_eq!(s.edit.timeline_selection, before.edit.timeline_selection);
+        assert!(s.edit.selected_tracks.is_empty());
+        for (now, old) in s.tracks.iter().zip(&before.tracks) {
+            assert_eq!(now.id, old.id);
+            assert_eq!(now.folder, old.folder);
+            assert_eq!(now.playlists, old.playlists);
+        }
+        assert_eq!(render(s), playback);
+        assert_eq!(e.undo_history().len(), undo + 1);
+        e.run("track.show_in_selection").unwrap();
+        assert_eq!(e.undo_history().len(), undo + 1);
+        e.run("edit.undo").unwrap();
+        let s = e.session();
+        assert!(!s.track_by_name("Band").unwrap().folder_open);
+        assert!(s.track_by_name("Overlap").unwrap().hidden);
+        assert!(!s.track_by_name("Empty").unwrap().hidden);
+    }
+
+    #[test]
     fn folder_disclosure_can_scope_to_siblings_or_a_subtree() {
         let mut e = crate::demo::demo_engine();
         for name in ["Band", "Drums", "Percussion", "Vocals", "Unused"] {
@@ -1445,6 +1704,31 @@ mod tests {
         e.execute("track.playlist_promote", &json!({"track": kick, "playlist": 0, "start": {"seconds": 10.0}, "end": {"seconds": 12.0}})).unwrap();
         assert!(!gap(&e));
         assert!(e.execute("track.playlist_promote", &json!({"track": kick, "playlist": 1, "start": 0, "end": 10})).is_err());
+    }
+
+    #[test]
+    fn delete_active_groups_preserves_disabled_groups_and_all_member_tracks() {
+        let mut e = crate::demo::demo_engine();
+        let edit = e.execute("track.group", &json!({"name": "Edit", "tracks": ["Kick", "Snare"], "mix": false})).unwrap()["group"].clone();
+        let disabled = e.execute("track.group", &json!({"name": "Disabled", "tracks": ["Pad", "Bass"]})).unwrap()["group"].clone();
+        let mix = e.execute("track.group", &json!({"name": "Mix", "tracks": ["Kick", "Bass"], "edit": false})).unwrap()["group"].clone();
+        e.execute("track.group_toggle", &json!({"group": disabled})).unwrap();
+        let saved = e.session_arc();
+        let history = e.undo_history().len();
+        assert_eq!(e.execute("track.delete_active_groups", &json!({})).unwrap()["groups"], json!([edit, mix]));
+        assert_eq!(e.session().groups, [saved.groups[1].clone()]);
+        assert_eq!(e.session().tracks, saved.tracks);
+        assert_eq!(e.session().edit, saved.edit);
+        assert_eq!(e.undo_history().len(), history + 1);
+
+        let rev = e.revision;
+        assert_eq!(e.execute("track.delete_active_groups", &json!({})).unwrap()["groups"], json!([]));
+        assert_eq!(e.revision, rev);
+        assert_eq!(e.undo_history().len(), history + 1);
+        assert!(e.undo());
+        assert_eq!(e.session(), saved.as_ref());
+        assert!(e.redo());
+        assert_eq!(e.session().groups, [saved.groups[1].clone()]);
     }
 
     #[test]
@@ -1563,6 +1847,79 @@ mod tests {
     }
 
     #[test]
+    fn sorting_tracks_moves_subtrees_and_preserves_routes_and_selection() {
+        let mut e = Engine::default();
+        e.execute(
+            "track.new",
+            &json!({"rows": [
+                {"kind": "folder", "name": "Band"}, {"kind": "folder", "name": "Keys"},
+                {"kind": "aux", "name": "a Return"}, {"name": "z Guitar"}, {"name": "Lead"}, {"name": "a Bass"}
+            ]}),
+        )
+        .unwrap();
+        e.execute("track.move_to_folder", &json!({"folder": "Band", "tracks": ["Keys", "z Guitar", "a Bass"]})).unwrap();
+        e.execute("track.move_to_folder", &json!({"folder": "Keys", "track": "Lead"})).unwrap();
+        e.execute("track.hide", &json!({"track": "a Bass", "hidden": true})).unwrap();
+        e.execute("edit.select", &json!({"tracks": ["Lead", "a Return"]})).unwrap();
+        let before = e.session().clone();
+        let undo = e.undo_history().len();
+        let names = |e: &Engine| e.session().tracks.iter().map(|track| track.name.clone()).collect::<Vec<_>>();
+        assert!(e.execute("track.sort", &json!({"by": "channels"})).is_err());
+        assert_eq!(e.undo_history().len(), undo);
+        e.execute("track.sort", &json!({"by": "name"})).unwrap();
+        assert_eq!(names(&e), ["a Return", "Band", "a Bass", "Keys", "Lead", "z Guitar"]);
+        e.execute("track.sort", &json!({"by": "name"})).unwrap();
+        assert_eq!(e.undo_history().len(), undo + 1);
+        e.execute("track.sort", &json!({"by": "type"})).unwrap();
+        assert_eq!(names(&e), ["a Return", "Band", "a Bass", "z Guitar", "Keys", "Lead"]);
+        let s = e.session();
+        for track in &s.tracks {
+            let old = before.track(track.id).unwrap();
+            assert_eq!(track.folder, old.folder);
+            assert_eq!(track.mixer.input, old.mixer.input);
+            assert_eq!(track.mixer.output, old.mixer.output);
+            assert_eq!(track.hidden, old.hidden);
+        }
+        assert_eq!(s.edit.selected_tracks, before.edit.selected_tracks);
+        e.run("edit.undo").unwrap();
+        assert_eq!(names(&e), ["a Return", "Band", "a Bass", "Keys", "Lead", "z Guitar"]);
+    }
+
+    #[test]
+    fn deleting_folder_members_removes_each_descendant_once_and_keeps_siblings() {
+        let mut e = crate::demo::demo_engine();
+        for name in ["Band", "Drums", "Percussion"] {
+            e.execute("track.new", &json!({"kind": "folder", "name": name})).unwrap();
+        }
+        for (tracks, folder) in [(vec!["Drums", "Bass"], "Band"), (vec!["Percussion"], "Drums"), (vec!["Kick"], "Percussion")] {
+            e.execute("track.move_to_folder", &json!({"tracks": tracks, "folder": folder})).unwrap();
+        }
+        let kick_clip = e.session().track_by_name("Kick").unwrap().clips()[0].id;
+        let snare_clip = e.session().track_by_name("Snare").unwrap().clips()[0].id;
+        e.session_mut().edit.selected_clips = vec![kick_clip, snare_clip];
+        let undo = e.undo_history().len();
+        let result = e.execute("track.delete", &json!({"tracks": ["Drums", "Kick"], "include_members": "true"}));
+        assert!(result.is_err());
+        assert_eq!(e.undo_history().len(), undo);
+
+        let result = e.execute("track.delete", &json!({"tracks": ["Drums", "Kick"], "include_members": true})).unwrap();
+        assert_eq!(result["deleted"], 3);
+        let s = e.session();
+        assert!(s.track_by_name("Drums").is_none());
+        assert!(s.track_by_name("Percussion").is_none());
+        assert!(s.track_by_name("Kick").is_none());
+        let bass = s.track_by_name("Bass").unwrap();
+        let band = s.track_by_name("Band").unwrap();
+        assert_eq!(bass.folder, Some(band.id));
+        assert_eq!(bass.mixer.output, band.mixer.input);
+        assert_eq!(s.edit.selected_clips, [snare_clip]);
+        assert_eq!(e.undo_history().len(), undo + 1);
+        e.run("edit.undo").unwrap();
+        assert_eq!(e.session().track_by_name("Kick").unwrap().clips()[0].id, kick_clip);
+        assert_eq!(e.session().edit.selected_clips, [kick_clip, snare_clip]);
+    }
+
+    #[test]
     fn deleting_a_folder_keeps_a_bus_other_tracks_still_use() {
         let mut e = crate::demo::demo_engine();
         // #914: the demo session's Verb bus is shared: an aux takes it as its input
@@ -1596,6 +1953,69 @@ mod tests {
         assert_eq!(e.undo_history().len(), steps);
         e.execute("track.height_down", &json!({"tracks": ["Kick"]})).unwrap();
         assert_eq!(height(&e, "Kick"), Some(TrackHeight::Jumbo));
+    }
+
+    #[test]
+    fn removing_one_vca_member_can_preserve_its_rendered_level_and_mute() {
+        use soundcraft_model::{AutoParam, Clip, FileFormat};
+        use soundcraft_time::Range;
+        let mut s = Session::default();
+        s.edit.click = false;
+        let frames = 512;
+        let rate = s.sample_rate.hz();
+        let tone = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.125; frames]] };
+        let source = crate::io::add_source(&mut s, "Signal.wav", tone, None, FileFormat::Wav);
+        let master = s.add_track(TrackKind::Vca, ChannelFormat::Mono, Some("Level"));
+        let leaving = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Leaving"));
+        let remaining = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Remaining"));
+        for (index, track) in [leaving, remaining].into_iter().enumerate() {
+            let clip = Clip::audio(s.new_clip_id(), "Signal", source, 0, 0, frames as i64);
+            let member = s.track_mut(track).unwrap();
+            member.playlist_mut().unwrap().clips.push(clip);
+            member.mixer.vca = Some(master.0);
+            member.lane_mut(&AutoParam::Volume).set_point(0, -6.0 - index as f32);
+            member.lane_mut(&AutoParam::Volume).set_point(400, -9.0 - index as f32);
+        }
+        let controller = s.track_mut(master).unwrap();
+        controller.lane_mut(&AutoParam::Volume).set_point(0, -3.0);
+        controller.lane_mut(&AutoParam::Volume).set_point(500, 3.0);
+        for (at, value) in [(0, 0.0), (100, 1.0), (200, 0.0)] {
+            controller.lane_mut(&AutoParam::Mute).set_point(at, value);
+        }
+        let render = |s: &Session, track: TrackId| {
+            let mut s = s.clone();
+            s.tracks.retain(|t| t.id == track || t.id == master);
+            soundcraft_mix::render_range(&s, Range::new(0, frames as i64), 64).remove(0)
+        };
+        let original = render(&s, leaving);
+        let other = render(&s, remaining);
+        assert!(original[100..200].iter().all(|sample| *sample == 0.0));
+        assert!((original[0] - original[400]).abs() > 0.005);
+        let other_lanes = s.track(remaining).unwrap().automation.clone();
+        let controller_lanes = s.track(master).unwrap().automation.clone();
+        let original_lanes = s.track(leaving).unwrap().automation.clone();
+        let mut e = Engine::new(s);
+
+        assert!(e.execute("track.vca", &json!({"track": leaving.0, "vca": master.0, "preserve_automation": true})).is_err());
+        assert!(e.undo_history().is_empty());
+        e.execute("track.vca", &json!({"track": leaving.0, "vca": null, "preserve_automation": true})).unwrap();
+        let s = e.session();
+        assert_eq!(s.track(leaving).unwrap().mixer.vca, None);
+        assert_eq!(s.track(remaining).unwrap().mixer.vca, Some(master.0));
+        assert_eq!(s.track(remaining).unwrap().automation, other_lanes);
+        assert_eq!(s.track(master).unwrap().automation, controller_lanes);
+        let detached = render(s, leaving);
+        assert!(detached.iter().zip(&original).all(|(a, b)| (a - b).abs() < 1e-6));
+        assert_eq!(render(s, remaining), other);
+        assert_eq!(e.undo_history().len(), 1);
+        assert!(e.undo());
+        assert_eq!(e.session().track(leaving).unwrap().mixer.vca, Some(master.0));
+        assert_eq!(e.session().track(leaving).unwrap().automation, original_lanes);
+        assert_eq!(render(e.session(), leaving), original);
+        assert!(e.redo());
+        e.session_mut().track_mut(master).unwrap().mixer.mute = true;
+        assert_eq!(render(e.session(), leaving), detached);
+        assert!(render(e.session(), remaining).iter().all(|sample| *sample == 0.0));
     }
 
     #[test]

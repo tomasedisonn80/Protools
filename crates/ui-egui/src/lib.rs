@@ -73,7 +73,7 @@ mod exit_hook_tests;
 #[cfg(test)]
 use app::{automation_step_due, editor_changes, editor_states_due, failed_plugin_status};
 pub use channel_titles::{os_title, os_title_with_section};
-pub use services::Services;
+pub use services::{SaveLogsFn, Services};
 pub use state::{DragSource, MainWindow};
 
 /// The version line this build reports: the app binary sets the compiled identity once at start-up
@@ -100,6 +100,9 @@ pub struct UiState {
     pub session_locations: Vec<String>,
     /// Desktop template catalog. File contents stay in the user's chosen location.
     pub session_templates: std::collections::BTreeMap<String, Vec<String>>,
+    /// Named attribute choices used by Session Data import.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub session_import_profiles: std::collections::BTreeMap<String, Vec<dialogs::SessionImportAttribute>>,
     pub docking: docking::Workspace,
     #[serde(default = "docking::mix_default")]
     pub mix_docking: docking::Workspace,
@@ -113,6 +116,8 @@ pub struct UiState {
     pub show_memory_locations: bool,
     pub show_big_counter: bool,
     pub show_undo_history: bool,
+    /// Display creation times beside Undo History entries.
+    pub undo_history_show_timestamps: bool,
     pub show_session_info: bool,
     pub show_audio_health: bool,
     pub show_about: bool,
@@ -161,6 +166,8 @@ pub struct UiState {
     pub auto_click_track: bool,
     /// Collapse the Edit range to its start when a MIDI or Score editor opens.
     pub clear_range_on_musical_editor_open: bool,
+    /// Keep the session position in Edit track numbers when earlier tracks are hidden.
+    pub keep_hidden_track_numbers: bool,
     /// The level a send made in the Mix window starts at (Preferences › Mixing).
     pub sends_default: preferences::SendsDefault,
     pub zoom_toggle: preferences::ZoomToggleSettings,
@@ -173,6 +180,8 @@ pub struct UiState {
     pub enable_automation_in_record: bool,
     /// Show Direct or Playback on the Mix input-monitoring switch.
     pub console_monitor_indicators: bool,
+    /// Stopped tracks use explicit input monitoring even when armed.
+    pub mute_armed_while_stopped: bool,
     pub thin_automation_after_pass: bool,
     pub auto_arm_plugin_automation: bool,
     pub automation_thin_tolerance: f32,
@@ -218,6 +227,7 @@ impl Default for UiState {
             recent_sessions: Vec::new(),
             session_locations: Vec::new(),
             session_templates: Default::default(),
+            session_import_profiles: Default::default(),
             docking: docking::edit_default(),
             mix_docking: docking::mix_default(),
             docking_version: docking::LAYOUT_VERSION,
@@ -228,6 +238,7 @@ impl Default for UiState {
             show_memory_locations: false,
             show_big_counter: false,
             show_undo_history: false,
+            undo_history_show_timestamps: false,
             show_session_info: false,
             show_audio_health: false,
             show_about: false,
@@ -263,6 +274,7 @@ impl Default for UiState {
             auto_name_separated_clips: false,
             auto_click_track: false,
             clear_range_on_musical_editor_open: false,
+            keep_hidden_track_numbers: true,
             sends_default: preferences::SendsDefault::default(),
             zoom_toggle: preferences::ZoomToggleSettings::default(),
             edit_length_seconds: 30,
@@ -273,6 +285,7 @@ impl Default for UiState {
             allow_latch_prime_in_stop: false,
             enable_automation_in_record: true,
             console_monitor_indicators: false,
+            mute_armed_while_stopped: false,
             thin_automation_after_pass: false,
             auto_arm_plugin_automation: false,
             automation_thin_tolerance: 0.1,
@@ -385,6 +398,12 @@ struct MuteHold {
     start: Samples,
     muted: bool,
     pointer: bool,
+}
+
+#[derive(Default)]
+struct VolumePreview {
+    proposals: std::collections::BTreeMap<TrackId, f32>,
+    audition_stored: bool,
 }
 
 pub struct SoundApp {
@@ -559,6 +578,8 @@ pub struct SoundApp {
     /// Tracks whose automation was touched during this pass (Touch/Latch writing).
     touched: std::collections::HashSet<TrackId>,
     held_mutes: std::collections::BTreeMap<u64, MuteHold>,
+    /// Proposed fader values, applied only to the monitor session until committed.
+    volume_preview: Option<VolumePreview>,
     /// Latch controls prepared while stopped for the next playback pass.
     latch_primes: std::collections::BTreeSet<(u64, soundcraft_model::AutoParam)>,
     /// Selected start sample for the pending Latch write.

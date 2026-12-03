@@ -46,3 +46,19 @@ impl SessionPosition for Session {
         self.parse_position(&format!("{underlying}{}", &text[end..]), format)
     }
 }
+
+/// A duration in the format used by the counters, without the session's position offsets.
+pub fn parse_timeline_duration(s: &Session, text: &str, format: TimeFormat, start: Samples) -> Option<Samples> {
+    if format != TimeFormat::BarsBeats {
+        return crate::soundcraft_time::parse_position(text, format, s.sample_rate, &s.tempo, s.frame_rate, 0, 0).ok();
+    }
+    let parts: Vec<i64> = text.split(['|', '.', ' ']).filter(|p| !p.is_empty()).map(str::parse::<i64>).collect::<Result<_, _>>().ok()?;
+    if parts.is_empty() || parts.len() > 3 || parts.iter().any(|p| *p < 0) {
+        return None;
+    }
+    let from = s.tempo.samples_to_ticks(start, s.sample_rate);
+    let meter = s.tempo.meter_at_tick(from);
+    let part = |i: usize, unit: i64| parts.get(i).copied().unwrap_or(0).checked_mul(unit);
+    let ticks = part(0, meter.ticks_per_bar())?.checked_add(part(1, meter.ticks_per_beat())?)?.checked_add(part(2, 1)?)?;
+    Some(s.tempo.tick_to_samples(from.checked_add(ticks)?, s.sample_rate).saturating_sub(start))
+}

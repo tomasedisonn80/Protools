@@ -602,6 +602,30 @@ fn shift_and_cmd_click_on_track_names_extend_the_selection() {
     }
 }
 
+#[test]
+fn selector_drag_groups_matching_automation_views_from_its_origin_track() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let id_values = engine.execute("track.new", &json!({"count": 3, "format": "mono"})).unwrap()["tracks"].clone();
+    let ids: Vec<TrackId> = serde_json::from_value(id_values.clone()).unwrap();
+    engine.execute("track.view", &json!({"track": ids[0], "view": "volume"})).unwrap();
+    engine.execute("track.view", &json!({"track": ids[1], "view": "pan"})).unwrap();
+    engine.execute("track.group", &json!({"tracks": id_values})).unwrap();
+    engine.execute("edit.tool", &json!({"tool": "selector"})).unwrap();
+    engine.execute("edit.mode", &json!({"mode": "slip"})).unwrap();
+    let mut h = harness_with(engine);
+    let history = h.state().engine.undo_history();
+    for (track, expected) in [(ids[0], &ids[..2]), (ids[2], ids.as_slice())] {
+        let i = row_ids(&h).iter().position(|id| *id == track).unwrap();
+        let from = pos2(timeline(&h).min.x + 100.0, row(&h, i).center().y);
+        let to = from + vec2(120.0, 0.0);
+        drag(&mut h, from, to);
+        let edit = &h.state().engine.session().edit;
+        assert_eq!(edit.selected_tracks, expected);
+        assert!(!edit.selection.is_empty());
+        assert_eq!(h.state().engine.undo_history(), history);
+    }
+}
+
 /// #1254: double-clicking a track's colour strip selects the track and opens the Color Palette;
 /// a single click only selects it.
 #[test]
@@ -2220,6 +2244,212 @@ fn the_clip_name_is_a_pill_over_the_waveform_not_a_bar() {
 }
 
 #[test]
+fn display_on_all_channels_repeats_only_names_with_room_in_the_waveform() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let s = engine.session_mut();
+    let format = soundcraft_model::ChannelFormat::for_channels(3);
+    let id = s.add_track(TrackKind::Audio, format, Some("Three channels"));
+    let rate = s.sample_rate.hz();
+    let frames = rate as usize * 2;
+    let buffer = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.15; frames]; 3] };
+    let source = soundcraft_engine::io::add_source(s, "Wave.wav", buffer, None, soundcraft_model::FileFormat::Wav);
+    let clip = Clip::audio(s.new_clip_id(), "Repeated waveform name", source, 0, 0, frames as i64);
+    s.track_mut(id).unwrap().playlist_mut().unwrap().clips.push(clip.clone());
+    let mut h = harness_with(engine);
+
+    for (all_channels, show_name, view, height, count) in [
+        (false, true, "waveform", 160.0, 1),
+        (true, true, "waveform", 160.0, 3),
+        (true, true, "waveform", 45.0, 1),
+        (true, true, "blocks", 160.0, 1),
+        (true, false, "waveform", 160.0, 0),
+    ] {
+        let engine = &mut h.state_mut().engine;
+        engine.execute("view.clip_all_channels", &json!({"value": all_channels})).unwrap();
+        engine.execute("view.clip_name", &json!({"value": show_name})).unwrap();
+        let track = engine.session_mut().track_mut(id).unwrap();
+        track.height = TrackHeight::from_points(height);
+        track.view = view.into();
+        h.run_steps(2);
+        let s = h.state().engine.session();
+        let track = s.track(id).unwrap();
+        let tl = timeline(&h);
+        let lane = lane_rect(track, row(&h, 0), tl);
+        let waveform =
+            Rect::from_min_max(pos2(x_of(s, tl, clip.start).max(lane.min.x), lane.min.y), pos2(x_of(s, tl, clip.end()).min(lane.max.x), lane.max.y));
+        let labels: Vec<_> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text() == clip.name && waveform.contains(text.pos) => Some(text.pos.y),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels.len(), count, "all channels {all_channels}, show name {show_name}, view {view}, height {height}");
+        if count == 3 {
+            assert!(labels.windows(2).all(|pair| ((pair[1] - pair[0]) - (height - 2.0) / 3.0).abs() < 1.0));
+        }
+        assert_eq!(h.state().engine.session().track(id).unwrap().clips(), std::slice::from_ref(&clip));
+    }
+}
+
+#[test]
+fn processing_state_marks_only_the_clip_with_a_warp() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let s = engine.session_mut();
+    s.edit.zoom.samples_per_px = 400.0;
+    let id = s.add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Elastic fixture"));
+    let rate = s.sample_rate.hz();
+    let frames = rate as usize;
+    let buffer = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.15; frames]] };
+    let source = soundcraft_engine::io::add_source(s, "Wave.wav", buffer, None, soundcraft_model::FileFormat::Wav);
+    let clean = Clip::audio(s.new_clip_id(), "Plain clip", source, 0, 0, frames as i64);
+    let warped = Clip::audio(s.new_clip_id(), "Stretched clip", source, 0, frames as i64 * 2, frames as i64);
+    let warped_id = warped.id;
+    let track = s.track_mut(id).unwrap();
+    track.height = TrackHeight::from_points(80.0);
+    track.playlist_mut().unwrap().clips.extend([clean.clone(), warped]);
+    engine.execute("track.elastic", &json!({"track": id, "algorithm": "polyphonic"})).unwrap();
+    engine.execute("view.clip_processing_state", &json!({"value": true})).unwrap();
+    let mut h = harness_with(engine);
+    let markers = |h: &Harness<'_, SoundApp>| {
+        h.output()
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text() == "Warped" => Some(text.pos.x),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(markers(&h).is_empty());
+    let result = h.state_mut().engine.execute("clip.elastic_properties", &json!({"clips": [warped_id], "ratio": 1.5})).unwrap();
+    assert_eq!(result["rendered"], 1);
+    h.run_steps(2);
+    let marks = markers(&h);
+    assert_eq!(marks.len(), 1);
+    let s = h.state().engine.session();
+    let warped = s.find_clip(warped_id).unwrap().1;
+    let tl = timeline(&h);
+    assert!(marks[0] > x_of(s, tl, warped.start));
+    assert!(marks[0] < x_of(s, tl, warped.end()));
+    assert_eq!(s.find_clip(clean.id).unwrap().1, &clean);
+
+    h.state_mut().engine.execute("view.clip_processing_state", &json!({"value": false})).unwrap();
+    h.run_steps(2);
+    assert!(markers(&h).is_empty());
+    h.state_mut().engine.execute("view.clip_processing_state", &json!({"value": true})).unwrap();
+    h.state_mut().engine.execute("clip.remove_warp", &json!({"clips": [warped_id]})).unwrap();
+    h.run_steps(2);
+    assert!(markers(&h).is_empty());
+    assert_eq!(h.state().engine.session().find_clip(clean.id).unwrap().1, &clean);
+}
+
+#[test]
+fn elastic_render_overs_warn_only_on_the_affected_clip_and_clear_after_rerender() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let s = engine.session_mut();
+    s.edit.zoom.samples_per_px = 160.0;
+    let track = s.add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Elastic fixture"));
+    let rate = s.sample_rate.hz();
+    let frames = rate as usize / 2;
+    let mut loud = vec![0.25; frames];
+    loud[frames / 2..].fill(-1.4);
+    let quiet = vec![0.25; frames];
+    let clips = [("Loud section", loud, 0), ("Quiet section", quiet, frames as i64 * 2)].map(|(name, samples, start)| {
+        let buffer = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![samples] };
+        let source = soundcraft_engine::io::add_source(s, name, buffer, None, soundcraft_model::FileFormat::Wav);
+        Clip::audio(s.new_clip_id(), name, source, 0, start, frames as i64)
+    });
+    let [loud, quiet] = clips.each_ref().map(|clip| clip.id);
+    s.track_mut(track).unwrap().playlist_mut().unwrap().clips.extend(clips);
+    engine.execute("track.elastic", &json!({"track": track, "algorithm": "polyphonic"})).unwrap();
+    engine.execute("view.clip_processing_state", &json!({"value": true})).unwrap();
+    engine.execute("clip.elastic_properties", &json!({"clips": [loud, quiet], "ratio": 1.5})).unwrap();
+    let mut h = harness_with(engine);
+    let positions = |h: &Harness<'_, SoundApp>, label: &str| {
+        h.output()
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text() == label => Some(text.pos.x),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let over_label = "Warped · Over 0 dBFS";
+    let warnings = positions(&h, over_label);
+    let s = h.state().engine.session();
+    let loud_clip = s.find_clip(loud).unwrap().1;
+    let quiet_clip = s.find_clip(quiet).unwrap().1.clone();
+    assert!(soundcraft_engine::edit::clip_has_elastic_render_over(s, loud_clip));
+    assert!(!soundcraft_engine::edit::clip_has_elastic_render_over(s, &quiet_clip));
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0] < x_of(s, timeline(&h), loud_clip.end()));
+    assert_eq!(positions(&h, "Warped").len(), 1);
+
+    let engine = &mut h.state_mut().engine;
+    engine.execute("clip.remove_warp", &json!({"clips": [loud]})).unwrap();
+    engine.execute("edit.trim_clip", &json!({"clip": loud, "end": frames / 2})).unwrap();
+    engine.execute("clip.elastic_properties", &json!({"clips": [loud], "ratio": 1.5})).unwrap();
+    h.run_steps(2);
+    assert!(positions(&h, over_label).is_empty());
+    assert_eq!(positions(&h, "Warped").len(), 2);
+    assert_eq!(h.state().engine.session().find_clip(quiet).unwrap().1, &quiet_clip);
+}
+
+#[test]
+fn clip_effects_status_distinguishes_eq_dynamics_and_bypassed_sections() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let s = engine.session_mut();
+    s.edit.zoom.samples_per_px = 300.0;
+    let track = s.add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Effects fixture"));
+    let ids = [s.new_clip_id(), s.new_clip_id(), s.new_clip_id()];
+    let playlist = s.track_mut(track).unwrap().playlist_mut().unwrap();
+    playlist.clips = ids.iter().zip([0, 70_000, 140_000]).map(|(id, start)| test_clip(id.0, start, 60_000)).collect();
+    for (id, params) in [
+        (ids[0], json!({"eq.low_shelf_gain": 6.0})),
+        (ids[1], json!({"comp.threshold": -24.0})),
+        (ids[2], json!({"eq.low_shelf_gain": 9.0, "comp.threshold": -16.0})),
+    ] {
+        engine.execute("clip.effects_set", &json!({"clips": [id], "params": params})).unwrap();
+    }
+    engine.execute("clip.effects_bypass", &json!({"clips": [ids[2]], "value": true})).unwrap();
+    engine.execute("view.clip_effects_status", &json!({"value": true})).unwrap();
+    let mut h = harness_with(engine);
+    let positions = |h: &Harness<'_, SoundApp>, label: &str| {
+        h.output()
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text() == label => Some(text.pos.x),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for (id, label) in ids.into_iter().zip(["EQ", "Dynamics", "EQ Bypassed · Dynamics Bypassed"]) {
+        let pos = positions(&h, label);
+        assert_eq!(pos.len(), 1, "{label}");
+        let tl = timeline(&h);
+        let s = h.state().engine.session();
+        let clip = s.find_clip(id).unwrap().1;
+        assert!(x_of(s, tl, clip.start) <= pos[0] && pos[0] < x_of(s, tl, clip.end()));
+    }
+
+    h.state_mut().engine.execute("clip.effects_bypass", &json!({"clips": [ids[2]], "value": false})).unwrap();
+    h.run_steps(2);
+    assert!(positions(&h, "EQ Bypassed · Dynamics Bypassed").is_empty());
+    assert_eq!(positions(&h, "EQ · Dynamics").len(), 1);
+
+    h.state_mut().engine.execute("view.clip_effects_status", &json!({"value": false})).unwrap();
+    h.run_steps(2);
+    for label in ["EQ", "Dynamics", "EQ · Dynamics"] {
+        assert!(positions(&h, label).is_empty(), "{label}");
+    }
+}
+
+#[test]
 fn the_rating_stars_follow_the_rating_switch_whatever_the_name_switch_says() {
     for (show_name, show_rating) in [(false, true), (true, true), (true, false), (false, false)] {
         let mut h = smart_demo();
@@ -2603,6 +2833,62 @@ fn a_click_in_a_track_while_playing_moves_the_insertion_point_and_the_arrow_not_
 }
 
 #[test]
+fn up_and_down_capture_exact_edit_boundaries_while_playback_keeps_advancing() {
+    use std::time::Duration;
+
+    for linked in [false, true] {
+        let mut h = harness(3);
+        let tracks = row_ids(&h);
+        let focus = [tracks[0], tracks[2]];
+        let timeline = Range::new(5_000, 9_000);
+        let app = h.state_mut();
+        app.engine.session_mut().edit.timeline_selection = timeline;
+        app.engine.session_mut().edit.link_timeline_edit = linked;
+        app.engine.execute("edit.select", &json!({"tracks": focus, "start": 7_000, "exact": true})).unwrap();
+        app.advance_test_clock(Duration::ZERO);
+        h.step();
+        h.key_press(egui::Key::ArrowUp);
+        h.step();
+        assert_eq!(h.state().engine.session().edit.selection, Range::point(7_000));
+        assert!(!h.state().is_playing());
+        let sr = h.state().engine.session().sample_rate;
+        let start = sr.samples(1.125);
+        let end = sr.samples(1.375);
+        let undo = h.state().engine.undo_history().len();
+
+        h.state_mut().engine.execute("transport.play", &json!({"from": sr.samples(1.0)})).unwrap();
+        h.step();
+        assert!(h.state().is_playing());
+        h.state_mut().advance_test_clock(Duration::from_millis(125));
+        h.key_press(egui::Key::ArrowUp);
+        h.step();
+        assert!(h.state().is_playing());
+        assert_eq!(h.state().position(), start);
+        assert_eq!(h.state().engine.session().edit.selection, Range::point(start));
+        assert!(h.state().engine.transport_requests.is_empty());
+
+        h.state_mut().advance_test_clock(Duration::from_millis(250));
+        h.key_press(egui::Key::ArrowDown);
+        h.step();
+        assert!(h.state().is_playing());
+        assert_eq!(h.state().position(), end);
+        let edit = &h.state().engine.session().edit;
+        let selected = Range::new(start, end);
+        assert_eq!(edit.selection, selected);
+        assert_eq!(edit.selected_tracks, focus);
+        assert_eq!(edit.timeline_selection, if linked { selected } else { timeline });
+        assert_eq!(h.state().engine.undo_history().len(), undo);
+        assert!(h.state().engine.transport_requests.is_empty());
+
+        h.state_mut().advance_test_clock(Duration::from_millis(125));
+        h.step();
+        assert!(h.state().is_playing());
+        assert_eq!(h.state().position(), sr.samples(1.5));
+        assert_eq!(h.state().engine.session().edit.selection, selected);
+    }
+}
+
+#[test]
 fn playhead_is_red_only_while_recording() {
     for t in [Tokens::DARK, Tokens::LIGHT] {
         assert_eq!(playhead_colour(&t, true), t.playhead);
@@ -2682,6 +2968,100 @@ fn alt_click_on_a_marker_deletes_it() {
 }
 
 #[test]
+fn two_alternate_marker_rulers_keep_their_names_and_membership_after_reopening() {
+    let mut engine = soundcraft_engine::Engine::default();
+    engine.session_mut().edit.rulers = vec!["min_secs".into(), "markers2".into(), "markers4".into()];
+    engine.execute("markers.add", &json!({"name": "ADR cue", "at": 20_000, "ruler": 2})).unwrap();
+    engine.execute("markers.add", &json!({"name": "Effects cue", "at": 60_000, "ruler": 4})).unwrap();
+    let markers = engine.session().markers.clone();
+    let mut h = harness_with(engine);
+
+    for (initial, name) in [("Markers 2", "Dialogue"), ("Markers 4", "Effects")] {
+        h.get_by_role_and_label(Role::Button, initial).click();
+        h.run_steps(2);
+        h.event(egui::Event::Text(name.into()));
+        h.step();
+        h.get_by_label("Rename").click();
+        h.run_steps(2);
+        assert!(h.query_by_role_and_label(Role::Button, name).is_some());
+    }
+    let (bytes, _) = soundcraft_engine::io::session_bundle(h.state().engine.session()).unwrap();
+    let mut reopened = soundcraft_engine::Engine::default();
+    soundcraft_engine::io::open_session_bytes(&mut reopened, "Named marker rulers.scraftz", &bytes).unwrap();
+    assert_eq!(reopened.session().markers, markers);
+    assert_eq!(reopened.session().edit.rulers, ["min_secs", "markers2", "markers4"]);
+    let h = harness_with(reopened);
+    assert!(h.query_by_role_and_label(Role::Button, "Dialogue").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Effects").is_some());
+    for name in ["ADR cue", "Effects cue"] {
+        assert!(h.output().shapes.iter().any(|shape| matches!(&shape.shape, Shape::Text(text) if text.galley.text() == name)));
+    }
+}
+
+#[test]
+fn marker_ruler_copy_and_paste_transfers_only_that_rulers_markers_and_keeps_clipboard_audio() {
+    use soundcraft_model::{ChannelFormat, FileFormat, MarkerKind};
+
+    let mut s = Session::default();
+    s.edit.link_timeline_edit = false;
+    s.edit.rulers = vec!["min_secs".into(), "markers2".into(), "markers4".into()];
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Audio clipboard"));
+    let sample_rate = s.sample_rate.hz();
+    let source = soundcraft_engine::io::add_source(
+        &mut s,
+        "Generated audio",
+        craft_audio::AudioBuffer { sample_rate, channels: vec![vec![0.5; 1_000]] },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = s.new_clip_id();
+    ops::place_clip(&mut s, track, Clip::audio(clip, "Material", source, 0, 0, 1_000));
+    let mut engine = soundcraft_engine::Engine::new(s);
+    engine.execute("markers.add", &json!({"name": "Cue", "at": 225, "ruler": 2})).unwrap();
+    let selected = engine.execute("markers.add", &json!({"name": "Passage", "kind": "selection", "start": 280, "end": 530, "ruler": 2})).unwrap();
+    engine.execute("markers.edit", &json!({"number": selected["number"], "comments": "Keep timing", "color": [100, 20, 180]})).unwrap();
+    engine.execute("markers.add", &json!({"name": "Other ruler", "at": 240, "ruler": 4})).unwrap();
+    engine.execute("markers.add", &json!({"name": "Outside range", "at": 500, "ruler": 2})).unwrap();
+    engine.execute("edit.select", &json!({"tracks": [track.0], "start": 0, "end": 1_000})).unwrap();
+    engine.execute("edit.copy", &json!({})).unwrap();
+    engine.execute("edit.select_timeline", &json!({"start": 200, "end": 500})).unwrap();
+    let clipboard_audio = engine.clipboard.tracks.clone();
+    let before = engine.session_arc();
+    let undo = engine.undo_history().len();
+    let mut h = harness_with(engine);
+
+    h.get_by_role_and_label(Role::Button, "Markers 2").click();
+    h.run_steps(2);
+    h.get_by_label("Copy Markers in Range").click();
+    h.run_steps(2);
+    let markers = &h.state().engine.clipboard.markers;
+    assert_eq!(markers.iter().map(|m| (m.name.as_str(), m.start, m.end)).collect::<Vec<_>>(), [("Cue", 25, 25), ("Passage", 80, 330)]);
+    assert_eq!(h.state().engine.clipboard.tracks, clipboard_audio);
+    assert_eq!(h.state().engine.undo_history().len(), undo);
+
+    h.state_mut().engine.execute("edit.select_timeline", &json!({"start": 1_400, "end": 1_400})).unwrap();
+    h.step();
+    h.get_by_role_and_label(Role::Button, "Markers 4").click();
+    h.run_steps(2);
+    h.get_by_label("Paste Markers at Range Start").click();
+    h.run_steps(2);
+    let current = h.state().engine.session();
+    let pasted: Vec<_> = current.markers.iter().filter(|m| m.start >= 1_400).collect();
+    assert_eq!(
+        pasted.iter().map(|m| (m.name.as_str(), m.ruler, m.start, m.end)).collect::<Vec<_>>(),
+        [("Cue", 4, 1_425, 1_425), ("Passage", 4, 1_480, 1_730)]
+    );
+    assert_eq!(pasted[1].kind, MarkerKind::Selection);
+    assert_eq!(pasted[1].comments, "Keep timing");
+    assert_eq!(pasted[1].color, Some([100, 20, 180]));
+    assert_eq!(&current.markers[..before.markers.len()], before.markers.as_slice());
+    assert_eq!(current.tracks, before.tracks);
+    assert_eq!(current.edit.selection, before.edit.selection);
+    assert_eq!(h.state().engine.clipboard.tracks, clipboard_audio);
+    assert_eq!(h.state().engine.undo_history().len(), undo + 1);
+}
+
+#[test]
 fn shift_click_on_a_ruler_marker_extends_the_selected_tracks() {
     let mut engine = soundcraft_engine::demo::demo_engine();
     engine.session_mut().edit.rulers = vec!["markers".into()];
@@ -2699,6 +3079,104 @@ fn shift_click_on_a_ruler_marker_extends_the_selected_tracks() {
     assert_eq!(edit.selection, Range::new(48_000, 96_000));
     assert_eq!(edit.timeline_selection, edit.selection);
     assert_eq!(edit.selected_tracks, [track]);
+}
+
+#[test]
+fn double_clicking_a_linked_timebase_ruler_selects_visible_audio_and_midi_material() {
+    use soundcraft_model::{ChannelFormat, FileFormat};
+
+    let mut s = Session::default();
+    s.edit.link_timeline_edit = true;
+    s.edit.rulers = vec!["min_secs".into()];
+    let audio = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Visible audio"));
+    let midi = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Visible MIDI"));
+    let hidden = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Hidden audio"));
+    s.track_mut(hidden).unwrap().hidden = true;
+    let sample_rate = s.sample_rate.hz();
+    let source = soundcraft_engine::io::add_source(
+        &mut s,
+        "Generated audio",
+        craft_audio::AudioBuffer { sample_rate, channels: vec![vec![0.25; 4_000]] },
+        None,
+        FileFormat::Wav,
+    );
+    for (track, start, len) in [(audio, 1_000, 3_200), (hidden, 15_000, 3_600)] {
+        let id = s.new_clip_id();
+        ops::place_clip(&mut s, track, Clip::audio(id, "Generated", source, 0, start, len));
+    }
+    let id = s.new_clip_id();
+    let mut sequence = soundcraft_midi::Sequence::default();
+    sequence.notes.push(soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 40 });
+    ops::place_clip(&mut s, midi, Clip::midi(id, "Generated MIDI", 5_200, 2_450, sequence));
+    let mut engine = soundcraft_engine::Engine::new(s);
+    engine.execute("edit.tool", &json!({"tool": "selector"})).unwrap();
+    engine.execute("edit.select", &json!({"tracks": [audio.0], "start": 1_000})).unwrap();
+    let mut h = harness_with(engine);
+    let before = h.state().engine.session_arc();
+    let history = h.state().engine.undo_history().len();
+    let tl = timeline(&h);
+    let point = pos2(tl.min.x + 140.0, tl.min.y - 11.5);
+    click(&mut h, point);
+    assert_eq!(h.state().engine.session().edit.selected_tracks, [audio]);
+    click(&mut h, point);
+    h.step();
+
+    let after = h.state().engine.session();
+    assert_eq!(after.edit.selected_tracks, [audio, midi]);
+    assert_eq!(after.edit.selection, Range::new(0, 7_650));
+    assert_eq!(after.edit.timeline_selection, after.edit.selection);
+    assert!(after.edit.selected_clips.is_empty());
+    assert_eq!(after.tracks, before.tracks);
+    assert_eq!(h.state().engine.undo_history().len(), history);
+}
+
+#[test]
+fn nudge_range_shortcuts_move_only_the_edit_endpoints_by_the_nudge_value() {
+    use soundcraft_model::{ChannelFormat, FileFormat};
+
+    for linked in [false, true] {
+        let mut s = Session::default();
+        s.edit.link_timeline_edit = linked;
+        s.edit.nudge = GridValue::Samples(32);
+        s.edit.playhead = 24;
+        let timeline = Range::new(600, 800);
+        s.edit.timeline_selection = timeline;
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Selection nudge"));
+        let sample_rate = s.sample_rate.hz();
+        let source = soundcraft_engine::io::add_source(
+            &mut s,
+            "Generated audio",
+            craft_audio::AudioBuffer { sample_rate, channels: vec![vec![0.25; 256]] },
+            None,
+            FileFormat::Wav,
+        );
+        let id = s.new_clip_id();
+        ops::place_clip(&mut s, track, Clip::audio(id, "Material", source, 0, 128, 128));
+        let mut engine = soundcraft_engine::Engine::new(s);
+        engine.execute("edit.select", &json!({"tracks": [track.0], "start": 16, "end": 480})).unwrap();
+        let mut h = harness_with(engine);
+        let before = h.state().engine.session_arc();
+        let history = h.state().engine.undo_history().len();
+        let mods = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+        for (key, start, end) in [(egui::Key::ArrowRight, 48, 512), (egui::Key::ArrowLeft, 16, 480), (egui::Key::ArrowLeft, 0, 464)] {
+            h.key_press_modifiers(mods, key);
+            h.step();
+            let s = h.state().engine.session();
+            let expected = Range::new(start, end);
+            assert_eq!(s.edit.selection, expected);
+            assert_eq!(s.edit.timeline_selection, if linked { expected } else { timeline });
+            assert_eq!(s.edit.selected_tracks, [track]);
+            assert_eq!(s.edit.playhead, before.edit.playhead);
+            assert_eq!(s.tracks, before.tracks);
+            assert_eq!(h.state().engine.undo_history().len(), history);
+        }
+
+        h.key_press(egui::Key::Equals);
+        h.step();
+        let s = h.state().engine.session();
+        assert_eq!(s.edit.selection, Range::new(32, 496));
+        assert_eq!(s.find_clip(id).unwrap().1.start, 160);
+    }
 }
 
 #[test]
@@ -2798,6 +3276,18 @@ fn middle_dragging_a_timebase_ruler_pans_without_locating_or_changing_selections
     }
 }
 
+fn overview_bounds(h: &Harness<SoundApp>) -> Rect {
+    let fill = Tokens::current().universe_bg;
+    h.output()
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            Shape::Rect(r) if r.fill == fill && r.rect.width() > 800.0 => Some(r.rect),
+            _ => None,
+        })
+        .expect("session overview")
+}
+
 #[test]
 fn resizing_the_session_overview_trades_vertical_space_with_the_lanes_at_the_same_zoom() {
     let _palette = crate::theme::lock_test_palette();
@@ -2805,21 +3295,10 @@ fn resizing_the_session_overview_trades_vertical_space_with_the_lanes_at_the_sam
     h.state_mut().ui.show_universe = true;
     h.state_mut().engine.execute("view.scroll", &json!({"to": 48_000})).unwrap();
     h.run_steps(3);
-    let fill = Tokens::current().universe_bg;
-    let overview = |h: &Harness<SoundApp>| {
-        h.output()
-            .shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                Shape::Rect(r) if r.fill == fill && r.rect.width() > 800.0 => Some(r.rect),
-                _ => None,
-            })
-            .expect("session overview")
-    };
     let zoom = h.state().engine.session().edit.zoom;
     let undo = h.state().engine.undo_history().len();
     for dy in [72.0, -88.0] {
-        let before = overview(&h);
+        let before = overview_bounds(&h);
         let lanes = timeline(&h);
         let edge = pos2(before.center().x, before.max.y - 3.0);
         h.hover_at(edge);
@@ -2833,7 +3312,7 @@ fn resizing_the_session_overview_trades_vertical_space_with_the_lanes_at_the_sam
         h.drop_at(edge + vec2(0.0, dy));
         h.run_steps(2);
 
-        let delta = overview(&h).height() - before.height();
+        let delta = overview_bounds(&h).height() - before.height();
         let after = timeline(&h);
         assert!((delta - dy).abs() <= 1.5, "overview height changed by {delta}, expected {dy}");
         assert!((after.height() - lanes.height() + delta).abs() <= 1.0);
@@ -2841,6 +3320,42 @@ fn resizing_the_session_overview_trades_vertical_space_with_the_lanes_at_the_sam
         assert_eq!(h.state().engine.session().edit.zoom, zoom);
         assert_eq!(h.state().engine.undo_history().len(), undo);
     }
+}
+
+#[test]
+fn clicking_a_lower_overview_row_scrolls_the_tracks_without_panning_time() {
+    let _palette = crate::theme::lock_test_palette();
+    let mut h = harness(80);
+    let app = h.state_mut();
+    app.ui.show_universe = true;
+    app.engine.session_mut().tracks[4].hidden = true;
+    app.engine.session_mut().edit.zoom.samples_per_px = 120.0;
+    app.engine.execute("view.scroll", &json!({"to": 48_000})).unwrap();
+    h.run_steps(3);
+    let before = h.state().engine.session_arc();
+    let position = h.state().engine.transport.position;
+    let index = 66;
+    let view = timeline(&h);
+    let full_row = row(&h, index);
+    assert!(full_row.top() > view.bottom());
+    let overview = overview_bounds(&h).shrink2(vec2(8.0, 4.0));
+    let y = (full_row.center().y - view.min.y) / h.state().edit_layout.content_h;
+    let p = pos2(overview.min.x + overview.width() * 0.8, overview.min.y + overview.height() * y);
+    click(&mut h, p);
+    h.step();
+
+    assert!(timeline(&h).y_range().contains(row(&h, index).center().y));
+    assert!(h.state().edit_layout.scroll_y > 0.0);
+    let edit = &h.state().engine.session().edit;
+    assert_eq!(edit.zoom, before.edit.zoom);
+    assert_eq!(edit.selection, before.edit.selection);
+    assert_eq!(edit.timeline_selection, before.edit.timeline_selection);
+    assert_eq!(h.state().engine.transport.position, position);
+
+    let scroll_y = h.state().edit_layout.scroll_y;
+    click(&mut h, p);
+    assert_eq!(h.state().edit_layout.scroll_y, scroll_y);
+    assert!(h.state().engine.session().edit.zoom.scroll > before.edit.zoom.scroll);
 }
 
 #[test]

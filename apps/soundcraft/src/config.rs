@@ -160,6 +160,70 @@ mod config_tests {
     use super::*;
 
     #[test]
+    fn saved_session_import_profile_restores_selected_attributes_on_restart() {
+        use craft_audio::{AudioBuffer, EncodeFormat, EncodeOptions};
+        use serde_json::json;
+        use soundcraft_engine::Engine;
+        use soundcraft_ui_egui::{Services, SoundApp};
+
+        const PROFILE_COMMAND: &str = "ui.session_import_profile";
+        let directory = std::env::temp_dir().join(format!("soundcraft-import-profile-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let settings = directory.join("ui.json");
+        let audio_file = directory.join("Generated.wav");
+        let buffer = AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.5; 480]] };
+        let wave = craft_audio::encode(&buffer, &EncodeOptions::new(EncodeFormat::Wav)).unwrap();
+        std::fs::write(&audio_file, wave).unwrap();
+        let donor = |name: &str, notes: &str| {
+            let path = directory.join(name).join("Donor.scraft");
+            let mut engine = Engine::default();
+            engine.execute("track.new", &json!({"kind": "audio", "format": "mono", "name": name})).unwrap();
+            engine.execute("file.import_audio", &json!({"path": audio_file, "track": name, "at": 640})).unwrap();
+            engine.execute("track.comments", &json!({"track": name, "comments": notes})).unwrap();
+            engine.execute("mix.insert", &json!({"track": name, "slot": 0, "plugin": "compressor"})).unwrap();
+            engine.execute("session.save_as", &json!({"path": path})).unwrap();
+            path
+        };
+        let first = donor("Donor A", "First donor notes");
+        let second = donor("Donor B", "Second donor notes");
+
+        for version in [docking::LAYOUT_VERSION.saturating_sub(1), docking::LAYOUT_VERSION] {
+            std::fs::write(&settings, serde_json::to_vec(&json!({"docking_version": version, "narrow_mix": true})).unwrap()).unwrap();
+            let old = load_ui(&settings).unwrap().unwrap();
+            assert!(old.narrow_mix && old.session_import_profiles.is_empty());
+        }
+
+        let mut app = SoundApp::new(Engine::default(), None, Services::default());
+        app.ui = load_ui(&settings).unwrap().unwrap();
+        let attributes = json!(["clips", "comments"]);
+        let named = json!({"action": "save", "name": "Editorial media", "attributes": attributes});
+        app.run(PROFILE_COMMAND, named).unwrap();
+        let duplicate = json!({"action": "save", "name": "Editorial media", "attributes": ["inserts"]});
+        assert!(app.run(PROFILE_COMMAND, duplicate).is_err());
+        app.run("file.import_session_data", json!({"path": first, "attributes": attributes})).unwrap();
+        assert!(app.take_recent_changed());
+        save_ui(&settings, &app.ui).unwrap();
+        drop(app);
+
+        let mut restarted = SoundApp::new(Engine::default(), None, Services::default());
+        restarted.ui = load_ui(&settings).unwrap().unwrap();
+        assert!(restarted.ui.narrow_mix);
+        let loaded = restarted.run(PROFILE_COMMAND, json!({"action": "load", "name": "Editorial media"})).unwrap();
+        assert_eq!(loaded["attributes"], attributes);
+        restarted.run("file.import_session_data", json!({"path": second, "attributes": loaded["attributes"]})).unwrap();
+
+        let session = restarted.engine.session();
+        let track = session.track_by_name("Donor B").unwrap();
+        assert_eq!(track.comments, "Second donor notes");
+        assert!(track.mixer.inserts.iter().all(Option::is_none));
+        let clip = &track.clips()[0];
+        assert_eq!(clip.start, 640);
+        let media = session.pool.get(clip.source().unwrap()).unwrap();
+        assert!((media.buffer.channels[0][0] - 0.5).abs() < 0.0001);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn native_file_reload_preserves_edit_mix_and_hidden_floating_panels() {
         use soundcraft_ui_egui::{MainWindow, Services, SoundApp, docking::Panel};
         let directory = std::env::temp_dir().join(format!("soundcraft-dock-prefs-{}", std::process::id()));

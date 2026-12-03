@@ -8,6 +8,7 @@ use egui::{Key, Modifiers, RichText, Stroke, vec2};
 use serde_json::json;
 use soundcraft_model::TransportStep;
 
+const HIDDEN_TRACK_NUMBERS_LABEL: &str = "Track Position Numbers Stay with Hidden Tracks";
 const PREFERENCES_WINDOW_WIDTH: f32 = 900.0;
 const PREFERENCES_WINDOW_HEIGHT: f32 = 945.0;
 const PREFERENCES_BODY_HEIGHT: f32 = 800.0;
@@ -229,12 +230,15 @@ impl Default for CheckpointPreferences {
 /// Values edited in the window before the user applies or cancels them.
 #[derive(Debug, Clone, Copy)]
 struct PreferencesDraft {
+    can_save_logs: bool,
+    save_logs_requested: bool,
     theme: ThemeMode,
     reduce_visual_effects: ReduceVisualEffects,
     undo_levels: usize,
     auto_name_separated_clips: bool,
     auto_click_track: bool,
     clear_range_on_musical_editor_open: bool,
+    keep_hidden_track_numbers: bool,
     sends_default: SendsDefault,
     zoom_toggle: ZoomToggleSettings,
     edit_length_seconds: u32,
@@ -244,6 +248,7 @@ struct PreferencesDraft {
     allow_latch_prime_in_stop: bool,
     enable_automation_in_record: bool,
     console_monitor_indicators: bool,
+    mute_armed_while_stopped: bool,
     thin_automation_after_pass: bool,
     auto_arm_plugin_automation: bool,
     automation_thin_tolerance: f32,
@@ -255,6 +260,7 @@ struct PreferencesDraft {
     auto_name_separated_clips_edited: bool,
     auto_click_track_edited: bool,
     clear_range_on_musical_editor_open_edited: bool,
+    keep_hidden_track_numbers_edited: bool,
     sends_default_edited: bool,
     last_zoom_scale_edited: bool,
     collapse_zoom_range_edited: bool,
@@ -268,6 +274,7 @@ struct PreferencesDraft {
     allow_latch_prime_edited: bool,
     automation_in_record_edited: bool,
     console_monitor_indicators_edited: bool,
+    mute_armed_while_stopped_edited: bool,
     thin_automation_edited: bool,
     auto_arm_plugin_automation_edited: bool,
     automation_thin_tolerance_edited: bool,
@@ -279,12 +286,15 @@ impl PreferencesDraft {
     /// Starts a clean draft from the current live settings.
     fn from_live(app: &SoundApp) -> Self {
         Self {
+            can_save_logs: app.services.save_logs.is_some() && app.services.pick_save.is_some(),
+            save_logs_requested: false,
             theme: app.ui.theme,
             reduce_visual_effects: app.ui.reduce_visual_effects,
             undo_levels: app.ui.undo_levels,
             auto_name_separated_clips: app.ui.auto_name_separated_clips,
             auto_click_track: app.ui.auto_click_track,
             clear_range_on_musical_editor_open: app.ui.clear_range_on_musical_editor_open,
+            keep_hidden_track_numbers: app.ui.keep_hidden_track_numbers,
             sends_default: app.ui.sends_default,
             zoom_toggle: app.ui.zoom_toggle,
             edit_length_seconds: app.ui.edit_length_seconds,
@@ -294,6 +304,7 @@ impl PreferencesDraft {
             allow_latch_prime_in_stop: app.ui.allow_latch_prime_in_stop,
             enable_automation_in_record: app.ui.enable_automation_in_record,
             console_monitor_indicators: app.ui.console_monitor_indicators,
+            mute_armed_while_stopped: app.ui.mute_armed_while_stopped,
             thin_automation_after_pass: app.ui.thin_automation_after_pass,
             auto_arm_plugin_automation: app.ui.auto_arm_plugin_automation,
             automation_thin_tolerance: app.ui.automation_thin_tolerance,
@@ -305,6 +316,7 @@ impl PreferencesDraft {
             auto_name_separated_clips_edited: false,
             auto_click_track_edited: false,
             clear_range_on_musical_editor_open_edited: false,
+            keep_hidden_track_numbers_edited: false,
             sends_default_edited: false,
             last_zoom_scale_edited: false,
             collapse_zoom_range_edited: false,
@@ -318,6 +330,7 @@ impl PreferencesDraft {
             allow_latch_prime_edited: false,
             automation_in_record_edited: false,
             console_monitor_indicators_edited: false,
+            mute_armed_while_stopped_edited: false,
             thin_automation_edited: false,
             auto_arm_plugin_automation_edited: false,
             automation_thin_tolerance_edited: false,
@@ -346,6 +359,9 @@ impl PreferencesDraft {
         if !self.clear_range_on_musical_editor_open_edited {
             self.clear_range_on_musical_editor_open = app.ui.clear_range_on_musical_editor_open;
         }
+        if !self.keep_hidden_track_numbers_edited {
+            self.keep_hidden_track_numbers = app.ui.keep_hidden_track_numbers;
+        }
         if !self.sends_default_edited {
             self.sends_default = app.ui.sends_default;
         }
@@ -366,6 +382,9 @@ impl PreferencesDraft {
         }
         if !self.edit_length_edited {
             self.edit_length_seconds = app.ui.edit_length_seconds;
+        }
+        if !self.mute_armed_while_stopped_edited {
+            self.mute_armed_while_stopped = app.ui.mute_armed_while_stopped;
         }
         if !self.console_monitor_indicators_edited {
             self.console_monitor_indicators = app.ui.console_monitor_indicators;
@@ -410,6 +429,7 @@ impl PreferencesDraft {
         self.auto_name_separated_clips_edited |= self.auto_name_separated_clips != before.auto_name_separated_clips;
         self.auto_click_track_edited |= self.auto_click_track != before.auto_click_track;
         self.clear_range_on_musical_editor_open_edited |= self.clear_range_on_musical_editor_open != before.clear_range_on_musical_editor_open;
+        self.keep_hidden_track_numbers_edited |= self.keep_hidden_track_numbers != before.keep_hidden_track_numbers;
         self.sends_default_edited |= self.sends_default != before.sends_default;
         self.last_zoom_scale_edited |= self.zoom_toggle.last_scale != before.zoom_toggle.last_scale;
         self.collapse_zoom_range_edited |= self.zoom_toggle.collapse_range != before.zoom_toggle.collapse_range;
@@ -417,6 +437,7 @@ impl PreferencesDraft {
         self.separate_zoom_grid_edited |= self.zoom_toggle.separate_grid != before.zoom_toggle.separate_grid;
         self.follow_zoom_selection_edited |= self.zoom_toggle.follow_selection != before.zoom_toggle.follow_selection;
         self.edit_length_edited |= self.edit_length_seconds != before.edit_length_seconds;
+        self.mute_armed_while_stopped_edited |= self.mute_armed_while_stopped != before.mute_armed_while_stopped;
         self.console_monitor_indicators_edited |= self.console_monitor_indicators != before.console_monitor_indicators;
         self.release_input_edited |= self.release_input_on_disarm != before.release_input_on_disarm;
         self.after_write_edited |= self.after_write != before.after_write;
@@ -463,6 +484,7 @@ enum Control {
     AutoNameSeparatedClips,
     AutoClickTrack,
     ClearRangeOnMusicalEditorOpen,
+    HiddenTrackNumbers,
     SendsDefault,
     ZoomHorizontal,
     CollapseZoomRange,
@@ -476,6 +498,8 @@ enum Control {
     AllowLatchPrimeInStop,
     EnableAutomationInRecord,
     ConsoleMonitorIndicators,
+    SaveLogs,
+    MuteArmedWhileStopped,
     ThinAutomationAfterPass,
     AutomationThinTolerance,
     AutoArmPluginAutomation,
@@ -502,6 +526,7 @@ impl Control {
             Self::AutoNameSeparatedClips => "Auto-Name Separated Clips",
             Self::AutoClickTrack => "Create a click track in new sessions",
             Self::ClearRangeOnMusicalEditorOpen => "Remove Range Selection after Opening a MIDI or Score Editor",
+            Self::HiddenTrackNumbers => HIDDEN_TRACK_NUMBERS_LABEL,
             Self::SendsDefault => "Sends Default to",
             Self::ZoomHorizontal => "Horizontal Zoom",
             Self::CollapseZoomRange => "Remove Range Selection after Zooming In",
@@ -515,6 +540,8 @@ impl Control {
             Self::AllowLatchPrimeInStop => "Allow Latch Prime in Stop",
             Self::EnableAutomationInRecord => "Enable Automation in Record",
             Self::ConsoleMonitorIndicators => "Console-Style Input Monitoring Indicators",
+            Self::SaveLogs => "Save Logs",
+            Self::MuteArmedWhileStopped => "Mute Record-Armed Tracks While Stopped",
             Self::ThinAutomationAfterPass => "Thin Automation After Pass",
             Self::AutomationThinTolerance => "Thinning Tolerance",
             Self::AutoArmPluginAutomation => "Arm New Plugin Controls",
@@ -569,7 +596,7 @@ const DISPLAY: &[Section] = &[
     Section {
         title: "Basics",
         controls: &[
-            Control::Check("Track Position Numbers Stay with Hidden Tracks"),
+            Control::HiddenTrackNumbers,
             Control::Check("Function Tool Tips"),
             Control::Check("Detailed Tool Tips"),
             Control::EditLength,
@@ -647,7 +674,7 @@ const OPERATION: &[Section] = &[
             Control::Check("Audio Track Record Lock"),
             Control::Check("Transport Record Lock"),
             Control::ReleaseInputOnDisarm,
-            Control::Check("Mute Record-Armed Tracks While Stopped"),
+            Control::MuteArmedWhileStopped,
             Control::Check("Enable DSP Mode for Record-Armed or Input-Monitored Tracks"),
             Control::Check("Disable DSP Mode when Disabling Record and Input"),
             Control::ConsoleMonitorIndicators,
@@ -687,10 +714,7 @@ const OPERATION: &[Section] = &[
         title: "Data Collection and Personalization",
         controls: &[Control::Check("Anonymous Usage Data"), Control::Check("Personalize the Experience")],
     },
-    Section {
-        title: "Logging",
-        controls: &[Control::Button("Save Logs"), Control::Button("Reset Logging"), Control::Check("Advanced Video Logging")],
-    },
+    Section { title: "Logging", controls: &[Control::SaveLogs, Control::Button("Reset Logging"), Control::Check("Advanced Video Logging")] },
 ];
 
 const EDITING: &[Section] = &[
@@ -1127,6 +1151,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         }
     }
     draft.remember_user_edits(draft_before_ui);
+    if std::mem::take(&mut draft.save_logs_requested) {
+        let _ = app.run("ui.save_logs", json!({}));
+    }
     app.preferences.popup_open = ctx.any_popup_open();
 
     if crate::framework::escape_pressed(ctx) && !popup_was_open {
@@ -1145,6 +1172,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let _ = app.run("ui.undo_levels", json!({"levels": draft.undo_levels}));
             let _ = app.run("ui.auto_name_separated_clips", json!({"value": draft.auto_name_separated_clips}));
             let _ = app.run("ui.auto_click_track", json!({"value": draft.auto_click_track}));
+            if draft.keep_hidden_track_numbers != app.ui.keep_hidden_track_numbers {
+                let _ = app.run("ui.set", json!({"keep_hidden_track_numbers": draft.keep_hidden_track_numbers}));
+            }
             let _ = app.run("ui.sends_default", json!({"level": draft.sends_default.id()}));
             let _ = app.run("ui.zoom_toggle_settings", json!(draft.zoom_toggle));
             let _ = app.run(
@@ -1158,6 +1188,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     "allow_latch_prime_in_stop": draft.allow_latch_prime_in_stop,
                     "enable_automation_in_record": draft.enable_automation_in_record,
                     "console_monitor_indicators": draft.console_monitor_indicators,
+                    "mute_armed_while_stopped": draft.mute_armed_while_stopped,
                     "thin_automation_after_pass": draft.thin_automation_after_pass,
                 "auto_arm_plugin_automation": draft.auto_arm_plugin_automation,
                     "automation_thin_tolerance": draft.automation_thin_tolerance,
@@ -1384,6 +1415,12 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                 }
             });
         }
+        Control::MuteArmedWhileStopped => {
+            ui.checkbox(&mut draft.mute_armed_while_stopped, label(control.label()));
+        }
+        Control::SaveLogs => {
+            draft.save_logs_requested |= ui.add_enabled(draft.can_save_logs, egui::Button::new(label(control.label()))).clicked();
+        }
         Control::ConsoleMonitorIndicators => {
             ui.checkbox(&mut draft.console_monitor_indicators, label(control.label()));
         }
@@ -1463,6 +1500,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                 ui.add(value).labelled_by(caption.id);
                 ui.label(crate::localization::text(unit));
             });
+        }
+        Control::HiddenTrackNumbers => {
+            ui.checkbox(&mut draft.keep_hidden_track_numbers, label(HIDDEN_TRACK_NUMBERS_LABEL));
         }
         Control::Check(text) => {
             let mut value = false;
@@ -2024,6 +2064,39 @@ mod tests {
         harness.get_by_label("Rewind").click();
         harness.run_steps(2);
         assert_eq!(harness.state().engine.session().edit.playhead, 0);
+    }
+
+    #[test]
+    fn track_number_preference_counts_only_shown_tracks_when_cleared() {
+        let mut h = preferences_harness(egui::vec2(1280.0, 1000.0));
+        let app = h.state_mut();
+        app.run("track.new", json!({"rows": [{"name": "First"}, {"name": "Middle"}, {"name": "Last"}]})).unwrap();
+        app.run("track.hide", json!({"track": "Middle", "hidden": true})).unwrap();
+        app.run("view.track_number", json!({"value": true})).unwrap();
+        let ids: Vec<_> = app.engine.session().tracks.iter().map(|track| track.id).collect();
+        let undo = app.engine.undo_history().len();
+        h.run_steps(4);
+
+        h.get_by_label(HIDDEN_TRACK_NUMBERS_LABEL).click();
+        h.run_steps(2);
+        assert!(h.state().ui.keep_hidden_track_numbers);
+        h.get_by_label("Cancel").click();
+        h.run_steps(2);
+        h.get_by_label("3  Last");
+
+        h.state_mut().ui.show_preferences = true;
+        h.run_steps(4);
+        h.get_by_label(HIDDEN_TRACK_NUMBERS_LABEL).click();
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+        h.get_by_label("2  Last");
+
+        let app = h.state();
+        assert!(!app.ui.keep_hidden_track_numbers);
+        assert_eq!(app.engine.session().tracks.iter().map(|track| track.id).collect::<Vec<_>>(), ids);
+        assert_eq!(app.engine.undo_history().len(), undo);
+        assert!(app.engine.session().track_by_name("Middle").unwrap().hidden);
     }
 
     /// Escape closes an open choice popup before it can cancel the complete window.

@@ -61,7 +61,10 @@ impl SoundApp {
                 params.entry("create_click_track").or_insert(Value::Bool(true));
             }
         }
-        if id == "mix.insert_param" && !self.automation_recording_allowed() && params.get("gesture").and_then(Value::as_bool) == Some(true) {
+        if id == "mix.volume" && self.volume_preview_controls().is_some() {
+            return self.preview_volume_command(&params);
+        }
+        if id == "mix.insert_param" && !self.live_automation_writes_allowed() && params.get("gesture").and_then(Value::as_bool) == Some(true) {
             params["gesture"] = Value::Bool(false);
         }
         let replacing = matches!(id, "session.new" | "session.open" | "session.close" | "session.revert");

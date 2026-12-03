@@ -121,10 +121,11 @@ pub fn specs() -> Vec<CommandSpec> {
             "Merge Markers",
             ["Edit", "Paste Special"],
             None,
-            "{at?} — adds the copied markers at the insertion point, skipping any that already exist there",
+            "{at?, ruler?: 1..5} — adds copied markers at the insertion point, optionally assigning them to one ruler",
             has_marker_clipboard,
             paste_merge_markers
         ),
+        cmd!(noundo "edit.copy_ruler_markers", "Copy Markers from Ruler", [], None, "{ruler: 1..5, start?, end?}", always, copy_ruler_markers),
         cmd!(
             "edit.paste_merge_automation",
             "Merge Automation",
@@ -1050,25 +1051,65 @@ fn has_marker_clipboard(e: &Engine) -> std::result::Result<(), String> {
     if e.clipboard.markers.is_empty() { Err("no markers on the clipboard".into()) } else { Ok(()) }
 }
 
+fn marker_ruler_param(p: &Value, command: &str) -> Result<Option<u8>> {
+    let Some(ruler) = p.get("ruler") else { return Ok(None) };
+    let ruler = ruler.as_u64().filter(|r| (1..=5).contains(r)).ok_or_else(|| bad(command, "`ruler` must be an integer from 1 to 5"))?;
+    Ok(Some(ruler as u8))
+}
+
+fn active_ruler_range(s: &Session) -> Range {
+    if s.edit.link_timeline_edit { s.edit.selection } else { s.edit.timeline_selection }
+}
+
+fn copy_ruler_markers(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "edit.copy_ruler_markers";
+    let ruler = marker_ruler_param(p, id)?.ok_or_else(|| bad(id, "`ruler` required"))?;
+    let s = e.session();
+    let range = if p.get("start").is_some() || p.get("end").is_some() { range_param(e, id, p)? } else { active_ruler_range(s) };
+    let markers = s
+        .markers
+        .iter()
+        .filter(|m| m.ruler.max(1) == ruler && m.track.is_none() && m.kind != soundcraft_model::MarkerKind::None && range.contains(m.start))
+        .map(|m| {
+            let mut m = m.clone();
+            m.start = m.start.saturating_sub(range.start);
+            m.end = m.end.saturating_sub(range.start);
+            m
+        })
+        .collect();
+    e.clipboard.markers = markers;
+    Ok(json!({"copied": e.clipboard.markers.len()}))
+}
+
 fn paste_merge_markers(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "edit.paste_merge_markers";
     if e.clipboard.markers.is_empty() {
         return Err(bad(id, "no markers on the clipboard (copy a range that contains markers)"));
     }
-    let at = position_param(e, id, p, "at")?.unwrap_or(e.session().edit.selection.start).max(0);
+    let target = marker_ruler_param(p, id)?;
+    let s = e.session();
+    let insertion = if target.is_some() { active_ruler_range(s).start } else { s.edit.selection.start };
+    let at = position_param(e, id, p, "at")?.unwrap_or(insertion).max(0);
     let copied = e.clipboard.markers.clone();
+    if target.is_some() && copied.iter().any(|m| at.saturating_add(m.end) > soundcraft_time::MAX_POSITION) {
+        return Err(bad(id, "the pasted markers would exceed the end of the timeline"));
+    }
     let s = e.session_mut();
     let mut added = 0;
     for m in copied {
         let start = at.saturating_add(m.start);
-        if s.markers.iter().any(|x| x.start == start && x.name == m.name && x.ruler == m.ruler) {
+        let ruler = target.unwrap_or(m.ruler);
+        if s.markers.iter().any(|x| {
+            let existing_ruler = if target.is_some() { x.ruler.max(1) } else { x.ruler };
+            x.start == start && x.name == m.name && existing_ruler == ruler && (target.is_none() || x.track.is_none())
+        }) {
             continue;
         }
-        let new = s.add_marker(&m.name, m.kind, start, start.saturating_add(m.end - m.start));
+        let new = s.add_marker(&m.name, m.kind, start, at.saturating_add(m.end));
         if let Some(x) = s.markers.iter_mut().find(|x| x.id == new) {
             x.comments = m.comments;
             x.color = m.color;
-            x.ruler = m.ruler;
+            x.ruler = ruler;
         }
         added += 1;
     }

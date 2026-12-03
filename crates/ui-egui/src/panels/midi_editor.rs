@@ -39,6 +39,8 @@ pub struct MidiEditorState {
     velocity_drag: Option<NoteRef>,
     pitch_anchor: Option<u8>,
     traversal: Option<NoteTraversal>,
+    note_start_input: String,
+    note_start_error: Option<String>,
     /// Rubber-band selection start (screen position).
     pub band: Option<egui::Pos2>,
     row_height: f32,
@@ -48,6 +50,7 @@ pub struct MidiEditorState {
     velocity_colors: bool,
     quantize_strength: u8,
     insertion_velocity: u8,
+    legato_gap: i64,
     grid: Option<GridValue>,
     rulers: MidiRulers,
     pub(crate) recorded_pitches: HashMap<TrackId, [bool; 128]>,
@@ -65,6 +68,8 @@ impl Default for MidiEditorState {
             velocity_drag: None,
             pitch_anchor: None,
             traversal: None,
+            note_start_input: String::new(),
+            note_start_error: None,
             band: None,
             row_height: DEFAULT_ROW_H,
             fit_pitches: false,
@@ -73,6 +78,7 @@ impl Default for MidiEditorState {
             velocity_colors: false,
             quantize_strength: 100,
             insertion_velocity: 100,
+            legato_gap: 0,
             grid: None,
             rulers: MidiRulers::default(),
             recorded_pitches: HashMap::new(),
@@ -121,6 +127,13 @@ impl MidiEditorState {
         }
     }
 
+    fn preview_velocity(&self, key: NoteRef, original: u8) -> u8 {
+        match &self.drag {
+            Some(NoteDrag { note, edit: NoteDragEdit::Velocity(value), .. }) if *note == key => *value,
+            _ => original,
+        }
+    }
+
     pub(crate) fn clear_selection(&mut self) {
         self.selected.clear();
         self.drag = None;
@@ -143,13 +156,18 @@ struct NoteTraversal {
     cursor: NoteRef,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum NoteDragEdit {
+    Move { ticks: i64, semitones: i64 },
+    Resize { ticks: i64 },
+    Velocity(u8),
+}
+
 #[derive(Debug, Clone)]
 pub struct NoteDrag {
     pub note: NoteRef,
-    pub resize: bool,
-    pub start: egui::Pos2,
-    pub dx_ticks: i64,
-    pub dy_semi: i64,
+    start: egui::Pos2,
+    edit: NoteDragEdit,
 }
 
 /// The MIDI clip being edited: the first selected MIDI clip, else a MIDI clip under the insertion
@@ -581,6 +599,47 @@ fn pencil_target_selector(ui: &mut Ui, parts: &[Part<'_>], target: &mut Option<C
         .labelled_by(label.id);
 }
 
+fn note_start_control(app: &mut SoundApp, ui: &mut Ui, parts: &[Part<'_>]) {
+    let button = ui.add_enabled(!app.midi.selected.is_empty(), egui::Button::new(crate::localization::text("Set note start")).small());
+    if button.clicked() {
+        let first = app
+            .midi
+            .selected
+            .iter()
+            .filter_map(|key| {
+                let part = parts.iter().find(|part| part.clip.id == key.clip)?;
+                Some(part.start.saturating_add(part.sequence.notes.get(key.index)?.start))
+            })
+            .min();
+        app.midi.note_start_input = first.map_or_else(String::new, |tick| {
+            let position = app.engine.session().tempo.bar_beat_at_tick(tick);
+            format!("{}|{}|{:03}", position.bar, position.beat, position.tick)
+        });
+        app.midi.note_start_error = None;
+    }
+    egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        let label = ui.label(crate::localization::text("Bar|Beat|Tick"));
+        let field = ui.add(egui::TextEdit::singleline(&mut app.midi.note_start_input).desired_width(120.0)).labelled_by(label.id);
+        if button.clicked() {
+            field.request_focus();
+        }
+        if field.changed() {
+            app.midi.note_start_error = None;
+        }
+        let enter = (field.has_focus() || field.lost_focus()) && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        if ui.button(crate::localization::text("Apply")).clicked() || enter {
+            let params = json!({"start": app.midi.note_start_input});
+            match apply_selected_note_edit(app, "midi.notes_set_start", params) {
+                Ok(()) => ui.close(),
+                Err(error) => app.midi.note_start_error = Some(error),
+            }
+        }
+        if let Some(error) = &app.midi.note_start_error {
+            ui.colored_label(Tokens::current().rec, error);
+        }
+    });
+}
+
 /// Whole-clip operations and piano-roll display controls.
 fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>]) -> f32 {
     let bar = Rect::from_min_max(pos2(header.min.x + 6.0, header.max.y), pos2(header.max.x - 6.0, ui.max_rect().max.y));
@@ -602,8 +661,17 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
             op = Some(("event.change_velocity", json!({"add": 10})));
         }
         if ui.small_button(crate::localization::text("Legato")).clicked() {
-            op = Some(("event.change_duration", json!({"legato": 0})));
+            op = Some(("event.change_duration", json!({"legato": app.midi.legato_gap})));
         }
+        let settings = ui.small_button(crate::localization::text("Legato settings"));
+        egui::Popup::menu(&settings).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            let gap = ui.label(crate::localization::text("Gap (+) or overlap (−) in ticks"));
+            ui.add(egui::DragValue::new(&mut app.midi.legato_gap)).labelled_by(gap.id);
+            if ui.button(crate::localization::text("Apply Legato")).clicked() {
+                op = Some(("event.change_duration", json!({"legato": app.midi.legato_gap})));
+                ui.close();
+            }
+        });
         ui.add_enabled_ui(!app.midi.selected.is_empty(), |ui| {
             ui.menu_button(crate::localization::text("Duplicate notes"), |ui| {
                 for (semitones, label, shortcut) in [(12, "Octave up", "Alt+Shift+PageUp"), (-12, "Octave down", "Alt+Shift+PageDown")] {
@@ -615,6 +683,7 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
                 }
             });
         });
+        note_start_control(app, ui, parts);
         ui.separator();
         pencil_target_selector(ui, parts, &mut app.midi.pencil_target, app.engine.session());
         let velocity = ui.label(crate::localization::text("New note velocity"));
@@ -644,7 +713,7 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
         }
     }
     if let Some(semitones) = duplicate {
-        apply_selected_note_edit(app, "midi.notes_duplicate", json!({"semitones": semitones}));
+        let _ = apply_selected_note_edit(app, "midi.notes_duplicate", json!({"semitones": semitones}));
     }
     tb.min_rect().bottom() + 3.0
 }
@@ -861,17 +930,19 @@ fn draw_notes(app: &SoundApp, painter: &egui::Painter, g: &Roll<'_>) {
     for (key, part, note) in g.notes() {
         let (mut start, mut length, mut pitch) = (note.start, note.length, note.pitch);
         let selected = app.midi.selected.contains(&key);
-        if let Some(drag) = &app.midi.drag {
-            if drag.resize && selected {
-                length = length.saturating_add(drag.dx_ticks).max(1);
-            } else if !drag.resize && selected {
-                start = start.saturating_add(drag.dx_ticks).max(0);
-                pitch = i64::from(pitch).saturating_add(drag.dy_semi).clamp(0, 127) as u8;
+        if selected && let Some(drag) = &app.midi.drag {
+            match drag.edit {
+                NoteDragEdit::Resize { ticks } => length = length.saturating_add(ticks).max(1),
+                NoteDragEdit::Move { ticks, semitones } => {
+                    start = start.saturating_add(ticks).max(0);
+                    pitch = i64::from(pitch).saturating_add(semitones).clamp(0, 127) as u8;
+                }
+                NoteDragEdit::Velocity(_) => {}
             }
         }
         let Some(rect) = g.note_rect(part, start, length, pitch) else { continue };
         let rect = rect.shrink2(vec2(0.0, (row_height / 4.0).min(1.0)));
-        let amount = f32::from(note.velocity) / 127.0;
+        let amount = f32::from(app.midi.preview_velocity(key, note.velocity)) / 127.0;
         let fill = if app.midi.velocity_colors {
             theme.midi_velocity_low.lerp_to_gamma(theme.midi_velocity_high, amount)
         } else if selected {
@@ -894,25 +965,25 @@ fn selected_parts(selected: &[NoteRef]) -> Vec<serde_json::Value> {
     grouped.into_iter().map(|(clip, indices)| json!({"clip": clip, "indices": indices})).collect()
 }
 
-fn apply_selected_note_edit(app: &mut SoundApp, command: &str, mut params: serde_json::Value) {
+fn apply_selected_note_edit(app: &mut SoundApp, command: &str, mut params: serde_json::Value) -> Result<(), String> {
     params["parts"] = json!(selected_parts(&app.midi.selected));
-    if let Ok(result) = app.run(command, params) {
-        // These edits can re-sort each sequence. Follow the note indices returned for each clip.
-        app.midi.traversal = None;
-        app.midi.selected = result["parts"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|part| {
-                let clip = part["clip"].as_u64().map(ClipId);
-                part["indices"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(move |index| Some(NoteRef { clip: clip?, index: usize::try_from(index.as_u64()?).ok()? }))
-            })
-            .collect();
-    }
+    let result = app.run(command, params)?;
+    // These edits can re-sort each sequence. Follow the note indices returned for each clip.
+    app.midi.traversal = None;
+    app.midi.selected = result["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|part| {
+            let clip = part["clip"].as_u64().map(ClipId);
+            part["indices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(move |index| Some(NoteRef { clip: clip?, index: usize::try_from(index.as_u64()?).ok()? }))
+        })
+        .collect();
+    Ok(())
 }
 
 /// Pointer interaction on the roll: note and band selection, drags and clicks.
@@ -920,6 +991,11 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
     let Roll { roll, px_per_tick, grid_ticks, .. } = *g;
     let only = pencil.then_some(target.clip.id);
     let resp = ui.interact(roll, ui.scope_id().with("midi_roll"), Sense::click_and_drag());
+    let velocity_modifier = ui.input(|input| input.modifiers.alt && !input.modifiers.ctrl && !input.modifiers.command);
+    let adjusting_velocity = app.midi.drag.as_ref().is_some_and(|drag| matches!(drag.edit, NoteDragEdit::Velocity(_)));
+    if adjusting_velocity || (velocity_modifier && resp.hover_pos().is_some_and(|p| g.hit(p, only).is_some())) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
     if resp.drag_started()
         && let Some(p) = ui.input(|input| input.pointer.press_origin())
     {
@@ -929,7 +1005,14 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
             if !app.midi.selected.contains(&note) {
                 app.midi.selected = vec![note];
             }
-            app.midi.drag = Some(NoteDrag { note, resize: edge, start: p, dx_ticks: 0, dy_semi: 0 });
+            let edit = if velocity_modifier && let Some((_, source)) = g.note(note) {
+                NoteDragEdit::Velocity(source.velocity)
+            } else if edge {
+                NoteDragEdit::Resize { ticks: 0 }
+            } else {
+                NoteDragEdit::Move { ticks: 0, semitones: 0 }
+            };
+            app.midi.drag = Some(NoteDrag { note, start: p, edit });
         } else {
             app.midi.band = Some(p);
         }
@@ -952,37 +1035,7 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
             app.midi.band = None;
         }
     }
-    if (resp.dragged() || resp.drag_stopped())
-        && let (Some(drag), Some(p)) = (&mut app.midi.drag, resp.interact_pointer_pos())
-    {
-        drag.dx_ticks = g.snap((p.x - drag.start.x) / px_per_tick);
-        if drag.resize {
-            let notes = app.midi.selected.iter().filter_map(|key| g.note(*key)).map(|(_, note)| note);
-            drag.dx_ticks = soundcraft_engine::cmd::trim_note_end_delta(notes, drag.dx_ticks);
-        } else {
-            if let Some(earliest) = app.midi.selected.iter().filter_map(|key| g.note(*key)).map(|(_, note)| note.start).min() {
-                drag.dx_ticks = drag.dx_ticks.max(0i64.saturating_sub(earliest).min(0));
-            }
-            if let Some((_, note)) = g.note(drag.note)
-                && let Some(row) = pitch_row(g.pitches, note.pitch)
-            {
-                let offset = ((p.y - drag.start.y) / g.row_height).round() as isize;
-                let pitch = g.pitches[row.saturating_add_signed(offset).min(g.pitches.len() - 1)];
-                drag.dy_semi = i64::from(pitch) - i64::from(note.pitch);
-            }
-        }
-    }
-    if resp.drag_stopped()
-        && let Some(drag) = app.midi.drag.take()
-    {
-        if drag.resize {
-            if drag.dx_ticks != 0 {
-                apply_selected_note_edit(app, "midi.notes_trim_end", json!({"ticks": drag.dx_ticks}));
-            }
-        } else if drag.dx_ticks != 0 || drag.dy_semi != 0 {
-            apply_selected_note_edit(app, "midi.notes_move", json!({"ticks": drag.dx_ticks, "semitones": drag.dy_semi}));
-        }
-    }
+    update_note_drag(app, g, &resp);
     if resp.clicked()
         && let Some(p) = resp.interact_pointer_pos()
     {
@@ -1009,6 +1062,58 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
                 }
             }
             app.midi.selected.clear();
+        }
+    }
+}
+
+fn update_note_drag(app: &mut SoundApp, g: &Roll<'_>, resp: &egui::Response) {
+    if (resp.dragged() || resp.drag_stopped())
+        && let (Some(drag), Some(p)) = (&mut app.midi.drag, resp.interact_pointer_pos())
+    {
+        let ticks = g.snap((p.x - drag.start.x) / g.px_per_tick);
+        match &mut drag.edit {
+            NoteDragEdit::Move { ticks: delta, semitones } => {
+                *delta = ticks;
+                if let Some(earliest) = app.midi.selected.iter().filter_map(|key| g.note(*key)).map(|(_, note)| note.start).min() {
+                    *delta = ticks.max(0i64.saturating_sub(earliest).min(0));
+                }
+                if let Some((_, note)) = g.note(drag.note)
+                    && let Some(row) = pitch_row(g.pitches, note.pitch)
+                {
+                    let offset = ((p.y - drag.start.y) / g.row_height).round() as isize;
+                    let pitch = g.pitches[row.saturating_add_signed(offset).min(g.pitches.len() - 1)];
+                    *semitones = i64::from(pitch) - i64::from(note.pitch);
+                }
+            }
+            NoteDragEdit::Resize { ticks: delta } => {
+                let notes = app.midi.selected.iter().filter_map(|key| g.note(*key)).map(|(_, note)| note);
+                *delta = soundcraft_engine::cmd::trim_note_end_delta(notes, ticks);
+            }
+            NoteDragEdit::Velocity(value) => {
+                if let Some((_, note)) = g.note(drag.note) {
+                    let dragged_up = drag.start.y - p.y;
+                    *value = (f32::from(note.velocity) + dragged_up).round().clamp(1.0, 127.0) as u8;
+                }
+            }
+        }
+    }
+    if resp.drag_stopped()
+        && let Some(drag) = app.midi.drag.take()
+    {
+        match drag.edit {
+            NoteDragEdit::Move { ticks, semitones } if ticks != 0 || semitones != 0 => {
+                let _ = apply_selected_note_edit(app, "midi.notes_move", json!({"ticks": ticks, "semitones": semitones}));
+            }
+            NoteDragEdit::Resize { ticks } if ticks != 0 => {
+                let _ = apply_selected_note_edit(app, "midi.notes_trim_end", json!({"ticks": ticks}));
+            }
+            NoteDragEdit::Velocity(value) if g.note(drag.note).is_some_and(|(_, note)| note.velocity != value) => {
+                let params = json!({"clip": drag.note.clip.0, "index": drag.note.index, "velocity": value});
+                if let Ok(result) = app.run("midi.note_edit", params) {
+                    follow_edit_result(app, drag.note, &result);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -1073,7 +1178,7 @@ fn note_keys(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, pitch_focused: bool)
             traverse_notes(&mut app.midi, g, step > 0, extend);
         }
         if duplicate != 0 && !app.midi.selected.is_empty() {
-            apply_selected_note_edit(app, "midi.notes_duplicate", json!({"semitones": duplicate}));
+            let _ = apply_selected_note_edit(app, "midi.notes_duplicate", json!({"semitones": duplicate}));
         }
         let (all, up, down, left, right, shift) = ui.input(|i| {
             let arrows = !i.modifiers.alt && !i.modifiers.command && !i.modifiers.ctrl;
@@ -1093,7 +1198,7 @@ fn note_keys(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, pitch_focused: bool)
         let semitones = (i64::from(up) - i64::from(down)) * if shift { 12 } else { 1 };
         let ticks = (i64::from(right) - i64::from(left)) * grid_ticks;
         if (semitones != 0 || ticks != 0) && !app.midi.selected.is_empty() {
-            apply_selected_note_edit(app, "midi.notes_move", json!({"ticks": ticks, "semitones": semitones}));
+            let _ = apply_selected_note_edit(app, "midi.notes_move", json!({"ticks": ticks, "semitones": semitones}));
         }
     }
     if !app.midi.selected.is_empty() && available && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) {
@@ -1116,7 +1221,11 @@ fn velocity_lane(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, label_x: f32) {
     let t = Tokens::current();
     let painter = ui.painter().with_clip_rect(vel);
     painter.rect_filled(vel, 0.0, Color32::from_rgb(28, 28, 30));
-    ui.painter().text(pos2(label_x, vel.center().y), Align2::LEFT_CENTER, crate::localization::text("Velocity"), regular(10.0), t.text_dim);
+    let label = match &app.midi.drag {
+        Some(NoteDrag { edit: NoteDragEdit::Velocity(value), .. }) => crate::localized_format!("Vel {value}", value = value),
+        _ => crate::localization::text("Velocity").to_owned(),
+    };
+    ui.painter().text(pos2(label_x, vel.center().y), Align2::LEFT_CENTER, label, regular(10.0), t.text_dim);
     let closest = |x: f32, selected: &[NoteRef]| {
         g.notes()
             .rev()
@@ -1131,7 +1240,8 @@ fn velocity_lane(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, label_x: f32) {
     let response = ui.interact(vel, ui.scope_id().with("midi_velocity"), Sense::click_and_drag());
     for (key, part, note) in g.notes().filter(|(_, part, note)| note.start < part.length) {
         let x = g.part_x(part, note.start);
-        let h = (vel.height() - 4.0) * f32::from(note.velocity) / 127.0;
+        let velocity = app.midi.preview_velocity(key, note.velocity);
+        let h = (vel.height() - 4.0) * f32::from(velocity) / 127.0;
         let color = if app.midi.selected.contains(&key) { Color32::WHITE } else { part.color };
         painter.line_segment([pos2(x + 1.0, vel.max.y - 2.0), pos2(x + 1.0, vel.max.y - 2.0 - h)], Stroke::new(3.0, color));
         painter.circle_filled(pos2(x + 1.0, vel.max.y - 2.0 - h), 2.5, color);

@@ -1,11 +1,12 @@
 //! Native imports keep the exact file bytes. A digest ties the pending copy to the audio the
 //! import decoded, so editing or replacing the external file cannot silently change the session.
 use sha2::{Digest, Sha256};
-use soundcraft_model::{FileFormat, Session, SourceId};
+use soundcraft_model::{FileFormat, Session, Source, SourceId};
 
 use super::{AudioBuffer, EngineError, Path, Result, read_interchange_file};
 
 const PREFIX: &str = "source.native.";
+const EXTERNAL_LINK: &str = "source.native.link.";
 pub(super) const MAX_NATIVE_BYTES: u64 = 8 << 30;
 
 pub(crate) fn digest(session: &Session, id: SourceId) -> Option<&str> {
@@ -13,14 +14,43 @@ pub(crate) fn digest(session: &Session, id: SourceId) -> Option<&str> {
     session.edit.flags.range(prefix.clone()..).next()?.strip_prefix(&prefix)
 }
 
+pub(super) fn is_external_link(session: &Session, id: SourceId) -> bool {
+    session.edit.flag(&format!("{EXTERNAL_LINK}{}", id.0))
+}
+
 pub(crate) fn set_digest(session: &mut Session, source: SourceId, digest: &str) {
     remove(session, source);
     session.edit.flags.insert(format!("{PREFIX}{}={digest}", source.0));
 }
 
+/// Keep one donor file in place. Validate its representation and identity before putting any
+/// reference into the destination document or its audio pool.
+pub(crate) fn import_link(session: &mut Session, donor: &Session, source: &Source, target: &mut Source, document: &Path) -> Result<()> {
+    let path = super::stored_path(&source.path, document).map_err(|why| EngineError::Io(format!("{}: {why}", source.name)))?;
+    let file = path.to_str().ok_or_else(|| EngineError::Io("The linked audio path must be valid Unicode".into()))?;
+    let (bytes, stamp) = if let Some(stamp) = digest(donor, source.id) {
+        (verified_bytes(&path, stamp)?, stamp.to_owned())
+    } else {
+        let bytes = read_interchange_file(&path, MAX_NATIVE_BYTES)?;
+        let stamp = fingerprint(&bytes);
+        (bytes, stamp)
+    };
+    let (info, audio) = super::import::decode_import_bytes(file, &bytes, session.sample_rate.hz(), true)?;
+    if FileFormat::of(&info) != source.format || info.channels != source.channels || audio.frames() as u64 != source.frames {
+        return Err(EngineError::Io(format!("{}: the audio file differs from the donor's saved format, width or length", source.name)));
+    }
+    target.path = file.to_owned();
+    target.unsaved = false;
+    set_digest(session, target.id, &stamp);
+    session.edit.set_flag(&format!("{EXTERNAL_LINK}{}", target.id.0), true);
+    session.pool.insert(target.id, audio);
+    Ok(())
+}
+
 pub(crate) fn remove(session: &mut Session, source: SourceId) {
     let prefix = format!("{PREFIX}{}=", source.0);
     session.edit.flags.retain(|flag| !flag.starts_with(&prefix));
+    session.edit.set_flag(&format!("{EXTERNAL_LINK}{}", source.0), false);
 }
 
 pub(crate) fn saved_flags(session: &Session) -> impl Iterator<Item = String> + '_ {

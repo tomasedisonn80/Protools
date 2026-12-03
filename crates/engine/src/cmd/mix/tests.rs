@@ -125,6 +125,52 @@ fn set_point_from_drops_the_points_in_between() {
 }
 
 #[test]
+fn constrained_breakpoints_copy_the_requested_neighbors_and_undo_individually() {
+    let mut s = Session::default();
+    let id = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Pan lane"));
+    let empty = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Empty lane"));
+    let tr = s.track_mut(id).unwrap();
+    tr.view = "pan".into();
+    let lane = tr.lane_mut(&AutoParam::Pan(0));
+    lane.set_point(100, -0.75);
+    lane.set_point(900, 0.5);
+    let original = lane.clone();
+    tr.lane_mut(&AutoParam::Volume).set_point(300, -18.0);
+    let volume = tr.lane(&AutoParam::Volume).unwrap().clone();
+    let mut e = Engine::new(s);
+    e.execute("edit.select", &json!({"track": id.0, "start": 300})).unwrap();
+    assert_eq!(e.execute("automation.insert_previous_value", &json!({})).unwrap(), json!({"at": 300, "points": 1}));
+    assert_eq!(
+        e.execute("automation.insert_next_value", &json!({"track": id.0, "param": "pan", "at": 600})).unwrap(),
+        json!({"at": 600, "points": 1})
+    );
+    let tr = e.session().track(id).unwrap();
+    let lane = tr.lane(&AutoParam::Pan(0)).unwrap();
+    assert_eq!(lane.points.iter().map(|point| (point.at, point.value)).collect::<Vec<_>>(), [(100, -0.75), (300, -0.75), (600, 0.5), (900, 0.5)]);
+    assert_eq!(tr.lane(&AutoParam::Volume), Some(&volume));
+    assert_eq!(e.undo_history().len(), 2);
+
+    let edited = e.session_arc();
+    let rev = e.revision;
+    for params in [
+        json!({"tracks": [id.0, empty.0], "param": "pan", "at": 750}),
+        json!({"track": id.0, "param": "pan", "at": 600}),
+        json!({"track": id.0, "param": "pan", "at": 1000}),
+    ] {
+        assert!(e.execute("automation.insert_next_value", &params).is_err());
+    }
+    assert!(std::sync::Arc::ptr_eq(&edited, &e.session_arc()));
+    assert_eq!(e.revision, rev);
+    assert_eq!(e.undo_history().len(), 2);
+    assert!(e.undo());
+    let lane = e.session().track(id).unwrap().lane(&AutoParam::Pan(0)).unwrap();
+    assert!(lane.points.iter().any(|point| point.at == 300));
+    assert!(!lane.points.iter().any(|point| point.at == 600));
+    assert!(e.undo());
+    assert_eq!(e.session().track(id).unwrap().lane(&AutoParam::Pan(0)), Some(&original));
+}
+
+#[test]
 fn clip_gain_points_inside_the_selection_are_kept() {
     let (mut e, t) = tone_session(&[(0, -6.0), (8192, -6.0)]);
     let clip = e.session().track(t).unwrap().clips()[0].id;
@@ -614,6 +660,178 @@ fn send_transfer_preserves_routing_settings_and_retargets_all_three_lanes() {
     assert_eq!(e.session().track(dest).unwrap().automation, copied.automation);
     assert!(e.undo());
     assert!(e.session().track(dest).unwrap().mixer.sends.iter().all(Option::is_none));
+}
+
+#[test]
+fn captured_automation_writes_only_saved_controls_at_the_new_range() {
+    let mut s = Session::default();
+    let source = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Automated"));
+    let other = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Other"));
+    let tr = s.track_mut(source).unwrap();
+    tr.mixer.automation_mode = AutomationMode::Read;
+    tr.mixer.volume_db = -2.0;
+    tr.mixer.pan[0] = 0.75;
+    for (param, values) in [(AutoParam::Volume, [-18.0, -6.0, -24.0]), (AutoParam::Pan(0), [-0.5, 0.5, 1.0])] {
+        let lane = tr.lane_mut(&param);
+        for (at, value) in [100, 300, 1600].into_iter().zip(values) {
+            lane.set_point(at, value);
+        }
+    }
+    tr.lane_mut(&AutoParam::Mute).set_point(1200, 1.0);
+    let mut e = Engine::new(s);
+    e.transport.playing = true;
+    e.transport.position = 200;
+    let original = e.session_arc();
+    let rev = e.revision;
+    let capture = e.execute("automation.capture_current", &json!({"track": source.0, "parameters": ["volume", "pan"]})).unwrap();
+    assert_eq!(capture, json!({"controls": 2, "at": 200}));
+    assert!(std::sync::Arc::ptr_eq(&original, &e.session_arc()));
+    assert_eq!(e.revision, rev);
+    assert!(!e.can_undo());
+
+    e.execute("mix.volume", &json!({"track": source.0, "db": -1.0})).unwrap();
+    e.execute("mix.pan", &json!({"track": source.0, "pan": -0.75})).unwrap();
+    e.transport.position = 1200;
+    e.execute("edit.select", &json!({"track": other.0, "start": 1000, "end": 1400})).unwrap();
+    let before = e.session_arc();
+    let history = e.undo_history().len();
+    assert_eq!(e.execute("automation.punch_capture", &json!({})).unwrap(), json!({"controls": 2}));
+    let old = before.track(source).unwrap();
+    assert_eq!(old.mixer.volume_db, -1.0);
+    assert_eq!(old.mixer.pan[0], -0.75);
+    let current = e.session().track(source).unwrap();
+    for (param, captured) in [(AutoParam::Volume, -12.0), (AutoParam::Pan(0), 0.0)] {
+        let lane = current.lane(&param).unwrap();
+        let previous = old.lane(&param).unwrap();
+        for at in [1000, 1399] {
+            assert_eq!(lane.value_at(at, 0.0), captured);
+        }
+        for at in [999, 1400] {
+            assert_eq!(lane.value_at(at, 0.0), previous.value_at(at, 0.0));
+        }
+    }
+    assert_eq!(current.lane(&AutoParam::Mute), old.lane(&AutoParam::Mute));
+    assert_eq!(e.session().track(other).unwrap().automation, before.track(other).unwrap().automation);
+    assert_eq!(e.undo_history().len(), history + 1);
+    assert!(e.undo());
+    assert_eq!(e.session().track(source).unwrap().automation, old.automation);
+    assert_eq!(e.captured_automation_count(), 2);
+
+    e.execute("track.delete", &json!({"tracks": [source.0]})).unwrap();
+    let after_delete = e.session_arc();
+    let history = e.undo_history().len();
+    assert!(e.execute("automation.punch_capture", &json!({"start": 1000, "end": 1400})).is_err());
+    assert!(std::sync::Arc::ptr_eq(&after_delete, &e.session_arc()));
+    assert_eq!(e.undo_history().len(), history);
+
+    e.replace_session(Session::default());
+    assert_eq!(e.captured_automation_count(), 0);
+    assert!(e.execute("automation.punch_capture", &json!({"start": 1000, "end": 1400})).is_err());
+}
+
+#[test]
+fn appending_shown_automation_replaces_only_the_same_saved_control() {
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    let tr = s.track_mut(track).unwrap();
+    tr.mixer.volume_db = -5.0;
+    tr.mixer.pan[0] = 0.75;
+    tr.view = "pan".into();
+    let mut e = Engine::new(s);
+    assert_eq!(e.execute("automation.capture_current", &json!({"track": track.0})).unwrap()["controls"], 1);
+    e.execute("mix.pan", &json!({"track": track.0, "pan": -0.75})).unwrap();
+    assert_eq!(e.execute("automation.capture_current", &json!({"track": track.0, "append": true})).unwrap()["controls"], 1);
+    assert_eq!(e.execute("automation.capture_current", &json!({"track": track.0, "parameters": ["volume"], "append": true})).unwrap()["controls"], 2);
+    e.execute("automation.punch_capture", &json!({"start": 1000, "end": 1001})).unwrap();
+    let tr = e.session().track(track).unwrap();
+    assert_eq!(tr.lane(&AutoParam::Pan(0)).unwrap().value_at(1000, 0.0), -0.75);
+    assert_eq!(tr.lane(&AutoParam::Volume).unwrap().value_at(1000, 0.0), -5.0);
+}
+
+#[test]
+fn mix_groups_link_matching_plugin_controls_in_the_configured_slot() {
+    let mut s = Session::default();
+    let source = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Source"));
+    let matching = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Matching"));
+    let different = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Different"));
+    let mut e = Engine::new(s);
+    for (track, plugin, gain) in [(source, "gain", -12.0), (matching, "gain", -6.0), (different, "trim", 2.0)] {
+        e.execute("mix.insert", &json!({"track": track, "slot": "a", "plugin": plugin, "params": {"gain": gain}})).unwrap();
+    }
+    e.execute("mix.insert", &json!({"track": matching, "slot": "b", "plugin": "gain", "params": {"gain": 6.0}})).unwrap();
+    let gain = |e: &Engine, track: TrackId, slot: usize| e.session().track(track).unwrap().mixer.inserts[slot].as_ref().unwrap().params["gain"];
+    let group = e.execute("track.group", &json!({"tracks": [source, matching, different], "insert_params": ["a"]})).unwrap()["group"].clone();
+    let undo = e.undo_history().len();
+    let different_insert = e.session().track(different).unwrap().mixer.inserts[0].clone();
+    let other_slot = e.session().track(matching).unwrap().mixer.inserts[1].clone();
+    e.execute("mix.insert_param", &json!({"track": source, "slot": "a", "param": "gain", "value": -9.0})).unwrap();
+    assert_eq!(gain(&e, source, 0), -9.0);
+    assert_eq!(gain(&e, matching, 0), -9.0);
+    assert_eq!(e.session().track(different).unwrap().mixer.inserts[0], different_insert);
+    assert_eq!(e.session().track(matching).unwrap().mixer.inserts[1], other_slot);
+    assert_eq!(e.undo_history().len(), undo + 1);
+    assert!(e.undo());
+    assert_eq!(gain(&e, source, 0), -12.0);
+    assert_eq!(gain(&e, matching, 0), -6.0);
+    assert!(e.redo());
+    assert_eq!(gain(&e, matching, 0), -9.0);
+
+    e.execute("track.group_modify", &json!({"group": group, "insert_params": []})).unwrap();
+    e.execute("mix.insert_param", &json!({"track": matching, "slot": "a", "param": "gain", "value": -3.0})).unwrap();
+    assert_eq!(gain(&e, matching, 0), -3.0);
+    assert_eq!(gain(&e, source, 0), -9.0);
+}
+
+#[test]
+fn mix_groups_link_send_level_changes_by_slot_and_preserve_offsets() {
+    use soundcraft_model::Route;
+    let mut s = Session::default();
+    let first = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("First"));
+    let second = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Second"));
+    let missing = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Unassigned"));
+    let bus = s.add_bus("Send", ChannelFormat::Stereo);
+    for (id, level) in [(first, -12.0), (second, -18.0)] {
+        let track = s.track_mut(id).unwrap();
+        track.mixer.volume_db = level / 2.0;
+        for slot in 0..2 {
+            let mut send = SendSlot::new(Route::Bus(bus));
+            send.level_db = level + 3.0 * slot as f32;
+            track.mixer.sends[slot] = Some(send);
+            track.lane_mut(&AutoParam::SendLevel(slot as u8)).set_point(0, level);
+        }
+    }
+    let before = s.clone();
+    let mut e = Engine::new(s);
+    let group = e.execute("track.group", &json!({"tracks": [first, second, missing], "send_levels": ["a"]})).unwrap()["group"].clone();
+    let history = e.undo_history().len();
+    e.execute("mix.send_level", &json!({"track": first, "slot": "a", "db": -7.0})).unwrap();
+    let level = |e: &Engine, id: TrackId, slot: usize| {
+        e.session().track(id).unwrap().mixer.sends.get(slot).and_then(Option::as_ref).map(|send| send.level_db)
+    };
+    assert_eq!(level(&e, first, 0), Some(-7.0));
+    assert_eq!(level(&e, second, 0), Some(-13.0));
+    assert_eq!(level(&e, missing, 0), None);
+    for track in [first, second] {
+        let now = e.session().track(track).unwrap();
+        let old = before.track(track).unwrap();
+        assert_eq!(now.mixer.volume_db, old.mixer.volume_db);
+        assert_eq!(now.mixer.sends[1], old.mixer.sends[1]);
+        assert_eq!(now.automation, old.automation);
+    }
+    assert_eq!(e.undo_history().len(), history + 1);
+    assert!(e.undo());
+    assert_eq!(level(&e, first, 0), Some(-12.0));
+    assert_eq!(level(&e, second, 0), Some(-18.0));
+
+    assert!(e.execute("track.group_modify", &json!({"group": group, "send_levels": ["k"]})).is_err());
+    e.execute("track.group_modify", &json!({"group": group, "send_levels": ["b"]})).unwrap();
+    e.execute("mix.send_level", &json!({"track": first, "slot": "a", "db": -7.0})).unwrap();
+    assert_eq!(level(&e, second, 0), Some(-18.0));
+    e.execute("mix.send_level", &json!({"track": second, "slot": "b", "db": -11.0})).unwrap();
+    assert_eq!(level(&e, first, 1), Some(-5.0));
+    e.execute("track.group_toggle", &json!({"group": group})).unwrap();
+    e.execute("mix.send_level", &json!({"track": second, "slot": "b", "db": -6.0})).unwrap();
+    assert_eq!(level(&e, first, 1), Some(-5.0));
 }
 
 #[test]

@@ -657,6 +657,7 @@ impl AudioState {
         }
         self.due_midi(n);
         self.mix.monitor_only = !self.playing;
+        self.mix.mute_armed_while_stopped = self.shared.mute_armed_while_stopped.load(Ordering::Relaxed);
         self.mix.recording = self.recording;
         self.mix.render(&self.session, self.pos, n, &mut self.pending);
         self.send_garbage();

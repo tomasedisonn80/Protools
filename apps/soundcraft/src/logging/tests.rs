@@ -385,3 +385,34 @@ fn a_long_audio_thread_record_is_cut_at_a_character_boundary() {
     assert!(message.trim_end_matches(['…', '\n']).chars().all(|c| c == 'é'));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn saving_the_log_archive_preserves_source_names_contents_and_existing_files() {
+    use std::io::Read;
+
+    let dir = temp_dir("archive");
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = [
+        (LOG_FILE, "2026-01-02T03:04:05.006Z soundcraft: current example\n"),
+        ("soundcraft.1.log", "2026-01-01T03:04:05.006Z soundcraft: previous example\n"),
+    ];
+    for (name, text) in input {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    std::fs::write(dir.join("Other.log"), "unrelated file").unwrap();
+    let destination = dir.join("Example.zip");
+    assert_eq!(save_archive(&dir, &destination).unwrap(), input.len());
+    let mut zip = zip::ZipArchive::new(File::open(&destination).unwrap()).unwrap();
+    assert_eq!(zip.len(), input.len());
+    for (name, expected) in input {
+        let mut entry = String::new();
+        zip.by_name(name).unwrap().read_to_string(&mut entry).unwrap();
+        assert_eq!(entry, expected);
+        assert_eq!(read(&dir.join(name)), expected);
+    }
+    drop(zip);
+    let original = std::fs::read(&destination).unwrap();
+    assert!(save_archive(&dir, &destination).is_err());
+    assert_eq!(std::fs::read(&destination).unwrap(), original);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
