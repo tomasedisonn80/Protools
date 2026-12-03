@@ -379,7 +379,8 @@ mod tests {
         assert_eq!(kick_mixer(&h, kick).volume_db, new_kick_db, "the old draft did not reach the new Kick");
 
         h.state_mut().ui.output_windows.push(kick);
-        h.step();
+        // The new document gives this window a fresh ID, so egui sizes it before showing its controls.
+        h.run_steps(2);
         assert!(h.query_by_label("Kick output level").is_some(), "the window is open on the new Kick");
         assert!(h.query_by_label("Kick output volume").is_none(), "the new Kick's readout is not being edited");
         h.key_press(egui::Key::Enter);
