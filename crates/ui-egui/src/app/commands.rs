@@ -92,6 +92,9 @@ impl SoundApp {
                 params["at"] = Value::from(self.engine.transport.position);
             }
         }
+        if id == "markers.add" && self.ui.auto_marker_color && params.get("auto_color").is_none() && (params.is_null() || params.is_object()) {
+            params["auto_color"] = Value::Bool(true);
+        }
         match self.engine.execute(id, &params) {
             Ok(v) => {
                 if id == "session.new"

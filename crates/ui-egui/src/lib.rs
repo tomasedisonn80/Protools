@@ -164,6 +164,8 @@ pub struct UiState {
     pub auto_name_separated_clips: bool,
     /// Use the displayed position for unnamed Memory Locations created during playback.
     pub auto_name_memory_locations: bool,
+    /// Choose a palette swatch for new timed markers that do not specify a color.
+    pub auto_marker_color: bool,
     /// Create a routed Click track when starting a session (Preferences › MIDI).
     pub auto_click_track: bool,
     /// Collapse the Edit range to its start when a MIDI or Score editor opens.
@@ -277,6 +279,7 @@ impl Default for UiState {
             undo_levels: 64,
             auto_name_separated_clips: false,
             auto_name_memory_locations: false,
+            auto_marker_color: false,
             auto_click_track: false,
             clear_range_on_musical_editor_open: false,
             keep_hidden_track_numbers: true,

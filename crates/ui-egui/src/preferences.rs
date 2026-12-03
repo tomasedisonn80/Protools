@@ -237,6 +237,7 @@ struct PreferencesDraft {
     undo_levels: usize,
     auto_name_separated_clips: bool,
     auto_name_memory_locations: bool,
+    auto_marker_color: bool,
     auto_click_track: bool,
     clear_range_on_musical_editor_open: bool,
     keep_hidden_track_numbers: bool,
@@ -260,6 +261,7 @@ struct PreferencesDraft {
     undo_levels_edited: bool,
     auto_name_separated_clips_edited: bool,
     auto_name_memory_locations_edited: bool,
+    auto_marker_color_edited: bool,
     auto_click_track_edited: bool,
     clear_range_on_musical_editor_open_edited: bool,
     keep_hidden_track_numbers_edited: bool,
@@ -295,6 +297,7 @@ impl PreferencesDraft {
             undo_levels: app.ui.undo_levels,
             auto_name_separated_clips: app.ui.auto_name_separated_clips,
             auto_name_memory_locations: app.ui.auto_name_memory_locations,
+            auto_marker_color: app.ui.auto_marker_color,
             auto_click_track: app.ui.auto_click_track,
             clear_range_on_musical_editor_open: app.ui.clear_range_on_musical_editor_open,
             keep_hidden_track_numbers: app.ui.keep_hidden_track_numbers,
@@ -318,6 +321,7 @@ impl PreferencesDraft {
             undo_levels_edited: false,
             auto_name_separated_clips_edited: false,
             auto_name_memory_locations_edited: false,
+            auto_marker_color_edited: false,
             auto_click_track_edited: false,
             clear_range_on_musical_editor_open_edited: false,
             keep_hidden_track_numbers_edited: false,
@@ -359,6 +363,9 @@ impl PreferencesDraft {
         }
         if !self.auto_name_memory_locations_edited {
             self.auto_name_memory_locations = app.ui.auto_name_memory_locations;
+        }
+        if !self.auto_marker_color_edited {
+            self.auto_marker_color = app.ui.auto_marker_color;
         }
         if !self.auto_click_track_edited {
             self.auto_click_track = app.ui.auto_click_track;
@@ -435,6 +442,7 @@ impl PreferencesDraft {
         self.undo_levels_edited |= self.undo_levels != before.undo_levels;
         self.auto_name_separated_clips_edited |= self.auto_name_separated_clips != before.auto_name_separated_clips;
         self.auto_name_memory_locations_edited |= self.auto_name_memory_locations != before.auto_name_memory_locations;
+        self.auto_marker_color_edited |= self.auto_marker_color != before.auto_marker_color;
         self.auto_click_track_edited |= self.auto_click_track != before.auto_click_track;
         self.clear_range_on_musical_editor_open_edited |= self.clear_range_on_musical_editor_open != before.clear_range_on_musical_editor_open;
         self.keep_hidden_track_numbers_edited |= self.keep_hidden_track_numbers != before.keep_hidden_track_numbers;
@@ -491,6 +499,7 @@ enum Control {
     UndoLevels,
     AutoNameSeparatedClips,
     AutoNameMemoryLocations,
+    AutoMarkerColor,
     AutoClickTrack,
     ClearRangeOnMusicalEditorOpen,
     HiddenTrackNumbers,
@@ -534,6 +543,7 @@ impl Control {
             Self::UndoLevels => "Levels of Undo",
             Self::AutoNameSeparatedClips => "Auto-Name Separated Clips",
             Self::AutoNameMemoryLocations => "Auto-Name Memory Locations when Playing",
+            Self::AutoMarkerColor => "Randomize Marker Color Upon Creation",
             Self::AutoClickTrack => "Create a click track in new sessions",
             Self::ClearRangeOnMusicalEditorOpen => "Remove Range Selection after Opening a MIDI or Score Editor",
             Self::HiddenTrackNumbers => HIDDEN_TRACK_NUMBERS_LABEL,
@@ -638,7 +648,7 @@ const DISPLAY: &[Section] = &[
     Section {
         title: "Marker Colors",
         controls: &[
-            Control::Check("Randomize Marker Color Upon Creation"),
+            Control::AutoMarkerColor,
             Control::Check("Show Marker Lane Colors in Timeline Rulers"),
             Control::Check("Show Marker Lane Colors in Tracks"),
         ],
@@ -1182,6 +1192,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let _ = app.run("ui.undo_levels", json!({"levels": draft.undo_levels}));
             let _ = app.run("ui.auto_name_separated_clips", json!({"value": draft.auto_name_separated_clips}));
             let _ = app.run("ui.auto_name_memory_locations", json!({"value": draft.auto_name_memory_locations}));
+            let _ = app.run("ui.auto_marker_color", json!({"value": draft.auto_marker_color}));
             let _ = app.run("ui.auto_click_track", json!({"value": draft.auto_click_track}));
             if draft.keep_hidden_track_numbers != app.ui.keep_hidden_track_numbers {
                 let _ = app.run("ui.set", json!({"keep_hidden_track_numbers": draft.keep_hidden_track_numbers}));
@@ -1372,6 +1383,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::AutoNameMemoryLocations => {
             ui.checkbox(&mut draft.auto_name_memory_locations, label(control.label()));
+        }
+        Control::AutoMarkerColor => {
+            ui.checkbox(&mut draft.auto_marker_color, label(control.label()));
         }
         Control::AutoClickTrack => {
             ui.checkbox(&mut draft.auto_click_track, label(control.label()));
@@ -2153,6 +2167,42 @@ mod tests {
             let stopped = app.run("markers.add", json!({})).unwrap()["id"].as_u64().unwrap();
             assert_eq!(app.engine.session().marker(soundcraft_model::MarkerId(stopped)).unwrap().name, "Marker 4");
         }
+    }
+
+    #[test]
+    fn marker_color_preference_uses_palette_swatches_and_keeps_explicit_colors() {
+        let mut h = preferences_harness(egui::vec2(1280.0, 1000.0));
+        let add_color = |app: &mut SoundApp, params| {
+            let id = app.run("markers.add", params).unwrap()["id"].as_u64().unwrap();
+            app.engine.session().marker(soundcraft_model::MarkerId(id)).unwrap().color
+        };
+        assert_eq!(add_color(h.state_mut(), json!({"at": 500})), None);
+        h.state_mut().preferences.search = "Randomize Marker Color Upon Creation".into();
+        h.run_steps(3);
+        h.get_by_label("Randomize Marker Color Upon Creation").click();
+        h.run_steps(2);
+        assert!(!h.state().ui.auto_marker_color);
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+
+        let app = h.state_mut();
+        assert!(app.ui.auto_marker_color);
+        for at in [1_000, 2_000, 3_000] {
+            let color = add_color(app, json!({"at": at})).unwrap();
+            assert!(soundcraft_model::TRACK_COLORS.contains(&color));
+        }
+        let palette = [[10, 30, 70], [140, 30, 80]];
+        for at in [4_000, 5_000, 6_000] {
+            let color = add_color(app, json!({"at": at, "palette": palette})).unwrap();
+            assert!(palette.contains(&color));
+        }
+        assert_eq!(add_color(app, json!({"at": 7_000, "color": [4, 8, 12], "palette": palette})), Some([4, 8, 12]));
+        assert_eq!(add_color(app, json!({"at": 8_000, "color": null})), None);
+        assert_eq!(add_color(app, json!({"at": 9_000, "auto_color": false})), None);
+        assert_eq!(app.engine.session().markers[0].color, None);
+        let before = app.engine.session_arc();
+        assert!(app.run("markers.add", json!({"at": 10_000, "palette": []})).is_err());
+        assert_eq!(app.engine.session(), before.as_ref());
     }
 
     /// Escape closes an open choice popup before it can cancel the complete window.

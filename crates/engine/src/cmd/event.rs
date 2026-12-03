@@ -63,6 +63,40 @@ fn store_marker_track_recall(s: &mut Session, id: MarkerId, saved: MarkerTrackRe
 
 const MUSICAL_MARKER: &str = "markers.musical.";
 
+fn marker_rgb(value: &Value, command: &str) -> Result<[u8; 3]> {
+    let rgb = value.as_array().filter(|a| a.len() == 3).ok_or_else(|| bad(command, "a color must be [r,g,b]"))?;
+    let component =
+        |i: usize| rgb[i].as_u64().and_then(|v| u8::try_from(v).ok()).ok_or_else(|| bad(command, "color components must be integers 0..=255"));
+    Ok([component(0)?, component(1)?, component(2)?])
+}
+
+fn marker_color(p: &Value, command: &str) -> Result<Option<Option<[u8; 3]>>> {
+    p.get("color").map(|value| if value.is_null() { Ok(None) } else { marker_rgb(value, command).map(Some) }).transpose()
+}
+
+fn new_marker_color(p: &Value, marker_id: u64, kind: MarkerKind) -> Result<Option<[u8; 3]>> {
+    let command = "markers.add";
+    let auto = p.get("auto_color").map_or(Some(false), Value::as_bool).ok_or_else(|| bad(command, "`auto_color` must be true or false"))?;
+    if let Some(explicit) = marker_color(p, command)? {
+        return Ok(explicit);
+    }
+    if !auto || kind == MarkerKind::None {
+        return Ok(None);
+    }
+    let explicit_palette = p
+        .get("palette")
+        .map(|value| {
+            let colors = value.as_array().filter(|a| !a.is_empty()).ok_or_else(|| bad(command, "`palette` must contain at least one color"))?;
+            colors.iter().map(|color| marker_rgb(color, command)).collect::<Result<Vec<_>>>()
+        })
+        .transpose()?;
+    let palette = explicit_palette.as_deref().unwrap_or(&soundcraft_model::TRACK_COLORS);
+    // Stable per marker so recovering the command journal picks the same swatch.
+    let mixed = marker_id.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let index = ((mixed >> 32) % palette.len() as u64) as usize;
+    Ok(Some(palette[index]))
+}
+
 fn musical_marker_key(id: MarkerId) -> String {
     format!("{MUSICAL_MARKER}{}=", id.0)
 }
@@ -275,7 +309,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "New Memory Location",
             [],
             Some("Enter"),
-            "{name?, at?, start?, end?, kind?: marker|selection|none, ruler?: 1..5, track?: id|name, reference?: absolute|musical, recall_tracks?: bool, name_from_position?: bool}",
+            "{name?, at?, start?, end?, kind?: marker|selection|none, ruler?: 1..5, track?: id|name, reference?: absolute|musical, recall_tracks?: bool, name_from_position?: bool, color?: [r,g,b]|null, auto_color?: bool, palette?: [[r,g,b],...]}",
             always,
             add_marker
         ),
@@ -1163,6 +1197,7 @@ fn add_marker(e: &mut Engine, p: &Value) -> Result<Value> {
             (point, point)
         }
     };
+    let color = new_marker_color(p, e.session().next_id.max(1), kind)?;
     let s = e.session_mut();
     if track.is_some() && s.markers.iter().all(|marker| marker.track.is_none()) {
         s.edit.set_flag(super::view_more::TRACK_MARKER_LANE_FLAG, true);
@@ -1177,6 +1212,7 @@ fn add_marker(e: &mut Engine, p: &Value) -> Result<Value> {
     if let Some(m) = s.markers.iter_mut().find(|m| m.id == id) {
         m.ruler = i64_or(p, "ruler", 1).clamp(1, 5) as u8;
         m.track = track;
+        m.color = color;
     }
     if kind == MarkerKind::None {
         let layout = ZoomToggle {
@@ -1238,18 +1274,7 @@ fn edit_marker(e: &mut Engine, p: &Value) -> Result<Value> {
     if recall_tracks == Some(true) && saved.is_none() {
         return Err(bad("markers.edit", "this location has no saved tracks"));
     }
-    let color = match p.get("color") {
-        None => None,
-        Some(Value::Null) => Some(None),
-        Some(Value::Array(a)) if a.len() == 3 => {
-            let ch = |i: usize| a.get(i).and_then(Value::as_u64).and_then(|v| u8::try_from(v).ok());
-            match (ch(0), ch(1), ch(2)) {
-                (Some(r), Some(g), Some(b)) => Some(Some([r, g, b])),
-                _ => return Err(bad("markers.edit", "`color` components must be integers 0..=255")),
-            }
-        }
-        Some(_) => return Err(bad("markers.edit", "`color` must be [r,g,b] or null")),
-    };
+    let color = marker_color(p, "markers.edit")?;
     let s = e.session_mut();
     let Some(m) = s.markers.get_mut(i) else { return Err(bad("markers.edit", "gone")) };
     if let Some(c) = color {
