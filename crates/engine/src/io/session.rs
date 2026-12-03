@@ -61,6 +61,7 @@ pub(crate) fn save_portable_session(
     pictures: bool,
     audio: Option<craft_audio::EncodeOptions>,
     preserve_folders: bool,
+    range: Option<soundcraft_time::Range>,
 ) -> Result<(usize, PathBuf)> {
     if cfg!(target_arch = "wasm32") {
         return Err(EngineError::Io("Saving a portable copy requires the desktop filesystem".into()));
@@ -71,9 +72,18 @@ pub(crate) fn save_portable_session(
         return Err(EngineError::Io("Choose a different file for the portable copy".into()));
     }
     let preserve_compatible = audio.is_none();
-    let options =
-        SaveOptions { pictures, audio, complete_audio: true, exclusive_file: !replace, preserve_compatible, preserve_folders, ..Default::default() };
-    write_session_files(e.session(), path, options).map(|(_, audio_count, path)| (audio_count, path))
+    let sliced = range.map(|range| super::range_copy::copy_range(e.session(), range));
+    let session = sliced.as_ref().unwrap_or(e.session());
+    let options = SaveOptions {
+        pictures: pictures || range.is_some(),
+        audio,
+        complete_audio: true,
+        exclusive_file: !replace,
+        preserve_compatible,
+        preserve_folders,
+        ..Default::default()
+    };
+    write_session_files(session, path, options).map(|(_, audio_count, path)| (audio_count, path))
 }
 
 /// Read a reusable document without binding the new session to the template's file.
@@ -628,6 +638,68 @@ mod save_tests {
             assert_eq!(std::fs::read(moved.join(&src.path)).unwrap(), bytes);
             assert_eq!(copied.session().pool.get(src.id).unwrap().buffer.channels[0][0], level);
         }
+    }
+
+    #[test]
+    fn range_copy_keeps_absolute_timing_alternate_playlists_and_full_linked_media() {
+        let scratch = Scratch::new("copy-timeline-range");
+        let originals = scratch.0.join("original");
+        std::fs::create_dir(&originals).unwrap();
+        let mut engine = Engine::default();
+        let movie = import_picture(&mut engine, &originals.join("Picture.mov"), 4, 2000);
+        let s = engine.session_mut();
+        s.timecode_start = 1_728_000;
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Dialogue"));
+        let source = |s: &mut Session, name: &str, level| {
+            add_source(s, name, AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 16_384]] }, None, FileFormat::Wav)
+        };
+        let first = source(s, "First", 0.5);
+        let second = source(s, "Second", -0.25);
+        let omitted = source(s, "Outside", 0.125);
+        let active = Clip::audio(s.new_clip_id(), "Active", first, 1024, 1000, 8192);
+        let alternate = Clip::audio(s.new_clip_id(), "Alternate", second, 512, 4096, 4096);
+        let outside = Clip::audio(s.new_clip_id(), "Outside", omitted, 0, 8192, 512);
+        let dialogue = s.track_mut(track).unwrap();
+        dialogue.playlists[0].clips.push(active.clone());
+        let mut other = soundcraft_model::Playlist::new("Alternate");
+        other.clips.extend([alternate.clone(), outside]);
+        dialogue.playlists.push(other);
+        let original = originals.join("Original.scraft");
+        engine.execute("session.save_as", &json!({"path": original})).unwrap();
+        let current = engine.session_arc();
+        let destination = scratch.0.join("range/Range.scraft");
+        assert!(engine.execute("session.save_copy", &json!({"path": destination, "start": 2048, "end": 2048})).is_err());
+        assert!(!destination.exists());
+        engine.execute("session.save_copy", &json!({"path": destination, "start": 2048, "end": 6144})).unwrap();
+        assert_eq!(engine.path.as_deref(), original.to_str());
+        assert!(Arc::ptr_eq(&current, &engine.session_arc()));
+        std::fs::rename(originals, scratch.0.join("offline-original")).unwrap();
+
+        let copy = reopen(destination.to_str().unwrap());
+        let s = copy.session();
+        assert_eq!(s.timecode_start, current.timecode_start);
+        assert_eq!(s.edit.selection, Range::new(2048, 6144));
+        let track = s.track(track).unwrap();
+        assert_eq!(track.active_playlist, 0);
+        assert_eq!(track.playlists.len(), 2);
+        assert_eq!(track.playlists[1].name, "Alternate");
+        assert!(track.playlists.iter().all(|playlist| playlist.clips.len() == 1));
+        let first_clip = &track.playlists[0].clips[0];
+        let second_clip = &track.playlists[1].clips[0];
+        assert_eq!((first_clip.id, first_clip.start, first_clip.end(), first_clip.source_offset()), (active.id, 2048, 6144, 2072));
+        assert_eq!((second_clip.id, second_clip.start, second_clip.end(), second_clip.source_offset()), (alternate.id, 4096, 6144, 512));
+        assert!(s.source(omitted).is_none());
+        for id in [first, second] {
+            let source = s.source(id).unwrap();
+            let path = destination.parent().unwrap().join(&source.path);
+            let info = craft_audio::probe(&std::fs::read(path).unwrap(), Some("wav")).unwrap();
+            assert_eq!((source.frames, info.frames), (16_384, 16_384));
+        }
+        let picture = s.all_clips().find(|clip| clip.is_video()).unwrap();
+        assert_eq!((picture.start, picture.end(), picture.source_offset()), (2048, 6144, 48));
+        let picture_path = Path::new(&s.videos[0].path);
+        assert!(picture_path.starts_with(destination.parent().unwrap().join("Video Files")));
+        assert_eq!(std::fs::read(picture_path).unwrap(), movie);
     }
 
     #[test]

@@ -91,17 +91,21 @@ pub fn split_clip(clip: &Clip, at: Samples, new_id: ClipId, t: TimeCtx<'_>) -> O
 fn rebase_midi_start(clip: &mut Clip, old_start: Samples, t: TimeCtx<'_>) {
     let delta = t.ticks(clip.start) - t.ticks(old_start);
     if let ClipContent::Midi { sequence } = &mut clip.content {
-        if delta == 0 {
-            return;
-        }
-        sequence.notes.retain(|n| n.start >= delta);
-        sequence.ctrls.retain(|c| c.tick >= delta);
-        for n in &mut sequence.notes {
-            n.start -= delta;
-        }
-        for c in &mut sequence.ctrls {
-            c.tick -= delta;
-        }
+        rebase_midi_sequence(sequence, delta);
+    }
+}
+
+pub(crate) fn rebase_midi_sequence(sequence: &mut soundcraft_midi::Sequence, delta: i64) {
+    if delta == 0 {
+        return;
+    }
+    sequence.notes.retain(|n| n.start >= delta);
+    sequence.ctrls.retain(|c| c.tick >= delta);
+    for n in &mut sequence.notes {
+        n.start -= delta;
+    }
+    for c in &mut sequence.ctrls {
+        c.tick -= delta;
     }
 }
 
@@ -433,22 +437,27 @@ pub fn copy_range(s: &Session, track: TrackId, range: Range) -> Vec<Clip> {
     let Some(tr) = s.track(track) else { return Vec::new() };
     let mut out = Vec::new();
     for c in tr.clips() {
-        let Some(isect) = c.range().intersect(&range) else { continue };
-        let mut part = c.clone();
-        if isect.start > part.start {
-            let old = part.start;
-            part.trim_start_to(isect.start);
-            rebase_midi_start(&mut part, old, t);
-            part.fade_in = Fade::default();
-        }
-        if isect.end < part.end() {
-            part.trim_end_to(isect.end);
-            part.fade_out = Fade::default();
-        }
+        let Some(mut part) = clip_intersection(c, range, t) else { continue };
         part.start -= range.start;
         out.push(part);
     }
     out
+}
+
+/// A clip trimmed to a timeline range, retaining its absolute position and source offsets.
+pub(crate) fn clip_intersection(clip: &Clip, range: Range, time: TimeCtx<'_>) -> Option<Clip> {
+    let intersection = clip.range().intersect(&range)?;
+    let mut part = clip.clone();
+    if intersection.start > part.start {
+        part.trim_start_to(intersection.start);
+        rebase_midi_start(&mut part, clip.start, time);
+        part.fade_in = Fade::default();
+    }
+    if intersection.end < part.end() {
+        part.trim_end_to(intersection.end);
+        part.fade_out = Fade::default();
+    }
+    Some(part)
 }
 
 /// The material [`clear_range`] removes from `range`: [`copy_range`] without the time- and edit-locked

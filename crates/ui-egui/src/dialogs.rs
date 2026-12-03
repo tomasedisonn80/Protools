@@ -98,6 +98,7 @@ pub enum Dialog {
     },
     SaveSessionCopy {
         path: String,
+        selected_range: bool,
         include_picture: bool,
         preserve_folders: bool,
         convert_audio: bool,
@@ -481,6 +482,7 @@ impl Dialogs {
             "session.save_copy" => Dialog::SaveSessionCopy {
                 path: if home.is_empty() { format!("{name} Copy.scraft") } else { format!("{home}/{name} Copy/{name}.scraft") },
                 include_picture: false,
+                selected_range: false,
                 preserve_folders: false,
                 convert_audio: false,
                 audio_format: EncodeFormat::Wav,
@@ -1509,11 +1511,26 @@ fn new_session_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, 
 }
 
 fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<(String, Value)> {
-    let Dialog::SaveSessionCopy { path, include_picture, preserve_folders, convert_audio, audio_format, bit_depth, dither } = dialog else {
+    let Dialog::SaveSessionCopy { path, selected_range, include_picture, preserve_folders, convert_audio, audio_format, bit_depth, dither } = dialog
+    else {
         return None;
     };
+    let selection = app.engine.session().edit.selection;
     if !cfg!(target_arch = "wasm32") {
-        crate::widgets::checkbox(ui, include_picture, crate::localization::text("Include linked picture files"));
+        if selection.is_empty() {
+            *selected_range = false;
+        }
+        ui.add_enabled_ui(!selection.is_empty(), |ui| {
+            crate::widgets::checkbox(ui, selected_range, crate::localization::text("Copy only the selected timeline range"));
+        })
+        .response
+        .on_disabled_hover_text(crate::localization::text("Select a timeline range to enable this option."));
+        let mut pictures = *selected_range || *include_picture;
+        ui.add_enabled_ui(!*selected_range, |ui| {
+            if crate::widgets::checkbox(ui, &mut pictures, crate::localization::text("Include linked picture files")).changed() {
+                *include_picture = pictures;
+            }
+        });
         crate::widgets::checkbox(ui, preserve_folders, crate::localization::text("Preserve audio source folders"));
         crate::widgets::checkbox(ui, convert_audio, crate::localization::text("Convert audio files"));
         ui.add_enabled_ui(*convert_audio, |ui| {
@@ -1541,6 +1558,10 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
     path_prompt_form(app, ui, "session.save_copy", path, "path", enter).map(|(cmd, mut params)| {
         params["include_picture"] = json!(include_picture);
         params["preserve_folders"] = json!(preserve_folders);
+        if *selected_range {
+            params["start"] = json!(selection.start);
+            params["end"] = json!(selection.end);
+        }
         if *convert_audio {
             params["format"] = json!(audio_format.extension());
             params["bit_depth"] = json!(session_depth_arg(*bit_depth));

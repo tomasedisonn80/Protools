@@ -30,13 +30,13 @@ pub fn specs() -> Vec<CommandSpec> {
             let written = crate::io::save_session(e, &path)?;
             Ok(json!({"path": path, "audio_files_written": written}))
         }),
-        cmd!(noundo "session.save_copy", "Save Session Copy In...", ["File"], None, "{path, replace?: false, include_picture?: false, preserve_folders?: false, format?: wav|aiff (enables conversion), bit_depth?: 16|24|32f (default: session depth), dither?: true (integer audio only)}", always, save_session_copy),
+        cmd!(noundo "session.save_copy", "Save Session Copy In...", ["File"], None, "{path, replace?: false, start?, end? or length? (copies only that range at original positions), include_picture?: false, preserve_folders?: false, format?: wav|aiff (enables conversion), bit_depth?: 16|24|32f (default: session depth), dither?: true (integer audio only)}", always, save_session_copy),
         cmd!(noundo "session.save_template", "Save As Template...", ["File"], None, "{path, replace?: false, include_media?: false}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.save_template", "`path` required"))?.to_string();
             let file = crate::io::session_file(&path);
             refuse_replacing(e, "session.save_template", &file, p)?;
             if bool_or(p, "include_media", false) {
-                let (_, path) = crate::io::save_portable_session(e, &path, bool_or(p, "replace", false), true, None, false)?;
+                let (_, path) = crate::io::save_portable_session(e, &path, bool_or(p, "replace", false), true, None, false, None)?;
                 return Ok(json!({"path": path}));
             }
             let mut s = e.session().clone();
@@ -235,6 +235,15 @@ fn save_session_copy(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "session.save_copy";
     let path = str_param(p, "path").ok_or_else(|| bad(id, "`path` required"))?;
     refuse_replacing(e, id, &crate::io::session_file(path), p)?;
+    let range = if ["start", "end", "length"].iter().any(|key| p.get(*key).is_some()) {
+        let range = range_param(e, id, p)?;
+        if range.is_empty() {
+            return Err(bad(id, "the timeline range must have a duration"));
+        }
+        Some(range)
+    } else {
+        None
+    };
     let audio = if let Some(format) = p.get("format") {
         let format = format
             .as_str()
@@ -268,8 +277,8 @@ fn save_session_copy(e: &mut Engine, p: &Value) -> Result<Value> {
         .map(|value| value.as_bool().ok_or_else(|| bad(id, "`preserve_folders` must be a boolean")))
         .transpose()?
         .unwrap_or(false);
-    let written = if pictures || audio.is_some() || folders {
-        crate::io::save_portable_session(e, path, bool_or(p, "replace", false), pictures, audio, folders)?.0
+    let written = if pictures || audio.is_some() || folders || range.is_some() {
+        crate::io::save_portable_session(e, path, bool_or(p, "replace", false), pictures, audio, folders, range)?.0
     } else {
         crate::io::save_session_copy(e, path)?
     };

@@ -17,6 +17,7 @@ mod midi;
 mod midi_take;
 pub(crate) mod native_source;
 mod picture_copy;
+mod range_copy;
 mod record;
 mod render;
 mod session;
