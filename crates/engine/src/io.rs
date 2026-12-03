@@ -31,7 +31,7 @@ pub use midi_take::{
 };
 pub use record::{Recording, Take, add_recording, live_span, place_recording, take_file_samples, take_part};
 pub use render::{commit_track, consolidate, refuse_longer, render_clip_gain, render_limit, sanitize_name};
-pub(crate) use session::{DecodedFiles, create_saved_session, decode_file, load_session_template, open_session_linked, save_template_with_media};
+pub(crate) use session::{DecodedFiles, create_saved_session, decode_file, load_session_template, open_session_linked, save_portable_session};
 pub use session::{open_session, save_copy, save_session, save_session_copy};
 pub use strip::{StripMode, StripNames, StripScan, bounded_to_track, name_stripped_clips, strip_silence, strip_silence_ranges, transients_in};
 

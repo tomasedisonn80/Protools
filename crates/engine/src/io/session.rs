@@ -4,7 +4,7 @@ use super::import::add_source;
 use super::import::{MAX_IMPORT_SAMPLES, at_rate, relink_videos};
 use super::{
     Arc, Engine, EngineError, MediaWrites, OsStr, Path, PathBuf, Result, SaveOptions, Session, SourceAudio, file_key, picture_copy, read_file,
-    read_session_text, stored_path, write_session, write_session_files,
+    read_session_text, same_path, session_file, stored_path, write_session, write_session_files,
 };
 
 /// Save the session to `path` (a `.scraft` file). Audio that only exists in memory is written
@@ -51,13 +51,19 @@ pub(crate) fn create_saved_session(e: &mut Engine, session: Session, root: &str)
     Ok(())
 }
 
-/// Save a template with self-contained audio and picture, without retargeting the open project.
-pub(crate) fn save_template_with_media(e: &Engine, path: &str, replace: bool) -> Result<PathBuf> {
+/// Write a template or session copy with self-contained audio and picture, without retargeting
+/// the open project. Media under the destination does not replace an existing unrelated file.
+pub(crate) fn save_portable_session(e: &Engine, path: &str, replace: bool) -> Result<(usize, PathBuf)> {
     if cfg!(target_arch = "wasm32") {
-        return Err(EngineError::Io("Saving templates with media requires the desktop filesystem".into()));
+        return Err(EngineError::Io("Saving a portable copy requires the desktop filesystem".into()));
+    }
+    let file = session_file(path);
+    crate::file_access::check_write(&file).map_err(EngineError::Io)?;
+    if e.path.as_deref().is_some_and(|open| same_path(Path::new(open), &file)) {
+        return Err(EngineError::Io("Choose a different file for the portable copy".into()));
     }
     let options = SaveOptions { pictures: true, complete_audio: true, exclusive_file: !replace, ..Default::default() };
-    write_session_files(e.session(), path, options).map(|(_, _, path)| path)
+    write_session_files(e.session(), path, options).map(|(_, audio_count, path)| (audio_count, path))
 }
 
 /// Read a reusable document without binding the new session to the template's file.
@@ -297,6 +303,40 @@ mod save_tests {
         assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
         assert_eq!(std::fs::read(preexisting).unwrap(), b"different movie");
         assert!(engine.path.is_none(), "the open session keeps its own path");
+    }
+
+    #[test]
+    fn a_portable_session_copy_preserves_two_same_named_movies_without_the_originals() {
+        let scratch = Scratch::new("session-picture-copy");
+        let original = scratch.0.join("original");
+        let destination = scratch.0.join("destination");
+        std::fs::create_dir_all(original.join("other-camera")).unwrap();
+        std::fs::create_dir_all(destination.join("Video Files")).unwrap();
+        let occupied = destination.join("Video Files/Camera.mov");
+        std::fs::write(&occupied, b"existing file").unwrap();
+        let mut engine = with_take(0.5);
+        let first = import_picture(&mut engine, &original.join("Camera.mov"), 3, 12_000);
+        let second = import_picture(&mut engine, &original.join("other-camera/Camera.mov"), 6, 36_000);
+        let original_path = original.join("Original.scraft");
+        engine.execute("session.save_as", &json!({"path": original_path})).unwrap();
+        assert!(engine.execute("session.save_copy", &json!({"path": original_path, "include_picture": true, "replace": true})).is_err());
+
+        let current = engine.session_arc();
+        let copy = destination.join("Copy.scraft");
+        engine.execute("session.save_copy", &json!({"path": copy, "include_picture": true})).unwrap();
+        assert!(Arc::ptr_eq(&current, &engine.session_arc()));
+        assert_eq!(engine.path.as_deref(), original_path.to_str());
+        assert_eq!(std::fs::read(occupied).unwrap(), b"existing file");
+        std::fs::rename(original, scratch.0.join("offline-original")).unwrap();
+        assert!(open_session(&mut engine, copy).unwrap().is_empty());
+        assert_eq!(engine.session().tracks, current.tracks);
+        for (source, expected) in engine.session().videos.iter().zip([first, second]) {
+            let path = Path::new(&source.path);
+            assert!(path.starts_with(destination.join("Video Files")));
+            let bytes = std::fs::read(path).unwrap();
+            assert_eq!(bytes, expected);
+            assert!(soundcraft_video::Movie::open(bytes).unwrap().frame(1).is_ok());
+        }
     }
 
     #[test]

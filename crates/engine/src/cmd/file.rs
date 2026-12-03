@@ -30,10 +30,14 @@ pub fn specs() -> Vec<CommandSpec> {
             let written = crate::io::save_session(e, &path)?;
             Ok(json!({"path": path, "audio_files_written": written}))
         }),
-        cmd!(noundo "session.save_copy", "Save Session Copy In...", ["File"], None, "{path, replace?: false}", always, |e, p| {
+        cmd!(noundo "session.save_copy", "Save Session Copy In...", ["File"], None, "{path, replace?: false, include_picture?: false}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.save_copy", "`path` required"))?.to_string();
             refuse_replacing(e, "session.save_copy", &crate::io::session_file(&path), p)?;
-            let written = crate::io::save_session_copy(e, &path)?;
+            let written = if bool_or(p, "include_picture", false) {
+                crate::io::save_portable_session(e, &path, bool_or(p, "replace", false))?.0
+            } else {
+                crate::io::save_session_copy(e, &path)?
+            };
             Ok(json!({"path": path, "audio_files_written": written}))
         }),
         cmd!(noundo "session.save_template", "Save As Template...", ["File"], None, "{path, replace?: false, include_media?: false}", always, |e, p| {
@@ -41,7 +45,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let file = crate::io::session_file(&path);
             refuse_replacing(e, "session.save_template", &file, p)?;
             if bool_or(p, "include_media", false) {
-                let path = crate::io::save_template_with_media(e, &path, bool_or(p, "replace", false))?;
+                let (_, path) = crate::io::save_portable_session(e, &path, bool_or(p, "replace", false))?;
                 return Ok(json!({"path": path}));
             }
             let mut s = e.session().clone();

@@ -85,6 +85,10 @@ pub enum Dialog {
         category: String,
         include_media: bool,
     },
+    SaveSessionCopy {
+        path: String,
+        include_picture: bool,
+    },
     SessionCredits(CreditsDraft),
     Bounce {
         path: String,
@@ -238,6 +242,7 @@ impl Dialogs {
             Dialog::DuplicateTracks(_) => "duplicate_tracks",
             Dialog::NewSession { .. } => "new_session",
             Dialog::SaveSessionTemplate { .. } => "save_session_template",
+            Dialog::SaveSessionCopy { .. } => "save_session_copy",
             Dialog::SessionCredits(_) => "session_credits",
             Dialog::Bounce { .. } => "bounce",
             Dialog::RenameTrack { .. } => "rename_track",
@@ -390,9 +395,13 @@ impl Dialogs {
                 category: String::new(),
                 include_media: false,
             },
+            "session.save_copy" => Dialog::SaveSessionCopy {
+                path: if home.is_empty() { format!("{name} Copy.scraft") } else { format!("{home}/{name} Copy/{name}.scraft") },
+                include_picture: false,
+            },
             "session.save" if e.path.is_some() => return false,
-            "session.save" | "session.save_as" | "session.save_copy" => Dialog::PathPrompt {
-                cmd: if id == "session.save_copy" { id } else { "session.save_as" }.into(),
+            "session.save" | "session.save_as" => Dialog::PathPrompt {
+                cmd: "session.save_as".into(),
                 title: "Save Session As".into(),
                 // The browser has no folders: the name becomes the bundle file's name.
                 path: if home.is_empty() {
@@ -689,6 +698,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::DuplicateTracks(_) => "Duplicate Tracks",
         Dialog::NewSession { .. } => "New Session",
         Dialog::SaveSessionTemplate { .. } => "Save Session Template",
+        Dialog::SaveSessionCopy { .. } => "Save Session Copy",
         Dialog::SessionCredits(_) => "Edit Session Metadata",
         Dialog::Bounce { .. } => "Bounce Mix",
         Dialog::RenameTrack { .. } => "Rename Track",
@@ -809,6 +819,15 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                             params["category"] = json!(category.trim());
                             ("ui.save_session_template".into(), params)
                         }
+                    });
+                }
+                Dialog::SaveSessionCopy { path, include_picture } => {
+                    if !cfg!(target_arch = "wasm32") {
+                        crate::widgets::checkbox(ui, include_picture, crate::localization::text("Include linked picture files"));
+                    }
+                    action = path_prompt_form(app, ui, "session.save_copy", path, "path", enter).map(|(cmd, mut params)| {
+                        params["include_picture"] = json!(include_picture);
+                        (cmd, params)
                     });
                 }
                 Dialog::Bounce { path, format, bit_depth, normalize, dither } => {
@@ -1199,7 +1218,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Ok(_) => {}
                 Err(e) => {
                     app.ui.status = e;
-                    keep = matches!(d, Dialog::NewSession { .. } | Dialog::SessionCredits(_) | Dialog::SaveSessionTemplate { .. });
+                    keep = matches!(
+                        d,
+                        Dialog::NewSession { .. } | Dialog::SessionCredits(_) | Dialog::SaveSessionTemplate { .. } | Dialog::SaveSessionCopy { .. }
+                    );
                 }
             }
         }
