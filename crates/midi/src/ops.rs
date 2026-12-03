@@ -210,6 +210,10 @@ pub enum DurationOp {
     },
     /// Shortens notes so they end no later than the next note of the same pitch and channel.
     RemoveOverlap,
+    /// Shortens overlapping notes of the same pitch and channel, leaving up to `gap` ticks.
+    RemoveOverlapWithGap {
+        gap: i64,
+    },
 }
 
 /// Changes note lengths. See [`DurationOp`].
@@ -233,20 +237,23 @@ pub fn change_duration(notes: &mut [Note], op: DurationOp) {
                 }
             }
         }
-        DurationOp::RemoveOverlap => {
-            let mut order: Vec<usize> = (0..notes.len()).collect();
-            order.sort_by_key(|&i| notes.get(i).map(|n| (n.channel, n.pitch, n.start)));
-            for w in order.windows(2) {
-                let (Some(&a), Some(&b)) = (w.first(), w.get(1)) else { continue };
-                let Some(&nb) = notes.get(b) else { continue };
-                if let Some(na) = notes.get_mut(a)
-                    && na.channel == nb.channel
-                    && na.pitch == nb.pitch
-                    && na.end() > nb.start
-                {
-                    na.length = nb.start.saturating_sub(na.start).max(1);
-                }
-            }
+        DurationOp::RemoveOverlap => trim_overlaps(notes, 0),
+        DurationOp::RemoveOverlapWithGap { gap } => trim_overlaps(notes, gap.max(0)),
+    }
+}
+
+fn trim_overlaps(notes: &mut [Note], gap: i64) {
+    let mut order: Vec<usize> = (0..notes.len()).collect();
+    order.sort_by_key(|&i| notes.get(i).map(|n| (n.channel, n.pitch, n.start)));
+    for w in order.windows(2) {
+        let (Some(&a), Some(&b)) = (w.first(), w.get(1)) else { continue };
+        let Some(&nb) = notes.get(b) else { continue };
+        if let Some(na) = notes.get_mut(a)
+            && na.channel == nb.channel
+            && na.pitch == nb.pitch
+            && na.end() > nb.start
+        {
+            na.length = nb.start.saturating_sub(gap).saturating_sub(na.start).max(1);
         }
     }
 }

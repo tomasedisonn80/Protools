@@ -51,6 +51,7 @@ pub struct MidiEditorState {
     quantize_strength: u8,
     insertion_velocity: u8,
     legato_gap: i64,
+    overlap_gap: i64,
     grid: Option<GridValue>,
     rulers: MidiRulers,
     pub(crate) recorded_pitches: HashMap<TrackId, [bool; 128]>,
@@ -79,6 +80,7 @@ impl Default for MidiEditorState {
             quantize_strength: 100,
             insertion_velocity: 100,
             legato_gap: 0,
+            overlap_gap: 0,
             grid: None,
             rulers: MidiRulers::default(),
             recorded_pitches: HashMap::new(),
@@ -663,12 +665,19 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
         if ui.small_button(crate::localization::text("Legato")).clicked() {
             op = Some(("event.change_duration", json!({"legato": app.midi.legato_gap})));
         }
-        let settings = ui.small_button(crate::localization::text("Legato settings"));
+        let settings = ui.small_button(crate::localization::text("Duration settings"));
         egui::Popup::menu(&settings).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             let gap = ui.label(crate::localization::text("Gap (+) or overlap (−) in ticks"));
             ui.add(egui::DragValue::new(&mut app.midi.legato_gap)).labelled_by(gap.id);
             if ui.button(crate::localization::text("Apply Legato")).clicked() {
                 op = Some(("event.change_duration", json!({"legato": app.midi.legato_gap})));
+                ui.close();
+            }
+            ui.separator();
+            let gap = ui.label(crate::localization::text("Same-pitch overlap gap (ticks)"));
+            ui.add(egui::DragValue::new(&mut app.midi.overlap_gap).range(0..=i64::MAX)).labelled_by(gap.id);
+            if ui.button(crate::localization::text("Trim same-pitch overlaps")).clicked() {
+                op = Some(("event.change_duration", json!({"remove_overlap": app.midi.overlap_gap})));
                 ui.close();
             }
         });

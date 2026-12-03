@@ -122,7 +122,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change Duration...",
             ["Event", "MIDI Operations"],
             Some("Alt+P"),
-            "{set?|add?|scale?|legato?: signed gap in ticks (negative overlaps), clips?}",
+            "{set?|add?|scale?|legato?: signed gap in ticks (negative overlaps)|remove_overlap?: nonnegative gap in ticks, clips?}",
             has_selection,
             duration
         ),
@@ -887,6 +887,12 @@ fn duration(e: &mut Engine, p: &Value) -> Result<Value> {
         DurationOp::Add(v)
     } else if let Some(v) = p.get("scale").and_then(Value::as_f64) {
         DurationOp::Scale((v as f32).clamp(0.01, 100.0))
+    } else if let Some(value) = p.get("remove_overlap") {
+        let gap = value
+            .as_i64()
+            .filter(|gap| *gap >= 0)
+            .ok_or_else(|| bad("event.change_duration", "`remove_overlap` must be a nonnegative gap in ticks"))?;
+        DurationOp::RemoveOverlapWithGap { gap }
     } else {
         DurationOp::Legato { gap: i64_or(p, "legato", 0) }
     };

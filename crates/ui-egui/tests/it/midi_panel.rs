@@ -622,7 +622,7 @@ fn legato_settings_apply_both_overlap_and_gap_at_the_next_attack() {
     let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
     let before = read(&mut h);
     for gap in [-30, 30] {
-        h.get_by_label("Legato settings").click();
+        h.get_by_label("Duration settings").click();
         h.run_steps(3);
         h.get_by_role_and_label(Role::SpinButton, "Gap (+) or overlap (−) in ticks").set_value_accesskit(gap as f64);
         h.run_steps(2);
@@ -637,4 +637,27 @@ fn legato_settings_apply_both_overlap_and_gap_at_the_next_attack() {
         }
         assert_eq!(read(&mut h), expected);
     }
+}
+
+#[test]
+fn trimming_same_pitch_overlaps_leaves_other_notes_and_existing_gaps_alone() {
+    let (mut h, clip) = roll_harness(&[]);
+    for (pitch, channel, start, length) in
+        [(60, 0, 0, 360), (60, 0, 240, 220), (64, 0, 80, 380), (60, 1, 160, 440), (60, 0, 470, 100), (67, 0, 700, 120)]
+    {
+        h.state_mut()
+            .run("midi.note_add", json!({"clip": clip, "pitch": pitch, "channel": channel, "start_ticks": start, "length_ticks": length}))
+            .unwrap();
+    }
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let mut expected = read(&mut h);
+    h.run_steps(3);
+    h.get_by_label("Duration settings").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::SpinButton, "Same-pitch overlap gap (ticks)").set_value_accesskit(30.0);
+    h.run_steps(2);
+    h.get_by_label("Trim same-pitch overlaps").click();
+    h.run_steps(3);
+    expected["notes"][0]["length"] = json!(210);
+    assert_eq!(read(&mut h), expected);
 }
