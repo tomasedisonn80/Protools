@@ -546,6 +546,7 @@ pub struct SoundApp {
     pub palette: palette::PaletteState,
     pub(crate) color_palette: panels::windows::ColorPaletteState,
     pub(crate) workspace_search: panels::windows::WorkspaceSearch,
+    pub(crate) transcript_window: panels::windows::TranscriptWindow,
     pub(crate) workspace_preview: panels::windows::WorkspacePreview,
     pub preferences: preferences::PreferencesState,
     clip_list_selection: Option<panels::ClipListSelection>,

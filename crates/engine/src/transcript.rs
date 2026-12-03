@@ -1,0 +1,173 @@
+//! Timed text associated with source audio. Search projects source times onto each clip's
+//! current placement in the active playlists.
+
+use serde::{Deserialize, Serialize};
+use soundcraft_model::{Clip, ClipId, Session, SourceId, TrackId};
+use soundcraft_time::Samples;
+use std::collections::{BTreeMap, HashMap};
+
+/// The input limit also keeps the escaped Paste command small enough for recovery journaling.
+pub const MAX_TRANSCRIPT_INPUT: usize = 24 * 1024;
+pub const MAX_TRANSCRIPT_RESULTS: usize = 500;
+const MAX_SOURCE_TRANSCRIPT: usize = 256 * 1024;
+
+#[derive(Serialize, Deserialize)]
+struct Word {
+    start: f64,
+    end: f64,
+    text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Hit {
+    pub clip: ClipId,
+    pub track: TrackId,
+    pub word: usize,
+    pub at: Samples,
+    pub text: String,
+    pub clip_name: String,
+}
+
+#[derive(Clone, Copy)]
+struct Projection {
+    source: SourceId,
+    first: f64,
+    last: f64,
+    rate: f64,
+}
+
+impl Projection {
+    fn from_clip(s: &Session, clip: &Clip) -> Option<Self> {
+        let source = clip.source().filter(|_| clip.is_audio())?;
+        let sample_rate = s.sample_rate.as_f64();
+        let rate = sample_rate * clip.stretch;
+        if !rate.is_finite() || rate <= 0.0 || clip.length <= 0 {
+            return None;
+        }
+        let first = clip.source_offset() as f64 / sample_rate;
+        Some(Self { source, first, last: first + clip.length as f64 / rate, rate })
+    }
+
+    fn at(self, clip: &Clip, word: &Word) -> Option<Samples> {
+        if word.start >= self.last || word.end <= self.first || word.start >= word.end {
+            return None;
+        }
+        let relative = soundcraft_time::to_samples((word.start.max(self.first) - self.first) * self.rate).clamp(0, clip.length - 1);
+        Some(clip.start.saturating_add(relative).max(0))
+    }
+}
+
+pub fn import_target(s: &Session) -> Option<ClipId> {
+    let mut selected = s.edit.selected_clips.iter().copied().filter(|id| active_audio(s, *id).is_some());
+    let clip = selected.next()?;
+    selected.next().is_none().then_some(clip)
+}
+
+fn active_audio(s: &Session, clip: ClipId) -> Option<(TrackId, &Clip)> {
+    s.tracks.iter().find_map(|track| track.clips().iter().find(|c| c.id == clip && c.is_audio()).map(|c| (track.id, c)))
+}
+
+fn prefix(source: SourceId) -> String {
+    format!("transcript.source.{}=", source.0)
+}
+
+fn words(s: &Session, source: SourceId) -> Vec<Word> {
+    let prefix = prefix(source);
+    s.edit
+        .flags
+        .range(prefix.clone()..)
+        .next()
+        .and_then(|flag| flag.strip_prefix(&prefix))
+        .filter(|data| data.len() <= MAX_SOURCE_TRANSCRIPT)
+        .and_then(|data| serde_json::from_str(data).ok())
+        .unwrap_or_default()
+}
+
+fn parse_line(line: &str, projection: Projection, sr: f64) -> Option<Word> {
+    let mut fields = line.splitn(3, '\t');
+    let start = fields.next()?.trim().parse::<u64>().ok()?;
+    let end = fields.next()?.trim().parse::<u64>().ok()?;
+    let text = fields.next()?.trim();
+    if start >= end || text.is_empty() || text.len() > 256 || text.chars().any(char::is_control) {
+        return None;
+    }
+    let source_at = |ms: u64| projection.first + (ms as f64 * sr / 1000.0) / projection.rate;
+    let end = source_at(end);
+    // Allow one sample for the millisecond-to-sample boundary conversion.
+    if end > projection.last + 1.0 / projection.rate {
+        return None;
+    }
+    let start = source_at(start);
+    (start >= 0.0 && start < projection.last).then(|| Word { start, end: end.min(projection.last), text: text.to_owned() })
+}
+
+pub(crate) fn attach(s: &mut Session, id: ClipId, input: &str) -> std::result::Result<usize, String> {
+    if input.len() > MAX_TRANSCRIPT_INPUT {
+        return Err("Paste at most 24 KiB of timed text at once.".into());
+    }
+    if input.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r')) {
+        return Err("Timed text contains an unsupported control character.".into());
+    }
+    let (_, clip) = active_audio(s, id).ok_or_else(|| "Select an audio clip on the active playlist.".to_owned())?;
+    let projection = Projection::from_clip(s, clip).ok_or_else(|| "The clip has no timed audio source.".to_owned())?;
+    let mut added = Vec::new();
+    for (index, line) in input.lines().enumerate().filter(|(_, line)| !line.trim().is_empty()) {
+        let word = parse_line(line, projection, s.sample_rate.as_f64())
+            .ok_or_else(|| format!("Line {} needs tab-separated start and end milliseconds within the clip, followed by text.", index + 1))?;
+        added.push(word);
+    }
+    if added.is_empty() {
+        return Err("Paste at least one line of timed text.".into());
+    }
+    let count = added.len();
+    let mut saved = words(s, projection.source);
+    // A corrected transcript replaces the text for this source span. Other portions of the same
+    // source can be transcribed independently.
+    saved.retain(|word| word.start < projection.first || word.start >= projection.last);
+    saved.extend(added);
+    saved.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.end.total_cmp(&b.end)));
+    let encoded = serde_json::to_string(&saved).map_err(|error| error.to_string())?;
+    if encoded.len() > MAX_SOURCE_TRANSCRIPT {
+        return Err("This source has reached its timed transcript limit.".into());
+    }
+    let prefix = prefix(projection.source);
+    s.edit.flags.retain(|flag| !flag.starts_with(&prefix));
+    s.edit.flags.insert(prefix + &encoded);
+    Ok(count)
+}
+
+/// Case-insensitive search of active playlists, returning the first 500 timeline occurrences.
+pub fn search(s: &Session, query: &str) -> Vec<Hit> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let mut sources = HashMap::<SourceId, Vec<(usize, Word)>>::new();
+    let mut hits = BTreeMap::new();
+    for (track, clip) in s.tracks.iter().flat_map(|track| track.clips().iter().map(move |clip| (track.id, clip))) {
+        let Some(projection) = Projection::from_clip(s, clip) else { continue };
+        let matches = sources.entry(projection.source).or_insert_with(|| {
+            words(s, projection.source).into_iter().enumerate().filter(|(_, word)| word.text.to_lowercase().contains(&query)).collect()
+        });
+        for (index, word) in matches {
+            let Some(at) = projection.at(clip, word) else { continue };
+            let key = (at, clip.id.0, *index);
+            if hits.len() == MAX_TRANSCRIPT_RESULTS && hits.last_key_value().is_some_and(|(last, _)| *last < key) {
+                continue;
+            }
+            hits.insert(key, Hit { track, clip: clip.id, word: *index, at, text: word.text.clone(), clip_name: clip.name.clone() });
+            if hits.len() > MAX_TRANSCRIPT_RESULTS {
+                hits.pop_last();
+            }
+        }
+    }
+    hits.into_values().collect()
+}
+
+/// Re-resolve a result rather than relying on the position from an earlier search.
+pub(crate) fn locate(s: &Session, id: ClipId, index: usize) -> Option<(TrackId, Samples)> {
+    let (track, clip) = active_audio(s, id)?;
+    let projection = Projection::from_clip(s, clip)?;
+    let words = words(s, projection.source);
+    Some((track, projection.at(clip, words.get(index)?)?))
+}

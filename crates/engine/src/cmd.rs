@@ -43,6 +43,7 @@ mod surround;
 mod tab;
 mod track;
 mod track_more;
+mod transcript;
 mod transport;
 mod video;
 mod view;
@@ -189,6 +190,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(zoom_toggle::specs());
         v.extend(strip_silence::specs());
         v.extend(room_tone::specs());
+        v.extend(transcript::specs());
         #[cfg(test)]
         v.extend(panic_probe::specs());
         v

@@ -12,8 +12,10 @@ use std::sync::Arc;
 
 mod color_palette;
 mod disk_usage;
+mod transcript;
 mod workspace;
 pub(crate) use color_palette::ColorPaletteState;
+pub(crate) use transcript::TranscriptWindow;
 pub(crate) use workspace::{WorkspacePreview, WorkspaceSearch, reveal_source_folder};
 
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
@@ -27,6 +29,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     event_list(app, ctx);
     midi_keyboard(app, ctx);
     workspace::show(app, ctx);
+    transcript::show(app, ctx);
     configurations(app, ctx);
     playback_engine(app, ctx);
     io_setup(app, ctx);
