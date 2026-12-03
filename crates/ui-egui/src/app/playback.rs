@@ -1203,7 +1203,7 @@ mod tests {
                 pass: None,
                 punch: None,
                 rate,
-                takes: vec![soundcraft_engine::io::Take { track: t, path }],
+                takes: vec![soundcraft_engine::io::Take { track: t, path, channels: 1, split_mono: false }],
             });
             app.engine.transport.recording = true;
             app.start_play(from, None, None);
