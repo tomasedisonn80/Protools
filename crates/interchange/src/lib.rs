@@ -77,6 +77,8 @@ pub struct ImportClip {
     pub start: Rational,
     pub end: Rational,
     pub offset: Rational,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain_db: Option<f32>,
 }
 #[derive(Debug, Serialize)]
 pub struct HandleReport {
@@ -187,7 +189,13 @@ pub fn build_session(plan: Plan) -> Result<Imported> {
             if source_end > *frames as i64 {
                 return Err(invalid("clip extends beyond source; refusing truncated handles"));
             }
-            let clip = Clip::audio(ClipId(s.alloc()), &c.name, *source, offset, start, length);
+            let mut clip = Clip::audio(ClipId(s.alloc()), &c.name, *source, offset, start, length);
+            if let Some(gain) = c.gain_db {
+                if !(-144.0..=36.0).contains(&gain) {
+                    return Err(invalid("clip gain is outside the supported range"));
+                }
+                clip.gain_db = gain;
+            }
             track.playlist_mut().ok_or_else(|| invalid("missing playlist"))?.clips.push(clip);
             report.handles.push(HandleReport { clip: c.name.clone(), before: offset, after: *frames as i64 - source_end });
             previous_end = end;
@@ -220,6 +228,7 @@ mod tests {
                     start: Rational(1, 1),
                     end: Rational(3, 1),
                     offset: Rational(2, 1),
+                    gain_db: None,
                 }],
             }],
         }
@@ -256,6 +265,7 @@ mod tests {
                 start: Rational(n * 1001, 24000),
                 end: Rational((n + 1) * 1001, 24000),
                 offset: Rational(n * 1001, 24000),
+                gain_db: None,
             })
             .collect();
         let s = build_session(p).unwrap().session;

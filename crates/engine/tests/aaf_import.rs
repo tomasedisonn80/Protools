@@ -299,6 +299,39 @@ fn rust_reader_imports_mixed_rate_aaf_and_saves_converted_media() {
 }
 
 #[test]
+fn rust_reader_imports_constant_gain_as_a_single_editable_clip_adjustment() {
+    let fixture = AafFolder::new();
+    // pyaaf2 wrapped the first dialogue SourceClip in the standard MonoAudioGain operation
+    // with a Rational Amplitude of 1/2. Other edits and both sources are the same fixture.
+    let aaf = fixture.dir.join("Montaje sintético.aaf");
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/synthetic-static-gain.aaf"), &aaf).unwrap();
+    let mut engine = Engine::default();
+    let preview = fixture.preview().unwrap();
+    engine.execute("file.import_aaf", &json!({"plan": preview["plan"], "media_dir": fixture.dir, "selected": [0]})).unwrap();
+    let clip = &engine.session().tracks[0].clips()[0];
+    let (id, source, offset, start, end) = (clip.id, clip.source().unwrap(), clip.source_offset(), clip.start, clip.end());
+    assert!((clip.gain_db - 20.0 * 0.5_f32.log10()).abs() < 1e-5);
+    assert_eq!(engine.session().tracks[0].clips()[1].gain_db, 0.0);
+    assert_eq!(engine.session().pool.get(source).unwrap().channel(0).unwrap()[offset as usize], 0.25);
+    let media = fixture.dir.join("Diálogo á #1.wav");
+    let original = std::fs::read(&media).unwrap();
+    let render = |engine: &mut Engine, name| {
+        let path = fixture.dir.join(name);
+        engine.execute("file.bounce_mix", &json!({"path": path, "start": start + 1024, "end": end, "bit_depth": "32f"})).unwrap();
+        let (_, audio) = craft_audio::decode(&std::fs::read(path).unwrap(), Some("wav")).unwrap();
+        audio.channels[0][2048]
+    };
+    let adjusted = render(&mut engine, "Imported adjustment.wav");
+    engine.execute("clip.gain", &json!({"clips": [id], "db": 0})).unwrap();
+    let unity = render(&mut engine, "Unity adjustment.wav");
+    assert!(unity > 0.1);
+    assert!((adjusted / unity - 0.5).abs() < 1e-5, "adjusted {adjusted}, unity {unity}");
+    engine.execute("edit.undo", &json!({})).unwrap();
+    assert!((engine.session().find_clip(id).unwrap().1.gain_db - 20.0 * 0.5_f32.log10()).abs() < 1e-5);
+    assert_eq!(std::fs::read(media).unwrap(), original);
+}
+
+#[test]
 fn missing_media_is_reported_and_its_edits_skipped_without_failing_the_import() {
     let f = AafFolder::new();
     std::fs::remove_file(f.dir.join("Diálogo á #1.wav")).unwrap();
