@@ -214,6 +214,12 @@ fn playlist_menu(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect, hea
     let at = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(head.min.x + x, head.min.y + y), vec2(w, h));
     let pl_r = at(114.0, 1.0, 11.0, 14.5);
     let presp = ui.interact(pl_r, ui.scope_id().with(("pl", id.0)), Sense::click());
+    presp.widget_info(|| {
+        let label = crate::localized_format!("Playlists for {}", track.name);
+        let mut info = egui::WidgetInfo::labeled(egui::accesskit::Role::ComboBox, ui.is_enabled(), label);
+        info.current_text_value = track.playlist().map(|playlist| playlist.name.clone());
+        info
+    });
     ui.painter().rect_filled(pl_r, 1.5, shade(head_bg, if presp.hovered() { -0.2 } else { -0.35 }));
     arrow(ui.painter(), pos2(pl_r.center().x, pl_r.min.y + 5.75), true, t.text);
     egui::Popup::menu(&presp.function_tip(crate::localization::text("Playlists"))).show(|ui| {
@@ -230,6 +236,28 @@ fn playlist_menu(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect, hea
         for (i, p) in track.playlists.iter().enumerate() {
             if ui.selectable_label(i == track.active_playlist, &p.name).clicked() {
                 let _ = app.run("track.playlist_select", json!({"track": id.0, "index": i}));
+            }
+        }
+        assign_alternate_playlist(app, ui, track);
+    });
+}
+
+fn assign_alternate_playlist(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
+    let session = app.engine.session_arc();
+    let donors =
+        session.tracks.iter().filter(|donor| donor.playlists.len() > 1 && soundcraft_engine::cmd::playlist_assignment_compatible(donor, track));
+    if donors.clone().next().is_none() {
+        return;
+    }
+    ui.separator();
+    ui.menu_button(crate::localization::text("Assign Alternate Playlist"), |ui| {
+        for donor in donors {
+            for (index, playlist) in donor.playlists.iter().enumerate().filter(|(index, _)| *index != donor.active_playlist) {
+                let label = crate::localized_format!("{} · {}", donor.name, playlist.name);
+                if ui.button(label).clicked() {
+                    let _ = app.run("track.playlist_assign", json!({"track": track.id, "from_track": donor.id, "playlist": index}));
+                    ui.close();
+                }
             }
         }
     });

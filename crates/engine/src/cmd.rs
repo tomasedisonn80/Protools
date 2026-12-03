@@ -92,6 +92,7 @@ pub(crate) use edit::remember_selection;
 pub use strip_silence::strip_silence_scan;
 pub use tab::tab_stop_ahead;
 pub use track_more::PresetRecall;
+pub use track_more::playlist_assignment_compatible;
 
 pub type Run = fn(&mut Engine, &Value) -> Result<Value>;
 /// `Err(reason)` = disabled.

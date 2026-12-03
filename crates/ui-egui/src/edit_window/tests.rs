@@ -2738,6 +2738,42 @@ fn shift_arrow_cycles_each_edit_track_from_its_own_playlist() {
 }
 
 #[test]
+fn the_playlist_selector_assigns_an_inactive_take_to_a_compatible_track() {
+    use soundcraft_model::{ChannelFormat, Playlist};
+
+    let mut engine = soundcraft_engine::Engine::default();
+    let s = engine.session_mut();
+    let from = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Donor"));
+    let to = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Receiver"));
+    let mono = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Mono"));
+    let clip = test_clip(s.new_clip_id().0, 42_000, 5_000);
+    let take = Playlist { name: "Vox Take".into(), clips: vec![clip] };
+    s.track_mut(from).unwrap().playlists.push(take.clone());
+    s.track_mut(mono).unwrap().playlists.push(Playlist::new("Incompatible Take"));
+    let original = engine.session_arc();
+    let mut h = harness_with(engine);
+    let undo = h.state().engine.undo_history().len();
+
+    h.get_by_role_and_label(Role::ComboBox, "Playlists for Receiver").click();
+    h.run_steps(3);
+    let submenu = h.get_by_label("Assign Alternate Playlist").rect().center();
+    h.hover_at(submenu);
+    h.run_steps(20);
+    assert!(h.query_by_label("Mono · Incompatible Take").is_none());
+    assert!(h.query_by_label("Donor · Donor").is_none(), "the main playlist can't be reassigned");
+    h.get_by_label("Donor · Vox Take").click();
+    h.run_steps(3);
+
+    let current = h.state().engine.session();
+    assert_eq!(current.track(to).unwrap().playlist(), Some(&take));
+    assert_eq!(current.track(from).unwrap().playlists.len(), 1);
+    assert_eq!(current.track(from).unwrap().playlist(), original.track(from).unwrap().playlist());
+    assert_eq!(h.state().engine.undo_history().len(), undo + 1);
+    assert!(h.state_mut().engine.undo());
+    assert_eq!(h.state().engine.session().tracks, original.tracks);
+}
+
+#[test]
 fn dragging_an_alternate_clip_between_tracks_preserves_the_main_playlists_and_undoes_once() {
     use soundcraft_model::{ChannelFormat, FileFormat, Playlist};
 

@@ -10,10 +10,12 @@ use soundcraft_model::{AutoParam, AutomationLane, ChannelFormat, Clip, ClipConte
 use soundcraft_time::{SampleRate, Samples, TempoMap};
 
 mod folder_preset;
+mod playlist_assignment;
 mod playlist_transfer;
 mod preset_receiver;
 mod preset_sends;
 mod recall;
+pub use playlist_assignment::playlist_assignment_compatible;
 pub use recall::PresetRecall;
 
 /// Trim automation lives in a lane addressed past the last insert slot, so the mixer ignores it
@@ -227,6 +229,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{track, playlist, clip, to_track, to_playlist, at?} — move one clip between alternate lanes",
             has_tracks,
             playlist_transfer::move_clip
+        ),
+        cmd!(
+            "track.playlist_assign",
+            "Assign Alternate Playlist",
+            [],
+            None,
+            "{track: receiving track, from_track, playlist: inactive source index} — transfer and activate the original playlist",
+            has_tracks,
+            playlist_assignment::assign
         ),
         cmd!(
             "track.show_target_playlist",
