@@ -20,8 +20,6 @@ pub const ALIASES: &[(&str, &str)] = &[
     ("Edit > Selection > Change Edit to Match Timeline", "edit.timeline_to_selection"),
     ("Edit > Copy Selection to... > New Playlist", "edit.copy_to_new_playlist"),
     ("Edit > Paste Special > Repeat to Fill Selection", "edit.paste_repeat_to_fill"),
-    ("Edit > Trim > Start to Fill Selection", "edit.trim_to_fill_selection"),
-    ("Edit > Trim > End to Fill Selection", "edit.trim_to_fill_selection"),
     ("Edit > Trim > To File Start", "edit.trim_to_file_boundaries"),
     ("Edit > Trim > To File End", "edit.trim_to_file_boundaries"),
     ("Edit > Automation > Glide to Current", "automation.write_range"),

@@ -163,7 +163,6 @@ fn lane_menu_and_drops(app: &mut SoundApp, ui: &mut Ui, track: &Track, lane: Rec
 /// Hit-test the press point against breakpoints, fade handles and clip bodies.
 fn hit_test<'a>(inp: &LaneInput<'a>, command: bool) -> LaneHits<'a> {
     let (track, lane, tl, s, tool, origin, at_origin) = (inp.track, inp.lane, inp.tl, inp.s, inp.tool, inp.origin, inp.at_origin);
-    let auto_view = &inp.auto_view;
     let point_hit = if command || matches!(tool, Tool::Smart | Tool::Grabber | Tool::Pencil) {
         shown_automation(track).and_then(|param| breakpoint_at(s, tl, lane, track, &param, origin).map(|at| (param, at)))
     } else {
@@ -172,7 +171,7 @@ fn hit_test<'a>(inp: &LaneInput<'a>, command: bool) -> LaneHits<'a> {
     let body_hit = clip_at(track, at_origin);
     // Check fade endpoints before clip bodies: a full-length fade can end exactly
     // at the next clip's start, where `clip_at` would otherwise choose that neighbour.
-    let fade_handle = if tool == Tool::Smart && auto_view.is_none() {
+    let fade_handle = if tool == Tool::Smart && point_hit.is_none() {
         track
             .clips()
             .iter()
@@ -182,7 +181,7 @@ fn hit_test<'a>(inp: &LaneInput<'a>, command: bool) -> LaneHits<'a> {
     } else {
         None
     };
-    let curve_handle = if tool == Tool::Smart && auto_view.is_none() && fade_handle.is_none() {
+    let curve_handle = if tool == Tool::Smart && point_hit.is_none() && fade_handle.is_none() {
         body_hit.and_then(|c| fade_curve_handle_at(s, tl, lane, c, origin).map(|side| (c, side)))
     } else {
         None
@@ -576,6 +575,9 @@ fn clip_context_menu(app: &mut SoundApp, ui: &mut Ui, clip: Option<ClipId>) {
             // clip's track satisfies Clear's track check even when the track selection was emptied meanwhile.
             let _ = app.run("edit.clear", json!({"clips": selected, "tracks": track, "start": 0}));
         }
+    }
+    if ui.button(crate::localization::text("Delete Clip and Keep Selection")).clicked() {
+        let _ = app.run("edit.delete_clip_keep_selection", json!({"clip": c.0}));
     }
 }
 

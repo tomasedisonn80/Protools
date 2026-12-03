@@ -1543,6 +1543,53 @@ fn volume_points(h: &Harness<SoundApp>, track: TrackId) -> Vec<(Samples, f32)> {
 }
 
 #[test]
+fn automation_view_fade_handles_resize_and_reshape_without_editing_the_curve() {
+    let (mut h, track, _, clips) = breakpoints_over_a_clip("smart");
+    let tl = timeline(&h);
+    let s = h.state().engine.session_arc();
+    let i = row_ids(&h).iter().position(|id| *id == track).unwrap();
+    let lane = lane_rect(s.track(track).unwrap(), row(&h, i), tl);
+    let clip = clips
+        .iter()
+        .find(|c| {
+            let (xs, xe) = (x_of(&s, tl, c.start), x_of(&s, tl, c.end()));
+            xs > tl.min.x + 30.0 && xe < tl.max.x - 100.0 && xe - xs > 200.0
+        })
+        .unwrap();
+    let original_length = clip.length / 3;
+    let e = &mut h.state_mut().engine;
+    e.execute("edit.fades_create", &json!({"clip": clip.id.0, "side": "in", "length": original_length, "shape": "s-curve"})).unwrap();
+    h.run_steps(2);
+    let points = volume_points(&h, track);
+    let applied_fade = |h: &Harness<SoundApp>| h.state().engine.session().find_clip(clip.id).unwrap().1.fade_in;
+    let clip_rect = Rect::from_min_max(pos2(x_of(&s, tl, clip.start), lane.min.y), pos2(x_of(&s, tl, clip.end()), lane.max.y));
+    let old_curve = fade_curves(&h, clip_rect);
+    let head = *old_curve[0].0.points.last().unwrap();
+    start_drag(&mut h, head);
+    assert!(matches!(h.state().gesture, Some(Gesture::Fade { clip: id, fade_in: true, .. }) if id == clip.id));
+    let to = head + vec2(35.0, 0.0);
+    h.hover_at(to);
+    h.run_steps(2);
+    assert_ne!(fade_curves(&h, clip_rect), old_curve, "the fade should preview while dragging");
+    assert_eq!(applied_fade(&h).len, original_length);
+    h.drop_at(to);
+    h.run_steps(2);
+    let resized = applied_fade(&h);
+    assert!(resized.len > original_length);
+    assert_eq!(volume_points(&h, track), points);
+
+    let midpoint = painted_fade_control(&h, clip_rect);
+    drag(&mut h, midpoint, midpoint - vec2(0.0, 12.0));
+    let reshaped = applied_fade(&h);
+    assert_eq!(reshaped.len, resized.len);
+    assert!(reshaped.curvature > resized.curvature);
+    assert_eq!(volume_points(&h, track), points);
+    assert!(h.state_mut().engine.undo());
+    assert_eq!(applied_fade(&h), resized);
+    assert_eq!(volume_points(&h, track), points);
+}
+
+#[test]
 fn dragging_a_breakpoint_moves_it_not_the_clip_under_it() {
     for tool in ["smart", "grabber"] {
         let (mut h, track, [a, b], clips) = breakpoints_over_a_clip(tool);

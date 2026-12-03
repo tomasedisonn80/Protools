@@ -20,6 +20,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "edit.copy", "Copy", ["Edit"], Some("Cmd+C"), "{tracks?, start?, end?}", has_range, |e, p| cut_copy(e, p, false, "edit.copy")),
         cmd!("edit.paste", "Paste", ["Edit"], Some("Cmd+V"), "{tracks?, at?}", has_clipboard, paste),
         cmd!("edit.clear", "Clear", ["Edit"], Some("Cmd+B"), "{tracks?, start?, end?}", has_range, clear),
+        cmd!("edit.delete_clip_keep_selection", "Delete Clip and Keep Selection", [], None, "{clip: id}", always, delete_clip_keep_selection),
         cmd!("edit.cut_clip_gain", "Clip Gain", ["Edit", "Cut Special"], Some("Cmd+Ctrl+X"), "{}", has_range, |e, p| {
             super::edit_more::copy_clip_gain(e, p)?;
             reset_clip_gain(e, p, "edit.cut_clip_gain")
@@ -105,6 +106,24 @@ pub fn specs() -> Vec<CommandSpec> {
             trim_edge(e, p, false)
         }),
         cmd!("edit.trim_to_file_boundaries", "To File Boundaries", ["Edit", "Trim"], None, "{clips?}", has_selection, trim_to_file),
+        cmd!(
+            "edit.trim_start_to_fill_selection",
+            "Start to Fill Selection",
+            ["Edit", "Trim"],
+            None,
+            "{track?, tracks?, clip?, clips?, start?, end?}",
+            has_range,
+            |e, p| extend_edge_to_fill(e, p, true)
+        ),
+        cmd!(
+            "edit.trim_end_to_fill_selection",
+            "End to Fill Selection",
+            ["Edit", "Trim"],
+            None,
+            "{track?, tracks?, clip?, clips?, start?, end?}",
+            has_range,
+            |e, p| extend_edge_to_fill(e, p, false)
+        ),
         cmd!("edit.trim_to_fill_selection", "To Fill Selection", ["Edit", "Trim"], None, "{}", has_range, trim_to_fill),
         cmd!("edit.mute_clips", "Mute", ["Edit"], Some("Cmd+M"), "{clips?}", has_selection, mute_clips),
         cmd!(
@@ -388,6 +407,19 @@ fn clear(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"removed": n}))
+}
+
+fn delete_clip_keep_selection(e: &mut Engine, p: &Value) -> Result<Value> {
+    let cmd = "edit.delete_clip_keep_selection";
+    let id = clip_id(p, cmd)?;
+    let s = e.session_mut();
+    // Removing the clip in place also keeps a later selected clip at its original time in Shuffle mode.
+    let removed = ops::remove_clips(s, &[id], false);
+    if removed == 0 {
+        return Err(bad(cmd, "clip not found on an active playlist"));
+    }
+    s.edit.selected_clips.retain(|selected| *selected != id);
+    Ok(json!({"removed": removed}))
 }
 
 fn reset_clip_gain(e: &mut Engine, p: &Value, _id: &str) -> Result<Value> {
@@ -766,6 +798,52 @@ fn trim_to_fill(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"trimmed": n}))
+}
+
+/// Extend the chosen edge toward its selection boundary without shortening the clip.
+fn extend_edge_to_fill(e: &mut Engine, p: &Value, start: bool) -> Result<Value> {
+    let cmd = if start { "edit.trim_start_to_fill_selection" } else { "edit.trim_end_to_fill_selection" };
+    let r = range_param(e, cmd, p)?;
+    let s = e.session();
+    let explicit_clips = p.get("clip").is_some() || p.get("clips").is_some();
+    let explicit_tracks = p.get("track").is_some() || p.get("tracks").is_some();
+    let ids = if explicit_clips || (!explicit_tracks && !s.edit.selected_clips.is_empty()) {
+        clip_ids_param(e, p)
+    } else {
+        // A selection drawn entirely in a gap touches neither clip. Look outward from the
+        // far side of the selection and use the bordering clip, even if the gap is larger.
+        tracks_required(e, cmd, p)?
+            .into_iter()
+            .filter_map(|id| s.track(id))
+            .filter_map(|t| {
+                if start {
+                    t.clips().iter().filter(|c| c.end() >= r.end).min_by_key(|c| c.start)
+                } else {
+                    t.clips().iter().filter(|c| c.start <= r.start).max_by_key(|c| c.end())
+                }
+            })
+            .map(|c| c.id)
+            .collect()
+    };
+    let mut trimmed = 0;
+    for id in ids {
+        let s = e.session();
+        let Some((frames, lo, hi)) = trim_limits(s, id) else { continue };
+        let Some((_, c)) = s.find_clip(id).filter(|(_, c)| !ops::locked(c)) else { continue };
+        let (file_start, file_end) = file_span(c, frames);
+        let to = if start { r.start.max(file_start).max(lo) } else { r.end.min(file_end).min(hi) };
+        if (if start { to < c.start } else { to > c.end() })
+            && let Some(c) = e.session_mut().find_clip_mut(id)
+        {
+            if start {
+                c.trim_start_to(to)
+            } else {
+                c.trim_end_to(to)
+            }
+            trimmed += 1;
+        }
+    }
+    Ok(json!({"trimmed": trimmed}))
 }
 
 /// Where a clip's whole source file lies on the timeline. The mixer plays `offset + rel / stretch`,
@@ -1294,6 +1372,36 @@ mod tests {
         let (mut e, t, ids) = trim_session(&[(0, 10_000, 0), (20_000, 10_000, 20_000), (40_000, 5_000, 0)]);
         e.execute("edit.trim_to_fill_selection", &json!({"clips": [ids[1].0], "start": 5_000, "end": 45_000})).unwrap();
         assert_eq!(bounds(&e, t), vec![(0, 10_000, 0), (10_000, 40_000, 10_000), (40_000, 45_000, 0)]);
+    }
+
+    #[test]
+    fn one_sided_trim_fills_a_selected_gap_from_its_chosen_clip() {
+        for (cmd, changed) in [("edit.trim_end_to_fill_selection", 0), ("edit.trim_start_to_fill_selection", 1)] {
+            let (mut e, track, _) = trim_session(&[(0, 10_000, 0), (20_000, 10_000, 20_000)]);
+            e.execute("edit.select", &json!({"tracks": [track.0], "start": 10_000, "end": 20_000})).unwrap();
+            let before = e.session().clone();
+            let original = bounds(&e, track);
+
+            assert_eq!(e.execute(cmd, &json!({})).unwrap()["trimmed"], 1);
+            let after = bounds(&e, track);
+            assert_eq!(after[0].1, after[1].0, "the gap should close");
+            assert_eq!(after[1 - changed], original[1 - changed], "the opposite clip should stay in place");
+            assert_eq!(after[0].0, original[0].0);
+            assert_eq!(after[1].1, original[1].1);
+            assert!(e.undo());
+            assert_eq!(e.session(), &before);
+        }
+    }
+
+    #[test]
+    fn one_sided_trim_stops_when_the_source_handle_runs_out() {
+        let (mut e, track, ids) = trim_session(&[(0, 10_000, 48_000), (20_000, 10_000, 2_000)]);
+        let range = json!({"start": 10_000, "end": 20_000, "clip": ids[0].0});
+        e.execute("edit.trim_end_to_fill_selection", &range).unwrap();
+        assert_eq!(bounds(&e, track), vec![(0, 12_000, 48_000), (20_000, 30_000, 2_000)]);
+        let range = json!({"start": 10_000, "end": 20_000, "clip": ids[1].0});
+        e.execute("edit.trim_start_to_fill_selection", &range).unwrap();
+        assert_eq!(bounds(&e, track), vec![(0, 12_000, 48_000), (18_000, 30_000, 0)]);
     }
 
     #[test]

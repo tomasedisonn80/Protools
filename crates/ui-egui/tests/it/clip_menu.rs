@@ -118,6 +118,35 @@ fn delete_on_a_clip_outside_the_selection_removes_only_that_clip() {
     assert_eq!((clip_count(&h, "Kick"), clip_count(&h, "Snare")), (kick - 1, snare));
 }
 
+#[test]
+fn delete_clip_and_keep_selection_preserves_the_edit_and_undo_restores_the_clip() {
+    let mut h = demo();
+    let e = &mut h.state_mut().engine;
+    let snare = e.session().track_by_name("Snare").unwrap().clips()[0].id;
+    e.execute("edit.select", &serde_json::json!({"clips": [snare.0]})).unwrap();
+    e.execute("edit.mode", &serde_json::json!({"mode": "shuffle"})).unwrap();
+    let before = e.session().clone();
+    let undo_len = e.undo_history().len();
+
+    kick_menu(&mut h, "Delete Clip and Keep Selection");
+
+    let e = &mut h.state_mut().engine;
+    let after = e.session();
+    assert_eq!(after.edit, before.edit);
+    for old_track in &before.tracks {
+        let remaining = after.track(old_track.id).unwrap().clips();
+        if old_track.name == "Kick" {
+            assert_eq!(remaining.len() + 1, old_track.clips().len());
+            assert!(remaining.iter().all(|clip| old_track.clips().contains(clip)));
+        } else {
+            assert_eq!(remaining, old_track.clips());
+        }
+    }
+    assert_eq!(e.undo_history().len(), undo_len + 1);
+    assert!(e.undo());
+    assert_eq!(e.session(), &before);
+}
+
 /// With clips selected one by one (Grabber shift-click), Delete removes exactly those clips, not the other clips
 /// their span covers.
 #[test]
