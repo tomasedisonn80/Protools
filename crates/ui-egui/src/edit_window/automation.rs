@@ -1,5 +1,6 @@
 use super::layout::{sample_at, x_of};
-use super::{Align2, AutoParam, Color32, Pos2, Rect, Samples, Session, Shape, Stroke, Tokens, Track, TrackKind, pos2, regular};
+use super::{Align2, AutoParam, Color32, Pos2, Rect, Samples, Session, Shape, Stroke, Tokens, Track, pos2, regular};
+pub(super) use soundcraft_model::shown_automation;
 
 pub(super) fn draw_automation(painter: &egui::Painter, s: &Session, track: &Track, p: &AutoParam, tl: Rect, lane: Rect) {
     let t = Tokens::current();
@@ -93,11 +94,6 @@ fn auto_y(lane: Rect, (lo, hi): (f32, f32), v: f32) -> f32 {
 pub(super) fn auto_value(lane: Rect, (lo, hi): (f32, f32), y: f32) -> f32 {
     let k = ((lane.max.y - 4.0 - y) / (lane.height() - 8.0)).clamp(0.0, 1.0);
     lo + (hi - lo) * k
-}
-
-/// The automation a track's lane draws: its view's, or volume on the tracks that always show it.
-pub(super) fn shown_automation(track: &Track) -> Option<AutoParam> {
-    AutoParam::parse(&track.view).or_else(|| matches!(track.kind, TrackKind::Master | TrackKind::Aux | TrackKind::Vca).then_some(AutoParam::Volume))
 }
 
 /// The drawn breakpoint nearest `pos`, within grabbing distance.

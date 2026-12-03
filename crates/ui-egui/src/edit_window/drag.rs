@@ -275,11 +275,11 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
     if invalid_fade {
         app.gesture = None;
     }
-    if let Some(Gesture::Select { anchor, tracks, .. }) = &app.gesture {
+    if let Some(Gesture::Select { track, anchor, tracks }) = &app.gesture {
         let r = Range::new(*anchor, snap(&s, at));
         if *tracks != s.edit.selected_tracks || r != s.edit.selection {
             let ids: Vec<u64> = tracks.iter().map(|x| x.0).collect();
-            let _ = app.run("edit.select", json!({"tracks": ids, "start": r.start, "end": r.end}));
+            let _ = app.run("edit.select", json!({"tracks": ids, "start": r.start, "end": r.end, "origin_track": track}));
         }
     }
     let out = p - inside;

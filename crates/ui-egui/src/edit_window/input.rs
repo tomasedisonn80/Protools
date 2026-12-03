@@ -539,9 +539,9 @@ fn place_insertion(app: &mut SoundApp, ui: &Ui, s: &Session, track: TrackId, at:
         json!({"start": r.start, "end": r.end})
     } else if extend && !s.edit.selected_tracks.is_empty() {
         let tracks: Vec<u64> = s.edit.selected_tracks.iter().chain([&track]).map(|t| t.0).collect();
-        json!({"tracks": tracks, "start": sel.start.min(at), "end": sel.end.max(at)})
+        json!({"tracks": tracks, "start": sel.start.min(at), "end": sel.end.max(at), "origin_track": track})
     } else {
-        json!({"tracks": [track.0], "start": at})
+        json!({"tracks": [track.0], "start": at, "origin_track": track})
     };
     let rev = app.engine.revision;
     let _ = app.run("edit.select", params);

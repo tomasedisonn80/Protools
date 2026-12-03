@@ -602,6 +602,30 @@ fn shift_and_cmd_click_on_track_names_extend_the_selection() {
     }
 }
 
+#[test]
+fn selector_drag_groups_matching_automation_views_from_its_origin_track() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let id_values = engine.execute("track.new", &json!({"count": 3, "format": "mono"})).unwrap()["tracks"].clone();
+    let ids: Vec<TrackId> = serde_json::from_value(id_values.clone()).unwrap();
+    engine.execute("track.view", &json!({"track": ids[0], "view": "volume"})).unwrap();
+    engine.execute("track.view", &json!({"track": ids[1], "view": "pan"})).unwrap();
+    engine.execute("track.group", &json!({"tracks": id_values})).unwrap();
+    engine.execute("edit.tool", &json!({"tool": "selector"})).unwrap();
+    engine.execute("edit.mode", &json!({"mode": "slip"})).unwrap();
+    let mut h = harness_with(engine);
+    let history = h.state().engine.undo_history();
+    for (track, expected) in [(ids[0], &ids[..2]), (ids[2], ids.as_slice())] {
+        let i = row_ids(&h).iter().position(|id| *id == track).unwrap();
+        let from = pos2(timeline(&h).min.x + 100.0, row(&h, i).center().y);
+        let to = from + vec2(120.0, 0.0);
+        drag(&mut h, from, to);
+        let edit = &h.state().engine.session().edit;
+        assert_eq!(edit.selected_tracks, expected);
+        assert!(!edit.selection.is_empty());
+        assert_eq!(h.state().engine.undo_history(), history);
+    }
+}
+
 /// #1254: double-clicking a track's colour strip selects the track and opens the Color Palette;
 /// a single click only selects it.
 #[test]

@@ -131,6 +131,11 @@ pub const INSERT_PARAM_GROUP_ATTRIBUTES: [&str; INSERT_SLOTS] = [
     "insert_param:j",
 ];
 
+/// The automation drawn in the track's edit lane. Aux, Master and VCA show volume by default.
+pub fn shown_automation(track: &Track) -> Option<AutoParam> {
+    AutoParam::parse(&track.view).or_else(|| matches!(track.kind, TrackKind::Master | TrackKind::Aux | TrackKind::Vca).then_some(AutoParam::Volume))
+}
+
 /// Send lanes retain slot identity independently of the current route assignment.
 pub fn send_automation_slot(param: &AutoParam) -> Option<usize> {
     match param {

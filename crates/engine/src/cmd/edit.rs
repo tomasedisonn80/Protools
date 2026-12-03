@@ -72,7 +72,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(noundo "edit.select_all", "Select All", ["Edit"], Some("Cmd+A"), "{}", always, select_all),
         cmd!(noundo "edit.select_visible_material", "Select All Visible Track Material", [], None, "{}", always, select_visible_material),
-        cmd!(noundo "edit.select", "Set Edit Selection", [], None, "{tracks?: [id|name], start?, end?, clips?: [id], sources?: [id] (Clip List files), exact?: bool (ignore edit groups)}", always, select),
+        cmd!(noundo "edit.select", "Set Edit Selection", [], None, "{tracks?: [id|name], start?, end?, clips?: [id], sources?: [id] (Clip List files), origin_track?: id|name (timeline gesture origin), exact?: bool (ignore edit groups)}", always, select),
         cmd!(noundo "edit.select_timeline", "Set Timeline Selection", [], None, "{start: position, end: position}", always, |e, p| {
             let start = position_param(e, "edit.select_timeline", p, "start")?.ok_or_else(|| bad("edit.select_timeline", "`start` required"))?;
             let end = position_param(e, "edit.select_timeline", p, "end")?.ok_or_else(|| bad("edit.select_timeline", "`end` required"))?;
@@ -759,10 +759,15 @@ fn select_visible_material(e: &mut Engine, _: &Value) -> Result<Value> {
     select(e, &json!({"tracks": tracks, "start": 0, "end": end, "exact": true}))
 }
 
-/// Adds the members of every active edit group that touches `t`, then puts `t` in track order.
-fn add_group_members(s: &Session, t: &mut Vec<TrackId>) {
-    let extra: Vec<TrackId> =
-        s.groups.iter().filter(|g| g.active && g.edit && g.members.iter().any(|m| t.contains(m))).flat_map(|g| g.members.clone()).collect();
+/// Adds eligible members of every selected active Edit group and returns tracks in timeline order.
+fn add_group_members(s: &Session, t: &mut Vec<TrackId>, automation: bool) {
+    let extra: Vec<TrackId> = s
+        .groups
+        .iter()
+        .filter(|g| g.active && g.edit && g.members.iter().any(|m| t.contains(m)))
+        .flat_map(|g| g.members.iter().copied())
+        .filter(|id| !automation || s.track(*id).and_then(soundcraft_model::shown_automation).is_some())
+        .collect();
     for m in extra {
         if !t.contains(&m) {
             t.push(m);
@@ -802,12 +807,17 @@ pub(super) fn select(e: &mut Engine, p: &Value) -> Result<Value> {
         p.get("sources").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(soundcraft_model::SourceId).collect::<Vec<_>>());
     let list_changes = clips.is_some() || sources.is_some() || st.is_some();
     let exact = bool_or(p, "exact", false);
+    let origin = track_param(e, "edit.select", p, "origin_track")?;
     let s = e.session();
     let mut ed = s.edit.clone();
     if let Some(mut t) = tracks {
-        // Active edit groups select all their members together.
         if !exact {
-            add_group_members(s, &mut t);
+            let origin = origin.or_else(|| match t.as_slice() {
+                [track] if st.is_some() && clips.is_none() => Some(*track),
+                _ => None,
+            });
+            let automation = origin.and_then(|id| s.track(id)).and_then(soundcraft_model::shown_automation).is_some();
+            add_group_members(s, &mut t, automation);
         }
         ed.selected_tracks = t;
     }
@@ -1713,6 +1723,28 @@ mod tests {
             let clip = e.session().find_clip(id).unwrap().1;
             assert_eq!(if side == "in" { clip.fade_in.len } else { clip.fade_out.len }, 1);
         }
+    }
+
+    #[test]
+    fn grouped_automation_range_expands_only_to_automation_views() {
+        let mut e = Engine::default();
+        let ids = e.execute("track.new", &json!({"count": 3})).unwrap()["tracks"].clone();
+        e.execute("track.view", &json!({"track": ids[0], "view": "volume"})).unwrap();
+        e.execute("track.view", &json!({"track": ids[1], "view": "pan"})).unwrap();
+        let group = e.execute("track.group", &json!({"tracks": ids})).unwrap()["group"].clone();
+        let history = e.undo_history();
+        let automation = e.execute("edit.select", &json!({"track": ids[0], "start": 100, "end": 400})).unwrap();
+        assert_eq!(automation["tracks"], json!([ids[0], ids[1]]));
+        assert_eq!(e.session().edit.selection, soundcraft_time::Range::new(100, 400));
+        let waveform = e.execute("edit.select", &json!({"track": ids[2], "start": 600, "end": 900})).unwrap();
+        assert_eq!(waveform["tracks"], ids);
+        assert_eq!(e.session().edit.selection, soundcraft_time::Range::new(600, 900));
+
+        assert_eq!(e.execute("edit.select", &json!({"tracks": [ids[0]]})).unwrap()["tracks"], ids);
+        assert_eq!(e.execute("edit.select", &json!({"track": ids[0], "start": 100, "end": 400, "exact": true})).unwrap()["tracks"], json!([ids[0]]));
+        assert_eq!(e.undo_history(), history);
+        e.execute("track.group_toggle", &json!({"group": group})).unwrap();
+        assert_eq!(e.execute("edit.select", &json!({"track": ids[0], "start": 100, "end": 400})).unwrap()["tracks"], json!([ids[0]]));
     }
 
     #[test]
