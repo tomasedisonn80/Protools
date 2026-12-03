@@ -175,6 +175,7 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({}))
         }),
         cmd!("mix.send_level", "Send Level", [], None, "{track?, slot, db?, pan?, mute?, pre_fader?}", has_selection, send_level),
+        cmd!(query "mix.bus_users", "Find Bus Users", [], None, "{bus: id or name}", always, bus_users),
         cmd!("mix.new_bus", "New Bus", [], None, "{name, format?: stereo}", always, |e, p| {
             let name = str_param(p, "name").filter(|n| !n.trim().is_empty()).ok_or_else(|| bad("mix.new_bus", "`name` required"))?.to_string();
             let fmt = str_param(p, "format").and_then(soundcraft_model::ChannelFormat::from_id).unwrap_or(soundcraft_model::ChannelFormat::Stereo);
@@ -694,6 +695,32 @@ fn send(e: &mut Engine, p: &Value) -> Result<Value> {
         *x = Some(sl);
     }
     Ok(json!({"slot": slot, "bus": bid}))
+}
+
+fn bus_users(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::{BusId, Route, track_uses_bus};
+    let s = e.session();
+    let bus = p
+        .get("bus")
+        .and_then(|bus| bus.as_u64().and_then(|id| s.bus(BusId(id))).or_else(|| bus.as_str().and_then(|name| s.bus_by_name(name))))
+        .ok_or_else(|| bad("mix.bus_users", "`bus` must identify an existing session bus"))?;
+    let route = Route::Bus(bus.id);
+    let tracks: Vec<_> = s
+        .tracks
+        .iter()
+        .filter(|track| track_uses_bus(track, bus.id))
+        .map(|track| {
+            let sends: Vec<_> = track
+                .mixer
+                .sends
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, send)| send.as_ref().filter(|send| send.target == route).map(|_| slot))
+                .collect();
+            json!({"track": track.id, "name": track.name, "input": track.mixer.input == route, "output": track.mixer.output == route, "sends": sends})
+        })
+        .collect();
+    Ok(json!({"bus": bus.id, "name": bus.name, "tracks": tracks}))
 }
 
 fn transfer_send(e: &mut Engine, p: &Value, copy: bool) -> Result<Value> {

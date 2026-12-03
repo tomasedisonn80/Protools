@@ -110,3 +110,9 @@ pub fn send_transfer_destination_available(track: &Track, slot: usize) -> bool {
         && track.mixer.sends.get(slot).is_some_and(Option::is_none)
         && !track.automation.iter().any(|lane| send_automation_slot(&lane.param) == Some(slot) && !lane.points.is_empty())
 }
+
+/// Whether an input, output, or send on the track references this session bus.
+pub fn track_uses_bus(track: &Track, bus: BusId) -> bool {
+    let route = Route::Bus(bus);
+    track.mixer.input == route || track.mixer.output == route || track.mixer.sends.iter().flatten().any(|send| send.target == route)
+}

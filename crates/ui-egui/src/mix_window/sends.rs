@@ -397,6 +397,7 @@ enum SendFooter {
     /// A new bus in this format (`mono` or `stereo`), with the send going to it.
     NewBus(&'static str),
     RemoveSend,
+    ShowBusUsers(soundcraft_model::BusId),
     Transfer {
         copy: bool,
         track: TrackId,
@@ -483,7 +484,13 @@ fn send_route_menu(app: &mut SoundApp, ui: &Ui, field: &egui::Response, id: Trac
                     return Some(SendFooter::NewBus(format));
                 }
             }
-            if matches!(target, Some(Route::Bus(bus)) if app.engine.session().bus(*bus).is_some()) {
+            if let Some(Route::Bus(bus)) = target
+                && let Some(bus) = app.engine.session().bus(*bus)
+            {
+                if ui.button(crate::localized_format!("Show tracks using {}", bus.name)).clicked() {
+                    ui.close();
+                    return Some(SendFooter::ShowBusUsers(bus.id));
+                }
                 for (label, copy) in [("Move send to…", false), ("Copy send to…", true)] {
                     if let Some(action) = send_transfer_menu(ui, app, label, copy) {
                         return Some(action);
@@ -541,6 +548,9 @@ fn send_route_menu(app: &mut SoundApp, ui: &Ui, field: &egui::Response, id: Trac
             {
                 app.ui.send_window = Some((track, destination));
             }
+        }
+        Some(SendFooter::ShowBusUsers(bus)) => {
+            let _ = app.run("view.bus_users", json!({"bus": bus.0}));
         }
         Some(SendFooter::RemoveSend) => {
             let _ = app.run("mix.send_remove", json!({"track": id.0, "slot": slot}));

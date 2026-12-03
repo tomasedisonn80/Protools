@@ -94,6 +94,15 @@ fn route_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, input: bool) {
     let key = if input { "input" } else { "output" };
     let cmd = if input { "track.input" } else { "track.output" };
     let hint = crate::localization::text(if input { "Search inputs…" } else { "Search outputs…" });
+    let current = app.engine.session().track(id).map(|track| if input { &track.mixer.input } else { &track.mixer.output });
+    if let Some(Route::Bus(bus)) = current
+        && let Some(bus) = app.engine.session().bus(*bus)
+        && ui.button(crate::localized_format!("Show tracks using {}", bus.name)).clicked()
+    {
+        let _ = app.run("view.bus_users", json!({"bus": bus.id.0}));
+        ui.close();
+        return;
+    }
     let search = MenuSearch::show(ui, egui::Id::unique(("route-search", id.0, input)), hint);
     let busses: Vec<String> = app.engine.session().busses.iter().map(|b| b.name.clone()).collect();
     let main_name = app.engine.session().outputs.first().map_or_else(|| "Out 1-2".to_string(), |o| o.name.clone());
@@ -152,6 +161,53 @@ mod tests {
         let track = &app.engine.session().tracks[0];
 
         assert_eq!(input_name(&app, track), "In 1-2");
+    }
+
+    #[test]
+    fn bus_selector_reveals_input_output_and_send_users_then_restores_visibility() {
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_model::{ChannelFormat, Route, SendSlot, Session, TrackKind};
+        let mut s = Session::default();
+        let input = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Return"));
+        let output = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Output"));
+        let send = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Send"));
+        let unrelated = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Other"));
+        let bus = s.add_bus("Shared", ChannelFormat::Stereo);
+        s.track_mut(input).unwrap().mixer.input = Route::Bus(bus);
+        s.track_mut(input).unwrap().hidden = true;
+        s.track_mut(output).unwrap().mixer.output = Route::Bus(bus);
+        s.track_mut(send).unwrap().mixer.sends[3] = Some(SendSlot::new(Route::Bus(bus)));
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+        let users = app.run("mix.bus_users", json!({"bus": "Shared"})).unwrap()["tracks"].as_array().unwrap().clone();
+        assert_eq!(users.len(), 3);
+        assert_eq!(users[0], json!({"track": input.0, "name": "Return", "input": true, "output": false, "sends": []}));
+        assert_eq!(users[1], json!({"track": output.0, "name": "Output", "input": false, "output": true, "sends": []}));
+        assert_eq!(users[2], json!({"track": send.0, "name": "Send", "input": false, "output": false, "sends": [3]}));
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1600.0, 1000.0)).build_ui_state(
+            move |ui, app| {
+                let selector = ui.button("Select output");
+                super::route_popup(app, &selector, output, false);
+                super::super::content(app, ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        let shown = |h: &Harness<'_, SoundApp>, track| h.query_by_role_and_label(Role::ComboBox, &format!("Automation mode for {track}")).is_some();
+        assert!(!shown(&h, "Return") && shown(&h, "Other"));
+
+        h.get_by_label("Select output").click();
+        h.run_steps(2);
+        h.get_by_label("Show tracks using Shared").click();
+        h.run_steps(3);
+        assert!(shown(&h, "Return") && shown(&h, "Output") && shown(&h, "Send"));
+        assert!(!shown(&h, "Other"));
+        assert!(h.state().engine.session().track(input).unwrap().hidden);
+        assert!(!h.state().engine.session().track(unrelated).unwrap().hidden);
+
+        h.get_by_label("Restore Track Visibility").click();
+        h.run_steps(3);
+        assert!(!shown(&h, "Return") && shown(&h, "Other"));
     }
 }
 

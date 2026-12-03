@@ -58,9 +58,28 @@ pub fn separate_closed(app: &mut SoundApp) {
     app.ui.window = crate::MainWindow::Mix;
 }
 
-/// Draw the visible non-video tracks and create a track when the space past the last strip is double-clicked.
+fn mix_track_visible(track: &Track, filter: Option<soundcraft_model::BusId>) -> bool {
+    track.kind != TrackKind::Video && filter.map_or(!track.hidden, |bus| soundcraft_model::track_uses_bus(track, bus))
+}
+
+/// Draw the mixer strips, scroll the requested track into view and handle direct track creation.
 pub(crate) fn content(app: &mut SoundApp, ui: &mut Ui) {
-    let ids: Vec<TrackId> = app.engine.session().tracks.iter().filter(|x| !x.hidden && x.kind != TrackKind::Video).map(|x| x.id).collect();
+    if let Some(bus) = app.bus_users_filter {
+        if let Some(name) = app.engine.session().bus(bus).map(|bus| bus.name.clone()) {
+            ui.horizontal(|ui| {
+                ui.label(crate::localized_format!("Tracks using {}", name));
+                if ui.button(crate::localization::text("Restore Track Visibility")).clicked() {
+                    let _ = app.run("view.bus_users", json!({"bus": null}));
+                }
+            });
+        } else {
+            app.bus_users_filter = None;
+        }
+    }
+    let ids: Vec<TrackId> = app.engine.session().tracks.iter().filter(|track| mix_track_visible(track, app.bus_users_filter)).map(|t| t.id).collect();
+    if ids.is_empty() && app.bus_users_filter.is_some() {
+        ui.label(crate::localization::text("No tracks use this bus."));
+    }
     // Per-channel peaks for multichannel meters, from the snapshot `logic` takes from the player
     // (taking them here too would split each period's peaks between two readers).
     let snap = (app.player.is_some() && app.meters_live()).then(|| app.meter_snapshot.clone());
@@ -690,7 +709,8 @@ fn name_and_readout(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>) {
     ui.painter().with_clip_rect(nr).text(nr.center(), Align2::CENTER_CENTER, &track.name, bold(12.0), t.text_dark);
     let nresp = ui.interact(nr, ui.scope_id().with(("strip_name", id.0)), Sense::click());
     if nresp.clicked() {
-        crate::edit_window::click_track(app, id, ui.input(|i| i.modifiers), |_, t| !t.hidden && t.kind != TrackKind::Video);
+        let filter = app.bus_users_filter;
+        crate::edit_window::click_track(app, id, ui.input(|i| i.modifiers), |_, t| mix_track_visible(t, filter));
     }
     if nresp.double_clicked() {
         app.dialogs.open_rename_track(id, &track.name);

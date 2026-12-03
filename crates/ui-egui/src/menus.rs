@@ -74,6 +74,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("window.io_setup", "I/O Setup", "", None),
     ("window.shortcuts", "Keyboard Shortcuts", "", None),
     ("view.mix_section", "Mix Window View", "", None),
+    ("view.bus_users", "Show Bus Users", "", None),
     ("view.scroll_into_view", "Scroll Into View", "", None),
     ("ui.new_tracks_dialog", "New Tracks…", "", None),
     ("ui.bounce_dialog", "Bounce Mix…", "", None),
@@ -674,6 +675,22 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             }
             crate::updates_ui::check(app);
             json!({})
+        }
+        "view.bus_users" => {
+            match p.get("bus") {
+                Some(Value::Null) => app.bus_users_filter = None,
+                Some(bus) => {
+                    let users = match app.engine.execute("mix.bus_users", &json!({"bus": bus})) {
+                        Ok(users) => users,
+                        Err(error) => return Some(Err(error.to_string())),
+                    };
+                    app.bus_users_filter = users["bus"].as_u64().map(soundcraft_model::BusId);
+                    app.ui.window = MainWindow::Mix;
+                    app.focus_mix = app.ui.mix_separate;
+                }
+                None => {}
+            }
+            json!({"bus": app.bus_users_filter})
         }
         "window.mix" => {
             app.ui.window = MainWindow::Mix;
