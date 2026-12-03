@@ -325,6 +325,14 @@ fn source_items(app: &mut SoundApp, ui: &mut Ui, id: u64, whole: bool) {
         app.dialogs.open_audio_substitute(&app.engine, source);
         ui.close();
     }
+    if soundcraft_engine::io::can_collect_audio_source(&app.engine, source)
+        && ui.button(crate::localization::text("Copy Audio Source into Project")).clicked()
+    {
+        if app.run("file.collect_audio_source", json!({"source": source})).is_ok() {
+            app.ui.status = crate::localization::text("Audio collected. Save the session to keep the new link.").into();
+        }
+        ui.close();
+    }
     audition_items(app, ui, source);
 }
 

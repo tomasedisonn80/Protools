@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 mod audio_relink;
 mod bundle;
+mod collect_source;
 pub(crate) mod field_recorder;
 mod import;
 mod midi;
@@ -35,6 +36,8 @@ pub use audio_relink::{can_substitute_audio, has_audio_identity};
 pub(crate) use audio_relink::{relink_audio_identity, substitute_missing_audio};
 use bundle::BundleLimits;
 pub use bundle::{BUNDLE_EXTENSION, open_session_bytes, session_bundle};
+pub use collect_source::can_collect_audio_source;
+pub(crate) use collect_source::collect_audio_source;
 pub use field_recorder::{
     FieldRecorderChannel, FieldRecorderMatches, FieldRecorderMetadata, FieldRecorderRecording, field_recorder_matches, field_recorder_metadata,
 };
