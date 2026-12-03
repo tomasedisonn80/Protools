@@ -150,10 +150,10 @@ fn automation(app: &mut SoundApp, ctx: &egui::Context) {
             }
         }
         ui.separator();
-        if ui.add_enabled(app.is_playing(), egui::Button::new(crate::localization::text("Write Back to Punch"))).clicked() {
-            if let Err(error) = app.run("automation.write_back_to_punch", json!({})) {
-                app.ui.status = crate::localization::error_text(&error);
-            }
+        if ui.add_enabled(app.is_playing(), egui::Button::new(crate::localization::text("Write Back to Punch"))).clicked()
+            && let Err(error) = app.run("automation.write_back_to_punch", json!({}))
+        {
+            app.ui.status = crate::localization::error_text(&error);
         }
         let mut write_to_end = app.automation_write_end.is_some();
         if ui.checkbox(&mut write_to_end, crate::localization::text("Write to End on Stop")).changed() {

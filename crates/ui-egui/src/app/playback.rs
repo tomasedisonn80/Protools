@@ -967,7 +967,7 @@ impl SoundApp {
         let mut extensions = Vec::new();
         for ((track, param), spans) in &self.written_automation {
             // Only a control still writing at Stop has a terminal sample to extend.
-            if !spans.last().is_some_and(|span| span.end == at) {
+            if spans.last().is_none_or(|span| span.end != at) {
                 continue;
             }
             let track = TrackId(*track);
