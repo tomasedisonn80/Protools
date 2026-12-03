@@ -1001,6 +1001,8 @@ fn piano_roll_splits_a_sustained_note_at_the_pointer_and_undoes_both_halves() {
         h.event(Event::PointerButton { pos: midpoint, button: PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
         h.run_steps(1);
     }
+    // The popup measures its contents before exposing a visible menu item.
+    h.run_steps(3);
     h.get_by_label("Split note here").click();
     h.run_steps(3);
     let mut left = original["notes"][0].clone();
