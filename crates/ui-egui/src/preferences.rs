@@ -2590,8 +2590,12 @@ mod tests {
             let row = crate::edit_window::rect(app.edit_layout.rows.iter().find(|(id, _)| *id == track.0).unwrap().1);
             let pos = pos2(crate::edit_window::x_of(app.engine.session(), timeline, 20_000), row.center().y);
             h.event(Event::PointerMoved(pos));
-            for pressed in [true, false, true, false] {
-                h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            // A harness step advances 250 ms. Dispatch a whole click per step so the two
+            // releases are within egui's double-click interval.
+            for _ in 0..2 {
+                for pressed in [true, false] {
+                    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+                }
                 h.step();
             }
             h.run_steps(2);
