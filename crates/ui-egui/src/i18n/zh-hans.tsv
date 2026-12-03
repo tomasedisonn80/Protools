@@ -1868,3 +1868,38 @@ automation	trim	微调
 	Analyzing source audio…	正在分析源音频…
 	Save Translation Report…	保存转换报告…
 	Render fades to linked audio	将淡化渲染为链接音频
+	Adds one file per selected audio track to the Clip List.	为每条选中的音频轨道向片段列表添加一个文件。
+	Adds the processed audio to the Clip List for later use.	将处理后的音频添加到片段列表以供后续使用。
+	Continuous selection	连续选区
+	Renders the entire edit range on each selected audio track.	渲染每条选中的音频轨道上的完整编辑范围。
+	Use in playlist	在播放列表中使用
+	Scene {scene} • Take {take}	场次 {scene} • 镜次 {take}
+	Source offset: {offset} samples	源偏移：{offset} 个采样
+	{index} — {name}	{index} — {name}
+	Auditioning take {}	正在试听录次 {}
+	Replace with Field Recorder Channel…	用现场录音机通道替换…
+	Name Piano Key…	为钢琴键命名…
+	Bypass EQ	旁路均衡器
+	Invert Input Polarity	反转输入极性
+	Low Cut	低切
+	High Cut	高切
+	Low Cut Frequency (Hz)	低切频率（Hz）
+	High Cut Frequency (Hz)	高切频率（Hz）
+	Match Field Recorder Channel	匹配现场录音机通道
+	Choose a channel	选择通道
+	Name Piano Key	为钢琴键命名
+	Declare Source Meter	声明源拍号
+	Source meter beats	源拍号分子
+	Source meter beat denominator	源拍号分母
+	Save Source Meter	保存源拍号
+	Source tempo analysis is unavailable.	源速度分析不可用。
+	Not enough regular transients to estimate a source tempo.	没有足够的规律瞬态来估算源速度。
+	Complete source bars: {count} ({numerator}/{denominator})	完整源小节：{count}（{numerator}/{denominator}）
+	Use Estimated Tempo	使用估算速度
+	Analyzing source tempo…	正在分析源速度…
+	Declared source tempo (BPM)	声明的源速度（BPM）
+	Leave blank to clear the declared tempo.	留空可清除声明的速度。
+	Save Source Tempo	保存源速度
+	Match Clip to Session Tempo	使片段匹配会话速度
+	Audition Next Take in Selection	试听选区内的下一录次
+	Audition Previous Take in Selection	试听选区内的上一录次

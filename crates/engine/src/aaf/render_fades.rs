@@ -112,7 +112,8 @@ fn linked_clips(session: &Session, track: &Track, selection: Range, intervals: &
 fn validate_render_input(session: &Session, track: &Track, clip: &Clip, id: soundcraft_model::SourceId, range: Range) -> Result<()> {
     let audio = session.pool.get(id).ok_or_else(|| bad(format!("Audio is offline: {}", clip.name)))?;
     let effect = soundcraft_mix::clip_effects_status(session, clip.id);
-    let active_effect = !effect.bypassed && (effect.input_inverted || effect.input_trim || effect.eq || effect.dynamics || effect.gain);
+    let active_effect = !effect.bypassed
+        && (effect.input_inverted || effect.input_trim || effect.input_cuts || (effect.eq && !effect.eq_bypassed) || effect.dynamics || effect.gain);
     if !clip.gain_env.is_empty() || active_effect {
         return Err(bad(format!("Remove clip gain envelopes and effects from {} before rendering fades for AAF", clip.name)));
     }
