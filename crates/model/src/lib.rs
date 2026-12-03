@@ -83,3 +83,15 @@ pub fn plugin_automation_arm_flag(track: TrackId, slot: usize, param: &str) -> S
 pub fn plugin_automation_protected_flag(track: TrackId, slot: usize) -> String {
     format!("{}:write_protected", plugin_automation_arm_prefix(track, slot))
 }
+
+/// Whether an eligible insert control can write when the operator moves it during playback.
+pub fn plugin_automation_write_enabled(edit: &EditState, track: &Track, insert: &Insert, slot: usize, param: &str) -> bool {
+    !track.inactive
+        && insert.active
+        && !insert.bypass
+        && matches!(track.mixer.automation_mode, AutomationMode::Write | AutomationMode::Touch | AutomationMode::Latch | AutomationMode::TouchLatch)
+        && !edit.flag(AUTOMATION_SUSPENDED)
+        && !edit.flag(AutomationWriteType::Plugin.disarmed_flag())
+        && !edit.flag(&plugin_automation_protected_flag(track.id, slot))
+        && edit.flag(&plugin_automation_arm_flag(track.id, slot, param))
+}

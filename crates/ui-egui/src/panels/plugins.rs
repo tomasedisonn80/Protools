@@ -81,9 +81,11 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                     eq_curve(ui, info.id, &ins);
                 }
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    egui::Grid::new(("pg", tid.0, slot)).num_columns(4).show(ui, |ui| {
-                        // Built-in parameters are translated; a third-party plugin supplies its own names.
-                        let localize_params = !soundcraft_mix::is_third_party(&ins.plugin);
+                    // Built-in parameters are translated; a third-party plugin supplies its own names.
+                    let localize_params = !soundcraft_mix::is_third_party(&ins.plugin);
+                    let show_automation = !instrument && localize_params;
+                    let columns = if show_automation { 5 } else { 3 };
+                    egui::Grid::new(("pg", tid.0, slot)).num_columns(columns).show(ui, |ui| {
                         for p in info.params {
                             let v = ins.params.get(p.id).copied().unwrap_or(p.default);
                             let label_text = if localize_params { crate::localization::text(p.name) } else { p.name };
@@ -143,11 +145,21 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                                 app.player.as_ref().and_then(|pl| pl.editor_value_text(tid, slot, p.id, x)).unwrap_or_else(|| p.format(x))
                             };
                             ui.label(egui::RichText::new(shown).font(mono(11.0)));
-                            if !instrument && soundcraft_dsp::insert_automation_eligible(&ins.plugin, p) {
-                                let flag = soundcraft_model::plugin_automation_arm_flag(tid, slot, p.id);
-                                let mut armed = app.engine.session().edit.flag(&flag);
-                                if ui.checkbox(&mut armed, crate::localized_format!("Arm {}", label_text)).changed() {
-                                    let _ = app.run("automation.plugin_arm", json!({"track": tid.0, "slot": slot, "param": p.id, "value": armed}));
+                            if show_automation {
+                                let eligible = soundcraft_dsp::insert_automation_eligible(&ins.plugin, p);
+                                let status = parameter_automation_status(app.engine.session(), tid, &ins, slot, p.id, eligible);
+                                let status = crate::localization::text(status);
+                                ui.label(status);
+                                resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(status));
+                                if eligible {
+                                    let flag = soundcraft_model::plugin_automation_arm_flag(tid, slot, p.id);
+                                    let mut armed = app.engine.session().edit.flag(&flag);
+                                    if ui.checkbox(&mut armed, crate::localized_format!("Arm {}", label_text)).changed() {
+                                        let _ =
+                                            app.run("automation.plugin_arm", json!({"track": tid.0, "slot": slot, "param": p.id, "value": armed}));
+                                    }
+                                } else {
+                                    ui.label("");
                                 }
                             }
                             ui.end_row();
@@ -166,6 +178,29 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
         }
     }
     app.ui.plugin_windows = keep;
+}
+
+fn parameter_automation_status(
+    session: &soundcraft_model::Session,
+    track: soundcraft_model::TrackId,
+    insert: &soundcraft_model::Insert,
+    slot: usize,
+    param: &str,
+    eligible: bool,
+) -> &'static str {
+    use soundcraft_model::{AUTOMATION_SUSPENDED, AutoParam, plugin_automation_write_enabled};
+    let Some(track) = session.track(track) else { return "Automation off" };
+    if eligible && plugin_automation_write_enabled(&session.edit, track, insert, slot, param) {
+        return "Automation write enabled";
+    }
+    let reads = !session.edit.flag(AUTOMATION_SUSPENDED)
+        && !track.inactive
+        && insert.active
+        && !insert.bypass
+        && track.mixer.automation_mode.reads()
+        && insert.params.contains_key(param)
+        && track.lane(&AutoParam::Plugin { slot: slot as u8, param: param.into() }).is_some_and(|lane| !lane.points.is_empty());
+    if reads { "Automation read" } else { "Automation off" }
 }
 
 fn eq_curve(ui: &mut Ui, id: &str, ins: &soundcraft_model::Insert) {

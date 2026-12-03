@@ -346,3 +346,35 @@ fn clip_effects_gain_resets_with_alt_click_and_undo_restores_the_value() {
     h.state_mut().engine.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(h.state().engine.session().edit.values.get(&key), Some(&6.0));
 }
+
+#[test]
+fn automation_plugin_parameter_reports_off_read_and_writable_through_accesskit() {
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    app.run("track.new", json!({"format": "mono"})).unwrap();
+    let track = app.engine.session().tracks[0].id;
+    app.run("mix.insert", json!({"track": track.0, "slot": 0, "plugin": "eq_1band"})).unwrap();
+    app.ui.plugin_windows = vec![(track, 0)];
+    let mut h = harness(app);
+    let check = |h: &Harness<'_, SoundApp>, expected| {
+        let slider = h.query_by_role_and_label(Role::Slider, "Output").unwrap();
+        assert_eq!(slider.accesskit_node().description().as_deref(), Some(expected));
+        assert!(h.query_all_by_label(expected).next().is_some());
+    };
+    check(&h, "Automation off");
+
+    h.state_mut().run("automation.set_point", json!({"track": track.0, "param": "plugin:a:output_gain", "at": 0, "value": -6.0})).unwrap();
+    h.run_steps(2);
+    check(&h, "Automation read");
+
+    h.state_mut().run("mix.automation_mode", json!({"track": track.0, "mode": "touch"})).unwrap();
+    h.state_mut().run("automation.plugin_arm", json!({"track": track.0, "slot": 0, "param": "output_gain", "value": true})).unwrap();
+    h.run_steps(2);
+    check(&h, "Automation write enabled");
+
+    h.state_mut().run("automation.plugin_protect", json!({"track": track.0, "slot": 0, "value": true})).unwrap();
+    h.run_steps(2);
+    check(&h, "Automation read");
+    h.state_mut().run("automation.suspend", json!({"value": true})).unwrap();
+    h.run_steps(2);
+    check(&h, "Automation off");
+}

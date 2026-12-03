@@ -7,7 +7,7 @@ use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{
     AUTOMATION_SUSPENDED, AutoParam, AutomationLane, AutomationMode, AutomationWriteType, INSERT_SLOTS, Insert, SEND_SLOTS, SendSlot, Session,
-    TrackId, plugin_automation_arm_flag, plugin_automation_arm_prefix, plugin_automation_protected_flag,
+    TrackId, plugin_automation_arm_flag, plugin_automation_arm_prefix, plugin_automation_protected_flag, plugin_automation_write_enabled,
 };
 
 /// Commands for mixer controls, with live input toggles kept outside document history.
@@ -580,18 +580,10 @@ fn insert_param(e: &mut Engine, p: &Value) -> Result<Value> {
     let info = super::clap::plugin_info(&ins.plugin).ok_or_else(|| bad(id, "unknown plugin"))?;
     let pi = info.param(param).ok_or_else(|| bad(id, format!("`{}` has no parameter `{param}`", info.id)))?;
     let v = value.clamp(pi.min, pi.max);
-    let edit = &e.session().edit;
     let writing = bool_or(p, "gesture", false)
         && e.transport.playing
-        && !tr.inactive
-        && !ins.bypass
-        && ins.active
-        && matches!(tr.mixer.automation_mode, AutomationMode::Write | AutomationMode::Touch | AutomationMode::Latch | AutomationMode::TouchLatch)
-        && !edit.flag(AUTOMATION_SUSPENDED)
-        && !edit.flag(AutomationWriteType::Plugin.disarmed_flag())
-        && !edit.flag(&plugin_automation_protected_flag(t, slot))
         && soundcraft_dsp::insert_automation_eligible(&ins.plugin, pi)
-        && edit.flag(&plugin_automation_arm_flag(t, slot, param));
+        && plugin_automation_write_enabled(&e.session().edit, tr, ins, slot, param);
     let at = writing.then_some(e.transport.position.max(0));
     let from = if writing { position_param(e, id, p, "from")? } else { None };
     let tr = e.session_mut().track_mut(t).ok_or_else(|| bad(id, "no track"))?;
