@@ -282,12 +282,9 @@ mod tests {
     }
 
     fn open_clip_context_menu(h: &mut Harness<'_, SoundApp>, label: &str) {
-        let pos = h.get_by_label(label).rect().center();
-        h.event(egui::Event::PointerMoved(pos));
-        for pressed in [true, false] {
-            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
-            h.run_steps(1);
-        }
+        h.get_by_label(label).click_secondary();
+        // The popup gets its final layout and accessibility nodes on subsequent frames.
+        h.run_steps(3);
     }
 
     fn install_clip_list_test_context(ctx: &egui::Context) {
