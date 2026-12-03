@@ -703,6 +703,57 @@ mod save_tests {
     }
 
     #[test]
+    fn session_data_import_can_link_or_copy_donor_audio() {
+        let scratch = Scratch::new("link-donor-audio");
+        let donor_dir = scratch.0.join("Donor");
+        let donor_path = donor_dir.join("Donor.scraft");
+        let mut donor = with_take(0.5);
+        let track = &mut donor.session_mut().tracks[0];
+        track.playlists[0].clips[0].trim_start_to(480);
+        save_session(&mut donor, donor_path.to_str().unwrap()).unwrap();
+        let donor_source = &donor.session().sources[0];
+        let donor_file = donor_dir.join(&donor_source.path);
+        let clip_offsets = donor.session().all_clips().map(|clip| (clip.start, clip.source_offset(), clip.length)).collect::<Vec<_>>();
+
+        let mut wrong_rate = Engine::default();
+        wrong_rate.execute("session.new", &json!({"sample_rate": 44_100})).unwrap();
+        let before = wrong_rate.session_arc();
+        let err = wrong_rate.execute("file.import_session_data", &json!({"path": donor_path, "media": "link"})).unwrap_err();
+        assert!(err.to_string().contains("requires 44100 Hz"), "{err}");
+        assert!(Arc::ptr_eq(&before, &wrong_rate.session_arc()));
+
+        let mut linked = Engine::default();
+        let linked_dir = scratch.0.join("Linked");
+        let linked_path = linked_dir.join("Linked.scraft");
+        linked.execute("file.import_session_data", &json!({"path": donor_path, "media": "link"})).unwrap();
+        assert_eq!(save_session(&mut linked, linked_path.to_str().unwrap()).unwrap(), 0);
+        assert!(!linked_dir.join("Audio Files").exists());
+        let reopened = reopen(linked_path.to_str().unwrap());
+        let source = &reopened.session().sources[0];
+        assert_eq!(Path::new(&source.path), donor_file.as_path());
+        assert_eq!(reopened.session().all_clips().map(|clip| (clip.start, clip.source_offset(), clip.length)).collect::<Vec<_>>(), clip_offsets);
+        assert_eq!(reopened.session().pool.get(source.id).unwrap().buffer.channels[0][0], 0.5);
+
+        let mut copied = Engine::default();
+        let copied_dir = scratch.0.join("Copied");
+        let copied_path = copied_dir.join("Copied.scraft");
+        copied.execute("file.import_session_data", &json!({"path": donor_path, "media": "copy"})).unwrap();
+        assert_eq!(save_session(&mut copied, copied_path.to_str().unwrap()).unwrap(), 1);
+        assert!(copied_dir.join(&copied.session().sources[0].path).is_file());
+
+        let portable_path = scratch.0.join("Portable/Portable.scraft");
+        linked.execute("session.save_copy", &json!({"path": portable_path})).unwrap();
+        std::fs::rename(donor_dir, scratch.0.join("Moved Donor")).unwrap();
+        let missing = open_session(&mut Engine::default(), &linked_path).unwrap();
+        assert_eq!(missing.len(), 1);
+        for path in [&copied_path, &portable_path] {
+            let engine = reopen(path.to_str().unwrap());
+            let source = &engine.session().sources[0];
+            assert_eq!(engine.session().pool.get(source.id).unwrap().buffer.channels[0][0], 0.5);
+        }
+    }
+
+    #[test]
     fn range_automation_anchors_both_edges_and_import_preserves_surrounding_ramps() {
         use soundcraft_model::{AutoParam, AutomationPoint};
 

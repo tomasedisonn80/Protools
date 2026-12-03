@@ -158,7 +158,7 @@ pub fn decode_import_with_format(path: &str, rate: u32, preserve_native: bool) -
     Ok(DecodedImport { key: file_key(Path::new(path)), rate, info, audio, native_digest })
 }
 
-fn decode_import_bytes(name: &str, bytes: &[u8], rate: u32, preserve_native: bool) -> Result<(craft_audio::AudioInfo, Arc<SourceAudio>)> {
+pub(super) fn decode_import_bytes(name: &str, bytes: &[u8], rate: u32, preserve_native: bool) -> Result<(craft_audio::AudioInfo, Arc<SourceAudio>)> {
     let ext = Path::new(name).extension().and_then(OsStr::to_str).map(str::to_ascii_lowercase);
     let (info, buf) = craft_audio::decode(bytes, ext.as_deref()).map_err(|err| EngineError::Io(format!("{name}: {err}")))?;
     if preserve_native {

@@ -135,7 +135,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Session Data...",
             ["File", "Import"],
             Some("Alt+Shift+I"),
-            "{path, tracks?: [names]} imports new tracks. Pass automation_from: source track name and automation_to: destination track id or name to import only the saved automation range at its original timeline positions.",
+            "{path, tracks?: [names], media?: copy|link} imports new tracks. Link keeps compatible same-rate PCM WAV or AIFF in the donor folder. Pass automation_from: source track name and automation_to: destination track id or name to import only the saved automation range at its original timeline positions.",
             always,
             import_session_data
         ),
@@ -484,6 +484,12 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     if p.get("automation_from").is_some() || p.get("automation_to").is_some() {
         return range_automation::import(e, p, &other);
     }
+    let link = match p.get("media").map(Value::as_str) {
+        None | Some(Some("copy")) => false,
+        Some(Some("link")) if !cfg!(target_arch = "wasm32") => true,
+        Some(Some("link")) => return Err(bad(id, "Linking donor audio requires the desktop filesystem")),
+        _ => return Err(bad(id, "`media` must be `copy` or `link`")),
+    };
     crate::no_input::upgrade_legacy_inputs(&mut other);
     let names: Option<Vec<String>> =
         p.get("tracks").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
@@ -506,52 +512,8 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     needed.extend(picked.iter().filter_map(|t| t.instrument.as_ref().and_then(|i| i.sample)));
     needed.sort_by_key(|x| x.0);
     needed.dedup();
-    let sr = e.session().sample_rate.hz();
     let s = e.session_mut();
-    let mut files = crate::io::DecodedFiles::new();
-    let mut map: std::collections::BTreeMap<u64, SourceId> = Default::default();
-    let mut missing = Vec::new();
-    for src in needed.iter().filter_map(|sid| other.source(*sid)) {
-        let mut ns = src.clone();
-        ns.id = SourceId(s.alloc());
-        if let Some(paths) = crate::io::split_source::channel_paths(&other, src) {
-            let files = crate::io::split_source::resolve(&paths, Path::new(&path))?;
-            let (audio, _) = crate::io::split_source::load(&files, sr)?;
-            ns.frames = audio.frames() as u64;
-            ns.sample_rate = sr;
-            ns.unsaved = false;
-            let paths: Vec<_> = files.iter().map(|file| file.to_string_lossy().into_owned()).collect();
-            ns.path.clone_from(&paths[0]);
-            crate::io::split_source::set_paths(s, ns.id, &paths)?;
-            s.pool.insert(ns.id, Arc::new(soundcraft_model::SourceAudio::new(audio)));
-            map.insert(src.id.0, ns.id);
-            s.sources.push(ns);
-            continue;
-        }
-        match crate::io::stored_path(&src.path, Path::new(&path)) {
-            Ok(abs) => {
-                ns.path = abs.to_string_lossy().into_owned();
-                match crate::io::decode_file(&mut files, &abs, sr) {
-                    Ok(audio) => {
-                        ns.frames = audio.buffer.frames() as u64;
-                        ns.sample_rate = sr;
-                        ns.unsaved = true;
-                        s.pool.insert(ns.id, audio);
-                    }
-                    Err(_) => {
-                        ns.unsaved = false;
-                        missing.push(ns.path.clone());
-                    }
-                }
-            }
-            Err(why) => {
-                ns.unsaved = false;
-                missing.push(format!("{}: {why}", ns.path));
-            }
-        }
-        map.insert(src.id.0, ns.id);
-        s.sources.push(ns);
-    }
+    let (map, missing) = import_session_sources(s, &other, Path::new(&path), &needed, link)?;
     let mut out = Vec::new();
     // The donor's Auto Rename schemes come along under new keys, shared as they were.
     let mut names: std::collections::BTreeMap<u64, u64> = Default::default();
@@ -600,6 +562,78 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     s.edit.selected_tracks = out.clone();
     Ok(json!({"tracks": out, "sources": map.len(), "missing": missing}))
+}
+
+fn import_session_sources(
+    s: &mut Session,
+    other: &Session,
+    path: &Path,
+    needed: &[SourceId],
+    link: bool,
+) -> Result<(std::collections::BTreeMap<u64, SourceId>, Vec<String>)> {
+    let sr = s.sample_rate.hz();
+    let mut files = crate::io::DecodedFiles::new();
+    let mut map: std::collections::BTreeMap<u64, SourceId> = Default::default();
+    let mut missing = Vec::new();
+    for &sid in needed {
+        let Some(src) = other.source(sid) else {
+            if link {
+                return Err(bad("file.import_session_data", format!("The donor has no audio source with ID {sid}")));
+            }
+            continue;
+        };
+        let mut ns = src.clone();
+        ns.id = SourceId(s.alloc());
+        if link {
+            if crate::io::split_source::channel_paths(other, src).is_some() {
+                return Err(bad("file.import_session_data", "Split-mono donor audio requires Copy media"));
+            }
+            crate::io::native_source::import_link(s, other, src, &mut ns, path)?;
+        } else if let Some(paths) = crate::io::split_source::channel_paths(other, src) {
+            let files = crate::io::split_source::resolve(&paths, path)?;
+            let (audio, _) = crate::io::split_source::load(&files, sr)?;
+            ns.frames = audio.frames() as u64;
+            ns.sample_rate = sr;
+            ns.unsaved = false;
+            let paths: Vec<_> = files.iter().map(|file| file.to_string_lossy().into_owned()).collect();
+            ns.path.clone_from(&paths[0]);
+            crate::io::split_source::set_paths(s, ns.id, &paths)?;
+            s.pool.insert(ns.id, Arc::new(soundcraft_model::SourceAudio::new(audio)));
+        } else {
+            copy_imported_audio(s, &mut ns, path, &mut files, &mut missing);
+        }
+        map.insert(src.id.0, ns.id);
+        s.sources.push(ns);
+    }
+    Ok((map, missing))
+}
+
+fn copy_imported_audio(
+    session: &mut Session,
+    source: &mut soundcraft_model::Source,
+    path: &Path,
+    files: &mut crate::io::DecodedFiles,
+    missing: &mut Vec<String>,
+) {
+    let rate = session.sample_rate.hz();
+    source.unsaved = false;
+    let file = match crate::io::stored_path(&source.path, path) {
+        Ok(file) => file,
+        Err(why) => {
+            missing.push(format!("{}: {why}", source.path));
+            return;
+        }
+    };
+    source.path = file.to_string_lossy().into_owned();
+    match crate::io::decode_file(files, &file, rate) {
+        Ok(audio) => {
+            source.frames = audio.buffer.frames() as u64;
+            source.sample_rate = rate;
+            source.unsaved = true;
+            session.pool.insert(source.id, audio);
+        }
+        Err(_) => missing.push(source.path.clone()),
+    }
 }
 
 #[cfg(test)]

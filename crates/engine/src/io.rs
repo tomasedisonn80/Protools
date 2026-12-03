@@ -828,12 +828,19 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     let mut pending_split = Vec::new();
     let mut pending_native = Vec::new();
     let mut split_links = Vec::new();
+    let retain_external = !convert && !options.complete_audio && !options.preserve_compatible;
     for (i, src) in s.sources.iter_mut().enumerate() {
         let folder = folders.get(&src.id).map(PathBuf::as_path).unwrap_or(Path::new(""));
+        let external = native.contains_key(&src.id) && native_source::is_external_link(session, src.id);
+        if retain_external && external {
+            stored_path(&src.path, &p).map_err(|why| EngineError::Io(format!("{}: {why}", src.path)))?;
+            continue;
+        }
         if !convert && let Some(digest) = native.get(&src.id) {
             let from_doc = from.as_deref().unwrap_or(Path::new(".")).join("session.scraft");
             let file = stored_path(&src.path, &from_doc).map_err(|why| EngineError::Io(format!("{}: {why}", src.path)))?;
-            if !options.complete_audio
+            if !external
+                && !options.complete_audio
                 && !src.unsaved
                 && let Some(path) = managed_audio_path(&file, &audio_dir)
             {
@@ -989,6 +996,10 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         let (path, new) = write_managed_audio(&audio_dir, &folder, &stem, extension, &bytes, true, &mut media)?;
         written += usize::from(new);
         s.sources[i].path = path;
+        let source = session.sources[i].id;
+        if native_source::is_external_link(session, source) {
+            native_source::set_digest(&mut s, source, digest);
+        }
     }
     if written > 0 {
         sync_dir(&audio_dir);

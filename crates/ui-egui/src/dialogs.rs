@@ -111,6 +111,7 @@ pub enum Dialog {
     ImportSessionData {
         path: String,
         automation_only: bool,
+        link_media: bool,
         source_track: String,
         destination_track: Option<TrackId>,
     },
@@ -493,6 +494,7 @@ impl Dialogs {
             "file.import_session_data" => Dialog::ImportSessionData {
                 path: home,
                 automation_only: false,
+                link_media: false,
                 source_track: String::new(),
                 destination_track: e.session().edit.selected_tracks.first().copied(),
             },
@@ -800,7 +802,7 @@ fn track_preset_form(
 }
 
 fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialog, enter: bool) -> Option<(String, Value)> {
-    let Dialog::ImportSessionData { path, automation_only, source_track, destination_track } = d else { return None };
+    let Dialog::ImportSessionData { path, automation_only, link_media, source_track, destination_track } = d else { return None };
     crate::widgets::checkbox(ui, automation_only, crate::localization::text("Import only the saved automation range"));
     if *automation_only {
         let session = app.engine.session();
@@ -815,11 +817,16 @@ fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialo
                     ui.selectable_value(destination_track, Some(track.id), &track.name);
                 }
             });
+    } else if !cfg!(target_arch = "wasm32") {
+        crate::widgets::checkbox(ui, link_media, crate::localization::text("Link to the donor’s audio files"))
+            .on_hover_text(crate::localization::text("Requires same-rate PCM WAV or AIFF. Leave unchecked to copy audio into this project."));
     }
     path_prompt_form(app, ui, "file.import_session_data", path, "path", enter).map(|(cmd, mut params)| {
         if *automation_only {
             params["automation_from"] = json!(source_track.trim());
             params["automation_to"] = json!(destination_track);
+        } else if *link_media {
+            params["media"] = json!("link");
         }
         (cmd, params)
     })
