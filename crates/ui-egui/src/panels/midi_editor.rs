@@ -21,6 +21,7 @@ pub struct MidiEditorState {
     pub scroll: f32,
     pub clip: Option<ClipId>,
     visible_clips: Vec<ClipId>,
+    pencil_target: Option<ClipId>,
     velocity_drag: Option<NoteRef>,
     /// Rubber-band selection start (screen position).
     pub band: Option<egui::Pos2>,
@@ -43,6 +44,7 @@ impl Default for MidiEditorState {
             scroll: 0.0,
             clip: None,
             visible_clips: Vec::new(),
+            pencil_target: None,
             velocity_drag: None,
             band: None,
             row_height: DEFAULT_ROW_H,
@@ -72,6 +74,7 @@ impl MidiEditorState {
             return false;
         }
         self.selected.retain(|note| visible.contains(&note.clip));
+        self.pencil_target = self.pencil_target.filter(|id| visible.contains(id));
         self.drag = None;
         self.velocity_drag = None;
         self.band = None;
@@ -174,6 +177,7 @@ fn visible_clips(app: &SoundApp) -> Vec<ClipId> {
 struct Part<'a> {
     clip: &'a Clip,
     track: TrackId,
+    track_name: &'a str,
     sequence: &'a soundcraft_midi::Sequence,
     start: i64,
     length: i64,
@@ -186,8 +190,25 @@ impl<'a> Part<'a> {
         let ClipContent::Midi { sequence } = &clip.content else { return None };
         let start = session.tempo.samples_to_ticks(clip.start, session.sample_rate);
         let end = session.tempo.samples_to_ticks(clip.end(), session.sample_rate);
-        let [r, g, b] = session.track(track).map_or([120, 120, 200], |track| track.color);
-        Some(Self { clip, track, sequence, start, length: end.saturating_sub(start).max(1), color: Color32::from_rgb(r, g, b) })
+        let owner = session.track(track)?;
+        let [r, g, b] = owner.color;
+        Some(Self {
+            clip,
+            track,
+            track_name: &owner.name,
+            sequence,
+            start,
+            length: end.saturating_sub(start).max(1),
+            color: Color32::from_rgb(r, g, b),
+        })
+    }
+
+    fn label(&self) -> String {
+        if self.track_name == self.clip.name {
+            self.clip.name.clone()
+        } else {
+            crate::localized_format!("{track} · {clip}", track = self.track_name, clip = self.clip.name)
+        }
     }
 }
 
@@ -319,18 +340,19 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
         empty_state(app, ui, full, header);
         return;
     };
-    let names = parts.iter().map(|part| part.clip.name.as_str()).collect::<Vec<_>>().join(", ");
+    let names = if parts.len() == 1 { primary.clip.name.clone() } else { parts.iter().map(Part::label).collect::<Vec<_>>().join(", ") };
     let title = crate::localized_format!(
         "{clip} · {count} notes · {selected} selected",
         clip = names,
         count = parts.iter().map(|part| part.sequence.notes.len()).sum::<usize>(),
         selected = app.midi.selected.len()
     );
-    let live = live_note_readout(app, ui, primary.track);
-    header_detail(ui, header, Some(title), live);
     let old_height = app.midi.row_height;
     let old_focus = app.midi.used_pitches_only;
     let toolbar_bottom = midi_toolbar(app, ui, header, &parts);
+    let pencil_target = parts.iter().find(|part| Some(part.clip.id) == app.midi.pencil_target).unwrap_or(primary);
+    let live = live_note_readout(app, ui, pencil_target.track);
+    header_detail(ui, header, Some(title), live);
     let grid_ticks = grid_ticks_of(app);
     let origin = parts.iter().map(|part| part.start).min().unwrap_or(primary.start);
     let end = parts.iter().map(|part| part.start.saturating_add(part.length)).max().unwrap_or(origin);
@@ -367,7 +389,7 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     let painter = ui.painter().with_clip_rect(roll.union(keys));
     draw_roll_background(ui, &painter, &g, app.midi.flats);
     draw_notes(app, &painter, &g);
-    note_pointer(app, ui, &g, primary, s.edit.tool == Tool::Pencil);
+    note_pointer(app, ui, &g, pencil_target, s.edit.tool == Tool::Pencil);
     note_keys(app, ui, &g);
     velocity_lane(app, ui, &g, full.min.x + 6.0);
 }
@@ -496,6 +518,36 @@ fn grid_selector(ui: &mut Ui, grid: &mut Option<GridValue>) {
         .labelled_by(label.id);
 }
 
+fn pencil_target_selector(ui: &mut Ui, parts: &[Part<'_>], target: &mut Option<ClipId>, session: &Session) {
+    if parts.len() < 2 {
+        return;
+    }
+    let labels: Vec<_> = parts.iter().map(Part::label).collect();
+    let describe = |index| {
+        let label: &String = &labels[index];
+        if labels.iter().filter(|other| *other == label).count() > 1 {
+            let part: &Part<'_> = &parts[index];
+            let at = session.format_position(part.clip.start, session.edit.main_counter);
+            crate::localized_format!("{part} · {position}", part = label, position = at)
+        } else {
+            label.clone()
+        }
+    };
+    let selected = parts.iter().position(|part| Some(part.clip.id) == *target).unwrap_or(0);
+    let label = ui.label(crate::localization::text("Pencil target"));
+    egui::ComboBox::from_id_salt("pencil_target")
+        .selected_text(describe(selected))
+        .show_ui(ui, |ui| {
+            for (i, part) in parts.iter().enumerate() {
+                if ui.selectable_label(i == selected, describe(i)).clicked() {
+                    *target = Some(part.clip.id);
+                }
+            }
+        })
+        .response
+        .labelled_by(label.id);
+}
+
 /// Whole-clip operations and piano-roll display controls.
 fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>]) -> f32 {
     let bar = Rect::from_min_max(pos2(header.min.x + 6.0, header.max.y), pos2(header.max.x - 6.0, ui.max_rect().max.y));
@@ -519,6 +571,7 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
             op = Some(("event.change_duration", json!({"legato": 0})));
         }
         ui.separator();
+        pencil_target_selector(ui, parts, &mut app.midi.pencil_target, app.engine.session());
         let velocity = ui.label(crate::localization::text("New note velocity"));
         ui.add(egui::DragValue::new(&mut app.midi.insertion_velocity).range(1..=127)).labelled_by(velocity.id);
         ui.menu_button(crate::localization::text("Piano roll view"), |ui| {

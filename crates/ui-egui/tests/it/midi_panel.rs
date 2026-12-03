@@ -320,3 +320,33 @@ fn moving_notes_in_one_or_more_parts_uses_each_notes_clip_identity() {
     assert_eq!(read(&mut h, &second), second_before);
     assert!(h.state().midi.selected.is_empty());
 }
+
+#[test]
+fn the_pencil_inserts_in_its_assigned_part_over_another_parts_note() {
+    let (mut h, first) = roll_harness(&[61]);
+    let others = ["Second MIDI", "Third MIDI"].map(|name| {
+        let app = h.state_mut();
+        app.run("track.new", json!({"name": name, "kind": "midi"})).unwrap();
+        app.run("midi.new_clip", json!({"track": name, "start": 0, "end": 96_000})).unwrap()["clip"].clone()
+    });
+    h.state_mut().run("clip.rename", json!({"clip": others[1], "name": "Write here"})).unwrap();
+    h.state_mut().run("edit.select", json!({"clips": [first, others[0], others[1]]})).unwrap();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ComboBox, "Pencil target").click();
+    h.run_steps(3);
+    h.get_by_label("Third MIDI · Write here").click();
+    h.run_steps(3);
+    h.state_mut().run("edit.tool", json!({"tool": "pencil"})).unwrap();
+    let displayed = drawn_note(&h, "C#3").rect;
+    click_roll(&mut h, displayed.center(), egui::Modifiers::NONE);
+
+    let notes = |h: &mut Harness<'_, SoundApp>, clip: &serde_json::Value| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let original = notes(&mut h, &first);
+    let unused = notes(&mut h, &others[0]);
+    let inserted = notes(&mut h, &others[1]);
+    assert_eq!(original["notes"].as_array().unwrap().len(), 1);
+    assert!(unused["notes"].as_array().unwrap().is_empty());
+    assert_eq!(inserted["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(inserted["notes"][0]["start"], original["notes"][0]["start"]);
+    assert_eq!(inserted["notes"][0]["pitch"], original["notes"][0]["pitch"]);
+}
