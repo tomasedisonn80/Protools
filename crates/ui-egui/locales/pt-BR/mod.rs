@@ -455,6 +455,10 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "{} • Contains automation" => "{} • Contém automação",
         "Import Track Presets" => "Importar presets de pista",
         "Remove {}" => "Remover {}",
+        "Arm New Plugin Controls" => "Armar novos controles de plug-in",
+        "Create a click track in new sessions" => "Criar uma pista de clique em novas sessões",
+        "Thin Automation After Pass" => "Simplificar a automação ao concluir a passagem",
+        "Thinning Tolerance" => "Tolerância da simplificação",
         _ => return menu_translate(source),
     })
 }

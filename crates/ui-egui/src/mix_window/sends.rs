@@ -345,7 +345,7 @@ fn send_level_scale(ui: &mut Ui, db: f32) {
 }
 
 /// The most height of the send menu's contents.
-const SEND_MENU_HEIGHT: f32 = 260.0;
+const SEND_MENU_HEIGHT: f32 = 330.0;
 
 /// A menu under `field` that opens and closes on its clicks and closes on a click outside it: `header` stays at the
 /// top, `total_rows` rows of `row_height` scroll under it (only the rows in view are laid out) and `footer` stays under

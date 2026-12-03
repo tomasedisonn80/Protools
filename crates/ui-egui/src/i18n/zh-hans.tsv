@@ -1514,3 +1514,8 @@ automation	trim	微调
 	Enable Automation in Record	录制时启用自动化
 	Import Track Presets	导入轨道预设
 	Remove {}	移除 {}
+	Arm New Plugin Controls	启用新插件控件的自动化
+	Console-Style Input Monitoring Indicators	调音台式输入监听指示
+	Create a click track in new sessions	在新会话中创建节拍器轨道
+	Thin Automation After Pass	录制结束后精简自动化点
+	Thinning Tolerance	精简容差
