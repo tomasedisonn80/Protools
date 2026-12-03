@@ -108,6 +108,10 @@ pub fn specs() -> Vec<CommandSpec> {
             s.edit.selection = s.edit.timeline_selection;
             Ok(json!({}))
         }),
+        cmd!(noundo "edit.copy_edit_start_to_timeline", "Edit Start to Timeline", ["Edit", "Selection", "Copy Range Endpoint"], None, "{}", unlinked_ranges, |e, _| copy_endpoint(e, true, true)),
+        cmd!(noundo "edit.copy_edit_end_to_timeline", "Edit End to Timeline", ["Edit", "Selection", "Copy Range Endpoint"], None, "{}", unlinked_ranges, |e, _| copy_endpoint(e, true, false)),
+        cmd!(noundo "edit.copy_timeline_start_to_edit", "Timeline Start to Edit", ["Edit", "Selection", "Copy Range Endpoint"], None, "{}", unlinked_ranges, |e, _| copy_endpoint(e, false, true)),
+        cmd!(noundo "edit.copy_timeline_end_to_edit", "Timeline End to Edit", ["Edit", "Selection", "Copy Range Endpoint"], None, "{}", unlinked_ranges, |e, _| copy_endpoint(e, false, false)),
         cmd!(noundo "edit.move_selection_left", "Move Edit Left", ["Edit", "Selection"], Some("Cmd+Alt+L"), "{}", always, |e, _| shift_selection(e, -1)),
         cmd!(noundo "edit.move_selection_right", "Move Edit Right", ["Edit", "Selection"], Some("Cmd+Alt+'"), "{}", always, |e, _| shift_selection(e, 1)),
         cmd!(noundo "edit.halve_selection", "Halve Edit", ["Edit", "Selection"], None, "{}", always, |e, _| scale_selection(e, 0.5)),
@@ -881,6 +885,29 @@ fn shift_selection(e: &mut Engine, dir: i64) -> Result<Value> {
         s.edit.selection = s.edit.selection.shifted(-s.edit.selection.start);
     }
     Ok(json!({"selection": s.edit.selection}))
+}
+
+fn unlinked_ranges(e: &Engine) -> std::result::Result<(), String> {
+    if e.session().edit.link_timeline_edit { Err("unlink timeline and edit selection first".into()) } else { Ok(()) }
+}
+
+fn copy_endpoint(e: &mut Engine, to_timeline: bool, start: bool) -> Result<Value> {
+    let edit = &e.session().edit;
+    let (source, target) = if to_timeline { (edit.selection, edit.timeline_selection) } else { (edit.timeline_selection, edit.selection) };
+    let (a, b) = if start { (source.start, target.end) } else { (target.start, source.end) };
+    if a > b {
+        return Ok(json!({"selection": target, "copied": false}));
+    }
+    let selection = soundcraft_time::Range::new(a, b);
+    if selection != target {
+        let edit = &mut e.session_mut().edit;
+        if to_timeline {
+            edit.timeline_selection = selection;
+        } else {
+            edit.selection = selection;
+        }
+    }
+    Ok(json!({"selection": selection, "copied": true}))
 }
 
 fn playing(e: &Engine) -> std::result::Result<(), String> {
@@ -1841,6 +1868,49 @@ mod tests {
                 assert_eq!(e.undo_history().len(), undo);
             }
         }
+    }
+
+    #[test]
+    fn copying_an_endpoint_between_unlinked_ranges_leaves_the_other_three_fixed() {
+        use soundcraft_time::Range;
+
+        let (mut e, track, _) = trim_session(&[(0, 300, 0)]);
+        e.execute("options.link_timeline_edit", &json!({"value": false})).unwrap();
+        let before = e.session_arc();
+        let undo = e.undo_history().len();
+        for pair in [
+            [
+                ("edit.copy_edit_end_to_timeline", Range::new(30, 50), Range::new(10, 50)),
+                ("edit.copy_timeline_start_to_edit", Range::new(10, 50), Range::new(10, 50)),
+            ],
+            [
+                ("edit.copy_edit_start_to_timeline", Range::new(30, 50), Range::new(30, 80)),
+                ("edit.copy_timeline_end_to_edit", Range::new(30, 80), Range::new(30, 80)),
+            ],
+        ] {
+            e.execute("edit.select", &json!({"tracks": [track.0], "start": 30, "end": 50})).unwrap();
+            e.execute("edit.select_timeline", &json!({"start": 10, "end": 80})).unwrap();
+            for (command, edit_range, timeline_range) in pair {
+                assert_eq!(e.execute(command, &json!({})).unwrap()["copied"], true);
+                let s = e.session();
+                assert_eq!(s.edit.selection, edit_range);
+                assert_eq!(s.edit.timeline_selection, timeline_range);
+                assert_eq!(s.edit.selected_tracks, [track]);
+                assert_eq!(s.edit.playhead, before.edit.playhead);
+                assert_eq!(s.tracks, before.tracks);
+                assert_eq!(e.undo_history().len(), undo);
+            }
+        }
+
+        e.execute("edit.select", &json!({"start": 100, "end": 150})).unwrap();
+        e.execute("edit.select_timeline", &json!({"start": 10, "end": 50})).unwrap();
+        let crossing = e.session_arc();
+        for command in ["edit.copy_edit_start_to_timeline", "edit.copy_timeline_end_to_edit"] {
+            assert_eq!(e.execute(command, &json!({})).unwrap()["copied"], false);
+            assert_eq!(e.session(), crossing.as_ref());
+        }
+        e.execute("options.link_timeline_edit", &json!({"value": true})).unwrap();
+        assert!(e.execute("edit.copy_edit_end_to_timeline", &json!({})).is_err());
     }
 
     #[test]

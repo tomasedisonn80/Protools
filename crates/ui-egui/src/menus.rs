@@ -278,6 +278,10 @@ pub fn tree() -> Vec<MenuNode> {
     insert_path(&mut roots, "Edit > Selection > Nudge Edit Range Left");
     insert_path(&mut roots, "Edit > Selection > Nudge Edit Range Right");
     for path in [
+        "Edit > Selection > Copy Range Endpoint > Edit Start to Timeline",
+        "Edit > Selection > Copy Range Endpoint > Edit End to Timeline",
+        "Edit > Selection > Copy Range Endpoint > Timeline Start to Edit",
+        "Edit > Selection > Copy Range Endpoint > Timeline End to Edit",
         "Edit > Selection > Nudge Edit Endpoint > Start Earlier",
         "Edit > Selection > Nudge Edit Endpoint > Start Later",
         "Edit > Selection > Nudge Edit Endpoint > End Earlier",
