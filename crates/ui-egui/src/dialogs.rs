@@ -651,18 +651,7 @@ impl Dialogs {
 
     pub(crate) fn open_bounce(&mut self, e: &Engine, source: Option<BusId>) {
         self.after_save = None;
-        let path = soundcraft_engine::cmd::project_bounce_path(e, "wav").map_or_else(
-            || {
-                let dir = e
-                    .path
-                    .as_deref()
-                    .and_then(|p| std::path::Path::new(p).parent())
-                    .filter(|d| !d.as_os_str().is_empty())
-                    .map_or_else(default_dir, |d| d.display().to_string());
-                format!("{dir}/{} Bounce.wav", e.session().name)
-            },
-            |path| path.to_string_lossy().into_owned(),
-        );
+        let path = bounce_dialog_path(e, "wav");
         self.set(Dialog::Bounce {
             path,
             default_folder: soundcraft_engine::cmd::bounce_folder(e.session()).unwrap_or_default(),
@@ -2372,6 +2361,19 @@ fn bounce_source_form(ui: &mut egui::Ui, session: &Session, source: &mut Option<
     source.is_none_or(|bus| session.bus(bus).is_some())
 }
 
+fn bounce_dialog_path(engine: &Engine, extension: &str) -> String {
+    let parent = engine.path.as_deref().and_then(|path| std::path::Path::new(path).parent()).filter(|parent| !parent.as_os_str().is_empty());
+    // A bare session filename falls back to the ordinary save directory unless the user
+    // has explicitly configured a project-relative destination.
+    if (parent.is_some() || soundcraft_engine::cmd::bounce_folder(engine.session()).is_some())
+        && let Some(path) = soundcraft_engine::cmd::project_bounce_path(engine, extension)
+    {
+        return path.to_string_lossy().into_owned();
+    }
+    let dir = parent.map_or_else(default_dir, |path| path.display().to_string());
+    format!("{dir}/{} Bounce.{extension}", engine.session().name)
+}
+
 fn bounce_default_folder_form(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String, folder: &mut String, format: EncodeFormat) {
     ui.collapsing(crate::localization::text("Default Project Folder"), |ui| {
         let label = crate::localization::text("Folder relative to the session");
@@ -2381,9 +2383,7 @@ fn bounce_default_folder_form(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut 
             && let Ok(result) = app.run("session.bounce_folder", json!({"folder": folder}))
         {
             *folder = result["folder"].as_str().unwrap_or_default().to_owned();
-            if let Some(default_path) = soundcraft_engine::cmd::project_bounce_path(&app.engine, format.extension()) {
-                *path = default_path.to_string_lossy().into_owned();
-            }
+            *path = bounce_dialog_path(&app.engine, format.extension());
         }
     });
 }
