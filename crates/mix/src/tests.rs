@@ -984,6 +984,57 @@ fn delay_compensation_aligns_latent_tracks() {
     assert_ne!(argmax(&out[0]), argmax(&out[1]));
 }
 
+#[test]
+fn disregarding_one_reported_delay_keeps_its_effect_running_and_other_tracks_aligned() {
+    let mut s = Session::default();
+    s.edit.delay_compensation = true;
+    let source = SourceId(900);
+    let mut impulse = vec![0.0; 1024];
+    impulse[64] = 0.125;
+    s.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![impulse] })));
+    let [slow, short, dry] = [(-1.0, 5.0), (1.0, 2.0), (1.0, 0.0)].map(|(pan, lookahead)| {
+        let id = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let clip = Clip::audio(s.new_clip_id(), "Generated impulse", source, 0, 0, 1024);
+        let track = s.track_mut(id).unwrap();
+        track.playlist_mut().unwrap().clips.push(clip);
+        track.mixer.pan = vec![pan];
+        if lookahead > 0.0 {
+            let mut effect = Insert::new("compressor");
+            effect.params.insert("lookahead".into(), lookahead);
+            track.mixer.inserts[0] = Some(effect);
+        }
+        id
+    });
+    let mut eng = MixEngine::new(48_000.0, 1024);
+    let mut out = [vec![0.0; 1024], vec![0.0; 1024]];
+    let hits = |channel: &[f32]| channel.iter().enumerate().filter_map(|(pos, value)| (value.abs() > 0.01).then_some(pos)).collect::<Vec<_>>();
+
+    eng.render(&s, 0, 1024, &mut out);
+    let baseline = eng.meters[&slow].delay.unwrap().reported;
+    let short_delay = eng.meters[&short].delay.unwrap().reported;
+    assert!(baseline > short_delay && short_delay > 0);
+    assert_eq!(hits(&out[0]), [64 + baseline]);
+    assert_eq!(hits(&out[1]), [64 + baseline]);
+
+    let flag = soundcraft_model::ignore_reported_delay_flag(slow);
+    s.edit.set_flag(&flag, true);
+    assert_eq!(eng.reported_path_latency(&s, 0), short_delay);
+    assert_eq!(eng.meters[&slow].delay.unwrap().reported, baseline);
+    assert_eq!(eng.meters[&dry].delay.unwrap().compensation, short_delay);
+    eng.render(&s, 0, 1024, &mut out);
+    assert_eq!(eng.latency, short_delay);
+    assert_eq!(hits(&out[0]), [64 + short_delay + baseline], "the ignored processor still delays its signal");
+    assert_eq!(hits(&out[1]), [64 + short_delay], "the two other tracks still line up");
+    assert_eq!(eng.meters[&short].delay.unwrap().reported, short_delay);
+    assert_eq!(eng.meters[&dry].delay.unwrap().compensation, short_delay);
+
+    s.edit.set_flag(&flag, false);
+    eng.render(&s, 0, 1024, &mut out);
+    assert_eq!(eng.latency, baseline);
+    assert_eq!(hits(&out[0]), [64 + baseline]);
+    assert_eq!(hits(&out[1]), [64 + baseline]);
+}
+
 /// A reset (stop, locate) must not leave the previous position's audio in the alignment delay.
 #[test]
 fn reset_clears_delay_compensation_history() {

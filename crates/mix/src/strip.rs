@@ -75,6 +75,7 @@ pub(crate) struct Strip {
     /// Total latency of the active inserts (samples).
     pub(crate) latency: usize,
     pub(crate) reported_latency: usize,
+    pub(crate) ignore_reported_delay: bool,
     /// Sample ages of the selected send taps after their actual applied alignment.
     pub(crate) send_pre_age: SignalAge,
     pub(crate) send_post_age: SignalAge,
@@ -164,6 +165,10 @@ impl Strip {
         self.latency = samples.min(MAX_LATENCY);
     }
 
+    pub(crate) fn compensation_latency(&self) -> usize {
+        if self.ignore_reported_delay { 0 } else { self.latency }
+    }
+
     pub(crate) fn instrument_latency(&self) -> usize {
         self.instrument.as_ref().filter(|slot| !slot.failed).map_or(0, |slot| slot.plugin.latency())
     }
@@ -188,6 +193,7 @@ impl Strip {
             clipbuf: Vec::new(),
             latency: 0,
             reported_latency: 0,
+            ignore_reported_delay: false,
             send_pre_age: SignalAge::Known(0),
             send_post_age: SignalAge::Known(0),
             align: DelayLine::default(),

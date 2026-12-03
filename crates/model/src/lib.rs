@@ -158,6 +158,21 @@ pub fn send_automation_slot(param: &AutoParam) -> Option<usize> {
     }
 }
 
+const IGNORE_REPORTED_DELAY_PREFIX: &str = "mix.delay.ignore_reported.";
+
+pub fn ignore_reported_delay_flag(track: TrackId) -> String {
+    format!("{IGNORE_REPORTED_DELAY_PREFIX}{}", track.0)
+}
+
+/// Tracks whose processor delays are excluded from compensation, without allocating flag keys.
+pub fn ignored_reported_delays(edit: &EditState) -> impl Iterator<Item = TrackId> + '_ {
+    use std::ops::Bound::{Included, Unbounded};
+    edit.flags
+        .range::<str, _>((Included(IGNORE_REPORTED_DELAY_PREFIX), Unbounded))
+        .map_while(|flag| flag.strip_prefix(IGNORE_REPORTED_DELAY_PREFIX))
+        .filter_map(|value| value.parse().ok().map(TrackId))
+}
+
 const INACTIVE_SEND_PREFIX: &str = "mix.send.inactive.";
 
 pub fn inactive_send_flag(track: TrackId, slot: usize) -> String {

@@ -50,6 +50,10 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
     for slot in soundcraft_model::inactive_send_slots(&s.edit) {
         slot.hash(&mut h);
     }
+    "ignored_reported_delays".hash(&mut h);
+    for track in soundcraft_model::ignored_reported_delays(&s.edit) {
+        track.hash(&mut h);
+    }
     h.finish() as usize
 }
 

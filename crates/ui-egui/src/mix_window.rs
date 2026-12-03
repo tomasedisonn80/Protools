@@ -661,13 +661,13 @@ fn toggle_rows(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) -
     y
 }
 
-fn delay_readouts(app: &SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) -> f32 {
+fn delay_readouts(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) -> f32 {
     if !cx.shows("delay_compensation") {
         return y;
     }
     let delay = app.meter_snapshot.tracks.get(&cx.id).and_then(|meter| meter.delay).filter(|_| !cx.track.inactive);
     let mut column = ui.new_child(
-        egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(cx.x0, y), vec2(cx.inner_w, 30.0))).layout(egui::Layout::top_down(egui::Align::Min)),
+        egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(cx.x0, y), vec2(cx.inner_w, 48.0))).layout(egui::Layout::top_down(egui::Align::Min)),
     );
     column.spacing_mut().item_spacing.y = 0.0;
     let t = Tokens::current();
@@ -711,7 +711,15 @@ fn delay_readouts(app: &SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) -> f32
             resp.on_hover_text(format!("{label} · {accessible_value}"));
         }
     }
-    y + 32.0
+    if cx.track.kind != TrackKind::Vca {
+        let ignore = app.engine.session().edit.flag(&soundcraft_model::ignore_reported_delay_flag(cx.id));
+        let label = crate::localized_format!("Ignore reported delay for {}", cx.track.name);
+        let button = text_toggle(&mut column, vec2(cx.inner_w, 17.0), crate::localization::text("Ignore"), ignore, t.accent, &label);
+        if button.clicked() {
+            let _ = app.run("mix.ignore_reported_delay", json!({"track": cx.id, "value": !ignore}));
+        }
+    }
+    y + 49.0
 }
 
 /// The fader and its meter.
@@ -864,6 +872,15 @@ mod tests {
                 .description()
                 .is_none_or(|description| !description.contains("above the compensation limit"))
         );
+        let toggle = "Ignore reported delay for Latent";
+        let flag = soundcraft_model::ignore_reported_delay_flag(slow);
+        h.get_by_label(toggle).click();
+        h.run_steps(2);
+        assert!(h.state().engine.session().edit.flag(&flag));
+        assert!(h.state().engine.session().edit.delay_compensation);
+        h.get_by_label(toggle).click();
+        h.run_steps(2);
+        assert!(!h.state().engine.session().edit.flag(&flag));
     }
 
     #[test]

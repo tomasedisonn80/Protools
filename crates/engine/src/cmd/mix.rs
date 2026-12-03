@@ -117,6 +117,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(query "mix.session_presets", "List Session Plugin Presets", [], None, "{plugin: id}", always, session_presets::list),
         cmd!("mix.session_preset_save", "Save Plugin Preset in Session", [], None, "{track?, slot, name}", has_selection, session_presets::save),
         cmd!("mix.session_preset_load", "Recall Session Plugin Preset", [], None, "{track?, slot, name}", has_selection, session_presets::load),
+        cmd!(
+            "mix.ignore_reported_delay",
+            "Ignore Reported Track Delay",
+            [],
+            None,
+            "{track?, value?: bool} (omitted: toggle)",
+            has_selection,
+            ignore_reported_delay
+        ),
         cmd!("mix.insert_remove", "Remove Insert", [], None, "{track?, slot}", has_selection, insert_remove),
         cmd!("mix.insert_bypass", "Bypass Insert", [], None, "{track?, slot, value?: bool}", has_selection, insert_bypass),
         cmd!(
@@ -606,6 +615,24 @@ fn insert(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"track": t, "slot": slot, "plugin": info.id}))
+}
+
+fn ignore_reported_delay(e: &mut Engine, p: &Value) -> Result<Value> {
+    let command = "mix.ignore_reported_delay";
+    let track = tracks_required(e, command, p)?.first().copied().ok_or_else(|| bad(command, "no track"))?;
+    if e.session().track(track).is_none_or(|track| track.kind == soundcraft_model::TrackKind::Vca) {
+        return Err(bad(command, "select a track with audio processing"));
+    }
+    let flag = soundcraft_model::ignore_reported_delay_flag(track);
+    let current = e.session().edit.flag(&flag);
+    let value = match p.get("value") {
+        Some(value) => value.as_bool().ok_or_else(|| bad(command, "`value` must be a boolean"))?,
+        None => !current,
+    };
+    if value != current {
+        e.session_mut().edit.set_flag(&flag, value);
+    }
+    Ok(json!({"track": track, "ignored": value}))
 }
 
 fn insert_remove(e: &mut Engine, p: &Value) -> Result<Value> {
