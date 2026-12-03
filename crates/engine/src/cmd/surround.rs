@@ -220,6 +220,11 @@ mod tests {
         let (_, buf) = craft_audio::decode(&std::fs::read(&path).unwrap(), Some("wav")).unwrap();
         assert_eq!(buf.channels.len(), 2);
         assert!((buf.channels[0][1000] - 0.25 * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-4);
+        e.execute("file.bounce_mix", &json!({"path": ps, "start": 0, "end": 4800, "bit_depth": "32f", "fold_down": "mono"})).unwrap();
+        let (_, mono) = craft_audio::decode(&std::fs::read(&path).unwrap(), Some("wav")).unwrap();
+        assert_eq!(mono.num_channels(), 1);
+        assert_eq!(mono.frames(), buf.frames());
+        assert!((mono.channels[0][1000] - (buf.channels[0][1000] + buf.channels[1][1000]) * 0.5).abs() < 1e-4);
         assert!(e.execute("file.bounce_mix", &json!({"path": ps, "fold_down": "quad"})).is_err());
         // Stems follow the main format too.
         let sdir = dir.join("stems");

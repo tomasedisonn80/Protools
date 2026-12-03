@@ -1,5 +1,5 @@
 //! MIDI note editing (MIDI Editor, pencil on MIDI tracks).
-use super::{CommandSpec, always, bad, clip_id, has_selection, has_tracks, i64_or, range_param, str_param, tracks_required};
+use super::{CommandSpec, always, bad, clip_id, clip_ids_param, has_selection, has_tracks, i64_or, range_param, str_param, tracks_required};
 
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
@@ -30,7 +30,17 @@ pub fn specs() -> Vec<CommandSpec> {
             new_clip
         ),
         cmd!("midi.note_add", "Add Note", [], None, "{clip, pitch, start_ticks, length_ticks?: 480, velocity?: 100, channel?: 0}", always, note_add),
+        cmd!(
+            "midi.notes_paint",
+            "Paint MIDI Notes",
+            [],
+            None,
+            "{clip, pitch, start_ticks, step_ticks, count, length_ticks?, velocity?, channel?}",
+            always,
+            notes_paint
+        ),
         cmd!("midi.note_edit", "Edit Note", [], None, "{clip, index, pitch?, start_ticks?, length_ticks?, velocity?}", always, note_edit),
+        cmd!("midi.note_split", "Split MIDI Note", [], None, "{clip, index, at_ticks: clip-local split point}", always, note_split),
         cmd!("midi.note_delete", "Delete Notes", [], None, "{clip, indices: [n]} | {parts: [{clip, indices: [n]}]}", always, note_delete),
         cmd!(
             "midi.notes_duplicate",
@@ -42,13 +52,22 @@ pub fn specs() -> Vec<CommandSpec> {
             notes_duplicate
         ),
         cmd!(
+            "midi.notes_trim_start",
+            "Trim Note Attacks",
+            [],
+            None,
+            "{clip, indices: [n] | parts: [{clip, indices: [n]}], ticks: signed delta}",
+            always,
+            |e, p| notes_trim(e, p, true)
+        ),
+        cmd!(
             "midi.notes_trim_end",
             "Trim Note Releases",
             [],
             None,
             "{clip, indices: [n] | parts: [{clip, indices: [n]}], ticks: signed delta}",
             always,
-            notes_trim_end
+            |e, p| notes_trim(e, p, false)
         ),
         cmd!(
             "midi.notes_set_start",
@@ -120,21 +139,61 @@ fn new_clip(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"clip": id, "start": r.start, "end": r.end}))
 }
 
-fn note_add(e: &mut Engine, p: &Value) -> Result<Value> {
-    let id = clip_id(p, "midi.note_add")?;
-    let n = Note {
+fn new_note(p: &Value, start: i64) -> Note {
+    Note {
         pitch: i64_or(p, "pitch", 60).clamp(0, 127) as u8,
         velocity: i64_or(p, "velocity", 100).clamp(1, 127) as u8,
         release_velocity: 64,
         channel: i64_or(p, "channel", 0).clamp(0, 15) as u8,
-        start: i64_or(p, "start_ticks", 0).max(0),
+        start,
         length: i64_or(p, "length_ticks", TICKS_PER_QUARTER / 2).max(1),
-    };
+    }
+}
+
+fn note_add(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = clip_id(p, "midi.note_add")?;
+    let n = new_note(p, i64_or(p, "start_ticks", 0).max(0));
     let seq = seq_mut(e, id, "midi.note_add")?;
     seq.notes.push(n);
     seq.sort();
     let index = seq.notes.iter().position(|x| *x == n).unwrap_or(0);
     Ok(json!({"index": index, "notes": seq.notes.len()}))
+}
+
+fn notes_paint(e: &mut Engine, p: &Value) -> Result<Value> {
+    let command = "midi.notes_paint";
+    let id = clip_id(p, command)?;
+    let count = p
+        .get("count")
+        .and_then(Value::as_u64)
+        .filter(|count| (1..=soundcraft_midi::MAX_EVENTS as u64).contains(count))
+        .ok_or_else(|| bad(command, "`count` must be a positive number of Pencil notes within the MIDI event limit"))? as i64;
+    let step = p
+        .get("step_ticks")
+        .and_then(Value::as_i64)
+        .filter(|step| *step > 0)
+        .ok_or_else(|| bad(command, "`step_ticks` must be a positive tick interval"))?;
+    let first = p
+        .get("start_ticks")
+        .and_then(Value::as_i64)
+        .filter(|start| *start > -step)
+        .ok_or_else(|| bad(command, "`start_ticks` cannot begin before the first grid cell"))?;
+    if step.checked_mul(count - 1).and_then(|span| first.checked_add(span)).is_none() {
+        return Err(bad(command, "Pencil steps exceed the MIDI tick range"));
+    }
+    let base = new_note(p, 0);
+    let notes = seq_mut(e, id, command)?;
+    let existing: HashSet<_> =
+        notes.notes.iter().filter(|note| note.pitch == base.pitch && note.channel == base.channel).map(|note| note.start).collect();
+    let before = notes.notes.len();
+    notes
+        .notes
+        .extend((0..count).map(|index| (first + step * index).max(0)).filter(|start| !existing.contains(start)).map(|start| Note { start, ..base }));
+    let added = notes.notes.len() - before;
+    if added > 0 {
+        notes.sort();
+    }
+    Ok(json!({"notes":added}))
 }
 
 fn note_edit(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -159,16 +218,43 @@ fn note_edit(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"note": edited, "index": index}))
 }
 
+fn split_note_at(note: Note, at: i64) -> Option<[Note; 2]> {
+    let left = at.checked_sub(note.start)?;
+    if left <= 0 || left >= note.length {
+        return None;
+    }
+    Some([Note { length: left, ..note }, Note { start: at, length: note.length - left, ..note }])
+}
+
+fn note_split(e: &mut Engine, p: &Value) -> Result<Value> {
+    let command = "midi.note_split";
+    let clip = clip_id(p, command)?;
+    let index = p
+        .get("index")
+        .and_then(Value::as_u64)
+        .and_then(|value| usize::try_from(value).ok())
+        .ok_or_else(|| bad(command, "`index` must be a note index"))?;
+    let at = p.get("at_ticks").and_then(Value::as_i64).ok_or_else(|| bad(command, "`at_ticks` must be a clip-local tick"))?;
+    let sequence = seq_mut(e, clip, command)?;
+    let original = *sequence.notes.get(index).ok_or_else(|| bad(command, "note index out of range"))?;
+    let [left, right] = split_note_at(original, at).ok_or_else(|| bad(command, "the split point must be inside the note"))?;
+    sequence.notes[index] = left;
+    let right_index = sequence.notes.len();
+    sequence.notes.push(right);
+    let indices = sort_and_follow_notes(sequence, &HashSet::from([index, right_index]));
+    Ok(json!({"parts":[{"clip": clip.0, "indices": indices}]}))
+}
+
 fn indices(p: &Value) -> Vec<usize> {
     p.get("indices").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(|x| x as usize).collect()).unwrap_or_default()
 }
 
-struct NotePart {
-    clip: ClipId,
-    indices: Vec<usize>,
+pub(super) struct NotePart {
+    pub(super) clip: ClipId,
+    pub(super) indices: Vec<usize>,
 }
 
-fn note_parts(p: &Value, command: &str) -> Result<Option<Vec<NotePart>>> {
+pub(super) fn note_parts(p: &Value, command: &str) -> Result<Option<Vec<NotePart>>> {
     let Some(parts) = p.get("parts") else { return Ok(None) };
     let parts = parts.as_array().ok_or_else(|| bad(command, "`parts` must be an array"))?;
     let mut seen = HashSet::new();
@@ -183,28 +269,65 @@ fn note_parts(p: &Value, command: &str) -> Result<Option<Vec<NotePart>>> {
     Ok(Some(result))
 }
 
-/// Apply a velocity operation and return the selected note indices after sorting.
-pub(super) fn apply_to_selected_velocities(e: &mut Engine, p: &Value, command: &str, apply: impl Fn(&mut [Note])) -> Result<Value> {
-    let parts = note_parts(p, command)?.unwrap_or_default();
-    let mut count = 0;
-    let mut edited = Vec::with_capacity(parts.len());
-    for mut part in parts {
+/// Apply a note operation and return the selected note indices after sorting.
+/// When grouping across clips, the operation reads timeline ticks and the saved starts stay local.
+pub(super) fn apply_to_selected_notes(
+    e: &mut Engine,
+    p: &Value,
+    command: &str,
+    span_across_clips: bool,
+    apply: impl Fn(&mut [Note]),
+) -> Result<Value> {
+    let session = e.session();
+    let mut parts = note_parts(p, command)?.unwrap_or_else(|| {
+        clip_ids_param(e, p)
+            .into_iter()
+            .filter_map(|clip| {
+                let (_, c) = session.find_clip(clip)?;
+                let ClipContent::Midi { sequence } = &c.content else { return None };
+                Some(NotePart { clip, indices: (0..sequence.notes.len()).collect() })
+            })
+            .collect()
+    });
+    let mut selected = Vec::new();
+    let mut ranges = Vec::with_capacity(parts.len());
+    for part in &mut parts {
         part.indices.sort_unstable();
         part.indices.dedup();
-        let sequence = seq_mut(e, part.clip, command)?;
-        let mut selected = part
-            .indices
-            .iter()
-            .map(|index| sequence.notes.get(*index).copied().ok_or_else(|| bad(command, "note index out of range")))
-            .collect::<Result<Vec<_>>>()?;
+        let (_, clip) = session.find_clip(part.clip).ok_or_else(|| bad(command, "no such clip"))?;
+        let ClipContent::Midi { sequence } = &clip.content else { return Err(bad(command, "not a MIDI clip")) };
+        let base = session.tempo.samples_to_ticks(clip.start, session.sample_rate);
+        let first = selected.len();
+        for &index in &part.indices {
+            let mut note = *sequence.notes.get(index).ok_or_else(|| bad(command, "note index out of range"))?;
+            if span_across_clips {
+                note.start = base.saturating_add(note.start);
+            }
+            selected.push(note);
+        }
+        ranges.push(first..selected.len());
+    }
+    if span_across_clips {
         apply(&mut selected);
-        count += selected.len();
-        for (&index, note) in part.indices.iter().zip(selected) {
-            sequence.notes[index].velocity = note.velocity;
+    } else {
+        // Existing per-clip transforms restart their seeded variation for each sequence.
+        for range in &ranges {
+            apply(&mut selected[range.clone()]);
+        }
+    }
+    let mut edited = Vec::with_capacity(parts.len());
+    for (part, range) in parts.into_iter().zip(ranges) {
+        if range.is_empty() {
+            continue;
+        }
+        let sequence = seq_mut(e, part.clip, command)?;
+        for (&index, note) in part.indices.iter().zip(&selected[range]) {
+            let start = if span_across_clips { sequence.notes[index].start } else { note.start };
+            sequence.notes[index] = Note { start, ..*note };
         }
         edited.push(json!({"clip": part.clip.0, "indices": sort_and_follow_notes(sequence, &part.indices.into_iter().collect())}));
     }
-    Ok(json!({"notes": count, "parts": edited}))
+    Ok(json!({"notes": selected.len(), "parts": edited}))
 }
 
 fn note_delete(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -279,8 +402,17 @@ pub fn trim_note_end_delta<'a>(notes: impl IntoIterator<Item = &'a Note>, ticks:
     })
 }
 
-fn notes_trim_end(e: &mut Engine, p: &Value) -> Result<Value> {
-    let command = "midi.notes_trim_end";
+/// Clamp a shared attack adjustment to keep starts in the clip and releases fixed.
+pub fn trim_note_start_delta<'a>(notes: impl IntoIterator<Item = &'a Note>, ticks: i64) -> i64 {
+    notes.into_iter().fold(ticks, |delta, note| {
+        let room_before = note.start.max(0);
+        let room_after = note.end().saturating_sub(note.start).saturating_sub(1).max(0);
+        delta.clamp(-room_before, room_after)
+    })
+}
+
+fn notes_trim(e: &mut Engine, p: &Value, leading: bool) -> Result<Value> {
+    let command = if leading { "midi.notes_trim_start" } else { "midi.notes_trim_end" };
     let parts = match note_parts(p, command)? {
         Some(parts) => parts,
         None => vec![NotePart { clip: clip_id(p, command)?, indices: indices(p) }],
@@ -292,7 +424,8 @@ fn notes_trim_end(e: &mut Engine, p: &Value) -> Result<Value> {
         if part.indices.iter().any(|index| *index >= sequence.notes.len()) {
             return Err(bad(command, "note index out of range"));
         }
-        delta = trim_note_end_delta(part.indices.iter().map(|index| &sequence.notes[*index]), delta);
+        let notes = part.indices.iter().map(|index| &sequence.notes[*index]);
+        delta = if leading { trim_note_start_delta(notes, delta) } else { trim_note_end_delta(notes, delta) };
     }
     let mut adjusted = Vec::with_capacity(parts.len());
     for part in parts.into_iter().filter(|part| !part.indices.is_empty()) {
@@ -303,7 +436,13 @@ fn notes_trim_end(e: &mut Engine, p: &Value) -> Result<Value> {
             let selected: HashSet<_> = part.indices.into_iter().collect();
             for index in &selected {
                 let note = &mut sequence.notes[*index];
-                note.length = note.length.max(1).saturating_add(delta);
+                if leading {
+                    let end = note.end();
+                    note.start = note.start.saturating_add(delta);
+                    note.length = end.saturating_sub(note.start).max(1);
+                } else {
+                    note.length = note.length.max(1).saturating_add(delta);
+                }
             }
             sort_and_follow_notes(sequence, &selected)
         };
@@ -421,7 +560,7 @@ fn note_occurrences(notes: &[Note]) -> impl Iterator<Item = (NoteValues, usize)>
 }
 
 /// Sequence sorting is stable, so an exact duplicate keeps its order among identical notes.
-fn sort_and_follow_notes(seq: &mut Sequence, selected: &HashSet<usize>) -> Vec<usize> {
+pub(super) fn sort_and_follow_notes(seq: &mut Sequence, selected: &HashSet<usize>) -> Vec<usize> {
     let moved: HashSet<_> = note_occurrences(&seq.notes).enumerate().filter_map(|(i, key)| selected.contains(&i).then_some(key)).collect();
     seq.sort();
     note_occurrences(&seq.notes).enumerate().filter_map(|(i, key)| moved.contains(&key).then_some(i)).collect()
@@ -431,6 +570,27 @@ fn sort_and_follow_notes(seq: &mut Sequence, selected: &HashSet<usize>) -> Vec<u
 mod tests {
     use super::*;
     use soundcraft_model::{ChannelFormat, TrackKind};
+
+    #[test]
+    fn velocity_ramp_uses_timeline_positions_across_selected_midi_parts() {
+        let mut e = Engine::default();
+        let first_track = e.session_mut().add_track(TrackKind::Midi, ChannelFormat::Mono, Some("First"));
+        let second_track = e.session_mut().add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Second"));
+        let offset = e.session().tempo.tick_to_samples(480, e.session().sample_rate);
+        let first = e.execute("midi.new_clip", &json!({"track": first_track.0, "start": 0, "end": 96000})).unwrap()["clip"].clone();
+        let second = e.execute("midi.new_clip", &json!({"track": second_track.0, "start": offset, "end": 96000})).unwrap()["clip"].clone();
+        for (clip, start) in [(&first, 0), (&first, 240), (&first, 720), (&second, 0)] {
+            e.execute("midi.note_add", &json!({"clip": clip, "pitch": 60, "start_ticks": start, "velocity": 77})).unwrap();
+        }
+        e.execute("edit.select", &json!({"clips": [first, second]})).unwrap();
+        let args = json!({"ramp":{"from":30,"to":90},"parts":[{"clip":first,"indices":[1,2]},{"clip":second,"indices":[0]}]});
+        assert_eq!(e.execute("event.change_velocity", &args).unwrap()["notes"], 3);
+        for (clip, expected) in [(first, vec![77, 30, 90]), (second, vec![60])] {
+            let result = e.execute("midi.notes", &json!({"clip": clip})).unwrap();
+            let velocities: Vec<_> = result["notes"].as_array().unwrap().iter().map(|note| note["velocity"].as_u64().unwrap()).collect();
+            assert_eq!(velocities, expected);
+        }
+    }
 
     #[test]
     fn create_clip_add_edit_move_delete() {

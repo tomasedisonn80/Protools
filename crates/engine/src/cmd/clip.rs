@@ -6,6 +6,8 @@ use soundcraft_time::Samples;
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 
+mod rename_batch;
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!("clip.edit_lock", "Edit Lock/Unlock", ["Clip"], Some("Cmd+L"), "{clips?}", has_selection, |e, p| flag(
@@ -77,9 +79,28 @@ pub fn specs() -> Vec<CommandSpec> {
             loop_clips
         ),
         cmd!("clip.rename", "Rename...", ["Clip"], Some("Cmd+Alt+Shift+R"), "{clip?, name}", has_selection, rename),
+        cmd!(
+            "clip.rename_batch",
+            "Batch Rename...",
+            ["Clip"],
+            None,
+            "{clips?, prefix} or {clips?, find, replace} — rename existing audio clip labels only",
+            has_selection,
+            rename_batch::rename
+        ),
         cmd!("clip.gain", "Clip Gain", [], None, "{clips?, db | delta_db}", has_selection, gain),
-        cmd!("clip.gain_nudge_up", "Nudge Clip Gain Up", [], Some("Ctrl+Shift+Up"), "{clips?}", has_selection, |e, p| nudge_gain(e, p, 1.0)),
-        cmd!("clip.gain_nudge_down", "Nudge Clip Gain Down", [], Some("Ctrl+Shift+Down"), "{clips?}", has_selection, |e, p| nudge_gain(e, p, -1.0)),
+        cmd!("clip.gain_nudge_up", "Nudge Clip Gain Up", [], Some("Ctrl+Shift+Up"), "{clips?, step_db?: positive dB}", has_selection, |e, p| {
+            nudge_gain(e, p, 1.0, "clip.gain_nudge_up")
+        }),
+        cmd!(
+            "clip.gain_nudge_down",
+            "Nudge Clip Gain Down",
+            [],
+            Some("Ctrl+Shift+Down"),
+            "{clips?, step_db?: positive dB}",
+            has_selection,
+            |e, p| nudge_gain(e, p, -1.0, "clip.gain_nudge_down")
+        ),
         cmd!("clip.gain_render", "Render", ["Clip", "Clip Gain"], None, "{clips?}", has_selection, |e, p| {
             let ids = clip_ids_param(e, p);
             let mut n = 0;
@@ -395,9 +416,14 @@ fn gain(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"clips": ids.len()}))
 }
 
-fn nudge_gain(e: &mut Engine, p: &Value, db: f64) -> Result<Value> {
+fn nudge_gain(e: &mut Engine, p: &Value, direction: f64, command: &str) -> Result<Value> {
+    let step = p
+        .get("step_db")
+        .map_or(Some(1.0), Value::as_f64)
+        .filter(|step| step.is_finite() && *step > 0.0)
+        .ok_or_else(|| bad(command, "`step_db` must be positive and finite"))?;
     let clips = clip_ids_param(e, p);
-    gain(e, &json!({"clips": clips, "delta_db": db}))
+    gain(e, &json!({"clips": clips, "delta_db": direction * step}))
 }
 
 /// Sync point 0 is "none" (edit_window only draws one when > 0).

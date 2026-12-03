@@ -38,6 +38,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         option!("options.midi_thru", "MIDI Thru", "options.midi_thru"),
         option!("options.midi_follow_selection", "Monitor MIDI on Selected Instrument", "options.midi_follow_selection"),
+        option!("options.midi_record_bar_bounds", "Fit MIDI Recordings to Bars", "options.midi_record_bar_bounds"),
         option!("options.auto_spot_clips", "Auto-Spot Clips", "options.auto_spot_clips"),
         option!("options.keyboard_lock", "Edit/Tool Mode Keyboard Lock", "options.edit_tool_mode_keyboard_lock"),
         option!("options.calibration_mode", "Calibration Mode", "options.calibration_mode"),
@@ -71,6 +72,7 @@ pub fn specs() -> Vec<CommandSpec> {
             |e, p| engine_settings(e, p, "setup.playback_engine")
         ),
         cmd!(noundo "setup.disk_allocation", "Disk Allocation...", ["Setup"], None, "{path?: folder or null, track?} — capture folder for the session or one audio track; null resets the override", always, disk_allocation),
+        cmd!(query "setup.recording_time", "Available Recording Time", [], None, "{sample_rate?: active capture rate} — estimates available time per armed-track volume", always, recording_time),
         cmd!(noundo "setup.peripherals", "Peripherals...", ["Setup"], None, "{settings?: {name: number|bool|string}} — control surface / sync device settings", always, peripherals),
         cmd!(
             "setup.io",
@@ -279,6 +281,21 @@ fn disk_allocation(e: &mut Engine, p: &Value) -> Result<Value> {
         })
         .collect();
     Ok(json!({"root": root, "tracks": rows}))
+}
+
+fn recording_time(e: &mut Engine, p: &Value) -> Result<Value> {
+    let rate = p
+        .get("sample_rate")
+        .map(|rate| {
+            rate.as_u64()
+                .and_then(|rate| u32::try_from(rate).ok())
+                .filter(|rate| *rate > 0)
+                .ok_or_else(|| bad("setup.recording_time", "sample_rate must be a positive integer"))
+        })
+        .transpose()?;
+    let fallback = if cfg!(target_arch = "wasm32") { std::path::PathBuf::new() } else { std::env::temp_dir() };
+    let report = crate::io::recording_time(e, &fallback, rate);
+    serde_json::to_value(report).map_err(|error| EngineError::Io(error.to_string()))
 }
 
 fn peripherals(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -682,6 +699,19 @@ mod tests {
         assert!(e.session().edit.flag("options.midi_thru"));
         e.execute("options.midi_thru", &json!({"value": false})).unwrap();
         assert!(!e.session().edit.flag("options.midi_thru"));
+    }
+
+    #[test]
+    fn recording_time_is_a_read_only_report() {
+        let mut e = Engine::default();
+        let before = e.session_arc();
+        let revision = e.revision;
+        let report = e.execute("setup.recording_time", &json!({"sample_rate": 96_000})).unwrap();
+        assert_eq!(report["sample_rate"], 96_000);
+        assert_eq!(report["volumes"], json!([]));
+        assert!(std::sync::Arc::ptr_eq(&before, &e.session_arc()));
+        assert_eq!(e.revision, revision);
+        assert!(e.journal.is_empty());
     }
 
     #[test]

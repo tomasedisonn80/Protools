@@ -78,6 +78,8 @@ impl SoundApp {
             palette: palette::PaletteState::default(),
             color_palette: panels::windows::ColorPaletteState::default(),
             preferences: preferences::PreferencesState::default(),
+            clip_list_selection: None,
+            playlist_visibility: edit_window::PlaylistVisibility::default(),
             focus_mix: false,
             edit_scroll_into_view: None,
             mix_scroll_into_view: None,
@@ -247,6 +249,7 @@ impl SoundApp {
         self.watch_input();
         if let Some(player) = &self.player {
             player.mute_armed_while_stopped(self.ui.mute_armed_while_stopped);
+            player.protect_against_noise_bursts(self.ui.noise_burst_protection);
         }
         // Stop the old playback before sending a replacement session to the audio thread.
         self.handle_transport(dt);
@@ -311,6 +314,7 @@ impl SoundApp {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let _language = crate::localization::enter(self.ui.language);
         let ctx = ui.ctx().clone();
+        self.ui.tooltips.bind(&ctx);
         // egui just processed the scripted key events. A scripted release while the host still
         // physically holds the key would report it up; put the host-only state back before any
         // shortcut or widget reads it.

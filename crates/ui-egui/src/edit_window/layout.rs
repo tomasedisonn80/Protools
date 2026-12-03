@@ -113,7 +113,14 @@ pub(super) fn pixel_span(s: &Session, start: Samples, end: Samples) -> f64 {
 
 pub const LANE_H: f32 = 46.0;
 
+/// Full unfiltered height of a track and its alternate lanes.
 pub fn track_height(t: &Track) -> f32 {
     let alt = if t.view == "playlists" { t.playlists.len().saturating_sub(1) as f32 * LANE_H } else { 0.0 };
     t.height.points() + alt
+}
+
+pub(super) fn displayed_track_height(track: &Track, visibility: &super::PlaylistVisibility) -> f32 {
+    let alternates =
+        if track.view == "playlists" { (0..track.playlists.len()).filter(|&index| visibility.is_shown(track, index)).count() } else { 0 };
+    track.height.points() + alternates as f32 * LANE_H
 }

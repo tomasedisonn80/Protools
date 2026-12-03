@@ -1,4 +1,4 @@
-use super::{EngineError, MediaWrites, Result, Session, copy_new, file_found, is_managed_file, stored_path, sync_dir};
+use super::{EngineError, MediaWrites, Result, Session, copy_new, file_found, is_managed_file, make_dir, stored_path, sync_dir};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -7,7 +7,11 @@ const VIDEO_FOLDER: &str = "Video Files";
 
 /// Write the pictures alongside the destination document. Paths stored in its JSON are relative;
 /// the returned paths are absolute so an open document can play them immediately.
-pub(super) fn copy_pictures(session: &mut Session, dir: &Path, exclusive: bool, writes: &mut MediaWrites) -> Result<Vec<String>> {
+pub(super) fn copy_pictures(session: &mut Session, dir: &Path, include: bool, exclusive: bool, writes: &mut MediaWrites) -> Result<Vec<String>> {
+    if !include || session.videos.is_empty() {
+        return Ok(Vec::new());
+    }
+    make_dir(dir)?;
     let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
     let dir = std::path::absolute(dir).map_err(|err| EngineError::Io(format!("{}: {err}", dir.display())))?;
     let video_dir = dir.join(VIDEO_FOLDER);

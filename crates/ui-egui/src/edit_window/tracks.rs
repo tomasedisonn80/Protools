@@ -180,12 +180,17 @@ fn playlist_lanes(app: &mut SoundApp, ui: &mut Ui, track: &Track, row: Rect, mai
     let s = app.engine.session_arc();
     let mut y = row.min.y + main_h;
     for (i, pl) in track.playlists.iter().enumerate() {
-        if i == track.active_playlist {
+        if !app.playlist_visibility.is_shown(track, i) {
             continue;
         }
         let lane = Rect::from_min_max(pos2(tl.min.x, y), pos2(tl.max.x, y + LANE_H));
         let head = Rect::from_min_max(pos2(row.min.x + 12.0, y), pos2(tl.min.x, y + LANE_H));
         ui.painter().rect_filled(lane, 0.0, t.playlist_lane);
+        let header = ui.interact(head, ui.scope_id().with(("pl_lane_header", track.id, i)), Sense::hover());
+        header.widget_info(|| {
+            let label = crate::localized_format!("Playlist lane {}", pl.name);
+            egui::WidgetInfo::labeled(egui::Role::Group, ui.is_enabled(), label)
+        });
         ui.painter().text(pos2(head.min.x + 4.0, head.center().y), Align2::LEFT_CENTER, &pl.name, regular(10.5), t.text_dim);
         let painter = ui.painter().with_clip_rect(lane.intersect(ui.clip_rect()));
         let sorted = track.clips().is_sorted_by_key(|c| c.start);

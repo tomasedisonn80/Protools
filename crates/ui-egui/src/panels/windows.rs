@@ -11,13 +11,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 mod color_palette;
+mod disk_usage;
 pub(crate) use color_palette::ColorPaletteState;
 
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     audio_health(app, ctx);
     automation(app, ctx);
     color_palette::show(app, ctx);
-    disk_usage(app, ctx);
+    disk_usage::show(app, ctx);
     system_usage(app, ctx);
     task_manager(app, ctx);
     metadata(app, ctx);
@@ -209,21 +210,6 @@ fn automation(app: &mut SoundApp, ctx: &egui::Context) {
         }
     });
     app.ui.show_automation = open;
-}
-
-fn disk_usage(app: &mut SoundApp, ctx: &egui::Context) {
-    let mut open = app.ui.show_disk_usage;
-    win(ctx, &mut open, "Disk Usage", vec2(360.0, 160.0), |ui| {
-        let s = app.engine.session();
-        let bytes: u64 = s.sources.iter().map(|x| x.frames * u64::from(x.channels) * 4).sum();
-        ui.label(crate::localized_format!("Session media: {} files, {:.1} MB in memory (32-bit float)", s.sources.len(), bytes as f64 / 1_048_576.0));
-        let per_min = f64::from(s.sample_rate.hz()) * 60.0 * 3.0 / 1_048_576.0;
-        ui.label(crate::localized_format!("Recording at 24-bit uses {per_min:.1} MB per mono track-minute", per_min = per_min));
-        if let Some(p) = &app.engine.path {
-            ui.label(crate::localized_format!("Session file: {p}", p = p));
-        }
-    });
-    app.ui.show_disk_usage = open;
 }
 
 fn system_usage(app: &mut SoundApp, ctx: &egui::Context) {
@@ -532,6 +518,9 @@ fn configurations(app: &mut SoundApp, ctx: &egui::Context) {
             let n = app.ui.configurations.len() + 1;
             let mut snap = app.ui.clone();
             snap.configurations.clear();
+            snap.favorite_plugins.clear();
+            snap.insert_default_presets.clear();
+            snap.group_link_presets.clear();
             snap.docking_version = crate::docking::LAYOUT_VERSION;
             if let Ok(v) = serde_json::to_value(&snap) {
                 app.ui.configurations.push((format!("Configuration {n}"), v));
@@ -570,16 +559,25 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.preferences_page = app.ui.preferences_page;
     st.preferences_window_pos = app.ui.preferences_window_pos;
     st.reduce_visual_effects = app.ui.reduce_visual_effects;
+    st.tooltips = app.ui.tooltips;
     st.undo_levels = app.ui.undo_levels.clamp(1, 64);
     st.undo_history_show_timestamps = app.ui.undo_history_show_timestamps;
     st.keep_hidden_track_numbers = app.ui.keep_hidden_track_numbers;
+    st.edit_selection_follows_clip_list = app.ui.edit_selection_follows_clip_list;
     st.sends_default = app.ui.sends_default;
+    st.absolute_group_pan = app.ui.absolute_group_pan;
     st.zoom_toggle = app.ui.zoom_toggle;
     st.edit_length_seconds = app.ui.edit_length_seconds;
     st.release_input_on_disarm = app.ui.release_input_on_disarm;
     st.auto_name_separated_clips = app.ui.auto_name_separated_clips;
     st.auto_name_memory_locations = app.ui.auto_name_memory_locations;
     st.auto_marker_color = app.ui.auto_marker_color;
+    st.clip_gain_nudge_db = app.ui.clip_gain_nudge_db;
+    st.audio_clip_double_click = app.ui.audio_clip_double_click;
+    st.midi_clip_double_click_separate = app.ui.midi_clip_double_click_separate;
+    st.new_tracks_tick_timebase = app.ui.new_tracks_tick_timebase;
+    st.new_playlists_at_top = app.ui.new_playlists_at_top;
+    st.show_target_playlists_after_send = app.ui.show_target_playlists_after_send;
     st.auto_click_track = app.ui.auto_click_track;
     st.enable_automation_in_record = app.ui.enable_automation_in_record;
     st.console_monitor_indicators = app.ui.console_monitor_indicators;
@@ -591,6 +589,9 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.auto_arm_plugin_automation = app.ui.auto_arm_plugin_automation;
     st.automation_thin_tolerance = app.ui.automation_thin_tolerance;
     st.recent_sessions = app.ui.recent_sessions.clone();
+    st.favorite_plugins = app.ui.favorite_plugins.clone();
+    st.insert_default_presets = app.ui.insert_default_presets.clone();
+    st.group_link_presets = app.ui.group_link_presets.clone();
     st.session_locations = app.ui.session_locations.clone();
     st.session_templates = app.ui.session_templates.clone();
     st.historical_checkpoints = app.ui.historical_checkpoints;

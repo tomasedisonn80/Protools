@@ -56,6 +56,19 @@ fn bounce_of_a_session_with_a_relative_path_starts_in_the_default_folder() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_configured_bounce_folder_can_use_a_session_saved_in_the_current_directory() {
+    let mut engine = soundcraft_engine::demo::demo_engine();
+    engine.path = Some("Midnight Groove.scraft".into());
+    let mut app = SoundApp::new(engine, None, Services::default());
+    app.run("session.bounce_folder", serde_json::json!({"folder": "Mixes/Exports"})).unwrap();
+    assert!(app.dialogs.open_for_command(&app.engine, "file.bounce_mix"));
+    let Some(Dialog::Bounce { path, .. }) = &app.dialogs.open else { panic!("expected Bounce Mix dialog") };
+    let project = std::path::absolute(".").unwrap();
+    assert_eq!(Path::new(path), project.join("Mixes/Exports/Midnight Groove Bounce.wav").as_path());
+}
+
 /// A picked name that already says the format is written as picked: `Mix.aifc` is not turned
 /// into `Mix.aif`, a file the save dialog never asked about.
 #[test]

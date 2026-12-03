@@ -17,14 +17,43 @@ mod routing;
 mod sends;
 mod slots;
 
-pub(crate) use output::{output_window, toggle_output_window};
+pub(crate) use output::toggle_output_window;
 pub use plugin_menu::{instrument_menu, plugin_info, plugin_menu};
 pub(crate) use routing::{input_name, route_name, route_popup};
 #[cfg(test)]
 use sends::dragged_send_db;
 pub(crate) use sends::{Readout, editable_readout, parse_db, parse_pan};
-pub(crate) use sends::{send_slot, send_window};
+pub(crate) use sends::{open_send_window, send_slot};
 pub(crate) use slots::{insert_slot, instrument_slot};
+
+/// Draw floating mixer route controls and dismiss only the frontmost routing window on Escape.
+pub(crate) fn floating_route_windows(app: &mut SoundApp, ctx: &egui::Context) {
+    // Egui may have closed a popup or ended a text edit earlier in this pass.
+    let busy_id = egui::Id::unique("routing_windows_escape");
+    let busy = ctx.data(|d| d.get_temp(busy_id)).unwrap_or(false) || app.dialogs.open.is_some() || app.ui.show_search;
+    if !busy && crate::framework::escape_pressed(ctx) {
+        let doc = app.doc_epoch;
+        let mut open: Vec<_> = app.ui.output_windows.iter().map(|&track| output::output_window_id(doc, track)).collect();
+        open.extend(app.ui.send_windows.iter().map(|&(track, slot)| sends::send_window_id(doc, track, slot)));
+        let front =
+            ctx.memory(|memory| memory.layer_ids().map(|layer| layer.id).filter(|id| open.contains(id)).last()).or_else(|| open.last().copied());
+        if let Some(close) = front {
+            app.ui.output_windows.retain(|&track| output::output_window_id(doc, track) != close);
+            app.ui.send_windows.retain(|&(track, slot)| sends::send_window_id(doc, track, slot) != close);
+        }
+    }
+    sends::send_windows(app, ctx);
+    output::output_windows(app, ctx);
+    let busy = egui::Popup::is_any_open(ctx) || ctx.text_edit_focused();
+    ctx.data_mut(|d| d.insert_temp(busy_id, busy));
+}
+
+fn default_route_window_position(ctx: &egui::Context, index: usize) -> egui::Pos2 {
+    let origin = ctx.pointer_latest_pos().map_or(pos2(200.0, 200.0), |p| p + vec2(24.0, -160.0));
+    let offset = index as f32 * 180.0;
+    let dx = if origin.x + offset + 180.0 > ctx.content_rect().max.x { -offset } else { offset };
+    origin + vec2(dx, 0.0)
+}
 
 pub fn strip_width(narrow: bool) -> f32 {
     if narrow { 64.0 } else { 98.0 }
@@ -246,6 +275,7 @@ fn strip(app: &mut SoundApp, ui: &mut Ui, id: TrackId, snap: Option<&MeterSnapsh
     y = group_selector(app, ui, &cx, y);
     y = pan_section(app, ui, &cx, y);
     y = toggle_rows(app, ui, &cx, y);
+    y = delay_readouts(app, ui, &cx, y);
     fader_and_meter(app, ui, &cx, y, snap);
     name_and_readout(app, ui, &cx);
 }
@@ -562,7 +592,7 @@ fn pan_section(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) -
             let before = v;
             let resp = pan_knob(&mut c, ks, &mut v, "Pan (drag; double-click centres)");
             if (v - before).abs() > f32::EPSILON {
-                let _ = app.engine.execute_merged("mix.pan", &json!({"track": id.0, "pan": v, "index": i}), &format!("pan:{}:{i}", id.0));
+                app.set_pan_merged(id, i, v, &format!("pan:{}:{i}", id.0));
             }
             let _ = resp;
             let pr = Rect::from_center_size(pos2(cx, y + 42.0), vec2(ks + 8.0, 13.0));
@@ -580,7 +610,7 @@ fn pan_section(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) -
                 },
             );
             if let Some(v) = entered {
-                let _ = app.engine.execute_merged("mix.pan", &json!({"track": id.0, "pan": v, "index": i}), &format!("pan:{}:{i}", id.0));
+                app.set_pan_merged(id, i, v, &format!("pan:{}:{i}", id.0));
             }
         }
         y += 54.0;
@@ -629,6 +659,92 @@ fn toggle_rows(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) -
     }
     y += 26.0;
     y
+}
+
+fn delay_readouts(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) -> f32 {
+    if !cx.shows("delay_compensation") {
+        return y;
+    }
+    let delay = app.meter_snapshot.tracks.get(&cx.id).and_then(|meter| meter.delay).filter(|_| !cx.track.inactive);
+    let mut column = ui.new_child(
+        egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(cx.x0, y), vec2(cx.inner_w, 82.0))).layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    column.spacing_mut().item_spacing.y = 0.0;
+    let t = Tokens::current();
+    for (short, label, value, excess) in [
+        (
+            "Delay",
+            crate::localized_format!("Reported insert delay for {}", cx.track.name),
+            delay.map(|delay| delay.reported),
+            delay.map_or(0, soundcraft_mix::StripDelay::excess),
+        ),
+        ("Comp", crate::localized_format!("Applied delay compensation for {}", cx.track.name), delay.map(|delay| delay.compensation), 0),
+    ] {
+        let number = value.map_or_else(|| "–".into(), |samples| samples.to_string());
+        let accessible_value =
+            value.map_or_else(|| crate::localization::text("Unavailable").to_owned(), |samples| crate::localized_format!("{} samples", samples));
+        let (r, resp) = column.allocate_exact_size(vec2(cx.inner_w, 14.0), Sense::hover());
+        inset(column.painter(), r, t.counter_bg);
+        let painter = column.painter().with_clip_rect(r);
+        let caption = crate::localization::text(if excess > 0 { "Limit" } else { short });
+        let color = if excess > 0 { t.meter_red } else { t.text_dim };
+        let caption_rect = painter.text(r.left_center() + vec2(2.0, 0.0), Align2::LEFT_CENTER, caption, regular(8.5), color);
+
+        let width = (r.max.x - caption_rect.max.x - 5.0).max(1.0);
+        let mut job = egui::text::LayoutJob::simple(number, regular(9.0), t.counter_text, width);
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        job.wrap.overflow_character = Some('…');
+        let galley = painter.layout_job(job);
+        let at = r.right_center() - vec2(galley.size().x + 2.0, galley.size().y * 0.5);
+        painter.galley(at, galley, t.counter_text);
+        resp.widget_info(|| {
+            // Status readouts carry both a name and a value in AccessKit.
+            let mut info = egui::WidgetInfo::labeled(egui::Role::Status, true, &label);
+            info.current_text_value = Some(accessible_value.clone());
+            info
+        });
+        if excess > 0 {
+            let warning = crate::localized_format!("{} samples above the compensation limit", excess);
+            resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(warning.clone()));
+            resp.on_hover_text(format!("{label} · {accessible_value}\n{warning}"));
+        } else {
+            resp.on_hover_text(format!("{label} · {accessible_value}"));
+        }
+    }
+    if cx.track.kind != TrackKind::Vca {
+        let ignore = app.engine.session().edit.flag(&soundcraft_model::ignore_reported_delay_flag(cx.id));
+        let label = crate::localized_format!("Ignore reported delay for {}", cx.track.name);
+        let button = text_toggle(&mut column, vec2(cx.inner_w, 17.0), crate::localization::text("Ignore"), ignore, t.accent, &label);
+        if button.clicked() {
+            let _ = app.run("mix.ignore_reported_delay", json!({"track": cx.id, "value": !ignore}));
+        }
+    }
+    manual_delay_controls(app, &mut column, cx);
+    y + 83.0
+}
+
+fn manual_delay_controls(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>) {
+    if !soundcraft_model::supports_manual_delay(cx.track.kind) {
+        return;
+    }
+    let (mut samples, bypassed) = soundcraft_model::manual_delay(&app.engine.session().edit, cx.id);
+    let label = crate::localized_format!("Manual delay offset for {} in samples", cx.track.name);
+    let max = soundcraft_model::MAX_DELAY_COMPENSATION_SAMPLES;
+    let field = ui
+        .add_sized(vec2(cx.inner_w, 17.0), egui::DragValue::new(&mut samples).range(-max..=max).speed(1.0))
+        .accessible_name(&label)
+        .on_hover_text(label);
+    if field.changed() {
+        let _ = app.engine.execute_merged("mix.manual_delay", &json!({"track": cx.id, "samples": samples}), &format!("manual_delay:{}", cx.id.0));
+    }
+    if field.drag_stopped() || field.lost_focus() {
+        app.engine.end_merge();
+    }
+    let label = crate::localized_format!("Bypass manual delay offset for {}", cx.track.name);
+    if text_toggle(ui, vec2(cx.inner_w, 17.0), crate::localization::text("Bypass"), bypassed, Tokens::current().accent, &label).clicked() {
+        let _ = app.run("mix.manual_delay", json!({"track": cx.id, "bypass": !bypassed}));
+    }
 }
 
 /// The fader and its meter.
@@ -730,8 +846,76 @@ fn name_and_readout(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>) {
 #[cfg(test)]
 mod tests {
     use super::{Readout, dragged_send_db, editable_readout, parse_db, parse_pan};
+    use crate::SoundApp;
     use egui::{Event, Modifiers, PointerButton, Rect, pos2, vec2};
-    use soundcraft_model::TrackKind;
+    use serde_json::json;
+    use soundcraft_model::{TrackId, TrackKind};
+
+    #[test]
+    fn mix_strip_shows_processor_delay_and_compensation_for_each_track() {
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        app.run("window.mix", json!({})).unwrap();
+        let slow = app.run("track.new", json!({"name": "Latent"})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
+        let aligned = app.run("track.new", json!({"name": "Aligned"})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
+        app.run("view.mix_section", json!({"section": "delay_compensation"})).unwrap();
+        app.meter_snapshot.tracks.entry(slow).or_default().delay = Some(soundcraft_mix::StripDelay { reported: 480, compensation: 0 });
+        app.meter_snapshot.tracks.entry(aligned).or_default().delay = Some(soundcraft_mix::StripDelay { reported: 0, compensation: 480 });
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1280.0, 900.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        for (label, expected) in [
+            ("Reported insert delay for Latent", "480 samples"),
+            ("Applied delay compensation for Latent", "0 samples"),
+            ("Reported insert delay for Aligned", "0 samples"),
+            ("Applied delay compensation for Aligned", "480 samples"),
+        ] {
+            assert_eq!(h.get_by_label(label).value().as_deref(), Some(expected));
+        }
+
+        let over_limit = soundcraft_mix::StripDelay { reported: u32::MAX as usize, compensation: 0 };
+        h.state_mut().meter_snapshot.tracks.get_mut(&slow).unwrap().delay = Some(over_limit);
+        h.state_mut().ui.narrow_mix = true;
+        h.run_steps(2);
+        let over_limit_readout = h.get_by_label("Reported insert delay for Latent");
+        let warning = format!("{} samples above the compensation limit", over_limit.excess());
+        assert_eq!(over_limit_readout.value().as_deref(), Some("4294967295 samples"));
+        assert_eq!(over_limit_readout.accesskit_node().description(), Some(warning));
+        assert_eq!(h.get_by_label("Applied delay compensation for Latent").value().as_deref(), Some("0 samples"));
+        assert!(
+            h.get_by_label("Reported insert delay for Aligned")
+                .accesskit_node()
+                .description()
+                .is_none_or(|description| !description.contains("above the compensation limit"))
+        );
+        let toggle = "Ignore reported delay for Latent";
+        let flag = soundcraft_model::ignore_reported_delay_flag(slow);
+        h.get_by_label(toggle).click();
+        h.run_steps(2);
+        assert!(h.state().engine.session().edit.flag(&flag));
+        assert!(h.state().engine.session().edit.delay_compensation);
+        h.get_by_label(toggle).click();
+        h.run_steps(2);
+        assert!(!h.state().engine.session().edit.flag(&flag));
+        h.state_mut().run("mix.manual_delay", json!({"track": slow, "samples": -23})).unwrap();
+        h.run_steps(2);
+        assert!(h.query_by_label("Manual delay offset for Latent in samples").is_some());
+        h.get_by_label("Bypass manual delay offset for Latent").click();
+        h.run_steps(2);
+        assert_eq!(soundcraft_model::manual_delay(&h.state().engine.session().edit, slow), (-23, true));
+        h.get_by_label("Bypass manual delay offset for Latent").click();
+        h.run_steps(2);
+        assert_eq!(soundcraft_model::manual_delay(&h.state().engine.session().edit, slow), (-23, false));
+    }
 
     #[test]
     fn master_strip_has_no_input_selector() {

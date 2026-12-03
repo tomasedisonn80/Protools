@@ -93,6 +93,7 @@ fn processed_insert_age_is_uncapped_while_pdc_stays_capped_and_overflow_falls_ba
     let live = LiveInput {
         input: &[],
         midi: &[],
+        audition: &[None; 2],
         ports: None,
         midi_lost: 0,
         midi_target: None,

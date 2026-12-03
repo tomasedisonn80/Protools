@@ -258,7 +258,27 @@ fn save_preset(dir: &std::path::Path, name: &str, body: &serde_json::Value) -> s
     std::fs::rename(&staged, &target)
 }
 
-/// Factory default plus user presets for a plugin insert; user presets need a desktop preset directory.
+fn read_preset(dir: &std::path::Path, name: &str, info: &soundcraft_dsp::PluginInfo) -> Option<crate::InsertDefaultPreset> {
+    let text = std::fs::read_to_string(dir.join(format!("{name}.json"))).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    if value.get("plugin").is_some_and(|plugin| plugin.as_str() != Some(info.id)) {
+        return None;
+    }
+    let params = value
+        .get("params")?
+        .as_object()?
+        .iter()
+        .filter_map(|(key, raw)| {
+            // Ignore removed parameter IDs so old user presets remain readable.
+            let parameter = info.param(key)?;
+            let number = raw.as_f64().filter(|number| number.is_finite())? as f32;
+            Some((key.clone(), number.clamp(parameter.min, parameter.max)))
+        })
+        .collect();
+    Some(crate::InsertDefaultPreset { name: name.to_owned(), params })
+}
+
+/// Presets in the session and in the desktop user's preset library.
 fn preset_menu(
     app: &mut SoundApp,
     ui: &mut Ui,
@@ -272,45 +292,79 @@ fn preset_menu(
         let _ = app.run("mix.insert_params", json!({"track": tid.0, "slot": slot, "params": defaults, "preset": "<factory default>"}));
         ui.close();
     }
-    let Some(dir) = preset_dir(app, info.id) else {
-        ui.label(crate::localization::text("User presets need the desktop app."));
-        return;
-    };
-    let mut names: Vec<String> = std::fs::read_dir(&dir)
-        .map(|rd| rd.flatten().filter_map(|e| e.path().file_stem().and_then(std::ffi::OsStr::to_str).map(str::to_string)).collect())
-        .unwrap_or_default();
-    names.sort();
-    for n in &names {
-        if ui.button(n).clicked() {
-            if let Ok(text) = std::fs::read_to_string(dir.join(format!("{n}.json")))
-                && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
-            {
-                // Old presets may carry parameters the plugin no longer exposes; drop them so recall succeeds.
-                let params: serde_json::Map<String, serde_json::Value> = v
-                    .get("params")
-                    .and_then(serde_json::Value::as_object)
-                    .into_iter()
-                    .flatten()
-                    .filter(|(k, val)| info.params.iter().any(|pi| pi.id == k.as_str()) && val.as_f64().is_some_and(f64::is_finite))
-                    .map(|(k, val)| (k.clone(), val.clone()))
-                    .collect();
-                let _ = app.run("mix.insert_params", json!({"track": tid.0, "slot": slot, "params": params, "preset": n}));
+    let session_presets = app.engine.session_insert_preset_names(info.id);
+    if !session_presets.is_empty() {
+        ui.menu_button(crate::localization::text("Session Presets"), |ui| {
+            for name in &session_presets {
+                if ui.button(name).clicked() {
+                    if let Err(error) = app.run("mix.session_preset_load", json!({"track": tid, "slot": slot, "name": name})) {
+                        app.ui.status = error;
+                    }
+                    ui.close();
+                }
             }
-            ui.close();
+        });
+    }
+    let dir = preset_dir(app, info.id);
+    let mut names: Vec<String> = dir
+        .as_ref()
+        .and_then(|dir| std::fs::read_dir(dir).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension()? == "json" { path.file_stem()?.to_str().map(str::to_owned) } else { None }
+        })
+        .collect();
+    names.sort();
+    let default = app.ui.insert_default_presets.get(info.id).map(|preset| preset.name.clone());
+    if default.is_some() || !names.is_empty() {
+        ui.menu_button(crate::localization::text("Default for New Inserts"), |ui| {
+            if ui.selectable_label(default.is_none(), crate::localization::text("Use Factory Settings")).clicked() {
+                app.recent_changed |= app.ui.insert_default_presets.remove(info.id).is_some();
+                ui.close();
+            }
+            for name in &names {
+                let label = crate::localized_format!("Set {} as Default", name);
+                if ui.selectable_label(default.as_ref() == Some(name), label).clicked() {
+                    if let Some(preset) = dir.as_ref().and_then(|dir| read_preset(dir, name, info)) {
+                        app.ui.insert_default_presets.insert(info.id.to_owned(), preset);
+                        app.recent_changed = true;
+                    } else {
+                        app.ui.status = crate::localization::text("Could not read the preset").into();
+                    }
+                    ui.close();
+                }
+            }
+        });
+    }
+    if let Some(dir) = &dir {
+        for name in &names {
+            if ui.button(name).clicked() {
+                if let Some(preset) = read_preset(dir, name, info) {
+                    let _ = app.run("mix.insert_params", json!({"track": tid.0, "slot": slot, "params": preset.params, "preset": preset.name}));
+                } else {
+                    app.ui.status = crate::localization::text("Could not read the preset").into();
+                }
+                ui.close();
+            }
         }
     }
     ui.separator();
-    let key = egui::Id::unique(("preset_name", tid.0, slot));
+    let key = egui::Id::unique(("preset_name", app.doc_epoch, tid.0, slot));
     let mut name: String = ui.ctx().memory(|m| m.data.get_temp(key)).unwrap_or_else(|| format!("{} preset", info.name));
     ui.horizontal(|ui| {
         crate::widgets::named_text_field(
             ui.add(egui::TextEdit::singleline(&mut name).desired_width(140.0)),
             crate::localization::text("Preset name"),
         );
-        if ui.button(crate::localization::text("Save")).clicked() {
+        if let Some(dir) = &dir
+            && ui.button(crate::localization::text("Save")).clicked()
+        {
             let clean = soundcraft_engine::io::sanitize_name(&name);
             let body = json!({"format": "soundcraft-plugin-preset", "plugin": info.id, "params": ins.params});
-            let ok = save_preset(&dir, &clean, &body).is_ok();
+            let ok = save_preset(dir, &clean, &body).is_ok();
             app.ui.status = if ok {
                 crate::localized_format!("Saved preset {clean}", clean = clean)
             } else {
@@ -318,6 +372,15 @@ fn preset_menu(
             };
             if ok {
                 let _ = app.run("mix.insert_params", json!({"track": tid.0, "slot": slot, "params": {}, "preset": clean}));
+            }
+        }
+        if ui.button(crate::localization::text("Save in Session")).clicked() {
+            match app.run("mix.session_preset_save", json!({"track": tid, "slot": slot, "name": name})) {
+                Ok(_) => {
+                    app.ui.status = crate::localized_format!("Saved {} in the session", name.trim());
+                    ui.close();
+                }
+                Err(error) => app.ui.status = error,
             }
         }
     });

@@ -1662,14 +1662,95 @@ automation	trim	微调
 	Stop Audition	停止试听
 	{} Send {}	{} 发送 {}
 	{} dBFS	{} dBFS
+	Default Automatic Naming to English	自动命名时默认使用英语
 	Resize session overview	调整会话概览大小
+	Add Prefix	添加前缀
+	Batch Rename…	批量重命名…
+	Duplicate Group	复制编组
+	Mute Send {} for {}	将发送 {} 静音（轨道 {}）
+	Note attacks	音符起点
+	Note releases	音符终点
+	Pre-fader Send {} for {}	推子前发送 {}（轨道 {}）
+	Randomize timing (% of half grid)	随机化时序（半格百分比）
+	Relink Audio by Identity…	按标识重新链接音频…
+	Relinked audio to {}	音频已重新链接到 {}
+	Replace Text	替换文本
+	Send {} fader for {}	发送 {} 的推子（轨道 {}）
+	Send {} level control for {}	发送 {} 的电平控件（轨道 {}）
+	Send {} level value for {}	发送 {} 的电平值（轨道 {}）
+	Send {} pan for {} (drag; double-click centres)	发送 {} 的声像（轨道 {}，拖动调整，双击居中）
+	Show Only Group Tracks	仅显示编组轨道
+	Step input keys	步进输入按键
+	Total mix delay	总混音延迟
+	Unavailable	不可用
+	Value in %	百分比值
+	Noise Burst Peak Protection	突发噪声峰值保护
+	Active	活动
+	Change note pitch	更改音符音高
+	Default Project Folder	默认项目文件夹
+	Folder relative to the session	相对于会话的文件夹
+	Follow piano roll grid	跟随钢琴卷帘网格
+	New note length	新音符时值
+	Select chord voice	选择和弦声部
+	Send {} active for {}	发送 {}（轨道 {}）的活动状态
+	Set Default Folder	设置默认文件夹
+	Split note here	在此处分割音符
+	Stereo pan depth	立体声声像深度
+	Substitute Missing Audio…	替换缺失音频…
+	Substituted audio with {}	已使用 {} 替换音频
+	{} dB	{} dB
+	Add {} to favorites	将 {} 添加到收藏
+	Applied delay compensation for {}	为 {} 应用的延迟补偿
+	Averages left and right into one channel. Surround sources are folded to stereo first.	将左右声道取平均值合成单声道。环绕声源先混缩为立体声。
+	Bounce this path…	导出此路径…
+	Delete selected notes	删除所选音符
 	Detailed Tool Tips	详细工具提示
 	Docked MIDI Editor	停靠的 MIDI 编辑器
 	Double-Clicking a MIDI Clip Opens	双击 MIDI 片段时打开
 	Edit Selection Follows Clip List Selection	编辑选区跟随片段列表选择
+	Favorites	收藏
 	Function Tool Tips	功能工具提示
+	Group Keyboard Focus	分组键盘焦点
+	Main Mix	主混音
 	Memory location type	记忆位置类型
+	No favorites available	没有可用的收藏
+	Remove {} from favorites	将 {} 从收藏中移除
+	Reported insert delay for {}	{} 报告的插入延迟
+	Scale degree shift	音级偏移量
+	Scale degrees	音级
+	Score staff for {track}	{track} 的五线谱
+	Select notes	选择音符
 	Separate MIDI Editor	独立 MIDI 编辑器
 	Show Target Playlists after Sending a Clip Selection	发送片段选区后显示目标播放列表
-	Step input keys	步进输入按键
+	Show {name} staff	显示 {name} 的五线谱
+	Source	源
+	Sum to mono	合成为单声道
+	Unavailable bus	总线不可用
+	{} samples above the compensation limit	超出补偿上限 {} 个采样
+	Alternate Playlist Lanes	备用播放列表通道
+	Could not read the preset	无法读取预设
+	Default for New Inserts	新插入的默认预设
+	Playlist lane {}	播放列表通道 {}
+	Set {} as Default	将 {} 设为默认
 	Time reference for memory location {}	记忆位置 {} 的时间参照
+	Use Factory Settings	使用出厂设置
+	Adjust Existing Crossfade Shape	调整现有交叉淡化的形状
+	Capture at {} Hz, {}-bit float	以 {} Hz、{} 位浮点格式录制
+	Include audio clip starts	包括音频片段的起点
+	Keep Score Editor on top	将乐谱编辑器保持在最上层
+	Quantize recorded MIDI	量化录制的 MIDI
+	Save in Session	保存到会话
+	Saved {} in the session	已将 {} 保存到会话
+	Session Presets	会话预设
+	Start a new recording to recover its allocation.	开始新的录制以恢复其分配位置。
+	Unavailable for {}: {}	{} 不可用：{}
+	Audition	试听
+	Bypass manual delay offset for {}	旁路 {} 的手动延迟偏移
+	Delay (ms)	延迟（毫秒）
+	Ignore	忽略
+	Ignore reported delay for {}	忽略 {} 报告的延迟
+	Include {}	包括 {}
+	Manual delay offset for {} in samples	{} 的手动延迟偏移（采样）
+	Millisecond delay	毫秒延迟
+	Score playback scrolling	乐谱播放滚动
+	Tick delay	刻度延迟

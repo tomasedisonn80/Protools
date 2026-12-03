@@ -97,6 +97,9 @@ struct AiffFields {
 }
 
 impl TakeHeader {
+    /// Both native take encoders store 32-bit floating-point samples.
+    pub const SAMPLE_BYTES: u64 = 4;
+
     pub fn new(format: RecordingFormat, rate: u32, channels: usize) -> io::Result<Self> {
         let channels = u16::try_from(channels).map_err(io::Error::other)?;
         let (empty, aiff) = match format {
@@ -117,7 +120,7 @@ impl TakeHeader {
     }
 
     pub fn bytes_per_frame(&self) -> u64 {
-        u64::from(self.channels) * 4
+        u64::from(self.channels) * Self::SAMPLE_BYTES
     }
 
     pub fn frame_limit(&self) -> u64 {

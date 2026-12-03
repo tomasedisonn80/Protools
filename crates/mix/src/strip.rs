@@ -74,6 +74,9 @@ pub(crate) struct Strip {
     clipbuf: Vec<Vec<f32>>,
     /// Total latency of the active inserts (samples).
     pub(crate) latency: usize,
+    pub(crate) reported_latency: usize,
+    pub(crate) ignore_reported_delay: bool,
+    pub(crate) manual_delay: i32,
     /// Sample ages of the selected send taps after their actual applied alignment.
     pub(crate) send_pre_age: SignalAge,
     pub(crate) send_post_age: SignalAge,
@@ -88,7 +91,7 @@ pub(crate) struct Strip {
 
 /// Most latency delay compensation handles: 2^20 samples, about 22 s at 48 kHz. A strip reports
 /// at most this, whatever its plugins claim, so a bogus value can't stall offline renders.
-pub(crate) const MAX_LATENCY: usize = 1 << 20;
+pub(crate) const MAX_LATENCY: usize = soundcraft_model::MAX_DELAY_COMPENSATION_SAMPLES as usize;
 
 /// A multichannel delay line (samples). The rings only grow (keeping their contents), so a delay
 /// change in the callback moves the read offset instead of reallocating and zeroing.
@@ -158,6 +161,29 @@ impl DelayLine {
 }
 
 impl Strip {
+    pub(crate) fn set_reported_latency(&mut self, samples: usize) {
+        self.reported_latency = samples;
+        self.latency = samples.min(MAX_LATENCY);
+    }
+
+    pub(crate) fn compensation_latency(&self) -> usize {
+        if self.ignore_reported_delay { 0 } else { self.latency }
+    }
+
+    /// The stage may need more common latency so a negative offset can advance this strip
+    /// relative to its peers by delaying the peers, without reading future audio.
+    pub(crate) fn alignment_floor(&self) -> usize {
+        self.compensation_latency().saturating_add(self.manual_delay.min(0).unsigned_abs() as usize).min(MAX_LATENCY)
+    }
+
+    pub(crate) fn alignment_delay(&self, floor: usize) -> usize {
+        floor.saturating_sub(self.compensation_latency()).saturating_add_signed(self.manual_delay as isize).min(MAX_LATENCY)
+    }
+
+    pub(crate) fn instrument_latency(&self) -> usize {
+        self.instrument.as_ref().filter(|slot| !slot.failed).map_or(0, |slot| slot.plugin.latency())
+    }
+
     pub(crate) fn new() -> Self {
         Strip {
             buf: Vec::new(),
@@ -177,6 +203,9 @@ impl Strip {
             clip_fx: HashMap::new(),
             clipbuf: Vec::new(),
             latency: 0,
+            reported_latency: 0,
+            ignore_reported_delay: false,
+            manual_delay: 0,
             send_pre_age: SignalAge::Known(0),
             send_post_age: SignalAge::Known(0),
             align: DelayLine::default(),
@@ -239,6 +268,7 @@ impl SlotCtx<'_> {
 pub(crate) struct LiveInput<'a> {
     pub(crate) input: &'a [Vec<f32>],
     pub(crate) midi: &'a [LiveMidi],
+    pub(crate) audition: &'a [Option<crate::AuditionEvent>; 2],
     pub(crate) ports: Option<&'a MidiPorts>,
     /// Ports whose events were dropped before this block.
     pub(crate) midi_lost: u64,
@@ -404,6 +434,9 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
             }
         }
         strip.live.set_clip_notes(&strip.held);
+        for event in live.audition.iter().flatten().filter(|event| event.track == t.id) {
+            strip.live.audition(inst.plugin.as_mut(), event.pitch, event.velocity, s.sample_rate.hz());
+        }
         if monitor_midi {
             strip.live.play(t, inst.plugin.as_mut(), live.midi, live.ports, frames);
         } else if strip.live.touched() && strip.live.release(inst.plugin.as_mut()) {
@@ -423,6 +456,7 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
                 *x = 0.5 * (*x + *y);
             }
         }
+        strip.live.advance_audition_tail(frames);
         if contain_failure(inst, &mut strip.buf, frames) {
             strip.failures.record(INSTRUMENT_SLOT);
         }
@@ -433,7 +467,7 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
 fn run_inserts(t: &Track, strip: &mut Strip, blk: Block, transport: &Transport, input_age: SignalAge) {
     let Block { pos, frames, .. } = blk;
     let mut gr = 0.0f32;
-    let inst_latency = strip.instrument.as_ref().filter(|i| !i.failed).map_or(0, |i| i.plugin.latency());
+    let inst_latency = strip.instrument_latency();
     let mut latency = inst_latency;
     let mut send_age = input_age.delayed(inst_latency);
     for (i, ins) in t.mixer.inserts.iter().enumerate() {
@@ -456,7 +490,7 @@ fn run_inserts(t: &Track, strip: &mut Strip, blk: Block, transport: &Transport, 
         }
     }
     strip.gr = gr;
-    strip.latency = latency.min(MAX_LATENCY);
+    strip.set_reported_latency(latency);
     strip.send_pre_age = send_age;
     strip.send_post_age = send_age;
 }
@@ -509,6 +543,13 @@ fn mute_lane(t: &Track) -> Option<&soundcraft_model::AutomationLane> {
     t.mixer.automation_mode.reads().then(|| t.lane(&AutoParam::Mute).filter(|lane| !lane.points.is_empty())).flatten()
 }
 
+fn monitors_instrument(track: &Track, strip: &Strip, live: &LiveInput<'_>) -> bool {
+    midi_thru_for(track, live.midi_target)
+        || strip.live.touched()
+        || strip.live.audition_pending()
+        || live.audition.iter().flatten().any(|event| event.track == track.id)
+}
+
 pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &HashMap<BusId, BusBuf>, live: &LiveInput<'_>, blk: Block) {
     let Block { pos, frames, any_solo, click_track, .. } = blk;
     zero_buf(&mut strip.buf, frames);
@@ -520,9 +561,8 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
             monitor_input(t, strip, live, frames);
         }
         TrackKind::Audio if live.monitor_only => {}
-        // Stopped: only a track that plays live MIDI input sounds (and one that just stopped
-        // doing so, to release its notes).
-        TrackKind::Instrument | TrackKind::Midi if live.monitor_only && !midi_thru_for(t, live.midi_target) && !strip.live.touched() => {}
+        // Stopped instruments play monitored MIDI or editor audition, including bounded release.
+        TrackKind::Instrument | TrackKind::Midi if live.monitor_only && !monitors_instrument(t, strip, live) => {}
         TrackKind::Audio => render_audio_clips(s, t, strip, blk),
         TrackKind::Aux | TrackKind::Folder => {
             input_age = read_aux_bus(t, strip, busses, frames);
@@ -589,7 +629,7 @@ pub(crate) fn note_insert_latency(t: &Track, strip: &mut Strip, blk: Block) {
         apply_params(slot, ins, t, i, blk.pos, blk.automation_suspended);
         latency = latency.saturating_add(slot.plugin.latency());
     }
-    strip.latency = latency.min(MAX_LATENCY);
+    strip.set_reported_latency(latency);
 }
 
 pub(crate) fn apply_params(slot: &mut PluginSlot, ins: &soundcraft_model::Insert, t: &Track, i: usize, pos: Samples, suspended: bool) {

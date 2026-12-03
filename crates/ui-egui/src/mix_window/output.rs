@@ -3,7 +3,7 @@
 
 use super::routing::{destination_meter, route_name, route_popup};
 use super::sends::{Readout, editable_readout, parse_db, parse_pan};
-use super::{SoundApp, Tokens, TrackId, TrackKind, db_text, fader, json, pan_knob, pan_text, pos2, surround_panned, text_toggle, vec2};
+use super::{SoundApp, Tokens, TrackId, TrackKind, db_text, fader, json, pan_knob, pan_text, surround_panned, text_toggle, vec2};
 use crate::widgets::{SelectorLabels, selector_box_named};
 
 /// Open this track's Output controls, or close them when they are already open.
@@ -16,35 +16,16 @@ pub(crate) fn toggle_output_window(app: &mut SoundApp, track: TrackId) {
     }
 }
 
-fn output_window_id(document: u64, track: TrackId) -> egui::Id {
+pub(super) fn output_window_id(document: u64, track: TrackId) -> egui::Id {
     egui::Id::unique(("output_window", document, track))
 }
 
-/// Draw each open Output window. Escape closes the frontmost one.
-pub(crate) fn output_window(app: &mut SoundApp, ctx: &egui::Context) {
-    // A menu or a text field gets Escape first. egui may have dismissed it earlier this frame,
-    // so use last frame's state as well as current dialogs.
-    let busy_id = egui::Id::unique("output_window_escape");
-    let busy = ctx.data(|d| d.get_temp(busy_id)).unwrap_or(false) || app.dialogs.open.is_some() || app.ui.show_search;
-    if !busy && crate::framework::escape_pressed(ctx) {
-        let windows = &mut app.ui.output_windows;
-        let document = app.doc_epoch;
-        let front = ctx
-            .memory(|memory| {
-                memory.layer_ids().filter_map(|layer| windows.iter().position(|&track| output_window_id(document, track) == layer.id)).last()
-            })
-            .or_else(|| windows.len().checked_sub(1));
-        if let Some(index) = front {
-            windows.remove(index);
-        }
-    }
+pub(super) fn output_windows(app: &mut SoundApp, ctx: &egui::Context) {
     for (index, track) in app.ui.output_windows.clone().into_iter().enumerate() {
         if !output_window_contents(app, ctx, track, index) {
             app.ui.output_windows.retain(|&id| id != track);
         }
     }
-    let busy = egui::Popup::is_any_open(ctx) || ctx.text_edit_focused();
-    ctx.data_mut(|d| d.insert_temp(busy_id, busy));
 }
 
 /// Returns false when this window closes or its track disappears.
@@ -56,15 +37,12 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, 
     // never reaches a track of the new one with the same id.
     let doc = app.doc_epoch;
     let mut open = true;
-    let origin = ctx.pointer_latest_pos().map_or(pos2(200.0, 200.0), |p| p + vec2(24.0, -160.0));
-    let offset = index as f32 * 180.0;
-    let dx = if origin.x + offset + 180.0 > ctx.content_rect().max.x { -offset } else { offset };
     egui::Window::new(format!("{name} · Output"))
         .id(output_window_id(doc, id))
         .open(&mut open)
         .auto_sized()
         .collapsible(false)
-        .default_pos(origin + vec2(dx, 0.0))
+        .default_pos(super::default_route_window_position(ctx, index))
         .show(ctx, |ui| {
             ui.set_width(150.0);
             ui.vertical_centered(|ui| {
@@ -100,11 +78,7 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, 
                                 let before = v;
                                 pan_knob(ui, 32.0, &mut v, &format!("{name} output pan {} (drag; double-click centres)", i + 1));
                                 if (v - before).abs() > f32::EPSILON {
-                                    let _ = app.engine.execute_merged(
-                                        "mix.pan",
-                                        &json!({"track": id.0, "pan": v, "index": i}),
-                                        &format!("pan:{}:{i}", id.0),
-                                    );
+                                    app.set_pan_merged(id, i, v, &format!("pan:{}:{i}", id.0));
                                 }
                                 let (pr, _) = ui.allocate_exact_size(vec2(32.0, 13.0), egui::Sense::hover());
                                 ui.painter().rect_filled(pr, 1.0, t.counter_bg);
@@ -122,11 +96,7 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, 
                                 );
                                 // The strip's merge key, so a typed value joins a running automation pass.
                                 if let Some(v) = typed {
-                                    let _ = app.engine.execute_merged(
-                                        "mix.pan",
-                                        &json!({"track": id.0, "pan": v, "index": i}),
-                                        &format!("pan:{}:{i}", id.0),
-                                    );
+                                    app.set_pan_merged(id, i, v, &format!("pan:{}:{i}", id.0));
                                 }
                             });
                         }

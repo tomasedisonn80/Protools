@@ -59,6 +59,118 @@ fn groups_list_rows_are_named_and_report_whether_the_group_is_active() {
 }
 
 #[test]
+fn group_letters_toggle_only_with_groups_keyboard_focus() {
+    let mut h = harness();
+    let before = h.state().engine.session().groups[0].clone();
+    assert_eq!(before.letter, 'a');
+    assert!(before.active);
+
+    h.get_by_role_and_label(Role::Button, "Group Keyboard Focus").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::A);
+    h.run_steps(2);
+    assert!(!h.state().engine.session().groups[0].active);
+
+    h.get_by_role_and_label(Role::TextInput, "Find Clips").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::A);
+    h.event(egui::Event::Text("a".into()));
+    h.run_steps(2);
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Find Clips").accesskit_node().value().as_deref(), Some("a"));
+    assert!(!h.state().engine.session().groups[0].active);
+    assert_eq!(h.state().engine.session().groups[0].members, before.members);
+}
+
+#[test]
+fn groups_panel_distinguishes_partial_full_and_extra_track_selection() {
+    let mut engine = soundcraft_engine::Engine::default();
+    engine.execute("track.new", &json!({"rows": [{"name": "Kick"}, {"name": "Snare"}, {"name": "Room"}]})).unwrap();
+    engine.execute("track.group", &json!({"name": "Rhythm", "tracks": ["Kick", "Snare"]})).unwrap();
+    let mut h = harness_for(SoundApp::new(engine, None, Services::default()));
+
+    for enabled in [Toggled::True, Toggled::False] {
+        for (tracks, text, description) in [
+            (vec!["Kick"], "Partial", "Some group tracks selected"),
+            (vec!["Kick", "Snare"], "All", "Only the group tracks are selected"),
+            (vec!["Kick", "Snare", "Room"], "All + Others", "The group tracks and other tracks are selected"),
+        ] {
+            h.state_mut().run("edit.select", json!({"tracks": tracks, "exact": true})).unwrap();
+            h.run_steps(2);
+            let node = h.get_by_role_and_label(Role::CheckBox, "Rhythm");
+            assert_eq!(node.accesskit_node().toggled(), Some(enabled));
+            assert_eq!(node.accesskit_node().description().as_deref(), Some(description));
+            let rect = node.rect();
+            assert!(h.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(label)
+                if label.galley.text() == text && rect.contains(label.pos))));
+        }
+        h.state_mut().run("track.group_toggle", json!({"group": "Rhythm"})).unwrap();
+    }
+}
+
+#[test]
+fn filtering_groups_shows_combined_groups_in_each_type_without_editing_memberships() {
+    let mut engine = soundcraft_engine::Engine::default();
+    engine.execute("track.new", &json!({"name": "Lead"})).unwrap();
+    for (name, edit, mix) in [("Edit only", true, false), ("Mix only", false, true), ("Edit and Mix", true, true)] {
+        engine.execute("track.group", &json!({"name": name, "track": "Lead", "edit": edit, "mix": mix})).unwrap();
+    }
+    let mut h = harness_for(SoundApp::new(engine, None, Services::default()));
+    let before = h.state().engine.session_arc();
+    for (label, edit, mix) in [("Edit Groups", true, false), ("Mix Groups", false, true), ("All Groups", true, true)] {
+        h.get_by_role_and_label(Role::Button, "Filter Groups").click();
+        h.run_steps(2);
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        assert_eq!(h.query_by_role_and_label(Role::CheckBox, "Edit only").is_some(), edit);
+        assert_eq!(h.query_by_role_and_label(Role::CheckBox, "Mix only").is_some(), mix);
+        h.get_by_role_and_label(Role::CheckBox, "Edit and Mix");
+        h.get_by_role_and_label(Role::Button, "<ALL>");
+        assert!(std::sync::Arc::ptr_eq(&before, &h.state().engine.session_arc()));
+    }
+}
+
+#[test]
+fn duplicate_group_menu_makes_a_distinct_inactive_group() {
+    let mut h = harness();
+    h.get_by_role_and_label(Role::CheckBox, "Rhythm").click();
+    h.run_steps(2);
+    let original = h.state().engine.session().groups[0].clone();
+    open_group_context_menu(&mut h, "Rhythm");
+    h.get_by_label("Duplicate Group").click();
+    h.run_steps(2);
+    let copy = h.get_by_role_and_label(Role::CheckBox, "Rhythm Copy");
+    assert_eq!(copy.accesskit_node().toggled(), Some(Toggled::False));
+    let groups = &h.state().engine.session().groups;
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0], original);
+    assert_ne!(groups[1].id, original.id);
+    assert_eq!(groups[1].members, original.members);
+    assert_eq!(groups[1].attributes, original.attributes);
+}
+
+fn open_group_context_menu(h: &mut Harness<'_, SoundApp>, name: &str) {
+    h.get_by_role_and_label(Role::CheckBox, name).click_secondary();
+    // The popup's accessibility actions appear after its first layout.
+    h.run_steps(3);
+}
+
+#[test]
+fn show_only_group_tracks_reveals_members_from_the_groups_menu() {
+    let mut engine = soundcraft_engine::Engine::default();
+    engine.execute("track.new", &json!({"rows": [{"name": "Lead"}, {"name": "Drums"}, {"name": "Room"}]})).unwrap();
+    engine.execute("track.hide", &json!({"track": "Lead", "hidden": true})).unwrap();
+    engine.execute("track.group", &json!({"name": "Live", "tracks": ["Lead", "Drums"]})).unwrap();
+    let mut h = harness_for(SoundApp::new(engine, None, Services::default()));
+    open_group_context_menu(&mut h, "Live");
+    h.get_by_label("Show Only Group Tracks").click();
+    h.run_steps(2);
+    let s = h.state().engine.session();
+    assert!(!s.track_by_name("Lead").unwrap().hidden);
+    assert!(!s.track_by_name("Drums").unwrap().hidden);
+    assert!(s.track_by_name("Room").unwrap().hidden);
+}
+
+#[test]
 fn closing_a_folder_in_the_track_list_preserves_nested_disclosure_and_hidden_tracks() {
     let mut engine = soundcraft_engine::Engine::default();
     engine

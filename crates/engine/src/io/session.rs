@@ -703,6 +703,170 @@ mod save_tests {
     }
 
     #[test]
+    fn saved_default_bounce_folder_follows_the_project_after_a_move() {
+        let scratch = Scratch::new("portable-bounce-folder");
+        let original = scratch.0.join("Original");
+        let moved = scratch.0.join("Moved");
+        let path = original.join("Dialogue.scraft");
+        let mut engine = with_take(0.5);
+        assert!(engine.execute("file.bounce_mix", &json!({})).is_err());
+        engine.execute("session.bounce_folder", &json!({"folder": "Deliverables/Review"})).unwrap();
+        let before = engine.session_arc();
+        for folder in ["../Outside", "Mix/.. /Outside", "/Absolute", "C:\\Absolute"] {
+            assert!(engine.execute("session.bounce_folder", &json!({"folder": folder})).is_err());
+            assert!(Arc::ptr_eq(&before, &engine.session_arc()));
+        }
+        save_session(&mut engine, path.to_str().unwrap()).unwrap();
+        std::fs::rename(&original, &moved).unwrap();
+        let path = moved.join("Dialogue.scraft");
+        let mut engine = reopen(path.to_str().unwrap());
+        assert_eq!(engine.execute("session.bounce_folder", &json!({})).unwrap()["folder"], "Deliverables/Review");
+
+        #[cfg(unix)]
+        {
+            let outside = scratch.0.join("Outside");
+            std::fs::create_dir(&outside).unwrap();
+            std::os::unix::fs::symlink(&outside, moved.join("Deliverables")).unwrap();
+            assert!(engine.execute("file.bounce_mix", &json!({})).is_err());
+            assert!(!outside.join("Review").exists());
+            std::fs::remove_file(moved.join("Deliverables")).unwrap();
+        }
+
+        let bounce = engine.execute("file.bounce_mix", &json!({"start": 0, "end": 4800, "dither": false})).unwrap();
+        let output = moved.join("Deliverables/Review/Dialogue Bounce.wav");
+        assert_eq!(bounce["path"], json!(output));
+        let audio = craft_audio::probe(&std::fs::read(output).unwrap(), Some("wav")).unwrap();
+        assert_eq!(audio.frames, 4800);
+        assert!(!original.exists());
+
+        let custom = scratch.0.join("Explicit.wav");
+        let result = engine.execute("file.bounce_mix", &json!({"path": custom, "start": 0, "end": 32})).unwrap();
+        assert_eq!(result["path"], json!(custom));
+    }
+
+    #[test]
+    fn missing_audio_accepts_only_a_compatible_substitute_and_keeps_clip_offsets() {
+        use craft_audio::{BitDepth, EncodeFormat, EncodeOptions};
+
+        let scratch = Scratch::new("substitute-missing-audio");
+        let encode = |rate, depth, format, level| {
+            let buffer = AudioBuffer { sample_rate: rate, channels: vec![vec![level; 4096]] };
+            craft_audio::encode(&buffer, &EncodeOptions::new(format).with_bit_depth(depth).with_dither(false)).unwrap()
+        };
+        for (name, format, depth, wrong_depth, native) in [
+            ("Managed", EncodeFormat::Wav, BitDepth::Float32, BitDepth::Int32, false),
+            ("Native", EncodeFormat::Aiff, BitDepth::Int24, BitDepth::Int16, true),
+        ] {
+            let dir = scratch.0.join(name);
+            std::fs::create_dir(&dir).unwrap();
+            let media_file = |stem| dir.join(format!("{stem}.{}", format.extension()));
+            let input = media_file("Original");
+            let wrong = media_file("Wrong bit depth");
+            let wrong_rate = media_file("Wrong rate");
+            let compatible = media_file("Compatible substitute");
+            std::fs::write(&input, encode(48_000, depth, format, 0.5)).unwrap();
+            std::fs::write(&wrong, encode(48_000, wrong_depth, format, -0.25)).unwrap();
+            std::fs::write(&wrong_rate, encode(44_100, depth, format, -0.25)).unwrap();
+            std::fs::write(&compatible, encode(48_000, depth, format, -0.375)).unwrap();
+            let project = dir.join(format!("{name}.scraft"));
+            let mut engine = Engine::default();
+            engine.execute("file.import_audio", &json!({"path": input, "at": 1000, "preserve_native": native})).unwrap();
+            engine.session_mut().tracks[0].playlists[0].clips[0].trim_start_to(1250);
+            save_session(&mut engine, project.to_str().unwrap()).unwrap();
+            let source = &engine.session().sources[0];
+            let id = source.id;
+            let file = dir.join(&source.path);
+            let previous_identity = crate::io::native_source::digest(engine.session(), id).map(str::to_owned);
+            let clip = engine.session().all_clips().next().unwrap().clone();
+            std::fs::remove_file(file).unwrap();
+            std::fs::remove_file(input).unwrap();
+            assert_eq!(open_session(&mut engine, &project).unwrap().len(), 1);
+            assert!(crate::io::can_substitute_audio(engine.session(), id));
+            let before = engine.session_arc();
+            for wrong in [&wrong, &wrong_rate] {
+                let error = engine.execute("file.substitute_missing_audio", &json!({"path": wrong, "source": id})).unwrap_err().to_string();
+                assert!(error.contains("match the saved container"), "{error}");
+                assert!(Arc::ptr_eq(&before, &engine.session_arc()));
+            }
+            engine.execute("file.substitute_missing_audio", &json!({"path": compatible, "source": id})).unwrap();
+            let new_identity = crate::io::native_source::digest(engine.session(), id).unwrap();
+            assert_ne!(previous_identity.as_deref(), Some(new_identity));
+            assert_eq!(engine.session().all_clips().next(), Some(&clip));
+            assert_eq!(save_session(&mut engine, project.to_str().unwrap()).unwrap(), 0);
+            let reopened = reopen(project.to_str().unwrap());
+            assert_eq!(reopened.session().all_clips().next(), Some(&clip));
+            assert_eq!(Path::new(&reopened.session().source(id).unwrap().path), compatible.as_path());
+            let audio = reopened.session().pool.get(id).unwrap();
+            assert!((audio.buffer.channels[0][250] + 0.375).abs() < 0.000_01);
+        }
+    }
+
+    #[test]
+    fn relink_finds_the_saved_audio_identity_after_rename_and_ignores_a_technical_match() {
+        use craft_audio::{BitDepth, BwfInfo, EncodeFormat, EncodeOptions};
+
+        let scratch = Scratch::new("relink-native-identity");
+        let input = scratch.0.join("Input.wav");
+        let project = scratch.0.join("Project/Project.scraft");
+        let candidates = scratch.0.join("Moved media");
+        std::fs::create_dir(&candidates).unwrap();
+        let make_bwf = |reference, level| {
+            let buffer = AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 4096]] };
+            let options = EncodeOptions::new(EncodeFormat::Wav)
+                .with_bit_depth(BitDepth::Int24)
+                .with_dither(false)
+                .with_bwf(BwfInfo::default().with_originator_reference(reference));
+            craft_audio::encode(&buffer, &options).unwrap()
+        };
+        let wanted = make_bwf("Original take", 0.625);
+        let decoy = make_bwf("Different take", -0.375);
+        assert_eq!(wanted.len(), decoy.len());
+        let expected = craft_audio::probe(&wanted, Some("wav")).unwrap();
+        let other = craft_audio::probe(&decoy, Some("wav")).unwrap();
+        assert_eq!(
+            (expected.container, expected.sample_rate, expected.sample_format, expected.channels, expected.frames),
+            (other.container, other.sample_rate, other.sample_format, other.channels, other.frames)
+        );
+        assert_ne!(expected.bwf, other.bwf);
+        std::fs::write(&input, &wanted).unwrap();
+        std::fs::write(candidates.join("A technical match.wav"), decoy).unwrap();
+
+        let mut source = Engine::default();
+        source.execute("file.import_audio", &json!({"path": input, "preserve_native": true, "at": 4000})).unwrap();
+        source.session_mut().tracks[0].playlists[0].clips[0].trim_start_to(4600);
+        save_session(&mut source, project.to_str().unwrap()).unwrap();
+        let src = &source.session().sources[0];
+        let id = src.id;
+        let clip = source.session().all_clips().next().unwrap().clone();
+        let original = project.parent().unwrap().join(&src.path);
+        let renamed = candidates.join("Z renamed original.wav");
+        std::fs::remove_file(input).unwrap();
+        let hidden = scratch.0.join("Temporarily offline.wav");
+        std::fs::rename(original, &hidden).unwrap();
+
+        let mut opened = Engine::default();
+        assert_eq!(open_session(&mut opened, &project).unwrap().len(), 1);
+        assert!(crate::io::has_audio_identity(opened.session(), id));
+        let params = json!({"dir": candidates, "source": id});
+        let before = opened.session_arc();
+        assert!(opened.execute("file.relink_audio_identity", &params).is_err());
+        assert!(Arc::ptr_eq(&before, &opened.session_arc()));
+        std::fs::rename(hidden, &renamed).unwrap();
+        let accepted = opened.execute("file.relink_audio_identity", &params).unwrap();
+        assert_eq!(accepted["path"], json!(renamed));
+        assert_eq!(opened.session().all_clips().next(), Some(&clip));
+
+        assert_eq!(save_session(&mut opened, project.to_str().unwrap()).unwrap(), 0);
+        let reopened = reopen(project.to_str().unwrap());
+        assert_eq!(reopened.session().all_clips().next(), Some(&clip));
+        assert_eq!(Path::new(&reopened.session().source(id).unwrap().path), renamed.as_path());
+        let rendered = soundcraft_mix::render_clips(reopened.session(), reopened.session().tracks[0].id, Range::new(4600, 4632));
+        assert_eq!(rendered[0].len(), 32);
+        assert!(rendered[0].iter().all(|sample| (*sample - 0.625).abs() < 0.000_01));
+        assert_eq!(std::fs::read(renamed).unwrap(), wanted);
+    }
+
+    #[test]
     fn opening_a_session_reports_and_exports_missing_plugins_without_changing_slots() {
         use soundcraft_model::Insert;
 

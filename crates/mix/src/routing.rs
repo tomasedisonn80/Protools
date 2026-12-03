@@ -1,6 +1,22 @@
-use super::{BusId, Route, Session, Track, TrackKind};
+use super::{BusId, Route, Session, Track, TrackId, TrackKind};
 use std::collections::HashMap;
 use std::sync::Arc;
+
+#[derive(Default)]
+pub(crate) struct InactiveSends(HashMap<TrackId, [bool; soundcraft_model::SEND_SLOTS]>);
+
+impl InactiveSends {
+    pub(crate) fn sync(&mut self, s: &Session) {
+        self.0.clear();
+        for (track, slot) in soundcraft_model::inactive_send_slots(&s.edit) {
+            self.0.entry(track).or_default()[slot] = true;
+        }
+    }
+
+    pub(crate) fn for_track(&self, track: TrackId) -> [bool; soundcraft_model::SEND_SLOTS] {
+        self.0.get(&track).copied().unwrap_or_default()
+    }
+}
 
 /// Hash of everything `sync`/`processing_order` depend on (tracks, kinds, routing, plugins, sends).
 pub(crate) fn structure_fingerprint(s: &Session) -> usize {
@@ -31,22 +47,37 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
         b.format.hash(&mut h);
     }
     s.main_format().hash(&mut h);
+    for slot in soundcraft_model::inactive_send_slots(&s.edit) {
+        slot.hash(&mut h);
+    }
+    "ignored_reported_delays".hash(&mut h);
+    for track in soundcraft_model::ignored_reported_delays(&s.edit) {
+        track.hash(&mut h);
+    }
+    "manual_delay_offsets".hash(&mut h);
+    for offset in soundcraft_model::manual_delay_offsets(&s.edit) {
+        offset.hash(&mut h);
+    }
+    "bypassed_manual_delays".hash(&mut h);
+    for track in soundcraft_model::bypassed_manual_delays(&s.edit) {
+        track.hash(&mut h);
+    }
     h.finish() as usize
 }
 
 /// Audio/instrument tracks first, then auxes ordered so bus producers come before consumers.
-pub(crate) fn processing_order(s: &Session) -> Vec<usize> {
+pub(crate) fn processing_order(s: &Session, inactive: &InactiveSends) -> Vec<usize> {
     let mut order: Vec<usize> =
         (0..s.tracks.len()).filter(|&i| s.tracks.get(i).is_some_and(|t| !matches!(t.kind, TrackKind::Aux | TrackKind::Folder))).collect();
     let mut auxes: Vec<usize> =
         (0..s.tracks.len()).filter(|&i| s.tracks.get(i).is_some_and(|t| matches!(t.kind, TrackKind::Aux | TrackKind::Folder))).collect();
-    if let Some(depths) = acyclic_aux_depths(s, &auxes) {
+    if let Some(depths) = acyclic_aux_depths(s, &auxes, inactive) {
         // Stable sorting preserves session order among auxes at the same longest-path depth.
         auxes.sort_by_key(|&i| depths.get(i).copied().unwrap_or(0));
     } else {
         // A cycle keeps the existing bounded ordering for the entire graph, including any
         // independent acyclic branches. Feedback does not have a finite longest-path depth.
-        let depths = bounded_aux_depths(s);
+        let depths = bounded_aux_depths(s, inactive);
         auxes.sort_by_key(|&i| depths.get(i).copied().unwrap_or(0));
     }
     order.extend(auxes);
@@ -55,7 +86,7 @@ pub(crate) fn processing_order(s: &Session) -> Vec<usize> {
 
 /// Exact aux-hop depths when the whole Aux/Folder graph is acyclic. Bus joins retain only
 /// producer counts and consumers, avoiding a producer-by-consumer adjacency matrix.
-fn acyclic_aux_depths(s: &Session, auxes: &[usize]) -> Option<Vec<usize>> {
+fn acyclic_aux_depths(s: &Session, auxes: &[usize], inactive: &InactiveSends) -> Option<Vec<usize>> {
     #[derive(Default)]
     struct BusDependencies {
         remaining: usize,
@@ -66,7 +97,7 @@ fn acyclic_aux_depths(s: &Session, auxes: &[usize]) -> Option<Vec<usize>> {
     }
     let mut busses = HashMap::<BusId, BusDependencies>::new();
     for &i in auxes {
-        for bus in aux_output_busses(s.tracks.get(i)?) {
+        for bus in aux_output_busses(s.tracks.get(i)?, inactive) {
             let dependency = busses.entry(bus).or_default();
             // Output and multiple sends from this producer may name the same bus.
             if dependency.last_producer != Some(i) {
@@ -91,7 +122,7 @@ fn acyclic_aux_depths(s: &Session, auxes: &[usize]) -> Option<Vec<usize>> {
     while let Some(&i) = ready.get(processed) {
         processed = processed.checked_add(1)?;
         let next_depth = depths.get(i)?.checked_add(1)?;
-        for bus in aux_output_busses(s.tracks.get(i)?) {
+        for bus in aux_output_busses(s.tracks.get(i)?, inactive) {
             let dependency = busses.get_mut(&bus)?;
             if dependency.last_processed == Some(i) {
                 continue;
@@ -110,9 +141,16 @@ fn acyclic_aux_depths(s: &Session, auxes: &[usize]) -> Option<Vec<usize>> {
     (processed == auxes.len()).then_some(depths)
 }
 
-fn aux_output_busses(t: &Track) -> impl Iterator<Item = BusId> + '_ {
+fn aux_output_busses<'a>(t: &'a Track, inactive: &InactiveSends) -> impl Iterator<Item = BusId> + 'a {
+    let mask = inactive.for_track(t.id);
     std::iter::once(&t.mixer.output)
-        .chain(t.mixer.sends.iter().flatten().map(|send| &send.target))
+        .chain(
+            t.mixer
+                .sends
+                .iter()
+                .enumerate()
+                .filter_map(move |(slot, send)| send.as_ref().filter(|_| !mask.get(slot).copied().unwrap_or_default()).map(|send| &send.target)),
+        )
         .filter_map(|route| if let Route::Bus(bus) = route { Some(*bus) } else { None })
 }
 
@@ -124,7 +162,7 @@ const MAX_BOUNDED_DEPTH: usize = 8;
 /// writes), capped at [`MAX_BOUNDED_DEPTH`] hops. One pass per hop over the tracks and their bus
 /// writes, so the cost is linear in the routing, not a fresh feeder search per track per
 /// sort comparison.
-fn bounded_aux_depths(s: &Session) -> Vec<usize> {
+fn bounded_aux_depths(s: &Session, inactive: &InactiveSends) -> Vec<usize> {
     let is_aux = |t: &Track| matches!(t.kind, TrackKind::Aux | TrackKind::Folder);
     // Tracks with a feeder chain of the current length ending at them (length 0: every aux).
     let mut reached: Vec<bool> = s.tracks.iter().map(is_aux).collect();
@@ -133,7 +171,7 @@ fn bounded_aux_depths(s: &Session) -> Vec<usize> {
     for hop in 1..=MAX_BOUNDED_DEPTH {
         fed.clear();
         for (t, _) in s.tracks.iter().zip(&reached).filter(|(t, r)| **r && is_aux(t)) {
-            fed.extend(aux_output_busses(t));
+            fed.extend(aux_output_busses(t, inactive));
         }
         let mut any = false;
         for ((t, r), d) in s.tracks.iter().zip(reached.iter_mut()).zip(depths.iter_mut()) {
@@ -153,9 +191,14 @@ fn bounded_aux_depths(s: &Session) -> Vec<usize> {
 /// Implicit solo: an aux is not muted when a soloed track feeds its input bus.
 pub(crate) fn receives_solo(s: &Session, t: &Track) -> bool {
     let Route::Bus(b) = &t.mixer.input else { return false };
-    s.tracks
-        .iter()
-        .any(|o| (o.mixer.output == Route::Bus(*b) || o.mixer.sends.iter().flatten().any(|sn| sn.target == Route::Bus(*b))) && solo_source(s, o))
+    s.tracks.iter().any(|source| {
+        (source.mixer.output == Route::Bus(*b)
+            || source.mixer.sends.iter().enumerate().any(|(slot, send)| {
+                send.as_ref().is_some_and(|send| send.target == Route::Bus(*b))
+                    && !soundcraft_model::inactive_send_slots(&s.edit).any(|inactive| inactive == (source.id, slot))
+            }))
+            && solo_source(s, source)
+    })
 }
 
 /// A track's own solo, or the solo of the active VCA master it belongs to: soloing a VCA solos its members.
@@ -214,7 +257,7 @@ mod processing_order_tests {
         folder.mixer.output = Route::Bus(join);
         folder.mixer.sends[0] = Some(SendSlot::new(Route::Bus(join)));
 
-        assert_eq!(processing_order(&s), vec![0, 2, 3, 4, 1]);
+        assert_eq!(processing_order(&s, &InactiveSends::default()), vec![0, 2, 3, 4, 1]);
     }
 
     #[test]
@@ -227,7 +270,7 @@ mod processing_order_tests {
             track.mixer.input = Route::Bus(busses[i]);
             track.mixer.output = if i == 0 { Route::Main } else { Route::Bus(busses[i - 1]) };
         }
-        assert_eq!(processing_order(&s), vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
+        assert_eq!(processing_order(&s, &InactiveSends::default()), vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
         let cycle_bus = s.add_bus("Feedback", ChannelFormat::Stereo);
         let cycle = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, None);
         let track = s.track_mut(cycle).unwrap();
@@ -235,7 +278,7 @@ mod processing_order_tests {
         track.mixer.output = Route::Bus(cycle_bus);
 
         // Both deepest independent returns tie with the cycle at the legacy eight-hop cap.
-        assert_eq!(processing_order(&s), vec![9, 8, 7, 6, 5, 4, 3, 2, 0, 1, 10]);
+        assert_eq!(processing_order(&s, &InactiveSends::default()), vec![9, 8, 7, 6, 5, 4, 3, 2, 0, 1, 10]);
     }
 
     /// The per-track feeder search `bounded_aux_depths` replaced, kept as its reference.
@@ -288,7 +331,7 @@ mod processing_order_tests {
                 t.mixer.sends[0] = Some(SendSlot::new(send));
             }
         }
-        let depths = bounded_aux_depths(&s);
+        let depths = bounded_aux_depths(&s, &InactiveSends::default());
         for (i, (t, depth)) in s.tracks.iter().zip(&depths).enumerate() {
             if matches!(t.kind, TrackKind::Aux | TrackKind::Folder) {
                 assert_eq!(*depth, reference_depth(&s, i), "track {i}");
@@ -310,7 +353,7 @@ mod processing_order_tests {
             t.mixer.sends[0] = Some(SendSlot::new(Route::Bus(bus)));
         }
         let start = std::time::Instant::now();
-        let order = processing_order(&s);
+        let order = processing_order(&s, &InactiveSends::default());
         assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
         assert_eq!(order, (0..3000).collect::<Vec<_>>());
     }

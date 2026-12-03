@@ -90,12 +90,26 @@ pub fn build_version() -> &'static str {
     BUILD_VERSION.get().map_or(env!("CARGO_PKG_VERSION"), String::as_str)
 }
 
+/// A user parameter preset kept as the starting settings for new inserts of one plugin.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct InsertDefaultPreset {
+    pub name: String,
+    pub params: std::collections::BTreeMap<String, f32>,
+}
+
 /// UI state (serde, so agents can read and set it).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct UiState {
     /// File › Open Recent, newest first (see `recent`).
     pub recent_sessions: Vec<String>,
+    /// Stable catalog IDs favorited in the insert and instrument choosers.
+    pub favorite_plugins: std::collections::BTreeSet<String>,
+    /// Default user presets by catalog ID, applied to newly created inserts.
+    pub insert_default_presets: std::collections::BTreeMap<String, InsertDefaultPreset>,
+    /// Saved mix link patterns shared by the new and existing group dialogs.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub group_link_presets: std::collections::BTreeMap<String, dialogs::GroupLinkPreset>,
     /// Project parent folders used by New Session, most recently used first.
     pub session_locations: Vec<String>,
     /// Desktop template catalog. File contents stay in the user's chosen location.
@@ -124,7 +138,7 @@ pub struct UiState {
     pub show_midi_editor: bool,
     pub show_universe: bool,
     pub narrow_mix: bool,
-    /// Mix window sections: inserts_ae, inserts_fj, sends_ae, sends_fj, io, comments, eq_curve, color.
+    /// Mix window sections: inserts_ae, inserts_fj, sends_ae, sends_fj, io, comments, eq_curve, delay_compensation, color.
     pub mix_views: Vec<String>,
     /// Edit window track-header columns: io, inserts_ae, sends_ae, comments, color.
     pub edit_views: Vec<String>,
@@ -135,9 +149,9 @@ pub struct UiState {
     pub track_tint_saturation: f32,
     /// Open plugin windows (track, slot).
     pub plugin_windows: Vec<(TrackId, usize)>,
-    /// The send in the Send window (track, slot).
+    /// Sends with floating controls (track, slot), in opening order.
     #[serde(skip)]
-    pub send_window: Option<(TrackId, usize)>,
+    pub send_windows: Vec<(TrackId, usize)>,
     /// Tracks with floating Output controls, in opening order.
     #[serde(skip)]
     pub output_windows: Vec<TrackId>,
@@ -160,20 +174,32 @@ pub struct UiState {
     pub preferences_page: preferences::PreferencesPage,
     pub preferences_window_pos: Option<[f32; 2]>,
     pub reduce_visual_effects: preferences::ReduceVisualEffects,
+    pub tooltips: widgets::TooltipSettings,
     pub undo_levels: usize,
     pub auto_name_separated_clips: bool,
     /// Use the displayed position for unnamed Memory Locations created during playback.
     pub auto_name_memory_locations: bool,
     /// Choose a palette swatch for new timed markers that do not specify a color.
     pub auto_marker_color: bool,
+    /// Per-machine increment for the Clip Gain Nudge shortcuts, in dB.
+    pub clip_gain_nudge_db: f64,
+    pub audio_clip_double_click: preferences::AudioClipDoubleClick,
+    pub midi_clip_double_click_separate: bool,
+    pub new_tracks_tick_timebase: bool,
+    pub new_playlists_at_top: bool,
+    pub show_target_playlists_after_send: bool,
     /// Create a routed Click track when starting a session (Preferences › MIDI).
     pub auto_click_track: bool,
     /// Collapse the Edit range to its start when a MIDI or Score editor opens.
     pub clear_range_on_musical_editor_open: bool,
     /// Keep the session position in Edit track numbers when earlier tracks are hidden.
     pub keep_hidden_track_numbers: bool,
+    /// Clip List clicks also select the matching clip in the timeline.
+    pub edit_selection_follows_clip_list: bool,
     /// The level a send made in the Mix window starts at (Preferences › Mixing).
     pub sends_default: preferences::SendsDefault,
+    /// Set linked panners to the adjusted value instead of moving them by the same amount.
+    pub absolute_group_pan: bool,
     pub zoom_toggle: preferences::ZoomToggleSettings,
     pub edit_length_seconds: u32,
     pub release_input_on_disarm: bool,
@@ -186,6 +212,7 @@ pub struct UiState {
     pub console_monitor_indicators: bool,
     /// Stopped tracks use explicit input monitoring even when armed.
     pub mute_armed_while_stopped: bool,
+    pub noise_burst_protection: bool,
     pub thin_automation_after_pass: bool,
     pub auto_arm_plugin_automation: bool,
     pub automation_thin_tolerance: f32,
@@ -207,6 +234,12 @@ pub struct UiState {
     pub show_midi_ops: bool,
     pub show_rtp: bool,
     pub show_score: bool,
+    /// Keep the floating Score Editor above other editing panels.
+    pub score_always_on_top: bool,
+    /// Update the Score passage and scroll position as the Edit selection changes.
+    pub score_follow_edit: bool,
+    /// How the Score Editor scrolls during and immediately after playback.
+    pub score_playback_scroll: score_editor::ScorePlaybackScroll,
     pub show_search: bool,
     /// Window › Video, Window › Video Universe, timecode burn-in in the Video window.
     pub show_video: bool,
@@ -216,6 +249,7 @@ pub struct UiState {
     pub configurations: Vec<(String, Value)>,
     /// Interface language (`ui.language`).
     pub language: localization::Language,
+    pub english_automatic_names: bool,
     /// Appearance (`ui.theme`): dark by default, light or follow the system on request.
     pub theme: theme::ThemeMode,
     /// The main window's size (logical points) and maximized state, and the interface scale, as
@@ -231,6 +265,9 @@ impl Default for UiState {
     fn default() -> Self {
         UiState {
             recent_sessions: Vec::new(),
+            favorite_plugins: Default::default(),
+            insert_default_presets: Default::default(),
+            group_link_presets: Default::default(),
             session_locations: Vec::new(),
             session_templates: Default::default(),
             session_import_profiles: Default::default(),
@@ -257,7 +294,7 @@ impl Default for UiState {
             track_tint_brightness: 0.5,
             track_tint_saturation: 0.5,
             plugin_windows: Vec::new(),
-            send_window: None,
+            send_windows: Vec::new(),
             output_windows: Vec::new(),
             audiosuite: None,
             status: String::new(),
@@ -276,14 +313,23 @@ impl Default for UiState {
             preferences_page: preferences::PreferencesPage::default(),
             preferences_window_pos: None,
             reduce_visual_effects: preferences::ReduceVisualEffects::default(),
+            tooltips: widgets::TooltipSettings::default(),
             undo_levels: 64,
             auto_name_separated_clips: false,
             auto_name_memory_locations: false,
             auto_marker_color: false,
+            clip_gain_nudge_db: 1.0,
+            audio_clip_double_click: preferences::AudioClipDoubleClick::default(),
+            midi_clip_double_click_separate: false,
+            new_tracks_tick_timebase: false,
+            new_playlists_at_top: false,
+            show_target_playlists_after_send: false,
             auto_click_track: false,
             clear_range_on_musical_editor_open: false,
             keep_hidden_track_numbers: true,
+            edit_selection_follows_clip_list: true,
             sends_default: preferences::SendsDefault::default(),
+            absolute_group_pan: false,
             zoom_toggle: preferences::ZoomToggleSettings::default(),
             edit_length_seconds: 30,
             release_input_on_disarm: false,
@@ -294,6 +340,7 @@ impl Default for UiState {
             enable_automation_in_record: true,
             console_monitor_indicators: false,
             mute_armed_while_stopped: false,
+            noise_burst_protection: false,
             thin_automation_after_pass: false,
             auto_arm_plugin_automation: false,
             automation_thin_tolerance: 0.1,
@@ -310,6 +357,9 @@ impl Default for UiState {
             show_midi_ops: false,
             show_rtp: false,
             show_score: false,
+            score_always_on_top: false,
+            score_follow_edit: true,
+            score_playback_scroll: score_editor::ScorePlaybackScroll::default(),
             show_search: false,
             show_video: false,
             show_video_universe: false,
@@ -317,6 +367,7 @@ impl Default for UiState {
             workspace_dir: String::new(),
             configurations: Vec::new(),
             language: localization::Language::default(),
+            english_automatic_names: true,
             theme: theme::ThemeMode::Dark,
             window_size: [1600.0, 1000.0],
             window_maximized: false,
@@ -486,6 +537,8 @@ pub struct SoundApp {
     pub palette: palette::PaletteState,
     pub(crate) color_palette: panels::windows::ColorPaletteState,
     pub preferences: preferences::PreferencesState,
+    clip_list_selection: Option<panels::ClipListSelection>,
+    playlist_visibility: edit_window::PlaylistVisibility,
     /// Bring the separate Mix window to the front on the next frame.
     pub(crate) focus_mix: bool,
     /// Scroll Into View: the track each window brings to its top (Edit) or left (Mix) when it

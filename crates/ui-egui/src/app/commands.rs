@@ -1,6 +1,11 @@
-use super::{SoundApp, Value, bounce, menus};
+use super::{SoundApp, TrackId, Value, bounce, json, menus};
 
 impl SoundApp {
+    pub(crate) fn set_pan_merged(&mut self, track: TrackId, index: usize, pan: f32, key: &str) {
+        let params = json!({"track": track, "pan": pan, "index": index, "absolute_group_pan": self.ui.absolute_group_pan});
+        let _ = self.engine.execute_merged("mix.pan", &params, key);
+    }
+
     /// Run a command; errors go to the status line. Returns the result.
     pub fn run(&mut self, id: &str, mut params: Value) -> Result<Value, String> {
         let _language = crate::localization::enter(self.ui.language);
@@ -47,19 +52,13 @@ impl SoundApp {
             // Third-party plugins keep state the session can't see: store it first.
             self.capture_plugin_states();
         }
-        if id == "mix.insert"
-            && self.ui.auto_arm_plugin_automation
-            && let Some(object) = params.as_object_mut()
-        {
-            object.entry("auto_arm").or_insert(Value::Bool(true));
+        if id == "mix.insert" {
+            self.apply_insert_defaults(&mut params);
         }
-        if id == "session.new" && self.ui.auto_click_track {
-            if params.is_null() {
-                params = serde_json::json!({});
-            }
-            if let Some(params) = params.as_object_mut() {
-                params.entry("create_click_track").or_insert(Value::Bool(true));
-            }
+        if id == "mix.pan"
+            && let Some(params) = params.as_object_mut()
+        {
+            params.entry("absolute_group_pan").or_insert(Value::Bool(self.ui.absolute_group_pan));
         }
         if id == "mix.volume" && self.volume_preview_controls().is_some() {
             return self.preview_volume_command(&params);
@@ -79,6 +78,11 @@ impl SoundApp {
         if id == "markers.add" {
             self.apply_marker_creation_defaults(&mut params);
         }
+        if matches!(id, "clip.gain_nudge_up" | "clip.gain_nudge_down") && params.get("step_db").is_none() && (params.is_null() || params.is_object())
+        {
+            params["step_db"] = Value::from(self.ui.clip_gain_nudge_db);
+        }
+        self.apply_editing_preferences(id, &mut params);
         match self.engine.execute(id, &params) {
             Ok(v) => {
                 if id == "session.new"
@@ -137,6 +141,29 @@ impl SoundApp {
         }
     }
 
+    fn apply_insert_defaults(&self, params: &mut Value) {
+        let Some(object) = params.as_object_mut() else { return };
+        if self.ui.auto_arm_plugin_automation {
+            object.entry("auto_arm").or_insert(Value::Bool(true));
+        }
+        if !object.contains_key("params")
+            && !object.contains_key("preset")
+            && let Some(plugin) = object.get("plugin").and_then(Value::as_str)
+            && let Some(preset) = self.ui.insert_default_presets.get(plugin)
+            && let Some(info) = crate::mix_window::plugin_info(plugin)
+        {
+            // A newer catalog may have removed some of the preset's original parameters.
+            let values: serde_json::Map<_, _> = preset
+                .params
+                .iter()
+                .filter(|(name, _)| info.param(name).is_some())
+                .map(|(name, value)| (name.clone(), Value::from(*value)))
+                .collect();
+            object.insert("params".into(), Value::Object(values));
+            object.insert("preset".into(), Value::from(preset.name.clone()));
+        }
+    }
+
     fn apply_marker_creation_defaults(&self, params: &mut Value) {
         if !(params.is_null() || params.is_object()) {
             return;
@@ -155,5 +182,56 @@ impl SoundApp {
         if self.ui.auto_marker_color && params.get("auto_color").is_none() {
             params["auto_color"] = Value::Bool(true);
         }
+    }
+
+    fn apply_editing_preferences(&self, id: &str, params: &mut Value) {
+        if id == "session.new" && self.ui.auto_click_track {
+            if params.is_null() {
+                *params = serde_json::json!({});
+            }
+            if let Some(params) = params.as_object_mut() {
+                params.entry("create_click_track").or_insert(Value::Bool(true));
+            }
+        }
+        if id == "track.new" && self.ui.new_tracks_tick_timebase {
+            apply_track_timebase_defaults(params);
+        }
+        if matches!(id, "track.playlist_new" | "track.playlist_duplicate")
+            && self.ui.new_playlists_at_top
+            && (params.is_null() || params.is_object())
+            && params.get("at_top").is_none()
+        {
+            params["at_top"] = Value::Bool(true);
+        }
+        if matches!(id, "edit.copy_to_target_playlist" | "edit.move_to_target_playlist")
+            && self.ui.show_target_playlists_after_send
+            && (params.is_null() || params.is_object())
+            && params.get("show_target").is_none()
+        {
+            params["show_target"] = Value::Bool(true);
+        }
+    }
+}
+
+fn apply_track_timebase_defaults(params: &mut Value) {
+    if params.is_null() {
+        *params = serde_json::json!({});
+    }
+    if let Some(rows) = params.get_mut("rows") {
+        if let Some(rows) = rows.as_array_mut() {
+            for row in rows {
+                default_track_row_timebase(row);
+            }
+        }
+    } else {
+        default_track_row_timebase(params);
+    }
+}
+
+fn default_track_row_timebase(row: &mut Value) {
+    if let Some(params) = row.as_object_mut()
+        && params.get("kind").and_then(Value::as_str).and_then(soundcraft_model::TrackKind::from_id) != Some(soundcraft_model::TrackKind::Video)
+    {
+        params.entry("timebase").or_insert_with(|| Value::from("ticks"));
     }
 }

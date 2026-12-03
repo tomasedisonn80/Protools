@@ -1,6 +1,7 @@
 //! #990: track and group names in the side lists are clipped to their row, so a long name cannot
 //! paint across the scrollbar gutter and over the panel's edge.
 
+use egui::accesskit::Role;
 use egui::{Shape, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::json;
@@ -31,8 +32,8 @@ const LONG_GROUP: &str = "Rhythm section drums bass and percussion group";
 /// The name's paint must not be clipped any further right than its row: a wider clip lets the text
 /// run over the lists' scrollbar gutter and across the panel's edge. Only the paint inside the row
 /// counts — the name is drawn in its own clipped column in the edit window's headers, too.
-fn name_is_clipped_to_its_row(h: &Harness<'_, SoundApp>, name: &str) {
-    let row = h.get_by_label(name).rect();
+fn name_is_clipped_to_its_row(h: &Harness<'_, SoundApp>, role: Role, name: &str) {
+    let row = h.get_by_role_and_label(role, name).rect();
     let painted = h.output().shapes.iter().filter_map(|s| match &s.shape {
         Shape::Text(t) if t.galley.text().contains(name) && s.clip_rect.intersects(row) => Some(s.clip_rect),
         _ => None,
@@ -48,11 +49,11 @@ fn name_is_clipped_to_its_row(h: &Harness<'_, SoundApp>, name: &str) {
 #[test]
 fn a_long_track_name_stays_inside_its_row() {
     let h = harness();
-    name_is_clipped_to_its_row(&h, LONG_TRACK);
+    name_is_clipped_to_its_row(&h, Role::Button, LONG_TRACK);
 }
 
 #[test]
 fn a_long_group_name_stays_inside_its_row() {
     let h = harness();
-    name_is_clipped_to_its_row(&h, LONG_GROUP);
+    name_is_clipped_to_its_row(&h, Role::CheckBox, LONG_GROUP);
 }

@@ -20,6 +20,7 @@ mod header;
 mod input;
 mod layout;
 mod overlay;
+mod playlist_visibility;
 mod rulers;
 mod scroll;
 mod tempo_draft;
@@ -51,6 +52,7 @@ pub use layout::{COLUMN_W, EditLayout, HEADER_W, LANE_H, RULER_H, edit_columns, 
 use overlay::overlay;
 #[cfg(test)]
 use overlay::playhead_colour;
+pub(crate) use playlist_visibility::PlaylistVisibility;
 pub use rulers::ruler_height;
 #[cfg(test)]
 use rulers::{arrow_half, selection_marker_colour, selection_markers};
@@ -171,7 +173,7 @@ fn main_area_content(app: &mut SoundApp, ui: &mut Ui) {
     app.edit_layout.rows.clear();
     let mut content_h = 0.0;
     for t in app.engine.session().tracks.iter().filter(|x| in_edit_window(app.engine.session(), x)) {
-        let h = track_height(t);
+        let h = layout::displayed_track_height(t, &app.playlist_visibility);
         app.edit_layout.rows.push((t.id.0, [full.min.x, y, tl.max.x, y + h]));
         y += h + 1.0;
         content_h += h + 1.0;

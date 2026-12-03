@@ -2464,6 +2464,80 @@ fn the_rating_stars_follow_the_rating_switch_whatever_the_name_switch_says() {
 }
 
 #[test]
+fn track_list_can_hide_and_reveal_one_alternate_playlist_lane() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let s = engine.session_mut();
+    let track_id = s.add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Playlist track"));
+    let alternates =
+        ["Take one", "Take two"].map(|name| soundcraft_model::Playlist { name: name.into(), clips: vec![test_clip(s.new_clip_id().0, 2000, 1000)] });
+    let track = s.track_mut(track_id).unwrap();
+    track.view = "playlists".into();
+    track.playlists.extend(alternates);
+    let original = track.playlists.clone();
+    let active = track.active_playlist;
+    let mut h = harness_with(engine);
+
+    let lane_is_shown = |h: &Harness<'_, SoundApp>, name: &str| h.query_by_role_and_label(Role::Group, &format!("Playlist lane {name}")).is_some();
+    for name in ["Take one", "Take two"] {
+        assert!(lane_is_shown(&h, name));
+    }
+    let full_height = row(&h, 0).height();
+    let pos = h
+        .query_all_by_role_and_label(Role::Button, "Playlist track")
+        .map(|node| node.rect().center())
+        .min_by(|left, right| left.x.total_cmp(&right.x))
+        .expect("Track List row must exist");
+    for shown in [false, true] {
+        if h.query_by_role_and_label(Role::CheckBox, "Take one").is_none() {
+            h.event(egui::Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+                h.run_steps(1);
+            }
+            h.run_steps(2);
+        }
+        h.get_by_role_and_label(Role::CheckBox, "Take one").click();
+        h.run_steps(3);
+        assert_eq!(lane_is_shown(&h, "Take one"), shown);
+        assert!(lane_is_shown(&h, "Take two"));
+        assert_eq!(row(&h, 0).height(), if shown { full_height } else { full_height - LANE_H });
+        let track = h.state().engine.session().track(track_id).unwrap();
+        assert_eq!(track.playlists, original);
+        assert_eq!(track.active_playlist, active);
+    }
+}
+
+#[test]
+fn shift_arrow_cycles_each_edit_track_from_its_own_playlist() {
+    let mut h = harness(3);
+    let app = h.state_mut();
+    let ids: Vec<_> = app.engine.session().tracks.iter().map(|track| track.id.0).collect();
+    for (id, count, active) in [(ids[0], 2, 0), (ids[1], 3, 2), (ids[2], 3, 1)] {
+        for _ in 1..count {
+            app.run("track.playlist_new", json!({"track": id})).unwrap();
+        }
+        app.run("track.playlist_select", json!({"track": id, "index": active})).unwrap();
+    }
+    app.run("edit.select", json!({"tracks": &ids[..2], "start": 12_000})).unwrap();
+    let playlists = |h: &Harness<SoundApp>| h.state().engine.session().tracks.iter().map(|track| track.active_playlist).collect::<Vec<_>>();
+    h.run_steps(3);
+    assert_eq!(playlists(&h), [0, 2, 1]);
+
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowDown);
+    h.run_steps(2);
+    assert_eq!(playlists(&h), [1, 0, 1]);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowUp);
+    h.run_steps(2);
+    assert_eq!(playlists(&h), [0, 2, 1]);
+    let edit = &h.state().engine.session().edit;
+    assert_eq!(edit.selection, Range::point(12_000));
+    assert_eq!(edit.selected_tracks.iter().map(|track| track.0).collect::<Vec<_>>(), &ids[..2]);
+
+    h.state_mut().run("track.toggle_recent_playlist", json!({})).unwrap();
+    assert_eq!(playlists(&h), [1, 0, 1]);
+}
+
+#[test]
 fn alternate_playlist_lanes_draw_only_the_clips_on_screen() {
     let mut h = harness(1);
     let tl = timeline(&h);
@@ -3193,6 +3267,71 @@ fn double_clicking_a_linked_timebase_ruler_selects_visible_audio_and_midi_materi
     assert!(after.edit.selected_clips.is_empty());
     assert_eq!(after.tracks, before.tracks);
     assert_eq!(h.state().engine.undo_history().len(), history);
+}
+
+#[test]
+fn keypad_nudge_shifts_only_the_selected_crossfade_and_stops_at_the_source_edge() {
+    use soundcraft_model::{ChannelFormat, FileFormat};
+
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Crossfade nudge"));
+    let rate = s.sample_rate.hz();
+    for (name, frames, gain, offset, start) in [("Outgoing", 1_250, 0.25, 0, 0), ("Incoming", 1_700, -0.5, 300, 1_000)] {
+        let samples = (0..frames).map(|i| gain + i as f32 / 10_000.0).collect();
+        let source = soundcraft_engine::io::add_source(
+            &mut s,
+            name,
+            craft_audio::AudioBuffer { sample_rate: rate, channels: vec![samples] },
+            None,
+            FileFormat::Wav,
+        );
+        let id = s.new_clip_id();
+        ops::place_clip(&mut s, track, Clip::audio(id, name, source, offset, start, 1_000));
+    }
+    s.edit.nudge = GridValue::Samples(50);
+    s.edit.link_timeline_edit = false;
+    s.edit.timeline_selection = Range::new(20, 50);
+    let mut e = soundcraft_engine::Engine::new(s);
+    e.execute("edit.fades_create", &json!({"tracks": [track.0], "start": 900, "end": 1_100, "shape": "s-curve"})).unwrap();
+    e.execute("edit.select", &json!({"tracks": [track.0], "start": 900, "end": 1_100})).unwrap();
+    let before = e.session_arc();
+    let original = before.track(track).unwrap().clips();
+    let render_range = Range::new(0, 2_000);
+    let original_pcm = soundcraft_mix::render_clips(&before, track, render_range);
+    let mut h = harness_with(e);
+    for (key, by) in [(egui::Key::Plus, 50), (egui::Key::Minus, -50)] {
+        let undo = h.state().engine.undo_history().len();
+        h.key_press(key);
+        h.run_steps(2);
+        let e = &h.state().engine;
+        let clips = e.session().track(track).unwrap().clips();
+        let expected = Range::new(900 + by, 1_100 + by);
+        assert_eq!(clips[0].range().intersect(&clips[1].range()), Some(expected));
+        assert_eq!(clips[0].fade_out, original[0].fade_out);
+        assert_eq!(clips[1].fade_in, original[1].fade_in);
+        assert_eq!((clips[0].start, clips[1].end()), (0, 2_000));
+        assert_eq!(clips[1].source_offset(), original[1].source_offset() + by);
+        assert_eq!(e.session().edit.selection, expected);
+        assert_eq!(e.session().edit.timeline_selection, before.edit.timeline_selection);
+        let pcm = soundcraft_mix::render_clips(e.session(), track, render_range);
+        assert_eq!(pcm[0][..800], original_pcm[0][..800]);
+        assert_eq!(pcm[0][1_200..], original_pcm[0][1_200..]);
+        assert_ne!(pcm[0][1_000], original_pcm[0][1_000]);
+        assert_eq!(e.undo_history().len(), undo + 1);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(h.state().engine.session(), before.as_ref());
+    }
+
+    h.state_mut().run("view.nudge", json!({"value": {"samples": 500}})).unwrap();
+    h.key_press(egui::Key::Plus);
+    h.run_steps(2);
+    let stopped = h.state().engine.session_arc();
+    assert_eq!(stopped.edit.selection, Range::new(1_050, 1_250));
+    let undo = h.state().engine.undo_history().len();
+    h.key_press(egui::Key::Plus);
+    h.run_steps(2);
+    assert_eq!(h.state().engine.session(), stopped.as_ref());
+    assert_eq!(h.state().engine.undo_history().len(), undo);
 }
 
 #[test]

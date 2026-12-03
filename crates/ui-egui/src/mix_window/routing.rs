@@ -115,6 +115,18 @@ fn route_menu(app: &mut SoundApp, ui: &mut Ui, selector: egui::Id, id: TrackId, 
     let cmd = if input { "track.input" } else { "track.output" };
     let hint = crate::localization::text(if input { "Search inputs…" } else { "Search outputs…" });
     let current = app.engine.session().track(id).map(|track| if input { &track.mixer.input } else { &track.mixer.output });
+    let bounce_source = match current {
+        Some(Route::Main) if !input => Some(None),
+        Some(Route::Bus(bus)) if app.engine.session().bus(*bus).is_some() => Some(Some(*bus)),
+        _ => None,
+    };
+    if let Some(source) = bounce_source
+        && ui.button(crate::localization::text("Bounce this path…")).clicked()
+    {
+        app.dialogs.open_bounce(&app.engine, source);
+        ui.close();
+        return;
+    }
     if let Some(Route::Bus(bus)) = current
         && let Some(bus) = app.engine.session().bus(*bus)
         && ui.button(crate::localized_format!("Show tracks using {}", bus.name)).clicked()

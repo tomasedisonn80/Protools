@@ -18,8 +18,12 @@ pub(super) fn is_external_link(session: &Session, id: SourceId) -> bool {
     session.edit.flag(&format!("{EXTERNAL_LINK}{}", id.0))
 }
 
+pub(super) fn set_external_link(session: &mut Session, source: SourceId, external: bool) {
+    session.edit.set_flag(&format!("{EXTERNAL_LINK}{}", source.0), external);
+}
+
 pub(crate) fn set_digest(session: &mut Session, source: SourceId, digest: &str) {
-    remove(session, source);
+    remove_digest(session, source);
     session.edit.flags.insert(format!("{PREFIX}{}={digest}", source.0));
 }
 
@@ -42,15 +46,21 @@ pub(crate) fn import_link(session: &mut Session, donor: &Session, source: &Sourc
     target.path = file.to_owned();
     target.unsaved = false;
     set_digest(session, target.id, &stamp);
-    session.edit.set_flag(&format!("{EXTERNAL_LINK}{}", target.id.0), true);
+    super::pcm_depth::set(session, target.id, super::pcm_depth::read(&bytes, FileFormat::of(&info)));
+    set_external_link(session, target.id, true);
     session.pool.insert(target.id, audio);
     Ok(())
 }
 
 pub(crate) fn remove(session: &mut Session, source: SourceId) {
+    remove_digest(session, source);
+    super::pcm_depth::set(session, source, None);
+}
+
+fn remove_digest(session: &mut Session, source: SourceId) {
     let prefix = format!("{PREFIX}{}=", source.0);
     session.edit.flags.retain(|flag| !flag.starts_with(&prefix));
-    session.edit.set_flag(&format!("{EXTERNAL_LINK}{}", source.0), false);
+    set_external_link(session, source, false);
 }
 
 pub(crate) fn saved_flags(session: &Session) -> impl Iterator<Item = String> + '_ {

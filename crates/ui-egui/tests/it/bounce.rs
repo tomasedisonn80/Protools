@@ -2,8 +2,9 @@
 use egui::vec2;
 use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::json;
+use soundcraft_model::{ChannelFormat, Clip, FileFormat, Route, Session, TrackId, TrackKind};
 use soundcraft_ui_egui::dialogs::Dialog;
-use soundcraft_ui_egui::{Services, SoundApp};
+use soundcraft_ui_egui::{MainWindow, Services, SoundApp};
 use std::path::{Path, PathBuf};
 
 fn harness() -> Harness<'static, SoundApp> {
@@ -56,6 +57,135 @@ fn bounce_from_dialog(h: &mut Harness<'_, SoundApp>, file: &Path) {
     h.run_steps(3);
     assert!(h.state().bounce.is_some(), "{}", h.state().ui.status);
     assert!(h.query_by_label("Bounce Mix").is_none());
+}
+
+fn add_bounce_signal(session: &mut Session, name: &str, level: f32, route: Route) -> TrackId {
+    let id = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
+    let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 4800]] };
+    let source = soundcraft_engine::io::add_source(session, name, audio, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), name, source, 0, 0, 4800);
+    let track = session.track_mut(id).unwrap();
+    track.mixer.output = route;
+    track.playlists[0].clips.push(clip);
+    id
+}
+
+#[test]
+fn choosing_a_bus_in_the_bounce_dialog_excludes_the_main_only_signal() {
+    use egui::accesskit::Role;
+
+    let dir = scratch("bounce-bus-source");
+    let bus_file = dir.join("Bus.wav");
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("session.new", json!({})).unwrap();
+    let session = app.engine.session_mut();
+    let bus = session.add_bus("Dialogue Bus", ChannelFormat::Mono);
+    add_bounce_signal(session, "Main signal", 0.375, Route::Main);
+    add_bounce_signal(session, "Bus signal", -0.625, Route::Bus(bus));
+
+    let main_file = dir.join("Main.wav");
+    app.run("file.bounce_mix", json!({"path": main_file, "dither": false})).unwrap();
+    assert!(app.dialogs.open_for_command(&app.engine, "file.bounce_mix"));
+    if let Some(Dialog::Bounce { path, .. }) = &mut app.dialogs.open {
+        *path = bus_file.to_string_lossy().into_owned();
+    }
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::ComboBox, "Source").click();
+    h.run_steps(2);
+    h.get_by_label("Dialogue Bus").click();
+    h.run_steps(2);
+    assert!(matches!(&h.state().dialogs.open, Some(Dialog::Bounce { source: Some(id), .. }) if *id == bus));
+    h.get_by_label("Bounce").click();
+    h.run_steps(2);
+    finish_bounce(&mut h);
+
+    let (_, main) = craft_audio::decode(&std::fs::read(main_file).unwrap(), Some("wav")).unwrap();
+    let (_, bus) = craft_audio::decode(&std::fs::read(bus_file).unwrap(), Some("wav")).unwrap();
+    assert_eq!(main.frames(), 4800);
+    assert_eq!(bus.frames(), main.frames());
+    assert_eq!(bus.num_channels(), 1);
+    assert!(main.channels[0].iter().all(|sample| *sample > 0.1));
+    let expected_bus_level = -0.625 * 10.0_f32.powf(-3.0 / 20.0);
+    assert!(bus.channels[0].iter().all(|sample| (*sample - expected_bus_level).abs() < 0.000_1));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn routing_selectors_bounce_their_assigned_buses() {
+    let dir = scratch("bounce-routing-selector");
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("session.new", json!({})).unwrap();
+    app.ui.window = MainWindow::Mix;
+    let session = app.engine.session_mut();
+    let narration = session.add_bus("Narration Bus", ChannelFormat::Mono);
+    let score = session.add_bus("Score Bus", ChannelFormat::Mono);
+    let narration_track = add_bounce_signal(session, "Narration", 0.5, Route::Bus(narration));
+    let score_track = add_bounce_signal(session, "Score", -0.5, Route::Bus(score));
+    h.run_steps(4);
+
+    for (name, track, bus, sign) in [("Narration", narration_track, narration, 1.0), ("Score", score_track, score, -1.0)] {
+        h.get_by_label(&format!("Output for {name}")).click();
+        h.run_steps(2);
+        h.get_by_label("Bounce this path…").click();
+        h.run_steps(2);
+        let file = dir.join(format!("{name}.wav"));
+        let Some(Dialog::Bounce { path, source, .. }) = &mut h.state_mut().dialogs.open else { panic!("Bounce Mix should be open") };
+        assert_eq!(*source, Some(bus));
+        *path = file.to_string_lossy().into_owned();
+        h.get_by_label("Bounce").click();
+        h.run_steps(2);
+        finish_bounce(&mut h);
+
+        let (_, result) = craft_audio::decode(&std::fs::read(file).unwrap(), Some("wav")).unwrap();
+        assert_eq!(result.num_channels(), 1);
+        assert_eq!(result.frames(), 4800);
+        assert!(result.channels[0].iter().all(|sample| sample * sign > 0.3));
+        assert_eq!(h.state().engine.session().track(track).unwrap().mixer.output, Route::Bus(bus));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn mono_bounce_sums_both_stereo_channels_into_one_file() {
+    let dir = scratch("bounce-mono");
+    let file = dir.join("Mono.wav");
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("session.new", json!({})).unwrap();
+    let session = app.engine.session_mut();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Stereo signal"));
+    let mut left = vec![0.5; 4800];
+    let mut right = vec![-0.25; 4800];
+    left[1600..3200].fill(0.0);
+    right[..1600].fill(0.0);
+    let input = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![left, right] };
+    let source = soundcraft_engine::io::add_source(session, "Stereo signal", input, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Stereo signal", source, 0, 0, 4800);
+    let track = session.track_mut(track).unwrap();
+    track.mixer.pan = vec![-1.0, 1.0];
+    track.playlists[0].clips.push(clip);
+
+    assert!(app.dialogs.open_for_command(&app.engine, "file.bounce_mix"));
+    if let Some(Dialog::Bounce { path, .. }) = &mut app.dialogs.open {
+        *path = file.to_string_lossy().into_owned();
+    }
+    h.run_steps(2);
+    h.get_by_label("Sum to mono").click();
+    h.run_steps(2);
+    h.get_by_label("Bounce").click();
+    h.run_steps(2);
+    finish_bounce(&mut h);
+
+    let (_, output) = craft_audio::decode(&std::fs::read(file).unwrap(), Some("wav")).unwrap();
+    assert_eq!(output.num_channels(), 1);
+    assert_eq!(output.frames(), 4800);
+    for (span, level) in output.channels[0].chunks_exact(1600).zip([0.25, -0.125, 0.125]) {
+        assert!(span.iter().all(|sample| (sample - level).abs() < 0.000_1));
+    }
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

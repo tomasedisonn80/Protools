@@ -9,6 +9,7 @@ use serde_json::json;
 use soundcraft_model::TransportStep;
 
 const HIDDEN_TRACK_NUMBERS_LABEL: &str = "Track Position Numbers Stay with Hidden Tracks";
+const EDIT_FOLLOWS_CLIP_LIST_LABEL: &str = "Edit Selection Follows Clip List Selection";
 const PREFERENCES_WINDOW_WIDTH: f32 = 900.0;
 const PREFERENCES_WINDOW_HEIGHT: f32 = 945.0;
 const PREFERENCES_BODY_HEIGHT: f32 = 800.0;
@@ -132,6 +133,28 @@ pub enum AfterWrite {
     NoChange,
 }
 
+/// The action taken when double-clicking an audio clip with an ordinary editing tool.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioClipDoubleClick {
+    #[default]
+    Select,
+    NameDialog,
+    ClipEffects,
+}
+
+impl AudioClipDoubleClick {
+    const ALL: [Self; 3] = [Self::Select, Self::NameDialog, Self::ClipEffects];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Select => "Select Clip",
+            Self::NameDialog => "Name Dialog",
+            Self::ClipEffects => "Clip Effects",
+        }
+    }
+}
+
 impl AfterWrite {
     const ALL: [Self; 3] = [Self::Touch, Self::Latch, Self::NoChange];
 
@@ -234,14 +257,24 @@ struct PreferencesDraft {
     save_logs_requested: bool,
     theme: ThemeMode,
     reduce_visual_effects: ReduceVisualEffects,
+    tooltips: crate::widgets::TooltipSettings,
     undo_levels: usize,
     auto_name_separated_clips: bool,
     auto_name_memory_locations: bool,
     auto_marker_color: bool,
+    clip_gain_nudge_db: f64,
+    audio_clip_double_click: AudioClipDoubleClick,
+    midi_clip_double_click_separate: bool,
+    new_tracks_tick_timebase: bool,
+    new_playlists_at_top: bool,
+    show_target_playlists_after_send: bool,
     auto_click_track: bool,
     clear_range_on_musical_editor_open: bool,
     keep_hidden_track_numbers: bool,
+    english_automatic_names: bool,
+    edit_selection_follows_clip_list: bool,
     sends_default: SendsDefault,
+    absolute_group_pan: bool,
     zoom_toggle: ZoomToggleSettings,
     edit_length_seconds: u32,
     release_input_on_disarm: bool,
@@ -251,6 +284,7 @@ struct PreferencesDraft {
     enable_automation_in_record: bool,
     console_monitor_indicators: bool,
     mute_armed_while_stopped: bool,
+    noise_burst_protection: bool,
     thin_automation_after_pass: bool,
     auto_arm_plugin_automation: bool,
     automation_thin_tolerance: f32,
@@ -258,14 +292,25 @@ struct PreferencesDraft {
     checkpoints: CheckpointPreferences,
     theme_edited: bool,
     reduce_visual_effects_edited: bool,
+    function_tooltips_edited: bool,
+    detailed_tooltips_edited: bool,
     undo_levels_edited: bool,
     auto_name_separated_clips_edited: bool,
     auto_name_memory_locations_edited: bool,
     auto_marker_color_edited: bool,
+    clip_gain_nudge_edited: bool,
+    audio_clip_double_click_edited: bool,
+    midi_clip_double_click_separate_edited: bool,
+    new_tracks_tick_timebase_edited: bool,
+    new_playlists_at_top_edited: bool,
+    show_target_playlists_after_send_edited: bool,
     auto_click_track_edited: bool,
     clear_range_on_musical_editor_open_edited: bool,
     keep_hidden_track_numbers_edited: bool,
+    english_automatic_names_edited: bool,
+    edit_selection_follows_clip_list_edited: bool,
     sends_default_edited: bool,
+    absolute_group_pan_edited: bool,
     last_zoom_scale_edited: bool,
     collapse_zoom_range_edited: bool,
     zoom_track_view_edited: bool,
@@ -279,6 +324,7 @@ struct PreferencesDraft {
     automation_in_record_edited: bool,
     console_monitor_indicators_edited: bool,
     mute_armed_while_stopped_edited: bool,
+    noise_burst_protection_edited: bool,
     thin_automation_edited: bool,
     auto_arm_plugin_automation_edited: bool,
     automation_thin_tolerance_edited: bool,
@@ -294,14 +340,24 @@ impl PreferencesDraft {
             save_logs_requested: false,
             theme: app.ui.theme,
             reduce_visual_effects: app.ui.reduce_visual_effects,
+            tooltips: app.ui.tooltips,
             undo_levels: app.ui.undo_levels,
             auto_name_separated_clips: app.ui.auto_name_separated_clips,
             auto_name_memory_locations: app.ui.auto_name_memory_locations,
             auto_marker_color: app.ui.auto_marker_color,
+            clip_gain_nudge_db: app.ui.clip_gain_nudge_db,
+            audio_clip_double_click: app.ui.audio_clip_double_click,
+            midi_clip_double_click_separate: app.ui.midi_clip_double_click_separate,
+            new_tracks_tick_timebase: app.ui.new_tracks_tick_timebase,
+            new_playlists_at_top: app.ui.new_playlists_at_top,
+            show_target_playlists_after_send: app.ui.show_target_playlists_after_send,
             auto_click_track: app.ui.auto_click_track,
             clear_range_on_musical_editor_open: app.ui.clear_range_on_musical_editor_open,
             keep_hidden_track_numbers: app.ui.keep_hidden_track_numbers,
+            english_automatic_names: app.ui.english_automatic_names,
+            edit_selection_follows_clip_list: app.ui.edit_selection_follows_clip_list,
             sends_default: app.ui.sends_default,
+            absolute_group_pan: app.ui.absolute_group_pan,
             zoom_toggle: app.ui.zoom_toggle,
             edit_length_seconds: app.ui.edit_length_seconds,
             release_input_on_disarm: app.ui.release_input_on_disarm,
@@ -311,6 +367,7 @@ impl PreferencesDraft {
             enable_automation_in_record: app.ui.enable_automation_in_record,
             console_monitor_indicators: app.ui.console_monitor_indicators,
             mute_armed_while_stopped: app.ui.mute_armed_while_stopped,
+            noise_burst_protection: app.ui.noise_burst_protection,
             thin_automation_after_pass: app.ui.thin_automation_after_pass,
             auto_arm_plugin_automation: app.ui.auto_arm_plugin_automation,
             automation_thin_tolerance: app.ui.automation_thin_tolerance,
@@ -318,14 +375,25 @@ impl PreferencesDraft {
             checkpoints: app.ui.historical_checkpoints,
             theme_edited: false,
             reduce_visual_effects_edited: false,
+            function_tooltips_edited: false,
+            detailed_tooltips_edited: false,
             undo_levels_edited: false,
             auto_name_separated_clips_edited: false,
             auto_name_memory_locations_edited: false,
             auto_marker_color_edited: false,
+            clip_gain_nudge_edited: false,
+            audio_clip_double_click_edited: false,
+            midi_clip_double_click_separate_edited: false,
+            new_tracks_tick_timebase_edited: false,
+            new_playlists_at_top_edited: false,
+            show_target_playlists_after_send_edited: false,
             auto_click_track_edited: false,
             clear_range_on_musical_editor_open_edited: false,
             keep_hidden_track_numbers_edited: false,
+            english_automatic_names_edited: false,
+            edit_selection_follows_clip_list_edited: false,
             sends_default_edited: false,
+            absolute_group_pan_edited: false,
             last_zoom_scale_edited: false,
             collapse_zoom_range_edited: false,
             zoom_track_view_edited: false,
@@ -339,6 +407,7 @@ impl PreferencesDraft {
             automation_in_record_edited: false,
             console_monitor_indicators_edited: false,
             mute_armed_while_stopped_edited: false,
+            noise_burst_protection_edited: false,
             thin_automation_edited: false,
             auto_arm_plugin_automation_edited: false,
             automation_thin_tolerance_edited: false,
@@ -355,6 +424,12 @@ impl PreferencesDraft {
         if !self.reduce_visual_effects_edited {
             self.reduce_visual_effects = app.ui.reduce_visual_effects;
         }
+        if !self.function_tooltips_edited {
+            self.tooltips.functions = app.ui.tooltips.functions;
+        }
+        if !self.detailed_tooltips_edited {
+            self.tooltips.details = app.ui.tooltips.details;
+        }
         if !self.undo_levels_edited {
             self.undo_levels = app.ui.undo_levels;
         }
@@ -367,14 +442,41 @@ impl PreferencesDraft {
         if !self.auto_marker_color_edited {
             self.auto_marker_color = app.ui.auto_marker_color;
         }
+        if !self.clip_gain_nudge_edited {
+            self.clip_gain_nudge_db = app.ui.clip_gain_nudge_db;
+        }
+        if !self.audio_clip_double_click_edited {
+            self.audio_clip_double_click = app.ui.audio_clip_double_click;
+        }
+        if !self.midi_clip_double_click_separate_edited {
+            self.midi_clip_double_click_separate = app.ui.midi_clip_double_click_separate;
+        }
+        if !self.new_tracks_tick_timebase_edited {
+            self.new_tracks_tick_timebase = app.ui.new_tracks_tick_timebase;
+        }
+        if !self.new_playlists_at_top_edited {
+            self.new_playlists_at_top = app.ui.new_playlists_at_top;
+        }
+        if !self.show_target_playlists_after_send_edited {
+            self.show_target_playlists_after_send = app.ui.show_target_playlists_after_send;
+        }
         if !self.auto_click_track_edited {
             self.auto_click_track = app.ui.auto_click_track;
         }
         if !self.clear_range_on_musical_editor_open_edited {
             self.clear_range_on_musical_editor_open = app.ui.clear_range_on_musical_editor_open;
         }
+        if !self.english_automatic_names_edited {
+            self.english_automatic_names = app.ui.english_automatic_names;
+        }
         if !self.keep_hidden_track_numbers_edited {
             self.keep_hidden_track_numbers = app.ui.keep_hidden_track_numbers;
+        }
+        if !self.edit_selection_follows_clip_list_edited {
+            self.edit_selection_follows_clip_list = app.ui.edit_selection_follows_clip_list;
+        }
+        if !self.absolute_group_pan_edited {
+            self.absolute_group_pan = app.ui.absolute_group_pan;
         }
         if !self.sends_default_edited {
             self.sends_default = app.ui.sends_default;
@@ -397,36 +499,7 @@ impl PreferencesDraft {
         if !self.edit_length_edited {
             self.edit_length_seconds = app.ui.edit_length_seconds;
         }
-        if !self.mute_armed_while_stopped_edited {
-            self.mute_armed_while_stopped = app.ui.mute_armed_while_stopped;
-        }
-        if !self.console_monitor_indicators_edited {
-            self.console_monitor_indicators = app.ui.console_monitor_indicators;
-        }
-        if !self.release_input_edited {
-            self.release_input_on_disarm = app.ui.release_input_on_disarm;
-        }
-        if !self.after_write_edited {
-            self.after_write = app.ui.after_write;
-        }
-        if !self.automation_match_edited {
-            self.automation_match_ms = app.ui.automation_match_ms;
-        }
-        if !self.allow_latch_prime_edited {
-            self.allow_latch_prime_in_stop = app.ui.allow_latch_prime_in_stop;
-        }
-        if !self.automation_in_record_edited {
-            self.enable_automation_in_record = app.ui.enable_automation_in_record;
-        }
-        if !self.thin_automation_edited {
-            self.thin_automation_after_pass = app.ui.thin_automation_after_pass;
-        }
-        if !self.auto_arm_plugin_automation_edited {
-            self.auto_arm_plugin_automation = app.ui.auto_arm_plugin_automation;
-        }
-        if !self.automation_thin_tolerance_edited {
-            self.automation_thin_tolerance = app.ui.automation_thin_tolerance;
-        }
+        self.sync_unedited_playback(&app.ui);
         if !self.checkpoints_edited {
             self.checkpoints = app.ui.historical_checkpoints;
         }
@@ -435,17 +508,64 @@ impl PreferencesDraft {
         }
     }
 
+    fn sync_unedited_playback(&mut self, live: &crate::UiState) {
+        if !self.noise_burst_protection_edited {
+            self.noise_burst_protection = live.noise_burst_protection;
+        }
+        if !self.mute_armed_while_stopped_edited {
+            self.mute_armed_while_stopped = live.mute_armed_while_stopped;
+        }
+        if !self.console_monitor_indicators_edited {
+            self.console_monitor_indicators = live.console_monitor_indicators;
+        }
+        if !self.release_input_edited {
+            self.release_input_on_disarm = live.release_input_on_disarm;
+        }
+        if !self.after_write_edited {
+            self.after_write = live.after_write;
+        }
+        if !self.automation_match_edited {
+            self.automation_match_ms = live.automation_match_ms;
+        }
+        if !self.allow_latch_prime_edited {
+            self.allow_latch_prime_in_stop = live.allow_latch_prime_in_stop;
+        }
+        if !self.automation_in_record_edited {
+            self.enable_automation_in_record = live.enable_automation_in_record;
+        }
+        if !self.thin_automation_edited {
+            self.thin_automation_after_pass = live.thin_automation_after_pass;
+        }
+        if !self.auto_arm_plugin_automation_edited {
+            self.auto_arm_plugin_automation = live.auto_arm_plugin_automation;
+        }
+        if !self.automation_thin_tolerance_edited {
+            self.automation_thin_tolerance = live.automation_thin_tolerance;
+        }
+    }
+
     /// Remembers which values the user changed during the current UI frame.
     fn remember_user_edits(&mut self, before: Self) {
         self.theme_edited |= self.theme != before.theme;
         self.reduce_visual_effects_edited |= self.reduce_visual_effects != before.reduce_visual_effects;
+        self.function_tooltips_edited |= self.tooltips.functions != before.tooltips.functions;
+        self.detailed_tooltips_edited |= self.tooltips.details != before.tooltips.details;
         self.undo_levels_edited |= self.undo_levels != before.undo_levels;
         self.auto_name_separated_clips_edited |= self.auto_name_separated_clips != before.auto_name_separated_clips;
         self.auto_name_memory_locations_edited |= self.auto_name_memory_locations != before.auto_name_memory_locations;
         self.auto_marker_color_edited |= self.auto_marker_color != before.auto_marker_color;
+        self.clip_gain_nudge_edited |= self.clip_gain_nudge_db != before.clip_gain_nudge_db;
+        self.audio_clip_double_click_edited |= self.audio_clip_double_click != before.audio_clip_double_click;
+        self.midi_clip_double_click_separate_edited |= self.midi_clip_double_click_separate != before.midi_clip_double_click_separate;
+        self.new_tracks_tick_timebase_edited |= self.new_tracks_tick_timebase != before.new_tracks_tick_timebase;
+        self.new_playlists_at_top_edited |= self.new_playlists_at_top != before.new_playlists_at_top;
+        self.show_target_playlists_after_send_edited |= self.show_target_playlists_after_send != before.show_target_playlists_after_send;
         self.auto_click_track_edited |= self.auto_click_track != before.auto_click_track;
         self.clear_range_on_musical_editor_open_edited |= self.clear_range_on_musical_editor_open != before.clear_range_on_musical_editor_open;
+        self.english_automatic_names_edited |= self.english_automatic_names != before.english_automatic_names;
         self.keep_hidden_track_numbers_edited |= self.keep_hidden_track_numbers != before.keep_hidden_track_numbers;
+        self.edit_selection_follows_clip_list_edited |= self.edit_selection_follows_clip_list != before.edit_selection_follows_clip_list;
+        self.absolute_group_pan_edited |= self.absolute_group_pan != before.absolute_group_pan;
         self.sends_default_edited |= self.sends_default != before.sends_default;
         self.last_zoom_scale_edited |= self.zoom_toggle.last_scale != before.zoom_toggle.last_scale;
         self.collapse_zoom_range_edited |= self.zoom_toggle.collapse_range != before.zoom_toggle.collapse_range;
@@ -453,6 +573,7 @@ impl PreferencesDraft {
         self.separate_zoom_grid_edited |= self.zoom_toggle.separate_grid != before.zoom_toggle.separate_grid;
         self.follow_zoom_selection_edited |= self.zoom_toggle.follow_selection != before.zoom_toggle.follow_selection;
         self.edit_length_edited |= self.edit_length_seconds != before.edit_length_seconds;
+        self.noise_burst_protection_edited |= self.noise_burst_protection != before.noise_burst_protection;
         self.mute_armed_while_stopped_edited |= self.mute_armed_while_stopped != before.mute_armed_while_stopped;
         self.console_monitor_indicators_edited |= self.console_monitor_indicators != before.console_monitor_indicators;
         self.release_input_edited |= self.release_input_on_disarm != before.release_input_on_disarm;
@@ -476,6 +597,8 @@ pub struct PreferencesState {
     popup_open: bool,
 }
 
+const CLIP_GAIN_NUDGE_STEPS: [f64; 7] = [0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 6.0];
+
 impl PreferencesState {
     /// Drops unapplied values and search text when the window is closed by any route.
     pub(crate) fn discard_draft(&mut self) {
@@ -496,14 +619,25 @@ enum Control {
     Radios(&'static str, &'static [&'static str]),
     Theme,
     ReduceVisualEffects,
+    FunctionTooltips,
+    DetailedTooltips,
     UndoLevels,
     AutoNameSeparatedClips,
+    EnglishAutomaticNames,
     AutoNameMemoryLocations,
     AutoMarkerColor,
+    ClipGainNudge,
+    AudioClipDoubleClick,
+    MidiClipDoubleClick,
+    NewTracksTickTimebase,
+    NewPlaylistsAtTop,
+    ShowTargetPlaylistsAfterSend,
     AutoClickTrack,
     ClearRangeOnMusicalEditorOpen,
     HiddenTrackNumbers,
+    EditFollowsClipList,
     SendsDefault,
+    AbsoluteGroupPan,
     ZoomHorizontal,
     CollapseZoomRange,
     ZoomTrackView,
@@ -518,6 +652,7 @@ enum Control {
     ConsoleMonitorIndicators,
     SaveLogs,
     MuteArmedWhileStopped,
+    NoiseBurstProtection,
     ThinAutomationAfterPass,
     AutomationThinTolerance,
     AutoArmPluginAutomation,
@@ -540,14 +675,25 @@ impl Control {
             | Self::Radios(label, _) => label,
             Self::Theme => "UI Theme",
             Self::ReduceVisualEffects => "Reduce Visual Effects",
+            Self::FunctionTooltips => "Function Tool Tips",
+            Self::DetailedTooltips => "Detailed Tool Tips",
             Self::UndoLevels => "Levels of Undo",
             Self::AutoNameSeparatedClips => "Auto-Name Separated Clips",
+            Self::EnglishAutomaticNames => "Default Automatic Naming to English",
             Self::AutoNameMemoryLocations => "Auto-Name Memory Locations when Playing",
             Self::AutoMarkerColor => "Randomize Marker Color Upon Creation",
+            Self::ClipGainNudge => "Clip Gain Nudge Value",
+            Self::AudioClipDoubleClick => "Double-Clicking an Audio Clip Opens",
+            Self::MidiClipDoubleClick => "Double-Clicking a MIDI Clip Opens",
+            Self::NewTracksTickTimebase => "New Tracks Default to Tick Timebase",
+            Self::NewPlaylistsAtTop => "Add New Playlists",
+            Self::ShowTargetPlaylistsAfterSend => "Show Target Playlists after Sending a Clip Selection",
             Self::AutoClickTrack => "Create a click track in new sessions",
             Self::ClearRangeOnMusicalEditorOpen => "Remove Range Selection after Opening a MIDI or Score Editor",
             Self::HiddenTrackNumbers => HIDDEN_TRACK_NUMBERS_LABEL,
+            Self::EditFollowsClipList => EDIT_FOLLOWS_CLIP_LIST_LABEL,
             Self::SendsDefault => "Sends Default to",
+            Self::AbsoluteGroupPan => "Use Absolute Pan Linking",
             Self::ZoomHorizontal => "Horizontal Zoom",
             Self::CollapseZoomRange => "Remove Range Selection after Zooming In",
             Self::ZoomTrackView => "Track View",
@@ -562,6 +708,7 @@ impl Control {
             Self::ConsoleMonitorIndicators => "Console-Style Input Monitoring Indicators",
             Self::SaveLogs => "Save Logs",
             Self::MuteArmedWhileStopped => "Mute Record-Armed Tracks While Stopped",
+            Self::NoiseBurstProtection => "Noise Burst Peak Protection",
             Self::ThinAutomationAfterPass => "Thin Automation After Pass",
             Self::AutomationThinTolerance => "Thinning Tolerance",
             Self::AutoArmPluginAutomation => "Arm New Plugin Controls",
@@ -590,6 +737,16 @@ impl Control {
                 let levels = SendsDefault::ALL.map(|level| both(level.label())).join(" ");
                 format!("{} {levels}", both(self.label()))
             }
+            Self::ClipGainNudge => {
+                let steps = CLIP_GAIN_NUDGE_STEPS.map(|db| format!("{db} dB")).join(" ");
+                format!("{} {steps}", both(self.label()))
+            }
+            Self::AudioClipDoubleClick => {
+                let actions = AudioClipDoubleClick::ALL.map(|action| both(action.label())).join(" ");
+                format!("{} {actions}", both(self.label()))
+            }
+            Self::MidiClipDoubleClick => format!("{} {} {}", both(self.label()), both("Docked MIDI Editor"), both("Separate MIDI Editor")),
+            Self::NewPlaylistsAtTop => format!("{} {} {}", both(self.label()), both("At Top"), both("At Bottom")),
             Self::ZoomHorizontal => format!("{} {} {}", both(self.label()), both("Selection"), both("Last Used")),
             Self::ZoomTrackView => format!("{} {} {}", both(self.label()), both("No Change"), both("Waveforms and Notes")),
             Self::AfterWrite => {
@@ -617,14 +774,14 @@ const DISPLAY: &[Section] = &[
         title: "Basics",
         controls: &[
             Control::HiddenTrackNumbers,
-            Control::Check("Function Tool Tips"),
-            Control::Check("Detailed Tool Tips"),
+            Control::FunctionTooltips,
+            Control::DetailedTooltips,
             Control::EditLength,
             Control::Choice("Organize Plugin Menus By", "Category & Manufacturer"),
             Control::Choice("Organize Track I/O Menus By", "Type"),
             Control::Check("Auto-Switch Input Language"),
             Control::Choice("Language", "English"),
-            Control::Check("Default Automatic Naming to English"),
+            Control::EnglishAutomaticNames,
             Control::Theme,
             Control::ReduceVisualEffects,
         ],
@@ -742,16 +899,16 @@ const EDITING: &[Section] = &[
         title: "Clips",
         controls: &[
             Control::Check("Clip List Selection Follows Edit Selection"),
-            Control::Check("Edit Selection Follows Clip List Selection"),
+            Control::EditFollowsClipList,
             Control::AutoNameSeparatedClips,
             Control::Check("Separate Clip Operates on All Related Takes"),
             Control::Check("Send Fully Overlapped Clips to a Playlist While Editing"),
             Control::Check("Send Fully Overlapped Clips to a Playlist While Recording"),
             Control::Check("Tab Respects Breakpoints in Automation Lanes"),
             Control::Check("Double-Click Selects Automation Breakpoints"),
-            Control::Value("Clip Gain Nudge Value", "0.5 dB"),
+            Control::ClipGainNudge,
             Control::Choice("Number Keys 1–5 Control", "Zoom Presets"),
-            Control::Choice("Double-Clicking an Audio Clip Opens", "Name Dialog"),
+            Control::AudioClipDoubleClick,
         ],
     },
     Section {
@@ -772,10 +929,10 @@ const EDITING: &[Section] = &[
     Section {
         title: "Tracks",
         controls: &[
-            Control::Check("New Tracks Default to Tick Timebase"),
+            Control::NewTracksTickTimebase,
             Control::Check("Suppress Name Dialog when Creating New Playlists"),
-            Control::Check("Show Target Playlists after Sending a Clip Selection"),
-            Control::Choice("Add New Playlists", "At Bottom"),
+            Control::ShowTargetPlaylistsAfterSend,
+            Control::NewPlaylistsAtTop,
         ],
     },
     Section {
@@ -807,7 +964,7 @@ const MIXING: &[Section] = &[
         controls: &[
             Control::SendsDefault,
             Control::Check("Send Pans Default to Follow Main Pan"),
-            Control::Check("Use Absolute Pan Linking"),
+            Control::AbsoluteGroupPan,
             Control::Check("Allow Sends to Persist During Low-Latency Monitoring"),
             Control::Choice("Default EQ", "None"),
             Control::Choice("Default EQ Insert Slot", "None"),
@@ -976,7 +1133,7 @@ const PROCESSING: &[Section] = &[
         controls: &[
             Control::Choice("Parallel Task Optimization", "High"),
             Control::Check("Display Waveforms in Low Resolution While Loading"),
-            Control::Check("Noise Burst Peak Protection"),
+            Control::NoiseBurstProtection,
         ],
     },
 ];
@@ -993,7 +1150,7 @@ const MIDI: &[Section] = &[
             Control::Check("MIDI Input Monitoring Follows Selected Track"),
             Control::Value("Pencil Resolution for Controller Data", "30 ms"),
             Control::Value("Global MIDI Playback Offset", "0 samples"),
-            Control::Choice("Double-Clicking a MIDI Clip Opens", "Docked MIDI Editor"),
+            Control::MidiClipDoubleClick,
             Control::Choice("MIDI Merge Release Mode", "Latch Until Next Event"),
         ],
     },
@@ -1189,13 +1346,41 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Some(Action::Apply) => {
             let _ = app.run("ui.theme", json!({"mode": draft.theme.id()}));
             let _ = app.run("ui.reduce_visual_effects", json!({"mode": draft.reduce_visual_effects.id()}));
+            if app.ui.tooltips != draft.tooltips {
+                app.ui.tooltips = draft.tooltips;
+                app.recent_changed = true;
+            }
             let _ = app.run("ui.undo_levels", json!({"levels": draft.undo_levels}));
+            if app.ui.english_automatic_names != draft.english_automatic_names {
+                app.ui.english_automatic_names = draft.english_automatic_names;
+                app.recent_changed = true;
+            }
             let _ = app.run("ui.auto_name_separated_clips", json!({"value": draft.auto_name_separated_clips}));
             let _ = app.run("ui.auto_name_memory_locations", json!({"value": draft.auto_name_memory_locations}));
             let _ = app.run("ui.auto_marker_color", json!({"value": draft.auto_marker_color}));
+            let _ = app.run("ui.clip_gain_nudge", json!({"step_db": draft.clip_gain_nudge_db}));
+            let _ = app.run("ui.audio_clip_double_click", json!({"action": draft.audio_clip_double_click}));
+            if app.ui.midi_clip_double_click_separate != draft.midi_clip_double_click_separate {
+                app.ui.midi_clip_double_click_separate = draft.midi_clip_double_click_separate;
+                app.recent_changed = true;
+            }
+            let _ = app.run("ui.new_tracks_tick_timebase", json!({"value": draft.new_tracks_tick_timebase}));
+            let _ = app.run("ui.new_playlists_at_top", json!({"value": draft.new_playlists_at_top}));
+            if app.ui.show_target_playlists_after_send != draft.show_target_playlists_after_send {
+                app.ui.show_target_playlists_after_send = draft.show_target_playlists_after_send;
+                app.recent_changed = true;
+            }
             let _ = app.run("ui.auto_click_track", json!({"value": draft.auto_click_track}));
-            if draft.keep_hidden_track_numbers != app.ui.keep_hidden_track_numbers {
-                let _ = app.run("ui.set", json!({"keep_hidden_track_numbers": draft.keep_hidden_track_numbers}));
+            if draft.keep_hidden_track_numbers != app.ui.keep_hidden_track_numbers
+                || draft.edit_selection_follows_clip_list != app.ui.edit_selection_follows_clip_list
+            {
+                let _ = app.run(
+                    "ui.set",
+                    json!({
+                        "keep_hidden_track_numbers": draft.keep_hidden_track_numbers,
+                        "edit_selection_follows_clip_list": draft.edit_selection_follows_clip_list,
+                    }),
+                );
             }
             let _ = app.run("ui.sends_default", json!({"level": draft.sends_default.id()}));
             let _ = app.run("ui.zoom_toggle_settings", json!(draft.zoom_toggle));
@@ -1203,6 +1388,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 "ui.set",
                 json!({
                     "after_write": draft.after_write,
+                    "absolute_group_pan": draft.absolute_group_pan,
                     "clear_range_on_musical_editor_open": draft.clear_range_on_musical_editor_open,
                     "automation_match_ms": draft.automation_match_ms,
                     "edit_length_seconds": draft.edit_length_seconds,
@@ -1211,6 +1397,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     "enable_automation_in_record": draft.enable_automation_in_record,
                     "console_monitor_indicators": draft.console_monitor_indicators,
                     "mute_armed_while_stopped": draft.mute_armed_while_stopped,
+                    "noise_burst_protection": draft.noise_burst_protection,
                     "thin_automation_after_pass": draft.thin_automation_after_pass,
                 "auto_arm_plugin_automation": draft.auto_arm_plugin_automation,
                     "automation_thin_tolerance": draft.automation_thin_tolerance,
@@ -1372,11 +1559,20 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                     }
                 });
         }
+        Control::FunctionTooltips => {
+            ui.checkbox(&mut draft.tooltips.functions, label(control.label()));
+        }
+        Control::DetailedTooltips => {
+            ui.checkbox(&mut draft.tooltips.details, label(control.label()));
+        }
         Control::UndoLevels => {
             ui.horizontal(|ui| {
                 ui.label(label("Levels of Undo"));
                 ui.add(egui::DragValue::new(&mut draft.undo_levels).range(1..=64));
             });
+        }
+        Control::EnglishAutomaticNames => {
+            ui.checkbox(&mut draft.english_automatic_names, label(control.label()));
         }
         Control::AutoNameSeparatedClips => {
             ui.checkbox(&mut draft.auto_name_separated_clips, label(control.label()));
@@ -1387,11 +1583,48 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         Control::AutoMarkerColor => {
             ui.checkbox(&mut draft.auto_marker_color, label(control.label()));
         }
+        Control::ClipGainNudge => {
+            egui::ComboBox::new(id, label(control.label())).selected_text(format!("{} dB", draft.clip_gain_nudge_db)).show_ui(ui, |ui| {
+                for db in CLIP_GAIN_NUDGE_STEPS {
+                    ui.selectable_value(&mut draft.clip_gain_nudge_db, db, format!("{db} dB"));
+                }
+            });
+        }
+        Control::AudioClipDoubleClick => {
+            egui::ComboBox::new(id, label(control.label())).selected_text(label(draft.audio_clip_double_click.label())).show_ui(ui, |ui| {
+                for action in AudioClipDoubleClick::ALL {
+                    ui.selectable_value(&mut draft.audio_clip_double_click, action, label(action.label()));
+                }
+            });
+        }
+        Control::MidiClipDoubleClick => {
+            let current = if draft.midi_clip_double_click_separate { "Separate MIDI Editor" } else { "Docked MIDI Editor" };
+            egui::ComboBox::new(id, label(control.label())).selected_text(label(current)).show_ui(ui, |ui| {
+                ui.selectable_value(&mut draft.midi_clip_double_click_separate, false, label("Docked MIDI Editor"));
+                ui.selectable_value(&mut draft.midi_clip_double_click_separate, true, label("Separate MIDI Editor"));
+            });
+        }
+        Control::NewTracksTickTimebase => {
+            ui.checkbox(&mut draft.new_tracks_tick_timebase, label(control.label()));
+        }
+        Control::NewPlaylistsAtTop => {
+            let current = if draft.new_playlists_at_top { "At Top" } else { "At Bottom" };
+            egui::ComboBox::new(id, label(control.label())).selected_text(label(current)).show_ui(ui, |ui| {
+                ui.selectable_value(&mut draft.new_playlists_at_top, true, label("At Top"));
+                ui.selectable_value(&mut draft.new_playlists_at_top, false, label("At Bottom"));
+            });
+        }
+        Control::ShowTargetPlaylistsAfterSend => {
+            ui.checkbox(&mut draft.show_target_playlists_after_send, label(control.label()));
+        }
         Control::AutoClickTrack => {
             ui.checkbox(&mut draft.auto_click_track, label(control.label()));
         }
         Control::ClearRangeOnMusicalEditorOpen => {
             ui.checkbox(&mut draft.clear_range_on_musical_editor_open, label(control.label()));
+        }
+        Control::AbsoluteGroupPan => {
+            ui.checkbox(&mut draft.absolute_group_pan, label(control.label()));
         }
         Control::SendsDefault => {
             egui::ComboBox::new(id, label("Sends Default to")).selected_text(crate::localization::text(draft.sends_default.label())).show_ui(
@@ -1442,6 +1675,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                     ui.selectable_value(&mut draft.after_write, mode, crate::localization::text(mode.label()));
                 }
             });
+        }
+        Control::NoiseBurstProtection => {
+            ui.checkbox(&mut draft.noise_burst_protection, label(control.label()));
         }
         Control::MuteArmedWhileStopped => {
             ui.checkbox(&mut draft.mute_armed_while_stopped, label(control.label()));
@@ -1531,6 +1767,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::HiddenTrackNumbers => {
             ui.checkbox(&mut draft.keep_hidden_track_numbers, label(HIDDEN_TRACK_NUMBERS_LABEL));
+        }
+        Control::EditFollowsClipList => {
+            ui.checkbox(&mut draft.edit_selection_follows_clip_list, label(EDIT_FOLLOWS_CLIP_LIST_LABEL));
         }
         Control::Check(text) => {
             let mut value = false;
@@ -1671,6 +1910,67 @@ mod tests {
         assert!(text_matches(&control.search_text(), crate::localization::Language::PortugueseBrazil.text("Auto Backup")));
         assert!(text_matches(&control.search_text(), "auto backup"));
         assert!(!text_matches(&control.search_text(), "mixagem"));
+    }
+
+    fn tooltip_text_count(h: &Harness<SoundApp>, matches: impl Fn(&str) -> bool) -> usize {
+        h.output().shapes.iter().filter(|shape| matches!(&shape.shape, egui::Shape::Text(text) if matches(&text.galley.job.text))).count()
+    }
+
+    #[test]
+    fn toolbar_function_tips_and_truncated_track_names_follow_independent_saved_preferences() {
+        const NAME: &str = "Narration reference track with an intentionally long field name";
+        const TRIM: &str = "Trim (F6)";
+        let size = egui::vec2(1400.0, 920.0);
+        let default_settings: crate::UiState = serde_json::from_value(json!({})).unwrap();
+        assert!(default_settings.tooltips.functions && default_settings.tooltips.details);
+        let mut settings = default_settings;
+        for (functions, details) in [(false, true), (true, false)] {
+            let mut h = preferences_harness(size);
+            {
+                let app = h.state_mut();
+                app.ui.tooltips = settings.tooltips;
+                app.ui.preferences_page = PreferencesPage::Display;
+                app.preferences.search = "Tool Tips".into();
+            }
+            h.run_steps(4);
+            if settings.tooltips.functions != functions {
+                h.get_by_label("Function Tool Tips").click();
+                h.run_steps(2);
+            }
+            if settings.tooltips.details != details {
+                h.get_by_label("Detailed Tool Tips").click();
+                h.run_steps(2);
+            }
+            assert_eq!(h.state().ui.tooltips, settings.tooltips);
+            h.get_by_label("OK").click();
+            h.run_steps(2);
+            assert_eq!(h.state().ui.tooltips, crate::widgets::TooltipSettings { functions, details });
+            assert!(h.state_mut().take_recent_changed());
+            settings = serde_json::from_slice(&serde_json::to_vec(&h.state().ui).unwrap()).unwrap();
+
+            let mut reopened = preferences_harness(size);
+            let app = reopened.state_mut();
+            app.ui = settings.clone();
+            assert!(!app.ui.show_preferences);
+            let track = app.run("track.new", json!({"name": NAME})).unwrap()["tracks"][0].as_u64().unwrap();
+            reopened.run_steps(4);
+            reopened.get_by_label(TRIM).hover();
+            reopened.run_steps(5);
+            let trim_hint = |text: &str| text.contains("Shift-drag an audio edge to audition the trim");
+            assert_eq!(tooltip_text_count(&reopened, trim_hint) > 0, functions);
+
+            reopened.remove_cursor();
+            reopened.run_steps(4);
+            let without_hover = tooltip_text_count(&reopened, |text| text == NAME);
+            let [left, top, _, _] = reopened.state().edit_layout.rows.iter().find(|(id, _)| *id == track).unwrap().1;
+            reopened.hover_at(egui::pos2(left + 40.0, top + 8.0));
+            reopened.run_steps(5);
+            assert_eq!(tooltip_text_count(&reopened, |text| text == NAME) > without_hover, details);
+
+            reopened.get_by_label(TRIM).click();
+            reopened.run_steps(2);
+            assert_eq!(reopened.state().engine.session().edit.tool, soundcraft_model::Tool::Trim);
+        }
     }
 
     #[test]
@@ -1967,6 +2267,42 @@ mod tests {
     }
 
     #[test]
+    fn absolute_pan_linking_preference_applies_to_merged_panner_gestures() {
+        let mut h = preferences_harness(egui::vec2(1280.0, 1000.0));
+        let app = h.state_mut();
+        app.ui.preferences_page = PreferencesPage::Mixing;
+        app.run("track.new", json!({"rows": [{"name": "First", "format": "mono"}, {"name": "Second", "format": "mono"}]})).unwrap();
+        app.run("mix.pan", json!({"track": "First", "pan": -0.5})).unwrap();
+        app.run("track.group", json!({"tracks": ["First", "Second"], "mix_controls": ["pan"]})).unwrap();
+        let first = app.engine.session().track_by_name("First").unwrap().id;
+        let values = |app: &SoundApp| ["First", "Second"].map(|name| app.engine.session().track_by_name(name).unwrap().mixer.pan[0]);
+        app.set_pan_merged(first, 0, -0.25, "test-pan-relative");
+        assert_eq!(values(app), [-0.25, 0.25]);
+
+        h.run_steps(4);
+        h.get_by_label("Use Absolute Pan Linking").click();
+        h.run_steps(2);
+        assert!(!h.state().ui.absolute_group_pan);
+        h.get_by_label("Cancel").click();
+        h.run_steps(2);
+        assert!(!h.state().ui.absolute_group_pan);
+
+        h.state_mut().ui.show_preferences = true;
+        h.run_steps(4);
+        h.get_by_label("Use Absolute Pan Linking").click();
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        let app = h.state_mut();
+        assert!(app.ui.absolute_group_pan);
+        app.set_pan_merged(first, 0, 0.0, "test-pan-absolute");
+        assert_eq!(values(app), [0.0, 0.0]);
+
+        let restored: crate::UiState = serde_json::from_value(serde_json::to_value(&app.ui).unwrap()).unwrap();
+        assert!(restored.absolute_group_pan);
+    }
+
+    #[test]
     fn zoom_toggle_uses_the_applied_range_preference() {
         for (button, collapsed) in [("OK", true), ("Cancel", false)] {
             let mut harness = preferences_harness(egui::vec2(1280.0, 1000.0));
@@ -2203,6 +2539,353 @@ mod tests {
         let before = app.engine.session_arc();
         assert!(app.run("markers.add", json!({"at": 10_000, "palette": []})).is_err());
         assert_eq!(app.engine.session(), before.as_ref());
+    }
+
+    #[test]
+    fn applied_half_db_clip_gain_nudge_accumulates_and_reverses_on_linux_and_mac() {
+        use egui::{Key, Modifiers, os::OperatingSystem};
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackKind};
+
+        for os in [OperatingSystem::Nix, OperatingSystem::Mac] {
+            let mut h = preferences_harness(egui::vec2(1280.0, 1000.0));
+            h.ctx.set_os(os);
+            h.state_mut().ui.preferences_page = PreferencesPage::Editing;
+            h.state_mut().preferences.search = "Clip Gain Nudge Value".into();
+            h.run_steps(4);
+            h.get_by_value("1 dB").click();
+            h.run_steps(2);
+            h.get_by_label("0.5 dB").click();
+            h.run_steps(2);
+            assert_eq!(h.state().ui.clip_gain_nudge_db, 1.0);
+            h.get_by_label("OK").click();
+            h.run_steps(2);
+            assert_eq!(h.state().ui.clip_gain_nudge_db, 0.5);
+
+            let app = h.state_mut();
+            let s = app.engine.session_mut();
+            let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Nudge target"));
+            let sample_rate = s.sample_rate.hz();
+            let src = soundcraft_engine::io::add_source(
+                s,
+                "Generated audio",
+                craft_audio::AudioBuffer { sample_rate, channels: vec![vec![0.25; 1_024]] },
+                None,
+                FileFormat::Wav,
+            );
+            let id = s.new_clip_id();
+            soundcraft_engine::edit::place_clip(s, track, Clip::audio(id, "Audio", src, 0, 0, 1_024));
+            app.run("edit.select", json!({"clips": [id.0]})).unwrap();
+            h.step();
+            let mods = Modifiers { ctrl: true, command: os != OperatingSystem::Mac, shift: true, ..Modifiers::NONE };
+            let gain = |h: &Harness<SoundApp>| h.state().engine.session().find_clip(id).unwrap().1.gain_db;
+            for _ in 0..3 {
+                h.key_press_modifiers(mods, Key::ArrowUp);
+                h.step();
+            }
+            assert_eq!(gain(&h), 1.5, "{os:?}");
+            h.key_press_modifiers(mods, Key::ArrowDown);
+            h.step();
+            assert_eq!(gain(&h), 1.0, "{os:?}");
+            if os == OperatingSystem::Mac {
+                h.key_press_modifiers(Modifiers { command: true, mac_cmd: true, shift: true, ..Modifiers::NONE }, Key::ArrowUp);
+                h.step();
+                assert_eq!(gain(&h), 1.0, "Cmd is distinct from Control on macOS");
+            }
+            for _ in 0..2 {
+                h.key_press_modifiers(mods, Key::ArrowDown);
+                h.step();
+            }
+            assert_eq!(gain(&h), 0.0, "{os:?}");
+        }
+    }
+
+    fn double_click_clip(h: &mut Harness<'_, SoundApp>, pos: egui::Pos2) {
+        use egui::{Event, Modifiers, PointerButton};
+
+        h.hover_at(pos);
+        h.step();
+        // The harness advances 250 ms for each queued event. Send each press and release
+        // in one input frame so the two click releases are inside the 300 ms interval.
+        for _ in 0..2 {
+            h.input_mut().events.extend([true, false].map(|pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }));
+            h.step();
+        }
+    }
+
+    #[test]
+    fn audio_clip_double_click_opens_the_applied_action_for_the_clicked_clip() {
+        use egui::os::OperatingSystem;
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackKind};
+
+        for (os, action) in [(OperatingSystem::Nix, AudioClipDoubleClick::NameDialog), (OperatingSystem::Mac, AudioClipDoubleClick::ClipEffects)] {
+            let mut h = preferences_harness(egui::vec2(1400.0, 920.0));
+            h.ctx.set_os(os);
+            h.state_mut().ui.preferences_page = PreferencesPage::Editing;
+            h.state_mut().preferences.search = "Double-Clicking an Audio Clip Opens".into();
+            h.run_steps(4);
+            h.get_by_value("Select Clip").click();
+            h.run_steps(2);
+            h.get_by_label(action.label()).click();
+            h.run_steps(2);
+            assert_eq!(h.state().ui.audio_clip_double_click, AudioClipDoubleClick::Select);
+            h.get_by_label("OK").click();
+            h.run_steps(2);
+            assert_eq!(h.state().ui.audio_clip_double_click, action);
+
+            let app = h.state_mut();
+            let s = app.engine.session_mut();
+            s.edit.zoom.samples_per_px = 64.0;
+            let rate = s.sample_rate.hz();
+            let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Generated phrases"));
+            let src = soundcraft_engine::io::add_source(
+                s,
+                "Generated audio",
+                craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.25; 16_000]] },
+                None,
+                FileFormat::Wav,
+            );
+            let first = s.new_clip_id();
+            let target = s.new_clip_id();
+            soundcraft_engine::edit::place_clip(s, track, Clip::audio(first, "First phrase", src, 0, 0, 8_000));
+            soundcraft_engine::edit::place_clip(s, track, Clip::audio(target, "Target phrase", src, 0, 16_000, 8_000));
+            app.run("edit.tool", json!({"tool": "grabber"})).unwrap();
+            app.run("edit.select", json!({"clips": [first.0]})).unwrap();
+            h.run_steps(3);
+
+            let app = h.state();
+            let timeline = crate::edit_window::rect(app.edit_layout.timeline);
+            let row = crate::edit_window::rect(app.edit_layout.rows.iter().find(|(id, _)| *id == track.0).unwrap().1);
+            let pos = egui::pos2(crate::edit_window::x_of(app.engine.session(), timeline, 20_000), row.center().y);
+            double_click_clip(&mut h, pos);
+            h.run_steps(2);
+            let app = h.state();
+            assert_eq!(app.engine.session().edit.selected_clips, [target]);
+            if action == AudioClipDoubleClick::NameDialog {
+                assert!(
+                    matches!(&app.dialogs.open, Some(crate::dialogs::Dialog::RenameClip { id, name }) if *id == target && name == "Target phrase")
+                );
+                assert!(!app.ui.show_clip_effects);
+            } else {
+                assert!(app.ui.show_clip_effects);
+                assert!(app.dialogs.open.is_none());
+            }
+            assert!(!app.ui.show_midi_editor);
+        }
+    }
+
+    #[test]
+    fn midi_clip_double_click_opens_the_same_clip_in_either_editor_host() {
+        use crate::docking::Panel;
+        use soundcraft_model::{ChannelFormat, Clip, TrackKind};
+
+        const LABEL: &str = "Double-Clicking a MIDI Clip Opens";
+        let mut h = preferences_harness(egui::vec2(1400.0, 920.0));
+        let app = h.state_mut();
+        let s = app.engine.session_mut();
+        s.edit.zoom.samples_per_px = 64.0;
+        let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("MIDI phrase"));
+        let clip = s.new_clip_id();
+        soundcraft_engine::edit::place_clip(s, track, Clip::midi(clip, "Generated MIDI", 8_000, 8_000, soundcraft_midi::Sequence::default()));
+        app.run("edit.tool", json!({"tool": "grabber"})).unwrap();
+        for separate in [false, true, false] {
+            let app = h.state_mut();
+            let initial = app.ui.midi_clip_double_click_separate;
+            app.ui.show_preferences = true;
+            app.ui.preferences_page = PreferencesPage::Midi;
+            app.preferences.search = LABEL.into();
+            h.run_steps(4);
+            if separate != initial {
+                let (current, choice) =
+                    if separate { ("Docked MIDI Editor", "Separate MIDI Editor") } else { ("Separate MIDI Editor", "Docked MIDI Editor") };
+                h.get_by_value(current).click();
+                h.run_steps(2);
+                h.get_by_label(choice).click();
+                h.run_steps(2);
+            }
+            assert_eq!(h.state().ui.midi_clip_double_click_separate, initial);
+            h.get_by_label("OK").click();
+            h.run_steps(4);
+            assert_eq!(h.state().ui.midi_clip_double_click_separate, separate);
+
+            let app = h.state();
+            let timeline = crate::edit_window::rect(app.edit_layout.timeline);
+            let row = crate::edit_window::rect(app.edit_layout.rows.iter().find(|(id, _)| *id == track.0).unwrap().1);
+            let pos = egui::pos2(crate::edit_window::x_of(app.engine.session(), timeline, 12_000), row.center().y);
+            double_click_clip(&mut h, pos);
+            h.run_steps(4);
+
+            let app = h.state();
+            let layout = app.ui.docking.layout();
+            assert_eq!(layout.panel_state(&Panel::Midi), craft_behavior::dock::PanelState::Front);
+            assert_eq!(layout.floating.iter().any(|window| window.contains(&Panel::Midi)), separate);
+            assert_eq!(app.engine.session().edit.selected_clips, [clip]);
+            assert_eq!(app.midi.clip, Some(clip));
+            if separate {
+                h.state_mut().run("ui.dock", json!({"operation": "close", "panel": "midi"})).unwrap();
+                h.run_steps(3);
+            }
+        }
+    }
+
+    #[test]
+    fn copying_or_moving_to_a_target_playlist_reveals_its_lane_in_the_same_undo() {
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackKind};
+        use soundcraft_time::Range;
+
+        const LABEL: &str = "Show Target Playlists after Sending a Clip Selection";
+        const TARGET_NAME: &str = "Receiving take";
+        for (command, moving) in [("edit.copy_to_target_playlist", false), ("edit.move_to_target_playlist", true)] {
+            let mut h = preferences_harness(egui::vec2(1400.0, 920.0));
+            let app = h.state_mut();
+            app.ui.preferences_page = PreferencesPage::Editing;
+            app.preferences.search = LABEL.into();
+            let s = app.engine.session_mut();
+            let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Narration"));
+            let rate = s.sample_rate.hz();
+            let source = soundcraft_engine::io::add_source(
+                s,
+                "Generated audio",
+                craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.25; 8_000]] },
+                None,
+                FileFormat::Wav,
+            );
+            let clip = s.new_clip_id();
+            soundcraft_engine::edit::place_clip(s, track, Clip::audio(clip, "Source take", source, 0, 8_000, 8_000));
+            app.run("track.playlist_new", json!({"track": track.0, "name": TARGET_NAME})).unwrap();
+            app.run("track.designate_target_playlist", json!({"track": track.0})).unwrap();
+            app.run("track.playlist_select", json!({"track": track.0, "index": 0})).unwrap();
+            let range = Range::new(11_000, 13_000);
+            app.run("edit.select", json!({"tracks": [track.0], "start": range.start, "end": range.end})).unwrap();
+
+            let original = app.engine.session().track(track).unwrap().clone();
+            app.run(command, json!({})).unwrap();
+            assert_eq!(app.engine.session().track(track).unwrap().view, original.view);
+            app.run("edit.undo", json!({})).unwrap();
+
+            h.run_steps(4);
+            h.get_by_label(LABEL).click();
+            h.run_steps(2);
+            assert!(!h.state().ui.show_target_playlists_after_send);
+            h.get_by_label("OK").click();
+            h.run_steps(2);
+            let target_is_painted = |h: &Harness<SoundApp>| {
+                h.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == TARGET_NAME))
+            };
+            assert!(!target_is_painted(&h));
+
+            let app = h.state_mut();
+            assert!(app.ui.show_target_playlists_after_send);
+            let undo = app.engine.undo_history().len();
+            app.run(command, json!({})).unwrap();
+            let now = app.engine.session().track(track).unwrap();
+            assert_eq!(now.view, "playlists");
+            assert_eq!(now.active_playlist, original.active_playlist);
+            assert_eq!(now.playlists[1].clips[0].range(), range);
+            assert_eq!(now.clips().iter().any(|clip| clip.range().overlaps(&range)), !moving);
+            assert_eq!(app.engine.undo_history().len(), undo + 1);
+            h.run_steps(3);
+            assert!(target_is_painted(&h));
+
+            let app = h.state_mut();
+            app.run("edit.undo", json!({})).unwrap();
+            assert_eq!(app.engine.session().track(track).unwrap(), &original);
+        }
+    }
+
+    #[test]
+    fn playlist_insertion_preference_changes_order_without_changing_target_or_recent_playlists() {
+        let mut h = preferences_harness(egui::vec2(1400.0, 920.0));
+        let app = h.state_mut();
+        let track = app.run("track.new", json!({"name": "Vocals"})).unwrap()["tracks"][0].as_u64().unwrap();
+        app.run("track.playlist_new", json!({"track": track, "name": "Target take"})).unwrap();
+        app.run("track.designate_target_playlist", json!({"track": track})).unwrap();
+        app.run("track.playlist_new", json!({"track": track, "name": "Bottom take"})).unwrap();
+        let playlist_state = |app: &SoundApp| {
+            let track = app.engine.session().track(soundcraft_model::TrackId(track)).unwrap();
+            let order: Vec<_> = track.playlists.iter().map(|playlist| playlist.name.clone()).collect();
+            (order, track.playlists[track.active_playlist].name.clone())
+        };
+        let (order, active) = playlist_state(app);
+        assert_eq!(order, ["Vocals", "Target take", "Bottom take"]);
+        assert_eq!(active, "Bottom take");
+        app.run("track.show_target_playlist", json!({"track": track})).unwrap();
+        assert_eq!(playlist_state(app).1, "Target take");
+
+        app.ui.preferences_page = PreferencesPage::Editing;
+        app.preferences.search = "Add New Playlists".into();
+        h.run_steps(4);
+        h.get_by_value("At Bottom").click();
+        h.run_steps(2);
+        h.get_by_label("At Top").click();
+        h.run_steps(2);
+        assert!(!h.state().ui.new_playlists_at_top);
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+
+        let app = h.state_mut();
+        assert!(app.ui.new_playlists_at_top);
+        app.run("track.playlist_new", json!({"track": track, "name": "Top take"})).unwrap();
+        let (order, active) = playlist_state(app);
+        assert_eq!(order, ["Top take", "Vocals", "Target take", "Bottom take"]);
+        assert_eq!(active, "Top take");
+        app.run("track.toggle_recent_playlist", json!({"track": track})).unwrap();
+        assert_eq!(playlist_state(app).1, "Bottom take");
+        app.run("track.show_target_playlist", json!({"track": track})).unwrap();
+        assert_eq!(playlist_state(app).1, "Target take");
+    }
+
+    #[test]
+    fn new_tracks_use_tick_defaults_and_keep_explicit_samples_on_linux_and_mac() {
+        use egui::{Key, Modifiers, accesskit::Role, os::OperatingSystem};
+
+        for os in [OperatingSystem::Nix, OperatingSystem::Mac] {
+            let mac = os == OperatingSystem::Mac;
+            let mut h = preferences_harness(egui::vec2(1400.0, 920.0));
+            h.ctx.set_os(os);
+            let app = h.state_mut();
+            app.run("track.new", json!({"name": "Pre-existing audio"})).unwrap();
+            app.ui.preferences_page = PreferencesPage::Editing;
+            app.preferences.search = "New Tracks Default to Tick Timebase".into();
+            h.run_steps(4);
+            h.get_by_label("New Tracks Default to Tick Timebase").click();
+            h.run_steps(2);
+            assert!(!h.state().ui.new_tracks_tick_timebase);
+            h.get_by_label("OK").click();
+            h.run_steps(2);
+            assert!(h.state().ui.new_tracks_tick_timebase);
+            crate::menus::invoke_menu(h.state_mut(), "track.new", "Track > New...");
+            h.run_steps(3);
+            let timebases = |h: &Harness<SoundApp>| {
+                let Some(crate::dialogs::Dialog::NewTracks(new)) = &h.state().dialogs.open else { panic!("missing New Tracks dialog") };
+                new.rows.iter().map(|row| row.timebase.clone()).collect::<Vec<_>>()
+            };
+            assert_eq!(timebases(&h), ["ticks"]);
+            let command = Modifiers { command: true, mac_cmd: mac, ctrl: !mac, ..Modifiers::NONE };
+            h.key_press_modifiers(Modifiers { shift: true, ..command }, Key::ArrowDown);
+            h.run_steps(2);
+            assert_eq!(timebases(&h), ["ticks", "ticks"]);
+            if mac {
+                h.key_press_modifiers(Modifiers { ctrl: true, alt: true, ..Modifiers::NONE }, Key::ArrowDown);
+                h.step();
+                assert_eq!(timebases(&h), ["ticks", "ticks"]);
+            }
+            h.key_press_modifiers(Modifiers { alt: true, ..command }, Key::ArrowDown);
+            h.run_steps(2);
+            assert_eq!(timebases(&h), ["ticks", "samples"]);
+            h.get_by_role_and_label(Role::Button, "Create").click();
+            h.run_steps(2);
+
+            let app = h.state_mut();
+            app.run("track.new", json!({"rows": [{"name": "API default"}, {"name": "API explicit", "timebase": "samples"}]})).unwrap();
+            let tracks = &app.engine.session().tracks;
+            let flags: Vec<_> = tracks.iter().map(|track| track.ticks_timebase).collect();
+            assert_eq!(flags, [false, true, false, true, false], "{os:?}");
+        }
     }
 
     /// Escape closes an open choice popup before it can cancel the complete window.
