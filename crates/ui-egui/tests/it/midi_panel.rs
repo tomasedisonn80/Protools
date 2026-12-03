@@ -212,3 +212,18 @@ fn velocity_coloring_tracks_live_velocity_edits_without_changing_track_color() {
     assert_eq!(colored[1..], edited[1..]);
     assert_eq!(h.state().engine.session().tracks[0].color, track_color);
 }
+
+#[test]
+fn each_pencil_note_uses_the_current_insertion_velocity() {
+    let (mut h, clip) = roll_harness(&[61]);
+    for (pitch, velocity) in [("C3", 30.0), ("D3", 90.0)] {
+        h.get_by_role_and_label(Role::SpinButton, "New note velocity").set_value_accesskit(velocity);
+        h.run_steps(2);
+        let row = h.get_by_value(pitch).rect();
+        pencil_note(&mut h, row);
+    }
+    let notes = h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let note_velocity =
+        |pitch: u8| notes["notes"].as_array().unwrap().iter().find(|note| note["pitch"] == pitch).unwrap()["velocity"].as_u64().unwrap();
+    assert_eq!((note_velocity(60), note_velocity(61), note_velocity(62)), (30, 20, 90));
+}

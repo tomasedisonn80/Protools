@@ -28,6 +28,7 @@ pub struct MidiEditorState {
     used_pitches_only: bool,
     velocity_colors: bool,
     quantize_strength: u8,
+    insertion_velocity: u8,
     pub(crate) recorded_pitches: HashMap<TrackId, [bool; 128]>,
 }
 
@@ -45,6 +46,7 @@ impl Default for MidiEditorState {
             used_pitches_only: false,
             velocity_colors: false,
             quantize_strength: 100,
+            insertion_velocity: 100,
             recorded_pitches: HashMap::new(),
         }
     }
@@ -308,6 +310,8 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, cid: ClipId, grid
             op = Some(("event.change_duration", json!({"legato": 0})));
         }
         ui.separator();
+        let velocity = ui.label(crate::localization::text("New note velocity"));
+        ui.add(egui::DragValue::new(&mut app.midi.insertion_velocity).range(1..=127)).labelled_by(velocity.id);
         ui.menu_button(crate::localization::text("Piano roll view"), |ui| {
             let zoom = ui.label(crate::localization::text("Pitch row height"));
             let min_height = app.midi.row_height.min(MIN_MANUAL_ROW_H);
@@ -518,7 +522,7 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, cid: ClipId, penc
                     let start = (((p.x - roll.min.x) / px_per_tick) as i64 / grid_ticks) * grid_ticks;
                     let _ = app.run(
                         "midi.note_add",
-                        json!({"clip": cid.0, "pitch": pitch, "start_ticks": start.max(0), "length_ticks": grid_ticks, "velocity": 100}),
+                        json!({"clip": cid.0, "pitch": pitch, "start_ticks": start.max(0), "length_ticks": grid_ticks, "velocity": app.midi.insertion_velocity}),
                     );
                 }
                 app.midi.selected.clear();
