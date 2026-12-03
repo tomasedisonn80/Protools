@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod audio_relink;
 mod bundle;
 mod import;
 mod midi;
@@ -26,6 +27,8 @@ mod source_folders;
 pub(crate) mod split_source;
 mod strip;
 
+pub use audio_relink::has_audio_identity;
+pub(crate) use audio_relink::relink_audio_identity;
 use bundle::BundleLimits;
 pub use bundle::{BUNDLE_EXTENSION, open_session_bytes, session_bundle};
 pub use import::{DecodedImport, add_source, decode_import, decode_import_with_format, import_audio_bytes, load_sampler_bytes, relink_videos};
@@ -302,6 +305,60 @@ pub(crate) fn canonical_path(path: impl AsRef<Path>) -> Result<PathBuf> {
     let checked = if path.as_os_str().is_empty() { Path::new(".") } else { path };
     crate::file_access::check_read(checked).map_err(EngineError::Io)?;
     std::fs::canonicalize(path).map_err(|err| EngineError::Io(format!("{}: {err}", path.display())))
+}
+
+/// Find an exact native-media fingerprint in one user-selected folder. Only regular files of
+/// the expected size are hashed, and hashing never allocates a full candidate in memory.
+fn find_identified_audio(folder: &Path, bytes: u64, sha256: &str) -> Result<PathBuf> {
+    const MAX_ENTRIES: usize = 4096;
+    crate::file_access::check_read(folder).map_err(EngineError::Io)?;
+    let folder = std::path::absolute(folder).map_err(|error| EngineError::Io(format!("{}: {error}", folder.display())))?;
+    let entries = std::fs::read_dir(&folder).map_err(|error| EngineError::Io(format!("{}: {error}", folder.display())))?;
+    let mut candidates = Vec::new();
+    for (index, entry) in entries.enumerate() {
+        if index == MAX_ENTRIES {
+            return Err(EngineError::Io("Choose a media folder with fewer entries".into()));
+        }
+        let entry = entry.map_err(|error| EngineError::Io(format!("{}: {error}", folder.display())))?;
+        let file = entry.path();
+        if crate::file_access::check_read(&file).is_ok() && entry.metadata().is_ok_and(|info| info.is_file() && info.len() == bytes) {
+            candidates.push(file);
+        }
+    }
+    candidates.sort_unstable();
+    let mut remaining = native_source::MAX_NATIVE_BYTES * 2;
+    for candidate in candidates {
+        remaining = remaining.checked_sub(bytes).ok_or_else(|| EngineError::Io("Choose a media folder with fewer same-size candidates".into()))?;
+        if audio_hash(&candidate, bytes).is_ok_and(|hash| hash == sha256) {
+            return Ok(candidate);
+        }
+    }
+    Err(EngineError::Io("No file in the selected folder matches the saved audio identity".into()))
+}
+
+fn audio_hash(path: &Path, expected_bytes: u64) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    crate::file_access::check_read(path).map_err(EngineError::Io)?;
+    if !std::fs::symlink_metadata(path).is_ok_and(|info| info.is_file() && info.len() == expected_bytes) {
+        return Err(EngineError::Io(format!("{}: file changed during relink", path.display())));
+    }
+    let error = |err| EngineError::Io(format!("{}: {err}", path.display()));
+    let mut file = std::fs::File::open(path).map_err(error)?.take(expected_bytes + 1);
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 16384];
+    loop {
+        let count = file.read(&mut buffer).map_err(error)?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    if file.limit() != 1 {
+        return Err(EngineError::Io(format!("{}: file size changed during relink", path.display())));
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 /// Write `bytes` to the file at `path`, inside the automation write root when there is one.

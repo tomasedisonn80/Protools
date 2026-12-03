@@ -703,6 +703,71 @@ mod save_tests {
     }
 
     #[test]
+    fn relink_finds_the_saved_audio_identity_after_rename_and_ignores_a_technical_match() {
+        use craft_audio::{BitDepth, BwfInfo, EncodeFormat, EncodeOptions};
+
+        let scratch = Scratch::new("relink-native-identity");
+        let input = scratch.0.join("Input.wav");
+        let project = scratch.0.join("Project/Project.scraft");
+        let candidates = scratch.0.join("Moved media");
+        std::fs::create_dir(&candidates).unwrap();
+        let make_bwf = |reference, level| {
+            let buffer = AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 4096]] };
+            let options = EncodeOptions::new(EncodeFormat::Wav)
+                .with_bit_depth(BitDepth::Int24)
+                .with_dither(false)
+                .with_bwf(BwfInfo::default().with_originator_reference(reference));
+            craft_audio::encode(&buffer, &options).unwrap()
+        };
+        let wanted = make_bwf("Original take", 0.625);
+        let decoy = make_bwf("Different take", -0.375);
+        assert_eq!(wanted.len(), decoy.len());
+        let expected = craft_audio::probe(&wanted, Some("wav")).unwrap();
+        let other = craft_audio::probe(&decoy, Some("wav")).unwrap();
+        assert_eq!(
+            (expected.container, expected.sample_rate, expected.sample_format, expected.channels, expected.frames),
+            (other.container, other.sample_rate, other.sample_format, other.channels, other.frames)
+        );
+        assert_ne!(expected.bwf, other.bwf);
+        std::fs::write(&input, &wanted).unwrap();
+        std::fs::write(candidates.join("A technical match.wav"), decoy).unwrap();
+
+        let mut source = Engine::default();
+        source.execute("file.import_audio", &json!({"path": input, "preserve_native": true, "at": 4000})).unwrap();
+        source.session_mut().tracks[0].playlists[0].clips[0].trim_start_to(4600);
+        save_session(&mut source, project.to_str().unwrap()).unwrap();
+        let src = &source.session().sources[0];
+        let id = src.id;
+        let clip = source.session().all_clips().next().unwrap().clone();
+        let original = project.parent().unwrap().join(&src.path);
+        let renamed = candidates.join("Z renamed original.wav");
+        std::fs::remove_file(input).unwrap();
+        let hidden = scratch.0.join("Temporarily offline.wav");
+        std::fs::rename(original, &hidden).unwrap();
+
+        let mut opened = Engine::default();
+        assert_eq!(open_session(&mut opened, &project).unwrap().len(), 1);
+        assert!(crate::io::has_audio_identity(opened.session(), id));
+        let params = json!({"dir": candidates, "source": id});
+        let before = opened.session_arc();
+        assert!(opened.execute("file.relink_audio_identity", &params).is_err());
+        assert!(Arc::ptr_eq(&before, &opened.session_arc()));
+        std::fs::rename(hidden, &renamed).unwrap();
+        let accepted = opened.execute("file.relink_audio_identity", &params).unwrap();
+        assert_eq!(accepted["path"], json!(renamed));
+        assert_eq!(opened.session().all_clips().next(), Some(&clip));
+
+        assert_eq!(save_session(&mut opened, project.to_str().unwrap()).unwrap(), 0);
+        let reopened = reopen(project.to_str().unwrap());
+        assert_eq!(reopened.session().all_clips().next(), Some(&clip));
+        assert_eq!(Path::new(&reopened.session().source(id).unwrap().path), renamed.as_path());
+        let rendered = soundcraft_mix::render_clips(reopened.session(), reopened.session().tracks[0].id, Range::new(4600, 4632));
+        assert_eq!(rendered[0].len(), 32);
+        assert!(rendered[0].iter().all(|sample| (*sample - 0.625).abs() < 0.000_01));
+        assert_eq!(std::fs::read(renamed).unwrap(), wanted);
+    }
+
+    #[test]
     fn opening_a_session_reports_and_exports_missing_plugins_without_changing_slots() {
         use soundcraft_model::Insert;
 

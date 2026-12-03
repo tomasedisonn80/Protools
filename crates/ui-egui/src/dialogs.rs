@@ -121,6 +121,10 @@ pub enum Dialog {
         plugins: Vec<soundcraft_engine::io::MissingPlugin>,
         path: String,
     },
+    RelinkAudio {
+        source: SourceId,
+        directory: String,
+    },
     DiskAllocation(disk_allocation::DiskAllocation),
     ImportSessionData {
         path: String,
@@ -416,6 +420,15 @@ pub struct Dialogs {
 }
 
 impl Dialogs {
+    pub(crate) fn open_relink_audio(&mut self, e: &Engine, source: SourceId) -> bool {
+        if !soundcraft_engine::io::has_audio_identity(e.session(), source) {
+            return false;
+        }
+        let directory = e.session().folder.as_ref().map_or_else(default_dir, |folder| folder.join("Audio Files").to_string_lossy().into_owned());
+        self.set(Dialog::RelinkAudio { source, directory });
+        true
+    }
+
     pub(crate) fn open_missing_plugins(&mut self, e: &Engine, plugins: Vec<soundcraft_engine::io::MissingPlugin>) {
         let name = soundcraft_engine::io::sanitize_name(&e.session().name);
         let filename = format!("{name} Missing Plugins.json");
@@ -434,6 +447,7 @@ impl Dialogs {
             Dialog::SaveSessionCopy { .. } => "save_session_copy",
             Dialog::SessionCredits(_) => "session_credits",
             Dialog::MissingPlugins { .. } => "missing_plugins",
+            Dialog::RelinkAudio { .. } => "relink_audio",
             Dialog::DiskAllocation(_) => "disk_allocation",
             Dialog::ImportSessionData { .. } => "import_session_data",
             Dialog::Bounce { .. } => "bounce",
@@ -663,6 +677,12 @@ impl Dialogs {
             "session.missing_plugins" => {
                 self.open_missing_plugins(e, soundcraft_engine::io::missing_plugins(e.session()));
                 return true;
+            }
+            "file.relink_audio_identity" => {
+                return match e.session().edit.selected_sources.as_slice() {
+                    [source] => self.open_relink_audio(e, *source),
+                    _ => false,
+                };
             }
             "session.save_template" => Dialog::SaveSessionTemplate {
                 path: if home.is_empty() { format!("{name} Template.scraft") } else { format!("{home}/{name} Template.scraft") },
@@ -940,6 +960,8 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
     }
     let submit = if cmd == "session.export_missing_plugins" {
         "Export Report"
+    } else if cmd == "file.relink_audio_identity" {
+        "Find Matching Audio"
     } else if replaces {
         "Replace"
     } else {
@@ -1252,6 +1274,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::SaveSessionCopy { .. } => "Save Session Copy",
         Dialog::SessionCredits(_) => "Edit Session Metadata",
         Dialog::MissingPlugins { .. } => "Missing Plug-ins",
+        Dialog::RelinkAudio { .. } => "Relink Audio by Identity",
         Dialog::DiskAllocation(_) => "Disk Allocation...",
         Dialog::ImportSessionData { .. } => "Import Session Data",
         Dialog::Bounce { .. } => "Bounce Mix",
@@ -1330,6 +1353,15 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::MissingPlugins { plugins, path } => {
                     missing_plugin_rows(ui, plugins);
                     action = path_prompt_form(app, ui, "session.export_missing_plugins", path, "path", enter);
+                }
+                Dialog::RelinkAudio { source, directory } => {
+                    if let Some(file) = app.engine.session().source(*source) {
+                        ui.label(&file.name);
+                    }
+                    action = path_prompt_form(app, ui, "file.relink_audio_identity", directory, "dir", enter).map(|(cmd, mut params)| {
+                        params["source"] = json!(source);
+                        (cmd, params)
+                    });
                 }
                 Dialog::SaveSessionTemplate { path, category, include_media } => {
                     if !cfg!(target_arch = "wasm32") {
@@ -1748,6 +1780,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Ok(_) if cmd == "session.export_missing_plugins" => {
                     app.ui.status = crate::localization::text("Missing plug-ins report exported").to_owned();
                 }
+                Ok(v) if cmd == "file.relink_audio_identity" => {
+                    app.ui.status = crate::localized_format!("Relinked audio to {}", v["path"].as_str().unwrap_or_default());
+                }
                 Ok(v) if cmd == "event.tempo_stretch" => app.edit_layout.tempo_editor.follow_moved_events(&v),
                 Ok(_) => {}
                 Err(e) => {
@@ -1760,6 +1795,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                             | Dialog::SaveSessionCopy { .. }
                             | Dialog::CreateSendReturn { .. }
                             | Dialog::MissingPlugins { .. }
+                            | Dialog::RelinkAudio { .. }
                     );
                 }
             }

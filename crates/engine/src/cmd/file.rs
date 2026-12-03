@@ -6,7 +6,7 @@ use super::{
 
 use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_model::{Session, TrackId, TrackKind};
+use soundcraft_model::{Session, SourceId, TrackId, TrackKind};
 use soundcraft_time::SampleRate;
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -26,6 +26,26 @@ pub fn specs() -> Vec<CommandSpec> {
             let count = crate::io::export_missing_plugins(e.session(), path)?;
             Ok(json!({"path": path, "missing_plugins": count}))
         }),
+        cmd!(
+            "file.relink_audio_identity",
+            "Relink Audio by Identity…",
+            [],
+            None,
+            "{dir, source?: ID of one selected audio source} — searches one folder for the exact saved audio identity",
+            always,
+            |e, p| {
+                let id = "file.relink_audio_identity";
+                let folder = str_param(p, "dir").filter(|path| !path.trim().is_empty()).ok_or_else(|| bad(id, "choose a media folder"))?;
+                let source = match p.get("source") {
+                    Some(value) => SourceId(value.as_u64().ok_or_else(|| bad(id, "`source` must be an audio source ID"))?),
+                    None => match e.session().edit.selected_sources.as_slice() {
+                        [source] => *source,
+                        _ => return Err(bad(id, "select one audio source in the Clip List")),
+                    },
+                };
+                crate::io::relink_audio_identity(e, source, std::path::Path::new(folder))
+            }
+        ),
         cmd!(noundo "session.close", "Close Session", ["File"], Some("Cmd+Shift+W"), "{}", always, |e, _| { e.replace_session(Session::default()); e.path = None; Ok(json!({})) }),
         cmd!(noundo "session.save", "Save Session", ["File"], Some("Cmd+S"), "{path?, replace?: false}", always, |e, p| {
             let path = str_param(p, "path").map(str::to_string).or_else(|| e.path.clone()).ok_or_else(|| bad("session.save", "no path yet: pass `path` (Save As)"))?;
