@@ -183,6 +183,8 @@ fn services(log_dir: Option<std::path::PathBuf>) -> Services {
         pick_save: Some(Box::new(|purpose: &str, path: &std::path::Path| {
             let mut d = match purpose {
                 "file.bounce_mix" => rfd::FileDialog::new().add_filter("Audio", craft_audio::ENCODE_EXTENSIONS),
+                "file.export_aaf" => rfd::FileDialog::new().add_filter("AAF audio interchange", &["aaf"]),
+                "file.export_omf" => rfd::FileDialog::new().add_filter("OMF audio interchange", &["omf"]),
                 "file.export_session_text" => rfd::FileDialog::new().add_filter("Text report", &["txt"]),
                 "ui.save_logs" => rfd::FileDialog::new().add_filter("ZIP archive", &["zip"]),
                 "track.save_preset" => rfd::FileDialog::new().add_filter("SoundCraft Track Preset", &["json"]),
