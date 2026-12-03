@@ -916,6 +916,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             }
             let mut snap = app.ui.clone();
             snap.configurations.clear();
+            snap.workspace_favorite_folders.clear();
             snap.group_link_presets.clear();
             snap.docking_version = crate::docking::LAYOUT_VERSION;
             let v = serde_json::to_value(&snap).unwrap_or_default();

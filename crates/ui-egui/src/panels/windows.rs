@@ -683,6 +683,7 @@ fn configurations(app: &mut SoundApp, ctx: &egui::Context) {
             let mut snap = app.ui.clone();
             snap.configurations.clear();
             snap.favorite_plugins.clear();
+            snap.workspace_favorite_folders.clear();
             snap.insert_default_presets.clear();
             snap.group_link_presets.clear();
             snap.docking_version = crate::docking::LAYOUT_VERSION;
@@ -758,6 +759,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.automation_thin_tolerance = app.ui.automation_thin_tolerance;
     st.recent_sessions = app.ui.recent_sessions.clone();
     st.favorite_plugins = app.ui.favorite_plugins.clone();
+    st.workspace_favorite_folders.clone_from(&app.ui.workspace_favorite_folders);
     st.insert_default_presets = app.ui.insert_default_presets.clone();
     st.group_link_presets = app.ui.group_link_presets.clone();
     st.session_locations = app.ui.session_locations.clone();

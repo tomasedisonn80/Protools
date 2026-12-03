@@ -5,6 +5,80 @@ use soundcraft_ui_egui::{Services, SoundApp};
 use std::path::Path;
 
 #[test]
+fn workspace_favorite_folders_survive_restart_and_an_unavailable_favorite() {
+    use soundcraft_ui_egui::UiState;
+
+    let library = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Favorite-Folders").unwrap();
+    let first = library.join("First").join("Drums");
+    let second = library.join("Second").join("Strings");
+    for folder in [&first, &second] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let paths = [&first, &second].map(|path| path.to_str().unwrap().to_owned());
+    let make_harness = |app| {
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1400.0, 950.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        )
+    };
+    let picks = std::cell::RefCell::new(std::collections::VecDeque::from([first.clone(), second.clone()]));
+    let services = Services { pick_folder: Some(Box::new(move |_| picks.borrow_mut().pop_front())), ..Services::default() };
+    let mut old = make_harness(SoundApp::new(soundcraft_engine::Engine::default(), None, services));
+    old.state_mut().ui = serde_json::from_value(json!({"workspace_dir": library})).unwrap();
+    assert!(old.state().ui.workspace_favorite_folders.is_empty());
+    old.state_mut().run("window.workspace", json!({})).unwrap();
+    old.run_steps(3);
+
+    let open_menu = |h: &mut Harness<SoundApp>| {
+        if h.query_by_label("Add Current Folder to Favorites").is_none() {
+            h.get_by_label("Favorite Folders").click();
+            h.run_steps(3);
+        }
+    };
+    for folder in &paths {
+        old.get_by_label("Choose Folder…").click();
+        old.run_steps(3);
+        assert_eq!(old.state().ui.workspace_dir, *folder);
+        open_menu(&mut old);
+        old.get_by_label("Add Current Folder to Favorites").click();
+        old.run_steps(3);
+    }
+    assert_eq!(old.state().ui.workspace_favorite_folders, paths);
+    let prefs = library.join("ui-preferences.json");
+    std::fs::write(&prefs, serde_json::to_vec(&old.state().ui).unwrap()).unwrap();
+    drop(old);
+
+    let mut h = make_harness(SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default()));
+    h.state_mut().ui = serde_json::from_slice::<UiState>(&std::fs::read(prefs).unwrap()).unwrap();
+    h.state_mut().run("window.workspace", json!({})).unwrap();
+    h.run_steps(3);
+    let open_favorite = |h: &mut Harness<SoundApp>, path: &str| {
+        open_menu(h);
+        h.get_by_role_and_label(Role::Button, path).click();
+        h.run_steps(3);
+    };
+    for path in &paths {
+        open_favorite(&mut h, path);
+        assert_eq!(h.state().ui.workspace_dir, *path);
+    }
+
+    std::fs::rename(&first, library.join("Offline Drums")).unwrap();
+    h.get_by_label("Parent folder").click();
+    h.run_steps(3);
+    assert_eq!(Path::new(&h.state().ui.workspace_dir), second.parent().unwrap());
+    open_favorite(&mut h, &paths[0]);
+    h.get_by_label(&format!("Could not open favorite folder {}", paths[0]));
+    assert_eq!(Path::new(&h.state().ui.workspace_dir), second.parent().unwrap());
+    open_favorite(&mut h, &paths[1]);
+    assert_eq!(h.state().ui.workspace_dir, paths[1]);
+    assert_eq!(h.state().ui.workspace_favorite_folders, paths);
+    std::fs::remove_dir_all(library).unwrap();
+}
+
+#[test]
 fn the_workspace_finds_recursively_matching_media_files() {
     let library = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Library").unwrap();
     let first = Path::new("Acoustic").join("Harp.wav");

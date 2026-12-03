@@ -3,6 +3,7 @@ use egui::vec2;
 use soundcraft_model::SESSION_EXTENSION;
 use std::path::{Path, PathBuf};
 
+mod favorites;
 mod preview;
 mod search;
 pub(crate) use preview::WorkspacePreview;
@@ -24,6 +25,7 @@ pub(crate) fn reveal_source_folder(app: &mut SoundApp, ctx: &egui::Context, sour
     app.workspace_preview.folder_changed(&app.ui.workspace_dir, app.player.as_ref());
     app.workspace_preview.select(&path);
     app.ui.show_workspace = true;
+    favorites::clear_notice(ctx);
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique("workspace_reveal"), WorkspaceReveal { path, scroll: true }));
     Ok(())
 }
@@ -116,7 +118,10 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         if is_dir {
                             // The folder is kept as text in the preferences.
                             match crate::dialogs::unicode(&path) {
-                                Ok(p) => app.ui.workspace_dir = p.to_owned(),
+                                Ok(p) => {
+                                    app.ui.workspace_dir = p.to_owned();
+                                    favorites::clear_notice(ctx);
+                                }
                                 Err(e) => app.ui.status = crate::localization::error_text(&e.to_string()),
                             }
                         } else {
@@ -152,12 +157,18 @@ fn choose_folder(app: &mut SoundApp, ui: &mut egui::Ui) -> String {
                 Ok(chosen) => {
                     dir = chosen.to_owned();
                     app.ui.workspace_dir = dir.clone();
+                    favorites::clear_notice(ui.ctx());
                 }
                 Err(error) => app.ui.status = crate::localization::error_text(&error),
             }
         }
+        if let Some(chosen) = favorites::menu(ui, &mut app.ui.workspace_favorite_folders, &dir) {
+            dir = chosen;
+            app.ui.workspace_dir.clone_from(&dir);
+        }
         ui.label(egui::RichText::new(&dir).small());
     });
+    favorites::show_notice(ui);
     dir
 }
 
