@@ -447,7 +447,16 @@ fn used_pitches(parts: &[Part<'_>], recorded: &HashMap<TrackId, [bool; 128]>, pr
     (0..=127u8).rev().filter(|pitch| used[usize::from(*pitch)]).collect()
 }
 
+fn controller_tab_lane_id() -> egui::Id {
+    egui::Id::unique("visible MIDI controller lane")
+}
+
+pub(crate) fn visible_controller_tab_lane(ctx: &egui::Context) -> Option<soundcraft_engine::cmd::MidiTabLane> {
+    ctx.data(|data| data.get_temp(controller_tab_lane_id()))
+}
+
 pub fn show(app: &mut SoundApp, ui: &mut Ui) {
+    ui.ctx().data_mut(|data| data.remove::<soundcraft_engine::cmd::MidiTabLane>(controller_tab_lane_id()));
     // Painter-only contents do not advance the layout. Claim the resized space.
     ui.take_available_space();
     let t = Tokens::current();

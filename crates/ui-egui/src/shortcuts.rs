@@ -301,7 +301,8 @@ fn fixed_more(app: &mut SoundApp, key: Key, m: Modifiers, mac: bool) -> bool {
         // Alt+Tab goes back (off macOS the desktop takes Alt+Tab, so Ctrl+Tab does) and Shift extends the selection.
         // Cmd+Alt+Tab is Tab to Transient, and the Mac's Control+Tab is Pro Tools' Go to Next Clip.
         Key::Tab if !(m.command && (mac || m.alt)) && !(mac && m.ctrl) => {
-            let _ = app.run("edit.tab", json!({"back": m.alt || (!mac && m.ctrl), "extend": m.shift}));
+            let params = tab_params(app, m.alt || (!mac && m.ctrl), m.shift);
+            let _ = app.run("edit.tab", params);
             true
         }
         // The registry's key families "Cmd+Alt+0-5" and "Cmd+Ctrl+1-5", which `parse` can't read ("Cmd+Alt+[ / ]" is in `zoom_key`).
@@ -533,6 +534,17 @@ fn centre_on_selection(app: &mut SoundApp, end: bool) -> bool {
     let at = if end { sel.end } else { sel.start };
     let _ = app.run("view.scroll", json!({"to": at.saturating_sub(soundcraft_time::to_samples(half)).max(0)}));
     true
+}
+
+fn tab_params(app: &SoundApp, back: bool, extend: bool) -> serde_json::Value {
+    let mut params = json!({"back": back, "extend": extend});
+    if (app.ui.mix_separate || app.ui.window == MainWindow::Edit)
+        && midi_editor_drawn(app)
+        && let Some(lane) = app.docking_context.as_ref().and_then(crate::midi_editor::visible_controller_tab_lane)
+    {
+        params["visible_cc"] = json!(lane);
+    }
+    params
 }
 
 /// Whether the MIDI editor's body was drawn on the last frame, and is still in front: docking

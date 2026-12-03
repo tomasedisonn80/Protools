@@ -1569,3 +1569,62 @@ fn controller_pencil_preference_changes_density_of_the_same_half_second_gesture(
     }
     assert_eq!(densities, [51, 11]);
 }
+
+#[test]
+fn tab_to_transients_visits_visible_sustain_and_notes_in_both_directions() {
+    use soundcraft_midi::{CtrlEvent, CtrlKind};
+    use soundcraft_model::{ClipContent, ClipId};
+
+    let (mut h, clip) = roll_harness(&[60, 64]);
+    let id = ClipId(clip.as_u64().unwrap());
+    let (track, source) = h.state().engine.session().find_clip(id).unwrap();
+    let ClipContent::Midi { sequence } = &source.content else { panic!("MIDI clip required") };
+    // Original fixture: two notes, sustain on two channels and modulation between note stops.
+    let mut original = sequence.clone();
+    original.notes[0].start = 240;
+    original.notes[1].start = 720;
+    let cc = |tick, channel, number, value| CtrlEvent { tick, channel, kind: CtrlKind::Cc(number), value };
+    original.ctrls = vec![cc(300, 0, 1, 64), cc(480, 0, 64, 127), cc(600, 1, 64, 127), cc(660, 0, 64, 0)];
+    h.state_mut().engine.session_mut().find_clip_mut(id).unwrap().content = ClipContent::Midi { sequence: original.clone() };
+    h.state_mut().run("options.tab_to_transient", json!({"value": true})).unwrap();
+    h.state_mut().run("edit.select", json!({"tracks": [track.0], "start": 0})).unwrap();
+    h.run_steps(3);
+
+    let toggle_lane = |h: &mut Harness<'_, SoundApp>| {
+        h.get_by_label("Piano roll view").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::CheckBox, "Show MIDI controller lane").click();
+        h.run_steps(2);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+    };
+    toggle_lane(&mut h);
+    h.get_by_role_and_label(Role::SpinButton, "Controller number").set_value_accesskit(64.0);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Canvas, "Session").focus();
+    h.run_steps(2);
+    let history = h.state().engine.undo_history().len();
+    let move_to = |h: &mut Harness<'_, SoundApp>, tick, back| {
+        h.key_press_modifiers(if back { egui::Modifiers::ALT } else { egui::Modifiers::NONE }, egui::Key::Tab);
+        h.run_steps(2);
+        let session = h.state().engine.session();
+        let position = session.tempo.tick_to_samples(tick, session.sample_rate);
+        assert_eq!(session.edit.selection.start, position, "expected tick {tick}");
+        assert_eq!(session.edit.playhead, position);
+    };
+    for tick in [240, 360, 480, 660, 720, 840] {
+        move_to(&mut h, tick, false);
+    }
+    for tick in [720, 660, 480, 360, 240] {
+        move_to(&mut h, tick, true);
+    }
+    toggle_lane(&mut h);
+    h.get_by_role_and_label(Role::Canvas, "Session").focus();
+    h.run_steps(2);
+    for tick in [360, 720] {
+        move_to(&mut h, tick, false);
+    }
+    let (_, clip) = h.state().engine.session().find_clip(id).unwrap();
+    assert_eq!(clip.content, ClipContent::Midi { sequence: original });
+    assert_eq!(h.state().engine.undo_history().len(), history);
+}
