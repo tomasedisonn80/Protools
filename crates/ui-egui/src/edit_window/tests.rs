@@ -2992,6 +2992,69 @@ fn two_alternate_marker_rulers_keep_their_names_and_membership_after_reopening()
 }
 
 #[test]
+fn marker_ruler_copy_and_paste_transfers_only_that_rulers_markers_and_keeps_clipboard_audio() {
+    use soundcraft_model::{ChannelFormat, FileFormat, MarkerKind};
+
+    let mut s = Session::default();
+    s.edit.link_timeline_edit = false;
+    s.edit.rulers = vec!["min_secs".into(), "markers2".into(), "markers4".into()];
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Audio clipboard"));
+    let sample_rate = s.sample_rate.hz();
+    let source = soundcraft_engine::io::add_source(
+        &mut s,
+        "Generated audio",
+        craft_audio::AudioBuffer { sample_rate, channels: vec![vec![0.5; 1_000]] },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = s.new_clip_id();
+    ops::place_clip(&mut s, track, Clip::audio(clip, "Material", source, 0, 0, 1_000));
+    let mut engine = soundcraft_engine::Engine::new(s);
+    engine.execute("markers.add", &json!({"name": "Cue", "at": 225, "ruler": 2})).unwrap();
+    let selected = engine.execute("markers.add", &json!({"name": "Passage", "kind": "selection", "start": 280, "end": 530, "ruler": 2})).unwrap();
+    engine.execute("markers.edit", &json!({"number": selected["number"], "comments": "Keep timing", "color": [100, 20, 180]})).unwrap();
+    engine.execute("markers.add", &json!({"name": "Other ruler", "at": 240, "ruler": 4})).unwrap();
+    engine.execute("markers.add", &json!({"name": "Outside range", "at": 500, "ruler": 2})).unwrap();
+    engine.execute("edit.select", &json!({"tracks": [track.0], "start": 0, "end": 1_000})).unwrap();
+    engine.execute("edit.copy", &json!({})).unwrap();
+    engine.execute("edit.select_timeline", &json!({"start": 200, "end": 500})).unwrap();
+    let clipboard_audio = engine.clipboard.tracks.clone();
+    let before = engine.session_arc();
+    let undo = engine.undo_history().len();
+    let mut h = harness_with(engine);
+
+    h.get_by_role_and_label(Role::Button, "Markers 2").click();
+    h.run_steps(2);
+    h.get_by_label("Copy Markers in Range").click();
+    h.run_steps(2);
+    let markers = &h.state().engine.clipboard.markers;
+    assert_eq!(markers.iter().map(|m| (m.name.as_str(), m.start, m.end)).collect::<Vec<_>>(), [("Cue", 25, 25), ("Passage", 80, 330)]);
+    assert_eq!(h.state().engine.clipboard.tracks, clipboard_audio);
+    assert_eq!(h.state().engine.undo_history().len(), undo);
+
+    h.state_mut().engine.execute("edit.select_timeline", &json!({"start": 1_400, "end": 1_400})).unwrap();
+    h.step();
+    h.get_by_role_and_label(Role::Button, "Markers 4").click();
+    h.run_steps(2);
+    h.get_by_label("Paste Markers at Range Start").click();
+    h.run_steps(2);
+    let current = h.state().engine.session();
+    let pasted: Vec<_> = current.markers.iter().filter(|m| m.start >= 1_400).collect();
+    assert_eq!(
+        pasted.iter().map(|m| (m.name.as_str(), m.ruler, m.start, m.end)).collect::<Vec<_>>(),
+        [("Cue", 4, 1_425, 1_425), ("Passage", 4, 1_480, 1_730)]
+    );
+    assert_eq!(pasted[1].kind, MarkerKind::Selection);
+    assert_eq!(pasted[1].comments, "Keep timing");
+    assert_eq!(pasted[1].color, Some([100, 20, 180]));
+    assert_eq!(&current.markers[..before.markers.len()], before.markers.as_slice());
+    assert_eq!(current.tracks, before.tracks);
+    assert_eq!(current.edit.selection, before.edit.selection);
+    assert_eq!(h.state().engine.clipboard.tracks, clipboard_audio);
+    assert_eq!(h.state().engine.undo_history().len(), undo + 1);
+}
+
+#[test]
 fn shift_click_on_a_ruler_marker_extends_the_selected_tracks() {
     let mut engine = soundcraft_engine::demo::demo_engine();
     engine.session_mut().edit.rulers = vec!["markers".into()];

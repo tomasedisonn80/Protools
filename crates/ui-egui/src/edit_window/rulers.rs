@@ -32,39 +32,67 @@ fn ruler_label(id: &str) -> &'static str {
     }
 }
 
-fn marker_ruler_name_menu(app: &mut SoundApp, ui: &mut Ui, rect: Rect, ruler: &str, name: Option<&str>, fallback: &str) {
+fn marker_ruler_menu(app: &mut SoundApp, ui: &mut Ui, rect: Rect, ruler: &str, name: Option<&str>, fallback: &str) {
+    let lane = match ruler {
+        "markers" => 1,
+        "markers2" => 2,
+        "markers3" => 3,
+        "markers4" => 4,
+        "markers5" => 5,
+        _ => return,
+    };
     let response = ui.interact(rect, ui.scope_id().with(("marker_ruler_name", ruler)), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.unwrap_or(fallback)));
     let draft = response.id.with("name_draft");
     let open = egui::Popup::menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        let saved = ui.ctx().data(|d| d.get_temp::<String>(draft));
-        let opening = saved.is_none();
-        let mut text = saved.unwrap_or_else(|| name.unwrap_or_default().to_string());
-        let id = draft.with("field");
-        let enter = ui.memory(|m| m.has_focus(id)) && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let field = ui.add(egui::TextEdit::singleline(&mut text).id(id).hint_text(fallback).char_limit(200).return_key(None));
-        let field = crate::widgets::named_text_field(field, crate::localization::text("Marker ruler name"));
-        if opening {
-            field.request_focus();
-            let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-            state.cursor.set_char_range(Some(egui::text::CCursorRange::select_all_str(&text)));
-            state.store(ui.ctx(), id);
+        if lane != 1 {
+            marker_ruler_rename(app, ui, draft, ruler, name, fallback);
+            ui.separator();
         }
-        if (ui.button(crate::localization::text("Rename")).clicked() || enter)
-            && app.run("view.rename_marker_ruler", json!({"ruler": ruler, "name": text})).is_ok()
+        let edit = &app.engine.session().edit;
+        let range = if edit.link_timeline_edit { edit.selection } else { edit.timeline_selection };
+        if ui.add_enabled(!range.is_empty(), egui::Button::new(crate::localization::text("Copy Markers in Range"))).clicked() {
+            let _ = app.run("edit.copy_ruler_markers", json!({"ruler": lane}));
+            ui.close();
+        }
+        if ui
+            .add_enabled(!app.engine.clipboard.markers.is_empty(), egui::Button::new(crate::localization::text("Paste Markers at Range Start")))
+            .clicked()
         {
+            let _ = app.run("edit.paste_merge_markers", json!({"ruler": lane}));
             ui.close();
         }
-        if name.is_some() && ui.button(crate::localization::text("Use Default Name")).clicked() {
-            let _ = app.run("view.rename_marker_ruler", json!({"ruler": ruler, "name": ""}));
-            ui.close();
-        }
-        ui.ctx().data_mut(|d| d.insert_temp(draft, text));
     });
     if open.is_none() {
         ui.ctx().data_mut(|d| d.remove::<String>(draft));
     }
-    response.on_hover_text(crate::localization::text("Rename marker ruler"));
+    response.on_hover_text(crate::localization::text("Marker ruler actions"));
+}
+
+fn marker_ruler_rename(app: &mut SoundApp, ui: &mut Ui, draft: egui::Id, ruler: &str, name: Option<&str>, fallback: &str) {
+    let saved = ui.ctx().data(|d| d.get_temp::<String>(draft));
+    let opening = saved.is_none();
+    let mut text = saved.unwrap_or_else(|| name.unwrap_or_default().to_string());
+    let id = draft.with("field");
+    let enter = ui.memory(|m| m.has_focus(id)) && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let field = ui.add(egui::TextEdit::singleline(&mut text).id(id).hint_text(fallback).char_limit(200).return_key(None));
+    let field = crate::widgets::named_text_field(field, crate::localization::text("Marker ruler name"));
+    if opening {
+        field.request_focus();
+        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::select_all_str(&text)));
+        state.store(ui.ctx(), id);
+    }
+    if (ui.button(crate::localization::text("Rename")).clicked() || enter)
+        && app.run("view.rename_marker_ruler", json!({"ruler": ruler, "name": text})).is_ok()
+    {
+        ui.close();
+    }
+    if name.is_some() && ui.button(crate::localization::text("Use Default Name")).clicked() {
+        let _ = app.run("view.rename_marker_ruler", json!({"ruler": ruler, "name": ""}));
+        ui.close();
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(draft, text));
 }
 
 pub fn ruler_height(id: &str) -> f32 {
@@ -162,8 +190,8 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
             bold(11.0),
             t.ruler_text,
         );
-        if matches!(id.as_str(), "markers2" | "markers3" | "markers4" | "markers5") {
-            marker_ruler_name_menu(app, ui, lab.with_min_x(lab.min.x + 58.0), id, name.as_deref(), fallback);
+        if matches!(id.as_str(), "markers" | "markers2" | "markers3" | "markers4" | "markers5") {
+            marker_ruler_menu(app, ui, lab.with_min_x(lab.min.x + 58.0), id, name.as_deref(), fallback);
         }
         let fmt = TimeFormat::from_id(id);
         if fmt.is_some() || id == "timecode2" {
