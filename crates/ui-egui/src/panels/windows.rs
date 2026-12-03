@@ -583,6 +583,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.clip_gain_nudge_db = app.ui.clip_gain_nudge_db;
     st.audio_clip_double_click = app.ui.audio_clip_double_click;
     st.new_tracks_tick_timebase = app.ui.new_tracks_tick_timebase;
+    st.new_playlists_at_top = app.ui.new_playlists_at_top;
     st.auto_click_track = app.ui.auto_click_track;
     st.enable_automation_in_record = app.ui.enable_automation_in_record;
     st.console_monitor_indicators = app.ui.console_monitor_indicators;

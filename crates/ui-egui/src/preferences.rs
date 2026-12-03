@@ -263,6 +263,7 @@ struct PreferencesDraft {
     clip_gain_nudge_db: f64,
     audio_clip_double_click: AudioClipDoubleClick,
     new_tracks_tick_timebase: bool,
+    new_playlists_at_top: bool,
     auto_click_track: bool,
     clear_range_on_musical_editor_open: bool,
     keep_hidden_track_numbers: bool,
@@ -291,6 +292,7 @@ struct PreferencesDraft {
     clip_gain_nudge_edited: bool,
     audio_clip_double_click_edited: bool,
     new_tracks_tick_timebase_edited: bool,
+    new_playlists_at_top_edited: bool,
     auto_click_track_edited: bool,
     clear_range_on_musical_editor_open_edited: bool,
     keep_hidden_track_numbers_edited: bool,
@@ -331,6 +333,7 @@ impl PreferencesDraft {
             clip_gain_nudge_db: app.ui.clip_gain_nudge_db,
             audio_clip_double_click: app.ui.audio_clip_double_click,
             new_tracks_tick_timebase: app.ui.new_tracks_tick_timebase,
+            new_playlists_at_top: app.ui.new_playlists_at_top,
             auto_click_track: app.ui.auto_click_track,
             clear_range_on_musical_editor_open: app.ui.clear_range_on_musical_editor_open,
             keep_hidden_track_numbers: app.ui.keep_hidden_track_numbers,
@@ -359,6 +362,7 @@ impl PreferencesDraft {
             clip_gain_nudge_edited: false,
             audio_clip_double_click_edited: false,
             new_tracks_tick_timebase_edited: false,
+            new_playlists_at_top_edited: false,
             auto_click_track_edited: false,
             clear_range_on_musical_editor_open_edited: false,
             keep_hidden_track_numbers_edited: false,
@@ -413,6 +417,9 @@ impl PreferencesDraft {
         }
         if !self.new_tracks_tick_timebase_edited {
             self.new_tracks_tick_timebase = app.ui.new_tracks_tick_timebase;
+        }
+        if !self.new_playlists_at_top_edited {
+            self.new_playlists_at_top = app.ui.new_playlists_at_top;
         }
         if !self.auto_click_track_edited {
             self.auto_click_track = app.ui.auto_click_track;
@@ -496,6 +503,7 @@ impl PreferencesDraft {
         self.clip_gain_nudge_edited |= self.clip_gain_nudge_db != before.clip_gain_nudge_db;
         self.audio_clip_double_click_edited |= self.audio_clip_double_click != before.audio_clip_double_click;
         self.new_tracks_tick_timebase_edited |= self.new_tracks_tick_timebase != before.new_tracks_tick_timebase;
+        self.new_playlists_at_top_edited |= self.new_playlists_at_top != before.new_playlists_at_top;
         self.auto_click_track_edited |= self.auto_click_track != before.auto_click_track;
         self.clear_range_on_musical_editor_open_edited |= self.clear_range_on_musical_editor_open != before.clear_range_on_musical_editor_open;
         self.english_automatic_names_edited |= self.english_automatic_names != before.english_automatic_names;
@@ -560,6 +568,7 @@ enum Control {
     ClipGainNudge,
     AudioClipDoubleClick,
     NewTracksTickTimebase,
+    NewPlaylistsAtTop,
     AutoClickTrack,
     ClearRangeOnMusicalEditorOpen,
     HiddenTrackNumbers,
@@ -608,6 +617,7 @@ impl Control {
             Self::ClipGainNudge => "Clip Gain Nudge Value",
             Self::AudioClipDoubleClick => "Double-Clicking an Audio Clip Opens",
             Self::NewTracksTickTimebase => "New Tracks Default to Tick Timebase",
+            Self::NewPlaylistsAtTop => "Add New Playlists",
             Self::AutoClickTrack => "Create a click track in new sessions",
             Self::ClearRangeOnMusicalEditorOpen => "Remove Range Selection after Opening a MIDI or Score Editor",
             Self::HiddenTrackNumbers => HIDDEN_TRACK_NUMBERS_LABEL,
@@ -662,6 +672,7 @@ impl Control {
                 let actions = AudioClipDoubleClick::ALL.map(|action| both(action.label())).join(" ");
                 format!("{} {actions}", both(self.label()))
             }
+            Self::NewPlaylistsAtTop => format!("{} {} {}", both(self.label()), both("At Top"), both("At Bottom")),
             Self::ZoomHorizontal => format!("{} {} {}", both(self.label()), both("Selection"), both("Last Used")),
             Self::ZoomTrackView => format!("{} {} {}", both(self.label()), both("No Change"), both("Waveforms and Notes")),
             Self::AfterWrite => {
@@ -847,7 +858,7 @@ const EDITING: &[Section] = &[
             Control::NewTracksTickTimebase,
             Control::Check("Suppress Name Dialog when Creating New Playlists"),
             Control::Check("Show Target Playlists after Sending a Clip Selection"),
-            Control::Choice("Add New Playlists", "At Bottom"),
+            Control::NewPlaylistsAtTop,
         ],
     },
     Section {
@@ -1272,6 +1283,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let _ = app.run("ui.clip_gain_nudge", json!({"step_db": draft.clip_gain_nudge_db}));
             let _ = app.run("ui.audio_clip_double_click", json!({"action": draft.audio_clip_double_click}));
             let _ = app.run("ui.new_tracks_tick_timebase", json!({"value": draft.new_tracks_tick_timebase}));
+            let _ = app.run("ui.new_playlists_at_top", json!({"value": draft.new_playlists_at_top}));
             let _ = app.run("ui.auto_click_track", json!({"value": draft.auto_click_track}));
             if draft.keep_hidden_track_numbers != app.ui.keep_hidden_track_numbers {
                 let _ = app.run("ui.set", json!({"keep_hidden_track_numbers": draft.keep_hidden_track_numbers}));
@@ -1485,6 +1497,13 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::NewTracksTickTimebase => {
             ui.checkbox(&mut draft.new_tracks_tick_timebase, label(control.label()));
+        }
+        Control::NewPlaylistsAtTop => {
+            let current = if draft.new_playlists_at_top { "At Top" } else { "At Bottom" };
+            egui::ComboBox::new(id, label(control.label())).selected_text(label(current)).show_ui(ui, |ui| {
+                ui.selectable_value(&mut draft.new_playlists_at_top, true, label("At Top"));
+                ui.selectable_value(&mut draft.new_playlists_at_top, false, label("At Bottom"));
+            });
         }
         Control::AutoClickTrack => {
             ui.checkbox(&mut draft.auto_click_track, label(control.label()));
@@ -2425,6 +2444,48 @@ mod tests {
             }
             assert!(!app.ui.show_midi_editor);
         }
+    }
+
+    #[test]
+    fn playlist_insertion_preference_changes_order_without_changing_target_or_recent_playlists() {
+        let mut h = preferences_harness(egui::vec2(1400.0, 920.0));
+        let app = h.state_mut();
+        let track = app.run("track.new", json!({"name": "Vocals"})).unwrap()["tracks"][0].as_u64().unwrap();
+        app.run("track.playlist_new", json!({"track": track, "name": "Target take"})).unwrap();
+        app.run("track.designate_target_playlist", json!({"track": track})).unwrap();
+        app.run("track.playlist_new", json!({"track": track, "name": "Bottom take"})).unwrap();
+        let playlist_state = |app: &SoundApp| {
+            let track = app.engine.session().track(soundcraft_model::TrackId(track)).unwrap();
+            let order: Vec<_> = track.playlists.iter().map(|playlist| playlist.name.clone()).collect();
+            (order, track.playlists[track.active_playlist].name.clone())
+        };
+        let (order, active) = playlist_state(app);
+        assert_eq!(order, ["Vocals", "Target take", "Bottom take"]);
+        assert_eq!(active, "Bottom take");
+        app.run("track.show_target_playlist", json!({"track": track})).unwrap();
+        assert_eq!(playlist_state(app).1, "Target take");
+
+        app.ui.preferences_page = PreferencesPage::Editing;
+        app.preferences.search = "Add New Playlists".into();
+        h.run_steps(4);
+        h.get_by_value("At Bottom").click();
+        h.run_steps(2);
+        h.get_by_label("At Top").click();
+        h.run_steps(2);
+        assert!(!h.state().ui.new_playlists_at_top);
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+
+        let app = h.state_mut();
+        assert!(app.ui.new_playlists_at_top);
+        app.run("track.playlist_new", json!({"track": track, "name": "Top take"})).unwrap();
+        let (order, active) = playlist_state(app);
+        assert_eq!(order, ["Top take", "Vocals", "Target take", "Bottom take"]);
+        assert_eq!(active, "Top take");
+        app.run("track.toggle_recent_playlist", json!({"track": track})).unwrap();
+        assert_eq!(playlist_state(app).1, "Bottom take");
+        app.run("track.show_target_playlist", json!({"track": track})).unwrap();
+        assert_eq!(playlist_state(app).1, "Target take");
     }
 
     #[test]

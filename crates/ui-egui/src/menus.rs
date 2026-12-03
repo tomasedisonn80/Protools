@@ -98,6 +98,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.clip_gain_nudge", "Clip Gain Nudge Value", "", None),
     ("ui.audio_clip_double_click", "Double-Clicking an Audio Clip Opens", "", None),
     ("ui.new_tracks_tick_timebase", "New Tracks Default to Tick Timebase", "", None),
+    ("ui.new_playlists_at_top", "Add New Playlists", "", None),
     ("ui.auto_click_track", "Create a click track in new sessions", "", None),
     ("ui.session_checkpoints", "Session Checkpoints", "", None),
     ("ui.score_entry", "Score Entry Defaults", "", None),
@@ -1077,6 +1078,18 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
                 }
             }
             json!({"value": app.ui.new_tracks_tick_timebase})
+        }
+        "ui.new_playlists_at_top" => {
+            if let Some(value) = p.get("value") {
+                let Some(value) = value.as_bool() else {
+                    return Some(Err("`value` must be boolean".into()));
+                };
+                if app.ui.new_playlists_at_top != value {
+                    app.ui.new_playlists_at_top = value;
+                    app.recent_changed = true;
+                }
+            }
+            json!({"value": app.ui.new_playlists_at_top})
         }
         "ui.auto_click_track" => {
             if let Some(value) = p.get("value") {

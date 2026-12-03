@@ -83,9 +83,7 @@ impl SoundApp {
         {
             params["step_db"] = Value::from(self.ui.clip_gain_nudge_db);
         }
-        if id == "track.new" && self.ui.new_tracks_tick_timebase {
-            apply_track_timebase_defaults(&mut params);
-        }
+        self.apply_track_creation_preferences(id, &mut params);
         match self.engine.execute(id, &params) {
             Ok(v) => {
                 if id == "session.new"
@@ -161,6 +159,19 @@ impl SoundApp {
         }
         if self.ui.auto_marker_color && params.get("auto_color").is_none() {
             params["auto_color"] = Value::Bool(true);
+        }
+    }
+
+    fn apply_track_creation_preferences(&self, id: &str, params: &mut Value) {
+        if id == "track.new" && self.ui.new_tracks_tick_timebase {
+            apply_track_timebase_defaults(params);
+        }
+        if matches!(id, "track.playlist_new" | "track.playlist_duplicate")
+            && self.ui.new_playlists_at_top
+            && (params.is_null() || params.is_object())
+            && params.get("at_top").is_none()
+        {
+            params["at_top"] = Value::Bool(true);
         }
     }
 }
