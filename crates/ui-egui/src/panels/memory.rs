@@ -68,12 +68,16 @@ fn memory_location_row(app: &mut SoundApp, ui: &mut Ui, row: MemoryRow) {
     ui.label(crate::localization::text(kind));
     if timed {
         let mut musical = row.musical;
-        egui::ComboBox::from_id_salt(("memory_reference", row.number))
+        let reference = egui::ComboBox::from_id_salt(("memory_reference", row.number))
             .selected_text(crate::localization::text(if musical { "Musical" } else { "Absolute" }))
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut musical, false, crate::localization::text("Absolute"));
                 ui.selectable_value(&mut musical, true, crate::localization::text("Musical"));
-            });
+            })
+            .response;
+        reference.ctx.accesskit_node_builder(reference.id, |node| {
+            node.set_label(crate::localized_format!("Time reference for memory location {}", row.number));
+        });
         if musical != row.musical {
             let reference = if musical { "musical" } else { "absolute" };
             let _ = app.run("markers.edit", json!({"number": row.number, "reference": reference}));
@@ -291,6 +295,9 @@ mod tests {
             let result = app.run("markers.add", json!({"name": name, "kind": kind, "start": 1_000, "end": 2_000})).unwrap();
             let number = result["number"].clone();
             app.run("markers.edit", json!({"number": number, "comments": comments})).unwrap();
+            if name == "Scene B" {
+                app.run("markers.edit", json!({"number": number, "reference": "musical"})).unwrap();
+            }
             numbers.push(number.to_string());
         }
         let before = app.engine.session_arc();
@@ -302,6 +309,12 @@ mod tests {
         h.run_steps(3);
         let shown = |h: &Harness<SoundApp>| numbers.iter().map(|n| h.query_by_label(n.as_str()).is_some()).collect::<Vec<_>>();
         assert_eq!(shown(&h), [true, true, true, true]);
+        for (number, value) in [(&numbers[0], "Absolute"), (&numbers[1], "Musical")] {
+            let label = format!("Time reference for memory location {number}");
+            assert_eq!(h.get_by_role_and_label(egui::accesskit::Role::ComboBox, &label).value().as_deref(), Some(value));
+        }
+        let view_only_label = format!("Time reference for memory location {}", numbers[2]);
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::ComboBox, &view_only_label).is_none());
 
         h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Find memory locations").focus();
         h.step();
