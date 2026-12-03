@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use soundcraft_engine::Engine;
 use soundcraft_engine::cmd::PresetRecall;
 use soundcraft_engine::io::StripNames;
-use soundcraft_engine::score::ScoreEditorCredits;
+use soundcraft_engine::score::{ScoreEditorCredits, ScoreOrientation, ScorePaper, ScorePaperSize};
 use soundcraft_model::recording::RecordingFormat;
 use soundcraft_model::{
     BeatRhythm, BeatUnit, BitDepthSetting, BusId, ClipId, GroupId, MeterClick, SEND_SLOTS, Session, SessionPosition, SourceId, TempoNotation, TrackId,
@@ -310,6 +310,7 @@ pub enum Dialog {
         bars_per_system: u32,
         show_track_names: bool,
         credits: ScoreEditorCredits,
+        paper: ScorePaper,
     },
     SaveChanges {
         then: (String, Value),
@@ -871,6 +872,7 @@ impl Dialogs {
                     bars_per_system: s.bars_per_system,
                     show_track_names: s.show_track_names,
                     credits: ScoreEditorCredits::from_session(e.session()),
+                    paper: ScorePaper::from_session(e.session()),
                 }
             }
             "clip.auto_rename" => return self.open_auto_rename(e, e.session().edit.selected_clips.clone()),
@@ -1752,7 +1754,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = params.map(|p| ("clip.loop".into(), p));
                     }
                 }
-                Dialog::ScoreSetup { title, composer, bars_per_system, show_track_names, credits } => {
+                Dialog::ScoreSetup { title, composer, bars_per_system, show_track_names, credits, paper } => {
                     egui::Grid::new("score_setup").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
                         ui.label(crate::localization::text("Title"));
                         // The painted label is not an accesskit name; name the field itself.
@@ -1765,6 +1767,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         ui.add(egui::DragValue::new(bars_per_system).range(1..=16)).accessible_name(crate::localization::text("Bars per system"));
                         ui.end_row();
                     });
+                    score_paper_controls(ui, paper);
                     crate::widgets::checkbox(ui, show_track_names, crate::localization::text("Show track names"));
                     crate::widgets::checkbox(ui, &mut credits.show_title, crate::localization::text("Show title in Score Editor"));
                     crate::widgets::checkbox(ui, &mut credits.show_composer, crate::localization::text("Show composer in Score Editor"));
@@ -1777,7 +1780,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                                 "bars_per_system": bars_per_system,
                                 "show_track_names": show_track_names,
                                 "show_editor_title": credits.show_title,
-                                "show_editor_composer": credits.show_composer
+                                "show_editor_composer": credits.show_composer,
+                                "paper_size": paper.size.id(),
+                                "orientation": paper.orientation.id()
                             }),
                         ));
                     }
@@ -1879,6 +1884,45 @@ fn relink_audio_form(
         params["source"] = json!(source);
         (cmd, params)
     })
+}
+
+fn score_paper_controls(ui: &mut egui::Ui, paper: &mut ScorePaper) {
+    let text = crate::localization::text;
+    let paper_name = |size| {
+        text(match size {
+            ScorePaperSize::Automatic => "Automatic height",
+            ScorePaperSize::A4 => "A4",
+            ScorePaperSize::Letter => "Letter",
+        })
+    };
+    let orientation_name = |orientation| {
+        text(match orientation {
+            ScoreOrientation::Portrait => "Portrait",
+            ScoreOrientation::Landscape => "Landscape",
+        })
+    };
+    ui.horizontal_wrapped(|ui| {
+        egui::ComboBox::from_label(text("Score page size"))
+            .selected_text(paper_name(paper.size))
+            .show_ui(ui, |ui| {
+                for size in [ScorePaperSize::Automatic, ScorePaperSize::A4, ScorePaperSize::Letter] {
+                    ui.selectable_value(&mut paper.size, size, paper_name(size));
+                }
+            })
+            .response
+            .accessible_name(text("Score page size"));
+        ui.add_enabled_ui(paper.size != ScorePaperSize::Automatic, |ui| {
+            egui::ComboBox::from_label(text("Score page orientation"))
+                .selected_text(orientation_name(paper.orientation))
+                .show_ui(ui, |ui| {
+                    for orientation in [ScoreOrientation::Portrait, ScoreOrientation::Landscape] {
+                        ui.selectable_value(&mut paper.orientation, orientation, orientation_name(orientation));
+                    }
+                })
+                .response
+                .accessible_name(text("Score page orientation"));
+        });
+    });
 }
 
 fn session_setup_form(app: &SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<DialogCommand> {

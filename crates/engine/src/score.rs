@@ -61,6 +61,93 @@ impl ScoreSetup {
     }
 }
 
+/// Physical paper for File › Print Score. Automatic keeps the original full-height SVG.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ScorePaperSize {
+    #[default]
+    Automatic,
+    A4,
+    Letter,
+}
+
+impl ScorePaperSize {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Automatic => "automatic",
+            Self::A4 => "a4",
+            Self::Letter => "letter",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        match id {
+            "automatic" => Some(Self::Automatic),
+            "a4" => Some(Self::A4),
+            "letter" => Some(Self::Letter),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ScoreOrientation {
+    #[default]
+    Portrait,
+    Landscape,
+}
+
+impl ScoreOrientation {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Portrait => "portrait",
+            Self::Landscape => "landscape",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        match id {
+            "portrait" => Some(Self::Portrait),
+            "landscape" => Some(Self::Landscape),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ScorePaper {
+    pub size: ScorePaperSize,
+    pub orientation: ScoreOrientation,
+}
+
+impl ScorePaper {
+    pub fn from_session(s: &Session) -> Self {
+        let size = if s.edit.flag("score.paper.a4") {
+            ScorePaperSize::A4
+        } else if s.edit.flag("score.paper.letter") {
+            ScorePaperSize::Letter
+        } else {
+            ScorePaperSize::Automatic
+        };
+        let orientation = if s.edit.flag("score.paper.landscape") { ScoreOrientation::Landscape } else { ScoreOrientation::Portrait };
+        Self { size, orientation }
+    }
+
+    pub fn store(self, s: &mut Session) {
+        s.edit.set_flag("score.paper.a4", self.size == ScorePaperSize::A4);
+        s.edit.set_flag("score.paper.letter", self.size == ScorePaperSize::Letter);
+        s.edit.set_flag("score.paper.landscape", self.orientation == ScoreOrientation::Landscape);
+    }
+
+    fn dimensions_mm(self) -> Option<(f64, f64)> {
+        let (width, height) = match self.size {
+            ScorePaperSize::Automatic => return None,
+            ScorePaperSize::A4 => (210.0, 297.0),
+            ScorePaperSize::Letter => (215.9, 279.4),
+        };
+        Some(if self.orientation == ScoreOrientation::Landscape { (height, width) } else { (width, height) })
+    }
+}
+
 /// Visibility of score credits in the editor. The printed credits use the saved text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScoreEditorCredits {
@@ -404,6 +491,19 @@ pub fn musicxml(parts: &[Part], setup: &ScoreSetup) -> Result<String, String> {
 /// A printable SVG page, written by the shared score serializer.
 pub fn svg(parts: &[Part], setup: &ScoreSetup) -> Result<String, String> {
     craft_score::svg(parts, &shared_setup(setup))
+}
+
+/// Fit the shared engraving to one sheet at the requested physical size. The original viewBox
+/// preserves the notation positions and SVG's aspect-ratio fit keeps the entire score on the sheet.
+pub fn print_svg(parts: &[Part], setup: &ScoreSetup, paper: ScorePaper) -> Result<String, String> {
+    let mut output = svg(parts, setup)?;
+    if let Some((width, height)) = paper.dimensions_mm() {
+        let header = output.lines().next().ok_or("score SVG is missing its header")?;
+        let start = header.find(" width=").ok_or("score SVG is missing its width")?;
+        let end = header.find(" viewBox=").filter(|&end| end > start).ok_or("score SVG is missing its viewBox")?;
+        output.replace_range(start..end, &format!(" width=\"{width}mm\" height=\"{height}mm\" preserveAspectRatio=\"xMidYMid meet\""));
+    }
+    Ok(output)
 }
 
 #[cfg(test)]

@@ -216,41 +216,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "Score Setup...",
             ["File"],
             None,
-            "{title?, composer?, bars_per_system?: 1..16, show_track_names?: bool, show_editor_title?: bool, show_editor_composer?: bool} — returns the current setup",
+            "{title?, composer?, bars_per_system?: 1..16, show_track_names?: bool, show_editor_title?: bool, show_editor_composer?: bool, paper_size?: automatic|a4|letter, orientation?: portrait|landscape} — returns the current setup",
             always,
-            |e, p| {
-                let mut setup = crate::score::ScoreSetup::from_session(e.session());
-                let mut credits = crate::score::ScoreEditorCredits::from_session(e.session());
-                if let Some(t) = str_param(p, "title") {
-                    setup.title = t.to_string();
-                }
-                if let Some(c) = str_param(p, "composer") {
-                    setup.composer = c.to_string();
-                }
-                if let Some(b) = p.get("bars_per_system").and_then(serde_json::Value::as_f64) {
-                    setup.bars_per_system = if b.is_finite() { b.clamp(1.0, 16.0) as u32 } else { 4 };
-                }
-                if let Some(b) = p.get("show_track_names").and_then(serde_json::Value::as_bool) {
-                    setup.show_track_names = b;
-                }
-                if let Some(show) = p.get("show_editor_title").and_then(Value::as_bool) {
-                    credits.show_title = show;
-                }
-                if let Some(show) = p.get("show_editor_composer").and_then(Value::as_bool) {
-                    credits.show_composer = show;
-                }
-                let session = e.session_mut();
-                setup.store(session);
-                credits.store(session);
-                Ok(json!({
-                    "title": setup.title,
-                    "composer": setup.composer,
-                    "bars_per_system": setup.bars_per_system,
-                    "show_track_names": setup.show_track_names,
-                    "show_editor_title": credits.show_title,
-                    "show_editor_composer": credits.show_composer
-                }))
-            }
+            score_setup
         ),
         cmd!(
             "file.score_final_bar",
@@ -616,6 +584,61 @@ fn score_final_bar(e: &mut crate::Engine, p: &Value) -> Result<Value> {
     Ok(json!({"show": e.session().edit.flag(flag)}))
 }
 
+fn score_setup(e: &mut Engine, p: &Value) -> Result<Value> {
+    let mut setup = crate::score::ScoreSetup::from_session(e.session());
+    let mut credits = crate::score::ScoreEditorCredits::from_session(e.session());
+    let paper = score_paper(e.session(), p)?;
+    if let Some(t) = str_param(p, "title") {
+        setup.title = t.to_string();
+    }
+    if let Some(c) = str_param(p, "composer") {
+        setup.composer = c.to_string();
+    }
+    if let Some(b) = p.get("bars_per_system").and_then(serde_json::Value::as_f64) {
+        setup.bars_per_system = if b.is_finite() { b.clamp(1.0, 16.0) as u32 } else { 4 };
+    }
+    if let Some(b) = p.get("show_track_names").and_then(serde_json::Value::as_bool) {
+        setup.show_track_names = b;
+    }
+    if let Some(show) = p.get("show_editor_title").and_then(Value::as_bool) {
+        credits.show_title = show;
+    }
+    if let Some(show) = p.get("show_editor_composer").and_then(Value::as_bool) {
+        credits.show_composer = show;
+    }
+    let session = e.session_mut();
+    setup.store(session);
+    credits.store(session);
+    paper.store(session);
+    Ok(json!({
+        "title": setup.title,
+        "composer": setup.composer,
+        "bars_per_system": setup.bars_per_system,
+        "show_track_names": setup.show_track_names,
+        "show_editor_title": credits.show_title,
+        "show_editor_composer": credits.show_composer,
+        "paper_size": paper.size.id(),
+        "orientation": paper.orientation.id()
+    }))
+}
+
+fn score_paper(session: &Session, p: &Value) -> Result<crate::score::ScorePaper> {
+    let mut paper = crate::score::ScorePaper::from_session(session);
+    if let Some(size) = p.get("paper_size") {
+        paper.size = size
+            .as_str()
+            .and_then(crate::score::ScorePaperSize::parse)
+            .ok_or_else(|| bad("file.score_setup", "paper_size must be automatic, a4 or letter"))?;
+    }
+    if let Some(orientation) = p.get("orientation") {
+        paper.orientation = orientation
+            .as_str()
+            .and_then(crate::score::ScoreOrientation::parse)
+            .ok_or_else(|| bad("file.score_setup", "orientation must be portrait or landscape"))?;
+    }
+    Ok(paper)
+}
+
 fn write_score(e: &mut Engine, p: &Value, id: &str, svg: bool) -> Result<Value> {
     let tracks = if p.get("tracks").is_some() || p.get("track").is_some() { tracks_param(e, id, p)? } else { Vec::new() };
     let parts = crate::score::layout(e.session(), &tracks);
@@ -624,7 +647,8 @@ fn write_score(e: &mut Engine, p: &Value, id: &str, svg: bool) -> Result<Value> 
     }
     let setup = crate::score::ScoreSetup::from_session(e.session());
     let (text, ext) = if svg {
-        (crate::score::svg(&parts, &setup).map_err(|m| bad(id, m))?, "svg")
+        let paper = crate::score::ScorePaper::from_session(e.session());
+        (crate::score::print_svg(&parts, &setup, paper).map_err(|m| bad(id, m))?, "svg")
     } else {
         (crate::score::musicxml(&parts, &setup).map_err(|m| bad(id, m))?, "musicxml")
     };

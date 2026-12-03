@@ -15,6 +15,56 @@ fn tone_wav(dir: &std::path::Path, name: &str) -> String {
 /// Issue #597: the app decodes on a worker thread and hands the audio over; the command then
 /// only places it. Audio decoded for another rate is ignored and the file is read again.
 #[test]
+fn print_score_uses_saved_page_size_and_orientation() {
+    use soundcraft_midi::{Note, Sequence};
+    use soundcraft_model::Clip;
+
+    let dir = std::env::temp_dir().join(format!("sc-score-paper-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Piano"));
+    let clip = s.new_clip_id();
+    let notes = [(0, 60), (960, 67), (4_800, 72)]
+        .into_iter()
+        .map(|(start, pitch)| Note { start, pitch, length: 960, velocity: 90, release_velocity: 64, channel: 0 })
+        .collect();
+    let sequence = Sequence { notes, ..Default::default() };
+    s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(clip, "Original phrase", 0, 192_000, sequence));
+    let mut e = Engine::new(s);
+    e.execute("file.score_setup", &json!({"title": "Paper size fixture"})).unwrap();
+
+    let print = |e: &mut Engine, stem| {
+        let path = dir.join(format!("{stem}.svg"));
+        e.execute("file.print_score", &json!({"path": path})).unwrap();
+        std::fs::read_to_string(path).unwrap()
+    };
+    let automatic = print(&mut e, "automatic");
+    for (stem, page, orientation, dimensions) in
+        [("a4", "a4", "portrait", "width=\"210mm\" height=\"297mm\""), ("letter", "letter", "landscape", "width=\"279.4mm\" height=\"215.9mm\"")]
+    {
+        e.execute("file.score_setup", &json!({"paper_size": page, "orientation": orientation})).unwrap();
+        assert!(e.execute("file.score_setup", &json!({"paper_size": "automatic", "orientation": "invalid"})).is_err());
+        let session_path = dir.join(format!("{stem}.scraft"));
+        e.execute("session.save_as", &json!({"path": session_path})).unwrap();
+        let mut reopened = Engine::default();
+        reopened.execute("session.open", &json!({"path": session_path})).unwrap();
+        let settings = reopened.execute("file.score_setup", &json!({})).unwrap();
+        assert_eq!(settings["paper_size"], page);
+        assert_eq!(settings["orientation"], orientation);
+
+        let output = print(&mut reopened, stem);
+        let (header, drawing) = output.split_once('\n').unwrap();
+        let (original_header, original_drawing) = automatic.split_once('\n').unwrap();
+        assert!(header.contains(dimensions), "{header}");
+        assert!(header.contains("preserveAspectRatio=\"xMidYMid meet\""));
+        assert_eq!(header.split_once("viewBox=").unwrap().1, original_header.split_once("viewBox=").unwrap().1);
+        assert_eq!(drawing, original_drawing);
+        assert!(drawing.contains("<ellipse"));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn import_audio_places_audio_offered_by_a_worker() {
     let dir = std::env::temp_dir().join(format!("sc-import-offered-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
