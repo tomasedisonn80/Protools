@@ -7,12 +7,13 @@
 use crate::SoundApp;
 use crate::theme::{bold, regular};
 use egui::{Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
-use soundcraft_engine::score::{OverlapNotation, ScoreEditorCredits, ScoreSetup, truncate_overlaps};
+use soundcraft_engine::score::{OverlapNotation, ScoreEditorCredits, ScoreSetup, StaffTie, staff_ties, truncate_overlaps};
 use soundcraft_midi::Note;
 use soundcraft_model::{BeatUnit, Clip, ClipContent, ClipId, Session, SessionPosition, Tool, Track, TrackId};
 use soundcraft_time::{GridValue, NoteValue, Samples, TICKS_PER_QUARTER, TempoMap};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 const STEP: f32 = 6.0; // half the distance between staff lines
 const PX_PER_TICK: f32 = 0.07;
@@ -747,10 +748,84 @@ fn paint_rests(p: &egui::Painter, staff: &StaffGeometry, rests: Vec<ScoreRest>) 
 
 struct SharedScore<'a> {
     session: &'a Session,
+    document: u64,
+    revision: u64,
     base: i64,
     width: f32,
     measures: &'a [ScoreMeasure],
     keys: &'a [(Samples, KeySpelling)],
+}
+
+#[derive(Clone)]
+struct CachedTies {
+    key: (u64, u64, i64, i64, OverlapNotation),
+    ties: Arc<[StaffTie]>,
+}
+
+fn score_clip_ties(
+    ui: &egui::Ui,
+    clip: ClipId,
+    notes: &[Note],
+    length: i64,
+    offset: i64,
+    score: &SharedScore<'_>,
+    mode: OverlapNotation,
+) -> Arc<[StaffTie]> {
+    let id = ui.scope_id().with(("score_clip_ties", clip.0));
+    let key = (score.document, score.revision, length, offset, mode);
+    if let Some(cached) = ui.ctx().data(|data| data.get_temp::<CachedTies>(id))
+        && cached.key == key
+    {
+        return cached.ties;
+    }
+    let boundaries: Vec<_> = score.measures.iter().map(|m| m.start.saturating_sub(offset)).collect();
+    let ties: Arc<[StaffTie]> = staff_ties(notes, length, &boundaries).into();
+    ui.ctx().data_mut(|data| data.insert_temp(id, CachedTies { key, ties: Arc::clone(&ties) }));
+    ties
+}
+
+fn tied_head_length(ties: &[StaffTie], note: &Note) -> i64 {
+    let first = ties.partition_point(|tie| tie.from < note.start);
+    ties[first..]
+        .iter()
+        .take_while(|tie| tie.from == note.start)
+        .find(|tie| tie.pitch == note.pitch)
+        .map_or(note.length, |tie| tie.to.saturating_sub(tie.from))
+}
+
+fn paint_staff_ties(p: &egui::Painter, geometry: &StaffGeometry, score: &SharedScore<'_>, offset: i64, ties: &[StaffTie]) {
+    let s = score.session;
+    let ink = Color32::from_rgb(20, 20, 24);
+    let clip = p.clip_rect().expand(16.0);
+    for tie in ties {
+        let first_tick = offset.saturating_add(tie.from);
+        let second_tick = offset.saturating_add(tie.to);
+        let left = geometry.x(first_tick);
+        let right = geometry.x(second_tick);
+        if right < clip.left() || left > clip.right() {
+            continue;
+        }
+        let spelling = |local: i64| {
+            let sample = s.tempo.tick_to_samples(score.base.saturating_add(local), s.sample_rate);
+            written_pitch(score.keys, tie.pitch, sample)
+        };
+        let (first_step, _) = spelling(first_tick);
+        let (step, alteration) = spelling(second_tick);
+        let y1 = geometry.y(first_step);
+        let y2 = geometry.y(step);
+        if right - left > 8.0 {
+            p.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
+                [pos2(left + 4.0, y1 + 6.0), pos2((left + right) * 0.5, (y1 + y2) * 0.5 + 16.0), pos2(right - 4.0, y2 + 6.0)],
+                false,
+                Color32::TRANSPARENT,
+                Stroke::new(1.0, ink),
+            ));
+        }
+        if clip.contains(pos2(right, y2)) {
+            let head = Rect::from_center_size(pos2(right, y2), vec2(10.0, 7.5));
+            paint_note(p, head, step, alteration, tie.continuation_length, ink);
+        }
+    }
 }
 
 fn paint_secondary_score(ui: &mut egui::Ui, score: &SharedScore<'_>, part: &ScorePart<'_>) {
@@ -770,15 +845,18 @@ fn paint_secondary_score(ui: &mut egui::Ui, score: &SharedScore<'_>, part: &Scor
     let base = s.tempo.samples_to_ticks(clip.start, s.sample_rate);
     let length = s.tempo.samples_to_ticks(clip.end(), s.sample_rate).saturating_sub(base).max(1);
     let offset = base.saturating_sub(score.base);
-    let notes = engraved_notes(&sequence.notes, length, OverlapNotation::for_track(s, part.track.id));
+    let mode = OverlapNotation::for_track(s, part.track.id);
+    let notes = engraved_notes(&sequence.notes, length, mode);
     paint_rests(&painter, &geometry, score_rests_at(&notes, score.measures, offset, length));
+    let ties = score_clip_ties(ui, clip.id, &notes, length, offset, score, mode);
+    paint_staff_ties(&painter, &geometry, score, offset, &ties);
     for note in notes.iter().filter(|note| (0..length).contains(&note.start)) {
         let at = s.tempo.tick_to_samples(base.saturating_add(note.start), s.sample_rate);
         let (step, alteration) = written_pitch(score.keys, note.pitch, at);
         let center = pos2(geometry.x(offset.saturating_add(note.start)), geometry.y(step));
         if painter.clip_rect().expand(12.0).contains(center) {
             let head = Rect::from_center_size(center, vec2(10.0, 7.5));
-            paint_note(&painter, head, step, alteration, note.length, Color32::from_rgb(20, 20, 24));
+            paint_note(&painter, head, step, alteration, tied_head_length(&ties, note), Color32::from_rgb(20, 20, 24));
         }
     }
 }
@@ -863,7 +941,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 pencil
             };
             let width = (span_length as f32 * PX_PER_TICK + 120.0).max(ui.available_width());
-            let shared = SharedScore { session: s, base: span_start, width, measures: &measures, keys: &keys };
+            let shared = SharedScore { session: s, document, revision, base: span_start, width, measures: &measures, keys: &keys };
             let scroll = if multi { egui::ScrollArea::both().max_height(520.0) } else { egui::ScrollArea::horizontal() };
             scroll.show(ui, |ui| {
                 for part in parts.iter().filter(|part| !hidden.contains(&part.track.id)) {
@@ -886,6 +964,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     let y_of = |step| geometry.y(step);
                     paint_staff(&p, &geometry, &measures, s.bar_number_offset());
                     paint_rests(&p, &geometry, score_rests_at(&notes, &measures, offset, len_ticks));
+                    let ties = score_clip_ties(ui, cid, &notes, len_ticks, offset, &shared, selected);
+                    paint_staff_ties(&p, &geometry, &shared, offset, &ties);
                     // Notes.
                     for (index, n) in notes.iter().enumerate() {
                         let x = left + n.start as f32 * PX_PER_TICK;
@@ -896,7 +976,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         let make_head = |x, step| Rect::from_center_size(pos2(x, y_of(step)), vec2(10.0, 7.5));
                         let (mut step, mut alteration) = spelling_at(n.start);
                         let mut head = make_head(x, step);
-                        let mut shown_length = n.length;
+                        let mut shown_length = tied_head_length(&ties, n);
                         if !pencil && !clip.edit_locked && (0..len_ticks).contains(&n.start) {
                             let id = ui.scope_id().with(("score_note", document, cid.0, index));
                             let original = sequence.notes[index];
@@ -1104,6 +1184,53 @@ mod tests {
         assert!(harness.state_mut().engine.undo());
         assert_eq!(read_note(harness.state()), original);
         assert!(!harness.state().engine.can_undo());
+    }
+
+    #[test]
+    fn canvas_paints_an_overlap_tie_only_when_the_part_keeps_durations() {
+        use egui::{Shape, vec2};
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::json;
+        use soundcraft_engine::Engine;
+        use soundcraft_model::{ChannelFormat, Clip, Session, TrackKind};
+
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Lead"));
+        let cid = session.new_clip_id();
+        let make_note = |pitch, start, length| Note { pitch, start, length, velocity: 90, release_velocity: 64, channel: 0 };
+        let notes = vec![make_note(60, 0, 1920), make_note(64, 960, 960)];
+        let sequence = soundcraft_midi::Sequence { notes, ..Default::default() };
+        session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(cid, "Overlap", 0, 96_000, sequence));
+        session.edit.selected_clips.push(cid);
+        let mut app = crate::SoundApp::new(Engine::new(session), None, crate::Services::default());
+        app.ui.show_score = true;
+        let mut harness = Harness::builder()
+            .with_context_setup(setup_score_test)
+            .with_size(vec2(1200.0, 800.0))
+            .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
+        harness.run_steps(3);
+        let shape_span = |h: &Harness<'_, crate::SoundApp>| {
+            let staff = h.get_by_label("Score staff").rect();
+            h.output()
+                .shapes
+                .iter()
+                .filter_map(|draw| match &draw.shape {
+                    Shape::QuadraticBezier(arc) if staff.contains(arc.points[0]) && staff.contains(arc.points[2]) => {
+                        Some(arc.points[2].x - arc.points[0].x)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let strokes = shape_span(&harness);
+        assert_eq!(strokes.len(), 1);
+        assert!((strokes[0] - (960.0 * super::PX_PER_TICK - 8.0)).abs() < 0.1);
+        let before = harness.state_mut().run("midi.notes", json!({"clip": cid.0})).unwrap();
+
+        harness.state_mut().run("file.score_overlap", json!({"track": track.0, "mode": "truncate"})).unwrap();
+        harness.run_steps(2);
+        assert!(shape_span(&harness).is_empty());
+        assert_eq!(harness.state_mut().run("midi.notes", json!({"clip": cid.0})).unwrap(), before);
     }
 
     #[test]

@@ -218,13 +218,15 @@ fn split_units(mut units: i64) -> Vec<u32> {
     out
 }
 
-fn fill(bars: &[(i64, i64, u32, u32)], notes: &[(i64, i64, u8)]) -> Vec<Measure> {
+/// Chord pitch activity between adjacent note onsets and ends, with pitch-specific ties.
+type PitchedSpan = (i64, i64, Vec<u8>, Vec<u8>, Vec<u8>);
+
+fn pitch_spans(notes: &[(i64, i64, u8)], limit: i64) -> Vec<PitchedSpan> {
     #[derive(Default)]
     struct Events {
         starts: Vec<(usize, u8)>,
         ends: Vec<(usize, u8)>,
     }
-    let limit = bars.last().map_or(0, |(start, length, _, _)| start.saturating_add(*length));
     let mut events: std::collections::BTreeMap<i64, Events> = std::collections::BTreeMap::new();
     for (id, &(a, b, pitch)) in notes.iter().enumerate() {
         if a >= b || a >= limit || b <= 0 || pitch > 127 {
@@ -284,6 +286,47 @@ fn fill(bars: &[(i64, i64, u32, u32)], notes: &[(i64, i64, u8)]) -> Vec<Measure>
             spans.push((*from, *to, pitches, tied_in, tied_out));
         }
     }
+    spans
+}
+
+/// A continuation of a sounding MIDI pitch across an engraving boundary on the staff.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct StaffTie {
+    pub pitch: u8,
+    pub from: i64,
+    pub to: i64,
+    pub continuation_length: i64,
+}
+
+/// The same pitch spans used for print and MusicXML, evaluated at exact editor ticks.
+/// `bar_starts` are sorted, clip-relative boundaries; `notes` already reflect the part's overlap mode.
+pub fn staff_ties(notes: &[soundcraft_midi::Note], length: i64, bar_starts: &[i64]) -> Vec<StaffTie> {
+    let notes: Vec<_> = notes.iter().take(MAX_NOTES_PER_PART).map(|note| (note.start, note.end(), note.pitch)).collect();
+    let spans = pitch_spans(&notes, length);
+    let next_bar = |at| bar_starts.get(bar_starts.partition_point(|&bar| bar <= at)).copied().unwrap_or(i64::MAX);
+    let mut ties = Vec::new();
+    for (index, (start, end, pitches, _, tied_out)) in spans.iter().enumerate() {
+        let mut from = *start;
+        let mut boundary = next_bar(from);
+        while boundary < *end {
+            let continuation_end = next_bar(boundary).min(*end);
+            ties.extend(pitches.iter().map(|&pitch| StaffTie { pitch, from, to: boundary, continuation_length: continuation_end - boundary }));
+            from = boundary;
+            boundary = continuation_end;
+        }
+        if let Some((next_start, next_end, ..)) = spans.get(index + 1)
+            && next_start == end
+        {
+            let continuation_end = next_bar(*end).min(*next_end);
+            ties.extend(tied_out.iter().map(|&pitch| StaffTie { pitch, from, to: *end, continuation_length: continuation_end - end }));
+        }
+    }
+    ties
+}
+
+fn fill(bars: &[(i64, i64, u32, u32)], notes: &[(i64, i64, u8)]) -> Vec<Measure> {
+    let limit = bars.last().map_or(0, |(start, length, _, _)| start.saturating_add(*length));
+    let spans = pitch_spans(notes, limit);
     let mut measures = Vec::new();
     for (ms, ml, num, den) in bars {
         let me = ms + ml;
@@ -423,6 +466,21 @@ mod tests {
             at = end;
         }
         assert_eq!(at, 80);
+    }
+
+    #[test]
+    fn staff_ties_use_exact_onsets_and_split_across_the_barline() {
+        use soundcraft_midi::Note;
+        let note = |pitch, start, length| Note { pitch, start, length, velocity: 90, release_velocity: 64, channel: 0 };
+        let notes = [note(60, 100, 1500), note(64, 733, 867)];
+        assert_eq!(
+            staff_ties(&notes, 1920, &[0, 960]),
+            [
+                StaffTie { pitch: 60, from: 100, to: 733, continuation_length: 227 },
+                StaffTie { pitch: 60, from: 733, to: 960, continuation_length: 640 },
+                StaffTie { pitch: 64, from: 733, to: 960, continuation_length: 640 }
+            ]
+        );
     }
 
     #[test]
