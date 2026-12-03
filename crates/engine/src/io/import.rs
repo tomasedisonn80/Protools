@@ -187,13 +187,17 @@ pub fn import_audio_bytes(e: &mut Engine, name: &str, bytes: &[u8], path: Option
 
 /// Place audio from [`decode_import`] (made for this session's rate) as `import_audio_bytes` does.
 pub(crate) fn place_decoded(e: &mut Engine, name: &str, d: DecodedImport, path: Option<&str>, target: Option<TrackId>, at: Samples) -> Result<Value> {
-    let native_path = if d.preserves_native() {
+    let source_path = if path.is_some() {
         let path = std::path::absolute(&d.key).map_err(|error| EngineError::Io(error.to_string()))?;
-        Some(path.to_str().ok_or_else(|| EngineError::Io("The native file path must be valid Unicode".into()))?.to_owned())
+        match path.to_str() {
+            Some(path) => Some(path.to_owned()),
+            None if d.preserves_native() => return Err(EngineError::Io("The native file path must be valid Unicode".into())),
+            None => None,
+        }
     } else {
         None
     };
-    place_import(e, name, &d.info, d.audio, (native_path.as_deref().or(path), d.native_digest.as_deref()), target, at)
+    place_import(e, name, &d.info, d.audio, (source_path.as_deref().or(path), d.native_digest.as_deref()), target, at)
 }
 
 fn place_import(

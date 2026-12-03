@@ -69,7 +69,8 @@ pub(crate) fn save_portable_session(
     if e.path.as_deref().is_some_and(|open| same_path(Path::new(open), &file)) {
         return Err(EngineError::Io("Choose a different file for the portable copy".into()));
     }
-    let options = SaveOptions { pictures, audio, complete_audio: true, exclusive_file: !replace, ..Default::default() };
+    let preserve_compatible = audio.is_none();
+    let options = SaveOptions { pictures, audio, complete_audio: true, exclusive_file: !replace, preserve_compatible, ..Default::default() };
     write_session_files(e.session(), path, options).map(|(_, audio_count, path)| (audio_count, path))
 }
 
@@ -95,7 +96,8 @@ pub fn save_copy(e: &Engine, path: &str) -> Result<usize> {
 /// File › Save Session Copy In: a normal session folder that does not rename, retarget or
 /// clean the session that stays open.
 pub fn save_session_copy(e: &Engine, path: &str) -> Result<usize> {
-    write_session(e.session(), path, false).map(|(_, n, _)| n)
+    let pictures = e.session().edit.flag(picture_copy::PORTABLE_PICTURE);
+    write_session_files(e.session(), path, SaveOptions { pictures, preserve_compatible: true, ..Default::default() }).map(|(_, n, _)| n)
 }
 
 /// Open a `.scraft` session and decode its audio files (missing files are reported, not fatal).
@@ -521,6 +523,44 @@ mod save_tests {
         assert!(!destination.exists());
         assert!(!path("copy/Audio Files").exists(), "the preceding native copy was rolled back");
         assert!(engine.path.is_none() && engine.is_dirty());
+    }
+
+    #[test]
+    fn session_copy_keeps_compatible_ordinary_import_bytes_and_embedded_metadata() {
+        use craft_audio::{BitDepth, BwfInfo, EncodeFormat, EncodeOptions};
+        let scratch = Scratch::new("copy-compatible-ordinary-import");
+        let originals = scratch.0.join("originals");
+        std::fs::create_dir(&originals).unwrap();
+        let mut engine = Engine::default();
+        let mut fixtures = Vec::new();
+        for (name, level, timestamp) in [("Tone", 0.25, 99_000), ("Voice", -0.375, 101_000)] {
+            let path = originals.join(format!("{name}.wav"));
+            let audio = AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 1024]] };
+            let opts = EncodeOptions::new(EncodeFormat::Wav)
+                .with_bit_depth(BitDepth::Int16)
+                .with_bwf(BwfInfo::default().with_time_reference(timestamp).with_description("Generated copy test"));
+            let bytes = craft_audio::encode(&audio, &opts).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            engine.execute("file.import_audio", &json!({"path": path, "at": timestamp})).unwrap();
+            fixtures.push((bytes, level, timestamp));
+        }
+        let dest = scratch.0.join("copy/Copy.scraft");
+        engine.execute("session.save_copy", &json!({"path": dest})).unwrap();
+        assert!(engine.path.is_none() && engine.is_dirty());
+        std::fs::rename(originals, scratch.0.join("offline")).unwrap();
+        let copied = reopen(dest.to_str().unwrap());
+        for (src, (bytes, level, timestamp)) in copied.session().sources.iter().zip(fixtures) {
+            let file = dest.parent().unwrap().join(&src.path);
+            let contents = std::fs::read(file).unwrap();
+            assert_eq!(contents, bytes, "the copied file, including its BWF metadata, is identical");
+            let info = craft_audio::probe(&contents, Some("wav")).unwrap();
+            assert_eq!(info.bwf.unwrap().time_reference, timestamp);
+            assert_eq!(copied.session().clips_using(src.id).next().unwrap().start, timestamp as i64);
+            assert_eq!(copied.session().pool.get(src.id).unwrap().buffer.channels[0][0], level);
+        }
+        let rendered = soundcraft_mix::render_range(copied.session(), Range::new(98_000, 103_000), 256);
+        assert!(rendered[0][1200] > 0.0);
+        assert!(rendered[0][3200] < 0.0);
     }
 
     #[test]

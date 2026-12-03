@@ -3,7 +3,7 @@
 use sha2::{Digest, Sha256};
 use soundcraft_model::{FileFormat, Session, SourceId};
 
-use super::{EngineError, Path, Result, read_interchange_file};
+use super::{AudioBuffer, EngineError, Path, Result, read_interchange_file};
 
 const PREFIX: &str = "source.native.";
 pub(super) const MAX_NATIVE_BYTES: u64 = 8 << 30;
@@ -55,4 +55,30 @@ pub(super) fn extension(format: FileFormat) -> Option<&'static str> {
         FileFormat::Aiff => Some("aif"),
         _ => None,
     }
+}
+
+/// A compatible source file can take the session copy's byte-for-byte route even if it was
+/// imported normally. Compare against the session audio so a replaced or resampled file is
+/// encoded from the actual session buffer by the ordinary writer instead.
+pub(super) fn compatible_bytes(path: &Path, format: FileFormat, audio: &AudioBuffer) -> Option<Vec<u8>> {
+    let extension = extension(format)?;
+    let bytes = read_interchange_file(path, MAX_NATIVE_BYTES).ok()?;
+    let info = craft_audio::probe(&bytes, Some(extension)).ok()?;
+    if FileFormat::of(&info) != format
+        || info.codec != craft_audio::CodecId::Pcm
+        || info.sample_rate != audio.sample_rate
+        || info.frames != audio.frames() as u64
+        || info.channels != audio.num_channels()
+    {
+        return None;
+    }
+    let (info, decoded) = craft_audio::decode(&bytes, Some(extension)).ok()?;
+    let same = info.damaged == 0
+        && decoded.channels.len() == audio.channels.len()
+        && decoded
+            .channels
+            .iter()
+            .zip(&audio.channels)
+            .all(|(from_file, stored)| from_file.len() == stored.len() && from_file.iter().zip(stored).all(|(a, b)| a.to_bits() == b.to_bits()));
+    same.then_some(bytes)
 }

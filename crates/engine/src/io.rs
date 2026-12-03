@@ -713,7 +713,16 @@ struct SaveOptions {
     exclusive_file: bool,
     pictures: bool,
     complete_audio: bool,
+    preserve_compatible: bool,
     audio: Option<EncodeOptions>,
+}
+
+struct PendingAudio {
+    stem: String,
+    audio: Arc<SourceAudio>,
+    format: craft_audio::EncodeFormat,
+    compatible_source: Option<PathBuf>,
+    sources: Vec<usize>,
 }
 
 /// Files created while saving a new or portable project. Failure removes only entries claimed
@@ -777,7 +786,12 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     let split_sources: HashMap<_, _> = s.sources.iter().filter_map(|src| split_source::channel_paths(&s, src).map(|paths| (src.id, paths))).collect();
     let native: HashMap<_, _> =
         s.sources.iter().filter_map(|src| native_source::digest(&s, src.id).map(|digest| (src.id, digest.to_owned()))).collect();
-    let track_created = options.exclusive || options.pictures || options.complete_audio || !split_sources.is_empty() || !native.is_empty();
+    let track_created = options.exclusive
+        || options.pictures
+        || options.complete_audio
+        || options.preserve_compatible
+        || !split_sources.is_empty()
+        || !native.is_empty();
     let convert = options.audio.is_some();
     let encoding = options.audio.unwrap_or_else(|| EncodeOptions::new(EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Float32));
     if convert {
@@ -803,7 +817,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     // write (their stem, audio and the sources naming them) are written once the size is checked.
     let mut files = HashMap::new();
     let mut queued = HashMap::<_, usize>::new();
-    let mut pending: Vec<(String, Arc<SourceAudio>, EncodeFormat, Vec<usize>)> = Vec::new();
+    let mut pending = Vec::<PendingAudio>::new();
     let mut pending_split = Vec::new();
     let mut pending_native = Vec::new();
     let mut split_links = Vec::new();
@@ -855,19 +869,25 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         let encode_format = if !convert && src.format == FileFormat::Aiff { EncodeFormat::Aiff } else { encoding.format };
         let extension = encode_format.extension();
         let format = if encode_format == EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
-        let key = (Arc::as_ptr(audio), encode_format);
+        let compatible_source = if options.preserve_compatible && !convert && native_source::extension(src.format).is_some() {
+            let from_doc = from.as_deref().unwrap_or(Path::new(".")).join("session.scraft");
+            stored_path(&src.path, &from_doc).ok().filter(file_found)
+        } else {
+            None
+        };
+        let key = (Arc::as_ptr(audio), encode_format, compatible_source.clone());
         if let Some(path) = files.get(&key) {
             src.path.clone_from(path);
             src.unsaved = false;
             src.format = format;
             continue;
         }
-        if let Some((stem, _, _, sources)) = queued.get(&key).and_then(|&k| pending.get_mut(k)) {
+        if let Some(item) = queued.get(&key).and_then(|&k| pending.get_mut(k)) {
             // As long as any name the file can get, so the size checked is an upper bound.
-            src.path = format!("Audio Files/{stem}_9999.{extension}");
+            src.path = format!("Audio Files/{}_9999.{extension}", item.stem);
             src.unsaved = false;
             src.format = format;
-            sources.push(i);
+            item.sources.push(i);
             continue;
         }
         let mut stem = sanitize_name(&src.name);
@@ -889,7 +909,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         src.unsaved = false;
         src.format = format;
         queued.insert(key, pending.len());
-        pending.push((stem, Arc::clone(audio), encode_format, vec![i]));
+        pending.push(PendingAudio { stem, audio: Arc::clone(audio), format: encode_format, compatible_source, sources: vec![i] });
     }
     for (source, paths) in split_links {
         split_source::set_paths(&mut s, source, &paths)?;
@@ -927,17 +947,21 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             make_dir(&audio_dir)?;
         }
     }
-    for (stem, audio, format, sources) in &pending {
-        let opts = encoding.clone().with_format(*format);
-        let bytes = craft_audio::encode(&audio.buffer, &opts).map_err(|err| EngineError::Io(format!("{stem}: {err}")))?;
-        let (name, new) = store_audio(&audio_dir, stem, format.extension(), &bytes)?;
+    for item in pending {
+        let file_format = if item.format == EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
+        let compatible = item.compatible_source.as_deref().and_then(|path| native_source::compatible_bytes(path, file_format, &item.audio.buffer));
+        let bytes = if let Some(bytes) = compatible {
+            bytes
+        } else {
+            let opts = encoding.clone().with_format(item.format);
+            craft_audio::encode(&item.audio.buffer, &opts).map_err(|err| EngineError::Io(format!("{}: {err}", item.stem)))?
+        };
+        let (name, new) = store_audio(&audio_dir, &item.stem, item.format.extension(), &bytes)?;
         if new && track_created {
             media.files.push(audio_dir.join(&name));
         }
-        for &i in sources {
-            if let Some(src) = s.sources.get_mut(i) {
-                src.path = format!("Audio Files/{name}");
-            }
+        for i in item.sources {
+            s.sources[i].path = format!("Audio Files/{name}");
         }
         written += usize::from(new);
     }
