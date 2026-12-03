@@ -21,5 +21,6 @@ mod recording;
 mod session_transport;
 mod split_into_mono;
 mod time_key_signatures;
+mod time_shift_insert;
 mod track_name_collisions;
 mod trim_to_selection;

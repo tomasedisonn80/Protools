@@ -61,6 +61,7 @@ pub struct TimeShift {
     cur: usize,
     target: usize,
     fade: usize,
+    started: bool,
 }
 
 impl Default for TimeShift {
@@ -71,7 +72,7 @@ impl Default for TimeShift {
 
 impl TimeShift {
     pub fn new() -> Self {
-        Self { p: Params::new(&SHIFT_PARAMS), sr: 48_000.0, lines: Vec::new(), cur: 0, target: 0, fade: 0 }
+        Self { p: Params::new(&SHIFT_PARAMS), sr: 48_000.0, lines: Vec::new(), cur: 0, target: 0, fade: 0, started: false }
     }
 
     fn delay_samples(&self) -> usize {
@@ -81,7 +82,12 @@ impl TimeShift {
 
     fn update(&mut self) {
         let d = self.delay_samples();
-        if d != self.target {
+        if !self.started {
+            // The mixer applies insert parameters after prepare. There is no old signal to
+            // blend on the first block, so use the configured tap from sample zero.
+            self.cur = d;
+            self.target = d;
+        } else if d != self.target {
             if self.fade == 0 {
                 self.fade = XFADE;
             }
@@ -111,11 +117,13 @@ impl Plugin for TimeShift {
         self.target = self.delay_samples();
         self.cur = self.target;
         self.fade = 0;
+        self.started = false;
     }
 
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
         let ch = self.lines.len().min(io.len());
         let frames = frames_in(io, frames, ch);
+        self.started |= ch > 0 && frames > 0;
         for n in 0..frames {
             let t = if self.fade > 0 { 1.0 - self.fade as f32 / XFADE as f32 } else { 1.0 };
             for c in 0..ch {
