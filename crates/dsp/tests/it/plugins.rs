@@ -966,6 +966,9 @@ fn dither_profiles_keep_the_bit_depth_and_change_the_noise_spectrum() {
             assert!(plugin.set_param("bits", 0.0));
             assert!(plugin.set_param("noise_shaping", profile));
             let rendered = run(&mut *plugin, &input);
+            let overload = run(&mut *plugin, &[vec![f32::MAX, LSB, -f32::MAX, -LSB, f32::NAN, 0.0]]);
+            assert!(overload[0].iter().all(|sample| sample.is_finite() && (-1.0..1.0).contains(sample)));
+            assert_eq!(&overload[0][4..], &[0.0, 0.0]);
             let error: Vec<_> = rendered[0]
                 .iter()
                 .zip(&input[0])

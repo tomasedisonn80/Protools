@@ -517,7 +517,8 @@ impl Plugin for Dither {
                 let shaped = *sample - previous * errors[0] - earlier * errors[1];
                 let dither = (self.rng.bipolar() + self.rng.bipolar()) * 0.5 * lsb;
                 let quantized = ((shaped + dither) / lsb).round() * lsb;
-                *errors = [quantized - shaped, errors[0]];
+                let error = if quantized.is_finite() { quantized - shaped } else { 0.0 };
+                *errors = [error, errors[0]];
                 *sample = quantized.clamp(-1.0, 1.0 - lsb);
             }
         }
