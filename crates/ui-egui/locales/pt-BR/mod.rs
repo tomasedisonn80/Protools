@@ -1,6 +1,12 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Frame rate mismatch · session {rate} fps" => "Taxas de quadros diferentes · sessão {rate} qps",
+        "Favorite Folders" => "Pastas favoritas",
+        "Add Current Folder to Favorites" => "Adicionar a pasta atual aos favoritos",
+        "No favorite folders." => "Nenhuma pasta favorita.",
+        "Remove favorite {}" => "Remover dos favoritos {}",
+        "Could not open favorite folder {}" => "Não foi possível abrir a pasta favorita {}",
         "Clear Clip Adjustments" => "Limpar ajustes do clipe",
         "Clip Duration %" => "Duração do clipe (%)",
         "Clip Transpose" => "Transposição do clipe",

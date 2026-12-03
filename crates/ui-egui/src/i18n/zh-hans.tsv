@@ -1932,3 +1932,9 @@ automation	trim	微调
 	Mid EQ Band	中频均衡频段
 	High Mid EQ Band	中高频均衡频段
 	High Shelf EQ Band	高架均衡频段
+	Frame rate mismatch · session {rate} fps	帧率不匹配 · 会话 {rate} 帧/秒
+	Favorite Folders	收藏的文件夹
+	Add Current Folder to Favorites	将当前文件夹加入收藏
+	No favorite folders.	没有收藏的文件夹。
+	Remove favorite {}	取消收藏 {}
+	Could not open favorite folder {}	无法打开收藏的文件夹 {}
