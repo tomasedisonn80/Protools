@@ -146,13 +146,12 @@ pub fn render_stretched(s: &mut Session, cmd: &str, c: &Clip, out_len: Samples) 
     render_stretched_with(s, cmd, c, out_len, soundcraft_dsp::offline::time_stretch)
 }
 
-/// Use the track's explicit Rhythmic choice for clip stretching. Other track modes retain the
-/// established pitch-preserving renderer where the calling command renders offline.
+/// Use the selected track algorithm where the calling command renders a clip offline.
 pub fn render_stretched_on_track(s: &mut Session, t: TrackId, cmd: &str, c: &Clip, out_len: Samples) -> Result<Option<SourceId>> {
-    if s.track(t).and_then(|track| track.elastic.as_deref()) == Some("rhythmic") {
-        render_stretched_with(s, cmd, c, out_len, soundcraft_dsp::offline::stretch_rhythmic)
-    } else {
-        render_stretched(s, cmd, c, out_len)
+    match s.track(t).and_then(|track| track.elastic.as_deref()) {
+        Some("rhythmic") => render_stretched_with(s, cmd, c, out_len, soundcraft_dsp::offline::stretch_rhythmic),
+        Some("monophonic") => render_stretched_with(s, cmd, c, out_len, soundcraft_dsp::offline::stretch_monophonic),
+        _ => render_stretched(s, cmd, c, out_len),
     }
 }
 

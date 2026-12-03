@@ -13,7 +13,9 @@ pub use crate::osc::Waveform;
 use crate::util::sane_sr;
 use crate::{Plugin, db_to_gain, gain_to_db};
 
+mod monophonic;
 mod rhythmic;
+pub use monophonic::stretch_monophonic;
 pub use rhythmic::stretch_rhythmic;
 
 /// Largest number of samples per channel any offline function will produce.
