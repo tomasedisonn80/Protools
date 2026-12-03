@@ -192,6 +192,14 @@ struct HistoryEntry {
 /// Most decoded imports [`Engine::offer_import`] holds at once (each can be gigabytes).
 const MAX_OFFERED_IMPORTS: usize = 4;
 
+/// One control in a captured automation snapshot.
+#[derive(Clone)]
+struct CapturedAutomation {
+    track: TrackId,
+    param: soundcraft_model::AutoParam,
+    value: f32,
+}
+
 /// Engine state: the document, history, clipboard and transport plumbing.
 pub struct Engine {
     doc: Arc<Session>,
@@ -201,6 +209,7 @@ pub struct Engine {
     /// How many numbered historical saves the native writer keeps for each session file.
     pub session_backup_limit: usize,
     pub clipboard: Clipboard,
+    automation_capture: Arc<[CapturedAutomation]>,
     pub transport_requests: Vec<TransportRequest>,
     pub transport: TransportStatus,
     /// Command journal (id, params) for macro recording / agents. Ring buffer: capped at
@@ -251,6 +260,7 @@ impl Engine {
             history_limit: 200,
             session_backup_limit: io::DEFAULT_SESSION_BACKUP_LIMIT,
             clipboard: Clipboard::default(),
+            automation_capture: Arc::default(),
             transport_requests: Vec::new(),
             transport: TransportStatus::default(),
             journal: std::collections::VecDeque::new(),
@@ -332,8 +342,14 @@ impl Engine {
         self.redo.clear();
         self.last_selection = None;
         self.last_zoom_toggle_scale = None;
+        self.automation_capture = Arc::default();
         self.revision = self.revision.wrapping_add(1);
         self.dirty = false;
+    }
+
+    /// Number of controls in the current automation snapshot.
+    pub fn captured_automation_count(&self) -> usize {
+        self.automation_capture.len()
     }
 
     /// Whether the document changed since it was opened or saved. Selecting, locating and zooming
@@ -478,7 +494,13 @@ impl Engine {
         let before = Arc::clone(&self.doc);
         let rev = self.revision;
         let dirty = self.dirty;
-        let side_effects = (self.clipboard.clone(), self.messages.clone(), self.transport_requests.clone(), self.last_selection.clone());
+        let side_effects = (
+            self.clipboard.clone(),
+            self.messages.clone(),
+            self.transport_requests.clone(),
+            self.last_selection.clone(),
+            Arc::clone(&self.automation_capture),
+        );
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(self, params)));
         let result = match result {
             Ok(r) => r,
@@ -486,7 +508,7 @@ impl Engine {
                 self.doc = before;
                 self.revision = rev.wrapping_add(1);
                 self.dirty = dirty;
-                (self.clipboard, self.messages, self.transport_requests, self.last_selection) = side_effects;
+                (self.clipboard, self.messages, self.transport_requests, self.last_selection, self.automation_capture) = side_effects;
                 return Err(EngineError::Internal(id.to_string(), panic_message(&*p)));
             }
         };

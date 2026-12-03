@@ -150,6 +150,20 @@ fn automation(app: &mut SoundApp, ctx: &egui::Context) {
             }
         }
         ui.separator();
+        if ui.button(crate::localization::text("Capture Shown Automation")).clicked() {
+            let _ = app.run("automation.capture_current", json!({}));
+        }
+        let captured = app.engine.captured_automation_count();
+        if captured > 0 {
+            ui.label(crate::localized_format!("Captured controls: {}", captured));
+            if ui.button(crate::localization::text("Add Shown Automation to Capture")).clicked() {
+                let _ = app.run("automation.capture_current", json!({"append": true}));
+            }
+        }
+        let capture_ready = captured > 0 && !app.engine.session().edit.selection.is_empty();
+        if ui.add_enabled(capture_ready, egui::Button::new(crate::localization::text("Write Captured Automation"))).clicked() {
+            let _ = app.run("automation.punch_capture", json!({}));
+        }
         if ui.add_enabled(app.is_playing(), egui::Button::new(crate::localization::text("Write Back to Punch"))).clicked() {
             if let Err(error) = app.run("automation.write_back_to_punch", json!({})) {
                 app.ui.status = crate::localization::error_text(&error);

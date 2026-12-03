@@ -617,6 +617,92 @@ fn send_transfer_preserves_routing_settings_and_retargets_all_three_lanes() {
 }
 
 #[test]
+fn captured_automation_writes_only_saved_controls_at_the_new_range() {
+    let mut s = Session::default();
+    let source = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Automated"));
+    let other = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Other"));
+    let tr = s.track_mut(source).unwrap();
+    tr.mixer.automation_mode = AutomationMode::Read;
+    tr.mixer.volume_db = -2.0;
+    tr.mixer.pan[0] = 0.75;
+    for (param, values) in [(AutoParam::Volume, [-18.0, -6.0, -24.0]), (AutoParam::Pan(0), [-0.5, 0.5, 1.0])] {
+        let lane = tr.lane_mut(&param);
+        for (at, value) in [100, 300, 1600].into_iter().zip(values) {
+            lane.set_point(at, value);
+        }
+    }
+    tr.lane_mut(&AutoParam::Mute).set_point(1200, 1.0);
+    let mut e = Engine::new(s);
+    e.transport.playing = true;
+    e.transport.position = 200;
+    let original = e.session_arc();
+    let rev = e.revision;
+    let capture = e.execute("automation.capture_current", &json!({"track": source.0, "parameters": ["volume", "pan"]})).unwrap();
+    assert_eq!(capture, json!({"controls": 2, "at": 200}));
+    assert!(std::sync::Arc::ptr_eq(&original, &e.session_arc()));
+    assert_eq!(e.revision, rev);
+    assert!(!e.can_undo());
+
+    e.execute("mix.volume", &json!({"track": source.0, "db": -1.0})).unwrap();
+    e.execute("mix.pan", &json!({"track": source.0, "pan": -0.75})).unwrap();
+    e.transport.position = 1200;
+    e.execute("edit.select", &json!({"track": other.0, "start": 1000, "end": 1400})).unwrap();
+    let before = e.session_arc();
+    let history = e.undo_history().len();
+    assert_eq!(e.execute("automation.punch_capture", &json!({})).unwrap(), json!({"controls": 2}));
+    let old = before.track(source).unwrap();
+    assert_eq!(old.mixer.volume_db, -1.0);
+    assert_eq!(old.mixer.pan[0], -0.75);
+    let current = e.session().track(source).unwrap();
+    for (param, captured) in [(AutoParam::Volume, -12.0), (AutoParam::Pan(0), 0.0)] {
+        let lane = current.lane(&param).unwrap();
+        let previous = old.lane(&param).unwrap();
+        for at in [1000, 1399] {
+            assert_eq!(lane.value_at(at, 0.0), captured);
+        }
+        for at in [999, 1400] {
+            assert_eq!(lane.value_at(at, 0.0), previous.value_at(at, 0.0));
+        }
+    }
+    assert_eq!(current.lane(&AutoParam::Mute), old.lane(&AutoParam::Mute));
+    assert_eq!(e.session().track(other).unwrap().automation, before.track(other).unwrap().automation);
+    assert_eq!(e.undo_history().len(), history + 1);
+    assert!(e.undo());
+    assert_eq!(e.session().track(source).unwrap().automation, old.automation);
+    assert_eq!(e.captured_automation_count(), 2);
+
+    e.execute("track.delete", &json!({"tracks": [source.0]})).unwrap();
+    let after_delete = e.session_arc();
+    let history = e.undo_history().len();
+    assert!(e.execute("automation.punch_capture", &json!({"start": 1000, "end": 1400})).is_err());
+    assert!(std::sync::Arc::ptr_eq(&after_delete, &e.session_arc()));
+    assert_eq!(e.undo_history().len(), history);
+
+    e.replace_session(Session::default());
+    assert_eq!(e.captured_automation_count(), 0);
+    assert!(e.execute("automation.punch_capture", &json!({"start": 1000, "end": 1400})).is_err());
+}
+
+#[test]
+fn appending_shown_automation_replaces_only_the_same_saved_control() {
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    let tr = s.track_mut(track).unwrap();
+    tr.mixer.volume_db = -5.0;
+    tr.mixer.pan[0] = 0.75;
+    tr.view = "pan".into();
+    let mut e = Engine::new(s);
+    assert_eq!(e.execute("automation.capture_current", &json!({"track": track.0})).unwrap()["controls"], 1);
+    e.execute("mix.pan", &json!({"track": track.0, "pan": -0.75})).unwrap();
+    assert_eq!(e.execute("automation.capture_current", &json!({"track": track.0, "append": true})).unwrap()["controls"], 1);
+    assert_eq!(e.execute("automation.capture_current", &json!({"track": track.0, "parameters": ["volume"], "append": true})).unwrap()["controls"], 2);
+    e.execute("automation.punch_capture", &json!({"start": 1000, "end": 1001})).unwrap();
+    let tr = e.session().track(track).unwrap();
+    assert_eq!(tr.lane(&AutoParam::Pan(0)).unwrap().value_at(1000, 0.0), -0.75);
+    assert_eq!(tr.lane(&AutoParam::Volume).unwrap().value_at(1000, 0.0), -5.0);
+}
+
+#[test]
 fn current_mix_snapshot_changes_only_selected_send_settings() {
     let mut s = Session::default();
     let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);

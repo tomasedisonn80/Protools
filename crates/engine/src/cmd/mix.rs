@@ -221,6 +221,20 @@ pub fn specs() -> Vec<CommandSpec> {
             |e, p| thin(e, p, false)
         ),
         cmd!("automation.thin_all", "Thin All", ["Edit", "Automation"], None, "{tolerance?: 0.1}", has_tracks, |e, p| thin(e, p, true)),
+        cmd!(
+            noundo "automation.capture_current", "Capture Current Automation", [], None,
+            "{tracks?, parameters?: [automation param], at?, append?: false} — captures the shown lanes when parameters are omitted",
+            has_selection, capture_automation
+        ),
+        cmd!(
+            "automation.punch_capture",
+            "Write Captured Automation",
+            [],
+            None,
+            "{start?, end?} — writes the captured controls over the half-open range",
+            has_automation_capture,
+            punch_automation_capture
+        ),
         cmd!("automation.write_to_current", "Write to Current", ["Edit", "Automation"], Some("Cmd+/"), "{tracks?}", has_range, |e, p| write_current(
             e, p, false
         )),
@@ -893,6 +907,104 @@ pub(crate) fn current_value(tr: &soundcraft_model::Track, param: &AutoParam) -> 
     }
 }
 
+fn has_automation_capture(e: &Engine) -> std::result::Result<(), String> {
+    if e.automation_capture.is_empty() { Err("capture automation values first".into()) } else { Ok(()) }
+}
+
+fn capture_parameter_available(track: &soundcraft_model::Track, param: &AutoParam) -> bool {
+    match param {
+        AutoParam::Volume | AutoParam::Mute => true,
+        AutoParam::Pan(i) => track.mixer.pan.get(usize::from(*i)).is_some(),
+        AutoParam::SendLevel(i) | AutoParam::SendPan(i) | AutoParam::SendMute(i) => {
+            track.mixer.sends.get(usize::from(*i)).is_some_and(Option::is_some)
+        }
+        AutoParam::Plugin { slot, param } => {
+            track.mixer.inserts.get(usize::from(*slot)).and_then(Option::as_ref).is_some_and(|ins| ins.params.contains_key(param))
+        }
+    }
+}
+
+fn automation_value_at(s: &Session, track: &soundcraft_model::Track, param: &AutoParam, at: soundcraft_time::Samples) -> f32 {
+    let base = current_value(track, param);
+    let read = !s.edit.flag(AUTOMATION_SUSPENDED)
+        && track.mixer.automation_mode.reads()
+        && (*param != AutoParam::Volume || track.mixer.automation_mode != AutomationMode::Write);
+    let value = if read { track.lane(param).map_or(base, |lane| lane.value_at(at, base)) } else { base };
+    if *param == AutoParam::Mute { base.max(value) } else { value }
+}
+
+fn capture_automation(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "automation.capture_current";
+    let tracks = tracks_required(e, id, p)?;
+    let session = e.session();
+    let at = position_param(e, id, p, "at")?.unwrap_or(if e.transport.playing { e.transport.position } else { session.edit.selection.start });
+    let explicit = if let Some(parameters) = p.get("parameters") {
+        let params = parameters.as_array().filter(|params| !params.is_empty()).ok_or_else(|| bad(id, "`parameters` must be a nonempty array"))?;
+        let mut selected = Vec::new();
+        for param in params {
+            let param = param.as_str().and_then(AutoParam::parse).ok_or_else(|| bad(id, format!("unknown automation parameter {param}")))?;
+            if !selected.contains(&param) {
+                selected.push(param);
+            }
+        }
+        Some(selected)
+    } else {
+        None
+    };
+    let mut snapshot = if bool_or(p, "append", false) { e.automation_capture.to_vec() } else { Vec::new() };
+    for id_track in tracks {
+        let track = session.track(id_track).ok_or_else(|| bad(id, "no track"))?;
+        let shown = [AutoParam::parse(&track.view).unwrap_or(AutoParam::Volume)];
+        for param in explicit.as_deref().unwrap_or(&shown) {
+            if !capture_parameter_available(track, param) {
+                return Err(bad(id, format!("{} has no {} control", track.name, param.label())));
+            }
+            let value = automation_value_at(session, track, param, at);
+            let value = if matches!(param, AutoParam::Mute | AutoParam::SendMute(_)) { f32::from(u8::from(value >= 0.5)) } else { value };
+            if let Some(saved) = snapshot.iter_mut().find(|saved| saved.track == id_track && saved.param == *param) {
+                saved.value = value;
+            } else {
+                snapshot.push(crate::CapturedAutomation { track: id_track, param: param.clone(), value });
+            }
+        }
+    }
+    let count = snapshot.len();
+    e.automation_capture = snapshot.into();
+    Ok(json!({"controls": count, "at": at}))
+}
+
+fn punch_automation_capture(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "automation.punch_capture";
+    has_automation_capture(e).map_err(|why| bad(id, why))?;
+    let range = range_param(e, id, p)?;
+    if range.is_empty() || range.start < 0 {
+        return Err(bad(id, "choose a nonempty, nonnegative automation range"));
+    }
+    let capture = std::sync::Arc::clone(&e.automation_capture);
+    for control in capture.iter() {
+        let track = e.session().track(control.track).ok_or_else(|| bad(id, "a captured track no longer exists"))?;
+        if !capture_parameter_available(track, &control.param) {
+            return Err(bad(id, format!("{} no longer has its captured {} control", track.name, control.param.label())));
+        }
+    }
+    let s = e.session_mut();
+    for control in capture.iter() {
+        let Some(track) = s.track_mut(control.track) else { continue };
+        let base = current_value(track, &control.param);
+        let lane = track.lane_mut(&control.param);
+        let before = lane.value_at(range.start.saturating_sub(1), base);
+        let after = lane.value_at(range.end, base);
+        lane.clear_range(range.start, range.end);
+        if range.start > 0 {
+            lane.set_point(range.start - 1, before);
+        }
+        lane.set_point(range.start, control.value);
+        lane.set_point(range.end - 1, control.value);
+        lane.set_point(range.end, after);
+    }
+    Ok(json!({"controls": capture.len()}))
+}
+
 fn clear_lane(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "automation.clear", p)?;
     let param = if str_param(p, "param").is_some() { Some(lane_param(p, "automation.clear")?) } else { None };
@@ -1234,17 +1346,7 @@ fn copy_current_to_sends(e: &mut Engine, p: &Value) -> Result<Value> {
                 validate_send_pan_width(track, format, id)?;
             }
         }
-        let reads = !s.edit.flag(AUTOMATION_SUSPENDED) && track.mixer.automation_mode.reads();
-        let current: Vec<_> = parameters
-            .iter()
-            .map(|param| {
-                let base = current_value(track, param);
-                let read = reads && (*param != AutoParam::Volume || track.mixer.automation_mode != AutomationMode::Write);
-                let value = if read { track.lane(param).map_or(base, |lane| lane.value_at(at, base)) } else { base };
-                let value = if *param == AutoParam::Mute { base.max(value) } else { value };
-                (param, value)
-            })
-            .collect();
+        let current: Vec<_> = parameters.iter().map(|param| (param, automation_value_at(s, track, param, at))).collect();
         values.push((track.id, current));
     }
 
