@@ -32,6 +32,27 @@ pub(super) fn fade_curve_drag_value(fade: soundcraft_model::Fade, anchor: (f32, 
     fade.curvature_for_midpoint_gain(anchor.1 + (anchor.0 - y) / height.max(1.0))
 }
 
+pub(super) fn timeline_range(original: Option<Range>, anchor: Samples, at: Samples) -> Range {
+    let at = at.clamp(0, soundcraft_time::MAX_POSITION);
+    if let Some(range) = original {
+        let min = range.start.saturating_neg().min(0);
+        let max = soundcraft_time::MAX_POSITION.saturating_sub(range.end).max(0);
+        let delta = at.saturating_sub(anchor).clamp(min, max);
+        range.shifted(delta)
+    } else {
+        Range::new(anchor, at)
+    }
+}
+
+fn primary_release_pos(ctx: &egui::Context) -> Option<Pos2> {
+    ctx.input(|i| {
+        i.events.iter().rev().find_map(|event| match event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => Some(*pos),
+            _ => None,
+        })
+    })
+}
+
 /// Runs before anything is painted, against the last frame's layout.
 pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
     if app.gesture.is_none() || matches!(app.gesture, Some(Gesture::Fader { .. } | Gesture::SendFader { .. } | Gesture::SendPan { .. })) {
@@ -43,6 +64,20 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
     let stretching = matches!(app.gesture, Some(Gesture::StretchEdge { .. }));
     let primary = ctx.input(|i| i.pointer.primary_down());
     let cancel_preview = !ctx.input(|i| i.focused && !i.key_pressed(egui::Key::Escape)) || app.is_playing() || app.engine.transport.recording;
+    if let Some(Gesture::TimelineRange { anchor, original, preview }) = &mut app.gesture {
+        if cancel_preview || s.edit.link_timeline_edit {
+            app.gesture = None;
+        } else if !primary {
+            let range = primary_release_pos(ctx).map(|p| timeline_range(*original, *anchor, sample_at(&s, tl, p.x)));
+            app.gesture = None;
+            if let Some(range) = range {
+                let _ = app.run("edit.select_timeline", json!({"start": range.start, "end": range.end}));
+            }
+        } else if let Some(p) = ctx.pointer_latest_pos() {
+            *preview = timeline_range(*original, *anchor, sample_at(&s, tl, p.x));
+        }
+        return;
+    }
     if (scrub && s.edit.tool != soundcraft_model::Tool::Scrubber) || ((scrub || audition_trim) && cancel_preview) {
         app.cancel_scrub();
         return;
@@ -55,13 +90,7 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
         && !primary
     {
         app.cancel_scrub();
-        let release = ctx.input(|i| {
-            i.events.iter().rev().find_map(|event| match event {
-                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => Some(*pos),
-                _ => None,
-            })
-        });
-        if let Some(p) = release {
+        if let Some(p) = primary_release_pos(ctx) {
             let at = sample_at(&s, tl, p.x).max(0);
             let _ = app.engine.execute("transport.locate", &json!({"at": at}));
             let mut select = json!({"start": anchor.unwrap_or(at), "end": at});

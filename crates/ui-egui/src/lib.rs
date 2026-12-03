@@ -341,6 +341,7 @@ pub enum Gesture {
     Fade { clip: soundcraft_model::ClipId, track: TrackId, fade_in: bool, to: Samples },
     FadeCurve { clip: soundcraft_model::ClipId, fade_in: bool, curvature: f32, anchor: (f32, f32), height: f32 },
     Scrub { track: TrackId, last: Samples, anchor: Option<Samples> },
+    TimelineRange { anchor: Samples, original: Option<Range>, preview: Range },
     Fader { track: TrackId, start_db: f32 },
     SendFader { track: TrackId, slot: usize },
     SendPan { track: TrackId, slot: usize },

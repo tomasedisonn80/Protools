@@ -2429,6 +2429,7 @@ fn ruler_shapes(selection: Range, scroll: Samples, armed: bool, main: TimeFormat
     engine.execute("track.new", &json!({"count": 1})).unwrap();
     let session = engine.session_mut();
     session.edit.selection = selection;
+    session.edit.link_timeline_edit = true;
     session.edit.zoom.scroll = scroll;
     session.edit.zoom.samples_per_px = 1_000.0;
     session.edit.main_counter = main;
@@ -2697,6 +2698,59 @@ fn shift_click_on_a_ruler_marker_extends_the_selected_tracks() {
     assert_eq!(edit.selection, Range::new(48_000, 96_000));
     assert_eq!(edit.timeline_selection, edit.selection);
     assert_eq!(edit.selected_tracks, [track]);
+}
+
+#[test]
+fn an_unlinked_ruler_range_can_be_drawn_and_slid_two_seconds_without_moving_the_edit() {
+    let _palette = crate::theme::lock_test_palette();
+    let mut engine = soundcraft_engine::demo::demo_engine();
+    engine.execute("options.link_timeline_edit", &json!({"value": false})).unwrap();
+    engine.execute("edit.tool", &json!({"tool": "selector"})).unwrap();
+    let initial = engine.session_mut();
+    initial.edit.rulers = vec!["min_secs".into()];
+    initial.edit.main_counter = TimeFormat::MinSecs;
+    initial.edit.timeline_selection = Range::point(0);
+    initial.edit.zoom.scroll = 0;
+    let second = initial.sample_rate.samples(1.0);
+    initial.edit.zoom.samples_per_px = second as f64 / 100.0;
+    let track = initial.tracks[0].id;
+    engine.execute("edit.select", &json!({"tracks": [track], "start": 50, "end": 80})).unwrap();
+    let mut h = harness_with(engine);
+    let before = h.state().engine.session_arc();
+    let undo_len = h.state().engine.undo_history().len();
+    let tl = timeline(&h);
+    let y = tl.min.y - 11.5;
+    let point = |sample| pos2(x_of(&before, tl, sample), y);
+    let initial_range = Range::new(second, second * 3);
+
+    start_drag(&mut h, point(initial_range.end));
+    h.drop_at(point(initial_range.start));
+    h.step();
+    assert_eq!(h.state().engine.session().edit.timeline_selection, initial_range);
+
+    let middle = point(second * 2);
+    start_drag(&mut h, middle);
+    assert!(matches!(
+        h.state().gesture,
+        Some(Gesture::TimelineRange { original: Some(range), .. }) if range == initial_range
+    ));
+    h.drop_at(point(second * 4));
+    h.step();
+
+    let after = h.state().engine.session();
+    let moved = Range::new(second * 3, second * 5);
+    assert_eq!(after.edit.timeline_selection, moved);
+    assert_eq!(after.edit.selection, before.edit.selection);
+    assert_eq!(after.edit.selected_tracks, before.edit.selected_tracks);
+    assert_eq!(after.edit.playhead, before.edit.playhead);
+    assert_eq!(after.tracks, before.tracks);
+    assert_eq!(h.state().engine.undo_history().len(), undo_len);
+    let t = Tokens::current();
+    assert!(h.output().shapes.iter().any(|shape| {
+        matches!(&shape.shape, Shape::Rect(r) if r.fill == t.accent.gamma_multiply(0.24)
+            && r.rect.min.x == point(moved.start).x
+            && r.rect.max.x == point(moved.end).x && r.rect.y_range().contains(y))
+    }));
 }
 
 #[test]

@@ -64,6 +64,18 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(noundo "edit.select_all", "Select All", ["Edit"], Some("Cmd+A"), "{}", always, select_all),
         cmd!(noundo "edit.select", "Set Edit Selection", [], None, "{tracks?: [id|name], start?, end?, clips?: [id], sources?: [id] (Clip List files), exact?: bool (ignore edit groups)}", always, select),
+        cmd!(noundo "edit.select_timeline", "Set Timeline Selection", [], None, "{start: position, end: position}", always, |e, p| {
+            let start = position_param(e, "edit.select_timeline", p, "start")?.ok_or_else(|| bad("edit.select_timeline", "`start` required"))?;
+            let end = position_param(e, "edit.select_timeline", p, "end")?.ok_or_else(|| bad("edit.select_timeline", "`end` required"))?;
+            let range = soundcraft_time::Range::new(start.max(0), end.max(0));
+            if e.session().edit.link_timeline_edit {
+                return select(e, &json!({"start": range.start, "end": range.end}));
+            }
+            if e.session().edit.timeline_selection != range {
+                e.session_mut().edit.timeline_selection = range;
+            }
+            Ok(json!({"selection": range}))
+        }),
         cmd!(noundo "edit.select_none", "Deselect All", [], None, "{}", always, |e, _| {
             let s = e.session_mut();
             s.edit.selected_tracks.clear();
