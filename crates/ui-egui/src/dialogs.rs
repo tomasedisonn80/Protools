@@ -17,6 +17,7 @@ use soundcraft_time::Samples;
 use std::sync::Arc;
 
 mod audiosuite;
+mod disk_allocation;
 mod duplicate_tracks;
 mod fades;
 mod files;
@@ -111,6 +112,7 @@ pub enum Dialog {
         dither: bool,
     },
     SessionCredits(CreditsDraft),
+    DiskAllocation(disk_allocation::DiskAllocation),
     ImportSessionData {
         path: String,
         mode: SessionImportMode,
@@ -403,6 +405,7 @@ impl Dialogs {
             Dialog::SaveSessionTemplate { .. } => "save_session_template",
             Dialog::SaveSessionCopy { .. } => "save_session_copy",
             Dialog::SessionCredits(_) => "session_credits",
+            Dialog::DiskAllocation(_) => "disk_allocation",
             Dialog::Bounce { .. } => "bounce",
             Dialog::RenameTrack { .. } => "rename_track",
             Dialog::RenameClip { .. } => "rename_clip",
@@ -546,6 +549,7 @@ impl Dialogs {
                 let ed = &e.session().edit;
                 return self.open_clear(e, ed.selected_clips.clone(), ed.selected_sources.clone());
             }
+            "setup.disk_allocation" => Dialog::DiskAllocation(disk_allocation::DiskAllocation::new(e.session())),
             "track.new" => Dialog::NewTracks(new_tracks::NewTracks::default()),
             "track.duplicate" => {
                 self.open_duplicate_tracks(e.target_tracks());
@@ -1159,6 +1163,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::SaveSessionTemplate { .. } => "Save Session Template",
         Dialog::SaveSessionCopy { .. } => "Save Session Copy",
         Dialog::SessionCredits(_) => "Edit Session Metadata",
+        Dialog::DiskAllocation(_) => "Disk Allocation...",
         Dialog::ImportSessionData { .. } => "Import Session Data",
         Dialog::Bounce { .. } => "Bounce Mix",
         Dialog::RenameTrack { .. } => "Rename Track",
@@ -1220,6 +1225,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 dialog @ Dialog::NewSession { .. } => {
                     action = new_session_form(app, ui, dialog, enter);
+                }
+                Dialog::DiskAllocation(allocation) => {
+                    action = allocation.show(app, ui, enter).map(|params| ("setup.disk_allocation".into(), params));
                 }
                 Dialog::SessionCredits(draft) => {
                     action = draft.form(ui).map(|params| ("session.set_metadata".into(), params));

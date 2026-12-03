@@ -69,7 +69,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             |e, p| engine_settings(e, p, "setup.playback_engine")
         ),
-        cmd!(noundo "setup.disk_allocation", "Disk Allocation...", ["Setup"], None, "{path?, track?} — the record folder for the session, or for one track", always, disk_allocation),
+        cmd!(noundo "setup.disk_allocation", "Disk Allocation...", ["Setup"], None, "{path?: folder or null, track?} — capture folder for the session or one audio track; null resets the override", always, disk_allocation),
         cmd!(noundo "setup.peripherals", "Peripherals...", ["Setup"], None, "{settings?: {name: number|bool|string}} — control surface / sync device settings", always, peripherals),
         cmd!(
             "setup.io",
@@ -251,17 +251,30 @@ fn engine_settings(e: &mut Engine, p: &Value, id: &str) -> Result<Value> {
 fn disk_allocation(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "setup.disk_allocation";
     let t = track_param(e, id, p, "track")?;
-    let s = e.session_mut();
-    if let Some(path) = str_param(p, "path") {
-        let key = t.map_or_else(|| "disk.root".to_string(), |t| format!("disk.track.{}", t.0));
-        set_text(&mut s.edit, &key, Some(path));
+    if let Some(path) = p.get("path") {
+        if e.transport.recording {
+            return Err(bad(id, "stop recording before changing disk allocation"));
+        }
+        if t.is_some_and(|track| !e.session().track(track).is_some_and(|track| track.kind == TrackKind::Audio)) {
+            return Err(bad(id, "choose an audio track"));
+        }
+        let folder = match path {
+            Value::String(path) => Some(path.as_str()),
+            Value::Null => None,
+            _ => return Err(bad(id, "path must be a folder name or null")),
+        };
+        crate::io::set_recording_folder(e.session_mut(), t, folder);
     }
-    let root = text(&s.edit, "disk.root").unwrap_or_else(|| "Audio Files".into());
+    let s = e.session();
+    let root = crate::io::recording_folder(s, None).unwrap_or("Audio Files");
     let rows: Vec<Value> = s
         .tracks
         .iter()
-        .filter(|t| t.kind == TrackKind::Audio)
-        .map(|t| json!({"track": t.id, "name": t.name, "path": text(&s.edit, &format!("disk.track.{}", t.id.0)).unwrap_or_else(|| root.clone())}))
+        .filter(|track| track.kind == TrackKind::Audio)
+        .map(|track| {
+            let custom = crate::io::recording_folder(s, Some(track.id));
+            json!({"track": track.id, "name": track.name, "path": custom.unwrap_or(root), "custom": custom})
+        })
         .collect();
     Ok(json!({"root": root, "tracks": rows}))
 }

@@ -1520,42 +1520,83 @@ fn read_bundle(bytes: &[u8], limits: BundleLimits) -> Result<(String, std::colle
     .map_err(|error| EngineError::Io(error.to_string()))
 }
 
-/// The record-enabled audio tracks, each with the input channels it records (those its input
-/// route names, "In 3" → 2, wrapped to the device's `input_channels`; with no input,
-/// [`NO_INPUT_CHANNEL`](crate::no_input::NO_INPUT_CHANNEL), which records silence) and a new take file
-/// `<track>_<NN>` with the session's recording extension in `Audio Files` (`unsaved_dir` until saved).
-pub fn plan_takes(e: &Engine, unsaved_dir: &Path, input_channels: usize) -> Vec<(TrackId, Vec<usize>, PathBuf)> {
-    let dir = e.path.as_deref().and_then(|p| Path::new(p).parent()).unwrap_or(unsaved_dir);
+/// The configured recording folder override for the session or for one audio track.
+pub fn recording_folder(s: &Session, track: Option<TrackId>) -> Option<&str> {
+    let prefix = track.map_or_else(|| "disk.root=".to_string(), |id| format!("disk.track.{}=", id.0));
+    s.edit.flags.range(prefix.clone()..).next()?.strip_prefix(&prefix).filter(|path| !path.is_empty())
+}
+
+pub(crate) fn set_recording_folder(s: &mut Session, track: Option<TrackId>, folder: Option<&str>) {
+    let prefix = track.map_or_else(|| "disk.root=".to_string(), |id| format!("disk.track.{}=", id.0));
+    s.edit.flags.retain(|flag| !flag.starts_with(&prefix));
+    if let Some(folder) = folder.filter(|path| !path.is_empty()) {
+        s.edit.flags.insert(format!("{prefix}{folder}"));
+    }
+}
+
+fn recording_directory(s: &Session, track: TrackId, document: &Path) -> Result<PathBuf> {
+    let Some(folder) = recording_folder(s, Some(track)).or_else(|| recording_folder(s, None)) else {
+        return Ok(document.with_file_name("Audio Files"));
+    };
+    if folder == "Audio Files" {
+        return Ok(document.with_file_name(folder));
+    }
+    let path = stored_path(folder, document).map_err(EngineError::Io)?;
+    crate::file_access::check_write(&path).map_err(EngineError::Io)?;
+    let present = canonical_path(&path)?;
+    if !std::fs::metadata(&present).is_ok_and(|meta| meta.is_dir()) {
+        return Err(EngineError::Io(format!("{}: recording allocation must be a folder", path.display())));
+    }
+    // Use the spelling understood by the workspace's document-path resolver on Windows.
+    Ok(crate::file_access::plain(present))
+}
+
+fn take_inputs(track: &soundcraft_model::Track, input_channels: usize) -> Vec<usize> {
+    if track.mixer.input == soundcraft_model::Route::None {
+        return vec![crate::no_input::NO_INPUT_CHANNEL; track.channels()];
+    }
+    let first = match &track.mixer.input {
+        soundcraft_model::Route::Hardware(h) => {
+            h.trim_start_matches("In ").split(['-', ' ']).next().and_then(|n| n.parse::<usize>().ok()).map_or(0, |n| n.saturating_sub(1))
+        }
+        _ => 0,
+    };
+    (0..track.channels()).map(|k| first.saturating_add(k) % input_channels.max(1)).collect()
+}
+
+pub type PlannedTake = (TrackId, Vec<usize>, PathBuf);
+
+/// Record-enabled audio tracks, their device input channels and a fresh take path in their
+/// allocated folder. The default is the project's Audio Files folder, or the unsaved take folder.
+pub fn plan_takes(e: &Engine, unsaved_dir: &Path, input_channels: usize) -> Result<Vec<PlannedTake>> {
+    let scratch_document = unsaved_dir.join("session.scraft");
+    let document = e.path.as_deref().map_or(scratch_document.as_path(), Path::new);
     let s = e.session();
     let extension = soundcraft_model::recording::RecordingFormat::of(s).extension();
     let split_mono = soundcraft_model::recording::split_mono(s);
     let take_no = s.sources.len() + 1;
+    let mut reserved = std::collections::HashSet::new();
     s.tracks
         .iter()
-        .filter(|t| t.mixer.record_arm && t.kind == TrackKind::Audio && !t.inactive)
-        .map(|t| {
-            let first = match &t.mixer.input {
-                soundcraft_model::Route::Hardware(h) => {
-                    h.trim_start_matches("In ").split(['-', ' ']).next().and_then(|n| n.parse::<usize>().ok()).map_or(0, |n| n.saturating_sub(1))
+        .filter(|track| track.mixer.record_arm && track.kind == TrackKind::Audio && !track.inactive)
+        .map(|track| {
+            let dir = recording_directory(s, track.id, document)?;
+            let stem = sanitize_name(&track.name);
+            for number in take_no..take_no + 1_000 {
+                let path = dir.join(format!("{stem}_{number:02}.{extension}"));
+                let take = Take { track: track.id, path, channels: track.channels(), split_mono };
+                let files = take.paths(1);
+                for file in &files {
+                    crate::file_access::check_write(file).map_err(EngineError::Io)?;
                 }
-                _ => 0,
-            };
-            let inputs = if t.mixer.input == soundcraft_model::Route::None {
-                vec![crate::no_input::NO_INPUT_CHANNEL; t.channels()]
-            } else {
-                (0..t.channels()).map(|k| first.saturating_add(k) % input_channels.max(1)).collect()
-            };
-            let file = |n: usize| dir.join("Audio Files").join(format!("{}_{n:02}.{extension}", sanitize_name(&t.name)));
-            let path = (take_no..take_no + 1_000)
-                .map(file)
-                .find(|p| {
-                    !p.exists()
-                        && (!split_mono
-                            || t.channels() < 2
-                            || (0..t.channels()).all(|channel| !soundcraft_model::recording::split_channel_path(p, channel, t.channels()).exists()))
-                })
-                .unwrap_or_else(|| file(take_no));
-            (t.id, inputs, path)
+                if files.iter().all(|file| {
+                    !reserved.contains(file) && !(crate::file_access::check_read(file).is_ok() && std::fs::symlink_metadata(file).is_ok())
+                }) {
+                    reserved.extend(files);
+                    return Ok((track.id, take_inputs(track, input_channels), take.path));
+                }
+            }
+            Err(EngineError::Io(format!("{}: no unused recording file name in {}", track.name, dir.display())))
         })
         .collect()
 }

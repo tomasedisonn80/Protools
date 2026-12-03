@@ -190,6 +190,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "edit.fades_create",
     "automation.copy_to_send",
     "setup.session",
+    "setup.disk_allocation",
     "event.quantize",
     "event.transpose",
     "event.meter",

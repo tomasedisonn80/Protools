@@ -364,9 +364,9 @@ mod record_tests {
         let vox = armed(&mut e, "Vox", "mono", "In 2");
         let gtr = armed(&mut e, "Gtr", "stereo", "In 3-4");
         write_take(&dir.join("Audio Files/Vox_01.wav"), 10);
-        let plan = plan_takes(&e, &dir, 4);
+        let plan = plan_takes(&e, &dir, 4).unwrap();
         assert_eq!(plan, vec![(vox, vec![1], dir.join("Audio Files/Vox_02.wav")), (gtr, vec![2, 3], dir.join("Audio Files/Gtr_01.wav"))]);
-        assert_eq!(plan_takes(&e, &dir, 2)[1].1, vec![0, 1]);
+        assert_eq!(plan_takes(&e, &dir, 2).unwrap()[1].1, vec![0, 1]);
 
         let session = dir.join("Song.scraft").to_string_lossy().into_owned();
         e.execute("session.save_as", &json!({"path": session})).unwrap();
@@ -380,6 +380,52 @@ mod record_tests {
         e.execute("edit.undo", &json!({})).unwrap();
         assert!(e.session().find_clip(clips[0]).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tracks_capture_to_allocated_folders_and_reopen_with_their_takes_and_settings() {
+        let root = crate::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Allocation").unwrap();
+        let root = crate::file_access::plain(std::fs::canonicalize(root).unwrap());
+        let first = root.join("Voice Captures");
+        let second = root.join("Room Captures");
+        for folder in [&first, &second] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let document = root.join("Allocation.scraft");
+        let mut engine = Engine::default();
+        let vox = armed(&mut engine, "Vox", "mono", "In 1");
+        let room = armed(&mut engine, "Room", "mono", "In 2");
+        let set = |engine: &mut Engine, params: serde_json::Value| engine.execute("setup.disk_allocation", &params).unwrap();
+        set(&mut engine, json!({"path": &first}));
+        set(&mut engine, json!({"track": room.0, "path": "Room Captures"}));
+        save_session(&mut engine, document.to_str().unwrap()).unwrap();
+        let plan = plan_takes(&engine, &root, 2).unwrap();
+        assert_eq!(plan[0], (vox, vec![0], first.join("Vox_01.wav")));
+        assert_eq!(plan[1], (room, vec![1], second.join("Room_01.wav")));
+        write_take(&plan[0].2, 240);
+        write_take(&plan[1].2, 480);
+        let takes = plan.iter().map(|(id, _, path)| (*id, path.clone())).collect();
+        let clips = add_recording(&mut engine, 100, takes, None);
+        assert_eq!(clips.len(), 2);
+        save_session(&mut engine, document.to_str().unwrap()).unwrap();
+
+        let mut reopened = Engine::default();
+        assert!(super::super::open_session(&mut reopened, &document).unwrap().is_empty());
+        let allocation = set(&mut reopened, json!({}));
+        assert_eq!(allocation["root"], first.to_str().unwrap());
+        assert_eq!(allocation["tracks"][1]["custom"], "Room Captures");
+        for ((track, _, capture), (clip, frames)) in plan.iter().zip(clips.into_iter().zip([240, 480])) {
+            assert!(capture.is_file());
+            let (placed_track, placed) = reopened.session().find_clip(clip).unwrap();
+            assert_eq!(placed_track, *track);
+            assert_eq!((placed.start, placed.length), (100, frames));
+            assert!(reopened.session().pool.get(placed.source().unwrap()).is_some());
+        }
+        set(&mut engine, json!({"track": room.0, "path": null}));
+        assert_eq!(plan_takes(&engine, &root, 2).unwrap()[1].2.parent(), Some(first.as_path()));
+        set(&mut engine, json!({"track": room.0, "path": "Offline"}));
+        assert!(plan_takes(&engine, &root, 2).unwrap_err().to_string().contains("Offline"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -397,7 +443,7 @@ mod record_tests {
             engine.execute("session.new", &json!({"name": "Take", "recording_format": format.label()})).unwrap();
             let track = armed(&mut engine, "Keys", "mono", "In 1");
             let cache = dir.join(format!("capture-{}", format.extension()));
-            let plan = plan_takes(&engine, &cache, 1);
+            let plan = plan_takes(&engine, &cache, 1).unwrap();
             let path = &plan[0].2;
             assert_eq!(path.extension().unwrap(), format.extension());
             assert_eq!(take_part(path, 2).extension(), path.extension());
@@ -434,7 +480,7 @@ mod record_tests {
             engine.execute("session.new", &json!({"name": "Take", "split_mono": split})).unwrap();
             let track = armed(&mut engine, "Stereo", "stereo", "In 1-2");
             let capture = dir.join(format!("capture-{split}"));
-            let (_, inputs, path) = plan_takes(&engine, &capture, 2).remove(0);
+            let (_, inputs, path) = plan_takes(&engine, &capture, 2).unwrap().remove(0);
             let take = Take { track, path, channels: inputs.len(), split_mono: split };
             let paths = take.paths(1);
             assert_eq!(paths.len(), if split { 2 } else { 1 });

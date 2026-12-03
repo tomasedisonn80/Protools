@@ -239,7 +239,7 @@ impl SoundApp {
             None => self.fallback_take_dir()?,
         };
         let Some(r) = &mut self.recorder else { return Err(crate::localization::text("no audio input device").into()) };
-        let plan = soundcraft_engine::io::plan_takes(&self.engine, &unsaved_dir, r.channels);
+        let plan = soundcraft_engine::io::plan_takes(&self.engine, &unsaved_dir, r.channels).map_err(|error| error.to_string())?;
         let split_mono = soundcraft_model::recording::split_mono(self.engine.session());
         if plan.is_empty() {
             return Err(crate::localization::text("no audio track is record-enabled").into());
@@ -248,8 +248,9 @@ impl SoundApp {
         // autosaves, before the recorder makes anything in it (other systems get the folder's
         // inherited access: no ACLs are set, so the temporary folder's own per-user access applies).
         if self.engine.path.is_none() {
-            for dir in plan.iter().filter_map(|(_, _, path)| path.parent()) {
-                soundcraft_engine::autosave::create_folder(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let private_folder = unsaved_dir.join("Audio Files");
+            if plan.iter().any(|(_, _, path)| path.parent() == Some(private_folder.as_path())) {
+                soundcraft_engine::autosave::create_folder(&private_folder).map_err(|e| format!("{}: {e}", private_folder.display()))?;
             }
         }
         let takes = plan
