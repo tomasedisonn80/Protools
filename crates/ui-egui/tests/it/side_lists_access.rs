@@ -76,7 +76,7 @@ fn group_letters_toggle_only_with_groups_keyboard_focus() {
     h.key_press(egui::Key::A);
     h.event(egui::Event::Text("a".into()));
     h.run_steps(2);
-    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Find Clips").accesskit_node().value(), Some("a"));
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Find Clips").accesskit_node().value().as_deref(), Some("a"));
     assert!(!h.state().engine.session().groups[0].active);
     assert_eq!(h.state().engine.session().groups[0].members, before.members);
 }
@@ -98,7 +98,7 @@ fn groups_panel_distinguishes_partial_full_and_extra_track_selection() {
             h.run_steps(2);
             let node = h.get_by_role_and_label(Role::CheckBox, "Rhythm");
             assert_eq!(node.accesskit_node().toggled(), Some(enabled));
-            assert_eq!(node.accesskit_node().description(), Some(description));
+            assert_eq!(node.accesskit_node().description().as_deref(), Some(description));
             let rect = node.rect();
             assert!(h.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(label)
                 if label.galley.text() == text && rect.contains(label.pos))));
