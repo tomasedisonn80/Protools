@@ -462,3 +462,45 @@ fn one_octave_duplicate_gesture_preserves_the_originals_and_every_other_note_fie
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(read(&mut h), before);
 }
+
+#[test]
+fn alternate_arrows_step_through_chord_tones_and_extend_selection_without_editing_notes() {
+    let (mut h, clip) = roll_harness(&[60, 64, 67]);
+    h.state_mut().run("midi.note_edit", json!({"clip": clip, "index": 1, "start_ticks": 0})).unwrap();
+    h.run_steps(3);
+    let first_note = drawn_note(&h, "C3").rect;
+    h.hover_at(first_note.center());
+    h.run_steps(1);
+    let id = soundcraft_model::ClipId(clip.as_u64().unwrap());
+    let before = h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let selected = |h: &Harness<'_, SoundApp>| {
+        let (_, clip) = h.state().engine.session().find_clip(id).unwrap();
+        let soundcraft_model::ClipContent::Midi { sequence } = &clip.content else { panic!("expected MIDI clip") };
+        h.state()
+            .midi
+            .selected
+            .iter()
+            .map(|key| {
+                assert_eq!(key.clip, id);
+                sequence.notes[key.index].pitch
+            })
+            .collect::<Vec<_>>()
+    };
+    let step = |h: &mut Harness<'_, SoundApp>, key, shift| {
+        let modifiers = egui::Modifiers { alt: true, shift, ..egui::Modifiers::NONE };
+        h.event(Event::ModifiersChanged(modifiers));
+        for pressed in [true, false] {
+            h.event(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+            h.run_steps(1);
+        }
+        h.event(Event::ModifiersChanged(egui::Modifiers::NONE));
+        h.run_steps(1);
+    };
+    for pitch in [60, 64, 67] {
+        step(&mut h, egui::Key::ArrowRight, false);
+        assert_eq!(selected(&h), [pitch]);
+    }
+    step(&mut h, egui::Key::ArrowLeft, true);
+    assert_eq!(selected(&h), [64, 67]);
+    assert_eq!(h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap(), before);
+}

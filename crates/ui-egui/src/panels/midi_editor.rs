@@ -38,6 +38,7 @@ pub struct MidiEditorState {
     pencil_target: Option<ClipId>,
     velocity_drag: Option<NoteRef>,
     pitch_anchor: Option<u8>,
+    traversal: Option<NoteTraversal>,
     /// Rubber-band selection start (screen position).
     pub band: Option<egui::Pos2>,
     row_height: f32,
@@ -63,6 +64,7 @@ impl Default for MidiEditorState {
             pencil_target: None,
             velocity_drag: None,
             pitch_anchor: None,
+            traversal: None,
             band: None,
             row_height: DEFAULT_ROW_H,
             fit_pitches: false,
@@ -96,12 +98,14 @@ impl MidiEditorState {
         self.drag = None;
         self.velocity_drag = None;
         self.pitch_anchor = None;
+        self.traversal = None;
         self.band = None;
         self.visible_clips = visible;
         true
     }
 
     fn follow_edited_note(&mut self, old: NoteRef, index: usize) {
+        self.traversal = None;
         let new = NoteRef { index, ..old };
         for note in self.selected.iter_mut().filter(|note| note.clip == old.clip) {
             if *note == old {
@@ -122,6 +126,7 @@ impl MidiEditorState {
         self.drag = None;
         self.velocity_drag = None;
         self.pitch_anchor = None;
+        self.traversal = None;
         self.band = None;
     }
 }
@@ -130,6 +135,12 @@ impl MidiEditorState {
 pub struct NoteRef {
     pub clip: ClipId,
     pub index: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct NoteTraversal {
+    anchor: NoteRef,
+    cursor: NoteRef,
 }
 
 #[derive(Debug, Clone)]
@@ -770,6 +781,7 @@ fn draw_roll_background(ui: &Ui, painter: &egui::Painter, g: &Roll<'_>, state: &
             let anchor = if ui.input(|input| input.modifiers.shift) { state.pitch_anchor.unwrap_or(pitch) } else { pitch };
             let range = anchor.min(pitch)..=anchor.max(pitch);
             state.pitch_anchor = Some(anchor);
+            state.traversal = None;
             state.selected =
                 g.notes().filter(|(_, part, note)| note.start < part.length && range.contains(&note.pitch)).map(|(key, _, _)| key).collect();
             response.request_focus();
@@ -885,6 +897,7 @@ fn apply_selected_note_edit(app: &mut SoundApp, command: &str, mut params: serde
     params["parts"] = json!(selected_parts(&app.midi.selected));
     if let Ok(result) = app.run(command, params) {
         // These edits can re-sort each sequence. Follow the note indices returned for each clip.
+        app.midi.traversal = None;
         app.midi.selected = result["parts"]
             .as_array()
             .into_iter()
@@ -910,6 +923,7 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
         && let Some(p) = ui.input(|input| input.pointer.press_origin())
     {
         app.midi.pitch_anchor = None;
+        app.midi.traversal = None;
         if let Some((note, edge)) = g.hit(p, only) {
             if !app.midi.selected.contains(&note) {
                 app.midi.selected = vec![note];
@@ -973,6 +987,7 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
         && let Some(p) = resp.interact_pointer_pos()
     {
         app.midi.pitch_anchor = None;
+        app.midi.traversal = None;
         if let Some((note, _)) = g.hit(p, only) {
             if ui.input(|input| input.modifiers.shift) {
                 if !app.midi.selected.contains(&note) {
@@ -998,7 +1013,42 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
     }
 }
 
-/// Keyboard: select all, move and delete notes.
+/// Navigate notes in time, with pitch and clip identity breaking simultaneous-onset ties.
+fn traverse_notes(state: &mut MidiEditorState, g: &Roll<'_>, forward: bool, extend: bool) {
+    let mut events: Vec<_> = g
+        .notes()
+        .filter(|(_, part, note)| note.start < part.length && note.end() > 0)
+        .map(|(key, part, note)| (part.start.saturating_add(note.start), note.pitch, key))
+        .collect();
+    events.sort_unstable_by_key(|(time, pitch, key)| (*time, *pitch, key.clip.0, key.index));
+    let ordered: Vec<_> = events.into_iter().map(|(_, _, key)| key).collect();
+    step_note_selection(state, &ordered, forward, extend);
+}
+
+fn step_note_selection(state: &mut MidiEditorState, ordered: &[NoteRef], forward: bool, extend: bool) {
+    let Some(last) = ordered.len().checked_sub(1) else { return };
+    let position = |note| ordered.iter().position(|key| *key == note);
+    let (first_selected, last_selected) = state.selected.iter().filter_map(|note| position(*note)).fold((None, None), |(first, last), found| {
+        (Some(first.map_or(found, |i: usize| i.min(found))), Some(last.map_or(found, |i: usize| i.max(found))))
+    });
+    let current = state.traversal.and_then(|step| position(step.cursor)).or(if forward { last_selected } else { first_selected });
+    let next = match current {
+        Some(index) if forward => (index + 1).min(last),
+        Some(index) => index.saturating_sub(1),
+        None if forward => 0,
+        None => last,
+    };
+    let anchor = if extend {
+        state.traversal.and_then(|step| position(step.anchor)).or(if forward { first_selected } else { last_selected }).unwrap_or(next)
+    } else {
+        next
+    };
+    state.selected = ordered[anchor.min(next)..=anchor.max(next)].to_vec();
+    state.pitch_anchor = None;
+    state.traversal = Some(NoteTraversal { anchor: ordered[anchor], cursor: ordered[next] });
+}
+
+/// Keyboard: select, navigate, move and delete notes.
 fn note_keys(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, pitch_focused: bool) {
     let Roll { roll, grid_ticks, .. } = *g;
     let available = !crate::framework::overlay_open(app, ui.ctx()) && (pitch_focused || !crate::framework::widget_has_keyboard(ui.ctx()));
@@ -1009,14 +1059,19 @@ fn note_keys(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, pitch_focused: bool)
         }
     }
     if available && (pitch_focused || ui.rect_contains_pointer(roll)) {
-        let duplicate = ui.input(|input| {
+        let (step, duplicate, extend) = ui.input(|input| {
             let m = input.modifiers;
-            if m.alt && m.shift && !m.command && !m.ctrl {
-                12 * (i64::from(input.key_pressed(egui::Key::ArrowUp)) - i64::from(input.key_pressed(egui::Key::ArrowDown)))
+            if m.alt && !m.command && !m.ctrl {
+                let step = i8::from(input.key_pressed(egui::Key::ArrowRight)) - i8::from(input.key_pressed(egui::Key::ArrowLeft));
+                let pitch = i64::from(input.key_pressed(egui::Key::ArrowUp)) - i64::from(input.key_pressed(egui::Key::ArrowDown));
+                (step, if m.shift { 12 * pitch } else { 0 }, m.shift)
             } else {
-                0
+                (0, 0, false)
             }
         });
+        if step != 0 {
+            traverse_notes(&mut app.midi, g, step > 0, extend);
+        }
         if duplicate != 0 && !app.midi.selected.is_empty() {
             apply_selected_note_edit(app, "midi.notes_duplicate", json!({"semitones": duplicate}));
         }
@@ -1032,6 +1087,7 @@ fn note_keys(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, pitch_focused: bool)
             )
         });
         if all {
+            app.midi.traversal = None;
             app.midi.selected = g.notes().filter(|(_, part, note)| note.start < part.length).map(|(key, _, _)| key).collect();
         }
         let semitones = (i64::from(up) - i64::from(down)) * if shift { 12 } else { 1 };
