@@ -4,7 +4,7 @@ use crate::SoundApp;
 use crate::theme::{Tokens, bold, regular};
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
-use soundcraft_model::{ClipContent, ClipId, Tool, TrackId};
+use soundcraft_model::{ClipContent, ClipId, MidiInput, Tool, TrackId};
 use soundcraft_time::{GridValue, NoteValue, TICKS_PER_QUARTER};
 use std::collections::HashMap;
 
@@ -203,8 +203,8 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
         count = sequence.notes.len(),
         selected = app.midi.selected.len()
     );
-    let title_rect = Rect::from_min_max(pos2(header.min.x + 110.0, header.min.y), pos2(header.max.x - 8.0, header.max.y));
-    ui.put(title_rect, egui::Label::new(egui::RichText::new(title).font(regular(11.0)).color(t.text_dim)).truncate());
+    let live = live_note_readout(app, ui, track);
+    header_detail(ui, header, Some(title), live);
     let old_height = app.midi.row_height;
     let old_focus = app.midi.used_pitches_only;
     let toolbar_bottom = midi_toolbar(app, ui, header, cid);
@@ -250,6 +250,47 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     velocity_lane(app, ui, &g, cid, base, full.min.x + 6.0);
 }
 
+fn header_detail(ui: &mut Ui, header: Rect, title: Option<String>, live: Option<String>) {
+    let mut rect = Rect::from_min_max(pos2(header.min.x + 110.0, header.min.y), pos2(header.max.x - 8.0, header.max.y));
+    let label = |text, color| egui::Label::new(egui::RichText::new(text).font(regular(11.0)).color(color)).truncate();
+    let theme = Tokens::current();
+    if let Some(live) = live {
+        let mut status = rect;
+        if title.is_some() {
+            status.min.x = rect.center().x + 4.0;
+            rect.max.x = status.min.x - 8.0;
+        }
+        let response = ui.place(status, label(live.clone(), theme.header_text));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, &live));
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
+    }
+    if let Some(title) = title {
+        ui.place(rect, label(title, theme.text_dim));
+    }
+}
+
+fn live_note_readout(app: &SoundApp, ui: &Ui, track: TrackId) -> Option<String> {
+    let feed = app.midi_inputs.as_ref()?.feed();
+    let track = app.engine.session().track(track).filter(|track| !track.inactive)?;
+    if feed.connected() > 0 {
+        ui.ctx().request_repaint_after_secs(0.05);
+    }
+    let held = feed.held_pitches(MidiInput::of(&track.mixer.input));
+    if held == 0 {
+        return None;
+    }
+    let flats = app.midi.flats;
+    if let Some(chord) = soundcraft_engine::cmd::held_chord_name(held, flats) {
+        return Some(crate::localized_format!("Chord · {chord}", chord = chord));
+    }
+    let notes = (0..128u8)
+        .filter(|pitch| held & (1u128 << pitch) != 0)
+        .map(|pitch| soundcraft_midi::spelled_note_name(pitch, flats))
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(crate::localized_format!("Held notes · {notes}", notes = notes))
+}
+
 /// The empty state: a prompt that adds a clip on the selected MIDI track when clicked.
 fn empty_state(app: &mut SoundApp, ui: &mut Ui, full: Rect, header: Rect) {
     let t = Tokens::current();
@@ -257,6 +298,10 @@ fn empty_state(app: &mut SoundApp, ui: &mut Ui, full: Rect, header: Rect) {
         let s = app.engine.session();
         s.tracks.iter().find(|t| t.kind.is_midi() && s.edit.selected_tracks.contains(&t.id)).map(|t| (t.id, t.name.clone()))
     };
+    if let Some((id, _)) = &track {
+        let live = live_note_readout(app, ui, *id);
+        header_detail(ui, header, None, live);
+    }
     let msg = match &track {
         Some((_, name)) => crate::localized_format!("Click to add a MIDI clip to {name} at the insertion point.", name = name),
         None => crate::localization::text("Select a MIDI clip (or a MIDI track) to edit its notes.").into(),

@@ -42,6 +42,8 @@ mod view_more;
 mod vst3;
 mod zoom_toggle;
 
+pub use event_more::held_chord_name;
+
 #[cfg(test)]
 mod panic_probe {
     use super::*;

@@ -589,6 +589,36 @@ pub fn chord_name(weights: &[f64; 12], bass: usize) -> Option<String> {
     Some(name)
 }
 
+/// Name only exact matches to a common chord shape, ignoring doubled octaves.
+pub fn held_chord_name(held: u128, flats: bool) -> Option<String> {
+    let bass = held.trailing_zeros() as u8 % 12;
+    let mut classes = 0u16;
+    for pitch in 0..128u8 {
+        if (held & (1u128 << pitch)) != 0 {
+            classes |= 1 << (pitch % 12);
+        }
+    }
+    if classes.count_ones() < 3 {
+        return None;
+    }
+    // Prefer a shape rooted on the bass when two interpretations use the same pitch set.
+    for offset in 0..12u8 {
+        let root = (bass + offset) % 12;
+        for (suffix, tones) in CHORDS {
+            let shape = tones.iter().fold(0u16, |shape, tone| shape | 1 << ((usize::from(root) + tone) % 12));
+            if shape == classes {
+                let mut name = format!("{}{suffix}", soundcraft_midi::pitch_class_name(root, flats));
+                if bass != root {
+                    name.push('/');
+                    name.push_str(soundcraft_midi::pitch_class_name(bass, flats));
+                }
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
 /// The most bars Extract Chords looks at (55 hours of 4/4 at 120 BPM), and notes sounding in them.
 const MAX_CHORD_BARS: usize = 100_000;
 const MAX_CHORD_NOTES: usize = 10_000_000;

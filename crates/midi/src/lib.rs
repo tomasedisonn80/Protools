@@ -17,5 +17,5 @@ pub use craft_midi::{
     CtrlEvent, CtrlKind, LenientRead, MAX_EVENTS, MAX_TRACKS, MidiError, Note, PPQ, Sequence, Smf, SmfTrack, SysExEvent, read_smf, read_smf_lenient,
     write_smf,
 };
-pub use names::{gm_drum_name, gm_program_name, note_name, spelled_note_name};
+pub use names::{gm_drum_name, gm_program_name, note_name, pitch_class_name, spelled_note_name};
 pub use rng::XorShift;

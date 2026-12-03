@@ -227,3 +227,47 @@ fn each_pencil_note_uses_the_current_insertion_velocity() {
         |pitch: u8| notes["notes"].as_array().unwrap().iter().find(|note| note["pitch"] == pitch).unwrap()["velocity"].as_u64().unwrap();
     assert_eq!((note_velocity(60), note_velocity(61), note_velocity(62)), (30, 20, 90));
 }
+
+#[test]
+fn routed_live_keys_show_a_note_a_chord_and_unrecognized_notes_until_release() {
+    use soundcraft_playback::midi::MidiInputs;
+
+    let (mut h, _) = roll_harness(&[61]);
+    let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Keyboard".into(), "Pad".into()]);
+    let feed = std::sync::Arc::clone(inputs.feed());
+    let keyboard = feed.ports().assign("Keyboard");
+    let pad = feed.ports().assign("Pad");
+    h.state_mut().midi_inputs = Some(inputs);
+    h.state_mut().run("track.input", json!({"tracks": ["Test MIDI"], "input": "MIDI:3:Keyboard"})).unwrap();
+
+    feed.receive(pad, &[0x92, 64, 100]);
+    feed.receive(keyboard, &[0x91, 67, 100]);
+    feed.receive(keyboard, &[0x92, 60, 100]);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Status, "Held notes · C3");
+
+    feed.receive(keyboard, &[0x92, 64, 100]);
+    feed.receive(keyboard, &[0x92, 67, 100]);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Status, "Chord · C");
+
+    feed.receive(keyboard, &[0x82, 64, 0]);
+    feed.receive(keyboard, &[0x92, 67, 0]);
+    feed.receive(keyboard, &[0x92, 61, 100]);
+    feed.receive(keyboard, &[0x92, 63, 100]);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Status, "Held notes · C3 C#3 D#3");
+
+    for pitch in [60, 61, 63] {
+        feed.receive(keyboard, &[0x82, pitch, 0]);
+    }
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Held notes ·").is_none());
+
+    feed.receive(keyboard, &[0x92, 60, 100]);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Status, "Held notes · C3");
+    h.state_mut().set_midi_input_enabled("Keyboard", false);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Held notes ·").is_none());
+}

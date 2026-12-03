@@ -33,6 +33,7 @@
 //! On other systems (FreeBSD, the web) there is no MIDI input: the port list stays empty.
 
 use soundcraft_mix::{LiveMidi, MidiPorts, midi_port_bit};
+use soundcraft_model::MidiInput;
 use soundcraft_time::Samples;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -144,14 +145,40 @@ fn lost_entry(port: u8) -> u32 {
     pack(&LiveMidi { offset: 0, port, status: RecordedMidi::LOST, data1: 0, data2: 0 })
 }
 
+pub(crate) struct MidiWriters {
+    /// Ports whose input queue overflow has yet to be written into the queue.
+    owed: u64,
+    /// Physically held notes, one pitch bitset per device and channel.
+    held: [[u128; 16]; 64],
+}
+
+impl MidiWriters {
+    fn update_held(&mut self, port: u8, status: u8, pitch: u8, velocity: u8) {
+        let notes = &mut self.held[lost_bit(port)][usize::from(status & 0x0F)];
+        match status & 0xF0 {
+            0x90 if velocity != 0 => *notes |= 1u128 << pitch,
+            0x80 | 0x90 => *notes &= !(1u128 << pitch),
+            0xB0 if matches!(pitch, 120 | 123..=127) => *notes = 0,
+            _ => {}
+        }
+    }
+
+    fn clear_held(&mut self, port: u8) {
+        if lost_bit(port) == 63 {
+            self.held.fill([0; 16]);
+        } else {
+            self.held[lost_bit(port)] = [0; 16];
+        }
+    }
+}
+
 /// The path of MIDI events from the device threads to the audio thread, and of recorded events
 /// from the audio thread to the UI.
 pub struct MidiFeed {
     ports: Arc<MidiPorts>,
     incoming: Ring,
-    /// Device threads write one at a time. Holds the ports ([`midi_port_bit`]) whose loss from
-    /// a full queue is not written into the queue yet.
-    writers: Mutex<u64>,
+    /// Device threads write one at a time. Also lets the UI read a consistent held-note snapshot.
+    writers: Mutex<MidiWriters>,
     recorded: Ring,
     /// When the feed was made. Not on the web: there is no MIDI input there, and no clock in std.
     #[cfg(not(target_arch = "wasm32"))]
@@ -199,7 +226,7 @@ impl Default for MidiFeed {
         MidiFeed {
             ports: Arc::new(MidiPorts::default()),
             incoming: Ring::new(INCOMING),
-            writers: Mutex::new(0),
+            writers: Mutex::new(MidiWriters { owed: 0, held: [[0; 16]; 64] }),
             recorded: Ring::new(RECORDED),
             #[cfg(not(target_arch = "wasm32"))]
             epoch: Instant::now(),
@@ -286,28 +313,30 @@ impl MidiFeed {
             return;
         }
         let data = |i: usize| bytes.get(i).copied().unwrap_or(0) & 0x7F;
-        let e = pack(&LiveMidi { offset: 0, port, status, data1: data(1), data2: data(2) });
+        let event = LiveMidi { offset: 0, port, status, data1: data(1), data2: data(2) };
+        let e = pack(&event);
         {
-            let mut owed = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
             // Shut off under the same lock that `close_port` holds: a message is either in the
             // queue before the port's loss is marked, or it is discarded here.
             if open.is_some_and(|o| !o.load(Ordering::Acquire)) {
                 return;
             }
+            writers.update_held(port, status, event.data1, event.data2);
             let now = self.now();
             // Losses from a full queue go into the queue first, where they happened: ahead of
             // the first event that fits again. Each mark carries the time its port's events
             // were dropped at (nothing of that port got into the queue since), so the audio
             // thread can tell it from another loss of the same port, such as a later close.
-            let announce = *owed;
+            let announce = writers.owed;
             for bit in (0..64u8).filter(|b| announce & (1u64 << b) != 0) {
                 let port = if bit == 63 { u8::MAX } else { bit };
                 if !self.incoming.push(self.overflow_at(port).min(now), lost_entry(port)) {
                     break;
                 }
-                *owed &= !(1u64 << bit);
+                writers.owed &= !(1u64 << bit);
             }
-            if *owed != 0 || !self.incoming.push(now, e) {
+            if writers.owed != 0 || !self.incoming.push(now, e) {
                 // The queue is full. This may be a release, so the port's notes have to go.
                 self.dropped.fetch_add(1, Ordering::Relaxed);
                 // One time for the drop and for the loss it is: the mark in the queue and the
@@ -316,7 +345,7 @@ impl MidiFeed {
                     at.fetch_max(now, Ordering::AcqRel);
                 }
                 self.port_lost_at(port, now);
-                *owed |= midi_port_bit(port);
+                writers.owed |= midi_port_bit(port);
             }
         }
         let count = (self.activity.load(Ordering::Relaxed) >> 32).wrapping_add(1) & 0xFFFF_FFFF;
@@ -329,15 +358,34 @@ impl MidiFeed {
     /// its device thread delivers from now on is discarded. Dropping the connection afterwards
     /// may or may not wait for that thread (the system decides): it no longer matters.
     pub fn close_port(&self, open: &AtomicBool, port: u8) {
-        let _writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
         open.store(false, Ordering::Release);
-        self.port_lost(port);
+        writers.clear_held(port);
+        self.port_lost_at(port, self.now());
     }
 
     /// Events of `port` did not (or will not) reach the audio thread: it releases what the port
     /// holds. Called when the queue is full and when a port closes.
     pub fn port_lost(&self, port: u8) {
+        let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
+        writers.clear_held(port);
         self.port_lost_at(port, self.now());
+    }
+
+    /// UI thread: pitches physically held on the devices and channels routed to `input`.
+    /// Bit zero is MIDI note zero. Sustain does not keep a released key in the readout.
+    pub fn held_pitches(&self, input: MidiInput<'_>) -> u128 {
+        let writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = 0;
+        for (port, channels) in writers.held.iter().enumerate() {
+            let device = self.ports.name(port as u8);
+            for (channel, pitches) in channels.iter().copied().enumerate() {
+                if pitches != 0 && input.accepts(device, channel as u8) {
+                    held |= pitches;
+                }
+            }
+        }
+        held
     }
 
     /// [`Self::port_lost`] at the time `now`.
@@ -488,7 +536,7 @@ impl MidiFeed {
     /// so far (a device thread stamps a message and puts it in under this lock). Does not wait:
     /// when a device thread is in there right now it tries a few times, and gives up (`None`)
     /// rather than hold the audio thread up.
-    pub(crate) fn hold_writers(&self) -> Option<std::sync::MutexGuard<'_, u64>> {
+    pub(crate) fn hold_writers(&self) -> Option<std::sync::MutexGuard<'_, MidiWriters>> {
         for _ in 0..256 {
             match self.writers.try_lock() {
                 Ok(guard) => return Some(guard),

@@ -7,10 +7,15 @@ pub fn note_name(pitch: u8) -> String {
     spelled_note_name(pitch, false)
 }
 
+/// Pitch class without the octave, optionally spelling accidentals with flats.
+pub fn pitch_class_name(pitch: u8, flats: bool) -> &'static str {
+    let classes = if flats { FLAT_CLASSES } else { SHARP_CLASSES };
+    classes[usize::from(pitch % 12)]
+}
+
 /// Note name in the same octave numbering, optionally spelling accidentals with flats.
 pub fn spelled_note_name(pitch: u8, flats: bool) -> String {
-    let classes = if flats { FLAT_CLASSES } else { SHARP_CLASSES };
-    let class = classes[usize::from(pitch % 12)];
+    let class = pitch_class_name(pitch, flats);
     let octave = i32::from(pitch / 12) - 2;
     format!("{class}{octave}")
 }
