@@ -2961,6 +2961,37 @@ fn alt_click_on_a_marker_deletes_it() {
 }
 
 #[test]
+fn two_alternate_marker_rulers_keep_their_names_and_membership_after_reopening() {
+    let mut engine = soundcraft_engine::Engine::default();
+    engine.session_mut().edit.rulers = vec!["min_secs".into(), "markers2".into(), "markers4".into()];
+    engine.execute("markers.add", &json!({"name": "ADR cue", "at": 20_000, "ruler": 2})).unwrap();
+    engine.execute("markers.add", &json!({"name": "Effects cue", "at": 60_000, "ruler": 4})).unwrap();
+    let markers = engine.session().markers.clone();
+    let mut h = harness_with(engine);
+
+    for (initial, name) in [("Markers 2", "Dialogue"), ("Markers 4", "Effects")] {
+        h.get_by_role_and_label(Role::Button, initial).click();
+        h.run_steps(2);
+        h.event(egui::Event::Text(name.into()));
+        h.step();
+        h.get_by_label("Rename").click();
+        h.run_steps(2);
+        assert!(h.query_by_role_and_label(Role::Button, name).is_some());
+    }
+    let (bytes, _) = soundcraft_engine::io::session_bundle(h.state().engine.session()).unwrap();
+    let mut reopened = soundcraft_engine::Engine::default();
+    soundcraft_engine::io::open_session_bytes(&mut reopened, "Named marker rulers.scraftz", &bytes).unwrap();
+    assert_eq!(reopened.session().markers, markers);
+    assert_eq!(reopened.session().edit.rulers, ["min_secs", "markers2", "markers4"]);
+    let h = harness_with(reopened);
+    assert!(h.query_by_role_and_label(Role::Button, "Dialogue").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Effects").is_some());
+    for name in ["ADR cue", "Effects cue"] {
+        assert!(h.output().shapes.iter().any(|shape| matches!(&shape.shape, Shape::Text(text) if text.galley.text() == name)));
+    }
+}
+
+#[test]
 fn shift_click_on_a_ruler_marker_extends_the_selected_tracks() {
     let mut engine = soundcraft_engine::demo::demo_engine();
     engine.session_mut().edit.rulers = vec!["markers".into()];

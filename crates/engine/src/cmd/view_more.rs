@@ -1,11 +1,12 @@
 //! More View menu commands: Edit-window column views, extra rulers, marker displays, clip
 //! display options, waveform styles, expanded sends, transport views and other view toggles.
 //! Every setting is saved with the session in `edit.flags` (or `edit.rulers` for rulers).
-use super::{CommandSpec, always, str_param};
+use super::{CommandSpec, always, bad, str_param};
 
-use super::more_util::{exclusive_flag, set_flags, toggle_flag};
+use super::more_util::{exclusive_flag, set_flags, set_text, text, toggle_flag};
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
+use soundcraft_model::Session;
 
 /// A view toggle: `{value?: bool}` sets it, otherwise it flips.
 macro_rules! flag {
@@ -74,6 +75,28 @@ pub const RULERS: [&str; 15] = [
 ];
 const MARKER_RULERS: [&str; 5] = ["markers", "markers2", "markers3", "markers4", "markers5"];
 
+fn marker_ruler_name_key(ruler: &str) -> Option<String> {
+    MARKER_RULERS[1..].contains(&ruler).then(|| format!("view.ruler_name.{ruler}"))
+}
+
+pub fn marker_ruler_name(s: &Session, ruler: &str) -> Option<String> {
+    text(&s.edit, &marker_ruler_name_key(ruler)?)
+}
+
+fn rename_marker_ruler(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "view.rename_marker_ruler";
+    let ruler = str_param(p, "ruler").ok_or_else(|| bad(id, "`ruler` required"))?;
+    let key = marker_ruler_name_key(ruler).ok_or_else(|| bad(id, "choose markers2, markers3, markers4 or markers5"))?;
+    let name = str_param(p, "name").ok_or_else(|| bad(id, "`name` required"))?;
+    let clean = name.trim().chars().filter(|c| !c.is_control()).take(200).collect::<String>();
+    let name = clean.trim();
+    let previous = text(&e.session().edit, &key);
+    if previous.as_deref().unwrap_or_default() != name {
+        set_text(&mut e.session_mut().edit, &key, Some(name));
+    }
+    Ok(json!({"ruler": ruler, "name": name}))
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         // Edit Window Views.
@@ -98,6 +121,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "view.ruler_markers3", "Markers 3", ["View", "Rulers"], None, "{visible?: bool}", always, |e, p| toggle_ruler(e, p, "markers3")),
         cmd!(noundo "view.ruler_markers4", "Markers 4", ["View", "Rulers"], None, "{visible?: bool}", always, |e, p| toggle_ruler(e, p, "markers4")),
         cmd!(noundo "view.ruler_markers5", "Markers 5", ["View", "Rulers"], None, "{visible?: bool}", always, |e, p| toggle_ruler(e, p, "markers5")),
+        cmd!(
+            "view.rename_marker_ruler",
+            "Rename Marker Ruler",
+            [],
+            None,
+            "{ruler: markers2|markers3|markers4|markers5, name: string}",
+            always,
+            rename_marker_ruler
+        ),
         cmd!(noundo "view.ruler_all_markers", "All Marker Rulers", ["View", "Rulers"], None, "{visible?: bool} — shows (or hides) all five marker rulers", always, |e, p| {
             let s = e.session_mut();
             let vis = p.get("visible").and_then(Value::as_bool).unwrap_or(!MARKER_RULERS.iter().all(|r| s.edit.rulers.iter().any(|x| x == r)));
