@@ -285,12 +285,13 @@ reopened its 11 tracks and rendered a 48 kHz WAV.
 | Platform | Artifact |
 | --- | --- |
 | Windows x86 (32-bit) | [MSI installer and portable ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47174094802/artifacts/15761452751) |
-| Intel macOS | [Build run](https://github.com/tomasedisonn80/Protools/actions/runs/47174094802/job/144495099114) |
+| Intel macOS | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47174094802/artifacts/15762483899) |
 | Apple Silicon | [Build run](https://github.com/tomasedisonn80/Protools/actions/runs/47177316784) |
 
-The Windows artifact is an unsigned GitHub Actions build of `468d51b4`. Its bundle includes
-`SOURCE-COMMIT` and `SHA256SUMS`. Both executables inside the portable ZIP were verified as
-32-bit x86 PE files after download.
+The Intel and Windows artifacts were built from `468d51b4`. Both bundles include `SOURCE-COMMIT`
+and `SHA256SUMS`. The Windows packages are unsigned, and both executables in their portable ZIP
+were verified as 32-bit x86 PE files. The Intel job checked the app and CLI for x86_64, and the
+downloaded CLI ZIP was checked again independently.
 
 ## Status and roadmap
 
