@@ -71,6 +71,7 @@ pub fn specs() -> Vec<CommandSpec> {
             repeat_to_fill
         ),
         cmd!(noundo "edit.select_all", "Select All", ["Edit"], Some("Cmd+A"), "{}", always, select_all),
+        cmd!(noundo "edit.select_visible_material", "Select All Visible Track Material", [], None, "{}", always, select_visible_material),
         cmd!(noundo "edit.select", "Set Edit Selection", [], None, "{tracks?: [id|name], start?, end?, clips?: [id], sources?: [id] (Clip List files), exact?: bool (ignore edit groups)}", always, select),
         cmd!(noundo "edit.select_timeline", "Set Timeline Selection", [], None, "{start: position, end: position}", always, |e, p| {
             let start = position_param(e, "edit.select_timeline", p, "start")?.ok_or_else(|| bad("edit.select_timeline", "`start` required"))?;
@@ -735,6 +736,19 @@ fn select_all(e: &mut Engine, _: &Value) -> Result<Value> {
     let end = s.content_end();
     s.edit.selection = soundcraft_time::Range::new(0, end);
     Ok(json!({"tracks": s.edit.selected_tracks.len(), "end": end}))
+}
+
+fn select_visible_material(e: &mut Engine, _: &Value) -> Result<Value> {
+    let s = e.session();
+    let mut tracks = Vec::new();
+    let mut end = 0;
+    for track in s.tracks.iter().filter(|t| s.track_shown(t)) {
+        tracks.push(track.id.0);
+        if let Some(playlist) = track.playlist() {
+            end = end.max(playlist.end());
+        }
+    }
+    select(e, &json!({"tracks": tracks, "start": 0, "end": end, "exact": true}))
 }
 
 /// Adds the members of every active edit group that touches `t`, then puts `t` in track order.

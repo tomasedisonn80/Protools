@@ -2757,6 +2757,55 @@ fn shift_click_on_a_ruler_marker_extends_the_selected_tracks() {
 }
 
 #[test]
+fn double_clicking_a_linked_timebase_ruler_selects_visible_audio_and_midi_material() {
+    use soundcraft_model::{ChannelFormat, FileFormat};
+
+    let mut s = Session::default();
+    s.edit.link_timeline_edit = true;
+    s.edit.rulers = vec!["min_secs".into()];
+    let audio = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Visible audio"));
+    let midi = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Visible MIDI"));
+    let hidden = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Hidden audio"));
+    s.track_mut(hidden).unwrap().hidden = true;
+    let sample_rate = s.sample_rate.hz();
+    let source = soundcraft_engine::io::add_source(
+        &mut s,
+        "Generated audio",
+        craft_audio::AudioBuffer { sample_rate, channels: vec![vec![0.25; 4_000]] },
+        None,
+        FileFormat::Wav,
+    );
+    for (track, start, len) in [(audio, 1_000, 3_200), (hidden, 15_000, 3_600)] {
+        let id = s.new_clip_id();
+        ops::place_clip(&mut s, track, Clip::audio(id, "Generated", source, 0, start, len));
+    }
+    let id = s.new_clip_id();
+    let mut sequence = soundcraft_midi::Sequence::default();
+    sequence.notes.push(soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 40 });
+    ops::place_clip(&mut s, midi, Clip::midi(id, "Generated MIDI", 5_200, 2_450, sequence));
+    let mut engine = soundcraft_engine::Engine::new(s);
+    engine.execute("edit.tool", &json!({"tool": "selector"})).unwrap();
+    engine.execute("edit.select", &json!({"tracks": [audio.0], "start": 1_000})).unwrap();
+    let mut h = harness_with(engine);
+    let before = h.state().engine.session_arc();
+    let history = h.state().engine.undo_history().len();
+    let tl = timeline(&h);
+    let point = pos2(tl.min.x + 140.0, tl.min.y - 11.5);
+    click(&mut h, point);
+    assert_eq!(h.state().engine.session().edit.selected_tracks, [audio]);
+    click(&mut h, point);
+    h.step();
+
+    let after = h.state().engine.session();
+    assert_eq!(after.edit.selected_tracks, [audio, midi]);
+    assert_eq!(after.edit.selection, Range::new(0, 7_650));
+    assert_eq!(after.edit.timeline_selection, after.edit.selection);
+    assert!(after.edit.selected_clips.is_empty());
+    assert_eq!(after.tracks, before.tracks);
+    assert_eq!(h.state().engine.undo_history().len(), history);
+}
+
+#[test]
 fn nudge_range_shortcuts_move_only_the_edit_endpoints_by_the_nudge_value() {
     use soundcraft_model::{ChannelFormat, FileFormat};
 

@@ -127,8 +127,14 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
         );
         let fmt = TimeFormat::from_id(id);
         if fmt.is_some() || id == "timecode2" {
-            ui.interact(lab, ui.scope_id().with(("timebase_label", id)), Sense::hover())
-                .on_hover_text(crate::localization::text("Middle-drag the ruler to pan the timeline"));
+            let pan = crate::localization::text("Middle-drag the ruler to pan the timeline");
+            let tip = if s.edit.link_timeline_edit && s.edit.tool != Tool::Zoom {
+                let select = crate::localization::text("Double-click the ruler to select all visible track material");
+                format!("{pan}\n{select}")
+            } else {
+                pan.to_string()
+            };
+            ui.interact(lab, ui.scope_id().with(("timebase_label", id)), Sense::hover()).on_hover_text(tip);
         }
         match id.as_str() {
             "tempo" => {
@@ -365,6 +371,10 @@ fn timebase_input(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &
         return;
     }
     let zoom = s.edit.tool == Tool::Zoom;
+    if !zoom && s.edit.link_timeline_edit && resp.double_clicked_by(egui::PointerButton::Primary) {
+        let _ = app.run("edit.select_visible_material", json!({}));
+        return;
+    }
     if id == "timecode2" && s.edit.link_timeline_edit && !zoom {
         return;
     }
