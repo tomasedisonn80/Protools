@@ -83,7 +83,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             width::change_width
         ),
-        cmd!("track.delete", "Delete", ["Track"], None, "{tracks?}", has_selection, delete),
+        cmd!("track.delete", "Delete", ["Track"], None, "{tracks?, include_members?: false}", has_selection, delete),
         cmd!("track.rename", "Rename Track", [], None, "{track, name}", has_tracks, rename),
         cmd!(
             "track.unpitched",
@@ -887,7 +887,14 @@ fn reroute_deleted_bus(s: &mut Session, bus: soundcraft_model::BusId, replacemen
 }
 
 fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
-    let tracks = tracks_required(e, "track.delete", p)?;
+    let mut tracks = tracks_required(e, "track.delete", p)?;
+    let include = match p.get("include_members") {
+        Some(value) => value.as_bool().ok_or_else(|| bad("track.delete", "`include_members` must be true or false"))?,
+        None => false,
+    };
+    if include {
+        include_folder_members(e.session(), &mut tracks);
+    }
     let s = e.session_mut();
     if soundcraft_model::metronome::routed_track(s).is_some_and(|click| tracks.contains(&click)) {
         soundcraft_model::metronome::set_routed_track(s, None);
@@ -924,11 +931,18 @@ fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
             }
         }
     }
+    let removed_clips: HashSet<_> = s
+        .tracks
+        .iter()
+        .filter(|track| tracks.contains(&track.id))
+        .flat_map(|track| track.playlists.iter().flat_map(|playlist| playlist.clips.iter().map(|clip| clip.id)))
+        .collect();
     s.tracks.retain(|t| !tracks.contains(&t.id));
     for &track in &tracks {
         s.edit.set_track_unpitched(track, false);
     }
     s.edit.selected_tracks.retain(|t| !tracks.contains(t));
+    s.edit.selected_clips.retain(|clip| !removed_clips.contains(clip));
     for g in &mut s.groups {
         g.members.retain(|t| !tracks.contains(t));
     }
@@ -957,6 +971,14 @@ fn unpitched(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"tracks": tracks, "unpitched": unpitched}))
+}
+
+fn include_folder_members(s: &Session, tracks: &mut Vec<TrackId>) {
+    let folders: Vec<_> = tracks.iter().copied().filter(|id| s.track(*id).is_some_and(Track::is_folder)).collect();
+    let selected: HashSet<_> = tracks.iter().copied().collect();
+    tracks.extend(
+        s.tracks.iter().filter(|track| !selected.contains(&track.id) && folders.iter().any(|&folder| in_folder(s, track.id, folder))).map(|t| t.id),
+    );
 }
 
 fn rename(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -1677,6 +1699,40 @@ mod tests {
         assert_eq!(kick.mixer.output, Route::Main);
         assert!(e.session().bus(inner_bus).is_none(), "the deleted folder's owned bus must be removed");
         assert!(e.session().bus(outer_bus).is_some(), "the surviving parent folder's bus must remain");
+    }
+
+    #[test]
+    fn deleting_folder_members_removes_each_descendant_once_and_keeps_siblings() {
+        let mut e = crate::demo::demo_engine();
+        for name in ["Band", "Drums", "Percussion"] {
+            e.execute("track.new", &json!({"kind": "folder", "name": name})).unwrap();
+        }
+        for (tracks, folder) in [(vec!["Drums", "Bass"], "Band"), (vec!["Percussion"], "Drums"), (vec!["Kick"], "Percussion")] {
+            e.execute("track.move_to_folder", &json!({"tracks": tracks, "folder": folder})).unwrap();
+        }
+        let kick_clip = e.session().track_by_name("Kick").unwrap().clips()[0].id;
+        let snare_clip = e.session().track_by_name("Snare").unwrap().clips()[0].id;
+        e.session_mut().edit.selected_clips = vec![kick_clip, snare_clip];
+        let undo = e.undo_history().len();
+        let result = e.execute("track.delete", &json!({"tracks": ["Drums", "Kick"], "include_members": "true"}));
+        assert!(result.is_err());
+        assert_eq!(e.undo_history().len(), undo);
+
+        let result = e.execute("track.delete", &json!({"tracks": ["Drums", "Kick"], "include_members": true})).unwrap();
+        assert_eq!(result["deleted"], 3);
+        let s = e.session();
+        assert!(s.track_by_name("Drums").is_none());
+        assert!(s.track_by_name("Percussion").is_none());
+        assert!(s.track_by_name("Kick").is_none());
+        let bass = s.track_by_name("Bass").unwrap();
+        let band = s.track_by_name("Band").unwrap();
+        assert_eq!(bass.folder, Some(band.id));
+        assert_eq!(bass.mixer.output, band.mixer.input);
+        assert_eq!(s.edit.selected_clips, [snare_clip]);
+        assert_eq!(e.undo_history().len(), undo + 1);
+        e.run("edit.undo").unwrap();
+        assert_eq!(e.session().track_by_name("Kick").unwrap().clips()[0].id, kick_clip);
+        assert_eq!(e.session().edit.selected_clips, [kick_clip, snare_clip]);
     }
 
     #[test]

@@ -278,6 +278,10 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
                 app.dialogs.open_rename_track(id, &name);
             } else if cmd == "track.duplicate" {
                 app.dialogs.open_duplicate_tracks(selection.iter().copied().map(TrackId).collect());
+            } else if cmd == "track.delete"
+                && app.dialogs.open_delete_folder_tracks(app.engine.session(), selection.iter().copied().map(TrackId).collect())
+            {
+                ui.close();
             } else {
                 let _ = app.run(cmd, json!({"tracks": selection}));
             }

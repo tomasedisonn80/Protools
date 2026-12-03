@@ -171,6 +171,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "clip.clear",
     "track.new",
     "track.duplicate",
+    "track.delete",
     "file.bounce_mix",
     "session.new",
     "file.import_audio",

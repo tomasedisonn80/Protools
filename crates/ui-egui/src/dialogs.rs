@@ -80,6 +80,7 @@ pub enum KeyPitchEdit {
 pub enum Dialog {
     NewTracks(new_tracks::NewTracks),
     DuplicateTracks(duplicate_tracks::DuplicateTracks),
+    DeleteFolderTracks(Vec<TrackId>),
     NewSession {
         name: String,
         sample_rate: u32,
@@ -298,6 +299,7 @@ impl Dialogs {
         self.open.as_ref().map(|d| match d {
             Dialog::NewTracks(_) => "new_tracks",
             Dialog::DuplicateTracks(_) => "duplicate_tracks",
+            Dialog::DeleteFolderTracks(_) => "delete_folder_tracks",
             Dialog::NewSession { .. } => "new_session",
             Dialog::SaveSessionTemplate { .. } => "save_session_template",
             Dialog::SaveSessionCopy { .. } => "save_session_copy",
@@ -353,6 +355,14 @@ impl Dialogs {
 
     pub(crate) fn open_duplicate_tracks(&mut self, tracks: Vec<TrackId>) {
         self.set(Dialog::DuplicateTracks(duplicate_tracks::DuplicateTracks::new(tracks)));
+    }
+
+    pub(crate) fn open_delete_folder_tracks(&mut self, s: &Session, tracks: Vec<TrackId>) -> bool {
+        let has_members = s.tracks.iter().any(|track| track.folder.is_some_and(|parent| tracks.contains(&parent)));
+        if has_members {
+            self.set(Dialog::DeleteFolderTracks(tracks));
+        }
+        has_members
     }
 
     pub(crate) fn open_preset_receiver(&mut self, source: TrackId) {
@@ -439,6 +449,7 @@ impl Dialogs {
                 self.open_duplicate_tracks(e.target_tracks());
                 return true;
             }
+            "track.delete" => return self.open_delete_folder_tracks(e.session(), e.target_tracks()),
             "track.save_preset" => {
                 let Some(track) = e.target_tracks().first().and_then(|id| e.session().track(*id)) else { return false };
                 let folder = track.is_folder();
@@ -867,6 +878,20 @@ fn strip_silence_form(
     (action, rename_from)
 }
 
+fn draw_delete_folder_tracks(ui: &mut egui::Ui, tracks: &[TrackId], keep: &mut bool, action: &mut Option<(String, Value)>) {
+    ui.label(crate::localization::text("Keep the member tracks or delete them along with their folders?"));
+    ui.horizontal(|ui| {
+        if ui.button(crate::localization::text("Cancel")).clicked() {
+            *keep = false;
+        }
+        for (label, include_members) in [("Keep Members", false), ("Delete Members", true)] {
+            if ui.button(crate::localization::text(label)).clicked() {
+                *action = Some(("track.delete".into(), json!({"tracks": tracks, "include_members": include_members})));
+            }
+        }
+    });
+}
+
 /// Show the open dialog, if any.
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     audiosuite_window(app, ctx);
@@ -898,6 +923,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let title = match &d {
         Dialog::NewTracks(_) => "New Tracks",
         Dialog::DuplicateTracks(_) => "Duplicate Tracks",
+        Dialog::DeleteFolderTracks(_) => "Delete Folder Tracks",
         Dialog::NewSession { .. } => "New Session",
         Dialog::SaveSessionTemplate { .. } => "Save Session Template",
         Dialog::SaveSessionCopy { .. } => "Save Session Copy",
@@ -957,6 +983,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::DuplicateTracks(tracks) => {
                     action = tracks.show(ui, enter).map(|params| ("track.duplicate".into(), params));
+                }
+                Dialog::DeleteFolderTracks(tracks) => {
+                    draw_delete_folder_tracks(ui, tracks, &mut keep, &mut action);
                 }
                 dialog @ Dialog::NewSession { .. } => {
                     action = new_session_form(app, ui, dialog, enter);
