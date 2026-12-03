@@ -158,6 +158,10 @@ fn plugin_favorites_survive_session_replacement_and_preference_reload() {
     h.state_mut().ui.mix_views.push("instruments".into());
     h.run_steps(2);
 
+    let assignments = |h: &Harness<SoundApp>| {
+        h.state().engine.session().tracks.iter().map(|track| (track.id, track.mixer.inserts.clone(), track.instrument.clone())).collect::<Vec<_>>()
+    };
+    let original = assignments(&h);
     for (slot, query, name) in
         [("Insert A for Vox", "plate", plate.name), ("Insert A for Vox", "gain", gain.name), ("Instrument for Keys", "drum", drums.name)]
     {
@@ -166,8 +170,7 @@ fn plugin_favorites_survive_session_replacement_and_preference_reload() {
         open(&mut h, &format!("Add {name} to favorites"));
         assert!(h.state_mut().take_recent_changed(), "a favorite change requests a preference save");
         assert!(h.query_by_label(&format!("Remove {name} from favorites")).is_some());
-        assert!(h.state().engine.session().tracks.iter().all(|t| t.mixer.inserts.iter().all(Option::is_none)));
-        assert!(h.state().engine.session().tracks.iter().all(|t| t.instrument.is_none()));
+        assert_eq!(assignments(&h), original, "marking {name} as a favorite must preserve every existing plugin assignment");
         press(&mut h, Key::Escape);
     }
 
