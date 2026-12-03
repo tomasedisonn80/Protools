@@ -2736,6 +2736,66 @@ fn shift_arrow_cycles_each_edit_track_from_its_own_playlist() {
 }
 
 #[test]
+fn dragging_an_alternate_clip_between_tracks_preserves_the_main_playlists_and_undoes_once() {
+    use soundcraft_model::{ChannelFormat, FileFormat, Playlist};
+
+    let mut engine = soundcraft_engine::Engine::default();
+    engine.execute("edit.mode", &json!({"mode": "slip"})).unwrap();
+    let s = engine.session_mut();
+    let tracks = [("Original", ChannelFormat::Stereo), ("Edited", ChannelFormat::Stereo), ("Incompatible", ChannelFormat::Mono)]
+        .map(|(name, format)| s.add_track(TrackKind::Audio, format, Some(name)));
+    let buffer = craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![vec![0.25; 25_000], vec![0.5; 25_000]] };
+    let source = soundcraft_engine::io::add_source(s, "Stereo audio", buffer, None, FileFormat::Wav);
+    let clip = Clip::audio(s.new_clip_id(), "Trimmed take", source, 3_000, 16_000, 9_000);
+    for (index, track) in tracks.into_iter().enumerate() {
+        let main = Clip::audio(s.new_clip_id(), "Main", source, 0, 1_000, 3_000);
+        let track = s.track_mut(track).unwrap();
+        track.view = "playlists".into();
+        track.playlists[0].clips.push(main);
+        track.playlists.push(Playlist { name: format!("Take {index}"), clips: if index == 0 { vec![clip.clone()] } else { Vec::new() } });
+    }
+    let before = engine.session_arc();
+    let undo = engine.undo_history().len();
+    let mut h = harness_with(engine);
+    let tl = timeline(&h);
+    let point = |i, at| {
+        let lane_y = row(&h, i).top() + before.track(tracks[i]).unwrap().height.points() + LANE_H * 0.5;
+        pos2(x_of(&before, tl, at), lane_y)
+    };
+    let from = point(0, 18_000);
+    let bad_drop = point(2, 32_000);
+    let good_drop = point(1, 32_000);
+    let expected_start = sample_at(&before, tl, good_drop.x) - (sample_at(&before, tl, from.x) - clip.start);
+    let transfer = |h: &mut Harness<SoundApp>, to| {
+        h.hover_at(from);
+        h.step();
+        h.drag_at(from);
+        h.step();
+        h.hover_at(to);
+        h.step();
+        h.drop_at(to);
+        h.step();
+    };
+    transfer(&mut h, bad_drop);
+    assert!(h.state().ui.status.contains("compatible"));
+    assert!(std::sync::Arc::ptr_eq(&before, &h.state().engine.session_arc()));
+    assert_eq!(h.state().engine.undo_history().len(), undo);
+
+    transfer(&mut h, good_drop);
+    let after = h.state().engine.session();
+    assert!(after.track(tracks[0]).unwrap().playlists[1].clips.is_empty());
+    assert_eq!(after.track(tracks[1]).unwrap().playlists[1].clips, [Clip { start: expected_start, ..clip }]);
+    for track in tracks {
+        let (old, new) = (before.track(track).unwrap(), after.track(track).unwrap());
+        assert_eq!(new.active_playlist, old.active_playlist);
+        assert_eq!(new.playlist(), old.playlist());
+    }
+    assert_eq!(h.state().engine.undo_history().len(), undo + 1);
+    assert!(h.state_mut().engine.undo());
+    assert_eq!(h.state().engine.session().tracks, before.tracks);
+}
+
+#[test]
 fn alternate_playlist_lanes_draw_only_the_clips_on_screen() {
     let mut h = harness(1);
     let tl = timeline(&h);

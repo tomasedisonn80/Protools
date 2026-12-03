@@ -1,11 +1,12 @@
 use super::automation::{draw_automation, draw_pencil_pattern};
 use super::clips::{ClipLane, GridLines, clip_cuts, draw_clip, draw_live_take, draw_strip_silence};
+use super::drag::drag_snap_excluding;
 use super::header::{header_column, track_header};
 use super::input::lane_interaction;
 use super::layout::{Column, HEADER_W, LANE_H, STRIP_W, lane_rect, sample_at, x_of};
 use super::{
-    Align2, AutoParam, Range, Rect, Sense, Session, SoundApp, Stroke, Tokens, Track, TrackHeight, TrackId, TrackKind, Ui, json, ops, pos2, regular,
-    rgb, vec2,
+    Align2, AutoParam, ClipId, Range, Rect, Samples, Sense, Session, SoundApp, Stroke, StrokeKind, Tokens, Track, TrackHeight, TrackId, TrackKind,
+    Ui, json, ops, pos2, regular, rgb, vec2,
 };
 
 use soundcraft_model::TrackPitch;
@@ -174,7 +175,14 @@ fn draw_folder_overview(ui: &mut Ui, painter: &egui::Painter, s: &Session, folde
     }
 }
 
-/// Alternate playlists as lanes under the main one; clicking a clip promotes it (comping).
+struct AlternateClipDrag {
+    track: TrackId,
+    playlist: usize,
+    clip: ClipId,
+    grab_offset: Samples,
+}
+
+/// Alternate playlist lanes promote on click and transfer clips on drag.
 fn playlist_lanes(app: &mut SoundApp, ui: &mut Ui, track: &Track, row: Rect, main_h: f32, tl: Rect) {
     let t = Tokens::current();
     let s = app.engine.session_arc();
@@ -199,7 +207,29 @@ fn playlist_lanes(app: &mut SoundApp, ui: &mut Ui, track: &Track, row: Rect, mai
         for c in pl.clips.iter().filter(|c| c.range().overlaps(&view)) {
             draw_clip(&ClipLane { app, painter: &painter, s: &s, track, sorted, tl, lane }, c, cut_of(c), false);
         }
-        let resp = ui.interact(lane, ui.scope_id().with(("pl_lane", track.id.0, i)), Sense::click());
+        let resp = ui.interact(lane, ui.scope_id().with(("pl_lane", track.id.0, i)), Sense::click_and_drag());
+        if resp.drag_started_by(egui::PointerButton::Primary)
+            && let Some(origin) = ui.input(|input| input.pointer.press_origin())
+            && lane.contains(origin)
+        {
+            let at = sample_at(&s, tl, origin.x);
+            if let Some(clip) = pl.clip_at(at).filter(|clip| !ops::locked(clip)) {
+                resp.dnd_set_drag_payload(AlternateClipDrag { track: track.id, playlist: i, clip: clip.id, grab_offset: at - clip.start });
+            }
+        }
+        if resp.dnd_hover_payload::<AlternateClipDrag>().is_some() {
+            painter.rect_stroke(lane, 0.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
+        }
+        if let Some(drag) = resp.dnd_release_payload::<AlternateClipDrag>()
+            && let Some(pointer) = ui.ctx().pointer_interact_pos()
+        {
+            let at = sample_at(&s, tl, pointer.x).saturating_sub(drag.grab_offset).max(0);
+            let at = drag_snap_excluding(&s, at, ui.input(|input| input.modifiers.command), &[drag.clip]).max(0);
+            let _ = app.run(
+                "track.playlist_move_clip",
+                json!({"track": drag.track, "playlist": drag.playlist, "clip": drag.clip, "to_track": track.id, "to_playlist": i, "at": at}),
+            );
+        }
         if resp.clicked()
             && let Some(p) = resp.interact_pointer_pos()
         {
@@ -214,7 +244,7 @@ fn playlist_lanes(app: &mut SoundApp, ui: &mut Ui, track: &Track, row: Rect, mai
                 let _ = app.run("track.playlist_promote", json!({"track": track.id.0, "playlist": i, "start": a, "end": b}));
             }
         }
-        resp.on_hover_text(crate::localization::text("Click a take (or the selection) to promote it to the main playlist"));
+        resp.on_hover_text(crate::localization::text("Click a take to promote it or drag a clip to another alternate lane"));
         y += LANE_H;
     }
 }

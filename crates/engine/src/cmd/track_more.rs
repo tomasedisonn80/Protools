@@ -10,6 +10,7 @@ use soundcraft_model::{AutoParam, AutomationLane, ChannelFormat, Clip, ClipConte
 use soundcraft_time::{SampleRate, Samples, TempoMap};
 
 mod folder_preset;
+mod playlist_transfer;
 mod preset_receiver;
 mod preset_sends;
 mod recall;
@@ -217,6 +218,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{tracks?, index?} — the active playlist (or `index`) becomes the target for Copy/Move Selection to",
             has_selection,
             designate_target
+        ),
+        cmd!(
+            "track.playlist_move_clip",
+            "Move Clip Between Alternate Playlists",
+            [],
+            None,
+            "{track, playlist, clip, to_track, to_playlist, at?} — move one clip between alternate lanes",
+            has_tracks,
+            playlist_transfer::move_clip
         ),
         cmd!(
             "track.show_target_playlist",
