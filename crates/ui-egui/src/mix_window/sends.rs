@@ -727,13 +727,15 @@ mod tests {
         let field = |h: &Harness<'_, (SoundApp, TrackId)>| h.get_by_role(egui::accesskit::Role::TextInput).rect();
         let footer = |h: &Harness<'_, (SoundApp, TrackId)>| h.get_by_label("Remove send").rect();
         let (search, full) = (field(&h), footer(&h));
+        let first_destination = h.get_by_label("Verb").rect();
         assert!(h.query_by_label("new stereo bus").is_some(), "the footer offers a new stereo bus");
-        assert!(full.top() > search.bottom() + 150.0, "the list sits between the search and the footer: {search:?} {full:?}");
+        assert!(first_destination.top() >= search.bottom() && first_destination.bottom() <= full.top(), "the list sits under the search");
 
         h.get_by_role(egui::accesskit::Role::TextInput).type_text("zzzz");
         h.run();
         let none = footer(&h);
-        assert!(none.top() < full.top() - 100.0, "no matches shrink the menu: {none:?} vs {full:?}");
+        assert!(h.query_by_label("Verb").is_none(), "a destination that does not match is filtered out");
+        assert!(none.top() < full.top() - first_destination.height(), "no matches shrink the menu: {none:?} vs {full:?}");
         assert_eq!(field(&h), search, "the search field stays put");
 
         for _ in 0..4 {
@@ -741,6 +743,7 @@ mod tests {
             h.run();
         }
         assert_eq!(field(&h), search, "the search field stays put");
+        assert_eq!(h.get_by_label("Verb").rect(), first_destination, "the destination row returns to its original place");
         assert!((footer(&h).top() - full.top()).abs() < 1.0, "cleared, the footer is back under the full list: {:?} vs {full:?}", footer(&h));
     }
 
