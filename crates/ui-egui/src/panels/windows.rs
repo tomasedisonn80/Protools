@@ -2,7 +2,7 @@
 
 use crate::SoundApp;
 use crate::theme::{Tokens, mono};
-use egui::{Color32, Sense, vec2};
+use egui::{Color32, Sense, Ui, vec2};
 use serde_json::{Value, json};
 use soundcraft_midi::{CtrlEvent, CtrlKind, Note, Sequence, SysExEvent};
 use soundcraft_model::{AutomationMode, ClipContent, ClipId, Session};
