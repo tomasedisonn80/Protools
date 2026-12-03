@@ -351,7 +351,8 @@ fn grid_selector(ui: &mut Ui, grid: &mut Option<GridValue>) {
             }
             ui.separator();
             let mut changed = false;
-            for note_value in NoteValue::ALL {
+            // The local grid uses constant tick intervals, so offer note durations.
+            for note_value in NoteValue::ALL.into_iter().filter(|value| *value != NoteValue::Bar) {
                 let current = grid.is_some() && note_value == value;
                 if ui.selectable_label(current, crate::localization::text(note_value.label())).clicked() {
                     value = note_value;
