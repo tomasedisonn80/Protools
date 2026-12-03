@@ -579,12 +579,12 @@ impl MixEngine {
         }
     }
 
-    /// Whether a stopped block is still needed to release a previously monitored instrument.
+    /// Whether a stopped block is needed to release a monitored instrument or render an audition tail.
     pub fn has_pending_live_midi(&self, session: &Session) -> bool {
         session.tracks.iter().filter(|track| track.kind.is_midi() && !track.inactive).any(|track| {
-            self.strips
-                .get(&track.id)
-                .is_some_and(|strip| strip.live.touched() && strip.instrument.as_ref().is_some_and(|instrument| !instrument.failed))
+            self.strips.get(&track.id).is_some_and(|strip| {
+                (strip.live.touched() || strip.live.audition_pending()) && strip.instrument.as_ref().is_some_and(|instrument| !instrument.failed)
+            })
         })
     }
 

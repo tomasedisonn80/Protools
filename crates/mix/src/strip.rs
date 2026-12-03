@@ -435,7 +435,7 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
         }
         strip.live.set_clip_notes(&strip.held);
         for event in live.audition.iter().flatten().filter(|event| event.track == t.id) {
-            strip.live.audition(inst.plugin.as_mut(), event.pitch, event.velocity);
+            strip.live.audition(inst.plugin.as_mut(), event.pitch, event.velocity, s.sample_rate.hz());
         }
         if monitor_midi {
             strip.live.play(t, inst.plugin.as_mut(), live.midi, live.ports, frames);
@@ -456,6 +456,7 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
                 *x = 0.5 * (*x + *y);
             }
         }
+        strip.live.advance_audition_tail(frames);
         if contain_failure(inst, &mut strip.buf, frames) {
             strip.failures.record(INSTRUMENT_SLOT);
         }
@@ -542,6 +543,13 @@ fn mute_lane(t: &Track) -> Option<&soundcraft_model::AutomationLane> {
     t.mixer.automation_mode.reads().then(|| t.lane(&AutoParam::Mute).filter(|lane| !lane.points.is_empty())).flatten()
 }
 
+fn monitors_instrument(track: &Track, strip: &Strip, live: &LiveInput<'_>) -> bool {
+    midi_thru_for(track, live.midi_target)
+        || strip.live.touched()
+        || strip.live.audition_pending()
+        || live.audition.iter().flatten().any(|event| event.track == track.id)
+}
+
 pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &HashMap<BusId, BusBuf>, live: &LiveInput<'_>, blk: Block) {
     let Block { pos, frames, any_solo, click_track, .. } = blk;
     zero_buf(&mut strip.buf, frames);
@@ -553,9 +561,8 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
             monitor_input(t, strip, live, frames);
         }
         TrackKind::Audio if live.monitor_only => {}
-        // Stopped: only a track that plays live MIDI input sounds (and one that just stopped
-        // doing so, to release its notes).
-        TrackKind::Instrument | TrackKind::Midi if live.monitor_only && !midi_thru_for(t, live.midi_target) && !strip.live.touched() => {}
+        // Stopped instruments play monitored MIDI or editor audition, including bounded release.
+        TrackKind::Instrument | TrackKind::Midi if live.monitor_only && !monitors_instrument(t, strip, live) => {}
         TrackKind::Audio => render_audio_clips(s, t, strip, blk),
         TrackKind::Aux | TrackKind::Folder => {
             input_age = read_aux_bus(t, strip, busses, frames);

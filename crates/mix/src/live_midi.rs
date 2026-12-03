@@ -295,6 +295,7 @@ const MAX_CLIP_OFFS: usize = 16;
 pub(crate) struct LiveNotes {
     owners: [Owner; MAX_OWNERS],
     audition_pitch: Option<u8>,
+    audition_tail: usize,
     /// Controllers, pitch bend, aftertouch or a program change were passed to the instrument.
     controllers: bool,
     /// The last value each owner gave each controller. See "Controllers" in the module text.
@@ -327,6 +328,7 @@ impl Default for LiveNotes {
         LiveNotes {
             owners: [Owner::default(); MAX_OWNERS],
             audition_pitch: None,
+            audition_tail: 0,
             controllers: false,
             ctrls: [LiveCtrl::default(); MAX_LIVE_CTRLS],
             ctrl_order: 0,
@@ -498,13 +500,24 @@ impl LiveNotes {
         self.audition_pitch == Some(note) || self.owners.iter().any(|o| o.holds(note))
     }
 
+    /// Whether a held editor note or its bounded release still needs instrument processing.
+    pub(crate) fn audition_pending(&self) -> bool {
+        self.audition_pitch.is_some() || self.audition_tail > 0
+    }
+
+    pub(crate) fn advance_audition_tail(&mut self, frames: usize) {
+        self.audition_tail = self.audition_tail.saturating_sub(frames);
+    }
+
     /// Editor audition has its own note ownership, separate from a device and its sustain pedal.
-    pub(crate) fn audition(&mut self, instrument: &mut dyn Plugin, note: u8, velocity: u8) {
+    pub(crate) fn audition(&mut self, instrument: &mut dyn Plugin, note: u8, velocity: u8, sample_rate: u32) {
         if velocity == 0 && self.audition_pitch != Some(note) {
             return;
         }
         self.release_audition(instrument);
-        if velocity != 0 {
+        if velocity == 0 {
+            self.audition_tail = (sample_rate / 4) as usize;
+        } else {
             let already_sounding = self.sounding(note);
             self.audition_pitch = Some(note);
             if !already_sounding {
@@ -517,6 +530,7 @@ impl LiveNotes {
         if let Some(pitch) = self.audition_pitch.take() {
             self.end_note(instrument, 0, pitch);
         }
+        self.audition_tail = 0;
     }
 
     /// The pitches the track's clips hold on the instrument, told before each block's live
@@ -817,16 +831,16 @@ mod tests {
         let mut live = LiveNotes::default();
         assert_eq!(play(&mut live, &[ev(0, 0x90, 64, 90)]), [(true, 64)]);
         let mut virtual_events = Log::default();
-        live.audition(&mut virtual_events, 64, 100);
-        live.audition(&mut virtual_events, 64, 0);
+        live.audition(&mut virtual_events, 64, 100, 48_000);
+        live.audition(&mut virtual_events, 64, 0, 48_000);
         assert!(virtual_events.0.is_empty());
         assert!(live.holds(64));
         assert_eq!(play(&mut live, &[ev(0, 0x80, 64, 0)]), [(false, 64)]);
 
-        live.audition(&mut virtual_events, 67, 100);
+        live.audition(&mut virtual_events, 67, 100, 48_000);
         assert_eq!(play(&mut live, &[ev(0, 0x90, 67, 90), ev(0, 0x80, 67, 0)]), [(true, 67)]);
         assert!(live.holds(67));
-        live.audition(&mut virtual_events, 67, 0);
+        live.audition(&mut virtual_events, 67, 0, 48_000);
         assert_eq!(virtual_events.0, [(true, 67), (false, 67)]);
         assert!(!live.holds(67));
     }

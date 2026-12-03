@@ -137,14 +137,12 @@ struct NoteAudition {
     stopping: Option<AuditionEvent>,
     started: bool,
     remaining: usize,
-    tail: usize,
 }
 
 impl NoteAudition {
     fn replace(&mut self, note: Option<AuditionEvent>, rate: u32) {
         if self.started {
             self.stopping = self.note.map(|event| AuditionEvent { velocity: 0, ..event });
-            self.tail = (rate / 4) as usize;
         }
         self.note = note;
         self.started = false;
@@ -152,7 +150,7 @@ impl NoteAudition {
     }
 
     fn active(&self) -> bool {
-        self.note.is_some() || self.stopping.is_some() || self.tail > 0
+        self.note.is_some() || self.stopping.is_some()
     }
 
     fn block(&mut self, frames: usize, rate: u32) -> [Option<AuditionEvent>; 2] {
@@ -163,7 +161,6 @@ impl NoteAudition {
         let start = self.note.filter(|_| !self.started);
         self.started = self.note.is_some();
         self.remaining = self.remaining.saturating_sub(frames);
-        self.tail = self.tail.saturating_sub(frames);
         [stop, start]
     }
 }

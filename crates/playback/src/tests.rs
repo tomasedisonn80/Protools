@@ -1006,7 +1006,9 @@ fn virtual_audition_sounds_only_on_its_target_while_transport_is_stopped() {
     tx.send(Cmd::NoteAudition(Some(AuditionEvent { track: target, pitch: 67, velocity: 90 }))).unwrap();
     assert!(heard(&mut st, 3));
     tx.send(Cmd::NoteAudition(None)).unwrap();
-    assert!(!heard(&mut st, 24));
+    assert!(heard(&mut st, 2), "the addressed instrument releases over more than one callback");
+    assert!(!heard(&mut st, 24), "the release tail is bounded");
+    assert!(!st.mix.has_pending_live_midi(&st.session));
     assert!(!st.shared.playing.load(Ordering::Relaxed));
     assert_eq!(st.shared.position.load(Ordering::Relaxed), 0);
     let mut recorded = Vec::new();
