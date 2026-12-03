@@ -221,12 +221,16 @@ pub(crate) fn named_text_field(resp: egui::Response, name: &str) -> egui::Respon
 pub fn icon_button(ui: &mut Ui, size: egui::Vec2, icon: &str, on: bool, tip: &str) -> Response {
     let t = Tokens::current();
     let tip = crate::localization::text(tip);
+    let (label, description) = tip.split_once('\n').unwrap_or((tip, ""));
     let style = button_style(t.accent, t.text, 3);
-    let resp = IconButton::new(tip, size, &style).selected(on).single_shape_frame().show(ui, |ui, r, tint| {
+    let resp = IconButton::new(label, size, &style).selected(on).single_shape_frame().show(ui, |ui, r, tint| {
         key_light(ui.painter(), r.shrink(1.0));
         let s = r.height().min(r.width()) * 0.78;
         icons::draw(ui.painter(), Rect::from_center_size(r.center(), vec2(s, s)), icon, tint);
     });
+    if !description.is_empty() {
+        resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(description));
+    }
     resp.on_hover_text(tip)
 }
 

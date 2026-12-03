@@ -599,8 +599,13 @@ fn toggle_rows(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) -
     );
     row.spacing_mut().item_spacing.x = 6.0;
     if track.kind.has_playlist() {
-        let input_label = crate::localized_format!("Input monitoring for {}", track.name);
-        if text_toggle(&mut row, vec2(bw, 18.0), "I", track.mixer.input_monitor, t.input, &input_label).clicked() {
+        let direct = track.mixer.input_monitor;
+        let (input_mark, lit, input_label) = match (app.ui.console_monitor_indicators, direct) {
+            (false, _) => ("I", direct, crate::localized_format!("Input monitoring for {}", track.name)),
+            (true, false) => ("P", true, crate::localized_format!("Playback monitoring for {}", track.name)),
+            (true, true) => ("D", false, crate::localized_format!("Direct input monitoring for {}", track.name)),
+        };
+        if text_toggle(&mut row, vec2(bw, 18.0), input_mark, lit, t.input, &input_label).clicked() {
             let _ = app.run("mix.input_monitor", json!({"track": id.0}));
         }
         let record_label = crate::localized_format!("Record enable for {}", track.name);

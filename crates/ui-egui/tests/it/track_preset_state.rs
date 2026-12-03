@@ -6,9 +6,9 @@ mod common;
 use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::{Value, json};
 use soundcraft_engine::Engine;
-use soundcraft_model::{ChannelFormat, Insert, TrackKind, b64};
+use soundcraft_model::{ChannelFormat, Insert, Route, TrackKind, b64};
 use soundcraft_playback::Player;
-use soundcraft_ui_egui::{Services, SoundApp};
+use soundcraft_ui_egui::{MainWindow, Services, SoundApp};
 
 #[test]
 fn track_preset_captures_live_plugin_state_before_serializing() {
@@ -126,4 +126,50 @@ fn import_track_presets_uses_the_file_picker_order() {
     assert_eq!(s.tracks.iter().map(|track| track.name.as_str()).collect::<Vec<_>>(), ["Second Track", "First Track"]);
     assert_eq!(h.state().engine.undo_history().len(), 1);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn output_selector_inserts_an_aux_from_a_preset() {
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("preset-receiver-dialog-{}.json", std::process::id()));
+    let mut preset = Engine::default();
+    preset.execute("track.new", &json!({"name": "Aux Template", "kind": "aux", "format": "Stereo"})).unwrap();
+    preset.session_mut().tracks[0].mixer.inserts[0] = Some(Insert::new("eq_7band"));
+    preset.execute("track.save_preset", &json!({"path": path})).unwrap();
+
+    let mut engine = Engine::default();
+    engine.execute("track.new", &json!({"name": "Voice"})).unwrap();
+    let picked = path.clone();
+    let services = Services {
+        pick_open: Some(Box::new(move |purpose, _| {
+            assert_eq!(purpose, "track.preset_receiver");
+            Some(picked.clone())
+        })),
+        ..Services::default()
+    };
+    let mut app = SoundApp::new(engine, None, services);
+    app.ui.window = MainWindow::Mix;
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    h.get_by_label("Output for Voice").click();
+    h.run_steps(3);
+    h.get_by_label("Create Aux from Preset…").click();
+    h.run_steps(4);
+    h.get_by_label("Browse…").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    let s = h.state().engine.session();
+    let voice = s.track_by_name("Voice").unwrap();
+    let aux = s.track_by_name("Aux Template").unwrap();
+    assert_eq!(voice.mixer.output, aux.mixer.input);
+    assert_eq!(aux.mixer.output, Route::Main);
+    assert_eq!(aux.mixer.inserts[0].as_ref().unwrap().plugin, "eq_7band");
+    std::fs::remove_file(path).unwrap();
 }

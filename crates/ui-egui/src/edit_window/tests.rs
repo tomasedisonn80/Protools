@@ -1522,7 +1522,7 @@ fn a_drag_keeps_going_when_its_row_scrolls_away() {
 fn a_gesture_left_over_after_the_release_is_dropped() {
     let mut h = harness(1);
     let track = row_ids(&h)[0];
-    h.state_mut().gesture = Some(Gesture::Scrub { track, last: 0 });
+    h.state_mut().gesture = Some(Gesture::Scrub { track, last: 0, anchor: None });
     h.step();
     assert!(h.state().gesture.is_none());
 }
@@ -1548,6 +1548,136 @@ fn scrubber_drag_tracks_both_directions_and_releases_while_stopped() {
     h.step();
     assert!(h.state().gesture.is_none());
     assert!(!h.state().engine.transport.playing);
+}
+
+#[test]
+fn scrub_then_shift_scrub_selects_the_exact_release_boundaries_in_both_directions() {
+    let mut h = harness(2);
+    h.state_mut().engine.execute("edit.tool", &json!({"tool": "scrubber"})).unwrap();
+    let track = row_ids(&h)[1];
+    h.state_mut().engine.execute("edit.select", &json!({"tracks": [track.0], "start": 0, "exact": true})).unwrap();
+    let origin = lane_point(&h, 1);
+    let left = origin + vec2(50.0, 0.0);
+    let right = origin + vec2(200.0, 0.0);
+    let sample = |p: Pos2| super::layout::sample_at(h.state().engine.session(), timeline(&h), p.x);
+    let expected = Range::new(sample(left), sample(right));
+    let undo_len = h.state().engine.undo_history().len();
+    for (first, second, a, b) in [(left, right, expected.start, expected.end), (right, left, expected.end, expected.start)] {
+        start_drag(&mut h, origin);
+        h.drop_at(first);
+        h.step();
+        let edit = &h.state().engine.session().edit;
+        assert_eq!(edit.selection, Range::point(a));
+        assert_eq!(edit.selected_tracks, vec![track]);
+
+        h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+        h.hover_at(first);
+        h.event(egui::Event::PointerButton { pos: first, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::SHIFT });
+        h.hover_at(first.lerp(second, 0.5));
+        h.step();
+        assert!(matches!(h.state().gesture, Some(Gesture::Scrub { anchor: Some(at), .. }) if at == a));
+        h.hover_at(first.lerp(second, 0.75));
+        h.step();
+        assert_eq!(h.state().engine.session().edit.selection, Range::point(a));
+
+        // Releasing Shift before the pointer does not lose the starting boundary.
+        h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        h.drop_at(second);
+        h.step();
+        let edit = &h.state().engine.session().edit;
+        assert_eq!(edit.selection, expected);
+        assert_eq!(edit.playhead, b);
+        assert_eq!(edit.selected_tracks, vec![track]);
+        assert!(!h.state().engine.transport.playing);
+        assert!(h.state().gesture.is_none());
+    }
+    assert_eq!(h.state().engine.undo_history().len(), undo_len);
+}
+
+#[test]
+fn shift_trim_audition_commits_the_release_edge_in_one_undo_step() {
+    use soundcraft_model::{ChannelFormat, FileFormat};
+    let mut s = Session::default();
+    s.edit.zoom.samples_per_px = 64.0;
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Trim audition"));
+    let mut samples = vec![0.0; 26_000];
+    samples[12_000..12_032].fill(0.5);
+    samples[16_000..16_032].fill(-0.5);
+    let audio = craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![samples] };
+    let source = soundcraft_engine::io::add_source(&mut s, "Transient pair", audio, None, FileFormat::Wav);
+    let clip = Clip::audio(s.new_clip_id(), "Pair", source, 0, 0, 20_000);
+    let id = clip.id;
+    ops::place_clip(&mut s, track, clip);
+    let mut engine = soundcraft_engine::Engine::new(s);
+    engine.execute("edit.mode", &json!({"mode": "slip"})).unwrap();
+    engine.execute("edit.tool", &json!({"tool": "trim"})).unwrap();
+    let mut h = harness_with(engine);
+    let before = h.state().engine.session_arc();
+    let undo = h.state().engine.undo_history().len();
+    let tl = timeline(&h);
+    let lane = lane_rect(before.track(track).unwrap(), row(&h, 0), tl);
+    let edge = pos2(x_of(&before, tl, 20_000) - 3.0, lane.center().y);
+    let release = pos2(x_of(&before, tl, 12_000), lane.center().y);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    start_drag(&mut h, edge);
+    assert!(matches!(h.state().gesture, Some(Gesture::TrimEnd { clip, audition: true, .. }) if clip == id));
+    h.hover_at(pos2(x_of(&before, tl, 15_000), lane.center().y));
+    h.step();
+    assert_eq!(h.state().engine.session(), before.as_ref());
+    h.drop_at(release);
+    h.step();
+    let e = &mut h.state_mut().engine;
+    let clip = e.session().find_clip(id).unwrap().1;
+    assert_eq!((clip.start, clip.end()), (0, 12_000));
+    assert!(!e.transport.playing);
+    assert_eq!(e.undo_history().len(), undo + 1);
+    assert!(e.undo());
+    assert_eq!(e.session(), before.as_ref());
+}
+
+#[test]
+fn alt_trim_stretches_either_edge_without_changing_pitch_and_undo_restores_the_source() {
+    use soundcraft_model::{ChannelFormat, FileFormat};
+    for (start, target) in [(false, 42_000), (true, 18_000)] {
+        let mut s = Session::default();
+        s.edit.zoom.samples_per_px = 64.0;
+        let rate = s.sample_rate.hz();
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Stretch"));
+        let samples = (0..24_000).map(|i| (std::f32::consts::TAU * 440.0 * i as f32 / rate as f32).sin() * 0.25).collect();
+        let audio = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![samples] };
+        let source = soundcraft_engine::io::add_source(&mut s, "440 Hz", audio, None, FileFormat::Wav);
+        let clip = Clip::audio(s.new_clip_id(), "Tone", source, 0, 12_000, 24_000);
+        let id = clip.id;
+        ops::place_clip(&mut s, track, clip);
+        let mut engine = soundcraft_engine::Engine::new(s);
+        engine.execute("edit.mode", &json!({"mode": "slip"})).unwrap();
+        engine.execute("edit.tool", &json!({"tool": "trim"})).unwrap();
+        let mut h = harness_with(engine);
+        let before = h.state().engine.session_arc();
+        let undo_len = h.state().engine.undo_history().len();
+        let tl = timeline(&h);
+        let lane = lane_rect(before.track(track).unwrap(), row(&h, 0), tl);
+        let edge_x = if start { x_of(&before, tl, 12_000) + 3.0 } else { x_of(&before, tl, 36_000) - 3.0 };
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+        start_drag(&mut h, pos2(edge_x, lane.center().y));
+        assert!(matches!(h.state().gesture, Some(Gesture::StretchEdge { clip, start: side, .. }) if clip == id && start == side));
+        h.drop_at(pos2(x_of(&before, tl, target), lane.center().y));
+        h.step();
+
+        let e = &mut h.state_mut().engine;
+        let after = e.session();
+        let clip = after.find_clip(id).unwrap().1;
+        assert_eq!(clip.range(), if start { Range::new(target, 36_000) } else { Range::new(12_000, target) });
+        let source = clip.source().unwrap();
+        let data = after.pool.get(source).unwrap().channel(0).unwrap();
+        let middle = &data[data.len() / 4..data.len() * 3 / 4];
+        let cycles = middle.windows(2).filter(|pair| pair[0] <= 0.0 && pair[1] > 0.0).count();
+        let hz = cycles as f64 * f64::from(rate) / middle.len() as f64;
+        assert!((hz - 440.0).abs() < 20.0, "expected the original pitch, received {hz:.1} Hz");
+        assert_eq!(e.undo_history().len(), undo_len + 1);
+        assert!(e.undo());
+        assert_eq!(e.session(), before.as_ref());
+    }
 }
 
 #[test]
@@ -2300,6 +2430,7 @@ fn ruler_shapes(selection: Range, scroll: Samples, armed: bool, main: TimeFormat
     engine.execute("track.new", &json!({"count": 1})).unwrap();
     let session = engine.session_mut();
     session.edit.selection = selection;
+    session.edit.link_timeline_edit = true;
     session.edit.zoom.scroll = scroll;
     session.edit.zoom.samples_per_px = 1_000.0;
     session.edit.main_counter = main;
@@ -2568,6 +2699,148 @@ fn shift_click_on_a_ruler_marker_extends_the_selected_tracks() {
     assert_eq!(edit.selection, Range::new(48_000, 96_000));
     assert_eq!(edit.timeline_selection, edit.selection);
     assert_eq!(edit.selected_tracks, [track]);
+}
+
+#[test]
+fn an_unlinked_ruler_range_can_be_drawn_and_slid_two_seconds_without_moving_the_edit() {
+    let _palette = crate::theme::lock_test_palette();
+    let mut engine = soundcraft_engine::demo::demo_engine();
+    engine.execute("options.link_timeline_edit", &json!({"value": false})).unwrap();
+    engine.execute("edit.tool", &json!({"tool": "selector"})).unwrap();
+    let initial = engine.session_mut();
+    initial.edit.rulers = vec!["min_secs".into()];
+    initial.edit.main_counter = TimeFormat::MinSecs;
+    initial.edit.timeline_selection = Range::point(0);
+    initial.edit.zoom.scroll = 0;
+    let second = initial.sample_rate.samples(1.0);
+    initial.edit.zoom.samples_per_px = second as f64 / 100.0;
+    let track = initial.tracks[0].id;
+    engine.execute("edit.select", &json!({"tracks": [track], "start": 50, "end": 80})).unwrap();
+    let mut h = harness_with(engine);
+    let before = h.state().engine.session_arc();
+    let undo_len = h.state().engine.undo_history().len();
+    let tl = timeline(&h);
+    let y = tl.min.y - 11.5;
+    let point = |sample| pos2(x_of(&before, tl, sample), y);
+    let initial_range = Range::new(second, second * 3);
+
+    start_drag(&mut h, point(initial_range.end));
+    h.drop_at(point(initial_range.start));
+    h.step();
+    assert_eq!(h.state().engine.session().edit.timeline_selection, initial_range);
+
+    let middle = point(second * 2);
+    start_drag(&mut h, middle);
+    assert!(matches!(
+        h.state().gesture,
+        Some(Gesture::TimelineRange { original: Some(range), .. }) if range == initial_range
+    ));
+    h.drop_at(point(second * 4));
+    h.step();
+
+    let after = h.state().engine.session();
+    let moved = Range::new(second * 3, second * 5);
+    assert_eq!(after.edit.timeline_selection, moved);
+    assert_eq!(after.edit.selection, before.edit.selection);
+    assert_eq!(after.edit.selected_tracks, before.edit.selected_tracks);
+    assert_eq!(after.edit.playhead, before.edit.playhead);
+    assert_eq!(after.tracks, before.tracks);
+    assert_eq!(h.state().engine.undo_history().len(), undo_len);
+    let t = Tokens::current();
+    assert!(h.output().shapes.iter().any(|shape| {
+        matches!(&shape.shape, Shape::Rect(r) if r.fill == t.accent.gamma_multiply(0.24)
+            && r.rect.min.x == point(moved.start).x
+            && r.rect.max.x == point(moved.end).x && r.rect.y_range().contains(y))
+    }));
+}
+
+#[test]
+fn middle_dragging_a_timebase_ruler_pans_without_locating_or_changing_selections() {
+    for (ruler, linked, tool) in [("min_secs", false, "selector"), ("timecode2", true, "zoom")] {
+        let mut engine = soundcraft_engine::demo::demo_engine();
+        engine.execute("options.link_timeline_edit", &json!({"value": linked})).unwrap();
+        engine.execute("edit.tool", &json!({"tool": tool})).unwrap();
+        engine.execute("transport.locate", &json!({"at": 52_000})).unwrap();
+        engine.execute("edit.select", &json!({"start": 50_000, "end": 80_000})).unwrap();
+        let s = engine.session_mut();
+        if !linked {
+            s.edit.timeline_selection = Range::new(130_000, 250_000);
+        }
+        s.edit.rulers = vec![ruler.into()];
+        s.edit.zoom.scroll = 24_000;
+        s.edit.zoom.samples_per_px = 480.0;
+        let mut h = harness_with(engine);
+        let before = h.state().engine.session_arc();
+        let transport = h.state().engine.transport.position;
+        let tl = timeline(&h);
+        let from = pos2(tl.min.x + 300.0, tl.min.y - 11.5);
+        let drag = |p, pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Middle, pressed, modifiers: egui::Modifiers::NONE };
+        h.hover_at(from);
+        h.event(drag(from, true));
+        h.hover_at(from - vec2(25.0, 0.0));
+        h.step();
+        assert!(matches!(h.state().gesture, Some(Gesture::RulerPan { .. })), "{ruler}");
+        assert_eq!(h.state().engine.session().edit.zoom.scroll, 36_000, "{ruler}");
+
+        h.event(drag(from - vec2(200.0, 0.0), false));
+        h.event(egui::Event::PointerGone);
+        h.step();
+        let after = h.state().engine.session();
+        assert_eq!(after.edit.zoom.scroll, 120_000, "{ruler}");
+        assert_eq!(sample_at(after, tl, tl.min.x) - sample_at(&before, tl, tl.min.x), 96_000);
+        assert_eq!(after.edit.zoom.samples_per_px, before.edit.zoom.samples_per_px);
+        assert_eq!(after.edit.selection, before.edit.selection);
+        assert_eq!(after.edit.timeline_selection, before.edit.timeline_selection);
+        assert_eq!(after.edit.playhead, before.edit.playhead);
+        assert_eq!(h.state().engine.transport.position, transport);
+        assert!(!h.state().engine.transport.playing);
+        assert!(h.state().gesture.is_none());
+    }
+}
+
+#[test]
+fn resizing_the_session_overview_trades_vertical_space_with_the_lanes_at_the_same_zoom() {
+    let _palette = crate::theme::lock_test_palette();
+    let mut h = harness(36);
+    h.state_mut().ui.show_universe = true;
+    h.state_mut().engine.execute("view.scroll", &json!({"to": 48_000})).unwrap();
+    h.run_steps(3);
+    let fill = Tokens::current().universe_bg;
+    let overview = |h: &Harness<SoundApp>| {
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Rect(r) if r.fill == fill && r.rect.width() > 800.0 => Some(r.rect),
+                _ => None,
+            })
+            .expect("session overview")
+    };
+    let zoom = h.state().engine.session().edit.zoom;
+    let undo = h.state().engine.undo_history().len();
+    for dy in [72.0, -88.0] {
+        let before = overview(&h);
+        let lanes = timeline(&h);
+        let edge = pos2(before.center().x, before.max.y - 3.0);
+        h.hover_at(edge);
+        h.step();
+        assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::ResizeVertical);
+        h.drag_at(edge);
+        h.hover_at(edge + vec2(0.0, dy * 0.5));
+        h.step();
+        h.hover_at(edge + vec2(0.0, dy));
+        h.step();
+        h.drop_at(edge + vec2(0.0, dy));
+        h.run_steps(2);
+
+        let delta = overview(&h).height() - before.height();
+        let after = timeline(&h);
+        assert!((delta - dy).abs() <= 1.5, "overview height changed by {delta}, expected {dy}");
+        assert!((after.height() - lanes.height() + delta).abs() <= 1.0);
+        assert_eq!(after.x_range(), lanes.x_range());
+        assert_eq!(h.state().engine.session().edit.zoom, zoom);
+        assert_eq!(h.state().engine.undo_history().len(), undo);
+    }
 }
 
 #[test]

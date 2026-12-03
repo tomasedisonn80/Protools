@@ -65,6 +65,7 @@ pub mod metronome;
 mod midi_input;
 pub mod recording;
 mod timeline_axis;
+mod transport_step;
 mod waveform;
 
 pub use bar_numbering::SessionPosition;
@@ -73,6 +74,7 @@ pub use conductor::{BeatRhythm, BeatUnit, MeterClick, TempoNotation, TrackPitch}
 
 pub use midi_input::MidiInput;
 pub use timeline_axis::{MUSICAL_TIMELINE, TimelineAxis, TimelineScale};
+pub use transport_step::TransportStep;
 pub use waveform::{TRACK_WAVEFORM_SCALE_PREFIX, reset_track_waveform_scales, set_track_waveform_scale, track_waveform_scale};
 
 /// Prefix shared by the saved arms for one insert slot on a track.

@@ -21,6 +21,7 @@ pub mod io;
 pub mod no_input;
 pub mod score;
 pub mod session_metadata;
+pub mod tap_tempo;
 pub mod tempo_draw;
 
 use serde_json::{Value, json};
@@ -197,6 +198,8 @@ pub struct Engine {
     undo: Vec<HistoryEntry>,
     redo: Vec<HistoryEntry>,
     pub history_limit: usize,
+    /// How many numbered historical saves the native writer keeps for each session file.
+    pub session_backup_limit: usize,
     pub clipboard: Clipboard,
     pub transport_requests: Vec<TransportRequest>,
     pub transport: TransportStatus,
@@ -246,6 +249,7 @@ impl Engine {
             undo: Vec::new(),
             redo: Vec::new(),
             history_limit: 200,
+            session_backup_limit: io::DEFAULT_SESSION_BACKUP_LIMIT,
             clipboard: Clipboard::default(),
             transport_requests: Vec::new(),
             transport: TransportStatus::default(),

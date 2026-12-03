@@ -167,12 +167,17 @@ pub struct UiState {
     pub edit_length_seconds: u32,
     pub release_input_on_disarm: bool,
     pub after_write: preferences::AfterWrite,
+    pub pencil_pattern: Option<soundcraft_engine::cmd::AutomationPattern>,
     pub automation_match_ms: u32,
     pub allow_latch_prime_in_stop: bool,
     pub enable_automation_in_record: bool,
+    /// Show Direct or Playback on the Mix input-monitoring switch.
+    pub console_monitor_indicators: bool,
     pub thin_automation_after_pass: bool,
     pub auto_arm_plugin_automation: bool,
     pub automation_thin_tolerance: f32,
+    /// Scheduled session history (Preferences › Operation), kept per installation.
+    pub historical_checkpoints: preferences::CheckpointPreferences,
     /// The audio device choice (Setup › Playback Engine), kept with the preferences: per machine.
     pub audio: soundcraft_playback::AudioConfig,
     /// The Mix window lives in its own native window (Window › Mix in Separate Window); the main
@@ -263,12 +268,15 @@ impl Default for UiState {
             edit_length_seconds: 30,
             release_input_on_disarm: false,
             after_write: preferences::AfterWrite::default(),
+            pencil_pattern: None,
             automation_match_ms: 250,
             allow_latch_prime_in_stop: false,
             enable_automation_in_record: true,
+            console_monitor_indicators: false,
             thin_automation_after_pass: false,
             auto_arm_plugin_automation: false,
             automation_thin_tolerance: 0.1,
+            historical_checkpoints: preferences::CheckpointPreferences::default(),
             audio: soundcraft_playback::AudioConfig::default(),
             mix_separate: false,
             show_io_setup: false,
@@ -327,19 +335,36 @@ pub struct MeterDisplay {
 pub enum Gesture {
     Select { track: TrackId, anchor: Samples, tracks: Vec<TrackId> },
     MoveClips { clips: Vec<soundcraft_model::ClipId>, grab_at: Samples, delta: Samples, from_track: TrackId, to_track: TrackId },
-    TrimStart { clip: soundcraft_model::ClipId, track: TrackId, to: Samples },
-    TrimEnd { clip: soundcraft_model::ClipId, track: TrackId, to: Samples },
+    TrimStart { clip: soundcraft_model::ClipId, track: TrackId, to: Samples, audition: bool },
+    TrimEnd { clip: soundcraft_model::ClipId, track: TrackId, to: Samples, audition: bool },
+    StretchEdge { clip: soundcraft_model::ClipId, start: bool, to: Samples },
     Fade { clip: soundcraft_model::ClipId, track: TrackId, fade_in: bool, to: Samples },
     FadeCurve { clip: soundcraft_model::ClipId, fade_in: bool, curvature: f32, anchor: (f32, f32), height: f32 },
-    Scrub { track: TrackId, last: Samples },
+    Scrub { track: TrackId, last: Samples, anchor: Option<Samples> },
+    TimelineRange { anchor: Samples, original: Option<Range>, preview: Range },
+    RulerPan { origin_x: f32, initial_scroll: Samples },
     Fader { track: TrackId, start_db: f32 },
     SendFader { track: TrackId, slot: usize },
     SendPan { track: TrackId, slot: usize },
     ClipGain { clip: soundcraft_model::ClipId, track: TrackId, pos: f32, anchor: (f32, f32), fine: bool, fader_bottom: egui::Pos2 },
     Pencil { track: TrackId, points: Vec<(Samples, f32)> },
+    PencilPattern(PencilPattern),
     Breakpoint { track: TrackId, param: soundcraft_model::AutoParam, at: Samples },
     MidiClip { track: TrackId, from: Samples, to: Samples },
     ZoomBox { start: f32 },
+}
+
+/// A patterned pencil gesture stores its preview without changing the session.
+#[derive(Debug, Clone)]
+pub struct PencilPattern {
+    track: TrackId,
+    param: soundcraft_model::AutoParam,
+    shape: soundcraft_engine::cmd::AutomationPattern,
+    start: Samples,
+    first_value: f32,
+    end: Samples,
+    other_value: f32,
+    points: Vec<soundcraft_model::AutomationPoint>,
 }
 
 /// The curve underneath a touched fader, captured before recording overwrites it.
@@ -409,6 +434,7 @@ pub struct SoundApp {
     autosaver: Option<soundcraft_engine::autosave::Autosaver>,
     /// The document revision last handed to the autosaver (0 once that autosave is stale).
     autosaved_rev: u64,
+    checkpoint_schedule: Option<app::CheckpointSchedule>,
     /// Unsaved work that earlier runs left in the autosave folder, offered for recovery.
     pub leftovers: Vec<soundcraft_engine::autosave::Leftover>,
     /// The document revision last autosaved after a caught panic.
@@ -543,6 +569,8 @@ pub struct SoundApp {
     plugin_param_drag: Option<PluginParamDrag>,
     /// Timeline spans written per track and lane, including returns to the old curve.
     written_automation: std::collections::BTreeMap<(u64, String), Vec<Range>>,
+    /// One-shot endpoint for extending live automation when the transport stops.
+    automation_write_end: Option<Samples>,
     /// Sends whose level was touched during this pass (Touch/Latch writing), as (track, slot).
     touched_sends: std::collections::HashSet<(TrackId, usize)>,
     /// Send pans touched this pass. A previous sample only exists during a continuous write.

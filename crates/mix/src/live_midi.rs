@@ -1,5 +1,6 @@
 //! Live MIDI input: events from MIDI devices, played on the instruments of record-enabled and
-//! input-monitored MIDI and instrument tracks (MIDI thru).
+//! input-monitored MIDI and instrument tracks, or the selected instrument when selection
+//! monitoring is enabled (MIDI thru).
 //!
 //! The audio host fills [`crate::MixEngine::midi`] before each block. Notes reach the instrument
 //! at their sample offset; the sustain pedal (CC 64) holds note-offs back until it is released.
@@ -55,7 +56,7 @@
 //! what was lost. A key that is still down stays silent until it is played again.
 
 use soundcraft_dsp::Plugin;
-use soundcraft_model::{MidiInput, Track};
+use soundcraft_model::{MidiInput, Session, Track, TrackId, TrackKind};
 use std::sync::OnceLock;
 
 /// Most input ports one engine tells apart; later ones still reach tracks that listen to all.
@@ -112,7 +113,25 @@ impl MidiPorts {
 
 /// Whether a track plays live MIDI input: record-enabled or input-monitored.
 pub fn midi_thru(t: &Track) -> bool {
-    !t.inactive && (t.mixer.record_arm || t.mixer.input_monitor)
+    midi_thru_for(t, None)
+}
+
+/// Resolve the optional live monitoring target from the current edit selection.
+pub fn midi_thru_target(session: &Session) -> Option<TrackId> {
+    if !session.edit.flag("options.midi_follow_selection") {
+        return None;
+    }
+    session
+        .edit
+        .selected_tracks
+        .iter()
+        .copied()
+        .find(|id| session.track(*id).is_some_and(|track| track.kind == TrackKind::Instrument && !track.inactive))
+}
+
+/// Whether live MIDI reaches this track, including the optional selection target.
+pub fn midi_thru_for(track: &Track, target: Option<TrackId>) -> bool {
+    !track.inactive && (track.mixer.record_arm || track.mixer.input_monitor || target == Some(track.id))
 }
 
 /// The bit of `port` in [`crate::MixEngine::midi_lost`]. Ports without an index of their own

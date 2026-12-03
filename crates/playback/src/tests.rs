@@ -165,7 +165,8 @@ fn scrub_output_reverses_two_generated_transients_without_starting_transport() {
     samples[4_800..4_832].fill(-0.5);
     let buffer = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![samples] };
     s.pool.insert(source, Arc::new(SourceAudio::new(buffer)));
-    let clip = Clip::audio(s.new_clip_id(), "Transients", source, 0, 0, 12_000);
+    let id = s.new_clip_id();
+    let clip = Clip::audio(id, "Transients", source, 0, 0, 12_000);
     s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
     let s = Arc::new(s);
     let shared = Arc::new(Shared {
@@ -179,7 +180,7 @@ fn scrub_output_reverses_two_generated_transients_without_starting_transport() {
     let queue = Arc::new(scrub::ScrubOutput::default());
     tx.send(Cmd::ScrubOutput(Arc::clone(&queue))).unwrap();
     for (from, to) in [(0, 6_000), (6_000, 0)] {
-        let frames = scrub::render(&s, track, from, to, 48_000);
+        let frames = scrub::render(&s, track, None, from, to, 48_000);
         assert!(frames.len() < 6_000, "fast scrubs use a bounded burst");
         queue.push(&frames);
         let mut out = vec![0.0; frames.len()];
@@ -190,7 +191,13 @@ fn scrub_output_reverses_two_generated_transients_without_starting_transport() {
         assert!(!shared.playing.load(Ordering::Relaxed));
         assert_eq!(shared.position.load(Ordering::Relaxed), 123);
     }
-    queue.push(&scrub::render(&s, track, 0, 6_000, 48_000));
+    // Trim audition also reads a transient in a source handle beyond the visible clip edge.
+    let clip = Clip::audio(id, "Shortened", source, 0, 0, 4_000);
+    let trim = scrub::render(&s, track, Some(&clip), 6_000, 0, 48_000);
+    let upper = trim.iter().position(|frame| frame[0] < -0.4).unwrap();
+    let lower = trim.iter().position(|frame| frame[0] > 0.6).unwrap();
+    assert!(upper < lower);
+    queue.push(&scrub::render(&s, track, None, 0, 6_000, 48_000));
     queue.clear();
     let mut out = [1.0; 512];
     state.fill(&mut out, 1);
@@ -820,6 +827,46 @@ fn heard(st: &mut AudioState, callbacks: usize) -> bool {
     let mut out = vec![0.0f32; 2048];
     (0..callbacks).for_each(|_| st.fill(&mut out, 2));
     out.iter().any(|x| x.abs() > 0.003)
+}
+
+#[test]
+fn stopped_midi_monitoring_can_follow_unarmed_instrument_selection() {
+    use soundcraft_model::{ChannelFormat, Insert, MidiInput, TrackKind};
+
+    let (mut state, tx, feed, mut session, first) = keyboard_session();
+    feed.set_clock(1);
+    let port = feed.ports().assign("Virtual Keyboard");
+    let second = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Second"));
+    for id in [first, second] {
+        let track = session.track_mut(id).unwrap();
+        track.instrument = Some(Insert::new("subtractive_synth"));
+        track.mixer.record_arm = false;
+        track.mixer.input = MidiInput { device: Some("Virtual Keyboard"), channel: Some(0) }.route();
+    }
+    session.edit.selected_tracks = vec![first];
+    tx.send(Cmd::Session(Arc::new(session.clone()), Vec::new())).unwrap();
+    feed.receive(port, &[0x90, 60, 100]);
+    assert!(!heard(&mut state, 4), "selecting a track is silent with selection monitoring disabled");
+
+    session.edit.set_flag("options.midi_follow_selection", true);
+    tx.send(Cmd::Session(Arc::new(session.clone()), Vec::new())).unwrap();
+    assert!(!heard(&mut state, 4), "an event discarded while disabled is not replayed");
+    feed.receive(port, &[0x90, 60, 100]);
+    assert!(heard(&mut state, 4));
+    let peak = |state: &AudioState, id| state.mix.meters.get(&id).map_or(0.0, |meter| meter.peak[0]);
+    assert!(peak(&state, first) > 0.003 && peak(&state, second) < 1e-4);
+
+    session.edit.selected_tracks = vec![second];
+    tx.send(Cmd::Session(Arc::new(session.clone()), Vec::new())).unwrap();
+    feed.receive(port, &[0x90, 64, 100]);
+    assert!(heard(&mut state, 100));
+    assert!(peak(&state, second) > 0.003 && peak(&state, first) < 1e-4, "the old target releases its held note");
+    assert!(state.session.tracks.iter().all(|track| !track.mixer.record_arm));
+
+    session.edit.selected_tracks.clear();
+    tx.send(Cmd::Session(Arc::new(session), Vec::new())).unwrap();
+    assert!(!heard(&mut state, 4), "clearing focus ends monitoring");
+    assert!(!state.mix.has_pending_live_midi(&state.session));
 }
 
 #[test]

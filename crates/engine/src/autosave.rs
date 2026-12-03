@@ -31,6 +31,12 @@ pub struct Autosaver {
 }
 
 enum Job {
+    Checkpoint {
+        session: Arc<Session>,
+        origin: Option<String>,
+        root: PathBuf,
+        reply: Sender<std::result::Result<(), String>>,
+    },
     Write(Arc<Session>, Option<String>, Option<Recording>),
     /// Done with the session's folder: keep it for the next launch, or delete it.
     Close(bool),
@@ -54,6 +60,15 @@ impl Autosaver {
     /// recording running in it.
     pub fn write(&self, session: Arc<Session>, origin: Option<String>, recording: Option<Recording>) {
         self.send(Job::Write(session, origin, recording));
+    }
+
+    /// Queue an independent session-history checkpoint. Its result does not affect crash recovery.
+    pub fn checkpoint(&self, root: PathBuf, session: Arc<Session>, origin: Option<String>) -> Receiver<std::result::Result<(), String>> {
+        let (reply, result) = channel();
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send(Job::Checkpoint { session, origin, root, reply });
+        }
+        result
     }
 
     /// Done with the open session's folder: keep it for the next launch, or delete it.
@@ -116,6 +131,11 @@ impl Writer {
                 (Some(_), last) => last.map_or(Duration::ZERO, |t| INTERVAL.saturating_sub(t.elapsed())),
             };
             match jobs.recv_timeout(wait) {
+                Ok(Job::Checkpoint { session, origin, root, reply }) => {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write_checkpoint(&root, &session, origin.as_deref())))
+                        .map_or_else(|_| Err("internal error (see the log)".into()), |result| result.map_err(|error| error.to_string()));
+                    let _ = reply.send(result);
+                }
                 Ok(Job::Write(session, origin, recording)) => self.pending = Some((session, origin, recording)),
                 Ok(Job::Flush(reply)) => {
                     self.write_pending();
@@ -159,6 +179,28 @@ impl Writer {
             report(&self.failure, e.clone());
         }
     }
+}
+
+/// Publish a normal native session file in a directory reserved exclusively for this checkpoint.
+/// Reuse existing media and make private copies of any audio which still exists only in memory.
+fn write_checkpoint(root: &Path, session: &Session, origin: Option<&str>) -> Result<()> {
+    let root = std::path::absolute(root).map_err(|err| io_error(root, err))?;
+    crate::file_access::check_write(&root).map_err(EngineError::Io)?;
+    create_folder(&root).map_err(|err| io_error(&root, err))?;
+    let name: String = sanitize_name(&session.name).chars().take(45).collect();
+    let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
+    let prefix = format!("{name} checkpoint {stamp}");
+    let dir = create_unique_folder(&root, &prefix).map_err(|err| io_error(&root, err))?;
+    let mut snapshot = Autosave { dir, lock: None, copies: BTreeMap::new(), next: 1, recording: false };
+    let mut session = session.clone();
+    if let Some(file) = origin.and_then(|file| std::path::absolute(file).ok()) {
+        let _ = crate::io::relink_videos(&mut session, &file);
+    }
+    if let Err(error) = snapshot.write(&session, origin, None) {
+        snapshot.discard();
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn report(failure: &Mutex<Option<String>>, e: String) {
@@ -221,6 +263,8 @@ impl Autosave {
         let (mut fresh, mut next) = (Vec::new(), self.next);
         let recorded: BTreeMap<_, _> =
             s.sources.iter().filter_map(|source| split_source::channel_paths(&s, source).map(|paths| (source.id, paths))).collect();
+        let native: std::collections::BTreeSet<_> =
+            s.sources.iter().filter(|source| crate::io::native_source::digest(&s, source.id).is_some()).map(|source| source.id).collect();
         let mut split_links = Vec::new();
         for src in &mut s.sources {
             if let Some(channels) = recorded.get(&src.id) {
@@ -235,6 +279,12 @@ impl Autosave {
                 continue;
             }
             let file = if Path::new(&src.path).is_absolute() { Some(PathBuf::from(&src.path)) } else { base.as_ref().map(|b| b.join(&src.path)) };
+            if native.contains(&src.id) {
+                if let Some(file) = file {
+                    src.path = file.to_string_lossy().into_owned();
+                }
+                continue;
+            }
             let audio = s.pool.get(src.id);
             if let Some(f) = &file
                 && (audio.is_none() || !src.unsaved && f.is_file())

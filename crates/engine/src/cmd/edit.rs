@@ -19,7 +19,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("edit.cut", "Cut", ["Edit"], Some("Cmd+X"), "{tracks?, start?, end?}", has_range, |e, p| cut_copy(e, p, true, "edit.cut")),
         cmd!(noundo "edit.copy", "Copy", ["Edit"], Some("Cmd+C"), "{tracks?, start?, end?}", has_range, |e, p| cut_copy(e, p, false, "edit.copy")),
         cmd!("edit.paste", "Paste", ["Edit"], Some("Cmd+V"), "{tracks?, at?}", has_clipboard, paste),
-        cmd!("edit.clear", "Clear", ["Edit"], Some("Cmd+B"), "{tracks?, start?, end?}", has_range, clear),
+        cmd!(
+            "edit.clear",
+            "Clear",
+            ["Edit"],
+            Some("Cmd+B"),
+            "{tracks?, start?, end?} — ranges on closed folder overviews clear their visible member material",
+            has_range,
+            clear
+        ),
         cmd!(
             "edit.clear_front_layer",
             "Clear Front Layer",
@@ -64,6 +72,18 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(noundo "edit.select_all", "Select All", ["Edit"], Some("Cmd+A"), "{}", always, select_all),
         cmd!(noundo "edit.select", "Set Edit Selection", [], None, "{tracks?: [id|name], start?, end?, clips?: [id], sources?: [id] (Clip List files), exact?: bool (ignore edit groups)}", always, select),
+        cmd!(noundo "edit.select_timeline", "Set Timeline Selection", [], None, "{start: position, end: position}", always, |e, p| {
+            let start = position_param(e, "edit.select_timeline", p, "start")?.ok_or_else(|| bad("edit.select_timeline", "`start` required"))?;
+            let end = position_param(e, "edit.select_timeline", p, "end")?.ok_or_else(|| bad("edit.select_timeline", "`end` required"))?;
+            let range = soundcraft_time::Range::new(start.max(0), end.max(0));
+            if e.session().edit.link_timeline_edit {
+                return select(e, &json!({"start": range.start, "end": range.end}));
+            }
+            if e.session().edit.timeline_selection != range {
+                e.session_mut().edit.timeline_selection = range;
+            }
+            Ok(json!({"selection": range}))
+        }),
         cmd!(noundo "edit.select_none", "Deselect All", [], None, "{}", always, |e, _| {
             let s = e.session_mut();
             s.edit.selected_tracks.clear();
@@ -413,9 +433,16 @@ fn paste(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn clear(e: &mut Engine, p: &Value) -> Result<Value> {
-    let tracks = tracks_required(e, "edit.clear", p)?;
+    let mut tracks = tracks_required(e, "edit.clear", p)?;
     let range = range_param(e, "edit.clear", p)?;
     let ids = clip_ids_param(e, p);
+    if !range.is_empty() {
+        let s = e.session();
+        let mut seen: std::collections::HashSet<_> = tracks.iter().copied().collect();
+        let members: Vec<_> =
+            tracks.iter().flat_map(|folder| ops::folder_overview_tracks(s, *folder)).map(|track| track.id).filter(|id| seen.insert(*id)).collect();
+        tracks.extend(members);
+    }
     let sh = shuffle(e.session());
     let s = e.session_mut();
     let mut n = 0;
@@ -482,6 +509,53 @@ fn reset_clip_gain(e: &mut Engine, p: &Value, _id: &str) -> Result<Value> {
         }
     }
     Ok(json!({"clips": ids.len()}))
+}
+
+#[cfg(test)]
+mod closed_folder_tests {
+    use super::*;
+    use soundcraft_model::{FileFormat, TrackKind};
+
+    #[test]
+    fn clear_from_closed_folder_edits_visible_members_and_undoes_together() {
+        let mut e = Engine::default();
+        e.execute(
+            "track.new",
+            &json!({"rows": [
+                {"kind": "folder", "name": "Band"}, {"kind": "folder", "name": "Vocals"},
+                {"name": "Lead"}, {"name": "Harmony"}, {"name": "Hidden take"}, {"name": "Outside"}
+            ]}),
+        )
+        .unwrap();
+        for (tracks, folder) in [(vec!["Lead", "Vocals", "Hidden take"], "Band"), (vec!["Harmony"], "Vocals")] {
+            e.execute("track.move_to_folder", &json!({"tracks": tracks, "folder": folder})).unwrap();
+        }
+        e.execute("track.hide", &json!({"track": "Hidden take", "hidden": true})).unwrap();
+        e.execute("track.folder_toggle", &json!({"track": "Band", "open": false})).unwrap();
+        let s = e.session_mut();
+        s.edit.edit_mode = EditMode::Slip;
+        let wave = craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![vec![0.1; 1000]] };
+        let source = crate::io::add_source(s, "Signal.wav", wave, None, FileFormat::Wav);
+        let ids: Vec<_> = s.tracks.iter().filter(|track| track.kind == TrackKind::Audio).map(|track| track.id).collect();
+        for id in ids {
+            let clip = Clip::audio(s.new_clip_id(), "Signal", source, 0, 0, 1000);
+            s.track_mut(id).unwrap().playlist_mut().unwrap().clips.push(clip);
+        }
+        e.execute("edit.select", &json!({"tracks": ["Band"], "start": 250, "end": 750})).unwrap();
+        let before = e.session_arc();
+        let undo = e.undo_history().len();
+        assert_eq!(e.run("edit.clear").unwrap()["removed"], 2);
+        for name in ["Lead", "Harmony"] {
+            let clips = e.session().track_by_name(name).unwrap().clips();
+            assert_eq!(clips.iter().map(|clip| (clip.start, clip.end())).collect::<Vec<_>>(), [(0, 250), (750, 1000)]);
+        }
+        for name in ["Outside", "Hidden take"] {
+            assert_eq!(e.session().track_by_name(name), before.track_by_name(name));
+        }
+        assert_eq!(e.undo_history().len(), undo + 1);
+        assert!(e.undo());
+        assert_eq!(e.session().tracks, before.tracks);
+    }
 }
 
 fn clear_automation(e: &mut Engine, p: &Value, which: Option<&str>) -> Result<Value> {

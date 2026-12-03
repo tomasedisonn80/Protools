@@ -24,6 +24,7 @@ soundcraft-mix.workspace = true
 soundcraft-video.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 thiserror.workspace = true
 log.workspace = true
 craft-docpath.workspace = true

@@ -150,6 +150,18 @@ fn automation(app: &mut SoundApp, ctx: &egui::Context) {
             }
         }
         ui.separator();
+        if ui.add_enabled(app.is_playing(), egui::Button::new(crate::localization::text("Write Back to Punch"))).clicked()
+            && let Err(error) = app.run("automation.write_back_to_punch", json!({}))
+        {
+            app.ui.status = crate::localization::error_text(&error);
+        }
+        let mut write_to_end = app.automation_write_end.is_some();
+        if ui.checkbox(&mut write_to_end, crate::localization::text("Write to End on Stop")).changed() {
+            let _ = app.run("automation.write_to_end_on_stop", json!({"value": write_to_end}));
+        }
+        if let Some(end) = app.automation_write_end {
+            ui.label(crate::localized_format!("Write endpoint at sample {}", end));
+        }
         if ui.button(crate::localization::text("Write to Current")).clicked() {
             let _ = app.run("automation.write_to_current", json!({}));
         }
@@ -480,6 +492,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.auto_name_separated_clips = app.ui.auto_name_separated_clips;
     st.auto_click_track = app.ui.auto_click_track;
     st.enable_automation_in_record = app.ui.enable_automation_in_record;
+    st.console_monitor_indicators = app.ui.console_monitor_indicators;
     st.clear_range_on_musical_editor_open = app.ui.clear_range_on_musical_editor_open;
     st.after_write = app.ui.after_write;
     st.automation_match_ms = app.ui.automation_match_ms;
@@ -489,6 +502,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.recent_sessions = app.ui.recent_sessions.clone();
     st.session_locations = app.ui.session_locations.clone();
     st.session_templates = app.ui.session_templates.clone();
+    st.historical_checkpoints = app.ui.historical_checkpoints;
     st.show_configurations = true;
     crate::docking::cancel_replaced_state(app, &st);
     app.engine.set_history_limit(st.undo_levels);

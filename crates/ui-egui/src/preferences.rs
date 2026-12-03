@@ -6,6 +6,7 @@ use crate::SoundApp;
 use crate::theme::{ThemeMode, Tokens};
 use egui::{Key, Modifiers, RichText, Stroke, vec2};
 use serde_json::json;
+use soundcraft_model::TransportStep;
 
 const PREFERENCES_WINDOW_WIDTH: f32 = 900.0;
 const PREFERENCES_WINDOW_HEIGHT: f32 = 945.0;
@@ -206,6 +207,25 @@ pub struct ZoomToggleSettings {
     pub follow_selection: bool,
 }
 
+/// Per-installation settings for scheduled and numbered session history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CheckpointPreferences {
+    pub enabled: bool,
+    pub minutes: u32,
+    pub keep_backups: usize,
+}
+
+impl CheckpointPreferences {
+    pub(crate) const MAX_MINUTES: u32 = 24 * 60;
+}
+
+impl Default for CheckpointPreferences {
+    fn default() -> Self {
+        Self { enabled: false, minutes: 5, keep_backups: soundcraft_engine::io::DEFAULT_SESSION_BACKUP_LIMIT }
+    }
+}
+
 /// Values edited in the window before the user applies or cancels them.
 #[derive(Debug, Clone, Copy)]
 struct PreferencesDraft {
@@ -223,9 +243,12 @@ struct PreferencesDraft {
     automation_match_ms: u32,
     allow_latch_prime_in_stop: bool,
     enable_automation_in_record: bool,
+    console_monitor_indicators: bool,
     thin_automation_after_pass: bool,
     auto_arm_plugin_automation: bool,
     automation_thin_tolerance: f32,
+    transport_step: TransportStep,
+    checkpoints: CheckpointPreferences,
     theme_edited: bool,
     reduce_visual_effects_edited: bool,
     undo_levels_edited: bool,
@@ -244,13 +267,16 @@ struct PreferencesDraft {
     automation_match_edited: bool,
     allow_latch_prime_edited: bool,
     automation_in_record_edited: bool,
+    console_monitor_indicators_edited: bool,
     thin_automation_edited: bool,
     auto_arm_plugin_automation_edited: bool,
     automation_thin_tolerance_edited: bool,
+    transport_step_edited: bool,
+    checkpoints_edited: bool,
 }
 
 impl PreferencesDraft {
-    /// Starts a clean draft from the current live, per-machine settings.
+    /// Starts a clean draft from the current live settings.
     fn from_live(app: &SoundApp) -> Self {
         Self {
             theme: app.ui.theme,
@@ -267,9 +293,12 @@ impl PreferencesDraft {
             automation_match_ms: app.ui.automation_match_ms,
             allow_latch_prime_in_stop: app.ui.allow_latch_prime_in_stop,
             enable_automation_in_record: app.ui.enable_automation_in_record,
+            console_monitor_indicators: app.ui.console_monitor_indicators,
             thin_automation_after_pass: app.ui.thin_automation_after_pass,
             auto_arm_plugin_automation: app.ui.auto_arm_plugin_automation,
             automation_thin_tolerance: app.ui.automation_thin_tolerance,
+            transport_step: TransportStep::for_session(app.engine.session()),
+            checkpoints: app.ui.historical_checkpoints,
             theme_edited: false,
             reduce_visual_effects_edited: false,
             undo_levels_edited: false,
@@ -288,9 +317,12 @@ impl PreferencesDraft {
             automation_match_edited: false,
             allow_latch_prime_edited: false,
             automation_in_record_edited: false,
+            console_monitor_indicators_edited: false,
             thin_automation_edited: false,
             auto_arm_plugin_automation_edited: false,
             automation_thin_tolerance_edited: false,
+            transport_step_edited: false,
+            checkpoints_edited: false,
         }
     }
 
@@ -335,6 +367,9 @@ impl PreferencesDraft {
         if !self.edit_length_edited {
             self.edit_length_seconds = app.ui.edit_length_seconds;
         }
+        if !self.console_monitor_indicators_edited {
+            self.console_monitor_indicators = app.ui.console_monitor_indicators;
+        }
         if !self.release_input_edited {
             self.release_input_on_disarm = app.ui.release_input_on_disarm;
         }
@@ -359,6 +394,12 @@ impl PreferencesDraft {
         if !self.automation_thin_tolerance_edited {
             self.automation_thin_tolerance = app.ui.automation_thin_tolerance;
         }
+        if !self.checkpoints_edited {
+            self.checkpoints = app.ui.historical_checkpoints;
+        }
+        if !self.transport_step_edited {
+            self.transport_step = TransportStep::for_session(app.engine.session());
+        }
     }
 
     /// Remembers which values the user changed during the current UI frame.
@@ -376,6 +417,7 @@ impl PreferencesDraft {
         self.separate_zoom_grid_edited |= self.zoom_toggle.separate_grid != before.zoom_toggle.separate_grid;
         self.follow_zoom_selection_edited |= self.zoom_toggle.follow_selection != before.zoom_toggle.follow_selection;
         self.edit_length_edited |= self.edit_length_seconds != before.edit_length_seconds;
+        self.console_monitor_indicators_edited |= self.console_monitor_indicators != before.console_monitor_indicators;
         self.release_input_edited |= self.release_input_on_disarm != before.release_input_on_disarm;
         self.after_write_edited |= self.after_write != before.after_write;
         self.automation_match_edited |= self.automation_match_ms != before.automation_match_ms;
@@ -384,6 +426,8 @@ impl PreferencesDraft {
         self.thin_automation_edited |= self.thin_automation_after_pass != before.thin_automation_after_pass;
         self.auto_arm_plugin_automation_edited |= self.auto_arm_plugin_automation != before.auto_arm_plugin_automation;
         self.automation_thin_tolerance_edited |= self.automation_thin_tolerance != before.automation_thin_tolerance;
+        self.transport_step_edited |= self.transport_step != before.transport_step;
+        self.checkpoints_edited |= self.checkpoints != before.checkpoints;
     }
 }
 
@@ -431,9 +475,15 @@ enum Control {
     AutomationMatchTime,
     AllowLatchPrimeInStop,
     EnableAutomationInRecord,
+    ConsoleMonitorIndicators,
     ThinAutomationAfterPass,
     AutomationThinTolerance,
     AutoArmPluginAutomation,
+    BackForwardAmount,
+    BackForwardTimeScale,
+    EnableCheckpoints,
+    CheckpointMinutes,
+    SessionBackupRetention,
 }
 
 impl Control {
@@ -464,9 +514,15 @@ impl Control {
             Self::AutomationMatchTime => "Automation Match Time",
             Self::AllowLatchPrimeInStop => "Allow Latch Prime in Stop",
             Self::EnableAutomationInRecord => "Enable Automation in Record",
+            Self::ConsoleMonitorIndicators => "Console-Style Input Monitoring Indicators",
             Self::ThinAutomationAfterPass => "Thin Automation After Pass",
             Self::AutomationThinTolerance => "Thinning Tolerance",
             Self::AutoArmPluginAutomation => "Arm New Plugin Controls",
+            Self::EnableCheckpoints => "Enable Session File Auto Backup",
+            Self::CheckpointMinutes => "Backup Every",
+            Self::SessionBackupRetention => "Keep Most Recent Session Backups",
+            Self::BackForwardAmount => "Back/Forward Amount",
+            Self::BackForwardTimeScale => "Back/Forward Time Scale",
         }
     }
 
@@ -492,6 +548,10 @@ impl Control {
             Self::AfterWrite => {
                 let modes = AfterWrite::ALL.map(|mode| both(mode.label())).join(" ");
                 format!("{} {modes}", both(self.label()))
+            }
+            Self::BackForwardTimeScale => {
+                let units = TRANSPORT_STEP_UNITS.map(|(label, _)| both(label)).join(" ");
+                format!("{} {units}", both(self.label()))
             }
             _ => both(self.label()),
         }
@@ -556,6 +616,9 @@ const DISPLAY: &[Section] = &[
     },
 ];
 
+const TRANSPORT_STEP_UNITS: [(&str, TransportStep); 3] =
+    [("Seconds", TransportStep::Seconds(1.0)), ("Bars", TransportStep::Bars(2)), ("Quarter notes", TransportStep::QuarterNotes(1))];
+
 const OPERATION: &[Section] = &[
     Section {
         title: "Transport",
@@ -569,8 +632,8 @@ const OPERATION: &[Section] = &[
             Control::Check("Reserve Voices for Preview in Context"),
             Control::Value("Custom Shuttle Lock Speed", "800 %"),
             Control::Value("Custom Fast Forward/Rewind Speed", "300 %"),
-            Control::Value("Back/Forward Amount", "2|0|000"),
-            Control::Choice("Back/Forward Time Scale", "Bars|Beats"),
+            Control::BackForwardAmount,
+            Control::BackForwardTimeScale,
             Control::Radios("Numeric Keypad", &["Classic", "Transport", "Shuttle"]),
             Control::Check("Use Separate Play and Stop Keys"),
         ],
@@ -587,20 +650,13 @@ const OPERATION: &[Section] = &[
             Control::Check("Mute Record-Armed Tracks While Stopped"),
             Control::Check("Enable DSP Mode for Record-Armed or Input-Monitored Tracks"),
             Control::Check("Disable DSP Mode when Disabling Record and Input"),
-            Control::Check("Console-Style Input Monitoring Indicators"),
+            Control::ConsoleMonitorIndicators,
             Control::Check("Create New Playlists when Loop Recording"),
             Control::Radios("Online Recording Starts", &["At Timecode Lock", "At Insertion or Selection"]),
             Control::Value("Destructive Punch File Length", "25 minutes"),
         ],
     },
-    Section {
-        title: "Auto Backup",
-        controls: &[
-            Control::Check("Enable Session File Auto Backup"),
-            Control::Value("Keep Most Recent Session Backups", "10"),
-            Control::Value("Backup Every", "5 minutes"),
-        ],
-    },
+    Section { title: "Auto Backup", controls: &[Control::EnableCheckpoints, Control::SessionBackupRetention, Control::CheckpointMinutes] },
     Section {
         title: "Miscellaneous",
         controls: &[
@@ -1101,11 +1157,26 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     "release_input_on_disarm": draft.release_input_on_disarm,
                     "allow_latch_prime_in_stop": draft.allow_latch_prime_in_stop,
                     "enable_automation_in_record": draft.enable_automation_in_record,
+                    "console_monitor_indicators": draft.console_monitor_indicators,
                     "thin_automation_after_pass": draft.thin_automation_after_pass,
                 "auto_arm_plugin_automation": draft.auto_arm_plugin_automation,
                     "automation_thin_tolerance": draft.automation_thin_tolerance,
                 }),
             );
+            if draft.checkpoints_edited {
+                let _ = app.run(
+                    "ui.session_checkpoints",
+                    json!({"enabled": draft.checkpoints.enabled, "minutes": draft.checkpoints.minutes, "keep_backups": draft.checkpoints.keep_backups}),
+                );
+            }
+            if draft.transport_step_edited {
+                let params = match draft.transport_step {
+                    TransportStep::Seconds(seconds) => json!({"seconds": seconds}),
+                    TransportStep::Bars(bars) => json!({"bars": bars}),
+                    TransportStep::QuarterNotes(notes) => json!({"quarter_notes": notes}),
+                };
+                let _ = app.run("transport.step", params);
+            }
             open = false;
             app.preferences.discard_draft();
         }
@@ -1313,6 +1384,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                 }
             });
         }
+        Control::ConsoleMonitorIndicators => {
+            ui.checkbox(&mut draft.console_monitor_indicators, label(control.label()));
+        }
         Control::EnableAutomationInRecord => {
             ui.checkbox(&mut draft.enable_automation_in_record, label(control.label()));
         }
@@ -1344,6 +1418,51 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         Control::AutoArmPluginAutomation => {
             ui.checkbox(&mut draft.auto_arm_plugin_automation, label(control.label()))
                 .on_hover_text(crate::localization::text("Arm continuous controls when adding a built-in insert."));
+        }
+        Control::EnableCheckpoints => {
+            ui.add_enabled_ui(!cfg!(target_arch = "wasm32"), |ui| {
+                ui.checkbox(&mut draft.checkpoints.enabled, label(control.label()));
+            });
+        }
+        Control::SessionBackupRetention => {
+            ui.add_enabled_ui(!cfg!(target_arch = "wasm32"), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(label(control.label()));
+                    ui.add(egui::DragValue::new(&mut draft.checkpoints.keep_backups).range(1..=soundcraft_engine::io::MAX_SESSION_BACKUP_LIMIT));
+                });
+            });
+        }
+        Control::CheckpointMinutes => {
+            ui.add_enabled_ui(!cfg!(target_arch = "wasm32"), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(label(control.label()));
+                    ui.add(egui::DragValue::new(&mut draft.checkpoints.minutes).range(1..=CheckpointPreferences::MAX_MINUTES));
+                    ui.label(crate::localization::text("Minutes"));
+                });
+            });
+        }
+        Control::BackForwardTimeScale => {
+            let kind = std::mem::discriminant(&draft.transport_step);
+            let current = TRANSPORT_STEP_UNITS.iter().find(|(_, step)| std::mem::discriminant(step) == kind).map_or("Seconds", |(name, _)| *name);
+            egui::ComboBox::new(id, label("Back/Forward Time Scale")).selected_text(crate::localization::text(current)).show_ui(ui, |ui| {
+                for (name, default) in TRANSPORT_STEP_UNITS {
+                    if ui.selectable_label(name == current, crate::localization::text(name)).clicked() && name != current {
+                        draft.transport_step = default;
+                    }
+                }
+            });
+        }
+        Control::BackForwardAmount => {
+            let (value, unit) = match &mut draft.transport_step {
+                TransportStep::Seconds(seconds) => (egui::DragValue::new(seconds).range(0.0..=TransportStep::MAX_SECONDS).speed(0.05), "Seconds"),
+                TransportStep::Bars(bars) => (egui::DragValue::new(bars).range(1..=TransportStep::MAX_MUSICAL), "Bars"),
+                TransportStep::QuarterNotes(notes) => (egui::DragValue::new(notes).range(1..=TransportStep::MAX_MUSICAL), "Quarter notes"),
+            };
+            ui.horizontal(|ui| {
+                let caption = ui.label(label("Back/Forward Amount"));
+                ui.add(value).labelled_by(caption.id);
+                ui.label(crate::localization::text(unit));
+            });
         }
         Control::Check(text) => {
             let mut value = false;
@@ -1879,6 +1998,32 @@ mod tests {
             assert_eq!(clips.len(), 2);
             assert_eq!(clips[0].name != clips[1].name, numbered);
         }
+    }
+
+    #[test]
+    fn back_forward_preferences_apply_the_musical_step_to_the_toolbar() {
+        let mut harness = preferences_harness(egui::vec2(1600.0, 1000.0));
+        {
+            let app = harness.state_mut();
+            app.run("event.tempo", json!({"at": 96_000, "bpm": 60})).unwrap();
+            app.ui.preferences_page = PreferencesPage::Operation;
+        }
+        harness.run_steps(4);
+        harness.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Back/Forward Time Scale").click();
+        harness.run_steps(2);
+        harness.get_by_label("Bars").click();
+        harness.run_steps(2);
+        assert_eq!(TransportStep::for_session(harness.state().engine.session()), TransportStep::Seconds(1.0));
+        harness.get_by_label("OK").click();
+        harness.run_steps(2);
+
+        assert_eq!(TransportStep::for_session(harness.state().engine.session()), TransportStep::Bars(2));
+        harness.get_by_label("Fast Forward").click();
+        harness.run_steps(2);
+        assert_eq!(harness.state().engine.session().edit.playhead, 288_000);
+        harness.get_by_label("Rewind").click();
+        harness.run_steps(2);
+        assert_eq!(harness.state().engine.session().edit.playhead, 0);
     }
 
     /// Escape closes an open choice popup before it can cancel the complete window.

@@ -145,6 +145,23 @@ fn source_sample(src: &[f32], offset: Samples, rel: Samples, stretch: f64) -> f3
 /// half-open on the timeline in either direction, so consecutive sweeps share no boundary sample.
 /// A long span can be traversed in a shorter preview buffer without reversing its order.
 pub fn render_scrub_span(s: &Session, track: TrackId, from: Samples, to: Samples, out: &mut [[f32; 2]]) {
+    render_scrub(s, track, None, from, to, out);
+}
+
+/// Audition only the clip being trimmed. The caller supplies a span bounded to its source
+/// handles. Material just outside the current clip is read through its original source offset.
+pub fn render_clip_scrub_span(s: &Session, track: TrackId, clip: &Clip, from: Samples, to: Samples, out: &mut [[f32; 2]]) {
+    let mut preview = clip.clone();
+    if from.min(to) < preview.start {
+        preview.trim_start_to(from.min(to));
+    }
+    if from.max(to) > preview.end() {
+        preview.trim_end_to(from.max(to));
+    }
+    render_scrub(s, track, Some(&preview), from, to, out);
+}
+
+fn render_scrub(s: &Session, track: TrackId, only: Option<&Clip>, from: Samples, to: Samples, out: &mut [[f32; 2]]) {
     out.fill([0.0; 2]);
     let range = Range::new(from.max(0), to.max(0));
     let Some(t) = s.track(track).filter(|t| !t.inactive) else { return };
@@ -157,7 +174,8 @@ pub fn render_scrub_span(s: &Session, track: TrackId, from: Samples, to: Samples
     let index = |samples: Samples| ((i128::from(samples) * frames + distance - 1) / distance) as usize;
     let channels = t.channels();
     let speakers = t.format.speakers();
-    for clip in t.clips().iter().filter(|clip| !clip.muted) {
+    let clips = only.map_or(t.clips(), std::slice::from_ref);
+    for clip in clips.iter().filter(|clip| !clip.muted) {
         let ClipContent::Audio { source, offset } = clip.content else { continue };
         let Some(hit) = clip.range().intersect(&range) else { continue };
         let Some(audio) = s.pool.get(source).filter(|audio| !audio.buffer.channels.is_empty()) else { continue };

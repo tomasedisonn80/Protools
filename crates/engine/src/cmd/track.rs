@@ -3,6 +3,7 @@ use super::{
     CommandSpec, always, bad, bool_or, has_selection, has_tracks, i64_or, range_param, str_param, track_param, tracks_param, tracks_required,
 };
 
+pub(super) use crate::edit::in_folder;
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{ChannelFormat, ClipContent, Group, GroupId, Playlist, Route, Session, Track, TrackHeight, TrackId, TrackKind, TrackPitch};
@@ -656,20 +657,6 @@ fn move_to_folder(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     place_under(s, fid, &tracks);
     Ok(json!({"folder": fid, "bus": bus}))
-}
-
-/// Whether `track` sits inside `folder`, directly or through nested folders.
-pub(super) fn in_folder(s: &Session, track: TrackId, folder: TrackId) -> bool {
-    let mut current = s.track(track).and_then(|track| track.folder);
-    // The depth cap guards against a cyclic folder chain in a hostile session file.
-    for _ in 0..64 {
-        match current {
-            Some(parent) if parent == folder => return true,
-            Some(parent) => current = s.track(parent).and_then(|track| track.folder),
-            None => return false,
-        }
-    }
-    false
 }
 
 fn folder_toggle(e: &mut Engine, p: &Value) -> Result<Value> {

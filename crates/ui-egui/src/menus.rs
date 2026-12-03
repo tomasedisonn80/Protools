@@ -84,11 +84,14 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.language", "Language", "", None),
     ("ui.theme", "Appearance", "", None),
     ("ui.reduce_visual_effects", "Reduce Visual Effects", "", None),
+    ("automation.write_back_to_punch", "Write Back to Punch", "", None),
+    ("automation.write_to_end_on_stop", "Write to End on Stop", "", None),
     ("automation.mute_hold", "Hold Mute in Touch", "", None),
     ("automation.latch_prime", "Prepare Latch Automation", "", None),
     ("ui.undo_levels", "Levels of Undo", "", None),
     ("ui.auto_name_separated_clips", "Auto-Name Separated Clips", "", None),
     ("ui.auto_click_track", "Create a click track in new sessions", "", None),
+    ("ui.session_checkpoints", "Session Checkpoints", "", None),
     ("ui.sends_default", "Sends Default to", "", None),
     ("ui.zoom_toggle_settings", "Zoom Toggle Settings", "", None),
 ];
@@ -265,10 +268,12 @@ pub fn tree() -> Vec<MenuNode> {
     }
     insert_path(&mut roots, "Window > Reset Panel Layout");
     insert_path(&mut roots, "Edit > Clear Front Layer");
+    insert_path(&mut roots, "Options > Monitor MIDI on Selected Instrument");
     insert_path(&mut roots, "View > Waveforms > Increase Selected Track Scale");
     insert_path(&mut roots, "View > Waveforms > Decrease Selected Track Scale");
     insert_path(&mut roots, "View > Waveforms > Match to Top Audio Track");
     insert_path(&mut roots, "Edit > Paste Special > Merge Automation");
+    insert_path(&mut roots, "Edit > Automation > Glide and Hold to Next Breakpoint");
     // Not in the observed catalog either; Pro Tools lists it right under Identify Sync Point.
     if let Some(clip) = roots.iter_mut().find(|n| n.path == "Clip") {
         let at = clip.children.iter().position(|n| n.path == "Clip > Identify Sync Point").map_or(clip.children.len(), |i| i + 1);
@@ -478,6 +483,7 @@ fn checked_state(app: &SoundApp, path: &str, id: Option<&str>) -> bool {
         Some("options.automation_follows_edit") => e.automation_follows_edit,
         Some("options.markers_follow_edit") => e.markers_follow_edit,
         Some("options.click") => e.click,
+        Some("options.midi_follow_selection") => e.flag("options.midi_follow_selection"),
         Some("options.delay_compensation") => e.delay_compensation,
         Some("options.pre_fader_metering") => e.pre_fader_metering,
         Some("view.ruler") => path.rsplit(" > ").next().map(ruler_id).is_some_and(|r| e.rulers.iter().any(|x| x == r)),
@@ -639,6 +645,38 @@ pub fn invoke_shortcut_dialog(app: &mut SoundApp, id: &str) -> bool {
 /// Commands that open a dialog first: the listed ones, Score Setup, and anything that needs a path.
 fn wants_dialog(id: &str) -> bool {
     DIALOG_COMMANDS.contains(&id) || id == "file.score_setup" || crate::dialogs::takes_path(id)
+}
+
+fn set_session_checkpoints(app: &mut SoundApp, p: &Value) -> Result<Value, String> {
+    let mut prefs = app.ui.historical_checkpoints;
+    if let Some(enabled) = p.get("enabled") {
+        let Some(enabled) = enabled.as_bool() else {
+            return Err("enabled must be true or false".into());
+        };
+        prefs.enabled = enabled;
+    }
+    if let Some(minutes) = p.get("minutes") {
+        let Some(minutes) = minutes
+            .as_u64()
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|value| (1..=crate::preferences::CheckpointPreferences::MAX_MINUTES).contains(value))
+        else {
+            return Err("minutes must be a whole number from 1 to 1440".into());
+        };
+        prefs.minutes = minutes;
+    }
+    if let Some(keep) = p.get("keep_backups") {
+        let max = soundcraft_engine::io::MAX_SESSION_BACKUP_LIMIT;
+        let Some(keep) = keep.as_u64().and_then(|v| usize::try_from(v).ok()).filter(|v| (1..=max).contains(v)) else {
+            return Err(format!("keep_backups must be a whole number from 1 to {max}"));
+        };
+        prefs.keep_backups = keep;
+    }
+    if prefs.enabled != app.ui.historical_checkpoints.enabled || prefs.minutes != app.ui.historical_checkpoints.minutes {
+        app.checkpoint_schedule = None;
+    }
+    app.ui.historical_checkpoints = prefs;
+    Ok(json!({"enabled": prefs.enabled, "minutes": prefs.minutes, "keep_backups": prefs.keep_backups}))
 }
 
 /// Handle UI-layer commands. Returns None when `id` is not a UI command.
@@ -938,6 +976,8 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             }
             json!({"value": app.ui.auto_click_track})
         }
+        "ui.session_checkpoints" => return Some(set_session_checkpoints(app, p)),
+
         "ui.sends_default" => {
             // No `level` reads the value back; a `level` that is not a string is an error, so
             // `{"level": 0}` cannot look like it set 0 dB while changing nothing.
@@ -974,6 +1014,8 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
         }
         "automation.latch_prime" => return Some(app.latch_prime_command(p)),
         "automation.mute_hold" => return Some(app.mute_hold_command(p)),
+        "automation.write_back_to_punch" => return Some(app.write_back_to_punch()),
+        "automation.write_to_end_on_stop" => return Some(app.write_to_end_command(p)),
         "ui.set" => match serde_json::to_value(&app.ui) {
             Ok(mut cur) => {
                 if let (Some(obj), Some(patch)) = (cur.as_object_mut(), p.as_object()) {
@@ -999,6 +1041,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
                         let opened_editor = (!app.ui.show_midi_editor && ns.show_midi_editor) || (!app.ui.show_score && ns.show_score);
                         app.recent_changed |= app.ui.clear_range_on_musical_editor_open != ns.clear_range_on_musical_editor_open;
                         crate::docking::cancel_replaced_state(app, &ns);
+                        app.recent_changed |= app.ui.console_monitor_indicators != ns.console_monitor_indicators;
                         let was_allowed = app.automation_recording_allowed();
                         app.ui = ns;
                         if opened_editor {

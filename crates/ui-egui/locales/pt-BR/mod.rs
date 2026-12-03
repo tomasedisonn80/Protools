@@ -455,10 +455,45 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "{} • Contains automation" => "{} • Contém automação",
         "Import Track Presets" => "Importar presets de pista",
         "Remove {}" => "Remover {}",
+        "Direct input monitoring for {}" => "Monitoração direta de entrada para {}",
+        "Measured tempo: {bpm:.2} BPM" => "Andamento medido: {bpm:.2} BPM",
+        "Playback monitoring for {}" => "Monitoração de reprodução para {}",
+        "Shift-drag an audio edge to audition the trim" => "Arraste uma borda de áudio com Shift para ouvir o recorte",
+        "Tap" => "Marcar",
+        "Tap Tempo" => "Marcar andamento",
+        "Tap Tempo: {count} of {needed} taps" => "Marcar andamento: {count} de {needed} toques",
+        "Tap four times to measure the tempo at the playhead" => "Toque quatro vezes para medir o andamento no cursor de reprodução",
         "Arm New Plugin Controls" => "Armar novos controles de plug-in",
         "Create a click track in new sessions" => "Criar uma pista de clique em novas sessões",
         "Thin Automation After Pass" => "Simplificar a automação ao concluir a passagem",
         "Thinning Tolerance" => "Tolerância da simplificação",
+        "Alt-drag an audio edge to stretch without changing pitch" => "Arraste uma borda de áudio com Alt para esticar sem mudar a altura",
+        "Chase Held MIDI Notes" => "Reproduzir notas MIDI já em curso",
+        "Clip overview for {}" => "Visão geral dos clipes de {}",
+        "Collapse members of {}" => "Recolher pistas de {}",
+        "Copy only the selected timeline range" => "Copiar apenas o intervalo selecionado na linha do tempo",
+        "Create Aux from Preset…" => "Criar auxiliar a partir de preset…",
+        "Duplicate notes" => "Duplicar notas",
+        "Expand members of {}" => "Expandir pistas de {}",
+        "Freehand" => "À mão livre",
+        "Resize session overview" => "Redimensionar a visão geral da sessão",
+        "Middle-drag the ruler to pan the timeline" => "Arraste a régua com o botão do meio para rolar a linha do tempo",
+        "Minutes" => "Minutos",
+        "Pencil pattern" => "Padrão do lápis",
+        "Preserve audio source folders" => "Preservar pastas das fontes de áudio",
+        "Preserve original WAV or AIFF" => "Preservar WAV ou AIFF original",
+        "Select a timeline range to enable this option." => "Selecione um intervalo na linha do tempo para ativar esta opção.",
+        "Session checkpoint failed: {error}" => "Falha no ponto de restauração da sessão: {error}",
+        "Shift-drag to extend the edit selection from the insertion point" => {
+            "Arraste com Shift para estender a seleção de edição a partir da inserção"
+        }
+        "The autosave thread stopped." => "A tarefa de salvamento automático parou.",
+        "Use files at the session sample rate and keep them available until you save the session." => {
+            "Use arquivos na taxa de amostragem da sessão e mantenha-os disponíveis até salvar a sessão."
+        }
+        "Write Back to Punch" => "Gravar automação até o início da passagem",
+        "Write endpoint at sample {}" => "Fim da gravação na amostra {}",
+        "Write to End on Stop" => "Gravar até o fim ao parar",
         _ => return menu_translate(source),
     })
 }
@@ -710,6 +745,7 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "MIDI Operations Window" => "Janela de operações MIDI",
         "MIDI Studio..." => "Estúdio MIDI...",
         "MIDI Thru" => "MIDI Thru",
+        "Monitor MIDI on Selected Instrument" => "Monitorar MIDI no instrumento selecionado",
         "MIDI Track Offsets" => "Deslocamentos de faixa MIDI",
         "MIDI..." => "MIDI...",
         "Machine Track Arming" => "Armar faixa da máquina",

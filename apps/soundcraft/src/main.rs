@@ -162,7 +162,7 @@ fn services() -> Services {
                 "session.open" => d.add_filter("SoundCraft Session", &["scraft"]),
                 "file.import_aaf" => d.add_filter("AAF session data", &["aaf"]),
                 "file.import_midi" => d.add_filter("MIDI", &["mid", "midi", "smf"]),
-                "track.load_preset" => d.add_filter("SoundCraft Track Preset", &["json"]),
+                "track.load_preset" | "track.preset_receiver" => d.add_filter("SoundCraft Track Preset", &["json"]),
                 _ => d.add_filter("Audio", craft_audio::DECODE_EXTENSIONS),
             };
             d.pick_file()

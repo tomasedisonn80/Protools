@@ -130,6 +130,109 @@ fn a_hidden_window_still_autosaves() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn scheduled_checkpoints_keep_dirty_history_and_stop_when_disabled() {
+    use soundcraft_engine::{Engine, autosave, io};
+    use soundcraft_model::Session;
+    use std::time::Duration;
+
+    let dir = autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-checkpoints-test").unwrap();
+    let ctx = egui::Context::default();
+    let mut app = SoundApp::new(Engine::new(Session::default()), None, Services::default());
+    app.autosave_dir = Some(dir.clone());
+    let tick = |app: &mut SoundApp, seconds| {
+        app.advance_test_clock(Duration::from_secs(seconds));
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        if let Some(writer) = &app.autosaver {
+            writer.flush().unwrap();
+        }
+    };
+    let history = || {
+        let root = dir.join("Checkpoints");
+        if !root.is_dir() {
+            return Vec::new();
+        }
+        let mut counts: Vec<_> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path().join("session.scraft");
+                let mut reopened = Engine::new(Session::default());
+                assert!(io::open_session(&mut reopened, path).unwrap().is_empty());
+                reopened.session().tracks.len()
+            })
+            .collect();
+        counts.sort_unstable();
+        counts
+    };
+    assert_eq!(app.run("ui.session_checkpoints", json!({})).unwrap(), json!({"enabled": false, "minutes": 5, "keep_backups": 10}));
+    assert!(app.run("ui.session_checkpoints", json!({"enabled": true, "minutes": 0})).is_err());
+    assert!(!app.ui.historical_checkpoints.enabled);
+    app.run("ui.session_checkpoints", json!({"enabled": true, "minutes": 1})).unwrap();
+    let saved: crate::UiState = serde_json::from_str(&serde_json::to_string(&app.ui).unwrap()).unwrap();
+    assert_eq!(saved.historical_checkpoints, app.ui.historical_checkpoints);
+    let starting_tracks = app.engine.session().tracks.len();
+    app.run("track.new", json!({"name": "First checkpoint"})).unwrap();
+    tick(&mut app, 0);
+    tick(&mut app, 59);
+    assert!(history().is_empty());
+    tick(&mut app, 1);
+    assert_eq!(history(), [starting_tracks + 1]);
+    app.run("track.new", json!({"name": "Second checkpoint"})).unwrap();
+    tick(&mut app, 60);
+    assert_eq!(history(), [starting_tracks + 1, starting_tracks + 2]);
+    tick(&mut app, 60);
+    assert_eq!(history(), [starting_tracks + 1, starting_tracks + 2]);
+    app.run("ui.session_checkpoints", json!({"enabled": false})).unwrap();
+    app.run("track.new", json!({"name": "After disabling"})).unwrap();
+    tick(&mut app, 120);
+    assert_eq!(history(), [starting_tracks + 1, starting_tracks + 2]);
+    assert!(app.engine.is_dirty());
+    assert!(app.engine.path.is_none());
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn numbered_session_backups_keep_the_configured_latest_versions() {
+    use soundcraft_engine::{Engine, autosave};
+    use soundcraft_model::Session;
+
+    let dir = autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-backup-retention-test").unwrap();
+    let path = dir.join("Song.scraft");
+    let backups = dir.join("Backups");
+    std::fs::create_dir(&backups).unwrap();
+    std::fs::write(backups.join("Other backup 1.scraft"), "other project").unwrap();
+    std::fs::write(backups.join("Song backup 0001.scraft"), "unmanaged file").unwrap();
+    let mut app = SoundApp::new(Engine::new(Session::default()), None, Services::default());
+    assert_eq!(app.run("ui.session_checkpoints", json!({"keep_backups": 3})).unwrap()["keep_backups"], 3);
+    assert!(app.run("ui.session_checkpoints", json!({"keep_backups": 0})).is_err());
+    let saved: crate::UiState = serde_json::from_str(&serde_json::to_string(&app.ui).unwrap()).unwrap();
+    assert_eq!(saved.historical_checkpoints.keep_backups, 3);
+
+    app.run("session.save_as", json!({"path": path})).unwrap();
+    let old = std::fs::read(&path).unwrap();
+    let mut versions = vec![old];
+    for number in 1..=5 {
+        app.run("track.new", json!({"name": format!("Version {number}")})).unwrap();
+        app.run("session.save", json!({})).unwrap();
+        versions.push(std::fs::read(&path).unwrap());
+    }
+
+    for number in 2..=6 {
+        let backup = backups.join(format!("Song backup {number}.scraft"));
+        if number >= 4 {
+            assert_eq!(std::fs::read(backup).unwrap(), versions[number - 2]);
+        } else {
+            assert!(!backup.exists());
+        }
+    }
+    assert_eq!(std::fs::read_to_string(backups.join("Other backup 1.scraft")).unwrap(), "other project");
+    assert_eq!(std::fs::read_to_string(backups.join("Song backup 0001.scraft")).unwrap(), "unmanaged file");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A clean demo session with its autosave folder, and an editor gesture still open on Keys
 /// when `gesture` is set (its state hasn't reached the session yet).
 fn app_with_editor_gesture(name: &str, gesture: bool) -> (SoundApp, std::path::PathBuf) {
@@ -2213,4 +2316,128 @@ fn automation_mute_overwrite_holds_the_start_state_across_old_transitions() {
         }
         assert!(changed, "a scheduled transition was overwritten");
     }
+}
+
+#[test]
+fn automation_write_to_end_extends_only_the_terminal_lane_once_and_preserves_later_points() {
+    use soundcraft_model::{AutoParam, AutomationMode, ChannelFormat, Session, TrackKind};
+    use soundcraft_time::Range;
+    let endpoint = 10_000;
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Latch"));
+    s.edit.selection = Range::new(0, endpoint);
+    let t = s.track_mut(track).unwrap();
+    t.mixer.automation_mode = AutomationMode::Latch;
+    t.mixer.volume_db = -6.0;
+    t.lane_mut(&AutoParam::Pan(0)).set_point(6000, 0.25);
+    let pan = t.lane(&AutoParam::Pan(0)).unwrap().clone();
+    let volume = t.lane_mut(&AutoParam::Volume);
+    for (at, value) in [(0, -20.0), (8000, -12.0), (12_000, -18.0), (20_000, -24.0)] {
+        volume.set_point(at, value);
+    }
+    let old_volume = volume.clone();
+    let play_and_stop = |app: &mut SoundApp, from| {
+        app.run("transport.play", json!({"from": from})).unwrap();
+        app.handle_transport(0.03);
+        app.pointer_down = true;
+        app.gesture = Some(super::Gesture::Fader { track, start_db: -6.0 });
+        app.write_automation();
+        app.pointer_down = false;
+        app.gesture = None;
+        app.handle_transport(0.07);
+        app.write_automation();
+        app.run("transport.stop", json!({})).unwrap();
+        app.handle_transport(0.0);
+        app.engine.transport.position
+    };
+
+    let mut baseline = SoundApp::new(soundcraft_engine::Engine::new(s.clone()), None, Services::default());
+    let stop = play_and_stop(&mut baseline, 1000);
+    assert!(stop < 8000);
+    let unextended = baseline.engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap();
+
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+    assert_eq!(app.run("automation.write_to_end_on_stop", json!({"value": true})).unwrap()["end"], endpoint);
+    assert_eq!(play_and_stop(&mut app, 1000), stop);
+    let status = app.run("automation.write_to_end_on_stop", json!({})).unwrap();
+    assert!(status["end"].is_null());
+    let t = app.engine.session().track(track).unwrap();
+    let lane = t.lane(&AutoParam::Volume).unwrap();
+    assert_eq!(lane.value_at(stop, 0.0), -6.0);
+    assert_eq!(lane.value_at(8000, 0.0), -6.0);
+    assert_eq!(lane.value_at(endpoint, 0.0), -6.0);
+    assert_eq!(lane.value_at(endpoint + 1, 0.0), unextended.value_at(endpoint + 1, 0.0));
+    assert!((lane.value_at(11_000, 0.0) - unextended.value_at(11_000, 0.0)).abs() < 1e-5);
+    assert_eq!(&lane.points[lane.points.partition_point(|point| point.at < 12_000)..], &old_volume.points[2..]);
+    assert_eq!(t.lane(&AutoParam::Pan(0)), Some(&pan));
+    assert_eq!(app.engine.undo_history().len(), 1);
+    let extended = lane.clone();
+
+    app.run("mix.volume", json!({"track": track.0, "db": -3.0})).unwrap();
+    let second_stop = play_and_stop(&mut app, 2000);
+    assert!(second_stop < endpoint);
+    let lane = app.engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap();
+    assert_eq!(lane.value_at(second_stop, 0.0), -3.0);
+    assert_eq!(lane.value_at(endpoint, 0.0), extended.value_at(endpoint, 0.0));
+}
+
+#[test]
+fn automation_write_back_to_punch_holds_the_current_value_from_first_write_to_invocation() {
+    use soundcraft_model::{AutoParam, AutomationMode, ChannelFormat, Session, TrackKind};
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Latch"));
+    let tr = s.track_mut(track).unwrap();
+    tr.mixer.automation_mode = AutomationMode::Latch;
+    tr.lane_mut(&AutoParam::Pan(0)).set_point(6_000, 0.25);
+    let pan = tr.lane(&AutoParam::Pan(0)).unwrap().clone();
+    let volume = tr.lane_mut(&AutoParam::Volume);
+    for (at, value) in [(500, -22.0), (1500, -20.0), (12_000, -18.0), (20_000, -24.0)] {
+        volume.set_point(at, value);
+    }
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+    let lane = |app: &SoundApp| app.engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap().clone();
+    let move_fader = |app: &mut SoundApp, db| {
+        app.engine.execute_merged("mix.volume", &json!({"track": track.0, "db": db}), "fader").unwrap();
+    };
+    let command = "automation.write_back_to_punch";
+    app.run("transport.play", json!({"from": 1000})).unwrap();
+    app.handle_transport(0.05);
+    app.write_automation();
+    assert!(app.run(command, json!({})).is_err());
+    assert!(!app.engine.can_undo());
+
+    app.pointer_down = true;
+    app.gesture = Some(super::Gesture::Fader { track, start_db: 0.0 });
+    move_fader(&mut app, -11.0);
+    app.handle_transport(0.03);
+    app.write_automation();
+    let punch = app.engine.transport.position;
+    app.pointer_down = false;
+    app.gesture = None;
+    move_fader(&mut app, -8.0);
+    app.handle_transport(0.04);
+    app.write_automation();
+    let later = app.engine.transport.position;
+    // Invoke between write ticks. The command should read the current fader, not the last sample.
+    move_fader(&mut app, -3.0);
+    app.handle_transport(0.01);
+    let invoked = app.engine.transport.position;
+    assert!(invoked > later && later > punch);
+    let before = lane(&app);
+    assert_eq!(app.run(command, json!({})).unwrap()["lanes"], 1);
+    let after = lane(&app);
+    for at in [punch, punch + 1, later, invoked] {
+        assert_eq!(after.value_at(at, 0.0), -3.0);
+    }
+    assert_eq!(after.value_at(punch - 1, 0.0), before.value_at(punch - 1, 0.0));
+    assert_eq!(&after.points[..2], &before.points[..2]);
+    assert_eq!(after.value_at(invoked + 1, 0.0), before.value_at(invoked + 1, 0.0));
+    assert!(after.points.contains(before.points.last().unwrap()));
+    assert_eq!(app.engine.session().track(track).unwrap().lane(&AutoParam::Pan(0)), Some(&pan));
+
+    move_fader(&mut app, -9.0);
+    app.handle_transport(0.04);
+    app.write_automation();
+    assert_eq!(lane(&app).value_at(invoked, 0.0), -3.0);
+    assert_eq!(app.engine.undo_history().len(), 1);
 }

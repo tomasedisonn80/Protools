@@ -574,6 +574,50 @@ fn notes_held_across_a_seek_are_struck_again() {
 }
 
 #[test]
+fn held_notes_are_chased_only_on_tracks_that_enable_it() {
+    use soundcraft_midi::{Note, Sequence};
+
+    let mut s = Session::default();
+    let enabled = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Chase"));
+    let disabled = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("No chase"));
+    s.edit.set_flag(&format!("{MIDI_NOTE_CHASE_DISABLED_PREFIX}{}", disabled.0), true);
+    let initial = Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 400 };
+    let next = Note { start: 360, ..initial };
+    for (id, next_pitch) in [(enabled, 64), (disabled, 60)] {
+        let clip = s.new_clip_id();
+        let track = s.track_mut(id).unwrap();
+        track.instrument = Some(Insert::new("subtractive_synth"));
+        let sequence = Sequence { notes: vec![initial, Note { pitch: next_pitch, ..next }], ..Default::default() };
+        track.playlist_mut().unwrap().clips.push(Clip::midi(clip, "Held notes", 0, 24_000, sequence));
+    }
+    let samples = |ticks| s.tempo.tick_to_samples(ticks, s.sample_rate);
+    let start = samples(initial.length / 2);
+    let next_on = samples(next.start);
+    let release = samples(initial.end());
+    let release_block = start + (release - start) / 512 * 512;
+    let mut eng = MixEngine::new(s.sample_rate.as_f64() as f32, 512);
+    let held = |eng: &MixEngine, track, pitch| eng.strips[&track].held.contains(&pitch);
+
+    render_block(&mut eng, &s, start);
+    assert!(held(&eng, enabled, initial.pitch));
+    assert!(!held(&eng, disabled, initial.pitch));
+    assert!(eng.meters[&enabled].peak[0] > eng.meters[&disabled].peak[0]);
+
+    for pos in ((start + 512)..=release_block).step_by(512) {
+        render_block(&mut eng, &s, pos);
+        if pos + 512 <= next_on {
+            assert!(!held(&eng, disabled, next.pitch), "no note plays before the next onset");
+        }
+        if pos + 512 <= release {
+            assert!(held(&eng, enabled, initial.pitch), "the chased note holds until its original release");
+        }
+    }
+    assert!(!held(&eng, enabled, initial.pitch));
+    assert!(held(&eng, disabled, next.pitch), "the skipped note's release does not cut off the next note");
+    assert!(eng.meters[&disabled].peak[0] > 0.001);
+}
+
+#[test]
 fn controllers_play_at_their_offsets_and_are_chased_after_a_seek() {
     let mut s = Session::default();
     let t = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);

@@ -61,7 +61,42 @@ pub(super) fn content_end(app: &SoundApp, ctx: &egui::Context) -> Samples {
 
 /// Universe: the whole session in miniature; the box is the visible area (drag or click to move).
 pub(super) fn universe(app: &mut SoundApp, ui: &mut Ui) {
-    let r = ui.max_rect().shrink2(vec2(8.0, 4.0));
+    let max_height = (ui.available_height() * 0.5).max(64.0);
+    let height_id = ui.scope_id().with("universe_height");
+    let height = ui.data(|data| data.get_temp::<f32>(height_id)).unwrap_or(64.0).clamp(32.0, max_height);
+    let background = Tokens::current().universe_bg;
+    egui::Panel::top("universe").exact_size(height).frame(egui::Frame::NONE.fill(background)).show(ui, |ui| {
+        ui.take_available_space();
+        draw_universe(app, ui);
+        let panel = ui.max_rect();
+        let handle = panel.with_min_y(panel.bottom() - 6.0);
+        let response = ui.interact(handle, height_id.with("handle"), Sense::drag());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Splitter, true, crate::localization::text("Resize session overview")));
+        let anchor_id = height_id.with("drag_offset");
+        if response.drag_started()
+            && let Some(origin) = ui.input(|input| input.pointer.press_origin())
+        {
+            ui.data_mut(|data| data.insert_temp(anchor_id, panel.bottom() - origin.y));
+        }
+        if (response.dragged() || response.drag_stopped())
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            let offset = ui.data(|data| data.get_temp::<f32>(anchor_id)).unwrap_or(0.0);
+            ui.data_mut(|data| data.insert_temp(height_id, (pointer.y - panel.top() + offset).clamp(32.0, max_height)));
+            ui.ctx().request_repaint();
+        }
+        if response.drag_stopped() {
+            ui.data_mut(|data| data.remove::<f32>(anchor_id));
+        }
+        if response.hovered() || response.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            ui.painter().hline(handle.x_range(), handle.center().y, Stroke::new(1.0, Tokens::current().accent));
+        }
+    });
+}
+
+fn draw_universe(app: &mut SoundApp, ui: &mut Ui) {
+    let r = ui.max_rect().shrink2(vec2(8.0, 6.0));
     let key = egui::Id::unique("universe_runs");
     let revision = app.engine.revision;
     let runs = match ui.ctx().memory(|m| m.data.get_temp::<UniverseRuns>(key)).filter(|u| u.revision == revision && u.area == r) {

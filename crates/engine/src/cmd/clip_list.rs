@@ -57,6 +57,7 @@ fn clear(e: &mut Engine, p: &Value) -> Result<Value> {
     s.sources.retain(|f| !sources.contains(&f.id));
     for source in &sources {
         crate::io::split_source::remove(s, *source);
+        crate::io::native_source::remove(s, *source);
     }
     // The room tone plays one of the removed files: nothing is left for it to play.
     if s.room_tone.is_some_and(|t| sources.contains(&t.source)) {

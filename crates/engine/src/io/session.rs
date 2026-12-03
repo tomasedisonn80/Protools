@@ -17,7 +17,7 @@ pub fn save_session(e: &mut Engine, path: &str) -> Result<usize> {
     if cfg!(target_arch = "wasm32") {
         return save_session_bundle(e, path);
     }
-    let (fresh, written, p) = write_session(e.session(), path, false)?;
+    let (fresh, written, p) = write_session(e.session(), path, false, e.session_backup_limit)?;
     // Keep the in-memory document in sync (paths, unsaved flags) without an undo step.
     *e.session_mut() = fresh;
     e.path = Some(p.to_string_lossy().into_owned());
@@ -60,6 +60,8 @@ pub(crate) fn save_portable_session(
     replace: bool,
     pictures: bool,
     audio: Option<craft_audio::EncodeOptions>,
+    preserve_folders: bool,
+    range: Option<soundcraft_time::Range>,
 ) -> Result<(usize, PathBuf)> {
     if cfg!(target_arch = "wasm32") {
         return Err(EngineError::Io("Saving a portable copy requires the desktop filesystem".into()));
@@ -69,8 +71,19 @@ pub(crate) fn save_portable_session(
     if e.path.as_deref().is_some_and(|open| same_path(Path::new(open), &file)) {
         return Err(EngineError::Io("Choose a different file for the portable copy".into()));
     }
-    let options = SaveOptions { pictures, audio, complete_audio: true, exclusive_file: !replace, ..Default::default() };
-    write_session_files(e.session(), path, options).map(|(_, audio_count, path)| (audio_count, path))
+    let preserve_compatible = audio.is_none();
+    let sliced = range.map(|range| super::range_copy::copy_range(e.session(), range));
+    let session = sliced.as_ref().unwrap_or(e.session());
+    let options = SaveOptions {
+        pictures: pictures || range.is_some(),
+        audio,
+        complete_audio: true,
+        exclusive_file: !replace,
+        preserve_compatible,
+        preserve_folders,
+        ..Default::default()
+    };
+    write_session_files(session, path, options).map(|(_, audio_count, path)| (audio_count, path))
 }
 
 /// Read a reusable document without binding the new session to the template's file.
@@ -89,29 +102,59 @@ pub(crate) fn load_session_template(path: &str) -> Result<Session> {
 /// Write a copy of the session (and any audio it needs) without touching the open document —
 /// used for autosave / crash recovery. Audio already written for a source is reused.
 pub fn save_copy(e: &Engine, path: &str) -> Result<usize> {
-    write_session(e.session(), path, true).map(|(_, n, _)| n)
+    write_session(e.session(), path, true, e.session_backup_limit).map(|(_, n, _)| n)
 }
 
 /// File › Save Session Copy In: a normal session folder that does not rename, retarget or
 /// clean the session that stays open.
 pub fn save_session_copy(e: &Engine, path: &str) -> Result<usize> {
-    write_session(e.session(), path, false).map(|(_, n, _)| n)
+    let pictures = e.session().edit.flag(picture_copy::PORTABLE_PICTURE);
+    write_session_files(
+        e.session(),
+        path,
+        SaveOptions { pictures, preserve_compatible: true, keep_backups: Some(e.session_backup_limit), ..Default::default() },
+    )
+    .map(|(_, n, _)| n)
 }
 
 /// Open a `.scraft` session and decode its audio files (missing files are reported, not fatal).
+/// Numbered backups resolve media against their original project and open as a separate document.
 pub fn open_session(e: &mut Engine, path: impl AsRef<Path>) -> Result<Vec<String>> {
-    let path = path.as_ref();
-    open_session_linked(e, path, path)
+    load_session(e, path.as_ref(), None)
 }
 
 /// [`open_session`], following the media paths in it as if they were stored in the session file
 /// `links` (crash recovery: the session written beside the autosave, its paths from the original).
 pub(crate) fn open_session_linked(e: &mut Engine, path: &Path, links: &Path) -> Result<Vec<String>> {
-    let (session, missing) = read_linked_session(path, links)?;
+    load_session(e, path, Some(links))
+}
+
+/// Numbered backups are verbatim copies of a previous save, under its project's Backups folder.
+/// Match the file layout and saved name so other sessions in that folder open normally.
+fn numbered_backup_origin(file: &Path, session_name: &str) -> Option<PathBuf> {
+    let backups = file.parent()?;
+    if backups.file_name()? != "Backups" {
+        return None;
+    }
+    let (stem, digits) = file.file_stem()?.to_str()?.rsplit_once(" backup ")?;
+    let number: u32 = digits.parse().ok()?;
+    if stem != session_name || number == 0 || digits != number.to_string() {
+        return None;
+    }
+    let ext = file.extension()?.to_str()?;
+    Some(backups.parent()?.join(format!("{stem}.{ext}")))
+}
+
+fn load_session(e: &mut Engine, path: &Path, links: Option<&Path>) -> Result<Vec<String>> {
+    let text = read_session_text(path)?;
+    let s = Session::from_json(&text).map_err(|err| EngineError::Io(err.to_string()))?;
+    let backup = if links.is_none() { numbered_backup_origin(path, &s.name) } else { None };
+    let links = links.or(backup.as_deref()).unwrap_or(path);
+    let (session, missing) = load_session_media(s, backup.as_deref().unwrap_or(path), links);
     e.replace_session(session);
-    // Save writes back to `e.path`, which is text: a session at a name that isn't valid Unicode
-    // opens as if never saved, rather than saving to a name with replacement characters.
-    e.path = path.to_str().map(str::to_owned);
+    // A backup is read as a new document, leaving the current project and the snapshot intact.
+    // Names which aren't Unicode also need a new save location because engine paths are text.
+    e.path = if backup.is_some() { None } else { path.to_str().map(str::to_owned) };
     for m in &missing {
         e.message(format!("missing media: {m}"));
     }
@@ -120,12 +163,22 @@ pub(crate) fn open_session_linked(e: &mut Engine, path: &Path, links: &Path) -> 
 
 fn read_linked_session(path: &Path, links: &Path) -> Result<(Session, Vec<String>)> {
     let text = read_session_text(path)?;
-    let mut s = Session::from_json(&text).map_err(|err| EngineError::Io(err.to_string()))?;
+    let session = Session::from_json(&text).map_err(|err| EngineError::Io(err.to_string()))?;
+    Ok(load_session_media(session, path, links))
+}
+
+fn load_session_media(mut s: Session, path: &Path, links: &Path) -> (Session, Vec<String>) {
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut missing = Vec::new();
     let mut files = DecodedFiles::new();
     for src in &s.sources {
-        let decoded = if let Some(paths) = super::split_source::channel_paths(&s, src) {
+        let decoded = if let Some(digest) = super::native_source::digest(&s, src.id) {
+            stored_path(&src.path, links).map_err(|why| format!("{}: {why}", src.path)).and_then(|path| {
+                let bytes = super::native_source::verified_bytes(&path, digest).map_err(|error| error.to_string())?;
+                decode_source(&bytes, path.extension().and_then(OsStr::to_str), s.sample_rate.hz())
+                    .map_err(|why| format!("{}: {why}", path.display()))
+            })
+        } else if let Some(paths) = super::split_source::channel_paths(&s, src) {
             super::split_source::resolve(&paths, links)
                 .and_then(|paths| super::split_source::load(&paths, s.sample_rate.hz()))
                 .map(|(audio, _)| Arc::new(SourceAudio::new(audio)))
@@ -140,7 +193,7 @@ fn read_linked_session(path: &Path, links: &Path) -> Result<(Session, Vec<String
     }
     missing.extend(relink_videos(&mut s, links));
     s.folder = Some(dir);
-    Ok((s, missing))
+    (s, missing)
 }
 
 /// Decode one source's audio file at the session rate.
@@ -168,7 +221,7 @@ pub(crate) fn decode_file(files: &mut DecodedFiles, p: &Path, rate: u32) -> std:
 
 #[cfg(test)]
 mod save_tests {
-    use super::super::{AudioBuffer, ChannelFormat, Clip, Engine, FileFormat, Range, TrackKind, back_up, copy_new};
+    use super::super::{AudioBuffer, ChannelFormat, Clip, DEFAULT_SESSION_BACKUP_LIMIT, Engine, FileFormat, Range, TrackKind, back_up, copy_new};
     use super::*;
     use serde_json::json;
 
@@ -443,6 +496,213 @@ mod save_tests {
     }
 
     #[test]
+    fn native_import_keeps_mixed_pcm_file_bytes_and_clip_playback_after_save() {
+        use craft_audio::{BitDepth, Container, EncodeFormat, EncodeOptions, SampleFormat};
+        let scratch = Scratch::new("native-import");
+        let original = scratch.0.join("originals");
+        std::fs::create_dir(&original).unwrap();
+        let mut engine = Engine::default();
+        let mut fixtures = Vec::new();
+        for (name, format, depth, container, representation, at, sample) in [
+            ("First", EncodeFormat::Aiff, BitDepth::Int16, Container::Aiff, SampleFormat::Int16, 2048, 0.25),
+            ("Second", EncodeFormat::Wav, BitDepth::Int24, Container::Wav, SampleFormat::Int24, 8192, -0.375),
+        ] {
+            let path = original.join(format!("{name}.{}", format.extension()));
+            let audio = AudioBuffer { sample_rate: 48_000, channels: vec![vec![sample; 1024]] };
+            let bytes = craft_audio::encode(&audio, &EncodeOptions::new(format).with_bit_depth(depth)).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            engine.execute("file.import_audio", &json!({"path": path, "at": at, "preserve_native": true})).unwrap();
+            fixtures.push((bytes, container, representation, at));
+        }
+        let copy = scratch.0.join("originals-offline");
+        let saved = scratch.0.join("project/Mixed.scraft");
+        engine.execute("session.save_as", &json!({"path": saved})).unwrap();
+        std::fs::rename(&original, copy).unwrap();
+        let mut reopened = reopen(saved.to_str().unwrap());
+        let s = reopened.session();
+        for (source, (bytes, container, representation, at)) in s.sources.iter().zip(fixtures) {
+            let managed = saved.parent().unwrap().join(&source.path);
+            let stored = std::fs::read(&managed).unwrap();
+            assert_eq!(stored, bytes);
+            let info = craft_audio::probe(&stored, managed.extension().and_then(OsStr::to_str)).unwrap();
+            assert_eq!((info.container, info.sample_format), (container, representation));
+            let clip = s.clips_using(source.id).next().unwrap();
+            assert_eq!((clip.start, clip.length), (at, 1024));
+        }
+        let rendered = soundcraft_mix::render_range(s, Range::new(0, 12_000), 256);
+        assert_eq!(rendered[0][1024], 0.0);
+        assert!(rendered[0][2304] > 0.0);
+        assert_eq!(rendered[0][4096], 0.0);
+        assert!(rendered[0][8448] < 0.0);
+        let converted = scratch.0.join("converted/Copy.scraft");
+        reopened.execute("session.save_copy", &json!({"path": converted, "format": "wav", "bit_depth": 16})).unwrap();
+        let converted = reopen(converted.to_str().unwrap());
+        assert!(converted.session().sources.iter().all(|src| super::super::native_source::digest(converted.session(), src.id).is_none()));
+    }
+
+    #[test]
+    fn native_import_refuses_resampling_and_does_not_save_replaced_audio() {
+        use craft_audio::{BitDepth, EncodeFormat, EncodeOptions};
+        let scratch = Scratch::new("native-import-errors");
+        let path = |name: &str| scratch.0.join(name);
+        let write = |path: &Path, rate, sample| {
+            let audio = AudioBuffer { sample_rate: rate, channels: vec![vec![sample; 512]] };
+            let bytes = craft_audio::encode(&audio, &EncodeOptions::new(EncodeFormat::Wav).with_bit_depth(BitDepth::Int16)).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        };
+        let different_rate = path("Different rate.wav");
+        write(&different_rate, 44_100, 0.25);
+        let mut engine = Engine::default();
+        let rejected = engine.execute("file.import_audio", &json!({"path": different_rate, "preserve_native": true})).unwrap_err().to_string();
+        assert!(rejected.contains("44100 Hz") && rejected.contains("48000 Hz"));
+        assert!(engine.session().sources.is_empty());
+        for name in ["Stable.wav", "Changed.wav"] {
+            let source = path(name);
+            write(&source, 48_000, 0.25);
+            engine.execute("file.import_audio", &json!({"path": source, "preserve_native": true})).unwrap();
+        }
+        write(&path("Changed.wav"), 48_000, -0.25);
+        let destination = path("copy/Failed.scraft");
+        let refused = engine.execute("session.save_as", &json!({"path": destination})).unwrap_err().to_string();
+        assert!(refused.contains("differs from the imported file"));
+        assert!(!destination.exists());
+        assert!(!path("copy/Audio Files").exists(), "the preceding native copy was rolled back");
+        assert!(engine.path.is_none() && engine.is_dirty());
+    }
+
+    #[test]
+    fn session_copy_keeps_compatible_ordinary_import_bytes_and_embedded_metadata() {
+        use craft_audio::{BitDepth, BwfInfo, EncodeFormat, EncodeOptions};
+        let scratch = Scratch::new("copy-compatible-ordinary-import");
+        let originals = scratch.0.join("originals");
+        std::fs::create_dir(&originals).unwrap();
+        let mut engine = Engine::default();
+        let mut fixtures = Vec::new();
+        for (name, level, timestamp) in [("Tone", 0.25, 99_000), ("Voice", -0.375, 101_000)] {
+            let path = originals.join(format!("{name}.wav"));
+            let audio = AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 1024]] };
+            let opts = EncodeOptions::new(EncodeFormat::Wav)
+                .with_bit_depth(BitDepth::Int16)
+                .with_bwf(BwfInfo::default().with_time_reference(timestamp).with_description("Generated copy test"));
+            let bytes = craft_audio::encode(&audio, &opts).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            engine.execute("file.import_audio", &json!({"path": path, "at": timestamp})).unwrap();
+            fixtures.push((bytes, level, timestamp));
+        }
+        let dest = scratch.0.join("copy/Copy.scraft");
+        engine.execute("session.save_copy", &json!({"path": dest})).unwrap();
+        assert!(engine.path.is_none() && engine.is_dirty());
+        std::fs::rename(originals, scratch.0.join("offline")).unwrap();
+        let copied = reopen(dest.to_str().unwrap());
+        for (src, (bytes, level, timestamp)) in copied.session().sources.iter().zip(fixtures) {
+            let file = dest.parent().unwrap().join(&src.path);
+            let contents = std::fs::read(file).unwrap();
+            assert_eq!(contents, bytes, "the copied file, including its BWF metadata, is identical");
+            let info = craft_audio::probe(&contents, Some("wav")).unwrap();
+            assert_eq!(info.bwf.unwrap().time_reference, timestamp);
+            assert_eq!(copied.session().clips_using(src.id).next().unwrap().start, timestamp as i64);
+            assert_eq!(copied.session().pool.get(src.id).unwrap().buffer.channels[0][0], level);
+        }
+        let rendered = soundcraft_mix::render_range(copied.session(), Range::new(98_000, 103_000), 256);
+        assert!(rendered[0][1200] > 0.0);
+        assert!(rendered[0][3200] < 0.0);
+    }
+
+    #[test]
+    fn portable_session_copy_keeps_duplicate_names_in_separate_source_trees() {
+        use craft_audio::{BitDepth, EncodeFormat, EncodeOptions};
+        let scratch = Scratch::new("copy-source-folders");
+        let originals = scratch.0.join("external-media");
+        let mut fixtures = Vec::new();
+        let mut engine = Engine::default();
+        for (tree, level, preserve_native) in [("First team", 0.375, false), ("Second team", -0.25, true)] {
+            let folder = originals.join(tree).join("Day 2");
+            std::fs::create_dir_all(&folder).unwrap();
+            let input = folder.join("Interview.wav");
+            let audio = AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 1024]] };
+            let bytes = craft_audio::encode(&audio, &EncodeOptions::new(EncodeFormat::Wav).with_bit_depth(BitDepth::Int16)).unwrap();
+            std::fs::write(&input, &bytes).unwrap();
+            engine.execute("file.import_audio", &json!({"path": input, "preserve_native": preserve_native})).unwrap();
+            fixtures.push((tree, level, bytes));
+        }
+        let copy = scratch.0.join("copy");
+        let dest = copy.join("Interview.scraft");
+        engine.execute("session.save_copy", &json!({"path": dest, "preserve_folders": true})).unwrap();
+        let moved = scratch.0.join("moved-copy");
+        std::fs::rename(&copy, &moved).unwrap();
+        std::fs::rename(&originals, scratch.0.join("offline-originals")).unwrap();
+        let mut copied = reopen(moved.join("Interview.scraft").to_str().unwrap());
+        copied.execute("session.save", &json!({})).unwrap();
+        for (src, (tree, level, bytes)) in copied.session().sources.iter().zip(fixtures) {
+            assert_eq!(src.path, format!("Audio Files/{tree}/Day 2/Interview.wav"));
+            assert_eq!(std::fs::read(moved.join(&src.path)).unwrap(), bytes);
+            assert_eq!(copied.session().pool.get(src.id).unwrap().buffer.channels[0][0], level);
+        }
+    }
+
+    #[test]
+    fn range_copy_keeps_absolute_timing_alternate_playlists_and_full_linked_media() {
+        let scratch = Scratch::new("copy-timeline-range");
+        let originals = scratch.0.join("original");
+        std::fs::create_dir(&originals).unwrap();
+        let mut engine = Engine::default();
+        let movie = import_picture(&mut engine, &originals.join("Picture.mov"), 4, 2000);
+        let s = engine.session_mut();
+        s.timecode_start = 1_728_000;
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Dialogue"));
+        let source = |s: &mut Session, name: &str, level| {
+            add_source(s, name, AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 16_384]] }, None, FileFormat::Wav)
+        };
+        let first = source(s, "First", 0.5);
+        let second = source(s, "Second", -0.25);
+        let omitted = source(s, "Outside", 0.125);
+        let active = Clip::audio(s.new_clip_id(), "Active", first, 1024, 1000, 8192);
+        let alternate = Clip::audio(s.new_clip_id(), "Alternate", second, 512, 4096, 4096);
+        let outside = Clip::audio(s.new_clip_id(), "Outside", omitted, 0, 8192, 512);
+        let dialogue = s.track_mut(track).unwrap();
+        dialogue.playlists[0].clips.push(active.clone());
+        let mut other = soundcraft_model::Playlist::new("Alternate");
+        other.clips.extend([alternate.clone(), outside]);
+        dialogue.playlists.push(other);
+        let original = originals.join("Original.scraft");
+        engine.execute("session.save_as", &json!({"path": original})).unwrap();
+        let current = engine.session_arc();
+        let destination = scratch.0.join("range/Range.scraft");
+        assert!(engine.execute("session.save_copy", &json!({"path": destination, "start": 2048, "end": 2048})).is_err());
+        assert!(!destination.exists());
+        engine.execute("session.save_copy", &json!({"path": destination, "start": 2048, "end": 6144})).unwrap();
+        assert_eq!(engine.path.as_deref(), original.to_str());
+        assert!(Arc::ptr_eq(&current, &engine.session_arc()));
+        std::fs::rename(originals, scratch.0.join("offline-original")).unwrap();
+
+        let copy = reopen(destination.to_str().unwrap());
+        let s = copy.session();
+        assert_eq!(s.timecode_start, current.timecode_start);
+        assert_eq!(s.edit.selection, Range::new(2048, 6144));
+        let track = s.track(track).unwrap();
+        assert_eq!(track.active_playlist, 0);
+        assert_eq!(track.playlists.len(), 2);
+        assert_eq!(track.playlists[1].name, "Alternate");
+        assert!(track.playlists.iter().all(|playlist| playlist.clips.len() == 1));
+        let first_clip = &track.playlists[0].clips[0];
+        let second_clip = &track.playlists[1].clips[0];
+        assert_eq!((first_clip.id, first_clip.start, first_clip.end(), first_clip.source_offset()), (active.id, 2048, 6144, 2072));
+        assert_eq!((second_clip.id, second_clip.start, second_clip.end(), second_clip.source_offset()), (alternate.id, 4096, 6144, 512));
+        assert!(s.source(omitted).is_none());
+        for id in [first, second] {
+            let source = s.source(id).unwrap();
+            let path = destination.parent().unwrap().join(&source.path);
+            let info = craft_audio::probe(&std::fs::read(path).unwrap(), Some("wav")).unwrap();
+            assert_eq!((source.frames, info.frames), (16_384, 16_384));
+        }
+        let picture = s.all_clips().find(|clip| clip.is_video()).unwrap();
+        assert_eq!((picture.start, picture.end(), picture.source_offset()), (2048, 6144, 48));
+        let picture_path = Path::new(&s.videos[0].path);
+        assert!(picture_path.starts_with(destination.parent().unwrap().join("Video Files")));
+        assert_eq!(std::fs::read(picture_path).unwrap(), movie);
+    }
+
+    #[test]
     fn a_session_file_too_large_to_parse_is_refused_unread() {
         // #892: a session file is read whole and parsed; past the cap it is refused by its size.
         // The file's length is set, not written, so it takes no time or space to make.
@@ -674,6 +934,44 @@ mod save_tests {
     }
 
     #[test]
+    fn opening_a_numbered_backup_reuses_original_audio_without_touching_the_project() {
+        let dir = Scratch::new("backup-original-audio");
+        let path = dir.0.join("Song.scraft");
+        let path = path.to_str().unwrap();
+        let mut current = with_take(0.375);
+        save_session(&mut current, path).unwrap();
+        let original_relative_audio = &current.session().sources[0].path;
+        assert!(Path::new(original_relative_audio).is_relative());
+        let audio_path = dir.0.join(original_relative_audio);
+        let audio_before = std::fs::read(&audio_path).unwrap();
+        let old_count = current.session().tracks.len();
+        current.execute("track.new", &json!({"name": "Only in current project"})).unwrap();
+        save_session(&mut current, path).unwrap();
+        let current_before = std::fs::read(path).unwrap();
+
+        let backup = dir.0.join("Backups/Song backup 1.scraft");
+        let backup_before = std::fs::read(&backup).unwrap();
+        let mut historical = Engine::default();
+        let opened = historical.execute("session.open", &json!({"path": backup})).unwrap();
+        assert_eq!(opened["missing"], json!([]));
+        let session = historical.session();
+        assert_eq!(session.tracks.len(), old_count);
+        assert_eq!(session.pool.get(session.sources[0].id).unwrap().buffer.channels[0][0], 0.375);
+        assert!(historical.path.is_none());
+        assert!(!historical.is_dirty());
+        assert!(historical.execute("session.save", &json!({})).is_err());
+        let recovered = dir.0.join("Restored/Recovered.scraft");
+        save_session(&mut historical, recovered.to_str().unwrap()).unwrap();
+        let reopened = reopen(recovered.to_str().unwrap());
+        assert_eq!(reopened.session().tracks.len(), old_count);
+
+        assert_eq!(std::fs::read(path).unwrap(), current_before);
+        assert_eq!(std::fs::read(&audio_path).unwrap(), audio_before);
+        assert_eq!(std::fs::read(backup).unwrap(), backup_before);
+        assert_eq!(current.session().tracks.len(), old_count + 1);
+    }
+
+    #[test]
     fn backup_never_overwrites_an_existing_entry_when_numbers_run_out() {
         let dir = std::env::temp_dir().join(format!("soundcraft-backups-full-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -682,7 +980,7 @@ mod save_tests {
         std::fs::write(&path, b"session").unwrap();
         let last = dir.join(format!("Backups/Song backup {}.scraft", u32::MAX));
         std::fs::write(&last, b"sentinel").unwrap();
-        back_up(&path);
+        back_up(&path, DEFAULT_SESSION_BACKUP_LIMIT);
         assert_eq!(std::fs::read(&last).unwrap(), b"sentinel");
         let dest = dir.join("Backups/Song backup 1.scraft");
         std::fs::write(&dest, b"taken").unwrap();
@@ -702,7 +1000,7 @@ mod save_tests {
         let path = dir.join("Project/Song.scraft");
         std::fs::write(&path, b"session").unwrap();
         std::os::unix::fs::symlink(&outside, dir.join(format!("Project/Backups/Song backup {}.scraft", u32::MAX))).unwrap();
-        back_up(&path);
+        back_up(&path, DEFAULT_SESSION_BACKUP_LIMIT);
         let link = dir.join("Project/Backups/Song backup 1.scraft");
         std::os::unix::fs::symlink(&outside, &link).unwrap();
         assert!(copy_new(&path, &link).is_err());

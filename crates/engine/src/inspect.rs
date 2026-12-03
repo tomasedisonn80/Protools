@@ -91,6 +91,7 @@ pub fn session(e: &Engine, full: bool) -> Value {
         "sources": s.sources.iter().map(|x| json!({
             "id": x.id, "name": x.name, "channels": x.channels, "frames": x.frames, "path": x.path,
             "loaded": s.pool.contains(x.id), "split_files": crate::io::split_source::channel_paths(s, x),
+            "preserve_native": crate::io::native_source::digest(s, x.id).is_some(),
         })).collect::<Vec<_>>(),
         "selection": {"start": s.edit.selection.start, "end": s.edit.selection.end, "tracks": s.edit.selected_tracks, "clips": s.edit.selected_clips},
         "edit_mode": s.edit.edit_mode, "tool": s.edit.tool, "grid": s.edit.grid.label(), "nudge": s.edit.nudge.label(),

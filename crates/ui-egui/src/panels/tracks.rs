@@ -2,18 +2,49 @@ use super::{
     Align2, Color32, Rect, Sense, SoundApp, Stroke, Tokens, Ui, bold, gutter_scroll, json, panel_header, pos2, regular, rgb, vec2,
     with_pending_offset,
 };
+use soundcraft_model::{Session, Track, TrackId};
+
+fn list_depth(s: &Session, track: &Track) -> Option<usize> {
+    let mut current = track.folder;
+    let mut seen = Vec::new();
+    while let Some(parent) = current.and_then(|id| s.track(id)) {
+        if !parent.folder_open {
+            return None;
+        }
+        if seen.contains(&parent.id) {
+            break;
+        }
+        seen.push(parent.id);
+        current = parent.folder;
+    }
+    Some(seen.len())
+}
+
+struct TrackRow {
+    id: TrackId,
+    name: String,
+    shown: bool,
+    color: [u8; 3],
+    selected: bool,
+    depth: usize,
+    folder_open: Option<bool>,
+}
 
 /// Drag a Tracks list row to reorder the tracks: a line marks the gap it will land in.
-fn drag_track(app: &mut SoundApp, ui: &Ui, row: Rect, id: u64, dropped: bool) {
+fn drag_track(app: &mut SoundApp, ui: &Ui, row: Rect, id: TrackId, order: &[TrackId], dropped: bool) {
     let s = app.engine.session();
-    let (Some(from), Some(p)) = (s.track_index(soundcraft_model::TrackId(id)), ui.ctx().pointer_latest_pos()) else { return };
+    let (Some(from), Some(p)) = (order.iter().position(|track| *track == id), ui.ctx().pointer_latest_pos()) else { return };
     let spacing = ui.spacing().item_spacing.y;
     let pitch = row.height() + spacing;
-    let gap = (from as f32 + ((p.y - row.center().y) / pitch).floor() + 1.0).clamp(0.0, s.tracks.len() as f32);
+    let gap = (from as f32 + ((p.y - row.center().y) / pitch).floor() + 1.0).clamp(0.0, order.len() as f32);
     if dropped {
-        let to = gap as usize;
-        let to = if to > from { to - 1 } else { to };
-        if to != from {
+        let gap = gap as usize;
+        if gap != from
+            && gap != from + 1
+            && let Some(original) = s.track_index(id)
+        {
+            let next = order.get(gap).and_then(|track| s.track_index(*track)).unwrap_or(s.tracks.len());
+            let to = if next > original { next - 1 } else { next };
             let _ = app.run("track.move", json!({"track": id, "to": to}));
         }
     } else {
@@ -22,6 +53,49 @@ fn drag_track(app: &mut SoundApp, ui: &Ui, row: Rect, id: u64, dropped: bool) {
         ui.ctx()
             .layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("track_list_reorder")))
             .line_segment([pos2(row.min.x, y), pos2(row.max.x, y)], Stroke::new(2.0, Tokens::current().accent));
+    }
+}
+
+fn draw_track_row(app: &mut SoundApp, ui: &mut Ui, row: &TrackRow, order: &[TrackId]) {
+    let t = Tokens::current();
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 17.0), Sense::click_and_drag());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, row.selected, &row.name));
+    if row.selected {
+        ui.painter().rect_filled(r, 0.0, t.row_selected);
+    }
+    let dot = Rect::from_center_size(pos2(r.min.x + 10.0, r.center().y), vec2(8.0, 8.0));
+    let dresp = ui.interact(dot.expand(3.0), ui.scope_id().with(("vis", row.id)), Sense::click());
+    ui.painter().circle(dot.center(), 3.5, if row.shown { t.visible_dot } else { Color32::TRANSPARENT }, Stroke::new(1.0, t.text_dim));
+    if dresp.clicked() {
+        let _ = app.run("track.hide", json!({"track": row.id, "hidden": row.shown}));
+    }
+    ui.painter().rect_filled(Rect::from_min_size(pos2(r.min.x + 20.0, r.min.y + 3.0), vec2(4.0, 11.0)), 0.0, rgb(row.color));
+    let name_x = r.min.x + 30.0 + row.depth.min(8) as f32 * 10.0;
+    let color = if row.shown { t.text } else { t.text_dim };
+    let label_x = if let Some(open) = row.folder_open {
+        let control = Rect::from_center_size(pos2(name_x - 1.0, r.center().y), vec2(14.0, r.height()));
+        let toggle = ui.interact(control, ui.scope_id().with(("folder", row.id)), Sense::click());
+        let label = if open {
+            crate::localized_format!("Collapse members of {}", row.name)
+        } else {
+            crate::localized_format!("Expand members of {}", row.name)
+        };
+        toggle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, ui.is_enabled(), &label));
+        ui.ctx().accesskit_node_builder(toggle.id, |node| node.set_expanded(open));
+        egui::collapsing_header::paint_default_icon(ui, if open { 1.0 } else { 0.0 }, &toggle);
+        if toggle.on_hover_text(label).clicked() {
+            let _ = app.run("track.folder_toggle", json!({"track": row.id}));
+        }
+        name_x + 7.0
+    } else {
+        name_x
+    };
+    ui.painter().with_clip_rect(r).text(pos2(label_x, r.center().y), Align2::LEFT_CENTER, &row.name, regular(11.5), color);
+    if resp.clicked() {
+        crate::edit_window::click_track(app, row.id, ui.input(|i| i.modifiers), |s, track| list_depth(s, track).is_some());
+    }
+    if resp.dragged() || resp.drag_stopped() {
+        drag_track(app, ui, r, row.id, order, resp.drag_stopped());
     }
 }
 
@@ -46,62 +120,32 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
     if crate::widgets::icon_button(&mut ui.new_child(egui::UiBuilder::new().max_rect(plus)), plus.size(), "plus", false, &tip).clicked() {
         let _ = app.dialogs.open_for_command(&app.engine, "track.new");
     }
-    let tracks: Vec<(u64, String, bool, [u8; 3], bool, usize)> = {
+    let tracks: Vec<_> = {
         let s = app.engine.session();
         s.tracks
             .iter()
-            .map(|x| {
-                let mut current = x.folder;
-                let mut depth = 0;
-                let mut seen = Vec::new();
-                while let Some(folder_id) = current {
-                    if seen.contains(&folder_id) {
-                        break;
-                    }
-                    seen.push(folder_id);
-                    let Some(folder) = s.track(folder_id) else {
-                        break;
-                    };
-                    depth += 1;
-                    current = folder.folder;
-                }
-                (x.id.0, x.name.clone(), !x.hidden, x.color, s.edit.selected_tracks.contains(&x.id), depth)
+            .filter_map(|track| {
+                Some(TrackRow {
+                    id: track.id,
+                    name: track.name.clone(),
+                    shown: !track.hidden,
+                    color: track.color,
+                    selected: s.edit.selected_tracks.contains(&track.id),
+                    depth: list_depth(s, track)?,
+                    folder_open: track.is_folder().then_some(track.folder_open),
+                })
             })
             .collect()
     };
+    let order: Vec<_> = tracks.iter().map(|track| track.id).collect();
     let hidden = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
     let lists = with_pending_offset(egui::ScrollArea::vertical().id_salt("tracks_scroll"), ui, "tracks_scroll")
         .max_height(total * 0.62)
         .auto_shrink([false, false])
         .scroll_bar_visibility(hidden);
     let out = lists.show(ui, |ui| {
-        for (id, name, shown, color, sel, depth) in tracks {
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 17.0), Sense::click_and_drag());
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, sel, &name));
-            if sel {
-                ui.painter().rect_filled(r, 0.0, t.row_selected);
-            }
-            let dot = Rect::from_center_size(pos2(r.min.x + 10.0, r.center().y), vec2(8.0, 8.0));
-            let dresp = ui.interact(dot.expand(3.0), ui.scope_id().with(("vis", id)), Sense::click());
-            ui.painter().circle(dot.center(), 3.5, if shown { t.visible_dot } else { Color32::TRANSPARENT }, Stroke::new(1.0, t.text_dim));
-            if dresp.clicked() {
-                let _ = app.run("track.hide", json!({"tracks": [id], "hidden": shown}));
-            }
-            ui.painter().rect_filled(Rect::from_min_size(pos2(r.min.x + 20.0, r.min.y + 3.0), vec2(4.0, 11.0)), 0.0, rgb(color));
-            ui.painter().with_clip_rect(r).text(
-                // Indent stops growing at eight levels so a deep name keeps room in the column.
-                pos2(r.min.x + 30.0 + depth.min(8) as f32 * 10.0, r.center().y),
-                Align2::LEFT_CENTER,
-                &name,
-                regular(11.5),
-                if shown { t.text } else { t.text_dim },
-            );
-            if resp.clicked() {
-                crate::edit_window::click_track(app, soundcraft_model::TrackId(id), ui.input(|i| i.modifiers), |_, _| true);
-            }
-            if resp.dragged() || resp.drag_stopped() {
-                drag_track(app, ui, r, id, resp.drag_stopped());
-            }
+        for track in &tracks {
+            draw_track_row(app, ui, track, &order);
         }
     });
     gutter_scroll(ui, gutter, &out);

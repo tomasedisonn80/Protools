@@ -558,8 +558,17 @@ impl Player {
 
     /// Audition a stopped pointer traversal without advancing the transport. Main-thread only.
     pub fn scrub(&self, session: &Session, track: TrackId, from: Samples, to: Samples) {
+        self.scrub_span(session, track, None, from, to);
+    }
+
+    /// Audition a trim traversal using only the addressed clip, including available source handles.
+    pub fn scrub_clip(&self, session: &Session, track: TrackId, clip: &soundcraft_model::Clip, from: Samples, to: Samples) {
+        self.scrub_span(session, track, Some(clip), from, to);
+    }
+
+    fn scrub_span(&self, session: &Session, track: TrackId, clip: Option<&soundcraft_model::Clip>, from: Samples, to: Samples) {
         if !self.is_playing() && !self.silent && from != to {
-            self.scrub.push(&scrub::render(session, track, from, to, self.device_rate));
+            self.scrub.push(&scrub::render(session, track, clip, from, to, self.device_rate));
         }
     }
 

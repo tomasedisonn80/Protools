@@ -32,38 +32,154 @@ pub(super) fn fade_curve_drag_value(fade: soundcraft_model::Fade, anchor: (f32, 
     fade.curvature_for_midpoint_gain(anchor.1 + (anchor.0 - y) / height.max(1.0))
 }
 
+pub(super) fn timeline_range(original: Option<Range>, anchor: Samples, at: Samples) -> Range {
+    let at = at.clamp(0, soundcraft_time::MAX_POSITION);
+    if let Some(range) = original {
+        let min = range.start.saturating_neg().min(0);
+        let max = soundcraft_time::MAX_POSITION.saturating_sub(range.end).max(0);
+        let delta = at.saturating_sub(anchor).clamp(min, max);
+        range.shifted(delta)
+    } else {
+        Range::new(anchor, at)
+    }
+}
+
+fn release_pos(ctx: &egui::Context, button: egui::PointerButton) -> Option<Pos2> {
+    ctx.input(|i| {
+        i.events.iter().rev().find_map(|event| match event {
+            egui::Event::PointerButton { pos, button: released, pressed: false, .. } if *released == button => Some(*pos),
+            _ => None,
+        })
+    })
+}
+
+pub(super) fn pan_from_ruler(app: &mut SoundApp, initial_scroll: Samples, dx: f32) {
+    let zoom = app.engine.session().edit.zoom;
+    let delta = soundcraft_time::to_samples(f64::from(dx) * zoom.samples_per_px);
+    let to = initial_scroll.saturating_sub(delta).clamp(0, soundcraft_time::MAX_POSITION);
+    if to != zoom.scroll {
+        let _ = app.engine.execute("view.scroll", &json!({"to": to}));
+    }
+}
+
+fn drag_breakpoint(
+    engine: &mut soundcraft_engine::Engine,
+    s: &Session,
+    target: (TrackId, &AutoParam, &mut Samples),
+    row: Option<[f32; 4]>,
+    tl: Rect,
+    pointer: (Samples, f32),
+) {
+    let (track, param, from) = target;
+    let (at, pointer_y) = pointer;
+    if let Some(t) = s.track(track)
+        && let Some(row) = row
+        && let Some(points) = t.lane(param).map(|l| l.points.as_slice())
+        && let Some(i) = points.iter().position(|pt| pt.at == *from)
+    {
+        let lane = lane_rect(t, rect(row), tl);
+        let after = i.checked_sub(1).and_then(|j| points.get(j)).map_or(0, |pt| pt.at.saturating_add(1));
+        let before = points.get(i + 1).map_or(Samples::MAX, |pt| pt.at.saturating_sub(1));
+        let to = snap(s, at).clamp(after, before.max(after));
+        let value = auto_value(lane, lane_range(t, param), pointer_y);
+        if to != *from || points.get(i).is_some_and(|pt| (pt.value - value).abs() > 1e-6) {
+            let (key, pid) = (format!("breakpoint:{}", track.0), automation_id(param));
+            if to != *from {
+                let clear = json!({"track": track.0, "param": pid, "start": *from, "end": from.saturating_add(1)});
+                let _ = engine.execute_merged("automation.clear", &clear, &key);
+            }
+            let _ = engine.execute_merged("automation.set_point", &json!({"track": track.0, "param": pid, "at": to, "value": value}), &key);
+            *from = to;
+        }
+    }
+}
+
+fn prepare_pointer_drag(app: &mut SoundApp, ctx: &egui::Context, s: &Session, tl: Rect) -> Option<(Pos2, bool)> {
+    let scrub = matches!(app.gesture, Some(Gesture::Scrub { .. }));
+    let audition_trim = matches!(app.gesture, Some(Gesture::TrimStart { audition: true, .. } | Gesture::TrimEnd { audition: true, .. }));
+    let stretching = matches!(app.gesture, Some(Gesture::StretchEdge { .. }));
+    let primary = ctx.input(|i| i.pointer.primary_down());
+    let cancel_pointer = !ctx.input(|i| i.focused && !i.key_pressed(egui::Key::Escape));
+    if let Some(Gesture::RulerPan { origin_x, initial_scroll }) = app.gesture {
+        let middle = egui::PointerButton::Middle;
+        if cancel_pointer {
+            app.gesture = None;
+        } else if ctx.input(|i| i.pointer.button_down(middle)) {
+            if let Some(p) = ctx.pointer_latest_pos() {
+                ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                pan_from_ruler(app, initial_scroll, p.x - origin_x);
+            }
+        } else {
+            app.gesture = None;
+            if let Some(p) = release_pos(ctx, middle) {
+                pan_from_ruler(app, initial_scroll, p.x - origin_x);
+            }
+        }
+        return None;
+    }
+    let cancel_preview = cancel_pointer || app.is_playing() || app.engine.transport.recording;
+    if let Some(Gesture::TimelineRange { anchor, original, preview }) = &mut app.gesture {
+        if cancel_preview || s.edit.link_timeline_edit {
+            app.gesture = None;
+        } else if !primary {
+            let range = release_pos(ctx, egui::PointerButton::Primary).map(|p| timeline_range(*original, *anchor, sample_at(s, tl, p.x)));
+            app.gesture = None;
+            if let Some(range) = range {
+                let _ = app.run("edit.select_timeline", json!({"start": range.start, "end": range.end}));
+            }
+        } else if let Some(p) = ctx.pointer_latest_pos() {
+            *preview = timeline_range(*original, *anchor, sample_at(s, tl, p.x));
+        }
+        return None;
+    }
+    if (scrub && s.edit.tool != soundcraft_model::Tool::Scrubber) || ((scrub || audition_trim) && cancel_preview) {
+        app.cancel_scrub();
+        return None;
+    }
+    if stretching && cancel_preview {
+        app.gesture = None;
+        return None;
+    }
+    if let Some(Gesture::Scrub { track, anchor, .. }) = app.gesture
+        && !primary
+    {
+        app.cancel_scrub();
+        if let Some(p) = release_pos(ctx, egui::PointerButton::Primary) {
+            let at = sample_at(s, tl, p.x).max(0);
+            let _ = app.engine.execute("transport.locate", &json!({"at": at}));
+            let mut select = json!({"start": anchor.unwrap_or(at), "end": at});
+            if s.edit.selected_tracks.is_empty() || (anchor.is_none() && !s.edit.selected_tracks.contains(&track)) {
+                select["tracks"] = json!([track.0]);
+            }
+            let _ = app.engine.execute("edit.select", &select);
+        }
+        return None;
+    }
+    let p = ctx.pointer_latest_pos();
+    let flip = ctx.input(|i| i.modifiers.command);
+    if ((audition_trim || stretching) && !primary) || !ctx.input(|i| i.pointer.any_down()) {
+        finish_drag(app, s, tl, p, flip);
+        return None;
+    }
+    Some((p?, flip))
+}
+
 /// Runs before anything is painted, against the last frame's layout.
 pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
     if app.gesture.is_none() || matches!(app.gesture, Some(Gesture::Fader { .. } | Gesture::SendFader { .. } | Gesture::SendPan { .. })) {
         return;
     }
     let (s, tl) = (app.engine.session_arc(), rect(app.edit_layout.timeline));
-    if matches!(app.gesture, Some(Gesture::Scrub { .. }))
-        && (!ctx.input(|i| i.focused && i.pointer.primary_down() && !i.key_pressed(egui::Key::Escape))
-            || s.edit.tool != soundcraft_model::Tool::Scrubber
-            || app.is_playing()
-            || app.engine.transport.recording)
-    {
-        app.cancel_scrub();
-        return;
-    }
-    let p = ctx.pointer_latest_pos();
-    if !ctx.input(|i| i.pointer.any_down()) {
-        finish_drag(app, &s, tl, p);
-        return;
-    }
-    let Some(p) = p else { return };
+    let Some((p, flip)) = prepare_pointer_drag(app, ctx, &s, tl) else { return };
     let at = sample_at(&s, tl, p.x).max(0);
     let inside = pos2(p.x.max(tl.min.x).min(tl.max.x), p.y.max(tl.min.y).min(tl.max.y));
     let rows = &app.edit_layout.rows;
-    let gap = |r: &[f32; 4]| (r[1] - inside.y).max(inside.y - r[3]).max(0.0);
-    let to_track = rows.iter().min_by(|a, b| gap(&a.1).total_cmp(&gap(&b.1))).map(|(i, _)| TrackId(*i));
+    let to_track = nearest_track(rows, inside.y);
     let mut invalid_fade = false;
     match &mut app.gesture {
         Some(Gesture::Select { track, tracks, .. }) => {
-            let row_of = |t: TrackId| rows.iter().position(|(i, _)| *i == t.0);
-            if let (Some(a), Some(b)) = (row_of(*track), to_track.and_then(row_of)) {
-                *tracks = rows.get(a.min(b)..=a.max(b)).unwrap_or_default().iter().map(|(i, _)| TrackId(*i)).collect();
+            if let Some(spanned) = to_track.and_then(|end| track_span(rows, *track, end)) {
+                *tracks = spanned;
             }
         }
         Some(Gesture::MoveClips { clips, grab_at, delta, from_track, to_track: tt }) => {
@@ -73,8 +189,20 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
             let plan = drag_plan(ctx, &s, app.engine.revision, clips, (*from_track, *tt), *grab_at);
             *delta = move_delta(&plan, &s, *from_track, at - *grab_at, ctx.input(|i| i.modifiers.command));
         }
-        Some(Gesture::TrimStart { clip, to, .. }) => *to = trim_drag_snap(&s, *clip, at, true, ctx.input(|i| i.modifiers.command)),
-        Some(Gesture::TrimEnd { clip, to, .. }) => *to = trim_drag_snap(&s, *clip, at, false, ctx.input(|i| i.modifiers.command)),
+        Some(Gesture::TrimStart { clip, to, audition, .. }) => {
+            let next = trim_drag_snap(&s, *clip, at, true, flip);
+            *to = if *audition { audition_edge(&s, app.player.as_ref(), *clip, *to, next, true) } else { next };
+        }
+        Some(Gesture::TrimEnd { clip, to, audition, .. }) => {
+            let next = trim_drag_snap(&s, *clip, at, false, flip);
+            *to = if *audition { audition_edge(&s, app.player.as_ref(), *clip, *to, next, false) } else { next };
+        }
+        Some(Gesture::StretchEdge { clip, start, to }) => {
+            let next = trim_drag_snap(&s, *clip, at, *start, flip);
+            if let Some(span) = stretch_span(&s, *clip, next, *start) {
+                *to = if *start { span.start } else { span.end };
+            }
+        }
         Some(Gesture::MidiClip { to, .. }) => *to = at,
         Some(Gesture::Fade { clip, fade_in, to, .. }) => {
             if let Some(range) = s.find_clip(*clip).and_then(|(_, c)| fade_drag_range(c, *fade_in, at)) {
@@ -95,34 +223,29 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
                 invalid_fade = true;
             }
         }
-        Some(Gesture::Scrub { track, last }) if at != *last => {
+        Some(Gesture::Scrub { track, last, anchor }) if at != *last => {
             if let Some(player) = &app.player {
                 player.scrub(&s, *track, *last, at);
             }
             *last = at;
-            let _ = app.engine.execute("transport.locate", &json!({"at": at}));
+            if anchor.is_some() {
+                app.engine.session_mut().edit.playhead = at;
+                app.engine.transport_requests.push(soundcraft_engine::TransportRequest::Scrub(at));
+            } else {
+                let _ = app.engine.execute("transport.locate", &json!({"at": at}));
+            }
         }
         Some(Gesture::Breakpoint { track, param, at: from }) => {
-            if let Some(t) = s.track(*track)
-                && let Some((_, row)) = rows.iter().find(|(i, _)| *i == t.id.0)
-                && let Some(points) = t.lane(param).map(|l| l.points.as_slice())
-                && let Some(i) = points.iter().position(|pt| pt.at == *from)
+            let row = rows.iter().find(|(id, _)| *id == track.0).map(|(_, row)| *row);
+            drag_breakpoint(&mut app.engine, &s, (*track, param, from), row, tl, (at, p.y));
+        }
+        Some(Gesture::PencilPattern(pattern)) => {
+            if let Some(track) = s.track(pattern.track)
+                && let Some((_, row)) = rows.iter().find(|(id, _)| *id == pattern.track.0)
             {
-                let lane = lane_rect(t, rect(*row), tl);
-                let after = i.checked_sub(1).and_then(|j| points.get(j)).map_or(0, |pt| pt.at.saturating_add(1));
-                let before = points.get(i + 1).map_or(Samples::MAX, |pt| pt.at.saturating_sub(1));
-                let to = snap(&s, at).clamp(after, before.max(after));
-                let value = auto_value(lane, lane_range(t, param), p.y);
-                if to != *from || points.get(i).is_some_and(|pt| (pt.value - value).abs() > 1e-6) {
-                    let (key, pid) = (format!("breakpoint:{}", track.0), automation_id(param));
-                    if to != *from {
-                        let clear = json!({"track": track.0, "param": pid, "start": *from, "end": from.saturating_add(1)});
-                        let _ = app.engine.execute_merged("automation.clear", &clear, &key);
-                    }
-                    let _ =
-                        app.engine.execute_merged("automation.set_point", &json!({"track": track.0, "param": pid, "at": to, "value": value}), &key);
-                    *from = to;
-                }
+                let lane = lane_rect(track, rect(*row), tl);
+                super::automation::update_pencil_pattern(pattern, &s, track, lane, tl, p);
+                ctx.request_repaint();
             }
         }
         Some(Gesture::Pencil { track, points }) => {
@@ -150,12 +273,10 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
     if invalid_fade {
         app.gesture = None;
     }
-    if let Some(Gesture::Select { anchor, tracks, .. }) = &app.gesture {
-        let r = Range::new(*anchor, snap(&s, at));
-        if *tracks != s.edit.selected_tracks || r != s.edit.selection {
-            let ids: Vec<u64> = tracks.iter().map(|x| x.0).collect();
-            let _ = app.run("edit.select", json!({"tracks": ids, "start": r.start, "end": r.end}));
-        }
+    if let Some(Gesture::Select { anchor, tracks, .. }) = &app.gesture
+        && let Some(params) = drag_selection_params(&s, *anchor, at, tracks)
+    {
+        let _ = app.run("edit.select", params);
     }
     let out = p - inside;
     if out != egui::Vec2::ZERO && matches!(app.gesture, Some(Gesture::Select { .. } | Gesture::MoveClips { .. })) {
@@ -168,8 +289,46 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
     }
 }
 
-fn finish_drag(app: &mut SoundApp, s: &Session, tl: Rect, p: Option<Pos2>) {
+fn nearest_track(rows: &[(u64, [f32; 4])], y: f32) -> Option<TrackId> {
+    let gap = |r: &[f32; 4]| (r[1] - y).max(y - r[3]).max(0.0);
+    rows.iter().min_by(|a, b| gap(&a.1).total_cmp(&gap(&b.1))).map(|(id, _)| TrackId(*id))
+}
+
+fn track_span(rows: &[(u64, [f32; 4])], start: TrackId, end: TrackId) -> Option<Vec<TrackId>> {
+    let row = |track: TrackId| rows.iter().position(|(id, _)| *id == track.0);
+    let (a, b) = (row(start)?, row(end)?);
+    Some(rows[a.min(b)..=a.max(b)].iter().map(|(id, _)| TrackId(*id)).collect())
+}
+
+fn drag_selection_params(s: &Session, anchor: Samples, at: Samples, tracks: &[TrackId]) -> Option<serde_json::Value> {
+    let range = Range::new(anchor, snap(s, at));
+    (tracks != s.edit.selected_tracks.as_slice() || range != s.edit.selection)
+        .then(|| json!({"tracks": tracks, "start": range.start, "end": range.end}))
+}
+
+fn finish_drag(app: &mut SoundApp, s: &Session, tl: Rect, p: Option<Pos2>, flip: bool) {
+    let trim_release = |clip, to, start, audition| {
+        if audition { p.map_or(to, |p| trim_drag_snap(s, clip, sample_at(s, tl, p.x).max(0), start, flip)) } else { to }
+    };
+    if matches!(app.gesture, Some(Gesture::TrimStart { audition: true, .. } | Gesture::TrimEnd { audition: true, .. }))
+        && let Some(player) = &app.player
+    {
+        player.stop_scrub();
+    }
     match app.gesture.take() {
+        Some(Gesture::Select { track, anchor, tracks }) => {
+            // The pointer may release on the frame immediately after the gesture started.
+            // Commit its position even when no held frame reached drive_drag.
+            if let Some(p) = p {
+                let rows = &app.edit_layout.rows;
+                let y = p.y.max(tl.min.y).min(tl.max.y);
+                let tracks = nearest_track(rows, y).and_then(|end| track_span(rows, track, end)).unwrap_or(tracks);
+                let at = sample_at(s, tl, p.x).max(0);
+                if let Some(params) = drag_selection_params(s, anchor, at, &tracks) {
+                    let _ = app.run("edit.select", params);
+                }
+            }
+        }
         Some(Gesture::MoveClips { clips, delta, from_track, to_track, .. }) => drop_clips(app, clips, delta, from_track, to_track),
         Some(Gesture::Fade { clip, fade_in, to, .. }) => {
             let to = p.map_or(to, |p| sample_at(s, tl, p.x).max(0));
@@ -192,9 +351,34 @@ fn finish_drag(app: &mut SoundApp, s: &Session, tl: Rect, p: Option<Pos2>) {
                 }
             }
         }
-        Some(Gesture::TrimStart { clip, to, .. }) => trim_clip(app, clip, to, true),
-        Some(Gesture::TrimEnd { clip, to, .. }) => trim_clip(app, clip, to, false),
+        Some(Gesture::TrimStart { clip, to, audition, .. }) => trim_clip(app, clip, trim_release(clip, to, true, audition), true),
+        Some(Gesture::TrimEnd { clip, to, audition, .. }) => trim_clip(app, clip, trim_release(clip, to, false, audition), false),
+        Some(Gesture::StretchEdge { clip, start, to }) => {
+            let to = trim_release(clip, to, start, true);
+            if let Some(span) = stretch_span(s, clip, to, start)
+                && s.find_clip(clip).is_some_and(|(_, original)| original.range() != span)
+            {
+                let _ = app.run("edit.tce_to_timeline", json!({"clip": clip.0, "start": span.start, "end": span.end}));
+            }
+        }
         Some(Gesture::MidiClip { track, from, to }) => new_midi_clip(app, s, track, from, to),
+        Some(Gesture::PencilPattern(mut pattern)) => {
+            if let Some(pointer) = p
+                && let Some(track) = s.track(pattern.track)
+                && let Some((_, row)) = app.edit_layout.rows.iter().find(|(id, _)| *id == pattern.track.0)
+            {
+                let lane = lane_rect(track, rect(*row), tl);
+                super::automation::update_pencil_pattern(&mut pattern, s, track, lane, tl, pointer);
+            }
+            let (low, high) = super::automation::pencil_pattern_values(&pattern);
+            let _ = app.run(
+                "automation.draw_pattern",
+                json!({
+                    "track": pattern.track.0, "param": automation_id(&pattern.param), "shape": pattern.shape.id(),
+                    "start": pattern.start.min(pattern.end), "end": pattern.start.max(pattern.end), "low": low, "high": high,
+                }),
+            );
+        }
         Some(Gesture::Pencil { track, points }) => {
             if let Some(param) = s.track(track).and_then(|t| AutoParam::parse(&t.view)) {
                 let pid = automation_id(&param);
@@ -212,6 +396,34 @@ fn finish_drag(app: &mut SoundApp, s: &Session, tl: Rect, p: Option<Pos2>) {
             }
         }
         _ => {}
+    }
+}
+
+fn audition_edge(s: &Session, player: Option<&soundcraft_playback::Player>, id: ClipId, from: Samples, to: Samples, start: bool) -> Samples {
+    let shuffle = s.edit.edit_mode == EditMode::Shuffle;
+    let Some(edge) = ops::preview_trim_edge(s, id, to, start, shuffle) else { return to };
+    if edge != from
+        && let Some(player) = player
+        && let Some((track, clip)) = s.find_clip(id)
+    {
+        player.scrub_clip(s, track, clip, from, edge);
+    }
+    edge
+}
+
+fn stretch_span(s: &Session, id: ClipId, to: Samples, start: bool) -> Option<Range> {
+    let (track, clip) = s.find_clip(id)?;
+    let original = clip.range();
+    if original.is_empty() || original.start < 0 {
+        return None;
+    }
+    let others = s.track(track)?.clips().iter().filter(|other| other.id != id);
+    if start {
+        let limit = others.filter(|other| other.start < clip.start).map(Clip::end).max().unwrap_or(0).clamp(0, original.start);
+        Some(Range::new(to.clamp(limit, original.end - 1), original.end))
+    } else {
+        let limit = others.filter(|other| other.start > clip.start).map(|other| other.start).min().unwrap_or(soundcraft_time::MAX_POSITION);
+        Some(Range::new(original.start, to.clamp(original.start + 1, limit.max(original.end))))
     }
 }
 

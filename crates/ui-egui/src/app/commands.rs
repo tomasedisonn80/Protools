@@ -40,6 +40,9 @@ impl SoundApp {
                 params.insert("track".into(), Value::from(*track));
             }
         }
+        if id.starts_with("session.save") {
+            self.engine.session_backup_limit = self.ui.historical_checkpoints.keep_backups;
+        }
         if id.starts_with("session.save") || id.starts_with("file.bounce") || id == "track.save_preset" {
             // Third-party plugins keep state the session can't see: store it first.
             self.capture_plugin_states();

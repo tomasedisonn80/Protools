@@ -4,6 +4,8 @@ use super::{CommandSpec, always, bad, f64_or, position_param};
 
 use crate::{Engine, Result, TransportRequest, cmd};
 use serde_json::{Value, json};
+use soundcraft_model::TransportStep;
+use soundcraft_time::{BarBeat, MAX_POSITION, TICKS_PER_QUARTER};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -23,17 +25,12 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "transport.play_selection", "Play Edit", ["Edit", "Selection"], Some("Alt+["), "{}", always, |e, _| { e.transport_requests.push(TransportRequest::PlaySelection); Ok(json!({})) }),
         cmd!(noundo "transport.rtz", "Return to Zero", [], Some("Home"), "{}", always, |e, _| locate(e, 0)),
         cmd!(noundo "transport.go_to_end", "Go to End", [], Some("End"), "{}", always, |e, _| { let end = e.session().content_end(); locate(e, end) }),
-        cmd!(noundo "transport.rewind", "Rewind", [], None, "{seconds?: 1}", always, |e, p| {
-            let s = e.session();
-            let d = s.sample_rate.samples(f64_or(p, "seconds", 1.0).clamp(0.0, 86_400.0));
-            let at = (cur(e) - d).max(0);
-            locate(e, at)
+        cmd!(noundo "transport.step", "Back/Forward Amount", [], None, "{seconds? | bars? | quarter_notes?} — get or set the saved transport step", always, transport_step),
+        cmd!(noundo "transport.rewind", "Rewind", [], None, "{seconds? | bars? | quarter_notes?} — defaults to the saved transport step", always, |e, p| {
+            jump(e, p, "transport.rewind", -1)
         }),
-        cmd!(noundo "transport.fast_forward", "Fast Forward", [], None, "{seconds?: 1}", always, |e, p| {
-            let s = e.session();
-            let d = s.sample_rate.samples(f64_or(p, "seconds", 1.0).clamp(0.0, 86_400.0));
-            let at = cur(e) + d;
-            locate(e, at)
+        cmd!(noundo "transport.fast_forward", "Fast Forward", [], None, "{seconds? | bars? | quarter_notes?} — defaults to the saved transport step", always, |e, p| {
+            jump(e, p, "transport.fast_forward", 1)
         }),
         cmd!(noundo "transport.locate", "Locate", [], None, "{at: position}", always, |e, p| {
             let at = position_param(e, "transport.locate", p, "at")?.ok_or_else(|| bad("transport.locate", "`at` required"))?;
@@ -41,6 +38,76 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(noundo "transport.status", "Transport Status", [], None, "{}", always, |e, _| Ok(json!(e.transport))),
     ]
+}
+
+fn requested_step(id: &str, params: &Value) -> Result<Option<TransportStep>> {
+    let fields = ["seconds", "bars", "quarter_notes"];
+    let mut specified = fields.into_iter().filter_map(|name| params.get(name).map(|value| (name, value)));
+    let Some((name, value)) = specified.next() else { return Ok(None) };
+    if specified.next().is_some() {
+        return Err(bad(id, "choose a single step unit"));
+    }
+    if name == "seconds" {
+        // Keep the original rewind and forward handling for a seconds override.
+        let seconds = f64_or(params, "seconds", 1.0).clamp(0.0, TransportStep::MAX_SECONDS);
+        if id == "transport.step" && value.as_f64().is_none() {
+            return Err(bad(id, "seconds must be a number"));
+        }
+        return Ok(Some(TransportStep::Seconds(seconds)));
+    }
+    let amount = value
+        .as_u64()
+        .filter(|value| (1..=u64::from(TransportStep::MAX_MUSICAL)).contains(value))
+        .ok_or_else(|| bad(id, "the musical step must be an integer from 1 to 1024"))? as u32;
+    Ok(Some(if name == "bars" { TransportStep::Bars(amount) } else { TransportStep::QuarterNotes(amount) }))
+}
+
+fn transport_step(e: &mut Engine, params: &Value) -> Result<Value> {
+    let current = TransportStep::for_session(e.session());
+    let step = requested_step("transport.step", params)?.unwrap_or(current);
+    if current != step {
+        step.store(e.session_mut());
+    }
+    Ok(match step {
+        TransportStep::Seconds(seconds) => json!({"seconds": seconds}),
+        TransportStep::Bars(bars) => json!({"bars": bars}),
+        TransportStep::QuarterNotes(notes) => json!({"quarter_notes": notes}),
+    })
+}
+
+fn jump(e: &mut Engine, p: &Value, id: &str, direction: i64) -> Result<Value> {
+    let s = e.session();
+    let map = &s.tempo;
+    let sr = s.sample_rate;
+    let now = cur(e);
+    let step = requested_step(id, p)?.unwrap_or_else(|| TransportStep::for_session(s));
+    let at = match step {
+        TransportStep::Seconds(seconds) => {
+            let at = now.saturating_add(direction * sr.samples(seconds));
+            if direction < 0 { at.max(0) } else { at }
+        }
+        TransportStep::Bars(bars) => {
+            let from = map.bar_beat_at(now, sr);
+            let bar = from.bar.saturating_add(direction * i64::from(bars));
+            if bar < 1 {
+                0
+            } else {
+                let start = map.bar_start_tick(bar);
+                let end = map.bar_start_tick(bar.saturating_add(1)).saturating_sub(1).max(start);
+                let meter = map.meter_at_tick(start);
+                let beat = from.beat.min(i64::from(meter.numerator));
+                let tick = from.tick.min(meter.ticks_per_beat().saturating_sub(1));
+                let to = map.tick_at_bar_beat(BarBeat { bar, beat, tick }).min(end);
+                map.tick_to_samples(to, sr).clamp(0, MAX_POSITION)
+            }
+        }
+        TransportStep::QuarterNotes(notes) => {
+            let from = map.samples_to_ticks(now, sr);
+            let to = from.saturating_add(direction * i64::from(notes) * TICKS_PER_QUARTER);
+            map.tick_to_samples(to, sr).clamp(0, MAX_POSITION)
+        }
+    };
+    locate(e, at)
 }
 
 fn cur(e: &Engine) -> i64 {
@@ -55,4 +122,31 @@ fn locate(e: &mut Engine, at: i64) -> Result<Value> {
     }
     e.transport_requests.push(TransportRequest::Locate(at));
     Ok(json!({"at": at}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soundcraft_model::SessionPosition;
+    use soundcraft_time::TimeFormat;
+
+    #[test]
+    fn a_saved_two_bar_step_preserves_the_beat_across_a_tempo_change() {
+        let mut e = Engine::default();
+        assert_eq!(e.execute("transport.step", &json!({})).unwrap(), json!({"seconds": 1.0}));
+        e.execute("event.tempo", &json!({"at": 96_000, "bpm": 60})).unwrap();
+        e.execute("transport.step", &json!({"bars": 2})).unwrap();
+        let saved = e.session().to_json().unwrap();
+        e.replace_session(soundcraft_model::Session::from_json(&saved).unwrap());
+        let original_map = e.session().tempo.clone();
+        let from = e.execute("transport.locate", &json!({"at": "bars_beats:1|3|0"})).unwrap();
+        assert_eq!(from["at"], 48_000);
+        let forward = e.execute("transport.fast_forward", &json!({})).unwrap()["at"].as_i64().unwrap();
+        assert_eq!(forward, 384_000);
+        assert_eq!(e.session().format_timeline_position(forward, TimeFormat::BarsBeats), "3| 3| 000");
+        assert_eq!(e.execute("transport.rewind", &json!({})).unwrap()["at"], 48_000);
+        assert_eq!(e.execute("transport.fast_forward", &json!({"seconds": 1})).unwrap()["at"], 96_000);
+        assert_eq!(e.execute("transport.step", &json!({})).unwrap(), json!({"bars": 2}));
+        assert_eq!(e.session().tempo, original_map);
+    }
 }

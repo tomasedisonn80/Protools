@@ -38,7 +38,14 @@ impl ScrubOutput {
 
 /// At slow pointer speeds the preview keeps the original pitch. Long sweeps shorten to a
 /// bounded burst, still traversing the span in the direction the user moved.
-pub(crate) fn render(session: &Session, track: TrackId, from: Samples, to: Samples, rate: u32) -> Vec<[f32; 2]> {
+pub(crate) fn render(
+    session: &Session,
+    track: TrackId,
+    clip: Option<&soundcraft_model::Clip>,
+    from: Samples,
+    to: Samples,
+    rate: u32,
+) -> Vec<[f32; 2]> {
     let from = from.max(0);
     let to = to.max(0);
     if from == to {
@@ -47,7 +54,11 @@ pub(crate) fn render(session: &Session, track: TrackId, from: Samples, to: Sampl
     let samples = from.abs_diff(to) as f64 * f64::from(rate.max(1)) / session.sample_rate.as_f64();
     let count = (samples.round() as usize).clamp(1, MAX_SWEEP_FRAMES);
     let mut frames = vec![[0.0; 2]; count];
-    soundcraft_mix::render_scrub_span(session, track, from, to, &mut frames);
+    if let Some(clip) = clip {
+        soundcraft_mix::render_clip_scrub_span(session, track, clip, from, to, &mut frames);
+    } else {
+        soundcraft_mix::render_scrub_span(session, track, from, to, &mut frames);
+    }
     let ramp = (rate as usize / 1_000).min(count / 4);
     if ramp > 0 {
         for (i, frame) in frames.iter_mut().enumerate() {

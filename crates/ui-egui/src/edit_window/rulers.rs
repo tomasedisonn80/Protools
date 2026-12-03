@@ -1,3 +1,4 @@
+use super::drag::{pan_from_ruler, timeline_range};
 use super::input::snap;
 use super::layout::{COLUMN_TITLES_H, COLUMNS, Column, HEADER_W, RULER_H, edit_columns, header_width, pixel_span, sample_at, x_of};
 use super::tempo_editor;
@@ -100,13 +101,20 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
     ui.painter().rect_filled(area, 0.0, t.ruler_bg);
     let view = Range::new(sample_at(&s, tl, tl.min.x), sample_at(&s, tl, tl.max.x));
     let sr = s.sample_rate;
-    // The selection is marked in the main timebase ruler, or in the top one when that is hidden.
-    let main = rulers.iter().position(|id| TimeFormat::from_id(id) == Some(s.edit.main_counter)).unwrap_or(0);
+    let main =
+        rulers
+            .iter()
+            .position(|id| TimeFormat::from_id(id) == Some(s.edit.main_counter))
+            .or_else(|| {
+                if s.edit.link_timeline_edit { None } else { rulers.iter().position(|id| TimeFormat::from_id(id).is_some() || id == "timecode2") }
+            })
+            .unwrap_or(0);
     let marker = selection_marker_colour(&t, s.tracks.iter().any(|track| track.mixer.record_arm));
     let mut y0 = area.min.y + 3.0;
     for (i, id) in rulers.iter().enumerate() {
         let h = ruler_height(id);
         let row = Rect::from_min_max(pos2(tl.min.x, y0), pos2(tl.max.x, y0 + h));
+        let place = RulerRow { tl, row, view, bottom: i + 1 == rulers.len() };
         let lab = Rect::from_min_max(pos2(area.min.x, y0), pos2(area.min.x + HEADER_W, y0 + h));
         y0 += h;
         let painter = ui.painter().with_clip_rect(row);
@@ -118,6 +126,10 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
             t.ruler_text,
         );
         let fmt = TimeFormat::from_id(id);
+        if fmt.is_some() || id == "timecode2" {
+            ui.interact(lab, ui.scope_id().with(("timebase_label", id)), Sense::hover())
+                .on_hover_text(crate::localization::text("Middle-drag the ruler to pan the timeline"));
+        }
         match id.as_str() {
             "tempo" => {
                 painter.rect_filled(row.shrink2(vec2(0.0, 1.0)), 0.0, t.tempo_ruler);
@@ -236,10 +248,8 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
                 } else {
                     soundcraft_time::FrameRate::Fps25
                 };
-                timebase_ruler(&painter, &s, &RulerRow { tl, row, view, bottom: i + 1 == rulers.len() }, TimeFormat::Timecode, alt);
-                if s.edit.tool == Tool::Zoom {
-                    timebase_input(app, ui, &painter, &s, RulerRow { tl, row, view, bottom: i + 1 == rulers.len() }, id, TimeFormat::Timecode);
-                }
+                timebase_ruler(&painter, &s, &place, TimeFormat::Timecode, alt);
+                timebase_input(app, ui, &painter, &s, &place, id, i == main);
             }
             "markers" | "markers2" | "markers3" | "markers4" | "markers5" | "chords" => {
                 let lane: u8 = match id.as_str() {
@@ -299,21 +309,13 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
             }
             _ => {
                 if let Some(f) = fmt {
-                    timebase_ruler(&painter, &s, &RulerRow { tl, row, view, bottom: i + 1 == rulers.len() }, f, s.frame_rate);
-                    timebase_input(app, ui, &painter, &s, RulerRow { tl, row, view, bottom: i + 1 == rulers.len() }, id, f);
+                    timebase_ruler(&painter, &s, &place, f, s.frame_rate);
+                    timebase_input(app, ui, &painter, &s, &place, id, i == main);
                 }
             }
         }
         if i == main {
-            let sel = s.edit.selection;
-            let (x0, x1) = (x_of(&s, tl, sel.start), x_of(&s, tl, sel.end));
-            // The start's left half reaches out to the left of the timeline when the start is at its
-            // edge (a new session: insertion at 0, scroll 0), so the clip widens by that much, over
-            // the empty strip next to the ruler row only (never into the track headers below). A start
-            // scrolled out of view keeps the plain clip, so its half does not show in that strip.
-            let reach = if x0 >= tl.min.x { ARROW_REACH } else { 0.0 };
-            let markers = ui.painter().with_clip_rect(row.with_min_x(row.min.x - reach));
-            markers.extend(selection_markers(x0, x1, row, marker, t.text_dark));
+            draw_ruler_selection(ui, &painter, &s, &place, app.gesture.as_ref(), marker);
         }
         if id == "min_secs" || id == "bars_beats" || id == "timecode" || id == "samples" || id == "feet_frames" {
             // Main timebase marker (blue tick like a selected ruler).
@@ -325,21 +327,77 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
     ui.painter().line_segment([pos2(area.min.x, area.max.y - 1.0), pos2(area.max.x, area.max.y - 1.0)], Stroke::new(1.0, t.border));
 }
 
-/// The Zoom tool anchors clicks to the ruler pointer and previews a dragged time range.
-fn timebase_input(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &Session, layout: RulerRow, id: &str, format: TimeFormat) {
-    let RulerRow { tl, row, .. } = layout;
+fn draw_ruler_selection(ui: &Ui, painter: &egui::Painter, s: &Session, place: &RulerRow, gesture: Option<&Gesture>, marker: Color32) {
+    let RulerRow { tl, row, .. } = *place;
+    let sel = if s.edit.link_timeline_edit {
+        s.edit.selection
+    } else if let Some(Gesture::TimelineRange { preview, .. }) = gesture {
+        *preview
+    } else {
+        s.edit.timeline_selection
+    };
+    let (x0, x1) = (x_of(s, tl, sel.start), x_of(s, tl, sel.end));
+    if !s.edit.link_timeline_edit && !sel.is_empty() {
+        painter.rect_filled(Rect::from_min_max(pos2(x0, row.min.y), pos2(x1, row.max.y)), 0.0, marker.gamma_multiply(0.24));
+    }
+    // The start's left half reaches out to the left of the timeline when the start is at its
+    // edge (a new session: insertion at 0, scroll 0), so the clip widens by that much, over
+    // the empty strip next to the ruler row only (never into the track headers below). A start
+    // scrolled out of view keeps the plain clip, so its half does not show in that strip.
+    let reach = if x0 >= tl.min.x { ARROW_REACH } else { 0.0 };
+    let markers = ui.painter().with_clip_rect(row.with_min_x(row.min.x - reach));
+    markers.extend(selection_markers(x0, x1, row, marker, Tokens::current().text_dark));
+}
+
+/// Ruler input handles panning, zoom, timeline range gestures and transport location.
+fn timebase_input(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &Session, place: &RulerRow, id: &str, main: bool) {
+    let RulerRow { tl, row, .. } = *place;
     let resp = ui.interact(row, ui.scope_id().with(("ruler", id)), Sense::click_and_drag());
-    if format == TimeFormat::BarsBeats {
+    if TimeFormat::from_id(id) == Some(TimeFormat::BarsBeats) {
         beat_anchor_ruler(app, ui, painter, s, tl, row, &resp);
     }
+    let middle = egui::PointerButton::Middle;
+    if resp.dragged_by(middle) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        if resp.drag_started_by(middle)
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+            && let Some(p) = resp.interact_pointer_pos()
+        {
+            let initial_scroll = s.edit.zoom.scroll;
+            app.gesture = Some(Gesture::RulerPan { origin_x: origin.x, initial_scroll });
+            pan_from_ruler(app, initial_scroll, p.x - origin.x);
+        }
+        return;
+    }
     let zoom = s.edit.tool == Tool::Zoom;
+    if id == "timecode2" && s.edit.link_timeline_edit && !zoom {
+        return;
+    }
     let zoom_out = ui.input(|i| i.modifiers.alt);
     if zoom && resp.hovered() {
         ui.ctx().set_cursor_icon(if zoom_out { egui::CursorIcon::ZoomOut } else { egui::CursorIcon::ZoomIn });
     }
     let Some(p) = resp.interact_pointer_pos() else { return };
+    let primary = egui::PointerButton::Primary;
     if !zoom {
-        if resp.clicked() || resp.dragged() {
+        if !s.edit.link_timeline_edit && !app.is_playing() && !app.engine.transport.recording {
+            let selection = s.edit.timeline_selection;
+            let at = sample_at(s, tl, p.x).clamp(0, soundcraft_time::MAX_POSITION);
+            if main && selection.start < at && at < selection.end && resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+            if resp.drag_started_by(primary)
+                && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+            {
+                let anchor = sample_at(s, tl, origin.x).clamp(0, soundcraft_time::MAX_POSITION);
+                let original = (main && selection.start < anchor && anchor < selection.end).then_some(selection);
+                app.gesture = Some(Gesture::TimelineRange { anchor, original, preview: timeline_range(original, anchor, at) });
+            }
+            if resp.dragged_by(primary) {
+                return;
+            }
+        }
+        if resp.clicked() || resp.dragged_by(primary) {
             let at = sample_at(s, tl, p.x).max(0);
             let _ = app.run("transport.locate", json!({"at": at}));
         }
@@ -347,8 +405,8 @@ fn timebase_input(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &
     }
     if resp.clicked() {
         let _ = app.run("view.zoom_by", json!({"factor": if zoom_out { 0.5 } else { 2.0 }, "x": p.x - tl.min.x}));
-    } else if resp.dragged() {
-        if resp.drag_started()
+    } else if resp.dragged_by(primary) {
+        if resp.drag_started_by(primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             app.gesture = Some(Gesture::ZoomBox { start: origin.x });

@@ -16,6 +16,33 @@ pub const SHUFFLE_LOCK: &str = "edit.shuffle_lock";
 /// Edit-state flag: the Grid mode last used was Relative, so choosing Grid again picks it.
 pub const RELATIVE_GRID: &str = "edit.relative_grid";
 
+/// Whether `track` sits inside `folder`, directly or through nested folders.
+pub(crate) fn in_folder(s: &Session, track: TrackId, folder: TrackId) -> bool {
+    folder_chain_contains(s, s.track(track).and_then(|track| track.folder), folder)
+}
+
+fn folder_chain_contains(s: &Session, mut current: Option<TrackId>, folder: TrackId) -> bool {
+    // The depth cap guards against a cyclic folder chain in a hostile session file.
+    for _ in 0..64 {
+        match current {
+            Some(parent) if parent == folder => return true,
+            Some(parent) => current = s.track(parent).and_then(|track| track.folder),
+            None => return false,
+        }
+    }
+    false
+}
+
+/// Tracks contributing their active playlists to a closed folder's Edit overview.
+pub fn folder_overview_tracks(s: &Session, folder: TrackId) -> impl Iterator<Item = &Track> {
+    let closed = s.track(folder).is_some_and(|track| track.is_folder() && !track.folder_open && s.track_shown(track));
+    closed
+        .then_some(s.tracks.as_slice())
+        .into_iter()
+        .flatten()
+        .filter(move |track| track.id != folder && !track.hidden && track.kind.has_playlist() && folder_chain_contains(s, track.folder, folder))
+}
+
 /// Context needed to split MIDI clips in musical time.
 #[derive(Clone, Copy)]
 pub struct TimeCtx<'a> {
@@ -64,17 +91,21 @@ pub fn split_clip(clip: &Clip, at: Samples, new_id: ClipId, t: TimeCtx<'_>) -> O
 fn rebase_midi_start(clip: &mut Clip, old_start: Samples, t: TimeCtx<'_>) {
     let delta = t.ticks(clip.start) - t.ticks(old_start);
     if let ClipContent::Midi { sequence } = &mut clip.content {
-        if delta == 0 {
-            return;
-        }
-        sequence.notes.retain(|n| n.start >= delta);
-        sequence.ctrls.retain(|c| c.tick >= delta);
-        for n in &mut sequence.notes {
-            n.start -= delta;
-        }
-        for c in &mut sequence.ctrls {
-            c.tick -= delta;
-        }
+        rebase_midi_sequence(sequence, delta);
+    }
+}
+
+pub(crate) fn rebase_midi_sequence(sequence: &mut soundcraft_midi::Sequence, delta: i64) {
+    if delta == 0 {
+        return;
+    }
+    sequence.notes.retain(|n| n.start >= delta);
+    sequence.ctrls.retain(|c| c.tick >= delta);
+    for n in &mut sequence.notes {
+        n.start -= delta;
+    }
+    for c in &mut sequence.ctrls {
+        c.tick -= delta;
     }
 }
 
@@ -406,22 +437,27 @@ pub fn copy_range(s: &Session, track: TrackId, range: Range) -> Vec<Clip> {
     let Some(tr) = s.track(track) else { return Vec::new() };
     let mut out = Vec::new();
     for c in tr.clips() {
-        let Some(isect) = c.range().intersect(&range) else { continue };
-        let mut part = c.clone();
-        if isect.start > part.start {
-            let old = part.start;
-            part.trim_start_to(isect.start);
-            rebase_midi_start(&mut part, old, t);
-            part.fade_in = Fade::default();
-        }
-        if isect.end < part.end() {
-            part.trim_end_to(isect.end);
-            part.fade_out = Fade::default();
-        }
+        let Some(mut part) = clip_intersection(c, range, t) else { continue };
         part.start -= range.start;
         out.push(part);
     }
     out
+}
+
+/// A clip trimmed to a timeline range, retaining its absolute position and source offsets.
+pub(crate) fn clip_intersection(clip: &Clip, range: Range, time: TimeCtx<'_>) -> Option<Clip> {
+    let intersection = clip.range().intersect(&range)?;
+    let mut part = clip.clone();
+    if intersection.start > part.start {
+        part.trim_start_to(intersection.start);
+        rebase_midi_start(&mut part, clip.start, time);
+        part.fade_in = Fade::default();
+    }
+    if intersection.end < part.end() {
+        part.trim_end_to(intersection.end);
+        part.fade_out = Fade::default();
+    }
+    Some(part)
 }
 
 /// The material [`clear_range`] removes from `range`: [`copy_range`] without the time- and edit-locked
@@ -1014,7 +1050,27 @@ pub fn grid_delta(s: &Session, clip: &Clip, raw: Samples, relative: bool, moving
 /// Shuffle mode the start stays put (the material slides under it) and later clips follow the
 /// change, up to a locked clip; otherwise a trim stops at the neighbouring clips.
 pub fn trim_clip(s: &mut Session, id: ClipId, start: Option<Samples>, end: Option<Samples>, shuffle: bool) -> Option<Clip> {
-    let (track, old) = s.find_clip(id).filter(|(_, c)| !c.edit_locked).map(|(t, c)| (t, c.clone()))?;
+    let (track, c, _) = proposed_trim(s, id, start, end, shuffle)?;
+    let old = s.find_clip(id)?.1.range();
+    let pl = s.track_mut(track).and_then(|t| t.playlist_mut())?;
+    *pl.clip_mut(id)? = c.clone();
+    pl.sort();
+    if shuffle {
+        let moved = ripple(s, track, old.start.saturating_add(1), c.end().saturating_sub(old.end));
+        follow_automation(s, track, old.end, moved);
+    }
+    Some(c)
+}
+
+/// Bound the proposed edge without editing the session. A Shuffle start trim reports the source
+/// boundary under the pointer, before shifting the material to its fixed timeline start.
+pub fn preview_trim_edge(s: &Session, id: ClipId, to: Samples, start: bool, shuffle: bool) -> Option<Samples> {
+    let (_, clip, start_at) = proposed_trim(s, id, start.then_some(to), (!start).then_some(to), shuffle)?;
+    Some(if start { start_at } else { clip.end() })
+}
+
+fn proposed_trim(s: &Session, id: ClipId, start: Option<Samples>, end: Option<Samples>, shuffle: bool) -> Option<(TrackId, Clip, Samples)> {
+    let (track, old) = s.find_clip(id).filter(|(_, c)| !c.edit_locked)?;
     let (mut lo, mut hi) = (Samples::MIN, Samples::MAX);
     if shuffle {
         let room = shuffle_room(s, track, old.end()).max(0);
@@ -1042,21 +1098,15 @@ pub fn trim_clip(s: &mut Session, id: ClipId, start: Option<Samples>, end: Optio
     if let Some(at) = start {
         c.trim_start_to(at.max(file(&c).map_or(lo, |(f, _)| lo.max(f))));
         rebase_midi_start(&mut c, old.start, t);
-        if shuffle {
-            c.start = old.start;
-        }
+    }
+    let start_at = c.start;
+    if shuffle {
+        c.start = old.start;
     }
     if let Some(at) = end {
         c.trim_end_to(at.min(file(&c).map_or(hi, |(_, f)| hi.min(f))));
     }
-    let pl = s.track_mut(track).and_then(|t| t.playlist_mut())?;
-    *pl.clip_mut(id)? = c.clone();
-    pl.sort();
-    if shuffle {
-        let moved = ripple(s, track, old.start.saturating_add(1), c.end().saturating_sub(old.end()));
-        follow_automation(s, track, old.end(), moved);
-    }
-    Some(c)
+    Some((track, c, start_at))
 }
 
 /// Length of the file or movie under a clip; None for MIDI, which has no end.

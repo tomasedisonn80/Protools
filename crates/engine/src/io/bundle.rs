@@ -32,6 +32,7 @@ fn session_bundle_within(session: &Session, limits: BundleLimits) -> Result<(Vec
     // The shared portable bundle writes one interleaved file for each logical source.
     let mut bundled = session.clone();
     super::split_source::clear(&mut bundled);
+    super::native_source::clear(&mut bundled);
     craft_scraft_format::write_bundle(&bundled, shared).map_err(|error| EngineError::Io(error.to_string()))
 }
 

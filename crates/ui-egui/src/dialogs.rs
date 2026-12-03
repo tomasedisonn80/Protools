@@ -98,7 +98,9 @@ pub enum Dialog {
     },
     SaveSessionCopy {
         path: String,
+        selected_range: bool,
         include_picture: bool,
+        preserve_folders: bool,
         convert_audio: bool,
         audio_format: EncodeFormat,
         bit_depth: BitDepthSetting,
@@ -185,6 +187,10 @@ pub enum Dialog {
         recall: PresetRecall,
     },
     ImportPresets(import_presets::ImportPresets),
+    PresetReceiver {
+        source: TrackId,
+        path: String,
+    },
     Spot(crate::spot::Spot),
     Fades {
         shape: String,
@@ -265,6 +271,7 @@ pub enum LoopBy {
 #[derive(Default)]
 pub struct Dialogs {
     pub open: Option<Dialog>,
+    preserve_native_audio: bool,
     /// Runs once the session has been saved from `SaveChanges`.
     after_save: Option<(String, Value)>,
     /// A session the browser read while the open one had changes, waiting for `SaveChanges`.
@@ -298,6 +305,7 @@ impl Dialogs {
             Dialog::TrackPreset { include_members: Some(_), .. } => "folder_preset",
             Dialog::TrackPreset { .. } => "track_preset",
             Dialog::ImportPresets(_) => "import_presets",
+            Dialog::PresetReceiver { .. } => "preset_receiver",
             Dialog::Number { .. } => "number",
             Dialog::TempoChange { .. } => "tempo_change",
             Dialog::TempoStretch { .. } => "tempo_stretch",
@@ -339,6 +347,10 @@ impl Dialogs {
 
     pub(crate) fn open_duplicate_tracks(&mut self, tracks: Vec<TrackId>) {
         self.set(Dialog::DuplicateTracks(duplicate_tracks::DuplicateTracks::new(tracks)));
+    }
+
+    pub(crate) fn open_preset_receiver(&mut self, source: TrackId) {
+        self.set(Dialog::PresetReceiver { source, path: format!("{}/", default_dir()) });
     }
 
     pub fn open_rename_clip(&mut self, id: ClipId, name: &str) {
@@ -406,6 +418,9 @@ impl Dialogs {
     /// Open the dialog for a command; false when the command has no dialog.
     pub fn open_for_command(&mut self, e: &Engine, id: &str) -> bool {
         self.after_save = None;
+        if id == "file.import_audio" {
+            self.preserve_native_audio = false;
+        }
         let home = default_dir();
         let name = e.session().name.clone();
         let d = match id {
@@ -467,6 +482,8 @@ impl Dialogs {
             "session.save_copy" => Dialog::SaveSessionCopy {
                 path: if home.is_empty() { format!("{name} Copy.scraft") } else { format!("{home}/{name} Copy/{name}.scraft") },
                 include_picture: false,
+                selected_range: false,
+                preserve_folders: false,
                 convert_audio: false,
                 audio_format: EncodeFormat::Wav,
                 bit_depth: e.session().bit_depth,
@@ -856,6 +873,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::TrackPreset { include_members: Some(_), .. } => "Save Folder Preset",
         Dialog::TrackPreset { .. } => "Save Track Preset",
         Dialog::ImportPresets(_) => "Import Track Presets",
+        Dialog::PresetReceiver { .. } => "Create Aux from Preset",
         Dialog::TempoChange { .. } => "Tempo Change (BPM)",
         Dialog::TempoStretch { .. } => "Stretch Selected Tempos",
         Dialog::MeterChange { .. } => "Change Meter",
@@ -954,13 +972,19 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     }
                 }
                 Dialog::PathPrompt { cmd, path, key, .. } => {
-                    action = path_prompt_form(app, ui, cmd, path, key, enter);
+                    action = native_import_path_form(app, ui, cmd, path, key, enter);
                 }
                 Dialog::TrackPreset { track, path, include_members, recall } => {
                     action = track_preset_form(app, ui, *track, path, include_members, recall, enter);
                 }
                 Dialog::ImportPresets(presets) => {
                     action = presets.show(app, ui, enter).map(|params| ("track.import_presets".into(), params));
+                }
+                Dialog::PresetReceiver { source, path } => {
+                    action = path_prompt_form(app, ui, "track.preset_receiver", path, "path", enter).map(|(cmd, mut params)| {
+                        params["track"] = json!(source);
+                        (cmd, params)
+                    });
                 }
                 Dialog::Number { cmd, key, value, suffix, .. } => {
                     ui.horizontal(|ui| {
@@ -1281,6 +1305,22 @@ fn session_depth_arg(depth: BitDepthSetting) -> &'static str {
     }
 }
 
+fn native_import_path_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut String, key: &str, enter: bool) -> Option<(String, Value)> {
+    let importing = cmd == "file.import_audio" && !cfg!(target_arch = "wasm32");
+    if importing {
+        crate::widgets::checkbox(ui, &mut app.dialogs.preserve_native_audio, crate::localization::text("Preserve original WAV or AIFF"));
+        if app.dialogs.preserve_native_audio {
+            ui.label(crate::localization::text("Use files at the session sample rate and keep them available until you save the session."));
+        }
+    }
+    path_prompt_form(app, ui, cmd, path, key, enter).map(|(cmd, mut params)| {
+        if importing && app.dialogs.preserve_native_audio {
+            params["preserve_native"] = json!(true);
+        }
+        (cmd, params)
+    })
+}
+
 fn conductor_form(app: &SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<(String, Value)> {
     let mut action = None;
     match dialog {
@@ -1475,9 +1515,27 @@ fn new_session_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, 
 }
 
 fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<(String, Value)> {
-    let Dialog::SaveSessionCopy { path, include_picture, convert_audio, audio_format, bit_depth, dither } = dialog else { return None };
+    let Dialog::SaveSessionCopy { path, selected_range, include_picture, preserve_folders, convert_audio, audio_format, bit_depth, dither } = dialog
+    else {
+        return None;
+    };
+    let selection = app.engine.session().edit.selection;
     if !cfg!(target_arch = "wasm32") {
-        crate::widgets::checkbox(ui, include_picture, crate::localization::text("Include linked picture files"));
+        if selection.is_empty() {
+            *selected_range = false;
+        }
+        ui.add_enabled_ui(!selection.is_empty(), |ui| {
+            crate::widgets::checkbox(ui, selected_range, crate::localization::text("Copy only the selected timeline range"));
+        })
+        .response
+        .on_disabled_hover_text(crate::localization::text("Select a timeline range to enable this option."));
+        let mut pictures = *selected_range || *include_picture;
+        ui.add_enabled_ui(!*selected_range, |ui| {
+            if crate::widgets::checkbox(ui, &mut pictures, crate::localization::text("Include linked picture files")).changed() {
+                *include_picture = pictures;
+            }
+        });
+        crate::widgets::checkbox(ui, preserve_folders, crate::localization::text("Preserve audio source folders"));
         crate::widgets::checkbox(ui, convert_audio, crate::localization::text("Convert audio files"));
         ui.add_enabled_ui(*convert_audio, |ui| {
             egui::ComboBox::from_label(crate::localization::text("Audio format")).selected_text(audio_format.container().name()).show_ui(ui, |ui| {
@@ -1503,6 +1561,11 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
     }
     path_prompt_form(app, ui, "session.save_copy", path, "path", enter).map(|(cmd, mut params)| {
         params["include_picture"] = json!(include_picture);
+        params["preserve_folders"] = json!(preserve_folders);
+        if *selected_range {
+            params["start"] = json!(selection.start);
+            params["end"] = json!(selection.end);
+        }
         if *convert_audio {
             params["format"] = json!(audio_format.extension());
             params["bit_depth"] = json!(session_depth_arg(*bit_depth));

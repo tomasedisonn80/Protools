@@ -1,4 +1,4 @@
-use super::automation::draw_automation;
+use super::automation::{draw_automation, draw_pencil_pattern};
 use super::clips::{ClipLane, GridLines, clip_cuts, draw_clip, draw_live_take, draw_strip_silence};
 use super::header::{header_column, track_header};
 use super::input::lane_interaction;
@@ -113,6 +113,9 @@ pub(super) fn track_row(app: &mut SoundApp, ui: &mut Ui, id: TrackId, row: Rect,
         }
         draw_clip(&ClipLane { app, painter: &painter, s: &s, track, sorted, tl, lane }, clip, cut_of(clip), auto_view.is_some());
     }
+    if track.is_folder() && !track.folder_open {
+        draw_folder_overview(ui, &painter, &s, track, lane, tl, view);
+    }
     draw_live_take(app, &painter, &s, track, tl, lane);
     crate::video_track::draw_lane(app, &painter, &s, track, tl, lane);
     if s.edit.grid_lines {
@@ -124,6 +127,12 @@ pub(super) fn track_row(app: &mut SoundApp, ui: &mut Ui, id: TrackId, row: Rect,
     if track.kind == TrackKind::Master || track.kind == TrackKind::Aux || track.kind == TrackKind::Vca {
         let p = auto_view.clone().unwrap_or(AutoParam::Volume);
         draw_automation(&painter, &s, track, &p, tl, lane);
+    }
+    if let Some(super::Gesture::PencilPattern(pattern)) = &app.gesture
+        && pattern.track == track.id
+        && !pattern.points.is_empty()
+    {
+        draw_pencil_pattern(&painter, &s, track, pattern, tl, lane);
     }
     // Selection highlight on this track.
     let sel = s.edit.selection;
@@ -141,6 +150,27 @@ pub(super) fn track_row(app: &mut SoundApp, ui: &mut Ui, id: TrackId, row: Rect,
     lane_interaction(app, ui, track, lane, tl);
     if track.view == "playlists" {
         playlist_lanes(app, ui, track, row, main_h, tl);
+    }
+}
+
+/// Project the editable time spans onto the collapsed folder lane, one band per member.
+fn draw_folder_overview(ui: &mut Ui, painter: &egui::Painter, s: &Session, folder: &Track, lane: Rect, tl: Rect, view: Range) {
+    let members: Vec<_> = ops::folder_overview_tracks(s, folder.id).filter(|track| !track.clips().is_empty()).collect();
+    if members.is_empty() {
+        return;
+    }
+    let response = ui.interact(lane, ui.scope_id().with(("folder_overview", folder.id.0)), Sense::hover());
+    let name = crate::localized_format!("Clip overview for {}", folder.name);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, ui.is_enabled(), &name));
+    let height = (lane.height() - 4.0).max(1.0) / members.len() as f32;
+    for (index, track) in members.into_iter().enumerate() {
+        let y = lane.min.y + 2.0 + index as f32 * height;
+        for clip in track.clips().iter().filter(|clip| clip.range().overlaps(&view)) {
+            let left = x_of(s, tl, clip.start).max(lane.min.x);
+            let right = x_of(s, tl, clip.end()).min(lane.max.x);
+            let rect = Rect::from_min_max(pos2(left, y), pos2(right.max(left + 1.0), y + (height - 1.0).max(1.0)));
+            painter.rect_filled(rect, 1.0, rgb(clip.color.unwrap_or(track.color)));
+        }
     }
 }
 
@@ -265,6 +295,12 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
                 let _ = app.run("track.folder_toggle", json!({"track": id, "open": open, "scope": scope}));
                 ui.close();
             }
+        }
+    }
+    if app.engine.session().track(id).is_some_and(|track| track.kind.is_midi()) {
+        let mut chase = soundcraft_mix::midi_note_chase_enabled(app.engine.session(), id);
+        if ui.checkbox(&mut chase, crate::localization::text("Chase Held MIDI Notes")).changed() {
+            let _ = app.run("track.midi_note_chase", json!({"tracks": selection, "enabled": chase}));
         }
     }
     let folders: Vec<(u64, String)> = app

@@ -179,7 +179,8 @@ fn zoom_group(app: &mut SoundApp, ui: &mut Ui) {
 fn tools(app: &mut SoundApp, ui: &mut Ui) {
     let t = Tokens::current();
     let cur = app.engine.session().edit.tool;
-    group(ui, 268.0 + 38.0, 52.0, |ui, r| {
+    let pencil = cur == Tool::Pencil;
+    group(ui, 268.0 + 38.0 + if pencil { 125.0 } else { 0.0 }, 52.0, |ui, r| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 3.0);
             let row = ui.horizontal(|ui| {
@@ -196,9 +197,36 @@ fn tools(app: &mut SoundApp, ui: &mut Ui) {
                     (Tool::Pencil, "pencil"),
                 ] {
                     let smart_member = cur == Tool::Smart && matches!(tool, Tool::Trim | Tool::Selector | Tool::Grabber);
-                    let tip = format!("{}{}", crate::localization::text(tool.label()), tool.fkey().map(|k| format!(" ({k})")).unwrap_or_default());
+                    let mut tip =
+                        format!("{}{}", crate::localization::text(tool.label()), tool.fkey().map(|k| format!(" ({k})")).unwrap_or_default());
+                    if tool == Tool::Trim {
+                        tip.push('\n');
+                        tip.push_str(crate::localization::text("Shift-drag an audio edge to audition the trim"));
+                        tip.push('\n');
+                        tip.push_str(crate::localization::text("Alt-drag an audio edge to stretch without changing pitch"));
+                    } else if tool == Tool::Scrubber {
+                        tip.push('\n');
+                        tip.push_str(crate::localization::text("Shift-drag to extend the edit selection from the insertion point"));
+                    }
                     if icon_button(ui, vec2(36.0, 26.0), icon, cur == tool || smart_member, &tip).clicked() {
                         let _ = app.run("edit.tool", json!({"tool": tool.id()}));
+                    }
+                }
+                if pencil {
+                    let mut pattern = app.ui.pencil_pattern;
+                    let _ = egui::ComboBox::from_id_salt("pencil-pattern")
+                        .width(98.0)
+                        .selected_text(crate::localization::text(pattern.map_or("Freehand", |shape| shape.label())))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut pattern, None, crate::localization::text("Freehand"));
+                            for shape in soundcraft_engine::cmd::AutomationPattern::ALL {
+                                ui.selectable_value(&mut pattern, Some(shape), crate::localization::text(shape.label()));
+                            }
+                        })
+                        .response
+                        .accessible_name(crate::localization::text("Pencil pattern"));
+                    if pattern != app.ui.pencil_pattern {
+                        let _ = app.run("ui.set", json!({"pencil_pattern": pattern}));
                     }
                 }
             });
@@ -665,6 +693,14 @@ fn tempo_meter(app: &mut SoundApp, ui: &mut Ui) {
         mono(11.0),
         t.counter_text,
     );
+    let tap = Rect::from_min_size(pos2(r.min.x + 6.0, r.min.y + 24.0), vec2(33.0, 15.0));
+    let response = ui.interact(tap, ui.scope_id().with("tap_tempo"), Sense::click());
+    key(ui.painter(), tap, &response, t.counter_off);
+    ui.painter().text(tap.center(), Align2::CENTER_CENTER, crate::localization::text("Tap"), bold(10.0), t.mode_off_text);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, crate::localization::text("Tap Tempo")));
+    if response.on_hover_text(crate::localization::text("Tap four times to measure the tempo at the playhead")).clicked() {
+        tap_tempo(app, ui);
+    }
     ui.painter().text(pos2(r.min.x + 70.0, r.min.y + 32.0), Align2::RIGHT_CENTER, crate::localization::text("Meter"), regular(11.0), t.counter_label);
     ui.painter().text(pos2(r.max.x - 8.0, r.min.y + 32.0), Align2::RIGHT_CENTER, meter, mono(11.0), t.counter_text);
     ui.painter().text(pos2(r.min.x + 70.0, r.min.y + 48.0), Align2::RIGHT_CENTER, crate::localization::text("Tempo"), regular(11.0), t.counter_label);
@@ -674,6 +710,52 @@ fn tempo_meter(app: &mut SoundApp, ui: &mut Ui) {
     icons::draw(ui.painter(), clk, "click", if click { t.counter_text } else { t.text_dim });
     if ui.interact(clk, ui.scope_id().with("click"), Sense::click()).on_hover_text(crate::localization::text("Click")).clicked() {
         let _ = app.run("options.click", json!({}));
+    }
+}
+
+#[derive(Clone)]
+struct TapHistory {
+    epoch: u64,
+    tick: i64,
+    taps: Vec<f64>,
+}
+
+fn tap_tempo(app: &mut SoundApp, ui: &Ui) {
+    use soundcraft_engine::tap_tempo::{MAX_TAP_GAP, MAX_TAPS, MIN_TAPS};
+    let at = app.position();
+    let s = app.engine.session();
+    let tick = s.tempo.samples_to_ticks(at, s.sample_rate);
+    let tick = s.tempo.tempos().iter().rev().find(|event| event.tick <= tick).map_or(0, |event| event.tick);
+    let now = ui.input(|input| input.time);
+    let id = ui.scope_id().with("tap_tempo_history");
+    let epoch = app.doc_epoch;
+    let (taps, reset) = ui.ctx().data_mut(|data| {
+        let history = data.get_temp_mut_or_insert_with(id, || TapHistory { epoch, tick, taps: Vec::new() });
+        let reset = history.epoch != epoch || history.tick != tick || history.taps.last().is_none_or(|last| now <= *last || now - last > MAX_TAP_GAP);
+        if reset {
+            history.epoch = epoch;
+            history.tick = tick;
+            history.taps.clear();
+        }
+        if history.taps.len() >= MAX_TAPS {
+            history.taps.remove(0);
+        }
+        history.taps.push(now);
+        (history.taps.clone(), reset)
+    });
+    if reset && app.engine.merge_key().is_some_and(|key| key == "tap_tempo") {
+        app.engine.end_merge();
+    }
+    if taps.len() >= MIN_TAPS {
+        match app.engine.execute_merged("event.tempo_tap", &json!({"at": at, "taps": taps}), "tap_tempo") {
+            Ok(result) => {
+                let bpm = result["bpm"].as_f64().unwrap_or_default();
+                app.ui.status = crate::localized_format!("Measured tempo: {bpm:.2} BPM", bpm = bpm);
+            }
+            Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
+        }
+    } else {
+        app.ui.status = crate::localized_format!("Tap Tempo: {count} of {needed} taps", count = taps.len(), needed = MIN_TAPS);
     }
 }
 

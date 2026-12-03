@@ -15,16 +15,19 @@ mod bundle;
 mod import;
 mod midi;
 mod midi_take;
+pub(crate) mod native_source;
 mod picture_copy;
+mod range_copy;
 mod record;
 mod render;
 mod session;
+mod source_folders;
 pub(crate) mod split_source;
 mod strip;
 
 use bundle::BundleLimits;
 pub use bundle::{BUNDLE_EXTENSION, open_session_bytes, session_bundle};
-pub use import::{DecodedImport, add_source, decode_import, import_audio_bytes, load_sampler_bytes, relink_videos};
+pub use import::{DecodedImport, add_source, decode_import, decode_import_with_format, import_audio_bytes, load_sampler_bytes, relink_videos};
 pub(crate) use import::{MAX_IMPORT_SAMPLES, at_rate, place_decoded};
 pub use midi::{export_midi, import_midi_bytes};
 pub use midi_take::{
@@ -211,7 +214,7 @@ pub fn file_found(path: impl AsRef<Path>) -> bool {
     crate::file_access::check_read(path).is_ok() && path.is_file()
 }
 
-/// A managed picture already at its destination may be reused only when the file and its
+/// A managed media file already at its destination may be reused only when the file and its
 /// managed directory are physical entries. A link pointing back outside is not portable.
 fn is_managed_file(path: &Path, dir: &Path) -> bool {
     path.parent() == Some(dir)
@@ -700,9 +703,9 @@ fn clip_file(dir: &str, stem: &str, names: &mut ClipNames, on_disk: impl Fn(&Pat
 
 /// Write `session` to `path`; returns the session with updated media paths, the number of audio
 /// files written and the final path.
-fn write_session(session: &Session, path: &str, overwrite: bool) -> Result<(Session, usize, PathBuf)> {
+fn write_session(session: &Session, path: &str, overwrite: bool, keep_backups: usize) -> Result<(Session, usize, PathBuf)> {
     let pictures = !overwrite && session.edit.flag(picture_copy::PORTABLE_PICTURE);
-    write_session_files(session, path, SaveOptions { overwrite, pictures, ..Default::default() })
+    write_session_files(session, path, SaveOptions { overwrite, pictures, keep_backups: Some(keep_backups), ..Default::default() })
 }
 
 #[derive(Default)]
@@ -712,7 +715,19 @@ struct SaveOptions {
     exclusive_file: bool,
     pictures: bool,
     complete_audio: bool,
+    preserve_compatible: bool,
+    preserve_folders: bool,
+    keep_backups: Option<usize>,
     audio: Option<EncodeOptions>,
+}
+
+struct PendingAudio {
+    stem: String,
+    audio: Arc<SourceAudio>,
+    format: craft_audio::EncodeFormat,
+    compatible_source: Option<PathBuf>,
+    folder: PathBuf,
+    sources: Vec<usize>,
 }
 
 /// Files created while saving a new or portable project. Failure removes only entries claimed
@@ -773,11 +788,20 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         return Err(EngineError::Io(format!("{}: audio is offline", src.name)));
     }
     let mut media = MediaWrites::default();
+    let folders = if options.preserve_folders { source_folders::plan(session) } else { Default::default() };
     let split_sources: HashMap<_, _> = s.sources.iter().filter_map(|src| split_source::channel_paths(&s, src).map(|paths| (src.id, paths))).collect();
-    let track_created = options.exclusive || options.pictures || options.complete_audio || !split_sources.is_empty();
+    let native: HashMap<_, _> =
+        s.sources.iter().filter_map(|src| native_source::digest(&s, src.id).map(|digest| (src.id, digest.to_owned()))).collect();
+    let track_created = options.exclusive
+        || options.pictures
+        || options.complete_audio
+        || options.preserve_compatible
+        || !split_sources.is_empty()
+        || !native.is_empty();
     let convert = options.audio.is_some();
     let encoding = options.audio.unwrap_or_else(|| EncodeOptions::new(EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Float32));
     if convert {
+        native_source::clear(&mut s);
         s.bit_depth = match encoding.bit_depth {
             craft_audio::BitDepth::Int16 => soundcraft_model::BitDepthSetting::Int16,
             craft_audio::BitDepth::Float32 => soundcraft_model::BitDepthSetting::Float32,
@@ -799,15 +823,36 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     // write (their stem, audio and the sources naming them) are written once the size is checked.
     let mut files = HashMap::new();
     let mut queued = HashMap::<_, usize>::new();
-    let mut pending: Vec<(String, Arc<SourceAudio>, EncodeFormat, Vec<usize>)> = Vec::new();
+    let mut pending = Vec::<PendingAudio>::new();
     let mut pending_split = Vec::new();
+    let mut pending_native = Vec::new();
     let mut split_links = Vec::new();
     for (i, src) in s.sources.iter_mut().enumerate() {
+        let folder = folders.get(&src.id).map(PathBuf::as_path).unwrap_or(Path::new(""));
+        if !convert && let Some(digest) = native.get(&src.id) {
+            let from_doc = from.as_deref().unwrap_or(Path::new(".")).join("session.scraft");
+            let file = stored_path(&src.path, &from_doc).map_err(|why| EngineError::Io(format!("{}: {why}", src.path)))?;
+            if !options.complete_audio
+                && !src.unsaved
+                && let Some(path) = managed_audio_path(&file, &audio_dir)
+            {
+                src.path = path;
+                continue;
+            }
+            let extension =
+                native_source::extension(src.format).ok_or_else(|| EngineError::Io(format!("{}: unsupported native file format", src.name)))?;
+            let stem = copy_stem(&src.name, options.preserve_folders);
+            src.path = source_folders::audio_path(folder, &format!("{stem}_9999.{extension}"));
+            src.unsaved = false;
+            pending_native.push((i, file, stem, extension, digest, folder.to_owned()));
+            continue;
+        }
         if let Some(paths) = split_sources.get(&src.id) {
             let from_doc = from.as_deref().unwrap_or(Path::new(".")).join("session.scraft");
             let format = if !convert && src.format == FileFormat::Aiff { EncodeFormat::Aiff } else { encoding.format };
             let reuse = same_dir && !options.complete_audio && !src.unsaved;
-            let (paths, planned) = plan_split_source(src, &from_doc, &audio_dir, reuse, format, s.pool.get(src.id).cloned(), paths)?;
+            let destination = SplitDestination { audio_dir: &audio_dir, folder, reuse, format, portable: options.preserve_folders };
+            let (paths, planned) = plan_split_source(src, &from_doc, destination, s.pool.get(src.id).cloned(), paths)?;
             pending_split.extend(planned);
             split_links.push((src.id, paths));
             continue;
@@ -835,22 +880,28 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         let encode_format = if !convert && src.format == FileFormat::Aiff { EncodeFormat::Aiff } else { encoding.format };
         let extension = encode_format.extension();
         let format = if encode_format == EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
-        let key = (Arc::as_ptr(audio), encode_format);
+        let compatible_source = if options.preserve_compatible && !convert && native_source::extension(src.format).is_some() {
+            let from_doc = from.as_deref().unwrap_or(Path::new(".")).join("session.scraft");
+            stored_path(&src.path, &from_doc).ok().filter(|path| file_found(path.as_path()))
+        } else {
+            None
+        };
+        let key = (Arc::as_ptr(audio), encode_format, compatible_source.clone(), folder);
         if let Some(path) = files.get(&key) {
             src.path.clone_from(path);
             src.unsaved = false;
             src.format = format;
             continue;
         }
-        if let Some((stem, _, _, sources)) = queued.get(&key).and_then(|&k| pending.get_mut(k)) {
+        if let Some(item) = queued.get(&key).and_then(|&k| pending.get_mut(k)) {
             // As long as any name the file can get, so the size checked is an upper bound.
-            src.path = format!("Audio Files/{stem}_9999.{extension}");
+            src.path = source_folders::audio_path(folder, &format!("{}_9999.{extension}", item.stem));
             src.unsaved = false;
             src.format = format;
-            sources.push(i);
+            item.sources.push(i);
             continue;
         }
-        let mut stem = sanitize_name(&src.name);
+        let mut stem = copy_stem(&src.name, options.preserve_folders);
         if options.overwrite {
             // One file per source id so autosaves never collide or pile up.
             // (With only an automation write root, `file_found` cannot read an existing file, so each save
@@ -865,11 +916,18 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
                 continue;
             }
         }
-        src.path = format!("Audio Files/{stem}_9999.{extension}");
+        src.path = source_folders::audio_path(folder, &format!("{stem}_9999.{extension}"));
         src.unsaved = false;
         src.format = format;
         queued.insert(key, pending.len());
-        pending.push((stem, Arc::clone(audio), encode_format, vec![i]));
+        pending.push(PendingAudio {
+            stem,
+            audio: Arc::clone(audio),
+            format: encode_format,
+            compatible_source,
+            folder: folder.to_owned(),
+            sources: vec![i],
+        });
     }
     for (source, paths) in split_links {
         split_source::set_paths(&mut s, source, &paths)?;
@@ -888,7 +946,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     }
     // Before any audio is written: a session too large to open again is not saved (#892). With no
     // audio to write, the text checked is the text saved.
-    let audio_pending = !(pending.is_empty() && pending_split.is_empty());
+    let audio_pending = !(pending.is_empty() && pending_split.is_empty() && pending_native.is_empty());
     let checked = if !audio_pending {
         let label = p.display().to_string();
         let text = craft_scraft_format::write_session_named(&s, &label, session_limit()).map_err(|error| EngineError::Io(error.to_string()))?;
@@ -907,27 +965,26 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             make_dir(&audio_dir)?;
         }
     }
-    for (stem, audio, format, sources) in &pending {
-        let opts = encoding.clone().with_format(*format);
-        let bytes = craft_audio::encode(&audio.buffer, &opts).map_err(|err| EngineError::Io(format!("{stem}: {err}")))?;
-        let (name, new) = store_audio(&audio_dir, stem, format.extension(), &bytes)?;
-        if new && track_created {
-            media.files.push(audio_dir.join(&name));
-        }
-        for &i in sources {
-            if let Some(src) = s.sources.get_mut(i) {
-                src.path = format!("Audio Files/{name}");
-            }
-        }
-        written += usize::from(new);
-    }
+    written += write_interleaved_audio(&mut s, &audio_dir, &encoding, track_created, &mut media, pending)?;
     for planned in pending_split {
         written += write_split_audio(&mut s, &audio_dir, &encoding, &mut media, planned)?;
+    }
+    for (i, file, stem, extension, digest, folder) in pending_native {
+        let bytes = native_source::verified_bytes(&file, digest)?;
+        let (path, new) = write_managed_audio(&audio_dir, &folder, &stem, extension, &bytes, true, &mut media)?;
+        written += usize::from(new);
+        s.sources[i].path = path;
     }
     if written > 0 {
         sync_dir(&audio_dir);
     }
-    finish_session_file(&s, &p, &dir, checked, options.exclusive || options.exclusive_file, options.overwrite, track_created)?;
+    let publication = SessionPublication {
+        exclusive: options.exclusive || options.exclusive_file,
+        overwrite: options.overwrite,
+        track_created,
+        keep_backups: options.keep_backups.unwrap_or(DEFAULT_SESSION_BACKUP_LIMIT),
+    };
+    finish_session_file(&s, &p, &dir, checked, publication)?;
     for (video, link) in s.videos.iter_mut().zip(picture_links) {
         video.path = link;
         video.offline = None;
@@ -936,15 +993,44 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     Ok((s, written, p))
 }
 
-fn finish_session_file(
-    session: &Session,
-    path: &Path,
-    dir: &Path,
-    checked: Option<String>,
+fn write_interleaved_audio(
+    session: &mut Session,
+    audio_dir: &Path,
+    encoding: &EncodeOptions,
+    tracked: bool,
+    media: &mut MediaWrites,
+    pending: Vec<PendingAudio>,
+) -> Result<usize> {
+    use craft_audio::EncodeFormat;
+
+    let mut written = 0;
+    for item in pending {
+        let file_format = if item.format == EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
+        let compatible = item.compatible_source.as_deref().and_then(|path| native_source::compatible_bytes(path, file_format, &item.audio.buffer));
+        let bytes = if let Some(bytes) = compatible {
+            bytes
+        } else {
+            let opts = encoding.clone().with_format(item.format);
+            craft_audio::encode(&item.audio.buffer, &opts).map_err(|err| EngineError::Io(format!("{}: {err}", item.stem)))?
+        };
+        let (path, new) = write_managed_audio(audio_dir, &item.folder, &item.stem, item.format.extension(), &bytes, tracked, media)?;
+        for i in item.sources {
+            session.sources[i].path.clone_from(&path);
+        }
+        written += usize::from(new);
+    }
+    Ok(written)
+}
+
+struct SessionPublication {
     exclusive: bool,
     overwrite: bool,
     track_created: bool,
-) -> Result<()> {
+    keep_backups: usize,
+}
+
+fn finish_session_file(session: &Session, path: &Path, dir: &Path, checked: Option<String>, publication: SessionPublication) -> Result<()> {
+    let SessionPublication { exclusive, overwrite, track_created, keep_backups } = publication;
     let text = match checked {
         Some(text) => text,
         None => {
@@ -959,7 +1045,7 @@ fn finish_session_file(
         // Atomic-ish write: temp file then rename.
         let tmp = path.with_extension("scraft.tmp");
         if !overwrite && read_file(path).is_ok_and(|old| old != text.as_bytes()) {
-            back_up(path);
+            back_up(path, keep_backups);
         }
         if track_created {
             replace_with_owned_temp(path, text.as_bytes())?;
@@ -970,9 +1056,18 @@ fn finish_session_file(
     Ok(())
 }
 
+struct SplitDestination<'a> {
+    audio_dir: &'a Path,
+    folder: &'a Path,
+    reuse: bool,
+    format: craft_audio::EncodeFormat,
+    portable: bool,
+}
+
 struct SplitWrite {
     id: SourceId,
     names: Vec<String>,
+    folder: PathBuf,
     audio: Arc<SourceAudio>,
     format: craft_audio::EncodeFormat,
 }
@@ -980,14 +1075,13 @@ struct SplitWrite {
 fn plan_split_source(
     source: &mut Source,
     document: &Path,
-    audio_dir: &Path,
-    reuse: bool,
-    format: craft_audio::EncodeFormat,
+    destination: SplitDestination<'_>,
     audio: Option<Arc<SourceAudio>>,
     paths: &[String],
 ) -> Result<(Vec<String>, Option<SplitWrite>)> {
+    let SplitDestination { audio_dir, folder, reuse, format, portable } = destination;
     let files = split_source::resolve(paths, document)?;
-    if reuse && let Some(retained) = retained_split_paths(&files, audio_dir)? {
+    if reuse && let Some(retained) = files.iter().map(|file| managed_audio_path(file, audio_dir)).collect::<Option<Vec<_>>>() {
         source.path.clone_from(&retained[0]);
         return Ok((retained, None));
     }
@@ -1001,47 +1095,55 @@ fn plan_split_source(
         return Err(EngineError::Io(format!("{}: split take channel count changed", source.name)));
     }
     let extension = format.extension();
-    let names = split_output_names(&sanitize_name(&source.name), extension, channels);
-    let placeholders: Vec<_> = names.iter().map(|name| format!("Audio Files/{name}_9999.{extension}")).collect();
+    let names = split_output_names(&copy_stem(&source.name, portable), extension, channels);
+    let placeholders: Vec<_> = names.iter().map(|name| source_folders::audio_path(folder, &format!("{name}_9999.{extension}"))).collect();
     source.path.clone_from(&placeholders[0]);
     source.unsaved = false;
     source.format = if format == craft_audio::EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
-    Ok((placeholders, Some(SplitWrite { id: source.id, names, audio, format })))
-}
-
-fn retained_split_paths(files: &[PathBuf], audio_dir: &Path) -> Result<Option<Vec<String>>> {
-    let base =
-        std::path::absolute(if audio_dir.is_absolute() { audio_dir } else { Path::new(".") }).map_err(|error| EngineError::Io(error.to_string()))?;
-    let audio_base = if audio_dir.is_absolute() { base } else { base.join(audio_dir) };
-    Ok(files
-        .iter()
-        .map(|file| {
-            let name = file.strip_prefix(&audio_base).ok()?.to_str()?;
-            (file_found(file) && !name.contains(['/', '\\'])).then(|| format!("Audio Files/{name}"))
-        })
-        .collect())
+    Ok((placeholders, Some(SplitWrite { id: source.id, names, folder: folder.to_owned(), audio, format })))
 }
 
 fn write_split_audio(session: &mut Session, audio_dir: &Path, encoding: &EncodeOptions, media: &mut MediaWrites, write: SplitWrite) -> Result<usize> {
-    let SplitWrite { id, names, audio, format } = write;
+    let SplitWrite { id, names, folder, audio, format } = write;
     let opts = encoding.clone().with_format(format);
     let mut paths = Vec::with_capacity(names.len());
     let mut written = 0;
     for (stem, samples) in names.iter().zip(&audio.buffer.channels) {
         let mono = AudioBuffer { sample_rate: audio.buffer.sample_rate, channels: vec![samples.clone()] };
         let bytes = craft_audio::encode(&mono, &opts).map_err(|err| EngineError::Io(format!("{stem}: {err}")))?;
-        let (name, new) = store_audio(audio_dir, stem, format.extension(), &bytes)?;
-        if new {
-            media.files.push(audio_dir.join(&name));
-        }
+        let (path, new) = write_managed_audio(audio_dir, &folder, stem, format.extension(), &bytes, true, media)?;
         written += usize::from(new);
-        paths.push(format!("Audio Files/{name}"));
+        paths.push(path);
     }
     if let Some(src) = session.sources.iter_mut().find(|src| src.id == id) {
         src.path.clone_from(&paths[0]);
     }
     split_source::set_paths(session, id, &paths)?;
     Ok(written)
+}
+
+fn copy_stem(name: &str, portable: bool) -> String {
+    if portable { source_folders::portable_component(name) } else { sanitize_name(name) }
+}
+
+fn write_managed_audio(
+    audio_dir: &Path,
+    folder: &Path,
+    stem: &str,
+    extension: &str,
+    bytes: &[u8],
+    tracked: bool,
+    media: &mut MediaWrites,
+) -> Result<(String, bool)> {
+    let dir = source_folders::make_subfolder(audio_dir, folder, media)?;
+    let (name, new) = store_audio(&dir, stem, extension, bytes)?;
+    if new && tracked {
+        media.files.push(dir.join(&name));
+    }
+    if new && !folder.as_os_str().is_empty() {
+        sync_dir(&dir);
+    }
+    Ok((source_folders::audio_path(folder, &name), new))
 }
 
 fn split_output_names(stem: &str, extension: &str, channels: usize) -> Vec<String> {
@@ -1052,6 +1154,20 @@ fn split_output_names(stem: &str, extension: &str, channels: usize) -> Vec<Strin
             file.file_stem().and_then(OsStr::to_str).unwrap_or(stem).to_owned()
         })
         .collect()
+}
+
+fn managed_audio_path(path: &Path, audio_dir: &Path) -> Option<String> {
+    let dir = std::path::absolute(audio_dir).ok()?;
+    let relative = path.strip_prefix(&dir).ok()?;
+    if !file_found(path) || !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        return None;
+    }
+    for parent in path.parent()?.ancestors().take_while(|parent| parent.starts_with(&dir)) {
+        if crate::file_access::check_read(parent).is_err() || !std::fs::symlink_metadata(parent).is_ok_and(|metadata| metadata.is_dir()) {
+            return None;
+        }
+    }
+    Some(source_folders::audio_path(relative.parent()?, relative.file_name()?.to_str()?))
 }
 
 /// Portable writes may share a directory with other projects. Claim a fresh temporary name
@@ -1148,9 +1264,14 @@ fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Copy the session file about to be replaced to `Backups/<name> backup <n>.<ext>`, keeping the
-/// newest ten.
-fn back_up(file: &Path) {
+/// Numbered save backups kept per file when the host has no custom setting.
+pub const DEFAULT_SESSION_BACKUP_LIMIT: usize = 10;
+
+/// Highest supported value for the installed backup retention preference.
+pub const MAX_SESSION_BACKUP_LIMIT: usize = 999;
+
+/// Copy the session file about to be replaced to `Backups/<name> backup <n>.<ext>`.
+fn back_up(file: &Path, keep: usize) {
     let (Some(dir), Some(stem), Some(ext)) = (file.parent(), file.file_stem().and_then(OsStr::to_str), file.extension().and_then(OsStr::to_str))
     else {
         return;
@@ -1162,13 +1283,20 @@ fn back_up(file: &Path) {
     }
     let prefix = format!("{stem} backup ");
     let suffix = format!(".{ext}");
-    let numbers: Vec<u32> = std::fs::read_dir(&backups)
+    let mut entries: Vec<_> = std::fs::read_dir(&backups)
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|f| f.file_name().to_str()?.strip_prefix(&prefix)?.strip_suffix(&suffix)?.parse().ok())
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let digits = name.to_str()?.strip_prefix(&prefix)?.strip_suffix(&suffix)?;
+            let number: u32 = digits.parse().ok()?;
+            let managed = digits == number.to_string() && entry.file_type().is_ok_and(|ty| ty.is_file());
+            Some((number, managed))
+        })
         .collect();
-    let Some(next) = numbers.iter().max().map_or(Some(1), |n| n.checked_add(1)) else {
+    entries.sort_unstable_by_key(|&(n, _)| std::cmp::Reverse(n));
+    let Some(next) = entries.first().map_or(Some(1), |(n, _)| n.checked_add(1)) else {
         log::warn!("no backup of {}: backup numbers are exhausted", file.display());
         return;
     };
@@ -1181,8 +1309,12 @@ fn back_up(file: &Path) {
         log::warn!("no backup of {}: {err}", file.display());
         return;
     }
-    for n in numbers.into_iter().filter(|n| n.saturating_add(10) <= next) {
-        let _ = std::fs::remove_file(backups.join(format!("{prefix}{n}{suffix}")));
+    let keep_previous = keep.clamp(1, MAX_SESSION_BACKUP_LIMIT) - 1;
+    for (n, _) in entries.into_iter().filter(|&(_, managed)| managed).skip(keep_previous) {
+        let old = backups.join(format!("{prefix}{n}{suffix}"));
+        if crate::file_access::check_write(&old).is_ok() {
+            let _ = std::fs::remove_file(old);
+        }
     }
 }
 

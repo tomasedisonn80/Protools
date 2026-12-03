@@ -30,19 +30,20 @@ pub fn specs() -> Vec<CommandSpec> {
             let written = crate::io::save_session(e, &path)?;
             Ok(json!({"path": path, "audio_files_written": written}))
         }),
-        cmd!(noundo "session.save_copy", "Save Session Copy In...", ["File"], None, "{path, replace?: false, include_picture?: false, format?: wav|aiff (enables conversion), bit_depth?: 16|24|32f (default: session depth), dither?: true (integer audio only)}", always, save_session_copy),
+        cmd!(noundo "session.save_copy", "Save Session Copy In...", ["File"], None, "{path, replace?: false, start?, end? or length? (copies only that range at original positions), include_picture?: false, preserve_folders?: false, format?: wav|aiff (enables conversion), bit_depth?: 16|24|32f (default: session depth), dither?: true (integer audio only)}", always, save_session_copy),
         cmd!(noundo "session.save_template", "Save As Template...", ["File"], None, "{path, replace?: false, include_media?: false}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.save_template", "`path` required"))?.to_string();
             let file = crate::io::session_file(&path);
             refuse_replacing(e, "session.save_template", &file, p)?;
             if bool_or(p, "include_media", false) {
-                let (_, path) = crate::io::save_portable_session(e, &path, bool_or(p, "replace", false), true, None)?;
+                let (_, path) = crate::io::save_portable_session(e, &path, bool_or(p, "replace", false), true, None, false, None)?;
                 return Ok(json!({"path": path}));
             }
             let mut s = e.session().clone();
             for t in &mut s.tracks { for pl in &mut t.playlists { pl.clips.clear() } }
             s.sources.clear();
             crate::io::split_source::clear(&mut s);
+            crate::io::native_source::clear(&mut s);
             s.videos.clear();
             s.midi_originals.clear();
             s.room_tone = None;
@@ -68,7 +69,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Audio...",
             ["File", "Import"],
             Some("Cmd+Shift+I"),
-            "{path | paths: [..], track?: target track, at?: position, new_tracks?: true (default; false uses `track` or the selected audio track)}",
+            "{path | paths: [..], track?: target track, at?: position, new_tracks?: true (false uses `track` or the selected audio track), preserve_native?: false (same-rate PCM WAV/AIFF)}",
             always,
             import_audio
         ),
@@ -234,6 +235,15 @@ fn save_session_copy(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "session.save_copy";
     let path = str_param(p, "path").ok_or_else(|| bad(id, "`path` required"))?;
     refuse_replacing(e, id, &crate::io::session_file(path), p)?;
+    let range = if ["start", "end", "length"].iter().any(|key| p.get(*key).is_some()) {
+        let range = range_param(e, id, p)?;
+        if range.is_empty() {
+            return Err(bad(id, "the timeline range must have a duration"));
+        }
+        Some(range)
+    } else {
+        None
+    };
     let audio = if let Some(format) = p.get("format") {
         let format = format
             .as_str()
@@ -262,8 +272,13 @@ fn save_session_copy(e: &mut Engine, p: &Value) -> Result<Value> {
         None
     };
     let pictures = bool_or(p, "include_picture", false);
-    let written = if pictures || audio.is_some() {
-        crate::io::save_portable_session(e, path, bool_or(p, "replace", false), pictures, audio)?.0
+    let folders = p
+        .get("preserve_folders")
+        .map(|value| value.as_bool().ok_or_else(|| bad(id, "`preserve_folders` must be a boolean")))
+        .transpose()?
+        .unwrap_or(false);
+    let written = if pictures || audio.is_some() || folders || range.is_some() {
+        crate::io::save_portable_session(e, path, bool_or(p, "replace", false), pictures, audio, folders, range)?.0
     } else {
         crate::io::save_session_copy(e, path)?
     };
@@ -357,20 +372,23 @@ fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let at = position_param(e, "file.import_audio", p, "at")?.unwrap_or(0).max(0);
     let target = import_audio_target(e, p)?;
+    let preserve_native = p
+        .get("preserve_native")
+        .map(|value| value.as_bool().ok_or_else(|| bad("file.import_audio", "`preserve_native` must be a boolean")))
+        .transpose()?
+        .unwrap_or(false);
+    let rate = e.session().sample_rate.hz();
     let mut out = Vec::new();
     for path in &paths {
         let name = std::path::Path::new(path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or("Audio").to_string();
         // Audio the app decoded on a worker thread (`Engine::offer_import`) is only placed here;
         // the path is checked the same way either way.
         crate::file_access::check_read(std::path::Path::new(path)).map_err(crate::EngineError::Io)?;
-        let r = match e.take_import(std::path::Path::new(path)) {
-            Some(d) => crate::io::place_decoded(e, &name, d, Some(path.as_str()), target, at)?,
-            None => {
-                let bytes = crate::io::read_file(path)?;
-                crate::io::import_audio_bytes(e, &name, &bytes, Some(path.as_str()), target, at)?
-            }
+        let decoded = match e.take_import(std::path::Path::new(path)).filter(|d| d.preserves_native() == preserve_native) {
+            Some(decoded) => decoded,
+            None => crate::io::decode_import_with_format(path, rate, preserve_native)?,
         };
-        out.push(r);
+        out.push(crate::io::place_decoded(e, &name, decoded, Some(path.as_str()), target, at)?);
     }
     Ok(json!({"imported": out}))
 }

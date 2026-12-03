@@ -102,10 +102,11 @@ fn spawn(app: &mut SoundApp, params: Value, ctx: &egui::Context) {
     let path = params.get("path").and_then(Value::as_str).unwrap_or_default().to_string();
     let name = std::path::Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
     let rate = app.engine.session().sample_rate.hz();
+    let preserve_native = params.get("preserve_native").and_then(Value::as_bool).unwrap_or(false);
     let (tx, rx) = std::sync::mpsc::channel();
     let ctx = ctx.clone();
     let work = move || {
-        let r = soundcraft_engine::io::decode_import(&path, rate).map_err(|e| e.to_string());
+        let r = soundcraft_engine::io::decode_import_with_format(&path, rate, preserve_native).map_err(|e| e.to_string());
         let _ = tx.send(r);
         ctx.request_repaint();
     };

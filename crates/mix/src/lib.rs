@@ -75,11 +75,12 @@ mod strip;
 mod threads;
 
 use automation::{copy_with_gain, pan_at, pan_segment, send_level, transport_at, volume_level};
-pub use clips::render_scrub_span;
+pub use clips::{render_clip_scrub_span, render_scrub_span};
 pub use instances::{INSTRUMENT_SLOT, InstanceSpec, NewInstance, PluginFailures, PreparedInstance, create_instance, instance_specs, is_third_party};
-pub use live_midi::{LiveMidi, MAX_MIDI_PORTS, MAX_OWNERS, MidiPorts, midi_port_bit, midi_thru};
+pub use live_midi::{LiveMidi, MAX_MIDI_PORTS, MAX_OWNERS, MidiPorts, midi_port_bit, midi_thru, midi_thru_for, midi_thru_target};
 pub use meter::StripMeter;
 use midi::sync_sample;
+pub use midi::{MIDI_NOTE_CHASE_DISABLED_PREFIX, midi_note_chase_enabled};
 pub use offline::{
     MAX_RENDER_SAMPLES, RangeRender, fold_down_stereo, render_bus, render_clips, render_range, render_track_pre_fader, source_channels,
 };
@@ -450,7 +451,8 @@ impl MixEngine {
             }
         }
         let busses = std::mem::take(&mut self.busses);
-        let live_in = self.live_input();
+        let midi_target = midi_thru_target(s);
+        let live_in = self.live_input(midi_target);
         run_strips(&mut work, |(i, st)| {
             if let Some(t) = s.tracks.get(*i) {
                 process_strip(s, t, st, &busses, &live_in, blk);
@@ -462,7 +464,7 @@ impl MixEngine {
         // or the first block (and a one-block bounce probe) still sees zero.
         self.compensate_delay(s, &mut work, blk);
         self.work = work;
-        self.render_auxes(s, &order, blk);
+        self.render_auxes(s, &order, blk, midi_target);
         self.order = order;
         self.render_masters(s, blk);
         // Projects with the standalone metronome retain their post-master click.
@@ -473,15 +475,25 @@ impl MixEngine {
     }
 
     /// The live audio and MIDI input of the block.
-    fn live_input(&self) -> LiveInput<'_> {
+    fn live_input(&self, midi_target: Option<TrackId>) -> LiveInput<'_> {
         LiveInput {
             input: &self.input,
             midi: &self.midi,
             ports: self.midi_ports.as_deref(),
             midi_lost: self.midi_lost,
+            midi_target,
             monitor_only: self.monitor_only,
             recording: self.recording,
         }
+    }
+
+    /// Whether a stopped block is still needed to release a previously monitored instrument.
+    pub fn has_pending_live_midi(&self, session: &Session) -> bool {
+        session.tracks.iter().filter(|track| track.kind.is_midi() && !track.inactive).any(|track| {
+            self.strips
+                .get(&track.id)
+                .is_some_and(|strip| strip.live.touched() && strip.instrument.as_ref().is_some_and(|instrument| !instrument.failed))
+        })
     }
 
     /// Silence what a seek leaves ringing, sync to the session and clear the block's accumulators.
@@ -585,7 +597,7 @@ impl MixEngine {
     }
 
     /// Phase 2: auxes in dependency order (they read busses).
-    fn render_auxes(&mut self, s: &Session, order: &[usize], blk: Block) {
+    fn render_auxes(&mut self, s: &Session, order: &[usize], blk: Block, midi_target: Option<TrackId>) {
         let frames = blk.frames;
         let pdc = s.edit.delay_compensation;
         let lmax_a = self.aux_latency;
@@ -594,7 +606,7 @@ impl MixEngine {
             if st.scratch.len() < self.max_block {
                 st.scratch.resize(self.max_block, 0.0);
             }
-            let live_in = self.live_input();
+            let live_in = self.live_input(midi_target);
             process_strip(s, t, &mut st, &self.busses, &live_in, blk);
             let ch = st.buf.len();
             st.align.set(if pdc { lmax_a.saturating_sub(st.latency) } else { 0 }, ch);
