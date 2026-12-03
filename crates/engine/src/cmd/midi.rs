@@ -183,6 +183,30 @@ fn note_parts(p: &Value, command: &str) -> Result<Option<Vec<NotePart>>> {
     Ok(Some(result))
 }
 
+/// Apply a velocity operation and return the selected note indices after sorting.
+pub(super) fn apply_to_selected_velocities(e: &mut Engine, p: &Value, command: &str, apply: impl Fn(&mut [Note])) -> Result<Value> {
+    let parts = note_parts(p, command)?.unwrap_or_default();
+    let mut count = 0;
+    let mut edited = Vec::with_capacity(parts.len());
+    for mut part in parts {
+        part.indices.sort_unstable();
+        part.indices.dedup();
+        let sequence = seq_mut(e, part.clip, command)?;
+        let mut selected = part
+            .indices
+            .iter()
+            .map(|index| sequence.notes.get(*index).copied().ok_or_else(|| bad(command, "note index out of range")))
+            .collect::<Result<Vec<_>>>()?;
+        apply(&mut selected);
+        count += selected.len();
+        for (&index, note) in part.indices.iter().zip(selected) {
+            sequence.notes[index].velocity = note.velocity;
+        }
+        edited.push(json!({"clip": part.clip.0, "indices": sort_and_follow_notes(sequence, &part.indices.into_iter().collect())}));
+    }
+    Ok(json!({"notes": count, "parts": edited}))
+}
+
 fn note_delete(e: &mut Engine, p: &Value) -> Result<Value> {
     let command = "midi.note_delete";
     let parts = match note_parts(p, command)? {

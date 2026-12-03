@@ -4,6 +4,7 @@ use crate::SoundApp;
 use crate::theme::{Tokens, bold, regular};
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
+use soundcraft_midi::ops::DurationCurve;
 use soundcraft_model::{Clip, ClipContent, ClipId, MidiInput, Session, Tool, TrackId};
 use soundcraft_time::{GridValue, NoteValue, TICKS_PER_QUARTER};
 use std::collections::{BTreeMap, HashMap};
@@ -26,6 +27,13 @@ impl MidiRulers {
     fn height(self) -> f32 {
         f32::from(u8::from(self.bars) + u8::from(self.tempo) + u8::from(self.meter)) * RULER_H
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DurationRampSettings {
+    from: i64,
+    to: i64,
+    curve: DurationCurve,
 }
 
 #[derive(Debug, Clone)]
@@ -51,6 +59,9 @@ pub struct MidiEditorState {
     quantize_strength: u8,
     insertion_velocity: u8,
     legato_gap: i64,
+    overlap_gap: i64,
+    remove_baked_sustain: bool,
+    duration_ramp: DurationRampSettings,
     grid: Option<GridValue>,
     rulers: MidiRulers,
     pub(crate) recorded_pitches: HashMap<TrackId, [bool; 128]>,
@@ -79,6 +90,9 @@ impl Default for MidiEditorState {
             quantize_strength: 100,
             insertion_velocity: 100,
             legato_gap: 0,
+            overlap_gap: 0,
+            remove_baked_sustain: false,
+            duration_ramp: DurationRampSettings { from: TICKS_PER_QUARTER / 8, to: TICKS_PER_QUARTER / 2, curve: DurationCurve::Linear },
             grid: None,
             rulers: MidiRulers::default(),
             recorded_pitches: HashMap::new(),
@@ -640,6 +654,49 @@ fn note_start_control(app: &mut SoundApp, ui: &mut Ui, parts: &[Part<'_>]) {
     });
 }
 
+fn duration_controls(ui: &mut Ui, midi: &mut MidiEditorState) -> Option<serde_json::Value> {
+    let mut operation = ui.small_button(crate::localization::text("Legato")).clicked().then(|| json!({"legato": midi.legato_gap}));
+    let settings = ui.small_button(crate::localization::text("Duration settings"));
+    egui::Popup::menu(&settings).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        let gap = ui.label(crate::localization::text("Gap (+) or overlap (−) in ticks"));
+        ui.add(egui::DragValue::new(&mut midi.legato_gap)).labelled_by(gap.id);
+        if ui.button(crate::localization::text("Apply Legato")).clicked() {
+            operation = Some(json!({"legato": midi.legato_gap}));
+            ui.close();
+        }
+        ui.separator();
+        let gap = ui.label(crate::localization::text("Same-pitch overlap gap (ticks)"));
+        ui.add(egui::DragValue::new(&mut midi.overlap_gap).range(0..=i64::MAX)).labelled_by(gap.id);
+        if ui.button(crate::localization::text("Trim same-pitch overlaps")).clicked() {
+            operation = Some(json!({"remove_overlap": midi.overlap_gap}));
+            ui.close();
+        }
+        ui.separator();
+        let ramp = &mut midi.duration_ramp;
+        let start = ui.label(crate::localization::text("Start length (ticks)"));
+        ui.add(egui::DragValue::new(&mut ramp.from).range(1..=i64::MAX)).labelled_by(start.id);
+        let end = ui.label(crate::localization::text("End length (ticks)"));
+        ui.add(egui::DragValue::new(&mut ramp.to).range(1..=i64::MAX)).labelled_by(end.id);
+        ui.label(crate::localization::text("Duration ramp curve"));
+        ui.horizontal(|ui| {
+            for value in DurationCurve::ALL {
+                ui.radio_value(&mut ramp.curve, value, crate::localization::text(value.label()));
+            }
+        });
+        if ui.button(crate::localization::text("Apply duration ramp")).clicked() {
+            operation = Some(json!({"ramp": {"from": ramp.from, "to": ramp.to, "curve": ramp.curve.id()}}));
+            ui.close();
+        }
+        ui.separator();
+        ui.checkbox(&mut midi.remove_baked_sustain, crate::localization::text("Remove converted sustain events"));
+        if ui.button(crate::localization::text("Convert sustain to note lengths")).clicked() {
+            operation = Some(json!({"sustain": {"remove_processed": midi.remove_baked_sustain}}));
+            ui.close();
+        }
+    });
+    operation
+}
+
 /// Whole-clip operations and piano-roll display controls.
 fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>]) -> f32 {
     let bar = Rect::from_min_max(pos2(header.min.x + 6.0, header.max.y), pos2(header.max.x - 6.0, ui.max_rect().max.y));
@@ -660,18 +717,9 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
         if ui.small_button(crate::localization::text("Vel +10")).clicked() {
             op = Some(("event.change_velocity", json!({"add": 10})));
         }
-        if ui.small_button(crate::localization::text("Legato")).clicked() {
-            op = Some(("event.change_duration", json!({"legato": app.midi.legato_gap})));
+        if let Some(params) = duration_controls(ui, &mut app.midi) {
+            op = Some(("event.change_duration", params));
         }
-        let settings = ui.small_button(crate::localization::text("Legato settings"));
-        egui::Popup::menu(&settings).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            let gap = ui.label(crate::localization::text("Gap (+) or overlap (−) in ticks"));
-            ui.add(egui::DragValue::new(&mut app.midi.legato_gap)).labelled_by(gap.id);
-            if ui.button(crate::localization::text("Apply Legato")).clicked() {
-                op = Some(("event.change_duration", json!({"legato": app.midi.legato_gap})));
-                ui.close();
-            }
-        });
         ui.add_enabled_ui(!app.midi.selected.is_empty(), |ui| {
             ui.menu_button(crate::localization::text("Duplicate notes"), |ui| {
                 for (semitones, label, shortcut) in [(12, "Octave up", "Alt+Shift+PageUp"), (-12, "Octave down", "Alt+Shift+PageDown")] {
@@ -965,7 +1013,7 @@ fn selected_parts(selected: &[NoteRef]) -> Vec<serde_json::Value> {
     grouped.into_iter().map(|(clip, indices)| json!({"clip": clip, "indices": indices})).collect()
 }
 
-fn apply_selected_note_edit(app: &mut SoundApp, command: &str, mut params: serde_json::Value) -> Result<(), String> {
+pub(crate) fn apply_selected_note_edit(app: &mut SoundApp, command: &str, mut params: serde_json::Value) -> Result<(), String> {
     params["parts"] = json!(selected_parts(&app.midi.selected));
     let result = app.run(command, params)?;
     // These edits can re-sort each sequence. Follow the note indices returned for each clip.

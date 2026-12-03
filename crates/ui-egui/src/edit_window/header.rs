@@ -626,7 +626,7 @@ fn io_column(app: &mut SoundApp, ui: &mut Ui, track: &Track, r: Rect) {
             info
         });
         let fresp = ui.interact(fader, ui.scope_id().with(("out_fader", id.0)), Sense::click());
-        let shown = app.ui.output_window == Some(id);
+        let shown = app.ui.output_windows.contains(&id);
         fresp.widget_info(|| {
             egui::WidgetInfo::selected(egui::accesskit::Role::Button, ui.is_enabled(), shown, format!("Output window for {}", track.name))
         });

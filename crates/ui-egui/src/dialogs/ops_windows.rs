@@ -22,10 +22,22 @@ pub struct OpsState {
     pub meter_den: u32,
     pub midi_op: String,
     pub quant_grid: String,
+    pub quant_origin_ticks: i64,
     pub quant_strength: f64,
     pub quant_swing: f64,
+    pub quant_include_within: u8,
+    pub quant_exclude_within: u8,
     pub transpose: i64,
     pub velocity_add: i64,
+    pub velocity_scale: u16,
+    pub velocity_random: u8,
+    pub velocity_min: u8,
+    pub velocity_max: u8,
+    pub release_velocity_add: i64,
+    pub step_duration_ticks: i64,
+    pub step_tuplet_notes: u8,
+    pub step_tuplet_in_time_of: u8,
+    pub step_gate_percent: u8,
     pub rtp_velocity: i64,
     pub rtp_transpose: i64,
     pub rtp_duration: f64,
@@ -53,10 +65,22 @@ impl Default for OpsState {
             meter_den: 4,
             midi_op: "quantize".into(),
             quant_grid: "1/16".into(),
+            quant_origin_ticks: 0,
             quant_strength: 100.0,
             quant_swing: 0.0,
+            quant_include_within: 100,
+            quant_exclude_within: 0,
             transpose: 12,
             velocity_add: 10,
+            velocity_scale: 100,
+            velocity_random: 0,
+            velocity_min: 1,
+            velocity_max: 127,
+            release_velocity_add: 10,
+            step_duration_ticks: soundcraft_time::TICKS_PER_QUARTER / 2,
+            step_tuplet_notes: 1,
+            step_tuplet_in_time_of: 1,
+            step_gate_percent: 100,
             rtp_velocity: 0,
             rtp_transpose: 0,
             rtp_duration: 100.0,
@@ -258,7 +282,7 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
             egui::ComboBox::from_label(crate::localization::text("Operation")).selected_text(crate::localization::text(&app.ops.midi_op)).show_ui(
                 ui,
                 |ui| {
-                    for c in ["quantize", "transpose", "change velocity", "flatten performance", "restore performance"] {
+                    for c in ["quantize", "transpose", "change velocity", "change release velocity", "flatten performance", "restore performance"] {
                         ui.selectable_value(&mut app.ops.midi_op, c.to_string(), crate::localization::text(c));
                     }
                 },
@@ -266,28 +290,84 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
             match app.ops.midi_op.as_str() {
                 "quantize" => {
                     egui::ComboBox::from_label(crate::localization::text("Grid")).selected_text(app.ops.quant_grid.clone()).show_ui(ui, |ui| {
-                        for g in ["1/4", "1/8", "1/8t", "1/16", "1/16t", "1/32"] {
+                        for g in ["1/1", "1/2", "1/4", "1/8", "1/8t", "1/16", "1/16t", "1/32"] {
                             ui.selectable_value(&mut app.ops.quant_grid, g.to_string(), g);
                         }
                     });
                     ui.add(egui::Slider::new(&mut app.ops.quant_strength, 0.0..=100.0).text(crate::localization::text("Strength %")));
                     ui.add(egui::Slider::new(&mut app.ops.quant_swing, 0.0..=100.0).text(crate::localization::text("Swing %")));
+                    for (label, field) in [
+                        ("Grid offset (ticks)", egui::DragValue::new(&mut app.ops.quant_origin_ticks)),
+                        ("Include within (% of half grid)", egui::DragValue::new(&mut app.ops.quant_include_within).range(0..=100)),
+                        ("Exclude within (% of half grid)", egui::DragValue::new(&mut app.ops.quant_exclude_within).range(0..=100)),
+                    ] {
+                        ui.horizontal(|ui| {
+                            let label = ui.label(crate::localization::text(label));
+                            ui.add(field).labelled_by(label.id);
+                        });
+                    }
                 }
                 "transpose" => {
                     ui.add(egui::Slider::new(&mut app.ops.transpose, -48..=48).text(crate::localization::text("Semitones")));
                 }
                 "change velocity" => {
-                    ui.add(egui::Slider::new(&mut app.ops.velocity_add, -127..=127).text(crate::localization::text("Add")));
+                    for (label, field) in [
+                        ("Velocity scale (%)", egui::DragValue::new(&mut app.ops.velocity_scale).range(0..=1000)),
+                        ("Velocity offset", egui::DragValue::new(&mut app.ops.velocity_add).range(-127..=127)),
+                        ("Velocity randomization (±)", egui::DragValue::new(&mut app.ops.velocity_random).range(0..=127)),
+                        ("Minimum velocity", egui::DragValue::new(&mut app.ops.velocity_min).range(1..=127)),
+                        ("Maximum velocity", egui::DragValue::new(&mut app.ops.velocity_max).range(1..=127)),
+                    ] {
+                        ui.horizontal(|ui| {
+                            let label = ui.label(crate::localization::text(label));
+                            ui.add(field).labelled_by(label.id);
+                        });
+                    }
+                }
+                "change release velocity" => {
+                    ui.add(
+                        egui::Slider::new(&mut app.ops.release_velocity_add, -127..=127).text(crate::localization::text("Release velocity offset")),
+                    );
                 }
                 _ => {}
             }
-            ui.label(egui::RichText::new(crate::localization::text("Applies to the selected MIDI clips (or those under the selection).")).small());
+            let selected_notes = app.ops.midi_op == "change velocity" && app.ui.show_midi_editor && !app.midi.selected.is_empty();
+            let target = if selected_notes {
+                "Applies to the selected piano roll notes."
+            } else {
+                "Applies to the selected MIDI clips (or those under the selection)."
+            };
+            ui.label(egui::RichText::new(crate::localization::text(target)).small());
             if ui.button(egui::RichText::new(crate::localization::text("Apply")).strong()).clicked() {
                 let r = match app.ops.midi_op.as_str() {
-                    "quantize" => app
-                        .run("event.quantize", json!({"grid": app.ops.quant_grid, "strength": app.ops.quant_strength, "swing": app.ops.quant_swing})),
+                    "quantize" => app.run(
+                        "event.quantize",
+                        json!({
+                            "grid": app.ops.quant_grid,
+                            "strength": app.ops.quant_strength,
+                            "swing": app.ops.quant_swing,
+                            "origin_ticks": app.ops.quant_origin_ticks,
+                            "include_within": app.ops.quant_include_within,
+                            "exclude_within": app.ops.quant_exclude_within,
+                        }),
+                    ),
                     "transpose" => app.run("event.transpose", json!({"semitones": app.ops.transpose})),
-                    "change velocity" => app.run("event.change_velocity", json!({"add": app.ops.velocity_add})),
+                    "change velocity" => {
+                        let params = json!({
+                            "scale": f32::from(app.ops.velocity_scale) / 100.0,
+                            "add": app.ops.velocity_add,
+                            "humanize": app.ops.velocity_random,
+                            "min": app.ops.velocity_min,
+                            "max": app.ops.velocity_max,
+                        });
+                        if selected_notes {
+                            crate::midi_editor::apply_selected_note_edit(app, "event.change_velocity", params)
+                                .map(|()| json!({"notes": app.midi.selected.len()}))
+                        } else {
+                            app.run("event.change_velocity", params)
+                        }
+                    }
+                    "change release velocity" => app.run("event.change_velocity", json!({"release_add": app.ops.release_velocity_add})),
                     "flatten performance" => app.run("event.flatten_performance", json!({})),
                     _ => app.run("event.restore_performance", json!({})),
                 };

@@ -1,14 +1,169 @@
 //! Event menu: time/tempo operations, MIDI operations, markers.
 use super::{
     CommandSpec, always, bad, bool_or, clip_ids_param, f32_or, f64_or, has_selection, has_tracks, i64_or, position_param, range_param, str_param,
+    track_param,
 };
 
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_midi::ops::{DurationOp, QuantizeOptions, VelocityOp};
-use soundcraft_model::{BeatUnit, ClipContent, MarkerKind, MeterClick, SessionPosition, TempoNotation, TrackPitch};
+use soundcraft_midi::ops::{DEFAULT_SEED, DurationCurve, DurationOp, QuantizeOptions, VelocityOp, VelocityTransform};
+use soundcraft_model::{
+    BeatUnit, ClipContent, MarkerId, MarkerKind, MeterClick, Session, SessionPosition, TempoNotation, TrackId, TrackPitch, ZoomToggle,
+};
 use soundcraft_time::{GridValue, MeterEvent, NoteValue, TICKS_PER_QUARTER, TempoEvent, TempoMap};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+fn marker_zoom_key(id: MarkerId) -> String {
+    format!("markers.zoom.{}=", id.0)
+}
+
+fn marker_zoom_layout(s: &Session, id: MarkerId) -> Option<&str> {
+    let key = marker_zoom_key(id);
+    s.edit.flags.range(key.clone()..).next()?.strip_prefix(&key)
+}
+
+pub fn marker_has_zoom_layout(s: &Session, id: MarkerId) -> bool {
+    marker_zoom_layout(s, id).is_some()
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct MarkerTrackRecall {
+    tracks: Vec<TrackId>,
+    enabled: bool,
+}
+
+fn marker_track_recall_key(id: MarkerId) -> String {
+    format!("markers.track_recall.{}=", id.0)
+}
+
+fn marker_track_recall(s: &Session, id: MarkerId) -> Option<MarkerTrackRecall> {
+    let key = marker_track_recall_key(id);
+    serde_json::from_str(s.edit.flags.range(key.clone()..).next()?.strip_prefix(&key)?).ok()
+}
+
+pub fn marker_recall_tracks_enabled(s: &Session, id: MarkerId) -> Option<bool> {
+    marker_track_recall(s, id).map(|saved| saved.enabled)
+}
+
+fn requested_track_recall(p: &Value, command: &str) -> Result<Option<bool>> {
+    p.get("recall_tracks").map(|v| v.as_bool().ok_or_else(|| bad(command, "`recall_tracks` must be true or false"))).transpose()
+}
+
+fn clear_marker_track_recall(s: &mut Session, id: MarkerId) {
+    let key = marker_track_recall_key(id);
+    s.edit.flags.retain(|f| !f.starts_with(&key));
+}
+
+fn store_marker_track_recall(s: &mut Session, id: MarkerId, saved: MarkerTrackRecall, command: &str) -> Result<()> {
+    let data = serde_json::to_string(&saved).map_err(|err| bad(command, format!("could not store track recall: {err}")))?;
+    clear_marker_track_recall(s, id);
+    s.edit.flags.insert(format!("{}{data}", marker_track_recall_key(id)));
+    Ok(())
+}
+
+const MUSICAL_MARKER: &str = "markers.musical.";
+
+fn marker_rgb(value: &Value, command: &str) -> Result<[u8; 3]> {
+    let rgb = value.as_array().filter(|a| a.len() == 3).ok_or_else(|| bad(command, "a color must be [r,g,b]"))?;
+    let component =
+        |i: usize| rgb[i].as_u64().and_then(|v| u8::try_from(v).ok()).ok_or_else(|| bad(command, "color components must be integers 0..=255"));
+    Ok([component(0)?, component(1)?, component(2)?])
+}
+
+fn marker_color(p: &Value, command: &str) -> Result<Option<Option<[u8; 3]>>> {
+    p.get("color").map(|value| if value.is_null() { Ok(None) } else { marker_rgb(value, command).map(Some) }).transpose()
+}
+
+fn new_marker_color(p: &Value, marker_id: u64, kind: MarkerKind) -> Result<Option<[u8; 3]>> {
+    let command = "markers.add";
+    let auto = p.get("auto_color").map_or(Some(false), Value::as_bool).ok_or_else(|| bad(command, "`auto_color` must be true or false"))?;
+    if let Some(explicit) = marker_color(p, command)? {
+        return Ok(explicit);
+    }
+    if !auto || kind == MarkerKind::None {
+        return Ok(None);
+    }
+    let explicit_palette = p
+        .get("palette")
+        .map(|value| {
+            let colors = value.as_array().filter(|a| !a.is_empty()).ok_or_else(|| bad(command, "`palette` must contain at least one color"))?;
+            colors.iter().map(|color| marker_rgb(color, command)).collect::<Result<Vec<_>>>()
+        })
+        .transpose()?;
+    let palette = explicit_palette.as_deref().unwrap_or(&soundcraft_model::TRACK_COLORS);
+    // Stable per marker so recovering the command journal picks the same swatch.
+    let mixed = marker_id.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let index = ((mixed >> 32) % palette.len() as u64) as usize;
+    Ok(Some(palette[index]))
+}
+
+fn musical_marker_key(id: MarkerId) -> String {
+    format!("{MUSICAL_MARKER}{}=", id.0)
+}
+
+fn marker_ticks(s: &Session, id: MarkerId) -> Option<(i64, i64)> {
+    let key = musical_marker_key(id);
+    let (start, end) = s.edit.flags.range(key.clone()..).next()?.strip_prefix(&key)?.split_once(':')?;
+    Some((start.parse().ok()?, end.parse().ok()?))
+}
+
+pub fn marker_is_musical(s: &Session, id: MarkerId) -> bool {
+    marker_ticks(s, id).is_some()
+}
+
+fn marker_reference(p: &Value, command: &str) -> Result<Option<bool>> {
+    match p.get("reference") {
+        None => Ok(None),
+        Some(v) => match v.as_str() {
+            Some("musical") => Ok(Some(true)),
+            Some("absolute") => Ok(Some(false)),
+            _ => Err(bad(command, "`reference` must be musical or absolute")),
+        },
+    }
+}
+
+fn clear_marker_ticks(s: &mut Session, id: MarkerId) {
+    let key = musical_marker_key(id);
+    if let Some(flag) = s.edit.flags.range(key.clone()..).next().filter(|f| f.starts_with(&key)).cloned() {
+        s.edit.flags.remove(&flag);
+    }
+}
+
+fn set_marker_ticks(s: &mut Session, id: MarkerId) {
+    if let Some(m) = s.marker(id) {
+        let start = s.tempo.samples_to_ticks(m.start, s.sample_rate);
+        let end = s.tempo.samples_to_ticks(m.end, s.sample_rate);
+        clear_marker_ticks(s, id);
+        s.edit.flags.insert(format!("{}{start}:{end}", musical_marker_key(id)));
+    }
+}
+
+pub(crate) fn project_musical_markers(e: &mut Engine) {
+    let s = e.session();
+    if !s.edit.flags.range(MUSICAL_MARKER.to_string()..).next().is_some_and(|f| f.starts_with(MUSICAL_MARKER)) {
+        return;
+    }
+    let positions: BTreeMap<_, _> = s
+        .markers
+        .iter()
+        .filter_map(|m| {
+            let (start, end) = marker_ticks(s, m.id)?;
+            let project = |tick: i64| s.tempo.tick_to_samples(tick.max(0), s.sample_rate).clamp(0, super::MAX_POSITION);
+            let start = project(start);
+            let end = project(end).max(start);
+            ((start, end) != (m.start, m.end)).then_some((m.id, (start, end)))
+        })
+        .collect();
+    if !positions.is_empty() {
+        let s = e.session_mut();
+        for m in &mut s.markers {
+            if let Some(&(start, end)) = positions.get(&m.id) {
+                (m.start, m.end) = (start, end);
+            }
+        }
+        s.markers.sort_by_key(|m| m.start);
+    }
+}
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -87,7 +242,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Quantize...",
             ["Event", "MIDI Operations"],
             Some("Alt+0"),
-            "{grid?: 1/16 | ticks, strength?: 100, swing?: 0, clips?}",
+            "{grid?: 1/16 | ticks, strength?: 100, swing?: 0, origin_ticks?: signed offset, include_within?: percent of half grid (default 100), exclude_within?: percent of half grid (default 0), clips?}",
             has_selection,
             quantize
         ),
@@ -100,7 +255,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change Velocity...",
             ["Event", "MIDI Operations"],
             None,
-            "{set?|add?|scale?|min?,max?, clips?}",
+            "{set?|add?|scale?|min?,max?|release_add?: signed note-off offset, clips?} | {scale?, add?, humanize: 0..127, min?, max?, seed?, clips? | parts?}",
             has_selection,
             velocity
         ),
@@ -109,7 +264,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change Duration...",
             ["Event", "MIDI Operations"],
             Some("Alt+P"),
-            "{set?|add?|scale?|legato?: signed gap in ticks (negative overlaps), clips?}",
+            "{set?|add?|scale?|legato?: signed gap in ticks (negative overlaps)|remove_overlap?: gap in ticks|ramp?: {from, to, curve?: linear|ease_in|ease_out}|sustain?: {remove_processed?: bool}, clips?}",
             has_selection,
             duration
         ),
@@ -154,12 +309,20 @@ pub fn specs() -> Vec<CommandSpec> {
             "New Memory Location",
             [],
             Some("Enter"),
-            "{name?, at?, start?, end?, kind?: marker|selection|none, ruler?: 1..5}",
+            "{name?, at?, start?, end?, kind?: marker|selection|none, ruler?: 1..5, track?: id|name, reference?: absolute|musical, recall_tracks?: bool, name_from_position?: bool, color?: [r,g,b]|null, auto_color?: bool, palette?: [[r,g,b],...]}",
             always,
             add_marker
         ),
         cmd!("markers.delete", "Delete Memory Location", [], None, "{number | id}", always, delete_marker),
-        cmd!("markers.edit", "Edit Memory Location", [], None, "{number | id, name?, comments?, at?, color?: [r,g,b] | null}", always, edit_marker),
+        cmd!(
+            "markers.edit",
+            "Edit Memory Location",
+            [],
+            None,
+            "{number | id, name?, comments?, at?, color?: [r,g,b] | null, reference?: absolute|musical, recall_tracks?: bool}",
+            always,
+            edit_marker
+        ),
         cmd!(noundo "markers.recall", "Recall Memory Location", [], Some("Period + n + Period"), "{number | id | name, extend?: bool}", always, recall_marker),
         cmd!(noundo "markers.next", "Go to Next Marker", [], None, "{}", always, |e, _| step_marker(e, 1)),
         cmd!(noundo "markers.previous", "Go to Previous Marker", [], None, "{}", always, |e, _| step_marker(e, -1)),
@@ -756,12 +919,20 @@ fn insert_time(e: &mut Engine, p: &Value) -> Result<Value> {
             }
         }
     }
+    let mut moved = Vec::new();
     for m in &mut s.markers {
         if m.start >= r.start {
             m.start += r.len();
             m.end += r.len();
+            moved.push(m.id);
         } else if m.end > r.start {
             m.end += r.len();
+            moved.push(m.id);
+        }
+    }
+    for id in moved {
+        if marker_is_musical(s, id) {
+            set_marker_ticks(s, id);
         }
     }
     for (at, _) in &mut s.key_signatures {
@@ -789,15 +960,29 @@ fn cut_time(e: &mut Engine, p: &Value) -> Result<Value> {
             }
         }
     }
+    let removed: Vec<_> = s.markers.iter().filter(|m| r.contains(m.start)).map(|m| m.id).collect();
     s.markers.retain(|m| !r.contains(m.start));
+    for id in removed {
+        clear_marker_ticks(s, id);
+        clear_marker_track_recall(s, id);
+    }
+    let mut moved = Vec::new();
     for m in &mut s.markers {
         if m.start >= r.end {
             m.start -= r.len();
             m.end -= r.len();
+            moved.push(m.id);
         } else if m.end >= r.end {
             m.end -= r.len();
+            moved.push(m.id);
         } else if m.end > r.start {
             m.end = r.start;
+            moved.push(m.id);
+        }
+    }
+    for id in moved {
+        if marker_is_musical(s, id) {
+            set_marker_ticks(s, id);
         }
     }
     s.key_signatures.retain(|(at, _)| !r.contains(*at));
@@ -847,14 +1032,39 @@ fn grid_ticks(p: &Value) -> i64 {
 fn quantize(e: &mut Engine, p: &Value) -> Result<Value> {
     let opts = QuantizeOptions {
         grid_ticks: grid_ticks(p),
+        origin_ticks: i64_or(p, "origin_ticks", 0),
         strength: (f32_or(p, "strength", 100.0) / 100.0).clamp(0.0, 1.0),
         swing: (f32_or(p, "swing", 0.0) / 100.0).clamp(0.0, 1.0),
+        include_within: (f32_or(p, "include_within", 100.0) / 100.0).clamp(0.0, 1.0),
+        exclude_within: (f32_or(p, "exclude_within", 0.0) / 100.0).clamp(0.0, 1.0),
         ..QuantizeOptions::default()
     };
     midi_op(e, p, move |n| soundcraft_midi::ops::quantize(n, &opts))
 }
 
 fn velocity(e: &mut Engine, p: &Value) -> Result<Value> {
+    if let Some(value) = p.get("release_add") {
+        let offset = value.as_i64().ok_or_else(|| bad("event.change_velocity", "`release_add` must be an integer"))?;
+        let offset = offset.clamp(-127, 127) as i32;
+        return midi_op(e, p, move |notes| soundcraft_midi::ops::offset_release_velocity(notes, offset));
+    }
+    if let Some(value) = p.get("humanize") {
+        let amount =
+            value.as_u64().filter(|amount| *amount <= 127).ok_or_else(|| bad("event.change_velocity", "`humanize` must be between 0 and 127"))?;
+        let settings = VelocityTransform {
+            scale: f32_or(p, "scale", 1.0).clamp(0.0, 10.0),
+            offset: i64_or(p, "add", 0).clamp(-127, 127) as i32,
+            random: amount as u8,
+            min: i64_or(p, "min", 1).clamp(1, 127) as u8,
+            max: i64_or(p, "max", 127).clamp(1, 127) as u8,
+        };
+        let seed = p.get("seed").and_then(Value::as_u64).unwrap_or(DEFAULT_SEED);
+        let apply = |notes: &mut [soundcraft_midi::Note]| soundcraft_midi::ops::transform_velocity(notes, settings, seed);
+        if p.get("parts").is_some() {
+            return super::midi::apply_to_selected_velocities(e, p, "event.change_velocity", apply);
+        }
+        return midi_op(e, p, apply);
+    }
     let op = if let Some(v) = p.get("set").and_then(Value::as_u64) {
         VelocityOp::Set(v.min(127) as u8)
     } else if let Some(v) = p.get("add").and_then(Value::as_i64) {
@@ -868,12 +1078,60 @@ fn velocity(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn duration(e: &mut Engine, p: &Value) -> Result<Value> {
+    if let Some(options) = p.get("sustain") {
+        let options = options.as_object().ok_or_else(|| bad("event.change_duration", "`sustain` must be an object"))?;
+        let remove_processed = match options.get("remove_processed") {
+            None => false,
+            Some(value) => value.as_bool().ok_or_else(|| bad("event.change_duration", "`sustain.remove_processed` must be true or false"))?,
+        };
+        let ids = clip_ids_param(e, p);
+        let session = e.session_mut();
+        let mut notes = 0;
+        let mut controllers = 0;
+        for id in ids {
+            let Some((_, clip)) = session.find_clip(id) else { continue };
+            let start = session.tempo.samples_to_ticks(clip.start, session.sample_rate);
+            let end = session.tempo.samples_to_ticks(clip.end(), session.sample_rate);
+            if let Some(clip) = session.find_clip_mut(id)
+                && let ClipContent::Midi { sequence } = &mut clip.content
+            {
+                let (extended, removed) = soundcraft_midi::ops::bake_sustain(sequence, end.saturating_sub(start), remove_processed);
+                if extended > 0 {
+                    sequence.sort();
+                }
+                notes += extended;
+                controllers += removed;
+            }
+        }
+        return Ok(json!({"notes": notes, "controllers_removed": controllers}));
+    }
     let op = if let Some(v) = p.get("set").and_then(Value::as_i64) {
         DurationOp::Set(v.max(1))
     } else if let Some(v) = p.get("add").and_then(Value::as_i64) {
         DurationOp::Add(v)
     } else if let Some(v) = p.get("scale").and_then(Value::as_f64) {
         DurationOp::Scale((v as f32).clamp(0.01, 100.0))
+    } else if let Some(ramp) = p.get("ramp") {
+        let length = |key: &str| {
+            ramp.get(key)
+                .and_then(Value::as_i64)
+                .filter(|v| *v > 0)
+                .ok_or_else(|| bad("event.change_duration", format!("`ramp.{key}` must be a positive duration in ticks")))
+        };
+        let curve = match ramp.get("curve") {
+            None => DurationCurve::Linear,
+            Some(value) => DurationCurve::ALL
+                .into_iter()
+                .find(|curve| value.as_str() == Some(curve.id()))
+                .ok_or_else(|| bad("event.change_duration", "`ramp.curve` must be linear, ease_in, or ease_out"))?,
+        };
+        DurationOp::Ramp { from: length("from")?, to: length("to")?, curve }
+    } else if let Some(value) = p.get("remove_overlap") {
+        let gap = value
+            .as_i64()
+            .filter(|gap| *gap >= 0)
+            .ok_or_else(|| bad("event.change_duration", "`remove_overlap` must be a nonnegative gap in ticks"))?;
+        DurationOp::RemoveOverlapWithGap { gap }
     } else {
         DurationOp::Legato { gap: i64_or(p, "legato", 0) }
     };
@@ -918,6 +1176,17 @@ fn add_marker(e: &mut Engine, p: &Value) -> Result<Value> {
             None => return Err(bad("markers.add", "kind must be a string")),
         },
     };
+    let musical = marker_reference(p, "markers.add")?.unwrap_or(false);
+    let track = track_param(e, "markers.add", p, "track")?;
+    let recall_tracks = requested_track_recall(p, "markers.add")?.unwrap_or(false);
+    let saved_tracks =
+        if kind == MarkerKind::Selection { track.map_or_else(|| e.session().edit.selected_tracks.clone(), |id| vec![id]) } else { Vec::new() };
+    if recall_tracks && saved_tracks.is_empty() {
+        return Err(bad("markers.add", "track recall requires a selection with at least one track"));
+    }
+    if kind == MarkerKind::None && (musical || track.is_some()) {
+        return Err(bad("markers.add", "a view-only location has no time reference or track"));
+    }
     let (a, b) = match (at, st, en) {
         (Some(a), _, _) => (a, a),
         (None, Some(a), Some(b)) => (a, b),
@@ -928,12 +1197,36 @@ fn add_marker(e: &mut Engine, p: &Value) -> Result<Value> {
             (point, point)
         }
     };
+    let color = new_marker_color(p, e.session().next_id.max(1), kind)?;
     let s = e.session_mut();
+    if track.is_some() && s.markers.iter().all(|marker| marker.track.is_none()) {
+        s.edit.set_flag(super::view_more::TRACK_MARKER_LANE_FLAG, true);
+    }
     let n = s.markers.len() + 1;
-    let name = str_param(p, "name").map_or_else(|| format!("Marker {n}"), str::to_string);
+    let name = match str_param(p, "name") {
+        Some(name) => name.to_string(),
+        None if kind != MarkerKind::None && bool_or(p, "name_from_position", false) => s.format_timeline_position(a.max(0), s.edit.main_counter),
+        None => format!("Marker {n}"),
+    };
     let id = s.add_marker(&name, kind, a.max(0), b.max(a).max(0));
     if let Some(m) = s.markers.iter_mut().find(|m| m.id == id) {
         m.ruler = i64_or(p, "ruler", 1).clamp(1, 5) as u8;
+        m.track = track;
+        m.color = color;
+    }
+    if kind == MarkerKind::None {
+        let layout = ZoomToggle {
+            samples_per_px: s.edit.zoom.samples_per_px,
+            scroll: s.edit.zoom.scroll,
+            heights: s.tracks.iter().map(|t| (t.id, t.height)).collect(),
+        };
+        let encoded = serde_json::to_string(&layout).map_err(|err| bad("markers.add", format!("could not store zoom layout: {err}")))?;
+        s.edit.flags.insert(format!("{}{encoded}", marker_zoom_key(id)));
+    } else if musical {
+        set_marker_ticks(s, id);
+    }
+    if !saved_tracks.is_empty() {
+        store_marker_track_recall(s, id, MarkerTrackRecall { tracks: saved_tracks, enabled: recall_tracks }, "markers.add")?;
     }
     let number = s.marker(id).map_or(0, |m| m.number);
     Ok(json!({"id": id, "number": number}))
@@ -955,25 +1248,33 @@ fn marker_index(e: &Engine, p: &Value, cmd: &str) -> Result<usize> {
 
 fn delete_marker(e: &mut Engine, p: &Value) -> Result<Value> {
     let i = marker_index(e, p, "markers.delete")?;
-    e.session_mut().markers.remove(i);
+    let s = e.session_mut();
+    let marker = s.markers.remove(i);
+    clear_marker_ticks(s, marker.id);
+    clear_marker_track_recall(s, marker.id);
+    if marker.kind == MarkerKind::None {
+        let key = marker_zoom_key(marker.id);
+        s.edit.flags.retain(|f| !f.starts_with(&key));
+    }
     Ok(json!({}))
 }
 
 fn edit_marker(e: &mut Engine, p: &Value) -> Result<Value> {
     let i = marker_index(e, p, "markers.edit")?;
     let at = position_param(e, "markers.edit", p, "at")?;
-    let color = match p.get("color") {
-        None => None,
-        Some(Value::Null) => Some(None),
-        Some(Value::Array(a)) if a.len() == 3 => {
-            let ch = |i: usize| a.get(i).and_then(Value::as_u64).and_then(|v| u8::try_from(v).ok());
-            match (ch(0), ch(1), ch(2)) {
-                (Some(r), Some(g), Some(b)) => Some(Some([r, g, b])),
-                _ => return Err(bad("markers.edit", "`color` components must be integers 0..=255")),
-            }
-        }
-        Some(_) => return Err(bad("markers.edit", "`color` must be [r,g,b] or null")),
-    };
+    let reference = marker_reference(p, "markers.edit")?;
+    let recall_tracks = requested_track_recall(p, "markers.edit")?;
+    let marker = &e.session().markers[i];
+    if reference == Some(true) && marker.kind == MarkerKind::None {
+        return Err(bad("markers.edit", "a view-only location has no time reference"));
+    }
+    let marker_id = marker.id;
+    let was_musical = marker_is_musical(e.session(), marker_id);
+    let saved = recall_tracks.and_then(|_| marker_track_recall(e.session(), marker_id));
+    if recall_tracks == Some(true) && saved.is_none() {
+        return Err(bad("markers.edit", "this location has no saved tracks"));
+    }
+    let color = marker_color(p, "markers.edit")?;
     let s = e.session_mut();
     let Some(m) = s.markers.get_mut(i) else { return Err(bad("markers.edit", "gone")) };
     if let Some(c) = color {
@@ -992,6 +1293,18 @@ fn edit_marker(e: &mut Engine, p: &Value) -> Result<Value> {
         m.end = m.start + len;
     }
     s.markers.sort_by_key(|m| m.start);
+    match reference {
+        Some(false) if was_musical => clear_marker_ticks(s, marker_id),
+        Some(true) if !was_musical => set_marker_ticks(s, marker_id),
+        _ if at.is_some() && was_musical && reference != Some(false) => set_marker_ticks(s, marker_id),
+        _ => {}
+    }
+    if let (Some(enabled), Some(mut saved)) = (recall_tracks, saved)
+        && saved.enabled != enabled
+    {
+        saved.enabled = enabled;
+        store_marker_track_recall(s, marker_id, saved, "markers.edit")?;
+    }
     Ok(json!({}))
 }
 
@@ -999,6 +1312,12 @@ fn recall_marker(e: &mut Engine, p: &Value) -> Result<Value> {
     let i = marker_index(e, p, "markers.recall")?;
     let s = e.session();
     let Some(m) = s.markers.get(i).cloned() else { return Err(bad("markers.recall", "gone")) };
+    if m.kind == MarkerKind::None
+        && let Some(encoded) = marker_zoom_layout(s, m.id)
+    {
+        let layout: ZoomToggle = serde_json::from_str(encoded).map_err(|err| bad("markers.recall", format!("could not read zoom layout: {err}")))?;
+        return recall_zoom_layout(e, layout);
+    }
     if bool_or(p, "extend", false) {
         let end = match m.kind {
             MarkerKind::Marker => m.start,
@@ -1009,25 +1328,54 @@ fn recall_marker(e: &mut Engine, p: &Value) -> Result<Value> {
         let result = super::edit::select(e, &json!({"start": current.start.min(m.start), "end": current.end.max(end)}))?;
         return Ok(json!({"at": m.start, "selection": result["selection"]}));
     }
+    let tracks: Vec<_> = marker_track_recall(s, m.id)
+        .filter(|saved| saved.enabled)
+        .into_iter()
+        .flat_map(|saved| saved.tracks)
+        .filter(|id| s.track(*id).is_some())
+        .collect();
     let s = e.session_mut();
     match m.kind {
         MarkerKind::Marker => s.edit.selection = soundcraft_time::Range::point(m.start),
         MarkerKind::Selection => s.edit.selection = soundcraft_time::Range::new(m.start, m.end),
         MarkerKind::None => {}
     }
+    if !tracks.is_empty() {
+        s.edit.selected_tracks = tracks;
+        s.edit.selected_clips.clear();
+        if s.edit.link_timeline_edit {
+            s.edit.timeline_selection = s.edit.selection;
+        }
+    }
     s.edit.playhead = m.start;
     e.transport_requests.push(crate::TransportRequest::Locate(m.start));
     Ok(json!({"at": m.start}))
 }
 
+fn recall_zoom_layout(e: &mut Engine, layout: ZoomToggle) -> Result<Value> {
+    let s = e.session();
+    let heights: BTreeMap<_, _> = layout.heights.into_iter().collect();
+    let changed = s.edit.zoom.samples_per_px != layout.samples_per_px
+        || s.edit.zoom.scroll != layout.scroll
+        || s.tracks.iter().any(|t| heights.get(&t.id).is_some_and(|height| *height != t.height));
+    if changed {
+        let s = e.session_mut();
+        s.edit.zoom.samples_per_px = layout.samples_per_px;
+        s.edit.zoom.scroll = layout.scroll;
+        for track in &mut s.tracks {
+            if let Some(height) = heights.get(&track.id) {
+                track.height = *height;
+            }
+        }
+    }
+    Ok(json!({"view_only": true}))
+}
+
 fn step_marker(e: &mut Engine, dir: i64) -> Result<Value> {
     let cur = e.session().edit.selection.start;
     let s = e.session();
-    let target = if dir > 0 {
-        s.markers.iter().map(|m| m.start).filter(|t| *t > cur).min()
-    } else {
-        s.markers.iter().map(|m| m.start).filter(|t| *t < cur).max()
-    };
+    let markers = s.markers.iter().filter(|m| m.kind != MarkerKind::None || !marker_has_zoom_layout(s, m.id)).map(|m| m.start);
+    let target = if dir > 0 { markers.filter(|t| *t > cur).min() } else { markers.filter(|t| *t < cur).max() };
     let Some(t) = target else { return Ok(json!({"moved": false})) };
     let s = e.session_mut();
     s.edit.selection = soundcraft_time::Range::point(t);
@@ -1555,6 +1903,42 @@ mod tests {
         assert_eq!(kind_of(&e, &plain), Some(soundcraft_model::MarkerKind::Marker));
         assert_eq!(kind_of(&e, &verse), Some(soundcraft_model::MarkerKind::Marker));
         assert_eq!(kind_of(&e, &pre), Some(soundcraft_model::MarkerKind::None));
+    }
+
+    #[test]
+    fn only_musically_referenced_markers_follow_tempo_after_reopening() {
+        use super::marker_is_musical;
+        use crate::Engine;
+
+        let mut e = Engine::default();
+        e.execute("event.tempo", &json!({"at": 0, "bpm": 120.0})).unwrap();
+        e.execute("markers.add", &json!({"name": "Beat", "at": 48_000, "reference": "musical"})).unwrap();
+        e.execute("markers.add", &json!({"name": "Time", "at": 48_000, "reference": "absolute"})).unwrap();
+        e.execute("markers.add", &json!({"name": "Phrase", "kind": "selection", "start": 24_000, "end": 72_000, "reference": "musical"})).unwrap();
+        let (bytes, _) = crate::io::session_bundle(e.session()).unwrap();
+        let mut e = Engine::default();
+        crate::io::open_session_bytes(&mut e, "Marker references.scraftz", &bytes).unwrap();
+        let position = |e: &Engine, name: &str| {
+            let m = e.session().markers.iter().find(|m| m.name == name).unwrap();
+            (m.start, m.end, marker_is_musical(e.session(), m.id))
+        };
+        assert_eq!(position(&e, "Beat"), (48_000, 48_000, true));
+        assert_eq!(position(&e, "Time"), (48_000, 48_000, false));
+        e.execute("event.tempo", &json!({"at": 0, "bpm": 60.0})).unwrap();
+        assert_eq!(position(&e, "Beat"), (96_000, 96_000, true));
+        assert_eq!(position(&e, "Time"), (48_000, 48_000, false));
+        assert_eq!(position(&e, "Phrase"), (48_000, 144_000, true));
+        assert_eq!(e.undo_history().len(), 1);
+        assert!(e.undo());
+        assert_eq!(position(&e, "Beat"), (48_000, 48_000, true));
+        assert!(e.redo());
+        assert_eq!(position(&e, "Beat"), (96_000, 96_000, true));
+
+        e.execute("markers.edit", &json!({"name": "Beat", "reference": "absolute"})).unwrap();
+        e.execute("markers.edit", &json!({"name": "Time", "reference": "musical", "at": 72_000})).unwrap();
+        e.execute("event.tempo", &json!({"at": 0, "bpm": 120.0})).unwrap();
+        assert_eq!(position(&e, "Beat"), (96_000, 96_000, false));
+        assert_eq!(position(&e, "Time"), (36_000, 36_000, true));
     }
 
     /// Constant replaces the tempo over [start, end) only; the tempo at the old end tick carries on after it.

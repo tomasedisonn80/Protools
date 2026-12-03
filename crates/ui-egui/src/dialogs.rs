@@ -17,13 +17,16 @@ use soundcraft_time::Samples;
 use std::sync::Arc;
 
 mod audiosuite;
+mod disk_allocation;
 mod duplicate_tracks;
 mod fades;
 mod files;
 mod import_presets;
 mod session_credits;
+mod session_import_matches;
 pub(crate) mod session_import_profiles;
 pub(crate) mod session_templates;
+mod source_properties;
 mod strip_silence;
 
 #[cfg(test)]
@@ -32,6 +35,7 @@ use audiosuite::audiosuite_window;
 pub use files::{NotUnicode, ask_to_save, open_path, open_session_bytes, run_or_ask, takes_path, unicode};
 use files::{OPEN_PENDING, default_dir, open_pending_session, path_dialog};
 pub use session_credits::CreditsDraft;
+pub use session_import_matches::MatchDraft;
 pub use session_import_profiles::SessionImportAttribute;
 use strip_silence::{AUTO_NAME_LABELS, STRIP_NAME_LABELS, StripRectangles, StripValues, auto_rename_action, strip_name_fields, strip_silence_action};
 pub use strip_silence::{StripRects, strip_silence_rectangles};
@@ -111,6 +115,11 @@ pub enum Dialog {
         dither: bool,
     },
     SessionCredits(CreditsDraft),
+    MissingPlugins {
+        plugins: Vec<soundcraft_engine::io::MissingPlugin>,
+        path: String,
+    },
+    DiskAllocation(disk_allocation::DiskAllocation),
     ImportSessionData {
         path: String,
         mode: SessionImportMode,
@@ -123,6 +132,7 @@ pub enum Dialog {
         destination_track: Option<TrackId>,
         marker_rulers: [bool; 5],
         marker_offset: String,
+        match_tracks: MatchDraft,
     },
     Bounce {
         path: String,
@@ -203,6 +213,7 @@ pub enum Dialog {
         include_members: Option<bool>,
         recall: PresetRecall,
     },
+    SourceProperties(source_properties::SourceProperties),
     ImportPresets(import_presets::ImportPresets),
     PresetReceiver {
         source: TrackId,
@@ -213,6 +224,12 @@ pub enum Dialog {
         shape: String,
     },
     CopyToSends(CopyToSends),
+    CreateSendReturn {
+        track: TrackId,
+        slot: usize,
+        name: String,
+        mono: bool,
+    },
     StripSilence {
         threshold: f64,
         min_ms: f64,
@@ -235,6 +252,7 @@ pub enum Dialog {
         name: String,
         edit: bool,
         mix: bool,
+        playlists: bool,
         send_levels: [bool; soundcraft_model::SEND_SLOTS],
         insert_params: [bool; soundcraft_model::INSERT_SLOTS],
         members: Vec<(u64, String, bool)>,
@@ -294,6 +312,7 @@ pub enum SessionImportMode {
     ExistingTrack,
     AutomationRange,
     MarkerRulers,
+    MatchTracks,
 }
 
 impl SessionImportMode {
@@ -303,6 +322,7 @@ impl SessionImportMode {
             Self::ExistingTrack => "Import into an existing track",
             Self::AutomationRange => "Import only the saved automation range",
             Self::MarkerRulers => "Import marker rulers",
+            Self::MatchTracks => "Match existing tracks by name",
         }
     }
 }
@@ -393,6 +413,13 @@ pub struct Dialogs {
 }
 
 impl Dialogs {
+    pub(crate) fn open_missing_plugins(&mut self, e: &Engine, plugins: Vec<soundcraft_engine::io::MissingPlugin>) {
+        let name = soundcraft_engine::io::sanitize_name(&e.session().name);
+        let filename = format!("{name} Missing Plugins.json");
+        let folder = e.path.as_deref().and_then(|path| std::path::Path::new(path).parent()).unwrap_or_else(|| std::path::Path::new(""));
+        self.set(Dialog::MissingPlugins { plugins, path: folder.join(filename).to_string_lossy().into_owned() });
+    }
+
     /// Returns the stable UI identifier of the currently open dialog.
     pub fn open_name(&self) -> Option<&'static str> {
         self.open.as_ref().map(|d| match d {
@@ -403,12 +430,15 @@ impl Dialogs {
             Dialog::SaveSessionTemplate { .. } => "save_session_template",
             Dialog::SaveSessionCopy { .. } => "save_session_copy",
             Dialog::SessionCredits(_) => "session_credits",
+            Dialog::MissingPlugins { .. } => "missing_plugins",
+            Dialog::DiskAllocation(_) => "disk_allocation",
             Dialog::ImportSessionData { .. } => "import_session_data",
             Dialog::Bounce { .. } => "bounce",
             Dialog::RenameTrack { .. } => "rename_track",
             Dialog::RenameClip { .. } => "rename_clip",
             Dialog::RenameMarker { .. } => "rename_marker",
             Dialog::ClearClips { .. } => "clear_clips",
+            Dialog::SourceProperties(_) => "source_properties",
             Dialog::PathPrompt { .. } => "path",
             Dialog::TrackPreset { include_members: Some(_), .. } => "folder_preset",
             Dialog::TrackPreset { .. } => "track_preset",
@@ -425,6 +455,7 @@ impl Dialogs {
             Dialog::Spot(_) => "spot",
             Dialog::Fades { .. } => "fades",
             Dialog::CopyToSends(_) => "copy_to_sends",
+            Dialog::CreateSendReturn { .. } => "create_send_return",
             Dialog::StripSilence { .. } => "strip_silence",
             Dialog::StripSilenceRename { .. } => "strip_silence_rename",
             Dialog::AutoRename { .. } => "auto_rename",
@@ -451,6 +482,12 @@ impl Dialogs {
 
     pub fn open_rename_track(&mut self, id: TrackId, name: &str) {
         self.set(Dialog::RenameTrack { id, name: name.to_string() });
+    }
+
+    pub(crate) fn open_source_properties(&mut self, engine: &Engine, ctx: &egui::Context, id: SourceId, clip: Option<ClipId>) {
+        if let Some(properties) = source_properties::SourceProperties::open(engine, ctx, id, clip) {
+            self.set(Dialog::SourceProperties(properties));
+        }
     }
 
     pub(crate) fn open_duplicate_tracks(&mut self, tracks: Vec<TrackId>) {
@@ -486,7 +523,8 @@ impl Dialogs {
         let send_levels = soundcraft_model::SEND_LEVEL_GROUP_ATTRIBUTES.map(|attr| g.attributes.iter().any(|configured| configured.as_str() == attr));
         let insert_params =
             soundcraft_model::INSERT_PARAM_GROUP_ATTRIBUTES.map(|attr| g.attributes.iter().any(|configured| configured.as_str() == attr));
-        self.set(Dialog::Group { id: Some(id), name: g.name.clone(), edit: g.edit, mix: g.mix, send_levels, insert_params, members });
+        let playlists = g.attributes.iter().any(|attribute| attribute == soundcraft_model::GROUP_PLAYLIST_ATTRIBUTE);
+        self.set(Dialog::Group { id: Some(id), name: g.name.clone(), edit: g.edit, mix: g.mix, playlists, send_levels, insert_params, members });
         true
     }
 
@@ -547,6 +585,7 @@ impl Dialogs {
                 let ed = &e.session().edit;
                 return self.open_clear(e, ed.selected_clips.clone(), ed.selected_sources.clone());
             }
+            "setup.disk_allocation" => Dialog::DiskAllocation(disk_allocation::DiskAllocation::new(e.session())),
             "track.new" => Dialog::NewTracks(new_tracks::NewTracks::default()),
             "track.duplicate" => {
                 self.open_duplicate_tracks(e.target_tracks());
@@ -605,8 +644,13 @@ impl Dialogs {
                 destination_track: e.session().edit.selected_tracks.first().copied(),
                 marker_rulers: [true, false, false, false, false],
                 marker_offset: "0".to_owned(),
+                match_tracks: MatchDraft::default(),
             },
             "session.open" => Dialog::PathPrompt { cmd: id.into(), title: "Open Session".into(), path: home, key: "path".into() },
+            "session.missing_plugins" => {
+                self.open_missing_plugins(e, soundcraft_engine::io::missing_plugins(e.session()));
+                return true;
+            }
             "session.save_template" => Dialog::SaveSessionTemplate {
                 path: if home.is_empty() { format!("{name} Template.scraft") } else { format!("{home}/{name} Template.scraft") },
                 category: String::new(),
@@ -702,6 +746,7 @@ impl Dialogs {
                     name: format!("Group {}", s.groups.len() + 1),
                     edit: true,
                     mix: true,
+                    playlists: false,
                     send_levels: [false; soundcraft_model::SEND_SLOTS],
                     insert_params: [false; soundcraft_model::INSERT_SLOTS],
                     members,
@@ -829,7 +874,8 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
     let label = if key == "dir" { crate::localization::text("Folder path") } else { crate::localization::text("File path") };
     crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(path).desired_width(420.0)), label);
     let mut picked = None;
-    let saving = matches!(cmd, "session.save_as" | "session.save_copy" | "session.save_template" | "track.save_preset");
+    let saving =
+        matches!(cmd, "session.save_as" | "session.save_copy" | "session.save_template" | "track.save_preset" | "session.export_missing_plugins");
     // Import Audio picks several files at once; every other open dialog takes one.
     let multi = cmd == "file.import_audio" && app.services.pick_open_many.is_some();
     if multi
@@ -880,7 +926,14 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
     if replaces {
         ui.label(crate::localized_format!("“{}” already exists. Do you want to replace it?", file.file_name().unwrap_or_default().to_string_lossy()));
     }
-    if buttons(ui, crate::localization::text(if replaces { "Replace" } else { "OK" }), enter && !replaces) {
+    let submit = if cmd == "session.export_missing_plugins" {
+        "Export Report"
+    } else if replaces {
+        "Replace"
+    } else {
+        "OK"
+    };
+    if buttons(ui, crate::localization::text(submit), enter && !replaces) {
         let mut v = json!({});
         v[key] = json!(path);
         if replaces {
@@ -923,8 +976,30 @@ fn track_preset_form(
     Some((cmd, params))
 }
 
+fn missing_plugin_rows(ui: &mut egui::Ui, plugins: &[soundcraft_engine::io::MissingPlugin]) {
+    if plugins.is_empty() {
+        ui.label(crate::localization::text("No missing plug-ins"));
+        return;
+    }
+    egui::ScrollArea::vertical().id_salt("missing_plugins").max_height(240.0).show(ui, |ui| {
+        egui::Grid::new("missing_plugin_slots").striped(true).show(ui, |ui| {
+            ui.strong(crate::localization::text("Track"));
+            ui.strong(crate::localization::text("Slot"));
+            ui.strong(crate::localization::text("Plug-in ID"));
+            ui.end_row();
+            for plugin in plugins {
+                ui.label(&plugin.track_name);
+                let slot = if plugin.slot == "instrument" { crate::localization::text("Instrument") } else { plugin.slot.as_str() };
+                ui.label(slot);
+                ui.label(&plugin.plugin_id);
+                ui.end_row();
+            }
+        });
+    });
+}
+
 fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialog, enter: bool) -> Option<(String, Value)> {
-    use SessionImportMode::{AutomationRange, ExistingTrack, MarkerRulers, NewTracks};
+    use SessionImportMode::{AutomationRange, ExistingTrack, MarkerRulers, MatchTracks, NewTracks};
 
     let Dialog::ImportSessionData {
         path,
@@ -938,17 +1013,21 @@ fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialo
         destination_track,
         marker_rulers,
         marker_offset,
+        match_tracks,
     } = d
     else {
         return None;
     };
     egui::ComboBox::from_id_salt("import_session_mode").selected_text(crate::localization::text(mode.label())).show_ui(ui, |ui| {
-        for choice in [NewTracks, ExistingTrack, AutomationRange, MarkerRulers] {
+        for choice in [NewTracks, ExistingTrack, MatchTracks, AutomationRange, MarkerRulers] {
             ui.selectable_value(mode, choice, crate::localization::text(choice.label()));
         }
     });
     if *mode == MarkerRulers {
         return import_marker_rulers_form(app, ui, path, marker_rulers, marker_offset, enter);
+    }
+    if *mode == MatchTracks {
+        return session_import_matches::show(app, ui, path, match_tracks, enter);
     }
     if *mode != NewTracks {
         let session = app.engine.session();
@@ -1110,6 +1189,43 @@ fn strip_silence_form(
     (action, rename_from)
 }
 
+fn copy_to_sends_form(ui: &mut egui::Ui, draft: &mut CopyToSends, enter: bool) -> Option<(String, Value)> {
+    let CopyToSends { tracks, available, pan_compatible, sends, properties, envelopes } = draft;
+    ui.horizontal(|ui| {
+        ui.radio_value(envelopes, false, crate::localization::text("Current Mix Values"));
+        ui.radio_value(envelopes, true, crate::localization::text("Automation Envelopes"));
+    });
+    if !available.iter().any(|available| *available) {
+        ui.label(crate::localization::text("The selected tracks have no assigned send slots in common."));
+    }
+    ui.horizontal_wrapped(|ui| {
+        for (slot, selected) in sends.iter_mut().enumerate() {
+            if available[slot] {
+                ui.checkbox(selected, crate::localized_format!("Send {}", char::from(b'A' + slot as u8)));
+            }
+        }
+    });
+    let can_pan = sends.iter().zip(pan_compatible.iter()).all(|(selected, compatible)| !selected || *compatible);
+    if !can_pan {
+        properties[1] = false;
+    }
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut properties[0], crate::localization::text("Volume"));
+        ui.add_enabled(can_pan, egui::Checkbox::new(&mut properties[1], crate::localization::text("Pan")))
+            .on_disabled_hover_text(crate::localization::text("Copying pan requires a mono track sending to a stereo bus."));
+        ui.checkbox(&mut properties[2], crate::localization::text("Mute"));
+    });
+    let can_copy = sends.iter().any(|send| *send) && properties.iter().any(|property| *property);
+    if buttons_enabled(ui, "Copy", enter, can_copy) {
+        let sends: Vec<_> = sends.iter().enumerate().filter_map(|(slot, selected)| selected.then_some(slot)).collect();
+        let parameters: Vec<_> =
+            ["volume", "pan", "mute"].into_iter().zip(properties.iter()).filter_map(|(name, selected)| selected.then_some(name)).collect();
+        let command = if *envelopes { "automation.copy_to_send" } else { "mix.copy_current_to_sends" };
+        return Some((command.into(), json!({"tracks": tracks, "sends": sends, "parameters": parameters})));
+    }
+    None
+}
+
 fn draw_delete_folder_tracks(ui: &mut egui::Ui, tracks: &[TrackId], keep: &mut bool, action: &mut Option<(String, Value)>) {
     ui.label(crate::localization::text("Keep the member tracks or delete them along with their folders?"));
     ui.horizontal(|ui| {
@@ -1160,12 +1276,15 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::SaveSessionTemplate { .. } => "Save Session Template",
         Dialog::SaveSessionCopy { .. } => "Save Session Copy",
         Dialog::SessionCredits(_) => "Edit Session Metadata",
+        Dialog::MissingPlugins { .. } => "Missing Plug-ins",
+        Dialog::DiskAllocation(_) => "Disk Allocation...",
         Dialog::ImportSessionData { .. } => "Import Session Data",
         Dialog::Bounce { .. } => "Bounce Mix",
         Dialog::RenameTrack { .. } => "Rename Track",
         Dialog::RenameClip { .. } => "Rename Clip",
         Dialog::RenameMarker { .. } => "Rename Marker",
         Dialog::ClearClips { .. } => "Clear",
+        Dialog::SourceProperties(_) => "Audio Source Properties",
         Dialog::PathPrompt { title, .. } | Dialog::Number { title, .. } => title.as_str(),
         Dialog::TrackPreset { include_members: Some(_), .. } => "Save Folder Preset",
         Dialog::TrackPreset { .. } => "Save Track Preset",
@@ -1181,6 +1300,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::Spot(_) => "Spot",
         Dialog::Fades { .. } => "Fades",
         Dialog::CopyToSends(_) => "Copy to Sends",
+        Dialog::CreateSendReturn { .. } => "Create Aux Return",
         Dialog::StripSilence { .. } => "Strip Silence",
         Dialog::StripSilenceRename { .. } | Dialog::AutoRename { .. } => "Rename Selected Clips",
         Dialog::Group { id: None, .. } => "Create Group",
@@ -1222,8 +1342,15 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 dialog @ Dialog::NewSession { .. } => {
                     action = new_session_form(app, ui, dialog, enter);
                 }
+                Dialog::DiskAllocation(allocation) => {
+                    action = allocation.show(app, ui, enter).map(|params| ("setup.disk_allocation".into(), params));
+                }
                 Dialog::SessionCredits(draft) => {
                     action = draft.form(ui).map(|params| ("session.set_metadata".into(), params));
+                }
+                Dialog::MissingPlugins { plugins, path } => {
+                    missing_plugin_rows(ui, plugins);
+                    action = path_prompt_form(app, ui, "session.export_missing_plugins", path, "path", enter);
                 }
                 Dialog::SaveSessionTemplate { path, category, include_media } => {
                     if !cfg!(target_arch = "wasm32") {
@@ -1274,6 +1401,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some(("clip.clear".into(), json!({"clips": clips, "sources": sources, "with_clips": true})));
                     }
                 }
+                Dialog::SourceProperties(properties) => keep = !properties.show(ui, enter),
                 Dialog::PathPrompt { cmd, path, key, .. } => {
                     action = native_import_path_form(app, ui, cmd, path, key, enter);
                 }
@@ -1345,41 +1473,25 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some(auto_rename_action(clips, names));
                     }
                 }
-                Dialog::CopyToSends(CopyToSends { tracks, available, pan_compatible, sends, properties, envelopes }) => {
+                Dialog::CreateSendReturn { track, slot, name, mono } => {
+                    name_field(ui, name);
                     ui.horizontal(|ui| {
-                        ui.radio_value(envelopes, false, crate::localization::text("Current Mix Values"));
-                        ui.radio_value(envelopes, true, crate::localization::text("Automation Envelopes"));
+                        ui.radio_value(mono, true, crate::localization::text("Mono"));
+                        ui.radio_value(mono, false, crate::localization::text("Stereo"));
                     });
-                    if !available.iter().any(|available| *available) {
-                        ui.label(crate::localization::text("The selected tracks have no assigned send slots in common."));
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        for (slot, selected) in sends.iter_mut().enumerate() {
-                            if available[slot] {
-                                ui.checkbox(selected, crate::localized_format!("Send {}", char::from(b'A' + slot as u8)));
-                            }
+                    if buttons_enabled(ui, "Create", enter, !name.trim().is_empty()) {
+                        let format = if *mono { "mono" } else { "stereo" };
+                        let mut params = json!({"track": track, "slot": slot, "name": name.trim(), "format": format});
+                        if app.engine.session().track(*track).and_then(|track| track.mixer.sends.get(*slot)).is_some_and(Option::is_none) {
+                            params["level_db"] = json!(app.ui.sends_default.level_db());
                         }
-                    });
-                    let can_pan = sends.iter().zip(pan_compatible.iter()).all(|(selected, compatible)| !selected || *compatible);
-                    if !can_pan {
-                        properties[1] = false;
-                    }
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut properties[0], crate::localization::text("Volume"));
-                        ui.add_enabled(can_pan, egui::Checkbox::new(&mut properties[1], crate::localization::text("Pan")))
-                            .on_disabled_hover_text(crate::localization::text("Copying pan requires a mono track sending to a stereo bus."));
-                        ui.checkbox(&mut properties[2], crate::localization::text("Mute"));
-                    });
-                    let can_copy = sends.iter().any(|send| *send) && properties.iter().any(|property| *property);
-                    if buttons_enabled(ui, "Copy", enter, can_copy) {
-                        let sends: Vec<_> = sends.iter().enumerate().filter_map(|(slot, selected)| selected.then_some(slot)).collect();
-                        let parameters: Vec<_> = ["volume", "pan", "mute"].into_iter().zip(properties.iter())
-                            .filter_map(|(name, selected)| selected.then_some(name)).collect();
-                        let command = if *envelopes { "automation.copy_to_send" } else { "mix.copy_current_to_sends" };
-                        action = Some((command.into(), json!({"tracks": tracks, "sends": sends, "parameters": parameters})));
+                        action = Some(("mix.send_to_new_aux".into(), params));
                     }
                 }
-                Dialog::Group { id, name, edit, mix, send_levels, insert_params, members } => {
+                Dialog::CopyToSends(copy) => {
+                    action = copy_to_sends_form(ui, copy, enter);
+                }
+                Dialog::Group { id, name, edit, mix, playlists, send_levels, insert_params, members } => {
                     ui.horizontal(|ui| {
                         ui.label(crate::localization::text("Name"));
                         crate::widgets::named_text_field(ui.text_edit_singleline(name), crate::localization::text("Name"));
@@ -1388,6 +1500,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         crate::widgets::checkbox(ui, edit, crate::localization::text("Edit group"));
                         crate::widgets::checkbox(ui, mix, crate::localization::text("Mix group"));
                     });
+                    crate::widgets::checkbox(ui, playlists, crate::localization::text("Link playlist selection"));
                     ui.add_enabled_ui(*mix, |ui| {
                         ui.label(crate::localization::text("Link send levels"));
                         ui.horizontal_wrapped(|ui| {
@@ -1415,7 +1528,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         let levels: Vec<_> = send_levels.iter().enumerate().filter_map(|(slot, on)| on.then_some(slot)).collect();
                         let inserts: Vec<_> = insert_params.iter().enumerate().filter_map(|(slot, on)| on.then_some(slot)).collect();
                         let mut params = json!({
-                            "name": name, "edit": edit, "mix": mix, "tracks": ids, "send_levels": levels, "insert_params": inserts,
+                            "name": name, "edit": edit, "mix": mix, "playlists": playlists, "tracks": ids, "send_levels": levels, "insert_params": inserts,
                         });
                         let cmd = match id {
                             Some(g) => {
@@ -1587,13 +1700,26 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Ok(v) if cmd == "file.export_clips" => {
                     app.ui.status = crate::localized_format!("Exported {} clip(s) to {}", v["written"], v["dir"].as_str().unwrap_or_default());
                 }
+                Ok(v) if cmd == "mix.send_to_new_aux" && v["new_send"] == true => {
+                    if let (Some(track), Some(slot)) = (v["track"].as_u64(), v["slot"].as_u64().and_then(|slot| usize::try_from(slot).ok())) {
+                        app.ui.send_window = Some((TrackId(track), slot));
+                    }
+                }
+                Ok(_) if cmd == "session.export_missing_plugins" => {
+                    app.ui.status = crate::localization::text("Missing plug-ins report exported").to_owned();
+                }
                 Ok(v) if cmd == "event.tempo_stretch" => app.edit_layout.tempo_editor.follow_moved_events(&v),
                 Ok(_) => {}
                 Err(e) => {
                     app.ui.status = e;
                     keep = matches!(
                         d,
-                        Dialog::NewSession { .. } | Dialog::SessionCredits(_) | Dialog::SaveSessionTemplate { .. } | Dialog::SaveSessionCopy { .. }
+                        Dialog::NewSession { .. }
+                            | Dialog::SessionCredits(_)
+                            | Dialog::SaveSessionTemplate { .. }
+                            | Dialog::SaveSessionCopy { .. }
+                            | Dialog::CreateSendReturn { .. }
+                            | Dialog::MissingPlugins { .. }
                     );
                 }
             }

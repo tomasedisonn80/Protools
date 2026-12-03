@@ -160,6 +160,16 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             send
         ),
+        cmd!(
+            "mix.send_to_new_aux",
+            "Create Aux Return from Send",
+            [],
+            None,
+            "{track?, slot, name, format?: mono|stereo, level_db?}",
+            has_selection,
+            send_to_new_aux
+        ),
+        cmd!("mix.send_to_aux", "Send to Existing Aux Return", [], None, "{track?, slot, aux: track id|name, level_db?}", has_selection, send_to_aux),
         cmd!("mix.send_move", "Move Send", [], None, "{track?, slot, to_track?, to_slot} (empty destination)", has_selection, |e, p| transfer_send(
             e, p, false
         )),
@@ -757,17 +767,97 @@ fn send(e: &mut Engine, p: &Value) -> Result<Value> {
     let bid = s.bus_by_name(&bus).map(|b| b.id).ok_or_else(|| bad("mix.send", format!("no bus named \"{bus}\"")))?;
     let tr = s.track_mut(t).ok_or_else(|| bad("mix.send", "no track"))?;
     let slot = explicit.or_else(|| tr.mixer.sends.iter().position(Option::is_none)).ok_or_else(|| bad("mix.send", "all send slots are in use"))?;
-    // Re-targeting an existing send keeps its level, pan, mute and pre/post setting.
-    let mut sl = match tr.mixer.sends.get(slot).cloned().flatten() {
-        Some(old) => SendSlot { target: soundcraft_model::Route::Bus(bid), ..old },
-        None => SendSlot::new(soundcraft_model::Route::Bus(bid)),
-    };
-    sl.level_db = f32_or(p, "level_db", sl.level_db).clamp(-144.0, 12.0);
-    sl.pre_fader = bool_or(p, "pre_fader", sl.pre_fader);
-    if let Some(x) = tr.mixer.sends.get_mut(slot) {
-        *x = Some(sl);
+    if let Some(destination) = tr.mixer.sends.get_mut(slot) {
+        assign_send(destination, bid, p);
     }
     Ok(json!({"slot": slot, "bus": bid}))
+}
+
+fn assign_send(destination: &mut Option<SendSlot>, bus: soundcraft_model::BusId, p: &Value) {
+    // Re-targeting an existing send keeps its level, pan, mute and pre/post setting.
+    let route = soundcraft_model::Route::Bus(bus);
+    let send = destination.get_or_insert_with(|| SendSlot::new(route.clone()));
+    send.target = route;
+    send.level_db = f32_or(p, "level_db", send.level_db).clamp(-144.0, 12.0);
+    send.pre_fader = bool_or(p, "pre_fader", send.pre_fader);
+}
+
+fn send_to_new_aux(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::{ChannelFormat, Route, TrackKind};
+    let id = "mix.send_to_new_aux";
+    let (source, slot) = track_slot(e, p, id, SEND_SLOTS)?;
+    let name = str_param(p, "name").map(str::trim).filter(|name| !name.is_empty()).ok_or_else(|| bad(id, "`name` required"))?;
+    let format = match p.get("format") {
+        None => ChannelFormat::Stereo,
+        Some(value) => value
+            .as_str()
+            .and_then(ChannelFormat::from_id)
+            .filter(|format| matches!(format, ChannelFormat::Mono | ChannelFormat::Stereo))
+            .ok_or_else(|| bad(id, "choose a mono or stereo Aux return"))?,
+    };
+    let session = e.session();
+    let track = session.track(source).ok_or_else(|| bad(id, "no source track"))?;
+    if matches!(track.kind, TrackKind::Master | TrackKind::Vca | TrackKind::Video) {
+        return Err(bad(id, "this track cannot feed an Aux return"));
+    }
+    let new_send = track.mixer.sends.get(slot).ok_or_else(|| bad(id, "missing send slot"))?.is_none();
+    let name = session.unique_track_name(name);
+    if name.chars().count() > soundcraft_model::MAX_NAME_CHARS {
+        return Err(bad(id, format!("an Aux name can have at most {} characters", soundcraft_model::MAX_NAME_CHARS)));
+    }
+    if session.bus_by_name(&name).is_some() {
+        return Err(bad(id, format!("a bus named `{name}` already exists")));
+    }
+
+    let s = e.session_mut();
+    let bus = s.add_bus(&name, format);
+    let auxiliary = s.add_track(TrackKind::Aux, format, Some(&name));
+    if let Some(aux) = s.track_mut(auxiliary) {
+        aux.mixer.input = Route::Bus(bus);
+    }
+    if let Some(send) = s.track_mut(source).and_then(|track| track.mixer.sends.get_mut(slot)) {
+        assign_send(send, bus, p);
+    }
+    Ok(json!({"track": source, "slot": slot, "aux": auxiliary, "bus": bus, "new_send": new_send}))
+}
+
+fn send_to_aux(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::{Route, TrackKind, send_aux_destination_available};
+    let id = "mix.send_to_aux";
+    let (source, slot) = track_slot(e, p, id, SEND_SLOTS)?;
+    let auxiliary = super::track_param(e, id, p, "aux")?.ok_or_else(|| bad(id, "`aux` required"))?;
+    let s = e.session();
+    let target = s.track(auxiliary).ok_or_else(|| bad(id, "no such Aux return"))?;
+    if !send_aux_destination_available(s, source, target) {
+        return Err(bad(id, "choose an active Aux return with an unassigned input or a matching bus"));
+    }
+    let source_track = s.track(source).ok_or_else(|| bad(id, "no source track"))?;
+    if matches!(source_track.kind, TrackKind::Master | TrackKind::Vca | TrackKind::Video) {
+        return Err(bad(id, "this track cannot feed an Aux return"));
+    }
+    let existing_send = source_track.mixer.sends.get(slot).ok_or_else(|| bad(id, "missing send slot"))?;
+    let new_send = existing_send.is_none();
+    let target_format = target.format;
+    let route = target.mixer.input.clone();
+    let target_name = target.name.clone();
+
+    let s = e.session_mut();
+    let bus = if let Route::Bus(bus) = route {
+        bus
+    } else {
+        let base = format!("{target_name} Input");
+        let bus_name =
+            std::iter::once(base.clone()).chain((2..).map(|n| format!("{base} {n}"))).find(|name| s.bus_by_name(name).is_none()).unwrap_or(base);
+        let bus = s.add_bus(&bus_name, target_format);
+        if let Some(target) = s.track_mut(auxiliary) {
+            target.mixer.input = Route::Bus(bus);
+        }
+        bus
+    };
+    if let Some(send) = s.track_mut(source).and_then(|track| track.mixer.sends.get_mut(slot)) {
+        assign_send(send, bus, p);
+    }
+    Ok(json!({"track": source, "slot": slot, "aux": auxiliary, "bus": bus, "new_send": new_send}))
 }
 
 fn bus_users(e: &mut Engine, p: &Value) -> Result<Value> {

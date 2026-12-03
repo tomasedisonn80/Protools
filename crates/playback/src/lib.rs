@@ -36,7 +36,7 @@ pub use devices::AudioConfig;
 
 use soundcraft_dsp::{Plugin, PluginEditor, PluginStateReader};
 use soundcraft_mix::{MAX_CHANNELS, MixEngine, PreparedInstance, StripMeter, itu_stereo_fold, main_channels};
-use soundcraft_model::{Session, TrackId};
+use soundcraft_model::{BusId, Session, SourceId, TrackId};
 use soundcraft_time::{Range, Samples};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
@@ -53,6 +53,7 @@ pub use callback::AudioHealth;
 /// marked thread itself; the cpal callbacks here set it.
 pub use soundcraft_mix::{mark_audio_thread, on_audio_thread};
 
+mod audition;
 mod callback;
 mod scrub;
 mod stream;
@@ -74,6 +75,7 @@ use stream::{Opened, build_output, first_started, open_device, running_buffer, s
 pub struct MeterSnapshot {
     pub tracks: HashMap<TrackId, StripMeter>,
     pub main: StripMeter,
+    pub busses: HashMap<BusId, StripMeter>,
     /// Something was written since the UI last took the values.
     fresh: bool,
 }
@@ -93,10 +95,18 @@ impl MeterSnapshot {
         self.fresh = true;
     }
 
+    fn accumulate_busses(&mut self, busses: &HashMap<BusId, StripMeter>) {
+        self.busses.retain(|id, _| busses.contains_key(id));
+        for (id, meter) in busses {
+            self.busses.entry(*id).or_default().accumulate(meter);
+        }
+    }
+
     /// Start a new accumulation period, keeping every entry and its storage.
     fn reset_levels(&mut self) {
         self.main.reset_levels();
         self.tracks.values_mut().for_each(StripMeter::reset_levels);
+        self.busses.values_mut().for_each(StripMeter::reset_levels);
         self.fresh = false;
     }
 
@@ -144,6 +154,7 @@ enum Cmd {
         looped: Option<Range>,
     },
     Stop,
+    Audition(Option<(SourceId, usize)>),
     Locate(Samples),
     /// Tracks the latest session no longer has (worked out on the UI thread): their meters go.
     Forget(Vec<TrackId>),
@@ -521,6 +532,16 @@ impl Player {
         self.shared.position.store(from, Ordering::Relaxed);
         self.shared.playing.store(true, Ordering::Relaxed);
         let _ = self.tx.send(Cmd::Play { from, end, looped });
+    }
+
+    /// Audition one source channel (zero-based) independently of the session transport.
+    pub fn audition_channel(&self, source: SourceId, channel: usize) {
+        let _ = self.tx.send(Cmd::Audition(Some((source, channel))));
+    }
+
+    /// Stop the current source audition without changing the transport.
+    pub fn stop_audition(&self) {
+        let _ = self.tx.send(Cmd::Audition(None));
     }
 
     /// Feed live input (from a `record::Recorder`) into the mix for input monitoring.

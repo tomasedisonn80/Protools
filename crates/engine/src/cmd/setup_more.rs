@@ -14,6 +14,7 @@ use std::sync::Arc;
 mod range_automation;
 mod session_attributes;
 mod session_markers;
+mod session_matches;
 mod session_placement;
 mod session_playlists;
 
@@ -69,7 +70,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             |e, p| engine_settings(e, p, "setup.playback_engine")
         ),
-        cmd!(noundo "setup.disk_allocation", "Disk Allocation...", ["Setup"], None, "{path?, track?} — the record folder for the session, or for one track", always, disk_allocation),
+        cmd!(noundo "setup.disk_allocation", "Disk Allocation...", ["Setup"], None, "{path?: folder or null, track?} — capture folder for the session or one audio track; null resets the override", always, disk_allocation),
         cmd!(noundo "setup.peripherals", "Peripherals...", ["Setup"], None, "{settings?: {name: number|bool|string}} — control surface / sync device settings", always, peripherals),
         cmd!(
             "setup.io",
@@ -135,12 +136,13 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({"enabled": s.edit.flag("transcription.enabled"), "language": text(&s.edit, "transcription.language").unwrap_or_else(|| "en".into())}))
         }),
+        cmd!(query "file.session_import_matches", "Review Session Track Matches", [], None, "{path} — previews exact, case-insensitive or ambiguous compatible track names without importing", always, session_matches::preview),
         cmd!(
             "file.import_session_data",
             "Session Data...",
             ["File", "Import"],
             Some("Alt+Shift+I"),
-            "{path, tracks?: [names], destination_track?: id|name (one donor), attributes?: [clips|comments|inserts], playlist_mode?: replace|overlay, media?: copy|link, timecode_mapping?: relative|absolute|specified, destination_timecode?: 'HH:MM:SS:FF'}. Overlay uses the donor and destination active playlists. Without a destination, adds new tracks. Pass automation_from and automation_to for a saved automation range, or marker_rulers: [1..5] and marker_offset?: signed samples to import only marker rulers.",
+            "{path, tracks?: [names], destination_track?: id|name, track_map?: [{source: donor ID, destination: destination ID}], attributes?: [clips|comments|inserts], playlist_mode?: replace|overlay, media?: copy|link, timecode_mapping?: relative|absolute|specified, destination_timecode?: 'HH:MM:SS:FF'}. track_map imports only the explicitly paired destinations. Pass automation_from and automation_to for a saved automation range, or marker_rulers: [1..5] and marker_offset?: signed samples to import marker rulers only.",
             always,
             import_session_data
         ),
@@ -251,17 +253,30 @@ fn engine_settings(e: &mut Engine, p: &Value, id: &str) -> Result<Value> {
 fn disk_allocation(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "setup.disk_allocation";
     let t = track_param(e, id, p, "track")?;
-    let s = e.session_mut();
-    if let Some(path) = str_param(p, "path") {
-        let key = t.map_or_else(|| "disk.root".to_string(), |t| format!("disk.track.{}", t.0));
-        set_text(&mut s.edit, &key, Some(path));
+    if let Some(path) = p.get("path") {
+        if e.transport.recording {
+            return Err(bad(id, "stop recording before changing disk allocation"));
+        }
+        if t.is_some_and(|track| !e.session().track(track).is_some_and(|track| track.kind == TrackKind::Audio)) {
+            return Err(bad(id, "choose an audio track"));
+        }
+        let folder = match path {
+            Value::String(path) => Some(path.as_str()),
+            Value::Null => None,
+            _ => return Err(bad(id, "path must be a folder name or null")),
+        };
+        crate::io::set_recording_folder(e.session_mut(), t, folder);
     }
-    let root = text(&s.edit, "disk.root").unwrap_or_else(|| "Audio Files".into());
+    let s = e.session();
+    let root = crate::io::recording_folder(s, None).unwrap_or("Audio Files");
     let rows: Vec<Value> = s
         .tracks
         .iter()
-        .filter(|t| t.kind == TrackKind::Audio)
-        .map(|t| json!({"track": t.id, "name": t.name, "path": text(&s.edit, &format!("disk.track.{}", t.id.0)).unwrap_or_else(|| root.clone())}))
+        .filter(|track| track.kind == TrackKind::Audio)
+        .map(|track| {
+            let custom = crate::io::recording_folder(s, Some(track.id));
+            json!({"track": track.id, "name": track.name, "path": custom.unwrap_or(root), "custom": custom})
+        })
         .collect();
     Ok(json!({"root": root, "tracks": rows}))
 }
@@ -481,16 +496,24 @@ fn midi_inputs(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"enabled": enabled}))
 }
 
+fn load_import_document<'a>(p: &'a Value, command: &str) -> Result<(&'a str, Session)> {
+    let path = str_param(p, "path").filter(|x| !x.trim().is_empty()).ok_or_else(|| bad(command, "`path` required"))?;
+    let text_v = crate::io::read_session_text(path)?;
+    let document = Session::from_json(&text_v).map_err(|err| EngineError::Io(format!("{path}: {err}")))?;
+    Ok((path, document))
+}
+
 fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "file.import_session_data";
-    let path = str_param(p, "path").filter(|x| !x.trim().is_empty()).ok_or_else(|| bad(id, "`path` required"))?.to_string();
-    let text_v = crate::io::read_session_text(&path)?;
-    let mut other = Session::from_json(&text_v).map_err(|err| EngineError::Io(format!("{path}: {err}")))?;
+    let (path, mut other) = load_import_document(p, id)?;
     if p.get("marker_rulers").is_some() || p.get("marker_offset").is_some() {
         return session_markers::import(e, p, &other);
     }
     if p.get("automation_from").is_some() || p.get("automation_to").is_some() {
-        if ["timecode_mapping", "destination_timecode", "destination_track", "attributes", "playlist_mode"].iter().any(|key| p.get(*key).is_some()) {
+        if ["timecode_mapping", "destination_timecode", "destination_track", "attributes", "playlist_mode", "track_map"]
+            .iter()
+            .any(|key| p.get(*key).is_some())
+        {
             return Err(bad(id, "Import the saved automation range at its original positions, or import selected track data"));
         }
         return range_automation::import(e, p, &other);
@@ -502,6 +525,9 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
         _ => return Err(bad(id, "`media` must be `copy` or `link`")),
     };
     crate::no_input::upgrade_legacy_inputs(&mut other);
+    if p.get("track_map").is_some() {
+        return session_matches::import(e, p, &other, Path::new(path), link);
+    }
     let names: Option<Vec<String>> =
         p.get("tracks").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
     let mut picked: Vec<Track> = match &names {
@@ -531,17 +557,20 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     let needed =
         session_playlists::donor_source_ids(&picked, imports_clips, attributes.is_some_and(|selection| selection.inserts), attributes.is_none());
     let s = e.session_mut();
-    let (map, missing) = import_session_sources(s, &other, Path::new(&path), &needed, link)?;
+    let (map, missing) = import_session_sources(s, &other, Path::new(path), &needed, link)?;
     if let Some(attributes) = attributes {
         session_playlists::require_audio(needed.len(), map.len(), &missing)?;
-        let ids = attributes.apply(s, &other, picked, target, &map)?;
+        let ids = attributes.apply(s, &other, picked, target.as_slice(), &map)?;
         return Ok(json!({"tracks": ids, "sources": map.len(), "missing": missing}));
     }
     let mut out = Vec::new();
+    let mut imported_tracks = BTreeMap::new();
     // The donor's Auto Rename schemes come along under new keys, shared as they were.
     let mut names = BTreeMap::new();
     for mut tr in picked {
+        let donor_id = tr.id;
         tr.id = TrackId(s.alloc());
+        imported_tracks.entry(donor_id).or_insert(tr.id);
         tr.name = s.unique_track_name(&tr.name);
         tr.folder = None;
         tr.mixer.vca = None;
@@ -566,6 +595,7 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
         out.push(tr.id);
         s.tracks.insert(pos, tr);
     }
+    super::playlist_groups::import(s, &other, &imported_tracks);
     s.edit.selected_tracks = out.clone();
     Ok(json!({"tracks": out, "sources": map.len(), "missing": missing}))
 }

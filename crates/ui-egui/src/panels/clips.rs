@@ -27,6 +27,7 @@ enum ClipSort {
 struct ClipListOptions {
     category: ClipCategory,
     sort: ClipSort,
+    hide_video: bool,
 }
 
 /// Rows cached for one document revision, query, and display setting.
@@ -48,10 +49,13 @@ fn clip_rows(s: &soundcraft_model::Session, needle: &str, options: ClipListOptio
         .enumerate()
         .filter(|(_, src)| options.category != ClipCategory::EditedClips && shown(&format!("{} ({}ch)", src.name, src.channels)))
         .map(|(i, _)| ClipRow::Source(i));
-    let clips =
-        s.tracks.iter().enumerate().filter(|_| options.category != ClipCategory::Files).flat_map(|(track, tr)| {
-            tr.clips().iter().enumerate().filter(|(_, c)| shown(&c.name)).map(move |(clip, _)| ClipRow::Clip { track, clip })
-        });
+    let clips = s.tracks.iter().enumerate().filter(|_| options.category != ClipCategory::Files).flat_map(|(track, tr)| {
+        tr.clips()
+            .iter()
+            .enumerate()
+            .filter(|(_, clip)| (!options.hide_video || !clip.is_video()) && shown(&clip.name))
+            .map(move |(clip, _)| ClipRow::Clip { track, clip })
+    });
     let mut rows: Vec<_> = sources.chain(clips).collect();
     match options.sort {
         ClipSort::TrackOrder => {}
@@ -85,6 +89,9 @@ fn clip_list_menu(ui: &mut Ui, header: Rect) -> ClipListOptions {
             if ui.selectable_value(&mut settings.category, kind, crate::localization::text(label)).clicked() {
                 ui.close();
             }
+        }
+        if ui.checkbox(&mut settings.hide_video, crate::localization::text("Hide Video Clips")).changed() {
+            ui.close();
         }
         ui.separator();
         for (sort, label) in
@@ -169,6 +176,7 @@ pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
                     }
                     ui.separator();
                 }
+                source_items(app, ui, id, whole);
                 if !whole && ui.button(crate::localization::text("Auto Rename…")).clicked() {
                     // The selected clips when the row is one of them, otherwise the row's clip.
                     let clips = if selected { app.engine.session().edit.selected_clips.clone() } else { vec![ClipId(id)] };
@@ -206,6 +214,49 @@ pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
     });
 }
 
+fn audio_row_source(s: &soundcraft_model::Session, id: u64, whole: bool) -> Option<SourceId> {
+    if whole {
+        return Some(SourceId(id));
+    }
+    let (_, clip) = s.find_clip(ClipId(id))?;
+    if clip.is_audio() { clip.source() } else { None }
+}
+
+fn source_items(app: &mut SoundApp, ui: &mut Ui, id: u64, whole: bool) {
+    if cfg!(target_arch = "wasm32") {
+        return;
+    }
+    let Some(source) = audio_row_source(app.engine.session(), id, whole) else { return };
+    if ui.button(crate::localization::text("Source Properties…")).clicked() {
+        app.dialogs.open_source_properties(&app.engine, ui.ctx(), source, (!whole).then_some(ClipId(id)));
+        ui.close();
+    }
+    if ui.button(crate::localization::text("Reveal Source in Workspace")).clicked() {
+        if let Err(error) = super::windows::reveal_source_folder(app, ui.ctx(), source) {
+            app.ui.status = crate::localization::error_text(&error);
+        }
+        ui.close();
+    }
+    audition_items(app, ui, source);
+}
+
+fn audition_items(app: &SoundApp, ui: &mut Ui, source: SourceId) {
+    let Some(player) = app.player.as_ref().filter(|player| !player.silent) else { return };
+    let Some(audio) = app.engine.session().pool.get(source) else { return };
+    ui.menu_button(crate::localization::text("Audition Channel"), |ui| {
+        for channel in 0..audio.buffer.channels.len() {
+            if ui.button(crate::localized_format!("Channel {}", channel + 1)).clicked() {
+                player.audition_channel(source, channel);
+                ui.close();
+            }
+        }
+    });
+    if ui.button(crate::localization::text("Stop Audition")).clicked() {
+        player.stop_audition();
+        ui.close();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,6 +266,26 @@ mod tests {
         kittest::{NodeT, Queryable},
     };
     use soundcraft_model::{ChannelFormat, Clip, Session, TrackKind};
+
+    struct TestFolder(std::path::PathBuf);
+
+    impl TestFolder {
+        fn new(prefix: &str) -> Self {
+            Self(soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), prefix).unwrap())
+        }
+    }
+
+    impl Drop for TestFolder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn open_clip_context_menu(h: &mut Harness<'_, SoundApp>, label: &str) {
+        h.get_by_label(label).click_secondary();
+        // The popup gets its final layout and accessibility nodes on subsequent frames.
+        h.run_steps(3);
+    }
 
     fn install_clip_list_test_context(ctx: &egui::Context) {
         crate::framework::install_headless(ctx);
@@ -317,5 +388,136 @@ mod tests {
             assert_eq!(h.state().engine.session().edit.selected_clips, [selected]);
             assert_eq!(h.state().engine.revision, revision);
         }
+    }
+
+    #[test]
+    fn hiding_video_clip_list_rows_keeps_audio_midi_and_timeline_content() {
+        let mut engine = soundcraft_engine::Engine::default();
+        let s = engine.session_mut();
+        let audio = Clip::audio(s.new_clip_id(), "Audio cue", SourceId(1), 0, 0, 120);
+        let video = Clip::video(s.new_clip_id(), "Picture cue", SourceId(2), 0, 100, 180);
+        let midi = Clip::midi(s.new_clip_id(), "MIDI cue", 200, 150, soundcraft_midi::Sequence::default());
+        s.edit.selected_clips = vec![video.id];
+        for (kind, clip) in [(TrackKind::Audio, audio), (TrackKind::Video, video), (TrackKind::Midi, midi)] {
+            let track = s.add_track(kind, ChannelFormat::Mono, None);
+            s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        }
+        let before = engine.session_arc();
+        let revision = engine.revision;
+        let app = SoundApp::new(engine, None, crate::Services::default());
+        let mut h = Harness::builder()
+            .with_context_setup(install_clip_list_test_context)
+            .with_size(vec2(320.0, 400.0))
+            .build_ui_state(|ui, app| clip_list(app, ui), app);
+        h.run_steps(2);
+        h.get_by_label("Clip Picture cue");
+
+        for picture_visible in [false, true] {
+            h.get_by_role_and_label(Role::Button, "Clip List Options").click();
+            h.run_steps(2);
+            h.get_by_role_and_label(Role::CheckBox, "Hide Video Clips").click();
+            h.run_steps(2);
+            h.get_by_label("Clip Audio cue");
+            h.get_by_label("Clip MIDI cue");
+            assert_eq!(h.query_by_label("Clip Picture cue").is_some(), picture_visible);
+            assert_eq!(h.state().engine.revision, revision);
+            assert!(std::sync::Arc::ptr_eq(&h.state().engine.session_arc(), &before));
+        }
+    }
+
+    #[test]
+    fn reveal_from_clip_list_selects_saved_source_and_reports_missing_path() {
+        let dir = TestFolder::new("soundcraft-clip-reveal");
+        let mut engine = soundcraft_engine::Engine::default();
+        let s = engine.session_mut();
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Source fixture"));
+        let rate = s.sample_rate.hz();
+        let buffer = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.1; 128]] };
+        let id = soundcraft_engine::io::add_source(s, "Reveal.wav", buffer, None, soundcraft_model::FileFormat::Wav);
+        let clip = Clip::audio(s.new_clip_id(), "Trimmed audio", id, 25, 0, 50);
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        let session = dir.0.join("Reveal.scraft");
+        soundcraft_engine::io::save_session(&mut engine, session.to_str().unwrap()).unwrap();
+        let source = soundcraft_engine::io::audio_source_file(&engine, id).unwrap();
+        let label = format!("🔊 {}", source.file_name().unwrap().to_string_lossy());
+        let app = SoundApp::new(engine, None, crate::Services::default());
+        let mut h = Harness::builder().with_context_setup(install_clip_list_test_context).with_size(vec2(800.0, 600.0)).build_ui_state(
+            |ui, app| {
+                clip_list(app, ui);
+                super::super::windows::show(app, &ui.ctx().clone());
+            },
+            app,
+        );
+        h.run_steps(3);
+        let reveal = |h: &mut Harness<'_, SoundApp>| {
+            open_clip_context_menu(h, "Clip Trimmed audio");
+            h.get_by_label("Reveal Source in Workspace").click();
+            h.run_steps(3);
+        };
+        reveal(&mut h);
+        assert_eq!(std::path::Path::new(&h.state().ui.workspace_dir), source.parent().unwrap());
+        assert_eq!(h.get_by_label(&label).accesskit_node().toggled(), Some(Toggled::True));
+
+        std::fs::remove_file(&source).unwrap();
+        let previous = dir.0.to_str().unwrap();
+        h.state_mut().ui.show_workspace = false;
+        h.state_mut().ui.workspace_dir = previous.to_owned();
+        h.run_steps(2);
+        reveal(&mut h);
+        assert_eq!(h.state().ui.workspace_dir, previous);
+        assert!(!h.state().ui.show_workspace);
+        assert!(h.state().ui.status.contains(source.to_str().unwrap()));
+    }
+
+    #[test]
+    fn clip_list_source_properties_keep_original_file_values_separate_from_the_clip_range() {
+        let dir = TestFolder::new("soundcraft-source-properties");
+        let path = dir.0.join("Original.wav");
+        let buffer = craft_audio::AudioBuffer { sample_rate: 44_100, channels: vec![vec![0.1; 4_410]] };
+        std::fs::write(&path, craft_audio::encode(&buffer, &craft_audio::EncodeOptions::default()).unwrap()).unwrap();
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.session_mut().sample_rate = soundcraft_time::SampleRate::HZ_48000;
+        let result = engine.execute("file.import_audio", &json!({"path": path.to_str().unwrap()})).unwrap();
+        engine.execute("edit.trim_clip", &json!({"clip": result["imported"][0]["clip"], "start": 1000, "end": 3000})).unwrap();
+        let revision = engine.revision;
+        let app = SoundApp::new(engine, None, crate::Services::default());
+        let mut h = Harness::builder().with_context_setup(install_clip_list_test_context).with_size(vec2(800.0, 600.0)).build_ui_state(
+            |ui, app| {
+                clip_list(app, ui);
+                crate::dialogs::show(app, &ui.ctx().clone());
+            },
+            app,
+        );
+        h.run_steps(3);
+        let inspect = |h: &mut Harness<'_, SoundApp>| {
+            open_clip_context_menu(h, "Clip Original");
+            h.get_by_label("Source Properties…").click();
+            h.run_steps(3);
+            assert_eq!(h.state().dialogs.open_name(), Some("source_properties"));
+        };
+        inspect(&mut h);
+        for _ in 0..80 {
+            if h.query_by_label("44100 Hz").is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            h.run_steps(1);
+        }
+        for label in ["Original Sample Rate", "44100 Hz", "Original File Frames", "4410", "48000 Hz", "1000 samples", "2000 samples"] {
+            h.get_by_label(label);
+        }
+        h.get_by_label(path.to_str().unwrap());
+        assert_eq!(h.state().engine.revision, revision);
+
+        // Loaded properties add grid rows and move the Close button on the next layout pass.
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "Close").click();
+        h.run_steps(3);
+        assert_eq!(h.state().dialogs.open_name(), None);
+        std::fs::remove_file(path).unwrap();
+        inspect(&mut h);
+        h.get_by_label_contains("Audio source file is unavailable");
+        h.get_by_label("2000 samples");
+        assert_eq!(h.state().engine.revision, revision);
     }
 }

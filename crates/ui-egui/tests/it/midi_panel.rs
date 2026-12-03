@@ -599,7 +599,7 @@ fn legato_settings_apply_both_overlap_and_gap_at_the_next_attack() {
     let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
     let before = read(&mut h);
     for gap in [-30, 30] {
-        h.get_by_label("Legato settings").click();
+        h.get_by_label("Duration settings").click();
         h.run_steps(3);
         h.get_by_role_and_label(Role::SpinButton, "Gap (+) or overlap (−) in ticks").set_value_accesskit(gap as f64);
         h.run_steps(2);
@@ -614,4 +614,192 @@ fn legato_settings_apply_both_overlap_and_gap_at_the_next_attack() {
         }
         assert_eq!(read(&mut h), expected);
     }
+}
+
+#[test]
+fn trimming_same_pitch_overlaps_leaves_other_notes_and_existing_gaps_alone() {
+    let (mut h, clip) = roll_harness(&[]);
+    for (pitch, channel, start, length) in
+        [(60, 0, 0, 360), (60, 0, 240, 220), (64, 0, 80, 380), (60, 1, 160, 440), (60, 0, 470, 100), (67, 0, 700, 120)]
+    {
+        h.state_mut()
+            .run("midi.note_add", json!({"clip": clip, "pitch": pitch, "channel": channel, "start_ticks": start, "length_ticks": length}))
+            .unwrap();
+    }
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let mut expected = read(&mut h);
+    h.run_steps(3);
+    h.get_by_label("Duration settings").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::SpinButton, "Same-pitch overlap gap (ticks)").set_value_accesskit(30.0);
+    h.run_steps(2);
+    h.get_by_label("Trim same-pitch overlaps").click();
+    h.run_steps(3);
+    expected["notes"][0]["length"] = json!(210);
+    assert_eq!(read(&mut h), expected);
+}
+
+#[test]
+fn duration_ramp_uses_the_chosen_curve_without_moving_note_attacks() {
+    let (mut h, clip) = roll_harness(&[60, 64, 67]);
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let mut expected = read(&mut h);
+    h.get_by_label("Duration settings").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::SpinButton, "Start length (ticks)").set_value_accesskit(120.0);
+    h.get_by_role_and_label(Role::SpinButton, "End length (ticks)").set_value_accesskit(360.0);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::RadioButton, "Ease in").click();
+    h.run_steps(2);
+    h.get_by_label("Apply duration ramp").click();
+    h.run_steps(3);
+    for (note, length) in expected["notes"].as_array_mut().unwrap().iter_mut().zip([120, 180, 360]) {
+        note["length"] = json!(length);
+    }
+    assert_eq!(read(&mut h), expected);
+}
+
+#[test]
+fn change_release_velocity_offsets_note_offs_without_editing_attacks() {
+    let (mut h, clip) = roll_harness(&[60, 64, 67]);
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let original = read(&mut h);
+    h.state_mut().ui.show_midi_ops = true;
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ComboBox, "Operation").click();
+    h.run_steps(3);
+    h.get_by_label("change release velocity").click();
+    h.run_steps(3);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    let mut expected = original.clone();
+    for note in expected["notes"].as_array_mut().unwrap() {
+        note["release_velocity"] = json!(note["release_velocity"].as_u64().unwrap() + 10);
+    }
+    assert_eq!(read(&mut h), expected);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&mut h), original);
+}
+
+#[test]
+fn change_velocity_scales_then_randomizes_and_enforces_final_limits_on_selected_notes() {
+    use soundcraft_model::ClipId;
+    let (mut h, clip) = roll_harness(&[60, 64, 67, 72]);
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let original = read(&mut h);
+    let id = ClipId(clip.as_u64().unwrap());
+    h.state_mut().midi.selected = [0, 1, 3].map(|index| midi_editor::NoteRef { clip: id, index }).to_vec();
+    h.state_mut().ui.show_midi_ops = true;
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ComboBox, "Operation").click();
+    h.run_steps(3);
+    h.get_by_label("change velocity").click();
+    h.run_steps(3);
+    for (label, value) in [
+        ("Velocity scale (%)", 150.0),
+        ("Velocity offset", 0.0),
+        ("Velocity randomization (±)", 10.0),
+        ("Minimum velocity", 40.0),
+        ("Maximum velocity", 110.0),
+    ] {
+        h.get_by_role_and_label(Role::SpinButton, label).set_value_accesskit(value);
+        h.run_steps(2);
+    }
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    let mut expected = original.clone();
+    for (index, velocity) in [(0, 40), (1, 80), (3, 110)] {
+        expected["notes"][index]["velocity"] = json!(velocity);
+    }
+    assert_eq!(read(&mut h), expected);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&mut h), original);
+}
+
+#[test]
+fn duration_can_convert_sustain_holds_and_optionally_remove_processed_events() {
+    use soundcraft_midi::{CtrlEvent, CtrlKind, Note, Sequence};
+    use soundcraft_model::{ClipContent, ClipId};
+
+    let (mut h, clip) = roll_harness(&[]);
+    let id = ClipId(clip.as_u64().unwrap());
+    let read = |app: &SoundApp| {
+        let (_, clip) = app.engine.session().find_clip(id).unwrap();
+        let ClipContent::Midi { sequence } = &clip.content else { panic!("MIDI clip required") };
+        sequence.clone()
+    };
+    let cc = |tick, channel, number, value| CtrlEvent { tick, channel, kind: CtrlKind::Cc(number), value };
+    let base = Note { pitch: 60, velocity: 77, release_velocity: 23, channel: 0, start: 0, length: 60 };
+    let channel_one = Note { pitch: 62, channel: 1, start: 60, length: 65, ..base };
+    let held = Note { pitch: 64, start: 60, length: 65, ..base };
+    let held_later = Note { pitch: 65, start: 180, length: 40, ..base };
+    let at_pedal_up = Note { pitch: 67, start: 260, length: 140, ..base };
+    let unfinished = Note { pitch: 69, start: 525, length: 35, ..base };
+    let mut original = Sequence {
+        notes: vec![base, channel_one, held, held_later, at_pedal_up, unfinished],
+        ctrls: vec![
+            cc(100, 0, 64, 127),
+            cc(150, 1, 64, 100),
+            cc(175, 0, 64, 90),
+            cc(200, 0, 1, 80),
+            cc(300, 1, 64, 0),
+            cc(400, 0, 64, 63),
+            cc(450, 0, 64, 65),
+            cc(475, 0, 64, 0),
+            cc(500, 0, 64, 127),
+        ],
+        ..Sequence::default()
+    };
+    original.sort();
+    let clip = h.state_mut().engine.session_mut().find_clip_mut(id).unwrap();
+    clip.content = ClipContent::Midi { sequence: original.clone() };
+    h.run_steps(3);
+
+    let mut expected = original.clone();
+    expected.notes[2].length = 340;
+    expected.notes[3].length = 220;
+    for remove_processed in [false, true] {
+        h.get_by_label("Duration settings").click();
+        h.run_steps(3);
+        if remove_processed {
+            h.get_by_role_and_label(Role::CheckBox, "Remove converted sustain events").click();
+            h.run_steps(2);
+            expected.ctrls.retain(|event| ![100, 175, 400].contains(&event.tick));
+        }
+        h.get_by_label("Convert sustain to note lengths").click();
+        h.run_steps(3);
+        assert_eq!(read(h.state()), expected);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(read(h.state()), original);
+    }
+}
+
+#[test]
+fn midi_step_input_writes_three_eighty_percent_notes_in_two_quarter_steps() {
+    let (mut h, clip) = roll_harness(&[]);
+    let app = h.state_mut();
+    app.run("edit.select", json!({"clips": [clip], "start": 0})).unwrap();
+    soundcraft_ui_egui::menus::invoke_menu(app, "event.step_input", "Event > MIDI Operations > Step Input...");
+    assert!(app.ui.show_midi_keyboard);
+    h.run_steps(5);
+    for (label, value) in [("Step length (ticks)", 960.0), ("Tuplet notes", 3.0), ("In time of", 2.0), ("Gate (%)", 80.0)] {
+        h.get_by_role_and_label(Role::SpinButton, label).set_value_accesskit(value);
+        h.run_steps(2);
+    }
+    let keys = h.get_by_label("Step input keys").rect();
+    let width = keys.width() / 28.0;
+    for white in [0_u8, 2, 4] {
+        let point = pos2(keys.left() + (f32::from(white) + 0.5) * width, keys.bottom() - 8.0);
+        click_roll(&mut h, point, egui::Modifiers::NONE);
+    }
+    let notes = h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let produced: Vec<_> = notes["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| (n["pitch"].as_u64().unwrap(), n["start"].as_i64().unwrap(), n["length"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(produced, [(48, 0, 512), (52, 640, 512), (55, 1280, 512)]);
+    let session = h.state().engine.session();
+    assert_eq!(session.tempo.samples_to_ticks(session.edit.selection.start, session.sample_rate), 1920);
 }

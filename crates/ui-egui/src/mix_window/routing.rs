@@ -10,6 +10,26 @@ pub(crate) fn route_name(app: &SoundApp, r: &Route) -> String {
     }
 }
 
+/// Meter the route's summed destination rather than the source strip.
+pub(super) fn destination_meter(app: &SoundApp, ui: &mut Ui, route: &Route, label: &str) {
+    let meter = match route {
+        Route::Bus(id) => app.meter_snapshot.busses.get(id),
+        Route::Main => Some(&app.meter_snapshot.main),
+        _ => return,
+    };
+    let peak = if app.meters_live() { meter.map_or(0.0, |meter| meter.peaks.iter().copied().fold(0.0_f32, f32::max)) } else { 0.0 };
+    let db = crate::widgets::db_text(soundcraft_dsp::gain_to_db(peak));
+    let value = crate::localized_format!("{} dBFS", db);
+    let text = crate::localized_format!("Destination peak {}", value);
+    let width = ui.available_width();
+    let resp = ui.add(egui::ProgressBar::new(crate::widgets::level_pos(peak)).desired_width(width).text(text));
+    resp.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Meter, true, label);
+        info.current_text_value = Some(value.clone());
+        info
+    });
+}
+
 /// The input selector's text on a MIDI or instrument track.
 pub(crate) fn midi_input_name(track: &Track) -> String {
     let input = soundcraft_model::MidiInput::of(&track.mixer.input);
@@ -85,12 +105,12 @@ pub(crate) fn route_popup(app: &mut SoundApp, resp: &egui::Response, id: TrackId
     let midi = input && app.engine.session().track(id).is_some_and(|t| t.kind.is_midi());
     egui::Popup::menu(resp)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| if midi { midi_input_menu(app, ui, id) } else { route_menu(app, ui, id, input) });
+        .show(|ui| if midi { midi_input_menu(app, ui, id) } else { route_menu(app, ui, resp.id, id, input) });
 }
 
 /// Input or output menu: no route and buses on both, plus the main output (outputs) or inputs 1-8
 /// (inputs). Its search field takes typing at once and finds any of them, not just the buses.
-fn route_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, input: bool) {
+fn route_menu(app: &mut SoundApp, ui: &mut Ui, selector: egui::Id, id: TrackId, input: bool) {
     let key = if input { "input" } else { "output" };
     let cmd = if input { "track.input" } else { "track.output" };
     let hint = crate::localization::text(if input { "Search inputs…" } else { "Search outputs…" });
@@ -103,7 +123,7 @@ fn route_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, input: bool) {
         ui.close();
         return;
     }
-    let search = MenuSearch::show(ui, egui::Id::unique(("route-search", id.0, input)), hint);
+    let search = MenuSearch::show(ui, selector.with(("route-search", id.0, input)), hint);
     let busses: Vec<String> = app.engine.session().busses.iter().map(|b| b.name.clone()).collect();
     let main_name = app.engine.session().outputs.first().map_or_else(|| "Out 1-2".to_string(), |o| o.name.clone());
     // (label, the route the command is given)

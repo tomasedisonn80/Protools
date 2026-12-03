@@ -131,6 +131,7 @@ pub struct MixEngine {
     main_fmt: ChannelFormat,
     pub meters: HashMap<TrackId, StripMeter>,
     pub main_meter: StripMeter,
+    bus_meters: HashMap<BusId, StripMeter>,
     pub pan_law: PanLaw,
     /// Last rendered position end (to detect seeks).
     last_end: Samples,
@@ -192,6 +193,7 @@ impl MixEngine {
             main_fmt: ChannelFormat::Stereo,
             meters: HashMap::new(),
             main_meter: StripMeter::default(),
+            bus_meters: HashMap::new(),
             pan_law: PanLaw::Minus3,
             last_end: 0,
             synced: (0, 0, 0),
@@ -414,6 +416,7 @@ impl MixEngine {
             }
         }
         self.busses.retain(|id, _| s.bus(*id).is_some());
+        self.bus_meters.retain(|id, _| self.busses.contains_key(id));
     }
 
     /// Re-syncs plugin instances and the routing order when the session's structure changed
@@ -670,6 +673,16 @@ impl MixEngine {
             }
         }
         self.main_meter.measure(&self.main, frames, 0.0);
+    }
+
+    /// Measure destination peaks from the completed bus buffers. Playback calls this after each
+    /// rendered block; offline bounces do not need meter samples.
+    pub fn measure_bus_peaks(&mut self, frames: usize) -> &HashMap<BusId, StripMeter> {
+        let frames = frames.min(self.max_block);
+        for (id, bus) in &self.busses {
+            self.bus_meters.entry(*id).or_default().measure(&bus.buf, frames, 0.0);
+        }
+        &self.bus_meters
     }
 
     /// The delay-compensation latency written onto `bus`: the slowest track insert, plus the

@@ -1,52 +1,83 @@
 //! The Output window, as in Pro Tools: one track's volume fader and readout, pan, Solo and Mute,
 //! floating over the Edit window. The fader button beside a track's Output selector opens it.
 
-use super::routing::route_name;
+use super::routing::{destination_meter, route_name, route_popup};
 use super::sends::{Readout, editable_readout, parse_db, parse_pan};
 use super::{SoundApp, Tokens, TrackId, TrackKind, db_text, fader, json, pan_knob, pan_text, pos2, surround_panned, text_toggle, vec2};
+use crate::widgets::{SelectorLabels, selector_box_named};
 
-/// Open the Output window on `track`, or close it when it already shows that track.
+/// Open this track's Output controls, or close them when they are already open.
 pub(crate) fn toggle_output_window(app: &mut SoundApp, track: TrackId) {
-    app.ui.output_window = (app.ui.output_window != Some(track)).then_some(track);
+    let windows = &mut app.ui.output_windows;
+    if let Some(index) = windows.iter().position(|&id| id == track) {
+        windows.remove(index);
+    } else {
+        windows.push(track);
+    }
 }
 
-/// Draw the Output window; Escape closes it, unless a menu, a text field or a dialog takes it.
+fn output_window_id(document: u64, track: TrackId) -> egui::Id {
+    egui::Id::unique(("output_window", document, track))
+}
+
+/// Draw each open Output window. Escape closes the frontmost one.
 pub(crate) fn output_window(app: &mut SoundApp, ctx: &egui::Context) {
-    // As for the Send window: whether this Escape was a menu's or a text field's comes from the
-    // last frame, because egui closes them before this runs.
+    // A menu or a text field gets Escape first. egui may have dismissed it earlier this frame,
+    // so use last frame's state as well as current dialogs.
     let busy_id = egui::Id::unique("output_window_escape");
     let busy = ctx.data(|d| d.get_temp(busy_id)).unwrap_or(false) || app.dialogs.open.is_some() || app.ui.show_search;
     if !busy && crate::framework::escape_pressed(ctx) {
-        app.ui.output_window = None;
+        let windows = &mut app.ui.output_windows;
+        let document = app.doc_epoch;
+        let front = ctx
+            .memory(|memory| {
+                memory.layer_ids().filter_map(|layer| windows.iter().position(|&track| output_window_id(document, track) == layer.id)).last()
+            })
+            .or_else(|| windows.len().checked_sub(1));
+        if let Some(index) = front {
+            windows.remove(index);
+        }
     }
-    output_window_contents(app, ctx);
+    for (index, track) in app.ui.output_windows.clone().into_iter().enumerate() {
+        if !output_window_contents(app, ctx, track, index) {
+            app.ui.output_windows.retain(|&id| id != track);
+        }
+    }
     let busy = egui::Popup::is_any_open(ctx) || ctx.text_edit_focused();
     ctx.data_mut(|d| d.insert_temp(busy_id, busy));
 }
 
-/// The window for the remembered track; closes it when that track no longer exists.
-fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context) {
-    let Some(id) = app.ui.output_window else { return };
-    let Some(track) = app.engine.session().track(id).cloned() else {
-        app.ui.output_window = None;
-        return;
-    };
+/// Returns false when this window closes or its track disappears.
+fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, index: usize) -> bool {
+    let Some(track) = app.engine.session().track(id).cloned() else { return false };
     let t = Tokens::current();
     let name = track.name.clone();
     // The readouts' ids name the document too: a value typed for a track of the old session
     // never reaches a track of the new one with the same id.
     let doc = app.doc_epoch;
     let mut open = true;
+    let origin = ctx.pointer_latest_pos().map_or(pos2(200.0, 200.0), |p| p + vec2(24.0, -160.0));
+    let offset = index as f32 * 180.0;
+    let dx = if origin.x + offset + 180.0 > ctx.content_rect().max.x { -offset } else { offset };
     egui::Window::new(format!("{name} · Output"))
-        .id(egui::Id::unique("output_window"))
+        .id(output_window_id(doc, id))
         .open(&mut open)
         .auto_sized()
         .collapsible(false)
-        .default_pos(ctx.pointer_latest_pos().map_or(pos2(200.0, 200.0), |p| p + vec2(24.0, -160.0)))
+        .default_pos(origin + vec2(dx, 0.0))
         .show(ctx, |ui| {
             ui.set_width(150.0);
             ui.vertical_centered(|ui| {
-                ui.label(egui::RichText::new(route_name(app, &track.mixer.output)).color(t.counter_text));
+                let route = route_name(app, &track.mixer.output);
+                let label = crate::localized_format!("Output destination for {}", name);
+                let destination = ui
+                    .push_id(("output_destination", doc, id.0), |ui| {
+                        let width = ui.available_width();
+                        selector_box_named(ui, width, 18.0, &route, t.counter_text, SelectorLabels { name: &label, value: &route, tooltip: &label })
+                    })
+                    .inner;
+                route_popup(app, &destination, id, false);
+                destination_meter(app, ui, &track.mixer.output, &crate::localized_format!("Output destination meter for {}", name));
                 if track.kind != TrackKind::Master {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -127,9 +158,7 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context) {
                 }
             });
         });
-    if !open {
-        app.ui.output_window = None;
-    }
+    open
 }
 
 #[cfg(test)]
@@ -212,7 +241,7 @@ mod tests {
         assert!(h.query_by_label("Kick output level").is_none(), "no Output window before the click");
         h.get_by_label("Output window for Kick").click();
         h.run_steps(2);
-        assert_eq!(h.state().ui.output_window, Some(kick));
+        assert_eq!(h.state().ui.output_windows, [kick]);
         assert_eq!(h.state().ui.window, MainWindow::Edit, "the Mix window did not take over");
 
         let before = kick_mixer(&h, kick);
@@ -230,8 +259,86 @@ mod tests {
 
         h.get_by_label("Output window for Kick").click();
         h.run_steps(2);
-        assert_eq!(h.state().ui.output_window, None, "a second click closes it");
+        assert!(h.state().ui.output_windows.is_empty(), "a second click closes it");
         assert!(h.query_by_label("Kick output level").is_none());
+    }
+
+    #[test]
+    fn floating_output_destination_updates_the_track_selector_and_preserves_the_fader() {
+        let _palette = crate::theme::lock_test_palette();
+        let (mut h, kick) = edit_window_with_io();
+        let app = h.state_mut();
+        app.run("mix.new_bus", json!({"name": "Output destination test bus"})).unwrap();
+        app.run("mix.volume", json!({"track": kick, "db": -6.0})).unwrap();
+        app.run("automation.set_point", json!({"track": kick, "at": 1200, "param": "volume", "value": -12.0})).unwrap();
+        let before = app.engine.session_arc();
+        let old = before.track(kick).unwrap();
+        let bus = before.bus_by_name("Output destination test bus").unwrap().id;
+
+        h.get_by_label("Output window for Kick").click();
+        h.run_steps(2);
+        h.get_by_label("Output destination for Kick").click();
+        h.run_steps(2);
+        h.get_by_label("Output destination test bus").click();
+        h.run_steps(2);
+        assert_eq!(h.get_by_label("Output destination for Kick").value().as_deref(), Some("Output destination test bus"));
+        assert_eq!(h.get_by_label("Output for Kick").value().as_deref(), Some("Output destination test bus"));
+
+        h.state_mut().ui.window = MainWindow::Mix;
+        h.state_mut().ui.mix_views.push("io".into());
+        h.run_steps(2);
+        assert_eq!(h.get_by_label("Output for Kick").value().as_deref(), Some("Output destination test bus"));
+
+        let app = h.state_mut();
+        let current = app.engine.session().track(kick).unwrap();
+        let mut expected = old.mixer.clone();
+        expected.output = soundcraft_model::Route::Bus(bus);
+        assert_eq!(current.mixer, expected);
+        assert_eq!(current.automation, old.automation);
+        assert_eq!(app.ui.output_windows, [kick]);
+        assert!(app.engine.undo());
+        assert_eq!(app.engine.session().track(kick).unwrap().mixer, old.mixer);
+    }
+
+    #[test]
+    fn separate_output_windows_keep_each_tracks_controls_available() {
+        let _palette = crate::theme::lock_test_palette();
+        let (mut h, kick) = edit_window_with_io();
+        h.state_mut().run("track.height", json!({"tracks": ["Snare"], "height": "medium"})).unwrap();
+        h.run_steps(2);
+        let snare = h.state().engine.session().track_by_name("Snare").unwrap().id;
+        let kick_before = kick_mixer(&h, kick);
+        let snare_before = kick_mixer(&h, snare);
+
+        h.get_by_label("Output window for Kick").click();
+        h.run_steps(2);
+        h.get_by_label("Output window for Snare").click();
+        h.run_steps(2);
+        assert_eq!(h.state().ui.output_windows, [kick, snare]);
+        assert!(h.query_by_label("Kick output level").is_some());
+        assert!(h.query_by_label("Snare output level").is_some());
+
+        h.get_by_label("Kick output mute").click();
+        h.run_steps(2);
+        h.get_by_label("Snare output solo").click();
+        h.run_steps(2);
+        let mut kick_expected = kick_before;
+        kick_expected.mute = !kick_expected.mute;
+        let mut snare_expected = snare_before;
+        snare_expected.solo = !snare_expected.solo;
+        assert_eq!(kick_mixer(&h, kick), kick_expected);
+        assert_eq!(kick_mixer(&h, snare), snare_expected);
+
+        h.get_by_label("Output window for Kick").click();
+        h.run_steps(2);
+        assert_eq!(h.state().ui.output_windows, [snare]);
+        assert!(h.query_by_label("Kick output level").is_none());
+        assert!(h.query_by_label("Snare output level").is_some());
+        h.get_by_label("Snare output solo").click();
+        h.run_steps(2);
+        snare_expected.solo = !snare_expected.solo;
+        assert_eq!(kick_mixer(&h, snare), snare_expected);
+        assert_eq!(kick_mixer(&h, kick), kick_expected);
     }
 
     /// Escape closes the Output window, and so does deleting its track.
@@ -241,20 +348,19 @@ mod tests {
         let (mut h, kick) = edit_window_with_io();
         h.get_by_label("Output window for Kick").click();
         h.run_steps(2);
-        assert_eq!(h.state().ui.output_window, Some(kick));
+        assert_eq!(h.state().ui.output_windows, [kick]);
         h.key_press(egui::Key::Escape);
         h.run_steps(2);
-        assert_eq!(h.state().ui.output_window, None, "Escape closes it");
+        assert!(h.state().ui.output_windows.is_empty(), "Escape closes it");
 
         h.get_by_label("Output window for Kick").click();
         h.run_steps(2);
         h.state_mut().run("track.delete", json!({"tracks": [kick.0]})).unwrap();
         h.run_steps(2);
-        assert_eq!(h.state().ui.output_window, None, "the window closes with its track");
+        assert!(h.state().ui.output_windows.is_empty(), "the window closes with its track");
     }
 
-    /// A value being typed into Kick's volume readout stays with Kick: switching the window to
-    /// Snare does not carry the draft over, and Enter there does not set Snare's volume.
+    /// Kick's unfinished readout edit remains tied to Kick while Snare's controls open.
     #[test]
     fn a_typed_readout_value_does_not_follow_the_window_to_another_track() {
         let _palette = crate::theme::lock_test_palette();
@@ -267,8 +373,7 @@ mod tests {
 
         open_kick_and_type_volume(&mut h, "-20");
 
-        // The window now shows Snare (as when Snare's Output button is clicked), with Kick's draft open.
-        h.state_mut().ui.output_window = Some(snare);
+        h.state_mut().ui.output_windows.push(snare);
         h.run_steps(3);
         assert!(h.query_by_label("Snare output volume").is_none(), "Snare's readout is not being edited");
         h.key_press(egui::Key::Enter);
@@ -290,13 +395,14 @@ mod tests {
         assert_eq!(h.state().engine.session().track_by_name("Kick").unwrap().id, kick, "the new Kick reuses the id");
         let new_kick_db = kick_mixer(&h, kick).volume_db;
         h.run_steps(2);
-        assert_eq!(h.state().ui.output_window, None, "the window closes with its session");
+        assert!(h.state().ui.output_windows.is_empty(), "the window closes with its session");
         h.key_press(egui::Key::Enter);
         h.run_steps(2);
         assert_eq!(kick_mixer(&h, kick).volume_db, new_kick_db, "the old draft did not reach the new Kick");
 
-        h.state_mut().ui.output_window = Some(kick);
-        h.step();
+        h.state_mut().ui.output_windows.push(kick);
+        // The new document gives this window a fresh ID, so egui sizes it before showing its controls.
+        h.run_steps(2);
         assert!(h.query_by_label("Kick output level").is_some(), "the window is open on the new Kick");
         assert!(h.query_by_label("Kick output volume").is_none(), "the new Kick's readout is not being edited");
         h.key_press(egui::Key::Enter);
@@ -313,10 +419,10 @@ mod tests {
         for command in ["window.close", "window.hide_floating"] {
             h.get_by_label("Output window for Kick").click();
             h.run_steps(2);
-            assert_eq!(h.state().ui.output_window, Some(kick), "{command}");
+            assert_eq!(h.state().ui.output_windows, [kick], "{command}");
             h.state_mut().run(command, json!({})).unwrap();
             h.run_steps(2);
-            assert_eq!(h.state().ui.output_window, None, "{command} closes it");
+            assert!(h.state().ui.output_windows.is_empty(), "{command} closes it");
             assert!(h.query_by_label("Kick output level").is_none(), "{command}: the window is gone");
         }
     }

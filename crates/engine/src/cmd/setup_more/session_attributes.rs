@@ -74,12 +74,16 @@ impl Selection {
         session: &mut Session,
         document: &Session,
         picked: Vec<Track>,
-        target: Option<TrackId>,
+        targets: &[TrackId],
         sources: &BTreeMap<u64, SourceId>,
     ) -> Result<Vec<TrackId>> {
+        if !targets.is_empty() && targets.len() != picked.len() {
+            return Err(bad(COMMAND, "Each donor needs one approved destination"));
+        }
         let mut output = Vec::new();
         let mut names = BTreeMap::new();
-        for mut donor in picked {
+        for (index, mut donor) in picked.into_iter().enumerate() {
+            let target = targets.get(index).copied();
             let id = target.unwrap_or_else(|| session.add_track(donor.kind, donor.format, Some(&donor.name)));
             if self.clips {
                 session_playlists::remap_clips(session, document, &mut donor, sources, &mut names);

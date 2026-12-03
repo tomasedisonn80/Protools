@@ -15,6 +15,7 @@ mod bundle;
 mod import;
 mod midi;
 mod midi_take;
+mod missing_plugins;
 pub(crate) mod native_source;
 mod picture_copy;
 mod range_copy;
@@ -33,6 +34,8 @@ pub use midi::{export_midi, import_midi_bytes};
 pub use midi_take::{
     MAX_MIDI_TAKE_EVENTS, MidiPass, MidiTake, MidiTakeEvent, add_midi_recording, add_midi_recording_from, midi_record_inputs, records_midi,
 };
+pub(crate) use missing_plugins::export_missing_plugins;
+pub use missing_plugins::{MissingPlugin, missing_plugins};
 pub(crate) use range_copy::{exported_range, splice_automation};
 pub use record::{Recording, Take, add_recording, live_span, place_recording, take_file_samples, take_part};
 pub use render::{commit_track, consolidate, refuse_longer, render_clip_gain, render_limit, sanitize_name};
@@ -104,13 +107,8 @@ const O_NONBLOCK: i32 = if cfg!(all(
     0
 };
 
-/// [`read_file`] for a file that must lie inside `root` (a canonical folder): the file is opened
-/// once, and the bytes come from that handle only after the handle is shown to be the file the
-/// path resolves to inside `root`. A file swapped in for the path after a check by name is
-/// refused instead of read. Where the handle's identity can't be read (non-Unix targets) the
-/// resolved path is checked against `root` alone.
-pub(crate) fn read_file_inside(path: &Path, root: &Path) -> Result<Vec<u8>> {
-    use std::io::Read;
+/// Open a regular file inside the read scope and verify its identity where the host allows it.
+fn open_checked_file(path: &Path) -> Result<(std::fs::File, PathBuf)> {
     crate::file_access::check_read(path).map_err(EngineError::Io)?;
     let err = |err: std::io::Error| EngineError::Io(format!("{}: {err}", path.display()));
     // opened without waiting for a FIFO's writer (the type is checked on the opened handle, below)
@@ -118,7 +116,7 @@ pub(crate) fn read_file_inside(path: &Path, root: &Path) -> Result<Vec<u8>> {
     options.read(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, O_NONBLOCK);
-    let mut file = options.open(path).map_err(err)?;
+    let file = options.open(path).map_err(err)?;
     if !file.metadata().map_err(err)?.is_file() {
         return Err(EngineError::Io(format!("{}: not a regular file", path.display())));
     }
@@ -131,11 +129,18 @@ pub(crate) fn read_file_inside(path: &Path, root: &Path) -> Result<Vec<u8>> {
             return Err(EngineError::Io(format!("{}: changed while it was opened", path.display())));
         }
     }
+    Ok((file, key))
+}
+
+/// [`read_file`] for a file that must also resolve inside the canonical folder `root`.
+pub(crate) fn read_file_inside(path: &Path, root: &Path) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let (mut file, key) = open_checked_file(path)?;
     if !key.starts_with(root) {
         return Err(EngineError::Io(format!("{}: outside the folder it must stay in", path.display())));
     }
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(err)?;
+    file.read_to_end(&mut bytes).map_err(|err| EngineError::Io(format!("{}: {err}", path.display())))?;
     Ok(bytes)
 }
 
@@ -232,6 +237,46 @@ fn is_managed_file(path: &Path, dir: &Path) -> bool {
 pub fn stored_path(stored: &str, session: &Path) -> std::result::Result<PathBuf, String> {
     let session = std::path::absolute(session).unwrap_or_else(|_| session.to_path_buf());
     craft_docpath::resolve_absolute(stored, Some(&session)).map_err(|why| format!("not opened: {why}"))
+}
+
+/// Locate a source's existing disk file using the session's native media path rules.
+pub fn audio_source_file(e: &Engine, id: soundcraft_model::SourceId) -> std::result::Result<PathBuf, String> {
+    let s = e.session();
+    let source = s.source(id).ok_or_else(|| "Audio source not found".to_string())?;
+    let stored = Path::new(&source.path);
+    let session = e.path.as_deref().map(PathBuf::from).or_else(|| s.folder.as_ref().map(|folder| folder.join("Session.scraft")));
+    if source.path.is_empty() || (!stored.is_absolute() && (session.is_none() || source.unsaved)) {
+        return Err(format!("Audio source {} has no saved file", source.name));
+    }
+    let path = stored_path(&source.path, session.as_deref().unwrap_or(Path::new("Session.scraft")))?;
+    if !file_found(&path) {
+        return Err(format!("Audio source file is unavailable at {}", path.display()));
+    }
+    Ok(path)
+}
+
+/// Measurements from the disk file before any session sample-rate conversion or clip edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioFileProperties {
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub frames: Option<u64>,
+}
+
+/// Inspect a checked regular audio file, without decoding samples to determine its length.
+pub fn probe_audio_file_properties(path: &Path) -> Result<AudioFileProperties> {
+    let error = |message: &dyn std::fmt::Display| EngineError::Io(format!("{}: {message}", path.display()));
+    let (file, _) = open_checked_file(path)?;
+    // Some decoder fallbacks map the whole encoded file. Keep the probe within the existing
+    // in-memory document byte budget, including when a small file grows after it is opened.
+    let input = craft_audio::ReadSeekSource::new(file).map_err(|err| error(&err))?;
+    if craft_audio::ByteSource::len(&input) > MAX_SESSION_BYTES {
+        return Err(error(&"audio file is too large to inspect"));
+    }
+    let ext = path.extension().and_then(OsStr::to_str);
+    let decoder = craft_audio::Decoder::open(input, ext, &craft_audio::DecodeOptions::default()).map_err(|err| error(&err))?;
+    let info = decoder.info();
+    Ok(AudioFileProperties { sample_rate: info.sample_rate, channels: info.channels, frames: decoder.length_known().then_some(info.frames) })
 }
 
 /// Create `dir` and its parents, inside the automation write root when there is one. The browser
@@ -1527,42 +1572,83 @@ fn read_bundle(bytes: &[u8], limits: BundleLimits) -> Result<(String, std::colle
     .map_err(|error| EngineError::Io(error.to_string()))
 }
 
-/// The record-enabled audio tracks, each with the input channels it records (those its input
-/// route names, "In 3" → 2, wrapped to the device's `input_channels`; with no input,
-/// [`NO_INPUT_CHANNEL`](crate::no_input::NO_INPUT_CHANNEL), which records silence) and a new take file
-/// `<track>_<NN>` with the session's recording extension in `Audio Files` (`unsaved_dir` until saved).
-pub fn plan_takes(e: &Engine, unsaved_dir: &Path, input_channels: usize) -> Vec<(TrackId, Vec<usize>, PathBuf)> {
-    let dir = e.path.as_deref().and_then(|p| Path::new(p).parent()).unwrap_or(unsaved_dir);
+/// The configured recording folder override for the session or for one audio track.
+pub fn recording_folder(s: &Session, track: Option<TrackId>) -> Option<&str> {
+    let prefix = track.map_or_else(|| "disk.root=".to_string(), |id| format!("disk.track.{}=", id.0));
+    s.edit.flags.range(prefix.clone()..).next()?.strip_prefix(&prefix).filter(|path| !path.is_empty())
+}
+
+pub(crate) fn set_recording_folder(s: &mut Session, track: Option<TrackId>, folder: Option<&str>) {
+    let prefix = track.map_or_else(|| "disk.root=".to_string(), |id| format!("disk.track.{}=", id.0));
+    s.edit.flags.retain(|flag| !flag.starts_with(&prefix));
+    if let Some(folder) = folder.filter(|path| !path.is_empty()) {
+        s.edit.flags.insert(format!("{prefix}{folder}"));
+    }
+}
+
+fn recording_directory(s: &Session, track: TrackId, document: &Path) -> Result<PathBuf> {
+    let Some(folder) = recording_folder(s, Some(track)).or_else(|| recording_folder(s, None)) else {
+        return Ok(document.with_file_name("Audio Files"));
+    };
+    if folder == "Audio Files" {
+        return Ok(document.with_file_name(folder));
+    }
+    let path = stored_path(folder, document).map_err(EngineError::Io)?;
+    crate::file_access::check_write(&path).map_err(EngineError::Io)?;
+    let present = canonical_path(&path)?;
+    if !std::fs::metadata(&present).is_ok_and(|meta| meta.is_dir()) {
+        return Err(EngineError::Io(format!("{}: recording allocation must be a folder", path.display())));
+    }
+    // Use the spelling understood by the workspace's document-path resolver on Windows.
+    Ok(crate::file_access::plain(present))
+}
+
+fn take_inputs(track: &soundcraft_model::Track, input_channels: usize) -> Vec<usize> {
+    if track.mixer.input == soundcraft_model::Route::None {
+        return vec![crate::no_input::NO_INPUT_CHANNEL; track.channels()];
+    }
+    let first = match &track.mixer.input {
+        soundcraft_model::Route::Hardware(h) => {
+            h.trim_start_matches("In ").split(['-', ' ']).next().and_then(|n| n.parse::<usize>().ok()).map_or(0, |n| n.saturating_sub(1))
+        }
+        _ => 0,
+    };
+    (0..track.channels()).map(|k| first.saturating_add(k) % input_channels.max(1)).collect()
+}
+
+pub type PlannedTake = (TrackId, Vec<usize>, PathBuf);
+
+/// Record-enabled audio tracks, their device input channels and a fresh take path in their
+/// allocated folder. The default is the project's Audio Files folder, or the unsaved take folder.
+pub fn plan_takes(e: &Engine, unsaved_dir: &Path, input_channels: usize) -> Result<Vec<PlannedTake>> {
+    let scratch_document = unsaved_dir.join("session.scraft");
+    let document = e.path.as_deref().map_or(scratch_document.as_path(), Path::new);
     let s = e.session();
     let extension = soundcraft_model::recording::RecordingFormat::of(s).extension();
     let split_mono = soundcraft_model::recording::split_mono(s);
     let take_no = s.sources.len() + 1;
+    let mut reserved = std::collections::HashSet::new();
     s.tracks
         .iter()
-        .filter(|t| t.mixer.record_arm && t.kind == TrackKind::Audio && !t.inactive)
-        .map(|t| {
-            let first = match &t.mixer.input {
-                soundcraft_model::Route::Hardware(h) => {
-                    h.trim_start_matches("In ").split(['-', ' ']).next().and_then(|n| n.parse::<usize>().ok()).map_or(0, |n| n.saturating_sub(1))
+        .filter(|track| track.mixer.record_arm && track.kind == TrackKind::Audio && !track.inactive)
+        .map(|track| {
+            let dir = recording_directory(s, track.id, document)?;
+            let stem = sanitize_name(&track.name);
+            for number in take_no..take_no + 1_000 {
+                let path = dir.join(format!("{stem}_{number:02}.{extension}"));
+                let take = Take { track: track.id, path, channels: track.channels(), split_mono };
+                let files = take.paths(1);
+                for file in &files {
+                    crate::file_access::check_write(file).map_err(EngineError::Io)?;
                 }
-                _ => 0,
-            };
-            let inputs = if t.mixer.input == soundcraft_model::Route::None {
-                vec![crate::no_input::NO_INPUT_CHANNEL; t.channels()]
-            } else {
-                (0..t.channels()).map(|k| first.saturating_add(k) % input_channels.max(1)).collect()
-            };
-            let file = |n: usize| dir.join("Audio Files").join(format!("{}_{n:02}.{extension}", sanitize_name(&t.name)));
-            let path = (take_no..take_no + 1_000)
-                .map(file)
-                .find(|p| {
-                    !p.exists()
-                        && (!split_mono
-                            || t.channels() < 2
-                            || (0..t.channels()).all(|channel| !soundcraft_model::recording::split_channel_path(p, channel, t.channels()).exists()))
-                })
-                .unwrap_or_else(|| file(take_no));
-            (t.id, inputs, path)
+                if files.iter().all(|file| {
+                    !reserved.contains(file) && (crate::file_access::check_read(file).is_err() || std::fs::symlink_metadata(file).is_err())
+                }) {
+                    reserved.extend(files);
+                    return Ok((track.id, take_inputs(track, input_channels), take.path));
+                }
+            }
+            Err(EngineError::Io(format!("{}: no unused recording file name in {}", track.name, dir.display())))
         })
         .collect()
 }

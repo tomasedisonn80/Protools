@@ -138,9 +138,9 @@ pub struct UiState {
     /// The send in the Send window (track, slot).
     #[serde(skip)]
     pub send_window: Option<(TrackId, usize)>,
-    /// The track in the Output window.
+    /// Tracks with floating Output controls, in opening order.
     #[serde(skip)]
-    pub output_window: Option<TrackId>,
+    pub output_windows: Vec<TrackId>,
     pub audiosuite: Option<String>,
     pub status: String,
     pub show_automation: bool,
@@ -162,6 +162,10 @@ pub struct UiState {
     pub reduce_visual_effects: preferences::ReduceVisualEffects,
     pub undo_levels: usize,
     pub auto_name_separated_clips: bool,
+    /// Use the displayed position for unnamed Memory Locations created during playback.
+    pub auto_name_memory_locations: bool,
+    /// Choose a palette swatch for new timed markers that do not specify a color.
+    pub auto_marker_color: bool,
     /// Create a routed Click track when starting a session (Preferences › MIDI).
     pub auto_click_track: bool,
     /// Collapse the Edit range to its start when a MIDI or Score editor opens.
@@ -187,6 +191,8 @@ pub struct UiState {
     pub automation_thin_tolerance: f32,
     /// Scheduled session history (Preferences › Operation), kept per installation.
     pub historical_checkpoints: preferences::CheckpointPreferences,
+    /// Score pencil note duration and velocity, kept per installation.
+    pub score_entry: score_editor::ScoreEntryDefaults,
     /// The audio device choice (Setup › Playback Engine), kept with the preferences: per machine.
     pub audio: soundcraft_playback::AudioConfig,
     /// The Mix window lives in its own native window (Window › Mix in Separate Window); the main
@@ -252,7 +258,7 @@ impl Default for UiState {
             track_tint_saturation: 0.5,
             plugin_windows: Vec::new(),
             send_window: None,
-            output_window: None,
+            output_windows: Vec::new(),
             audiosuite: None,
             status: String::new(),
             show_automation: false,
@@ -272,6 +278,8 @@ impl Default for UiState {
             reduce_visual_effects: preferences::ReduceVisualEffects::default(),
             undo_levels: 64,
             auto_name_separated_clips: false,
+            auto_name_memory_locations: false,
+            auto_marker_color: false,
             auto_click_track: false,
             clear_range_on_musical_editor_open: false,
             keep_hidden_track_numbers: true,
@@ -290,6 +298,7 @@ impl Default for UiState {
             auto_arm_plugin_automation: false,
             automation_thin_tolerance: 0.1,
             historical_checkpoints: preferences::CheckpointPreferences::default(),
+            score_entry: score_editor::ScoreEntryDefaults::default(),
             audio: soundcraft_playback::AudioConfig::default(),
             mix_separate: false,
             show_io_setup: false,

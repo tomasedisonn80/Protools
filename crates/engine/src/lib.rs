@@ -546,6 +546,9 @@ impl Engine {
         }
         match result {
             Ok(v) => {
+                if !Arc::ptr_eq(&before, &self.doc) && before.tempo.tempos() != self.doc.tempo.tempos() {
+                    cmd::project_musical_markers(self);
+                }
                 cmd::remember_selection(self, &before);
                 if spec.undoable && !Arc::ptr_eq(&before, &self.doc) {
                     self.push_undo(spec.label, before);

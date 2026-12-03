@@ -1612,4 +1612,64 @@ automation	trim	微调
 	Copy Markers in Range	复制范围内的标记
 	Marker ruler actions	标记标尺操作
 	Paste Markers at Range Start	在范围起点粘贴标记
+	+ View	+ 视图
+	Absolute	绝对
+	Add Track Marker	添加轨道标记
+	Apply duration ramp	应用时值渐变
+	Apply to	应用于
+	Close	关闭
+	Duration ramp curve	时值渐变曲线
+	Duration settings	时值设置
+	Edited Clip	已编辑的片段
+	End length (ticks)	结束时值（刻度）
+	Musical	音乐时间
+	Output destination for {}	{} 的输出目标
+	Reading file properties…	正在读取文件属性…
+	Recording folder	录音文件夹
+	Release velocity offset	释键力度偏移
+	Reveal Source in Workspace	在工作区中显示源文件
+	Same-pitch overlap gap (ticks)	同音高重叠间隔（刻度）
+	Save zoom and track heights	保存缩放和轨道高度
+	Send {} destination for {}	发送 {} 的目标（轨道 {}）
+	Session Audio Files	会话音频文件
+	Session default	会话默认
+	Show Track Markers	显示轨道标记
+	Source Properties…	源文件属性…
+	Start length (ticks)	起始时值（刻度）
+	The recording folder path must be valid Unicode.	录音文件夹路径必须使用有效的 Unicode。
+	Trim same-pitch overlaps	修剪同音高重叠
+	Unknown	未知
+	Use Default Folder	使用默认文件夹
+	{seconds:.3} s	{seconds:.3} 秒
+	Audition Channel	试听声道
+	Channel {}	声道 {}
+	Convert sustain to note lengths	将延音转换为音符时值
+	Create Aux Return…	创建辅助返回…
+	Destination peak {}	目标峰值 {}
+	Follow Grid	跟随网格
+	Hide Video Clips	隐藏视频片段
+	Link playlist selection	联动播放列表选择
+	Missing plug-ins report exported	已导出缺失插件报告
+	No missing plug-ins	没有缺失的插件
+	Output destination meter for {}	{} 的输出目标电平表
+	Plug-in ID	插件 ID
+	Remove converted sustain events	移除已转换的延音事件
+	Restore Saved Tracks	恢复已保存的轨道
+	Send to Existing Aux…	发送到现有辅助轨道…
+	Send to {}	发送至 {}
+	Send {} destination meter for {}	发送 {} 的目标电平表（轨道 {}）
+	Slot	插槽
+	Stop Audition	停止试听
+	{} Send {}	{} 发送 {}
+	{} dBFS	{} dBFS
 	Resize session overview	调整会话概览大小
+	Detailed Tool Tips	详细工具提示
+	Docked MIDI Editor	停靠的 MIDI 编辑器
+	Double-Clicking a MIDI Clip Opens	双击 MIDI 片段时打开
+	Edit Selection Follows Clip List Selection	编辑选区跟随片段列表选择
+	Function Tool Tips	功能工具提示
+	Memory location type	记忆位置类型
+	Separate MIDI Editor	独立 MIDI 编辑器
+	Show Target Playlists after Sending a Clip Selection	发送片段选区后显示目标播放列表
+	Step input keys	步进输入按键
+	Time reference for memory location {}	记忆位置 {} 的时间参照

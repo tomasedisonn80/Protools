@@ -53,6 +53,31 @@ fn new_session(h: &mut Harness<'_, SoundApp>) {
 }
 
 #[test]
+fn missing_plugin_report_opens_with_the_session_and_exports_from_the_dialog() {
+    use soundcraft_model::{ChannelFormat, Insert, TrackKind};
+
+    let scratch = Scratch::new("missing-plugin-dialog");
+    let path = scratch.0.join("Opening.scraft");
+    let mut source = Engine::default();
+    let session = source.session_mut();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Dialogue"));
+    session.track_mut(track).unwrap().mixer.inserts[1] = Some(Insert::new("fixture_dialog_missing_plugin"));
+    source.execute("session.save_as", &json!({"path": path})).unwrap();
+
+    let mut h = harness(UiState::default());
+    h.state_mut().run("session.open", json!({"path": path})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.state().dialogs.open_name(), Some("missing_plugins"));
+    h.get_by_label("fixture_dialog_missing_plugin");
+    click(&mut h, "Export Report");
+    let output = scratch.0.join("Opening Missing Plugins.json");
+    let bytes = std::fs::read(output).unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(report["missing_plugins"][0]["track_name"], "Dialogue");
+    assert_eq!(report["missing_plugins"][0]["slot"], "B");
+}
+
+#[test]
 fn new_session_depth_survives_saving_and_reopening() {
     let scratch = Scratch::new("depths");
     let mut h = harness(UiState::default());

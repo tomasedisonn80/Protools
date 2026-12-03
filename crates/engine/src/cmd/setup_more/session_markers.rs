@@ -31,6 +31,7 @@ fn position(at: Samples, donor: SampleRate, destination: SampleRate, offset: Sam
 pub(super) fn import(engine: &mut Engine, params: &Value, donor: &Session) -> Result<Value> {
     if [
         "tracks",
+        "track_map",
         "destination_track",
         "attributes",
         "playlist_mode",

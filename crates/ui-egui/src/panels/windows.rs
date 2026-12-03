@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use soundcraft_model::{AutomationMode, ClipContent, SESSION_EXTENSION};
 use soundcraft_playback::AudioConfig;
 use soundcraft_playback::devices::{AudioSystem, DeviceInfo};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 mod color_palette;
@@ -358,8 +359,20 @@ fn event_list(app: &mut SoundApp, ctx: &egui::Context) {
 
 fn midi_keyboard(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_midi_keyboard;
-    win(ctx, &mut open, "MIDI Keyboard", vec2(640.0, 110.0), |ui| {
+    win(ctx, &mut open, "MIDI Keyboard", vec2(640.0, 150.0), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (name, field) in [
+                ("Step length (ticks)", egui::DragValue::new(&mut app.ops.step_duration_ticks).range(1..=soundcraft_time::TICKS_PER_QUARTER * 64)),
+                ("Tuplet notes", egui::DragValue::new(&mut app.ops.step_tuplet_notes).range(1..=16)),
+                ("In time of", egui::DragValue::new(&mut app.ops.step_tuplet_in_time_of).range(1..=16)),
+                ("Gate (%)", egui::DragValue::new(&mut app.ops.step_gate_percent).range(1..=100)),
+            ] {
+                let label = ui.label(crate::localization::text(name));
+                ui.add(field).labelled_by(label.id);
+            }
+        });
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(400.0), 80.0), Sense::click());
+        let resp = resp.accessible_name(crate::localization::text("Step input keys"));
         let whites = 28;
         let w = r.width() / whites as f32;
         let mut wi = 0;
@@ -388,18 +401,21 @@ fn midi_keyboard(app: &mut SoundApp, ctx: &egui::Context) {
                 wi += 1;
             }
         }
-        if let Some(p) = clicked
-            && let Some(cid) = crate::midi_editor::target_clip(app)
+        if let Some(pitch) = clicked
+            && let Some(clip) = crate::midi_editor::target_clip(app)
+            && let Some((track, _)) = app.engine.session().find_clip(clip)
+            && let Ok(result) = app.run(
+                "event.step_input",
+                json!({
+                    "track": track.0,
+                    "pitch": pitch,
+                    "duration": app.ops.step_duration_ticks,
+                    "tuplet": {"notes": app.ops.step_tuplet_notes, "in_time_of": app.ops.step_tuplet_in_time_of},
+                    "gate_percent": app.ops.step_gate_percent,
+                }),
+            )
         {
-            // Step input: add the note at the insertion point (relative to the clip) and advance.
-            let s = app.engine.session();
-            let (clip_start, at) = (s.find_clip(cid).map_or(0, |(_, c)| c.start), s.edit.selection.start);
-            let rel = s.tempo.samples_to_ticks(at, s.sample_rate) - s.tempo.samples_to_ticks(clip_start, s.sample_rate);
-            let len = soundcraft_time::TICKS_PER_QUARTER / 2;
-            let _ = app.run("midi.note_add", json!({"clip": cid.0, "pitch": p, "start_ticks": rel.max(0), "length_ticks": len}));
-            let s = app.engine.session();
-            let next = s.tempo.tick_to_samples(s.tempo.samples_to_ticks(at, s.sample_rate) + len, s.sample_rate);
-            let _ = app.run("transport.locate", json!({"at": next}));
+            let _ = app.run("transport.locate", json!({"at": result["next"]}));
         }
         ui.label(
             egui::RichText::new(crate::localization::text("Click keys to step-enter notes into the selected MIDI clip at the insertion point."))
@@ -409,11 +425,55 @@ fn midi_keyboard(app: &mut SoundApp, ctx: &egui::Context) {
     app.ui.show_midi_keyboard = open;
 }
 
+#[derive(Clone)]
+struct WorkspaceReveal {
+    path: PathBuf,
+    scroll: bool,
+}
+
+pub(crate) fn reveal_source_folder(app: &mut SoundApp, ctx: &egui::Context, source: soundcraft_model::SourceId) -> Result<(), String> {
+    let path = soundcraft_engine::io::audio_source_file(&app.engine, source)?;
+    let folder = path.parent().ok_or_else(|| "Audio source has no parent folder".to_string())?;
+    soundcraft_engine::file_access::check_read(folder)?;
+    app.ui.workspace_dir = crate::dialogs::unicode(folder).map_err(|error| error.to_string())?.to_owned();
+    app.ui.show_workspace = true;
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("workspace_reveal"), WorkspaceReveal { path, scroll: true }));
+    Ok(())
+}
+
+fn workspace_entries(dir: &str, revealed: Option<&Path>) -> Vec<(PathBuf, String, bool)> {
+    // Names stay paths: a name that is not valid Unicode is shown lossily, and opening it says so.
+    let mut entries: Vec<(PathBuf, String, bool)> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    let path = e.path();
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if revealed == Some(path.as_path()) {
+                        return Some((path, name, false));
+                    }
+                    if name.starts_with('.') {
+                        return None;
+                    }
+                    let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+                    let ext = path.extension().and_then(std::ffi::OsStr::to_str).unwrap_or("").to_ascii_lowercase();
+                    (is_dir || craft_audio::DECODE_EXTENSIONS.contains(&ext.as_str()) || ["mid", "midi", SESSION_EXTENSION].contains(&ext.as_str()))
+                        .then_some((path, name, is_dir))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    entries.sort_by(|a, b| b.2.cmp(&a.2).then(a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+    entries
+}
+
 fn workspace(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_workspace;
     if !open {
         return;
     }
+    let reveal_key = egui::Id::unique("workspace_reveal");
+    let reveal = ctx.data(|data| data.get_temp::<WorkspaceReveal>(reveal_key));
     egui::Window::new(crate::localization::text("Workspace"))
         .id(egui::Id::unique("Workspace"))
         .open(&mut open)
@@ -423,38 +483,26 @@ fn workspace(app: &mut SoundApp, ctx: &egui::Context) {
                 if app.ui.workspace_dir.is_empty() { std::env::var("HOME").unwrap_or_else(|_| ".".into()) } else { app.ui.workspace_dir.clone() };
             ui.horizontal(|ui| {
                 if ui.button(crate::localization::text("⬆")).on_hover_text(crate::localization::text("Parent folder")).clicked()
-                    && let Some(p) = std::path::Path::new(&dir).parent()
+                    && let Some(p) = Path::new(&dir).parent()
                 {
                     app.ui.workspace_dir = p.to_string_lossy().into_owned();
                 }
                 ui.label(egui::RichText::new(&dir).small());
             });
             ui.separator();
-            // Names stay paths: a name that is not valid Unicode is shown lossily, and opening it says so.
-            let mut entries: Vec<(std::path::PathBuf, String, bool)> = std::fs::read_dir(&dir)
-                .map(|rd| {
-                    rd.flatten()
-                        .filter_map(|e| {
-                            let path = e.path();
-                            let name = e.file_name().to_string_lossy().into_owned();
-                            if name.starts_with('.') {
-                                return None;
-                            }
-                            let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
-                            let ext = path.extension().and_then(std::ffi::OsStr::to_str).unwrap_or("").to_ascii_lowercase();
-                            (is_dir
-                                || craft_audio::DECODE_EXTENSIONS.contains(&ext.as_str())
-                                || ["mid", "midi", SESSION_EXTENSION].contains(&ext.as_str()))
-                            .then_some((path, name, is_dir))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            entries.sort_by(|a, b| b.2.cmp(&a.2).then(a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+            let entries = workspace_entries(&dir, reveal.as_ref().map(|target| target.path.as_path()));
             egui::ScrollArea::vertical().show(ui, |ui| {
-                for (path, name, is_dir) in entries.into_iter().take(2000) {
+                for (index, (path, name, is_dir)) in entries.into_iter().enumerate() {
+                    let selected = reveal.as_ref().is_some_and(|target| target.path == path);
+                    if index >= 2000 && !selected {
+                        continue;
+                    }
                     let label = if is_dir { format!("📁 {name}") } else { format!("🔊 {name}") };
-                    let r = ui.selectable_label(false, label);
+                    let r = ui.selectable_label(selected, label);
+                    if selected && let Some(WorkspaceReveal { scroll: true, .. }) = &reveal {
+                        r.scroll_to_me(Some(egui::Align::Center));
+                        ctx.data_mut(|data| data.insert_temp(reveal_key, WorkspaceReveal { path: path.clone(), scroll: false }));
+                    }
                     if r.double_clicked() {
                         if is_dir {
                             // The folder is kept as text in the preferences.
@@ -530,6 +578,8 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.edit_length_seconds = app.ui.edit_length_seconds;
     st.release_input_on_disarm = app.ui.release_input_on_disarm;
     st.auto_name_separated_clips = app.ui.auto_name_separated_clips;
+    st.auto_name_memory_locations = app.ui.auto_name_memory_locations;
+    st.auto_marker_color = app.ui.auto_marker_color;
     st.auto_click_track = app.ui.auto_click_track;
     st.enable_automation_in_record = app.ui.enable_automation_in_record;
     st.console_monitor_indicators = app.ui.console_monitor_indicators;
@@ -544,6 +594,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.session_locations = app.ui.session_locations.clone();
     st.session_templates = app.ui.session_templates.clone();
     st.historical_checkpoints = app.ui.historical_checkpoints;
+    st.score_entry = app.ui.score_entry;
     st.show_configurations = true;
     crate::docking::cancel_replaced_state(app, &st);
     app.engine.set_history_limit(st.undo_levels);

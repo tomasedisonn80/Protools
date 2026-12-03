@@ -28,6 +28,7 @@ mod midi;
 mod mix;
 mod more_util;
 mod options;
+mod playlist_groups;
 mod plugin_state;
 mod query;
 mod room_tone;
@@ -45,9 +46,11 @@ mod view_more;
 mod vst3;
 mod zoom_toggle;
 
+pub(crate) use event::project_musical_markers;
+pub use event::{marker_has_zoom_layout, marker_is_musical, marker_recall_tracks_enabled};
 pub use event_more::held_chord_name;
 pub use midi::trim_note_end_delta;
-pub use view_more::marker_ruler_name;
+pub use view_more::{marker_ruler_name, track_marker_visibility};
 
 #[cfg(test)]
 mod panic_probe {

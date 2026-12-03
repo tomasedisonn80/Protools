@@ -86,7 +86,7 @@ fn header_keys_freeze_silence_and_show_automation() {
 
     // The fader button beside the Output selector opens Kick's Output window (#1392).
     click(&mut h, at(HEADER_W + 81.5, 29.5));
-    assert_eq!(h.state().ui.output_window, Some(kick_id));
+    assert_eq!(h.state().ui.output_windows, [kick_id]);
     assert_eq!(h.state().ui.window, MainWindow::Edit);
 }
 

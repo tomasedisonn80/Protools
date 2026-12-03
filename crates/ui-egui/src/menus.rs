@@ -93,8 +93,11 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("automation.preview", "Fader Automation Preview", "", None),
     ("ui.undo_levels", "Levels of Undo", "", None),
     ("ui.auto_name_separated_clips", "Auto-Name Separated Clips", "", None),
+    ("ui.auto_name_memory_locations", "Auto-Name Memory Locations when Playing", "", None),
+    ("ui.auto_marker_color", "Randomize Marker Color Upon Creation", "", None),
     ("ui.auto_click_track", "Create a click track in new sessions", "", None),
     ("ui.session_checkpoints", "Session Checkpoints", "", None),
+    ("ui.score_entry", "Score Entry Defaults", "", None),
     ("ui.sends_default", "Sends Default to", "", None),
     ("ui.zoom_toggle_settings", "Zoom Toggle Settings", "", None),
 ];
@@ -181,6 +184,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "file.import_midi",
     "file.import_session_data",
     "session.open",
+    "session.missing_plugins",
     "session.save",
     "session.save_as",
     "session.save_copy",
@@ -190,6 +194,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "edit.fades_create",
     "automation.copy_to_send",
     "setup.session",
+    "setup.disk_allocation",
     "event.quantize",
     "event.transpose",
     "event.meter",
@@ -600,6 +605,7 @@ const MENU_WINDOWS: &[(&str, &str)] = &[
     ("Event > Tempo Operations > Tempo Operations Window", "window.tempo_ops"),
     ("Event > Time Operations > Time Operations Window", "window.time_ops"),
     ("Event > MIDI Operations > MIDI Operations Window", "window.midi_ops"),
+    ("Event > MIDI Operations > Step Input...", "window.midi_keyboard"),
     ("Event > MIDI Real-Time Properties", "window.rtp"),
 ];
 
@@ -917,7 +923,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             app.preferences.discard_draft();
             app.ui.show_automation = false;
             app.ui.plugin_windows.clear();
-            app.ui.output_window = None;
+            app.ui.output_windows.clear();
             app.ui.audiosuite = None;
             json!({})
         }
@@ -987,6 +993,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             }
             json!({"levels": app.ui.undo_levels})
         }
+        "ui.score_entry" => return Some(app.ui.score_entry.command(p)),
         "ui.auto_name_separated_clips" => {
             if let Some(value) = p.get("value") {
                 let Some(value) = value.as_bool() else {
@@ -995,6 +1002,30 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
                 app.ui.auto_name_separated_clips = value;
             }
             json!({"value": app.ui.auto_name_separated_clips})
+        }
+        "ui.auto_name_memory_locations" => {
+            if let Some(value) = p.get("value") {
+                let Some(value) = value.as_bool() else {
+                    return Some(Err("`value` must be boolean".into()));
+                };
+                if app.ui.auto_name_memory_locations != value {
+                    app.ui.auto_name_memory_locations = value;
+                    app.recent_changed = true;
+                }
+            }
+            json!({"value": app.ui.auto_name_memory_locations})
+        }
+        "ui.auto_marker_color" => {
+            if let Some(value) = p.get("value") {
+                let Some(value) = value.as_bool() else {
+                    return Some(Err("`value` must be boolean".into()));
+                };
+                if app.ui.auto_marker_color != value {
+                    app.ui.auto_marker_color = value;
+                    app.recent_changed = true;
+                }
+            }
+            json!({"value": app.ui.auto_marker_color})
         }
         "ui.auto_click_track" => {
             if let Some(value) = p.get("value") {

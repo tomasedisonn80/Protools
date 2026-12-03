@@ -2999,6 +2999,71 @@ fn two_alternate_marker_rulers_keep_their_names_and_membership_after_reopening()
 }
 
 #[test]
+fn same_time_track_markers_keep_their_names_owners_and_separate_visibility_after_reopening() {
+    let mut h = harness(2);
+    let tracks = row_ids(&h);
+    let app = h.state_mut();
+    app.engine.session_mut().edit.rulers = vec!["min_secs".into(), "markers".into()];
+    app.engine.session_mut().edit.zoom.samples_per_px = 480.0;
+    h.run_steps(2);
+    let at = 48_000;
+    let lane_menu = |h: &mut Harness<SoundApp>, i| {
+        let x = x_of(h.state().engine.session(), timeline(h), at);
+        let pos = pos2(x, row(h, i).center().y);
+        h.hover_at(pos);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+            h.step();
+        }
+        h.run_steps(2);
+    };
+    for (i, name) in ["Dialogue cue", "Effects cue"].into_iter().enumerate() {
+        lane_menu(&mut h, i);
+        h.get_by_label("Add Track Marker").click();
+        h.run_steps(2);
+        let e = &mut h.state_mut().engine;
+        let markers = &e.session().markers;
+        let marker = markers.iter().find(|m| m.track == Some(tracks[i])).unwrap();
+        assert_eq!(marker.start, at);
+        let id = marker.id;
+        e.execute("markers.edit", &json!({"id": id.0, "rename": name})).unwrap();
+        h.step();
+    }
+    let painted = |h: &Harness<SoundApp>, name: &str| {
+        h.output()
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text() == name => Some(text.pos.y),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for (i, name) in ["Dialogue cue", "Effects cue"].into_iter().enumerate() {
+        let labels = painted(&h, name);
+        assert_eq!(labels.len(), 1, "{name} appears only on its track");
+        assert!(row(&h, i).y_range().contains(labels[0]));
+    }
+
+    lane_menu(&mut h, 1);
+    h.get_by_label("Show Track Markers").click();
+    h.run_steps(2);
+    let (bytes, _) = soundcraft_engine::io::session_bundle(h.state().engine.session()).unwrap();
+    let mut reopened = soundcraft_engine::Engine::default();
+    soundcraft_engine::io::open_session_bytes(&mut reopened, "Track marker ownership.scraftz", &bytes).unwrap();
+    let found = reopened.session().markers.iter().map(|m| (m.name.as_str(), m.track, m.start)).collect::<Vec<_>>();
+    assert_eq!(found, [("Dialogue cue", Some(tracks[0]), at), ("Effects cue", Some(tracks[1]), at)]);
+    let mut h = harness_with(reopened);
+    assert_eq!(painted(&h, "Dialogue cue").len(), 1);
+    assert!(painted(&h, "Effects cue").is_empty());
+    lane_menu(&mut h, 1);
+    h.get_by_label("Show Track Markers").click();
+    h.run_steps(2);
+    assert_eq!(painted(&h, "Dialogue cue").len(), 1);
+    assert_eq!(painted(&h, "Effects cue").len(), 1);
+}
+
+#[test]
 fn marker_ruler_copy_and_paste_transfers_only_that_rulers_markers_and_keeps_clipboard_audio() {
     use soundcraft_model::{ChannelFormat, FileFormat, MarkerKind};
 
@@ -3451,4 +3516,43 @@ fn automation_selector_marks_only_lanes_with_breakpoints() {
     h.run();
     assert!(h.query_by_label("volume").is_some());
     assert!(h.query_by_label("volume • Contains automation").is_none());
+}
+
+#[test]
+fn marker_lane_tint_starts_and_stops_at_its_own_visible_markers() {
+    let _palette = crate::theme::lock_test_palette();
+    let colors = [[173, 91, 125], [68, 156, 111], [38, 101, 196], [187, 131, 46]];
+    let mut engine = soundcraft_engine::Engine::default();
+    for (index, (at, lane)) in [(30_000, 1), (180_000, 1), (540_000, 1), (130_000, 2)].into_iter().enumerate() {
+        let added = engine.execute("markers.add", &json!({"at": at, "ruler": lane, "name": format!("Point {index}")})).unwrap();
+        engine.execute("markers.edit", &json!({"number": added["number"], "color": colors[index]})).unwrap();
+    }
+    let mut app = SoundApp::new(engine, None, crate::Services::default());
+    let zoom = &mut app.engine.session_mut().edit.zoom;
+    zoom.scroll = 80_000;
+    zoom.samples_per_px = 1_000.0;
+    let timeline = Rect::from_min_max(pos2(100.0, 100.0), pos2(900.0, 500.0));
+    let area = Rect::from_min_max(Pos2::ZERO, pos2(900.0, 100.0));
+    let rulers = ["min_secs".to_string(), "markers".to_string(), "markers2".to_string(), "chords".to_string()];
+    let context = egui::Context::default();
+    crate::fonts::install(&context, true);
+    for on in [false, true, false] {
+        app.run("view.marker_ruler_lane_color", json!({"value": on})).unwrap();
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| draw_rulers(&mut app, ui, area, timeline, &rulers));
+        output.textures_delta.clear();
+        for (color, (left, right, line)) in colors.into_iter().zip([(100.0, 200.0, 1), (200.0, 560.0, 1), (560.0, 900.0, 1), (150.0, 900.0, 2)]) {
+            let top = 3.0 + line as f32 * RULER_H;
+            let want = Rect::from_min_max(pos2(left, top), pos2(right, top + RULER_H));
+            let color = rgb(color).gamma_multiply(0.26);
+            let matching: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Rect(rect) if rect.fill == color => Some(rect.rect),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(matching, if on { vec![want] } else { vec![] });
+        }
+    }
 }
