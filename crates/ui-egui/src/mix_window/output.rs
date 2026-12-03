@@ -109,6 +109,7 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context) {
                     app.gesture = Some(crate::Gesture::Fader { track: id, start_db: track.mixer.volume_db });
                     // The strip's merge key: one undo step for a drag, whichever fader it uses.
                     let _ = app.engine.execute_merged("mix.volume", &json!({"track": id.0, "db": db}), &format!("fader:{}", id.0));
+                    app.remember_stopped_latch_gesture();
                 }
                 let (rr, _) = ui.allocate_exact_size(vec2(64.0, 15.0), egui::Sense::hover());
                 ui.painter().rect_filled(rr, 1.0, t.counter_bg);

@@ -120,6 +120,15 @@ fn automation(app: &mut SoundApp, ctx: &egui::Context) {
             }
         });
         ui.separator();
+        if !app.latch_primes.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label(crate::localized_format!("Primed controls: {}", app.latch_primes.len()));
+                if ui.button(crate::localization::text("Clear Latch Primes")).clicked() {
+                    let _ = app.run("automation.latch_prime", json!({"action": "clear"}));
+                }
+            });
+            ui.separator();
+        }
         ui.label(crate::localization::text("Enabled parameters"));
         for kind in soundcraft_model::AutomationWriteType::ALL {
             let mut on = !app.engine.session().edit.flag(kind.disarmed_flag());

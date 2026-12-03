@@ -14,6 +14,16 @@ pub(crate) fn automation_step_due(pos: Samples, last: Samples, step: Samples) ->
     last == i64::MIN || pos.saturating_sub(last) >= step || last.saturating_sub(pos) >= step
 }
 
+fn latch_prime_param_id(param: &soundcraft_model::AutoParam) -> Option<String> {
+    use soundcraft_model::AutoParam;
+    match *param {
+        AutoParam::Volume => Some("volume".into()),
+        AutoParam::SendLevel(slot) => Some(format!("send_{}_level", char::from(b'a' + slot))),
+        AutoParam::SendPan(slot) => Some(format!("send_{}_pan", char::from(b'a' + slot))),
+        _ => None,
+    }
+}
+
 impl SoundApp {
     pub fn is_playing(&self) -> bool {
         self.engine.transport.playing
@@ -43,6 +53,7 @@ impl SoundApp {
         self.engine.transport.playing = true;
         self.engine.transport.position = from;
         self.break_automation_write_span();
+        self.begin_primed_latch(from);
         // A fresh start resumes the playhead follow: clear a manual hold and
         // re-sync the follow tracker so the current view is not mistaken for
         // an outside move on the first frame.
@@ -64,6 +75,7 @@ impl SoundApp {
         self.play_loop = None;
         self.engine.transport.playing = false;
         self.engine.transport.recording = false;
+        self.latch_primes.clear();
         self.write_automation();
         let stop_at = self.engine.transport.position;
         // Snapshot the session flags first: `session_mut` below needs a
@@ -340,6 +352,118 @@ impl SoundApp {
             self.record_written_span(track, format!("plugin:{}:{param}", (b'a' + slot as u8) as char), from, at);
             if self.engine.session().track(track).is_some_and(|t| t.mixer.automation_mode == soundcraft_model::AutomationMode::Write) {
                 self.wrote_tracks.insert(track);
+            }
+        }
+    }
+
+    pub(crate) fn latch_prime_command(&mut self, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        use soundcraft_model::AutoParam;
+        match params.get("action").and_then(serde_json::Value::as_str) {
+            Some("clear") => self.latch_primes.clear(),
+            Some("prime") => {
+                let track = soundcraft_engine::cmd::track_param(&self.engine, "automation.latch_prime", params, "track")
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| "A track is required to prime a control.".to_string())?;
+                let param = params
+                    .get("param")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(AutoParam::parse)
+                    .ok_or_else(|| "Specify volume, a send level, or a send pan.".to_string())?;
+                if self.is_playing() || !self.ui.allow_latch_prime_in_stop {
+                    return Err("Enable Allow Latch Prime in Stop and stop playback to prime a control.".into());
+                }
+                if self.latch_prime_value(track, &param).is_none() {
+                    return Err("The control must be enabled for writing on an active Latch track.".into());
+                }
+                self.latch_primes.insert((track.0, param));
+            }
+            None | Some("list") => {}
+            Some(_) => return Err("Choose prime, list, or clear.".into()),
+        }
+        let primed: Vec<_> = self
+            .latch_primes
+            .iter()
+            .filter_map(|(track, param)| {
+                latch_prime_param_id(param).map(|param| {
+                    json!({
+                        "track": track, "param": param,
+                    })
+                })
+            })
+            .collect();
+        Ok(json!({"primed": primed}))
+    }
+
+    /// A moved control can prepare its Latch state while stopped without writing automation.
+    pub(crate) fn remember_stopped_latch_gesture(&mut self) {
+        use soundcraft_model::AutoParam;
+        if self.is_playing() || !self.ui.allow_latch_prime_in_stop {
+            return;
+        }
+        let (track, param) = match self.gesture {
+            Some(Gesture::Fader { track, .. }) => (track, AutoParam::Volume),
+            Some(Gesture::SendFader { track, slot }) => (track, AutoParam::SendLevel(slot as u8)),
+            Some(Gesture::SendPan { track, slot }) => (track, AutoParam::SendPan(slot as u8)),
+            _ => return,
+        };
+        if self.latch_prime_value(track, &param).is_some() {
+            self.latch_primes.insert((track.0, param));
+        }
+    }
+
+    fn latch_prime_value(&self, track: TrackId, param: &soundcraft_model::AutoParam) -> Option<f32> {
+        use soundcraft_model::{AUTOMATION_SUSPENDED, AutoParam, AutomationMode as M, AutomationWriteType as W, Route, send_pan_width_compatible};
+        let session = self.engine.session();
+        let tr = session.track(track)?;
+        if tr.inactive || !matches!(tr.mixer.automation_mode, M::Latch | M::TouchLatch) || session.edit.flag(AUTOMATION_SUSPENDED) {
+            return None;
+        }
+        let (kind, value) = match *param {
+            AutoParam::Volume => (W::Volume, tr.mixer.volume_db),
+            AutoParam::SendLevel(slot) | AutoParam::SendPan(slot) => {
+                let send = tr.mixer.sends.get(usize::from(slot))?.as_ref()?;
+                let Route::Bus(bus) = send.target else { return None };
+                let format = session.bus(bus)?.format;
+                if matches!(param, AutoParam::SendPan(_)) {
+                    if !send_pan_width_compatible(tr, format) {
+                        return None;
+                    }
+                    (W::SendPan, send.pan)
+                } else {
+                    (W::SendLevel, send.level_db)
+                }
+            }
+            _ => return None,
+        };
+        (!session.edit.flag(kind.disarmed_flag())).then_some(value)
+    }
+
+    fn begin_primed_latch(&mut self, at: Samples) {
+        use soundcraft_model::AutoParam;
+        let primes = std::mem::take(&mut self.latch_primes);
+        for (track, param) in primes {
+            let track = TrackId(track);
+            let (Some(value), Some(id)) = (self.latch_prime_value(track, &param), latch_prime_param_id(&param)) else { continue };
+            if at > 0
+                && let Some(lane) = self.engine.session().track(track).and_then(|track| track.lane(&param)).filter(|lane| !lane.points.is_empty())
+            {
+                // Retain the last sample before the write without altering the earlier curve.
+                self.write_automation_point(track, id.clone(), at - 1, None, lane.value_at(at - 1, value));
+            }
+            self.write_automation_point(track, id, at, None, value);
+            match param {
+                AutoParam::Volume => {
+                    self.touched.insert(track);
+                    self.volume_write_at = Some(at);
+                }
+                AutoParam::SendLevel(slot) => {
+                    self.touched_sends.insert((track, usize::from(slot)));
+                    self.send_write_at = Some(at);
+                }
+                AutoParam::SendPan(slot) => {
+                    self.touched_send_pans.insert((track, usize::from(slot)), Some(at));
+                }
+                _ => {}
             }
         }
     }
@@ -672,6 +796,7 @@ impl SoundApp {
                     self.recorder_failed = false;
                     self.punch = None;
                     self.gesture = None;
+                    self.latch_primes.clear();
                     self.clear_automation_pass();
                     self.edit_layout.follow_hold = false;
                     self.meters.clear();

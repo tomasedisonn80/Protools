@@ -122,6 +122,7 @@ impl SoundApp {
             quit_requested: false,
             arrange_request: false,
             touched: std::collections::HashSet::new(),
+            latch_primes: std::collections::BTreeSet::new(),
             touched_sends: std::collections::HashSet::new(),
             touched_send_pans: std::collections::HashMap::new(),
             wrote_tracks: std::collections::HashSet::new(),

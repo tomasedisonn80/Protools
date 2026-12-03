@@ -55,6 +55,7 @@ pub(crate) fn send_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: us
                 app.gesture = Some(crate::Gesture::SendFader { track: id, slot });
                 let _ =
                     app.engine.execute_merged("mix.send_level", &json!({"track": id.0, "slot": slot, "db": db}), &format!("send:{}:{slot}", id.0));
+                app.remember_stopped_latch_gesture();
             }
             let _ = level_resp.clone().on_hover_text(crate::localized_format!(
                 "Send {which} to {name}: {db} dB\nClick for the send fader · drag vertically to adjust · Shift-drag for fine control · Alt-click for 0 dB · right-click for options",
@@ -125,6 +126,7 @@ fn send_window_contents(app: &mut SoundApp, ctx: &egui::Context) {
                         &json!({"track": id.0, "slot": slot, "pan": pan}),
                         &format!("send-pan:{}:{slot}", id.0),
                     );
+                    app.remember_stopped_latch_gesture();
                 }
                 ui.label(egui::RichText::new(pan_text(send.pan)).color(t.counter_text).small());
                 let (fr, fresp) = ui.allocate_exact_size(vec2(56.0, 220.0), Sense::hover());
@@ -138,6 +140,7 @@ fn send_window_contents(app: &mut SoundApp, ctx: &egui::Context) {
                         &json!({"track": id.0, "slot": slot, "db": db}),
                         &format!("send:{}:{slot}", id.0),
                     );
+                    app.remember_stopped_latch_gesture();
                 }
                 let (rr, _) = ui.allocate_exact_size(vec2(64.0, 15.0), Sense::hover());
                 ui.painter().rect_filled(rr, 1.0, t.counter_bg);
@@ -194,6 +197,7 @@ fn send_options_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, 
     }
     if pan_control.changed() {
         let _ = app.engine.execute_merged("mix.send_level", &json!({"track": id.0, "slot": slot, "pan": pan}), &format!("send-pan:{}:{slot}", id.0));
+        app.remember_stopped_latch_gesture();
     }
     ui.horizontal(|ui| {
         let mut mute = send.mute;

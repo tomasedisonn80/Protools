@@ -166,6 +166,7 @@ pub struct UiState {
     pub release_input_on_disarm: bool,
     pub after_write: preferences::AfterWrite,
     pub automation_match_ms: u32,
+    pub allow_latch_prime_in_stop: bool,
     pub thin_automation_after_pass: bool,
     pub auto_arm_plugin_automation: bool,
     pub automation_thin_tolerance: f32,
@@ -259,6 +260,7 @@ impl Default for UiState {
             release_input_on_disarm: false,
             after_write: preferences::AfterWrite::default(),
             automation_match_ms: 250,
+            allow_latch_prime_in_stop: false,
             thin_automation_after_pass: false,
             auto_arm_plugin_automation: false,
             automation_thin_tolerance: 0.1,
@@ -519,6 +521,8 @@ pub struct SoundApp {
     pub arrange_request: bool,
     /// Tracks whose automation was touched during this pass (Touch/Latch writing).
     touched: std::collections::HashSet<TrackId>,
+    /// Latch controls prepared while stopped for the next playback pass.
+    latch_primes: std::collections::BTreeSet<(u64, soundcraft_model::AutoParam)>,
     /// Tracks that wrote at least one point in Write mode during the current pass.
     wrote_tracks: std::collections::HashSet<TrackId>,
     touch_volume: Option<TouchVolume>,

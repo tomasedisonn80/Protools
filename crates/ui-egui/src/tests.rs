@@ -2024,3 +2024,55 @@ fn assert_history_unchanged(
     assert_eq!(app.engine.undo_history(), history);
     assert_eq!(&app.engine.journal, journal);
 }
+
+#[test]
+fn automation_latch_prime_starts_only_prepared_sends_and_stop_clears_them() {
+    use soundcraft_model::{AutoParam, ChannelFormat, Route, SendSlot, Session, TrackKind};
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Latch source"));
+    let bus = s.add_bus("Send", ChannelFormat::Stereo);
+    let t = s.track_mut(track).unwrap();
+    t.mixer.sends[0] = Some(SendSlot::new(Route::Bus(bus)));
+    t.mixer.sends[1] = Some(SendSlot::new(Route::Bus(bus)));
+    t.lane_mut(&AutoParam::SendLevel(1)).set_point(45, -18.0);
+    t.lane_mut(&AutoParam::Volume).set_point(60, -10.0);
+    let other_send = t.lane(&AutoParam::SendLevel(1)).unwrap().clone();
+    let main_volume = t.lane(&AutoParam::Volume).unwrap().clone();
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+    app.run("mix.automation_mode", json!({"track": track.0, "mode": "latch"})).unwrap();
+    let prime = json!({"action": "prime", "track": track.0, "param": "send_a_level"});
+    assert!(app.run("automation.latch_prime", prime.clone()).is_err());
+    app.run("ui.set", json!({"allow_latch_prime_in_stop": true})).unwrap();
+    app.run("mix.send_level", json!({"track": track.0, "slot": 0, "db": -6.0})).unwrap();
+    app.gesture = Some(super::Gesture::SendFader { track, slot: 0 });
+    app.remember_stopped_latch_gesture();
+    app.gesture = None;
+    let status = app.run("automation.latch_prime", json!({"action": "list"})).unwrap();
+    assert_eq!(status["primed"], json!([{"track": track.0, "param": "send_a_level"}]));
+    assert!(app.engine.session().track(track).unwrap().lane(&AutoParam::SendLevel(0)).is_none());
+
+    let start = 4800;
+    app.run("transport.play", json!({"from": start})).unwrap();
+    app.handle_transport(0.03);
+    app.write_automation();
+    let t = app.engine.session().track(track).unwrap();
+    let prepared = t.lane(&AutoParam::SendLevel(0)).unwrap();
+    assert_eq!(prepared.points.first().unwrap().at, start);
+    assert!(prepared.points.iter().any(|p| p.at > start && p.value == -6.0));
+    assert_eq!(t.lane(&AutoParam::SendLevel(1)), Some(&other_send));
+    assert_eq!(t.lane(&AutoParam::Volume), Some(&main_volume));
+    app.run("transport.stop", json!({})).unwrap();
+    app.handle_transport(0.0);
+    let prepared = app.engine.session().track(track).unwrap().lane(&AutoParam::SendLevel(0)).unwrap().clone();
+
+    for clear in ["transport.stop", "automation.latch_prime"] {
+        app.run("automation.latch_prime", prime.clone()).unwrap();
+        app.run(clear, json!({"action": "clear"})).unwrap();
+        app.handle_transport(0.0);
+        assert_eq!(app.run("automation.latch_prime", json!({})).unwrap()["primed"], json!([]));
+    }
+    app.run("transport.play", json!({"from": start + 10_000})).unwrap();
+    app.handle_transport(0.1);
+    app.write_automation();
+    assert_eq!(app.engine.session().track(track).unwrap().lane(&AutoParam::SendLevel(0)), Some(&prepared));
+}

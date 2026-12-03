@@ -759,6 +759,7 @@ fn volume_fader(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
     if let Some(moved) = crate::widgets::fader(ui, slot, db, ui.scope_id().with(("io-fader", id.0)), &format!("{} level", track.name)) {
         app.gesture = Some(Gesture::Fader { track: id, start_db: db });
         let _ = app.engine.execute_merged("mix.volume", &json!({"track": id.0, "db": moved}), &key);
+        app.remember_stopped_latch_gesture();
     }
 }
 

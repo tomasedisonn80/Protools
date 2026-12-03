@@ -219,6 +219,7 @@ struct PreferencesDraft {
     release_input_on_disarm: bool,
     after_write: AfterWrite,
     automation_match_ms: u32,
+    allow_latch_prime_in_stop: bool,
     thin_automation_after_pass: bool,
     auto_arm_plugin_automation: bool,
     automation_thin_tolerance: f32,
@@ -236,6 +237,7 @@ struct PreferencesDraft {
     release_input_edited: bool,
     after_write_edited: bool,
     automation_match_edited: bool,
+    allow_latch_prime_edited: bool,
     thin_automation_edited: bool,
     auto_arm_plugin_automation_edited: bool,
     automation_thin_tolerance_edited: bool,
@@ -256,6 +258,7 @@ impl PreferencesDraft {
             release_input_on_disarm: app.ui.release_input_on_disarm,
             after_write: app.ui.after_write,
             automation_match_ms: app.ui.automation_match_ms,
+            allow_latch_prime_in_stop: app.ui.allow_latch_prime_in_stop,
             thin_automation_after_pass: app.ui.thin_automation_after_pass,
             auto_arm_plugin_automation: app.ui.auto_arm_plugin_automation,
             automation_thin_tolerance: app.ui.automation_thin_tolerance,
@@ -273,6 +276,7 @@ impl PreferencesDraft {
             release_input_edited: false,
             after_write_edited: false,
             automation_match_edited: false,
+            allow_latch_prime_edited: false,
             thin_automation_edited: false,
             auto_arm_plugin_automation_edited: false,
             automation_thin_tolerance_edited: false,
@@ -323,6 +327,9 @@ impl PreferencesDraft {
         if !self.automation_match_edited {
             self.automation_match_ms = app.ui.automation_match_ms;
         }
+        if !self.allow_latch_prime_edited {
+            self.allow_latch_prime_in_stop = app.ui.allow_latch_prime_in_stop;
+        }
         if !self.thin_automation_edited {
             self.thin_automation_after_pass = app.ui.thin_automation_after_pass;
         }
@@ -350,6 +357,7 @@ impl PreferencesDraft {
         self.release_input_edited |= self.release_input_on_disarm != before.release_input_on_disarm;
         self.after_write_edited |= self.after_write != before.after_write;
         self.automation_match_edited |= self.automation_match_ms != before.automation_match_ms;
+        self.allow_latch_prime_edited |= self.allow_latch_prime_in_stop != before.allow_latch_prime_in_stop;
         self.thin_automation_edited |= self.thin_automation_after_pass != before.thin_automation_after_pass;
         self.auto_arm_plugin_automation_edited |= self.auto_arm_plugin_automation != before.auto_arm_plugin_automation;
         self.automation_thin_tolerance_edited |= self.automation_thin_tolerance != before.automation_thin_tolerance;
@@ -396,6 +404,7 @@ enum Control {
     ReleaseInputOnDisarm,
     AfterWrite,
     AutomationMatchTime,
+    AllowLatchPrimeInStop,
     ThinAutomationAfterPass,
     AutomationThinTolerance,
     AutoArmPluginAutomation,
@@ -425,6 +434,7 @@ impl Control {
             Self::ReleaseInputOnDisarm => "Disable Input Monitoring when Disarming a Stopped Track",
             Self::AfterWrite => "After Write Pass, Switch To",
             Self::AutomationMatchTime => "Automation Match Time",
+            Self::AllowLatchPrimeInStop => "Allow Latch Prime in Stop",
             Self::ThinAutomationAfterPass => "Thin Automation After Pass",
             Self::AutomationThinTolerance => "Thinning Tolerance",
             Self::AutoArmPluginAutomation => "Arm New Plugin Controls",
@@ -699,7 +709,7 @@ const MIXING: &[Section] = &[
             Control::AutoArmPluginAutomation,
             Control::Check("Suppress Automation Write-To Warnings"),
             Control::Check("Latch Switch Controls in Touch Mode"),
-            Control::Check("Allow Latch Prime in Stop"),
+            Control::AllowLatchPrimeInStop,
             Control::Check("Coalesce when Removing Members from a VCA Group"),
             Control::Check("Standard VCA Logic for Group Attributes"),
             Control::Check("Include Sends in Trim Mode"),
@@ -1059,6 +1069,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     "automation_match_ms": draft.automation_match_ms,
                     "edit_length_seconds": draft.edit_length_seconds,
                     "release_input_on_disarm": draft.release_input_on_disarm,
+                    "allow_latch_prime_in_stop": draft.allow_latch_prime_in_stop,
                     "thin_automation_after_pass": draft.thin_automation_after_pass,
                 "auto_arm_plugin_automation": draft.auto_arm_plugin_automation,
                     "automation_thin_tolerance": draft.automation_thin_tolerance,
@@ -1264,6 +1275,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                     ui.selectable_value(&mut draft.after_write, mode, crate::localization::text(mode.label()));
                 }
             });
+        }
+        Control::AllowLatchPrimeInStop => {
+            ui.checkbox(&mut draft.allow_latch_prime_in_stop, label(control.label()));
         }
         Control::AutomationMatchTime => {
             ui.horizontal(|ui| {
