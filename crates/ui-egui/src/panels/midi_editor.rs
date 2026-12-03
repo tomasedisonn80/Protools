@@ -5,7 +5,7 @@ use crate::theme::{Tokens, bold, regular};
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
 use soundcraft_model::{ClipContent, ClipId, Tool, TrackId};
-use soundcraft_time::TICKS_PER_QUARTER;
+use soundcraft_time::{GridValue, NoteValue, TICKS_PER_QUARTER};
 use std::collections::HashMap;
 
 const KEY_W: f32 = 48.0;
@@ -29,6 +29,7 @@ pub struct MidiEditorState {
     velocity_colors: bool,
     quantize_strength: u8,
     insertion_velocity: u8,
+    grid: Option<GridValue>,
     pub(crate) recorded_pitches: HashMap<TrackId, [bool; 128]>,
 }
 
@@ -47,6 +48,7 @@ impl Default for MidiEditorState {
             velocity_colors: false,
             quantize_strength: 100,
             insertion_velocity: 100,
+            grid: None,
             recorded_pitches: HashMap::new(),
         }
     }
@@ -205,8 +207,8 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     ui.put(title_rect, egui::Label::new(egui::RichText::new(title).font(regular(11.0)).color(t.text_dim)).truncate());
     let old_height = app.midi.row_height;
     let old_focus = app.midi.used_pitches_only;
+    let toolbar_bottom = midi_toolbar(app, ui, header, cid);
     let grid_ticks = grid_ticks_of(app);
-    let toolbar_bottom = midi_toolbar(app, ui, header, cid, grid_ticks);
     let s = app.engine.session_arc();
     let sr = s.sample_rate;
     let base_tick = s.tempo.samples_to_ticks(clip.start, sr);
@@ -271,10 +273,10 @@ fn empty_state(app: &mut SoundApp, ui: &mut Ui, full: Rect, header: Rect) {
     }
 }
 
-/// The grid step in ticks, from the Edit window's grid value.
+/// The editor keeps following the timeline until a local grid is chosen.
 fn grid_ticks_of(app: &SoundApp) -> i64 {
-    match app.engine.session().edit.grid {
-        soundcraft_time::GridValue::Note { value, dotted, triplet } => {
+    match app.midi.grid.unwrap_or(app.engine.session().edit.grid) {
+        GridValue::Note { value, dotted, triplet } => {
             let mut g = value.ticks();
             if dotted {
                 g = g * 3 / 2;
@@ -288,14 +290,53 @@ fn grid_ticks_of(app: &SoundApp) -> i64 {
     }
 }
 
+fn grid_selector(ui: &mut Ui, grid: &mut Option<GridValue>) {
+    let follow = crate::localization::text("Follow timeline grid");
+    let (mut value, mut rhythm) = match *grid {
+        Some(GridValue::Note { value, dotted, triplet }) => (value, (dotted, triplet)),
+        _ => (NoteValue::Sixteenth, (false, false)),
+    };
+    let selected = grid.map_or_else(|| follow.to_owned(), |g| g.label());
+    let label = ui.label(crate::localization::text("Piano roll grid"));
+    egui::ComboBox::from_id_salt("piano_roll_grid")
+        .selected_text(crate::localization::text(&selected))
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(grid.is_none(), follow).clicked() {
+                *grid = None;
+            }
+            ui.separator();
+            let mut changed = false;
+            for note_value in NoteValue::ALL {
+                let current = grid.is_some() && note_value == value;
+                if ui.selectable_label(current, crate::localization::text(note_value.label())).clicked() {
+                    value = note_value;
+                    changed = true;
+                }
+            }
+            ui.separator();
+            for (setting, name) in [((false, false), "Straight"), ((true, false), "Dotted"), ((false, true), "Triplet")] {
+                if ui.selectable_label(grid.is_some() && rhythm == setting, crate::localization::text(name)).clicked() {
+                    rhythm = setting;
+                    changed = true;
+                }
+            }
+            if changed {
+                *grid = Some(GridValue::Note { value, dotted: rhythm.0, triplet: rhythm.1 });
+            }
+        })
+        .response
+        .labelled_by(label.id);
+}
+
 /// Whole-clip operations and piano-roll display controls.
-fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, cid: ClipId, grid_ticks: i64) -> f32 {
+fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, cid: ClipId) -> f32 {
     let bar = Rect::from_min_max(pos2(header.min.x + 6.0, header.max.y), pos2(header.max.x - 6.0, ui.max_rect().max.y));
     let mut tb = ui.new_child(egui::UiBuilder::new().id_salt("midi_toolbar").max_rect(bar).layout(egui::Layout::top_down(egui::Align::Min)));
     let mut op = None;
     tb.horizontal_wrapped(|ui| {
+        grid_selector(ui, &mut app.midi.grid);
         if ui.small_button(crate::localization::text("Quantize")).on_hover_text(crate::localization::text("Quantize to the grid")).clicked() {
-            op = Some(("event.quantize", json!({"grid": grid_ticks, "strength": app.midi.quantize_strength})));
+            op = Some(("event.quantize", json!({"grid": grid_ticks_of(app), "strength": app.midi.quantize_strength})));
         }
         let strength = ui.label(crate::localization::text("Quantize strength"));
         ui.add(egui::DragValue::new(&mut app.midi.quantize_strength).range(0..=100).suffix("%")).labelled_by(strength.id);
