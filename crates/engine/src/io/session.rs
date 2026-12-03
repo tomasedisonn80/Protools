@@ -3,7 +3,8 @@ use super::bundle::save_session_bundle;
 use super::import::add_source;
 use super::import::{MAX_IMPORT_SAMPLES, at_rate, relink_videos};
 use super::{
-    Arc, Engine, EngineError, OsStr, Path, PathBuf, Result, Session, SourceAudio, file_key, read_file, read_session_text, stored_path, write_session,
+    Arc, Engine, EngineError, NewSessionFiles, OsStr, Path, PathBuf, Result, Session, SourceAudio, file_key, read_file, read_session_text,
+    stored_path, write_session, write_session_files,
 };
 
 /// Save the session to `path` (a `.scraft` file). Audio that only exists in memory is written
@@ -21,6 +22,48 @@ pub fn save_session(e: &mut Engine, path: &str) -> Result<usize> {
     e.path = Some(p.to_string_lossy().into_owned());
     e.mark_clean();
     Ok(written)
+}
+
+/// Claim a new project folder and save before replacing the current document.
+pub(crate) fn create_saved_session(e: &mut Engine, session: Session, root: &str) -> Result<()> {
+    if cfg!(target_arch = "wasm32") {
+        return Err(EngineError::Io("Session folders are unavailable in the browser".into()));
+    }
+    if root.trim().is_empty() {
+        return Err(EngineError::Io("Choose a project folder location".into()));
+    }
+    let root = std::path::absolute(root).map_err(|err| EngineError::Io(format!("{root}: {err}")))?;
+    let name = super::sanitize_name(&session.name);
+    let dir = root.join(&name);
+    let path = dir.join(format!("{name}.{}", soundcraft_model::SESSION_EXTENSION));
+    crate::file_access::check_write(&dir).map_err(EngineError::Io)?;
+    crate::file_access::check_write(&path).map_err(EngineError::Io)?;
+    let path = path.to_str().ok_or_else(|| EngineError::Io("The project path must be valid Unicode".into()))?;
+    // create_dir is exclusive and requires the selected root to exist. Another creation or an
+    // existing project using this name gets an error before any files can be overwritten.
+    std::fs::create_dir(&dir).map_err(|err| EngineError::Io(format!("{}: {err}", dir.display())))?;
+    let mut files = NewSessionFiles::default();
+    match write_session_files(&session, path, false, Some(&mut files)) {
+        Ok((saved, _, path)) => {
+            e.replace_session(saved);
+            e.path = path.to_str().map(str::to_owned);
+            Ok(())
+        }
+        Err(err) => {
+            for path in files.audio_files {
+                if crate::file_access::check_write(&path).is_ok() {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+            if let Some(path) = files.audio_dir
+                && crate::file_access::check_write(&path).is_ok()
+            {
+                let _ = std::fs::remove_dir(path);
+            }
+            let _ = std::fs::remove_dir(dir);
+            Err(err)
+        }
+    }
 }
 
 /// Write a copy of the session (and any audio it needs) without touching the open document —
@@ -114,6 +157,57 @@ mod save_tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn creating_in_an_existing_or_disallowed_folder_keeps_the_open_document() {
+        let scratch = Scratch::new("create-session-roots");
+        let outside = Scratch::new("create-outside-root");
+        let roots = crate::file_access::AutomationRoots::new(&[&scratch.0], &[&scratch.0]).unwrap();
+        let mut engine = Engine::default();
+        engine.execute("session.new", &json!({"name": "Existing", "location": scratch.0})).unwrap();
+        let saved_path = engine.path.clone();
+        engine.execute("session.set_metadata", &json!({"title": "Current changes"})).unwrap();
+        let current = engine.session_arc();
+
+        assert!(engine.execute("session.new", &json!({"name": "Existing", "location": scratch.0})).is_err());
+        let denied = crate::file_access::confine(roots.as_ref(), || {
+            engine.execute("session.new", &json!({"name": "Denied", "location": outside.0})).unwrap_err()
+        });
+        assert!(denied.to_string().contains("outside the write root"));
+        assert!(!outside.0.join("Denied").exists());
+        assert_eq!(engine.path, saved_path);
+        assert!(Arc::ptr_eq(&current, &engine.session_arc()));
+        assert!(engine.is_dirty() && engine.can_undo());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn failed_first_media_save_leaves_the_project_name_available_for_retry() {
+        let scratch = Scratch::new("failed-first-save");
+        let mut engine = Engine::default();
+        let mut session = Session::new("Retry", engine.session().sample_rate);
+        let source = || AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.5; 480]] };
+        add_source(&mut session, "Valid", source(), None, FileFormat::Wav);
+        // A name that fits the document's character budget but exceeds the filesystem's byte limit.
+        add_source(&mut session, &"界".repeat(100), source(), None, FileFormat::Wav);
+        assert!(create_saved_session(&mut engine, session, scratch.0.to_str().unwrap()).is_err());
+        assert!(engine.path.is_none());
+        assert!(!scratch.0.join("Retry").exists());
+        engine.execute("session.new", &json!({"name": "Retry", "location": scratch.0})).unwrap();
+        assert!(scratch.0.join("Retry/Retry.scraft").is_file());
+    }
+
+    #[test]
+    fn saving_a_new_demo_preserves_its_selected_name_and_media() {
+        let scratch = Scratch::new("saved-demo");
+        let mut engine = Engine::default();
+        let response = engine.execute("session.new", &json!({"name": "Demo session", "template": "demo", "location": scratch.0})).unwrap();
+        assert_eq!(response, json!({"name":"Demo session", "sample_rate":48000}));
+        let project = scratch.0.join("Demo session");
+        assert!(project.join("Demo session.scraft").is_file());
+        assert!(!engine.session().sources.is_empty());
+        assert!(engine.session().sources.iter().all(|source| project.join(&source.path).is_file()));
     }
 
     #[test]

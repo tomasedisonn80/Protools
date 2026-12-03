@@ -1,0 +1,162 @@
+use egui::accesskit::Role;
+use egui_kittest::{Harness, kittest::Queryable};
+use serde_json::json;
+use soundcraft_engine::Engine;
+use soundcraft_model::BitDepthSetting;
+use soundcraft_ui_egui::{Services, SoundApp, UiState, menus};
+use std::path::PathBuf;
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(label: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("soundcraft-session-{label}-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn harness(ui: UiState) -> Harness<'static, SoundApp> {
+    let mut app = SoundApp::new(Engine::default(), None, Services::default());
+    app.ui = ui;
+    Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1600.0, 1000.0)).build_ui_state(
+        |ui, app: &mut SoundApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        app,
+    )
+}
+
+fn click(h: &mut Harness<'_, SoundApp>, label: &str) {
+    h.get_by_label(label).click();
+    h.run_steps(4);
+}
+
+fn type_text(h: &mut Harness<'_, SoundApp>, label: &str, text: &str) {
+    let role = if label.contains("one per line") { Role::MultilineTextInput } else { Role::TextInput };
+    h.get_by_role_and_label(role, label).focus();
+    h.run_steps(2);
+    h.event(egui::Event::Paste(text.into()));
+    h.run_steps(2);
+}
+
+fn new_session(h: &mut Harness<'_, SoundApp>) {
+    menus::invoke_menu(h.state_mut(), "session.new", "File > New...");
+    h.run_steps(4);
+}
+
+#[test]
+fn new_session_depth_survives_saving_and_reopening() {
+    let scratch = Scratch::new("depths");
+    let mut h = harness(UiState::default());
+    for (label, depth) in [("16-bit", BitDepthSetting::Int16), ("24-bit", BitDepthSetting::Int24), ("32-bit float", BitDepthSetting::Float32)] {
+        new_session(&mut h);
+        if depth != BitDepthSetting::Int24 {
+            h.get_by_role_and_label(Role::ComboBox, "Bit Depth").click();
+            h.run_steps(4);
+            click(&mut h, label);
+        }
+        click(&mut h, "Create");
+        let path = scratch.0.join(format!("{label}.scraft"));
+        h.state_mut().run("session.save_as", json!({"path": path})).unwrap();
+        h.state_mut().run("session.open", json!({"path": path})).unwrap();
+        assert_eq!(h.state().engine.session().bit_depth, depth);
+    }
+}
+
+#[test]
+fn saved_projects_use_selected_roots_and_keep_managed_media_there() {
+    let scratch = Scratch::new("locations");
+    let roots = [scratch.0.join("one"), scratch.0.join("two")];
+    let mut h = harness(UiState::default());
+    for root in &roots {
+        std::fs::create_dir(root).unwrap();
+        new_session(&mut h);
+        type_text(&mut h, "Project folder location", root.to_str().unwrap());
+        click(&mut h, "Create");
+        let expected = root.join("Untitled/Untitled.scraft");
+        assert_eq!(h.state().engine.path.as_deref(), expected.to_str());
+        let app = h.state_mut();
+        let source = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 240]] };
+        soundcraft_engine::io::add_source(app.engine.session_mut(), "Test input", source, None, soundcraft_model::FileFormat::Wav);
+        app.run("session.save", json!({})).unwrap();
+        let managed = &app.engine.session().sources[0].path;
+        assert!(expected.parent().unwrap().join(managed).is_file());
+    }
+
+    let prefs: UiState = serde_json::from_value(serde_json::to_value(&h.state().ui).unwrap()).unwrap();
+    assert_eq!(prefs.session_locations, [roots[1].to_str().unwrap(), roots[0].to_str().unwrap()]);
+    let before = h.state().engine.path.clone();
+    new_session(&mut h);
+    h.get_by_role_and_label(Role::ComboBox, "Saved locations").click();
+    h.run_steps(4);
+    click(&mut h, roots[0].to_str().unwrap());
+    click(&mut h, "Cancel");
+    assert_eq!(h.state().engine.path, before);
+}
+
+#[test]
+fn metadata_inspector_updates_tempo_and_preserves_credits_across_save_as() {
+    let scratch = Scratch::new("metadata");
+    let mut h = harness(UiState { show_metadata: true, ..Default::default() });
+    h.run_steps(4);
+    h.get_by_label("120 BPM");
+    h.state_mut().run("event.tempo", json!({"at": 48_000, "bpm": 96})).unwrap();
+    h.state_mut().run("event.tempo", json!({"at": 96_000, "bpm": 132})).unwrap();
+    h.run_steps(4);
+    h.get_by_label("96–132 BPM");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(4);
+    h.get_by_label("96–120 BPM");
+
+    click(&mut h, "Edit Session Metadata");
+    type_text(&mut h, "Session title", "Session title example");
+    type_text(&mut h, "Artists (one per line)", "Synth duo\nGuest quartet");
+    type_text(&mut h, "Contributors (one per line)", "Session engineer");
+    type_text(&mut h, "Recording location", "Room A");
+    click(&mut h, "Apply");
+    let first = scratch.0.join("Original.scraft");
+    let second = scratch.0.join("Renamed.scraft");
+    let app = h.state_mut();
+    app.run("session.save_as", json!({"path": first})).unwrap();
+    app.run("session.open", json!({"path": first})).unwrap();
+    app.run("session.save_as", json!({"path": second})).unwrap();
+    app.run("session.open", json!({"path": second})).unwrap();
+    let info = app.run("file.get_info", json!({})).unwrap();
+    assert_eq!(info["name"], "Renamed");
+    assert_eq!(
+        info["credits"],
+        json!({"title":"Session title example", "artists":["Synth duo","Guest quartet"], "contributors":["Session engineer"], "recording_location":"Room A"})
+    );
+}
+
+#[test]
+fn removing_one_recent_survives_loading_saved_preferences() {
+    let scratch = Scratch::new("recents");
+    let paths = [scratch.0.join("First.scraft"), scratch.0.join("Second.scraft")];
+    let mut h = harness(UiState::default());
+    for path in &paths {
+        Engine::default().execute("session.save_as", &json!({"path": path})).unwrap();
+        h.state_mut().run("session.open", json!({"path": path})).unwrap();
+    }
+    h.run_steps(4);
+    assert!(h.state_mut().take_recent_changed());
+    click(&mut h, "File");
+    click(&mut h, "Open Recent");
+    let folder = scratch.0.file_name().unwrap().to_str().unwrap();
+    click(&mut h, &format!("Remove First  —  {folder} from recent sessions"));
+    assert!(h.state_mut().take_recent_changed());
+
+    let prefs: UiState = serde_json::from_value(serde_json::to_value(&h.state().ui).unwrap()).unwrap();
+    let mut reopened = harness(prefs);
+    assert_eq!(reopened.state().ui.recent_sessions, [paths[1].to_str().unwrap()]);
+    reopened.state_mut().run("session.open", json!({"path": paths[0]})).unwrap();
+    assert_eq!(reopened.state().engine.session().name, "First");
+}

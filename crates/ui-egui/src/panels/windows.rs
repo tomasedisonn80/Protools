@@ -220,11 +220,18 @@ fn metadata(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_metadata;
     win(ctx, &mut open, "Metadata Inspector", vec2(380.0, 260.0), |ui| {
         let s = app.engine.session();
+        let (min, max) = soundcraft_engine::session_metadata::tempo_range(s);
+        let tempo = if min == max {
+            crate::localized_format!("{min} BPM", min = min)
+        } else {
+            crate::localized_format!("{min}–{max} BPM", min = min, max = max)
+        };
         ui.label(egui::RichText::new(&s.name).strong());
         egui::Grid::new("meta").num_columns(2).striped(true).show(ui, |ui| {
             for (k, v) in [
                 ("Sample rate", format!("{} Hz", s.sample_rate.hz())),
-                ("Bit depth", format!("{:?}", s.bit_depth)),
+                ("Bit depth", crate::localization::text(crate::dialogs::session_depth_label(s.bit_depth)).into()),
+                ("Tempo range", tempo),
                 ("Timecode rate", s.frame_rate.label().to_string()),
                 ("Tracks", s.tracks.len().to_string()),
                 ("Clips", s.tracks.iter().map(|t| t.clips().len()).sum::<usize>().to_string()),
@@ -238,10 +245,25 @@ fn metadata(app: &mut SoundApp, ctx: &egui::Context) {
             }
         });
         ui.separator();
-        let mut c = s.comments.clone();
-        ui.label(crate::localization::text("Session comments"));
-        if ui.text_edit_multiline(&mut c).changed() {
-            app.engine.session_mut().comments = c;
+        let credits = soundcraft_engine::session_metadata::SessionCredits::from_session(s);
+        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+            for (label, value) in [
+                ("Session title", credits.title),
+                ("Artists", credits.artists.join(", ")),
+                ("Contributors", credits.contributors.join(", ")),
+                ("Recording location", credits.recording_location),
+                ("Session comments", s.comments.clone()),
+            ] {
+                ui.label(egui::RichText::new(crate::localization::text(label)).strong());
+                if value.is_empty() {
+                    ui.label("—");
+                } else {
+                    ui.label(value);
+                }
+            }
+        });
+        if ui.button(crate::localization::text("Edit Session Metadata")).clicked() {
+            app.dialogs.open = Some(crate::dialogs::Dialog::SessionCredits(crate::dialogs::CreditsDraft::new(s)));
         }
     });
     app.ui.show_metadata = open;

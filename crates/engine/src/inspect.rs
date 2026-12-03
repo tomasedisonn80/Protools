@@ -72,9 +72,11 @@ fn track_json(e: &Engine, t: &Track, full: bool) -> Value {
 
 pub fn session(e: &Engine, full: bool) -> Value {
     let s = e.session();
+    let (min_bpm, max_bpm) = crate::session_metadata::tempo_range(s);
     json!({
         "name": s.name, "path": e.path, "dirty": e.is_dirty(), "sample_rate": s.sample_rate.hz(), "bit_depth": s.bit_depth,
         "frame_rate": s.frame_rate.label(), "tempo": s.tempo.tempos(), "meter": s.tempo.meters(), "main_format": s.main_format().label(),
+        "tempo_range": {"min_bpm": min_bpm, "max_bpm": max_bpm}, "credits": crate::session_metadata::SessionCredits::from_session(s), "comments": s.comments,
         "length_samples": s.content_end(),
         "tracks": s.tracks.iter().map(|t| track_json(e, t, full)).collect::<Vec<_>>(),
         "busses": s.busses.iter().map(|b| json!({"id": b.id, "name": b.name, "format": b.format.label()})).collect::<Vec<_>>(),

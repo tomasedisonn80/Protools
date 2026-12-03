@@ -11,7 +11,7 @@ use soundcraft_time::SampleRate;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(noundo "session.new", "New...", ["File"], Some("Cmd+N"), "{name?: 'Untitled', sample_rate?: 48000, bit_depth?: 24, template?: blank|demo}", always, new_session),
+        cmd!(noundo "session.new", "New...", ["File"], Some("Cmd+N"), "{name?: 'Untitled', sample_rate?: 48000, bit_depth?: 16|24|32f, template?: blank|demo, location?: existing parent folder}", always, new_session),
         cmd!(noundo "session.open", "Open Session...", ["File"], Some("Cmd+O"), "{path}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.open", "`path` required"))?.to_string();
             let missing = crate::io::open_session(e, &path)?;
@@ -201,6 +201,15 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"clips": placed.iter().map(|c| c.0).collect::<Vec<_>>()}))
         }),
         cmd!(query "file.get_info", "Get Info...", ["File"], None, "{}", always, |e, _| Ok(crate::inspect::session(e, false))),
+        cmd!(
+            "session.set_metadata",
+            "Edit Session Metadata",
+            [],
+            None,
+            "{title?, artists?: [name, ...], contributors?: [name, ...], recording_location?, comments?}",
+            always,
+            set_metadata
+        ),
         cmd!(noundo "app.quit", "Quit", [], Some("Cmd+Q"), "{}", always, |_, _| Ok(json!({"quit": true}))),
     ]
 }
@@ -217,6 +226,7 @@ fn refuse_replacing(e: &Engine, id: &str, file: &std::path::Path, p: &Value) -> 
 
 fn new_session(e: &mut Engine, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").unwrap_or("Untitled").to_string();
+    let location = p.get("location").map(|value| value.as_str().ok_or_else(|| bad("session.new", "`location` must be a folder path"))).transpose()?;
     let sr =
         SampleRate::new(i64_or(p, "sample_rate", 48_000).clamp(0, i64::from(u32::MAX)) as u32).map_err(|err| bad("session.new", err.to_string()))?;
     let mut s = if str_param(p, "template") == Some("demo") { crate::demo::demo_session() } else { Session::new(name.clone(), sr) };
@@ -228,9 +238,42 @@ fn new_session(e: &mut Engine, p: &Value) -> Result<Value> {
             _ => soundcraft_model::BitDepthSetting::Int24,
         };
     }
-    e.replace_session(s);
-    e.path = None;
+    if let Some(location) = location {
+        crate::io::create_saved_session(e, s, location)?;
+    } else {
+        e.replace_session(s);
+        e.path = None;
+    }
     Ok(json!({"name": e.session().name, "sample_rate": e.session().sample_rate.hz()}))
+}
+
+fn set_metadata(e: &mut Engine, p: &Value) -> Result<Value> {
+    #[derive(serde::Deserialize)]
+    struct Changes {
+        title: Option<String>,
+        artists: Option<Vec<String>>,
+        contributors: Option<Vec<String>>,
+        recording_location: Option<String>,
+        comments: Option<String>,
+    }
+    let changes: Changes = serde_json::from_value(p.clone()).map_err(|err| bad("session.set_metadata", err.to_string()))?;
+    let session = e.session();
+    let previous = crate::session_metadata::SessionCredits::from_session(session);
+    let credits = crate::session_metadata::SessionCredits {
+        title: changes.title.unwrap_or_else(|| previous.title.clone()),
+        artists: changes.artists.unwrap_or_else(|| previous.artists.clone()),
+        contributors: changes.contributors.unwrap_or_else(|| previous.contributors.clone()),
+        recording_location: changes.recording_location.unwrap_or_else(|| previous.recording_location.clone()),
+    };
+    if credits != previous {
+        credits.store(e.session_mut()).map_err(|err| bad("session.set_metadata", err.to_string()))?;
+    }
+    if let Some(comments) = changes.comments
+        && comments != e.session().comments
+    {
+        e.session_mut().comments = comments;
+    }
+    Ok(json!({"credits": credits, "comments": e.session().comments}))
 }
 
 fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {

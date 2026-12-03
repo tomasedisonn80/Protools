@@ -17,9 +17,20 @@ impl SoundApp {
         let replacing = matches!(id, "session.new" | "session.open" | "session.close" | "session.revert");
         match self.engine.execute(id, &params) {
             Ok(v) => {
+                if id == "session.new"
+                    && let Some(location) = self.engine.path.as_deref().and_then(|p| std::path::Path::new(p).parent()?.parent()?.to_str())
+                    && crate::recent::note(&mut self.ui.session_locations, location)
+                {
+                    self.recent_changed = true;
+                }
                 if replacing {
                     // Note indices and gestures belong to the old session's clips (#443).
                     self.document_replaced();
+                }
+                if id == "session.open" {
+                    // An explicit open counts even when it reopens the current path.
+                    self.recent_seen = None;
+                    self.note_recent_session();
                 }
                 if replacing || (id.starts_with("session.save") && !self.engine.is_dirty()) {
                     self.release_autosave(false);

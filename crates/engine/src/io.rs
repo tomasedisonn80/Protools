@@ -30,7 +30,7 @@ pub use midi_take::{
 };
 pub use record::{Recording, Take, add_recording, live_span, place_recording, take_file_samples, take_part};
 pub use render::{commit_track, consolidate, refuse_longer, render_clip_gain, render_limit, sanitize_name};
-pub(crate) use session::{DecodedFiles, decode_file, open_session_linked};
+pub(crate) use session::{DecodedFiles, create_saved_session, decode_file, open_session_linked};
 pub use session::{open_session, save_copy, save_session, save_session_copy};
 pub use strip::{StripMode, StripNames, StripScan, bounded_to_track, name_stripped_clips, strip_silence, strip_silence_ranges, transients_in};
 
@@ -691,6 +691,23 @@ fn clip_file(dir: &str, stem: &str, names: &mut ClipNames, on_disk: impl Fn(&Pat
 /// Write `session` to `path`; returns the session with updated media paths, the number of audio
 /// files written and the final path.
 fn write_session(session: &Session, path: &str, overwrite: bool) -> Result<(Session, usize, PathBuf)> {
+    write_session_files(session, path, overwrite, None)
+}
+
+/// Files created by the first save into a newly claimed project folder. A failed creation can
+/// remove these entries without scanning or deleting a file that was already there.
+#[derive(Default)]
+struct NewSessionFiles {
+    audio_dir: Option<PathBuf>,
+    audio_files: Vec<PathBuf>,
+}
+
+fn write_session_files(
+    session: &Session,
+    path: &str,
+    overwrite: bool,
+    mut new_files: Option<&mut NewSessionFiles>,
+) -> Result<(Session, usize, PathBuf)> {
     use std::collections::{HashMap, HashSet};
     let p = session_file(path);
     // Before any audio is written: a session saved outside the write root changes nothing.
@@ -767,7 +784,10 @@ fn write_session(session: &Session, path: &str, overwrite: bool) -> Result<(Sess
         pending.push((stem, Arc::clone(audio), vec![i]));
     }
     s.folder = Some(dir.clone());
-    if !overwrite && let Some(stem) = p.file_stem().and_then(OsStr::to_str) {
+    if !overwrite
+        && new_files.is_none()
+        && let Some(stem) = p.file_stem().and_then(OsStr::to_str)
+    {
         s.name = stem.to_string();
     }
     // Before any audio is written: a session too large to open again is not saved (#892). With no
@@ -782,11 +802,22 @@ fn write_session(session: &Session, path: &str, overwrite: bool) -> Result<(Sess
         None
     };
     let mut written = 0;
+    if !pending.is_empty() {
+        if let Some(files) = &mut new_files {
+            crate::file_access::check_write(&audio_dir).map_err(EngineError::Io)?;
+            std::fs::create_dir(&audio_dir).map_err(|err| EngineError::Io(format!("{}: {err}", audio_dir.display())))?;
+            files.audio_dir = Some(audio_dir.clone());
+        } else {
+            make_dir(&audio_dir)?;
+        }
+    }
     for (stem, audio, sources) in &pending {
-        make_dir(&audio_dir)?;
         let opts = EncodeOptions::new(craft_audio::EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Float32);
         let bytes = craft_audio::encode(&audio.buffer, &opts).map_err(|err| EngineError::Io(err.to_string()))?;
         let (name, new) = store_wav(&audio_dir, stem, &bytes)?;
+        if new && let Some(files) = &mut new_files {
+            files.audio_files.push(audio_dir.join(&name));
+        }
         for &i in sources {
             if let Some(src) = s.sources.get_mut(i) {
                 src.path = format!("Audio Files/{name}");
@@ -804,14 +835,33 @@ fn write_session(session: &Session, path: &str, overwrite: bool) -> Result<(Sess
             craft_scraft_format::write_session_named(&s, &label, session_limit()).map_err(|error| EngineError::Io(error.to_string()))?
         }
     };
-    make_dir(&dir)?;
-    // Atomic-ish write: temp file then rename.
-    let tmp = p.with_extension("scraft.tmp");
-    if !overwrite && read_file(&p).is_ok_and(|old| old != text.as_bytes()) {
-        back_up(&p);
+    if new_files.is_some() {
+        write_new_session_file(&p, text.as_bytes())?;
+    } else {
+        make_dir(&dir)?;
+        // Atomic-ish write: temp file then rename.
+        let tmp = p.with_extension("scraft.tmp");
+        if !overwrite && read_file(&p).is_ok_and(|old| old != text.as_bytes()) {
+            back_up(&p);
+        }
+        replace_file(&tmp, &p, text.as_bytes())?;
     }
-    replace_file(&tmp, &p, text.as_bytes())?;
     Ok((s, written, p))
+}
+
+fn write_new_session_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    crate::file_access::check_write(path).map_err(EngineError::Io)?;
+    let mut file =
+        std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|err| EngineError::Io(format!("{}: {err}", path.display())))?;
+    let result = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(err) = result {
+        let _ = std::fs::remove_file(path);
+        return Err(EngineError::Io(format!("{}: {err}", path.display())));
+    }
+    sync_dir(path.parent().unwrap_or(Path::new("")));
+    Ok(())
 }
 
 /// Write `bytes` to `tmp`, flush it to disk and rename it over `file`, so `file` holds either the

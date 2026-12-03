@@ -7,13 +7,14 @@ use egui::{Align2, vec2};
 use serde_json::{Value, json};
 use soundcraft_engine::Engine;
 use soundcraft_engine::io::StripNames;
-use soundcraft_model::{ClipId, GroupId, Session, SourceId, TrackId};
+use soundcraft_model::{BitDepthSetting, ClipId, GroupId, Session, SourceId, TrackId};
 use soundcraft_time::Samples;
 use std::sync::Arc;
 
 mod audiosuite;
 mod duplicate_tracks;
 mod files;
+mod session_credits;
 mod strip_silence;
 
 #[cfg(test)]
@@ -21,6 +22,7 @@ use audiosuite::SPEED_RAMP_CHOICES;
 use audiosuite::audiosuite_window;
 pub use files::{NotUnicode, ask_to_save, open_path, open_session_bytes, run_or_ask, takes_path, unicode};
 use files::{OPEN_PENDING, default_dir, open_pending_session, path_dialog};
+pub use session_credits::CreditsDraft;
 use strip_silence::{AUTO_NAME_LABELS, STRIP_NAME_LABELS, StripRectangles, StripValues, auto_rename_action, strip_name_fields, strip_silence_action};
 pub use strip_silence::{StripRects, strip_silence_rectangles};
 
@@ -34,7 +36,8 @@ pub mod spot;
 pub enum Dialog {
     NewTracks(new_tracks::NewTracks),
     DuplicateTracks(duplicate_tracks::DuplicateTracks),
-    NewSession { name: String, sample_rate: u32, demo: bool },
+    NewSession { name: String, sample_rate: u32, bit_depth: BitDepthSetting, demo: bool, location: String },
+    SessionCredits(CreditsDraft),
     Bounce { path: String, format: EncodeFormat, bit_depth: String, normalize: bool, dither: bool },
     RenameTrack { id: TrackId, name: String },
     RenameClip { id: ClipId, name: String },
@@ -95,6 +98,7 @@ impl Dialogs {
             Dialog::NewTracks(_) => "new_tracks",
             Dialog::DuplicateTracks(_) => "duplicate_tracks",
             Dialog::NewSession { .. } => "new_session",
+            Dialog::SessionCredits(_) => "session_credits",
             Dialog::Bounce { .. } => "bounce",
             Dialog::RenameTrack { .. } => "rename_track",
             Dialog::RenameClip { .. } => "rename_clip",
@@ -194,7 +198,13 @@ impl Dialogs {
                 self.open_duplicate_tracks(e.target_tracks());
                 return true;
             }
-            "session.new" => Dialog::NewSession { name: "Untitled".into(), sample_rate: 48_000, demo: false },
+            "session.new" => Dialog::NewSession {
+                name: "Untitled".into(),
+                sample_rate: 48_000,
+                bit_depth: BitDepthSetting::default(),
+                demo: false,
+                location: String::new(),
+            },
             "file.bounce_mix" => {
                 let dir = e
                     .path
@@ -503,6 +513,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::NewTracks(_) => "New Tracks",
         Dialog::DuplicateTracks(_) => "Duplicate Tracks",
         Dialog::NewSession { .. } => "New Session",
+        Dialog::SessionCredits(_) => "Edit Session Metadata",
         Dialog::Bounce { .. } => "Bounce Mix",
         Dialog::RenameTrack { .. } => "Rename Track",
         Dialog::RenameClip { .. } => "Rename Clip",
@@ -551,22 +562,46 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some(("track.duplicate".into(), params));
                     }
                 }
-                Dialog::NewSession { name, sample_rate, demo } => {
+                Dialog::NewSession { name, sample_rate, bit_depth, demo, location } => {
                     ui.horizontal(|ui| {
                         ui.label(crate::localization::text("Name"));
                         crate::widgets::named_text_field(ui.text_edit_singleline(name), crate::localization::text("Name"));
                     });
-                    egui::ComboBox::from_label(crate::localization::text("Sample Rate")).selected_text(format!("{sample_rate} Hz")).show_ui(ui, |ui| {
-                        for r in soundcraft_time::SampleRate::COMMON {
-                            ui.selectable_value(sample_rate, r, format!("{r} Hz"));
-                        }
+                    ui.add_enabled_ui(!*demo, |ui| {
+                        let rate = if *demo { soundcraft_time::SampleRate::HZ_48000.hz() } else { *sample_rate };
+                        egui::ComboBox::from_label(crate::localization::text("Sample Rate")).selected_text(format!("{rate} Hz")).show_ui(ui, |ui| {
+                            for r in soundcraft_time::SampleRate::COMMON {
+                                ui.selectable_value(sample_rate, r, format!("{r} Hz"));
+                            }
+                        });
                     });
+                    egui::ComboBox::from_label(crate::localization::text("Bit Depth"))
+                        .selected_text(crate::localization::text(session_depth_label(*bit_depth)))
+                        .show_ui(ui, |ui| {
+                            for depth in [BitDepthSetting::Int16, BitDepthSetting::Int24, BitDepthSetting::Float32] {
+                                ui.selectable_value(bit_depth, depth, crate::localization::text(session_depth_label(depth)));
+                            }
+                        });
+                    if !cfg!(target_arch = "wasm32") {
+                        new_session_location(app, ui, location);
+                    }
                     crate::widgets::checkbox(ui, demo, crate::localization::text("Start from the demo session"));
                     if buttons(ui, "Create", enter) {
-                        action = Some((
-                            "session.new".into(),
-                            json!({"name": name, "sample_rate": sample_rate, "template": if *demo { "demo" } else { "blank" }}),
-                        ));
+                        let depth = match bit_depth {
+                            BitDepthSetting::Int16 => "16",
+                            BitDepthSetting::Int24 => "24",
+                            BitDepthSetting::Float32 => "32f",
+                        };
+                        let mut params = json!({"name": name, "sample_rate": sample_rate, "bit_depth": depth, "template": if *demo { "demo" } else { "blank" }});
+                        if !location.trim().is_empty() {
+                            params["location"] = json!(location.trim());
+                        }
+                        action = Some(("session.new".into(), params));
+                    }
+                }
+                Dialog::SessionCredits(draft) => {
+                    if let Some(params) = draft.form(ui) {
+                        action = Some(("session.set_metadata".into(), params));
                     }
                 }
                 Dialog::Bounce { path, format, bit_depth, normalize, dither } => {
@@ -868,7 +903,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     app.ui.status = crate::localized_format!("Exported {} clip(s) to {}", v["written"], v["dir"].as_str().unwrap_or_default());
                 }
                 Ok(_) => {}
-                Err(e) => app.ui.status = e,
+                Err(e) => {
+                    app.ui.status = e;
+                    keep = matches!(d, Dialog::NewSession { .. } | Dialog::SessionCredits(_));
+                }
             }
         }
     }
@@ -891,6 +929,41 @@ fn run_then(app: &mut SoundApp, cmd: &str, params: Value) -> Result<Value, Strin
         return Ok(Value::Null);
     }
     app.run(cmd, params)
+}
+
+pub(crate) fn session_depth_label(depth: BitDepthSetting) -> &'static str {
+    match depth {
+        BitDepthSetting::Int16 => "16-bit",
+        BitDepthSetting::Int24 => "24-bit",
+        BitDepthSetting::Float32 => "32-bit float",
+    }
+}
+
+fn new_session_location(app: &mut SoundApp, ui: &mut egui::Ui, location: &mut String) {
+    let label = crate::localization::text("Project folder location");
+    ui.label(&label);
+    ui.horizontal(|ui| {
+        crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(location).desired_width(280.0)), label);
+        if let Some(pick) = &app.services.pick_folder
+            && ui.button(crate::localization::text("Browse…")).clicked()
+            && let Some(path) = pick(std::path::Path::new(location.as_str()))
+        {
+            match unicode(&path) {
+                Ok(path) => *location = path.into(),
+                Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
+            }
+        }
+    });
+    if !app.ui.session_locations.is_empty() {
+        egui::ComboBox::from_label(crate::localization::text("Saved locations"))
+            .selected_text(crate::localization::text("Choose location…"))
+            .show_ui(ui, |ui| {
+                for path in &app.ui.session_locations {
+                    ui.selectable_value(location, path.clone(), path);
+                }
+            });
+    }
+    ui.label(crate::localization::text("Leave the location blank to create an unsaved session."));
 }
 
 /// Cancel/OK row; returns true when OK was pressed (or Enter).

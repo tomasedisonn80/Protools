@@ -72,6 +72,17 @@ impl SoundApp {
         std::mem::take(&mut self.recent_changed)
     }
 
+    pub(crate) fn remove_recent_session(&mut self, path: &str) -> bool {
+        let before = self.ui.recent_sessions.len();
+        self.ui.recent_sessions.retain(|item| !same(item, path));
+        if self.ui.recent_sessions.len() == before {
+            return false;
+        }
+        self.recent_changed = true;
+        self.ui.status = crate::localized_format!("Removed {} from recent sessions", label(path));
+        true
+    }
+
     /// Whether each recent session still exists, re-checked at most every [`EXISTS_TTL`] seconds.
     fn recent_exists(&mut self, now: f64) -> Vec<bool> {
         let stale = self.recent_checked.as_ref().is_none_or(|(at, list, _)| now - at > EXISTS_TTL || *list != self.ui.recent_sessions);
@@ -93,16 +104,29 @@ pub fn menu(app: &mut SoundApp, ui: &mut egui::Ui) {
         let now = ui.ctx().input(|i| i.time);
         let exists = app.recent_exists(now);
         let mut open = None;
+        let mut remove = None;
         for (i, path) in app.ui.recent_sessions.iter().enumerate() {
             let here = exists.get(i).copied().unwrap_or(true);
             let text = if here { label(path) } else { crate::localized_format!("{}  (missing)", label(path)) };
-            let r = ui
-                .add_enabled(here, egui::Button::new(text))
-                .on_hover_text(path.as_str())
-                .on_disabled_hover_text(crate::localized_format!("{path}\nnot found", path = path));
-            if r.clicked() {
-                open = Some(path.clone());
-            }
+            ui.horizontal(|ui| {
+                let r = ui
+                    .add_enabled(here, egui::Button::new(text))
+                    .on_hover_text(path.as_str())
+                    .on_disabled_hover_text(crate::localized_format!("{path}\nnot found", path = path));
+                if r.clicked() {
+                    open = Some(path.clone());
+                }
+                if ui
+                    .button(crate::localization::text("Remove"))
+                    .accessible_name(crate::localized_format!("Remove {} from recent sessions", label(path)))
+                    .clicked()
+                {
+                    remove = Some(path.clone());
+                }
+            });
+        }
+        if let Some(path) = remove {
+            let _ = app.run("ui.recent.remove", json!({"path": path}));
         }
         ui.separator();
         if ui.button(crate::localization::text("Clear Recent")).clicked() {
