@@ -664,6 +664,32 @@ fn send_rejects_unknown_bus() {
 }
 
 #[test]
+fn compressor_key_assignment_is_undoable_and_follows_its_insert_slot() {
+    use soundcraft_model::{ChannelFormat, Session, TrackKind, sidechain};
+
+    let mut engine = Engine::default();
+    let track = engine.session_mut().add_track(TrackKind::Aux, ChannelFormat::Stereo, None);
+    let key = engine.session_mut().add_bus("Detector", ChannelFormat::Mono);
+    engine.execute("mix.insert", &json!({"track": track, "slot": 0, "plugin": sidechain::COMPRESSOR})).unwrap();
+    let settings = engine.session().track(track).unwrap().mixer.inserts[0].clone();
+    let assign = json!({"track": track, "slot": 0, "bus": key});
+    assert!(engine.execute("mix.insert_key", &json!({"track": track, "slot": 0, "bus": u64::MAX})).is_err());
+    engine.execute("mix.insert_key", &assign).unwrap();
+    assert_eq!(engine.session().track(track).unwrap().mixer.inserts[0], settings);
+    let saved = Session::from_json(&engine.session().to_json().unwrap()).unwrap();
+    assert_eq!(sidechain::insert_key(&saved.edit, track, 0), Some(key));
+
+    engine.execute("mix.insert_move", &json!({"track": track, "from": 0, "to": 1})).unwrap();
+    assert_eq!(sidechain::insert_key(&engine.session().edit, track, 1), Some(key));
+    assert_eq!(sidechain::insert_key(&engine.session().edit, track, 0), None);
+    engine.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(sidechain::insert_key(&engine.session().edit, track, 0), Some(key));
+    assert_eq!(sidechain::insert_key(&engine.session().edit, track, 1), None);
+    engine.execute("mix.insert_remove", &json!({"track": track, "slot": 0})).unwrap();
+    assert_eq!(sidechain::insert_key(&engine.session().edit, track, 0), None);
+}
+
+#[test]
 fn insert_and_send_reject_invalid_slot() {
     let mut e = Engine::default();
     e.execute("track.new", &json!({"count": 1, "name": "Gtr", "format": "mono"})).unwrap();

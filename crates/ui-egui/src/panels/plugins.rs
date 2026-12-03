@@ -65,6 +65,9 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                         let _ = app.run("automation.plugin_protect", json!({"track": tid.0, "slot": slot, "value": protected}));
                     }
                 }
+                if !instrument {
+                    compressor_key_input(app, ui, tid, slot, &ins.plugin);
+                }
                 if instrument && soundcraft_mix::is_third_party(&ins.plugin) {
                     // A hosted instrument keeps its sounds and settings in its own editor.
                     ui.label(
@@ -352,6 +355,37 @@ pub(crate) fn recall_insert_preset_menu(
 }
 
 /// Presets in the session and in the desktop user's preset library.
+fn compressor_key_input(app: &mut SoundApp, ui: &mut Ui, track: soundcraft_model::TrackId, slot: usize, plugin: &str) {
+    use soundcraft_model::sidechain;
+    let session = app.engine.session();
+    if !session.track(track).is_some_and(|track| sidechain::supports_insert_key(track.kind, plugin)) {
+        return;
+    }
+    let assigned = sidechain::insert_key(&session.edit, track, slot);
+    let mut key = assigned;
+    let internal = crate::localization::text("Internal Detector");
+    let buses: Vec<_> =
+        session.busses.iter().filter(|bus| sidechain::supports_key_format(bus.format)).map(|bus| (bus.id, bus.name.as_str())).collect();
+    let label = assigned
+        .map_or(internal, |id| buses.iter().find(|(bus, _)| id == *bus).map_or(crate::localization::text("Unavailable Key Bus"), |(_, name)| *name));
+    let caption = crate::localization::text("Key Input");
+    egui::ComboBox::new(("compressor_key", track.0, slot), caption)
+        .selected_text(label)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut key, None, internal);
+            for (bus, name) in buses {
+                ui.selectable_value(&mut key, Some(bus), name);
+            }
+        })
+        .response
+        .accessible_name(caption);
+    if key != assigned
+        && let Err(error) = app.run("mix.insert_key", json!({"track": track, "slot": slot, "bus": key}))
+    {
+        app.ui.status = crate::localization::error_text(&error.to_string());
+    }
+}
+
 fn preset_menu(
     app: &mut SoundApp,
     ui: &mut Ui,
@@ -429,4 +463,41 @@ fn preset_menu(
         }
     });
     ui.ctx().memory_mut(|m| m.data.insert_temp(key, name));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
+    use soundcraft_model::{ChannelFormat, TrackKind, sidechain};
+
+    #[test]
+    fn compressor_key_selector_connects_an_external_bus_and_restores_internal_detection() {
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        let track = app.engine.session_mut().add_track(TrackKind::Aux, ChannelFormat::Mono, None);
+        let key = app.engine.session_mut().add_bus("Envelope", ChannelFormat::Mono);
+        app.run("mix.insert", json!({"track": track, "slot": 0, "plugin": sidechain::COMPRESSOR})).unwrap();
+        let mut harness = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(620.0, 300.0))
+            .build_ui_state(move |ui, app: &mut SoundApp| compressor_key_input(app, ui, track, 0, sidechain::COMPRESSOR), app);
+        harness.run_steps(2);
+        let open_selector = |h: &Harness<'_, SoundApp>| {
+            h.query_all_by_label("Key Input").find(|node| node.accesskit_node().role() == egui::Role::ComboBox).unwrap().click();
+        };
+        open_selector(&harness);
+        harness.run_steps(2);
+        harness.get_by_label("Envelope").click();
+        harness.run_steps(2);
+        assert_eq!(sidechain::insert_key(&harness.state().engine.session().edit, track, 0), Some(key));
+        open_selector(&harness);
+        harness.run_steps(2);
+        harness.get_by_label("Internal Detector").click();
+        harness.run_steps(2);
+        assert_eq!(sidechain::insert_key(&harness.state().engine.session().edit, track, 0), None);
+    }
 }

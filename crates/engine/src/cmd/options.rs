@@ -91,6 +91,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let console = soundcraft_model::console::ConsoleColoration::of(&s.edit);
             let console_post_tracks: Vec<_> = soundcraft_model::console::post_insert_tracks(&s.edit).collect();
             let console_bypassed_tracks: Vec<_> = soundcraft_model::console::bypassed_tracks(&s.edit).collect();
+            let insert_keys: Vec<_> = s.edit.flags.iter().filter(|key| soundcraft_model::sidechain::is_key_setting(key)).cloned().collect();
             s.edit = EditState::default();
             s.edit.selection = keep.0;
             s.edit.selected_tracks = keep.1;
@@ -99,6 +100,7 @@ pub fn specs() -> Vec<CommandSpec> {
             for track in console_post_tracks {
                 soundcraft_model::console::ConsolePlacement::Post.store(&mut s.edit, track);
             }
+            s.edit.flags.extend(insert_keys);
             for track in console_bypassed_tracks {
                 soundcraft_model::console::set_track_bypass(&mut s.edit, track, true);
             }

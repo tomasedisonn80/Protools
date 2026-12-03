@@ -75,6 +75,7 @@ pub(crate) struct Strip {
     /// Total latency of the active inserts (samples).
     pub(crate) latency: usize,
     pub(crate) reported_latency: usize,
+    pub(crate) key_inputs: [Option<BusId>; soundcraft_model::INSERT_SLOTS],
     pub(crate) console_tone: super::console::ToneState,
     console_post_insert: bool,
     console_bypass: bool,
@@ -224,6 +225,7 @@ impl Strip {
             clipbuf: Vec::new(),
             latency: 0,
             reported_latency: 0,
+            key_inputs: Default::default(),
             console_tone: Default::default(),
             console_post_insert: false,
             console_bypass: false,
@@ -490,7 +492,7 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
 }
 
 /// Run the active inserts in order; records their latency and the first gain reduction.
-fn run_inserts(t: &Track, strip: &mut Strip, blk: Block, transport: &Transport, input_age: SignalAge) {
+fn run_inserts(t: &Track, strip: &mut Strip, blk: Block, transport: &Transport, input_age: SignalAge, busses: &HashMap<BusId, BusBuf>) {
     let Block { pos, frames, .. } = blk;
     let mut gr = 0.0f32;
     let inst_latency = strip.instrument_latency();
@@ -503,7 +505,13 @@ fn run_inserts(t: &Track, strip: &mut Strip, blk: Block, transport: &Transport, 
         }
         apply_params(slot, ins, t, i, pos, blk.automation_suspended);
         slot.plugin.set_transport(transport);
-        slot.plugin.process(&mut strip.buf, frames);
+        if let Some(key) = strip.key_inputs.get(i).copied().flatten() {
+            let key =
+                busses.get(&key).filter(|bus| soundcraft_model::sidechain::supports_key_format(bus.fmt)).map_or(&[][..], |bus| bus.buf.as_slice());
+            slot.plugin.process_with_key(&mut strip.buf, frames, key);
+        } else {
+            slot.plugin.process(&mut strip.buf, frames);
+        }
         if contain_failure(slot, &mut strip.buf, frames) {
             strip.failures.record(i);
             continue;
@@ -611,7 +619,7 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
     if audio && !strip.console_post_insert {
         strip.apply_console(blk);
     }
-    run_inserts(t, strip, blk, &transport, input_age);
+    run_inserts(t, strip, blk, &transport, input_age, busses);
     if audio && strip.console_post_insert {
         strip.apply_console(blk);
     }

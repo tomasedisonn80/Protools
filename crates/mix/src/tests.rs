@@ -1323,6 +1323,62 @@ fn saturation_activity_reflects_signal_strength_and_excludes_bypassed_tracks() {
 }
 
 #[test]
+fn external_compressor_key_ducks_program_without_summing_the_key_bus() {
+    use soundcraft_model::sidechain::{COMPRESSOR, set_insert_key};
+
+    let mut session = Session::default();
+    session.edit.click = false;
+    let program_input = session.add_bus("Program source", ChannelFormat::Mono);
+    let program = session.add_bus("Program", ChannelFormat::Mono);
+    let key_input = session.add_bus("Key source", ChannelFormat::Mono);
+    let key_bus = session.add_bus("Key only", ChannelFormat::Mono);
+    // The compressor is earlier in the track list than either feeder and needs both buses.
+    let receiver = session.add_track(TrackKind::Aux, ChannelFormat::Mono, None);
+    let receiver_track = session.track_mut(receiver).unwrap();
+    receiver_track.mixer.input = Route::Bus(program);
+    receiver_track.mixer.pan = vec![-1.0];
+    let mut compressor = Insert::new(COMPRESSOR);
+    compressor.params.extend([("threshold".into(), -20.0), ("ratio".into(), 16.0), ("attack".into(), 0.1), ("release".into(), 5.0)]);
+    receiver_track.mixer.inserts[0] = Some(compressor);
+    receiver_track.mixer.inserts[1] = Some(Insert::new("gain"));
+    for (input, output) in [(program_input, program), (key_input, key_bus)] {
+        let feeder = session.add_track(TrackKind::Aux, ChannelFormat::Mono, None);
+        let track = session.track_mut(feeder).unwrap();
+        track.mixer.input = Route::Bus(input);
+        track.mixer.output = Route::Bus(output);
+    }
+    let samples = 16_384usize;
+    let tone: Vec<_> =
+        (0..samples).map(|frame| if frame < 12_288 { 0.1 * (std::f32::consts::TAU * frame as f32 / 48.0).sin() } else { 0.0 }).collect();
+    let pulses: Vec<_> = (0..samples).map(|frame| if (4_096..8_192).contains(&frame) || frame >= 12_288 { 0.9 } else { 0.0 }).collect();
+    for (idx, (input, signal)) in [(program_input, tone), (key_input, pulses)].into_iter().enumerate() {
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let source = SourceId(800 + idx as u64);
+        session.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![signal] })));
+        let clip = session.new_clip_id();
+        let track = session.track_mut(track).unwrap();
+        track.mixer.output = Route::Bus(input);
+        track.playlist_mut().unwrap().clips.push(Clip::audio(clip, "Generated", source, 0, 0, samples as i64));
+    }
+    let neighbor = add_dc_track(&mut session, 0.03, samples);
+    session.track_mut(neighbor).unwrap().mixer.pan = vec![1.0];
+    let internal = render_range(&session, Range::new(0, samples as i64), 256);
+    let inserts = session.track(receiver).unwrap().mixer.inserts.clone();
+    set_insert_key(&mut session.edit, receiver, 0, Some(key_bus));
+    let keyed = render_range(&session, Range::new(0, samples as i64), 256);
+    let peak = |output: &[f32]| output.iter().fold(0.0f32, |peak, x| peak.max(x.abs()));
+    assert_eq!(&keyed[0][1024..4096], &internal[0][1024..4096]);
+    let unkeyed_peak = peak(&internal[0][6144..8192]);
+    assert!(unkeyed_peak > 0.04, "program signal should be present: {unkeyed_peak}");
+    let keyed_peak = peak(&keyed[0][6144..8192]);
+    assert!(keyed_peak < 0.5 * unkeyed_peak, "compressor did not duck the program: {keyed_peak} / {unkeyed_peak}");
+    assert!(peak(&keyed[0][10_240..12_288]) > 0.99 * peak(&internal[0][10_240..12_288]));
+    assert!(peak(&keyed[0][13_312..]) < 1e-8, "key must never enter the program buffer or main output");
+    assert_eq!(keyed[1], internal[1]);
+    assert_eq!(session.track(receiver).unwrap().mixer.inserts, inserts);
+}
+
+#[test]
 fn delay_compensation_aligns_latent_tracks() {
     let mut s = Session::default();
     let mut imp = vec![0.0f32; 48_000];
