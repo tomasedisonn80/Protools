@@ -84,6 +84,7 @@ mod panic_probe {
     }
 }
 
+pub use audiosuite::audio_process_supports_handles;
 pub use automation_pattern::{AutomationPattern, automation_pattern_points};
 pub use bounce_destination::{bounce_folder, project_bounce_path};
 pub use file::bounce_job;

@@ -1225,7 +1225,7 @@ fn extend_edge_to_fill(e: &mut Engine, p: &Value, start: bool) -> Result<Value> 
 
 /// Where a clip's whole source file lies on the timeline. The mixer plays `offset + rel / stretch`,
 /// so the file starts `offset * stretch` before the clip and spans `frames * stretch` samples.
-fn file_span(c: &Clip, frames: Samples) -> (Samples, Samples) {
+pub(super) fn file_span(c: &Clip, frames: Samples) -> (Samples, Samples) {
     let stretch = if c.stretch.is_finite() && c.stretch > 0.0 { c.stretch } else { 1.0 };
     let scale = |n: Samples| if (stretch - 1.0).abs() >= 1e-9 { (n as f64 * stretch).round() as Samples } else { n };
     let start = c.start.saturating_sub(scale(c.source_offset()));
