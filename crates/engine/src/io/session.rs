@@ -108,19 +108,43 @@ pub fn save_session_copy(e: &Engine, path: &str) -> Result<usize> {
 }
 
 /// Open a `.scraft` session and decode its audio files (missing files are reported, not fatal).
+/// Numbered backups resolve media against their original project and open as a separate document.
 pub fn open_session(e: &mut Engine, path: impl AsRef<Path>) -> Result<Vec<String>> {
-    let path = path.as_ref();
-    open_session_linked(e, path, path)
+    load_session(e, path.as_ref(), None)
 }
 
 /// [`open_session`], following the media paths in it as if they were stored in the session file
 /// `links` (crash recovery: the session written beside the autosave, its paths from the original).
 pub(crate) fn open_session_linked(e: &mut Engine, path: &Path, links: &Path) -> Result<Vec<String>> {
-    let (session, missing) = read_linked_session(path, links)?;
+    load_session(e, path, Some(links))
+}
+
+/// Numbered backups are verbatim copies of a previous save, under its project's Backups folder.
+/// Match the file layout and saved name so other sessions in that folder open normally.
+fn numbered_backup_origin(file: &Path, session_name: &str) -> Option<PathBuf> {
+    let backups = file.parent()?;
+    if backups.file_name()? != "Backups" {
+        return None;
+    }
+    let (stem, digits) = file.file_stem()?.to_str()?.rsplit_once(" backup ")?;
+    let number: u32 = digits.parse().ok()?;
+    if stem != session_name || number == 0 || digits != number.to_string() {
+        return None;
+    }
+    let ext = file.extension()?.to_str()?;
+    Some(backups.parent()?.join(format!("{stem}.{ext}")))
+}
+
+fn load_session(e: &mut Engine, path: &Path, links: Option<&Path>) -> Result<Vec<String>> {
+    let text = read_session_text(path)?;
+    let s = Session::from_json(&text).map_err(|err| EngineError::Io(err.to_string()))?;
+    let backup = if links.is_none() { numbered_backup_origin(path, &s.name) } else { None };
+    let links = links.or(backup.as_deref()).unwrap_or(path);
+    let (session, missing) = load_session_media(s, backup.as_deref().unwrap_or(path), links);
     e.replace_session(session);
-    // Save writes back to `e.path`, which is text: a session at a name that isn't valid Unicode
-    // opens as if never saved, rather than saving to a name with replacement characters.
-    e.path = path.to_str().map(str::to_owned);
+    // A backup is read as a new document, leaving the current project and the snapshot intact.
+    // Names which aren't Unicode also need a new save location because engine paths are text.
+    e.path = if backup.is_some() { None } else { path.to_str().map(str::to_owned) };
     for m in &missing {
         e.message(format!("missing media: {m}"));
     }
@@ -129,7 +153,11 @@ pub(crate) fn open_session_linked(e: &mut Engine, path: &Path, links: &Path) -> 
 
 fn read_linked_session(path: &Path, links: &Path) -> Result<(Session, Vec<String>)> {
     let text = read_session_text(path)?;
-    let mut s = Session::from_json(&text).map_err(|err| EngineError::Io(err.to_string()))?;
+    let session = Session::from_json(&text).map_err(|err| EngineError::Io(err.to_string()))?;
+    Ok(load_session_media(session, path, links))
+}
+
+fn load_session_media(mut s: Session, path: &Path, links: &Path) -> (Session, Vec<String>) {
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut missing = Vec::new();
     let mut files = DecodedFiles::new();
@@ -155,7 +183,7 @@ fn read_linked_session(path: &Path, links: &Path) -> Result<(Session, Vec<String
     }
     missing.extend(relink_videos(&mut s, links));
     s.folder = Some(dir);
-    Ok((s, missing))
+    (s, missing)
 }
 
 /// Decode one source's audio file at the session rate.
@@ -831,6 +859,44 @@ mod save_tests {
         assert_eq!(std::fs::read_dir(dir.join("Backups")).unwrap().count(), 10);
         assert_eq!((backup(1), backup(2), backup(11)), (None, Some(versions[1].clone()), Some(versions[10].clone())));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opening_a_numbered_backup_reuses_original_audio_without_touching_the_project() {
+        let dir = Scratch::new("backup-original-audio");
+        let path = dir.0.join("Song.scraft");
+        let path = path.to_str().unwrap();
+        let mut current = with_take(0.375);
+        save_session(&mut current, path).unwrap();
+        let original_relative_audio = &current.session().sources[0].path;
+        assert!(Path::new(original_relative_audio).is_relative());
+        let audio_path = dir.0.join(original_relative_audio);
+        let audio_before = std::fs::read(&audio_path).unwrap();
+        let old_count = current.session().tracks.len();
+        current.execute("track.new", &json!({"name": "Only in current project"})).unwrap();
+        save_session(&mut current, path).unwrap();
+        let current_before = std::fs::read(path).unwrap();
+
+        let backup = dir.0.join("Backups/Song backup 1.scraft");
+        let backup_before = std::fs::read(&backup).unwrap();
+        let mut historical = Engine::default();
+        let opened = historical.execute("session.open", &json!({"path": backup})).unwrap();
+        assert_eq!(opened["missing"], json!([]));
+        let session = historical.session();
+        assert_eq!(session.tracks.len(), old_count);
+        assert_eq!(session.pool.get(session.sources[0].id).unwrap().buffer.channels[0][0], 0.375);
+        assert!(historical.path.is_none());
+        assert!(!historical.is_dirty());
+        assert!(historical.execute("session.save", &json!({})).is_err());
+        let recovered = dir.0.join("Restored/Recovered.scraft");
+        save_session(&mut historical, recovered.to_str().unwrap()).unwrap();
+        let reopened = reopen(recovered.to_str().unwrap());
+        assert_eq!(reopened.session().tracks.len(), old_count);
+
+        assert_eq!(std::fs::read(path).unwrap(), current_before);
+        assert_eq!(std::fs::read(&audio_path).unwrap(), audio_before);
+        assert_eq!(std::fs::read(backup).unwrap(), backup_before);
+        assert_eq!(current.session().tracks.len(), old_count + 1);
     }
 
     #[test]
