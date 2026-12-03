@@ -523,6 +523,8 @@ pub struct SoundApp {
     touched: std::collections::HashSet<TrackId>,
     /// Latch controls prepared while stopped for the next playback pass.
     latch_primes: std::collections::BTreeSet<(u64, soundcraft_model::AutoParam)>,
+    /// Selected start sample for the pending Latch write.
+    latch_punch_at: Option<Samples>,
     /// Tracks that wrote at least one point in Write mode during the current pass.
     wrote_tracks: std::collections::HashSet<TrackId>,
     touch_volume: Option<TouchVolume>,

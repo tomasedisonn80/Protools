@@ -120,6 +120,19 @@ fn automation(app: &mut SoundApp, ctx: &egui::Context) {
             }
         });
         ui.separator();
+        if app.ui.allow_latch_prime_in_stop {
+            ui.horizontal_wrapped(|ui| {
+                if let Some(at) = app.latch_punch_at {
+                    ui.label(crate::localized_format!("Latch punch at sample {}", at));
+                    if ui.add_enabled(!app.is_playing(), egui::Button::new(crate::localization::text("Clear Punch"))).clicked() {
+                        let _ = app.run("automation.latch_prime", json!({"action": "clear_punch"}));
+                    }
+                }
+                if ui.add_enabled(!app.is_playing(), egui::Button::new(crate::localization::text("Set Punch at Edit Insertion"))).clicked() {
+                    let _ = app.run("automation.latch_prime", json!({"action": "set_punch"}));
+                }
+            });
+        }
         if !app.latch_primes.is_empty() {
             ui.horizontal(|ui| {
                 ui.label(crate::localized_format!("Primed controls: {}", app.latch_primes.len()));

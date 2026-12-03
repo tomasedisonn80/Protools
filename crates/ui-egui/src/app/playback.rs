@@ -53,7 +53,9 @@ impl SoundApp {
         self.engine.transport.playing = true;
         self.engine.transport.position = from;
         self.break_automation_write_span();
-        self.begin_primed_latch(from);
+        if self.latch_punch_at.is_none_or(|punch| from >= punch) {
+            self.begin_primed_latch(from);
+        }
         // A fresh start resumes the playhead follow: clear a manual hold and
         // re-sync the follow tracker so the current view is not mistaken for
         // an outside move on the first frame.
@@ -75,7 +77,7 @@ impl SoundApp {
         self.play_loop = None;
         self.engine.transport.playing = false;
         self.engine.transport.recording = false;
-        self.latch_primes.clear();
+        self.clear_latch_primes();
         self.write_automation();
         let stop_at = self.engine.transport.position;
         // Snapshot the session flags first: `session_mut` below needs a
@@ -359,7 +361,20 @@ impl SoundApp {
     pub(crate) fn latch_prime_command(&mut self, params: &serde_json::Value) -> Result<serde_json::Value, String> {
         use soundcraft_model::AutoParam;
         match params.get("action").and_then(serde_json::Value::as_str) {
-            Some("clear") => self.latch_primes.clear(),
+            Some("clear") => self.clear_latch_primes(),
+            Some("set_punch") | Some("clear_punch") if self.is_playing() => {
+                return Err("Stop playback before changing the Latch punch point.".into());
+            }
+            Some("set_punch") => {
+                if !self.ui.allow_latch_prime_in_stop {
+                    return Err("Enable Allow Latch Prime in Stop to set a punch point.".into());
+                }
+                let at = soundcraft_engine::cmd::position_param(&self.engine, "automation.latch_prime", params, "at")
+                    .map_err(|error| error.to_string())?
+                    .unwrap_or(self.engine.session().edit.selection.start);
+                self.latch_punch_at = Some(at.max(0));
+            }
+            Some("clear_punch") => self.latch_punch_at = None,
             Some("prime") => {
                 let track = soundcraft_engine::cmd::track_param(&self.engine, "automation.latch_prime", params, "track")
                     .map_err(|error| error.to_string())?
@@ -378,7 +393,7 @@ impl SoundApp {
                 self.latch_primes.insert((track.0, param));
             }
             None | Some("list") => {}
-            Some(_) => return Err("Choose prime, list, or clear.".into()),
+            Some(_) => return Err("Choose prime, list, clear, set_punch, or clear_punch.".into()),
         }
         let primed: Vec<_> = self
             .latch_primes
@@ -391,7 +406,7 @@ impl SoundApp {
                 })
             })
             .collect();
-        Ok(json!({"primed": primed}))
+        Ok(json!({"primed": primed, "punch_at": self.latch_punch_at}))
     }
 
     /// A moved control can prepare its Latch state while stopped without writing automation.
@@ -438,8 +453,14 @@ impl SoundApp {
         (!session.edit.flag(kind.disarmed_flag())).then_some(value)
     }
 
+    pub(crate) fn clear_latch_primes(&mut self) {
+        self.latch_primes.clear();
+        self.latch_punch_at = None;
+    }
+
     fn begin_primed_latch(&mut self, at: Samples) {
         use soundcraft_model::AutoParam;
+        self.latch_punch_at = None;
         let primes = std::mem::take(&mut self.latch_primes);
         for (track, param) in primes {
             let track = TrackId(track);
@@ -474,8 +495,11 @@ impl SoundApp {
     /// automation since the previous one, and Stop writes a last point. A pass and whatever is
     /// dragged during it, its fader included, are one undo step.
     pub(crate) fn write_automation(&mut self) {
-        use soundcraft_model::{AutomationMode as M, AutomationWriteType as W};
+        use soundcraft_model::{AutoParam, AutomationMode as M, AutomationWriteType as W};
         if self.engine.session().edit.flag(soundcraft_model::AUTOMATION_SUSPENDED) {
+            if self.is_playing() {
+                self.clear_latch_primes();
+            }
             self.plugin_param_drag = None;
             if self.last_write_at != i64::MIN || !self.touched.is_empty() || !self.touched_sends.is_empty() || !self.touched_send_pans.is_empty() {
                 self.clear_automation_pass();
@@ -514,6 +538,9 @@ impl SoundApp {
             return;
         }
         let pos = self.engine.transport.position;
+        if playing && let Some(punch) = self.latch_punch_at.filter(|punch| pos >= *punch) {
+            self.begin_primed_latch(punch);
+        }
         // The gesture state cached from the known UI phase, never hidden-tick stale input.
         let dragging = self.pointer_down;
         let fader_track = match &self.gesture {
@@ -546,7 +573,9 @@ impl SoundApp {
                 let write = match m {
                     M::Write => playing || self.wrote_tracks.contains(&t.id),
                     M::Touch => touched_now,
-                    M::Latch | M::TouchLatch => touched_now || self.touched.contains(&t.id),
+                    M::Latch | M::TouchLatch => {
+                        !self.latch_primes.contains(&(t.id.0, AutoParam::Volume)) && (touched_now || self.touched.contains(&t.id))
+                    }
                     _ => false,
                 };
                 write.then_some((t.id, m, t.mixer.volume_db))
@@ -582,7 +611,10 @@ impl SoundApp {
                 match m {
                     M::Write => playing || self.wrote_tracks.contains(&t),
                     M::Touch => touched_now,
-                    M::Latch | M::TouchLatch => touched_now || self.touched_sends.contains(&(t, slot)),
+                    M::Latch | M::TouchLatch => {
+                        !self.latch_primes.contains(&(t.0, AutoParam::SendLevel(slot as u8)))
+                            && (touched_now || self.touched_sends.contains(&(t, slot)))
+                    }
                     _ => false,
                 }
             })
@@ -631,7 +663,7 @@ impl SoundApp {
     }
 
     fn write_send_pan_automation(&mut self, pos: Samples, playing: bool) {
-        use soundcraft_model::{AutomationMode as M, Route, send_pan_width_compatible};
+        use soundcraft_model::{AutoParam, AutomationMode as M, Route, send_pan_width_compatible};
         let active = match self.gesture {
             Some(Gesture::SendPan { track, slot }) if self.pointer_down => Some((track, slot)),
             _ => None,
@@ -654,7 +686,9 @@ impl SoundApp {
                 let write = match mode {
                     M::Write => playing || previous.is_some(),
                     M::Touch => active == Some(key),
-                    M::Latch | M::TouchLatch => active == Some(key) || previous.is_some(),
+                    M::Latch | M::TouchLatch => {
+                        !self.latch_primes.contains(&(track.id.0, AutoParam::SendPan(slot as u8))) && (active == Some(key) || previous.is_some())
+                    }
                     _ => false,
                 };
                 if write {
@@ -762,6 +796,13 @@ impl SoundApp {
         self.touched_send_pans.values_mut().for_each(|at| *at = None);
     }
 
+    fn rebase_latch_punch_after_seek(&mut self, at: Samples) {
+        if let Some(punch) = &mut self.latch_punch_at {
+            // A seek can skip preroll; never write into the timeline that it skipped.
+            *punch = (*punch).max(at);
+        }
+    }
+
     /// Play from the selection, honouring loop playback and selection end.
     pub fn play_from_selection(&mut self) {
         let s = self.engine.session();
@@ -796,7 +837,7 @@ impl SoundApp {
                     self.recorder_failed = false;
                     self.punch = None;
                     self.gesture = None;
-                    self.latch_primes.clear();
+                    self.clear_latch_primes();
                     self.clear_automation_pass();
                     self.edit_layout.follow_hold = false;
                     self.meters.clear();
@@ -818,6 +859,7 @@ impl SoundApp {
                         }
                         self.play_loop = None;
                         self.break_automation_write_span();
+                        self.rebase_latch_punch_after_seek(at);
                         self.engine.transport.position = at;
                     } else {
                         self.start_play(at, None, None);
@@ -854,6 +896,7 @@ impl SoundApp {
                             sim.0 = at;
                         }
                         self.break_automation_write_span();
+                        self.rebase_latch_punch_after_seek(at);
                     }
                     self.engine.transport.position = at;
                 }

@@ -973,7 +973,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
                         crate::docking::cancel_replaced_state(app, &ns);
                         app.ui = ns;
                         if !app.ui.allow_latch_prime_in_stop {
-                            app.latch_primes.clear();
+                            app.clear_latch_primes();
                         }
                         app.ui.undo_levels = app.ui.undo_levels.clamp(1, 64);
                         app.engine.set_history_limit(app.ui.undo_levels);

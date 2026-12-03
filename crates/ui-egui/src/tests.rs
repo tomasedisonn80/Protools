@@ -2076,3 +2076,55 @@ fn automation_latch_prime_starts_only_prepared_sends_and_stop_clears_them() {
     app.write_automation();
     assert_eq!(app.engine.session().track(track).unwrap().lane(&AutoParam::SendLevel(0)), Some(&prepared));
 }
+
+#[test]
+fn automation_latch_punch_preserves_preroll_and_writes_at_the_exact_boundary() {
+    use soundcraft_model::{AutoParam, ChannelFormat, Session, TrackKind};
+    use soundcraft_time::Range;
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Latch punch"));
+    let mixer = &mut s.track_mut(track).unwrap().mixer;
+    mixer.volume_db = -6.0;
+    mixer.automation_mode = soundcraft_model::AutomationMode::Latch;
+    let volume = s.track_mut(track).unwrap().lane_mut(&AutoParam::Volume);
+    for (at, db) in [(0, -18.0), (3_000, -24.0), (8_000, -30.0), (20_000, -36.0)] {
+        volume.set_point(at, db);
+    }
+    let original = volume.clone();
+    let punch = 7_003;
+    s.edit.selection = Range::new(punch, 20_000);
+    s.edit.pre_post_roll = true;
+    s.edit.pre_roll = 6_000;
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+    app.run("ui.set", json!({"allow_latch_prime_in_stop": true})).unwrap();
+    app.run("automation.latch_prime", json!({"action": "prime", "track": track.0, "param": "volume"})).unwrap();
+    assert_eq!(app.run("automation.latch_prime", json!({"action": "set_punch"})).unwrap()["punch_at"], punch);
+    let lane = |app: &SoundApp| app.engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap().clone();
+    app.run("transport.play", json!({})).unwrap();
+    app.handle_transport(0.03);
+    app.write_automation();
+    // A movement during preroll updates the prepared value but cannot start recording early.
+    app.pointer_down = true;
+    app.gesture = Some(super::Gesture::Fader { track, start_db: -6.0 });
+    app.run("mix.volume", json!({"track": track.0, "db": -8.0})).unwrap();
+    app.handle_transport(0.04);
+    app.write_automation();
+    assert!(app.engine.transport.position < punch);
+    assert_eq!(lane(&app), original);
+    app.pointer_down = false;
+    app.gesture = None;
+
+    app.handle_transport(0.08);
+    let sampled = app.engine.transport.position;
+    assert!(sampled > punch);
+    app.write_automation();
+    let after = lane(&app);
+    for at in [0, 3_001, punch - 2, punch - 1] {
+        assert!((after.value_at(at, 0.0) - original.value_at(at, 0.0)).abs() < 1e-5, "changed preroll at {at}");
+    }
+    assert_eq!(after.value_at(punch, 0.0), -8.0);
+    assert!(after.points.iter().any(|point| point.at == punch && point.value == -8.0));
+    assert!(after.points.iter().any(|point| point.at == sampled && point.value == -8.0));
+    assert!(after.points.contains(original.points.last().unwrap()));
+    assert_eq!(app.run("automation.latch_prime", json!({"action": "list"})).unwrap()["punch_at"], serde_json::Value::Null);
+}
