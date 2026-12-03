@@ -17,6 +17,7 @@ impl SoundApp {
         self.ui.output_window = None;
         self.bus_users_filter = None;
         self.clear_latch_primes();
+        self.held_mutes.clear();
     }
 
     /// The session is modified, or a plugin editor gesture still holds a state the session hasn't

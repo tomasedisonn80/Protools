@@ -2128,3 +2128,49 @@ fn automation_latch_punch_preserves_preroll_and_writes_at_the_exact_boundary() {
     assert!(after.points.contains(original.points.last().unwrap()));
     assert_eq!(app.run("automation.latch_prime", json!({"action": "list"})).unwrap()["punch_at"], serde_json::Value::Null);
 }
+
+#[test]
+fn automation_mute_touch_hold_renders_the_held_samples_and_preserves_other_events() {
+    use soundcraft_model::{AutoParam, AutomationMode, ChannelFormat, Clip, Session, SourceAudio, SourceId, TrackKind};
+    use soundcraft_time::Range;
+    use std::sync::Arc;
+    let mut s = Session::default();
+    let duration = 2_048;
+    let source = SourceId(70);
+    s.pool.insert(
+        source,
+        Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![vec![0.25; duration]] })),
+    );
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Tone"));
+    let clip = Clip::audio(s.new_clip_id(), "Steady tone", source, 0, 0, duration as i64);
+    let t = s.track_mut(track).unwrap();
+    t.playlist_mut().unwrap().clips.push(clip);
+    t.mixer.automation_mode = AutomationMode::Touch;
+    let mute = t.lane_mut(&AutoParam::Mute);
+    for (at, value) in [(0, 0.0), (250, 1.0), (400, 0.0), (1300, 1.0), (1500, 0.0)] {
+        mute.set_point(at, value);
+    }
+    let render = |s| soundcraft_mix::render_range(s, Range::new(0, duration as i64), 64);
+    let original = render(&s);
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+    let start = 640;
+    app.run("transport.play", json!({"from": start})).unwrap();
+    app.handle_transport(0.0);
+    app.run("automation.mute_hold", json!({"track": track.0, "action": "begin"})).unwrap();
+    assert!(render(&app.playback_session()).iter().flatten().all(|sample| *sample == 0.0));
+    assert_eq!(render(app.engine.session()), original, "a pending hold changes monitoring without editing the document");
+
+    app.handle_transport(0.01);
+    let end = app.engine.transport.position;
+    assert!(end > start && end < 1300);
+    app.run("automation.mute_hold", json!({"track": track.0, "action": "end"})).unwrap();
+    assert!(!app.engine.session().track(track).unwrap().mixer.mute);
+    let after = render(app.engine.session());
+    for (before, after) in original.iter().zip(after) {
+        for (at, (before, after)) in before.iter().zip(after).enumerate() {
+            assert_eq!(after, if (start..end).contains(&(at as i64)) { 0.0 } else { *before }, "frame {at}");
+        }
+    }
+    assert!(app.engine.undo());
+    assert_eq!(render(app.engine.session()), original);
+}

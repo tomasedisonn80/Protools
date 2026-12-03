@@ -619,9 +619,8 @@ fn toggle_rows(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) -
             let _ = app.run("mix.solo", json!({"track": id.0}));
         }
         let mute_label = crate::localized_format!("Mute for {}", track.name);
-        if text_toggle(&mut row, vec2(bw, 18.0), "M", track.mixer.mute, t.mute, &mute_label).clicked() {
-            let _ = app.run("mix.mute", json!({"track": id.0}));
-        }
+        let mute = text_toggle(&mut row, vec2(bw, 18.0), "M", app.mute_button_value(track), t.mute, &mute_label);
+        app.hold_mute_button(id, &mute);
     }
     y += 26.0;
     y

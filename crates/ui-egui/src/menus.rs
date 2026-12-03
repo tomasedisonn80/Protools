@@ -84,6 +84,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.language", "Language", "", None),
     ("ui.theme", "Appearance", "", None),
     ("ui.reduce_visual_effects", "Reduce Visual Effects", "", None),
+    ("automation.mute_hold", "Hold Mute in Touch", "", None),
     ("automation.latch_prime", "Prepare Latch Automation", "", None),
     ("ui.undo_levels", "Levels of Undo", "", None),
     ("ui.auto_name_separated_clips", "Auto-Name Separated Clips", "", None),
@@ -949,6 +950,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             json!(next)
         }
         "automation.latch_prime" => return Some(app.latch_prime_command(p)),
+        "automation.mute_hold" => return Some(app.mute_hold_command(p)),
         "ui.set" => match serde_json::to_value(&app.ui) {
             Ok(mut cur) => {
                 if let (Some(obj), Some(patch)) = (cur.as_object_mut(), p.as_object()) {

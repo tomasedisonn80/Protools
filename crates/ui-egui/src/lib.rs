@@ -351,6 +351,12 @@ struct PluginParamDrag {
     at: Samples,
 }
 
+struct MuteHold {
+    start: Samples,
+    muted: bool,
+    pointer: bool,
+}
+
 pub struct SoundApp {
     pub engine: Engine,
     /// The session path as of the last frame, and whether the recent list changed since the host
@@ -521,6 +527,7 @@ pub struct SoundApp {
     pub arrange_request: bool,
     /// Tracks whose automation was touched during this pass (Touch/Latch writing).
     touched: std::collections::HashSet<TrackId>,
+    held_mutes: std::collections::BTreeMap<u64, MuteHold>,
     /// Latch controls prepared while stopped for the next playback pass.
     latch_primes: std::collections::BTreeSet<(u64, soundcraft_model::AutoParam)>,
     /// Selected start sample for the pending Latch write.

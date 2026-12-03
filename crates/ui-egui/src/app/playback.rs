@@ -43,7 +43,7 @@ impl SoundApp {
 
     fn start_play(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
         if let Some(p) = &self.player {
-            p.update_session(self.engine.session_arc());
+            p.update_session(self.playback_session());
             p.play(from, end, looped);
         } else {
             self.sim = Some((from, end, looped));
@@ -65,6 +65,7 @@ impl SoundApp {
     }
 
     pub(crate) fn stop_play(&mut self) {
+        self.finish_mute_holds();
         if let Some(p) = &self.player {
             // Half-speed is a separate command. Stop must not leave that rate for the next Play.
             p.set_speed(1.0);
@@ -489,6 +490,103 @@ impl SoundApp {
         }
     }
 
+    fn can_hold_mute(&self, track: TrackId) -> bool {
+        use soundcraft_model::{AUTOMATION_SUSPENDED, AutomationMode, AutomationWriteType, TrackKind};
+        let s = self.engine.session();
+        self.is_playing()
+            && !s.edit.flag(AUTOMATION_SUSPENDED)
+            && !s.edit.flag(AutomationWriteType::Mute.disarmed_flag())
+            && s.track(track).is_some_and(|t| {
+                !t.inactive
+                    && !matches!(t.kind, TrackKind::Master | TrackKind::Vca | TrackKind::Video)
+                    && t.mixer.automation_mode == AutomationMode::Touch
+            })
+    }
+
+    pub(crate) fn mute_button_value(&self, track: &soundcraft_model::Track) -> bool {
+        self.held_mutes.get(&track.id.0).map_or(track.mixer.mute, |hold| hold.muted)
+    }
+
+    pub(crate) fn hold_mute_button(&mut self, track: TrackId, response: &egui::Response) {
+        if self.held_mutes.get(&track.0).is_some_and(|hold| hold.pointer) {
+            return; // The pointer release belongs to the hold, never to the static toggle.
+        }
+        if response.is_pointer_button_down_on() && response.ctx.input(|input| input.pointer.primary_down()) && self.can_hold_mute(track) {
+            self.begin_mute_hold(track, true, true);
+        } else if response.clicked() {
+            let _ = self.run("mix.mute", json!({"track": track.0}));
+        }
+    }
+
+    pub(crate) fn mute_hold_command(&mut self, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let track = soundcraft_engine::cmd::track_param(&self.engine, "automation.mute_hold", params, "track")
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "A track is required.".to_string())?;
+        match params.get("action").and_then(serde_json::Value::as_str) {
+            Some("begin") if self.can_hold_mute(track) => self.begin_mute_hold(track, true, false),
+            Some("begin") => return Err("Play an active Touch track with mute writing enabled to hold Mute.".into()),
+            Some("end") => self.finish_mute_hold(track.0),
+            _ => return Err("Choose begin or end.".into()),
+        }
+        Ok(json!({"holding": self.held_mutes.contains_key(&track.0)}))
+    }
+
+    fn begin_mute_hold(&mut self, track: TrackId, muted: bool, pointer: bool) {
+        let start = self.engine.transport.position.max(0);
+        let entry = self.held_mutes.entry(track.0);
+        if let std::collections::btree_map::Entry::Vacant(entry) = entry {
+            entry.insert(crate::MuteHold { start, muted, pointer });
+            self.refresh_mute_monitor();
+        }
+    }
+
+    fn finish_mute_hold(&mut self, track: u64) {
+        let Some(hold) = self.held_mutes.remove(&track) else { return };
+        let end = self.engine.transport.position;
+        if end > hold.start {
+            let args = json!({"track": track, "start": hold.start, "end": end, "muted": hold.muted});
+            if self.engine.execute_merged("automation.write_mute_run", &args, AUTOMATION_PASS).is_ok() {
+                self.record_written_span(TrackId(track), "mute".into(), hold.start, None);
+                self.record_written_span(TrackId(track), "mute".into(), end, Some(hold.start));
+            }
+        }
+        self.refresh_mute_monitor();
+    }
+
+    pub(crate) fn release_pointer_mutes(&mut self) {
+        let tracks: Vec<_> = self.held_mutes.iter().filter_map(|(track, hold)| hold.pointer.then_some(*track)).collect();
+        for track in tracks {
+            self.finish_mute_hold(track);
+        }
+    }
+
+    fn finish_mute_holds(&mut self) {
+        while let Some(track) = self.held_mutes.keys().next().copied() {
+            self.finish_mute_hold(track);
+        }
+    }
+
+    fn refresh_mute_monitor(&self) {
+        if let Some(player) = &self.player {
+            player.update_session(self.playback_session());
+        }
+    }
+
+    /// Only playback sees the temporary held mute. The document receives the bounded run on release.
+    pub(crate) fn playback_session(&self) -> std::sync::Arc<soundcraft_model::Session> {
+        let mut session = self.engine.session_arc();
+        if !self.held_mutes.is_empty() {
+            let session = std::sync::Arc::make_mut(&mut session);
+            for (track, hold) in &self.held_mutes {
+                if let Some(track) = session.track_mut(TrackId(*track)) {
+                    track.mixer.mute = hold.muted;
+                    track.automation.retain(|lane| lane.param != soundcraft_model::AutoParam::Mute);
+                }
+            }
+        }
+        session
+    }
+
     /// While playing, record volume automation from fader positions for tracks in Write mode, and
     /// for Touch/Latch tracks whose fader is (or, for Latch, was) being moved. Send levels and
     /// compatible send pans follow the same rules from their own controls. Each point replaces the
@@ -496,6 +594,10 @@ impl SoundApp {
     /// dragged during it, its fader included, are one undo step.
     pub(crate) fn write_automation(&mut self) {
         use soundcraft_model::{AutoParam, AutomationMode as M, AutomationWriteType as W};
+        let closed: Vec<_> = self.held_mutes.keys().copied().filter(|track| !self.can_hold_mute(TrackId(*track))).collect();
+        for track in closed {
+            self.finish_mute_hold(track);
+        }
         if self.engine.session().edit.flag(soundcraft_model::AUTOMATION_SUSPENDED) {
             if self.is_playing() {
                 self.clear_latch_primes();
@@ -757,6 +859,9 @@ impl SoundApp {
             return;
         }
         for ((track, param), mut spans) in std::mem::take(&mut self.written_automation) {
+            if param == "mute" {
+                continue;
+            }
             // Loops can write to the same stretch repeatedly. Thin overlaps once so the error
             // bound is measured against the final written curve.
             spans.sort_unstable_by_key(|span| span.start);
@@ -838,6 +943,7 @@ impl SoundApp {
                     self.punch = None;
                     self.gesture = None;
                     self.clear_latch_primes();
+                    self.held_mutes.clear();
                     self.clear_automation_pass();
                     self.edit_layout.follow_hold = false;
                     self.meters.clear();
@@ -858,6 +964,7 @@ impl SoundApp {
                             *sim = (at, None, None);
                         }
                         self.play_loop = None;
+                        self.finish_mute_holds();
                         self.break_automation_write_span();
                         self.rebase_latch_punch_after_seek(at);
                         self.engine.transport.position = at;
@@ -895,6 +1002,7 @@ impl SoundApp {
                         if let Some(sim) = &mut self.sim {
                             sim.0 = at;
                         }
+                        self.finish_mute_holds();
                         self.break_automation_write_span();
                         self.rebase_latch_punch_after_seek(at);
                     }

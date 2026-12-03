@@ -245,11 +245,16 @@ fn toggle_keys(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect) {
             (HeaderKey::Rec, m.record_arm, false, "mix.record_arm", records),
             (HeaderKey::Input, m.input_monitor, false, "mix.input_monitor", records),
             (HeaderKey::Solo, m.solo, false, "mix.solo", mixes),
-            (HeaderKey::Mute, m.mute, implied, "mix.mute", mixes),
+            (HeaderKey::Mute, app.mute_button_value(track), implied, "mix.mute", mixes),
         ];
         for (i, (key, lit, implied, cmd, shown)) in keys.into_iter().enumerate() {
-            if shown && header_toggle(ui, at(23.0 + i as f32 * 26.0, 20.0, 16.0, 16.0), id, &track.name, key, lit, implied).clicked() {
-                let _ = app.run(cmd, json!({"track": id.0}));
+            if shown {
+                let response = header_toggle(ui, at(23.0 + i as f32 * 26.0, 20.0, 16.0, 16.0), id, &track.name, key, lit, implied);
+                if key == HeaderKey::Mute {
+                    app.hold_mute_button(id, &response);
+                } else if response.clicked() {
+                    let _ = app.run(cmd, json!({"track": id.0}));
+                }
             }
         }
     }

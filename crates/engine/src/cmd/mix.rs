@@ -200,6 +200,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             set_point
         ),
+        cmd!(
+            "automation.write_mute_run",
+            "Write Mute Interval",
+            [],
+            None,
+            "{tracks?, start, end, muted: bool} — writes a half-open [start, end) interval",
+            has_selection,
+            write_mute_run
+        ),
         cmd!("automation.write_range", "Write Automation", [], None, "{track?, param, start?, end?, value}", has_selection, write_range),
         cmd!("automation.clear", "Clear Automation", [], None, "{track?, param?, start?, end?}", has_selection, clear_lane),
         cmd!(
@@ -826,6 +835,32 @@ fn set_point(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"at": at, "value": v}))
+}
+
+fn write_mute_run(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "automation.write_mute_run";
+    let tracks = tracks_required(e, id, p)?;
+    let start = position_param(e, id, p, "start")?.ok_or_else(|| bad(id, "`start` required"))?;
+    let end = position_param(e, id, p, "end")?.ok_or_else(|| bad(id, "`end` required"))?;
+    let muted = p.get("muted").and_then(Value::as_bool).ok_or_else(|| bad(id, "`muted` must be a boolean"))?;
+    if start < 0 || end <= start {
+        return Err(bad(id, "mute write requires a nonempty, nonnegative interval"));
+    }
+    let s = e.session_mut();
+    for track in tracks {
+        let Some(track) = s.track_mut(track) else { continue };
+        let base = f32::from(u8::from(track.mixer.mute));
+        let lane = track.lane_mut(&AutoParam::Mute);
+        let restore = lane.value_at(end, base);
+        // A first point also determines the curve before it, so preserve that value explicitly.
+        if start > 0 && lane.points.first().is_none_or(|pt| pt.at >= start) {
+            lane.set_point(start - 1, lane.value_at(start - 1, base));
+        }
+        lane.clear_range(start, end);
+        lane.set_point(start, f32::from(u8::from(muted)));
+        lane.set_point(end, restore);
+    }
+    Ok(json!({}))
 }
 
 fn write_range(e: &mut Engine, p: &Value) -> Result<Value> {

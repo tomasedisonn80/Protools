@@ -54,9 +54,8 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context) {
                         if text_toggle(ui, vec2(22.0, 18.0), "S", track.mixer.solo, t.solo, &format!("{name} output solo")).clicked() {
                             let _ = app.run("mix.solo", json!({"track": id.0}));
                         }
-                        if text_toggle(ui, vec2(22.0, 18.0), "M", track.mixer.mute, t.mute, &format!("{name} output mute")).clicked() {
-                            let _ = app.run("mix.mute", json!({"track": id.0}));
-                        }
+                        let mute = text_toggle(ui, vec2(22.0, 18.0), "M", app.mute_button_value(&track), t.mute, &format!("{name} output mute"));
+                        app.hold_mute_button(id, &mute);
                     });
                 }
                 // The stereo knobs, as on the track's strip; a surround panner stays in the Mix window.

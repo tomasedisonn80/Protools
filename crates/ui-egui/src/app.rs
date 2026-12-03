@@ -122,6 +122,7 @@ impl SoundApp {
             quit_requested: false,
             arrange_request: false,
             touched: std::collections::HashSet::new(),
+            held_mutes: std::collections::BTreeMap::new(),
             latch_primes: std::collections::BTreeSet::new(),
             latch_punch_at: None,
             touched_sends: std::collections::HashSet::new(),
@@ -196,6 +197,7 @@ impl SoundApp {
         if hidden {
             self.plugin_param_drag = None;
             self.pointer_down = false;
+            self.release_pointer_mutes();
             self.wants_keyboard = false;
             self.release_mixer_gesture();
         }
@@ -229,7 +231,7 @@ impl SoundApp {
         if self.engine.revision != self.last_rev {
             self.last_rev = self.engine.revision;
             if let Some(p) = &self.player {
-                p.update_session(self.engine.session_arc());
+                p.update_session(self.playback_session());
             }
         }
         self.open_inserted();
@@ -389,6 +391,10 @@ impl SoundApp {
         aaf_import::show(self, &ctx);
         updates_ui::show(self, &ctx);
         self.run_framework_dialogs(ui);
+        // The button consumes its own release first; also finish if it disappeared while held.
+        if !ctx.input(|input| input.pointer.primary_down()) {
+            self.release_pointer_mutes();
+        }
         // The sampler's drop rects are current now, so route any captured drop in this pass.
         self.route_dropped_files();
         // A scripted key (`ui.key`) is acknowledged by the framework's idle signal, not by egui's event list.
