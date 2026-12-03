@@ -296,7 +296,7 @@ fn parse_note_start(tempo: &TempoMap, input: &str) -> Option<i64> {
         return None;
     }
     let tick = tempo.tick_at_bar_beat(position);
-    (tick >= 0 && tick < i64::MAX && tempo.bar_beat_at_tick(tick) == position).then_some(tick)
+    ((0..i64::MAX).contains(&tick) && tempo.bar_beat_at_tick(tick) == position).then_some(tick)
 }
 
 fn notes_set_start(e: &mut Engine, p: &Value) -> Result<Value> {

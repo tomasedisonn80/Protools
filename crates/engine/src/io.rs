@@ -774,9 +774,29 @@ impl Drop for MediaWrites {
     }
 }
 
+/// A file can stay put for all the sources that name it, unless their audio differs.
+fn divergent_source_paths(session: &Session) -> Vec<bool> {
+    use std::collections::{HashMap, HashSet};
+    let mut audio_by_path: HashMap<&str, HashSet<Option<*const SourceAudio>>> = HashMap::new();
+    for source in &session.sources {
+        audio_by_path.entry(&source.path).or_default().insert(session.pool.get(source.id).map(Arc::as_ptr));
+    }
+    session.sources.iter().map(|source| audio_by_path.get(source.path.as_str()).is_some_and(|audio| audio.len() > 1)).collect()
+}
+
+fn configure_converted_session(session: &mut Session, encoding: &EncodeOptions, pictures: bool) {
+    native_source::clear(session);
+    session.bit_depth = match encoding.bit_depth {
+        craft_audio::BitDepth::Int16 => soundcraft_model::BitDepthSetting::Int16,
+        craft_audio::BitDepth::Float32 => soundcraft_model::BitDepthSetting::Float32,
+        _ => soundcraft_model::BitDepthSetting::Int24,
+    };
+    session.edit.set_flag(picture_copy::PORTABLE_PICTURE, pictures && !session.videos.is_empty());
+}
+
 fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> Result<(Session, usize, PathBuf)> {
     use craft_audio::EncodeFormat;
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashMap;
     let p = session_file(path);
     // Before any audio is written: a session saved outside the write root changes nothing.
     crate::file_access::check_write(&p).map_err(EngineError::Io)?;
@@ -802,24 +822,11 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     let convert = options.audio.is_some();
     let encoding = options.audio.unwrap_or_else(|| EncodeOptions::new(EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Float32));
     if convert {
-        native_source::clear(&mut s);
-        s.bit_depth = match encoding.bit_depth {
-            craft_audio::BitDepth::Int16 => soundcraft_model::BitDepthSetting::Int16,
-            craft_audio::BitDepth::Float32 => soundcraft_model::BitDepthSetting::Float32,
-            _ => soundcraft_model::BitDepthSetting::Int24,
-        };
-        s.edit.set_flag(picture_copy::PORTABLE_PICTURE, options.pictures && !s.videos.is_empty());
+        configure_converted_session(&mut s, &encoding, options.pictures);
     }
     let from = s.folder.clone();
     let same_dir = from.as_deref().is_some_and(|f| same_path(f, &dir));
-    // A file can stay put for all the sources that name it, unless their audio differs.
-    let shared_paths: Vec<bool> = {
-        let mut audio_by_path: HashMap<&str, HashSet<Option<*const SourceAudio>>> = HashMap::new();
-        for src in &s.sources {
-            audio_by_path.entry(&src.path).or_default().insert(s.pool.get(src.id).map(Arc::as_ptr));
-        }
-        s.sources.iter().map(|src| audio_by_path.get(src.path.as_str()).is_some_and(|a| a.len() > 1)).collect()
-    };
+    let shared_paths = divergent_source_paths(&s);
     // Files for audio in this save: sources playing the same audio share one. The files still to
     // write (their stem, audio and the sources naming them) are written once the size is checked.
     let mut files = HashMap::new();
