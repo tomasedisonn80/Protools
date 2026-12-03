@@ -75,6 +75,10 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
     for track in soundcraft_model::bypassed_manual_delays(&s.edit) {
         track.hash(&mut h);
     }
+    "console_post_insert_tracks".hash(&mut h);
+    for track in soundcraft_model::console::post_insert_tracks(&s.edit) {
+        track.hash(&mut h);
+    }
     h.finish() as usize
 }
 

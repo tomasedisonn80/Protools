@@ -1,11 +1,12 @@
 //! Session-wide analog saturation settings shared by the mixer and its controls.
 
-use crate::EditState;
+use crate::{EditState, TrackId};
 
 const ENABLED: &str = "mix.console.enabled";
 const DRIVE: &str = "mix.console.drive";
 const TONE: &str = "mix.console.tone";
 const FIRM: &str = "mix.console.firm";
+const POST_INSERT_PREFIX: &str = "mix.console.post_insert.";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ConsoleCharacter {
@@ -65,4 +66,46 @@ impl ConsoleColoration {
             edit.values.remove(TONE);
         }
     }
+}
+
+/// Position of the coloration stage relative to one track's normal inserts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ConsolePlacement {
+    #[default]
+    Pre,
+    Post,
+}
+
+impl ConsolePlacement {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Pre => "pre",
+            Self::Post => "post",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        match id {
+            "pre" => Some(Self::Pre),
+            "post" => Some(Self::Post),
+            _ => None,
+        }
+    }
+
+    pub fn of(edit: &EditState, track: TrackId) -> Self {
+        if edit.flag(&format!("{POST_INSERT_PREFIX}{}", track.0)) { Self::Post } else { Self::Pre }
+    }
+
+    pub fn store(self, edit: &mut EditState, track: TrackId) {
+        edit.set_flag(&format!("{POST_INSERT_PREFIX}{}", track.0), self == Self::Post);
+    }
+}
+
+/// Post-insert overrides, without allocating flag keys on the playback thread.
+pub fn post_insert_tracks(edit: &EditState) -> impl Iterator<Item = TrackId> + '_ {
+    use std::ops::Bound::{Included, Unbounded};
+    edit.flags
+        .range::<str, _>((Included(POST_INSERT_PREFIX), Unbounded))
+        .map_while(|flag| flag.strip_prefix(POST_INSERT_PREFIX))
+        .filter_map(|id| id.parse().ok().map(TrackId))
 }

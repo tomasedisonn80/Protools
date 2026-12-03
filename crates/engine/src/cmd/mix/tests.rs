@@ -4,6 +4,32 @@ use soundcraft_model::{ChannelFormat, Clip, SourceAudio, SourceId, TrackKind};
 use soundcraft_time::Range;
 use std::sync::Arc;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn console_placement_saves_and_reopens_as_a_per_track_setting() {
+    let mut e = Engine::default();
+    let a = e.execute("track.new", &json!({"name": "Post"})).unwrap()["tracks"][0].clone();
+    let b = e.execute("track.new", &json!({"name": "Pre"})).unwrap()["tracks"][0].clone();
+    let command = "mix.console_placement";
+    assert_eq!(e.execute(command, &json!({"track": a})).unwrap()["position"], "pre");
+    e.execute(command, &json!({"track": a, "position": "post"})).unwrap();
+    assert!(e.execute(command, &json!({"track": a, "position": "input"})).is_err());
+    assert_eq!(e.execute(command, &json!({"track": a})).unwrap()["position"], "post");
+    assert_eq!(e.execute(command, &json!({"track": b})).unwrap()["position"], "pre");
+
+    let dir = std::env::temp_dir().join(format!("sc-console-placement-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Placement.scraft");
+    e.execute("session.save_as", &json!({"path": path, "replace": true})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    assert_eq!(reopened.execute(command, &json!({"track": a})).unwrap()["position"], "post");
+    assert_eq!(reopened.execute(command, &json!({"track": b})).unwrap()["position"], "pre");
+    reopened.execute("setup.reset_edit_state", &json!({})).unwrap();
+    assert_eq!(reopened.execute(command, &json!({"track": a})).unwrap()["position"], "post");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn console_commands_store_sessions_settings_and_reject_invalid_updates_atomically() {
     let mut e = Engine::default();

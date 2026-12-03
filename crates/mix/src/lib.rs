@@ -57,7 +57,7 @@ use soundcraft_model::{
     AutoParam, BusId, ChannelFormat, Clip, ClipContent, Route, Session, SourceAudio, Speaker, SurroundPan, Track, TrackId, TrackKind,
 };
 use soundcraft_time::{Range, Samples, TICKS_PER_QUARTER};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Bound;
 use std::sync::Arc;
 
@@ -379,9 +379,11 @@ impl MixEngine {
                 cx.retire(st.instrument.take());
             }
         }
+        let console_post_inserts: HashSet<_> = soundcraft_model::console::post_insert_tracks(&s.edit).collect();
         for t in &s.tracks {
             let ch = strip_channels(t, main_ch);
             let strip = self.strips.entry(t.id).or_insert_with(Strip::new);
+            strip.set_console_post_insert(console_post_inserts.contains(&t.id));
             strip.ignore_reported_delay = false;
             strip.manual_delay = 0;
             if strip.buf.len() != ch || strip.buf.first().map_or(0, Vec::len) != mb {

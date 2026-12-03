@@ -1188,6 +1188,58 @@ fn console_tone_changes_the_upper_spectrum_without_changing_drive_or_inserts() {
 }
 
 #[test]
+fn moving_console_around_a_gain_insert_changes_only_the_selected_track() {
+    use soundcraft_model::console::{ConsoleCharacter, ConsoleColoration, ConsolePlacement};
+
+    // Measure after the gain insert's 20 ms parameter smoothing has settled.
+    let frames = 16_384;
+    let dry = 0.35;
+    let (mut s, left) = session_with_dc(dry, frames);
+    let right = add_dc_track(&mut s, dry, frames);
+    s.edit.click = false;
+    let color = ConsoleColoration { enabled: true, drive: 100.0, tone: 0.0, character: ConsoleCharacter::Soft };
+    color.store(&mut s.edit);
+    for (id, pan) in [(left, -1.0), (right, 1.0)] {
+        let track = s.track_mut(id).unwrap();
+        track.mixer.pan = vec![pan];
+        let mut gain = Insert::new("gain");
+        gain.params.insert("gain".into(), 6.0);
+        track.mixer.inserts[0] = Some(gain);
+    }
+
+    let gain = db_to_gain(6.0);
+    let soft = |sample: f32| sample / (1.0 + sample.abs());
+    let pre_level = soft(dry) * gain;
+    let post_level = soft(dry * gain);
+    let mut mixer = MixEngine::new(48_000.0, 512);
+    let mut block = [vec![0.0; 512], vec![0.0; 512]];
+    for offset in (0..frames).step_by(512) {
+        mixer.render(&s, offset as i64, 512, &mut block);
+    }
+    assert!((block[0][511] - pre_level).abs() < 1e-4, "{} vs {pre_level}", block[0][511]);
+    assert!((block[1][511] - pre_level).abs() < 1e-4, "{} vs {pre_level}", block[1][511]);
+
+    ConsolePlacement::Post.store(&mut s.edit, left);
+    for offset in (0..frames).step_by(512) {
+        mixer.render(&s, offset as i64, 512, &mut block);
+    }
+    assert!((block[0][511] - post_level).abs() < 1e-4, "post-insert coloration receives the hotter input");
+    assert!((block[1][511] - pre_level).abs() < 1e-4, "the neighboring insert order is unchanged");
+    assert!((pre_level - post_level).abs() > 0.05);
+    assert_eq!(ConsoleColoration::of(&s.edit), color);
+    assert_eq!(s.track(left).unwrap().mixer.inserts[0].as_ref().unwrap().params["gain"], 6.0);
+
+    let mut reopened = Session::from_json(&s.to_json().unwrap()).unwrap();
+    // The generated PCM is kept in memory by the fixture, independently of document serialization.
+    reopened.pool = s.pool.clone();
+    assert_eq!(ConsolePlacement::of(&reopened.edit, left), ConsolePlacement::Post);
+    assert_eq!(ConsolePlacement::of(&reopened.edit, right), ConsolePlacement::Pre);
+    let bounced = render_range(&reopened, Range::new(0, frames as i64), 512);
+    assert!((bounced[0][frames - 1] - post_level).abs() < 1e-4);
+    assert!((bounced[1][frames - 1] - pre_level).abs() < 1e-4);
+}
+
+#[test]
 fn delay_compensation_aligns_latent_tracks() {
     let mut s = Session::default();
     let mut imp = vec![0.0f32; 48_000];

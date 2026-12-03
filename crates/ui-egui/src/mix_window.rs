@@ -322,6 +322,7 @@ fn strip(app: &mut SoundApp, ui: &mut Ui, id: TrackId, snap: Option<&MeterSnapsh
     y = preamp_section(app, ui, &cx, y);
     y = instrument_section(app, ui, &cx, y);
     y = object_section(app, ui, &cx, y);
+    y = console_placement_section(app, ui, &cx, y);
     y = slot_sections(app, ui, &cx, y);
     y = eq_section(ui, &cx, y);
     y = comments_section(app, ui, &cx, y);
@@ -332,6 +333,28 @@ fn strip(app: &mut SoundApp, ui: &mut Ui, id: TrackId, snap: Option<&MeterSnapsh
     y = delay_readouts(app, ui, &cx, y);
     fader_and_meter(app, ui, &cx, y, snap);
     name_and_readout(app, ui, &cx);
+}
+
+fn console_placement_section(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) -> f32 {
+    use soundcraft_model::console::ConsolePlacement;
+
+    if !cx.views.iter().any(|view| view == "analog_saturation") {
+        return y;
+    }
+    if cx.track.kind == TrackKind::Audio {
+        let placement = ConsolePlacement::of(&app.engine.session().edit, cx.id);
+        let post = placement == ConsolePlacement::Post;
+        let text = crate::localization::text(if post { "Post Inserts" } else { "Pre Inserts" });
+        let label = crate::localized_format!("Analog Saturation placement for {}", cx.track.name);
+        let area = Rect::from_min_size(pos2(cx.x0, y), vec2(cx.inner_w, 17.0));
+        let mut row = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        let button = text_toggle(&mut row, area.size(), text, post, Tokens::current().accent, &label);
+        if button.clicked() {
+            let next = if post { ConsolePlacement::Pre } else { ConsolePlacement::Post };
+            let _ = app.run("mix.console_placement", json!({"track": cx.id, "position": next.id()}));
+        }
+    }
+    y + 21.0
 }
 
 /// Input gain stage ahead of the inserts (the track's trim).
@@ -1044,6 +1067,31 @@ mod tests {
         h.state_mut().run("ui.set", json!({"delay_time_mode": "samples"})).unwrap();
         h.run_steps(2);
         assert_eq!(h.get_by_label("Manual delay offset for Latency in samples").value().as_deref(), Some("480"));
+    }
+
+    #[test]
+    fn console_placement_button_changes_only_its_audio_track() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_model::console::ConsolePlacement;
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        app.run("window.mix", json!({})).unwrap();
+        app.run("view.mix_section", json!({"section": "analog_saturation"})).unwrap();
+        let a = app.run("track.new", json!({"name": "Selected"})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
+        let b = app.run("track.new", json!({"name": "Neighbor"})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1280.0, 900.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        h.get_by_label("Analog Saturation placement for Selected").click();
+        h.run_steps(2);
+        let edit = &h.state().engine.session().edit;
+        assert_eq!(ConsolePlacement::of(edit, a), ConsolePlacement::Post);
+        assert_eq!(ConsolePlacement::of(edit, b), ConsolePlacement::Pre);
     }
 
     #[test]

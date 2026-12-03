@@ -34,6 +34,15 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             console_coloration
         ),
+        cmd!(
+            "mix.console_placement",
+            "Analog Saturation Placement",
+            [],
+            None,
+            "{track?, position?: pre|post} (omitted: read current placement)",
+            has_selection,
+            console_placement
+        ),
         cmd!("mix.volume", "Set Volume", [], None, "{tracks?, db: -144..12 | delta_db}", has_selection, volume),
         cmd!(
             "mix.pan",
@@ -675,6 +684,25 @@ fn console_coloration(e: &mut Engine, p: &Value) -> Result<Value> {
         settings.store(&mut e.session_mut().edit);
     }
     Ok(json!({"enabled": settings.enabled, "drive": settings.drive, "tone": settings.tone, "character": settings.character.id()}))
+}
+
+fn console_placement(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::console::ConsolePlacement;
+
+    let command = "mix.console_placement";
+    let track = tracks_required(e, command, p)?.first().copied().ok_or_else(|| bad(command, "no track"))?;
+    if e.session().track(track).is_none_or(|track| track.kind != soundcraft_model::TrackKind::Audio) {
+        return Err(bad(command, "select an audio track"));
+    }
+    let current = ConsolePlacement::of(&e.session().edit, track);
+    let placement = match p.get("position") {
+        Some(position) => position.as_str().and_then(ConsolePlacement::parse).ok_or_else(|| bad(command, "`position` must be pre or post"))?,
+        None => current,
+    };
+    if placement != current {
+        placement.store(&mut e.session_mut().edit, track);
+    }
+    Ok(json!({"track": track, "position": placement.id()}))
 }
 
 fn insert(e: &mut Engine, p: &Value) -> Result<Value> {
