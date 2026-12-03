@@ -749,6 +749,58 @@ fn appending_shown_automation_replaces_only_the_same_saved_control() {
 }
 
 #[test]
+fn mix_groups_link_send_level_changes_by_slot_and_preserve_offsets() {
+    use soundcraft_model::Route;
+    let mut s = Session::default();
+    let first = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("First"));
+    let second = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Second"));
+    let missing = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Unassigned"));
+    let bus = s.add_bus("Send", ChannelFormat::Stereo);
+    for (id, level) in [(first, -12.0), (second, -18.0)] {
+        let track = s.track_mut(id).unwrap();
+        track.mixer.volume_db = level / 2.0;
+        for slot in 0..2 {
+            let mut send = SendSlot::new(Route::Bus(bus));
+            send.level_db = level + 3.0 * slot as f32;
+            track.mixer.sends[slot] = Some(send);
+            track.lane_mut(&AutoParam::SendLevel(slot as u8)).set_point(0, level);
+        }
+    }
+    let before = s.clone();
+    let mut e = Engine::new(s);
+    let group = e.execute("track.group", &json!({"tracks": [first, second, missing], "send_levels": ["a"]})).unwrap()["group"].clone();
+    let history = e.undo_history().len();
+    e.execute("mix.send_level", &json!({"track": first, "slot": "a", "db": -7.0})).unwrap();
+    let level = |e: &Engine, id: TrackId, slot: usize| {
+        e.session().track(id).unwrap().mixer.sends.get(slot).and_then(Option::as_ref).map(|send| send.level_db)
+    };
+    assert_eq!(level(&e, first, 0), Some(-7.0));
+    assert_eq!(level(&e, second, 0), Some(-13.0));
+    assert_eq!(level(&e, missing, 0), None);
+    for track in [first, second] {
+        let now = e.session().track(track).unwrap();
+        let old = before.track(track).unwrap();
+        assert_eq!(now.mixer.volume_db, old.mixer.volume_db);
+        assert_eq!(now.mixer.sends[1], old.mixer.sends[1]);
+        assert_eq!(now.automation, old.automation);
+    }
+    assert_eq!(e.undo_history().len(), history + 1);
+    assert!(e.undo());
+    assert_eq!(level(&e, first, 0), Some(-12.0));
+    assert_eq!(level(&e, second, 0), Some(-18.0));
+
+    assert!(e.execute("track.group_modify", &json!({"group": group, "send_levels": ["k"]})).is_err());
+    e.execute("track.group_modify", &json!({"group": group, "send_levels": ["b"]})).unwrap();
+    e.execute("mix.send_level", &json!({"track": first, "slot": "a", "db": -7.0})).unwrap();
+    assert_eq!(level(&e, second, 0), Some(-18.0));
+    e.execute("mix.send_level", &json!({"track": second, "slot": "b", "db": -11.0})).unwrap();
+    assert_eq!(level(&e, first, 1), Some(-5.0));
+    e.execute("track.group_toggle", &json!({"group": group})).unwrap();
+    e.execute("mix.send_level", &json!({"track": second, "slot": "b", "db": -6.0})).unwrap();
+    assert_eq!(level(&e, first, 1), Some(-5.0));
+}
+
+#[test]
 fn current_mix_snapshot_changes_only_selected_send_settings() {
     let mut s = Session::default();
     let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);

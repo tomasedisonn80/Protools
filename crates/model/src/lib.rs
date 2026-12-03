@@ -103,6 +103,20 @@ pub fn plugin_automation_write_enabled(edit: &EditState, track: &Track, insert: 
         && edit.flag(&plugin_automation_arm_flag(track.id, slot, param))
 }
 
+/// Mix-group attributes for linking each send fader by slot.
+pub const SEND_LEVEL_GROUP_ATTRIBUTES: [&str; SEND_SLOTS] = [
+    "send_level:a",
+    "send_level:b",
+    "send_level:c",
+    "send_level:d",
+    "send_level:e",
+    "send_level:f",
+    "send_level:g",
+    "send_level:h",
+    "send_level:i",
+    "send_level:j",
+];
+
 /// Send lanes retain slot identity independently of the current route assignment.
 pub fn send_automation_slot(param: &AutoParam) -> Option<usize> {
     match param {

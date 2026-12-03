@@ -504,7 +504,7 @@ fn slot_of(p: &Value, key: &str, max: usize) -> Option<usize> {
     slot_value(p.get(key)?, max)
 }
 
-fn slot_value(v: &Value, max: usize) -> Option<usize> {
+pub(super) fn slot_value(v: &Value, max: usize) -> Option<usize> {
     let i = if let Some(n) = v.as_u64() {
         usize::try_from(n).ok()?
     } else {
@@ -840,9 +840,11 @@ fn send_level(e: &mut Engine, p: &Value) -> Result<Value> {
         .and_then(|tr| tr.mixer.sends.get_mut(slot))
         .and_then(Option::as_mut)
         .ok_or_else(|| bad("mix.send_level", "empty send slot"))?;
-    if let Some(db) = p.get("db").and_then(Value::as_f64) {
+    let delta = p.get("db").and_then(Value::as_f64).map(|db| {
+        let previous = sl.level_db;
         sl.level_db = (db as f32).clamp(-144.0, 12.0);
-    }
+        sl.level_db - previous
+    });
     if let Some(v) = p.get("pan").and_then(Value::as_f64) {
         sl.pan = (v as f32).clamp(-1.0, 1.0);
     }
@@ -852,7 +854,17 @@ fn send_level(e: &mut Engine, p: &Value) -> Result<Value> {
     if let Some(m) = p.get("pre_fader").and_then(Value::as_bool) {
         sl.pre_fader = m;
     }
-    Ok(json!({"send": sl.clone()}))
+    let send = sl.clone();
+    if let Some(delta) = delta.filter(|delta| delta.is_finite() && *delta != 0.0) {
+        set_grouped(s, t, soundcraft_model::SEND_LEVEL_GROUP_ATTRIBUTES[slot], |track| {
+            if track.id != t
+                && let Some(send) = track.mixer.sends.get_mut(slot).and_then(Option::as_mut)
+            {
+                send.level_db = (send.level_db + delta).clamp(-144.0, 12.0);
+            }
+        });
+    }
+    Ok(json!({"send": send}))
 }
 
 fn lane_param(p: &Value, cmd: &str) -> Result<AutoParam> {
