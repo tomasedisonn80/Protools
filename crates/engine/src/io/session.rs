@@ -3,8 +3,8 @@ use super::bundle::save_session_bundle;
 use super::import::add_source;
 use super::import::{MAX_IMPORT_SAMPLES, at_rate, relink_videos};
 use super::{
-    Arc, Engine, EngineError, NewSessionFiles, OsStr, Path, PathBuf, Result, Session, SourceAudio, file_key, read_file, read_session_text,
-    stored_path, write_session, write_session_files,
+    Arc, Engine, EngineError, MediaWrites, OsStr, Path, PathBuf, Result, SaveOptions, Session, SourceAudio, file_key, picture_copy, read_file,
+    read_session_text, stored_path, write_session, write_session_files,
 };
 
 /// Save the session to `path` (a `.scraft` file). Audio that only exists in memory is written
@@ -41,29 +41,36 @@ pub(crate) fn create_saved_session(e: &mut Engine, session: Session, root: &str)
     let path = path.to_str().ok_or_else(|| EngineError::Io("The project path must be valid Unicode".into()))?;
     // create_dir is exclusive and requires the selected root to exist. Another creation or an
     // existing project using this name gets an error before any files can be overwritten.
-    std::fs::create_dir(&dir).map_err(|err| EngineError::Io(format!("{}: {err}", dir.display())))?;
-    let mut files = NewSessionFiles::default();
-    match write_session_files(&session, path, false, Some(&mut files)) {
-        Ok((saved, _, path)) => {
-            e.replace_session(saved);
-            e.path = path.to_str().map(str::to_owned);
-            Ok(())
-        }
-        Err(err) => {
-            for path in files.audio_files {
-                if crate::file_access::check_write(&path).is_ok() {
-                    let _ = std::fs::remove_file(path);
-                }
-            }
-            if let Some(path) = files.audio_dir
-                && crate::file_access::check_write(&path).is_ok()
-            {
-                let _ = std::fs::remove_dir(path);
-            }
-            let _ = std::fs::remove_dir(dir);
-            Err(err)
-        }
+    let mut project = MediaWrites::default();
+    project.mkdir(&dir, true)?;
+    let pictures = session.edit.flag(picture_copy::PORTABLE_PICTURE);
+    let (saved, _, path) = write_session_files(&session, path, SaveOptions { exclusive: true, pictures, ..Default::default() })?;
+    project.commit();
+    e.replace_session(saved);
+    e.path = path.to_str().map(str::to_owned);
+    Ok(())
+}
+
+/// Save a template with self-contained audio and picture, without retargeting the open project.
+pub(crate) fn save_template_with_media(e: &Engine, path: &str, replace: bool) -> Result<PathBuf> {
+    if cfg!(target_arch = "wasm32") {
+        return Err(EngineError::Io("Saving templates with media requires the desktop filesystem".into()));
     }
+    let options = SaveOptions { pictures: true, complete_audio: true, exclusive_file: !replace, ..Default::default() };
+    write_session_files(e.session(), path, options).map(|(_, _, path)| path)
+}
+
+/// Read a reusable document without binding the new session to the template's file.
+pub(crate) fn load_session_template(path: &str) -> Result<Session> {
+    let path = Path::new(path);
+    let (mut session, missing) = read_linked_session(path, path)?;
+    if let Some(problem) = missing.first() {
+        return Err(EngineError::Io(format!("Template media is unavailable: {problem}")));
+    }
+    if !session.videos.is_empty() {
+        session.edit.set_flag(picture_copy::PORTABLE_PICTURE, true);
+    }
+    Ok(session)
 }
 
 /// Write a copy of the session (and any audio it needs) without touching the open document —
@@ -87,6 +94,18 @@ pub fn open_session(e: &mut Engine, path: impl AsRef<Path>) -> Result<Vec<String
 /// [`open_session`], following the media paths in it as if they were stored in the session file
 /// `links` (crash recovery: the session written beside the autosave, its paths from the original).
 pub(crate) fn open_session_linked(e: &mut Engine, path: &Path, links: &Path) -> Result<Vec<String>> {
+    let (session, missing) = read_linked_session(path, links)?;
+    e.replace_session(session);
+    // Save writes back to `e.path`, which is text: a session at a name that isn't valid Unicode
+    // opens as if never saved, rather than saving to a name with replacement characters.
+    e.path = path.to_str().map(str::to_owned);
+    for m in &missing {
+        e.message(format!("missing media: {m}"));
+    }
+    Ok(missing)
+}
+
+fn read_linked_session(path: &Path, links: &Path) -> Result<(Session, Vec<String>)> {
     let text = read_session_text(path)?;
     let mut s = Session::from_json(&text).map_err(|err| EngineError::Io(err.to_string()))?;
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -102,14 +121,7 @@ pub(crate) fn open_session_linked(e: &mut Engine, path: &Path, links: &Path) -> 
     }
     missing.extend(relink_videos(&mut s, links));
     s.folder = Some(dir);
-    e.replace_session(s);
-    // Save writes back to `e.path`, which is text: a session at a name that isn't valid Unicode
-    // opens as if never saved, rather than saving to a name with replacement characters.
-    e.path = path.to_str().map(str::to_owned);
-    for m in &missing {
-        e.message(format!("missing media: {m}"));
-    }
-    Ok(missing)
+    Ok((s, missing))
 }
 
 /// Decode one source's audio file at the session rate.
@@ -208,6 +220,83 @@ mod save_tests {
         assert!(project.join("Demo session.scraft").is_file());
         assert!(!engine.session().sources.is_empty());
         assert!(engine.session().sources.iter().all(|source| project.join(&source.path).is_file()));
+    }
+
+    fn import_picture(engine: &mut Engine, file: &Path, frames: usize, at: i64) -> Vec<u8> {
+        let movie = soundcraft_video::synth::mjpeg_mov(frames).unwrap();
+        std::fs::write(file, &movie).unwrap();
+        engine.execute("file.import_video", &json!({"path": file, "at": at})).unwrap();
+        movie
+    }
+
+    #[test]
+    fn media_template_keeps_audio_midi_and_decodable_picture_independent() {
+        let scratch = Scratch::new("template-mixed-media");
+        let original = scratch.0.join("original");
+        let library = scratch.0.join("templates");
+        for dir in [&original, &library] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let mut engine = with_take(0.5);
+        let picture = import_picture(&mut engine, &original.join("Picture.mov"), 4, 24_000);
+        let session = engine.session_mut();
+        let track = session.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Pattern"));
+        let clip = session.new_clip_id();
+        let mut sequence = soundcraft_midi::Sequence::default();
+        sequence.notes.push(soundcraft_midi::Note { start: 0, length: 480, pitch: 60, velocity: 90, release_velocity: 64, channel: 0 });
+        crate::edit::place_clip(session, track, Clip::midi(clip, "Phrase", 12_000, 24_000, sequence));
+        engine.execute("session.save_as", &json!({"path": original.join("Original.scraft")})).unwrap();
+        let template = library.join("With media.scraft");
+        let without = library.join("Without media.scraft");
+        let current = engine.session_arc();
+        engine.execute("session.save_template", &json!({"path": template, "include_media": true})).unwrap();
+        engine.execute("session.save_template", &json!({"path": without, "include_media": false})).unwrap();
+        assert!(Arc::ptr_eq(&current, &engine.session_arc()));
+        std::fs::rename(original, scratch.0.join("offline-original")).unwrap();
+
+        engine.execute("session.new", &json!({"name": "Without", "template_path": without})).unwrap();
+        let blank = engine.session();
+        assert_eq!(blank.tracks.len(), current.tracks.len());
+        assert!(blank.sources.is_empty() && blank.videos.is_empty() && blank.tracks.iter().all(|track| track.clips().is_empty()));
+
+        engine.execute("session.new", &json!({"name": "With", "template_path": template, "location": scratch.0})).unwrap();
+        let project = engine.path.clone().unwrap();
+        std::fs::rename(library, scratch.0.join("offline-library")).unwrap();
+        assert!(open_session(&mut engine, &project).unwrap().is_empty());
+        let session = engine.session();
+        assert_eq!(session.tracks, current.tracks, "all three clip types keep their positions and content");
+        let audio = session.pool.get(session.sources[0].id).unwrap();
+        assert_eq!(audio.buffer.channels[0][0], 0.5);
+        let video = Path::new(&session.videos[0].path);
+        assert!(video.starts_with(scratch.0.join("With/Video Files")));
+        let bytes = std::fs::read(video).unwrap();
+        assert_eq!(bytes, picture);
+        let mut movie = soundcraft_video::Movie::open(bytes).unwrap();
+        assert!(movie.frame(1).is_ok());
+    }
+
+    #[test]
+    fn a_template_cannot_read_outside_its_root_or_leave_partial_picture_copies() {
+        let read = Scratch::new("template-read");
+        let write = Scratch::new("template-write");
+        let outside = Scratch::new("template-unreadable");
+        let mut engine = with_take(0.5);
+        import_picture(&mut engine, &read.0.join("First.mov"), 2, 12_000);
+        import_picture(&mut engine, &outside.0.join("Second.mov"), 3, 36_000);
+        let folder = write.0.join("Video Files");
+        std::fs::create_dir(&folder).unwrap();
+        let preexisting = folder.join("First.mov");
+        std::fs::write(&preexisting, b"different movie").unwrap();
+        let path = write.0.join("Partly saved.scraft");
+        let authority = crate::file_access::AutomationRoots::new(&[&read.0], &[&write.0]).unwrap();
+        let error = crate::file_access::confine(authority.as_ref(), || {
+            engine.execute("session.save_template", &json!({"path": path, "include_media": true})).unwrap_err()
+        });
+        assert!(error.to_string().contains("outside the read root"), "{error}");
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
+        assert_eq!(std::fs::read(preexisting).unwrap(), b"different movie");
+        assert!(engine.path.is_none(), "the open session keeps its own path");
     }
 
     #[test]

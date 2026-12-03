@@ -15,6 +15,7 @@ mod bundle;
 mod import;
 mod midi;
 mod midi_take;
+mod picture_copy;
 mod record;
 mod render;
 mod session;
@@ -30,7 +31,7 @@ pub use midi_take::{
 };
 pub use record::{Recording, Take, add_recording, live_span, place_recording, take_file_samples, take_part};
 pub use render::{commit_track, consolidate, refuse_longer, render_clip_gain, render_limit, sanitize_name};
-pub(crate) use session::{DecodedFiles, create_saved_session, decode_file, open_session_linked};
+pub(crate) use session::{DecodedFiles, create_saved_session, decode_file, load_session_template, open_session_linked, save_template_with_media};
 pub use session::{open_session, save_copy, save_session, save_session_copy};
 pub use strip::{StripMode, StripNames, StripScan, bounded_to_track, name_stripped_clips, strip_silence, strip_silence_ranges, transients_in};
 
@@ -207,6 +208,14 @@ pub(crate) fn session_bytes_text(name: &str, bytes: &[u8]) -> Result<String> {
 pub fn file_found(path: impl AsRef<Path>) -> bool {
     let path = path.as_ref();
     crate::file_access::check_read(path).is_ok() && path.is_file()
+}
+
+/// A managed picture already at its destination may be reused only when the file and its
+/// managed directory are physical entries. A link pointing back outside is not portable.
+fn is_managed_file(path: &Path, dir: &Path) -> bool {
+    path.parent() == Some(dir)
+        && std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir())
+        && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
 /// The file a path stored in the session file `session` refers to, or why it is not opened.
@@ -691,23 +700,63 @@ fn clip_file(dir: &str, stem: &str, names: &mut ClipNames, on_disk: impl Fn(&Pat
 /// Write `session` to `path`; returns the session with updated media paths, the number of audio
 /// files written and the final path.
 fn write_session(session: &Session, path: &str, overwrite: bool) -> Result<(Session, usize, PathBuf)> {
-    write_session_files(session, path, overwrite, None)
+    let pictures = !overwrite && session.edit.flag(picture_copy::PORTABLE_PICTURE);
+    write_session_files(session, path, SaveOptions { overwrite, pictures, ..Default::default() })
 }
 
-/// Files created by the first save into a newly claimed project folder. A failed creation can
-/// remove these entries without scanning or deleting a file that was already there.
 #[derive(Default)]
-struct NewSessionFiles {
-    audio_dir: Option<PathBuf>,
-    audio_files: Vec<PathBuf>,
+struct SaveOptions {
+    overwrite: bool,
+    exclusive: bool,
+    exclusive_file: bool,
+    pictures: bool,
+    complete_audio: bool,
 }
 
-fn write_session_files(
-    session: &Session,
-    path: &str,
-    overwrite: bool,
-    mut new_files: Option<&mut NewSessionFiles>,
-) -> Result<(Session, usize, PathBuf)> {
+/// Files created while saving a new or portable project. Failure removes only entries claimed
+/// by this write, leaving all existing media untouched.
+#[derive(Default)]
+struct MediaWrites {
+    dirs: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+}
+
+impl MediaWrites {
+    fn mkdir(&mut self, dir: &Path, exclusive: bool) -> Result<()> {
+        crate::file_access::check_write(dir).map_err(EngineError::Io)?;
+        match std::fs::create_dir(dir) {
+            Ok(()) => self.dirs.push(dir.to_owned()),
+            Err(err)
+                if !exclusive
+                    && err.kind() == std::io::ErrorKind::AlreadyExists
+                    && std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) => {}
+            Err(err) => return Err(EngineError::Io(format!("{}: {err}", dir.display()))),
+        }
+        Ok(())
+    }
+
+    fn commit(mut self) {
+        self.files.clear();
+        self.dirs.clear();
+    }
+}
+
+impl Drop for MediaWrites {
+    fn drop(&mut self) {
+        for file in &self.files {
+            if crate::file_access::check_write(file).is_ok() {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+        for dir in self.dirs.iter().rev() {
+            if crate::file_access::check_write(dir).is_ok() {
+                let _ = std::fs::remove_dir(dir);
+            }
+        }
+    }
+}
+
+fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> Result<(Session, usize, PathBuf)> {
     use std::collections::{HashMap, HashSet};
     let p = session_file(path);
     // Before any audio is written: a session saved outside the write root changes nothing.
@@ -715,6 +764,13 @@ fn write_session_files(
     let dir = p.parent().map(Path::to_path_buf).unwrap_or_default();
     let audio_dir = dir.join("Audio Files");
     let mut s = session.clone();
+    if options.complete_audio
+        && let Some(src) = s.sources.iter().find(|src| !s.pool.contains(src.id))
+    {
+        return Err(EngineError::Io(format!("{}: audio is offline", src.name)));
+    }
+    let mut media = MediaWrites::default();
+    let track_created = options.exclusive || options.pictures;
     let from = s.folder.clone();
     let same_dir = from.as_deref().is_some_and(|f| same_path(f, &dir));
     // A file can stay put for all the sources that name it, unless their audio differs.
@@ -740,11 +796,11 @@ fn write_session_files(
         }
         let exists_rel = same_dir && !Path::new(&src.path).is_absolute() && file_found(dir.join(&src.path));
         let shared = shared_paths.get(i).copied().unwrap_or(false);
-        if exists_rel && !src.unsaved && !shared {
+        if !options.complete_audio && exists_rel && !src.unsaved && !shared {
             continue;
         }
         let in_folder = Path::new(&src.path).strip_prefix(&audio_dir).ok().and_then(Path::to_str).map(str::to_string);
-        if let Some(f) = in_folder.filter(|_| !src.unsaved && file_found(&src.path)) {
+        if let Some(f) = in_folder.filter(|_| !options.complete_audio && !src.unsaved && file_found(&src.path)) {
             src.path = format!("Audio Files/{f}");
             continue;
         }
@@ -764,7 +820,7 @@ fn write_session_files(
             continue;
         }
         let mut stem = sanitize_name(&src.name);
-        if overwrite {
+        if options.overwrite {
             // One file per source id so autosaves never collide or pile up.
             // (With only an automation write root, `file_found` cannot read an existing file, so each save
             // writes a new numbered WAV: reuse never reads a file the roots do not allow, which keeps a save
@@ -783,9 +839,14 @@ fn write_session_files(
         queued.insert(Arc::as_ptr(audio), pending.len());
         pending.push((stem, Arc::clone(audio), vec![i]));
     }
+    let mut picture_links = Vec::new();
+    if options.pictures && !s.videos.is_empty() {
+        make_dir(&dir)?;
+        picture_links = picture_copy::copy_pictures(&mut s, &dir, options.exclusive, &mut media)?;
+    }
     s.folder = Some(dir.clone());
-    if !overwrite
-        && new_files.is_none()
+    if !options.overwrite
+        && !options.exclusive
         && let Some(stem) = p.file_stem().and_then(OsStr::to_str)
     {
         s.name = stem.to_string();
@@ -803,10 +864,9 @@ fn write_session_files(
     };
     let mut written = 0;
     if !pending.is_empty() {
-        if let Some(files) = &mut new_files {
-            crate::file_access::check_write(&audio_dir).map_err(EngineError::Io)?;
-            std::fs::create_dir(&audio_dir).map_err(|err| EngineError::Io(format!("{}: {err}", audio_dir.display())))?;
-            files.audio_dir = Some(audio_dir.clone());
+        if track_created {
+            make_dir(&dir)?;
+            media.mkdir(&audio_dir, options.exclusive)?;
         } else {
             make_dir(&audio_dir)?;
         }
@@ -815,8 +875,8 @@ fn write_session_files(
         let opts = EncodeOptions::new(craft_audio::EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Float32);
         let bytes = craft_audio::encode(&audio.buffer, &opts).map_err(|err| EngineError::Io(err.to_string()))?;
         let (name, new) = store_wav(&audio_dir, stem, &bytes)?;
-        if new && let Some(files) = &mut new_files {
-            files.audio_files.push(audio_dir.join(&name));
+        if new && track_created {
+            media.files.push(audio_dir.join(&name));
         }
         for &i in sources {
             if let Some(src) = s.sources.get_mut(i) {
@@ -835,18 +895,51 @@ fn write_session_files(
             craft_scraft_format::write_session_named(&s, &label, session_limit()).map_err(|error| EngineError::Io(error.to_string()))?
         }
     };
-    if new_files.is_some() {
+    if options.exclusive || options.exclusive_file {
         write_new_session_file(&p, text.as_bytes())?;
     } else {
         make_dir(&dir)?;
         // Atomic-ish write: temp file then rename.
         let tmp = p.with_extension("scraft.tmp");
-        if !overwrite && read_file(&p).is_ok_and(|old| old != text.as_bytes()) {
+        if !options.overwrite && read_file(&p).is_ok_and(|old| old != text.as_bytes()) {
             back_up(&p);
         }
-        replace_file(&tmp, &p, text.as_bytes())?;
+        if options.pictures {
+            replace_with_owned_temp(&p, text.as_bytes())?;
+        } else {
+            replace_file(&tmp, &p, text.as_bytes())?;
+        }
     }
+    for (video, link) in s.videos.iter_mut().zip(picture_links) {
+        video.path = link;
+        video.offline = None;
+    }
+    media.commit();
     Ok((s, written, p))
+}
+
+/// Portable writes may share a directory with other projects. Claim a fresh temporary name
+/// rather than deleting an existing entry to make room for it.
+fn replace_with_owned_temp(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    crate::file_access::check_write(path).map_err(EngineError::Io)?;
+    for _ in 0..1_000 {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_file_name(format!(".soundcraft-{}-{id}.scraft.tmp", std::process::id()));
+        crate::file_access::check_write(&tmp).map_err(EngineError::Io)?;
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(mut file) => {
+                let result = file.write_all(bytes).and_then(|()| file.sync_all());
+                drop(file);
+                return replace_with(&tmp, path, result);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(EngineError::Io(format!("{}: {err}", path.display()))),
+        }
+    }
+    Err(EngineError::Io(format!("{}: no free temporary file name", path.display())))
 }
 
 fn write_new_session_file(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -910,7 +1003,7 @@ fn create_new(path: &Path) -> std::io::Result<std::fs::File> {
 fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut src = std::fs::File::open(from)?;
     let mut dst = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
-    if let Err(err) = std::io::copy(&mut src, &mut dst) {
+    if let Err(err) = std::io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all()) {
         #[cfg(not(target_arch = "wasm32"))]
         drop(dst);
         let _ = std::fs::remove_file(to);
@@ -1004,7 +1097,7 @@ fn store_wav(dir: &Path, stem: &str, bytes: &[u8]) -> Result<(String, bool)> {
                 // Reused only when it may be read: whether it equals the audio must not be
                 // learnt about a file the roots allow writing beside but not reading.
                 if crate::file_access::check_read(&path).is_ok()
-                    && std::fs::metadata(&path).is_ok_and(|m| m.len() == bytes.len() as u64)
+                    && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64)
                     && std::fs::read(&path).is_ok_and(|b| b == bytes)
                 {
                     return Ok((name, false));

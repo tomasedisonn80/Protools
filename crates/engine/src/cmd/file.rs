@@ -36,10 +36,14 @@ pub fn specs() -> Vec<CommandSpec> {
             let written = crate::io::save_session_copy(e, &path)?;
             Ok(json!({"path": path, "audio_files_written": written}))
         }),
-        cmd!(noundo "session.save_template", "Save As Template...", ["File"], None, "{path, replace?: false}", always, |e, p| {
+        cmd!(noundo "session.save_template", "Save As Template...", ["File"], None, "{path, replace?: false, include_media?: false}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.save_template", "`path` required"))?.to_string();
             let file = crate::io::session_file(&path);
             refuse_replacing(e, "session.save_template", &file, p)?;
+            if bool_or(p, "include_media", false) {
+                let path = crate::io::save_template_with_media(e, &path, bool_or(p, "replace", false))?;
+                return Ok(json!({"path": path}));
+            }
             let mut s = e.session().clone();
             for t in &mut s.tracks { for pl in &mut t.playlists { pl.clips.clear() } }
             s.sources.clear();
@@ -238,17 +242,7 @@ fn new_session(e: &mut Engine, p: &Value) -> Result<Value> {
     let demo = str_param(p, "template") == Some("demo");
     let mut s = match template_path {
         Some(_) if demo => return Err(bad(id, "choose either a saved template or the demo session")),
-        Some(path) => {
-            let text = crate::io::read_session_text(path)?;
-            let template = Session::from_json(&text).map_err(|err| bad(id, err.to_string()))?;
-            if !template.sources.is_empty()
-                || !template.videos.is_empty()
-                || template.tracks.iter().flat_map(|t| &t.playlists).any(|p| !p.clips.is_empty())
-            {
-                return Err(bad(id, "this file contains media; use a template saved without media"));
-            }
-            template
-        }
+        Some(path) => crate::io::load_session_template(path)?,
         None if demo => crate::demo::demo_session(),
         None => Session::new(name.clone(), sr),
     };

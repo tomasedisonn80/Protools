@@ -83,6 +83,7 @@ pub enum Dialog {
     SaveSessionTemplate {
         path: String,
         category: String,
+        include_media: bool,
     },
     SessionCredits(CreditsDraft),
     Bounce {
@@ -387,6 +388,7 @@ impl Dialogs {
             "session.save_template" => Dialog::SaveSessionTemplate {
                 path: if home.is_empty() { format!("{name} Template.scraft") } else { format!("{home}/{name} Template.scraft") },
                 category: String::new(),
+                include_media: false,
             },
             "session.save" if e.path.is_some() => return false,
             "session.save" | "session.save_as" | "session.save_copy" => Dialog::PathPrompt {
@@ -794,11 +796,13 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some(("session.set_metadata".into(), params));
                     }
                 }
-                Dialog::SaveSessionTemplate { path, category } => {
+                Dialog::SaveSessionTemplate { path, category, include_media } => {
                     if !cfg!(target_arch = "wasm32") {
                         session_templates::category_control(app, ui, category);
+                        crate::widgets::checkbox(ui, include_media, crate::localization::text("Include audio, MIDI and picture"));
                     }
                     action = path_prompt_form(app, ui, "session.save_template", path, "path", enter).map(|(cmd, mut params)| {
+                        params["include_media"] = json!(include_media);
                         if category.trim().is_empty() {
                             (cmd, params)
                         } else {
