@@ -1036,6 +1036,11 @@ fn score_audition(app: &SoundApp, _ctx: &egui::Context, note: Option<(TrackId, u
 mod tests {
     use super::{Note, ScoreRest, TICKS_PER_QUARTER, TempoMap, score_measures, score_rests};
 
+    fn setup_score_test(ctx: &egui::Context) {
+        crate::framework::install_headless(ctx);
+        crate::fonts::install(ctx, false);
+    }
+
     #[test]
     fn dragging_score_note_duration_updates_the_midi_note_and_playback_once() {
         use egui::{Event, Modifiers, PointerButton, vec2};
@@ -1058,7 +1063,7 @@ mod tests {
         let mut app = crate::SoundApp::new(Engine::new(session), None, crate::Services::default());
         app.ui.show_score = true;
         let mut harness = Harness::builder()
-            .with_context_setup(crate::framework::install_headless)
+            .with_context_setup(setup_score_test)
             .with_size(vec2(1200.0, 800.0))
             .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
         harness.run_steps(3);
@@ -1131,7 +1136,7 @@ mod tests {
         let before = app.engine.session().to_json().unwrap();
         app.ui.show_score = true;
         let mut h = Harness::builder()
-            .with_context_setup(crate::framework::install_headless)
+            .with_context_setup(setup_score_test)
             .with_size(vec2(1280.0, 1000.0))
             .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
         h.run_steps(3);
@@ -1173,7 +1178,7 @@ mod tests {
         let mut app = crate::SoundApp::new(Engine::new(session), None, crate::Services::default());
         app.ui.show_score = true;
         let mut h = Harness::builder()
-            .with_context_setup(crate::framework::install_headless)
+            .with_context_setup(setup_score_test)
             .with_size(vec2(1200.0, 800.0))
             .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
         h.run_steps(3);
@@ -1246,7 +1251,7 @@ mod tests {
         app.ui.show_score = true;
         app.run("ui.score_entry", json!({"velocity": 77})).unwrap();
         let mut harness = Harness::builder()
-            .with_context_setup(crate::framework::install_headless)
+            .with_context_setup(setup_score_test)
             .with_size(vec2(1200.0, 800.0))
             .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
         harness.run_steps(3);
@@ -1302,7 +1307,7 @@ mod tests {
         let mut app = crate::SoundApp::new(Engine::new(session), None, crate::Services::default());
         app.ui.show_score = true;
         let mut h = Harness::builder()
-            .with_context_setup(crate::framework::install_headless)
+            .with_context_setup(setup_score_test)
             .with_size(vec2(1200.0, 800.0))
             .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
         h.run_steps(3);
@@ -1350,7 +1355,7 @@ mod tests {
         let mut app = crate::SoundApp::new(Engine::new(session), None, crate::Services::default());
         app.ui.show_score = true;
         let mut harness = Harness::builder()
-            .with_context_setup(crate::framework::install_headless)
+            .with_context_setup(setup_score_test)
             .with_size(vec2(1200.0, 800.0))
             .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
         harness.run_steps(3);
@@ -1400,10 +1405,7 @@ mod tests {
         app.ui.show_score = true;
         app.run("file.score_setup", json!({"title": "Night Signals", "composer": "Jules Vale"})).unwrap();
         let mut harness = Harness::builder()
-            .with_context_setup(|ctx| {
-                crate::framework::install_headless(ctx);
-                crate::fonts::install(ctx, false);
-            })
+            .with_context_setup(setup_score_test)
             .with_size(egui::vec2(1200.0, 800.0))
             .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
         harness.run_steps(3);
