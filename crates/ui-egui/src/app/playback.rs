@@ -14,6 +14,10 @@ pub(crate) fn automation_step_due(pos: Samples, last: Samples, step: Samples) ->
     last == i64::MIN || pos.saturating_sub(last) >= step || last.saturating_sub(pos) >= step
 }
 
+fn volume_uses_touch(mode: soundcraft_model::AutomationMode) -> bool {
+    matches!(mode, soundcraft_model::AutomationMode::Touch | soundcraft_model::AutomationMode::TouchLatch)
+}
+
 fn latch_prime_param_id(param: &soundcraft_model::AutoParam) -> Option<String> {
     use soundcraft_model::AutoParam;
     match *param {
@@ -472,7 +476,7 @@ impl SoundApp {
             }
         }
         if self.is_playing()
-            && track.mixer.automation_mode == soundcraft_model::AutomationMode::Touch
+            && volume_uses_touch(track.mixer.automation_mode)
             && !self.engine.session().edit.flag(soundcraft_model::AUTOMATION_SUSPENDED)
             && !(self.pointer_down && matches!(self.gesture, Some(Gesture::Fader { track: id, .. }) if id == track.id))
             && let Some(lane) = track.lane(&soundcraft_model::AutoParam::Volume)
@@ -580,7 +584,7 @@ impl SoundApp {
             return None;
         }
         let (kind, value) = match *param {
-            AutoParam::Volume => (W::Volume, tr.mixer.volume_db),
+            AutoParam::Volume if tr.mixer.automation_mode == M::Latch => (W::Volume, tr.mixer.volume_db),
             AutoParam::SendLevel(slot) | AutoParam::SendPan(slot) => {
                 let send = tr.mixer.sends.get(usize::from(slot))?.as_ref()?;
                 let Route::Bus(bus) = send.target else { return None };
@@ -877,17 +881,15 @@ impl SoundApp {
                 let touched_now = dragging && fader_track == Some(t.id);
                 let write = match m {
                     M::Write => playing || self.wrote_tracks.contains(&t.id),
-                    M::Touch => touched_now,
-                    M::Latch | M::TouchLatch => {
-                        !self.latch_primes.contains(&(t.id.0, AutoParam::Volume)) && (touched_now || self.touched.contains(&t.id))
-                    }
+                    M::Touch | M::TouchLatch => touched_now,
+                    M::Latch => !self.latch_primes.contains(&(t.id.0, AutoParam::Volume)) && (touched_now || self.touched.contains(&t.id)),
                     _ => false,
                 };
                 write.then_some((t.id, m, t.mixer.volume_db))
             })
             .collect();
         let touch_from = self.touch_volume.as_ref().map(|touch| touch.last_at);
-        if playing && let Some((track, M::Touch, _)) = writes.iter().find(|&&(track, _, _)| Some(track) == fader_track) {
+        if playing && let Some((track, _, _)) = writes.iter().find(|&&(track, mode, _)| Some(track) == fader_track && volume_uses_touch(mode)) {
             if let Some(touch) = &mut self.touch_volume {
                 touch.last_at = pos;
             } else {
@@ -926,7 +928,7 @@ impl SoundApp {
             .collect();
         let points = writes
             .iter()
-            .map(|&(t, mode, v)| (t, "volume".to_string(), v, if mode == M::Touch { touch_from } else { volume_from }))
+            .map(|&(t, mode, v)| (t, "volume".to_string(), v, if volume_uses_touch(mode) { touch_from } else { volume_from }))
             .chain(send_writes.iter().map(|&(t, _, slot, v)| (t, format!("send_{}_level", (b'a' + slot as u8) as char), v, send_from)));
         for &(t, mode, _) in &writes {
             self.touched.insert(t);
@@ -1048,8 +1050,9 @@ impl SoundApp {
             }
             let writing = match track.mixer.automation_mode {
                 M::Write => true,
-                M::Latch | M::TouchLatch => latched && !self.latch_primes.contains(&(track.id.0, param.clone())),
                 M::Touch => self.pointer_down && touching,
+                M::TouchLatch if param == AutoParam::Volume => self.pointer_down && touching,
+                M::Latch | M::TouchLatch => latched && !self.latch_primes.contains(&(track.id.0, param.clone())),
                 _ => false,
             };
             let Some(lane) = track.lane(&param).filter(|_| writing) else { continue };
@@ -1191,8 +1194,7 @@ impl SoundApp {
 
     fn match_touch_release(&mut self, fader_track: Option<TrackId>, pos: Samples) {
         let Some(touch) = &self.touch_volume else { return };
-        let track =
-            self.engine.session().track(touch.track).filter(|t| !t.inactive && t.mixer.automation_mode == soundcraft_model::AutomationMode::Touch);
+        let track = self.engine.session().track(touch.track).filter(|t| !t.inactive && volume_uses_touch(t.mixer.automation_mode));
         let Some(track) = track.filter(|_| pos >= touch.last_at) else {
             // Changing mode or wrapping playback ends this stretch of the pass.
             self.touch_volume = None;

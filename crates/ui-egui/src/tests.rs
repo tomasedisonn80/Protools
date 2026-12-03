@@ -688,6 +688,71 @@ fn automation_touch_release_matches_the_old_curve_over_the_configured_time() {
     }
 }
 
+#[test]
+fn automation_touch_latch_releases_main_fader_while_send_writes_to_stop() {
+    use soundcraft_model::{AutoParam, AutomationMode, ChannelFormat, Route, SendSlot, Session, TrackKind};
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Touch/Latch source"));
+    let bus = s.add_bus("Send", ChannelFormat::Stereo);
+    let tr = s.track_mut(track).unwrap();
+    tr.mixer.automation_mode = AutomationMode::TouchLatch;
+    tr.mixer.sends[0] = Some(SendSlot::new(Route::Bus(bus)));
+    tr.lane_mut(&AutoParam::Volume).set_point(0, -18.0);
+    tr.lane_mut(&AutoParam::Volume).set_point(48_000, -18.0);
+    tr.lane_mut(&AutoParam::SendLevel(0)).set_point(48_000, -30.0);
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+    app.run("ui.set", json!({"automation_match_ms": 50, "allow_latch_prime_in_stop": true})).unwrap();
+    assert!(app.run("automation.latch_prime", json!({"action": "prime", "track": track.0, "param": "volume"})).is_err());
+    app.run("transport.play", json!({"from": 1200})).unwrap();
+    app.handle_transport(0.0);
+
+    app.pointer_down = true;
+    app.move_track_fader(track, -6.0, true);
+    app.handle_transport(0.05);
+    app.write_automation();
+    let touched = app.engine.transport.position;
+    assert_eq!(app.engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap().value_at(touched, 0.0), -6.0);
+
+    // The main fader is released while the send fader takes over.
+    app.gesture = Some(super::Gesture::SendFader { track, slot: 0 });
+    app.run("mix.send_level", json!({"track": track.0, "slot": 0, "db": -9.0})).unwrap();
+    app.handle_transport(0.05);
+    let release = app.engine.transport.position;
+    app.write_automation();
+    let match_at = release + app.engine.session().sample_rate.samples(0.05);
+    let main = app.engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap().clone();
+    assert_eq!(main.value_at(release, 0.0), -6.0);
+    assert_eq!(main.value_at(match_at, 0.0), -18.0);
+
+    app.pointer_down = false;
+    app.gesture = None;
+    app.handle_transport(0.12);
+    app.write_automation();
+    let after_release = app.engine.transport.position;
+    let tr = app.engine.session().track(track).unwrap();
+    assert_eq!(app.displayed_volume(tr), -18.0);
+    assert_eq!(tr.lane(&AutoParam::Volume), Some(&main));
+    let send = tr.lane(&AutoParam::SendLevel(0)).unwrap();
+    assert_eq!(send.value_at(after_release, 0.0), -9.0);
+    assert!(send.points.iter().any(|point| point.at == after_release && point.value == -9.0));
+
+    app.handle_transport(0.05);
+    let stop = app.engine.transport.position;
+    app.run("transport.stop", json!({})).unwrap();
+    app.handle_transport(0.0);
+    let tr = app.engine.session().track(track).unwrap();
+    let send = tr.lane(&AutoParam::SendLevel(0)).unwrap().clone();
+    assert!(send.points.iter().any(|point| point.at == stop && point.value == -9.0));
+    assert_eq!(tr.lane(&AutoParam::Volume), Some(&main));
+
+    app.run("transport.play", json!({"from": stop + 4800})).unwrap();
+    app.handle_transport(0.05);
+    app.write_automation();
+    let tr = app.engine.session().track(track).unwrap();
+    assert_eq!(tr.lane(&AutoParam::SendLevel(0)), Some(&send));
+    assert_eq!(tr.lane(&AutoParam::Volume), Some(&main));
+}
+
 /// #1146: a send's level writes its own automation lane, by the track's mode like its fader: Touch
 /// while the send is dragged, Latch from the first drag until stop, Write throughout. The track's
 /// volume lane is left alone.
