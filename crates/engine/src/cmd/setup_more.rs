@@ -10,6 +10,8 @@ use soundcraft_time::Timecode;
 use std::path::Path;
 use std::sync::Arc;
 
+mod range_automation;
+
 macro_rules! option {
     ($id:literal, $label:literal, $flag:literal) => {
         cmd!(noundo $id, $label, ["Options"], None, "{value?: bool} (toggles when omitted)", always, |e, p| toggle_flag(e, p, $flag))
@@ -133,7 +135,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Session Data...",
             ["File", "Import"],
             Some("Alt+Shift+I"),
-            "{path, tracks?: [names]} — imports tracks (clips, playlists, mixer, automation, audio) from another session",
+            "{path, tracks?: [names]} imports new tracks. Pass automation_from: source track name and automation_to: destination track id or name to import only the saved automation range at its original timeline positions.",
             always,
             import_session_data
         ),
@@ -479,6 +481,9 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     let path = str_param(p, "path").filter(|x| !x.trim().is_empty()).ok_or_else(|| bad(id, "`path` required"))?.to_string();
     let text_v = crate::io::read_session_text(&path)?;
     let mut other = Session::from_json(&text_v).map_err(|err| EngineError::Io(format!("{path}: {err}")))?;
+    if p.get("automation_from").is_some() || p.get("automation_to").is_some() {
+        return range_automation::import(e, p, &other);
+    }
     crate::no_input::upgrade_legacy_inputs(&mut other);
     let names: Option<Vec<String>> =
         p.get("tracks").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());

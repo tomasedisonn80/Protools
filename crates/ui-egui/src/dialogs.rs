@@ -107,6 +107,12 @@ pub enum Dialog {
         dither: bool,
     },
     SessionCredits(CreditsDraft),
+    ImportSessionData {
+        path: String,
+        automation_only: bool,
+        source_track: String,
+        destination_track: Option<TrackId>,
+    },
     Bounce {
         path: String,
         format: EncodeFormat,
@@ -473,6 +479,12 @@ impl Dialogs {
             }
             "file.import_audio" => Dialog::PathPrompt { cmd: id.into(), title: "Import Audio".into(), path: home, key: "path".into() },
             "file.import_midi" => Dialog::PathPrompt { cmd: id.into(), title: "Import MIDI".into(), path: home, key: "path".into() },
+            "file.import_session_data" => Dialog::ImportSessionData {
+                path: home,
+                automation_only: false,
+                source_track: String::new(),
+                destination_track: e.session().edit.selected_tracks.first().copied(),
+            },
             "session.open" => Dialog::PathPrompt { cmd: id.into(), title: "Open Session".into(), path: home, key: "path".into() },
             "session.save_template" => Dialog::SaveSessionTemplate {
                 path: if home.is_empty() { format!("{name} Template.scraft") } else { format!("{home}/{name} Template.scraft") },
@@ -776,6 +788,32 @@ fn track_preset_form(
     Some((cmd, params))
 }
 
+fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialog, enter: bool) -> Option<(String, Value)> {
+    let Dialog::ImportSessionData { path, automation_only, source_track, destination_track } = d else { return None };
+    crate::widgets::checkbox(ui, automation_only, crate::localization::text("Import only the saved automation range"));
+    if *automation_only {
+        let session = app.engine.session();
+        ui.label(crate::localization::text("Source track name"));
+        crate::widgets::named_text_field(ui.text_edit_singleline(source_track), crate::localization::text("Source track name"));
+        ui.label(crate::localization::text("Destination track"));
+        let name = destination_track.and_then(|id| session.track(id)).map(|track| track.name.as_str());
+        egui::ComboBox::from_id_salt("import_automation_destination")
+            .selected_text(name.unwrap_or(crate::localization::text("Select a track")))
+            .show_ui(ui, |ui| {
+                for track in &session.tracks {
+                    ui.selectable_value(destination_track, Some(track.id), &track.name);
+                }
+            });
+    }
+    path_prompt_form(app, ui, "file.import_session_data", path, "path", enter).map(|(cmd, mut params)| {
+        if *automation_only {
+            params["automation_from"] = json!(source_track.trim());
+            params["automation_to"] = json!(destination_track);
+        }
+        (cmd, params)
+    })
+}
+
 /// The Strip Silence form: the Strip Silence command to run, or the values to carry into Rename.
 fn strip_silence_form(
     ui: &mut egui::Ui,
@@ -864,6 +902,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::SaveSessionTemplate { .. } => "Save Session Template",
         Dialog::SaveSessionCopy { .. } => "Save Session Copy",
         Dialog::SessionCredits(_) => "Edit Session Metadata",
+        Dialog::ImportSessionData { .. } => "Import Session Data",
         Dialog::Bounce { .. } => "Bounce Mix",
         Dialog::RenameTrack { .. } => "Rename Track",
         Dialog::RenameClip { .. } => "Rename Clip",
@@ -939,6 +978,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                             ("ui.save_session_template".into(), params)
                         }
                     });
+                }
+                dialog @ Dialog::ImportSessionData { .. } => {
+                    action = import_session_data_form(app, ui, dialog, enter);
                 }
                 dialog @ Dialog::SaveSessionCopy { .. } => {
                     action = save_session_copy_form(app, ui, dialog, enter);

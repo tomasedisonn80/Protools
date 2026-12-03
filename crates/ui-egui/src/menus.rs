@@ -175,6 +175,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "session.new",
     "file.import_audio",
     "file.import_midi",
+    "file.import_session_data",
     "session.open",
     "session.save",
     "session.save_as",

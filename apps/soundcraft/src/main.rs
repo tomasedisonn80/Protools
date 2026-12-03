@@ -159,7 +159,7 @@ fn services() -> Services {
         pick_open: Some(Box::new(|purpose: &str, _exts: &[&str]| {
             let d = rfd::FileDialog::new();
             let d = match purpose {
-                "session.open" => d.add_filter("SoundCraft Session", &["scraft"]),
+                "session.open" | "file.import_session_data" => d.add_filter("SoundCraft Session", &["scraft"]),
                 "file.import_aaf" => d.add_filter("AAF session data", &["aaf"]),
                 "file.import_midi" => d.add_filter("MIDI", &["mid", "midi", "smf"]),
                 "track.load_preset" | "track.preset_receiver" => d.add_filter("SoundCraft Track Preset", &["json"]),

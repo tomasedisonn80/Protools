@@ -703,6 +703,74 @@ mod save_tests {
     }
 
     #[test]
+    fn range_automation_anchors_both_edges_and_import_preserves_surrounding_ramps() {
+        use soundcraft_model::{AutoParam, AutomationPoint};
+
+        let scratch = Scratch::new("range-automation");
+        let path = scratch.0.join("Segment.scraft");
+        let mut original = Engine::default();
+        let session = original.session_mut();
+        let id = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Source"));
+        let track = session.track_mut(id).unwrap();
+        for (param, points) in
+            [(AutoParam::Volume, [(0, -12.0), (300, 0.0), (600, -12.0)]), (AutoParam::Pan(0), [(0, -0.75), (300, 0.0), (600, 0.75)])]
+        {
+            let lane = track.lane_mut(&param);
+            for (at, value) in points {
+                lane.set_point(at, value);
+            }
+        }
+        let original_track = track.clone();
+        original.execute("session.save_copy", &json!({"path": path, "start": 100, "end": 500})).unwrap();
+        assert_eq!(original.session().track(id).unwrap(), &original_track);
+        let mut saved = reopen(path.to_str().unwrap());
+        for (lane, left, middle, right) in [(AutoParam::Volume, -8.0, 0.0, -8.0), (AutoParam::Pan(0), -0.5, 0.0, 0.5)] {
+            assert_eq!(
+                saved.session().track(id).unwrap().lane(&lane).unwrap().points,
+                [AutomationPoint { at: 100, value: left }, AutomationPoint { at: 300, value: middle }, AutomationPoint { at: 500, value: right },]
+            );
+        }
+        saved.execute("edit.select", &json!({"start": 200})).unwrap();
+        saved.execute("session.save", &json!({})).unwrap();
+
+        let mut destination = Engine::default();
+        let session = destination.session_mut();
+        let id = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Destination"));
+        let track = session.track_mut(id).unwrap();
+        for (param, points) in [
+            (AutoParam::Volume, [(0, 4.0), (50, 2.0), (250, -5.0), (550, -10.0), (600, -8.0)]),
+            (AutoParam::Pan(0), [(0, 0.25), (50, 0.5), (250, 0.9), (550, 0.0), (600, 0.125)]),
+        ] {
+            let lane = track.lane_mut(&param);
+            for (at, value) in points {
+                lane.set_point(at, value);
+            }
+        }
+        let import = json!({"path": path, "automation_from": "Source", "automation_to": id.0});
+        track.lane_mut(&AutoParam::Pan(0)).enabled = false;
+        let disabled = destination.session_arc();
+        assert!(destination.execute("file.import_session_data", &import).is_err());
+        assert!(Arc::ptr_eq(&disabled, &destination.session_arc()));
+        let track = destination.session_mut().track_mut(id).unwrap();
+        track.lane_mut(&AutoParam::Pan(0)).enabled = true;
+        let previous = track.clone();
+        let result = destination.execute("file.import_session_data", &import).unwrap();
+        assert_eq!(result["automation_lanes"], 2);
+        assert_eq!(destination.session().tracks.len(), 1);
+        let now = destination.session().track(id).unwrap();
+        for (new, old) in now.automation.iter().zip(&previous.automation) {
+            let source = original_track.lane(&new.param).unwrap();
+            for at in 0..=620 {
+                let expected = if (100..=500).contains(&at) { source } else { old }.value_at(at, 0.0);
+                assert!((new.value_at(at, 0.0) - expected).abs() < 0.000_001, "{} at {}", new.param.label(), at);
+            }
+            assert!(old.points.iter().filter(|point| point.at < 100 || point.at > 500).all(|point| new.points.contains(point)));
+        }
+        destination.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(destination.session().track(id).unwrap(), &previous);
+    }
+
+    #[test]
     fn a_session_file_too_large_to_parse_is_refused_unread() {
         // #892: a session file is read whole and parsed; past the cap it is refused by its size.
         // The file's length is set, not written, so it takes no time or space to make.
