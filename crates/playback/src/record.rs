@@ -725,6 +725,50 @@ mod tests {
     }
 
     #[test]
+    fn stopped_monitoring_policy_leaves_the_saved_recording_equal_to_generated_input() {
+        use soundcraft_model::{ChannelFormat, Route, Session, TrackKind};
+
+        const FRAMES: usize = 480;
+        let input: Vec<f32> = (0..FRAMES).map(|frame| (frame as f32 * 0.05).sin() * 0.3).collect();
+        let folder = std::env::temp_dir().join(format!("soundcraft-monitor-policy-take-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Generated In"));
+        let mixer = &mut session.track_mut(track).unwrap().mixer;
+        mixer.input = Route::Hardware("In 1".into());
+        mixer.record_arm = true;
+        let mut mixer = soundcraft_mix::MixEngine::new(48_000.0, FRAMES);
+        mixer.input = vec![input.clone()];
+        let mut output = vec![vec![0.0; FRAMES]; 2];
+
+        let shared = Arc::new(Shared::new(CaptureRing::new(1024)));
+        let mut recorder = recorder(&shared);
+        for enabled in [false, true] {
+            mixer.monitor_only = true;
+            mixer.recording = false;
+            mixer.mute_armed_while_stopped = enabled;
+            mixer.render(&session, 0, FRAMES, &mut output);
+            let audible = output.iter().flatten().any(|sample| sample.abs() > 0.01);
+            assert_eq!(audible, !enabled);
+            session.track_mut(track).unwrap().mixer.input_monitor = true;
+            mixer.render(&session, 0, FRAMES, &mut output);
+            assert!(output.iter().flatten().any(|sample| sample.abs() > 0.01));
+            session.track_mut(track).unwrap().mixer.input_monitor = false;
+
+            let file = folder.join(format!("Test {enabled}.wav"));
+            recorder.arm(vec![(track, vec![0], file.clone())], ONE_FILE).unwrap();
+            mixer.monitor_only = false;
+            mixer.recording = true;
+            shared.capture(&input, &mut 0);
+            mixer.render(&session, 0, FRAMES, &mut output);
+            assert!(output.iter().flatten().any(|sample| sample.abs() > 0.01));
+            assert_eq!(recorder.finish(), (vec![(track, file.clone())], None));
+            assert_eq!(decode(&file), [input.clone()]);
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn float_aiff_and_wav_take_files_checkpoint_and_split_on_whole_frames() {
         let dir = std::env::temp_dir().join(format!("soundcraft-take-container-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
