@@ -1640,3 +1640,24 @@ automation	trim	微调
 	Unknown	未知
 	Use Default Folder	使用默认文件夹
 	{seconds:.3} s	{seconds:.3} 秒
+	Audition Channel	试听声道
+	Channel {}	声道 {}
+	Convert sustain to note lengths	将延音转换为音符时值
+	Create Aux Return…	创建辅助返回…
+	Destination peak {}	目标峰值 {}
+	Follow Grid	跟随网格
+	Hide Video Clips	隐藏视频片段
+	Link playlist selection	联动播放列表选择
+	Missing plug-ins report exported	已导出缺失插件报告
+	No missing plug-ins	没有缺失的插件
+	Output destination meter for {}	{} 的输出目标电平表
+	Plug-in ID	插件 ID
+	Remove converted sustain events	移除已转换的延音事件
+	Restore Saved Tracks	恢复已保存的轨道
+	Send to Existing Aux…	发送到现有辅助轨道…
+	Send to {}	发送至 {}
+	Send {} destination meter for {}	发送 {} 的目标电平表（轨道 {}）
+	Slot	插槽
+	Stop Audition	停止试听
+	{} Send {}	{} 发送 {}
+	{} dBFS	{} dBFS
