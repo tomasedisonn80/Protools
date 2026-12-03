@@ -509,8 +509,11 @@ mod tests {
         h.get_by_label(path.to_str().unwrap());
         assert_eq!(h.state().engine.revision, revision);
 
-        h.get_by_label("Close").click();
+        // Loaded properties add grid rows and move the Close button on the next layout pass.
         h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "Close").click();
+        h.run_steps(3);
+        assert_eq!(h.state().dialogs.open_name(), None);
         std::fs::remove_file(path).unwrap();
         inspect(&mut h);
         h.get_by_label_contains("Audio source file is unavailable");
