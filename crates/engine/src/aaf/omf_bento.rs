@@ -22,7 +22,7 @@ pub(super) fn ungroup(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
 
 fn convert(mut bytes: Vec<u8>, grouped: bool) -> Result<Vec<u8>, String> {
     let label_at = bytes.len().checked_sub(LABEL_SIZE).ok_or("Missing OMF container label")?;
-    let mut label: [u8; LABEL_SIZE] = bytes[label_at..].try_into().expect("fixed-size label");
+    let mut label: [u8; LABEL_SIZE] = bytes[label_at..].try_into().map_err(|_| "Invalid OMF label size")?;
     if label[..8] != MAGIC {
         return Err("Invalid OMF container label".into());
     }
@@ -33,8 +33,8 @@ fn convert(mut bytes: Vec<u8>, grouped: bool) -> Result<Vec<u8>, String> {
     if version != if grouped { 1 } else { 2 } {
         return Err("Unsupported OMF container version or byte order".into());
     }
-    let offset = read_label_word(&label, 16);
-    let length = read_label_word(&label, 20);
+    let offset = read_label_word(&label, 16)?;
+    let length = read_label_word(&label, 20)?;
     if length > MAX_TOC_BYTES || offset.checked_add(length) != Some(label_at) {
         return Err("Invalid or oversized OMF table of contents".into());
     }
@@ -48,8 +48,9 @@ fn convert(mut bytes: Vec<u8>, grouped: bool) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn read_label_word(label: &[u8; LABEL_SIZE], index: usize) -> usize {
-    u32::from_be_bytes(label[index..index + 4].try_into().expect("fixed label field")) as usize
+fn read_label_word(label: &[u8; LABEL_SIZE], index: usize) -> Result<usize, String> {
+    let field = label.get(index..index + 4).and_then(|bytes| bytes.try_into().ok()).ok_or("Missing OMF label field")?;
+    Ok(u32::from_be_bytes(field) as usize)
 }
 
 fn group_toc(mut input: &[u8], block_size: usize) -> Result<Vec<u8>, String> {
@@ -167,7 +168,7 @@ mod tests {
         let compact = original.finish();
         let grouped = group(compact.clone()).unwrap();
         assert_eq!(&grouped[grouped.len() - 12..grouped.len() - 10], &2_u16.to_be_bytes());
-        let offset = read_label_word(grouped[grouped.len() - LABEL_SIZE..].try_into().unwrap(), 16);
+        let offset = read_label_word(grouped[grouped.len() - LABEL_SIZE..].try_into().unwrap(), 16).unwrap();
         assert_eq!(grouped[offset], NEW_OBJECT);
         assert_eq!(&grouped[offset + 1..offset + 5], &1_u32.to_be_bytes());
         assert_eq!(&grouped[offset + 5..offset + 9], &2_u32.to_be_bytes());
@@ -177,7 +178,7 @@ mod tests {
     }
 
     #[test]
-    fn grouped_bento_refuses_truncated_and_oversized_directory_operations() {
+    fn grouped_bento_refuses_truncated_and_cross_block_directory_operations() {
         assert!(ungroup_toc(&[NEW_OBJECT, 0, 0, 0, 1], 1024).is_err());
         assert!(group_toc(&[NEW_OBJECT, 0, 0, 0, 1, NEW_TYPE], 1024).is_err());
         let mut truncated = vec![PADDING; 1024];

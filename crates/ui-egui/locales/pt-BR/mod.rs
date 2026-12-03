@@ -8,7 +8,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Master Saturation" => "Saturação no master",
         "Master Saturation Activity" => "Atividade de saturação no master",
         "Inactive" => "Inativo",
-        "Peak signal change from saturation, shown as a percentage of full scale" => "Alteração máxima no sinal causada pela saturação, em porcentagem da escala total",
+        "Peak signal change from saturation, shown as a percentage of full scale" => {
+            "Alteração máxima no sinal causada pela saturação, em porcentagem da escala total"
+        }
         "Analog Saturation placement for {}" => "Posição da saturação analógica para {}",
         "Bypass Analog Saturation for {}" => "Ignorar saturação analógica para {}",
         "Saturation Activity for {}" => "Atividade de saturação para {}",
@@ -39,7 +41,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Shared drive for audio tracks" => "Intensidade compartilhada pelas faixas de áudio",
         "Tone " => "Timbre ",
         "Analog Saturation Tone" => "Timbre da saturação analógica",
-        "Negative values darken the sound. Positive values brighten it." => "Valores negativos deixam o som mais escuro. Valores positivos deixam o som mais brilhante.",
+        "Negative values darken the sound. Positive values brighten it." => {
+            "Valores negativos deixam o som mais escuro. Valores positivos deixam o som mais brilhante."
+        }
         "Character" => "Caráter",
         "Track: {}" => "Faixa: {}",
         "Existing Name" => "Nome atual",
@@ -59,7 +63,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Bounce saved, but audio import failed: {error}" => "Mixagem salva, mas a importação do áudio falhou: {error}",
         "Bounced and imported {name}" => "Mixagem renderizada e importada: {name}",
         "Show real-time note changes" => "Mostrar alterações de notas em tempo real",
-        "Outlines show playback positions. Edit the filled source notes." => "Os contornos indicam as posições de reprodução. Edite as notas preenchidas da origem.",
+        "Outlines show playback positions. Edit the filled source notes." => {
+            "Os contornos indicam as posições de reprodução. Edite as notas preenchidas da origem."
+        }
         "Link Same-Type Tracks" => "Vincular faixas do mesmo tipo",
         "+ Marker" => "+ Marcador",
         "+ Selection" => "+ Seleção",
@@ -760,7 +766,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Score playback scrolling" => "Rolagem da partitura durante a reprodução",
         "Tick delay" => "Atraso em ticks",
         "A4" => "A4",
-        "Adds silence from the surrounding session timecode frame edges to the bounce range." => "Adiciona silêncio entre o intervalo renderizado e os limites dos quadros de timecode.",
+        "Adds silence from the surrounding session timecode frame edges to the bounce range." => {
+            "Adiciona silêncio entre o intervalo renderizado e os limites dos quadros de timecode."
+        }
         "Automatic height" => "Altura automática",
         "Landscape" => "Paisagem",
         "Letter" => "Carta",
