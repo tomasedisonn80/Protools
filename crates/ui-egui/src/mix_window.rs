@@ -671,9 +671,14 @@ fn delay_readouts(app: &SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) -> f32
     );
     column.spacing_mut().item_spacing.y = 0.0;
     let t = Tokens::current();
-    for (short, label, value) in [
-        ("Delay", crate::localized_format!("Reported insert delay for {}", cx.track.name), delay.map(|delay| delay.reported)),
-        ("Comp", crate::localized_format!("Applied delay compensation for {}", cx.track.name), delay.map(|delay| delay.compensation)),
+    for (short, label, value, excess) in [
+        (
+            "Delay",
+            crate::localized_format!("Reported insert delay for {}", cx.track.name),
+            delay.map(|delay| delay.reported),
+            delay.map_or(0, soundcraft_mix::StripDelay::excess),
+        ),
+        ("Comp", crate::localized_format!("Applied delay compensation for {}", cx.track.name), delay.map(|delay| delay.compensation), 0),
     ] {
         let number = value.map_or_else(|| "–".into(), |samples| samples.to_string());
         let accessible_value =
@@ -681,14 +686,30 @@ fn delay_readouts(app: &SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) -> f32
         let (r, resp) = column.allocate_exact_size(vec2(cx.inner_w, 14.0), Sense::hover());
         inset(column.painter(), r, t.counter_bg);
         let painter = column.painter().with_clip_rect(r);
-        painter.text(r.left_center() + vec2(2.0, 0.0), Align2::LEFT_CENTER, crate::localization::text(short), regular(8.5), t.text_dim);
-        painter.text(r.right_center() - vec2(2.0, 0.0), Align2::RIGHT_CENTER, &number, regular(9.0), t.counter_text);
+        let caption = crate::localization::text(if excess > 0 { "Limit" } else { short });
+        let color = if excess > 0 { t.meter_red } else { t.text_dim };
+        let caption_rect = painter.text(r.left_center() + vec2(2.0, 0.0), Align2::LEFT_CENTER, caption, regular(8.5), color);
+
+        let width = (r.max.x - caption_rect.max.x - 5.0).max(1.0);
+        let mut job = egui::text::LayoutJob::simple(number, regular(9.0), t.counter_text, width);
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        job.wrap.overflow_character = Some('…');
+        let galley = painter.layout_job(job);
+        let at = r.right_center() - vec2(galley.size().x + 2.0, galley.size().y * 0.5);
+        painter.galley(at, galley, t.counter_text);
         resp.widget_info(|| {
             let mut info = egui::WidgetInfo::labeled(egui::Role::Label, true, &label);
             info.current_text_value = Some(accessible_value.clone());
             info
         });
-        resp.on_hover_text(crate::localized_format!("{} · {}", label, accessible_value));
+        if excess > 0 {
+            let warning = crate::localized_format!("{} samples above the compensation limit", excess);
+            resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(warning.clone()));
+            resp.on_hover_text(crate::localized_format!("{} · {}\n{}", label, accessible_value, warning));
+        } else {
+            resp.on_hover_text(crate::localized_format!("{} · {}", label, accessible_value));
+        }
     }
     y + 32.0
 }
@@ -792,12 +813,15 @@ fn name_and_readout(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>) {
 #[cfg(test)]
 mod tests {
     use super::{Readout, dragged_send_db, editable_readout, parse_db, parse_pan};
+    use crate::SoundApp;
     use egui::{Event, Modifiers, PointerButton, Rect, pos2, vec2};
-    use soundcraft_model::TrackKind;
+    use serde_json::json;
+    use soundcraft_model::{TrackId, TrackKind};
 
     #[test]
     fn mix_strip_shows_processor_delay_and_compensation_for_each_track() {
         use egui_kittest::{Harness, kittest::Queryable};
+        let _palette = crate::theme::lock_test_palette();
         let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
         app.run("window.mix", json!({})).unwrap();
         let slow = app.run("track.new", json!({"name": "Latent"})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
@@ -821,6 +845,22 @@ mod tests {
         ] {
             assert_eq!(h.get_by_label(label).value().as_deref(), Some(expected));
         }
+
+        let over_limit = soundcraft_mix::StripDelay { reported: u32::MAX as usize, compensation: 0 };
+        h.state_mut().meter_snapshot.tracks.get_mut(&slow).unwrap().delay = Some(over_limit);
+        h.state_mut().ui.narrow_mix = true;
+        h.run_steps(2);
+        let over_limit_readout = h.get_by_label("Reported insert delay for Latent");
+        let warning = format!("{} samples above the compensation limit", over_limit.excess());
+        assert_eq!(over_limit_readout.value().as_deref(), Some("4294967295 samples"));
+        assert_eq!(over_limit_readout.accesskit_node().description().as_deref(), Some(warning.as_str()));
+        assert_eq!(h.get_by_label("Applied delay compensation for Latent").value().as_deref(), Some("0 samples"));
+        assert!(
+            h.get_by_label("Reported insert delay for Aligned")
+                .accesskit_node()
+                .description()
+                .is_none_or(|description| !description.contains("above the compensation limit"))
+        );
     }
 
     #[test]

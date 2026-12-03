@@ -469,7 +469,7 @@ impl MixEngine {
             } else if is_aux(track) {
                 returns = returns.max(strip.latency);
             } else {
-                strip.latency = strip.latency.saturating_add(strip.instrument_latency()).min(strip::MAX_LATENCY);
+                strip.set_reported_latency(strip.reported_latency.saturating_add(strip.instrument_latency()));
                 tracks = tracks.max(strip.latency);
             }
         }
@@ -484,7 +484,7 @@ impl MixEngine {
             } else {
                 tracks.saturating_sub(strip.latency) + if self.waits_for_aux_output(track) { returns } else { 0 }
             };
-            self.meters.entry(track.id).or_default().delay = Some(StripDelay { reported: strip.latency, compensation });
+            self.meters.entry(track.id).or_default().delay = Some(StripDelay { reported: strip.reported_latency, compensation });
         }
         if pdc { tracks.saturating_add(returns).saturating_add(masters) } else { 0 }
     }
@@ -732,7 +732,7 @@ impl MixEngine {
                 let m = self.meters.entry(t.id).or_default();
                 m.measure(&self.main, frames, 0.0);
                 m.plugin_failures = strip.failures;
-                m.delay = Some(StripDelay { reported: reported.min(strip::MAX_LATENCY), compensation: 0 });
+                m.delay = Some(StripDelay { reported, compensation: 0 });
             }
         }
     }
@@ -792,7 +792,7 @@ impl MixEngine {
         let m = self.meters.entry(t.id).or_default();
         m.measure(&strip.buf, frames, strip.gr);
         m.plugin_failures = strip.failures;
-        m.delay = Some(StripDelay { reported: strip.latency, compensation: strip.align.len + strip.out_extra.len });
+        m.delay = Some(StripDelay { reported: strip.reported_latency, compensation: strip.align.len + strip.out_extra.len });
         let src_fmt = strip_format(t, strip.buf.len());
         let inactive_sends = self.inactive_sends.for_track(t.id);
         for (i, snd) in t.mixer.sends.iter().enumerate() {

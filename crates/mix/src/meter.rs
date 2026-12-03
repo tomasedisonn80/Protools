@@ -3,8 +3,16 @@ use super::instances::PluginFailures;
 /// Processing and compensation delays along a track's output path, in session samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StripDelay {
+    /// Processor-reported delay before applying the mixer's alignment budget.
     pub reported: usize,
     pub compensation: usize,
+}
+
+impl StripDelay {
+    /// The portion of the reported processor delay above this strip's compensation budget.
+    pub fn excess(self) -> usize {
+        self.reported.saturating_sub(super::strip::MAX_LATENCY)
+    }
 }
 
 /// Peak meter values for one strip (linear, per channel). [`MixEngine`] measures one block; a

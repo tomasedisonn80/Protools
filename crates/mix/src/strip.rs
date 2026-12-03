@@ -74,6 +74,7 @@ pub(crate) struct Strip {
     clipbuf: Vec<Vec<f32>>,
     /// Total latency of the active inserts (samples).
     pub(crate) latency: usize,
+    pub(crate) reported_latency: usize,
     /// Sample ages of the selected send taps after their actual applied alignment.
     pub(crate) send_pre_age: SignalAge,
     pub(crate) send_post_age: SignalAge,
@@ -158,6 +159,11 @@ impl DelayLine {
 }
 
 impl Strip {
+    pub(crate) fn set_reported_latency(&mut self, samples: usize) {
+        self.reported_latency = samples;
+        self.latency = samples.min(MAX_LATENCY);
+    }
+
     pub(crate) fn instrument_latency(&self) -> usize {
         self.instrument.as_ref().filter(|slot| !slot.failed).map_or(0, |slot| slot.plugin.latency())
     }
@@ -181,6 +187,7 @@ impl Strip {
             clip_fx: HashMap::new(),
             clipbuf: Vec::new(),
             latency: 0,
+            reported_latency: 0,
             send_pre_age: SignalAge::Known(0),
             send_post_age: SignalAge::Known(0),
             align: DelayLine::default(),
@@ -464,7 +471,7 @@ fn run_inserts(t: &Track, strip: &mut Strip, blk: Block, transport: &Transport, 
         }
     }
     strip.gr = gr;
-    strip.latency = latency.min(MAX_LATENCY);
+    strip.set_reported_latency(latency);
     strip.send_pre_age = send_age;
     strip.send_post_age = send_age;
 }
@@ -597,7 +604,7 @@ pub(crate) fn note_insert_latency(t: &Track, strip: &mut Strip, blk: Block) {
         apply_params(slot, ins, t, i, blk.pos, blk.automation_suspended);
         latency = latency.saturating_add(slot.plugin.latency());
     }
-    strip.latency = latency.min(MAX_LATENCY);
+    strip.set_reported_latency(latency);
 }
 
 pub(crate) fn apply_params(slot: &mut PluginSlot, ins: &soundcraft_model::Insert, t: &Track, i: usize, pos: Samples, suspended: bool) {

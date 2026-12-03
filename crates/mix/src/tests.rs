@@ -1138,6 +1138,7 @@ fn a_plugins_bogus_latency_is_capped() {
     }
     let (mut s, t) = session_with_dc(0.5, 48_000);
     let aux = s.add_track(TrackKind::Aux, ChannelFormat::Mono, None);
+    let bounded = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Bounded"));
     let mut eng = MixEngine::new(48_000.0, 512);
     eng.set_external_instances(true);
     for track in [t, aux] {
@@ -1148,6 +1149,17 @@ fn a_plugins_bogus_latency_is_capped() {
     }
     render_block(&mut eng, &s, 0);
     assert_eq!((eng.track_latency, eng.latency), (MAX_LATENCY, 2 * MAX_LATENCY));
+    let report = eng.meters[&t].delay.unwrap();
+    assert_eq!(report.reported, u32::MAX as usize);
+    assert_eq!(report.excess(), u32::MAX as usize - MAX_LATENCY);
+    assert_eq!(report.compensation, MAX_LATENCY);
+    let peer = eng.meters[&bounded].delay.unwrap();
+    assert_eq!(peer.excess(), 0);
+    assert_eq!(peer.compensation, 2 * MAX_LATENCY);
+
+    assert_eq!(eng.reported_path_latency(&s, 0), 2 * MAX_LATENCY);
+    assert_eq!(eng.meters[&t].delay, Some(report));
+    assert_eq!(eng.meters[&bounded].delay, Some(peer));
 }
 
 #[test]
