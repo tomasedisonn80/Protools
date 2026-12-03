@@ -68,7 +68,7 @@ pub enum KeyPitchEdit {
 pub enum Dialog {
     NewTracks(new_tracks::NewTracks),
     DuplicateTracks(duplicate_tracks::DuplicateTracks),
-    NewSession { name: String, sample_rate: u32, bit_depth: BitDepthSetting, demo: bool, location: String },
+    NewSession { name: String, sample_rate: u32, bit_depth: BitDepthSetting, demo: bool, location: String, template_path: String },
     SessionCredits(CreditsDraft),
     Bounce { path: String, format: EncodeFormat, bit_depth: String, normalize: bool, dither: bool },
     RenameTrack { id: TrackId, name: String },
@@ -260,6 +260,7 @@ impl Dialogs {
                 bit_depth: BitDepthSetting::default(),
                 demo: false,
                 location: String::new(),
+                template_path: String::new(),
             },
             "file.bounce_mix" => {
                 let dir = e
@@ -279,6 +280,12 @@ impl Dialogs {
             "file.import_audio" => Dialog::PathPrompt { cmd: id.into(), title: "Import Audio".into(), path: home, key: "path".into() },
             "file.import_midi" => Dialog::PathPrompt { cmd: id.into(), title: "Import MIDI".into(), path: home, key: "path".into() },
             "session.open" => Dialog::PathPrompt { cmd: id.into(), title: "Open Session".into(), path: home, key: "path".into() },
+            "session.save_template" => Dialog::PathPrompt {
+                cmd: id.into(),
+                title: "Save Session Template".into(),
+                path: if home.is_empty() { format!("{name} Template.scraft") } else { format!("{home}/{name} Template.scraft") },
+                key: "path".into(),
+            },
             "session.save" if e.path.is_some() => return false,
             "session.save" | "session.save_as" | "session.save_copy" => Dialog::PathPrompt {
                 cmd: if id == "session.save_copy" { id } else { "session.save_as" }.into(),
@@ -430,6 +437,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
     let label = if key == "dir" { crate::localization::text("Folder path") } else { crate::localization::text("File path") };
     crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(path).desired_width(420.0)), label);
     let mut picked = None;
+    let saving_session = matches!(cmd, "session.save_as" | "session.save_copy" | "session.save_template");
     // Import Audio picks several files at once; every other open dialog takes one.
     let multi = cmd == "file.import_audio" && app.services.pick_open_many.is_some();
     if multi
@@ -449,8 +457,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
     }
     if let Some(pick) = &app.services.pick_open
         && !multi
-        && cmd != "session.save_as"
-        && cmd != "session.save_copy"
+        && !saving_session
         && key != "dir"
         && ui.button(crate::localization::text("Browse…")).clicked()
         && let Some(p) = pick(cmd, &[])
@@ -465,7 +472,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         picked = Some(p);
     }
     if let Some(pick) = &app.services.pick_save
-        && (cmd == "session.save_as" || cmd == "session.save_copy")
+        && saving_session
         && ui.button(crate::localization::text("Browse…")).clicked()
         && let Some(p) = pick(cmd, std::path::Path::new(path.as_str()))
     {
@@ -630,30 +637,39 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some(("track.duplicate".into(), params));
                     }
                 }
-                Dialog::NewSession { name, sample_rate, bit_depth, demo, location } => {
+                Dialog::NewSession { name, sample_rate, bit_depth, demo, location, template_path } => {
                     ui.horizontal(|ui| {
                         ui.label(crate::localization::text("Name"));
                         crate::widgets::named_text_field(ui.text_edit_singleline(name), crate::localization::text("Name"));
                     });
-                    ui.add_enabled_ui(!*demo, |ui| {
+                    if !cfg!(target_arch = "wasm32") {
+                        session_template_path(app, ui, template_path);
+                    }
+                    let saved_template = !template_path.trim().is_empty();
+                    ui.add_enabled_ui(!saved_template && !*demo, |ui| {
                         let rate = if *demo { soundcraft_time::SampleRate::HZ_48000.hz() } else { *sample_rate };
-                        egui::ComboBox::from_label(crate::localization::text("Sample Rate")).selected_text(format!("{rate} Hz")).show_ui(ui, |ui| {
+                        let selected = if saved_template { crate::localization::text("From template").into() } else { format!("{rate} Hz") };
+                        egui::ComboBox::from_label(crate::localization::text("Sample Rate")).selected_text(selected).show_ui(ui, |ui| {
                             for r in soundcraft_time::SampleRate::COMMON {
                                 ui.selectable_value(sample_rate, r, format!("{r} Hz"));
                             }
                         });
                     });
-                    egui::ComboBox::from_label(crate::localization::text("Bit Depth"))
-                        .selected_text(crate::localization::text(session_depth_label(*bit_depth)))
-                        .show_ui(ui, |ui| {
+                    ui.add_enabled_ui(!saved_template, |ui| {
+                        let selected = if saved_template { "From template" } else { session_depth_label(*bit_depth) };
+                        egui::ComboBox::from_label(crate::localization::text("Bit Depth")).selected_text(crate::localization::text(selected)).show_ui(ui, |ui| {
                             for depth in [BitDepthSetting::Int16, BitDepthSetting::Int24, BitDepthSetting::Float32] {
                                 ui.selectable_value(bit_depth, depth, crate::localization::text(session_depth_label(depth)));
                             }
                         });
+                    });
                     if !cfg!(target_arch = "wasm32") {
                         new_session_location(app, ui, location);
                     }
-                    crate::widgets::checkbox(ui, demo, crate::localization::text("Start from the demo session"));
+                    if saved_template {
+                        *demo = false;
+                    }
+                    ui.add_enabled_ui(!saved_template, |ui| crate::widgets::checkbox(ui, demo, crate::localization::text("Start from the demo session")));
                     if buttons(ui, "Create", enter) {
                         let depth = match bit_depth {
                             BitDepthSetting::Int16 => "16",
@@ -661,6 +677,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                             BitDepthSetting::Float32 => "32f",
                         };
                         let mut params = json!({"name": name, "sample_rate": sample_rate, "bit_depth": depth, "template": if *demo { "demo" } else { "blank" }});
+                        if saved_template {
+                            params["template_path"] = json!(template_path.trim());
+                        }
                         if !location.trim().is_empty() {
                             params["location"] = json!(location.trim());
                         }
@@ -1119,6 +1138,23 @@ fn new_session_location(app: &mut SoundApp, ui: &mut egui::Ui, location: &mut St
             });
     }
     ui.label(crate::localization::text("Leave the location blank to create an unsaved session."));
+}
+
+fn session_template_path(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String) {
+    let label = crate::localization::text("Template file (optional)");
+    ui.label(label);
+    ui.horizontal(|ui| {
+        crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(path).desired_width(280.0)), label);
+        if let Some(pick) = &app.services.pick_open
+            && ui.button(crate::localization::text("Browse templates…")).clicked()
+            && let Some(template) = pick("session.open", &[soundcraft_model::SESSION_EXTENSION])
+        {
+            match unicode(&template) {
+                Ok(template) => *path = template.into(),
+                Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
+            }
+        }
+    });
 }
 
 /// Cancel/OK row; returns true when OK was pressed (or Enter).

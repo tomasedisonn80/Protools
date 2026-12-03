@@ -11,7 +11,7 @@ use soundcraft_time::SampleRate;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(noundo "session.new", "New...", ["File"], Some("Cmd+N"), "{name?: 'Untitled', sample_rate?: 48000, bit_depth?: 16|24|32f, template?: blank|demo, location?: existing parent folder, create_click_track?: false}", always, new_session),
+        cmd!(noundo "session.new", "New...", ["File"], Some("Cmd+N"), "{name?: 'Untitled', sample_rate?: 48000, bit_depth?: 16|24|32f, template?: blank|demo, template_path?: saved template (inherits its format), location?: existing parent folder, create_click_track?: false}", always, new_session),
         cmd!(noundo "session.open", "Open Session...", ["File"], Some("Cmd+O"), "{path}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.open", "`path` required"))?.to_string();
             let missing = crate::io::open_session(e, &path)?;
@@ -44,6 +44,10 @@ pub fn specs() -> Vec<CommandSpec> {
             for t in &mut s.tracks { for pl in &mut t.playlists { pl.clips.clear() } }
             s.sources.clear();
             s.videos.clear();
+            s.midi_originals.clear();
+            s.room_tone = None;
+            s.edit.selected_clips.clear();
+            s.edit.selected_sources.clear();
             let text = s.to_json().map_err(|err| EngineError::Io(err.to_string()))?;
             // A template too large to open is not saved (#892).
             crate::io::session_size(file.display(), text.len() as u64, true)?;
@@ -225,13 +229,33 @@ fn refuse_replacing(e: &Engine, id: &str, file: &std::path::Path, p: &Value) -> 
 }
 
 fn new_session(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "session.new";
     let name = str_param(p, "name").unwrap_or("Untitled").to_string();
-    let location = p.get("location").map(|value| value.as_str().ok_or_else(|| bad("session.new", "`location` must be a folder path"))).transpose()?;
-    let sr =
-        SampleRate::new(i64_or(p, "sample_rate", 48_000).clamp(0, i64::from(u32::MAX)) as u32).map_err(|err| bad("session.new", err.to_string()))?;
-    let mut s = if str_param(p, "template") == Some("demo") { crate::demo::demo_session() } else { Session::new(name.clone(), sr) };
+    let location = p.get("location").map(|value| value.as_str().ok_or_else(|| bad(id, "`location` must be a folder path"))).transpose()?;
+    let template_path =
+        p.get("template_path").map(|value| value.as_str().ok_or_else(|| bad(id, "`template_path` must be a file path"))).transpose()?;
+    let sr = SampleRate::new(i64_or(p, "sample_rate", 48_000).clamp(0, i64::from(u32::MAX)) as u32).map_err(|err| bad(id, err.to_string()))?;
+    let demo = str_param(p, "template") == Some("demo");
+    let mut s = match template_path {
+        Some(_) if demo => return Err(bad(id, "choose either a saved template or the demo session")),
+        Some(path) => {
+            let text = crate::io::read_session_text(path)?;
+            let template = Session::from_json(&text).map_err(|err| bad(id, err.to_string()))?;
+            if !template.sources.is_empty()
+                || !template.videos.is_empty()
+                || template.tracks.iter().flat_map(|t| &t.playlists).any(|p| !p.clips.is_empty())
+            {
+                return Err(bad(id, "this file contains media; use a template saved without media"));
+            }
+            template
+        }
+        None if demo => crate::demo::demo_session(),
+        None => Session::new(name.clone(), sr),
+    };
     s.name = name;
-    if let Some(b) = p.get("bit_depth") {
+    if template_path.is_none()
+        && let Some(b) = p.get("bit_depth")
+    {
         s.bit_depth = match b.to_string().trim_matches('"') {
             "16" => soundcraft_model::BitDepthSetting::Int16,
             "32" | "32f" => soundcraft_model::BitDepthSetting::Float32,

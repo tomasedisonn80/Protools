@@ -200,3 +200,49 @@ fn automatic_click_preference_applies_to_new_sessions_only() {
     assert_eq!(app.engine.session().tracks.len(), 1);
     assert!(app.engine.session().edit.click);
 }
+
+#[test]
+fn saved_template_creates_independent_projects_with_routing_and_groups() {
+    let scratch = Scratch::new("instantiate-template");
+    let path = scratch.0.join("Studio.scraft");
+    let mut engine = Engine::default();
+    engine.execute("session.new", &json!({"sample_rate": 96_000, "bit_depth": 16})).unwrap();
+    engine.execute("track.new", &json!({"name": "Drums"})).unwrap();
+    engine.execute("track.new", &json!({"name": "Bass"})).unwrap();
+    engine.execute("mix.new_bus", &json!({"name": "Band"})).unwrap();
+    engine.execute("track.output", &json!({"tracks": ["Drums", "Bass"], "output": "Band"})).unwrap();
+    engine.execute("track.group", &json!({"name": "Rhythm", "tracks": ["Drums", "Bass"]})).unwrap();
+    engine.execute("session.save_template", &json!({"path": path})).unwrap();
+    let template = std::fs::read(&path).unwrap();
+
+    let mut h = harness(UiState::default());
+    let mut projects = Vec::new();
+    for name in ["One", "Two"] {
+        new_session(&mut h);
+        type_text(&mut h, "Template file (optional)", path.to_str().unwrap());
+        type_text(&mut h, "Project folder location", scratch.0.to_str().unwrap());
+        if let Some(soundcraft_ui_egui::dialogs::Dialog::NewSession { name: draft, .. }) = &mut h.state_mut().dialogs.open {
+            *draft = name.into();
+        }
+        h.run_steps(2);
+        click(&mut h, "Create");
+        let session = h.state().engine.session();
+        assert_eq!(session.sample_rate.hz(), 96_000);
+        assert_eq!(session.bit_depth, BitDepthSetting::Int16);
+        assert_eq!(session.groups[0].name, "Rhythm");
+        assert_eq!(session.groups[0].members.len(), 2);
+        for track in &session.tracks {
+            assert!(track.clips().is_empty());
+            assert_eq!(track.mixer.output, soundcraft_model::Route::Bus(session.busses[0].id));
+        }
+        projects.push(h.state().engine.path.clone().unwrap());
+    }
+    let app = h.state_mut();
+    app.run("track.new", json!({"name": "Added to second project"})).unwrap();
+    assert!(app.run("session.save_as", json!({"path": path})).is_err());
+    assert!(app.run("session.save_as", json!({"path": projects[0]})).is_err());
+    app.run("session.save", json!({})).unwrap();
+    app.run("session.open", json!({"path": projects[0]})).unwrap();
+    assert_eq!(app.engine.session().tracks.len(), 2);
+    assert_eq!(std::fs::read(path).unwrap(), template);
+}
