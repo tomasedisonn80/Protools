@@ -862,7 +862,7 @@ fn score_audition(app: &SoundApp, _ctx: &egui::Context, note: Option<(TrackId, u
     }
     #[cfg(test)]
     _ctx.data_mut(|data| {
-        let id = egui::Id::new("score audition test events");
+        let id = egui::Id::unique("score audition test events");
         let events = data.get_temp_mut_or_default::<Vec<Option<(TrackId, u8, u8)>>>(id);
         events.push(note);
     });
@@ -1006,7 +1006,7 @@ mod tests {
         tap(&mut h, "Pencil");
         transpose_last(&mut h); // E4, silent
 
-        let requests = h.ctx.data(|data| data.get_temp::<Vec<Option<(TrackId, u8, u8)>>>(egui::Id::new("score audition test events")).unwrap());
+        let requests = h.ctx.data(|data| data.get_temp::<Vec<Option<(TrackId, u8, u8)>>>(egui::Id::unique("score audition test events")).unwrap());
         assert_eq!(requests, [Some((track, 64, 100)), Some((track, 67, 100)), None]);
         let result = h.state_mut().run("midi.notes", json!({"clip": cid.0})).unwrap();
         let notes: Vec<Note> = serde_json::from_value(result["notes"].clone()).unwrap();
