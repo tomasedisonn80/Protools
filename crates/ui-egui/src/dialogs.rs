@@ -990,7 +990,7 @@ pub(crate) fn session_depth_label(depth: BitDepthSetting) -> &'static str {
 
 fn new_session_location(app: &mut SoundApp, ui: &mut egui::Ui, location: &mut String) {
     let label = crate::localization::text("Project folder location");
-    ui.label(&label);
+    ui.label(label);
     ui.horizontal(|ui| {
         crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(location).desired_width(280.0)), label);
         if let Some(pick) = &app.services.pick_folder
