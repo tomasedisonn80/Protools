@@ -45,6 +45,41 @@ fn group_filter_menu(ui: &mut Ui, header: Rect) -> GroupFilter {
     filter
 }
 
+fn group_keyboard_button(ui: &mut Ui, header: Rect) -> egui::Response {
+    let rect = Rect::from_center_size(pos2(header.max.x - 38.0, header.center().y), vec2(24.0, 18.0));
+    let mut button = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let response = button.add_sized(rect.size(), egui::Button::new("a-z"));
+    let label = crate::localization::text("Group Keyboard Focus");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    if response.clicked() {
+        response.request_focus();
+    }
+    response.on_hover_text(label)
+}
+
+fn group_letter_press(event: &egui::Event) -> Option<char> {
+    let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = event else { return None };
+    if modifiers.alt || modifiers.ctrl || modifiers.command || modifiers.mac_cmd {
+        return None;
+    }
+    let [letter] = key.name().as_bytes() else { return None };
+    letter.is_ascii_alphabetic().then(|| char::from(letter.to_ascii_lowercase()))
+}
+
+fn handle_group_keys(app: &mut SoundApp, ctx: &egui::Context, filter: GroupFilter) {
+    if crate::framework::overlay_open(app, ctx) || ctx.text_edit_focused() {
+        return;
+    }
+    let letters =
+        ctx.input(|input| if input.pointer.any_pressed() { Vec::new() } else { input.events.iter().filter_map(group_letter_press).collect() });
+    for letter in letters {
+        let id = app.engine.session().groups.iter().find(|group| filter.includes(group) && group.letter == letter).map(|group| group.id);
+        if let Some(id) = id {
+            let _ = app.run("track.group_toggle", json!({"group": id}));
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GroupSelection {
     None,
@@ -259,6 +294,7 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
     let group_header = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 22.0));
     panel_header(ui, "GROUPS");
     let filter = group_filter_menu(ui, group_header);
+    let focus_button = group_keyboard_button(ui, group_header);
     let s = app.engine.session();
     let selected = s.edit.selected_tracks.iter().copied().collect();
     let groups: Vec<_> = s
@@ -273,6 +309,7 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
         ui.painter().text(pos2(r.min.x + 30.0, r.center().y), Align2::LEFT_CENTER, crate::localization::text("<ALL>"), regular(11.5).clone(), t.text);
         let all = ui.interact(r, ui.scope_id().with("group_all"), Sense::click());
         all.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, crate::localization::text("<ALL>")));
+        let mut focused = all.has_focus();
         if all.double_clicked() {
             let _ = app.run("edit.select_all", json!({}));
         }
@@ -289,6 +326,7 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
         });
         for (id, letter, name, active, color, selection) in groups {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 17.0), Sense::click());
+            focused |= resp.has_focus();
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, active, &name));
             if active {
                 ui.painter().rect_filled(Rect::from_min_size(pos2(r.min.x + 4.0, r.min.y + 2.0), vec2(14.0, 13.0)), 1.0, rgb(color));
@@ -337,6 +375,10 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
                 }
             });
         }
+        focused
     });
     gutter_scroll(ui, gutter, &out);
+    if out.inner || focus_button.has_focus() {
+        handle_group_keys(app, ui.ctx(), filter);
+    }
 }

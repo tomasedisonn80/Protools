@@ -59,6 +59,29 @@ fn groups_list_rows_are_named_and_report_whether_the_group_is_active() {
 }
 
 #[test]
+fn group_letters_toggle_only_with_groups_keyboard_focus() {
+    let mut h = harness();
+    let before = h.state().engine.session().groups[0].clone();
+    assert_eq!(before.letter, 'a');
+    assert!(before.active);
+
+    h.get_by_role_and_label(Role::Button, "Group Keyboard Focus").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::A);
+    h.run_steps(2);
+    assert!(!h.state().engine.session().groups[0].active);
+
+    h.get_by_role_and_label(Role::TextInput, "Find Clips").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::A);
+    h.event(egui::Event::Text("a".into()));
+    h.run_steps(2);
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Find Clips").accesskit_node().value(), Some("a"));
+    assert!(!h.state().engine.session().groups[0].active);
+    assert_eq!(h.state().engine.session().groups[0].members, before.members);
+}
+
+#[test]
 fn groups_panel_distinguishes_partial_full_and_extra_track_selection() {
     let mut engine = soundcraft_engine::Engine::default();
     engine.execute("track.new", &json!({"rows": [{"name": "Kick"}, {"name": "Snare"}, {"name": "Room"}]})).unwrap();
