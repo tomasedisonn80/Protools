@@ -5,7 +5,7 @@ use super::{
 
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_midi::ops::{DurationOp, QuantizeOptions, VelocityOp};
+use soundcraft_midi::ops::{DurationCurve, DurationOp, QuantizeOptions, VelocityOp};
 use soundcraft_model::{BeatUnit, ClipContent, MarkerId, MarkerKind, MeterClick, Session, SessionPosition, TempoNotation, TrackPitch, ZoomToggle};
 use soundcraft_time::{GridValue, MeterEvent, NoteValue, TICKS_PER_QUARTER, TempoEvent, TempoMap};
 use std::collections::{BTreeMap, BTreeSet};
@@ -192,7 +192,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change Duration...",
             ["Event", "MIDI Operations"],
             Some("Alt+P"),
-            "{set?|add?|scale?|legato?: signed gap in ticks (negative overlaps)|remove_overlap?: nonnegative gap in ticks, clips?}",
+            "{set?|add?|scale?|legato?: signed gap in ticks (negative overlaps)|remove_overlap?: gap in ticks|ramp?: {from, to, curve?: linear|ease_in|ease_out}, clips?}",
             has_selection,
             duration
         ),
@@ -986,6 +986,21 @@ fn duration(e: &mut Engine, p: &Value) -> Result<Value> {
         DurationOp::Add(v)
     } else if let Some(v) = p.get("scale").and_then(Value::as_f64) {
         DurationOp::Scale((v as f32).clamp(0.01, 100.0))
+    } else if let Some(ramp) = p.get("ramp") {
+        let length = |key: &str| {
+            ramp.get(key)
+                .and_then(Value::as_i64)
+                .filter(|v| *v > 0)
+                .ok_or_else(|| bad("event.change_duration", format!("`ramp.{key}` must be a positive duration in ticks")))
+        };
+        let curve = match ramp.get("curve") {
+            None => DurationCurve::Linear,
+            Some(value) => DurationCurve::ALL
+                .into_iter()
+                .find(|curve| value.as_str() == Some(curve.id()))
+                .ok_or_else(|| bad("event.change_duration", "`ramp.curve` must be linear, ease_in, or ease_out"))?,
+        };
+        DurationOp::Ramp { from: length("from")?, to: length("to")?, curve }
     } else if let Some(value) = p.get("remove_overlap") {
         let gap = value
             .as_i64()

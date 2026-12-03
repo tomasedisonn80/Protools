@@ -196,6 +196,42 @@ pub fn change_velocity_with_seed(notes: &mut [Note], op: VelocityOp, seed: u64) 
     }
 }
 
+/// Shape of a duration ramp between its first and last note onsets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DurationCurve {
+    Linear,
+    EaseIn,
+    EaseOut,
+}
+
+impl DurationCurve {
+    pub const ALL: [Self; 3] = [Self::Linear, Self::EaseIn, Self::EaseOut];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::EaseIn => "ease_in",
+            Self::EaseOut => "ease_out",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Linear => "Linear",
+            Self::EaseIn => "Ease in",
+            Self::EaseOut => "Ease out",
+        }
+    }
+
+    fn fraction(self, progress: f64) -> f64 {
+        match self {
+            Self::Linear => progress,
+            Self::EaseIn => progress * progress,
+            Self::EaseOut => progress * (2.0 - progress),
+        }
+    }
+}
+
 /// Duration change for [`change_duration`]. Lengths are always kept >= 1 tick.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DurationOp {
@@ -203,6 +239,12 @@ pub enum DurationOp {
     Add(i64),
     /// Multiply (non-finite factors leave lengths unchanged).
     Scale(f32),
+    /// Interpolate lengths from the first onset to the last by elapsed musical ticks.
+    Ramp {
+        from: i64,
+        to: i64,
+        curve: DurationCurve,
+    },
     /// Each note ends `gap` ticks before the next later note start (any pitch). A negative gap
     /// makes the notes overlap. The last note(s) keep their length.
     Legato {
@@ -226,6 +268,7 @@ pub fn change_duration(notes: &mut [Note], op: DurationOp) {
                 notes.iter_mut().for_each(|n| n.length = round_i64(n.length as f64 * f64::from(f)).max(1));
             }
         }
+        DurationOp::Ramp { from, to, curve } => ramp_duration(notes, from.max(1), to.max(1), curve),
         DurationOp::Legato { gap } => {
             let mut starts: Vec<i64> = notes.iter().map(|n| n.start).collect();
             starts.sort_unstable();
@@ -239,6 +282,23 @@ pub fn change_duration(notes: &mut [Note], op: DurationOp) {
         }
         DurationOp::RemoveOverlap => trim_overlaps(notes, 0),
         DurationOp::RemoveOverlapWithGap { gap } => trim_overlaps(notes, gap.max(0)),
+    }
+}
+
+fn ramp_duration(notes: &mut [Note], from: i64, to: i64, curve: DurationCurve) {
+    let Some(first) = notes.iter().map(|note| note.start).min() else { return };
+    let last = notes.iter().map(|note| note.start).max().unwrap_or(first);
+    let span = (i128::from(last) - i128::from(first)) as f64;
+    for note in notes {
+        note.length = if note.start == first {
+            from
+        } else if note.start == last {
+            to
+        } else {
+            let elapsed = (i128::from(note.start) - i128::from(first)) as f64;
+            let fraction = curve.fraction(elapsed / span);
+            round_i64(from as f64 + (to as f64 - from as f64) * fraction).clamp(from.min(to), from.max(to))
+        };
     }
 }
 

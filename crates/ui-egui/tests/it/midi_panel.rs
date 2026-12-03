@@ -661,3 +661,23 @@ fn trimming_same_pitch_overlaps_leaves_other_notes_and_existing_gaps_alone() {
     expected["notes"][0]["length"] = json!(210);
     assert_eq!(read(&mut h), expected);
 }
+
+#[test]
+fn duration_ramp_uses_the_chosen_curve_without_moving_note_attacks() {
+    let (mut h, clip) = roll_harness(&[60, 64, 67]);
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let mut expected = read(&mut h);
+    h.get_by_label("Duration settings").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::SpinButton, "Start length (ticks)").set_value_accesskit(120.0);
+    h.get_by_role_and_label(Role::SpinButton, "End length (ticks)").set_value_accesskit(360.0);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::RadioButton, "Ease in").click();
+    h.run_steps(2);
+    h.get_by_label("Apply duration ramp").click();
+    h.run_steps(3);
+    for (note, length) in expected["notes"].as_array_mut().unwrap().iter_mut().zip([120, 180, 360]) {
+        note["length"] = json!(length);
+    }
+    assert_eq!(read(&mut h), expected);
+}
