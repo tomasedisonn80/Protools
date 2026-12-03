@@ -1914,3 +1914,21 @@ automation	trim	微调
 	Keep the current clip timing or restore the original source timing?	保留当前片段时序，还是恢复原始源时序？
 	Keep Timing	保留时序
 	Restore Original Timing	恢复原始时序
+	Clear Clip Adjustments	清除片段调整
+	Clip Duration %	片段时长百分比
+	Clip Transpose	片段移调
+	Clip Velocity +	片段力度偏移
+	Clip adjustments apply after the track’s playback settings.	应用轨道播放设置后，再应用片段调整。
+	MIDI tracks	MIDI 轨道
+	Selected MIDI clips	选定的 MIDI 片段
+	Audition playlist {}	试听播放列表 {}
+	Stop auditioning playlist {}	停止试听播放列表 {}
+	{:.0} Hz, {:.1} dB	{:.0} Hz，{:.1} dB
+	Configured EQ Response (Bypassed)	设定的均衡器响应（已旁路）
+	EQ Response	均衡器响应
+	Clip EQ frequency response	片段均衡器频率响应
+	Low Shelf EQ Band	低架均衡频段
+	Low Mid EQ Band	中低频均衡频段
+	Mid EQ Band	中频均衡频段
+	High Mid EQ Band	中高频均衡频段
+	High Shelf EQ Band	高架均衡频段
