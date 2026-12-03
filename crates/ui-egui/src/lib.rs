@@ -328,6 +328,13 @@ struct TouchVolume {
     last_at: Samples,
 }
 
+struct PluginParamDrag {
+    track: TrackId,
+    slot: usize,
+    param: &'static str,
+    at: Samples,
+}
+
 pub struct SoundApp {
     pub engine: Engine,
     /// The session path as of the last frame, and whether the recent list changed since the host
@@ -498,6 +505,7 @@ pub struct SoundApp {
     /// Tracks that wrote at least one point in Write mode during the current pass.
     wrote_tracks: std::collections::HashSet<TrackId>,
     touch_volume: Option<TouchVolume>,
+    plugin_param_drag: Option<PluginParamDrag>,
     /// Timeline spans written per track and lane, including returns to the old curve.
     written_automation: std::collections::BTreeMap<(u64, String), Vec<Range>>,
     /// Sends whose level was touched during this pass (Touch/Latch writing), as (track, slot).

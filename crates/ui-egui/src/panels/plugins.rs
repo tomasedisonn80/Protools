@@ -70,7 +70,7 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                     eq_curve(ui, info.id, &ins);
                 }
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    egui::Grid::new(("pg", tid.0, slot)).num_columns(3).show(ui, |ui| {
+                    egui::Grid::new(("pg", tid.0, slot)).num_columns(4).show(ui, |ui| {
                         // Built-in parameters are translated; a third-party plugin supplies its own names.
                         let localize_params = !soundcraft_mix::is_third_party(&ins.plugin);
                         for p in info.params {
@@ -120,23 +120,25 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                                     &format!("instrument_param:{}:{}", tid.0, p.id),
                                 );
                             } else if (x - v).abs() > f32::EPSILON {
-                                let _ = app.engine.execute_merged(
-                                    "mix.insert_param",
-                                    &json!({"track": tid.0, "slot": slot, "param": p.id, "value": x}),
-                                    &format!("param:{}:{slot}:{}", tid.0, p.id),
-                                );
+                                app.move_insert_parameter(tid, slot, p.id, x, resp.is_pointer_button_down_on());
                                 if let Some(pl) = &app.player {
                                     // Keep the plugin's own editor in step.
                                     pl.editor_set_param(tid, slot, p.id, x);
                                 }
                             }
-                            let _ = resp;
                             let shown = if instrument {
                                 crate::sampler_window::format_param(&ins.plugin, p, x)
                             } else {
                                 app.player.as_ref().and_then(|pl| pl.editor_value_text(tid, slot, p.id, x)).unwrap_or_else(|| p.format(x))
                             };
                             ui.label(egui::RichText::new(shown).font(mono(11.0)));
+                            if !instrument && soundcraft_dsp::insert_automation_eligible(&ins.plugin, p) {
+                                let flag = soundcraft_model::plugin_automation_arm_flag(tid, slot, p.id);
+                                let mut armed = app.engine.session().edit.flag(&flag);
+                                if ui.checkbox(&mut armed, crate::localized_format!("Arm {}", label_text)).changed() {
+                                    let _ = app.run("automation.plugin_arm", json!({"track": tid.0, "slot": slot, "param": p.id, "value": armed}));
+                                }
+                            }
                             ui.end_row();
                         }
                     });

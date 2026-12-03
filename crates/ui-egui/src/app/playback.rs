@@ -322,6 +322,28 @@ impl SoundApp {
         value
     }
 
+    /// Change an insert control and let the engine decide if the gesture writes automation.
+    pub(crate) fn move_insert_parameter(&mut self, track: TrackId, slot: usize, param: &'static str, value: f32, continuing_drag: bool) {
+        let mut args = json!({"track": track.0, "slot": slot, "param": param, "value": value, "gesture": true});
+        let from = self
+            .plugin_param_drag
+            .as_ref()
+            .filter(|drag| continuing_drag && drag.track == track && drag.slot == slot && drag.param == param)
+            .map(|drag| drag.at);
+        if let Some(from) = from {
+            args["from"] = from.into();
+        }
+        let key = format!("param:{}:{slot}:{param}", track.0);
+        let at = self.engine.execute_merged("mix.insert_param", &args, &key).ok().and_then(|result| result["automation_at"].as_i64());
+        self.plugin_param_drag = at.filter(|_| continuing_drag).map(|at| crate::PluginParamDrag { track, slot, param, at });
+        if let Some(at) = at {
+            self.record_written_span(track, format!("plugin:{}:{param}", (b'a' + slot as u8) as char), from, at);
+            if self.engine.session().track(track).is_some_and(|t| t.mixer.automation_mode == soundcraft_model::AutomationMode::Write) {
+                self.wrote_tracks.insert(track);
+            }
+        }
+    }
+
     /// While playing, record volume automation from fader positions for tracks in Write mode, and
     /// for Touch/Latch tracks whose fader is (or, for Latch, was) being moved. Send levels follow the
     /// same rules, per send, from its slot or its floating send window. Each point replaces the
@@ -330,6 +352,7 @@ impl SoundApp {
     pub(crate) fn write_automation(&mut self) {
         use soundcraft_model::{AutomationMode as M, AutomationWriteType as W};
         if self.engine.session().edit.flag(soundcraft_model::AUTOMATION_SUSPENDED) {
+            self.plugin_param_drag = None;
             if self.last_write_at != i64::MIN || !self.touched.is_empty() || !self.touched_sends.is_empty() {
                 self.clear_automation_pass();
             }
@@ -339,6 +362,9 @@ impl SoundApp {
         let edit = &self.engine.session().edit;
         let volume_armed = !edit.flag(W::Volume.disarmed_flag());
         let send_armed = !edit.flag(W::SendLevel.disarmed_flag());
+        if edit.flag(W::Plugin.disarmed_flag()) {
+            self.plugin_param_drag = None;
+        }
         if !volume_armed {
             self.volume_write_at = None;
             self.touch_volume = None;
@@ -350,7 +376,7 @@ impl SoundApp {
             && (volume_armed || send_armed)
             && self.engine.session().tracks.iter().any(|t| matches!(t.mixer.automation_mode, M::Write | M::Touch | M::Latch | M::TouchLatch));
         self.engine.hold_merge(may_write.then_some(AUTOMATION_PASS));
-        if !playing && self.touched.is_empty() && self.touched_sends.is_empty() {
+        if !playing && self.touched.is_empty() && self.touched_sends.is_empty() && self.written_automation.is_empty() {
             self.break_automation_write_span();
             return;
         }
@@ -498,6 +524,10 @@ impl SoundApp {
         if self.engine.execute_merged("automation.set_point", &point, AUTOMATION_PASS).is_err() {
             return;
         }
+        self.record_written_span(track, param, from, at);
+    }
+
+    fn record_written_span(&mut self, track: TrackId, param: String, from: Option<Samples>, at: Samples) {
         let spans = self.written_automation.entry((track.0, param)).or_default();
         if let Some(span) = spans.last_mut()
             && from == Some(span.end)
@@ -545,6 +575,7 @@ impl SoundApp {
 
     fn break_automation_write_span(&mut self) {
         self.touch_volume = None;
+        self.plugin_param_drag = None;
         self.last_write_at = i64::MIN;
         self.volume_write_at = None;
         self.send_write_at = None;

@@ -7,7 +7,7 @@ use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{
     AUTOMATION_SUSPENDED, AutoParam, AutomationLane, AutomationMode, AutomationWriteType, INSERT_SLOTS, Insert, SEND_SLOTS, SendSlot, Session,
-    TrackId,
+    TrackId, plugin_automation_arm_flag, plugin_automation_arm_prefix,
 };
 
 /// Commands for mixer controls, with live input toggles kept outside document history.
@@ -105,7 +105,24 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("mix.insert", "Insert Plugin", [], None, "{track?, slot?: 0..9 | a..j, plugin: id, params?: {id: value}}", has_selection, insert),
         cmd!("mix.insert_remove", "Remove Insert", [], None, "{track?, slot}", has_selection, insert_remove),
         cmd!("mix.insert_bypass", "Bypass Insert", [], None, "{track?, slot, value?: bool}", has_selection, insert_bypass),
-        cmd!("mix.insert_param", "Set Plugin Parameter", [], None, "{track?, slot, param, value}", has_selection, insert_param),
+        cmd!(
+            "automation.plugin_arm",
+            "Arm Plugin Parameter",
+            [],
+            None,
+            "{track?, slot, param, value?: bool} (omitted: read current state)",
+            has_selection,
+            plugin_arm
+        ),
+        cmd!(
+            "mix.insert_param",
+            "Set Plugin Parameter",
+            [],
+            None,
+            "{track?, slot, param, value, gesture?: bool, from?} (gesture records if armed and writing)",
+            has_selection,
+            insert_param
+        ),
         cmd!(
             "mix.insert_params",
             "Set Plugin Parameters",
@@ -455,15 +472,20 @@ fn insert(e: &mut Engine, p: &Value) -> Result<Value> {
     if let Some(sl) = tr.mixer.inserts.get_mut(slot) {
         *sl = Some(ins);
     }
+    let arm_prefix = plugin_automation_arm_prefix(t, slot);
+    s.edit.flags.retain(|key| !key.starts_with(&arm_prefix));
     Ok(json!({"track": t, "slot": slot, "plugin": info.id}))
 }
 
 fn insert_remove(e: &mut Engine, p: &Value) -> Result<Value> {
     let (t, slot) = track_slot(e, p, "mix.insert_remove", INSERT_SLOTS)?;
-    if let Some(tr) = e.session_mut().track_mut(t)
-        && let Some(s) = tr.mixer.inserts.get_mut(slot)
+    let s = e.session_mut();
+    if let Some(tr) = s.track_mut(t)
+        && let Some(insert) = tr.mixer.inserts.get_mut(slot)
     {
-        *s = None;
+        *insert = None;
+        let prefix = plugin_automation_arm_prefix(t, slot);
+        s.edit.flags.retain(|key| !key.starts_with(&prefix));
     }
     Ok(json!({}))
 }
@@ -481,20 +503,63 @@ fn insert_bypass(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"bypass": ins.bypass}))
 }
 
+fn plugin_arm(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "automation.plugin_arm";
+    let (track, slot) = track_slot(e, p, id, INSERT_SLOTS)?;
+    let param = str_param(p, "param").ok_or_else(|| bad(id, "`param` required"))?;
+    let ins = e.session().track(track).and_then(|t| t.mixer.inserts.get(slot)).and_then(Option::as_ref).ok_or_else(|| bad(id, "empty slot"))?;
+    let eligible = soundcraft_dsp::plugin_info(&ins.plugin)
+        .and_then(|info| info.param(param))
+        .is_some_and(|param| soundcraft_dsp::insert_automation_eligible(&ins.plugin, param));
+    if !eligible {
+        return Err(bad(id, "parameter does not support live automation"));
+    }
+    let flag = plugin_automation_arm_flag(track, slot, param);
+    let current = e.session().edit.flag(&flag);
+    let value = match p.get("value") {
+        None => current,
+        Some(v) => v.as_bool().ok_or_else(|| bad(id, "`value` must be a boolean"))?,
+    };
+    if value != current {
+        e.session_mut().edit.set_flag(&flag, value);
+    }
+    Ok(json!({"value": value}))
+}
+
 fn insert_param(e: &mut Engine, p: &Value) -> Result<Value> {
-    let (t, slot) = track_slot(e, p, "mix.insert_param", INSERT_SLOTS)?;
-    let param = str_param(p, "param").ok_or_else(|| bad("mix.insert_param", "`param` required"))?.to_string();
-    let value =
-        p.get("value").and_then(Value::as_f64).filter(|v| v.is_finite()).ok_or_else(|| bad("mix.insert_param", "`value` must be a number"))? as f32;
-    let s = e.session_mut();
-    let ins =
-        s.track_mut(t).and_then(|tr| tr.mixer.inserts.get_mut(slot)).and_then(Option::as_mut).ok_or_else(|| bad("mix.insert_param", "empty slot"))?;
-    let info = super::clap::plugin_info(&ins.plugin).ok_or_else(|| bad("mix.insert_param", "unknown plugin"))?;
-    let pi =
-        info.params.iter().find(|x| x.id == param).ok_or_else(|| bad("mix.insert_param", format!("`{}` has no parameter `{param}`", info.id)))?;
+    let id = "mix.insert_param";
+    let (t, slot) = track_slot(e, p, id, INSERT_SLOTS)?;
+    let param = str_param(p, "param").ok_or_else(|| bad(id, "`param` required"))?;
+    let value = p.get("value").and_then(Value::as_f64).filter(|v| v.is_finite()).ok_or_else(|| bad(id, "`value` must be a number"))? as f32;
+    let tr = e.session().track(t).ok_or_else(|| bad(id, "no track"))?;
+    let ins = tr.mixer.inserts.get(slot).and_then(Option::as_ref).ok_or_else(|| bad(id, "empty slot"))?;
+    let info = super::clap::plugin_info(&ins.plugin).ok_or_else(|| bad(id, "unknown plugin"))?;
+    let pi = info.param(param).ok_or_else(|| bad(id, format!("`{}` has no parameter `{param}`", info.id)))?;
     let v = value.clamp(pi.min, pi.max);
-    ins.params.insert(param, v);
-    Ok(json!({"value": v}))
+    let edit = &e.session().edit;
+    let writing = bool_or(p, "gesture", false)
+        && e.transport.playing
+        && !tr.inactive
+        && !ins.bypass
+        && ins.active
+        && matches!(tr.mixer.automation_mode, AutomationMode::Write | AutomationMode::Touch | AutomationMode::Latch | AutomationMode::TouchLatch)
+        && !edit.flag(AUTOMATION_SUSPENDED)
+        && !edit.flag(AutomationWriteType::Plugin.disarmed_flag())
+        && soundcraft_dsp::insert_automation_eligible(&ins.plugin, pi)
+        && edit.flag(&plugin_automation_arm_flag(t, slot, param));
+    let at = writing.then_some(e.transport.position.max(0));
+    let from = if writing { position_param(e, id, p, "from")? } else { None };
+    let tr = e.session_mut().track_mut(t).ok_or_else(|| bad(id, "no track"))?;
+    let ins = tr.mixer.inserts.get_mut(slot).and_then(Option::as_mut).ok_or_else(|| bad(id, "empty slot"))?;
+    ins.params.insert(param.into(), v);
+    if let Some(at) = at {
+        let lane = tr.lane_mut(&AutoParam::Plugin { slot: slot as u8, param: param.into() });
+        if let Some(from) = from {
+            lane.clear_range(from.saturating_add(1), at);
+        }
+        lane.set_point(at, v);
+    }
+    Ok(if let Some(at) = at { json!({"value": v, "automation_at": at}) } else { json!({"value": v}) })
 }
 
 /// Apply many parameters at once (preset recall); values are clamped. Unknown ids and
@@ -544,8 +609,25 @@ fn insert_move(e: &mut Engine, p: &Value) -> Result<Value> {
     let t = tracks_required(e, "mix.insert_move", p)?.first().copied().ok_or_else(|| bad("mix.insert_move", "no track"))?;
     let from = slot_of(p, "from", INSERT_SLOTS).ok_or_else(|| bad("mix.insert_move", "`from` slot"))?;
     let to = slot_of(p, "to", INSERT_SLOTS).ok_or_else(|| bad("mix.insert_move", "`to` slot"))?;
-    if let Some(tr) = e.session_mut().track_mut(t) {
+    let s = e.session_mut();
+    if let Some(tr) = s.track_mut(t) {
         tr.mixer.inserts.swap(from, to);
+        if from != to {
+            let src = plugin_automation_arm_prefix(t, from);
+            let dst = plugin_automation_arm_prefix(t, to);
+            let mut moved = Vec::new();
+            s.edit.flags.retain(|key| {
+                if let Some(param) = key.strip_prefix(&src) {
+                    moved.push(format!("{dst}{param}"));
+                } else if let Some(param) = key.strip_prefix(&dst) {
+                    moved.push(format!("{src}{param}"));
+                } else {
+                    return true;
+                }
+                false
+            });
+            s.edit.flags.extend(moved);
+        }
     }
     Ok(json!({}))
 }

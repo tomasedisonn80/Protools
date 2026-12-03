@@ -61,6 +61,11 @@ pub enum Unit {
     Choice,
 }
 
+/// Parameters supported for live automation on built-in inserts interpolate continuously.
+pub fn insert_automation_eligible(plugin: &str, param: &ParamInfo) -> bool {
+    plugin_info(plugin).is_some() && param.min < param.max && !matches!(param.unit, Unit::Toggle | Unit::Choice)
+}
+
 /// How a control maps its 0..1 travel onto the parameter range.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub enum Taper {

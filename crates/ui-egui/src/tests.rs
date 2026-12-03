@@ -419,6 +419,63 @@ fn automation_thins_only_written_data_within_tolerance_and_one_undo() {
 }
 
 #[test]
+fn automation_armed_insert_gesture_records_and_replays_after_reopen() {
+    use soundcraft_model::{AutoParam, Clip, FileFormat};
+    use soundcraft_time::Range;
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    app.run("track.new", json!({"format": "mono"})).unwrap();
+    let track = app.engine.session().tracks[0].id;
+    let sr = app.engine.session().sample_rate;
+    let duration = sr.samples(0.6);
+    let s = app.engine.session_mut();
+    let source = soundcraft_engine::io::add_source(
+        s,
+        "Test tone",
+        craft_audio::AudioBuffer { sample_rate: sr.hz(), channels: vec![vec![0.25; duration as usize]] },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = Clip::audio(s.new_clip_id(), "Test tone", source, 0, 0, duration);
+    s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+    app.run("mix.insert", json!({"track": track.0, "slot": 0, "plugin": "eq_1band"})).unwrap();
+    app.run("mix.automation_mode", json!({"track": track.0, "mode": "touch"})).unwrap();
+    app.run("automation.plugin_arm", json!({"track": track.0, "slot": 0, "param": "output_gain", "value": true})).unwrap();
+    app.run("transport.play", json!({})).unwrap();
+    app.handle_transport(0.1);
+    app.move_insert_parameter(track, 0, "output_gain", -18.0, true);
+    app.move_insert_parameter(track, 0, "q", 3.0, true);
+    app.handle_transport(0.25);
+    app.move_insert_parameter(track, 0, "output_gain", 6.0, true);
+    app.run("transport.stop", json!({})).unwrap();
+    app.handle_transport(0.0);
+    // Make the static value different at both ends to distinguish curve playback from a preset.
+    app.run("mix.insert_param", json!({"track": track.0, "slot": 0, "param": "output_gain", "value": 0.0})).unwrap();
+
+    let (bytes, _) = soundcraft_engine::io::session_bundle(app.engine.session()).unwrap();
+    let mut reopened = soundcraft_engine::Engine::default();
+    assert!(soundcraft_engine::io::open_session_bytes(&mut reopened, "Automation", &bytes).unwrap().is_empty());
+    assert_eq!(reopened.execute("automation.plugin_arm", &json!({"track": track.0, "slot": 0, "param": "output_gain"})).unwrap()["value"], true);
+    let tr = reopened.session().track(track).unwrap();
+    assert!(tr.lane(&AutoParam::Plugin { slot: 0, param: "q".into() }).is_none());
+    let gain = tr.lane(&AutoParam::Plugin { slot: 0, param: "output_gain".into() }).unwrap();
+    assert_eq!(gain.points.iter().map(|p| p.value).collect::<Vec<_>>(), [-18.0, 6.0]);
+
+    let render = |e: &soundcraft_engine::Engine| {
+        let pcm = soundcraft_mix::render_range(e.session(), Range::new(0, duration), 128);
+        let mean = |first, last| {
+            pcm[0][sr.samples(first) as usize..sr.samples(last) as usize].iter().map(|v| v.abs()).sum::<f32>()
+                / (sr.samples(last) - sr.samples(first)) as f32
+        };
+        (mean(0.05, 0.09), mean(0.45, 0.5))
+    };
+    let (early, late) = render(&reopened);
+    assert!(early > 0.0 && 2.0 * early < late);
+    reopened.execute("mix.insert_bypass", &json!({"track": track.0, "slot": 0, "value": true})).unwrap();
+    let (early, late) = render(&reopened);
+    assert!(early > 0.0 && (early - late).abs() < 0.001);
+}
+
+#[test]
 fn automation_touch_release_matches_the_old_curve_over_the_configured_time() {
     use soundcraft_model::AutoParam;
     for ms in [80, 250] {

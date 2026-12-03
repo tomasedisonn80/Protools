@@ -123,6 +123,7 @@ impl SoundApp {
             touched_sends: std::collections::HashSet::new(),
             wrote_tracks: std::collections::HashSet::new(),
             touch_volume: None,
+            plugin_param_drag: None,
             written_automation: std::collections::BTreeMap::new(),
             last_write_at: i64::MIN,
             volume_write_at: None,
@@ -188,6 +189,7 @@ impl SoundApp {
         // `ui` (the known UI phase) caches this pass's real state for the next `logic` call.
         let hidden = !ctx.input(|i| i.viewport().visible()).unwrap_or(true);
         if hidden {
+            self.plugin_param_drag = None;
             self.pointer_down = false;
             self.wants_keyboard = false;
             if matches!(self.gesture, Some(Gesture::Fader { .. } | Gesture::SendFader { .. })) {
@@ -210,11 +212,12 @@ impl SoundApp {
             updates_ui::tick(self, ctx);
         }
         if !self.pointer_down {
+            self.plugin_param_drag = None;
             if matches!(self.gesture, Some(Gesture::Fader { .. } | Gesture::SendFader { .. })) {
                 self.gesture = None;
             }
             // Keep a running automation pass merged until playback stops.
-            if !self.wants_keyboard && self.touched.is_empty() && self.touched_sends.is_empty() {
+            if !self.wants_keyboard && self.touched.is_empty() && self.touched_sends.is_empty() && self.written_automation.is_empty() {
                 self.engine.end_merge();
             }
         }

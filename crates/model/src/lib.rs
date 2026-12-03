@@ -68,3 +68,13 @@ pub use conductor::{BeatRhythm, BeatUnit, MeterClick, TempoNotation, TrackPitch}
 
 pub use midi_input::MidiInput;
 pub use waveform::{TRACK_WAVEFORM_SCALE_PREFIX, reset_track_waveform_scales, set_track_waveform_scale, track_waveform_scale};
+
+/// Prefix shared by the saved arms for one insert slot on a track.
+pub fn plugin_automation_arm_prefix(track: TrackId, slot: usize) -> String {
+    format!("automation.plugin_arm.{}.{slot}.", track.0)
+}
+
+/// The saved arm for a single parameter. Playback independently reads any existing lane.
+pub fn plugin_automation_arm_flag(track: TrackId, slot: usize, param: &str) -> String {
+    format!("{}{param}", plugin_automation_arm_prefix(track, slot))
+}
