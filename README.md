@@ -287,13 +287,13 @@ test captured two independent input channels to separate configured folders and 
 | Platform | Artifact |
 | --- | --- |
 | Windows x86 (32-bit) | [MSI installer and portable ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47190751930/artifacts/15769641155) |
-| Intel macOS | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47174094802/artifacts/15762483899) |
+| Intel macOS | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47190751930/artifacts/15770841932) |
 | Apple Silicon | [App disk image and CLI ZIP, cross-built on Intel](https://github.com/tomasedisonn80/Protools/actions/runs/47186216251/artifacts/15768691558) |
 
-The Windows bundle was built from `9f1d9459`. The packages are unsigned. The installer platform and
-both portable executables were verified as 32-bit x86. The Intel Mac bundle was built from
-`468d51b4`. Its app disk image and CLI ZIP were independently verified as x86_64. Both bundles
-include `SOURCE-COMMIT` and `SHA256SUMS`. The macOS package uses ad-hoc signing and is unnotarized.
+The Windows and Intel Mac bundles were built from `9f1d9459`. Both include `SOURCE-COMMIT` and
+`SHA256SUMS`. The Windows packages are unsigned. The installer platform and both portable
+executables were verified as 32-bit x86. The Intel Mac app disk image and CLI ZIP were independently
+verified as x86_64. The macOS package uses ad-hoc signing and is unnotarized.
 
 The Apple Silicon bundle was built from `5677dd88` on an Intel Mac runner. Both packaged executables
 were independently verified as arm64 against the SHA-256 manifest and source commit. GitHub reported
