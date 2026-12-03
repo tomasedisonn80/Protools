@@ -1,5 +1,20 @@
 use super::{SoundApp, Ui, json, mono};
-use soundcraft_model::SessionPosition;
+use soundcraft_model::{MarkerKind, SessionPosition};
+
+#[derive(Clone, Default)]
+struct MemoryFilter {
+    text: String,
+    kind: Option<MarkerKind>,
+}
+
+fn filter_kind_label(kind: Option<MarkerKind>) -> &'static str {
+    match kind {
+        None => "All Types",
+        Some(MarkerKind::Marker) => "Marker",
+        Some(MarkerKind::Selection) => "Selection",
+        Some(MarkerKind::None) => "View Only",
+    }
+}
 
 /// One recallable memory-location row: number button, editable name, time, length, kind and delete.
 fn memory_location_row(app: &mut SoundApp, ui: &mut Ui, n: u32, name: &str, loc: &str, len: &str, kind: &str) {
@@ -28,30 +43,50 @@ fn memory_location_row(app: &mut SoundApp, ui: &mut Ui, n: u32, name: &str, loc:
 }
 
 pub(crate) fn memory_locations(app: &mut SoundApp, ui: &mut Ui) {
-    ui.horizontal(|ui| {
+    let key = ui.scope_id().with("memory_location_filter");
+    let mut filter = ui.ctx().data(|d| d.get_temp::<MemoryFilter>(key)).unwrap_or_default();
+    ui.horizontal_wrapped(|ui| {
         if ui.button(crate::localization::text("+ Marker")).clicked() {
             let _ = app.run("markers.add", json!({}));
         }
         if ui.button(crate::localization::text("+ Selection")).clicked() {
             let _ = app.run("markers.add", json!({"kind": "selection"}));
         }
+        let find = crate::localization::text("Find memory locations");
+        let response = ui.add(egui::TextEdit::singleline(&mut filter.text).hint_text(find).desired_width(135.0));
+        crate::widgets::named_text_field(response, find).on_hover_text(crate::localization::text("Search names and comments"));
+        egui::ComboBox::from_id_salt("memory_location_kind").selected_text(crate::localization::text(filter_kind_label(filter.kind))).show_ui(
+            ui,
+            |ui| {
+                for kind in [None, Some(MarkerKind::Marker), Some(MarkerKind::Selection), Some(MarkerKind::None)] {
+                    ui.selectable_value(&mut filter.kind, kind, crate::localization::text(filter_kind_label(kind)));
+                }
+            },
+        );
+        if ui.add_enabled(!filter.text.is_empty() || filter.kind.is_some(), egui::Button::new(crate::localization::text("Clear Filter"))).clicked() {
+            filter = MemoryFilter::default();
+        }
     });
+    let search = filter.text.trim().to_lowercase();
     let rows: Vec<(u32, String, String, String, String)> = {
         let s = app.engine.session();
         let f = |x: i64| s.format_timeline_position(x, s.edit.main_counter);
         s.markers
             .iter()
+            .filter(|m| filter.kind.is_none_or(|kind| m.kind == kind))
+            .filter(|m| search.is_empty() || m.name.to_lowercase().contains(&search) || m.comments.to_lowercase().contains(&search))
             .map(|m| {
                 let kind = match m.kind {
-                    soundcraft_model::MarkerKind::Marker => "marker",
-                    soundcraft_model::MarkerKind::Selection => "selection",
-                    soundcraft_model::MarkerKind::None => "none",
+                    MarkerKind::Marker => "marker",
+                    MarkerKind::Selection => "selection",
+                    MarkerKind::None => "none",
                 };
-                let len = if m.kind == soundcraft_model::MarkerKind::Selection { f(m.end - m.start) } else { String::new() };
+                let len = if m.kind == MarkerKind::Selection { f(m.end - m.start) } else { String::new() };
                 (m.number, m.name.clone(), f(m.start), len, kind.to_string())
             })
             .collect()
     };
+    ui.ctx().data_mut(|d| d.insert_temp(key, filter));
     egui::ScrollArea::vertical().show(ui, |ui| {
         egui::Grid::new("mem_grid").striped(true).num_columns(6).show(ui, |ui| {
             for h in ["#", "Name", "Location", "Length", "Type", ""] {
@@ -71,6 +106,50 @@ mod tests {
     use egui::{Event, Modifiers, PointerButton};
     use egui_kittest::{Harness, kittest::Queryable};
     use soundcraft_time::Range;
+
+    #[test]
+    fn memory_location_filters_combine_comments_and_type_without_editing_the_session() {
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        let mut numbers = Vec::new();
+        for (name, kind, comments) in [
+            ("Scene A", "marker", "Wind layer"),
+            ("Scene B", "selection", "Low wind edit"),
+            ("Scene C", "none", "Wind controls"),
+            ("Scene D", "selection", "Spoken line"),
+        ] {
+            let result = app.run("markers.add", json!({"name": name, "kind": kind, "start": 1_000, "end": 2_000})).unwrap();
+            let number = result["number"].clone();
+            app.run("markers.edit", json!({"number": number, "comments": comments})).unwrap();
+            numbers.push(number.to_string());
+        }
+        let before = app.engine.session_arc();
+        let history = app.engine.undo_history().len();
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(700.0, 400.0))
+            .build_ui_state(|ui, app| memory_locations(app, ui), app);
+        h.run_steps(3);
+        let shown = |h: &Harness<SoundApp>| numbers.iter().map(|n| h.query_by_label(n.as_str()).is_some()).collect::<Vec<_>>();
+        assert_eq!(shown(&h), [true, true, true, true]);
+
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Find memory locations").focus();
+        h.step();
+        h.event(Event::Text("  wInD  ".into()));
+        h.step();
+        assert_eq!(shown(&h), [true, true, true, false]);
+
+        h.get_by_label("All Types").click();
+        h.run_steps(2);
+        h.get_by_label("Selection").click();
+        h.run_steps(2);
+        assert_eq!(shown(&h), [false, true, false, false]);
+
+        h.get_by_label("Clear Filter").click();
+        h.run_steps(2);
+        assert_eq!(shown(&h), [true, true, true, true]);
+        assert_eq!(h.state().engine.session(), before.as_ref());
+        assert_eq!(h.state().engine.undo_history().len(), history);
+    }
 
     #[test]
     fn shift_click_on_a_memory_number_extends_through_the_saved_range() {
