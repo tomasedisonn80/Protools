@@ -33,7 +33,7 @@ fn time_shift_uses_the_configured_sample_delay_from_the_first_stereo_block() {
         for start in (0..FRAMES).step_by(block) {
             mixer.render(s, start as i64, block, &mut chunk);
             for (out, channel) in streamed.iter_mut().zip(&chunk) {
-                out.extend(channel);
+                out.extend_from_slice(channel);
             }
         }
         assert_eq!(mixer.reported_path_latency(s, 0), 0, "the intentional delay is not compensation latency");
