@@ -927,7 +927,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     if written > 0 {
         sync_dir(&audio_dir);
     }
-    finish_session_file(&s, &p, &dir, checked, options, track_created)?;
+    finish_session_file(&s, &p, &dir, checked, options.exclusive || options.exclusive_file, options.overwrite, track_created)?;
     for (video, link) in s.videos.iter_mut().zip(picture_links) {
         video.path = link;
         video.offline = None;
@@ -936,7 +936,15 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     Ok((s, written, p))
 }
 
-fn finish_session_file(session: &Session, path: &Path, dir: &Path, checked: Option<String>, options: SaveOptions, track_created: bool) -> Result<()> {
+fn finish_session_file(
+    session: &Session,
+    path: &Path,
+    dir: &Path,
+    checked: Option<String>,
+    exclusive: bool,
+    overwrite: bool,
+    track_created: bool,
+) -> Result<()> {
     let text = match checked {
         Some(text) => text,
         None => {
@@ -944,13 +952,13 @@ fn finish_session_file(session: &Session, path: &Path, dir: &Path, checked: Opti
             craft_scraft_format::write_session_named(session, &label, session_limit()).map_err(|error| EngineError::Io(error.to_string()))?
         }
     };
-    if options.exclusive || options.exclusive_file {
+    if exclusive {
         write_new_session_file(path, text.as_bytes())?;
     } else {
         make_dir(dir)?;
         // Atomic-ish write: temp file then rename.
         let tmp = path.with_extension("scraft.tmp");
-        if !options.overwrite && read_file(path).is_ok_and(|old| old != text.as_bytes()) {
+        if !overwrite && read_file(path).is_ok_and(|old| old != text.as_bytes()) {
             back_up(path);
         }
         if track_created {
