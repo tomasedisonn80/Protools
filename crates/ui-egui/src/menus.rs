@@ -160,6 +160,7 @@ pub const AUDIOSUITE: &[(&str, &str)] = &[
 const DIALOG_COMMANDS: &[&str] = &[
     "clip.clear",
     "track.new",
+    "track.duplicate",
     "file.bounce_mix",
     "session.new",
     "file.import_audio",

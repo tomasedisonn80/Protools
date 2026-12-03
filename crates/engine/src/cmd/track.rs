@@ -28,7 +28,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Duplicate...",
             ["Track"],
             Some("Alt+Shift+D"),
-            "{tracks?, playlists?: true, automation?: true, inserts?: true, sends?: true}",
+            "{tracks?, count?: 1 (copies per track, 1–128), playlists?: true (legacy clip-copy default), active_playlist?: bool, alternate_playlists?: bool, automation?: true, inserts?: true, sends?: true}",
             has_selection,
             duplicate
         ),
@@ -146,14 +146,15 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({"deleted": n}))
         }),
-        cmd!(noundo "track.folder_toggle", "Open/Close Folder", [], None, "{track, open?: bool}", has_tracks, |e, p| {
-            let t = track_param(e, "track.folder_toggle", p, "track")?.ok_or_else(|| bad("track.folder_toggle", "`track` required"))?;
-            let v = p.get("open").and_then(Value::as_bool);
-            let s = e.session_mut();
-            let tr = s.track_mut(t).ok_or_else(|| bad("track.folder_toggle", "no track"))?;
-            tr.folder_open = v.unwrap_or(!tr.folder_open);
-            Ok(json!({"open": tr.folder_open}))
-        }),
+        cmd!(
+            noundo "track.folder_toggle",
+            "Open/Close Folder",
+            [],
+            None,
+            "{track, open?: bool, scope?: single|siblings|recursive} (recursive includes this folder and its descendants)",
+            has_tracks,
+            folder_toggle
+        ),
         cmd!("track.vca", "Assign to VCA", [], None, "{tracks?, vca: VCA track id|name | null}", has_selection, |e, p| {
             let tracks = tracks_required(e, "track.vca", p)?;
             let vca = match p.get("vca") {
@@ -420,38 +421,58 @@ fn modify_group(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
-    let tracks = tracks_required(e, "track.duplicate", p)?;
-    let (pl, auto, ins, snd) =
-        (bool_or(p, "playlists", true), bool_or(p, "automation", true), bool_or(p, "inserts", true), bool_or(p, "sends", true));
+    const CMD: &str = "track.duplicate";
+    let tracks = tracks_required(e, CMD, p)?;
+    let count = match p.get("count") {
+        None => 1,
+        Some(value) => {
+            value.as_u64().filter(|count| (1..=128).contains(count)).ok_or_else(|| bad(CMD, "`count` must be an integer from 1 to 128"))?
+        }
+    };
+    let playlists = bool_or(p, "playlists", true);
+    let active = bool_or(p, "active_playlist", playlists);
+    // Calls using only the legacy flag keep empty alternate playlist definitions when it is off.
+    let alternates = p.get("alternate_playlists").and_then(Value::as_bool);
+    let keep_alternates = alternates.unwrap_or(true);
+    let copy_alternates = alternates.unwrap_or(playlists);
+    let automation = bool_or(p, "automation", true);
+    let inserts = bool_or(p, "inserts", true);
+    let sends = bool_or(p, "sends", true);
     let s = e.session_mut();
     let mut out = Vec::new();
     for t in tracks {
         let Some(idx) = s.track_index(t) else { continue };
-        let Some(mut nt) = s.tracks.get(idx).cloned() else { continue };
-        nt.id = soundcraft_model::TrackId(s.alloc());
-        nt.name = s.unique_track_name(&format!("{}.dup", nt.name));
-        if !pl {
-            for p in &mut nt.playlists {
-                p.clips.clear();
-            }
-        } else {
-            for p in &mut nt.playlists {
-                for c in &mut p.clips {
-                    c.id = s.new_clip_id();
-                }
+        let mut template = s.tracks[idx].clone();
+        if !keep_alternates {
+            template.playlists = std::mem::take(&mut template.playlists).into_iter().nth(template.active_playlist).into_iter().collect();
+            template.active_playlist = 0;
+        }
+        for (index, playlist) in template.playlists.iter_mut().enumerate() {
+            let copy = if index == template.active_playlist { active } else { copy_alternates };
+            if !copy {
+                playlist.clips.clear();
             }
         }
-        if !auto {
-            nt.automation.clear();
+        if !automation {
+            template.automation.clear();
         }
-        if !ins {
-            nt.mixer.inserts.iter_mut().for_each(|i| *i = None);
+        if !inserts {
+            template.mixer.inserts.fill(None);
         }
-        if !snd {
-            nt.mixer.sends.iter_mut().for_each(|i| *i = None);
+        if !sends {
+            template.mixer.sends.fill(None);
         }
-        out.push(nt.id);
-        s.tracks.insert((idx + 1).min(s.tracks.len()), nt);
+        let name = format!("{}.dup", template.name);
+        for offset in 1..=count as usize {
+            let mut track = template.clone();
+            track.id = TrackId(s.alloc());
+            track.name = s.unique_track_name(&name);
+            for clip in track.playlists.iter_mut().flat_map(|playlist| &mut playlist.clips) {
+                clip.id = s.new_clip_id();
+            }
+            out.push(track.id);
+            s.tracks.insert(idx + offset, track);
+        }
     }
     s.edit.selected_tracks = out.clone();
     Ok(json!({"tracks": out}))
@@ -601,6 +622,31 @@ fn in_folder(s: &Session, track: TrackId, folder: TrackId) -> bool {
         }
     }
     false
+}
+
+fn folder_toggle(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "track.folder_toggle";
+    let id = track_param(e, CMD, p, "track")?.ok_or_else(|| bad(CMD, "`track` required"))?;
+    let s = e.session();
+    let folder = s.track(id).filter(|track| track.is_folder()).ok_or_else(|| bad(CMD, "`track` must be a folder"))?;
+    let parent = folder.folder;
+    let open = bool_or(p, "open", !folder.folder_open);
+    let mut targets = std::collections::HashSet::from([id]);
+    match p.get("scope") {
+        None => {}
+        Some(scope) => match scope.as_str() {
+            Some("single") => {}
+            Some("siblings") => targets.extend(s.tracks.iter().filter(|t| t.id != id && t.is_folder() && t.folder == parent).map(|t| t.id)),
+            Some("recursive") => targets.extend(s.tracks.iter().filter(|t| t.id != id && t.is_folder() && in_folder(s, t.id, id)).map(|t| t.id)),
+            _ => return Err(bad(CMD, "`scope` must be `single`, `siblings`, or `recursive`")),
+        },
+    }
+    for track in &mut e.session_mut().tracks {
+        if targets.contains(&track.id) {
+            track.folder_open = open;
+        }
+    }
+    Ok(json!({"open": open}))
 }
 
 /// Keep a folder's members together immediately below it, preserving their relative order.
@@ -1093,6 +1139,117 @@ mod tests {
         assert_eq!(MidiInput::of(&set(text)), MidiInput { device: Some("Launchkey MK3:MIDI 1"), channel: Some(9) });
         // "none" takes the choice away: all devices, all channels.
         assert_eq!(MidiInput::of(&set("none")), MidiInput::default());
+    }
+
+    #[test]
+    fn duplicate_repeats_each_track_in_one_undoable_operation() {
+        use soundcraft_model::{AutoParam, Insert};
+        use std::collections::HashSet;
+
+        let mut e = crate::demo::demo_engine();
+        let originals: Vec<_> = ["Kick", "Snare"].iter().map(|name| e.session().track_by_name(name).unwrap().id).collect();
+        for id in &originals {
+            let track = e.session_mut().track_mut(*id).unwrap();
+            track.lane_mut(&AutoParam::Volume).set_point(200, -2.0);
+            track.mixer.inserts[0] = Some(Insert::new("eq7"));
+        }
+        e.execute("edit.select", &json!({"tracks": originals, "exact": true})).unwrap();
+        let undo = e.undo_history().len();
+        let old_count = e.session().tracks.len();
+        for count in [json!(0), json!(129), json!(1.5)] {
+            assert!(e.execute("track.duplicate", &json!({"count": count})).is_err());
+        }
+        assert_eq!(e.undo_history().len(), undo);
+        let result = e.execute("track.duplicate", &json!({"count": 3, "inserts": false})).unwrap();
+        let copies: Vec<TrackId> = serde_json::from_value(result["tracks"].clone()).unwrap();
+        let s = e.session();
+        assert_eq!(s.edit.selected_tracks, copies);
+        assert_eq!(s.tracks.len(), old_count + 6);
+        assert_eq!(copies.iter().collect::<HashSet<_>>().len(), 6);
+        assert_eq!(copies.iter().map(|id| &s.track(*id).unwrap().name).collect::<HashSet<_>>().len(), 6);
+        let mut all_clips = HashSet::new();
+        for (source, copies) in originals.iter().zip(copies.chunks_exact(3)) {
+            let original = s.track(*source).unwrap();
+            all_clips.extend(original.clips().iter().map(|c| c.id));
+            for (index, id) in copies.iter().enumerate() {
+                let copy = s.track(*id).unwrap();
+                assert_eq!(s.track_index(copy.id).unwrap(), s.track_index(*source).unwrap() + index + 1);
+                assert_eq!(copy.automation, original.automation);
+                assert!(copy.mixer.inserts.iter().all(Option::is_none));
+                assert!(!copy.clips().is_empty());
+                assert_eq!(copy.clips().len(), original.clips().len());
+                assert!(copy.clips().iter().all(|c| all_clips.insert(c.id)));
+            }
+        }
+        assert_eq!(e.undo_history().len(), undo + 1);
+        assert!(e.undo());
+        assert_eq!(e.session().tracks.len(), old_count);
+        assert_eq!(e.session().edit.selected_tracks, originals);
+    }
+
+    #[test]
+    fn duplicate_copies_current_and_alternate_playlists_independently() {
+        let mut e = crate::demo::demo_engine();
+        let source = e.session().track_by_name("Kick").unwrap().id;
+        for name in ["Take Two", "Take Three"] {
+            e.execute("track.playlist_duplicate", &json!({"track": source, "name": name})).unwrap();
+        }
+        let original = e.session().track(source).unwrap().clone();
+        assert_ne!(original.active_playlist, 0);
+        let active = original.playlist().unwrap();
+        let mut copy = |params| {
+            let result = e.execute("track.duplicate", &params).unwrap();
+            let id = serde_json::from_value(result["tracks"][0].clone()).unwrap();
+            e.session().track(id).unwrap().clone()
+        };
+        let current = copy(json!({"track": source, "active_playlist": true, "alternate_playlists": false}));
+        assert_eq!(current.playlists.len(), 1);
+        let current = current.playlist().unwrap();
+        assert_eq!(current.name, active.name);
+        assert!(!current.clips.is_empty());
+        for (new, old) in current.clips.iter().zip(&active.clips) {
+            assert_ne!(new.id, old.id);
+            assert_eq!(new.range(), old.range());
+        }
+        assert_eq!(current.clips.len(), active.clips.len());
+        let alternates = copy(json!({"track": source, "active_playlist": false, "alternate_playlists": true}));
+        assert!(alternates.clips().is_empty());
+        assert!(alternates.playlists.iter().enumerate().filter(|(i, _)| *i != alternates.active_playlist).all(|(_, p)| !p.clips.is_empty()));
+        let legacy = copy(json!({"track": source, "playlists": false}));
+        assert_eq!(legacy.playlists.len(), original.playlists.len());
+        assert!(legacy.playlists.iter().all(|p| p.clips.is_empty()));
+        let source = e.session().track(source).unwrap();
+        assert_eq!(source.playlists, original.playlists);
+        assert_eq!(source.active_playlist, original.active_playlist);
+    }
+
+    #[test]
+    fn folder_disclosure_can_scope_to_siblings_or_a_subtree() {
+        let mut e = crate::demo::demo_engine();
+        for name in ["Band", "Drums", "Percussion", "Vocals", "Unused"] {
+            e.execute("track.new", &json!({"kind": "folder", "name": name})).unwrap();
+        }
+        for (tracks, folder) in [(vec!["Drums", "Vocals"], "Band"), (vec!["Percussion"], "Drums"), (vec!["Kick"], "Percussion")] {
+            e.execute("track.move_to_folder", &json!({"tracks": tracks, "folder": folder})).unwrap();
+        }
+        e.execute("track.hide", &json!({"track": "Kick", "hidden": true})).unwrap();
+        let open = |e: &Engine, name| e.session().track_by_name(name).unwrap().folder_open;
+        let undo = e.undo_history().len();
+        e.execute("track.folder_toggle", &json!({"track": "Drums", "scope": "siblings"})).unwrap();
+        assert!(!open(&e, "Drums"));
+        assert!(!open(&e, "Vocals"));
+        assert!(open(&e, "Percussion"));
+        assert!(open(&e, "Band"));
+        assert!(open(&e, "Unused"));
+        e.execute("track.folder_toggle", &json!({"track": "Drums", "scope": "recursive", "open": false})).unwrap();
+        assert!(!open(&e, "Percussion"));
+        e.execute("track.folder_toggle", &json!({"track": "Drums", "scope": "recursive"})).unwrap();
+        assert!(open(&e, "Drums"));
+        assert!(open(&e, "Percussion"));
+        assert!(!open(&e, "Vocals"));
+        assert!(open(&e, "Unused"));
+        assert!(e.session().track_by_name("Kick").unwrap().hidden);
+        assert_eq!(e.undo_history().len(), undo);
     }
 
     #[test]

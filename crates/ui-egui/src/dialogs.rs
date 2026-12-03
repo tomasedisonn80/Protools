@@ -12,6 +12,7 @@ use soundcraft_time::Samples;
 use std::sync::Arc;
 
 mod audiosuite;
+mod duplicate_tracks;
 mod files;
 mod strip_silence;
 
@@ -32,6 +33,7 @@ pub mod spot;
 #[derive(Debug, Clone)]
 pub enum Dialog {
     NewTracks(new_tracks::NewTracks),
+    DuplicateTracks(duplicate_tracks::DuplicateTracks),
     NewSession { name: String, sample_rate: u32, demo: bool },
     Bounce { path: String, format: EncodeFormat, bit_depth: String, normalize: bool, dither: bool },
     RenameTrack { id: TrackId, name: String },
@@ -91,6 +93,7 @@ impl Dialogs {
     pub fn open_name(&self) -> Option<&'static str> {
         self.open.as_ref().map(|d| match d {
             Dialog::NewTracks(_) => "new_tracks",
+            Dialog::DuplicateTracks(_) => "duplicate_tracks",
             Dialog::NewSession { .. } => "new_session",
             Dialog::Bounce { .. } => "bounce",
             Dialog::RenameTrack { .. } => "rename_track",
@@ -128,6 +131,10 @@ impl Dialogs {
 
     pub fn open_rename_track(&mut self, id: TrackId, name: &str) {
         self.set(Dialog::RenameTrack { id, name: name.to_string() });
+    }
+
+    pub(crate) fn open_duplicate_tracks(&mut self, tracks: Vec<TrackId>) {
+        self.set(Dialog::DuplicateTracks(duplicate_tracks::DuplicateTracks::new(tracks)));
     }
 
     pub fn open_rename_clip(&mut self, id: ClipId, name: &str) {
@@ -183,6 +190,10 @@ impl Dialogs {
                 return self.open_clear(e, ed.selected_clips.clone(), ed.selected_sources.clone());
             }
             "track.new" => Dialog::NewTracks(new_tracks::NewTracks::default()),
+            "track.duplicate" => {
+                self.open_duplicate_tracks(e.target_tracks());
+                return true;
+            }
             "session.new" => Dialog::NewSession { name: "Untitled".into(), sample_rate: 48_000, demo: false },
             "file.bounce_mix" => {
                 let dir = e
@@ -490,6 +501,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let strip_names = app.dialogs.strip_names.clone();
     let title = match &d {
         Dialog::NewTracks(_) => "New Tracks",
+        Dialog::DuplicateTracks(_) => "Duplicate Tracks",
         Dialog::NewSession { .. } => "New Session",
         Dialog::Bounce { .. } => "Bounce Mix",
         Dialog::RenameTrack { .. } => "Rename Track",
@@ -532,6 +544,11 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::NewTracks(tracks) => {
                     if let Some(params) = tracks.show(ui, enter) {
                         action = Some(("track.new".into(), params));
+                    }
+                }
+                Dialog::DuplicateTracks(tracks) => {
+                    if let Some(params) = tracks.show(ui, enter) {
+                        action = Some(("track.duplicate".into(), params));
                     }
                 }
                 Dialog::NewSession { name, sample_rate, demo } => {

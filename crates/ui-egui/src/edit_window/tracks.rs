@@ -226,8 +226,24 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
             if cmd == "ui.rename_track" {
                 let name = app.engine.session().track(id).map(|t| t.name.clone()).unwrap_or_default();
                 app.dialogs.open_rename_track(id, &name);
+            } else if cmd == "track.duplicate" {
+                app.dialogs.open_duplicate_tracks(selection.iter().copied().map(TrackId).collect());
             } else {
                 let _ = app.run(cmd, json!({"tracks": selection}));
+            }
+        }
+    }
+    if let Some(folder) = app.engine.session().track(id).filter(|track| track.is_folder()) {
+        let open = !folder.folder_open;
+        let labels = if open {
+            ["Open Sibling Folders", "Open Folder and Nested Folders"]
+        } else {
+            ["Close Sibling Folders", "Close Folder and Nested Folders"]
+        };
+        for (label, scope) in labels.into_iter().zip(["siblings", "recursive"]) {
+            if ui.button(crate::localization::text(label)).clicked() {
+                let _ = app.run("track.folder_toggle", json!({"track": id, "open": open, "scope": scope}));
+                ui.close();
             }
         }
     }

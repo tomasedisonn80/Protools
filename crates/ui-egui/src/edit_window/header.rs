@@ -94,9 +94,22 @@ fn strip_buttons(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect) {
     ui.painter().circle_filled(round.center(), 5.0, shade(strip, if rresp.hovered() { 0.6 } else { 0.45 }));
     arrow(ui.painter(), round.center(), !track.is_folder() || track.folder_open, ink);
     if track.is_folder() {
-        if rresp.on_hover_text(crate::localization::text(if track.folder_open { "Close folder" } else { "Open folder" })).clicked() {
-            let _ = app.run("track.folder_toggle", json!({"track": id.0}));
+        let label = crate::localization::text(if track.folder_open { "Close folder" } else { "Open folder" });
+        let name = format!("{label} {}", track.name);
+        rresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, ui.is_enabled(), &name));
+        ui.ctx().accesskit_node_builder(rresp.id, |node| node.set_expanded(track.folder_open));
+        if rresp.clone().on_hover_text(&label).clicked() {
+            let modifiers = ui.input(|i| i.modifiers);
+            let scope = if modifiers.alt && modifiers.shift {
+                "recursive"
+            } else if modifiers.alt {
+                "siblings"
+            } else {
+                "single"
+            };
+            let _ = app.run("track.folder_toggle", json!({"track": id, "scope": scope}));
         }
+        rresp.context_menu(|ui| track_context_menu(app, ui, id));
     } else {
         egui::Popup::menu(&rresp.on_hover_text(crate::localization::text("Track options"))).show(|ui| track_context_menu(app, ui, id));
     }
