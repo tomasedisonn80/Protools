@@ -63,7 +63,7 @@ impl SoundApp {
         self.engine.transport.playing = true;
         self.engine.transport.position = from;
         self.break_automation_write_span();
-        if self.latch_punch_at.is_none_or(|punch| from >= punch) {
+        if self.automation_recording_allowed() && self.latch_punch_at.is_none_or(|punch| from >= punch) {
             self.begin_primed_latch(from);
         }
         // A fresh start resumes the playhead follow: clear a manual hold and
@@ -75,6 +75,7 @@ impl SoundApp {
     }
 
     pub(crate) fn stop_play(&mut self) {
+        let write_final_point = self.automation_recording_allowed();
         self.finish_mute_holds();
         self.cancel_scrub();
         if let Some(p) = &self.player {
@@ -90,7 +91,11 @@ impl SoundApp {
         self.engine.transport.playing = false;
         self.engine.transport.recording = false;
         self.clear_latch_primes();
-        self.write_automation();
+        if write_final_point {
+            self.write_automation();
+        } else {
+            self.finish_automation_pass();
+        }
         let stop_at = self.engine.transport.position;
         // Snapshot the session flags first: `session_mut` below needs a
         // mutable borrow, so no session borrow may span it.
@@ -173,6 +178,9 @@ impl SoundApp {
         }
         let already_playing = self.is_playing();
         self.engine.transport.recording = true;
+        if !self.automation_recording_allowed() {
+            self.reset_record_automation_span();
+        }
         if already_playing {
             // Punch in on the fly at the current playhead.
             self.record_start = self.position();
@@ -272,6 +280,10 @@ impl SoundApp {
     /// Ends recording, clears the punch state and places the recorded takes
     /// (from the recorder or the take plan when the recorder is already gone).
     fn finish_recording(&mut self) {
+        if !self.automation_recording_allowed() {
+            self.reset_record_automation_span();
+            self.clamp_latch_punch_to_playhead(self.engine.transport.position);
+        }
         self.engine.transport.recording = false;
         let midi_pass = self.end_midi_pass();
         if let Some(p) = &self.player {
@@ -358,7 +370,7 @@ impl SoundApp {
 
     /// Change an insert control and let the engine decide if the gesture writes automation.
     pub(crate) fn move_insert_parameter(&mut self, track: TrackId, slot: usize, param: &'static str, value: f32, continuing_drag: bool) {
-        let mut args = json!({"track": track.0, "slot": slot, "param": param, "value": value, "gesture": true});
+        let mut args = json!({"track": track.0, "slot": slot, "param": param, "value": value, "gesture": self.automation_recording_allowed()});
         let from = self
             .plugin_param_drag
             .as_ref()
@@ -513,6 +525,7 @@ impl SoundApp {
         use soundcraft_model::{AUTOMATION_SUSPENDED, AutomationMode, AutomationWriteType, TrackKind};
         let s = self.engine.session();
         self.is_playing()
+            && self.automation_recording_allowed()
             && !s.edit.flag(AUTOMATION_SUSPENDED)
             && !s.edit.flag(AutomationWriteType::Mute.disarmed_flag())
             && s.track(track).is_some_and(|t| {
@@ -626,6 +639,19 @@ impl SoundApp {
         session
     }
 
+    pub(crate) fn automation_recording_allowed(&self) -> bool {
+        self.ui.enable_automation_in_record || !self.engine.transport.recording
+    }
+
+    pub(crate) fn reset_record_automation_span(&mut self) {
+        self.finish_mute_holds();
+        self.break_automation_write_span();
+        self.engine.hold_merge(None);
+        if self.engine.merge_key() == Some(AUTOMATION_PASS) {
+            self.engine.end_merge();
+        }
+    }
+
     /// While playing, record volume automation from fader positions for tracks in Write mode, and
     /// for Touch/Latch tracks whose fader is (or, for Latch, was) being moved. Send levels and
     /// compatible send pans follow the same rules from their own controls. Each point replaces the
@@ -633,6 +659,10 @@ impl SoundApp {
     /// dragged during it, its fader included, are one undo step.
     pub(crate) fn write_automation(&mut self) {
         use soundcraft_model::{AutoParam, AutomationMode as M, AutomationWriteType as W};
+        if !self.automation_recording_allowed() {
+            self.reset_record_automation_span();
+            return;
+        }
         let closed: Vec<_> = self.held_mutes.keys().copied().filter(|track| !self.can_hold_mute(TrackId(*track))).collect();
         for track in closed {
             self.finish_mute_hold(track);
@@ -679,8 +709,8 @@ impl SoundApp {
             return;
         }
         let pos = self.engine.transport.position;
-        if playing && let Some(punch) = self.latch_punch_at.filter(|punch| pos >= *punch) {
-            self.begin_primed_latch(punch);
+        if playing && (self.latch_punch_at.is_some() || !self.latch_primes.is_empty()) && self.latch_punch_at.is_none_or(|punch| pos >= punch) {
+            self.begin_primed_latch(self.latch_punch_at.unwrap_or(pos));
         }
         // The gesture state cached from the known UI phase, never hidden-tick stale input.
         let dragging = self.pointer_down;
@@ -785,22 +815,27 @@ impl SoundApp {
             self.write_send_pan_automation(pos, playing);
         }
         if !playing {
-            self.thin_completed_pass();
-            if let Some(mode) = self.ui.after_write.mode() {
-                let tracks = self
-                    .engine
-                    .session()
-                    .tracks
-                    .iter()
-                    .filter(|t| self.wrote_tracks.contains(&t.id) && t.mixer.automation_mode == M::Write)
-                    .map(|t| t.id.0)
-                    .collect::<Vec<_>>();
-                if !tracks.is_empty() {
-                    let _ = self.engine.execute_merged("mix.automation_mode", &json!({"tracks": tracks, "mode": mode.label()}), AUTOMATION_PASS);
-                }
-            }
-            self.clear_automation_pass();
+            self.finish_automation_pass();
         }
+    }
+
+    fn finish_automation_pass(&mut self) {
+        use soundcraft_model::AutomationMode as M;
+        self.thin_completed_pass();
+        if let Some(mode) = self.ui.after_write.mode() {
+            let tracks = self
+                .engine
+                .session()
+                .tracks
+                .iter()
+                .filter(|t| self.wrote_tracks.contains(&t.id) && t.mixer.automation_mode == M::Write)
+                .map(|t| t.id.0)
+                .collect::<Vec<_>>();
+            if !tracks.is_empty() {
+                let _ = self.engine.execute_merged("mix.automation_mode", &json!({"tracks": tracks, "mode": mode.label()}), AUTOMATION_PASS);
+            }
+        }
+        self.clear_automation_pass();
     }
 
     fn write_send_pan_automation(&mut self, pos: Samples, playing: bool) {
@@ -940,9 +975,9 @@ impl SoundApp {
         self.touched_send_pans.values_mut().for_each(|at| *at = None);
     }
 
-    fn rebase_latch_punch_after_seek(&mut self, at: Samples) {
+    pub(crate) fn clamp_latch_punch_to_playhead(&mut self, at: Samples) {
         if let Some(punch) = &mut self.latch_punch_at {
-            // A seek can skip preroll; never write into the timeline that it skipped.
+            // A seek or a recording gap can skip preroll. Leave that earlier timeline alone.
             *punch = (*punch).max(at);
         }
     }
@@ -1005,7 +1040,7 @@ impl SoundApp {
                         self.play_loop = None;
                         self.finish_mute_holds();
                         self.break_automation_write_span();
-                        self.rebase_latch_punch_after_seek(at);
+                        self.clamp_latch_punch_to_playhead(at);
                         self.engine.transport.position = at;
                     } else {
                         self.start_play(at, None, None);
@@ -1043,7 +1078,7 @@ impl SoundApp {
                         }
                         self.finish_mute_holds();
                         self.break_automation_write_span();
-                        self.rebase_latch_punch_after_seek(at);
+                        self.clamp_latch_punch_to_playhead(at);
                     }
                     self.engine.transport.position = at;
                 }
@@ -1129,6 +1164,74 @@ mod tests {
         assert!(a.is_dir());
         assert_eq!(app.fallback_take_dir().unwrap(), a, "the same folder for the rest of the run");
         let _ = std::fs::remove_dir_all(&a);
+    }
+
+    #[test]
+    fn automation_record_preference_gates_generated_record_passes_but_not_playback() {
+        use soundcraft_model::{AutoParam, AutomationMode, ChannelFormat, Session, TrackKind};
+        for enabled in [false, true] {
+            let mut s = Session::default();
+            let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Record lane"));
+            let track = s.track_mut(t).unwrap();
+            track.mixer.automation_mode = AutomationMode::Touch;
+            let volume = track.lane_mut(&AutoParam::Volume);
+            volume.set_point(2500, -24.0);
+            volume.set_point(9000, -18.0);
+            let old = volume.clone();
+            let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, crate::Services::default());
+            app.run("ui.set", json!({"enable_automation_in_record": enabled})).unwrap();
+            let move_fader = |app: &mut SoundApp, db: f32| {
+                let start_db = app.engine.session().track(t).unwrap().mixer.volume_db;
+                app.pointer_down = true;
+                app.gesture = Some(Gesture::Fader { track: t, start_db });
+                app.engine.execute_merged("mix.volume", &json!({"track": t.0, "db": db}), "fader").unwrap();
+                app.handle_transport(0.04);
+                app.write_automation();
+                app.engine.transport.position
+            };
+            let dir = app.fallback_take_dir().unwrap();
+            let path = dir.join("Generated input.wav");
+            let rate = app.engine.session().sample_rate.hz();
+            let audio = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.125; rate as usize / 4]] };
+            let opts = craft_audio::EncodeOptions::new(craft_audio::EncodeFormat::Wav);
+            std::fs::write(&path, craft_audio::encode(&audio, &opts).unwrap()).unwrap();
+            let from = 1000;
+            // Simulated input has already armed successfully, as in the headless punch tests.
+            app.record_start = from;
+            app.take_plan = Some(soundcraft_engine::io::Recording {
+                start: from,
+                pass: None,
+                punch: None,
+                rate,
+                takes: vec![soundcraft_engine::io::Take { track: t, path }],
+            });
+            app.engine.transport.recording = true;
+            app.start_play(from, None, None);
+            let first = move_fader(&mut app, -8.0);
+            let second = move_fader(&mut app, -4.0);
+            assert!(app.engine.transport.recording);
+            // Stop with the pointer still held. The disabled take must not write a final point.
+            app.run("transport.stop", json!({})).unwrap();
+            app.handle_transport(0.0);
+            let tr = app.engine.session().track(t).unwrap();
+            assert_eq!(tr.clips().len(), 1);
+            assert_eq!(tr.clips()[0].start, from);
+            let recorded = tr.lane(&AutoParam::Volume).unwrap();
+            if enabled {
+                assert!(recorded.points.iter().any(|p| p.at == first && p.value == -8.0));
+                assert!(recorded.points.iter().any(|p| p.at == second && p.value == -4.0));
+            } else {
+                assert_eq!(recorded, &old);
+            }
+
+            app.gesture = None;
+            app.pointer_down = false;
+            app.start_play(12_000, None, None);
+            let playback = move_fader(&mut app, -2.0);
+            let played = app.engine.session().track(t).unwrap().lane(&AutoParam::Volume).unwrap();
+            assert!(played.points.iter().any(|p| p.at == playback && p.value == -2.0));
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     /// Punching out (Record pressed again mid-take) ends the take and leaves the transport

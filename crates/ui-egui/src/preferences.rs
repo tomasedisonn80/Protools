@@ -222,6 +222,7 @@ struct PreferencesDraft {
     after_write: AfterWrite,
     automation_match_ms: u32,
     allow_latch_prime_in_stop: bool,
+    enable_automation_in_record: bool,
     thin_automation_after_pass: bool,
     auto_arm_plugin_automation: bool,
     automation_thin_tolerance: f32,
@@ -242,6 +243,7 @@ struct PreferencesDraft {
     after_write_edited: bool,
     automation_match_edited: bool,
     allow_latch_prime_edited: bool,
+    automation_in_record_edited: bool,
     thin_automation_edited: bool,
     auto_arm_plugin_automation_edited: bool,
     automation_thin_tolerance_edited: bool,
@@ -264,6 +266,7 @@ impl PreferencesDraft {
             after_write: app.ui.after_write,
             automation_match_ms: app.ui.automation_match_ms,
             allow_latch_prime_in_stop: app.ui.allow_latch_prime_in_stop,
+            enable_automation_in_record: app.ui.enable_automation_in_record,
             thin_automation_after_pass: app.ui.thin_automation_after_pass,
             auto_arm_plugin_automation: app.ui.auto_arm_plugin_automation,
             automation_thin_tolerance: app.ui.automation_thin_tolerance,
@@ -284,6 +287,7 @@ impl PreferencesDraft {
             after_write_edited: false,
             automation_match_edited: false,
             allow_latch_prime_edited: false,
+            automation_in_record_edited: false,
             thin_automation_edited: false,
             auto_arm_plugin_automation_edited: false,
             automation_thin_tolerance_edited: false,
@@ -343,6 +347,9 @@ impl PreferencesDraft {
         if !self.allow_latch_prime_edited {
             self.allow_latch_prime_in_stop = app.ui.allow_latch_prime_in_stop;
         }
+        if !self.automation_in_record_edited {
+            self.enable_automation_in_record = app.ui.enable_automation_in_record;
+        }
         if !self.thin_automation_edited {
             self.thin_automation_after_pass = app.ui.thin_automation_after_pass;
         }
@@ -373,6 +380,7 @@ impl PreferencesDraft {
         self.after_write_edited |= self.after_write != before.after_write;
         self.automation_match_edited |= self.automation_match_ms != before.automation_match_ms;
         self.allow_latch_prime_edited |= self.allow_latch_prime_in_stop != before.allow_latch_prime_in_stop;
+        self.automation_in_record_edited |= self.enable_automation_in_record != before.enable_automation_in_record;
         self.thin_automation_edited |= self.thin_automation_after_pass != before.thin_automation_after_pass;
         self.auto_arm_plugin_automation_edited |= self.auto_arm_plugin_automation != before.auto_arm_plugin_automation;
         self.automation_thin_tolerance_edited |= self.automation_thin_tolerance != before.automation_thin_tolerance;
@@ -422,6 +430,7 @@ enum Control {
     AfterWrite,
     AutomationMatchTime,
     AllowLatchPrimeInStop,
+    EnableAutomationInRecord,
     ThinAutomationAfterPass,
     AutomationThinTolerance,
     AutoArmPluginAutomation,
@@ -454,6 +463,7 @@ impl Control {
             Self::AfterWrite => "After Write Pass, Switch To",
             Self::AutomationMatchTime => "Automation Match Time",
             Self::AllowLatchPrimeInStop => "Allow Latch Prime in Stop",
+            Self::EnableAutomationInRecord => "Enable Automation in Record",
             Self::ThinAutomationAfterPass => "Thin Automation After Pass",
             Self::AutomationThinTolerance => "Thinning Tolerance",
             Self::AutoArmPluginAutomation => "Arm New Plugin Controls",
@@ -569,7 +579,7 @@ const OPERATION: &[Section] = &[
         title: "Record",
         controls: &[
             Control::Choice("Record Enable Buttons", "Latch Audio Tracks"),
-            Control::Check("Enable Automation in Record"),
+            Control::EnableAutomationInRecord,
             Control::Check("Link Record and Play Faders"),
             Control::Check("Audio Track Record Lock"),
             Control::Check("Transport Record Lock"),
@@ -1090,6 +1100,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     "edit_length_seconds": draft.edit_length_seconds,
                     "release_input_on_disarm": draft.release_input_on_disarm,
                     "allow_latch_prime_in_stop": draft.allow_latch_prime_in_stop,
+                    "enable_automation_in_record": draft.enable_automation_in_record,
                     "thin_automation_after_pass": draft.thin_automation_after_pass,
                 "auto_arm_plugin_automation": draft.auto_arm_plugin_automation,
                     "automation_thin_tolerance": draft.automation_thin_tolerance,
@@ -1301,6 +1312,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                     ui.selectable_value(&mut draft.after_write, mode, crate::localization::text(mode.label()));
                 }
             });
+        }
+        Control::EnableAutomationInRecord => {
+            ui.checkbox(&mut draft.enable_automation_in_record, label(control.label()));
         }
         Control::AllowLatchPrimeInStop => {
             ui.checkbox(&mut draft.allow_latch_prime_in_stop, label(control.label()));

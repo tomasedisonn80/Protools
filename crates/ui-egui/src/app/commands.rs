@@ -58,6 +58,9 @@ impl SoundApp {
                 params.entry("create_click_track").or_insert(Value::Bool(true));
             }
         }
+        if id == "mix.insert_param" && !self.automation_recording_allowed() && params.get("gesture").and_then(Value::as_bool) == Some(true) {
+            params["gesture"] = Value::Bool(false);
+        }
         let replacing = matches!(id, "session.new" | "session.open" | "session.close" | "session.revert");
         // Capture the preference in the command so recovery uses the naming policy from the edit.
         if id == "edit.separate"
