@@ -198,6 +198,8 @@ pub struct UiState {
     pub edit_selection_follows_clip_list: bool,
     /// The level a send made in the Mix window starts at (Preferences › Mixing).
     pub sends_default: preferences::SendsDefault,
+    /// Set linked panners to the adjusted value instead of moving them by the same amount.
+    pub absolute_group_pan: bool,
     pub zoom_toggle: preferences::ZoomToggleSettings,
     pub edit_length_seconds: u32,
     pub release_input_on_disarm: bool,
@@ -327,6 +329,7 @@ impl Default for UiState {
             keep_hidden_track_numbers: true,
             edit_selection_follows_clip_list: true,
             sends_default: preferences::SendsDefault::default(),
+            absolute_group_pan: false,
             zoom_toggle: preferences::ZoomToggleSettings::default(),
             edit_length_seconds: 30,
             release_input_on_disarm: false,

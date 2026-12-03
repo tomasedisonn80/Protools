@@ -733,7 +733,7 @@ fn reset_pan(app: &mut SoundApp, track: &Track) {
         let to = default_pan(track, i);
         // Only a real change may start the merged step: a no-op first call would leave the next one folded into an older edit.
         if (now - to).abs() > f32::EPSILON {
-            let _ = app.engine.execute_merged("mix.pan", &json!({"track": track.id.0, "pan": to, "index": i}), &key);
+            app.set_pan_merged(track.id, i, to, &key);
         }
     }
 }
@@ -785,7 +785,7 @@ fn pan_sliders(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
             .custom_parser(|s| crate::mix_window::parse_pan(s).map(f64::from));
         ui.add(slider);
         if (pan - before).abs() > f32::EPSILON {
-            let _ = app.engine.execute_merged("mix.pan", &json!({"track": track.id.0, "pan": pan, "index": i}), &format!("pan:{}:{i}", track.id.0));
+            app.set_pan_merged(track.id, i, pan, &format!("pan:{}:{i}", track.id.0));
         }
     }
 }

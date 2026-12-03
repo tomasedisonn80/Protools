@@ -1,6 +1,11 @@
-use super::{SoundApp, Value, bounce, menus};
+use super::{SoundApp, TrackId, Value, bounce, json, menus};
 
 impl SoundApp {
+    pub(crate) fn set_pan_merged(&mut self, track: TrackId, index: usize, pan: f32, key: &str) {
+        let params = json!({"track": track, "pan": pan, "index": index, "absolute_group_pan": self.ui.absolute_group_pan});
+        let _ = self.engine.execute_merged("mix.pan", &params, key);
+    }
+
     /// Run a command; errors go to the status line. Returns the result.
     pub fn run(&mut self, id: &str, mut params: Value) -> Result<Value, String> {
         let _language = crate::localization::enter(self.ui.language);
@@ -49,6 +54,11 @@ impl SoundApp {
         }
         if id == "mix.insert" {
             self.apply_insert_defaults(&mut params);
+        }
+        if id == "mix.pan"
+            && let Some(params) = params.as_object_mut()
+        {
+            params.entry("absolute_group_pan").or_insert(Value::Bool(self.ui.absolute_group_pan));
         }
         if id == "mix.volume" && self.volume_preview_controls().is_some() {
             return self.preview_volume_command(&params);

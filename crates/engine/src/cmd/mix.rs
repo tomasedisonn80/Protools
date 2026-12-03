@@ -17,7 +17,15 @@ mod session_presets;
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!("mix.volume", "Set Volume", [], None, "{tracks?, db: -144..12 | delta_db}", has_selection, volume),
-        cmd!("mix.pan", "Set Pan", [], None, "{tracks?, pan: -1..1, index?: 0|1 (stereo: required, 0 = left, 1 = right)}", has_selection, pan),
+        cmd!(
+            "mix.pan",
+            "Set Pan",
+            [],
+            None,
+            "{tracks?, pan: -1..1, index?: 0|1 (stereo: required, 0 = left, 1 = right), absolute_group_pan?: false}",
+            has_selection,
+            pan
+        ),
         cmd!("mix.mute", "Mute", [], Some("Shift+M"), "{tracks?, value?: bool}", has_selection, |e, p| toggle(
             e,
             p,
@@ -459,6 +467,10 @@ fn pan(e: &mut Engine, p: &Value) -> Result<Value> {
             Some(usize::try_from(i64_or(p, "index", -1)).ok().filter(|n| whole && *n <= 1).ok_or_else(|| bad("mix.pan", "`index` must be 0 or 1"))?)
         }
     };
+    let absolute = match p.get("absolute_group_pan") {
+        None => false,
+        Some(value) => value.as_bool().ok_or_else(|| bad("mix.pan", "`absolute_group_pan` must be a boolean"))?,
+    };
     let s = e.session();
     for tr in tracks.iter().filter_map(|t| s.track(*t)) {
         match (idx, tr.mixer.pan.len()) {
@@ -468,20 +480,37 @@ fn pan(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     let idx = idx.unwrap_or(0);
-    let mut targets = std::collections::HashSet::new();
-    for track in tracks.iter().filter_map(|t| s.track(*t)).filter(|track| track.mixer.pan.get(idx).is_some()) {
-        let linked = grouped_ids(s, track.id, soundcraft_model::MIX_GROUP_PAN_ATTRIBUTE);
-        targets.extend(linked.into_iter().filter(|id| s.track(*id).is_some_and(|member| member.format == track.format)));
-    }
+    let targets = group_pan_values(s, &tracks, idx, v, absolute);
     if !targets.is_empty() {
         let s = e.session_mut();
-        for id in targets {
+        for (id, value) in targets {
             if let Some(slot) = s.track_mut(id).and_then(|track| track.mixer.pan.get_mut(idx)) {
-                *slot = v;
+                *slot = value;
             }
         }
     }
     Ok(json!({"pan": v}))
+}
+
+fn group_pan_values(s: &Session, tracks: &[TrackId], index: usize, pan: f32, absolute: bool) -> std::collections::HashMap<TrackId, f32> {
+    let direct = tracks.iter().filter_map(|id| {
+        let track = s.track(*id)?;
+        Some((track, *track.mixer.pan.get(index)?))
+    });
+    // Explicit targets always receive the commanded value. Linked members follow the first
+    // compatible target in the command and each member is updated only once.
+    let mut values: std::collections::HashMap<_, _> = direct.clone().map(|(track, _)| (track.id, pan)).collect();
+    for (track, current) in direct {
+        let delta = pan - current;
+        for member in grouped_ids(s, track.id, soundcraft_model::MIX_GROUP_PAN_ATTRIBUTE).into_iter().filter_map(|id| s.track(id)) {
+            if member.format == track.format
+                && let Some(member_pan) = member.mixer.pan.get(index)
+            {
+                values.entry(member.id).or_insert_with(|| if absolute { pan } else { (member_pan + delta).clamp(-1.0, 1.0) });
+            }
+        }
+    }
+    values
 }
 
 fn solo(e: &mut Engine, p: &Value) -> Result<Value> {

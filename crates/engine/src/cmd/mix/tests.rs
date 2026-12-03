@@ -653,6 +653,29 @@ fn clip_gain_to_volume_with_a_large_envelope_stays_fast() {
 /// A stereo track has a panner per channel. `mix.pan` without `index` used to move only the left
 /// one, which folded the left channel into the right.
 #[test]
+fn grouped_pan_can_preserve_offsets_or_align_values() {
+    let mut e = Engine::default();
+    e.execute("track.new", &json!({"rows": [{"name": "First", "format": "mono"}, {"name": "Second", "format": "mono"}]})).unwrap();
+    e.execute("mix.pan", &json!({"track": "First", "pan": -0.5})).unwrap();
+    e.execute("mix.pan", &json!({"track": "Second", "pan": 0.0})).unwrap();
+    e.execute("track.group", &json!({"tracks": ["First", "Second"], "mix_controls": ["pan"]})).unwrap();
+    let values = |e: &Engine| [e.session().tracks[0].mixer.pan[0], e.session().tracks[1].mixer.pan[0]];
+
+    e.execute("mix.pan", &json!({"track": "First", "pan": -0.25})).unwrap();
+    assert_eq!(values(&e), [-0.25, 0.25]);
+    assert!(e.execute("mix.pan", &json!({"track": "First", "pan": 0.0, "absolute_group_pan": "false"})).is_err());
+    assert_eq!(values(&e), [-0.25, 0.25]);
+
+    e.execute("mix.pan", &json!({"track": "First", "pan": 0.0, "absolute_group_pan": true})).unwrap();
+    assert_eq!(values(&e), [0.0, 0.0]);
+    e.run("edit.undo").unwrap();
+    assert_eq!(values(&e), [-0.25, 0.25]);
+
+    e.execute("mix.pan", &json!({"tracks": ["First", "Second"], "pan": 0.5})).unwrap();
+    assert_eq!(values(&e), [0.5, 0.5], "both explicitly targeted panners receive the requested value");
+}
+
+#[test]
 fn grouped_panners_link_matching_channels_then_become_independent() {
     let mut e = Engine::default();
     e.execute(

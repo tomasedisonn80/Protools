@@ -274,6 +274,7 @@ struct PreferencesDraft {
     english_automatic_names: bool,
     edit_selection_follows_clip_list: bool,
     sends_default: SendsDefault,
+    absolute_group_pan: bool,
     zoom_toggle: ZoomToggleSettings,
     edit_length_seconds: u32,
     release_input_on_disarm: bool,
@@ -309,6 +310,7 @@ struct PreferencesDraft {
     english_automatic_names_edited: bool,
     edit_selection_follows_clip_list_edited: bool,
     sends_default_edited: bool,
+    absolute_group_pan_edited: bool,
     last_zoom_scale_edited: bool,
     collapse_zoom_range_edited: bool,
     zoom_track_view_edited: bool,
@@ -355,6 +357,7 @@ impl PreferencesDraft {
             english_automatic_names: app.ui.english_automatic_names,
             edit_selection_follows_clip_list: app.ui.edit_selection_follows_clip_list,
             sends_default: app.ui.sends_default,
+            absolute_group_pan: app.ui.absolute_group_pan,
             zoom_toggle: app.ui.zoom_toggle,
             edit_length_seconds: app.ui.edit_length_seconds,
             release_input_on_disarm: app.ui.release_input_on_disarm,
@@ -390,6 +393,7 @@ impl PreferencesDraft {
             english_automatic_names_edited: false,
             edit_selection_follows_clip_list_edited: false,
             sends_default_edited: false,
+            absolute_group_pan_edited: false,
             last_zoom_scale_edited: false,
             collapse_zoom_range_edited: false,
             zoom_track_view_edited: false,
@@ -470,6 +474,9 @@ impl PreferencesDraft {
         }
         if !self.edit_selection_follows_clip_list_edited {
             self.edit_selection_follows_clip_list = app.ui.edit_selection_follows_clip_list;
+        }
+        if !self.absolute_group_pan_edited {
+            self.absolute_group_pan = app.ui.absolute_group_pan;
         }
         if !self.sends_default_edited {
             self.sends_default = app.ui.sends_default;
@@ -558,6 +565,7 @@ impl PreferencesDraft {
         self.english_automatic_names_edited |= self.english_automatic_names != before.english_automatic_names;
         self.keep_hidden_track_numbers_edited |= self.keep_hidden_track_numbers != before.keep_hidden_track_numbers;
         self.edit_selection_follows_clip_list_edited |= self.edit_selection_follows_clip_list != before.edit_selection_follows_clip_list;
+        self.absolute_group_pan_edited |= self.absolute_group_pan != before.absolute_group_pan;
         self.sends_default_edited |= self.sends_default != before.sends_default;
         self.last_zoom_scale_edited |= self.zoom_toggle.last_scale != before.zoom_toggle.last_scale;
         self.collapse_zoom_range_edited |= self.zoom_toggle.collapse_range != before.zoom_toggle.collapse_range;
@@ -629,6 +637,7 @@ enum Control {
     HiddenTrackNumbers,
     EditFollowsClipList,
     SendsDefault,
+    AbsoluteGroupPan,
     ZoomHorizontal,
     CollapseZoomRange,
     ZoomTrackView,
@@ -684,6 +693,7 @@ impl Control {
             Self::HiddenTrackNumbers => HIDDEN_TRACK_NUMBERS_LABEL,
             Self::EditFollowsClipList => EDIT_FOLLOWS_CLIP_LIST_LABEL,
             Self::SendsDefault => "Sends Default to",
+            Self::AbsoluteGroupPan => "Use Absolute Pan Linking",
             Self::ZoomHorizontal => "Horizontal Zoom",
             Self::CollapseZoomRange => "Remove Range Selection after Zooming In",
             Self::ZoomTrackView => "Track View",
@@ -954,7 +964,7 @@ const MIXING: &[Section] = &[
         controls: &[
             Control::SendsDefault,
             Control::Check("Send Pans Default to Follow Main Pan"),
-            Control::Check("Use Absolute Pan Linking"),
+            Control::AbsoluteGroupPan,
             Control::Check("Allow Sends to Persist During Low-Latency Monitoring"),
             Control::Choice("Default EQ", "None"),
             Control::Choice("Default EQ Insert Slot", "None"),
@@ -1378,6 +1388,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 "ui.set",
                 json!({
                     "after_write": draft.after_write,
+                    "absolute_group_pan": draft.absolute_group_pan,
                     "clear_range_on_musical_editor_open": draft.clear_range_on_musical_editor_open,
                     "automation_match_ms": draft.automation_match_ms,
                     "edit_length_seconds": draft.edit_length_seconds,
@@ -1611,6 +1622,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::ClearRangeOnMusicalEditorOpen => {
             ui.checkbox(&mut draft.clear_range_on_musical_editor_open, label(control.label()));
+        }
+        Control::AbsoluteGroupPan => {
+            ui.checkbox(&mut draft.absolute_group_pan, label(control.label()));
         }
         Control::SendsDefault => {
             egui::ComboBox::new(id, label("Sends Default to")).selected_text(crate::localization::text(draft.sends_default.label())).show_ui(
@@ -2250,6 +2264,42 @@ mod tests {
             assert_eq!(harness.state().ui.sends_default, expected, "after {button}");
             assert!(!harness.state().ui.show_preferences);
         }
+    }
+
+    #[test]
+    fn absolute_pan_linking_preference_applies_to_merged_panner_gestures() {
+        let mut h = preferences_harness(egui::vec2(1280.0, 1000.0));
+        let app = h.state_mut();
+        app.ui.preferences_page = PreferencesPage::Mixing;
+        app.run("track.new", json!({"rows": [{"name": "First", "format": "mono"}, {"name": "Second", "format": "mono"}]})).unwrap();
+        app.run("mix.pan", json!({"track": "First", "pan": -0.5})).unwrap();
+        app.run("track.group", json!({"tracks": ["First", "Second"], "mix_controls": ["pan"]})).unwrap();
+        let first = app.engine.session().track_by_name("First").unwrap().id;
+        let values = |app: &SoundApp| ["First", "Second"].map(|name| app.engine.session().track_by_name(name).unwrap().mixer.pan[0]);
+        app.set_pan_merged(first, 0, -0.25, "test-pan-relative");
+        assert_eq!(values(app), [-0.25, 0.25]);
+
+        h.run_steps(4);
+        h.get_by_label("Use Absolute Pan Linking").click();
+        h.run_steps(2);
+        assert!(!h.state().ui.absolute_group_pan);
+        h.get_by_label("Cancel").click();
+        h.run_steps(2);
+        assert!(!h.state().ui.absolute_group_pan);
+
+        h.state_mut().ui.show_preferences = true;
+        h.run_steps(4);
+        h.get_by_label("Use Absolute Pan Linking").click();
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        let app = h.state_mut();
+        assert!(app.ui.absolute_group_pan);
+        app.set_pan_merged(first, 0, 0.0, "test-pan-absolute");
+        assert_eq!(values(app), [0.0, 0.0]);
+
+        let restored: crate::UiState = serde_json::from_value(serde_json::to_value(&app.ui).unwrap()).unwrap();
+        assert!(restored.absolute_group_pan);
     }
 
     #[test]
