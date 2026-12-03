@@ -390,6 +390,62 @@ fn export_selected_aaf_keeps_sample_positions_offsets_and_linked_channel_order()
     }
 }
 
+#[test]
+fn linked_aaf_renders_only_the_crossfade_and_keeps_original_surrounding_media() {
+    use soundcraft_model::{Clip, Fade, FadeShape, FileFormat};
+    use soundcraft_time::Range;
+
+    let fixture = AafFolder::new();
+    let mut session = Session::new("Crossfade handoff", SampleRate::HZ_48000);
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Dialog pair"));
+    let source = |session: &mut Session, name, levels: [f32; 2]| {
+        let buffer = AudioBuffer { sample_rate: 48_000, channels: levels.into_iter().map(|level| vec![level; 8_000]).collect() };
+        soundcraft_engine::io::add_source(session, name, buffer, None, FileFormat::Wav)
+    };
+    let left = source(&mut session, "First microphone", [0.25, -0.125]);
+    let right = source(&mut session, "Second microphone", [-0.25, 0.5]);
+    let mut outgoing = Clip::audio(session.new_clip_id(), "First edit", left, 700, 1_200, 4_800);
+    let mut incoming = Clip::audio(session.new_clip_id(), "Second edit", right, 900, 3_600, 4_800);
+    outgoing.fade_out = Fade { len: 2_400, shape: FadeShape::Linear, curvature: 0.25 };
+    incoming.fade_in = Fade { len: 2_400, shape: FadeShape::EqualPower, curvature: -0.3 };
+    session.track_mut(track).unwrap().playlist_mut().unwrap().clips = vec![outgoing, incoming];
+    let expected_mix = soundcraft_mix::render_clips(&session, track, Range::new(2_000, 8_000));
+    let expected_fade = soundcraft_mix::render_clips(&session, track, Range::new(3_600, 6_000));
+    let mut exporter = Engine::new(session);
+    let before = exporter.session().to_json().unwrap();
+    let path = fixture.dir.join("Crossfade handoff.aaf");
+    let result =
+        exporter.execute("file.export_aaf", &json!({"path": path, "tracks": [track], "start": 2000, "end": 8000, "render_fades": true})).unwrap();
+    assert_eq!(result["rendered_fades"], 1);
+    assert_eq!(result["clips"], 3);
+    assert_eq!(exporter.session().to_json().unwrap(), before);
+    assert!(exporter.undo_label().is_none());
+    let wave = |index: usize| {
+        let bytes = std::fs::read(result["media"][index].as_str().unwrap()).unwrap();
+        craft_audio::decode(&bytes, Some("wav")).unwrap().1
+    };
+    let tol = 2.0 / 8388608.0;
+    let compare = |actual: &[Vec<f32>], expected: &[Vec<f32>]| {
+        assert_eq!(actual.len(), expected.len());
+        for (actual, expected) in actual.iter().zip(expected) {
+            assert_eq!(actual.len(), expected.len());
+            assert!(actual.iter().zip(expected).all(|(actual, expected)| (actual - expected).abs() <= tol));
+        }
+    };
+    compare(&wave(0).channels, &[vec![0.25; 8_000], vec![-0.125; 8_000]]);
+    compare(&wave(1).channels, &expected_fade);
+    compare(&wave(2).channels, &[vec![-0.25; 8_000], vec![0.5; 8_000]]);
+    let mut imported = Engine::default();
+    let plan = imported.execute("file.preview_aaf", &json!({"path": path, "media_dir": fixture.dir})).unwrap();
+    imported.execute("file.import_aaf", &json!({"plan": plan["plan"], "media_dir": fixture.dir, "selected": [0]})).unwrap();
+    let reloaded = &imported.session().tracks[0];
+    assert_eq!(
+        reloaded.clips().iter().map(|clip| (clip.start, clip.length, clip.source_offset())).collect::<Vec<_>>(),
+        [(2_000, 1_600, 1_500), (3_600, 2_400, 0), (6_000, 2_000, 3_300)]
+    );
+    compare(&soundcraft_mix::render_clips(imported.session(), reloaded.id, Range::new(2_000, 8_000)), &expected_mix);
+}
+
 fn generated_omf(dir: &std::path::Path, transition: bool) -> PathBuf {
     use craft_aaf::model::{CClip, CItem, CKind, CTrack, CTransition, Composition, Document, Source};
     use craft_aaf::time::{FrameRate, Tick};

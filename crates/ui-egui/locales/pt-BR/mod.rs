@@ -1,6 +1,7 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Render fades to linked audio" => "Renderizar fades em áudio vinculado",
         "Assign Alternate Playlist" => "Atribuir playlist alternativa",
         "Playlists for {}" => "Playlists de {}",
         "{} · {}" => "{} · {}",

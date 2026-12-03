@@ -1120,6 +1120,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Rename..." => "重命名...",
         "Rename…" => "重命名…",
         "Render" => "渲染",
+        "Render fades to linked audio" => "将淡化渲染为链接音频",
         "Renderer" => "渲染器",
         "Renders and AudioSuite processes run to completion before returning." => "渲染与 AudioSuite 处理会执行完毕后再返回。",
         "Renumber Bars..." => "重新编号小节...",

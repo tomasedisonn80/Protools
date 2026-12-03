@@ -12,8 +12,8 @@ use soundcraft_time::Range;
 use std::{collections::HashMap, path::Path, sync::Arc};
 
 const MAX_EXPORT_TRACKS: usize = 128;
-const MAX_EXPORT_CLIPS: usize = 10_000;
-const MAX_EXPORT_SAMPLES: u64 = 1 << 27;
+pub(super) const MAX_EXPORT_CLIPS: usize = 10_000;
+pub(super) const MAX_EXPORT_SAMPLES: u64 = 1 << 27;
 
 pub(crate) type LinkedAudio = (String, Arc<SourceAudio>);
 
@@ -137,7 +137,14 @@ impl LinkedSources {
 }
 
 /// Export active, selected audio playlists with their whole source files and original timeline positions.
-pub(crate) fn write_export(session: &Session, path: &Path, selected: &[TrackId], range: Range, format: ExportFormat) -> Result<Value> {
+pub(crate) fn write_export(
+    session: &Session,
+    path: &Path,
+    selected: &[TrackId],
+    range: Range,
+    format: ExportFormat,
+    render_fades: bool,
+) -> Result<Value> {
     if cfg!(target_arch = "wasm32") {
         return Err(bad("Linked AAF export is available in the desktop build"));
     }
@@ -150,6 +157,8 @@ pub(crate) fn write_export(session: &Session, path: &Path, selected: &[TrackId],
     }
     let prefix = path.file_stem().and_then(|stem| stem.to_str()).ok_or_else(|| bad("Invalid AAF file name"))?;
     let prefix: String = crate::io::sanitize_name(prefix).chars().take(48).collect();
+    let baked = render_fades.then(|| super::render_fades::prepare(session, selected, range)).transpose()?;
+    let (session, rendered_fades) = baked.as_ref().map_or((session, 0), |(prepared, count)| (prepared, *count));
     let (num, den) = session.frame_rate.rational();
     let rate = FrameRate { num, den };
     let sample_rate = session.sample_rate.hz();
@@ -223,5 +232,5 @@ pub(crate) fn write_export(session: &Session, path: &Path, selected: &[TrackId],
     let manifest_path = manifest.as_ref().map(|(path, _)| path.clone());
     let media = crate::io::write_linked_audio_export(path, &bytes, sources.waves, manifest)?;
     Ok(json!({"path": path, "tracks": track_count, "clips": sources.clips, "media": media,
-        "manifest": manifest_path, "warnings": sources.report.warnings().map(|entry| entry.message.as_str()).collect::<Vec<_>>() }))
+        "manifest": manifest_path, "rendered_fades": rendered_fades, "warnings": sources.report.warnings().map(|entry| entry.message.as_str()).collect::<Vec<_>>() }))
 }

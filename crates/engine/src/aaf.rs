@@ -3,6 +3,7 @@
 mod export;
 mod omf;
 mod omf_bento;
+mod render_fades;
 mod translation_report;
 
 use translation_report::TranslationReport;

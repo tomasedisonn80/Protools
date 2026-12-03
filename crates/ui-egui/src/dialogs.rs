@@ -188,6 +188,11 @@ pub enum Dialog {
         path: String,
         key: String,
     },
+    ExportAaf {
+        title: String,
+        path: String,
+        render_fades: bool,
+    },
     Number {
         cmd: String,
         title: String,
@@ -520,7 +525,7 @@ impl Dialogs {
             Dialog::ClearClips { .. } => "clear_clips",
             Dialog::SourceProperties(_) => "source_properties",
             Dialog::ElasticProperties(_) => "elastic_properties",
-            Dialog::PathPrompt { .. } => "path",
+            Dialog::PathPrompt { .. } | Dialog::ExportAaf { .. } => "path",
             Dialog::TrackPreset { include_members: Some(_), .. } => "folder_preset",
             Dialog::TrackPreset { .. } => "track_preset",
             Dialog::ImportPresets(_) => "import_presets",
@@ -1505,7 +1510,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::ClearClips { .. } => "Clear",
         Dialog::SourceProperties(_) => "Audio Source Properties",
         Dialog::ElasticProperties(_) => "Elastic Properties",
-        Dialog::PathPrompt { title, .. } | Dialog::Number { title, .. } => title.as_str(),
+        Dialog::PathPrompt { title, .. } | Dialog::ExportAaf { title, .. } | Dialog::Number { title, .. } => title.as_str(),
         Dialog::TrackPreset { include_members: Some(_), .. } => "Save Folder Preset",
         Dialog::TrackPreset { .. } => "Save Track Preset",
         Dialog::ImportPresets(_) => "Import Track Presets",
@@ -1635,6 +1640,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::ElasticProperties(properties) => action = properties.show(app, ui, enter),
                 Dialog::PathPrompt { cmd, path, key, .. } => {
                     action = native_import_path_form(app, ui, cmd, path, key, enter);
+                }
+                Dialog::ExportAaf { path, render_fades, .. } => {
+                    action = aaf_export_form(app, ui, path, render_fades, enter);
                 }
                 Dialog::TrackPreset { track, path, tags, include_members, recall } => {
                     ui.horizontal(|ui| {
@@ -2466,6 +2474,14 @@ fn new_session_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, 
         return Some(("session.new".into(), params));
     }
     None
+}
+
+fn aaf_export_form(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String, render_fades: &mut bool, enter: bool) -> Option<(String, Value)> {
+    crate::widgets::checkbox(ui, render_fades, crate::localization::text("Render fades to linked audio"));
+    path_prompt_form(app, ui, "file.export_aaf", path, "path", enter).map(|(cmd, mut params)| {
+        params["render_fades"] = json!(render_fades);
+        (cmd, params)
+    })
 }
 
 fn save_template_form(
