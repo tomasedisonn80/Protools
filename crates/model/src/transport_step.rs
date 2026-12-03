@@ -33,7 +33,7 @@ impl TransportStep {
             session.edit.values.remove(key);
         }
         let (key, value) = match self {
-            Self::Seconds(seconds) if seconds == 1.0 => return,
+            Self::Seconds(1.0) => return,
             Self::Seconds(seconds) => (SECONDS, seconds),
             Self::Bars(bars) => (BARS, f64::from(bars)),
             Self::QuarterNotes(notes) => (QUARTERS, f64::from(notes)),
