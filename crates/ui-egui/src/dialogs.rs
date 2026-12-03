@@ -234,6 +234,7 @@ pub enum Dialog {
         edit: bool,
         mix: bool,
         send_levels: [bool; soundcraft_model::SEND_SLOTS],
+        insert_params: [bool; soundcraft_model::INSERT_SLOTS],
         members: Vec<(u64, String, bool)>,
     },
     Session {
@@ -478,7 +479,9 @@ impl Dialogs {
         let Some(g) = s.group(id) else { return false };
         let members = s.tracks.iter().map(|t| (t.id.0, t.name.clone(), g.members.contains(&t.id))).collect();
         let send_levels = soundcraft_model::SEND_LEVEL_GROUP_ATTRIBUTES.map(|attr| g.attributes.iter().any(|configured| configured.as_str() == attr));
-        self.set(Dialog::Group { id: Some(id), name: g.name.clone(), edit: g.edit, mix: g.mix, send_levels, members });
+        let insert_params =
+            soundcraft_model::INSERT_PARAM_GROUP_ATTRIBUTES.map(|attr| g.attributes.iter().any(|configured| configured.as_str() == attr));
+        self.set(Dialog::Group { id: Some(id), name: g.name.clone(), edit: g.edit, mix: g.mix, send_levels, insert_params, members });
         true
     }
 
@@ -693,6 +696,7 @@ impl Dialogs {
                     edit: true,
                     mix: true,
                     send_levels: [false; soundcraft_model::SEND_SLOTS],
+                    insert_params: [false; soundcraft_model::INSERT_SLOTS],
                     members,
                 }
             }
@@ -1339,7 +1343,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some((command.into(), json!({"tracks": tracks, "sends": sends, "parameters": parameters})));
                     }
                 }
-                Dialog::Group { id, name, edit, mix, send_levels, members } => {
+                Dialog::Group { id, name, edit, mix, send_levels, insert_params, members } => {
                     ui.horizontal(|ui| {
                         ui.label(crate::localization::text("Name"));
                         crate::widgets::named_text_field(ui.text_edit_singleline(name), crate::localization::text("Name"));
@@ -1355,6 +1359,13 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                                 crate::widgets::checkbox(ui, on, crate::localized_format!("Send {} level", char::from(b'A' + slot as u8)));
                             }
                         });
+                        ui.collapsing(crate::localization::text("Link insert controls"), |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                for (slot, on) in insert_params.iter_mut().enumerate() {
+                                    crate::widgets::checkbox(ui, on, crate::localized_format!("Insert {} parameters", char::from(b'A' + slot as u8)));
+                                }
+                            });
+                        });
                     });
                     ui.label(crate::localization::text("Tracks"));
                     egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
@@ -1366,7 +1377,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     // Both commands reject an empty group, so don't offer an OK that can only fail.
                     if buttons_enabled(ui, "OK", enter, !ids.is_empty()) {
                         let levels: Vec<_> = send_levels.iter().enumerate().filter_map(|(slot, on)| on.then_some(slot)).collect();
-                        let mut params = json!({"name": name, "edit": edit, "mix": mix, "tracks": ids, "send_levels": levels});
+                        let inserts: Vec<_> = insert_params.iter().enumerate().filter_map(|(slot, on)| on.then_some(slot)).collect();
+                        let mut params = json!({
+                            "name": name, "edit": edit, "mix": mix, "tracks": ids, "send_levels": levels, "insert_params": inserts,
+                        });
                         let cmd = match id {
                             Some(g) => {
                                 params["group"] = json!(g.0);

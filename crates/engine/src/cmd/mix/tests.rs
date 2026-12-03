@@ -749,6 +749,40 @@ fn appending_shown_automation_replaces_only_the_same_saved_control() {
 }
 
 #[test]
+fn mix_groups_link_matching_plugin_controls_in_the_configured_slot() {
+    let mut s = Session::default();
+    let source = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Source"));
+    let matching = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Matching"));
+    let different = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Different"));
+    let mut e = Engine::new(s);
+    for (track, plugin, gain) in [(source, "gain", -12.0), (matching, "gain", -6.0), (different, "trim", 2.0)] {
+        e.execute("mix.insert", &json!({"track": track, "slot": "a", "plugin": plugin, "params": {"gain": gain}})).unwrap();
+    }
+    e.execute("mix.insert", &json!({"track": matching, "slot": "b", "plugin": "gain", "params": {"gain": 6.0}})).unwrap();
+    let gain = |e: &Engine, track: TrackId, slot: usize| e.session().track(track).unwrap().mixer.inserts[slot].as_ref().unwrap().params["gain"];
+    let group = e.execute("track.group", &json!({"tracks": [source, matching, different], "insert_params": ["a"]})).unwrap()["group"].clone();
+    let undo = e.undo_history().len();
+    let different_insert = e.session().track(different).unwrap().mixer.inserts[0].clone();
+    let other_slot = e.session().track(matching).unwrap().mixer.inserts[1].clone();
+    e.execute("mix.insert_param", &json!({"track": source, "slot": "a", "param": "gain", "value": -9.0})).unwrap();
+    assert_eq!(gain(&e, source, 0), -9.0);
+    assert_eq!(gain(&e, matching, 0), -9.0);
+    assert_eq!(e.session().track(different).unwrap().mixer.inserts[0], different_insert);
+    assert_eq!(e.session().track(matching).unwrap().mixer.inserts[1], other_slot);
+    assert_eq!(e.undo_history().len(), undo + 1);
+    assert!(e.undo());
+    assert_eq!(gain(&e, source, 0), -12.0);
+    assert_eq!(gain(&e, matching, 0), -6.0);
+    assert!(e.redo());
+    assert_eq!(gain(&e, matching, 0), -9.0);
+
+    e.execute("track.group_modify", &json!({"group": group, "insert_params": []})).unwrap();
+    e.execute("mix.insert_param", &json!({"track": matching, "slot": "a", "param": "gain", "value": -3.0})).unwrap();
+    assert_eq!(gain(&e, matching, 0), -3.0);
+    assert_eq!(gain(&e, source, 0), -9.0);
+}
+
+#[test]
 fn mix_groups_link_send_level_changes_by_slot_and_preserve_offsets() {
     use soundcraft_model::Route;
     let mut s = Session::default();

@@ -38,7 +38,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Group...",
             ["Track"],
             Some("Cmd+G"),
-            "{name?, tracks?, edit?: true, mix?: true, send_levels?: [slot]}",
+            "{name?, tracks?, edit?: true, mix?: true, send_levels?: [slot], insert_params?: [slot]}",
             has_selection,
             group
         ),
@@ -49,7 +49,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Modify Group",
             [],
             None,
-            "{group: id|name, name?, tracks?, edit?, mix?, send_levels?: [slot]}",
+            "{group: id|name, name?, tracks?, edit?, mix?, send_levels?: [slot], insert_params?: [slot]}",
             always,
             modify_group
         ),
@@ -380,17 +380,16 @@ fn new_track_row(e: &mut Engine, p: &Value) -> Result<Vec<TrackId>> {
     Ok(ids)
 }
 
-fn group_send_level_attrs(p: &Value, cmd: &str) -> Result<Option<Vec<String>>> {
-    use soundcraft_model::SEND_LEVEL_GROUP_ATTRIBUTES as ATTRS;
-    p.get("send_levels")
+fn group_slot_attrs(p: &Value, cmd: &str, key: &str, attrs: &[&str]) -> Result<Option<Vec<String>>> {
+    p.get(key)
         .map(|value| {
-            let slots = value.as_array().ok_or_else(|| bad(cmd, "`send_levels` must be an array of send slots"))?;
-            let mut selected = [false; soundcraft_model::SEND_SLOTS];
+            let slots = value.as_array().ok_or_else(|| bad(cmd, format!("`{key}` must be an array of slots")))?;
+            let mut selected = vec![false; attrs.len()];
             for slot in slots {
-                let index = super::mix::slot_value(slot, selected.len()).ok_or_else(|| bad(cmd, format!("invalid send slot {slot}")))?;
+                let index = super::mix::slot_value(slot, attrs.len()).ok_or_else(|| bad(cmd, format!("invalid slot {slot} in `{key}`")))?;
                 selected[index] = true;
             }
-            Ok(ATTRS.into_iter().zip(selected).filter(|(_, on)| *on).map(|(attr, _)| attr.to_string()).collect())
+            Ok(attrs.iter().zip(selected).filter(|(_, on)| *on).map(|(attr, _)| attr.to_string()).collect())
         })
         .transpose()
 }
@@ -398,7 +397,12 @@ fn group_send_level_attrs(p: &Value, cmd: &str) -> Result<Option<Vec<String>>> {
 fn group(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "track.group", p)?;
     let mut attributes: Vec<_> = ["volume", "mute", "solo", "record"].into_iter().map(str::to_string).collect();
-    attributes.extend(group_send_level_attrs(p, "track.group")?.unwrap_or_default());
+    for (key, attrs) in [
+        ("send_levels", soundcraft_model::SEND_LEVEL_GROUP_ATTRIBUTES.as_slice()),
+        ("insert_params", soundcraft_model::INSERT_PARAM_GROUP_ATTRIBUTES.as_slice()),
+    ] {
+        attributes.extend(group_slot_attrs(p, "track.group", key, attrs)?.unwrap_or_default());
+    }
     let s = e.session_mut();
     let id = GroupId(s.alloc());
     let letter = (b'a'..=b'z').map(char::from).find(|c| !s.groups.iter().any(|g| g.letter == *c)).unwrap_or('z');
@@ -449,7 +453,10 @@ fn toggle_group(e: &mut Engine, p: &Value) -> Result<Value> {
 fn modify_group(e: &mut Engine, p: &Value) -> Result<Value> {
     const CMD: &str = "track.group_modify";
     let g = find_group(e, p, CMD)?;
-    let send_levels = group_send_level_attrs(p, CMD)?;
+    let send_attrs = soundcraft_model::SEND_LEVEL_GROUP_ATTRIBUTES;
+    let insert_attrs = soundcraft_model::INSERT_PARAM_GROUP_ATTRIBUTES;
+    let send_levels = group_slot_attrs(p, CMD, "send_levels", &send_attrs)?;
+    let insert_params = group_slot_attrs(p, CMD, "insert_params", &insert_attrs)?;
     // Absent `tracks` leaves membership alone; present, it replaces it. Only an array counts, so a
     // mistyped param can't silently swap the members for whatever happens to be selected.
     let members = match p.get("tracks") {
@@ -492,9 +499,11 @@ fn modify_group(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     gr.edit = bool_or(p, "edit", gr.edit);
     gr.mix = bool_or(p, "mix", gr.mix);
-    if let Some(send_levels) = send_levels {
-        gr.attributes.retain(|attr| !soundcraft_model::SEND_LEVEL_GROUP_ATTRIBUTES.contains(&attr.as_str()));
-        gr.attributes.extend(send_levels);
+    for (attrs, slots) in [(send_attrs.as_slice(), send_levels), (insert_attrs.as_slice(), insert_params)] {
+        if let Some(slots) = slots {
+            gr.attributes.retain(|attr| !attrs.contains(&attr.as_str()));
+            gr.attributes.extend(slots);
+        }
     }
     Ok(json!({"group": g, "name": gr.name, "tracks": gr.members, "edit": gr.edit, "mix": gr.mix}))
 }

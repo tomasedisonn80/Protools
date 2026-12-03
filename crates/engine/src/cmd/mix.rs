@@ -656,7 +656,9 @@ fn insert_param(e: &mut Engine, p: &Value) -> Result<Value> {
         && plugin_automation_write_enabled(&e.session().edit, tr, ins, slot, param);
     let at = writing.then_some(e.transport.position.max(0));
     let from = if writing { position_param(e, id, p, "from")? } else { None };
-    let tr = e.session_mut().track_mut(t).ok_or_else(|| bad(id, "no track"))?;
+    let plugin = ins.plugin.clone();
+    let s = e.session_mut();
+    let tr = s.track_mut(t).ok_or_else(|| bad(id, "no track"))?;
     let ins = tr.mixer.inserts.get_mut(slot).and_then(Option::as_mut).ok_or_else(|| bad(id, "empty slot"))?;
     ins.params.insert(param.into(), v);
     if let Some(at) = at {
@@ -666,6 +668,14 @@ fn insert_param(e: &mut Engine, p: &Value) -> Result<Value> {
         }
         lane.set_point(at, v);
     }
+    set_grouped(s, t, soundcraft_model::INSERT_PARAM_GROUP_ATTRIBUTES[slot], |track| {
+        if track.id != t
+            && let Some(insert) = track.mixer.inserts.get_mut(slot).and_then(Option::as_mut)
+            && insert.plugin == plugin
+        {
+            insert.params.insert(param.into(), v);
+        }
+    });
     Ok(if let Some(at) = at { json!({"value": v, "automation_at": at}) } else { json!({"value": v}) })
 }
 

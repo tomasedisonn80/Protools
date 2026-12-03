@@ -117,6 +117,20 @@ pub const SEND_LEVEL_GROUP_ATTRIBUTES: [&str; SEND_SLOTS] = [
     "send_level:j",
 ];
 
+/// Mix-group attributes for linking compatible insert controls by slot.
+pub const INSERT_PARAM_GROUP_ATTRIBUTES: [&str; INSERT_SLOTS] = [
+    "insert_param:a",
+    "insert_param:b",
+    "insert_param:c",
+    "insert_param:d",
+    "insert_param:e",
+    "insert_param:f",
+    "insert_param:g",
+    "insert_param:h",
+    "insert_param:i",
+    "insert_param:j",
+];
+
 /// Send lanes retain slot identity independently of the current route assignment.
 pub fn send_automation_slot(param: &AutoParam) -> Option<usize> {
     match param {
