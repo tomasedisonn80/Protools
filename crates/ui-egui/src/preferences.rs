@@ -2094,7 +2094,7 @@ mod tests {
             app.ui.preferences_page = PreferencesPage::Operation;
         }
         harness.run_steps(4);
-        harness.get_by_value("Seconds").click();
+        harness.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Back/Forward Time Scale").click();
         harness.run_steps(2);
         harness.get_by_label("Bars").click();
         harness.run_steps(2);

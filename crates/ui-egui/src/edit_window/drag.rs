@@ -174,14 +174,12 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
     let at = sample_at(&s, tl, p.x).max(0);
     let inside = pos2(p.x.max(tl.min.x).min(tl.max.x), p.y.max(tl.min.y).min(tl.max.y));
     let rows = &app.edit_layout.rows;
-    let gap = |r: &[f32; 4]| (r[1] - inside.y).max(inside.y - r[3]).max(0.0);
-    let to_track = rows.iter().min_by(|a, b| gap(&a.1).total_cmp(&gap(&b.1))).map(|(i, _)| TrackId(*i));
+    let to_track = nearest_track(rows, inside.y);
     let mut invalid_fade = false;
     match &mut app.gesture {
         Some(Gesture::Select { track, tracks, .. }) => {
-            let row_of = |t: TrackId| rows.iter().position(|(i, _)| *i == t.0);
-            if let (Some(a), Some(b)) = (row_of(*track), to_track.and_then(row_of)) {
-                *tracks = rows.get(a.min(b)..=a.max(b)).unwrap_or_default().iter().map(|(i, _)| TrackId(*i)).collect();
+            if let Some(spanned) = to_track.and_then(|end| track_span(rows, *track, end)) {
+                *tracks = spanned;
             }
         }
         Some(Gesture::MoveClips { clips, grab_at, delta, from_track, to_track: tt }) => {
@@ -275,12 +273,10 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
     if invalid_fade {
         app.gesture = None;
     }
-    if let Some(Gesture::Select { track, anchor, tracks }) = &app.gesture {
-        let r = Range::new(*anchor, snap(&s, at));
-        if *tracks != s.edit.selected_tracks || r != s.edit.selection {
-            let ids: Vec<u64> = tracks.iter().map(|x| x.0).collect();
-            let _ = app.run("edit.select", json!({"tracks": ids, "start": r.start, "end": r.end, "origin_track": track}));
-        }
+    if let Some(Gesture::Select { track, anchor, tracks }) = &app.gesture
+        && let Some(params) = drag_selection_params(&s, *track, *anchor, at, tracks)
+    {
+        let _ = app.run("edit.select", params);
     }
     let out = p - inside;
     if out != egui::Vec2::ZERO && matches!(app.gesture, Some(Gesture::Select { .. } | Gesture::MoveClips { .. })) {
@@ -293,6 +289,23 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
     }
 }
 
+fn nearest_track(rows: &[(u64, [f32; 4])], y: f32) -> Option<TrackId> {
+    let gap = |r: &[f32; 4]| (r[1] - y).max(y - r[3]).max(0.0);
+    rows.iter().min_by(|a, b| gap(&a.1).total_cmp(&gap(&b.1))).map(|(id, _)| TrackId(*id))
+}
+
+fn track_span(rows: &[(u64, [f32; 4])], start: TrackId, end: TrackId) -> Option<Vec<TrackId>> {
+    let row = |track: TrackId| rows.iter().position(|(id, _)| *id == track.0);
+    let (a, b) = (row(start)?, row(end)?);
+    Some(rows[a.min(b)..=a.max(b)].iter().map(|(id, _)| TrackId(*id)).collect())
+}
+
+fn drag_selection_params(s: &Session, origin: TrackId, anchor: Samples, at: Samples, tracks: &[TrackId]) -> Option<serde_json::Value> {
+    let range = Range::new(anchor, snap(s, at));
+    (tracks != s.edit.selected_tracks.as_slice() || range != s.edit.selection)
+        .then(|| json!({"tracks": tracks, "start": range.start, "end": range.end, "origin_track": origin}))
+}
+
 fn finish_drag(app: &mut SoundApp, s: &Session, tl: Rect, p: Option<Pos2>, flip: bool) {
     let trim_release = |clip, to, start, audition| {
         if audition { p.map_or(to, |p| trim_drag_snap(s, clip, sample_at(s, tl, p.x).max(0), start, flip)) } else { to }
@@ -303,6 +316,19 @@ fn finish_drag(app: &mut SoundApp, s: &Session, tl: Rect, p: Option<Pos2>, flip:
         player.stop_scrub();
     }
     match app.gesture.take() {
+        Some(Gesture::Select { track, anchor, tracks }) => {
+            // The pointer may release on the frame immediately after the gesture started.
+            // Commit its position even when no held frame reached drive_drag.
+            if let Some(p) = p {
+                let rows = &app.edit_layout.rows;
+                let y = p.y.max(tl.min.y).min(tl.max.y);
+                let tracks = nearest_track(rows, y).and_then(|end| track_span(rows, track, end)).unwrap_or(tracks);
+                let at = sample_at(s, tl, p.x).max(0);
+                if let Some(params) = drag_selection_params(s, track, anchor, at, &tracks) {
+                    let _ = app.run("edit.select", params);
+                }
+            }
+        }
         Some(Gesture::MoveClips { clips, delta, from_track, to_track, .. }) => drop_clips(app, clips, delta, from_track, to_track),
         Some(Gesture::Fade { clip, fade_in, to, .. }) => {
             let to = p.map_or(to, |p| sample_at(s, tl, p.x).max(0));

@@ -240,21 +240,22 @@ fn the_piano_roll_leaves_modified_arrows_to_the_shortcuts() {
     frame(&mut app, vec![Event::PointerMoved(body.center())]);
     let clip = soundcraft_ui_egui::midi_editor::target_clip(&app).unwrap();
     app.midi.selected = vec![soundcraft_ui_egui::midi_editor::NoteRef { clip, index: 0 }];
-    let pitch = |app: &SoundApp| {
+    let notes = |app: &SoundApp| {
         let clip = soundcraft_ui_egui::midi_editor::target_clip(app).unwrap();
         match &app.engine.session().find_clip(clip).unwrap().1.content {
-            ClipContent::Midi { sequence } => sequence.notes[0].pitch,
+            ClipContent::Midi { sequence } => sequence.notes.clone(),
             _ => panic!("not a MIDI clip"),
         }
     };
-    let before = pitch(&app);
+    let before = notes(&app);
     for modifiers in [ALT_SHIFT, Modifiers::ALT, MAC_CMD, Modifiers::CTRL] {
         frame(&mut app, keys(Key::ArrowUp, modifiers));
     }
     frame(&mut app, keys(Key::ArrowRight, Modifiers::SHIFT));
-    assert_eq!(pitch(&app), before);
+    frame(&mut app, keys(Key::ArrowDown, ALT_SHIFT));
+    assert_eq!(notes(&app), before);
     frame(&mut app, keys(Key::ArrowUp, Modifiers::NONE));
-    assert_eq!(pitch(&app), before + 1);
+    assert_eq!(notes(&app)[0].pitch, before[0].pitch + 1);
 }
 
 /// Shift+Up moves the selection to the same note an octave above, past intervening notes in the chord.

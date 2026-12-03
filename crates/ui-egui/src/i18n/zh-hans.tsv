@@ -275,6 +275,7 @@
 	MIDI Real-Time Properties	MIDI 实时属性
 	MIDI Studio...	MIDI 工作室...
 	MIDI Thru	MIDI 直通
+	Monitor MIDI on Selected Instrument	在所选乐器轨道上监听 MIDI
 	MIDI Track Offsets	MIDI 轨道偏移
 	MIDI...	MIDI...
 	Machine Track Arming	机器轨道待录
@@ -1662,3 +1663,4 @@ automation	trim	微调
 	{} Send {}	{} 发送 {}
 	{} dBFS	{} dBFS
 	Default Automatic Naming to English	自动命名时默认使用英语
+	Resize session overview	调整会话概览大小
