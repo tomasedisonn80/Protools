@@ -9,9 +9,10 @@ use crate::theme::{bold, regular};
 use egui::{Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 use soundcraft_engine::score::{OverlapNotation, ScoreEditorCredits, ScoreSetup, truncate_overlaps};
 use soundcraft_midi::Note;
-use soundcraft_model::{BeatUnit, ClipContent, ClipId, Session, SessionPosition, Tool, TrackId};
+use soundcraft_model::{BeatUnit, Clip, ClipContent, ClipId, Session, SessionPosition, Tool, Track, TrackId};
 use soundcraft_time::{GridValue, NoteValue, Samples, TICKS_PER_QUARTER, TempoMap};
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 const STEP: f32 = 6.0; // half the distance between staff lines
 const PX_PER_TICK: f32 = 0.07;
@@ -159,14 +160,18 @@ struct ScoreRest {
 }
 
 fn score_rests(notes: &[Note], measures: &[ScoreMeasure]) -> Vec<ScoreRest> {
+    score_rests_at(notes, measures, 0, i64::MAX)
+}
+
+fn score_rests_at(notes: &[Note], measures: &[ScoreMeasure], offset: i64, clip_length: i64) -> Vec<ScoreRest> {
     const Q: i64 = TICKS_PER_QUARTER;
     const VALUES: [i64; 11] = [4 * Q, 3 * Q, 2 * Q, 3 * Q / 2, Q, 3 * Q / 4, Q / 2, 3 * Q / 8, Q / 4, Q / 8, Q / 16];
     let end = measures.last().map_or(0, |m| m.end);
     let mut spans: Vec<_> = notes
         .iter()
         .filter_map(|n| {
-            let from = n.start.max(0);
-            let to = n.end().min(end);
+            let from = n.start.max(0).saturating_add(offset).max(0);
+            let to = n.end().min(clip_length).saturating_add(offset).min(end);
             (to > from).then_some((from, to))
         })
         .collect();
@@ -617,12 +622,179 @@ fn pencil_controls(ui: &mut egui::Ui, tool: Tool, document: u64, defaults: &mut 
     (pencil, change)
 }
 
+struct ScorePart<'a> {
+    track: &'a Track,
+    clip: Option<&'a Clip>,
+}
+
+fn selected_score_parts<'a>(s: &'a Session, primary_track: TrackId, primary: &'a Clip) -> Vec<ScorePart<'a>> {
+    s.tracks
+        .iter()
+        .filter_map(|track| {
+            if track.id == primary_track {
+                return Some(ScorePart { track, clip: Some(primary) });
+            }
+            if !track.kind.is_midi() {
+                return None;
+            }
+            let mut clips = track.clips().iter().filter(|clip| matches!(clip.content, ClipContent::Midi { .. }));
+            let selected_clip = clips.clone().find(|clip| s.edit.selected_clips.contains(&clip.id));
+            if selected_clip.is_none() && !s.edit.selected_tracks.contains(&track.id) {
+                return None;
+            }
+            let clip = selected_clip.or_else(|| clips.clone().find(|clip| clip.range().contains(primary.start))).or_else(|| clips.next());
+            Some(ScorePart { track, clip })
+        })
+        .collect()
+}
+
+fn score_span(s: &Session, parts: &[ScorePart<'_>], base: i64, length: i64) -> (i64, i64) {
+    let ticks = |sample| s.tempo.samples_to_ticks(sample, s.sample_rate);
+    let (from, to) = parts
+        .iter()
+        .filter_map(|part| part.clip)
+        .fold((base, base.saturating_add(length)), |(from, to), clip| (from.min(ticks(clip.start)), to.max(ticks(clip.end()))));
+    (from, to.saturating_sub(from).max(1))
+}
+
+fn score_part_visibility(ui: &mut egui::Ui, parts: &[ScorePart<'_>], document: u64) -> BTreeSet<TrackId> {
+    if parts.len() < 2 {
+        return BTreeSet::new();
+    }
+    let id = ui.scope_id().with(("score_hidden_parts", document));
+    let mut hidden = ui.ctx().data(|data| data.get_temp::<BTreeSet<TrackId>>(id)).unwrap_or_default();
+    ui.horizontal_wrapped(|ui| {
+        for part in parts {
+            let track = part.track;
+            let mut visible = !hidden.contains(&track.id);
+            let label = crate::localized_format!("Show {name} staff", name = &track.name);
+            if ui.push_id(track.id.0, |ui| ui.checkbox(&mut visible, label)).inner.changed() {
+                if visible {
+                    hidden.remove(&track.id);
+                } else {
+                    hidden.insert(track.id);
+                }
+            }
+        }
+    });
+    ui.ctx().data_mut(|data| data.insert_temp(id, hidden.clone()));
+    hidden
+}
+
+struct StaffGeometry {
+    rect: Rect,
+}
+
+impl StaffGeometry {
+    fn left(&self) -> f32 {
+        self.rect.min.x + 70.0
+    }
+
+    fn y(&self, step: i32) -> f32 {
+        self.rect.min.y + 115.0 - step as f32 * STEP
+    }
+
+    fn x(&self, tick: i64) -> f32 {
+        self.left() + tick as f32 * PX_PER_TICK
+    }
+}
+
+fn paint_staff(p: &egui::Painter, staff: &StaffGeometry, measures: &[ScoreMeasure], bar_offset: i64) {
+    let r = staff.rect;
+    p.rect_filled(r, 4.0, Color32::from_rgb(246, 243, 236));
+    let ink = Color32::from_rgb(20, 20, 24);
+    // Treble staff: E4..F5. Bass staff: G2..A3.
+    for step in [2, 4, 6, 8, 10, -2, -4, -6, -8, -10] {
+        let y = staff.y(step);
+        p.line_segment([pos2(r.min.x + 10.0, y), pos2(r.max.x - 10.0, y)], Stroke::new(1.0, ink));
+    }
+    p.text(pos2(r.min.x + 22.0, staff.y(6)), Align2::CENTER_CENTER, "𝄞", regular(36.0), ink);
+    let f = pos2(r.min.x + 18.0, staff.y(-4));
+    let curl: Vec<Pos2> = (0..=20)
+        .map(|i| {
+            let a = -2.6 + i as f32 * 0.19;
+            let rad = 7.0 + i as f32 * 0.35;
+            pos2(f.x + a.cos() * rad * 0.9 + 2.0, f.y + a.sin() * rad + 4.0)
+        })
+        .collect();
+    p.circle_filled(pos2(f.x - 4.0, f.y), 3.0, ink);
+    p.add(Shape::line(curl, Stroke::new(2.2, ink)));
+    p.circle_filled(pos2(f.x + 14.0, staff.y(-3)), 1.8, ink);
+    p.circle_filled(pos2(f.x + 14.0, staff.y(-5)), 1.8, ink);
+    p.line_segment([pos2(r.min.x + 10.0, staff.y(10)), pos2(r.min.x + 10.0, staff.y(-10))], Stroke::new(2.0, ink));
+    for measure in measures {
+        let x = staff.x(measure.start) - 8.0;
+        p.line_segment([pos2(x, staff.y(10)), pos2(x, staff.y(-10))], Stroke::new(1.0, ink));
+        let bar = measure.bar.saturating_add(bar_offset).to_string();
+        p.text(pos2(x + 2.0, staff.y(12)), Align2::LEFT_BOTTOM, bar, regular(9.0), Color32::from_rgb(120, 110, 100));
+    }
+    if let Some(last) = measures.last() {
+        let x = staff.x(last.end) - 8.0;
+        p.line_segment([pos2(x, staff.y(10)), pos2(x, staff.y(-10))], Stroke::new(1.0, ink));
+    }
+}
+
+fn paint_rests(p: &egui::Painter, staff: &StaffGeometry, rests: Vec<ScoreRest>) {
+    let clip = p.clip_rect().expand(12.0);
+    for rest in rests {
+        let tick = if rest.whole_measure { rest.start + rest.length / 2 } else { rest.start };
+        let x = staff.x(tick);
+        if (clip.min.x..=clip.max.x).contains(&x) {
+            draw_rest(p, x, staff.y(6), rest, Color32::from_rgb(20, 20, 24));
+        }
+    }
+}
+
+struct SharedScore<'a> {
+    session: &'a Session,
+    base: i64,
+    width: f32,
+    measures: &'a [ScoreMeasure],
+    keys: &'a [(Samples, KeySpelling)],
+}
+
+fn paint_secondary_score(ui: &mut egui::Ui, score: &SharedScore<'_>, part: &ScorePart<'_>) {
+    let s = score.session;
+    let title = part.clip.map_or_else(|| part.track.name.clone(), |clip| format!("{} — {}", part.track.name, clip.name));
+    ui.label(egui::RichText::new(title).font(bold(13.0)));
+    let (rect, staff) = ui.allocate_exact_size(vec2(score.width, 230.0), Sense::hover());
+    staff.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, score_staff_label(&part.track.name)));
+    let geometry = StaffGeometry { rect };
+    let painter = ui.painter_at(rect);
+    paint_staff(&painter, &geometry, score.measures, s.bar_number_offset());
+    let Some(clip) = part.clip else {
+        paint_rests(&painter, &geometry, score_rests(&[], score.measures));
+        return;
+    };
+    let ClipContent::Midi { sequence } = &clip.content else { return };
+    let base = s.tempo.samples_to_ticks(clip.start, s.sample_rate);
+    let length = s.tempo.samples_to_ticks(clip.end(), s.sample_rate).saturating_sub(base).max(1);
+    let offset = base.saturating_sub(score.base);
+    let notes = engraved_notes(&sequence.notes, length, OverlapNotation::for_track(s, part.track.id));
+    paint_rests(&painter, &geometry, score_rests_at(&notes, score.measures, offset, length));
+    for note in notes.iter().filter(|note| (0..length).contains(&note.start)) {
+        let at = s.tempo.tick_to_samples(base.saturating_add(note.start), s.sample_rate);
+        let (step, alteration) = written_pitch(score.keys, note.pitch, at);
+        let center = pos2(geometry.x(offset.saturating_add(note.start)), geometry.y(step));
+        if painter.clip_rect().expand(12.0).contains(center) {
+            let head = Rect::from_center_size(center, vec2(10.0, 7.5));
+            paint_note(&painter, head, step, alteration, note.length, Color32::from_rgb(20, 20, 24));
+        }
+    }
+}
+
+fn score_staff_label(track: &str) -> String {
+    crate::localized_format!("Score staff for {track}", track = track)
+}
+
 /// Score view for a target MIDI clip with pencil entry and direct note editing.
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_score;
     if !open {
         return;
     }
+    let edit = &app.engine.session().edit;
+    let default_height = if edit.selected_tracks.len() > 1 || edit.selected_clips.len() > 1 { 650.0 } else { 340.0 };
     let mut overlap_change = None;
     let mut note_change = None;
     let mut note_insert = None;
@@ -634,7 +806,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     egui::Window::new(crate::localization::text("Score Editor"))
         .id(egui::Id::unique("Score Editor"))
         .open(&mut open)
-        .default_size(vec2(900.0, 340.0))
+        .default_size(vec2(900.0, default_height))
         .show(ctx, |ui| {
             let s = app.engine.session();
             let credits = ScoreEditorCredits::from_session(s);
@@ -651,8 +823,14 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             };
             let Some((tid, clip)) = s.find_clip(cid).map(|(t, c)| (t, c.clone())) else { return };
             let ClipContent::Midi { sequence } = &clip.content else { return };
-            let title = s.track(tid).map_or(String::new(), |t| t.name.clone());
-            ui.label(egui::RichText::new(format!("{title} — {}", clip.name)).font(bold(13.0)));
+            let parts = selected_score_parts(s, tid, &clip);
+            let multi = parts.len() > 1;
+            let hidden = score_part_visibility(ui, &parts, document);
+            let track_name = s.track(tid).map_or("", |t| t.name.as_str());
+            let title = format!("{track_name} — {}", clip.name);
+            if !multi {
+                ui.label(egui::RichText::new(&title).font(bold(13.0)));
+            }
             let base = s.tempo.samples_to_ticks(clip.start, s.sample_rate);
             let len_ticks = s.tempo.samples_to_ticks(clip.end(), s.sample_rate).saturating_sub(base).max(1);
             let overlap = OverlapNotation::for_track(s, tid);
@@ -673,7 +851,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 overlap_change = Some((tid, selected));
             }
             let notes = engraved_notes(&sequence.notes, len_ticks, selected);
-            let measures = score_measures(&s.tempo, base, len_ticks);
+            let (span_start, span_length) = score_span(s, &parts, base, len_ticks);
+            let offset = base.saturating_sub(span_start);
+            let measures = score_measures(&s.tempo, span_start, span_length);
             let keys = score_keys(&s.key_signatures);
             let pencil = if clip.edit_locked {
                 false
@@ -682,120 +862,97 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 tool_change = next;
                 pencil
             };
-            let width = (len_ticks as f32 * PX_PER_TICK + 120.0).max(ui.available_width());
-            egui::ScrollArea::horizontal().show(ui, |ui| {
-                let sense = if pencil { Sense::click() } else { Sense::hover() };
-                let (r, staff) = ui.allocate_exact_size(vec2(width, 230.0), sense);
-                staff.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, text("Score staff")));
-                let p = ui.painter_at(r);
-                p.rect_filled(r, 4.0, Color32::from_rgb(246, 243, 236));
-                let ink = Color32::from_rgb(20, 20, 24);
-                let left = r.min.x + 70.0;
-                // Treble staff: E4..F5 (steps 2..10 above C4); bass: G2..A3 (steps -10..-2).
-                let c4_y = r.min.y + 115.0;
-                let y_of = |step: i32| c4_y - step as f32 * STEP;
-                for line in [2, 4, 6, 8, 10, -2, -4, -6, -8, -10] {
-                    let y = y_of(line);
-                    p.line_segment([pos2(r.min.x + 10.0, y), pos2(r.max.x - 10.0, y)], Stroke::new(1.0, ink));
-                }
-                p.text(pos2(r.min.x + 22.0, y_of(6)), Align2::CENTER_CENTER, "𝄞", regular(36.0), ink);
-                // Bass clef, drawn: a curl from the F line plus two dots around it.
-                let f = pos2(r.min.x + 18.0, y_of(-4));
-                let curl: Vec<Pos2> = (0..=20)
-                    .map(|i| {
-                        let a = -2.6 + i as f32 * 0.19;
-                        let rad = 7.0 + i as f32 * 0.35;
-                        pos2(f.x + a.cos() * rad * 0.9 + 2.0, f.y + a.sin() * rad + 4.0)
-                    })
-                    .collect();
-                p.circle_filled(pos2(f.x - 4.0, f.y), 3.0, ink);
-                p.add(Shape::line(curl, Stroke::new(2.2, ink)));
-                p.circle_filled(pos2(f.x + 14.0, y_of(-3)), 1.8, ink);
-                p.circle_filled(pos2(f.x + 14.0, y_of(-5)), 1.8, ink);
-                p.line_segment([pos2(r.min.x + 10.0, y_of(10)), pos2(r.min.x + 10.0, y_of(-10))], Stroke::new(2.0, ink));
-                for measure in &measures {
-                    let x = left + measure.start as f32 * PX_PER_TICK;
-                    p.line_segment([pos2(x - 8.0, y_of(10)), pos2(x - 8.0, y_of(-10))], Stroke::new(1.0, ink));
-                    let bar = measure.bar.saturating_add(s.bar_number_offset()).to_string();
-                    p.text(pos2(x - 6.0, y_of(12)), Align2::LEFT_BOTTOM, bar, regular(9.0), Color32::from_rgb(120, 110, 100));
-                }
-                if let Some(last) = measures.last() {
-                    let x = left + last.end as f32 * PX_PER_TICK - 8.0;
-                    p.line_segment([pos2(x, y_of(10)), pos2(x, y_of(-10))], Stroke::new(1.0, ink));
-                }
-                for rest in score_rests(&notes, &measures) {
-                    let tick = if rest.whole_measure { rest.start + rest.length / 2 } else { rest.start };
-                    let x = left + tick as f32 * PX_PER_TICK;
-                    if (ui.clip_rect().min.x - 12.0..=ui.clip_rect().max.x + 12.0).contains(&x) {
-                        draw_rest(&p, x, y_of(6), rest, ink);
+            let width = (span_length as f32 * PX_PER_TICK + 120.0).max(ui.available_width());
+            let shared = SharedScore { session: s, base: span_start, width, measures: &measures, keys: &keys };
+            let scroll = if multi { egui::ScrollArea::both().max_height(520.0) } else { egui::ScrollArea::horizontal() };
+            scroll.show(ui, |ui| {
+                for part in parts.iter().filter(|part| !hidden.contains(&part.track.id)) {
+                    if part.track.id != tid {
+                        paint_secondary_score(ui, &shared, part);
+                        continue;
                     }
-                }
-                // Notes.
-                for (index, n) in notes.iter().enumerate() {
-                    let x = left + n.start as f32 * PX_PER_TICK;
-                    let spelling_at = |start: i64| {
-                        let onset = s.tempo.tick_to_samples(base.saturating_add(start), s.sample_rate);
-                        written_pitch(&keys, n.pitch, onset)
-                    };
-                    let make_head = |x, step| Rect::from_center_size(pos2(x, y_of(step)), vec2(10.0, 7.5));
-                    let (mut step, mut alteration) = spelling_at(n.start);
-                    let mut head = make_head(x, step);
-                    let mut shown_length = n.length;
-                    if !pencil && !clip.edit_locked && (0..len_ticks).contains(&n.start) {
-                        let id = ui.scope_id().with(("score_note", document, cid.0, index));
-                        let original = sequence.notes[index];
-                        let (start, move_to) = note_time_handle(ui, id.with("onset"), head, revision, original, len_ticks, NoteTimeEdit::Onset);
-                        let (length, trim_to) =
-                            note_time_handle(ui, id.with("duration"), head, revision, original, len_ticks, NoteTimeEdit::Duration);
-                        if let Some(start) = start {
-                            (step, alteration) = spelling_at(start);
-                            head = make_head(left + start as f32 * PX_PER_TICK, step);
-                        }
-                        shown_length = length.unwrap_or(shown_length);
-                        let edit = move_to.map(NoteEdit::Onset).or(trim_to.map(NoteEdit::Duration));
-                        // The center handle changes only pitch. The two edges remain time controls.
-                        let original_sample = s.tempo.tick_to_samples(base.saturating_add(original.start), s.sample_rate);
-                        let key = key_at(&keys, original_sample);
-                        let pitch = pitch_handle(
-                            ui,
-                            id.with("pitch"),
-                            make_head(x, key.staff_pitch(n.pitch).0),
-                            revision,
-                            original,
-                            key.staff_pitch(n.pitch).0,
-                            key,
-                        );
-                        if let Some(pitch) = pitch.pitch {
-                            (step, alteration) = key.staff_pitch(pitch);
-                            head = make_head(x, step);
-                        }
-                        if entry.audition
-                            && let Some(pitch) = pitch.changed
-                        {
-                            preview = Some((tid, pitch, original.velocity));
-                        }
-                        if let Some(edit) = edit.or(pitch.commit.map(NoteEdit::Pitch)) {
-                            note_change = Some((cid, index, edit));
-                        }
+                    if multi {
+                        ui.label(egui::RichText::new(&title).font(bold(13.0)));
                     }
-                    paint_note(&p, head, step, alteration, shown_length, ink);
-                }
-                if pencil
-                    && let Some(point) = staff.interact_pointer_pos().or(staff.hover_pos())
-                    && r.contains(point)
-                    && let Some(note) = pencil_note(point - pos2(left, c4_y), base, len_ticks, s, &keys, entry)
-                    && !sequence.notes.iter().any(|n| n.start == note.start && n.pitch == note.pitch)
-                {
-                    let onset = s.tempo.tick_to_samples(base.saturating_add(note.start), s.sample_rate);
-                    let (step, alteration) = written_pitch(&keys, note.pitch, onset);
-                    let head = Rect::from_center_size(pos2(left + note.start as f32 * PX_PER_TICK, y_of(step)), vec2(10.0, 7.5));
-                    paint_note(&p, head, step, alteration, note.length, Color32::from_rgb(80, 115, 175));
-                    if staff.clicked_by(egui::PointerButton::Primary) {
-                        note_insert = Some((tid, cid, note));
+                    let sense = if pencil { Sense::click() } else { Sense::hover() };
+                    let (r, staff) = ui.allocate_exact_size(vec2(width, 230.0), sense);
+                    let label = if multi { score_staff_label(track_name) } else { text("Score staff").into() };
+                    staff.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, &label));
+                    let p = ui.painter_at(r);
+                    let geometry = StaffGeometry { rect: r };
+                    let ink = Color32::from_rgb(20, 20, 24);
+                    let left = geometry.x(offset);
+                    let c4_y = geometry.y(0);
+                    let y_of = |step| geometry.y(step);
+                    paint_staff(&p, &geometry, &measures, s.bar_number_offset());
+                    paint_rests(&p, &geometry, score_rests_at(&notes, &measures, offset, len_ticks));
+                    // Notes.
+                    for (index, n) in notes.iter().enumerate() {
+                        let x = left + n.start as f32 * PX_PER_TICK;
+                        let spelling_at = |start: i64| {
+                            let onset = s.tempo.tick_to_samples(base.saturating_add(start), s.sample_rate);
+                            written_pitch(&keys, n.pitch, onset)
+                        };
+                        let make_head = |x, step| Rect::from_center_size(pos2(x, y_of(step)), vec2(10.0, 7.5));
+                        let (mut step, mut alteration) = spelling_at(n.start);
+                        let mut head = make_head(x, step);
+                        let mut shown_length = n.length;
+                        if !pencil && !clip.edit_locked && (0..len_ticks).contains(&n.start) {
+                            let id = ui.scope_id().with(("score_note", document, cid.0, index));
+                            let original = sequence.notes[index];
+                            let (start, move_to) = note_time_handle(ui, id.with("onset"), head, revision, original, len_ticks, NoteTimeEdit::Onset);
+                            let (length, trim_to) =
+                                note_time_handle(ui, id.with("duration"), head, revision, original, len_ticks, NoteTimeEdit::Duration);
+                            if let Some(start) = start {
+                                (step, alteration) = spelling_at(start);
+                                head = make_head(left + start as f32 * PX_PER_TICK, step);
+                            }
+                            shown_length = length.unwrap_or(shown_length);
+                            let edit = move_to.map(NoteEdit::Onset).or(trim_to.map(NoteEdit::Duration));
+                            // The center handle changes only pitch. The two edges remain time controls.
+                            let original_sample = s.tempo.tick_to_samples(base.saturating_add(original.start), s.sample_rate);
+                            let key = key_at(&keys, original_sample);
+                            let pitch = pitch_handle(
+                                ui,
+                                id.with("pitch"),
+                                make_head(x, key.staff_pitch(n.pitch).0),
+                                revision,
+                                original,
+                                key.staff_pitch(n.pitch).0,
+                                key,
+                            );
+                            if let Some(pitch) = pitch.pitch {
+                                (step, alteration) = key.staff_pitch(pitch);
+                                head = make_head(x, step);
+                            }
+                            if entry.audition
+                                && let Some(pitch) = pitch.changed
+                            {
+                                preview = Some((tid, pitch, original.velocity));
+                            }
+                            if let Some(edit) = edit.or(pitch.commit.map(NoteEdit::Pitch)) {
+                                note_change = Some((cid, index, edit));
+                            }
+                        }
+                        paint_note(&p, head, step, alteration, shown_length, ink);
+                    }
+                    if pencil
+                        && let Some(point) = staff.interact_pointer_pos().or(staff.hover_pos())
+                        && r.contains(point)
+                        && let Some(note) = pencil_note(point - pos2(left, c4_y), base, len_ticks, s, &keys, entry)
+                        && !sequence.notes.iter().any(|n| n.start == note.start && n.pitch == note.pitch)
+                    {
+                        let onset = s.tempo.tick_to_samples(base.saturating_add(note.start), s.sample_rate);
+                        let (step, alteration) = written_pitch(&keys, note.pitch, onset);
+                        let head = Rect::from_center_size(pos2(left + note.start as f32 * PX_PER_TICK, y_of(step)), vec2(10.0, 7.5));
+                        paint_note(&p, head, step, alteration, note.length, Color32::from_rgb(80, 115, 175));
+                        if staff.clicked_by(egui::PointerButton::Primary) {
+                            note_insert = Some((tid, cid, note));
+                        }
                     }
                 }
             });
-            if !clip.edit_locked {
+            if !clip.edit_locked && !hidden.contains(&tid) {
                 let instruction = if pencil {
                     "Click the staff to add a note."
                 } else {
@@ -942,6 +1099,60 @@ mod tests {
         assert!(harness.state_mut().engine.undo());
         assert_eq!(read_note(harness.state()), original);
         assert!(!harness.state().engine.can_undo());
+    }
+
+    #[test]
+    fn two_selected_score_parts_share_bar_positions_and_hide_without_muting() {
+        use egui::vec2;
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_engine::Engine;
+        use soundcraft_model::{ChannelFormat, Clip, Session, TrackKind};
+
+        let mut s = Session::default();
+        let mut tracks = Vec::new();
+        let mut clips = Vec::new();
+        for (name, start, length, pitch) in [("Lead", 96_000, 96_000, 64), ("Counterline", 0, 192_000, 67), ("Third", 0, 96_000, 60)] {
+            let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some(name));
+            let cid = s.new_clip_id();
+            let notes = vec![Note { start: 0, length: 480, pitch, velocity: 96, release_velocity: 64, channel: 0 }];
+            let sequence = soundcraft_midi::Sequence { notes, ..Default::default() };
+            s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(cid, "Phrase", start, length, sequence));
+            tracks.push(track);
+            clips.push(cid);
+        }
+        s.edit.selected_tracks.extend_from_slice(&tracks[..2]);
+        s.edit.selected_clips.push(clips[0]);
+        let (_, current) = s.find_clip(clips[0]).unwrap();
+        let parts = super::selected_score_parts(&s, tracks[0], current);
+        let (base, length) = super::score_span(&s, &parts, 3840, 3840);
+        assert_eq!((base, length), (0, 7680));
+        assert_eq!(score_measures(&s.tempo, base, length).iter().map(|m| m.start).collect::<Vec<_>>(), [0, 3840]);
+        let mut app = crate::SoundApp::new(Engine::new(s), None, crate::Services::default());
+        let before = app.engine.session().to_json().unwrap();
+        app.ui.show_score = true;
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(1280.0, 1000.0))
+            .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
+        h.run_steps(3);
+        let lead = h.get_by_label("Score staff for Lead").rect();
+        let counterline = h.get_by_label("Score staff for Counterline").rect();
+        assert_eq!(lead.left(), counterline.left());
+        assert!(lead.bottom() <= counterline.top());
+        assert!(h.query_by_label("Score staff for Third").is_none());
+
+        h.get_by_label("Show Lead staff").click();
+        h.run_steps(2);
+        assert!(h.query_by_label("Score staff for Lead").is_none());
+        assert_eq!(h.get_by_label("Score staff for Counterline").rect().left(), counterline.left());
+        h.get_by_label("Show Lead staff").click();
+        h.run_steps(2);
+        h.get_by_label("Show Counterline staff").click();
+        h.run_steps(2);
+        assert!(h.query_by_label("Score staff for Counterline").is_none());
+        assert_eq!(h.get_by_label("Score staff for Lead").rect().left(), lead.left());
+        assert_eq!(h.state().engine.session().to_json().unwrap(), before);
+        assert!(!h.state().engine.can_undo());
     }
 
     #[test]
