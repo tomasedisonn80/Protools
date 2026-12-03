@@ -1770,3 +1770,9 @@ automation	trim	微调
 	Score page size	乐谱页面尺寸
 	{} ms	{} 毫秒
 	{} ms above the compensation limit	超出补偿上限 {} 毫秒
+	{} (inactive)	{}（未启用）
+	Import bounce into session	将导出的混音导入会话
+	Places the delivered audio on a new track at the bounce start.	在导出范围的起点将成品音频放入新轨道。
+	Bounce saved, but audio import failed: {error}	混音已保存，但导入音频失败：{error}
+	Bounced and imported {name}	已导出并导入 {name}
+	Link Same-Type Tracks	链接同类型轨道
