@@ -68,7 +68,8 @@ fn start_bounce_with_import(h: &mut Harness<'_, SoundApp>, file: &Path) {
     h.get_by_label("Import bounce into session").click();
     h.run_steps(2);
     h.get_by_label("Bounce").click();
-    h.run_steps(2);
+    // The progress window needs a layout pass before exposing its Cancel button.
+    h.run_steps(3);
 }
 
 fn finish_bounce_and_import(h: &mut Harness<'_, SoundApp>) {

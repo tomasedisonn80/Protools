@@ -412,9 +412,14 @@ mod tests {
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
         h.run_steps(3);
         h.get_by_role_and_label(Role::CheckBox, "Adjust Existing Crossfade Shape").click();
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::RadioButton, "S-Curve").hover();
         h.run_steps(2);
         h.get_by_role_and_label(Role::RadioButton, "S-Curve").click();
         h.run_steps(2);
+        assert!(
+            matches!(h.state().dialogs.open, Some(crate::dialogs::Dialog::Fades { ref shape, adjust_existing_shape: true, .. }) if shape == "s-curve")
+        );
         assert!(h.query_by_label("Outgoing waveform").is_some());
         assert!(h.query_by_label("Incoming waveform").is_some());
         assert_eq!(h.state().engine.session(), before.as_ref());
@@ -496,9 +501,14 @@ mod tests {
         let mut h = open_fades(pair(), crate::UiState::default());
         let unchanged = h.state().engine.session_arc();
         h.get_by_role_and_label(Role::CheckBox, "Adjust Existing Crossfade Shape").click();
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::RadioButton, "S-Curve").hover();
         h.run_steps(2);
         h.get_by_role_and_label(Role::RadioButton, "S-Curve").click();
         h.run_steps(2);
+        assert!(
+            matches!(h.state().dialogs.open, Some(crate::dialogs::Dialog::Fades { ref shape, adjust_existing_shape: true, .. }) if shape == "s-curve")
+        );
         h.get_by_role_and_label(Role::TextInput, "Fade Preset Name").focus();
         h.step();
         h.event(egui::Event::Text(PRESET.into()));
@@ -519,9 +529,14 @@ mod tests {
         expected[1].fade_in.shape = FadeShape::SCurve;
         let mut reopened = open_fades(fresh, serde_json::from_slice(&saved).unwrap());
         reopened.get_by_label("Recall Fade Preset").click();
-        reopened.run_steps(3);
+        reopened.run_steps(4);
+        reopened.get_by_label(PRESET).hover();
+        reopened.run_steps(2);
         reopened.get_by_label(PRESET).click();
         reopened.run_steps(2);
+        assert!(
+            matches!(reopened.state().dialogs.open, Some(crate::dialogs::Dialog::Fades { ref shape, adjust_existing_shape: true, .. }) if shape == "s-curve")
+        );
         assert!(reopened.query_by_label("Outgoing waveform").is_some());
         reopened.get_by_role_and_label(Role::Button, "OK").click();
         reopened.run_steps(2);
