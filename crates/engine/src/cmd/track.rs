@@ -43,6 +43,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             group
         ),
+        cmd!("track.group_duplicate", "Duplicate Group", [], None, "{group: id|name}", always, duplicate_group),
         cmd!("track.ungroup", "Delete Group", [], None, "{group: id|name}", always, delete_group),
         cmd!("track.delete_active_groups", "Delete Active Groups", [], None, "{}", always, delete_active_groups),
         cmd!("track.group_toggle", "Toggle Group Active", [], None, "{group: id|name}", always, toggle_group),
@@ -416,7 +417,7 @@ fn group(e: &mut Engine, p: &Value) -> Result<Value> {
     let playlists = group_playlist_link(p, "track.group")?.unwrap_or(false);
     let s = e.session_mut();
     let id = GroupId(s.alloc());
-    let letter = (b'a'..=b'z').map(char::from).find(|c| !s.groups.iter().any(|g| g.letter == *c)).unwrap_or('z');
+    let letter = group_letter(s);
     let name = str_param(p, "name").map_or_else(|| format!("Group {}", s.groups.len() + 1), str::to_string);
     let color = s.next_track_color();
     let mut group =
@@ -424,6 +425,10 @@ fn group(e: &mut Engine, p: &Value) -> Result<Value> {
     playlist_groups::set_link(&mut group, playlists);
     s.groups.push(group);
     Ok(json!({"group": id}))
+}
+
+fn group_letter(s: &Session) -> char {
+    (b'a'..=b'z').map(char::from).find(|c| !s.groups.iter().any(|g| g.letter == *c)).unwrap_or('z')
 }
 
 fn find_group(e: &Engine, p: &Value, cmd: &str) -> Result<GroupId> {
@@ -434,6 +439,34 @@ fn find_group(e: &Engine, p: &Value, cmd: &str) -> Result<GroupId> {
         _ => None,
     };
     g.map(|g| g.id).ok_or_else(|| bad(cmd, "unknown `group`"))
+}
+
+fn duplicate_group(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "track.group_duplicate";
+    let id = find_group(e, p, CMD)?;
+    let s = e.session();
+    let mut copy = s.group(id).cloned().ok_or_else(|| bad(CMD, "unknown `group`"))?;
+    copy.name = group_copy_name(s, &copy.name);
+    copy.letter = group_letter(s);
+    let s = e.session_mut();
+    copy.id = GroupId(s.alloc());
+    let result = json!({"group": copy.id, "name": copy.name});
+    s.groups.push(copy);
+    Ok(result)
+}
+
+fn group_copy_name(s: &Session, name: &str) -> String {
+    let mut n = 1usize;
+    loop {
+        let suffix = if n == 1 { " Copy".to_string() } else { format!(" Copy {n}") };
+        let max = soundcraft_model::MAX_NAME_CHARS.saturating_sub(suffix.chars().count());
+        let mut candidate: String = name.chars().take(max).collect();
+        candidate.push_str(&suffix);
+        if !s.groups.iter().any(|group| group.name == candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
 }
 
 fn delete_group(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -1864,6 +1897,40 @@ mod tests {
         assert_eq!(kick.mixer.output, Route::Main);
         assert!(e.session().bus(inner_bus).is_none(), "the deleted folder's owned bus must be removed");
         assert!(e.session().bus(outer_bus).is_some(), "the surviving parent folder's bus must remain");
+    }
+
+    #[test]
+    fn duplicate_group_preserves_inactive_state_and_custom_attributes_independently() {
+        let mut e = Engine::default();
+        e.execute("track.new", &json!({"rows": [{"name": "Kick"}, {"name": "Snare"}, {"name": "Room"}]})).unwrap();
+        let result = e.execute("track.group", &json!({"tracks": ["Snare", "Kick"], "name": "Rhythm", "edit": false})).unwrap();
+        let original_id = GroupId(result["group"].as_u64().unwrap());
+        e.execute("track.group_toggle", &json!({"group": original_id})).unwrap();
+        e.execute("track.group", &json!({"track": "Room", "name": "Rhythm Copy"})).unwrap();
+        let original = e.session_mut().groups.iter_mut().find(|group| group.id == original_id).unwrap();
+        original.attributes = vec!["pan".into(), "volume".into()];
+        original.color = [15, 90, 130];
+        let original = original.clone();
+        let undo = e.undo_history().len();
+
+        let result = e.execute("track.group_duplicate", &json!({"group": "Rhythm"})).unwrap();
+        let id = GroupId(result["group"].as_u64().unwrap());
+        let copy = e.session().group(id).unwrap();
+        assert_eq!(copy.name, "Rhythm Copy 2");
+        assert_ne!(copy.id, original.id);
+        assert_ne!(copy.letter, original.letter);
+        assert_eq!(copy, &Group { id, letter: copy.letter, name: copy.name.clone(), ..original.clone() });
+        assert_eq!(e.undo_history().len(), undo + 1);
+        e.run("edit.undo").unwrap();
+        assert!(e.session().group(id).is_none());
+        e.run("edit.redo").unwrap();
+
+        e.execute("track.group_modify", &json!({"group": id, "tracks": ["Room"], "name": "Room Subset", "edit": true, "mix": false})).unwrap();
+        e.execute("track.group_toggle", &json!({"group": id})).unwrap();
+        assert_eq!(e.session().group(original.id), Some(&original));
+        let copy = e.session().group(id).unwrap();
+        assert!(copy.edit && copy.active && !copy.mix);
+        assert_eq!(copy.members, [e.session().track_by_name("Room").unwrap().id]);
     }
 
     #[test]

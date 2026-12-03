@@ -232,6 +232,10 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
                     let _ = app.dialogs.open_modify_group(&app.engine, soundcraft_model::GroupId(id));
                     ui.close();
                 }
+                if ui.button(crate::localization::text("Duplicate Group")).clicked() {
+                    let _ = app.run("track.group_duplicate", json!({"group": id}));
+                    ui.close();
+                }
                 if ui.button(crate::localization::text("Delete Group")).clicked() {
                     let _ = app.run("track.ungroup", json!({"group": id}));
                     ui.close();

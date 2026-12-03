@@ -59,6 +59,30 @@ fn groups_list_rows_are_named_and_report_whether_the_group_is_active() {
 }
 
 #[test]
+fn duplicate_group_menu_makes_a_distinct_inactive_group() {
+    let mut h = harness();
+    h.get_by_role_and_label(Role::CheckBox, "Rhythm").click();
+    h.run_steps(2);
+    let original = h.state().engine.session().groups[0].clone();
+    let position = h.get_by_role_and_label(Role::CheckBox, "Rhythm").rect().center();
+    h.event(egui::Event::PointerMoved(position));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: position, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.get_by_label("Duplicate Group").click();
+    h.run_steps(2);
+    let copy = h.get_by_role_and_label(Role::CheckBox, "Rhythm Copy");
+    assert_eq!(copy.accesskit_node().toggled(), Some(Toggled::False));
+    let groups = &h.state().engine.session().groups;
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0], original);
+    assert_ne!(groups[1].id, original.id);
+    assert_eq!(groups[1].members, original.members);
+    assert_eq!(groups[1].attributes, original.attributes);
+}
+
+#[test]
 fn closing_a_folder_in_the_track_list_preserves_nested_disclosure_and_hidden_tracks() {
     let mut engine = soundcraft_engine::Engine::default();
     engine
