@@ -546,13 +546,26 @@ pub(crate) fn draw_clip_labels(painter: &egui::Painter, s: &Session, tl: Rect, l
     }
     let show_name = clip_name_shown(s, lane);
     let mut marks = clip_marks(clip, s.edit.flag("view.clip.rating"));
-    if s.edit.flag("view.clip.processing_state") && soundcraft_engine::edit::clip_has_elastic_processing(s, clip) {
+    if s.edit.flag("view.clip.processing_state")
+        && let Some(label) = elastic_processing_mark(s, clip)
+    {
         if !marks.is_empty() {
             marks.push(' ');
         }
-        marks.push_str(crate::localization::text("Warped"));
+        marks.push_str(crate::localization::text(label));
     }
     draw_clip_pills(painter, lane, r, show_name.then_some(clip.name.as_str()), &marks);
+}
+
+fn elastic_processing_mark(s: &Session, clip: &Clip) -> Option<&'static str> {
+    let warped = soundcraft_engine::edit::clip_has_elastic_processing(s, clip);
+    let over = soundcraft_engine::edit::clip_has_elastic_render_over(s, clip);
+    match (warped, over) {
+        (true, true) => Some("Warped · Over 0 dBFS"),
+        (true, false) => Some("Warped"),
+        (false, true) => Some("Over 0 dBFS"),
+        (false, false) => None,
+    }
 }
 
 /// The marks a clip carries at its top-right: its star rating and a lock when edit- or time-locked.

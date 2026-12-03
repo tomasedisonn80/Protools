@@ -2316,6 +2316,59 @@ fn processing_state_marks_only_the_clip_with_a_warp() {
 }
 
 #[test]
+fn elastic_render_overs_warn_only_on_the_affected_clip_and_clear_after_rerender() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let s = engine.session_mut();
+    s.edit.zoom.samples_per_px = 160.0;
+    let track = s.add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Elastic fixture"));
+    let rate = s.sample_rate.hz();
+    let frames = rate as usize / 2;
+    let mut loud = vec![0.25; frames];
+    loud[frames / 2..].fill(-1.4);
+    let quiet = vec![0.25; frames];
+    let clips = [("Loud section", loud, 0), ("Quiet section", quiet, frames as i64 * 2)].map(|(name, samples, start)| {
+        let buffer = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![samples] };
+        let source = soundcraft_engine::io::add_source(s, name, buffer, None, soundcraft_model::FileFormat::Wav);
+        Clip::audio(s.new_clip_id(), name, source, 0, start, frames as i64)
+    });
+    let [loud, quiet] = clips.each_ref().map(|clip| clip.id);
+    s.track_mut(track).unwrap().playlist_mut().unwrap().clips.extend(clips);
+    engine.execute("track.elastic", &json!({"track": track, "algorithm": "polyphonic"})).unwrap();
+    engine.execute("view.clip_processing_state", &json!({"value": true})).unwrap();
+    engine.execute("clip.elastic_properties", &json!({"clips": [loud, quiet], "ratio": 1.5})).unwrap();
+    let mut h = harness_with(engine);
+    let positions = |h: &Harness<'_, SoundApp>, label: &str| {
+        h.output()
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text() == label => Some(text.pos.x),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let over_label = "Warped · Over 0 dBFS";
+    let warnings = positions(&h, over_label);
+    let s = h.state().engine.session();
+    let loud_clip = s.find_clip(loud).unwrap().1;
+    let quiet_clip = s.find_clip(quiet).unwrap().1.clone();
+    assert!(soundcraft_engine::edit::clip_has_elastic_render_over(s, loud_clip));
+    assert!(!soundcraft_engine::edit::clip_has_elastic_render_over(s, &quiet_clip));
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0] < x_of(s, timeline(&h), loud_clip.end()));
+    assert_eq!(positions(&h, "Warped").len(), 1);
+
+    let engine = &mut h.state_mut().engine;
+    engine.execute("clip.remove_warp", &json!({"clips": [loud]})).unwrap();
+    engine.execute("edit.trim_clip", &json!({"clip": loud, "end": frames / 2})).unwrap();
+    engine.execute("clip.elastic_properties", &json!({"clips": [loud], "ratio": 1.5})).unwrap();
+    h.run_steps(2);
+    assert!(positions(&h, over_label).is_empty());
+    assert_eq!(positions(&h, "Warped").len(), 2);
+    assert_eq!(h.state().engine.session().find_clip(quiet).unwrap().1, &quiet_clip);
+}
+
+#[test]
 fn clip_effects_status_distinguishes_eq_dynamics_and_bypassed_sections() {
     let mut engine = soundcraft_engine::Engine::default();
     let s = engine.session_mut();

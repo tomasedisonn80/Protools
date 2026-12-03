@@ -26,6 +26,21 @@ pub fn clip_has_elastic_processing(s: &Session, clip: &Clip) -> bool {
     clip.is_audio() && (active(clip.stretch) || s.edit.values.get(&elastic_key(clip.id, "ratio")).copied().is_some_and(active))
 }
 
+/// Whether the current span of a rendered elastic clip exceeds full scale on any channel.
+pub fn clip_has_elastic_render_over(s: &Session, clip: &Clip) -> bool {
+    if !s.edit.values.contains_key(&elastic_key(clip.id, "ratio")) {
+        return false;
+    }
+    let ClipContent::Audio { source, offset } = clip.content else { return false };
+    let Some(audio) = s.pool.get(source) else { return false };
+    let start = usize::try_from(offset.max(0)).unwrap_or(usize::MAX);
+    let end = usize::try_from(offset.saturating_add(clip.length).max(0)).unwrap_or(usize::MAX);
+    audio.peaks.iter().zip(&audio.buffer.channels).any(|(peaks, samples)| {
+        let (low, high) = peaks.minmax(samples, start, end);
+        low < -1.0 || high > 1.0
+    })
+}
+
 /// Whether `track` sits inside `folder`, directly or through nested folders.
 pub(crate) fn in_folder(s: &Session, track: TrackId, folder: TrackId) -> bool {
     folder_chain_contains(s, s.track(track).and_then(|track| track.folder), folder)
