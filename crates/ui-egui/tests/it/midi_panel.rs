@@ -681,3 +681,25 @@ fn duration_ramp_uses_the_chosen_curve_without_moving_note_attacks() {
     }
     assert_eq!(read(&mut h), expected);
 }
+
+#[test]
+fn change_release_velocity_offsets_note_offs_without_editing_attacks() {
+    let (mut h, clip) = roll_harness(&[60, 64, 67]);
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let original = read(&mut h);
+    h.state_mut().ui.show_midi_ops = true;
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ComboBox, "Operation").click();
+    h.run_steps(3);
+    h.get_by_label("change release velocity").click();
+    h.run_steps(3);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    let mut expected = original.clone();
+    for note in expected["notes"].as_array_mut().unwrap() {
+        note["release_velocity"] = json!(note["release_velocity"].as_u64().unwrap() + 10);
+    }
+    assert_eq!(read(&mut h), expected);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&mut h), original);
+}

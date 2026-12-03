@@ -196,6 +196,13 @@ pub fn change_velocity_with_seed(notes: &mut [Note], op: VelocityOp, seed: u64) 
     }
 }
 
+/// Offsets note-off velocities, which may range from 0 to 127.
+pub fn offset_release_velocity(notes: &mut [Note], offset: i32) {
+    for note in notes {
+        note.release_velocity = i32::from(note.release_velocity).saturating_add(offset).clamp(0, 127) as u8;
+    }
+}
+
 /// Shape of a duration ramp between its first and last note onsets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DurationCurve {

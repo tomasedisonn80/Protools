@@ -183,7 +183,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change Velocity...",
             ["Event", "MIDI Operations"],
             None,
-            "{set?|add?|scale?|min?,max?, clips?}",
+            "{set?|add?|scale?|min?,max?|release_add?: signed note-off offset, clips?}",
             has_selection,
             velocity
         ),
@@ -967,6 +967,11 @@ fn quantize(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn velocity(e: &mut Engine, p: &Value) -> Result<Value> {
+    if let Some(value) = p.get("release_add") {
+        let offset = value.as_i64().ok_or_else(|| bad("event.change_velocity", "`release_add` must be an integer"))?;
+        let offset = offset.clamp(-127, 127) as i32;
+        return midi_op(e, p, move |notes| soundcraft_midi::ops::offset_release_velocity(notes, offset));
+    }
     let op = if let Some(v) = p.get("set").and_then(Value::as_u64) {
         VelocityOp::Set(v.min(127) as u8)
     } else if let Some(v) = p.get("add").and_then(Value::as_i64) {
