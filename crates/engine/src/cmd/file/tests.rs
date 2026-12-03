@@ -88,6 +88,21 @@ fn export_session_text_needs_replace_to_overwrite() {
 }
 
 #[test]
+fn export_session_text_treats_an_empty_track_list_as_explicit_and_keeps_legacy_defaults() {
+    let mut e = Engine::default();
+    e.execute("track.new", &json!({"name": "Voice"})).unwrap();
+    e.execute("track.new", &json!({"name": "Room"})).unwrap();
+    let id = "file.export_session_text";
+    let default = e.execute(id, &json!({})).unwrap();
+    assert_eq!(default["text"], crate::inspect::session_text(&e));
+    let scoped = e.execute(id, &json!({"tracks": [], "include_markers": false})).unwrap();
+    let scoped = scoped["text"].as_str().unwrap();
+    assert!(!scoped.contains("TRACK NAME:"));
+    assert!(!scoped.contains("M A R K E R S"));
+    assert!(e.execute(id, &json!({"tracks": "Room"})).is_err());
+}
+
+#[test]
 fn import_audio_honours_new_tracks() {
     let dir = std::env::temp_dir().join(format!("sc-import-new-tracks-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

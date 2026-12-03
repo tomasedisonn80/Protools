@@ -55,6 +55,7 @@ mod save_changes;
 mod scroll_into_view;
 mod send_window;
 mod session_lifecycle;
+mod session_report;
 mod session_view_focus;
 mod shared_controls;
 mod shortcuts;

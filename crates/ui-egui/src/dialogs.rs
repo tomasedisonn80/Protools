@@ -29,6 +29,7 @@ mod session_credits;
 mod session_import_matches;
 pub(crate) mod session_import_profiles;
 pub(crate) mod session_templates;
+mod session_text;
 mod source_properties;
 mod strip_silence;
 
@@ -119,6 +120,7 @@ pub enum Dialog {
         bit_depth: BitDepthSetting,
         dither: bool,
     },
+    SessionText(session_text::SessionTextDialog),
     SessionCredits(CreditsDraft),
     MissingPlugins {
         plugins: Vec<soundcraft_engine::io::MissingPlugin>,
@@ -474,6 +476,7 @@ impl Dialogs {
             Dialog::NewSession { .. } => "new_session",
             Dialog::SaveSessionTemplate { .. } => "save_session_template",
             Dialog::SaveSessionCopy { .. } => "save_session_copy",
+            Dialog::SessionText(_) => "export_session_text",
             Dialog::SessionCredits(_) => "session_credits",
             Dialog::MissingPlugins { .. } => "missing_plugins",
             Dialog::RelinkAudio { .. } => "relink_audio",
@@ -766,6 +769,7 @@ impl Dialogs {
                 bit_depth: e.session().bit_depth,
                 dither: true,
             },
+            "file.export_session_text" => Dialog::SessionText(session_text::SessionTextDialog::new(e.session(), &home)),
             "session.save" if e.path.is_some() => return false,
             "session.save" | "session.save_as" => Dialog::PathPrompt {
                 cmd: "session.save_as".into(),
@@ -984,8 +988,15 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
     let label = if key == "dir" { crate::localization::text("Folder path") } else { crate::localization::text("File path") };
     crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(path).desired_width(420.0)), label);
     let mut picked = None;
-    let saving =
-        matches!(cmd, "session.save_as" | "session.save_copy" | "session.save_template" | "track.save_preset" | "session.export_missing_plugins");
+    let saving = matches!(
+        cmd,
+        "session.save_as"
+            | "session.save_copy"
+            | "session.save_template"
+            | "track.save_preset"
+            | "session.export_missing_plugins"
+            | "file.export_session_text"
+    );
     // Import Audio picks several files at once; every other open dialog takes one.
     let multi = cmd == "file.import_audio" && app.services.pick_open_many.is_some();
     if multi
@@ -1031,8 +1042,8 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         Some(Err(e)) => app.ui.status = crate::localization::error_text(&e.to_string()),
         None => {}
     }
-    let file = soundcraft_engine::io::session_file(path);
-    let replaces = soundcraft_engine::io::replaces(&app.engine, cmd, &file);
+    let file = if cmd == "file.export_session_text" { std::path::PathBuf::from(path.as_str()) } else { soundcraft_engine::io::session_file(path) };
+    let replaces = soundcraft_engine::file_access::check_write(&file).is_ok() && soundcraft_engine::io::replaces(&app.engine, cmd, &file);
     if replaces {
         ui.label(crate::localized_format!("“{}” already exists. Do you want to replace it?", file.file_name().unwrap_or_default().to_string_lossy()));
     }
@@ -1044,6 +1055,8 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         "Use Substitute"
     } else if replaces {
         "Replace"
+    } else if cmd == "file.export_session_text" {
+        "Export Report"
     } else {
         "OK"
     };
@@ -1392,6 +1405,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::NewSession { .. } => "New Session",
         Dialog::SaveSessionTemplate { .. } => "Save Session Template",
         Dialog::SaveSessionCopy { .. } => "Save Session Copy",
+        Dialog::SessionText(_) => "Session Info as Text...",
         Dialog::SessionCredits(_) => "Edit Session Metadata",
         Dialog::MissingPlugins { .. } => "Missing Plug-ins",
         Dialog::RelinkAudio { substitute: false, .. } => "Relink Audio by Identity",
@@ -1512,6 +1526,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 dialog @ Dialog::SaveSessionCopy { .. } => {
                     action = save_session_copy_form(app, ui, dialog, enter);
+                }
+                Dialog::SessionText(report) => {
+                    action = report.show(app, ui, enter);
                 }
                 dialog @ Dialog::Bounce { .. } => {
                     bounce_params = bounce_form(app, ui, dialog, enter);
@@ -1959,6 +1976,7 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
                         | Dialog::SessionCredits(_)
                         | Dialog::SaveSessionTemplate { .. }
                         | Dialog::SaveSessionCopy { .. }
+                        | Dialog::SessionText(_)
                         | Dialog::CreateSendReturn { .. }
                         | Dialog::MissingPlugins { .. }
                         | Dialog::RelinkAudio { .. }

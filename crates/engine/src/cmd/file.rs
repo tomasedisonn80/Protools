@@ -170,14 +170,15 @@ pub fn specs() -> Vec<CommandSpec> {
             crate::io::write_file(&path, &bytes)?;
             Ok(json!({"path": path, "bytes": bytes.len()}))
         }),
-        cmd!(noundo "file.export_session_text", "Session Info as Text...", ["File", "Export"], None, "{path?, replace?: false}", always, |e, p| {
-            let text = crate::inspect::session_text(e);
-            if let Some(path) = str_param(p, "path") {
-                refuse_replacing(e, "file.export_session_text", std::path::Path::new(path), p)?;
-                crate::io::write_file(path, text.as_bytes())?;
-            }
-            Ok(json!({"text": text}))
-        }),
+        cmd!(
+            noundo "file.export_session_text",
+            "Session Info as Text...",
+            ["File", "Export"],
+            None,
+            "{path?, replace?: false, tracks?: [id|name, ...], track?: id|name, include_files?: true, include_edits?: true, include_markers?: true, include_plugins?: false}",
+            always,
+            export_session_text
+        ),
         cmd!(noundo "file.export_clips", "Export Clips as Files...", [], Some("Cmd+Shift+K"), "{dir, clips?, format?: wav}", always, |e, p| {
             let dir = str_param(p, "dir").ok_or_else(|| bad("file.export_clips", "`dir` required"))?.to_string();
             let ids = clip_ids_param(e, p);
@@ -313,6 +314,33 @@ fn refuse_replacing(e: &Engine, id: &str, file: &std::path::Path, p: &Value) -> 
         return Err(bad(id, format!("{} already exists: pass `replace: true` to replace it", file.display())));
     }
     Ok(())
+}
+
+fn export_session_text(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "file.export_session_text";
+    if p.get("tracks").is_some_and(|tracks| !tracks.is_array()) {
+        return Err(bad(id, "`tracks` must be a list of track IDs or names"));
+    }
+    let tracks = (p.get("tracks").is_some() || p.get("track").is_some()).then(|| tracks_param(e, id, p)).transpose()?;
+    let include = |key, default| -> Result<bool> {
+        p.get(key).map_or(Ok(default), |value| value.as_bool().ok_or_else(|| bad(id, format!("`{key}` must be a boolean"))))
+    };
+    let options = crate::inspect::SessionTextOptions {
+        tracks: tracks.as_deref(),
+        files: include("include_files", true)?,
+        edits: include("include_edits", true)?,
+        markers: include("include_markers", true)?,
+        plugins: include("include_plugins", false)?,
+    };
+    let path = str_param(p, "path");
+    if let Some(path) = path {
+        refuse_replacing(e, id, std::path::Path::new(path), p)?;
+    }
+    let text = crate::inspect::session_text_with(e, &options);
+    if let Some(path) = path {
+        crate::io::write_file(path, text.as_bytes())?;
+    }
+    Ok(json!({"text": text}))
 }
 
 fn relink_source(engine: &Engine, params: &Value, command: &str) -> Result<SourceId> {
