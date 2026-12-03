@@ -4,6 +4,23 @@ use soundcraft_model::{ChannelFormat, Clip, SourceAudio, SourceId, TrackKind};
 use soundcraft_time::Range;
 use std::sync::Arc;
 
+#[test]
+fn disarm_can_release_only_the_stopped_tracks_input_monitor() {
+    let (mut engine, track) = tone_session(&[]);
+    let other = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Other"));
+    engine.execute("mix.input_monitor", &json!({"track": other.0, "value": true})).unwrap();
+    for (option, playing, expected) in [(false, false, true), (true, true, true), (true, false, false)] {
+        engine.transport.playing = playing;
+        engine.execute("mix.record_arm", &json!({"track": track.0, "value": true})).unwrap();
+        engine.execute("mix.input_monitor", &json!({"track": track.0, "value": true})).unwrap();
+        engine.execute("mix.record_arm", &json!({"track": track.0, "value": false, "release_input_on_disarm": option})).unwrap();
+        let mixer = &engine.session().track(track).unwrap().mixer;
+        assert!(!mixer.record_arm);
+        assert_eq!(mixer.input_monitor, expected);
+        assert!(engine.session().track(other).unwrap().mixer.input_monitor);
+    }
+}
+
 fn rms_db(before: &[f32], after: &[f32]) -> f32 {
     let energy = |xs: &[f32]| xs.iter().map(|x| x * x).sum::<f32>() / xs.len().max(1) as f32;
     10.0 * (energy(after).max(1e-20) / energy(before).max(1e-20)).log10()

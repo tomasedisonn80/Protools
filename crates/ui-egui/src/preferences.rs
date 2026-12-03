@@ -213,6 +213,7 @@ struct PreferencesDraft {
     sends_default: SendsDefault,
     zoom_toggle: ZoomToggleSettings,
     edit_length_seconds: u32,
+    release_input_on_disarm: bool,
     after_write: AfterWrite,
     automation_match_ms: u32,
     theme_edited: bool,
@@ -223,6 +224,7 @@ struct PreferencesDraft {
     last_zoom_scale_edited: bool,
     collapse_zoom_range_edited: bool,
     edit_length_edited: bool,
+    release_input_edited: bool,
     after_write_edited: bool,
     automation_match_edited: bool,
 }
@@ -238,6 +240,7 @@ impl PreferencesDraft {
             sends_default: app.ui.sends_default,
             zoom_toggle: app.ui.zoom_toggle,
             edit_length_seconds: app.ui.edit_length_seconds,
+            release_input_on_disarm: app.ui.release_input_on_disarm,
             after_write: app.ui.after_write,
             automation_match_ms: app.ui.automation_match_ms,
             theme_edited: false,
@@ -248,6 +251,7 @@ impl PreferencesDraft {
             last_zoom_scale_edited: false,
             collapse_zoom_range_edited: false,
             edit_length_edited: false,
+            release_input_edited: false,
             after_write_edited: false,
             automation_match_edited: false,
         }
@@ -279,6 +283,9 @@ impl PreferencesDraft {
         if !self.edit_length_edited {
             self.edit_length_seconds = app.ui.edit_length_seconds;
         }
+        if !self.release_input_edited {
+            self.release_input_on_disarm = app.ui.release_input_on_disarm;
+        }
         if !self.after_write_edited {
             self.after_write = app.ui.after_write;
         }
@@ -297,6 +304,7 @@ impl PreferencesDraft {
         self.last_zoom_scale_edited |= self.zoom_toggle.last_scale != before.zoom_toggle.last_scale;
         self.collapse_zoom_range_edited |= self.zoom_toggle.collapse_range != before.zoom_toggle.collapse_range;
         self.edit_length_edited |= self.edit_length_seconds != before.edit_length_seconds;
+        self.release_input_edited |= self.release_input_on_disarm != before.release_input_on_disarm;
         self.after_write_edited |= self.after_write != before.after_write;
         self.automation_match_edited |= self.automation_match_ms != before.automation_match_ms;
     }
@@ -336,6 +344,7 @@ enum Control {
     ZoomHorizontal,
     CollapseZoomRange,
     EditLength,
+    ReleaseInputOnDisarm,
     AfterWrite,
     AutomationMatchTime,
 }
@@ -358,6 +367,7 @@ impl Control {
             Self::ZoomHorizontal => "Horizontal Zoom",
             Self::CollapseZoomRange => "Remove Range Selection after Zooming In",
             Self::EditLength => "Edit Window Default Length",
+            Self::ReleaseInputOnDisarm => "Disable Input Monitoring when Disarming a Stopped Track",
             Self::AfterWrite => "After Write Pass, Switch To",
             Self::AutomationMatchTime => "Automation Match Time",
         }
@@ -475,7 +485,7 @@ const OPERATION: &[Section] = &[
             Control::Check("Link Record and Play Faders"),
             Control::Check("Audio Track Record Lock"),
             Control::Check("Transport Record Lock"),
-            Control::Check("Disable Input Monitoring when Disarming a Stopped Track"),
+            Control::ReleaseInputOnDisarm,
             Control::Check("Mute Record-Armed Tracks While Stopped"),
             Control::Check("Enable DSP Mode for Record-Armed or Input-Monitored Tracks"),
             Control::Check("Disable DSP Mode when Disabling Record and Input"),
@@ -988,6 +998,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     "after_write": draft.after_write,
                     "automation_match_ms": draft.automation_match_ms,
                     "edit_length_seconds": draft.edit_length_seconds,
+                    "release_input_on_disarm": draft.release_input_on_disarm,
                 }),
             );
             open = false;
@@ -1166,6 +1177,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                 let caption = ui.label(label("Edit Window Default Length"));
                 ui.add(egui::DragValue::new(&mut draft.edit_length_seconds).range(1..=86_400).suffix(" s")).labelled_by(caption.id);
             });
+        }
+        Control::ReleaseInputOnDisarm => {
+            ui.checkbox(&mut draft.release_input_on_disarm, label(control.label()));
         }
         Control::AfterWrite => {
             egui::ComboBox::new(id, label(control.label())).selected_text(crate::localization::text(draft.after_write.label())).show_ui(ui, |ui| {

@@ -10,6 +10,12 @@ impl SoundApp {
         if let Some(r) = menus::run_ui_command(self, id, &params) {
             return r;
         }
+        if id == "mix.record_arm"
+            && self.ui.release_input_on_disarm
+            && let Some(params) = params.as_object_mut()
+        {
+            params.entry("release_input_on_disarm").or_insert(Value::Bool(true));
+        }
         if matches!(id, "view.zoom_fit" | "view.zoom_fit_all")
             && let Some(params) = params.as_object_mut()
         {

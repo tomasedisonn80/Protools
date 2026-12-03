@@ -156,6 +156,7 @@ pub struct UiState {
     pub sends_default: preferences::SendsDefault,
     pub zoom_toggle: preferences::ZoomToggleSettings,
     pub edit_length_seconds: u32,
+    pub release_input_on_disarm: bool,
     pub after_write: preferences::AfterWrite,
     pub automation_match_ms: u32,
     /// The audio device choice (Setup › Playback Engine), kept with the preferences: per machine.
@@ -241,6 +242,7 @@ impl Default for UiState {
             sends_default: preferences::SendsDefault::default(),
             zoom_toggle: preferences::ZoomToggleSettings::default(),
             edit_length_seconds: 30,
+            release_input_on_disarm: false,
             after_write: preferences::AfterWrite::default(),
             automation_match_ms: 250,
             audio: soundcraft_playback::AudioConfig::default(),

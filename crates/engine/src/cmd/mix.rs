@@ -43,15 +43,7 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({}))
         }),
-        cmd!(noundo "mix.record_arm", "Record Enable", [], Some("Shift+R"), "{tracks?, value?: bool}", has_selection, |e, p| toggle_runtime(
-            e,
-            p,
-            "mix.record_arm",
-            |s, t, v| set_grouped(s, t, "record", |tr| if tr.kind.has_playlist() {
-                tr.mixer.record_arm = v
-            }),
-            |tr| tr.mixer.record_arm
-        )),
+        cmd!(noundo "mix.record_arm", "Record Enable", [], Some("Shift+R"), "{tracks?, value?: bool, release_input_on_disarm?: false}", has_selection, record_arm),
         cmd!(noundo "mix.input_monitor", "Input Monitoring", [], Some("Shift+I"), "{tracks?, value?: bool}", has_selection, |e, p| toggle_runtime(
             e,
             p,
@@ -204,6 +196,26 @@ fn grouped_ids(s: &Session, t: TrackId, attr: &str) -> Vec<TrackId> {
 }
 
 /// Apply a change to `t` and its active mix-group siblings.
+fn record_arm(e: &mut Engine, p: &Value) -> Result<Value> {
+    let release = bool_or(p, "release_input_on_disarm", false) && !e.transport.playing && !e.transport.recording;
+    toggle_runtime(
+        e,
+        p,
+        "mix.record_arm",
+        |s, id, armed| {
+            set_grouped(s, id, "record", |track| {
+                if track.kind.has_playlist() {
+                    if release && track.mixer.record_arm && !armed {
+                        track.mixer.input_monitor = false;
+                    }
+                    track.mixer.record_arm = armed;
+                }
+            });
+        },
+        |track| track.mixer.record_arm,
+    )
+}
+
 fn set_grouped(s: &mut Session, t: TrackId, attr: &str, f: impl Fn(&mut soundcraft_model::Track)) {
     for id in grouped_ids(s, t, attr) {
         if let Some(tr) = s.track_mut(id) {
@@ -227,7 +239,7 @@ fn toggle_runtime(
     e: &mut Engine,
     p: &Value,
     cmd: &str,
-    set: fn(&mut Session, TrackId, bool),
+    set: impl Fn(&mut Session, TrackId, bool),
     get: fn(&soundcraft_model::Track) -> bool,
 ) -> Result<Value> {
     let tracks = tracks_required(e, cmd, p)?;
