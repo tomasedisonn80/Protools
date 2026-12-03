@@ -17,14 +17,43 @@ mod routing;
 mod sends;
 mod slots;
 
-pub(crate) use output::{output_window, toggle_output_window};
+pub(crate) use output::toggle_output_window;
 pub use plugin_menu::{instrument_menu, plugin_info, plugin_menu};
 pub(crate) use routing::{input_name, route_name, route_popup};
 #[cfg(test)]
 use sends::dragged_send_db;
 pub(crate) use sends::{Readout, editable_readout, parse_db, parse_pan};
-pub(crate) use sends::{send_slot, send_window};
+pub(crate) use sends::{open_send_window, send_slot};
 pub(crate) use slots::{insert_slot, instrument_slot};
+
+/// Draw floating mixer route controls and dismiss only the frontmost routing window on Escape.
+pub(crate) fn floating_route_windows(app: &mut SoundApp, ctx: &egui::Context) {
+    // Egui may have closed a popup or ended a text edit earlier in this pass.
+    let busy_id = egui::Id::unique("routing_windows_escape");
+    let busy = ctx.data(|d| d.get_temp(busy_id)).unwrap_or(false) || app.dialogs.open.is_some() || app.ui.show_search;
+    if !busy && crate::framework::escape_pressed(ctx) {
+        let doc = app.doc_epoch;
+        let mut open: Vec<_> = app.ui.output_windows.iter().map(|&track| output::output_window_id(doc, track)).collect();
+        open.extend(app.ui.send_windows.iter().map(|&(track, slot)| sends::send_window_id(doc, track, slot)));
+        let front =
+            ctx.memory(|memory| memory.layer_ids().map(|layer| layer.id).filter(|id| open.contains(id)).last()).or_else(|| open.last().copied());
+        if let Some(close) = front {
+            app.ui.output_windows.retain(|&track| output::output_window_id(doc, track) != close);
+            app.ui.send_windows.retain(|&(track, slot)| sends::send_window_id(doc, track, slot) != close);
+        }
+    }
+    sends::send_windows(app, ctx);
+    output::output_windows(app, ctx);
+    let busy = egui::Popup::is_any_open(ctx) || ctx.text_edit_focused();
+    ctx.data_mut(|d| d.insert_temp(busy_id, busy));
+}
+
+fn default_route_window_position(ctx: &egui::Context, index: usize) -> egui::Pos2 {
+    let origin = ctx.pointer_latest_pos().map_or(pos2(200.0, 200.0), |p| p + vec2(24.0, -160.0));
+    let offset = index as f32 * 180.0;
+    let dx = if origin.x + offset + 180.0 > ctx.content_rect().max.x { -offset } else { offset };
+    origin + vec2(dx, 0.0)
+}
 
 pub fn strip_width(narrow: bool) -> f32 {
     if narrow { 64.0 } else { 98.0 }

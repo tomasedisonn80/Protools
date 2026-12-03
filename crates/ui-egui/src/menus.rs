@@ -924,6 +924,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             app.ui.show_automation = false;
             app.ui.plugin_windows.clear();
             app.ui.output_windows.clear();
+            app.ui.send_windows.clear();
             app.ui.audiosuite = None;
             json!({})
         }

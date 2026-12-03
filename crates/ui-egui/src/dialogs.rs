@@ -1716,7 +1716,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Ok(v) if cmd == "mix.send_to_new_aux" && v["new_send"] == true => {
                     if let (Some(track), Some(slot)) = (v["track"].as_u64(), v["slot"].as_u64().and_then(|slot| usize::try_from(slot).ok())) {
-                        app.ui.send_window = Some((TrackId(track), slot));
+                        crate::mix_window::open_send_window(app, TrackId(track), slot);
                     }
                 }
                 Ok(_) if cmd == "session.export_missing_plugins" => {

@@ -24,8 +24,9 @@ impl SoundApp {
         if matches!(self.dialogs.open, Some(crate::dialogs::Dialog::SessionCredits(_))) {
             self.dialogs.open = None;
         }
-        // Output controls belong to the old session. New tracks can reuse the same ids.
+        // Routing controls belong to the old session. New tracks can reuse the same ids.
         self.ui.output_windows.clear();
+        self.ui.send_windows.clear();
         self.bus_users_filter = None;
         self.clear_latch_primes();
         self.held_mutes.clear();
