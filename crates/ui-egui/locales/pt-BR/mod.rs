@@ -483,9 +483,13 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Preserve original WAV or AIFF" => "Preservar WAV ou AIFF original",
         "Select a timeline range to enable this option." => "Selecione um intervalo na linha do tempo para ativar esta opção.",
         "Session checkpoint failed: {error}" => "Falha no ponto de restauração da sessão: {error}",
-        "Shift-drag to extend the edit selection from the insertion point" => "Arraste com Shift para estender a seleção de edição a partir da inserção",
+        "Shift-drag to extend the edit selection from the insertion point" => {
+            "Arraste com Shift para estender a seleção de edição a partir da inserção"
+        }
         "The autosave thread stopped." => "A tarefa de salvamento automático parou.",
-        "Use files at the session sample rate and keep them available until you save the session." => "Use arquivos na taxa de amostragem da sessão e mantenha-os disponíveis até salvar a sessão.",
+        "Use files at the session sample rate and keep them available until you save the session." => {
+            "Use arquivos na taxa de amostragem da sessão e mantenha-os disponíveis até salvar a sessão."
+        }
         "Write Back to Punch" => "Gravar automação até o início da passagem",
         "Write endpoint at sample {}" => "Fim da gravação na amostra {}",
         "Write to End on Stop" => "Gravar até o fim ao parar",
@@ -498,7 +502,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Choose a file path." => "Escolha um caminho de arquivo.",
         "Choose track attributes" => "Escolher atributos da faixa",
         "Clear Filter" => "Limpar filtro",
-        "Click above or below the box to scroll tracks. Drag horizontally to pan time." => "Clique acima ou abaixo da caixa para rolar as faixas. Arraste na horizontal para deslocar a linha do tempo.",
+        "Click above or below the box to scroll tracks. Drag horizontally to pan time." => {
+            "Clique acima ou abaixo da caixa para rolar as faixas. Arraste na horizontal para deslocar a linha do tempo."
+        }
         "Clip {name}" => "Clipe {name}",
         "Clips and playlists" => "Clipes e listas de reprodução",
         "Commit Preview" => "Aplicar prévia",
@@ -507,14 +513,18 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Destination track" => "Faixa de destino",
         "Donor playlists replace the destination playlists." => "As listas de reprodução de origem substituem as listas de destino.",
         "Donor session start" => "Início da sessão de origem",
-        "Double-click the ruler to select all visible track material" => "Clique duas vezes na régua para selecionar todo o material das faixas visíveis",
+        "Double-click the ruler to select all visible track material" => {
+            "Clique duas vezes na régua para selecionar todo o material das faixas visíveis"
+        }
         "Enter a valid value in the main counter format." => "Insira um valor válido no formato do contador principal.",
         "Find Clips" => "Localizar clipes",
         "Find memory locations" => "Localizar posições de memória",
         "Gap (+) or overlap (−) in ticks" => "Intervalo (+) ou sobreposição (−) em pulsos",
         "Insert chain" => "Cadeia de inserções",
         "Insert {} parameters" => "Parâmetros da inserção {}",
-        "Keep the member tracks or delete them along with their folders?" => "Manter as faixas contidas nas pastas ou excluí-las junto com as pastas?",
+        "Keep the member tracks or delete them along with their folders?" => {
+            "Manter as faixas contidas nas pastas ou excluí-las junto com as pastas?"
+        }
         "Legato settings" => "Configurações de legato",
         "Link insert controls" => "Vincular controles de inserção",
         "Link send levels" => "Vincular níveis de envio",
@@ -528,7 +538,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Remove from VCA and Keep Automation" => "Remover do VCA e manter a automação",
         "Rename" => "Renomear",
         "Rename marker ruler" => "Renomear régua de marcadores",
-        "Requires same-rate PCM WAV or AIFF. Leave unchecked to copy audio into this project." => "Requer WAV PCM ou AIFF com a mesma taxa de amostragem. Deixe desmarcado para copiar o áudio para este projeto.",
+        "Requires same-rate PCM WAV or AIFF. Leave unchecked to copy audio into this project." => {
+            "Requer WAV PCM ou AIFF com a mesma taxa de amostragem. Deixe desmarcado para copiar o áudio para este projeto."
+        }
         "Saved diagnostic logs to {path}" => "Registros de diagnóstico salvos em {path}",
         "Saving logs is not available here." => "Não é possível salvar registros aqui.",
         "Search names and comments" => "Pesquisar nomes e comentários",
@@ -547,6 +559,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Vel {value}" => "Vel. {value}",
         "Whole file {name}" => "Arquivo inteiro {name}",
         "Write Captured Automation" => "Gravar automação capturada",
+        "Copy Markers in Range" => "Copiar marcadores no intervalo",
+        "Marker ruler actions" => "Ações da régua de marcadores",
+        "Paste Markers at Range Start" => "Colar marcadores no início do intervalo",
         _ => return menu_translate(source),
     })
 }
