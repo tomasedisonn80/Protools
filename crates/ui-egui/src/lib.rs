@@ -169,6 +169,7 @@ pub struct UiState {
     /// Per-machine increment for the Clip Gain Nudge shortcuts, in dB.
     pub clip_gain_nudge_db: f64,
     pub audio_clip_double_click: preferences::AudioClipDoubleClick,
+    pub new_tracks_tick_timebase: bool,
     /// Create a routed Click track when starting a session (Preferences › MIDI).
     pub auto_click_track: bool,
     /// Collapse the Edit range to its start when a MIDI or Score editor opens.
@@ -286,6 +287,7 @@ impl Default for UiState {
             auto_marker_color: false,
             clip_gain_nudge_db: 1.0,
             audio_clip_double_click: preferences::AudioClipDoubleClick::default(),
+            new_tracks_tick_timebase: false,
             auto_click_track: false,
             clear_range_on_musical_editor_open: false,
             keep_hidden_track_numbers: true,

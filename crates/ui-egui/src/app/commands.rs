@@ -99,6 +99,9 @@ impl SoundApp {
         {
             params["step_db"] = Value::from(self.ui.clip_gain_nudge_db);
         }
+        if id == "track.new" && self.ui.new_tracks_tick_timebase {
+            apply_track_timebase_defaults(&mut params);
+        }
         match self.engine.execute(id, &params) {
             Ok(v) => {
                 if id == "session.new"
@@ -152,5 +155,28 @@ impl SoundApp {
                 Err(e.to_string())
             }
         }
+    }
+}
+
+fn apply_track_timebase_defaults(params: &mut Value) {
+    if params.is_null() {
+        *params = serde_json::json!({});
+    }
+    if let Some(rows) = params.get_mut("rows") {
+        if let Some(rows) = rows.as_array_mut() {
+            for row in rows {
+                default_track_row_timebase(row);
+            }
+        }
+    } else {
+        default_track_row_timebase(params);
+    }
+}
+
+fn default_track_row_timebase(row: &mut Value) {
+    if let Some(params) = row.as_object_mut()
+        && params.get("kind").and_then(Value::as_str).and_then(soundcraft_model::TrackKind::from_id) != Some(soundcraft_model::TrackKind::Video)
+    {
+        params.entry("timebase").or_insert_with(|| Value::from("ticks"));
     }
 }

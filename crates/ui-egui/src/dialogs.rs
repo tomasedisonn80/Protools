@@ -1358,6 +1358,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::NewTracks(tracks) => {
                     let language = if app.ui.english_automatic_names { crate::localization::Language::English } else { app.ui.language };
                     tracks.set_naming_language(language);
+                    tracks.set_default_timebase(app.ui.new_tracks_tick_timebase);
                     action = tracks.show(ui, enter).map(|params| ("track.new".into(), params));
                 }
                 Dialog::DuplicateTracks(tracks) => {
