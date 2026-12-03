@@ -699,7 +699,8 @@ fn delay_readouts(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) ->
         let at = r.right_center() - vec2(galley.size().x + 2.0, galley.size().y * 0.5);
         painter.galley(at, galley, t.counter_text);
         resp.widget_info(|| {
-            let mut info = egui::WidgetInfo::labeled(egui::Role::Label, true, &label);
+            // Status readouts carry both a name and a value in AccessKit.
+            let mut info = egui::WidgetInfo::labeled(egui::Role::Status, true, &label);
             info.current_text_value = Some(accessible_value.clone());
             info
         });
