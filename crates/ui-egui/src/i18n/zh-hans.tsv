@@ -1727,3 +1727,10 @@ automation	trim	微调
 	Sum to mono	合成为单声道
 	Unavailable bus	总线不可用
 	{} samples above the compensation limit	超出补偿上限 {} 个采样
+	Alternate Playlist Lanes	备用播放列表通道
+	Could not read the preset	无法读取预设
+	Default for New Inserts	新插入的默认预设
+	Playlist lane {}	播放列表通道 {}
+	Set {} as Default	将 {} 设为默认
+	Time reference for memory location {}	记忆位置 {} 的时间参照
+	Use Factory Settings	使用出厂设置

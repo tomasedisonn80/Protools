@@ -671,6 +671,13 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Sum to mono" => "Somar em mono",
         "Unavailable bus" => "Barramento indisponível",
         "{} samples above the compensation limit" => "{} amostras acima do limite de compensação",
+        "Alternate Playlist Lanes" => "Faixas de playlists alternativas",
+        "Could not read the preset" => "Não foi possível ler o preset",
+        "Default for New Inserts" => "Padrão para novas inserções",
+        "Playlist lane {}" => "Faixa da playlist {}",
+        "Set {} as Default" => "Definir {} como padrão",
+        "Time reference for memory location {}" => "Referência de tempo do local de memória {}",
+        "Use Factory Settings" => "Usar configurações de fábrica",
         _ => return menu_translate(source),
     })
 }
