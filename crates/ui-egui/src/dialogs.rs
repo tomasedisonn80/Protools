@@ -921,9 +921,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     action = new_session_form(app, ui, dialog, enter);
                 }
                 Dialog::SessionCredits(draft) => {
-                    if let Some(params) = draft.form(ui) {
-                        action = Some(("session.set_metadata".into(), params));
-                    }
+                    action = draft.form(ui).map(|params| ("session.set_metadata".into(), params));
                 }
                 Dialog::SaveSessionTemplate { path, category, include_media } => {
                     if !cfg!(target_arch = "wasm32") {

@@ -191,14 +191,20 @@ mod tests {
         assert_eq!(users[0], json!({"track": input.0, "name": "Return", "input": true, "output": false, "sends": []}));
         assert_eq!(users[1], json!({"track": output.0, "name": "Output", "input": false, "output": true, "sends": []}));
         assert_eq!(users[2], json!({"track": send.0, "name": "Send", "input": false, "output": false, "sends": [3]}));
-        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1600.0, 1000.0)).build_ui_state(
-            move |ui, app| {
-                let selector = ui.button("Select output");
-                super::route_popup(app, &selector, output, false);
-                super::super::content(app, ui);
-            },
-            app,
-        );
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, false);
+            })
+            .with_size(egui::vec2(1600.0, 1000.0))
+            .build_ui_state(
+                move |ui, app| {
+                    let selector = ui.button("Select output");
+                    super::route_popup(app, &selector, output, false);
+                    super::super::content(app, ui);
+                },
+                app,
+            );
         h.run_steps(3);
         let shown = |h: &Harness<'_, SoundApp>, track| h.query_by_role_and_label(Role::ComboBox, &format!("Automation mode for {track}")).is_some();
         assert!(!shown(&h, "Return") && shown(&h, "Other"));

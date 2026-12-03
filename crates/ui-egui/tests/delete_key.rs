@@ -4,7 +4,7 @@ use egui::os::OperatingSystem;
 use egui::{Event, Key, Modifiers, RawInput, vec2};
 use egui_kittest::Harness;
 use serde_json::json;
-use soundcraft_ui_egui::{Services, SoundApp, shortcuts};
+use soundcraft_ui_egui::{Services, SoundApp, midi_editor, shortcuts};
 
 fn press(ctx: &egui::Context, app: &mut SoundApp, key: Key, modifiers: Modifiers) {
     let presses = [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
@@ -16,6 +16,11 @@ fn rig(os: OperatingSystem) -> (egui::Context, SoundApp) {
     let ctx = egui::Context::default();
     ctx.set_os(os);
     (ctx, SoundApp::new(soundcraft_engine::demo::demo_engine(), None, Services::default()))
+}
+
+fn select_first_two_notes(app: &mut SoundApp) {
+    let clip = midi_editor::target_clip(app).unwrap();
+    app.midi.selected = [0, 1].map(|index| midi_editor::NoteRef { clip, index }).to_vec();
 }
 
 fn clips(app: &SoundApp, track: &str) -> usize {
@@ -77,7 +82,7 @@ fn the_midi_editor_keeps_the_key_for_its_selected_notes() {
     for _ in 0..3 {
         h.step();
     }
-    h.state_mut().midi.selected = vec![0, 1];
+    select_first_two_notes(h.state_mut());
     h.input_mut().events.push(Event::Key { key: Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
     h.step();
     assert!(h.state().midi.selected.is_empty(), "the notes were deleted");
@@ -91,7 +96,7 @@ fn delete_and_backspace_clear_after_midi_notes_then_an_audio_range_is_selected()
         app.ui.show_midi_editor = true;
         let end: i64 = 48_000 * 600;
         app.run("edit.select", json!({"tracks": ["Keys"], "start": 0, "end": end})).unwrap();
-        app.midi.selected = vec![0, 1];
+        select_first_two_notes(&mut app);
         app.run("edit.select", json!({"tracks": ["Kick"], "start": 0, "end": end})).unwrap();
         assert!(clips(&app, "Kick") > 0);
         press(&ctx, &mut app, key, Modifiers::NONE);

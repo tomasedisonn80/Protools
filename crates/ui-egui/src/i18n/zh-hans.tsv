@@ -1523,3 +1523,7 @@ automation	trim	微调
 	Tap Tempo	轻触测速
 	Tap Tempo: {count} of {needed} taps	轻触测速：{count} / {needed} 次
 	Tap four times to measure the tempo at the playhead	轻触四次以测量播放头位置的速度
+	Arm New Plugin Controls	启用新插件控件的自动化
+	Create a click track in new sessions	在新会话中创建节拍器轨道
+	Thin Automation After Pass	录制结束后精简自动化点
+	Thinning Tolerance	精简容差

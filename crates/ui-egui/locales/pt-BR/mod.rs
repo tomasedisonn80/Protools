@@ -463,6 +463,10 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Tap Tempo" => "Marcar andamento",
         "Tap Tempo: {count} of {needed} taps" => "Marcar andamento: {count} de {needed} toques",
         "Tap four times to measure the tempo at the playhead" => "Toque quatro vezes para medir o andamento no cursor de reprodução",
+        "Arm New Plugin Controls" => "Armar novos controles de plug-in",
+        "Create a click track in new sessions" => "Criar uma pista de clique em novas sessões",
+        "Thin Automation After Pass" => "Simplificar a automação ao concluir a passagem",
+        "Thinning Tolerance" => "Tolerância da simplificação",
         _ => return menu_translate(source),
     })
 }
