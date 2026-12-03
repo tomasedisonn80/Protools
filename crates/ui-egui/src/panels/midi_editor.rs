@@ -13,6 +13,20 @@ const DEFAULT_ROW_H: f32 = 9.0;
 const MAX_ROW_H: f32 = 36.0;
 const MIN_MANUAL_ROW_H: f32 = 3.0;
 const VEL_H: f32 = 64.0;
+const RULER_H: f32 = 18.0;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct MidiRulers {
+    bars: bool,
+    tempo: bool,
+    meter: bool,
+}
+
+impl MidiRulers {
+    fn height(self) -> f32 {
+        f32::from(u8::from(self.bars) + u8::from(self.tempo) + u8::from(self.meter)) * RULER_H
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct MidiEditorState {
@@ -33,6 +47,7 @@ pub struct MidiEditorState {
     quantize_strength: u8,
     insertion_velocity: u8,
     grid: Option<GridValue>,
+    rulers: MidiRulers,
     pub(crate) recorded_pitches: HashMap<TrackId, [bool; 128]>,
 }
 
@@ -55,6 +70,7 @@ impl Default for MidiEditorState {
             quantize_strength: 100,
             insertion_velocity: 100,
             grid: None,
+            rulers: MidiRulers::default(),
             recorded_pitches: HashMap::new(),
         }
     }
@@ -357,7 +373,8 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     let origin = parts.iter().map(|part| part.start).min().unwrap_or(primary.start);
     let end = parts.iter().map(|part| part.start.saturating_add(part.length)).max().unwrap_or(origin);
     let len_ticks = end.saturating_sub(origin).max(1);
-    let roll = Rect::from_min_max(pos2(full.min.x + KEY_W, toolbar_bottom), pos2(full.max.x - 4.0, full.max.y - VEL_H - 4.0));
+    let roll =
+        Rect::from_min_max(pos2(full.min.x + KEY_W, toolbar_bottom + app.midi.rulers.height()), pos2(full.max.x - 4.0, full.max.y - VEL_H - 4.0));
     if roll.width() <= 0.0 || roll.height() <= 0.0 {
         return;
     }
@@ -387,6 +404,7 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     let g =
         Roll { parts: &parts, origin, roll, keys, vel, px_per_tick, len_ticks, scroll: app.midi.scroll, grid_ticks, pitches: &pitches, row_height };
     let painter = ui.painter().with_clip_rect(roll.union(keys));
+    draw_piano_rulers(ui, &g, &s, toolbar_bottom, app.midi.rulers);
     draw_roll_background(ui, &painter, &g, app.midi.flats);
     draw_notes(app, &painter, &g);
     note_pointer(app, ui, &g, pencil_target, s.edit.tool == Tool::Pencil);
@@ -586,6 +604,10 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
             ui.checkbox(&mut app.midi.flats, crate::localization::text("Spell notes with flats"));
             ui.checkbox(&mut app.midi.used_pitches_only, crate::localization::text("Show used pitches only"));
             ui.checkbox(&mut app.midi.velocity_colors, crate::localization::text("Color notes by velocity"));
+            ui.separator();
+            ui.checkbox(&mut app.midi.rulers.bars, crate::localization::text("Show piano roll bars and beats"));
+            ui.checkbox(&mut app.midi.rulers.tempo, crate::localization::text("Show piano roll tempo"));
+            ui.checkbox(&mut app.midi.rulers.meter, crate::localization::text("Show piano roll meter"));
         });
     });
     if let Some((id, mut params)) = op {
@@ -595,6 +617,110 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
         }
     }
     tb.min_rect().bottom() + 3.0
+}
+
+/// The piano roll's local rulers use the same musical origin as its notes.
+fn draw_piano_rulers(ui: &mut Ui, g: &Roll<'_>, session: &Session, mut top: f32, rulers: MidiRulers) {
+    let tokens = Tokens::current();
+    let mut row = |ui: &mut Ui, label| {
+        let body = Rect::from_min_size(pos2(g.roll.left(), top), vec2(g.roll.width(), RULER_H));
+        let title = Rect::from_min_max(pos2(g.keys.left(), top), pos2(body.left(), body.bottom()));
+        ui.painter().rect_filled(body, 0.0, tokens.ruler_bg);
+        ui.painter().rect_filled(title, 0.0, tokens.ruler_label_bg);
+        ui.place(
+            title.shrink2(vec2(3.0, 0.0)),
+            egui::Label::new(egui::RichText::new(crate::localization::text(label)).font(bold(10.0)).color(tokens.ruler_text)).truncate(),
+        );
+        top += RULER_H;
+        body
+    };
+    if rulers.bars {
+        let body = row(ui, "Bars");
+        draw_bar_labels(ui, g, &session.tempo, body);
+    }
+    if rulers.tempo {
+        let body = row(ui, "Tempo");
+        let changes = session.tempo.tempos();
+        let start = changes.partition_point(|event| event.tick <= g.origin).saturating_sub(1);
+        let labels = changes.iter().skip(start).map(|event| {
+            let bpm = (event.bpm * 100.0).round() / 100.0;
+            (event.tick, crate::localized_format!("{bpm} BPM", bpm = bpm))
+        });
+        draw_change_labels(ui, g, body, tokens.tempo_ruler, labels);
+    }
+    if rulers.meter {
+        let body = row(ui, "Meter");
+        let changes = session.tempo.meters();
+        let start = changes.partition_point(|event| event.tick <= g.origin).saturating_sub(1);
+        let labels = changes.iter().skip(start).map(|event| (event.tick, format!("{}/{}", event.numerator, event.denominator)));
+        draw_change_labels(ui, g, body, tokens.meter_ruler, labels);
+    }
+}
+
+fn draw_bar_labels(ui: &mut Ui, g: &Roll<'_>, tempo: &soundcraft_time::TempoMap, row: Rect) {
+    let tokens = Tokens::current();
+    let end = g.origin.saturating_add(g.len_ticks);
+    let mut bar = tempo.bar_beat_at_tick(g.origin).bar;
+    let label_step = (56.0 / g.px_per_tick).ceil() as i64;
+    loop {
+        let tick = tempo.bar_start_tick(bar);
+        if tick >= end {
+            break;
+        }
+        let x = g.x_of(tick.saturating_sub(g.origin).max(0));
+        ruler_mark(ui, row, x, tokens.ruler_tick, bar.to_string());
+        let meter = tempo.meter_at_tick(tick);
+        let beat_ticks = meter.ticks_per_beat();
+        if beat_ticks as f32 * g.px_per_tick >= 12.0 {
+            let stop = tempo.bar_start_tick(bar.saturating_add(1)).min(end);
+            for beat in 1..i64::from(meter.numerator) {
+                let at = tick.saturating_add(beat_ticks.saturating_mul(beat));
+                if at >= stop {
+                    break;
+                }
+                if at >= g.origin {
+                    let x = g.x_of(at.saturating_sub(g.origin));
+                    ui.painter().line_segment([pos2(x, row.bottom() - 4.0), pos2(x, row.bottom())], Stroke::new(1.0, tokens.ruler_tick));
+                }
+            }
+        }
+        let sample = tick.max(g.origin).saturating_add(label_step.max(1));
+        let next = tempo.bar_beat_at_tick(sample).bar.max(bar.saturating_add(1));
+        if next <= bar {
+            break;
+        }
+        bar = next;
+    }
+}
+
+fn draw_change_labels(ui: &mut Ui, g: &Roll<'_>, row: Rect, accent: Color32, changes: impl Iterator<Item = (i64, String)>) {
+    let end = g.origin.saturating_add(g.len_ticks);
+    let mut last_mark = f32::NEG_INFINITY;
+    let mut last_label = f32::NEG_INFINITY;
+    for (tick, label) in changes.take_while(|(tick, _)| *tick < end) {
+        let x = g.x_of(tick.saturating_sub(g.origin).max(0));
+        if x - last_label >= 54.0 {
+            ruler_mark(ui, row, x, accent, label);
+            last_mark = x;
+            last_label = x;
+        } else if x - last_mark >= 2.0 {
+            ruler_tick(ui, row, x, accent);
+            last_mark = x;
+        }
+    }
+}
+
+fn ruler_tick(ui: &Ui, row: Rect, x: f32, accent: Color32) {
+    ui.painter().with_clip_rect(row).line_segment([pos2(x, row.top() + 2.0), pos2(x, row.bottom() - 2.0)], Stroke::new(1.0, accent));
+}
+
+fn ruler_mark(ui: &mut Ui, row: Rect, x: f32, accent: Color32, label: String) {
+    ruler_tick(ui, row, x, accent);
+    if x + 5.0 < row.right() {
+        let label_rect = Rect::from_min_max(pos2(x + 4.0, row.top()), pos2((x + 58.0).min(row.right()), row.bottom()));
+        let label = egui::RichText::new(label).font(regular(10.0)).color(Tokens::current().ruler_text);
+        ui.place(label_rect, egui::Label::new(label).truncate());
+    }
 }
 
 /// Background rows, piano keys and the grid.

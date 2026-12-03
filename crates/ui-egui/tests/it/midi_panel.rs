@@ -350,3 +350,48 @@ fn the_pencil_inserts_in_its_assigned_part_over_another_parts_note() {
     assert_eq!(inserted["notes"][0]["start"], original["notes"][0]["start"]);
     assert_eq!(inserted["notes"][0]["pitch"], original["notes"][0]["pitch"]);
 }
+
+#[test]
+fn local_rulers_align_conductor_events_to_notes_without_changing_edit_rulers() {
+    use soundcraft_time::TICKS_PER_QUARTER;
+
+    let (mut h, _) = roll_harness(&[]);
+    let (tempo_tick, meter_tick) = (2 * TICKS_PER_QUARTER, 4 * TICKS_PER_QUARTER);
+    let edit_rulers = {
+        let app = h.state_mut();
+        for ruler in ["bars_beats", "tempo", "meter"] {
+            app.run("view.ruler", json!({"ruler": ruler, "visible": false})).unwrap();
+        }
+        let s = app.engine.session();
+        let tempo_sample = s.tempo.tick_to_samples(tempo_tick, s.sample_rate);
+        let meter_sample = s.tempo.tick_to_samples(meter_tick, s.sample_rate);
+        app.run("event.meter", json!({"numerator": 3, "denominator": 4, "at": meter_sample})).unwrap();
+        app.run("event.tempo", json!({"bpm": 150, "at": tempo_sample})).unwrap();
+        let clip = app.run("midi.new_clip", json!({"track": "Test MIDI", "start": 0, "end": 192_000})).unwrap()["clip"].clone();
+        for (pitch, tick) in [(60, tempo_tick), (64, meter_tick)] {
+            app.run("midi.note_add", json!({"clip": clip, "pitch": pitch, "start_ticks": tick, "length_ticks": 120})).unwrap();
+        }
+        app.run("edit.select", json!({"clips": [clip]})).unwrap();
+        app.engine.session().edit.rulers.clone()
+    };
+    h.run_steps(3);
+    assert!(h.query_by_value("3/4").is_none());
+    for label in ["Show piano roll bars and beats", "Show piano roll tempo", "Show piano roll meter"] {
+        if h.query_by_role_and_label(Role::CheckBox, label).is_none() {
+            h.get_by_label("Piano roll view").click();
+            h.run_steps(3);
+        }
+        h.get_by_role_and_label(Role::CheckBox, label).click();
+        h.run_steps(2);
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().engine.session().edit.rulers, edit_rulers);
+    h.get_by_value("Bars");
+    for (event, pitch) in [("150 BPM", "C3"), ("3/4", "E3")] {
+        let label = h.get_by_value(event).rect();
+        let note = drawn_note(&h, pitch).rect;
+        assert!((label.left() - note.left()).abs() < 12.0, "{event} and {pitch} should align");
+        assert!(label.bottom() < note.top(), "{event} should be in a ruler above the notes");
+    }
+}
