@@ -1182,7 +1182,7 @@ fn groove_recall_reloads_two_sets_of_sliders_and_applies_their_edits() {
         [("Soft take", "Rounder accents", [25.0, 100.0, 50.0], (6, 120, 80)), ("Firm take", "Shorter notes", [75.0, 25.0, 100.0], (18, 75, 100))]
     {
         select(&mut h, name);
-        h.get_by_value(comment);
+        h.get(by().role(Role::Label).value(comment));
         assert_eq!(sliders(&h), strengths);
         h.state_mut().midi.selected = vec![midi_editor::NoteRef { clip: id, index: 0 }];
         h.run_steps(2);
