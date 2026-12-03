@@ -123,6 +123,7 @@ impl SoundApp {
             touched_sends: std::collections::HashSet::new(),
             wrote_tracks: std::collections::HashSet::new(),
             touch_volume: None,
+            written_automation: std::collections::BTreeMap::new(),
             last_write_at: i64::MIN,
             volume_write_at: None,
             send_write_at: None,

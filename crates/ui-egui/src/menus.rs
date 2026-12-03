@@ -918,6 +918,9 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
                         if !(1..=86_400).contains(&ns.edit_length_seconds) {
                             return Some(Err("edit_length_seconds must be 1 to 86400".into()));
                         }
+                        if !(0.0..=100.0).contains(&ns.automation_thin_tolerance) {
+                            return Some(Err("automation_thin_tolerance must be 0 to 100 dB".into()));
+                        }
                         if let Err(error) = crate::docking::validate(&ns.docking).and_then(|()| crate::docking::validate_mix(&ns.mix_docking)) {
                             return Some(Err(error));
                         }

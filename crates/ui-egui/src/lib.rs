@@ -159,6 +159,8 @@ pub struct UiState {
     pub release_input_on_disarm: bool,
     pub after_write: preferences::AfterWrite,
     pub automation_match_ms: u32,
+    pub thin_automation_after_pass: bool,
+    pub automation_thin_tolerance: f32,
     /// The audio device choice (Setup › Playback Engine), kept with the preferences: per machine.
     pub audio: soundcraft_playback::AudioConfig,
     /// The Mix window lives in its own native window (Window › Mix in Separate Window); the main
@@ -245,6 +247,8 @@ impl Default for UiState {
             release_input_on_disarm: false,
             after_write: preferences::AfterWrite::default(),
             automation_match_ms: 250,
+            thin_automation_after_pass: false,
+            automation_thin_tolerance: 0.1,
             audio: soundcraft_playback::AudioConfig::default(),
             mix_separate: false,
             show_io_setup: false,
@@ -494,6 +498,8 @@ pub struct SoundApp {
     /// Tracks that wrote at least one point in Write mode during the current pass.
     wrote_tracks: std::collections::HashSet<TrackId>,
     touch_volume: Option<TouchVolume>,
+    /// Timeline spans written per track and lane, including returns to the old curve.
+    written_automation: std::collections::BTreeMap<(u64, String), Vec<Range>>,
     /// Sends whose level was touched during this pass (Touch/Latch writing), as (track, slot).
     touched_sends: std::collections::HashSet<(TrackId, usize)>,
     /// The pass's last point; `i64::MIN` after a stop or a jump, so the next point erases nothing it skipped.

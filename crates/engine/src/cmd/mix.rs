@@ -6,7 +6,8 @@ use super::{
 use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{
-    AUTOMATION_SUSPENDED, AutoParam, AutomationMode, AutomationWriteType, INSERT_SLOTS, Insert, SEND_SLOTS, SendSlot, Session, TrackId,
+    AUTOMATION_SUSPENDED, AutoParam, AutomationLane, AutomationMode, AutomationWriteType, INSERT_SLOTS, Insert, SEND_SLOTS, SendSlot, Session,
+    TrackId,
 };
 
 /// Commands for mixer controls, with live input toggles kept outside document history.
@@ -151,9 +152,15 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!("automation.write_range", "Write Automation", [], None, "{track?, param, start?, end?, value}", has_selection, write_range),
         cmd!("automation.clear", "Clear Automation", [], None, "{track?, param?, start?, end?}", has_selection, clear_lane),
-        cmd!("automation.thin", "Thin", ["Edit", "Automation"], Some("Cmd+Alt+T"), "{tracks?, tolerance?: 0.1}", has_selection, |e, p| thin(
-            e, p, false
-        )),
+        cmd!(
+            "automation.thin",
+            "Thin",
+            ["Edit", "Automation"],
+            Some("Cmd+Alt+T"),
+            "{tracks?, param?, start?, end?, tolerance?: 0.1} (inclusive bounds)",
+            has_selection,
+            |e, p| thin(e, p, false)
+        ),
         cmd!("automation.thin_all", "Thin All", ["Edit", "Automation"], None, "{tolerance?: 0.1}", has_tracks, |e, p| thin(e, p, true)),
         cmd!("automation.write_to_current", "Write to Current", ["Edit", "Automation"], Some("Cmd+/"), "{tracks?}", has_range, |e, p| write_current(
             e, p, false
@@ -663,16 +670,49 @@ fn clear_lane(e: &mut Engine, p: &Value) -> Result<Value> {
 fn thin(e: &mut Engine, p: &Value, all: bool) -> Result<Value> {
     let tracks = if all { e.session().tracks.iter().map(|t| t.id).collect() } else { tracks_required(e, "automation.thin", p)? };
     let tol = f32_or(p, "tolerance", 0.1).clamp(0.0, 100.0);
+    let (param, bounds) = if all {
+        (None, None)
+    } else {
+        let id = "automation.thin";
+        let param = p
+            .get("param")
+            .map(|value| value.as_str().and_then(AutoParam::parse).ok_or_else(|| bad(id, "unknown automation parameter")))
+            .transpose()?;
+        let start = position_param(e, id, p, "start")?;
+        let end = position_param(e, id, p, "end")?;
+        let bounds = match (start, end) {
+            (None, None) => None,
+            (Some(start), Some(end)) if start <= end => Some((start, end)),
+            _ => return Err(bad(id, "both start and end must describe an ordered interval")),
+        };
+        (param, bounds)
+    };
     let s = e.session_mut();
     let mut n = 0;
     for t in &tracks {
         if let Some(tr) = s.track_mut(*t) {
-            for l in &mut tr.automation {
-                n += l.thin(tol);
+            for lane in tr.automation.iter_mut().filter(|lane| param.as_ref().is_none_or(|param| &lane.param == param)) {
+                n += match bounds {
+                    Some((start, end)) => thin_interval(lane, start, end, tol),
+                    None => lane.thin(tol),
+                };
             }
         }
     }
     Ok(json!({"removed": n}))
+}
+
+/// Retain both boundary points so thinning leaves the curve outside the interval intact.
+fn thin_interval(lane: &mut AutomationLane, start: i64, end: i64, tolerance: f32) -> usize {
+    let first = lane.points.partition_point(|point| point.at < start);
+    let last = lane.points.partition_point(|point| point.at <= end);
+    let Some(points) = lane.points.get(first..last).filter(|points| points.len() >= 3) else { return 0 };
+    let mut interval = AutomationLane { param: lane.param.clone(), points: points.to_vec(), enabled: lane.enabled };
+    let removed = interval.thin(tolerance);
+    if removed > 0 {
+        lane.points.splice(first..last, interval.points);
+    }
+    removed
 }
 
 fn write_current(e: &mut Engine, p: &Value, all: bool) -> Result<Value> {

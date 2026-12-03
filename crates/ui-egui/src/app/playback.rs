@@ -2,6 +2,8 @@ use super::audio::{age_meters, feed_meter};
 use super::plugins::failed_plugin_status;
 use super::{Gesture, MainWindow, MeterDisplay, Range, Samples, SoundApp, TrackId, TransportRequest, json};
 
+const AUTOMATION_PASS: &str = "automation_pass";
+
 /// Whether another automation-write pass is due: the transport moved at least
 /// `step` since `last` in either direction. `last == i64::MIN` marks "never
 /// written", so the first pass after (re)start is always due. Saturating
@@ -327,7 +329,6 @@ impl SoundApp {
     /// dragged during it, its fader included, are one undo step.
     pub(crate) fn write_automation(&mut self) {
         use soundcraft_model::{AutomationMode as M, AutomationWriteType as W};
-        const PASS: &str = "automation_pass";
         if self.engine.session().edit.flag(soundcraft_model::AUTOMATION_SUSPENDED) {
             if self.last_write_at != i64::MIN || !self.touched.is_empty() || !self.touched_sends.is_empty() {
                 self.clear_automation_pass();
@@ -348,7 +349,7 @@ impl SoundApp {
         let may_write = playing
             && (volume_armed || send_armed)
             && self.engine.session().tracks.iter().any(|t| matches!(t.mixer.automation_mode, M::Write | M::Touch | M::Latch | M::TouchLatch));
-        self.engine.hold_merge(may_write.then_some(PASS));
+        self.engine.hold_merge(may_write.then_some(AUTOMATION_PASS));
         if !playing && self.touched.is_empty() && self.touched_sends.is_empty() {
             self.break_automation_write_span();
             return;
@@ -361,7 +362,7 @@ impl SoundApp {
             _ => None,
         };
         if playing {
-            self.match_touch_release(fader_track, pos, PASS);
+            self.match_touch_release(fader_track, pos);
         }
         let step = self.engine.session().sample_rate.samples(0.02);
         if playing && !automation_step_due(pos, self.last_write_at, step) {
@@ -446,13 +447,10 @@ impl SoundApp {
         self.volume_write_at = (playing && !writes.is_empty()).then_some(pos);
         self.send_write_at = (playing && !send_writes.is_empty()).then_some(pos);
         for (t, param, v, from) in points {
-            let mut point = serde_json::json!({"track": t.0, "param": param, "at": pos, "value": v});
-            if let Some(from) = from {
-                point["from"] = from.into();
-            }
-            let _ = self.engine.execute_merged("automation.set_point", &point, PASS);
+            self.write_automation_point(t, param, pos, from, v);
         }
         if !playing {
+            self.thin_completed_pass();
             if let Some(mode) = self.ui.after_write.mode() {
                 let tracks = self
                     .engine
@@ -463,14 +461,14 @@ impl SoundApp {
                     .map(|t| t.id.0)
                     .collect::<Vec<_>>();
                 if !tracks.is_empty() {
-                    let _ = self.engine.execute_merged("mix.automation_mode", &json!({"tracks": tracks, "mode": mode.label()}), PASS);
+                    let _ = self.engine.execute_merged("mix.automation_mode", &json!({"tracks": tracks, "mode": mode.label()}), AUTOMATION_PASS);
                 }
             }
             self.clear_automation_pass();
         }
     }
 
-    fn match_touch_release(&mut self, fader_track: Option<TrackId>, pos: Samples, key: &str) {
+    fn match_touch_release(&mut self, fader_track: Option<TrackId>, pos: Samples) {
         let Some(touch) = &self.touch_volume else { return };
         let track =
             self.engine.session().track(touch.track).filter(|t| !t.inactive && t.mixer.automation_mode == soundcraft_model::AutomationMode::Touch);
@@ -488,19 +486,58 @@ impl SoundApp {
         let duration = self.engine.session().sample_rate.samples(f64::from(self.ui.automation_match_ms) / 1000.0);
         let end = pos.saturating_add(duration.max(1));
         let destination = previous.value_at(end, release);
-        let _ = self.engine.execute_merged(
-            "automation.set_point",
-            &json!({"track": touch.track.0, "at": pos, "from": touch.last_at, "value": release}),
-            key,
-        );
-        let _ =
-            self.engine.execute_merged("automation.set_point", &json!({"track": touch.track.0, "at": end, "from": pos, "value": destination}), key);
+        self.write_automation_point(touch.track, "volume".into(), pos, Some(touch.last_at), release);
+        self.write_automation_point(touch.track, "volume".into(), end, Some(pos), destination);
+    }
+
+    fn write_automation_point(&mut self, track: TrackId, param: String, at: Samples, from: Option<Samples>, value: f32) {
+        let mut point = json!({"track": track.0, "param": param, "at": at, "value": value});
+        if let Some(from) = from {
+            point["from"] = from.into();
+        }
+        if self.engine.execute_merged("automation.set_point", &point, AUTOMATION_PASS).is_err() {
+            return;
+        }
+        let spans = self.written_automation.entry((track.0, param)).or_default();
+        if let Some(span) = spans.last_mut()
+            && from == Some(span.end)
+            && at >= span.end
+        {
+            span.end = at;
+        } else {
+            spans.push(Range::point(at));
+        }
+    }
+
+    fn thin_completed_pass(&mut self) {
+        if !self.ui.thin_automation_after_pass {
+            return;
+        }
+        for ((track, param), mut spans) in std::mem::take(&mut self.written_automation) {
+            // Loops can write to the same stretch repeatedly. Thin overlaps once so the error
+            // bound is measured against the final written curve.
+            spans.sort_unstable_by_key(|span| span.start);
+            let mut spans = spans.into_iter().peekable();
+            while let Some(mut span) = spans.next() {
+                while let Some(overlap) = spans.next_if(|next| next.start <= span.end) {
+                    span.end = span.end.max(overlap.end);
+                }
+                if !span.is_empty() {
+                    let _ = self.engine.execute_merged(
+                        "automation.thin",
+                        &json!({"track": track, "param": param, "start": span.start, "end": span.end, "tolerance": self.ui.automation_thin_tolerance}),
+                        AUTOMATION_PASS,
+                    );
+                }
+            }
+        }
     }
 
     fn clear_automation_pass(&mut self) {
         self.touched.clear();
         self.touched_sends.clear();
         self.wrote_tracks.clear();
+        self.written_automation.clear();
         self.break_automation_write_span();
         self.engine.hold_merge(None);
         self.engine.end_merge();

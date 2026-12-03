@@ -365,6 +365,60 @@ fn automation_write_enable_disarms_one_type_without_interleaving_or_stopping_the
 }
 
 #[test]
+fn automation_thins_only_written_data_within_tolerance_and_one_undo() {
+    use soundcraft_model::AutoParam;
+    let tolerance = 0.12;
+    let mut results = Vec::new();
+    for enabled in [false, true] {
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+        app.run("track.new", json!({"format": "mono"})).unwrap();
+        let track = app.engine.session().tracks[0].id;
+        let sr = app.engine.session().sample_rate;
+        for time in [0.0, 0.01, 0.04, 1.0, 1.1, 1.2] {
+            app.run("automation.set_point", json!({"track": track.0, "param": "volume", "at": sr.samples(time), "value": -24.0})).unwrap();
+        }
+        for time in [0.1, 0.2, 0.3] {
+            app.run("automation.set_point", json!({"track": track.0, "param": "pan", "at": sr.samples(time), "value": 0.5})).unwrap();
+        }
+        let lane = |app: &SoundApp, param: AutoParam| app.engine.session().track(track).unwrap().lane(&param).unwrap().clone();
+        let old_volume = lane(&app, AutoParam::Volume);
+        let old_pan = lane(&app, AutoParam::Pan(0));
+        app.run("ui.set", json!({"thin_automation_after_pass": enabled, "automation_thin_tolerance": tolerance})).unwrap();
+        app.run("mix.automation_mode", json!({"track": track.0, "mode": "write"})).unwrap();
+        app.run("mix.volume", json!({"track": track.0, "db": -6.0})).unwrap();
+        let history = app.engine.undo_history().len();
+        app.run("transport.play", json!({})).unwrap();
+        app.handle_transport(0.1);
+        app.write_automation();
+        let start = app.engine.transport.position;
+        for db in [-6.0, -5.94, -6.02, -5.95, -6.0, -5.96, -6.0] {
+            app.engine.execute_merged("mix.volume", &json!({"track": track.0, "db": db}), "fader").unwrap();
+            app.handle_transport(0.05);
+            app.write_automation();
+        }
+        let end = app.engine.transport.position;
+        app.run("transport.stop", json!({})).unwrap();
+        app.handle_transport(0.0);
+        let volume = lane(&app, AutoParam::Volume);
+        assert_eq!(lane(&app, AutoParam::Pan(0)), old_pan);
+        assert!(old_volume.points.iter().filter(|point| point.at < start || point.at > end).all(|point| volume.points.contains(point)));
+        assert_eq!(app.engine.undo_history().len(), history + 1);
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(lane(&app, AutoParam::Volume), old_volume);
+        results.push(volume);
+    }
+    let raw = &results[0];
+    let thinned = &results[1];
+    assert!(thinned.points.len() < raw.points.len());
+    // Both curves are linear between breakpoints and thinning only removes points,
+    // so checking every original breakpoint bounds the error everywhere.
+    for point in &raw.points {
+        let error = f64::from((thinned.value_at(point.at, 0.0) - point.value).abs());
+        assert!(error <= tolerance, "curve error {error} at {}", point.at);
+    }
+}
+
+#[test]
 fn automation_touch_release_matches_the_old_curve_over_the_configured_time() {
     use soundcraft_model::AutoParam;
     for ms in [80, 250] {

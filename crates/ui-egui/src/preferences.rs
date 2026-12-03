@@ -216,6 +216,8 @@ struct PreferencesDraft {
     release_input_on_disarm: bool,
     after_write: AfterWrite,
     automation_match_ms: u32,
+    thin_automation_after_pass: bool,
+    automation_thin_tolerance: f32,
     theme_edited: bool,
     reduce_visual_effects_edited: bool,
     undo_levels_edited: bool,
@@ -227,6 +229,8 @@ struct PreferencesDraft {
     release_input_edited: bool,
     after_write_edited: bool,
     automation_match_edited: bool,
+    thin_automation_edited: bool,
+    automation_thin_tolerance_edited: bool,
 }
 
 impl PreferencesDraft {
@@ -243,6 +247,8 @@ impl PreferencesDraft {
             release_input_on_disarm: app.ui.release_input_on_disarm,
             after_write: app.ui.after_write,
             automation_match_ms: app.ui.automation_match_ms,
+            thin_automation_after_pass: app.ui.thin_automation_after_pass,
+            automation_thin_tolerance: app.ui.automation_thin_tolerance,
             theme_edited: false,
             reduce_visual_effects_edited: false,
             undo_levels_edited: false,
@@ -254,6 +260,8 @@ impl PreferencesDraft {
             release_input_edited: false,
             after_write_edited: false,
             automation_match_edited: false,
+            thin_automation_edited: false,
+            automation_thin_tolerance_edited: false,
         }
     }
 
@@ -292,6 +300,12 @@ impl PreferencesDraft {
         if !self.automation_match_edited {
             self.automation_match_ms = app.ui.automation_match_ms;
         }
+        if !self.thin_automation_edited {
+            self.thin_automation_after_pass = app.ui.thin_automation_after_pass;
+        }
+        if !self.automation_thin_tolerance_edited {
+            self.automation_thin_tolerance = app.ui.automation_thin_tolerance;
+        }
     }
 
     /// Remembers which values the user changed during the current UI frame.
@@ -307,6 +321,8 @@ impl PreferencesDraft {
         self.release_input_edited |= self.release_input_on_disarm != before.release_input_on_disarm;
         self.after_write_edited |= self.after_write != before.after_write;
         self.automation_match_edited |= self.automation_match_ms != before.automation_match_ms;
+        self.thin_automation_edited |= self.thin_automation_after_pass != before.thin_automation_after_pass;
+        self.automation_thin_tolerance_edited |= self.automation_thin_tolerance != before.automation_thin_tolerance;
     }
 }
 
@@ -347,6 +363,8 @@ enum Control {
     ReleaseInputOnDisarm,
     AfterWrite,
     AutomationMatchTime,
+    ThinAutomationAfterPass,
+    AutomationThinTolerance,
 }
 
 impl Control {
@@ -370,6 +388,8 @@ impl Control {
             Self::ReleaseInputOnDisarm => "Disable Input Monitoring when Disarming a Stopped Track",
             Self::AfterWrite => "After Write Pass, Switch To",
             Self::AutomationMatchTime => "Automation Match Time",
+            Self::ThinAutomationAfterPass => "Thin Automation After Pass",
+            Self::AutomationThinTolerance => "Thinning Tolerance",
         }
     }
 
@@ -635,8 +655,8 @@ const MIXING: &[Section] = &[
     Section {
         title: "Automation",
         controls: &[
-            Control::Check("Smooth and Thin Data after Pass"),
-            Control::Choice("Degree of Thinning", "Some"),
+            Control::ThinAutomationAfterPass,
+            Control::AutomationThinTolerance,
             Control::Check("Plugin Controls Default to Auto-Enabled"),
             Control::Check("Suppress Automation Write-To Warnings"),
             Control::Check("Latch Switch Controls in Touch Mode"),
@@ -999,6 +1019,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     "automation_match_ms": draft.automation_match_ms,
                     "edit_length_seconds": draft.edit_length_seconds,
                     "release_input_on_disarm": draft.release_input_on_disarm,
+                    "thin_automation_after_pass": draft.thin_automation_after_pass,
+                    "automation_thin_tolerance": draft.automation_thin_tolerance,
                 }),
             );
             open = false;
@@ -1195,6 +1217,19 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                     egui::DragValue::new(&mut draft.automation_match_ms).range(0..=MAX_AUTOMATION_MATCH_MS).suffix(crate::localization::text(" ms")),
                 )
                 .labelled_by(caption.id);
+            });
+        }
+        Control::ThinAutomationAfterPass => {
+            ui.checkbox(&mut draft.thin_automation_after_pass, label(control.label()));
+        }
+        Control::AutomationThinTolerance => {
+            ui.horizontal(|ui| {
+                let caption = ui.label(label(control.label()));
+                let tolerance = egui::DragValue::new(&mut draft.automation_thin_tolerance)
+                    .range(0.0..=100.0)
+                    .speed(0.01)
+                    .suffix(crate::localization::text(" dB"));
+                ui.add_enabled(draft.thin_automation_after_pass, tolerance).labelled_by(caption.id);
             });
         }
         Control::Check(text) => {
