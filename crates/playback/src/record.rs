@@ -763,7 +763,7 @@ mod tests {
             mixer.render(&session, 0, FRAMES, &mut output);
             assert!(output.iter().flatten().any(|sample| sample.abs() > 0.01));
             assert_eq!(recorder.finish(), (vec![(track, file.clone())], None));
-            assert_eq!(decode(&file), [input.clone()]);
+            assert_eq!(decode(&file), std::slice::from_ref(&input));
         }
         std::fs::remove_dir_all(folder).unwrap();
     }
