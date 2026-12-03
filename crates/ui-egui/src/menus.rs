@@ -89,6 +89,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.undo_levels", "Levels of Undo", "", None),
     ("ui.auto_name_separated_clips", "Auto-Name Separated Clips", "", None),
     ("ui.auto_click_track", "Create a click track in new sessions", "", None),
+    ("ui.session_checkpoints", "Session Checkpoints", "", None),
     ("ui.sends_default", "Sends Default to", "", None),
     ("ui.zoom_toggle_settings", "Zoom Toggle Settings", "", None),
 ];
@@ -938,6 +939,30 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
                 }
             }
             json!({"value": app.ui.auto_click_track})
+        }
+        "ui.session_checkpoints" => {
+            let mut prefs = app.ui.historical_checkpoints;
+            if let Some(enabled) = p.get("enabled") {
+                let Some(enabled) = enabled.as_bool() else {
+                    return Some(Err("enabled must be true or false".into()));
+                };
+                prefs.enabled = enabled;
+            }
+            if let Some(minutes) = p.get("minutes") {
+                let Some(minutes) = minutes
+                    .as_u64()
+                    .and_then(|value| u32::try_from(value).ok())
+                    .filter(|value| (1..=crate::preferences::CheckpointPreferences::MAX_MINUTES).contains(value))
+                else {
+                    return Some(Err("minutes must be a whole number from 1 to 1440".into()));
+                };
+                prefs.minutes = minutes;
+            }
+            if prefs != app.ui.historical_checkpoints {
+                app.ui.historical_checkpoints = prefs;
+                app.checkpoint_schedule = None;
+            }
+            json!({"enabled": prefs.enabled, "minutes": prefs.minutes})
         }
         "ui.sends_default" => {
             // No `level` reads the value back; a `level` that is not a string is an error, so

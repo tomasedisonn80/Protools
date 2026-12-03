@@ -490,6 +490,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.recent_sessions = app.ui.recent_sessions.clone();
     st.session_locations = app.ui.session_locations.clone();
     st.session_templates = app.ui.session_templates.clone();
+    st.historical_checkpoints = app.ui.historical_checkpoints;
     st.show_configurations = true;
     crate::docking::cancel_replaced_state(app, &st);
     app.engine.set_history_limit(st.undo_levels);

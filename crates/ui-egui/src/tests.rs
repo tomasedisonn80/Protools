@@ -130,6 +130,69 @@ fn a_hidden_window_still_autosaves() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn scheduled_checkpoints_keep_dirty_history_and_stop_when_disabled() {
+    use soundcraft_engine::{Engine, autosave, io};
+    use soundcraft_model::Session;
+    use std::time::Duration;
+
+    let dir = autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-checkpoints-test").unwrap();
+    let ctx = egui::Context::default();
+    let mut app = SoundApp::new(Engine::new(Session::default()), None, Services::default());
+    app.autosave_dir = Some(dir.clone());
+    let tick = |app: &mut SoundApp, seconds| {
+        app.advance_test_clock(Duration::from_secs(seconds));
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        if let Some(writer) = &app.autosaver {
+            writer.flush().unwrap();
+        }
+    };
+    let history = || {
+        let root = dir.join("Checkpoints");
+        if !root.is_dir() {
+            return Vec::new();
+        }
+        let mut counts: Vec<_> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path().join("session.scraft");
+                let mut reopened = Engine::new(Session::default());
+                assert!(io::open_session(&mut reopened, path).unwrap().is_empty());
+                reopened.session().tracks.len()
+            })
+            .collect();
+        counts.sort_unstable();
+        counts
+    };
+    assert_eq!(app.run("ui.session_checkpoints", json!({})).unwrap(), json!({"enabled": false, "minutes": 5}));
+    assert!(app.run("ui.session_checkpoints", json!({"enabled": true, "minutes": 0})).is_err());
+    assert!(!app.ui.historical_checkpoints.enabled);
+    app.run("ui.session_checkpoints", json!({"enabled": true, "minutes": 1})).unwrap();
+    let saved: crate::UiState = serde_json::from_str(&serde_json::to_string(&app.ui).unwrap()).unwrap();
+    assert_eq!(saved.historical_checkpoints, app.ui.historical_checkpoints);
+    let starting_tracks = app.engine.session().tracks.len();
+    app.run("track.new", json!({"name": "First checkpoint"})).unwrap();
+    tick(&mut app, 0);
+    tick(&mut app, 59);
+    assert!(history().is_empty());
+    tick(&mut app, 1);
+    assert_eq!(history(), [starting_tracks + 1]);
+    app.run("track.new", json!({"name": "Second checkpoint"})).unwrap();
+    tick(&mut app, 60);
+    assert_eq!(history(), [starting_tracks + 1, starting_tracks + 2]);
+    tick(&mut app, 60);
+    assert_eq!(history(), [starting_tracks + 1, starting_tracks + 2]);
+    app.run("ui.session_checkpoints", json!({"enabled": false})).unwrap();
+    app.run("track.new", json!({"name": "After disabling"})).unwrap();
+    tick(&mut app, 120);
+    assert_eq!(history(), [starting_tracks + 1, starting_tracks + 2]);
+    assert!(app.engine.is_dirty());
+    assert!(app.engine.path.is_none());
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A clean demo session with its autosave folder, and an editor gesture still open on Keys
 /// when `gesture` is set (its state hasn't reached the session yet).
 fn app_with_editor_gesture(name: &str, gesture: bool) -> (SoundApp, std::path::PathBuf) {

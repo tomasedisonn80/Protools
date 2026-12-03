@@ -31,6 +31,12 @@ pub struct Autosaver {
 }
 
 enum Job {
+    Checkpoint {
+        session: Arc<Session>,
+        origin: Option<String>,
+        root: PathBuf,
+        reply: Sender<std::result::Result<(), String>>,
+    },
     Write(Arc<Session>, Option<String>, Option<Recording>),
     /// Done with the session's folder: keep it for the next launch, or delete it.
     Close(bool),
@@ -54,6 +60,15 @@ impl Autosaver {
     /// recording running in it.
     pub fn write(&self, session: Arc<Session>, origin: Option<String>, recording: Option<Recording>) {
         self.send(Job::Write(session, origin, recording));
+    }
+
+    /// Queue an independent session-history checkpoint. Its result does not affect crash recovery.
+    pub fn checkpoint(&self, root: PathBuf, session: Arc<Session>, origin: Option<String>) -> Receiver<std::result::Result<(), String>> {
+        let (reply, result) = channel();
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send(Job::Checkpoint { session, origin, root, reply });
+        }
+        result
     }
 
     /// Done with the open session's folder: keep it for the next launch, or delete it.
@@ -116,6 +131,11 @@ impl Writer {
                 (Some(_), last) => last.map_or(Duration::ZERO, |t| INTERVAL.saturating_sub(t.elapsed())),
             };
             match jobs.recv_timeout(wait) {
+                Ok(Job::Checkpoint { session, origin, root, reply }) => {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write_checkpoint(&root, &session, origin.as_deref())))
+                        .map_or_else(|_| Err("internal error (see the log)".into()), |result| result.map_err(|error| error.to_string()));
+                    let _ = reply.send(result);
+                }
                 Ok(Job::Write(session, origin, recording)) => self.pending = Some((session, origin, recording)),
                 Ok(Job::Flush(reply)) => {
                     self.write_pending();
@@ -159,6 +179,28 @@ impl Writer {
             report(&self.failure, e.clone());
         }
     }
+}
+
+/// Publish a normal native session file in a directory reserved exclusively for this checkpoint.
+/// Reuse existing media and make private copies of any audio which still exists only in memory.
+fn write_checkpoint(root: &Path, session: &Session, origin: Option<&str>) -> Result<()> {
+    let root = std::path::absolute(root).map_err(|err| io_error(root, err))?;
+    crate::file_access::check_write(&root).map_err(EngineError::Io)?;
+    create_folder(&root).map_err(|err| io_error(&root, err))?;
+    let name: String = sanitize_name(&session.name).chars().take(45).collect();
+    let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
+    let prefix = format!("{name} checkpoint {stamp}");
+    let dir = create_unique_folder(&root, &prefix).map_err(|err| io_error(&root, err))?;
+    let mut snapshot = Autosave { dir, lock: None, copies: BTreeMap::new(), next: 1, recording: false };
+    let mut session = session.clone();
+    if let Some(file) = origin.and_then(|file| std::path::absolute(file).ok()) {
+        let _ = crate::io::relink_videos(&mut session, &file);
+    }
+    if let Err(error) = snapshot.write(&session, origin, None) {
+        snapshot.discard();
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn report(failure: &Mutex<Option<String>>, e: String) {

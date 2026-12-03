@@ -11,6 +11,7 @@ mod audio;
 mod commands;
 mod control;
 mod files;
+pub(super) use files::CheckpointSchedule;
 mod input;
 mod midi;
 mod playback;
@@ -58,6 +59,7 @@ impl SoundApp {
             fallback_take_dir: None,
             autosaver: None,
             autosaved_rev: 0,
+            checkpoint_schedule: None,
             leftovers: Vec::new(),
             panic_rev: 0,
             preset_dir: None,
@@ -253,6 +255,7 @@ impl SoundApp {
         self.autosave_changes();
         self.write_automation();
         self.autosave();
+        self.session_checkpoints();
         self.service_midi(self.uptime);
         if self.recorder.is_none() && !self.recorder_failed && audio::wants_audio_input(self.engine.session()) {
             self.ensure_input();

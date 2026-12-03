@@ -207,6 +207,24 @@ pub struct ZoomToggleSettings {
     pub follow_selection: bool,
 }
 
+/// The per-installation schedule of native session history checkpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CheckpointPreferences {
+    pub enabled: bool,
+    pub minutes: u32,
+}
+
+impl CheckpointPreferences {
+    pub(crate) const MAX_MINUTES: u32 = 24 * 60;
+}
+
+impl Default for CheckpointPreferences {
+    fn default() -> Self {
+        Self { enabled: false, minutes: 5 }
+    }
+}
+
 /// Values edited in the window before the user applies or cancels them.
 #[derive(Debug, Clone, Copy)]
 struct PreferencesDraft {
@@ -229,6 +247,7 @@ struct PreferencesDraft {
     auto_arm_plugin_automation: bool,
     automation_thin_tolerance: f32,
     transport_step: TransportStep,
+    checkpoints: CheckpointPreferences,
     theme_edited: bool,
     reduce_visual_effects_edited: bool,
     undo_levels_edited: bool,
@@ -252,6 +271,7 @@ struct PreferencesDraft {
     auto_arm_plugin_automation_edited: bool,
     automation_thin_tolerance_edited: bool,
     transport_step_edited: bool,
+    checkpoints_edited: bool,
 }
 
 impl PreferencesDraft {
@@ -277,6 +297,7 @@ impl PreferencesDraft {
             auto_arm_plugin_automation: app.ui.auto_arm_plugin_automation,
             automation_thin_tolerance: app.ui.automation_thin_tolerance,
             transport_step: TransportStep::for_session(app.engine.session()),
+            checkpoints: app.ui.historical_checkpoints,
             theme_edited: false,
             reduce_visual_effects_edited: false,
             undo_levels_edited: false,
@@ -300,6 +321,7 @@ impl PreferencesDraft {
             auto_arm_plugin_automation_edited: false,
             automation_thin_tolerance_edited: false,
             transport_step_edited: false,
+            checkpoints_edited: false,
         }
     }
 
@@ -371,6 +393,9 @@ impl PreferencesDraft {
         if !self.automation_thin_tolerance_edited {
             self.automation_thin_tolerance = app.ui.automation_thin_tolerance;
         }
+        if !self.checkpoints_edited {
+            self.checkpoints = app.ui.historical_checkpoints;
+        }
         if !self.transport_step_edited {
             self.transport_step = TransportStep::for_session(app.engine.session());
         }
@@ -401,6 +426,7 @@ impl PreferencesDraft {
         self.auto_arm_plugin_automation_edited |= self.auto_arm_plugin_automation != before.auto_arm_plugin_automation;
         self.automation_thin_tolerance_edited |= self.automation_thin_tolerance != before.automation_thin_tolerance;
         self.transport_step_edited |= self.transport_step != before.transport_step;
+        self.checkpoints_edited |= self.checkpoints != before.checkpoints;
     }
 }
 
@@ -454,6 +480,8 @@ enum Control {
     AutoArmPluginAutomation,
     BackForwardAmount,
     BackForwardTimeScale,
+    EnableCheckpoints,
+    CheckpointMinutes,
 }
 
 impl Control {
@@ -488,6 +516,8 @@ impl Control {
             Self::ThinAutomationAfterPass => "Thin Automation After Pass",
             Self::AutomationThinTolerance => "Thinning Tolerance",
             Self::AutoArmPluginAutomation => "Arm New Plugin Controls",
+            Self::EnableCheckpoints => "Enable Session File Auto Backup",
+            Self::CheckpointMinutes => "Backup Every",
             Self::BackForwardAmount => "Back/Forward Amount",
             Self::BackForwardTimeScale => "Back/Forward Time Scale",
         }
@@ -625,11 +655,7 @@ const OPERATION: &[Section] = &[
     },
     Section {
         title: "Auto Backup",
-        controls: &[
-            Control::Check("Enable Session File Auto Backup"),
-            Control::Value("Keep Most Recent Session Backups", "10"),
-            Control::Value("Backup Every", "5 minutes"),
-        ],
+        controls: &[Control::EnableCheckpoints, Control::Value("Keep Most Recent Session Backups", "10"), Control::CheckpointMinutes],
     },
     Section {
         title: "Miscellaneous",
@@ -1137,6 +1163,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     "automation_thin_tolerance": draft.automation_thin_tolerance,
                 }),
             );
+            if draft.checkpoints_edited {
+                let _ = app.run("ui.session_checkpoints", json!({"enabled": draft.checkpoints.enabled, "minutes": draft.checkpoints.minutes}));
+            }
             if draft.transport_step_edited {
                 let params = match draft.transport_step {
                     TransportStep::Seconds(seconds) => json!({"seconds": seconds}),
@@ -1386,6 +1415,20 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         Control::AutoArmPluginAutomation => {
             ui.checkbox(&mut draft.auto_arm_plugin_automation, label(control.label()))
                 .on_hover_text(crate::localization::text("Arm continuous controls when adding a built-in insert."));
+        }
+        Control::EnableCheckpoints => {
+            ui.add_enabled_ui(!cfg!(target_arch = "wasm32"), |ui| {
+                ui.checkbox(&mut draft.checkpoints.enabled, label(control.label()));
+            });
+        }
+        Control::CheckpointMinutes => {
+            ui.add_enabled_ui(!cfg!(target_arch = "wasm32"), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(label(control.label()));
+                    ui.add(egui::DragValue::new(&mut draft.checkpoints.minutes).range(1..=CheckpointPreferences::MAX_MINUTES));
+                    ui.label(crate::localization::text("Minutes"));
+                });
+            });
         }
         Control::BackForwardTimeScale => {
             let kind = std::mem::discriminant(&draft.transport_step);
