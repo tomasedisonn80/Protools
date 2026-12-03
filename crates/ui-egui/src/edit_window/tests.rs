@@ -2701,6 +2701,55 @@ fn shift_click_on_a_ruler_marker_extends_the_selected_tracks() {
 }
 
 #[test]
+fn nudge_range_shortcuts_move_only_the_edit_endpoints_by_the_nudge_value() {
+    use soundcraft_model::{ChannelFormat, FileFormat};
+
+    for linked in [false, true] {
+        let mut s = Session::default();
+        s.edit.link_timeline_edit = linked;
+        s.edit.nudge = GridValue::Samples(32);
+        s.edit.playhead = 24;
+        let timeline = Range::new(600, 800);
+        s.edit.timeline_selection = timeline;
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Selection nudge"));
+        let sample_rate = s.sample_rate.hz();
+        let source = soundcraft_engine::io::add_source(
+            &mut s,
+            "Generated audio",
+            craft_audio::AudioBuffer { sample_rate, channels: vec![vec![0.25; 256]] },
+            None,
+            FileFormat::Wav,
+        );
+        let id = s.new_clip_id();
+        ops::place_clip(&mut s, track, Clip::audio(id, "Material", source, 0, 128, 128));
+        let mut engine = soundcraft_engine::Engine::new(s);
+        engine.execute("edit.select", &json!({"tracks": [track.0], "start": 16, "end": 480})).unwrap();
+        let mut h = harness_with(engine);
+        let before = h.state().engine.session_arc();
+        let history = h.state().engine.undo_history().len();
+        let mods = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+        for (key, start, end) in [(egui::Key::ArrowRight, 48, 512), (egui::Key::ArrowLeft, 16, 480), (egui::Key::ArrowLeft, 0, 464)] {
+            h.key_press_modifiers(mods, key);
+            h.step();
+            let s = h.state().engine.session();
+            let expected = Range::new(start, end);
+            assert_eq!(s.edit.selection, expected);
+            assert_eq!(s.edit.timeline_selection, if linked { expected } else { timeline });
+            assert_eq!(s.edit.selected_tracks, [track]);
+            assert_eq!(s.edit.playhead, before.edit.playhead);
+            assert_eq!(s.tracks, before.tracks);
+            assert_eq!(h.state().engine.undo_history().len(), history);
+        }
+
+        h.key_press(egui::Key::Equals);
+        h.step();
+        let s = h.state().engine.session();
+        assert_eq!(s.edit.selection, Range::new(32, 496));
+        assert_eq!(s.find_clip(id).unwrap().1.start, 160);
+    }
+}
+
+#[test]
 fn an_unlinked_ruler_range_can_be_drawn_and_slid_two_seconds_without_moving_the_edit() {
     let _palette = crate::theme::lock_test_palette();
     let mut engine = soundcraft_engine::demo::demo_engine();

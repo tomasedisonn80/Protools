@@ -194,6 +194,8 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("edit.fade_to_start", "Fade to Start", ["Edit", "Fades"], Some("Cmd+Ctrl+D"), "{}", has_selection, |e, p| fade_to(e, p, true)),
         cmd!("edit.fade_to_end", "Fade to End", ["Edit", "Fades"], Some("Cmd+Ctrl+G"), "{}", has_selection, |e, p| fade_to(e, p, false)),
         cmd!("edit.nudge", "Nudge", [], Some("Plus/Minus"), "{direction: 1|-1, count?: n, next?: bool (next larger value)}", has_selection, nudge),
+        cmd!(noundo "edit.nudge_selection_left", "Nudge Edit Range Left", ["Edit", "Selection"], Some("Alt+Shift+Left"), "{count?, next?}", has_selection, |e, p| nudge_selection(e, p, -1)),
+        cmd!(noundo "edit.nudge_selection_right", "Nudge Edit Range Right", ["Edit", "Selection"], Some("Alt+Shift+Right"), "{count?, next?}", has_selection, |e, p| nudge_selection(e, p, 1)),
         cmd!("edit.nudge_content_left", "Nudge Clip Content Left", ["Edit"], None, "{clip?, clips?, count?, next?}", has_nudgeable_audio, |e, p| {
             nudge_content(e, p, -1)
         }),
@@ -1252,6 +1254,19 @@ fn nudge(e: &mut Engine, p: &Value) -> Result<Value> {
         s.edit.selection = s.edit.selection.shifted(-s.edit.selection.start);
     }
     Ok(json!({"moved": n, "by": step}))
+}
+
+fn nudge_selection(e: &mut Engine, p: &Value, direction: Samples) -> Result<Value> {
+    let s = e.session();
+    let range = s.edit.selection;
+    let min = range.start.saturating_neg().min(0);
+    let max = soundcraft_time::MAX_POSITION.saturating_sub(range.end).max(0);
+    let by = nudge_step(s, p, direction).clamp(min, max);
+    let selection = range.shifted(by);
+    if by != 0 {
+        super::tab::set_selection(e.session_mut(), selection);
+    }
+    Ok(json!({"selection": selection, "by": by}))
 }
 
 fn has_nudgeable_audio(e: &Engine) -> std::result::Result<(), String> {

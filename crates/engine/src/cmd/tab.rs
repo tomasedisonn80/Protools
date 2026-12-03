@@ -70,7 +70,7 @@ fn tab(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"selection": r}))
 }
 
-fn set_selection(s: &mut Session, r: Range) {
+pub(super) fn set_selection(s: &mut Session, r: Range) {
     s.edit.selection = r;
     s.edit.selected_clips.clear();
     if s.edit.link_timeline_edit {
