@@ -2509,6 +2509,8 @@ fn track_list_can_hide_and_reveal_one_alternate_playlist_lane() {
 
 #[test]
 fn alternate_lanes_can_follow_the_current_edit_range_without_editing_contents() {
+    use egui_kittest::kittest::NodeT;
+
     let mut engine = soundcraft_engine::Engine::default();
     let s = engine.session_mut();
     let id = s.add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Filter takes"));
