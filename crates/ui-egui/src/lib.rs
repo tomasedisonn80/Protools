@@ -507,6 +507,7 @@ pub struct SoundApp {
     /// Temporary Mix view filter for bus users, independent of saved visibility.
     bus_users_filter: Option<soundcraft_model::BusId>,
     pub audio_health_report: Option<Result<Value, String>>,
+    pub(crate) midi_event_filter: panels::windows::MidiEventFilter,
     pub services: Services,
     /// Set only by a desktop host after installing an OS menu bar.
     pub native_menu_bar: bool,

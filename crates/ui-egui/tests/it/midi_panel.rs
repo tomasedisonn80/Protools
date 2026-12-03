@@ -1212,3 +1212,76 @@ fn groove_recall_reloads_two_sets_of_sliders_and_applies_their_edits() {
     expected["notes"][0]["start"] = json!(12);
     assert_eq!(read(&mut h), expected);
 }
+
+#[test]
+fn midi_event_list_shows_only_cc_then_restores_notes_without_changing_playback() {
+    use soundcraft_engine::Engine;
+    use soundcraft_midi::{CtrlEvent, CtrlKind, Note, Sequence, SysExEvent};
+    use soundcraft_model::{ChannelFormat, Clip, ClipContent, Insert, Session, TrackKind};
+    use soundcraft_time::Range;
+
+    // Original fixture: one sounding note, two control changes, a bend and a SysEx test packet.
+    let events = Sequence {
+        notes: vec![Note { pitch: 60, velocity: 83, release_velocity: 46, channel: 0, start: 0, length: 960 }],
+        ctrls: vec![
+            CtrlEvent { tick: 120, channel: 0, kind: CtrlKind::Cc(1), value: 54 },
+            CtrlEvent { tick: 240, channel: 0, kind: CtrlKind::PitchBend, value: 1024 },
+            CtrlEvent { tick: 360, channel: 0, kind: CtrlKind::Cc(64), value: 110 },
+        ],
+        sysex: vec![SysExEvent { tick: 480, status: 0xf0, data: vec![0x7d, 0xf7] }],
+    };
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Event filter fixture"));
+    let id = session.new_clip_id();
+    let track = session.track_mut(track).unwrap();
+    track.instrument = Some(Insert::new("subtractive_synth"));
+    track.playlist_mut().unwrap().clips.push(Clip::midi(id, "Authored MIDI", 0, 48_000, events.clone()));
+    session.edit.selected_clips.push(id);
+    let range = Range::new(0, 32_000);
+    let baseline = soundcraft_mix::render_range(&session, range, 512);
+    assert!(baseline.iter().flatten().any(|sample| sample.abs() > 0.001));
+
+    let mut app = SoundApp::new(Engine::new(session), None, Services::default());
+    let persisted = app.engine.session().to_json().unwrap();
+    app.run("window.event_list", json!({})).unwrap();
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+    let visible = |h: &Harness<'_, SoundApp>, value: &str| h.query(by().role(Role::Label).value(value)).is_some();
+    for value in ["C3", "CC 1", "Pitch Bend", "CC 64", "System Exclusive"] {
+        assert!(visible(&h, value), "expected {value} before filtering");
+    }
+    let assert_unchanged = |h: &Harness<'_, SoundApp>| {
+        let session = h.state().engine.session();
+        let ClipContent::Midi { sequence } = &session.find_clip(id).unwrap().1.content else { panic!("MIDI clip required") };
+        assert_eq!(sequence, &events);
+        assert_eq!(session.to_json().unwrap(), persisted);
+        assert!(!h.state().engine.is_dirty());
+        assert_eq!(soundcraft_mix::render_range(session, range, 512), baseline);
+    };
+
+    h.get_by_role_and_label(Role::ComboBox, "Event type").click();
+    h.run_steps(3);
+    h.get_by_label("Control Changes (CC)").click();
+    h.run_steps(3);
+    for value in ["CC 1", "CC 64"] {
+        assert!(visible(&h, value), "expected {value} in the CC filter");
+    }
+    for value in ["C3", "Pitch Bend", "System Exclusive"] {
+        assert!(!visible(&h, value), "unexpected {value} in the CC filter");
+    }
+    assert_unchanged(&h);
+
+    h.get_by_label("Clear Filter").click();
+    h.run_steps(3);
+    for value in ["C3", "CC 1", "Pitch Bend", "CC 64", "System Exclusive"] {
+        assert!(visible(&h, value), "expected {value} after clearing the filter");
+    }
+    assert_unchanged(&h);
+}

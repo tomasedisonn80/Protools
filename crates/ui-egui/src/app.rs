@@ -53,6 +53,7 @@ impl SoundApp {
             ui: UiState::default(),
             bus_users_filter: None,
             audio_health_report: None,
+            midi_event_filter: Default::default(),
             services,
             native_menu_bar: false,
             autosave_dir: None,

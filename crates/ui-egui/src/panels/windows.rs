@@ -4,7 +4,8 @@ use crate::SoundApp;
 use crate::theme::{Tokens, mono};
 use egui::{Color32, Sense, vec2};
 use serde_json::{Value, json};
-use soundcraft_model::{AutomationMode, ClipContent};
+use soundcraft_midi::{CtrlEvent, CtrlKind, Note, Sequence, SysExEvent};
+use soundcraft_model::{AutomationMode, ClipContent, ClipId};
 use soundcraft_playback::AudioConfig;
 use soundcraft_playback::devices::{AudioSystem, DeviceInfo};
 use std::sync::Arc;
@@ -306,42 +307,168 @@ fn metadata(app: &mut SoundApp, ctx: &egui::Context) {
     app.ui.show_metadata = open;
 }
 
-/// MIDI Event List for the target clip: velocity is editable, start/pitch/length are read-only, and notes can be
-/// deleted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum MidiEventFilter {
+    #[default]
+    All,
+    Notes,
+    ControlChanges,
+    PitchBend,
+    ChannelPressure,
+    PolyPressure,
+    ProgramChanges,
+    SysEx,
+}
+
+impl MidiEventFilter {
+    const ALL: [Self; 8] =
+        [Self::All, Self::Notes, Self::ControlChanges, Self::PitchBend, Self::ChannelPressure, Self::PolyPressure, Self::ProgramChanges, Self::SysEx];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All events",
+            Self::Notes => "Notes",
+            Self::ControlChanges => "Control Changes (CC)",
+            Self::PitchBend => "Pitch Bend",
+            Self::ChannelPressure => "Channel Pressure",
+            Self::PolyPressure => "Polyphonic Pressure",
+            Self::ProgramChanges => "Program Changes",
+            Self::SysEx => "System Exclusive",
+        }
+    }
+
+    fn controller(kind: CtrlKind) -> Self {
+        match kind {
+            CtrlKind::Cc(_) => Self::ControlChanges,
+            CtrlKind::PitchBend => Self::PitchBend,
+            CtrlKind::ChannelPressure => Self::ChannelPressure,
+            CtrlKind::PolyPressure(_) => Self::PolyPressure,
+            CtrlKind::Program => Self::ProgramChanges,
+        }
+    }
+}
+
+enum MidiEventRow<'a> {
+    Note(usize, &'a Note),
+    Controller(&'a CtrlEvent),
+    SysEx(&'a SysExEvent),
+}
+
+impl MidiEventRow<'_> {
+    fn tick(&self) -> i64 {
+        match self {
+            Self::Note(_, note) => note.start,
+            Self::Controller(event) => event.tick,
+            Self::SysEx(event) => event.tick,
+        }
+    }
+}
+
+fn midi_event_rows(sequence: &Sequence, filter: MidiEventFilter) -> Vec<MidiEventRow<'_>> {
+    let mut rows = Vec::new();
+    if matches!(filter, MidiEventFilter::All | MidiEventFilter::Notes) {
+        rows.extend(sequence.notes.iter().enumerate().map(|(index, note)| MidiEventRow::Note(index, note)));
+    }
+    if !matches!(filter, MidiEventFilter::Notes | MidiEventFilter::SysEx) {
+        rows.extend(
+            sequence
+                .ctrls
+                .iter()
+                .filter(|event| filter == MidiEventFilter::All || filter == MidiEventFilter::controller(event.kind))
+                .map(MidiEventRow::Controller),
+        );
+    }
+    if matches!(filter, MidiEventFilter::All | MidiEventFilter::SysEx) {
+        rows.extend(sequence.sysex.iter().map(MidiEventRow::SysEx));
+    }
+    rows.sort_by_key(MidiEventRow::tick);
+    rows
+}
+
+/// Display the selected clip's MIDI events. Note velocity and deletion keep their original note indices.
 fn event_list(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_event_list;
     win(ctx, &mut open, "MIDI Event List", vec2(420.0, 360.0), |ui| {
-        let Some(cid) = crate::midi_editor::target_clip(app) else {
+        let filter = &mut app.midi_event_filter;
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_label(crate::localization::text("Event type")).selected_text(crate::localization::text(filter.label())).show_ui(
+                ui,
+                |ui| {
+                    for choice in MidiEventFilter::ALL {
+                        ui.selectable_value(filter, choice, crate::localization::text(choice.label()));
+                    }
+                },
+            );
+            if ui.add_enabled(*filter != MidiEventFilter::All, egui::Button::new(crate::localization::text("Clear Filter"))).clicked() {
+                *filter = MidiEventFilter::All;
+            }
+        });
+        let filter = *filter;
+        let session = app.engine.session_arc();
+        let Some((cid, sequence)) = crate::midi_editor::target_clip(app).and_then(|cid| {
+            let (_, clip) = session.find_clip(cid)?;
+            let ClipContent::Midi { sequence } = &clip.content else { return None };
+            Some((cid, sequence))
+        }) else {
             ui.label(crate::localization::text("Select a MIDI clip."));
             return;
         };
-        let notes = match app.engine.session().find_clip(cid).map(|(_, c)| c.content.clone()) {
-            Some(ClipContent::Midi { sequence }) => sequence.notes,
-            _ => Vec::new(),
-        };
+        let rows = midi_event_rows(sequence, filter);
+        if rows.is_empty() {
+            ui.label(crate::localization::text("No events match the filter."));
+            return;
+        }
         egui::ScrollArea::vertical().show(ui, |ui| {
-            egui::Grid::new("evl").num_columns(5).striped(true).show(ui, |ui| {
-                for h in ["Start (ticks)", "Note", "Vel", "Length", ""] {
+            egui::Grid::new("evl").num_columns(6).striped(true).show(ui, |ui| {
+                for h in ["Start (ticks)", "Event", "Channel", "Value", "Length", ""] {
                     ui.label(egui::RichText::new(crate::localization::text(h)).strong());
                 }
                 ui.end_row();
-                for (i, n) in notes.iter().enumerate() {
-                    ui.label(egui::RichText::new(n.start.to_string()).font(mono(11.0)));
-                    ui.label(soundcraft_midi::note_name(n.pitch));
-                    let mut v = i64::from(n.velocity);
-                    if ui.add(egui::DragValue::new(&mut v).range(1..=127)).accessible_name(crate::localization::text("Note velocity")).changed() {
-                        let _ = app.engine.execute("midi.note_edit", &json!({"clip": cid.0, "index": i, "velocity": v}));
-                    }
-                    ui.label(n.length.to_string());
-                    if crate::widgets::close_button(ui, "Delete note").clicked() {
-                        let _ = app.run("midi.note_delete", json!({"clip": cid.0, "indices": [i]}));
-                    }
+                for row in rows {
+                    ui.label(egui::RichText::new(row.tick().to_string()).font(mono(11.0)));
+                    event_list_row(app, ui, cid, row);
                     ui.end_row();
                 }
             });
         });
     });
     app.ui.show_event_list = open;
+}
+
+fn event_list_row(app: &mut SoundApp, ui: &mut egui::Ui, cid: ClipId, row: MidiEventRow<'_>) {
+    match row {
+        MidiEventRow::Note(index, note) => {
+            ui.label(soundcraft_midi::note_name(note.pitch));
+            ui.label((u16::from(note.channel) + 1).to_string());
+            let mut velocity = i64::from(note.velocity);
+            if ui.add(egui::DragValue::new(&mut velocity).range(1..=127)).accessible_name(crate::localization::text("Note velocity")).changed() {
+                let _ = app.engine.execute("midi.note_edit", &json!({"clip": cid.0, "index": index, "velocity": velocity}));
+            }
+            ui.label(note.length.to_string());
+            if crate::widgets::close_button(ui, "Delete note").clicked() {
+                let _ = app.run("midi.note_delete", json!({"clip": cid.0, "indices": [index]}));
+            }
+        }
+        MidiEventRow::Controller(event) => {
+            let name = match event.kind {
+                CtrlKind::Cc(number) => crate::localized_format!("CC {number}", number = number),
+                CtrlKind::PolyPressure(key) => crate::localized_format!("Polyphonic Pressure {note}", note = soundcraft_midi::note_name(key)),
+                kind => crate::localization::text(MidiEventFilter::controller(kind).label()).to_owned(),
+            };
+            ui.label(name);
+            ui.label((u16::from(event.channel) + 1).to_string());
+            ui.label(event.value.to_string());
+            ui.label("");
+            ui.label("");
+        }
+        MidiEventRow::SysEx(event) => {
+            ui.label(crate::localization::text(MidiEventFilter::SysEx.label()));
+            ui.label("");
+            ui.label(crate::localized_format!("{count} bytes", count = event.data.len()));
+            ui.label("");
+            ui.label("");
+        }
+    }
 }
 
 fn midi_keyboard(app: &mut SoundApp, ctx: &egui::Context) {
