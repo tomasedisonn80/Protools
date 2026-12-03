@@ -665,6 +665,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Modify Group…" => "修改编组…",
         "Modulation" => "调制",
         "Momentary" => "瞬时",
+        "Monitor MIDI on Selected Instrument" => "在所选乐器轨道上监听 MIDI",
         "Mono" => "单声道",
         "Move Beat Anchor…" => "移动拍点锚点…",
         "Move Clips" => "移动片段",

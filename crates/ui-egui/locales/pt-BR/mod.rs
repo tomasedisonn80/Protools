@@ -744,6 +744,7 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "MIDI Operations Window" => "Janela de operações MIDI",
         "MIDI Studio..." => "Estúdio MIDI...",
         "MIDI Thru" => "MIDI Thru",
+        "Monitor MIDI on Selected Instrument" => "Monitorar MIDI no instrumento selecionado",
         "MIDI Track Offsets" => "Deslocamentos de faixa MIDI",
         "MIDI..." => "MIDI...",
         "Machine Track Arming" => "Armar faixa da máquina",
