@@ -134,6 +134,7 @@ pub struct Movie {
     mp4: Mp4File,
     track: usize,
     info: MovieInfo,
+    nominal_frame_rate: Option<(u32, u32)>,
     codec: Codec,
     /// Presentation index → sample index (decode order).
     order: Vec<usize>,
@@ -202,6 +203,7 @@ impl Movie {
             }
             k += run;
         }
+        let nominal_frame_rate = (t.timescale > 0 && best.0 > 0).then_some((t.timescale, best.0));
         let frame_rate = if best.0 > 0 {
             ts / f64::from(best.0)
         } else if duration > 0.0 {
@@ -270,11 +272,31 @@ impl Movie {
             has_audio,
             quicktime: mp4.is_quicktime,
         };
-        Ok(Movie { src, mp4, track, info, codec, order, rank, times, h264: None, cache: Lru::new(12), thumbs: Lru::new(256), decoded: 0 })
+        Ok(Movie {
+            src,
+            mp4,
+            track,
+            info,
+            nominal_frame_rate,
+            codec,
+            order,
+            rank,
+            times,
+            h264: None,
+            cache: Lru::new(12),
+            thumbs: Lru::new(256),
+            decoded: 0,
+        })
     }
 
     pub fn info(&self) -> &MovieInfo {
         &self.info
+    }
+
+    /// Exact nominal frames per second (numerator, denominator), when the container
+    /// provides usable sample durations and a timescale.
+    pub fn nominal_frame_rate(&self) -> Option<(u32, u32)> {
+        self.nominal_frame_rate
     }
 
     /// Frames kept decoded (full size). Thumbnails have their own cache.

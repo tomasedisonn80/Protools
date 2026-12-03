@@ -41,8 +41,13 @@ enum Job {
     Thumb { key: MovieKey, path: String, secs: f64, h: u32, tk: ThumbKey },
 }
 
+struct CachedMovieInfo {
+    info: Result<MovieInfo, String>,
+    nominal_rate: Option<(u32, u32)>,
+}
+
 enum Done {
-    Info(MovieKey, Result<MovieInfo, String>),
+    Info(MovieKey, CachedMovieInfo),
     Frame(MovieKey, f64, Result<Arc<Frame>, String>),
     Thumb(ThumbKey, Result<Arc<Frame>, String>),
 }
@@ -57,7 +62,9 @@ impl Worker {
     fn open(&mut self, key: MovieKey, path: &str, out: &mut Vec<Done>) -> Option<&mut Movie> {
         if !self.movies.contains_key(&key) {
             let m = open_movie(path);
-            out.push(Done::Info(key, m.as_ref().map(|m| m.info().clone()).map_err(Clone::clone)));
+            let nominal_rate = m.as_ref().ok().and_then(Movie::nominal_frame_rate);
+            let info = m.as_ref().map(|m| m.info().clone()).map_err(Clone::clone);
+            out.push(Done::Info(key, CachedMovieInfo { info, nominal_rate }));
             // Keep a handful of movies open.
             if self.movies.len() >= 8 {
                 self.movies.clear();
@@ -282,7 +289,7 @@ enum Slot {
 pub struct VideoPool {
     backend: Option<backend::Backend>,
     backend_failed: bool,
-    infos: HashMap<MovieKey, Result<MovieInfo, String>>,
+    infos: HashMap<MovieKey, CachedMovieInfo>,
     thumbs: HashMap<ThumbKey, Slot>,
     /// The latest playhead picture: movie, its frame index, texture.
     current: Option<(MovieKey, usize, egui::TextureHandle)>,
@@ -344,7 +351,11 @@ impl VideoPool {
     }
 
     pub fn info(&self, key: MovieKey) -> Option<&Result<MovieInfo, String>> {
-        self.infos.get(&key)
+        self.infos.get(&key).map(|movie| &movie.info)
+    }
+
+    pub(crate) fn nominal_frame_rate(&self, key: MovieKey) -> Option<(u32, u32)> {
+        self.infos.get(&key)?.nominal_rate
     }
 
     /// Ask for the picture at `secs` of the movie (the Video window).

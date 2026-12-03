@@ -2,12 +2,12 @@
 //! burn-in) and Window › Video Universe (the whole Video track as a strip; click to locate).
 
 use crate::SoundApp;
-use crate::theme::{mono, regular};
+use crate::theme::{Tokens, mono, regular};
 use crate::video_track::{MovieKey, movie_secs, online, picture_at};
 use egui::{Align2, Color32, Rect, Sense, pos2, vec2};
 use serde_json::json;
 use soundcraft_model::{ClipContent, TrackKind};
-use soundcraft_time::TimeFormat;
+use soundcraft_time::{FrameRate, TimeFormat};
 
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     if app.ui.show_video {
@@ -28,6 +28,11 @@ fn video_status_text(app: &SoundApp, pic: Option<&(MovieKey, Result<String, Stri
         },
         None => String::new(),
     }
+}
+
+fn frame_rate_mismatch(picture: (u32, u32), timecode: FrameRate) -> bool {
+    let (num, den) = timecode.rational();
+    i64::from(picture.0) * den != i64::from(picture.1) * num
 }
 
 fn draw_video_surface(app: &SoundApp, painter: &egui::Painter, img: Rect, pic: Option<&(MovieKey, Result<String, String>, f64, f64)>, on: bool) {
@@ -64,6 +69,11 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
     if on && let Some((key, Ok(path), secs, fps)) = &pic {
         app.video.request_frame(ctx, *key, path, *secs, *fps);
     }
+    let rate_mismatch = on
+        && pic
+            .as_ref()
+            .and_then(|(key, path, ..)| path.as_ref().ok().and_then(|_| app.video.nominal_frame_rate(*key)))
+            .is_some_and(|rate| frame_rate_mismatch(rate, s.frame_rate));
     let aspect = pic
         .as_ref()
         .and_then(|(k, ..)| app.video.info(*k).and_then(|i| i.as_ref().ok()).map(|i| i.display_aspect() as f32))
@@ -78,10 +88,14 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
         .default_size(vec2(480.0, 480.0 / aspect + 28.0))
         .resizable(true)
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 crate::widgets::checkbox(ui, &mut burn, crate::localization::text("Timecode burn-in"));
                 let text = video_status_text(app, pic.as_ref());
                 ui.label(egui::RichText::new(text).font(regular(10.5)).color(Color32::from_gray(150)));
+                if rate_mismatch {
+                    let warning = crate::localized_format!("Frame rate mismatch · session {rate} fps", rate = s.frame_rate.label());
+                    ui.label(egui::RichText::new(warning).font(regular(10.5)).color(Tokens::current().meter_yellow));
+                }
             });
             let avail = ui.available_rect_before_wrap();
             let (r, _) = ui.allocate_exact_size(avail.size().max(vec2(64.0, 36.0)), Sense::hover());
@@ -215,7 +229,75 @@ fn universe(app: &mut SoundApp, ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
-    use super::{strip_position, thumb_xs};
+    use super::{frame_rate_mismatch, strip_position, thumb_xs};
+    use soundcraft_time::FrameRate;
+
+    #[test]
+    fn frame_rate_mismatch_compares_fractional_rates_and_ignores_drop_frame_numbering() {
+        assert!(frame_rate_mismatch((24, 1), FrameRate::Fps25));
+        assert!(!frame_rate_mismatch((2_400, 100), FrameRate::Fps24));
+        assert!(!frame_rate_mismatch((48_000, 2_002), FrameRate::Fps23_976));
+        assert!(frame_rate_mismatch((23_976, 1_000), FrameRate::Fps23_976));
+        assert!(frame_rate_mismatch((24_000, 1_001), FrameRate::Fps24));
+        assert!(!frame_rate_mismatch((60_000, 2_002), FrameRate::Fps29_97Drop));
+        assert!(!frame_rate_mismatch((60_000, 1_001), FrameRate::Fps59_94Drop));
+        assert!(frame_rate_mismatch((60, 1), FrameRate::Fps59_94));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn matching_the_timecode_rate_clears_the_warning_and_keeps_the_picture() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+
+        const WARNING: &str = "Frame rate mismatch · session 25 fps";
+        let path = std::env::temp_dir().join(format!("soundcraft-rate-mismatch-{}.mp4", std::process::id()));
+        struct TestMovie(std::path::PathBuf);
+        impl Drop for TestMovie {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let file = TestMovie(path);
+        let movie = soundcraft_video::synth::h264_mp4(6, 2).unwrap();
+        std::fs::write(&file.0, movie).unwrap();
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("file.import_video", &json!({"path": file.0.to_string_lossy(), "at": 0})).unwrap();
+        engine.execute("setup.session", &json!({"frame_rate": "25"})).unwrap();
+        engine.execute("view.ruler", &json!({"ruler": "timecode", "visible": true})).unwrap();
+        let key = super::picture_at(engine.session(), 0).unwrap().0;
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        crate::menus::invoke_menu(&mut app, "window.video", "Window > Video");
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(960.0, 720.0))
+            .build_ui_state(|ui, app| super::show(app, &ui.ctx().clone()), app);
+        let wait_for_frame = |h: &mut Harness<'_, crate::SoundApp>, previous| {
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while h.state().video.frames_shown <= previous && Instant::now() < deadline {
+                h.step();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(h.state().video.frames_shown > previous, "the movie worker should present a frame");
+        };
+        wait_for_frame(&mut h, 0);
+        h.run_steps(2);
+        h.get_by_label(WARNING);
+        let texture = h.state().video.current(key).unwrap().id();
+        let shown = h.state().video.frames_shown;
+
+        h.state_mut().run("setup.session", json!({"frame_rate": "24"})).unwrap();
+        h.run_steps(2);
+        assert!(h.query_by_label(WARNING).is_none());
+        assert_eq!(h.state().video.current(key).unwrap().id(), texture);
+        assert_eq!(h.state().video.frames_shown, shown);
+
+        h.state_mut().run("edit.select", json!({"start": 4_000})).unwrap();
+        wait_for_frame(&mut h, shown);
+        assert!(h.query_by_label(WARNING).is_none());
+        assert_eq!(h.state().video.current(key).unwrap().id(), texture);
+    }
 
     #[test]
     fn thumbnails_of_a_clip_far_left_of_the_strip_are_evenly_spaced() {
