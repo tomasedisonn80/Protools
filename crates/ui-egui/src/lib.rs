@@ -216,6 +216,7 @@ pub struct UiState {
     pub configurations: Vec<(String, Value)>,
     /// Interface language (`ui.language`).
     pub language: localization::Language,
+    pub english_automatic_names: bool,
     /// Appearance (`ui.theme`): dark by default, light or follow the system on request.
     pub theme: theme::ThemeMode,
     /// The main window's size (logical points) and maximized state, and the interface scale, as
@@ -317,6 +318,7 @@ impl Default for UiState {
             workspace_dir: String::new(),
             configurations: Vec::new(),
             language: localization::Language::default(),
+            english_automatic_names: true,
             theme: theme::ThemeMode::Dark,
             window_size: [1600.0, 1000.0],
             window_maximized: false,

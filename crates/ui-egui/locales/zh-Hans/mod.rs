@@ -358,6 +358,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Decrease Track Height" => "减小轨道高度",
         "Default" => "默认",
         "Default ({default})" => "默认（{default}）",
+        "Default Automatic Naming to English" => "自动命名时默认使用英语",
         "Delay" => "延迟",
         "Delay (ticks)" => "延迟（Tick）",
         "Delay Compensation" => "延迟补偿",

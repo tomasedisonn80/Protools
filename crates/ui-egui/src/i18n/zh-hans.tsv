@@ -1661,3 +1661,4 @@ automation	trim	微调
 	Stop Audition	停止试听
 	{} Send {}	{} 发送 {}
 	{} dBFS	{} dBFS
+	Default Automatic Naming to English	自动命名时默认使用英语

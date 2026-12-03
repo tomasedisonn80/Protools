@@ -1294,6 +1294,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             match &mut d {
                 Dialog::NewTracks(tracks) => {
+                    let language = if app.ui.english_automatic_names { crate::localization::Language::English } else { app.ui.language };
+                    tracks.set_naming_language(language);
                     action = tracks.show(ui, enter).map(|params| ("track.new".into(), params));
                 }
                 Dialog::DuplicateTracks(tracks) => {
@@ -2180,7 +2182,6 @@ fn loop_length(s: &Session, text: &str, format: soundcraft_time::TimeFormat, sta
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dialogs::new_tracks::set_new_track_kind;
 
     /// Opens and settles the dialog for a chosen desktop operating system.
     fn tracks_dialog(os: egui::os::OperatingSystem) -> (egui::Context, SoundApp) {
@@ -2287,13 +2288,40 @@ mod tests {
         let cmd = egui::Modifiers { command: true, mac_cmd: true, ..Default::default() };
         dialog_frame(&ctx, &mut app, vec![key(egui::Key::ArrowDown, cmd)]);
         assert_eq!(track_fields(&app).4, "Dialogue cinema");
-        let mut kind = "audio".to_string();
-        let mut name = "Audio".to_string();
-        set_new_track_kind(&mut kind, &mut name, soundcraft_model::TrackKind::Instrument);
-        assert_eq!(name, "Inst");
-        name = "Foley".to_string();
-        set_new_track_kind(&mut kind, &mut name, soundcraft_model::TrackKind::Aux);
-        assert_eq!(name, "Foley");
+        let mut row = new_tracks::NewTrackRow::default();
+        row.set_kind(soundcraft_model::TrackKind::Instrument, crate::localization::Language::English);
+        assert_eq!(row.name, "Inst");
+        row.name = "Foley".into();
+        row.set_kind(soundcraft_model::TrackKind::Aux, crate::localization::Language::English);
+        assert_eq!(row.name, "Foley");
+    }
+
+    #[test]
+    fn automatic_track_names_follow_two_display_languages_and_keep_custom_unicode() {
+        use crate::localization::Language;
+        let custom = "世界 · Violão";
+        for (language, english_only, expected) in [
+            (Language::PortugueseBrazil, false, "Áudio"),
+            (Language::SimplifiedChinese, false, "音频"),
+            (Language::PortugueseBrazil, true, "Audio"),
+            (Language::SimplifiedChinese, true, "Audio"),
+        ] {
+            let (ctx, mut app) = tracks_dialog(egui::os::OperatingSystem::Nix);
+            app.ui.language = language;
+            app.ui.english_automatic_names = english_only;
+            dialog_frame(&ctx, &mut app, vec![]);
+            assert_eq!(track_fields(&app).4, expected);
+            let add = egui::Modifiers { command: true, ctrl: true, shift: true, ..Default::default() };
+            dialog_frame(&ctx, &mut app, vec![key(egui::Key::ArrowDown, add)]);
+            let Some(Dialog::NewTracks(draft)) = &mut app.dialogs.open else { panic!("missing New Tracks dialog") };
+            assert_eq!(draft.rows[1].name, expected);
+            draft.rows[1].name = custom.into();
+            dialog_frame(&ctx, &mut app, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+            let names: Vec<_> = app.engine.session().tracks.iter().map(|track| track.name.as_str()).collect();
+            assert_eq!(names, [expected, custom]);
+            let reloaded: crate::UiState = serde_json::from_value(serde_json::to_value(&app.ui).unwrap()).unwrap();
+            assert_eq!(reloaded.english_automatic_names, english_only);
+        }
     }
 
     /// Enter creates, while Escape cancels even when both keys arrive in one frame.

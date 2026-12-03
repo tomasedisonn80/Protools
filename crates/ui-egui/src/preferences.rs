@@ -241,6 +241,7 @@ struct PreferencesDraft {
     auto_click_track: bool,
     clear_range_on_musical_editor_open: bool,
     keep_hidden_track_numbers: bool,
+    english_automatic_names: bool,
     sends_default: SendsDefault,
     zoom_toggle: ZoomToggleSettings,
     edit_length_seconds: u32,
@@ -265,6 +266,7 @@ struct PreferencesDraft {
     auto_click_track_edited: bool,
     clear_range_on_musical_editor_open_edited: bool,
     keep_hidden_track_numbers_edited: bool,
+    english_automatic_names_edited: bool,
     sends_default_edited: bool,
     last_zoom_scale_edited: bool,
     collapse_zoom_range_edited: bool,
@@ -301,6 +303,7 @@ impl PreferencesDraft {
             auto_click_track: app.ui.auto_click_track,
             clear_range_on_musical_editor_open: app.ui.clear_range_on_musical_editor_open,
             keep_hidden_track_numbers: app.ui.keep_hidden_track_numbers,
+            english_automatic_names: app.ui.english_automatic_names,
             sends_default: app.ui.sends_default,
             zoom_toggle: app.ui.zoom_toggle,
             edit_length_seconds: app.ui.edit_length_seconds,
@@ -325,6 +328,7 @@ impl PreferencesDraft {
             auto_click_track_edited: false,
             clear_range_on_musical_editor_open_edited: false,
             keep_hidden_track_numbers_edited: false,
+            english_automatic_names_edited: false,
             sends_default_edited: false,
             last_zoom_scale_edited: false,
             collapse_zoom_range_edited: false,
@@ -372,6 +376,9 @@ impl PreferencesDraft {
         }
         if !self.clear_range_on_musical_editor_open_edited {
             self.clear_range_on_musical_editor_open = app.ui.clear_range_on_musical_editor_open;
+        }
+        if !self.english_automatic_names_edited {
+            self.english_automatic_names = app.ui.english_automatic_names;
         }
         if !self.keep_hidden_track_numbers_edited {
             self.keep_hidden_track_numbers = app.ui.keep_hidden_track_numbers;
@@ -445,6 +452,7 @@ impl PreferencesDraft {
         self.auto_marker_color_edited |= self.auto_marker_color != before.auto_marker_color;
         self.auto_click_track_edited |= self.auto_click_track != before.auto_click_track;
         self.clear_range_on_musical_editor_open_edited |= self.clear_range_on_musical_editor_open != before.clear_range_on_musical_editor_open;
+        self.english_automatic_names_edited |= self.english_automatic_names != before.english_automatic_names;
         self.keep_hidden_track_numbers_edited |= self.keep_hidden_track_numbers != before.keep_hidden_track_numbers;
         self.sends_default_edited |= self.sends_default != before.sends_default;
         self.last_zoom_scale_edited |= self.zoom_toggle.last_scale != before.zoom_toggle.last_scale;
@@ -498,6 +506,7 @@ enum Control {
     ReduceVisualEffects,
     UndoLevels,
     AutoNameSeparatedClips,
+    EnglishAutomaticNames,
     AutoNameMemoryLocations,
     AutoMarkerColor,
     AutoClickTrack,
@@ -542,6 +551,7 @@ impl Control {
             Self::ReduceVisualEffects => "Reduce Visual Effects",
             Self::UndoLevels => "Levels of Undo",
             Self::AutoNameSeparatedClips => "Auto-Name Separated Clips",
+            Self::EnglishAutomaticNames => "Default Automatic Naming to English",
             Self::AutoNameMemoryLocations => "Auto-Name Memory Locations when Playing",
             Self::AutoMarkerColor => "Randomize Marker Color Upon Creation",
             Self::AutoClickTrack => "Create a click track in new sessions",
@@ -624,7 +634,7 @@ const DISPLAY: &[Section] = &[
             Control::Choice("Organize Track I/O Menus By", "Type"),
             Control::Check("Auto-Switch Input Language"),
             Control::Choice("Language", "English"),
-            Control::Check("Default Automatic Naming to English"),
+            Control::EnglishAutomaticNames,
             Control::Theme,
             Control::ReduceVisualEffects,
         ],
@@ -1190,6 +1200,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let _ = app.run("ui.theme", json!({"mode": draft.theme.id()}));
             let _ = app.run("ui.reduce_visual_effects", json!({"mode": draft.reduce_visual_effects.id()}));
             let _ = app.run("ui.undo_levels", json!({"levels": draft.undo_levels}));
+            if app.ui.english_automatic_names != draft.english_automatic_names {
+                app.ui.english_automatic_names = draft.english_automatic_names;
+                app.recent_changed = true;
+            }
             let _ = app.run("ui.auto_name_separated_clips", json!({"value": draft.auto_name_separated_clips}));
             let _ = app.run("ui.auto_name_memory_locations", json!({"value": draft.auto_name_memory_locations}));
             let _ = app.run("ui.auto_marker_color", json!({"value": draft.auto_marker_color}));
@@ -1377,6 +1391,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                 ui.label(label("Levels of Undo"));
                 ui.add(egui::DragValue::new(&mut draft.undo_levels).range(1..=64));
             });
+        }
+        Control::EnglishAutomaticNames => {
+            ui.checkbox(&mut draft.english_automatic_names, label(control.label()));
         }
         Control::AutoNameSeparatedClips => {
             ui.checkbox(&mut draft.auto_name_separated_clips, label(control.label()));
