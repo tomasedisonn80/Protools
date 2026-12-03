@@ -273,9 +273,9 @@ and layering checks and the WebAssembly build.
 
 Codex-Dex tracks SoundCraft workflow parity against Avid's public documentation through Pro Tools 2026.11.
 The [1,000-workflow inventory](docs/codex-dex/parity.md) records each gap, baseline evidence and
-acceptance check. Linux regression evidence covers **291 workflows**, including mixed-rate AAF import, saved fade presets,
-per-track mixer delay units, and importing a completed bounce into the session.
-**709 inventory entries remain open.** [Linux verification](docs/codex-dex/verification.md)
+acceptance check. Linux regression evidence covers **321 workflows**, including linked AAF export,
+PCM OMF import, source-backed pitch correction, and independent mixer saturation bypass controls.
+**679 inventory entries remain open.** [Linux verification](docs/codex-dex/verification.md)
 
 The native Linux desktop and CLI passed a smoke test that opened and edited a generated session,
 reopened its 11 tracks and rendered a two-second 48 kHz WAV. A separate desktop test resized the
@@ -300,9 +300,9 @@ signing and are unnotarized. GitHub reported a capacity limit for native Apple S
 
 Codex-Dex is a **pre-alpha development branch**. The Linux checks cover audio recording, editing,
 mixing, and delivery using generated sessions. The playback layer supports audio-device selection
-and MIDI input. Session interchange includes a bounded AAF importer for supported compositions with
-external WAV media. The remaining inventory includes further interchange, hardware integration,
-editing, and delivery workflows. [Branch inventory](docs/codex-dex/parity.md)
+and MIDI input. Session interchange supports linked AAF import and export, including mixed-rate
+WAV sources on import. The bounded legacy OMF importer supports PCM audio. The remaining inventory
+includes additional interchange, hardware integration, editing, and delivery workflows. [Branch inventory](docs/codex-dex/parity.md)
 
 Brazilian Portuguese (`pt-BR`) is available under **Setup › Appearance**. The catalog supports
 localized menus, dialogs, accessibility names, and engine messages. The upstream plan and historical
