@@ -295,8 +295,9 @@ executables were verified as 32-bit x86. The Intel app disk image and CLI ZIP we
 verified as x86_64. The macOS package uses ad-hoc signing and is unnotarized.
 
 The Apple Silicon bundle was built from `5677dd88` on an Intel Mac runner. Both packaged executables
-were independently verified as arm64 against the SHA-256 manifest and source commit. A native Apple
-Silicon job is queued for the newer Linux-verified revision. [Platform build run](https://github.com/tomasedisonn80/Protools/actions/runs/47190751930)
+were independently verified as arm64 against the SHA-256 manifest and source commit. For the newer
+Linux-verified revision, GitHub reported a native Apple Silicon runner capacity limit and the
+Intel-hosted build is running. [Native platform run](https://github.com/tomasedisonn80/Protools/actions/runs/47190751930) · [Apple Silicon packaging run](https://github.com/tomasedisonn80/Protools/actions/runs/47191849159)
 
 ## Status and roadmap
 
