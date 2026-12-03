@@ -23,14 +23,30 @@ struct MemoryRow {
     length: String,
     kind: MarkerKind,
     musical: bool,
+    recall_tracks: Option<bool>,
 }
 
 fn memory_location_row(app: &mut SoundApp, ui: &mut Ui, row: MemoryRow) {
     let timed = row.kind != MarkerKind::None;
-    let help = if timed { "Recall. Hold Shift to extend the edit selection." } else { "Recall" };
-    if ui.button(row.number.to_string()).on_hover_text(crate::localization::text(help)).clicked() {
+    let help = if row.recall_tracks.is_some() {
+        "Recall. Hold Shift to extend the edit selection. Right-click for track recall."
+    } else if timed {
+        "Recall. Hold Shift to extend the edit selection."
+    } else {
+        "Recall"
+    };
+    let recall = ui.button(row.number.to_string()).on_hover_text(crate::localization::text(help));
+    if recall.clicked() {
         let extend = timed && ui.input(|i| i.modifiers.shift);
         let _ = app.run("markers.recall", json!({"number": row.number, "extend": extend}));
+    }
+    if let Some(mut restore) = row.recall_tracks {
+        recall.context_menu(|ui| {
+            if ui.checkbox(&mut restore, crate::localization::text("Restore Saved Tracks")).changed() {
+                let _ = app.run("markers.edit", json!({"number": row.number, "recall_tracks": restore}));
+                ui.close();
+            }
+        });
     }
     let key = egui::Id::unique(("mem_name", row.number));
     let mut edit: String = ui.ctx().memory(|m| m.data.get_temp(key)).unwrap_or_else(|| row.name.clone());
@@ -118,6 +134,7 @@ pub(crate) fn memory_locations(app: &mut SoundApp, ui: &mut Ui) {
                     length,
                     kind: m.kind,
                     musical: soundcraft_engine::cmd::marker_is_musical(s, m.id),
+                    recall_tracks: soundcraft_engine::cmd::marker_recall_tracks_enabled(s, m.id),
                 }
             })
             .collect()
@@ -142,6 +159,61 @@ mod tests {
     use egui::{Event, Modifiers, PointerButton};
     use egui_kittest::{Harness, kittest::Queryable};
     use soundcraft_time::Range;
+
+    #[test]
+    fn selection_memory_restores_the_saved_track_when_enabled_after_reopening() {
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        app.run("track.new", json!({"count": 2})).unwrap();
+        let first = app.engine.session().tracks[0].id;
+        let second = app.engine.session().tracks[1].id;
+        app.run("options.link_timeline_edit", json!({"value": true})).unwrap();
+        app.run("edit.select", json!({"tracks": [first.0], "start": 24_000, "end": 48_000, "exact": true})).unwrap();
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(700.0, 400.0))
+            .build_ui_state(|ui, app| memory_locations(app, ui), app);
+        h.run_steps(3);
+        h.get_by_label("+ Selection").click();
+        h.run_steps(2);
+        let marker = &h.state().engine.session().markers[0];
+        let number = marker.number;
+        let label = number.to_string();
+        let id = marker.id;
+        assert_eq!(marker.track, None);
+        assert_eq!(soundcraft_engine::cmd::marker_recall_tracks_enabled(h.state().engine.session(), id), Some(false));
+        h.state_mut().run("edit.select", json!({"tracks": [second.0], "start": 72_000, "exact": true})).unwrap();
+        h.get_by_label(label.as_str()).click();
+        h.run_steps(2);
+        assert_eq!(h.state().engine.session().edit.selected_tracks, [second]);
+
+        h.get_by_label(label.as_str()).click_secondary();
+        h.run_steps(2);
+        h.get_by_label("Restore Saved Tracks").click();
+        h.run_steps(2);
+        assert_eq!(soundcraft_engine::cmd::marker_recall_tracks_enabled(h.state().engine.session(), id), Some(true));
+        h.state_mut().run("edit.select", json!({"tracks": [second.0], "start": 72_000, "exact": true})).unwrap();
+        let (bytes, _) = soundcraft_engine::io::session_bundle(h.state().engine.session()).unwrap();
+        let mut engine = soundcraft_engine::Engine::default();
+        soundcraft_engine::io::open_session_bytes(&mut engine, "Selection with tracks.scraftz", &bytes).unwrap();
+        assert_eq!(engine.session().edit.selected_tracks, [second]);
+        engine.execute("markers.recall", &json!({"number": number, "extend": true})).unwrap();
+        assert_eq!(engine.session().edit.selected_tracks, [second], "Shift recall retains the current targets");
+        assert_eq!(engine.session().edit.selection, Range::new(24_000, 72_000));
+
+        let app = SoundApp::new(engine, None, crate::Services::default());
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(700.0, 400.0))
+            .build_ui_state(|ui, app| memory_locations(app, ui), app);
+        h.run_steps(3);
+        h.get_by_label(label.as_str()).click();
+        h.run_steps(2);
+        let s = h.state().engine.session();
+        assert_eq!(s.edit.selection, Range::new(24_000, 48_000));
+        assert_eq!(s.edit.timeline_selection, s.edit.selection);
+        assert_eq!(s.edit.selected_tracks, [first]);
+        assert_eq!(s.marker(id).unwrap().track, None);
+    }
 
     #[test]
     fn a_reopened_view_only_location_recalls_zoom_and_heights_without_moving_either_range() {
