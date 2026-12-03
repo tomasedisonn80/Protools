@@ -173,3 +173,71 @@ fn output_selector_inserts_an_aux_from_a_preset() {
     assert_eq!(aux.mixer.inserts[0].as_ref().unwrap().plugin, "eq_7band");
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn inserts_selector_recalls_only_the_saved_chain_on_its_own_track() {
+    let mut engine = Engine::default();
+    let s = engine.session_mut();
+    let source = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Donor"));
+    let target = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Receiver"));
+    let donor = s.track_mut(source).unwrap();
+    donor.mixer.volume_db = -19.0;
+    let mut saved = Insert::new("compressor");
+    saved.params.insert("threshold".into(), -20.0);
+    donor.mixer.inserts[1] = Some(saved);
+    let inserts = donor.mixer.inserts.clone();
+
+    let receiver = s.track_mut(target).unwrap();
+    receiver.mixer.volume_db = -7.0;
+    let mut old = Insert::new("eq_7band");
+    old.params.insert("gain".into(), 3.0);
+    receiver.mixer.inserts[0] = Some(old);
+    let mut send = soundcraft_model::SendSlot::new(Route::Main);
+    send.level_db = -12.0;
+    receiver.mixer.sends[0] = Some(send);
+    receiver.instrument = Some(Insert::new("subtractive_synth"));
+    let before = receiver.clone();
+
+    let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "recall-inserts-selector").unwrap();
+    let path = dir.join("chain.json");
+    engine.execute("track.save_preset", &json!({"path": path, "track": source})).unwrap();
+    engine.execute("edit.select", &json!({"track": source})).unwrap();
+    let path_to_pick = path.clone();
+    let services = Services {
+        pick_open: Some(Box::new(move |purpose, _| {
+            assert_eq!(purpose, "track.recall_preset_inserts");
+            Some(path_to_pick.clone())
+        })),
+        ..Services::default()
+    };
+    let mut app = SoundApp::new(engine, None, services);
+    app.ui.window = MainWindow::Mix;
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    h.get_by_label("Insert A for Receiver").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Recall Inserts from Track Preset…").click();
+    h.run_steps(4);
+    assert_eq!(h.state().dialogs.open_name(), Some("recall_preset_inserts"));
+    let undo = h.state().engine.undo_history().len();
+    h.get_by_label("Browse…").click();
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    let app = h.state_mut();
+    let mut expected = before.clone();
+    expected.mixer.inserts = inserts;
+    assert_eq!(app.engine.session().track(target), Some(&expected));
+    assert_eq!(app.engine.session().edit.selected_tracks, [source]);
+    assert_eq!(app.engine.undo_history().len(), undo + 1);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(app.engine.session().track(target), Some(&before));
+    std::fs::remove_dir_all(dir).unwrap();
+}

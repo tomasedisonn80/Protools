@@ -1,6 +1,6 @@
 //! More Track menu commands: Convert Aux to Routing Folder, Extract MIDI, track presets, insert /
 //! send bypass subsets, MIDI real-time properties, trim/VCA coalescing and target playlists.
-use super::{CommandSpec, always, bad, has_selection, has_tracks, range_param, str_param, tracks_param, tracks_required};
+use super::{CommandSpec, always, bad, has_selection, has_tracks, range_param, str_param, track_param, tracks_param, tracks_required};
 
 use super::more_util::{activate_playlist, target_playlist, track_key};
 use crate::{Engine, EngineError, Result, cmd};
@@ -72,6 +72,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{path, tracks?, recall?: {mixer?, inserts?, sends?, instrument?, automation?, comments?}} — optionally override the preset's recall choices",
             always,
             load_preset
+        ),
+        cmd!(
+            "track.recall_preset_inserts",
+            "Recall Inserts from Track Preset...",
+            [],
+            None,
+            "{path, track} — replace only the existing track's insert chain from a single-track preset",
+            has_selection,
+            recall_preset_inserts
         ),
         cmd!(
             "track.import_presets",
@@ -348,6 +357,16 @@ fn load_preset(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"tracks": tracks}))
 }
 
+const RECALL_INSERTS: &str = "track.recall_preset_inserts";
+
+fn recall_preset_inserts(e: &mut Engine, p: &Value) -> Result<Value> {
+    let track = track_param(e, RECALL_INSERTS, p, "track")?.ok_or_else(|| bad(RECALL_INSERTS, "`track` required"))?;
+    let path = str_param(p, "path").ok_or_else(|| bad(RECALL_INSERTS, "`path` required"))?;
+    let options = json!({"track": track, "recall": {"inserts": true}});
+    let tracks = recall_preset(e, RECALL_INSERTS, &options, path, None)?;
+    Ok(json!({"tracks": tracks}))
+}
+
 fn import_presets(e: &mut Engine, p: &Value) -> Result<Value> {
     const CMD: &str = "track.import_presets";
     let raw =
@@ -376,6 +395,7 @@ fn recall_preset(e: &mut Engine, id: &str, p: &Value, path: &str, position: Opti
     let saved = recall::choices(&v, id)?;
     let choices = recall::choices(p, id)?.or(saved);
     match v.get("version").and_then(Value::as_u64) {
+        Some(folder_preset::VERSION) if id == RECALL_INSERTS => return Err(bad(id, "Choose a single-track preset to recall its inserts")),
         Some(folder_preset::VERSION) => return folder_preset::restore_with_choices(e, v, choices.unwrap_or(PresetRecall::FOLDER), position),
         None | Some(1) => {}
         Some(version) => return Err(EngineError::Io(format!("{path}: unsupported track preset version {version}"))),
@@ -871,6 +891,53 @@ mod tests {
         assert_eq!(to.automation, before.automation);
         assert_eq!(to.mixer.inserts, s.track(source).unwrap().mixer.inserts);
         assert_eq!(to.playlists, before.playlists);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recall_preset_inserts_replaces_only_the_chain_and_undo_restores_parameters() {
+        let dir = crate::autosave::create_unique_folder(&std::env::temp_dir(), "recall-inserts").unwrap();
+        let path = dir.join("preset.json");
+        let mut e = Engine::default();
+        let s = e.session_mut();
+        let donor = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Donor"));
+        let receiver = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Receiver"));
+        let bus = s.add_bus("Print", ChannelFormat::Stereo);
+        let clip = Clip::midi(s.new_clip_id(), "Take", 32, 64, soundcraft_midi::Sequence::default());
+        let mut saved = Insert::new("compressor");
+        saved.params.insert("threshold".into(), -20.0);
+        let source = s.track_mut(donor).unwrap();
+        source.mixer.inserts[1] = Some(saved);
+        source.mixer.volume_db = -24.0;
+        source.instrument = Some(Insert::new("subtractive_synth"));
+
+        let destination = s.track_mut(receiver).unwrap();
+        let mut old = Insert::new("eq_7band");
+        old.params.insert("gain".into(), 3.0);
+        destination.mixer.inserts[0] = Some(old);
+        destination.mixer.volume_db = -5.0;
+        destination.mixer.output = Route::Bus(bus);
+        let mut send = soundcraft_model::SendSlot::new(Route::Bus(bus));
+        send.level_db = -13.0;
+        destination.mixer.sends[0] = Some(send);
+        let mut synth = Insert::new("subtractive_synth");
+        synth.params.insert("attack".into(), 0.2);
+        destination.instrument = Some(synth);
+        destination.playlist_mut().unwrap().clips.push(clip);
+        let original = destination.clone();
+        let inserts = s.track(donor).unwrap().mixer.inserts.clone();
+
+        e.execute("edit.select", &json!({"track": donor})).unwrap();
+        e.execute("track.save_preset", &json!({"path": path, "track": donor, "recall": {"mixer": true, "inserts": false}})).unwrap();
+        let history = e.undo_history().len();
+        let mut expected = original.clone();
+        expected.mixer.inserts = inserts;
+        e.execute("track.recall_preset_inserts", &json!({"path": path, "track": receiver})).unwrap();
+        assert_eq!(e.session().track(receiver), Some(&expected));
+        assert_eq!(e.session().edit.selected_tracks, [donor]);
+        assert_eq!(e.undo_history().len(), history + 1);
+        assert!(e.undo());
+        assert_eq!(e.session().track(receiver), Some(&original));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

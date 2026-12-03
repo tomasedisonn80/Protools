@@ -242,6 +242,10 @@ pub enum Dialog {
         source: TrackId,
         path: String,
     },
+    RecallPresetInserts {
+        track: TrackId,
+        path: String,
+    },
     InputQuantize {
         enabled: bool,
         grid: i64,
@@ -507,6 +511,7 @@ impl Dialogs {
             Dialog::TrackPreset { .. } => "track_preset",
             Dialog::ImportPresets(_) => "import_presets",
             Dialog::PresetReceiver { .. } => "preset_receiver",
+            Dialog::RecallPresetInserts { .. } => "recall_preset_inserts",
             Dialog::Number { .. } | Dialog::Quantize { .. } => "number",
             Dialog::InputQuantize { .. } => "input_quantize",
             Dialog::TempoChange { .. } => "tempo_change",
@@ -568,6 +573,10 @@ impl Dialogs {
 
     pub(crate) fn open_preset_receiver(&mut self, source: TrackId) {
         self.set(Dialog::PresetReceiver { source, path: format!("{}/", default_dir()) });
+    }
+
+    pub(crate) fn open_recall_preset_inserts(&mut self, track: TrackId) {
+        self.set(Dialog::RecallPresetInserts { track, path: format!("{}/", default_dir()) });
     }
 
     pub fn open_rename_clip(&mut self, id: ClipId, name: &str) {
@@ -722,6 +731,11 @@ impl Dialogs {
                     include_members: folder.then_some(true),
                     recall,
                 }
+            }
+            "track.recall_preset_inserts" => {
+                let Some(track) = e.target_tracks().first().copied() else { return false };
+                self.open_recall_preset_inserts(track);
+                return true;
             }
             "track.import_presets" => Dialog::ImportPresets(import_presets::ImportPresets::default()),
             "session.new" => Dialog::NewSession {
@@ -1457,6 +1471,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::TrackPreset { .. } => "Save Track Preset",
         Dialog::ImportPresets(_) => "Import Track Presets",
         Dialog::PresetReceiver { .. } => "Create Aux from Preset",
+        Dialog::RecallPresetInserts { .. } => "Recall Inserts from Track Preset",
         Dialog::Quantize { .. } => "Quantize strength",
         Dialog::InputQuantize { .. } => "Input Quantize",
         Dialog::TempoChange { .. } => "Tempo Change (BPM)",
@@ -1600,6 +1615,15 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::ImportPresets(presets) => {
                     action = presets.show(app, ui, enter).map(|params| ("track.import_presets".into(), params));
+                }
+                Dialog::RecallPresetInserts { track, path } => {
+                    if let Some(destination) = app.engine.session().track(*track) {
+                        ui.label(crate::localized_format!("Track: {}", destination.name));
+                    }
+                    action = path_prompt_form(app, ui, "track.recall_preset_inserts", path, "path", enter).map(|(cmd, mut params)| {
+                        params["track"] = json!(track);
+                        (cmd, params)
+                    });
                 }
                 Dialog::PresetReceiver { source, path } => {
                     action = path_prompt_form(app, ui, "track.preset_receiver", path, "path", enter).map(|(cmd, mut params)| {

@@ -19,6 +19,11 @@ pub fn plugin_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, oc
         }
         ui.separator();
     }
+    if ui.button(crate::localization::text("Recall Inserts from Track Preset…")).clicked() {
+        app.dialogs.open_recall_preset_inserts(id);
+        ui.close();
+        return;
+    }
     if let Some(plugin) = favorites_menu(app, ui, false) {
         pick_insert(app, ui, id, slot, &plugin);
         return;
