@@ -15,6 +15,10 @@ fn harness() -> Harness<'static, SoundApp> {
     let first = app.engine.session().tracks.first().map(|t| t.id.0).unwrap_or_default();
     app.run("track.group", json!({"name": "Rhythm", "tracks": [first]})).unwrap();
     app.engine.session_mut().edit.selected_tracks.clear();
+    harness_for(app)
+}
+
+fn harness_for(app: SoundApp) -> Harness<'static, SoundApp> {
     let mut h =
         Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
             |ui, app: &mut SoundApp| {
@@ -52,4 +56,47 @@ fn groups_list_rows_are_named_and_report_whether_the_group_is_active() {
     h.run_steps(2);
     assert!(h.state().engine.session().groups.iter().all(|g| !g.active));
     assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Rhythm").accesskit_node().toggled(), Some(Toggled::False));
+}
+
+#[test]
+fn closing_a_folder_in_the_track_list_preserves_nested_disclosure_and_hidden_tracks() {
+    let mut engine = soundcraft_engine::Engine::default();
+    engine
+        .execute(
+            "track.new",
+            &json!({"rows": [
+                {"kind": "folder", "name": "Band"}, {"kind": "folder", "name": "Vocals"},
+                {"name": "Lead"}, {"name": "Hidden take"}, {"name": "Outside"}
+            ]}),
+        )
+        .unwrap();
+    engine.execute("track.move_to_folder", &json!({"tracks": ["Vocals", "Hidden take"], "folder": "Band"})).unwrap();
+    engine.execute("track.move_to_folder", &json!({"track": "Lead", "folder": "Vocals"})).unwrap();
+    engine.execute("track.hide", &json!({"track": "Hidden take", "hidden": true})).unwrap();
+    let mut h = harness_for(SoundApp::new(engine, None, Services::default()));
+
+    let nested = h.get_by_role_and_label(Role::DisclosureTriangle, "Collapse members of Vocals");
+    assert_eq!(nested.accesskit_node().is_expanded(), Some(true));
+    nested.click();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Lead").is_none());
+    assert!(h.query_by_role_and_label(Role::Button, "Hidden take").is_some());
+
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Collapse members of Band").click();
+    h.run_steps(2);
+    for hidden in ["Vocals", "Lead", "Hidden take"] {
+        assert!(h.query_by_role_and_label(Role::Button, hidden).is_none());
+    }
+    assert!(h.query_by_role_and_label(Role::Button, "Outside").is_some());
+    let outer = h.get_by_role_and_label(Role::DisclosureTriangle, "Expand members of Band");
+    assert_eq!(outer.accesskit_node().is_expanded(), Some(false));
+    outer.click();
+    h.run_steps(2);
+
+    assert!(h.query_by_role_and_label(Role::Button, "Hidden take").is_some());
+    assert!(h.state().engine.session().track_by_name("Hidden take").unwrap().hidden);
+    assert!(h.query_by_role_and_label(Role::Button, "Lead").is_none());
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Expand members of Vocals").click();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Lead").is_some());
 }
