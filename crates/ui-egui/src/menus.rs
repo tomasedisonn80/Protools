@@ -1132,8 +1132,8 @@ mod tests {
         use soundcraft_time::Range;
 
         let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
-        let track = app.run("track.add", json!({"name": "Notes", "kind": "midi"})).unwrap()["id"].as_u64().unwrap();
-        let clip = app.run("midi.clip_add", json!({"track": track, "start": 1_000, "length": 12_000})).unwrap()["id"].as_u64().unwrap();
+        app.run("track.new", json!({"name": "Notes", "kind": "midi"})).unwrap();
+        let clip = app.run("midi.new_clip", json!({"track": "Notes", "start": 1_000, "end": 13_000})).unwrap()["clip"].as_u64().unwrap();
         app.run("midi.note_add", json!({"clip": clip, "pitch": 60, "start_ticks": 20, "length_ticks": 80})).unwrap();
         let id = soundcraft_model::ClipId(clip);
         let notes_before = app.engine.session().find_clip(id).unwrap().1.content.clone();
