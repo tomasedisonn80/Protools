@@ -148,6 +148,47 @@ fn routing_selectors_bounce_their_assigned_buses() {
 }
 
 #[test]
+fn mono_bounce_sums_both_stereo_channels_into_one_file() {
+    let dir = scratch("bounce-mono");
+    let file = dir.join("Mono.wav");
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("session.new", json!({})).unwrap();
+    let session = app.engine.session_mut();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Stereo signal"));
+    let mut left = vec![0.5; 4800];
+    let mut right = vec![-0.25; 4800];
+    left[1600..3200].fill(0.0);
+    right[..1600].fill(0.0);
+    let input = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![left, right] };
+    let source = soundcraft_engine::io::add_source(session, "Stereo signal", input, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Stereo signal", source, 0, 0, 4800);
+    let track = session.track_mut(track).unwrap();
+    track.mixer.pan = vec![-1.0, 1.0];
+    track.playlists[0].clips.push(clip);
+
+    assert!(app.dialogs.open_for_command(&app.engine, "file.bounce_mix"));
+    if let Some(Dialog::Bounce { path, .. }) = &mut app.dialogs.open {
+        *path = file.to_string_lossy().into_owned();
+    }
+    h.run_steps(2);
+    h.get_by_label("Sum to mono").click();
+    h.run_steps(2);
+    h.get_by_label("Bounce").click();
+    h.run_steps(2);
+    finish_bounce(&mut h);
+
+    let (_, output) = craft_audio::decode(&std::fs::read(file).unwrap(), Some("wav")).unwrap();
+    assert_eq!(output.num_channels(), 1);
+    assert_eq!(output.frames(), 4800);
+    for (span, level) in output.channels[0].chunks_exact(1600).zip([0.25, -0.125, 0.125]) {
+        assert!(span.iter().all(|sample| (sample - level).abs() < 0.000_1));
+    }
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn enter_on_a_focused_cancel_closes_the_dialog_and_starts_no_bounce() {
     let dir = scratch("bounce-enter-cancel");
     let file = dir.join("Mix.wav");

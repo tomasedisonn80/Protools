@@ -147,6 +147,7 @@ pub enum Dialog {
         source: Option<BusId>,
         format: EncodeFormat,
         bit_depth: String,
+        sum_mono: bool,
         normalize: bool,
         dither: bool,
     },
@@ -636,6 +637,7 @@ impl Dialogs {
             source,
             format: EncodeFormat::Wav,
             bit_depth: "24".into(),
+            sum_mono: false,
             normalize: false,
             dither: false,
         });
@@ -2182,7 +2184,7 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
 }
 
 fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<Value> {
-    let Dialog::Bounce { path, default_folder, source, format, bit_depth, normalize, dither } = dialog else { return None };
+    let Dialog::Bounce { path, default_folder, source, format, bit_depth, sum_mono, normalize, dither } = dialog else { return None };
     bounce_file_row(app, ui, path, format);
     if !cfg!(target_arch = "wasm32") && app.engine.path.is_some() {
         bounce_default_folder_form(app, ui, path, default_folder, *format);
@@ -2200,6 +2202,8 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
             }
         });
     });
+    crate::widgets::checkbox(ui, sum_mono, crate::localization::text("Sum to mono"))
+        .on_hover_text(crate::localization::text("Averages left and right into one channel. Surround sources are folded to stereo first."));
     crate::widgets::checkbox(ui, normalize, crate::localization::text("Normalize to -0.1 dBFS"));
     // 32-bit float keeps every sample as it is: there is nothing to dither.
     ui.add_enabled_ui(bit_depth.as_str() != "32f", |ui| {
@@ -2217,6 +2221,9 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
         let mut params = json!({"path": p.to_string_lossy(), "format": format.extension(), "bit_depth": bit_depth, "normalize": normalize, "dither": *dither && bit_depth.as_str() != "32f"});
         if let Some(bus) = source {
             params["source"] = json!(bus.0);
+        }
+        if *sum_mono {
+            params["fold_down"] = json!("mono");
         }
         return Some(params);
     }

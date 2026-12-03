@@ -442,7 +442,8 @@ pub struct Bounce {
     part: PathBuf,
     range: Range,
     bus: Option<BusId>,
-    fold: Option<ChannelFormat>,
+    fold_from: Option<ChannelFormat>,
+    sum_mono: bool,
     normalize: bool,
     /// Measuring the peak to normalize to, the first of two passes.
     measuring: bool,
@@ -471,6 +472,13 @@ pub struct Bounced {
     pub true_peak_db: f32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BounceFoldDown {
+    None,
+    Stereo,
+    Mono,
+}
+
 impl Bounce {
     /// Starts a bounce of `s`'s main mix, or of `bus`, over `r` to `path`: every channel (SMPTE/WAV
     /// order, with the WAV speaker mask of its format), or an ITU stereo fold-down when
@@ -484,10 +492,23 @@ impl Bounce {
         normalize: bool,
         fold_stereo: bool,
     ) -> Result<Bounce> {
+        let fold = if fold_stereo { BounceFoldDown::Stereo } else { BounceFoldDown::None };
+        Self::new_with_fold(s, path, r, opts, bus, normalize, fold)
+    }
+
+    pub(crate) fn new_with_fold(
+        s: Arc<Session>,
+        path: &Path,
+        r: Range,
+        opts: &EncodeOptions,
+        bus: Option<BusId>,
+        normalize: bool,
+        fold: BounceFoldDown,
+    ) -> Result<Bounce> {
         if r.len() > s.sample_rate.samples(MAX_BOUNCE_SECS) {
             return Err(EngineError::BadParams("file.bounce_mix".into(), "bounces are limited to 4 hours".into()));
         }
-        let (fmt, channels, fold) = bounce_layout(&s, bus, fold_stereo);
+        let (fmt, channels, fold_from, sum_mono) = bounce_layout(&s, bus, fold);
         let name = path.file_name().map_or_else(|| "bounce".into(), |n| n.to_string_lossy().into_owned());
         let part = path.with_file_name(format!("{name}.part"));
         crate::file_access::check_write(path).map_err(EngineError::Io)?;
@@ -516,7 +537,8 @@ impl Bounce {
             part,
             range: r,
             bus,
-            fold,
+            fold_from,
+            sum_mono,
             normalize,
             measuring: normalize,
             render,
@@ -553,7 +575,7 @@ impl Bounce {
         loop {
             match self.render.next_block(&self.session) {
                 Some((chunk, n)) => {
-                    fill(&mut self.block, chunk, n, self.fold, self.gain);
+                    fill(&mut self.block, chunk, n, self.fold_from, self.sum_mono, self.gain);
                     self.done += n;
                     self.peak = self.peak.max(soundcraft_dsp::offline::peak(&self.block));
                     if !self.measuring {
@@ -678,23 +700,32 @@ impl std::io::Seek for Out {
 
 const MAX_BOUNCE_SECS: f64 = 4.0 * 3600.0;
 
-/// The format, channel count and fold-down source of a bounce of the main mix or `bus`: every
-/// channel (a mono or stereo main mix as stereo), or an ITU stereo fold-down of a surround source
-/// when `fold_stereo`.
-fn bounce_layout(s: &Session, bus: Option<BusId>, fold_stereo: bool) -> (ChannelFormat, usize, Option<ChannelFormat>) {
+/// The output layout, the source layout if stereo folding is needed, and whether to sum L/R.
+fn bounce_layout(s: &Session, bus: Option<BusId>, fold: BounceFoldDown) -> (ChannelFormat, usize, Option<ChannelFormat>, bool) {
     let nch = soundcraft_mix::source_channels(s, bus);
     let fmt = match bus {
         Some(id) => s.bus(id).map_or(ChannelFormat::Stereo, |b| b.format),
         None if nch <= 2 => ChannelFormat::Stereo,
         None => s.main_format(),
     };
-    if fold_stereo && nch > 2 { (ChannelFormat::Stereo, 2, Some(fmt)) } else { (fmt, nch, None) }
+    let fold_from = (fold != BounceFoldDown::None && nch > 2).then_some(fmt);
+    match fold {
+        BounceFoldDown::Mono => (ChannelFormat::Mono, 1, fold_from, nch > 1),
+        BounceFoldDown::Stereo if fold_from.is_some() => (ChannelFormat::Stereo, 2, fold_from, false),
+        _ => (fmt, nch, None, false),
+    }
 }
 
-/// The first `n` frames of `chunk`, folded down from `fold` when set and scaled by `gain`.
-fn fill(block: &mut Vec<Vec<f32>>, chunk: &[Vec<f32>], n: usize, fold: Option<ChannelFormat>, gain: f32) {
-    let folded = fold.map(|from| soundcraft_mix::fold_down_stereo(from, chunk));
+/// The first `n` frames of `chunk`, folded as requested and scaled by `gain`.
+fn fill(block: &mut Vec<Vec<f32>>, chunk: &[Vec<f32>], n: usize, fold_from: Option<ChannelFormat>, sum_mono: bool, gain: f32) {
+    let folded = fold_from.map(|from| soundcraft_mix::fold_down_stereo(from, chunk));
     let src = folded.as_deref().unwrap_or(chunk);
+    if sum_mono && let [left, right] = src {
+        block.resize_with(1, Vec::new);
+        block[0].clear();
+        block[0].extend(left.iter().zip(right).take(n).map(|(l, r)| (l * 0.5 + r * 0.5) * gain));
+        return;
+    }
     block.resize_with(src.len(), Vec::new);
     for (d, c) in block.iter_mut().zip(src) {
         d.clear();

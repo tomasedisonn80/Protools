@@ -4,6 +4,7 @@ use super::{
     tracks_param, tracks_required,
 };
 
+use crate::io::BounceFoldDown;
 use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{BusId, Session, SourceId, TrackId, TrackKind};
@@ -140,7 +141,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             super::bounce_destination::configure
         ),
-        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, source?: main|bus name|bus ID, normalize?: false, dither?: true, fold_down?: stereo}", always, bounce),
+        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, source?: main|bus name|bus ID, normalize?: false, dither?: true, fold_down?: stereo|mono}", always, bounce),
         cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
             let dir = str_param(p, "dir").ok_or_else(|| bad("file.bounce_stems", "`dir` required"))?.to_string();
             let r = range_param(e, "file.bounce_stems", p)?;
@@ -158,7 +159,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 Some("32") | Some("32f") => craft_audio::BitDepth::Float32,
                 _ => craft_audio::BitDepth::Int24,
             };
-            let fold = fold_down_param(p, "file.bounce_stems")?;
+            let fold = fold_down_param(p, "file.bounce_stems")? == BounceFoldDown::Stereo;
             let files = crate::io::bounce_stems_with(e, &dir, r, &craft_audio::EncodeOptions::new(format).with_bit_depth(bit_depth).with_dither(bool_or(p, "dither", true)), fold)?;
             Ok(json!({"files": files}))
         }),
@@ -509,12 +510,17 @@ fn bounce_bus(e: &Engine, p: &Value) -> Result<Option<BusId>> {
     e.session().bus_by_name(name).map(|b| Some(b.id)).ok_or_else(|| bad("file.bounce_mix", format!("unknown bus `{name}`")))
 }
 
-/// `fold_down: "stereo"` bounces an ITU stereo fold-down of a surround mix.
-fn fold_down_param(p: &Value, id: &str) -> Result<bool> {
+/// Stereo folds a wider source to ITU stereo. Mono averages L/R after that fold when needed.
+fn fold_down_param(p: &Value, id: &str) -> Result<BounceFoldDown> {
+    let allow_mono = id == "file.bounce_mix";
     match str_param(p, "fold_down").map(str::trim) {
-        None | Some("") | Some("none") => Ok(false),
-        Some(f) if f.eq_ignore_ascii_case("stereo") => Ok(true),
-        Some(f) => Err(bad(id, format!("unknown fold_down `{f}` (use \"stereo\")"))),
+        None | Some("") | Some("none") => Ok(BounceFoldDown::None),
+        Some(f) if f.eq_ignore_ascii_case("stereo") => Ok(BounceFoldDown::Stereo),
+        Some(f) if allow_mono && f.eq_ignore_ascii_case("mono") => Ok(BounceFoldDown::Mono),
+        Some(f) => {
+            let choices = if allow_mono { "\"stereo\" or \"mono\"" } else { "\"stereo\"" };
+            Err(bad(id, format!("unknown fold_down `{f}` (use {choices})")))
+        }
     }
 }
 
@@ -557,7 +563,7 @@ pub fn bounce_job(e: &Engine, p: &Value) -> Result<crate::io::Bounce> {
     let fold = fold_down_param(p, "file.bounce_mix")?;
     let bus = bounce_bus(e, p)?;
     let destination = super::bounce_destination::destination(e, path, format.extension())?;
-    let start = || crate::io::Bounce::new(e.session_arc(), &destination.path, r, &opts, bus, normalize, fold);
+    let start = || crate::io::Bounce::new_with_fold(e.session_arc(), &destination.path, r, &opts, bus, normalize, fold);
     match destination.project.as_ref() {
         Some((root, folder)) => crate::io::with_project_bounce_folder(root, std::path::Path::new(folder), start),
         None => start(),
