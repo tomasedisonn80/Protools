@@ -268,6 +268,8 @@ pub fn tree() -> Vec<MenuNode> {
     }
     insert_path(&mut roots, "Window > Reset Panel Layout");
     insert_path(&mut roots, "Edit > Clear Front Layer");
+    insert_path(&mut roots, "Edit > Nudge Clip Content Left");
+    insert_path(&mut roots, "Edit > Nudge Clip Content Right");
     insert_path(&mut roots, "View > Waveforms > Increase Selected Track Scale");
     insert_path(&mut roots, "View > Waveforms > Decrease Selected Track Scale");
     insert_path(&mut roots, "View > Waveforms > Match to Top Audio Track");

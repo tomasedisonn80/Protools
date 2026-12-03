@@ -1118,6 +1118,25 @@ fn material_len(s: &Session, c: &Clip) -> Option<Samples> {
     }
 }
 
+/// Translate the content while the clip's timeline interval stays fixed.
+pub(crate) fn nudged_source_offset(s: &Session, c: &Clip, by: Samples) -> Option<Samples> {
+    if !c.is_audio() || locked(c) || c.length <= 0 {
+        return None;
+    }
+    let frames = material_len(s, c)?;
+    let stretch = if c.stretch.is_finite() && c.stretch > 0.0 { c.stretch } else { 1.0 };
+    let consumed = if (stretch - 1.0).abs() < 1e-9 { c.length } else { (c.length as f64 / stretch).ceil() as Samples };
+    let last = frames.checked_sub(consumed).filter(|last| *last >= 0)?;
+    // Selecting a later source window moves the audible material earlier on the timeline.
+    let offset = c.source_offset();
+    let source_step = source_len(by, stretch);
+    if source_step == 0 {
+        return None;
+    }
+    let next = offset.saturating_sub(source_step).clamp(0, last);
+    (next != offset).then_some(next)
+}
+
 fn crossfade_tail_handle(s: &Session, c: &Clip) -> Samples {
     material_len(s, c).map_or(0, |n| n.saturating_sub(c.source_offset()).saturating_sub(c.length))
 }

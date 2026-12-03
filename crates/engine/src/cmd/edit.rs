@@ -194,6 +194,18 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("edit.fade_to_start", "Fade to Start", ["Edit", "Fades"], Some("Cmd+Ctrl+D"), "{}", has_selection, |e, p| fade_to(e, p, true)),
         cmd!("edit.fade_to_end", "Fade to End", ["Edit", "Fades"], Some("Cmd+Ctrl+G"), "{}", has_selection, |e, p| fade_to(e, p, false)),
         cmd!("edit.nudge", "Nudge", [], Some("Plus/Minus"), "{direction: 1|-1, count?: n, next?: bool (next larger value)}", has_selection, nudge),
+        cmd!("edit.nudge_content_left", "Nudge Clip Content Left", ["Edit"], None, "{clip?, clips?, count?, next?}", has_nudgeable_audio, |e, p| {
+            nudge_content(e, p, -1)
+        }),
+        cmd!(
+            "edit.nudge_content_right",
+            "Nudge Clip Content Right",
+            ["Edit"],
+            None,
+            "{clip?, clips?, count?, next?}",
+            has_nudgeable_audio,
+            |e, p| nudge_content(e, p, 1)
+        ),
         cmd!(
             noundo "edit.mode",
             "Edit Mode",
@@ -1223,12 +1235,15 @@ fn fade_to(e: &mut Engine, p: &Value, to_start: bool) -> Result<Value> {
     Ok(json!({"fades": n}))
 }
 
-fn nudge(e: &mut Engine, p: &Value) -> Result<Value> {
-    let dir = i64_or(p, "direction", 1).signum();
+fn nudge_step(s: &Session, p: &Value, dir: Samples) -> Samples {
     let count = i64_or(p, "count", 1).clamp(1, 1000);
-    let s = e.session();
     let value = if bool_or(p, "next", false) { s.edit.nudge.stepped(true) } else { s.edit.nudge };
-    let step = value.step_samples(s.edit.selection.start, s.sample_rate, &s.tempo, s.frame_rate) * count * if dir == 0 { 1 } else { dir };
+    value.step_samples(s.edit.selection.start, s.sample_rate, &s.tempo, s.frame_rate).saturating_mul(count).saturating_mul(dir)
+}
+
+fn nudge(e: &mut Engine, p: &Value) -> Result<Value> {
+    let direction = if i64_or(p, "direction", 1) < 0 { -1 } else { 1 };
+    let step = nudge_step(e.session(), p, direction);
     let ids = clip_ids_param(e, p);
     let s = e.session_mut();
     let n = if ids.is_empty() { 0 } else { ops::move_clips(s, &ids, step, &[]) };
@@ -1237,6 +1252,33 @@ fn nudge(e: &mut Engine, p: &Value) -> Result<Value> {
         s.edit.selection = s.edit.selection.shifted(-s.edit.selection.start);
     }
     Ok(json!({"moved": n, "by": step}))
+}
+
+fn has_nudgeable_audio(e: &Engine) -> std::result::Result<(), String> {
+    let s = e.session();
+    if clip_ids_param(e, &Value::Null).iter().any(|id| s.find_clip(*id).is_some_and(|(_, c)| c.is_audio() && !ops::locked(c))) {
+        Ok(())
+    } else {
+        Err("select an unlocked audio clip".into())
+    }
+}
+
+fn nudge_content(e: &mut Engine, p: &Value, direction: Samples) -> Result<Value> {
+    let s = e.session();
+    let step = nudge_step(s, p, direction);
+    let offsets: Vec<_> =
+        clip_ids_param(e, p).into_iter().filter_map(|id| ops::nudged_source_offset(s, s.find_clip(id)?.1, step).map(|offset| (id, offset))).collect();
+    if !offsets.is_empty() {
+        let s = e.session_mut();
+        for &(id, next) in &offsets {
+            if let Some(c) = s.find_clip_mut(id)
+                && let soundcraft_model::ClipContent::Audio { offset, .. } = &mut c.content
+            {
+                *offset = next;
+            }
+        }
+    }
+    Ok(json!({"moved": offsets.len()}))
 }
 
 /// Same-track placement at the existing start is a no-op; quantization is a separate command.
@@ -1563,6 +1605,62 @@ mod tests {
 
     fn bounds(e: &Engine, t: TrackId) -> Vec<(Samples, Samples, Samples)> {
         e.session().track(t).unwrap().clips().iter().map(|c| (c.start, c.end(), c.source_offset())).collect()
+    }
+
+    #[test]
+    fn nudging_audio_contents_moves_the_transient_with_fixed_bounds_and_stops_at_both_source_edges() {
+        use soundcraft_model::FileFormat;
+        use soundcraft_time::GridValue;
+
+        for stretch in [1.0_f64, 2.0] {
+            let mut s = Session::default();
+            s.edit.nudge = GridValue::Samples(10);
+            let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Source nudge"));
+            let mut samples = vec![0.0; 128];
+            samples[36] = 1.0;
+            let sample_rate = s.sample_rate.hz();
+            let source =
+                crate::io::add_source(&mut s, "Transient", craft_audio::AudioBuffer { sample_rate, channels: vec![samples] }, None, FileFormat::Wav);
+            let id = s.new_clip_id();
+            let mut clip = Clip::audio(id, "Trimmed", source, 20, 100, 50);
+            clip.stretch = stretch;
+            ops::place_clip(&mut s, track, clip);
+            let peak = |s: &Session| {
+                let mut audio = [[0.0; 2]; 50];
+                soundcraft_mix::render_scrub_span(s, track, 100, 150, &mut audio);
+                let (at, frame) = audio.iter().enumerate().max_by(|(_, a), (_, b)| a[0].total_cmp(&b[0])).unwrap();
+                assert!(frame[0] > 0.0);
+                at as i64
+            };
+            let mut e = Engine::new(s);
+            e.execute("edit.select", &json!({"tracks": [track.0], "start": 100, "end": 150})).unwrap();
+            let before = e.session().clone();
+            let original_peak = peak(&before);
+            let undo = e.undo_history().len();
+            let source_step = (10.0 / stretch) as i64;
+
+            for (command, distance) in [("edit.nudge_content_right", 10_i64), ("edit.nudge_content_left", -10)] {
+                assert_eq!(e.execute(command, &json!({})).unwrap()["moved"], 1);
+                let actual = e.session();
+                let offset = 20 - distance.signum() * source_step;
+                assert_eq!(bounds(&e, track), vec![(100, 150, offset)]);
+                assert_eq!(peak(actual), original_peak + distance);
+                assert_eq!(actual.edit, before.edit);
+                assert_eq!(e.undo_history().len(), undo + 1);
+                assert!(e.undo());
+                assert_eq!(e.session(), &before);
+            }
+
+            let last = 128 - (50.0 / stretch) as i64;
+            for (command, edge) in [("edit.nudge_content_left", last), ("edit.nudge_content_right", 0)] {
+                assert_eq!(e.execute(command, &json!({"count": 100})).unwrap()["moved"], 1);
+                assert_eq!(bounds(&e, track), vec![(100, 150, edge)]);
+                let undo = e.undo_history().len();
+                assert_eq!(e.execute(command, &json!({})).unwrap()["moved"], 0);
+                assert_eq!(e.undo_history().len(), undo);
+                assert_eq!(bounds(&e, track), vec![(100, 150, edge)]);
+            }
+        }
     }
 
     #[test]
