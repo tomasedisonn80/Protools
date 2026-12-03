@@ -657,3 +657,59 @@ fn current_mix_snapshot_changes_only_selected_send_settings() {
     assert!(e.undo());
     assert_eq!(e.session().track(track).unwrap().mixer.sends, previous);
 }
+
+#[test]
+fn copy_to_send_replaces_pan_and_mute_curves_without_touching_level() {
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Source"));
+    let stereo = s.add_bus("Stereo", ChannelFormat::Stereo);
+    let mono = s.add_bus("Mono", ChannelFormat::Mono);
+    let tr = s.track_mut(track).unwrap();
+    tr.mixer.sends[0] = Some(SendSlot::new(soundcraft_model::Route::Bus(stereo)));
+    tr.mixer.sends[1] = Some(SendSlot::new(soundcraft_model::Route::Bus(mono)));
+    for (param, points) in [
+        (AutoParam::Pan(0), [(10, -0.75), (70, 0.5), (115, 0.1)]),
+        (AutoParam::Mute, [(0, 0.0), (20, 1.0), (105, 0.0)]),
+        (AutoParam::SendLevel(0), [(2, -18.0), (52, -11.0), (88, -14.0)]),
+        (AutoParam::SendPan(0), [(1, 0.25), (22, 0.1), (140, -0.1)]),
+        (AutoParam::SendMute(0), [(1, 1.0), (30, 0.0), (150, 1.0)]),
+    ] {
+        let lane = tr.lane_mut(&param);
+        for (at, value) in points {
+            lane.set_point(at, value);
+        }
+    }
+
+    let original = tr.automation.clone();
+    let sends = tr.mixer.sends.clone();
+    let mut e = Engine::new(s);
+    let undo_before = e.undo_history().len();
+    assert!(e.execute("automation.copy_to_send", &json!({"track": track.0, "sends": ["a", "b"], "parameters": ["pan", "mute"]})).is_err());
+    assert_eq!(e.session().track(track).unwrap().automation, original);
+    assert_eq!(e.undo_history().len(), undo_before);
+
+    e.execute("automation.copy_to_send", &json!({"track": track.0, "send": "a", "parameters": ["pan", "mute"]})).unwrap();
+    let tr = e.session().track(track).unwrap();
+    assert_eq!(tr.lane(&AutoParam::SendPan(0)).unwrap().points, tr.lane(&AutoParam::Pan(0)).unwrap().points);
+    assert_eq!(tr.lane(&AutoParam::SendMute(0)).unwrap().points, tr.lane(&AutoParam::Mute).unwrap().points);
+    let level = original.iter().find(|lane| lane.param == AutoParam::SendLevel(0)).unwrap();
+    assert_eq!(tr.lane(&AutoParam::SendLevel(0)), Some(level));
+    assert_eq!(tr.mixer.sends, sends);
+    assert!(tr.lane(&AutoParam::SendPan(1)).is_none());
+    assert!(e.undo());
+    assert_eq!(e.session().track(track).unwrap().automation, original);
+}
+
+#[test]
+fn copy_pan_to_send_rejects_a_stereo_source_with_two_panners() {
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+    let bus = s.add_bus("Stereo", ChannelFormat::Stereo);
+    let tr = s.track_mut(track).unwrap();
+    tr.mixer.sends[0] = Some(SendSlot::new(soundcraft_model::Route::Bus(bus)));
+    tr.lane_mut(&AutoParam::Pan(0)).set_point(12, -0.75);
+    tr.lane_mut(&AutoParam::Pan(1)).set_point(12, 0.5);
+    let mut e = Engine::new(s);
+    assert!(e.execute("automation.copy_to_send", &json!({"track": track.0, "send": "a", "parameters": ["pan"]})).is_err());
+    assert!(e.session().track(track).unwrap().lane(&AutoParam::SendPan(0)).is_none());
+}

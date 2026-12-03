@@ -241,7 +241,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Copy to Send...",
             ["Edit", "Automation"],
             Some("Cmd+Alt+H"),
-            "{tracks?, send: slot}",
+            "{tracks?, send?: slot | sends?: [slot], parameters?: [volume|pan|mute]} (explicit parameters replace matching lanes)",
             has_selection,
             copy_to_send
         ),
@@ -1166,7 +1166,7 @@ fn send_copy_parameters(p: &Value, id: &str, default: Vec<AutoParam>) -> Result<
 }
 
 fn send_target_format(s: &Session, track: &soundcraft_model::Track, slot: usize, id: &str) -> Result<soundcraft_model::ChannelFormat> {
-    let label = || format!("send {} on {}", soundcraft_model::slot_letter(slot as u8), track.name);
+    let label = || format!("send {} on {}", char::from(b'A' + slot as u8), track.name);
     let send = track.mixer.sends.get(slot).and_then(Option::as_ref).ok_or_else(|| bad(id, format!("{} is empty", label())))?;
     if let soundcraft_model::Route::Bus(bus) = send.target
         && let Some(bus) = s.bus(bus)
@@ -1177,7 +1177,7 @@ fn send_target_format(s: &Session, track: &soundcraft_model::Track, slot: usize,
 }
 
 fn validate_send_pan_width(track: &soundcraft_model::Track, format: soundcraft_model::ChannelFormat, id: &str) -> Result<()> {
-    if track.channels() != 1 || format != soundcraft_model::ChannelFormat::Stereo {
+    if !soundcraft_model::send_pan_width_compatible(track, format) {
         return Err(bad(id, "copying pan requires a mono track sending to a stereo bus"));
     }
     Ok(())
@@ -1232,7 +1232,14 @@ fn copy_current_to_sends(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn copy_to_send(e: &mut Engine, p: &Value) -> Result<Value> {
-    let tracks = tracks_required(e, "automation.copy_to_send", p)?;
+    let id = "automation.copy_to_send";
+    let tracks = tracks_required(e, id, p)?;
+    if p.get("sends").is_some() {
+        if p.get("send").is_some_and(|send| !send.is_null()) {
+            return Err(bad(id, "pass send or sends, but not both"));
+        }
+        return copy_send_envelopes(e, p, &tracks, &send_copy_slots(p, id)?);
+    }
     // No `send` means Send A (the menu item passes none); a given one must be valid.
     let slot = match p.get("send") {
         None | Some(Value::Null) => 0,
@@ -1240,6 +1247,10 @@ fn copy_to_send(e: &mut Engine, p: &Value) -> Result<Value> {
             bad("automation.copy_to_send", format!("`send` must be 0..{} or a..{}", SEND_SLOTS - 1, (b'a' + SEND_SLOTS as u8 - 1) as char))
         })?,
     } as u8;
+    if p.get("parameters").is_some() {
+        return copy_send_envelopes(e, p, &tracks, &[usize::from(slot)]);
+    }
+    // Keep the original volume-only insertion and fallback for existing callers.
     let s = e.session_mut();
     for t in &tracks {
         if let Some(tr) = s.track_mut(*t) {
@@ -1255,6 +1266,47 @@ fn copy_to_send(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({}))
+}
+
+fn copy_send_envelopes(e: &mut Engine, p: &Value, tracks: &[TrackId], slots: &[usize]) -> Result<Value> {
+    let id = "automation.copy_to_send";
+    let parameters = send_copy_parameters(p, id, vec![AutoParam::Volume])?;
+    let s = e.session();
+    let mut copies = Vec::new();
+    for track in tracks {
+        let track = s.track(*track).ok_or_else(|| bad(id, "no track"))?;
+        for &slot in slots {
+            let format = send_target_format(s, track, slot, id)?;
+            if parameters.contains(&AutoParam::Pan(0)) {
+                validate_send_pan_width(track, format, id)?;
+            }
+            if parameters.contains(&AutoParam::Mute) && (track.format.is_ambisonic() || format.is_ambisonic()) {
+                return Err(bad(id, "send mute automation requires a non-ambisonic track and bus"));
+            }
+        }
+        for param in &parameters {
+            let lane = track
+                .lane(param)
+                .filter(|lane| !lane.points.is_empty())
+                .ok_or_else(|| bad(id, format!("{} has no {} automation", track.name, param.label())))?;
+            copies.push((track.id, lane.clone()));
+        }
+    }
+    let s = e.session_mut();
+    for (track, source) in copies {
+        let Some(track) = s.track_mut(track) else { continue };
+        for &slot in slots {
+            let slot = slot as u8;
+            let param = match source.param {
+                AutoParam::Volume => AutoParam::SendLevel(slot),
+                AutoParam::Pan(0) => AutoParam::SendPan(slot),
+                AutoParam::Mute => AutoParam::SendMute(slot),
+                _ => continue,
+            };
+            track.lane_mut(&param).points.clone_from(&source.points);
+        }
+    }
+    Ok(json!({"sends": slots}))
 }
 
 #[cfg(test)]

@@ -117,3 +117,8 @@ pub fn track_uses_bus(track: &Track, bus: BusId) -> bool {
     let route = Route::Bus(bus);
     track.mixer.input == route || track.mixer.output == route || track.mixer.sends.iter().flatten().any(|send| send.target == route)
 }
+
+/// A send has one pan value, which the mixer applies to a mono signal feeding a stereo bus.
+pub fn send_pan_width_compatible(track: &Track, destination: ChannelFormat) -> bool {
+    track.channels() == 1 && destination == ChannelFormat::Stereo
+}
