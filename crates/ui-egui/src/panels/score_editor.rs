@@ -243,53 +243,71 @@ fn engraved_notes(notes: &[Note], length: i64, overlap: OverlapNotation) -> Cow<
 }
 
 #[derive(Clone, Copy)]
-struct TrimDrag {
+enum NoteTimeEdit {
+    Onset,
+    Duration,
+}
+
+#[derive(Clone, Copy)]
+struct NoteTimeDrag {
     revision: u64,
     from_x: f32,
 }
 
-fn trimmed_length(original: i64, delta: i64, clip_limit: i64) -> i64 {
-    original.saturating_add(delta).clamp(1, clip_limit.max(original).max(1))
-}
-
-fn trim_handle(ui: &egui::Ui, id: egui::Id, head: Rect, revision: u64, note: Note, clip_limit: i64) -> (Option<i64>, Option<i64>) {
-    let hit = Rect::from_center_size(pos2(head.right(), head.center().y), vec2(8.0, 12.0));
+fn note_time_handle(
+    ui: &egui::Ui,
+    id: egui::Id,
+    head: Rect,
+    revision: u64,
+    note: Note,
+    clip_length: i64,
+    edit: NoteTimeEdit,
+) -> (Option<i64>, Option<i64>) {
+    let (x, cursor, current, min, limit, label) = match edit {
+        NoteTimeEdit::Onset => (head.left(), egui::CursorIcon::Grab, note.start, 0, clip_length.saturating_sub(note.length), "Move note in time"),
+        NoteTimeEdit::Duration => {
+            (head.right(), egui::CursorIcon::ResizeHorizontal, note.length, 1, clip_length.saturating_sub(note.start), "Trim note duration")
+        }
+    };
+    let hit = Rect::from_center_size(pos2(x, head.center().y), vec2(8.0, 12.0));
     if !ui.clip_rect().intersects(hit) {
         return (None, None);
     }
-    let label = crate::localization::text("Trim note duration");
-    let handle = ui.interact(hit, id, Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal).on_hover_text(label);
-    handle.widget_info(|| egui::WidgetInfo::slider(true, note.length as f64, label));
-    let state = id.with("trim_origin");
+    let limit = limit.max(current).max(min);
+    let shifted = |delta| current.saturating_add(delta).clamp(min, limit);
+    let label = crate::localization::text(label);
+    let handle = ui.interact(hit, id, Sense::drag()).on_hover_cursor(cursor).on_hover_text(label);
+    handle.widget_info(|| egui::WidgetInfo::slider(true, current as f64, label));
+    let state = id.with("time_drag");
     let primary = egui::PointerButton::Primary;
     if handle.drag_started_by(primary)
         && let Some(from) = ui.input(|input| input.pointer.press_origin())
     {
         handle.request_focus();
-        ui.ctx().data_mut(|data| data.insert_temp(state, TrimDrag { revision, from_x: from.x }));
+        ui.ctx().data_mut(|data| data.insert_temp(state, NoteTimeDrag { revision, from_x: from.x }));
     }
     let dragging = handle.dragged_by(primary);
     let released = handle.drag_stopped_by(primary);
     let cancelled = dragging && crate::framework::escape_pressed(ui.ctx());
-    let drag = ui.ctx().data(|data| data.get_temp::<TrimDrag>(state));
+    let drag = ui.ctx().data(|data| data.get_temp::<NoteTimeDrag>(state));
     if cancelled || released {
-        ui.ctx().data_mut(|data| data.remove::<TrimDrag>(state));
+        ui.ctx().data_mut(|data| data.remove::<NoteTimeDrag>(state));
     }
     let preview = if !cancelled && (dragging || released) {
         drag.filter(|d| d.revision == revision).and_then(|d| {
             let x = handle.interact_pointer_pos()?.x;
-            Some(trimmed_length(note.length, ((x - d.from_x) / PX_PER_TICK).round() as i64, clip_limit))
+            Some(shifted(((x - d.from_x) / PX_PER_TICK).round() as i64))
         })
     } else {
         None
     };
-    let keyboard_trim = if handle.has_focus() && !dragging && !released {
+    let keyboard_edit = if handle.has_focus() && !dragging && !released {
         ui.input_mut(|input| {
             let step = TICKS_PER_QUARTER / 4;
             if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
-                Some(trimmed_length(note.length, -step, clip_limit))
+                Some(shifted(-step))
             } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
-                Some(trimmed_length(note.length, step, clip_limit))
+                Some(shifted(step))
             } else {
                 None
             }
@@ -301,14 +319,16 @@ fn trim_handle(ui: &egui::Ui, id: egui::Id, head: Rect, revision: u64, note: Not
     if handle.hovered() || dragging || handle.has_focus() {
         let p = ui.painter();
         let ink = Color32::from_rgb(55, 85, 135);
-        let x = head.center().x;
-        let end = x + preview.unwrap_or(note.length) as f32 * PX_PER_TICK;
-        let y = head.max.y + 3.0;
-        p.line_segment([pos2(x, y), pos2(end, y)], Stroke::new(1.0, ink));
-        p.line_segment([pos2(end, y - 3.0), pos2(end, y + 3.0)], Stroke::new(1.5, ink));
-        p.circle_filled(pos2(head.right(), head.center().y), 2.0, ink);
+        let guide_y = head.max.y + 3.0;
+        let (from, to) = match edit {
+            NoteTimeEdit::Onset => (x, x + preview.unwrap_or(current).saturating_sub(current) as f32 * PX_PER_TICK),
+            NoteTimeEdit::Duration => (head.center().x, head.center().x + preview.unwrap_or(current) as f32 * PX_PER_TICK),
+        };
+        p.line_segment([pos2(from, guide_y), pos2(to, guide_y)], Stroke::new(1.0, ink));
+        p.line_segment([pos2(to, guide_y - 3.0), pos2(to, guide_y + 3.0)], Stroke::new(1.5, ink));
+        p.circle_filled(pos2(x, head.center().y), 2.0, ink);
     }
-    let commit = preview.filter(|_| released).or(keyboard_trim).filter(|&length| length != note.length);
+    let commit = preview.filter(|_| released).or(keyboard_edit).filter(|&value| value != current);
     (preview, commit)
 }
 
@@ -356,14 +376,14 @@ fn paint_note(p: &egui::Painter, head: Rect, step: i32, alteration: i16, shown_l
     }
 }
 
-/// Score view for the target MIDI clip with direct note duration editing.
+/// Score view for the target MIDI clip with direct timing and duration editing.
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_score;
     if !open {
         return;
     }
     let mut overlap_change = None;
-    let mut trim_change = None;
+    let mut note_change = None;
     let revision = app.engine.revision;
     let document = app.doc_epoch;
     egui::Window::new(crate::localization::text("Score Editor"))
@@ -459,42 +479,57 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 // Notes.
                 for (index, n) in notes.iter().enumerate() {
                     let x = left + n.start as f32 * PX_PER_TICK;
-                    let onset = s.tempo.tick_to_samples(base.saturating_add(n.start), s.sample_rate);
-                    let (step, alteration) = written_pitch(&keys, n.pitch, onset);
-                    let y = y_of(step);
-                    let head = Rect::from_center_size(pos2(x, y), vec2(10.0, 7.5));
+                    let spelling_at = |start: i64| {
+                        let onset = s.tempo.tick_to_samples(base.saturating_add(start), s.sample_rate);
+                        written_pitch(&keys, n.pitch, onset)
+                    };
+                    let make_head = |x, step| Rect::from_center_size(pos2(x, y_of(step)), vec2(10.0, 7.5));
+                    let (mut step, mut alteration) = spelling_at(n.start);
+                    let mut head = make_head(x, step);
                     let mut shown_length = n.length;
                     if !clip.edit_locked && (0..len_ticks).contains(&n.start) {
-                        let id = ui.scope_id().with(("score_duration", document, cid.0, index));
+                        let id = ui.scope_id().with(("score_note", document, cid.0, index));
                         let original = sequence.notes[index];
-                        let (preview, commit) = trim_handle(ui, id, head, revision, original, len_ticks - original.start);
-                        shown_length = preview.unwrap_or(shown_length);
-                        if let Some(length) = commit {
-                            trim_change = Some((cid, index, length));
+                        let (start, move_to) = note_time_handle(ui, id.with("onset"), head, revision, original, len_ticks, NoteTimeEdit::Onset);
+                        let (length, trim_to) =
+                            note_time_handle(ui, id.with("duration"), head, revision, original, len_ticks, NoteTimeEdit::Duration);
+                        if let Some(start) = start {
+                            (step, alteration) = spelling_at(start);
+                            head = make_head(left + start as f32 * PX_PER_TICK, step);
+                        }
+                        shown_length = length.unwrap_or(shown_length);
+                        if let Some(edit) = move_to.map(|start| (NoteTimeEdit::Onset, start)).or(trim_to.map(|len| (NoteTimeEdit::Duration, len))) {
+                            note_change = Some((cid, index, edit));
                         }
                     }
                     paint_note(&p, head, step, alteration, shown_length, ink);
                 }
             });
             if !clip.edit_locked {
-                ui.label(egui::RichText::new(text("Drag the right edge of a notehead to change its duration.")).small());
+                ui.label(egui::RichText::new(text("Drag a notehead’s left edge to move it or its right edge to change its duration.")).small());
             }
         });
     app.ui.show_score = open;
-    if let Some((clip, index, length)) = trim_change {
-        apply_trim(app, clip, index, length);
+    if let Some((clip, index, (edit, value))) = note_change {
+        apply_note_time(app, clip, index, edit, value);
     }
     if let Some((track, mode)) = overlap_change {
         let _ = app.run("file.score_overlap", serde_json::json!({"track": track.0, "mode": mode.id()}));
     }
 }
 
-fn apply_trim(app: &mut SoundApp, clip: ClipId, index: usize, length: i64) {
-    if let Ok(result) = app.run("midi.note_edit", serde_json::json!({"clip": clip.0, "index": index, "length_ticks": length}))
+fn apply_note_time(app: &mut SoundApp, clip: ClipId, index: usize, edit: NoteTimeEdit, value: i64) {
+    let field = match edit {
+        NoteTimeEdit::Onset => "start_ticks",
+        NoteTimeEdit::Duration => "length_ticks",
+    };
+    let mut params = serde_json::json!({"clip": clip.0, "index": index});
+    params[field] = value.into();
+    if let Ok(result) = app.run("midi.note_edit", params)
         && app.midi.clip == Some(clip)
         && result["index"].as_u64() != Some(index as u64)
     {
-        // Editing length can reorder simultaneous notes of the same pitch.
+        // Changes to onset or duration can reorder notes in the shared sequence.
         app.midi.selected.clear();
     }
 }
@@ -565,6 +600,57 @@ mod tests {
         assert_eq!(read_note(harness.state()), shorter);
         assert!(harness.state_mut().engine.undo());
         assert_eq!(read_note(harness.state()), original);
+        assert!(!harness.state().engine.can_undo());
+    }
+
+    #[test]
+    fn moving_a_score_note_across_its_neighbor_preserves_its_duration_and_undo() {
+        use egui::{Event, Modifiers, PointerButton, vec2};
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_engine::Engine;
+        use soundcraft_model::{ChannelFormat, Clip, ClipContent, Session, TrackKind};
+
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Lead"));
+        let cid = session.new_clip_id();
+        let moved = Note { start: 480, length: 480, pitch: 64, velocity: 91, release_velocity: 72, channel: 1 };
+        let neighbor = Note { start: 1200, length: 240, pitch: 67, velocity: 96, release_velocity: 65, channel: 1 };
+        let sequence = soundcraft_midi::Sequence { notes: vec![moved, neighbor], ..Default::default() };
+        session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(cid, "Phrase", 0, 72_000, sequence));
+        session.edit.selected_clips.push(cid);
+        let mut app = crate::SoundApp::new(Engine::new(session), None, crate::Services::default());
+        app.ui.show_score = true;
+        let mut harness = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(1200.0, 800.0))
+            .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
+        harness.run_steps(3);
+
+        let read_notes = |app: &crate::SoundApp| {
+            let (_, clip) = app.engine.session().find_clip(cid).unwrap();
+            let ClipContent::Midi { sequence } = &clip.content else { panic!("expected a MIDI clip") };
+            sequence.notes.clone()
+        };
+        let from = harness
+            .query_all_by_label("Move note in time")
+            .map(|handle| handle.rect())
+            .min_by(|a, b| a.left().total_cmp(&b.left()))
+            .unwrap()
+            .center();
+        let to = from + vec2(960.0 * super::PX_PER_TICK, 0.0);
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        harness.event(Event::PointerMoved(from));
+        harness.run_steps(1);
+        harness.event(button(from, true));
+        harness.run_steps(1);
+        harness.event(Event::PointerMoved(to));
+        harness.run_steps(1);
+        assert_eq!(read_notes(harness.state()), [moved, neighbor]);
+        harness.event(button(to, false));
+        harness.run_steps(1);
+        assert_eq!(read_notes(harness.state()), [neighbor, Note { start: 1440, ..moved }]);
+        assert!(harness.state_mut().engine.undo());
+        assert_eq!(read_notes(harness.state()), [moved, neighbor]);
         assert!(!harness.state().engine.can_undo());
     }
 
