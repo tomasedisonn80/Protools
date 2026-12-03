@@ -123,7 +123,8 @@ pub enum Dialog {
     },
     RelinkAudio {
         source: SourceId,
-        directory: String,
+        location: String,
+        substitute: bool,
     },
     DiskAllocation(disk_allocation::DiskAllocation),
     ImportSessionData {
@@ -142,6 +143,7 @@ pub enum Dialog {
     },
     Bounce {
         path: String,
+        default_folder: String,
         format: EncodeFormat,
         bit_depth: String,
         normalize: bool,
@@ -273,6 +275,7 @@ pub enum Dialog {
         bit_depth: String,
         recording_format: RecordingFormat,
         split_mono: bool,
+        pan_depth_db: Option<f64>,
     },
     // Clip › Loop…: `length` is typed in `format`, measured from `start` (the first selected clip's).
     // `filled` is the text the field opened with and the exact length it stands for.
@@ -428,8 +431,17 @@ impl Dialogs {
         if !soundcraft_engine::io::has_audio_identity(e.session(), source) {
             return false;
         }
-        let directory = e.session().folder.as_ref().map_or_else(default_dir, |folder| folder.join("Audio Files").to_string_lossy().into_owned());
-        self.set(Dialog::RelinkAudio { source, directory });
+        let location = e.session().folder.as_ref().map_or_else(default_dir, |folder| folder.join("Audio Files").to_string_lossy().into_owned());
+        self.set(Dialog::RelinkAudio { source, location, substitute: false });
+        true
+    }
+
+    pub(crate) fn open_audio_substitute(&mut self, e: &Engine, source: SourceId) -> bool {
+        if !soundcraft_engine::io::can_substitute_audio(e.session(), source) {
+            return false;
+        }
+        let location = e.session().folder.as_ref().map_or_else(default_dir, |folder| folder.to_string_lossy().into_owned());
+        self.set(Dialog::RelinkAudio { source, location, substitute: true });
         true
     }
 
@@ -654,7 +666,9 @@ impl Dialogs {
                     .filter(|d| !d.as_os_str().is_empty())
                     .map_or(home.clone(), |d| d.display().to_string());
                 Dialog::Bounce {
-                    path: format!("{dir}/{name} Bounce.wav"),
+                    path: soundcraft_engine::cmd::project_bounce_path(e, "wav")
+                        .map_or_else(|| format!("{dir}/{name} Bounce.wav"), |path| path.to_string_lossy().into_owned()),
+                    default_folder: soundcraft_engine::cmd::bounce_folder(e.session()).unwrap_or_default(),
                     format: EncodeFormat::Wav,
                     bit_depth: "24".into(),
                     normalize: false,
@@ -685,6 +699,12 @@ impl Dialogs {
             "file.relink_audio_identity" => {
                 return match e.session().edit.selected_sources.as_slice() {
                     [source] => self.open_relink_audio(e, *source),
+                    _ => false,
+                };
+            }
+            "file.substitute_missing_audio" => {
+                return match e.session().edit.selected_sources.as_slice() {
+                    [source] => self.open_audio_substitute(e, *source),
                     _ => false,
                 };
             }
@@ -792,6 +812,7 @@ impl Dialogs {
                 bit_depth: session_depth_arg(e.session().bit_depth).into(),
                 recording_format: RecordingFormat::of(e.session()),
                 split_mono: soundcraft_model::recording::split_mono(e.session()),
+                pan_depth_db: soundcraft_model::stereo_pan_depth(&e.session().edit),
             },
             "file.score_setup" => {
                 let s = soundcraft_engine::score::ScoreSetup::from_session(e.session());
@@ -966,6 +987,8 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         "Export Report"
     } else if cmd == "file.relink_audio_identity" {
         "Find Matching Audio"
+    } else if cmd == "file.substitute_missing_audio" {
+        "Use Substitute"
     } else if replaces {
         "Replace"
     } else {
@@ -1227,6 +1250,43 @@ fn strip_silence_form(
     (action, rename_from)
 }
 
+fn copy_to_sends_form(ui: &mut egui::Ui, draft: &mut CopyToSends, enter: bool) -> Option<(String, Value)> {
+    let CopyToSends { tracks, available, pan_compatible, sends, properties, envelopes } = draft;
+    ui.horizontal(|ui| {
+        ui.radio_value(envelopes, false, crate::localization::text("Current Mix Values"));
+        ui.radio_value(envelopes, true, crate::localization::text("Automation Envelopes"));
+    });
+    if !available.iter().any(|available| *available) {
+        ui.label(crate::localization::text("The selected tracks have no assigned send slots in common."));
+    }
+    ui.horizontal_wrapped(|ui| {
+        for (slot, selected) in sends.iter_mut().enumerate() {
+            if available[slot] {
+                ui.checkbox(selected, crate::localized_format!("Send {}", char::from(b'A' + slot as u8)));
+            }
+        }
+    });
+    let can_pan = sends.iter().zip(pan_compatible.iter()).all(|(selected, compatible)| !selected || *compatible);
+    if !can_pan {
+        properties[1] = false;
+    }
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut properties[0], crate::localization::text("Volume"));
+        ui.add_enabled(can_pan, egui::Checkbox::new(&mut properties[1], crate::localization::text("Pan")))
+            .on_disabled_hover_text(crate::localization::text("Copying pan requires a mono track sending to a stereo bus."));
+        ui.checkbox(&mut properties[2], crate::localization::text("Mute"));
+    });
+    let can_copy = sends.iter().any(|send| *send) && properties.iter().any(|property| *property);
+    if buttons_enabled(ui, "Copy", enter, can_copy) {
+        let sends: Vec<_> = sends.iter().enumerate().filter_map(|(slot, selected)| selected.then_some(slot)).collect();
+        let parameters: Vec<_> =
+            ["volume", "pan", "mute"].into_iter().zip(properties.iter()).filter_map(|(name, selected)| selected.then_some(name)).collect();
+        let command = if *envelopes { "automation.copy_to_send" } else { "mix.copy_current_to_sends" };
+        return Some((command.into(), json!({"tracks": tracks, "sends": sends, "parameters": parameters})));
+    }
+    None
+}
+
 fn draw_delete_folder_tracks(ui: &mut egui::Ui, tracks: &[TrackId], keep: &mut bool, action: &mut Option<(String, Value)>) {
     ui.label(crate::localization::text("Keep the member tracks or delete them along with their folders?"));
     ui.horizontal(|ui| {
@@ -1278,7 +1338,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::SaveSessionCopy { .. } => "Save Session Copy",
         Dialog::SessionCredits(_) => "Edit Session Metadata",
         Dialog::MissingPlugins { .. } => "Missing Plug-ins",
-        Dialog::RelinkAudio { .. } => "Relink Audio by Identity",
+        Dialog::RelinkAudio { substitute: false, .. } => "Relink Audio by Identity",
+        Dialog::RelinkAudio { substitute: true, .. } => "Substitute Missing Audio",
         Dialog::DiskAllocation(_) => "Disk Allocation...",
         Dialog::ImportSessionData { .. } => "Import Session Data",
         Dialog::Bounce { .. } => "Bounce Mix",
@@ -1337,6 +1398,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::NewTracks(tracks) => {
                     let language = if app.ui.english_automatic_names { crate::localization::Language::English } else { app.ui.language };
                     tracks.set_naming_language(language);
+                    tracks.set_default_timebase(app.ui.new_tracks_tick_timebase);
                     action = tracks.show(ui, enter).map(|params| ("track.new".into(), params));
                 }
                 Dialog::DuplicateTracks(tracks) => {
@@ -1358,11 +1420,12 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     missing_plugin_rows(ui, plugins);
                     action = path_prompt_form(app, ui, "session.export_missing_plugins", path, "path", enter);
                 }
-                Dialog::RelinkAudio { source, directory } => {
+                Dialog::RelinkAudio { source, location, substitute } => {
                     if let Some(file) = app.engine.session().source(*source) {
                         ui.label(&file.name);
                     }
-                    action = path_prompt_form(app, ui, "file.relink_audio_identity", directory, "dir", enter).map(|(cmd, mut params)| {
+                    let (command, field) = if *substitute { ("file.substitute_missing_audio", "path") } else { ("file.relink_audio_identity", "dir") };
+                    action = path_prompt_form(app, ui, command, location, field, enter).map(|(cmd, mut params)| {
                         params["source"] = json!(source);
                         (cmd, params)
                     });
@@ -1437,7 +1500,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::Number { cmd, key, value, suffix, .. } => {
                     ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(value).speed(0.1)).accessible_name(crate::localized_format!("Value in {suffix}", suffix = suffix));
+                        ui.add(egui::DragValue::new(value).speed(0.1))
+                            .accessible_name(crate::localized_format!("Value in {suffix}", suffix = suffix));
                         ui.label(suffix.as_str());
                     });
                     if buttons(ui, "OK", enter) {
@@ -1524,39 +1588,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some(("mix.send_to_new_aux".into(), params));
                     }
                 }
-                Dialog::CopyToSends(CopyToSends { tracks, available, pan_compatible, sends, properties, envelopes }) => {
-                    ui.horizontal(|ui| {
-                        ui.radio_value(envelopes, false, crate::localization::text("Current Mix Values"));
-                        ui.radio_value(envelopes, true, crate::localization::text("Automation Envelopes"));
-                    });
-                    if !available.iter().any(|available| *available) {
-                        ui.label(crate::localization::text("The selected tracks have no assigned send slots in common."));
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        for (slot, selected) in sends.iter_mut().enumerate() {
-                            if available[slot] {
-                                ui.checkbox(selected, crate::localized_format!("Send {}", char::from(b'A' + slot as u8)));
-                            }
-                        }
-                    });
-                    let can_pan = sends.iter().zip(pan_compatible.iter()).all(|(selected, compatible)| !selected || *compatible);
-                    if !can_pan {
-                        properties[1] = false;
-                    }
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut properties[0], crate::localization::text("Volume"));
-                        ui.add_enabled(can_pan, egui::Checkbox::new(&mut properties[1], crate::localization::text("Pan")))
-                            .on_disabled_hover_text(crate::localization::text("Copying pan requires a mono track sending to a stereo bus."));
-                        ui.checkbox(&mut properties[2], crate::localization::text("Mute"));
-                    });
-                    let can_copy = sends.iter().any(|send| *send) && properties.iter().any(|property| *property);
-                    if buttons_enabled(ui, "Copy", enter, can_copy) {
-                        let sends: Vec<_> = sends.iter().enumerate().filter_map(|(slot, selected)| selected.then_some(slot)).collect();
-                        let parameters: Vec<_> = ["volume", "pan", "mute"].into_iter().zip(properties.iter())
-                            .filter_map(|(name, selected)| selected.then_some(name)).collect();
-                        let command = if *envelopes { "automation.copy_to_send" } else { "mix.copy_current_to_sends" };
-                        action = Some((command.into(), json!({"tracks": tracks, "sends": sends, "parameters": parameters})));
-                    }
+                Dialog::CopyToSends(copy) => {
+                    action = copy_to_sends_form(ui, copy, enter);
                 }
                 Dialog::Group { id, name, edit, mix, playlists, send_levels, insert_params, members } => {
                     ui.horizontal(|ui| {
@@ -1607,7 +1640,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some((cmd.into(), params));
                     }
                 }
-                Dialog::Session { frame_rate, bit_depth, recording_format, split_mono } => {
+                Dialog::Session { frame_rate, bit_depth, recording_format, split_mono, pan_depth_db } => {
                     ui.horizontal(|ui| {
                         ui.label(crate::localization::text("Total mix delay"));
                         let delay = app.meter_snapshot.output_delay_samples;
@@ -1617,22 +1650,42 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         );
                         ui.label(value);
                     });
-                    egui::ComboBox::from_label(crate::localization::text("Timecode Rate")).selected_text(crate::localization::text(frame_rate.as_str())).show_ui(ui, |ui| {
-                        for r in soundcraft_time::FrameRate::ALL {
-                            ui.selectable_value(frame_rate, r.label().to_string(), crate::localization::text(r.label()));
-                        }
-                    });
-                    egui::ComboBox::from_label(crate::localization::text("Bit Depth")).selected_text(crate::localization::text(bit_depth.as_str())).show_ui(ui, |ui| {
-                        for b in ["16", "24", "32f"] {
-                            ui.selectable_value(bit_depth, b.to_string(), crate::localization::text(b));
-                        }
-                    });
+                    egui::ComboBox::from_label(crate::localization::text("Timecode Rate"))
+                        .selected_text(crate::localization::text(frame_rate.as_str()))
+                        .show_ui(ui, |ui| {
+                            for r in soundcraft_time::FrameRate::ALL {
+                                ui.selectable_value(frame_rate, r.label().to_string(), crate::localization::text(r.label()));
+                            }
+                        });
+                    egui::ComboBox::from_label(crate::localization::text("Bit Depth"))
+                        .selected_text(crate::localization::text(bit_depth.as_str()))
+                        .show_ui(ui, |ui| {
+                            for b in ["16", "24", "32f"] {
+                                ui.selectable_value(bit_depth, b.to_string(), crate::localization::text(b));
+                            }
+                        });
+                    let shown_depth = pan_depth_db.unwrap_or(-3.0);
+                    egui::ComboBox::from_label(crate::localization::text("Stereo pan depth"))
+                        .selected_text(crate::localized_format!("{} dB", shown_depth))
+                        .show_ui(ui, |ui| {
+                            for depth in soundcraft_model::STEREO_PAN_DEPTHS {
+                                if ui.selectable_label(depth == shown_depth, crate::localized_format!("{} dB", depth)).clicked() {
+                                    *pan_depth_db = Some(depth);
+                                }
+                            }
+                        });
                     if !cfg!(target_arch = "wasm32") {
                         recording_format_choice(ui, recording_format, false);
                         crate::widgets::checkbox(ui, split_mono, crate::localization::text("Record multichannel takes as separate mono files"));
                     }
                     if buttons(ui, "OK", enter) {
-                        action = Some(("setup.session".into(), json!({"frame_rate": frame_rate, "bit_depth": bit_depth, "recording_format": recording_format.label(), "split_mono": split_mono})));
+                        let mut params = json!({
+                            "frame_rate": frame_rate, "bit_depth": bit_depth, "recording_format": recording_format.label(), "split_mono": split_mono,
+                        });
+                        if let Some(depth) = pan_depth_db {
+                            params["stereo_pan_depth_db"] = json!(depth);
+                        }
+                        action = Some(("setup.session".into(), params));
                     }
                 }
                 Dialog::Loop { by, count, length, format, start, filled } => {
@@ -1786,6 +1839,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Ok(v) if cmd == "file.relink_audio_identity" => {
                     app.ui.status = crate::localized_format!("Relinked audio to {}", v["path"].as_str().unwrap_or_default());
+                }
+                Ok(v) if cmd == "file.substitute_missing_audio" => {
+                    app.ui.status = crate::localized_format!("Substituted audio with {}", v["path"].as_str().unwrap_or_default());
                 }
                 Ok(v) if cmd == "event.tempo_stretch" => app.edit_layout.tempo_editor.follow_moved_events(&v),
                 Ok(_) => {}
@@ -2113,8 +2169,11 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
 }
 
 fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<Value> {
-    let Dialog::Bounce { path, format, bit_depth, normalize, dither } = dialog else { return None };
+    let Dialog::Bounce { path, default_folder, format, bit_depth, normalize, dither } = dialog else { return None };
     bounce_file_row(app, ui, path, format);
+    if !cfg!(target_arch = "wasm32") && app.engine.path.is_some() {
+        bounce_default_folder_form(app, ui, path, default_folder, *format);
+    }
     ui.horizontal(|ui| {
         egui::ComboBox::from_label(crate::localization::text("Format")).selected_text(format.container().name()).show_ui(ui, |ui| {
             for &f in EncodeFormat::ALL {
@@ -2146,6 +2205,22 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
         );
     }
     None
+}
+
+fn bounce_default_folder_form(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String, folder: &mut String, format: EncodeFormat) {
+    ui.collapsing(crate::localization::text("Default Project Folder"), |ui| {
+        let label = crate::localization::text("Folder relative to the session");
+        ui.label(label);
+        crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(folder).desired_width(260.0)), label);
+        if ui.button(crate::localization::text("Set Default Folder")).clicked()
+            && let Ok(result) = app.run("session.bounce_folder", json!({"folder": folder}))
+        {
+            *folder = result["folder"].as_str().unwrap_or_default().to_owned();
+            if let Some(default_path) = soundcraft_engine::cmd::project_bounce_path(&app.engine, format.extension()) {
+                *path = default_path.to_string_lossy().into_owned();
+            }
+        }
+    });
 }
 
 fn recording_format_choice(ui: &mut egui::Ui, recording_format: &mut RecordingFormat, saved_template: bool) {
@@ -2266,6 +2341,28 @@ fn loop_length(s: &Session, text: &str, format: soundcraft_time::TimeFormat, sta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_setup_can_change_the_stereo_pan_depth() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut app = SoundApp::new(Engine::default(), None, crate::Services::default());
+        assert!(app.dialogs.open_for_command(&app.engine, "setup.session"));
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1000.0, 700.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Stereo pan depth").click();
+        h.run_steps(2);
+        h.get_by_label("-6 dB").click();
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+        assert_eq!(soundcraft_model::stereo_pan_depth(&h.state().engine.session().edit), Some(-6.0));
+    }
 
     #[test]
     fn session_setup_displays_the_latest_reported_total_mix_delay() {

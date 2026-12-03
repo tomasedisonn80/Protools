@@ -294,6 +294,7 @@ const MAX_CLIP_OFFS: usize = 16;
 #[derive(Debug)]
 pub(crate) struct LiveNotes {
     owners: [Owner; MAX_OWNERS],
+    audition_pitch: Option<u8>,
     /// Controllers, pitch bend, aftertouch or a program change were passed to the instrument.
     controllers: bool,
     /// The last value each owner gave each controller. See "Controllers" in the module text.
@@ -325,6 +326,7 @@ impl Default for LiveNotes {
     fn default() -> Self {
         LiveNotes {
             owners: [Owner::default(); MAX_OWNERS],
+            audition_pitch: None,
             controllers: false,
             ctrls: [LiveCtrl::default(); MAX_LIVE_CTRLS],
             ctrl_order: 0,
@@ -493,7 +495,28 @@ impl LiveNotes {
     /// a note of the same pitch: instruments release by pitch, so that note-off would silence
     /// the key that is still down.
     pub(crate) fn holds(&self, note: u8) -> bool {
-        self.owners.iter().any(|o| o.holds(note))
+        self.audition_pitch == Some(note) || self.owners.iter().any(|o| o.holds(note))
+    }
+
+    /// Editor audition has its own note ownership, separate from a device and its sustain pedal.
+    pub(crate) fn audition(&mut self, instrument: &mut dyn Plugin, note: u8, velocity: u8) {
+        if velocity == 0 && self.audition_pitch != Some(note) {
+            return;
+        }
+        self.release_audition(instrument);
+        if velocity != 0 {
+            let already_sounding = self.sounding(note);
+            self.audition_pitch = Some(note);
+            if !already_sounding {
+                instrument.note_on(0, note, velocity);
+            }
+        }
+    }
+
+    pub(crate) fn release_audition(&mut self, instrument: &mut dyn Plugin) {
+        if let Some(pitch) = self.audition_pitch.take() {
+            self.end_note(instrument, 0, pitch);
+        }
     }
 
     /// The pitches the track's clips hold on the instrument, told before each block's live
@@ -787,6 +810,25 @@ mod tests {
         let mut log = Log::default();
         live.play(s.track(id).unwrap(), &mut log, events, None, 512);
         log.0
+    }
+
+    #[test]
+    fn virtual_audition_release_does_not_end_a_physically_held_note() {
+        let mut live = LiveNotes::default();
+        assert_eq!(play(&mut live, &[ev(0, 0x90, 64, 90)]), [(true, 64)]);
+        let mut virtual_events = Log::default();
+        live.audition(&mut virtual_events, 64, 100);
+        live.audition(&mut virtual_events, 64, 0);
+        assert!(virtual_events.0.is_empty());
+        assert!(live.holds(64));
+        assert_eq!(play(&mut live, &[ev(0, 0x80, 64, 0)]), [(false, 64)]);
+
+        live.audition(&mut virtual_events, 67, 100);
+        assert_eq!(play(&mut live, &[ev(0, 0x90, 67, 90), ev(0, 0x80, 67, 0)]), [(true, 67)]);
+        assert!(live.holds(67));
+        live.audition(&mut virtual_events, 67, 0);
+        assert_eq!(virtual_events.0, [(true, 67), (false, 67)]);
+        assert!(!live.holds(67));
     }
 
     #[test]

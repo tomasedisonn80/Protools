@@ -57,12 +57,20 @@ pub struct NewTracks {
     next_key: u64,
     focus_count: bool,
     naming_language: Language,
+    default_timebase: Option<&'static str>,
 }
 
 impl Default for NewTracks {
     /// Starts the dialog with one row whose count field receives focus.
     fn default() -> Self {
-        Self { rows: vec![NewTrackRow::default()], active: 0, next_key: 1, focus_count: true, naming_language: Language::English }
+        Self {
+            rows: vec![NewTrackRow::default()],
+            active: 0,
+            next_key: 1,
+            focus_count: true,
+            naming_language: Language::English,
+            default_timebase: None,
+        }
     }
 }
 
@@ -85,6 +93,16 @@ impl NewTracks {
         self.naming_language = language;
     }
 
+    pub(super) fn set_default_timebase(&mut self, ticks: bool) {
+        if self.default_timebase.is_none() {
+            let timebase = if ticks { "ticks" } else { "samples" };
+            self.default_timebase = Some(timebase);
+            for row in &mut self.rows {
+                row.timebase = timebase.into();
+            }
+        }
+    }
+
     /// Inserts a default row after `index` and moves focus to its count.
     fn insert_after(&mut self, index: usize) {
         if self.rows.len() >= MAX_TRACKS || self.rows.get(index).is_none() {
@@ -93,7 +111,12 @@ impl NewTracks {
         let Some(next) = self.next_key.checked_add(1) else { return };
         self.rows.insert(
             index + 1,
-            NewTrackRow { key: self.next_key, name: automatic_name(TrackKind::Audio, self.naming_language).into(), ..NewTrackRow::default() },
+            NewTrackRow {
+                key: self.next_key,
+                name: automatic_name(TrackKind::Audio, self.naming_language).into(),
+                timebase: self.default_timebase.unwrap_or("samples").into(),
+                ..NewTrackRow::default()
+            },
         );
         self.next_key = next;
         self.active = index + 1;

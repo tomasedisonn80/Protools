@@ -9,6 +9,14 @@ pub use craft_scraft_format::*;
 /// Session edit flag for globally bypassing automation playback and pass writing.
 pub const AUTOMATION_SUSPENDED: &str = "automation.suspended";
 
+/// Session setting and supported center gains for stereo panners.
+pub const STEREO_PAN_DEPTH: &str = "mix.stereo_pan_depth_db";
+pub const STEREO_PAN_DEPTHS: [f64; 4] = [0.0, -3.0, -4.5, -6.0];
+
+pub fn stereo_pan_depth(edit: &EditState) -> Option<f64> {
+    edit.values.get(STEREO_PAN_DEPTH).copied().filter(|depth| STEREO_PAN_DEPTHS.contains(depth))
+}
+
 mod bar_numbering;
 mod beat_anchors;
 mod conductor;
@@ -143,6 +151,24 @@ pub fn send_automation_slot(param: &AutoParam) -> Option<usize> {
         AutoParam::SendLevel(slot) | AutoParam::SendPan(slot) | AutoParam::SendMute(slot) => Some(usize::from(*slot)),
         _ => None,
     }
+}
+
+const INACTIVE_SEND_PREFIX: &str = "mix.send.inactive.";
+
+pub fn inactive_send_flag(track: TrackId, slot: usize) -> String {
+    format!("{INACTIVE_SEND_PREFIX}{}.{slot}", track.0)
+}
+
+/// The deactivated send assignments, without allocating keys on the playback thread.
+pub fn inactive_send_slots(edit: &EditState) -> impl Iterator<Item = (TrackId, usize)> + '_ {
+    use std::ops::Bound::{Included, Unbounded};
+    edit.flags.range::<str, _>((Included(INACTIVE_SEND_PREFIX), Unbounded)).map_while(|flag| flag.strip_prefix(INACTIVE_SEND_PREFIX)).filter_map(
+        |flag| {
+            let (track, slot) = flag.split_once('.')?;
+            let slot: usize = slot.parse().ok()?;
+            (slot < SEND_SLOTS).then_some((TrackId(track.parse().ok()?), slot))
+        },
+    )
 }
 
 /// An Aux return can receive a direct send through its matching input bus, or through a new

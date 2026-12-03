@@ -176,13 +176,24 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("mix.send_copy", "Copy Send", [], None, "{track?, slot, to_track?, to_slot} (empty destination)", has_selection, |e, p| transfer_send(
             e, p, true
         )),
+        cmd!(
+            "mix.send_active",
+            "Activate or Deactivate Send",
+            [],
+            None,
+            "{track?, slot, active?: bool} (omitted: read current state)",
+            has_selection,
+            send_active
+        ),
         cmd!("mix.send_remove", "Remove Send", [], None, "{track?, slot}", has_selection, |e, p| {
             let (t, slot) = track_slot(e, p, "mix.send_remove", SEND_SLOTS)?;
-            if let Some(tr) = e.session_mut().track_mut(t)
+            let session = e.session_mut();
+            if let Some(tr) = session.track_mut(t)
                 && let Some(s) = tr.mixer.sends.get_mut(slot)
             {
                 *s = None
             }
+            session.edit.set_flag(&soundcraft_model::inactive_send_flag(t, slot), false);
             Ok(json!({}))
         }),
         cmd!("mix.send_level", "Send Level", [], None, "{track?, slot, db?, pan?, mute?, pre_fader?}", has_selection, send_level),
@@ -887,7 +898,7 @@ fn bus_users(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn transfer_send(e: &mut Engine, p: &Value, copy: bool) -> Result<Value> {
-    use soundcraft_model::{Route, send_automation_slot, send_transfer_destination_available};
+    use soundcraft_model::{Route, inactive_send_flag, send_automation_slot, send_transfer_destination_available};
     let id = if copy { "mix.send_copy" } else { "mix.send_move" };
     let (from, slot) = track_slot(e, p, id, SEND_SLOTS)?;
     let to = super::track_param(e, id, p, "to_track")?.unwrap_or(from);
@@ -903,6 +914,8 @@ fn transfer_send(e: &mut Engine, p: &Value, copy: bool) -> Result<Value> {
         return Err(bad(id, "destination must support sends and have an empty slot with no recorded automation"));
     }
 
+    let source_flag = inactive_send_flag(from, slot);
+    let inactive = s.edit.flag(&source_flag);
     let send = send.clone();
     let lanes: Vec<_> = source
         .automation
@@ -924,12 +937,30 @@ fn transfer_send(e: &mut Engine, p: &Value, copy: bool) -> Result<Value> {
         let source = s.track_mut(from).ok_or_else(|| bad(id, "no source track"))?;
         source.mixer.sends[slot] = None;
         source.automation.retain(|lane| send_automation_slot(&lane.param) != Some(slot));
+        s.edit.set_flag(&source_flag, false);
     }
     let destination = s.track_mut(to).ok_or_else(|| bad(id, "no destination track"))?;
     destination.mixer.sends[to_slot] = Some(send);
     destination.automation.retain(|lane| send_automation_slot(&lane.param) != Some(to_slot));
     destination.automation.extend(lanes);
+    s.edit.set_flag(&inactive_send_flag(to, to_slot), inactive);
     Ok(json!({"track": to, "slot": to_slot}))
+}
+
+fn send_active(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "mix.send_active";
+    let (track, slot) = track_slot(e, p, id, SEND_SLOTS)?;
+    let session = e.session();
+    if session.track(track).and_then(|track| track.mixer.sends.get(slot)).and_then(Option::as_ref).is_none() {
+        return Err(bad(id, "empty send slot"));
+    }
+    let flag = soundcraft_model::inactive_send_flag(track, slot);
+    let current = !session.edit.flag(&flag);
+    let active = p.get("active").map(|v| v.as_bool().ok_or_else(|| bad(id, "`active` must be a boolean"))).transpose()?.unwrap_or(current);
+    if active != current {
+        e.session_mut().edit.set_flag(&flag, !active);
+    }
+    Ok(json!({"active": active}))
 }
 
 fn send_level(e: &mut Engine, p: &Value) -> Result<Value> {

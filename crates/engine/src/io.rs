@@ -18,6 +18,7 @@ mod midi;
 mod midi_take;
 mod missing_plugins;
 pub(crate) mod native_source;
+mod pcm_depth;
 mod picture_copy;
 mod range_copy;
 mod record;
@@ -27,8 +28,8 @@ mod source_folders;
 pub(crate) mod split_source;
 mod strip;
 
-pub use audio_relink::has_audio_identity;
-pub(crate) use audio_relink::relink_audio_identity;
+pub use audio_relink::{can_substitute_audio, has_audio_identity};
+pub(crate) use audio_relink::{relink_audio_identity, substitute_missing_audio};
 use bundle::BundleLimits;
 pub use bundle::{BUNDLE_EXTENSION, open_session_bytes, session_bundle};
 pub use import::{DecodedImport, add_source, decode_import, decode_import_with_format, import_audio_bytes, load_sampler_bytes, relink_videos};
@@ -896,6 +897,22 @@ fn configure_converted_session(session: &mut Session, encoding: &EncodeOptions, 
     session.edit.set_flag(picture_copy::PORTABLE_PICTURE, pictures && !session.videos.is_empty());
 }
 
+/// Prepare a configured bounce folder without following symlinks below the project root.
+pub(crate) fn with_project_bounce_folder<T>(root: &Path, folder: &Path, start: impl FnOnce() -> Result<T>) -> Result<T> {
+    let mut created = MediaWrites::default();
+    let mut destination = root.to_path_buf();
+    for segment in folder.components() {
+        let std::path::Component::Normal(name) = segment else {
+            return Err(EngineError::Io("The bounce folder must stay within the project".into()));
+        };
+        destination.push(name);
+        created.mkdir(&destination, false)?;
+    }
+    let job = start()?;
+    created.commit();
+    Ok(job)
+}
+
 fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> Result<(Session, usize, PathBuf)> {
     use craft_audio::EncodeFormat;
     use std::collections::HashMap;
@@ -1049,6 +1066,12 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     for (source, paths) in split_links {
         split_source::set_paths(&mut s, source, &paths)?;
     }
+    // Reserve the exact metadata field length before the document-size check. Byte-preserving
+    // copies fill in the original width once the bytes are read for writing.
+    for index in pending.iter().flat_map(|item| item.sources.iter().copied()) {
+        let source = s.sources[index].id;
+        pcm_depth::set(&mut s, source, pcm_depth::for_encoding(encoding.bit_depth));
+    }
     let mut picture_links = Vec::new();
     if options.pictures && !s.videos.is_empty() {
         make_dir(&dir)?;
@@ -1135,8 +1158,12 @@ fn write_interleaved_audio(
             craft_audio::encode(&item.audio.buffer, &opts).map_err(|err| EngineError::Io(format!("{}: {err}", item.stem)))?
         };
         let (path, new) = write_managed_audio(audio_dir, &item.folder, &item.stem, item.format.extension(), &bytes, tracked, media)?;
+        let depth = pcm_depth::read(&bytes, file_format);
         for i in item.sources {
-            session.sources[i].path.clone_from(&path);
+            let source = &mut session.sources[i];
+            source.path.clone_from(&path);
+            let id = source.id;
+            pcm_depth::set(session, id, depth);
         }
         written += usize::from(new);
     }
@@ -1699,7 +1726,7 @@ pub fn plan_takes(e: &Engine, unsaved_dir: &Path, input_channels: usize) -> Resu
                     crate::file_access::check_write(file).map_err(EngineError::Io)?;
                 }
                 if files.iter().all(|file| {
-                    !reserved.contains(file) && !(crate::file_access::check_read(file).is_ok() && std::fs::symlink_metadata(file).is_ok())
+                    !reserved.contains(file) && (crate::file_access::check_read(file).is_err() || std::fs::symlink_metadata(file).is_err())
                 }) {
                     reserved.extend(files);
                     return Ok((track.id, take_inputs(track, input_channels), take.path));

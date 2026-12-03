@@ -1685,3 +1685,17 @@ automation	trim	微调
 	Unavailable	不可用
 	Value in %	百分比值
 	Noise Burst Peak Protection	突发噪声峰值保护
+	Active	活动
+	Change note pitch	更改音符音高
+	Default Project Folder	默认项目文件夹
+	Folder relative to the session	相对于会话的文件夹
+	Follow piano roll grid	跟随钢琴卷帘网格
+	New note length	新音符时值
+	Select chord voice	选择和弦声部
+	Send {} active for {}	发送 {}（轨道 {}）的活动状态
+	Set Default Folder	设置默认文件夹
+	Split note here	在此处分割音符
+	Stereo pan depth	立体声声像深度
+	Substitute Missing Audio…	替换缺失音频…
+	Substituted audio with {}	已使用 {} 替换音频
+	{} dB	{} dB

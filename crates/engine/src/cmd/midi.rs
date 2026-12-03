@@ -31,6 +31,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!("midi.note_add", "Add Note", [], None, "{clip, pitch, start_ticks, length_ticks?: 480, velocity?: 100, channel?: 0}", always, note_add),
         cmd!("midi.note_edit", "Edit Note", [], None, "{clip, index, pitch?, start_ticks?, length_ticks?, velocity?}", always, note_edit),
+        cmd!("midi.note_split", "Split MIDI Note", [], None, "{clip, index, at_ticks: clip-local split point}", always, note_split),
         cmd!("midi.note_delete", "Delete Notes", [], None, "{clip, indices: [n]} | {parts: [{clip, indices: [n]}]}", always, note_delete),
         cmd!(
             "midi.notes_duplicate",
@@ -42,13 +43,22 @@ pub fn specs() -> Vec<CommandSpec> {
             notes_duplicate
         ),
         cmd!(
+            "midi.notes_trim_start",
+            "Trim Note Attacks",
+            [],
+            None,
+            "{clip, indices: [n] | parts: [{clip, indices: [n]}], ticks: signed delta}",
+            always,
+            |e, p| notes_trim(e, p, true)
+        ),
+        cmd!(
             "midi.notes_trim_end",
             "Trim Note Releases",
             [],
             None,
             "{clip, indices: [n] | parts: [{clip, indices: [n]}], ticks: signed delta}",
             always,
-            notes_trim_end
+            |e, p| notes_trim(e, p, false)
         ),
         cmd!(
             "midi.notes_set_start",
@@ -157,6 +167,33 @@ fn note_edit(e: &mut Engine, p: &Value) -> Result<Value> {
     let edited = *n;
     let index = sort_and_follow_notes(seq, &HashSet::from([idx])).into_iter().next();
     Ok(json!({"note": edited, "index": index}))
+}
+
+fn split_note_at(note: Note, at: i64) -> Option<[Note; 2]> {
+    let left = at.checked_sub(note.start)?;
+    if left <= 0 || left >= note.length {
+        return None;
+    }
+    Some([Note { length: left, ..note }, Note { start: at, length: note.length - left, ..note }])
+}
+
+fn note_split(e: &mut Engine, p: &Value) -> Result<Value> {
+    let command = "midi.note_split";
+    let clip = clip_id(p, command)?;
+    let index = p
+        .get("index")
+        .and_then(Value::as_u64)
+        .and_then(|value| usize::try_from(value).ok())
+        .ok_or_else(|| bad(command, "`index` must be a note index"))?;
+    let at = p.get("at_ticks").and_then(Value::as_i64).ok_or_else(|| bad(command, "`at_ticks` must be a clip-local tick"))?;
+    let sequence = seq_mut(e, clip, command)?;
+    let original = *sequence.notes.get(index).ok_or_else(|| bad(command, "note index out of range"))?;
+    let [left, right] = split_note_at(original, at).ok_or_else(|| bad(command, "the split point must be inside the note"))?;
+    sequence.notes[index] = left;
+    let right_index = sequence.notes.len();
+    sequence.notes.push(right);
+    let indices = sort_and_follow_notes(sequence, &HashSet::from([index, right_index]));
+    Ok(json!({"parts":[{"clip": clip.0, "indices": indices}]}))
 }
 
 fn indices(p: &Value) -> Vec<usize> {
@@ -314,8 +351,17 @@ pub fn trim_note_end_delta<'a>(notes: impl IntoIterator<Item = &'a Note>, ticks:
     })
 }
 
-fn notes_trim_end(e: &mut Engine, p: &Value) -> Result<Value> {
-    let command = "midi.notes_trim_end";
+/// Clamp a shared attack adjustment to keep starts in the clip and releases fixed.
+pub fn trim_note_start_delta<'a>(notes: impl IntoIterator<Item = &'a Note>, ticks: i64) -> i64 {
+    notes.into_iter().fold(ticks, |delta, note| {
+        let room_before = note.start.max(0);
+        let room_after = note.end().saturating_sub(note.start).saturating_sub(1).max(0);
+        delta.clamp(-room_before, room_after)
+    })
+}
+
+fn notes_trim(e: &mut Engine, p: &Value, leading: bool) -> Result<Value> {
+    let command = if leading { "midi.notes_trim_start" } else { "midi.notes_trim_end" };
     let parts = match note_parts(p, command)? {
         Some(parts) => parts,
         None => vec![NotePart { clip: clip_id(p, command)?, indices: indices(p) }],
@@ -327,7 +373,8 @@ fn notes_trim_end(e: &mut Engine, p: &Value) -> Result<Value> {
         if part.indices.iter().any(|index| *index >= sequence.notes.len()) {
             return Err(bad(command, "note index out of range"));
         }
-        delta = trim_note_end_delta(part.indices.iter().map(|index| &sequence.notes[*index]), delta);
+        let notes = part.indices.iter().map(|index| &sequence.notes[*index]);
+        delta = if leading { trim_note_start_delta(notes, delta) } else { trim_note_end_delta(notes, delta) };
     }
     let mut adjusted = Vec::with_capacity(parts.len());
     for part in parts.into_iter().filter(|part| !part.indices.is_empty()) {
@@ -338,7 +385,13 @@ fn notes_trim_end(e: &mut Engine, p: &Value) -> Result<Value> {
             let selected: HashSet<_> = part.indices.into_iter().collect();
             for index in &selected {
                 let note = &mut sequence.notes[*index];
-                note.length = note.length.max(1).saturating_add(delta);
+                if leading {
+                    let end = note.end();
+                    note.start = note.start.saturating_add(delta);
+                    note.length = end.saturating_sub(note.start).max(1);
+                } else {
+                    note.length = note.length.max(1).saturating_add(delta);
+                }
             }
             sort_and_follow_notes(sequence, &selected)
         };

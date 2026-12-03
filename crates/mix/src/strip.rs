@@ -243,6 +243,7 @@ impl SlotCtx<'_> {
 pub(crate) struct LiveInput<'a> {
     pub(crate) input: &'a [Vec<f32>],
     pub(crate) midi: &'a [LiveMidi],
+    pub(crate) audition: &'a [Option<crate::AuditionEvent>; 2],
     pub(crate) ports: Option<&'a MidiPorts>,
     /// Ports whose events were dropped before this block.
     pub(crate) midi_lost: u64,
@@ -408,6 +409,9 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
             }
         }
         strip.live.set_clip_notes(&strip.held);
+        for event in live.audition.iter().flatten().filter(|event| event.track == t.id) {
+            strip.live.audition(inst.plugin.as_mut(), event.pitch, event.velocity);
+        }
         if monitor_midi {
             strip.live.play(t, inst.plugin.as_mut(), live.midi, live.ports, frames);
         } else if strip.live.touched() && strip.live.release(inst.plugin.as_mut()) {

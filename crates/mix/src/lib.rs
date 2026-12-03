@@ -87,7 +87,7 @@ pub use offline::{
 pub use pan::itu_stereo_fold;
 use pan::{PanSpec, apply_matrix, apply_matrix_span, build_matrix};
 pub use routing::solo_mutes;
-use routing::{any_solo, processing_order, structure_fingerprint};
+use routing::{InactiveSends, any_solo, processing_order, structure_fingerprint};
 use strip::{
     Block, BusBuf, LiveInput, SlotCtx, Strip, apply_params, contain_failure, note_insert_latency, process_strip, strip_channels, strip_format,
 };
@@ -121,6 +121,14 @@ pub fn main_channels(s: &Session) -> usize {
     s.main_format().channels().clamp(MAIN_CHANNELS, MAX_CHANNELS)
 }
 
+/// A score preview for one instrument, at the start of the next block. Zero velocity releases it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuditionEvent {
+    pub track: TrackId,
+    pub pitch: u8,
+    pub velocity: u8,
+}
+
 /// Renders sessions. Keep one per playback stream; plugin state persists across blocks.
 pub struct MixEngine {
     sample_rate: f32,
@@ -138,6 +146,7 @@ pub struct MixEngine {
     /// Snapshot key of the session the strips/order were synced to.
     synced: (usize, usize, usize),
     order: Vec<usize>,
+    inactive_sends: InactiveSends,
     /// Current total compensation delay (samples) of the main mix: the slowest track and aux
     /// returns, and the master faders' inserts.
     pub latency: usize,
@@ -155,6 +164,8 @@ pub struct MixEngine {
     /// Live MIDI input for the next block, set by the audio host: record-enabled and
     /// input-monitored MIDI and instrument tracks play it. Keep its capacity; `render` only reads.
     pub midi: Vec<LiveMidi>,
+    /// Direct editor previews, independent of the recorded MIDI input feed.
+    pub audition: [Option<AuditionEvent>; 2],
     /// Names of the ports the events in `midi` come from (for tracks that listen to one device).
     pub midi_ports: Option<Arc<MidiPorts>>,
     /// Ports ([`midi_port_bit`]) whose events were dropped before this block, set by the audio
@@ -198,6 +209,7 @@ impl MixEngine {
             last_end: 0,
             synced: (0, 0, 0),
             order: Vec::new(),
+            inactive_sends: InactiveSends::default(),
             latency: 0,
             track_latency: 0,
             aux_fed: Vec::new(),
@@ -206,6 +218,7 @@ impl MixEngine {
             midi: Vec::new(),
             midi_ports: None,
             midi_lost: 0,
+            audition: [None; 2],
             monitor_only: false,
             mute_armed_while_stopped: false,
             recording: false,
@@ -277,6 +290,7 @@ impl MixEngine {
 
     /// Reset all plugin state (on stop / seek).
     pub fn reset(&mut self) {
+        self.audition = [None; 2];
         for s in self.strips.values_mut() {
             for p in s.plugins.iter_mut().flatten() {
                 p.plugin.reset();
@@ -390,10 +404,18 @@ impl MixEngine {
             if strip.instrument.as_ref().map(|p| (p.id.as_str(), p.ch)) != want.map(|i| (i.plugin.as_str(), ich))
                 || (want.is_some() && cx.waiting(t.id, INSTRUMENT_SLOT))
             {
-                let old = strip.instrument.take();
+                let mut old = strip.instrument.take();
+                if let Some(instrument) = &mut old {
+                    strip.live.release_audition(instrument.plugin.as_mut());
+                }
                 cx.retire(old);
                 strip.instrument = want.and_then(|i| cx.make(t.id, INSTRUMENT_SLOT, i, ich));
                 strip.sample = None;
+            }
+            if t.inactive
+                && let Some(instrument) = &mut strip.instrument
+            {
+                strip.live.release_audition(instrument.plugin.as_mut());
             }
             sync_sample(strip, want, s);
         }
@@ -426,7 +448,8 @@ impl MixEngine {
         let key = (structure_fingerprint(s), s.tracks.len(), s.busses.len());
         if key != self.synced {
             self.sync(s);
-            self.order = processing_order(s);
+            self.inactive_sends.sync(s);
+            self.order = processing_order(s, &self.inactive_sends);
             self.synced = key;
         }
     }
@@ -492,9 +515,16 @@ impl MixEngine {
         // Delay compensation: align every strip to the slowest. Direct-to-main outputs also wait
         // for the slowest aux return. Aux latency has to be read before those outputs are routed,
         // or the first block (and a one-block bounce probe) still sees zero.
-        self.compensate_delay(s, &mut work, blk);
+        let law = match soundcraft_model::stereo_pan_depth(&s.edit) {
+            Some(0.0) => PanLaw::Zero,
+            Some(-3.0) => PanLaw::Minus3,
+            Some(-4.5) => PanLaw::Minus4_5,
+            Some(-6.0) => PanLaw::Minus6,
+            _ => self.pan_law,
+        };
+        self.compensate_delay(s, &mut work, blk, law);
         self.work = work;
-        self.render_auxes(s, &order, blk, midi_target);
+        self.render_auxes(s, &order, blk, midi_target, law);
         self.order = order;
         self.render_masters(s, blk);
         // Projects with the standalone metronome retain their post-master click.
@@ -509,6 +539,7 @@ impl MixEngine {
         LiveInput {
             input: &self.input,
             midi: &self.midi,
+            audition: &self.audition,
             ports: self.midi_ports.as_deref(),
             midi_lost: self.midi_lost,
             midi_target,
@@ -558,7 +589,7 @@ impl MixEngine {
     }
 
     /// Delay compensation for the independent strips (`work`), then route them back into the engine.
-    fn compensate_delay(&mut self, s: &Session, work: &mut Vec<(usize, Strip)>, blk: Block) {
+    fn compensate_delay(&mut self, s: &Session, work: &mut Vec<(usize, Strip)>, blk: Block, law: PanLaw) {
         let frames = blk.frames;
         let pdc = s.edit.delay_compensation;
         if pdc {
@@ -617,7 +648,7 @@ impl MixEngine {
         }
         for (i, st) in work.iter_mut() {
             if let Some(t) = s.tracks.get(*i) {
-                self.route_strip(t, st, blk);
+                self.route_strip(t, st, blk, law);
             }
         }
         for (i, st) in work.drain(..) {
@@ -628,7 +659,7 @@ impl MixEngine {
     }
 
     /// Phase 2: auxes in dependency order (they read busses).
-    fn render_auxes(&mut self, s: &Session, order: &[usize], blk: Block, midi_target: Option<TrackId>) {
+    fn render_auxes(&mut self, s: &Session, order: &[usize], blk: Block, midi_target: Option<TrackId>, law: PanLaw) {
         let frames = blk.frames;
         let pdc = s.edit.delay_compensation;
         let lmax_a = self.aux_latency;
@@ -644,7 +675,7 @@ impl MixEngine {
             st.align.process(&mut st.buf, frames);
             st.send_post_age = st.send_post_age.delayed(st.align.len);
             st.out_extra.set(0, ch);
-            self.route_strip(t, &mut st, blk);
+            self.route_strip(t, &mut st, blk, law);
             self.strips.insert(t.id, st);
         }
     }
@@ -734,16 +765,16 @@ impl MixEngine {
     }
 
     /// Send, meter and pan a processed strip into the busses / main mix.
-    fn route_strip(&mut self, t: &Track, strip: &mut Strip, blk: Block) {
+    fn route_strip(&mut self, t: &Track, strip: &mut Strip, blk: Block, law: PanLaw) {
         let Block { pos, frames, automation_suspended, .. } = blk;
         let m = self.meters.entry(t.id).or_default();
         m.measure(&strip.buf, frames, strip.gr);
         m.plugin_failures = strip.failures;
         let src_fmt = strip_format(t, strip.buf.len());
-        let law = self.pan_law;
+        let inactive_sends = self.inactive_sends.for_track(t.id);
         for (i, snd) in t.mixer.sends.iter().enumerate() {
             let Some(snd) = snd else { continue };
-            if strip.muted {
+            if strip.muted || inactive_sends.get(i).copied().unwrap_or_default() {
                 continue;
             }
             let src = if snd.pre_fader { &strip.pre } else { &strip.buf };

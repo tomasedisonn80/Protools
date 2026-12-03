@@ -9,7 +9,7 @@ use crate::theme::{bold, regular};
 use egui::{Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 use soundcraft_engine::score::{OverlapNotation, ScoreEditorCredits, ScoreSetup, truncate_overlaps};
 use soundcraft_midi::Note;
-use soundcraft_model::{BeatUnit, ClipContent, ClipId, Session, SessionPosition, Tool};
+use soundcraft_model::{BeatUnit, ClipContent, ClipId, Session, SessionPosition, Tool, TrackId};
 use soundcraft_time::{GridValue, NoteValue, Samples, TICKS_PER_QUARTER, TempoMap};
 use std::borrow::Cow;
 
@@ -269,9 +269,38 @@ enum NoteTimeEdit {
 }
 
 #[derive(Clone, Copy)]
-struct NoteTimeDrag {
+enum NoteEdit {
+    Onset(i64),
+    Duration(i64),
+    Pitch(u8),
+}
+
+#[derive(Clone, Copy)]
+struct NoteDrag {
     revision: u64,
-    from_x: f32,
+    from: Pos2,
+}
+
+fn note_drag(ui: &egui::Ui, handle: &egui::Response, revision: u64) -> (Option<egui::Vec2>, bool, bool) {
+    let state = handle.id.with("drag_origin");
+    let primary = egui::PointerButton::Primary;
+    if handle.drag_started_by(primary)
+        && let Some(from) = ui.input(|input| input.pointer.press_origin())
+    {
+        handle.request_focus();
+        ui.ctx().data_mut(|data| data.insert_temp(state, NoteDrag { revision, from }));
+    }
+    let dragging = handle.dragged_by(primary);
+    let released = handle.drag_stopped_by(primary);
+    let cancelled = dragging && crate::framework::escape_pressed(ui.ctx());
+    let drag = ui.ctx().data(|data| data.get_temp::<NoteDrag>(state));
+    if cancelled || released {
+        ui.ctx().data_mut(|data| data.remove::<NoteDrag>(state));
+    }
+    let delta = drag
+        .filter(|d| d.revision == revision && !cancelled && (dragging || released))
+        .and_then(|d| handle.interact_pointer_pos().map(|point| point - d.from));
+    (delta, dragging, released)
 }
 
 fn note_time_handle(
@@ -289,7 +318,11 @@ fn note_time_handle(
             (head.right(), egui::CursorIcon::ResizeHorizontal, note.length, 1, clip_length.saturating_sub(note.start), "Trim note duration")
         }
     };
-    let hit = Rect::from_center_size(pos2(x, head.center().y), vec2(8.0, 12.0));
+    let edge = match edit {
+        NoteTimeEdit::Onset => x - 2.0,
+        NoteTimeEdit::Duration => x + 2.0,
+    };
+    let hit = Rect::from_center_size(pos2(edge, head.center().y), vec2(6.0, 12.0));
     if !ui.clip_rect().intersects(hit) {
         return (None, None);
     }
@@ -298,29 +331,8 @@ fn note_time_handle(
     let label = crate::localization::text(label);
     let handle = ui.interact(hit, id, Sense::drag()).on_hover_cursor(cursor).on_hover_text(label);
     handle.widget_info(|| egui::WidgetInfo::slider(true, current as f64, label));
-    let state = id.with("time_drag");
-    let primary = egui::PointerButton::Primary;
-    if handle.drag_started_by(primary)
-        && let Some(from) = ui.input(|input| input.pointer.press_origin())
-    {
-        handle.request_focus();
-        ui.ctx().data_mut(|data| data.insert_temp(state, NoteTimeDrag { revision, from_x: from.x }));
-    }
-    let dragging = handle.dragged_by(primary);
-    let released = handle.drag_stopped_by(primary);
-    let cancelled = dragging && crate::framework::escape_pressed(ui.ctx());
-    let drag = ui.ctx().data(|data| data.get_temp::<NoteTimeDrag>(state));
-    if cancelled || released {
-        ui.ctx().data_mut(|data| data.remove::<NoteTimeDrag>(state));
-    }
-    let preview = if !cancelled && (dragging || released) {
-        drag.filter(|d| d.revision == revision).and_then(|d| {
-            let x = handle.interact_pointer_pos()?.x;
-            Some(shifted(((x - d.from_x) / PX_PER_TICK).round() as i64))
-        })
-    } else {
-        None
-    };
+    let (delta, dragging, released) = note_drag(ui, &handle, revision);
+    let preview = delta.map(|offset| shifted((offset.x / PX_PER_TICK).round() as i64));
     let keyboard_edit = if handle.has_focus() && !dragging && !released {
         ui.input_mut(|input| {
             let step = TICKS_PER_QUARTER / 4;
@@ -350,6 +362,46 @@ fn note_time_handle(
     }
     let commit = preview.filter(|_| released).or(keyboard_edit).filter(|&value| value != current);
     (preview, commit)
+}
+
+struct PitchPreview {
+    pitch: Option<u8>,
+    changed: Option<u8>,
+    commit: Option<u8>,
+}
+
+fn pitch_handle(ui: &egui::Ui, id: egui::Id, head: Rect, revision: u64, note: Note, step: i32, key: KeySpelling) -> PitchPreview {
+    let hit = Rect::from_center_size(head.center(), vec2(7.5, 12.0));
+    let mut result = PitchPreview { pitch: None, changed: None, commit: None };
+    if !ui.clip_rect().intersects(hit) {
+        return result;
+    }
+    let label = crate::localization::text("Change note pitch");
+    let handle = ui.interact(hit, id, Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text(label);
+    handle.widget_info(|| egui::WidgetInfo::slider(true, f64::from(note.pitch), label));
+    let (delta, _, released) = note_drag(ui, &handle, revision);
+    let heard_id = id.with("last_pitch");
+    if handle.drag_started() || released && delta.is_none() {
+        ui.ctx().data_mut(|data| data.remove::<u8>(heard_id));
+    }
+    if let Some(delta) = delta {
+        let steps = (-delta.y / STEP).round() as i32;
+        result.pitch = if steps == 0 { Some(note.pitch) } else { key.pitch_at_step(step.saturating_add(steps)) };
+        if let Some(pitch) = result.pitch {
+            let previous = ui.ctx().data(|data| data.get_temp::<u8>(heard_id)).unwrap_or(note.pitch);
+            if pitch != previous {
+                result.changed = Some(pitch);
+                ui.ctx().data_mut(|data| data.insert_temp(heard_id, pitch));
+            }
+            if released && pitch != note.pitch {
+                result.commit = Some(pitch);
+            }
+        }
+    }
+    if released {
+        ui.ctx().data_mut(|data| data.remove::<u8>(heard_id));
+    }
+    result
 }
 
 fn paint_note(p: &egui::Painter, head: Rect, step: i32, alteration: i16, shown_length: i64, ink: Color32) {
@@ -467,11 +519,12 @@ impl TryFrom<String> for ScoreEntryDuration {
 pub struct ScoreEntryDefaults {
     pub duration: ScoreEntryDuration,
     pub velocity: u8,
+    pub audition: bool,
 }
 
 impl Default for ScoreEntryDefaults {
     fn default() -> Self {
-        Self { duration: ScoreEntryDuration::Fixed(BeatUnit::QUARTER), velocity: 100 }
+        Self { duration: ScoreEntryDuration::Fixed(BeatUnit::QUARTER), velocity: 100, audition: false }
     }
 }
 
@@ -485,8 +538,11 @@ impl ScoreEntryDefaults {
         if let Some(velocity) = params.get("velocity") {
             draft.velocity = velocity.as_u64().filter(|value| (1..=127).contains(value)).ok_or("velocity must be an integer from 1 to 127")? as u8;
         }
+        if let Some(audition) = params.get("audition") {
+            draft.audition = audition.as_bool().ok_or("audition must be true or false")?;
+        }
         *self = draft;
-        Ok(serde_json::json!({"duration": String::from(self.duration), "velocity": self.velocity}))
+        Ok(serde_json::json!({"duration": String::from(self.duration), "velocity": self.velocity, "audition": self.audition}))
     }
 }
 
@@ -541,6 +597,7 @@ fn pencil_controls(ui: &mut egui::Ui, tool: Tool, document: u64, defaults: &mut 
             };
             change = Some(next);
         }
+        ui.checkbox(&mut defaults.audition, text("Audition notes"));
         if pencil {
             egui::ComboBox::from_label(text("Note duration"))
                 .height(420.0)
@@ -571,6 +628,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let mut note_insert = None;
     let mut tool_change = None;
     let mut entry = app.ui.score_entry;
+    let mut preview = None;
     let revision = app.engine.revision;
     let document = app.doc_epoch;
     egui::Window::new(crate::localization::text("Score Editor"))
@@ -694,7 +752,29 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                             head = make_head(left + start as f32 * PX_PER_TICK, step);
                         }
                         shown_length = length.unwrap_or(shown_length);
-                        if let Some(edit) = move_to.map(|start| (NoteTimeEdit::Onset, start)).or(trim_to.map(|len| (NoteTimeEdit::Duration, len))) {
+                        let edit = move_to.map(NoteEdit::Onset).or(trim_to.map(NoteEdit::Duration));
+                        // The center handle changes only pitch. The two edges remain time controls.
+                        let original_sample = s.tempo.tick_to_samples(base.saturating_add(original.start), s.sample_rate);
+                        let key = key_at(&keys, original_sample);
+                        let pitch = pitch_handle(
+                            ui,
+                            id.with("pitch"),
+                            make_head(x, key.staff_pitch(n.pitch).0),
+                            revision,
+                            original,
+                            key.staff_pitch(n.pitch).0,
+                            key,
+                        );
+                        if let Some(pitch) = pitch.pitch {
+                            (step, alteration) = key.staff_pitch(pitch);
+                            head = make_head(x, step);
+                        }
+                        if entry.audition
+                            && let Some(pitch) = pitch.changed
+                        {
+                            preview = Some((tid, pitch, original.velocity));
+                        }
+                        if let Some(edit) = edit.or(pitch.commit.map(NoteEdit::Pitch)) {
                             note_change = Some((cid, index, edit));
                         }
                     }
@@ -711,7 +791,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     let head = Rect::from_center_size(pos2(left + note.start as f32 * PX_PER_TICK, y_of(step)), vec2(10.0, 7.5));
                     paint_note(&p, head, step, alteration, note.length, Color32::from_rgb(80, 115, 175));
                     if staff.clicked_by(egui::PointerButton::Primary) {
-                        note_insert = Some((cid, note));
+                        note_insert = Some((tid, cid, note));
                     }
                 }
             });
@@ -719,17 +799,20 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 let instruction = if pencil {
                     "Click the staff to add a note."
                 } else {
-                    "Drag a notehead’s left edge to move it or its right edge to change its duration."
+                    "Drag a notehead to change pitch. Drag its left edge to move it or its right edge to trim it."
                 };
                 ui.label(egui::RichText::new(text(instruction)).small());
             }
         });
     app.ui.show_score = open;
+    if app.ui.score_entry.audition && (!entry.audition || !open) {
+        score_audition(app, ctx, None);
+    }
     app.ui.score_entry = entry;
     if let Some(tool) = tool_change {
         let _ = app.run("edit.tool", serde_json::json!({"tool": tool.id()}));
     }
-    if let Some((clip, note)) = note_insert
+    if let Some((track, clip, note)) = note_insert
         && app
             .run(
                 "midi.note_add",
@@ -738,22 +821,30 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }),
             )
             .is_ok()
-        && app.midi.clip == Some(clip)
     {
-        app.midi.selected.clear();
+        if app.midi.clip == Some(clip) {
+            app.midi.selected.clear();
+        }
+        if entry.audition {
+            preview = Some((track, note.pitch, note.velocity));
+        }
     }
-    if let Some((clip, index, (edit, value))) = note_change {
-        apply_note_time(app, clip, index, edit, value);
+    if let Some((clip, index, edit)) = note_change {
+        apply_note_edit(app, clip, index, edit);
+    }
+    if preview.is_some() && entry.audition && open {
+        score_audition(app, ctx, preview);
     }
     if let Some((track, mode)) = overlap_change {
         let _ = app.run("file.score_overlap", serde_json::json!({"track": track.0, "mode": mode.id()}));
     }
 }
 
-fn apply_note_time(app: &mut SoundApp, clip: ClipId, index: usize, edit: NoteTimeEdit, value: i64) {
-    let field = match edit {
-        NoteTimeEdit::Onset => "start_ticks",
-        NoteTimeEdit::Duration => "length_ticks",
+fn apply_note_edit(app: &mut SoundApp, clip: ClipId, index: usize, edit: NoteEdit) {
+    let (field, value) = match edit {
+        NoteEdit::Onset(ticks) => ("start_ticks", ticks),
+        NoteEdit::Duration(ticks) => ("length_ticks", ticks),
+        NoteEdit::Pitch(pitch) => ("pitch", i64::from(pitch)),
     };
     let mut params = serde_json::json!({"clip": clip.0, "index": index});
     params[field] = value.into();
@@ -761,8 +852,26 @@ fn apply_note_time(app: &mut SoundApp, clip: ClipId, index: usize, edit: NoteTim
         && app.midi.clip == Some(clip)
         && result["index"].as_u64() != Some(index as u64)
     {
-        // Changes to onset or duration can reorder notes in the shared sequence.
         app.midi.selected.clear();
+    }
+}
+
+fn score_audition(app: &SoundApp, _ctx: &egui::Context, note: Option<(TrackId, u8, u8)>) {
+    if note.is_some() && (app.engine.transport.playing || app.engine.transport.recording) {
+        return;
+    }
+    #[cfg(test)]
+    _ctx.data_mut(|data| {
+        let id = egui::Id::unique("score audition test events");
+        let events = data.get_temp_mut_or_default::<Vec<Option<(TrackId, u8, u8)>>>(id);
+        events.push(note);
+    });
+    if let Some(player) = &app.player {
+        if let Some((track, pitch, velocity)) = note {
+            player.audition_note(track, pitch, velocity);
+        } else {
+            player.stop_note_audition();
+        }
     }
 }
 
@@ -833,6 +942,77 @@ mod tests {
         assert!(harness.state_mut().engine.undo());
         assert_eq!(read_note(harness.state()), original);
         assert!(!harness.state().engine.can_undo());
+    }
+
+    #[test]
+    fn score_audition_requests_inserted_and_dragged_pitches_only_when_enabled() {
+        use egui::{Event, Modifiers, PointerButton, pos2, vec2};
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::json;
+        use soundcraft_engine::Engine;
+        use soundcraft_model::{ChannelFormat, Clip, Insert, Session, TrackId, TrackKind};
+
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Keys"));
+        let cid = session.new_clip_id();
+        let part = session.track_mut(track).unwrap();
+        part.instrument = Some(Insert::new("subtractive_synth"));
+        part.playlist_mut().unwrap().clips.push(Clip::midi(cid, "Phrase", 0, 96_000, soundcraft_midi::Sequence::default()));
+        session.edit.selected_clips.push(cid);
+        let mut app = crate::SoundApp::new(Engine::new(session), None, crate::Services::default());
+        app.ui.show_score = true;
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(1200.0, 800.0))
+            .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
+        h.run_steps(3);
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let enter = |h: &mut Harness<'_, crate::SoundApp>, tick, step| {
+            let staff = h.get_by_label("Score staff").rect();
+            let at = pos2(staff.left() + 70.0 + tick as f32 * super::PX_PER_TICK, staff.top() + 115.0 - step as f32 * super::STEP);
+            h.event(Event::PointerMoved(at));
+            h.run_steps(1);
+            h.event(button(at, true));
+            h.run_steps(1);
+            h.event(button(at, false));
+            h.run_steps(1);
+        };
+        let transpose_last = |h: &mut Harness<'_, crate::SoundApp>| {
+            let from =
+                h.query_all_by_label("Change note pitch").map(|handle| handle.rect()).max_by(|a, b| a.left().total_cmp(&b.left())).unwrap().center();
+            let to = from - vec2(0.0, 2.0 * super::STEP);
+            h.event(Event::PointerMoved(from));
+            h.run_steps(1);
+            h.event(button(from, true));
+            h.run_steps(1);
+            h.event(Event::PointerMoved(to));
+            h.run_steps(1);
+            h.event(button(to, false));
+            h.run_steps(1);
+        };
+        let tap = |h: &mut Harness<'_, crate::SoundApp>, label| {
+            h.get_by_label(label).click();
+            h.run_steps(2);
+        };
+
+        tap(&mut h, "Audition notes");
+        tap(&mut h, "Pencil");
+        enter(&mut h, 480, 2); // E4
+        tap(&mut h, "Pencil");
+        transpose_last(&mut h); // G4
+        tap(&mut h, "Audition notes");
+        tap(&mut h, "Pencil");
+        enter(&mut h, 1920, 0); // C4, silent
+        tap(&mut h, "Pencil");
+        transpose_last(&mut h); // E4, silent
+
+        let requests = h.ctx.data(|data| data.get_temp::<Vec<Option<(TrackId, u8, u8)>>>(egui::Id::unique("score audition test events")).unwrap());
+        assert_eq!(requests, [Some((track, 64, 100)), Some((track, 67, 100)), None]);
+        let result = h.state_mut().run("midi.notes", json!({"clip": cid.0})).unwrap();
+        let notes: Vec<Note> = serde_json::from_value(result["notes"].clone()).unwrap();
+        assert_eq!(notes.iter().map(|n| (n.start, n.pitch, n.length)).collect::<Vec<_>>(), [(480, 67, 960), (1920, 64, 960)]);
+        assert!(!h.state().engine.transport.playing);
+        assert_eq!(h.state().engine.transport.position, 0);
     }
 
     #[test]

@@ -269,6 +269,11 @@ fn source_items(app: &mut SoundApp, ui: &mut Ui, id: u64, whole: bool) {
     {
         app.dialogs.open_relink_audio(&app.engine, source);
         ui.close();
+    } else if soundcraft_engine::io::can_substitute_audio(app.engine.session(), source)
+        && ui.button(crate::localization::text("Substitute Missing Audio…")).clicked()
+    {
+        app.dialogs.open_audio_substitute(&app.engine, source);
+        ui.close();
     }
     audition_items(app, ui, source);
 }

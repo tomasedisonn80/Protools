@@ -3,7 +3,7 @@ use super::{
     OutputTrouble, Plugin, PluginEditor, PluginStateReader, PluginStates, PreparedInstance, Range, Receiver, Samples, Sender, Session, Shared,
     SyncSender, TrackId, devices, itu_stereo_fold, main_channels, midi, record, sync_channel,
 };
-use soundcraft_mix::{LiveMidi, midi_port_bit, midi_thru_for, midi_thru_target};
+use soundcraft_mix::{AuditionEvent, LiveMidi, midi_port_bit, midi_thru_for, midi_thru_target};
 
 use crate::audition::Audition;
 
@@ -131,6 +131,63 @@ pub(crate) fn guarded_block(fault: &Fault, shared: &Shared, out: &mut [f32], fil
     }
 }
 
+#[derive(Default)]
+struct NoteAudition {
+    note: Option<AuditionEvent>,
+    stopping: Option<AuditionEvent>,
+    started: bool,
+    remaining: usize,
+    tail: usize,
+}
+
+impl NoteAudition {
+    fn replace(&mut self, note: Option<AuditionEvent>, rate: u32) {
+        if self.started {
+            self.stopping = self.note.map(|event| AuditionEvent { velocity: 0, ..event });
+            self.tail = (rate / 4) as usize;
+        }
+        self.note = note;
+        self.started = false;
+        self.remaining = (rate / 8).max(1) as usize;
+    }
+
+    fn active(&self) -> bool {
+        self.note.is_some() || self.stopping.is_some() || self.tail > 0
+    }
+
+    fn block(&mut self, frames: usize, rate: u32) -> [Option<AuditionEvent>; 2] {
+        if self.started && self.remaining == 0 {
+            self.replace(None, rate);
+        }
+        let stop = self.stopping.take();
+        let start = self.note.filter(|_| !self.started);
+        self.started = self.note.is_some();
+        self.remaining = self.remaining.saturating_sub(frames);
+        self.tail = self.tail.saturating_sub(frames);
+        [stop, start]
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn callback_releases_audition_before_retargeting_and_after_timeout() {
+    let mut audition = NoteAudition::default();
+    let first = AuditionEvent { track: TrackId(4), pitch: 64, velocity: 91 };
+    let second = AuditionEvent { track: TrackId(4), pitch: 67, velocity: 91 };
+    audition.replace(Some(first), 48_000);
+    assert_eq!(audition.block(480, 48_000), [None, Some(first)]);
+    audition.replace(Some(second), 48_000);
+    assert_eq!(audition.block(480, 48_000), [Some(AuditionEvent { velocity: 0, ..first }), Some(second)]);
+    for _ in 0..12 {
+        assert_eq!(audition.block(480, 48_000), [None, None]);
+    }
+    assert_eq!(audition.block(480, 48_000), [Some(AuditionEvent { velocity: 0, ..second }), None]);
+    for _ in 0..25 {
+        audition.block(480, 48_000);
+    }
+    assert!(!audition.active());
+}
+
 /// State owned by the audio callback.
 pub(crate) struct AudioState {
     rx: Receiver<Cmd>,
@@ -152,6 +209,7 @@ pub(crate) struct AudioState {
     input: Option<Arc<record::InputRing>>,
     recording: bool,
     scrub: Option<Arc<super::scrub::ScrubOutput>>,
+    note_audition: NoteAudition,
     midi: Option<Arc<midi::MidiFeed>>,
     /// Live MIDI events of this callback not played yet: frames (session rate) until each is due.
     midi_pending: Vec<(i64, LiveMidi)>,
@@ -248,6 +306,7 @@ impl AudioState {
             input: None,
             recording: false,
             scrub: None,
+            note_audition: NoteAudition::default(),
             midi: None,
             midi_pending: Vec::with_capacity(MIDI_EVENTS),
             midi_delay: 0,
@@ -285,6 +344,14 @@ impl AudioState {
                     self.midi_loss_seen = [i64::MIN; 64];
                     self.midi_flag_seen = [i64::MIN; 64];
                 }
+                Cmd::NoteAudition(note) => {
+                    let note = note.filter(|event| {
+                        !self.playing
+                            && !self.recording
+                            && self.session.track(event.track).is_some_and(|track| track.instrument.is_some() && !track.inactive)
+                    });
+                    self.note_audition.replace(note, self.session.sample_rate.hz());
+                }
                 Cmd::Forget(gone) => {
                     self.unsent.forget(&gone);
                     if self.forget_shared.is_empty() {
@@ -319,6 +386,7 @@ impl AudioState {
                         let mut old = std::mem::replace(&mut self.mix, new_engine(s.sample_rate.as_f64() as f32));
                         let _ = self.garbage.send(old.drain_plugins());
                         self.mix.midi_ports = self.midi.as_ref().map(|f| Arc::clone(f.ports()));
+                        self.note_audition = NoteAudition::default();
                     }
                     self.mix.adopt(instances);
                     // The main format changed (a document edit, not steady state): resize.
@@ -345,6 +413,7 @@ impl AudioState {
                     self.pending_len = 0;
                     self.read = 0.0;
                     self.mix.reset();
+                    self.note_audition = NoteAudition::default();
                 }
                 Cmd::Stop => {
                     reset_position_or_processing = true;
@@ -354,6 +423,7 @@ impl AudioState {
                     self.looped = None;
                     self.audition = None;
                     self.mix.reset();
+                    self.note_audition = NoteAudition::default();
                 }
                 Cmd::Audition(target) => self.audition = target.map(|(source, channel)| Audition::new(source, channel)),
                 Cmd::Locate(at) => {
@@ -363,6 +433,7 @@ impl AudioState {
                     self.pending_len = 0;
                     self.read = 0.0;
                     self.mix.reset();
+                    self.note_audition = NoteAudition::default();
                 }
             }
         }
@@ -672,6 +743,7 @@ impl AudioState {
         self.due_midi(n);
         self.mix.monitor_only = !self.playing;
         self.mix.mute_armed_while_stopped = self.shared.mute_armed_while_stopped.load(Ordering::Relaxed);
+        self.mix.audition = self.note_audition.block(n, self.session.sample_rate.hz());
         self.mix.recording = self.recording;
         self.mix.render(&self.session, self.pos, n, &mut self.pending);
         self.send_garbage();
@@ -776,7 +848,8 @@ impl AudioState {
         let midi_target = midi_thru_target(&self.session);
         let midi_live = self.midi.as_ref().is_some_and(|f| f.connected() > 0)
             && self.session.tracks.iter().any(|t| t.kind.is_midi() && midi_thru_for(t, midi_target));
-        let monitoring = midi_live
+        let monitoring = self.note_audition.active()
+            || midi_live
             || (!self.playing && self.mix.has_pending_live_midi(&self.session))
             || (self.input.is_some() && self.session.tracks.iter().any(|t| t.mixer.input_monitor || t.mixer.record_arm));
         if !self.playing && !monitoring {

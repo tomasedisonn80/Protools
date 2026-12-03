@@ -27,10 +27,24 @@ pub(crate) fn send_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: us
     let mark = if compact { Mark::Arrow } else { Mark::Letter((b'a' + slot as u8) as char) };
     match &current {
         Some((s, name)) => {
+            let active = send_is_active(app, id, slot);
             let level = soundcraft_model::fader_db_to_pos(s.level_db);
-            let color = if s.mute { t.mute } else { t.text };
-            used_slot(ui.painter(), r, t.slot_face, mark, name, color, Some(SendSlotFace { level, pre_fader: s.pre_fader }));
-            let mode = crate::localization::text(if s.pre_fader { "Pre-fader" } else { "Post-fader" });
+            let color = if !active {
+                t.text_dim
+            } else if s.mute {
+                t.mute
+            } else {
+                t.text
+            };
+            let faces = if active { t.slot_face } else { t.slot_bypassed };
+            used_slot(ui.painter(), r, faces, mark, name, color, Some(SendSlotFace { level, pre_fader: s.pre_fader, active }));
+            let mode = crate::localization::text(if !active {
+                "Inactive"
+            } else if s.pre_fader {
+                "Pre-fader"
+            } else {
+                "Post-fader"
+            });
             route_resp.ctx.accesskit_node_builder(route_resp.id, |node| node.set_description(mode));
             let which = (b'A' + slot as u8) as char;
             let shown = app.ui.send_windows.contains(&(id, slot));
@@ -77,6 +91,10 @@ pub(crate) fn send_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: us
         None => empty_slot(ui.painter(), r, ui.rect_contains_pointer(r), mark),
     }
     send_route_menu(app, ui, &route_resp, id, slot, current);
+}
+
+fn send_is_active(app: &SoundApp, track: TrackId, slot: usize) -> bool {
+    !app.engine.session().edit.flag(&soundcraft_model::inactive_send_flag(track, slot))
 }
 
 /// Open the Send controls for a track and slot, keeping every other send window open.
@@ -126,6 +144,12 @@ fn send_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, sl
                 send_route_menu(app, ui, &destination, id, slot, Some((&send, route)));
                 let meter_label = crate::localized_format!("Send {} destination meter for {}", letter, name);
                 destination_meter(app, ui, &send.target, &meter_label);
+                let mut active = send_is_active(app, id, slot);
+                let active_label = crate::localized_format!("Send {} active for {}", letter, name);
+                let active_toggle = crate::widgets::checkbox(ui, &mut active, crate::localization::text("Active"));
+                if active_toggle.accessible_name(active_label).changed() {
+                    let _ = app.run("mix.send_active", json!({"track": id, "slot": slot, "active": active}));
+                }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     ui.add_space(((ui.available_width() - 62.0) / 2.0).max(0.0));
@@ -434,6 +458,7 @@ enum SendFooter {
     ExistingAux(TrackId),
     RemoveSend,
     SetPreFader(bool),
+    SetActive(bool),
     ShowBusUsers(soundcraft_model::BusId),
     Transfer {
         copy: bool,
@@ -564,6 +589,12 @@ fn send_route_menu(
                 }
             }
             if let Some((send, _)) = &current {
+                let active = send_is_active(app, id, slot);
+                let activation = if active { "Deactivate Send" } else { "Activate Send" };
+                if ui.button(crate::localization::text(activation)).clicked() {
+                    ui.close();
+                    return Some(SendFooter::SetActive(!active));
+                }
                 let label = if send.pre_fader { "Set Post-fader" } else { "Set Pre-fader" };
                 if ui.button(crate::localization::text(label)).clicked() {
                     ui.close();
@@ -640,6 +671,9 @@ fn send_route_menu(
         Some(SendFooter::ShowBusUsers(bus)) => {
             let _ = app.run("view.bus_users", json!({"bus": bus.0}));
         }
+        Some(SendFooter::SetActive(active)) => {
+            let _ = app.run("mix.send_active", json!({"track": id, "slot": slot, "active": active}));
+        }
         Some(SendFooter::SetPreFader(pre_fader)) => {
             let _ = app.run("mix.send_level", json!({"track": id.0, "slot": slot, "pre_fader": pre_fader}));
         }
@@ -655,7 +689,10 @@ mod tests {
     use super::*;
     use crate::Services;
     use crate::preferences::SendsDefault;
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
     use soundcraft_model::ChannelFormat;
 
     /// Filtering the destination list to nothing shrinks the menu; clearing the filter grows it
@@ -838,6 +875,24 @@ mod tests {
             let send = s.track(kick).and_then(|t| t.mixer.sends.first().cloned().flatten()).unwrap();
             let bus = s.busses.iter().find(|b| Route::Bus(b.id) == send.target).unwrap();
             assert_eq!(bus.format, format, "{label} makes a bus in that format");
+        }
+    }
+
+    #[test]
+    fn the_send_menu_toggles_activity_without_removing_the_assignment() {
+        let _palette = crate::theme::lock_test_palette();
+        let (mut h, kick) = kick_send_harness(true);
+        h.run();
+        let send = h.state().0.engine.session().track(kick).unwrap().mixer.sends[0].clone();
+        for (action, expected) in [("Deactivate Send", "Inactive"), ("Activate Send", "Post-fader")] {
+            h.get_by_label("Send A for Kick").click();
+            h.run();
+            h.get_by_label(action).click();
+            h.run();
+            let control = h.get_by_label("Send A for Kick");
+            assert_eq!(control.accesskit_node().description().as_deref(), Some(expected));
+            assert_eq!(control.value().as_deref(), Some("Other"));
+            assert_eq!(h.state().0.engine.session().track(kick).unwrap().mixer.sends[0], send);
         }
     }
 

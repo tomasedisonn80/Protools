@@ -312,6 +312,89 @@ fn copy_to_send_rejects_an_invalid_send_slot() {
 }
 
 #[test]
+fn an_inactive_send_stops_feeding_its_bus_and_reactivates_with_all_settings() {
+    use soundcraft_model::Route;
+    let (mut e, source) = tone_session(&[]);
+    let s = e.session_mut();
+    let bus = s.add_bus("Monitored Send", ChannelFormat::Mono);
+    let return_track = s.add_track(TrackKind::Aux, ChannelFormat::Mono, Some("Return"));
+    s.track_mut(return_track).unwrap().mixer.input = Route::Bus(bus);
+    let track = s.track_mut(source).unwrap();
+    track.mixer.output = Route::None;
+    let mut send = SendSlot::new(Route::Bus(bus));
+    send.level_db = -9.0;
+    send.pre_fader = true;
+    track.mixer.sends[0] = Some(send.clone());
+    track.lane_mut(&AutoParam::SendLevel(0)).set_point(0, -6.0);
+    track.lane_mut(&AutoParam::SendLevel(0)).set_point(512, -10.0);
+    let automation = track.automation.clone();
+    let mut mix = soundcraft_mix::MixEngine::new(48_000.0, 128);
+    let mut render = |s: &Session| {
+        let mut out = vec![vec![0.0; 128]; 2];
+        mix.render(s, 0, 128, &mut out);
+        out
+    };
+    let active = render(e.session());
+    assert!(active.iter().flatten().any(|sample| sample.abs() > 0.01));
+    assert_eq!(e.execute("mix.send_active", &json!({"track": source, "slot": "a"})).unwrap()["active"], true);
+    let history = e.undo_history().len();
+
+    e.execute("mix.send_active", &json!({"track": source, "slot": "a", "active": false})).unwrap();
+    assert!(render(e.session()).iter().flatten().all(|sample| *sample == 0.0));
+    let disabled = e.session().track(source).unwrap();
+    assert_eq!(disabled.mixer.sends[0], Some(send));
+    assert_eq!(disabled.automation, automation);
+    let persisted: Session = serde_json::from_value(serde_json::to_value(e.session()).unwrap()).unwrap();
+    assert!(persisted.edit.flag(&soundcraft_model::inactive_send_flag(source, 0)));
+    assert_eq!(e.undo_history().len(), history + 1);
+    assert!(e.undo());
+    assert_eq!(render(e.session()), active);
+    assert!(e.redo());
+    e.execute("mix.send_active", &json!({"track": source, "slot": "a", "active": true})).unwrap();
+    assert_eq!(render(e.session()), active);
+}
+
+#[test]
+fn session_pan_depth_changes_center_gain_and_preserves_hard_panned_level() {
+    use soundcraft_model::Route;
+    let (mut e, track) = tone_session(&[]);
+    let bus = e.session_mut().add_bus("Stereo Cue", ChannelFormat::Stereo);
+    let mut send = SendSlot::new(Route::Bus(bus));
+    send.level_db = 0.0;
+    e.session_mut().track_mut(track).unwrap().mixer.sends[0] = Some(send);
+    let range = Range::new(0, 1024);
+    let main = |e: &Engine| soundcraft_mix::render_range(e.session(), range, 128);
+    let cue = |e: &Engine| soundcraft_mix::render_bus(e.session(), bus, range, 128);
+
+    assert_eq!(e.execute("setup.session", &json!({})).unwrap()["stereo_pan_depth_db"], -3.0);
+    let center_main = main(&e);
+    let center_cue = cue(&e);
+    let before = e.session_arc();
+    assert!(e.execute("setup.session", &json!({"stereo_pan_depth_db": -5.0, "name": "Rejected"})).is_err());
+    assert!(std::sync::Arc::ptr_eq(&before, &e.session_arc()));
+    e.execute("setup.session", &json!({"stereo_pan_depth_db": -6.0})).unwrap();
+    for (reference, rendered) in [(center_main, main(&e)), (center_cue, cue(&e))] {
+        for (before, after) in reference.iter().zip(&rendered) {
+            assert!((rms_db(before, after) + 3.0).abs() < 0.01);
+        }
+    }
+
+    e.execute("mix.pan", &json!({"track": track, "pan": -1.0})).unwrap();
+    e.execute("mix.send_level", &json!({"track": track, "slot": "a", "pan": -1.0})).unwrap();
+    let left_main = main(&e);
+    let left_cue = cue(&e);
+    e.execute("setup.session", &json!({"stereo_pan_depth_db": -3.0})).unwrap();
+    assert_eq!(main(&e), left_main);
+    assert_eq!(cue(&e), left_cue);
+    assert!(e.undo());
+
+    let reopened: Session = serde_json::from_value(serde_json::to_value(e.session()).unwrap()).unwrap();
+    assert_eq!(soundcraft_model::stereo_pan_depth(&reopened.edit), Some(-6.0));
+    e.execute("setup.reset_edit_state", &json!({})).unwrap();
+    assert_eq!(soundcraft_model::stereo_pan_depth(&e.session().edit), Some(-6.0));
+}
+
+#[test]
 fn a_send_can_target_an_existing_aux_without_changing_other_inputs() {
     use soundcraft_model::Route;
     let (mut e, source) = tone_session(&[]);

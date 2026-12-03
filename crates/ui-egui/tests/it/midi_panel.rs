@@ -216,6 +216,43 @@ fn velocity_coloring_tracks_live_velocity_edits_without_changing_track_color() {
 }
 
 #[test]
+fn pencil_inserts_an_eighth_note_without_changing_sixteenth_note_snap() {
+    let (mut h, clip) = roll_harness(&[60, 64]);
+    h.get_by_role_and_label(Role::ComboBox, "Piano roll grid").click();
+    h.run_steps(3);
+    h.get_by_label("1/16 note").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ComboBox, "New note length").click();
+    h.run_steps(3);
+    h.get_by_label("1/8 note").click();
+    h.run_steps(3);
+
+    let original = h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let zero = drawn_note(&h, "C3").rect.left();
+    let one_step = drawn_note(&h, "E3").rect.left() - zero;
+    let x = zero + 1.45 * one_step;
+    h.state_mut().run("edit.tool", json!({"tool": "pencil"})).unwrap();
+    let row = h.get_by_role_and_label(Role::Button, "D3").rect();
+    click_roll(&mut h, pos2(x, row.center().y), egui::Modifiers::NONE);
+
+    h.get_by_role_and_label(Role::ComboBox, "New note length").click();
+    h.run_steps(3);
+    h.get_by_label("Follow piano roll grid").click();
+    h.run_steps(3);
+    let row = h.get_by_role_and_label(Role::Button, "F3").rect();
+    click_roll(&mut h, pos2(x, row.center().y), egui::Modifiers::NONE);
+    let notes = h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let notes = notes["notes"].as_array().unwrap();
+    for (pitch, length) in [(62, 480), (65, 240)] {
+        let note = notes.iter().find(|note| note["pitch"] == pitch).unwrap();
+        assert_eq!((note["start"].as_i64().unwrap(), note["length"].as_i64().unwrap()), (240, length));
+    }
+    for note in original["notes"].as_array().unwrap() {
+        assert!(notes.contains(note));
+    }
+}
+
+#[test]
 fn each_pencil_note_uses_the_current_insertion_velocity() {
     let (mut h, clip) = roll_harness(&[61]);
     for (pitch, velocity) in [("C3", 30.0), ("D3", 90.0)] {
@@ -545,6 +582,47 @@ fn dragging_one_selected_release_changes_only_the_selected_note_lengths() {
 }
 
 #[test]
+fn dragging_selected_leading_edges_moves_onsets_and_keeps_releases_fixed() {
+    use soundcraft_time::TICKS_PER_QUARTER;
+
+    let (mut h, clip) = roll_harness(&[60, 64, 67]);
+    let grid = TICKS_PER_QUARTER / 4;
+    h.state_mut().run("view.grid", json!({"value": "1/16"})).unwrap();
+    for (index, length) in [(0, 2 * grid), (1, 3 * grid)] {
+        h.state_mut().run("midi.note_edit", json!({"clip": clip, "index": index, "length_ticks": length})).unwrap();
+    }
+    h.run_steps(3);
+    let first = drawn_note(&h, "C3").rect;
+    let second = drawn_note(&h, "E3").rect;
+    let step_px = second.left() - first.left();
+    click_roll(&mut h, first.center(), egui::Modifiers::NONE);
+    click_roll(&mut h, second.center(), egui::Modifiers::SHIFT);
+    assert_eq!(h.state().midi.selected.len(), 2);
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let original = read(&mut h);
+
+    let edge = pos2(first.left() + 1.0, first.center().y);
+    let release = edge + vec2(step_px, 0.0);
+    h.hover_at(edge);
+    h.run_steps(1);
+    h.event(button(edge, true));
+    h.run_steps(1);
+    h.hover_at(release);
+    h.run_steps(2);
+    h.event(button(release, false));
+    h.run_steps(2);
+
+    let mut expected = original.clone();
+    for note in &mut expected["notes"].as_array_mut().unwrap()[..2] {
+        note["start"] = json!(note["start"].as_i64().unwrap() + grid);
+        note["length"] = json!(note["length"].as_i64().unwrap() - grid);
+    }
+    assert_eq!(read(&mut h), expected);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&mut h), original);
+}
+
+#[test]
 fn a_typed_musical_start_moves_the_selected_notes_by_one_exact_delta() {
     use soundcraft_time::TICKS_PER_QUARTER;
 
@@ -853,6 +931,71 @@ fn velocity_ramp_updates_only_selected_notes_and_interpolates_by_onset() {
     }
     assert_eq!(read(&mut h), expected);
     assert_eq!(h.state().midi.selected.iter().map(|note| note.index).collect::<Vec<_>>(), [1, 2, 3]);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&mut h), original);
+}
+
+#[test]
+fn select_chord_voice_then_velocity_edits_only_the_chosen_extremes() {
+    let (mut h, clip) = roll_harness(&[]);
+    for (start, pitch) in [(240, 48), (240, 55), (240, 60), (960, 65), (960, 69), (960, 72), (1920, 76)] {
+        h.state_mut().run("midi.note_add", json!({"clip": clip, "start_ticks": start, "pitch": pitch, "velocity": 64})).unwrap();
+    }
+    h.run_steps(3);
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let original = read(&mut h);
+    let mut expected = original.clone();
+    for (action, indices, button, velocity) in [("Highest notes", [2_usize, 5], "Vel +10", 74), ("Lowest notes", [0, 3], "Vel −10", 54)] {
+        h.get_by_label("Select chord voice").click();
+        h.run_steps(3);
+        h.get_by_label(action).click();
+        h.run_steps(3);
+        assert_eq!(h.state().midi.selected.iter().map(|note| note.index).collect::<Vec<_>>(), indices);
+        h.get_by_label(button).click();
+        h.run_steps(3);
+        for index in indices {
+            expected["notes"][index]["velocity"] = json!(velocity);
+        }
+        assert_eq!(read(&mut h), expected);
+    }
+    for _ in 0..2 {
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+    }
+    assert_eq!(read(&mut h), original);
+}
+
+#[test]
+fn piano_roll_splits_a_sustained_note_at_the_pointer_and_undoes_both_halves() {
+    let (mut h, clip) = roll_harness(&[]);
+    for (pitch, start, length) in [(60, 240, 720), (67, 1500, 120)] {
+        h.state_mut()
+            .run(
+                "midi.note_add",
+                json!({
+                    "clip": clip, "pitch": pitch, "start_ticks": start, "length_ticks": length, "velocity": 81, "channel": 3,
+                }),
+            )
+            .unwrap();
+    }
+    h.run_steps(3);
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let original = read(&mut h);
+    let midpoint = drawn_note(&h, "C3").rect.center();
+    h.hover_at(midpoint);
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: midpoint, button: PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.get_by_label("Split note here").click();
+    h.run_steps(3);
+    let mut left = original["notes"][0].clone();
+    let mut right = left.clone();
+    left["length"] = json!(360);
+    right["start"] = json!(600);
+    right["length"] = json!(360);
+    assert_eq!(read(&mut h), json!({"notes": [left, right, original["notes"][1]]}));
+    assert_eq!(h.state().midi.selected.iter().map(|note| note.index).collect::<Vec<_>>(), [0, 1]);
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(read(&mut h), original);
 }

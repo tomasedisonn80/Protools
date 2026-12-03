@@ -147,6 +147,7 @@ enum Cmd {
     ScrubOutput(Arc<scrub::ScrubOutput>),
     Input(Arc<record::InputRing>),
     Midi(Arc<midi::MidiFeed>),
+    NoteAudition(Option<soundcraft_mix::AuditionEvent>),
     /// Recording on or off. Switching it off carries the number of the pass that ends
     /// (`MidiFeed::end_pass`; 0: nobody waits for it), which the callback acknowledges.
     Recording(bool, u64),
@@ -562,6 +563,17 @@ impl Player {
     /// Play MIDI devices through record-enabled and input-monitored MIDI and instrument tracks.
     pub fn set_midi(&self, feed: Arc<midi::MidiFeed>) {
         let _ = self.tx.send(Cmd::Midi(feed));
+    }
+
+    /// Play a short editor preview through one track's instrument while stopped.
+    pub fn audition_note(&self, track: TrackId, pitch: u8, velocity: u8) {
+        let event = soundcraft_mix::AuditionEvent { track, pitch: pitch.min(127), velocity: velocity.clamp(1, 127) };
+        let _ = self.tx.send(Cmd::NoteAudition(Some(event)));
+    }
+
+    /// Release the editor preview, leaving monitored MIDI devices alone.
+    pub fn stop_note_audition(&self) {
+        let _ = self.tx.send(Cmd::NoteAudition(None));
     }
 
     pub fn set_recording(&self, on: bool) {

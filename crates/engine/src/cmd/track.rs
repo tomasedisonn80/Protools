@@ -190,8 +190,10 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("track.clear_clip_indicators", "Clear All Clip Indicators", ["Track"], Some("Alt+C"), "{}", always, |_, _| Ok(json!({"cleared": true}))),
         cmd!("track.clear_trim_automation", "Clear Trim Automation", ["Track"], None, "{tracks?}", has_selection, super::track_more::clear_trim),
         cmd!("track.create_click", "Create Click Track", ["Track"], None, "{}", always, create_click),
-        cmd!("track.playlist_new", "New Playlist", [], None, "{track?, name?}", has_selection, |e, p| new_playlist(e, p, false)),
-        cmd!("track.playlist_duplicate", "Duplicate Playlist", [], None, "{track?, name?}", has_selection, |e, p| new_playlist(e, p, true)),
+        cmd!("track.playlist_new", "New Playlist", [], None, "{track?, name?, at_top?: false}", has_selection, |e, p| new_playlist(e, p, false)),
+        cmd!("track.playlist_duplicate", "Duplicate Playlist", [], None, "{track?, name?, at_top?: false}", has_selection, |e, p| new_playlist(
+            e, p, true
+        )),
         cmd!(
             "track.playlist_select",
             "Select Playlist",
@@ -670,6 +672,11 @@ fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
             if s.edit.track_unpitched(t) {
                 s.edit.set_track_unpitched(track.id, true);
             }
+            for (slot, send) in track.mixer.sends.iter().enumerate() {
+                if send.is_some() && s.edit.flag(&soundcraft_model::inactive_send_flag(t, slot)) {
+                    s.edit.set_flag(&soundcraft_model::inactive_send_flag(track.id, slot), true);
+                }
+            }
             out.push(track.id);
             s.tracks.insert(idx + offset, track);
         }
@@ -1086,6 +1093,9 @@ fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
     s.tracks.retain(|t| !tracks.contains(&t.id));
     for &track in &tracks {
         s.edit.set_track_unpitched(track, false);
+        for slot in 0..soundcraft_model::SEND_SLOTS {
+            s.edit.set_flag(&soundcraft_model::inactive_send_flag(track, slot), false);
+        }
     }
     s.edit.selected_tracks.retain(|t| !tracks.contains(t));
     s.edit.selected_clips.retain(|clip| !removed_clips.contains(clip));
@@ -1344,6 +1354,7 @@ pub(super) fn create_routed_click(s: &mut Session) {
 fn new_playlist(e: &mut Engine, p: &Value, dup: bool) -> Result<Value> {
     let tracks = tracks_required(e, "track.playlist_new", p)?;
     let name = str_param(p, "name").map(str::to_string);
+    let at_top = bool_or(p, "at_top", false);
     let s = e.session_mut();
     for t in &tracks {
         let mut clips = Vec::new();
@@ -1355,11 +1366,27 @@ fn new_playlist(e: &mut Engine, p: &Value, dup: bool) -> Result<Value> {
         }
         if let Some(tr) = s.track_mut(*t) {
             let n = name.clone().unwrap_or_else(|| format!("{}.{:02}", tr.name, tr.playlists.len() + 1));
-            tr.playlists.push(Playlist { name: n, clips });
-            tr.active_playlist = tr.playlists.len() - 1;
+            let index = if at_top { 0 } else { tr.playlists.len() };
+            tr.playlists.insert(index, Playlist { name: n, clips });
+            tr.active_playlist = index;
+            if at_top {
+                shift_playlist_designations(s, *t);
+            }
         }
     }
     Ok(json!({"tracks": tracks}))
+}
+
+// Indexed designations still refer to the same playlists after inserting at the top.
+fn shift_playlist_designations(s: &mut Session, track: TrackId) {
+    for kind in ["target", "recent"] {
+        if let Some(index) = s.edit.values.get_mut(&format!("playlist.{kind}.{}", track.0))
+            && index.is_finite()
+            && *index >= 0.0
+        {
+            *index += 1.0;
+        }
+    }
 }
 
 fn select_playlist(e: &mut Engine, p: &Value) -> Result<Value> {
