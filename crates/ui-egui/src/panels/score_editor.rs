@@ -1103,11 +1103,17 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let mut preview = None;
     let revision = app.engine.revision;
     let document = app.doc_epoch;
+    let mut always_on_top = app.ui.score_always_on_top;
+    // Preferences and command dialogs must remain available over any editing panel.
+    let modal_open = app.ui.show_preferences || app.dialogs.open_name().is_some();
+    let order = if always_on_top && !modal_open { egui::Order::Foreground } else { egui::Order::Middle };
     egui::Window::new(crate::localization::text("Score Editor"))
         .id(egui::Id::unique("Score Editor"))
         .open(&mut open)
+        .order(order)
         .default_size(vec2(900.0, default_height))
         .show(ctx, |ui| {
+            ui.checkbox(&mut always_on_top, crate::localization::text("Keep Score Editor on top"));
             let s = app.engine.session();
             let credits = ScoreEditorCredits::from_session(s);
             let setup = ScoreSetup::from_session(s);
@@ -1302,6 +1308,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             ui.ctx().data_mut(|data| data.insert_temp(selection_id, selection));
         });
     app.ui.show_score = open;
+    app.ui.score_always_on_top = always_on_top;
     if app.ui.score_entry.audition && (!entry.audition || !open) {
         score_audition(app, ctx, None);
     }
@@ -1591,6 +1598,80 @@ mod tests {
         harness.run_steps(2);
         assert!(shape_span(&harness).is_empty());
         assert_eq!(harness.state_mut().run("midi.notes", json!({"clip": cid.0})).unwrap(), before);
+    }
+
+    #[test]
+    fn score_topmost_holds_over_a_focused_midi_event_list() {
+        use egui::{Event, Id, LayerId, Modifiers, Order, PointerButton, pos2, vec2};
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_engine::Engine;
+        use soundcraft_model::{ChannelFormat, Clip, Session, TrackKind};
+
+        let mut s = Session::default();
+        let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Lead"));
+        let id = s.new_clip_id();
+        let sequence = soundcraft_midi::Sequence { notes: vec![glyph_note(960, 480, 64)], ..Default::default() };
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "Phrase", 0, 96_000, sequence));
+        s.edit.selected_clips.push(id);
+        let mut app = crate::SoundApp::new(Engine::new(s), None, crate::Services::default());
+        app.ui.show_score = true;
+        app.ui.show_event_list = true;
+        let score = Id::unique("Score Editor");
+        let event_list = Id::unique("MIDI Event List");
+        let mut h = Harness::builder().with_context_setup(setup_score_test).with_size(vec2(1600.0, 950.0)).build_ui_state(
+            |ui, app| {
+                crate::windows::show(app, ui.ctx());
+                super::show(app, ui.ctx());
+            },
+            app,
+        );
+        h.run_steps(3);
+
+        // Position the floating Event List so it can receive a click outside the overlap.
+        let event_layer = LayerId::new(Order::Middle, event_list);
+        h.ctx.move_to_top(event_layer);
+        h.run_steps(2);
+        let area = |h: &Harness<'_, crate::SoundApp>, id| h.ctx.memory(|m| m.area_rect(id).unwrap());
+        let score_rect = area(&h, score);
+        let event_rect = area(&h, event_list);
+        let grab = event_rect.min + vec2(25.0, 12.0);
+        let destination = pos2(score_rect.right() - 130.0, score_rect.top() + 120.0);
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        h.event(Event::PointerMoved(grab));
+        h.run_steps(1);
+        h.event(button(grab, true));
+        h.run_steps(1);
+        h.event(Event::PointerMoved(destination));
+        h.run_steps(1);
+        h.event(button(destination, false));
+        h.run_steps(2);
+
+        let event_rect = area(&h, event_list);
+        let overlap = score_rect.intersect(event_rect);
+        assert!(overlap.is_positive());
+        let point = overlap.center();
+        let focus = pos2(event_rect.right() - 40.0, event_rect.top() + 12.0);
+        assert!(event_rect.contains(focus) && !score_rect.contains(focus));
+        let focus_event_list = |h: &mut Harness<'_, crate::SoundApp>| {
+            h.event(Event::PointerMoved(focus));
+            h.run_steps(1);
+            h.event(button(focus, true));
+            h.run_steps(1);
+            h.event(button(focus, false));
+            h.run_steps(2);
+            assert_eq!(h.ctx.layer_id_at(focus), Some(event_layer));
+        };
+
+        h.get_by_label("Keep Score Editor on top").click();
+        h.run_steps(2);
+        focus_event_list(&mut h);
+        assert_eq!(h.ctx.layer_id_at(point), Some(LayerId::new(Order::Foreground, score)));
+        assert!(h.state().ui.score_always_on_top);
+        h.get_by_label("Keep Score Editor on top").click();
+        h.run_steps(2);
+        focus_event_list(&mut h);
+        assert_eq!(h.ctx.layer_id_at(point), Some(event_layer));
+        assert!(!h.state().ui.score_always_on_top);
     }
 
     #[test]
