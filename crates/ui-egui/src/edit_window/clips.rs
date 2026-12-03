@@ -280,13 +280,25 @@ fn draw_clip_content(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
             }
         }
         ClipContent::Video { .. } => {} // thumbnails: video_track::draw_lane
-        ClipContent::Midi { .. } if track.view == "regions" => {}
         ClipContent::Midi { sequence } => {
             let (lo, hi) = sequence.notes.iter().fold((127u8, 0u8), |(lo, hi), n| (lo.min(n.pitch), hi.max(n.pitch)));
             let (lo, hi) = if lo > hi { (48, 72) } else { (lo.saturating_sub(2), hi.saturating_add(2)) };
             let span = f32::from(hi.saturating_sub(lo).max(1));
             let base = s.tempo.samples_to_ticks(clip.start, s.sample_rate);
             let p = painter.with_clip_rect(vis);
+            let full_notes = track.view == "notes";
+            let spacing = (body_r.height() - 6.0) / span;
+            let pitch_y = |pitch: u8| body_r.max.y - 3.0 - (f32::from(pitch.saturating_sub(lo)) / span) * (body_r.height() - 6.0);
+            if full_notes && spacing >= 3.0 {
+                let t = Tokens::current();
+                for pitch in lo..=hi {
+                    if pitch % 12 == 0 || spacing >= 6.0 {
+                        let color = if pitch % 12 == 0 { t.bar_line } else { t.grid_line };
+                        p.hline(vis.x_range(), pitch_y(pitch), Stroke::new(1.0, color));
+                    }
+                }
+            }
+            let nh = spacing.clamp(1.5, if full_notes { 10.0 } else { 6.0 });
             for n in &sequence.notes {
                 let a = s.tempo.tick_to_samples(base + n.start, s.sample_rate);
                 let b = s.tempo.tick_to_samples(base + n.start + n.length, s.sample_rate).min(clip.end());
@@ -295,8 +307,7 @@ fn draw_clip_content(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
                 if nx1 < vis.min.x || nx0 > vis.max.x {
                     continue;
                 }
-                let y = body_r.max.y - 3.0 - (f32::from(n.pitch.saturating_sub(lo)) / span) * (body_r.height() - 6.0);
-                let nh = ((body_r.height() - 6.0) / span).clamp(1.5, 6.0);
+                let y = pitch_y(n.pitch);
                 let vcol = if crate::theme::is_light() {
                     Color32::from_rgb(20, 20 + n.velocity, 40)
                 } else {

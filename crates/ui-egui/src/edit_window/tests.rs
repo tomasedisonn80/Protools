@@ -276,7 +276,7 @@ fn a_cancel_with_zoom_toggle_off_keeps_the_scroll_to_restore() {
 }
 
 #[test]
-fn zoom_toggle_displays_notes_on_a_midi_clips_track_only_while_active() {
+fn zoom_toggle_distinguishes_notes_view_and_restores_the_midi_clip_thumbnail() {
     let mut s = Session::default();
     let track = s.add_track(TrackKind::Midi, soundcraft_model::ChannelFormat::Mono, Some("Phrase"));
     let mut sequence = soundcraft_midi::Sequence::default();
@@ -287,25 +287,37 @@ fn zoom_toggle_displays_notes_on_a_midi_clips_track_only_while_active() {
     engine.execute("track.view", &json!({"track": track, "view": "regions"})).unwrap();
     engine.execute("edit.select", &json!({"tracks": [track], "start": 0, "end": 48_000})).unwrap();
     let mut h = harness_with(engine);
-    let note_visible = |h: &Harness<SoundApp>| {
+    let note_height = |h: &Harness<SoundApp>| {
         let s = h.state().engine.session();
         let t = s.track(track).unwrap();
         let tl = timeline(h);
         let lane = lane_rect(t, row(h, 0), tl);
         let clip = super::clips::clip_rect(s, tl, lane, &t.clips()[0]);
-        h.output().shapes.iter().any(|shape| match &shape.shape {
-            Shape::Rect(note) => clip.contains_rect(note.rect) && note.rect.height() <= 6.0 && note.rect.width() > 3.0,
-            _ => false,
-        })
+        h.output()
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Rect(note)
+                    if clip.contains_rect(note.rect)
+                        && note.fill == Color32::from_rgb(16, 16, 16)
+                        && note.rect.width() > 3.0
+                        && note.rect.height() <= 10.0 =>
+                {
+                    Some(note.rect.height())
+                }
+                _ => None,
+            })
+            .fold(0.0, f32::max)
     };
-    assert!(!note_visible(&h));
+    let thumbnail = note_height(&h);
+    assert!(thumbnail > 0.0);
     h.state_mut().run("ui.zoom_toggle_settings", json!({"waveforms_and_notes": true})).unwrap();
     super::zoom_toggle(h.state_mut());
     h.run_steps(2);
-    assert!(note_visible(&h));
+    assert!(note_height(&h) > thumbnail);
     super::zoom_toggle(h.state_mut());
     h.run_steps(2);
-    assert!(!note_visible(&h));
+    assert_eq!(note_height(&h), thumbnail);
 }
 
 fn harness(n: usize) -> Harness<'static, SoundApp> {
