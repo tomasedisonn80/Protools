@@ -391,6 +391,54 @@ fn export_selected_aaf_keeps_sample_positions_offsets_and_linked_channel_order()
 }
 
 #[test]
+fn linked_aaf_preserves_editable_mono_and_stereo_gain_with_unattenuated_sidecars() {
+    use soundcraft_model::{Clip, FileFormat};
+    let fixture = AafFolder::new();
+    let mut session = Session::new("Static gain handoff", SampleRate::HZ_48000);
+    for (name, format, levels, gains) in [
+        ("Mono Guide", ChannelFormat::Mono, vec![0.25], vec![-6.020_6, 0.0, -144.0]),
+        ("Stereo Room", ChannelFormat::Stereo, vec![0.125, -0.375], vec![6.020_6]),
+    ] {
+        let track = session.add_track(TrackKind::Audio, format, Some(name));
+        let audio = AudioBuffer { sample_rate: 48_000, channels: levels.into_iter().map(|level| vec![level; 8_000]).collect() };
+        let source = soundcraft_engine::io::add_source(&mut session, name, audio, None, FileFormat::Wav);
+        for (index, gain) in gains.into_iter().enumerate() {
+            let index = index as i64;
+            let mut clip = Clip::audio(session.new_clip_id(), name, source, 123 + index * 601, 2_007 + index * 1_725, 1_303);
+            clip.gain_db = gain;
+            soundcraft_engine::edit::place_clip(&mut session, track, clip);
+        }
+    }
+    let mut e = Engine::new(session);
+    let before = e.session().to_json().unwrap();
+    let path = fixture.dir.join("Selected Gains.aaf");
+    let result = e.execute("file.export_aaf", &json!({"path": path, "tracks": ["Mono Guide", "Stereo Room"]})).unwrap();
+    assert_eq!(result["clips"], 4);
+    let media = result["media"].as_array().unwrap();
+    assert_eq!(media.len(), 2, "reused source uses one linked WAV");
+    for (path, levels) in media.iter().zip([vec![0.25], vec![0.125, -0.375]]) {
+        let (_, audio) = craft_audio::decode(&std::fs::read(path.as_str().unwrap()).unwrap(), Some("wav")).unwrap();
+        assert_eq!(audio.frames(), 8_000);
+        assert_eq!(audio.channels.len(), levels.len());
+        for (channel, level) in audio.channels.iter().zip(levels) {
+            assert_eq!(channel[2000], level);
+        }
+    }
+    assert_eq!(e.session().to_json().unwrap(), before);
+
+    let preview = e.execute("file.preview_aaf", &json!({"path": path})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("file.import_aaf", &json!({"path": path, "plan": preview["plan"], "selected": [0, 1]})).unwrap();
+    for (original, restored) in e.session().tracks.iter().zip(&reopened.session().tracks) {
+        assert_eq!(original.clips().len(), restored.clips().len());
+        for (original, restored) in original.clips().iter().zip(restored.clips()) {
+            assert_eq!((restored.start, restored.length, restored.source_offset()), (original.start, original.length, original.source_offset()));
+            assert!((restored.gain_db - original.gain_db).abs() < 0.005, "expected {}, saw {}", original.gain_db, restored.gain_db);
+        }
+    }
+}
+
+#[test]
 fn linked_aaf_renders_only_the_crossfade_and_keeps_original_surrounding_media() {
     use soundcraft_model::{Clip, Fade, FadeShape, FileFormat};
     use soundcraft_time::Range;

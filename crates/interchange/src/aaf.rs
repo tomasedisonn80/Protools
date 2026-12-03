@@ -32,6 +32,7 @@
 //!   locator resolves under the AAF's folder (see `locator_path`). A file that cannot be found
 //!   is reported and its edits skipped; it does not abort the import.
 mod embedded;
+mod write_gain;
 mod write_linked;
 pub use embedded::{Essence, embedded_key};
 pub use write_linked::write_linked_aaf;
