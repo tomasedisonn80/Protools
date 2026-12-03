@@ -423,6 +423,7 @@ fn header_footer_menu<H, R, F>(
 enum SendFooter {
     /// A new bus in this format (`mono` or `stereo`), with the send going to it.
     NewBus(&'static str),
+    NewAuxReturn,
     RemoveSend,
     SetPreFader(bool),
     ShowBusUsers(soundcraft_model::BusId),
@@ -519,6 +520,10 @@ fn send_route_menu(
                     return Some(SendFooter::NewBus(format));
                 }
             }
+            if ui.button(crate::localization::text("Create Aux Return…")).clicked() {
+                ui.close();
+                return Some(SendFooter::NewAuxReturn);
+            }
             if let Some(Route::Bus(bus)) = target
                 && let Some(bus) = app.engine.session().bus(*bus)
             {
@@ -580,6 +585,12 @@ fn send_route_menu(
                 && app.run("mix.send", send_params(app, &format!("Bus {n}"))).is_ok()
             {
                 show_new_send(app);
+            }
+        }
+        Some(SendFooter::NewAuxReturn) => {
+            if let Some(track) = app.engine.session().track(id) {
+                let name = crate::localized_format!("{} Send {}", track.name, which);
+                app.dialogs.set(crate::dialogs::Dialog::CreateSendReturn { track: id, slot, name, mono: false });
             }
         }
         Some(SendFooter::Transfer { copy, track, slot: destination }) => {
@@ -688,6 +699,7 @@ mod tests {
                     }
                 }
                 send_window_contents(app, ui.ctx());
+                crate::dialogs::show(app, ui.ctx());
             },
             (app, kick),
         );
@@ -708,6 +720,34 @@ mod tests {
         let send = app.engine.session().track(kick).and_then(|t| t.mixer.sends.first().cloned().flatten());
         assert!(send.is_some(), "the send was created");
         assert_eq!(app.ui.send_window, Some((kick, 0)), "the new send's window is open");
+    }
+
+    #[test]
+    fn the_send_chooser_creates_a_named_aux_return_and_opens_the_new_send() {
+        let _palette = crate::theme::lock_test_palette();
+        let (mut h, kick) = kick_send_harness(false);
+        h.state_mut().0.ui.sends_default = SendsDefault::Unity;
+        h.run();
+        h.get_by_label("Send A for Kick").click();
+        h.run();
+        h.get_by_label("Create Aux Return…").click();
+        h.run();
+        h.get_by_label("Mono").click();
+        h.run();
+        h.get_by_label("Create").click();
+        h.run();
+
+        let (app, _) = h.state();
+        let s = app.engine.session();
+        let aux = s.track_by_name("Kick Send A").unwrap();
+        let bus = s.bus_by_name("Kick Send A").unwrap();
+        let send = s.track(kick).unwrap().mixer.sends[0].as_ref().unwrap();
+        assert_eq!(aux.kind, TrackKind::Aux);
+        assert_eq!(aux.format, ChannelFormat::Mono);
+        assert_eq!(aux.mixer.input, Route::Bus(bus.id));
+        assert_eq!(send.target, Route::Bus(bus.id));
+        assert_eq!(send.level_db, 0.0);
+        assert_eq!(app.ui.send_window, Some((kick, 0)));
     }
 
     /// So does a send made with "new stereo bus".

@@ -220,6 +220,12 @@ pub enum Dialog {
         shape: String,
     },
     CopyToSends(CopyToSends),
+    CreateSendReturn {
+        track: TrackId,
+        slot: usize,
+        name: String,
+        mono: bool,
+    },
     StripSilence {
         threshold: f64,
         min_ms: f64,
@@ -436,6 +442,7 @@ impl Dialogs {
             Dialog::Spot(_) => "spot",
             Dialog::Fades { .. } => "fades",
             Dialog::CopyToSends(_) => "copy_to_sends",
+            Dialog::CreateSendReturn { .. } => "create_send_return",
             Dialog::StripSilence { .. } => "strip_silence",
             Dialog::StripSilenceRename { .. } => "strip_silence_rename",
             Dialog::AutoRename { .. } => "auto_rename",
@@ -1208,6 +1215,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::Spot(_) => "Spot",
         Dialog::Fades { .. } => "Fades",
         Dialog::CopyToSends(_) => "Copy to Sends",
+        Dialog::CreateSendReturn { .. } => "Create Aux Return",
         Dialog::StripSilence { .. } => "Strip Silence",
         Dialog::StripSilenceRename { .. } | Dialog::AutoRename { .. } => "Rename Selected Clips",
         Dialog::Group { id: None, .. } => "Create Group",
@@ -1374,6 +1382,21 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     strip_name_fields(ui, names, AUTO_NAME_LABELS);
                     if buttons(ui, "OK", enter) {
                         action = Some(auto_rename_action(clips, names));
+                    }
+                }
+                Dialog::CreateSendReturn { track, slot, name, mono } => {
+                    name_field(ui, name);
+                    ui.horizontal(|ui| {
+                        ui.radio_value(mono, true, crate::localization::text("Mono"));
+                        ui.radio_value(mono, false, crate::localization::text("Stereo"));
+                    });
+                    if buttons_enabled(ui, "Create", enter, !name.trim().is_empty()) {
+                        let format = if *mono { "mono" } else { "stereo" };
+                        let mut params = json!({"track": track, "slot": slot, "name": name.trim(), "format": format});
+                        if app.engine.session().track(*track).and_then(|track| track.mixer.sends.get(*slot)).is_some_and(Option::is_none) {
+                            params["level_db"] = json!(app.ui.sends_default.level_db());
+                        }
+                        action = Some(("mix.send_to_new_aux".into(), params));
                     }
                 }
                 Dialog::CopyToSends(CopyToSends { tracks, available, pan_compatible, sends, properties, envelopes }) => {
@@ -1619,13 +1642,22 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Ok(v) if cmd == "file.export_clips" => {
                     app.ui.status = crate::localized_format!("Exported {} clip(s) to {}", v["written"], v["dir"].as_str().unwrap_or_default());
                 }
+                Ok(v) if cmd == "mix.send_to_new_aux" && v["new_send"] == true => {
+                    if let (Some(track), Some(slot)) = (v["track"].as_u64(), v["slot"].as_u64().and_then(|slot| usize::try_from(slot).ok())) {
+                        app.ui.send_window = Some((TrackId(track), slot));
+                    }
+                }
                 Ok(v) if cmd == "event.tempo_stretch" => app.edit_layout.tempo_editor.follow_moved_events(&v),
                 Ok(_) => {}
                 Err(e) => {
                     app.ui.status = e;
                     keep = matches!(
                         d,
-                        Dialog::NewSession { .. } | Dialog::SessionCredits(_) | Dialog::SaveSessionTemplate { .. } | Dialog::SaveSessionCopy { .. }
+                        Dialog::NewSession { .. }
+                            | Dialog::SessionCredits(_)
+                            | Dialog::SaveSessionTemplate { .. }
+                            | Dialog::SaveSessionCopy { .. }
+                            | Dialog::CreateSendReturn { .. }
                     );
                 }
             }
