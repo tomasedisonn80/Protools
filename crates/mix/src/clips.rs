@@ -3,6 +3,7 @@ use soundcraft_model::ClipId;
 
 const EQ_PREFIX: &str = "eq.";
 pub const CLIP_DYNAMICS_MODE: &str = "dynamics.mode";
+pub const CLIP_FX_INPUT_TRIM: &str = "input_trim";
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ClipDynamics {
@@ -65,6 +66,7 @@ fn clip_dynamics_mode<'a>(mut params: impl Iterator<Item = (&'a str, f32)>) -> O
 /// The configured processing sections and bypass state for an audio clip.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ClipEffectsStatus {
+    pub input_trim: bool,
     pub eq: bool,
     pub dynamics: bool,
     pub gain: bool,
@@ -79,6 +81,7 @@ pub fn clip_effects_status(s: &Session, clip: ClipId) -> ClipEffectsStatus {
         let prefix = mode.unwrap_or_default().prefix();
         status.dynamics = mode.is_some();
         for (key, _) in params {
+            status.input_trim |= key == CLIP_FX_INPUT_TRIM;
             status.eq |= key.starts_with(EQ_PREFIX);
             status.dynamics |= key.starts_with(prefix);
             status.gain |= key == "gain";
@@ -87,10 +90,11 @@ pub fn clip_effects_status(s: &Session, clip: ClipId) -> ClipEffectsStatus {
     status
 }
 
-/// EQ, dynamics and output gain configured by the clip's stored effects settings.
+/// Input trim, EQ, dynamics and output gain configured by the clip's stored effects settings.
 pub(crate) struct ClipFx {
     eq: Option<Box<dyn Plugin>>,
     dynamics: Option<(ClipDynamics, Box<dyn Plugin>)>,
+    input_trim_db: f32,
     gain_db: f32,
     sr: f32,
     ch: usize,
@@ -152,7 +156,7 @@ impl std::fmt::Write for Key {
 
 impl ClipFx {
     pub(crate) fn new(sr: f32, ch: usize) -> ClipFx {
-        ClipFx { eq: None, dynamics: None, gain_db: 0.0, sr, ch }
+        ClipFx { eq: None, dynamics: None, input_trim_db: 0.0, gain_db: 0.0, sr, ch }
     }
     /// Clear filter, detector and lookahead history (transport stop / locate).
     pub(crate) fn reset(&mut self) {
@@ -168,6 +172,7 @@ impl ClipFx {
     }
     /// Legacy modules exist only when a parameter is set. A selected dynamics mode is explicit.
     pub(crate) fn configure<'a>(&mut self, params: impl Iterator<Item = (&'a str, f32)> + Clone) {
+        self.input_trim_db = 0.0;
         self.gain_db = 0.0;
         let has_eq = params.clone().any(|(k, _)| k.starts_with(EQ_PREFIX));
         let mode = clip_dynamics_mode(params.clone());
@@ -195,27 +200,38 @@ impl ClipFx {
                 {
                     c.set_param(p, v);
                 }
+            } else if k == CLIP_FX_INPUT_TRIM {
+                self.input_trim_db = clamp_clip_fx_gain(v);
             } else if k == "gain" {
-                self.gain_db = if v.is_nan() { 0.0 } else { v.clamp(soundcraft_dsp::MIN_DB, crate::CLIP_FX_MAX_GAIN_DB) };
+                self.gain_db = clamp_clip_fx_gain(v);
             }
         }
     }
-    /// Whether a configured module needs time to settle (output gain alone does not).
+    /// Whether a configured module needs time to settle.
     pub(crate) fn has_smoothed_modules(&self) -> bool {
         self.eq.is_some() || self.dynamics.is_some()
     }
     pub(crate) fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        apply_clip_fx_gain(io, frames, self.input_trim_db);
         if let Some(eq) = &mut self.eq {
             eq.process(io, frames);
         }
         if let Some((_, dynamics)) = &mut self.dynamics {
             dynamics.process(io, frames);
         }
-        if self.gain_db.abs() > 1e-6 {
-            let g = db_to_gain(self.gain_db);
-            for ch in io.iter_mut() {
-                ch.iter_mut().take(frames).for_each(|x| *x *= g);
-            }
+        apply_clip_fx_gain(io, frames, self.gain_db);
+    }
+}
+
+fn clamp_clip_fx_gain(db: f32) -> f32 {
+    if db.is_nan() { 0.0 } else { db.clamp(soundcraft_dsp::MIN_DB, crate::CLIP_FX_MAX_GAIN_DB) }
+}
+
+fn apply_clip_fx_gain(io: &mut [Vec<f32>], frames: usize, db: f32) {
+    if db.abs() > 1e-6 {
+        let gain = db_to_gain(db);
+        for channel in io {
+            channel.iter_mut().take(frames).for_each(|sample| *sample *= gain);
         }
     }
 }
@@ -351,7 +367,7 @@ mod tests {
         s.edit.values.insert("clip_fx.12.eq.low_shelf_gain".into(), 6.0);
         s.edit.values.insert("clip_fx.12.comp.threshold".into(), -20.0);
         s.edit.values.insert("clip_fx.120.gain".into(), 8.0);
-        let expected = ClipEffectsStatus { eq: true, dynamics: true, gain: false, bypassed: false };
+        let expected = ClipEffectsStatus { input_trim: false, eq: true, dynamics: true, gain: false, bypassed: false };
         assert_eq!(clip_effects_status(&s, id), expected);
         assert_eq!(clip_fx_params(&s, id.0).map(Iterator::count), Some(2));
 

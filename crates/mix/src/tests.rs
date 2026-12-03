@@ -2638,6 +2638,45 @@ fn render_clips_full_span(s: &Session, track: TrackId, range: Range) -> Vec<Vec<
 }
 
 #[test]
+fn clip_effects_input_trim_changes_detector_activity_but_output_gain_does_not() {
+    let (mut session, track) = session_with_dc(0.5, 4096);
+    session.edit.click = false;
+    let track_state = session.track_mut(track).unwrap();
+    track_state.mixer.pan = vec![-1.0];
+    let clip = track_state.clips()[0].id;
+    let key = |param| format!("clip_fx.{}.{param}", clip.0);
+    let trim = key(crate::CLIP_FX_INPUT_TRIM);
+    let gain = key("gain");
+    let range = Range::new(0, 4096);
+    let render = |session: &Session| render_range(session, range, 233);
+    let raw = render(&session);
+    for (param, value) in [("comp.threshold", -18.0), ("comp.ratio", 8.0), ("comp.knee", 0.0), ("comp.attack", 0.1)] {
+        session.edit.values.insert(key(param), value);
+    }
+    let compressed = render(&session);
+    let sample = 3000;
+    let source = raw[0][sample];
+    let compressed_level = compressed[0][sample];
+    assert!(compressed_level < 0.4 * source, "the untrimmed detector should engage");
+
+    session.edit.values.insert(trim.clone(), -18.0);
+    let trimmed = render(&session);
+    let level_factor = db_to_gain(-18.0);
+    assert!(source * level_factor < db_to_gain(-18.0), "the input trim moves the detector below threshold");
+    assert!((trimmed[0][sample] / level_factor - source).abs() < 1e-6);
+    assert!(crate::clip_effects_status(&session, clip).input_trim);
+    let baked = render_clips(&session, track, range);
+    assert_eq!(trimmed[0], baked[0]);
+
+    session.edit.values.remove(&trim);
+    session.edit.values.insert(gain, -18.0);
+    let after = render(&session);
+    assert!((after[0][sample] / level_factor - compressed_level).abs() < 1e-6, "output gain must not change the detector");
+    assert!(after[0][sample] < 0.4 * trimmed[0][sample]);
+    assert!(!crate::clip_effects_status(&session, clip).input_trim);
+}
+
+#[test]
 fn clip_gate_attenuates_quiet_audio_without_processing_the_neighbor_clip() {
     use crate::{CLIP_DYNAMICS_MODE, ClipDynamics, clip_effects_status};
 

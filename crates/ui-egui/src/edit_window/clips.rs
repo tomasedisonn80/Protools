@@ -476,7 +476,12 @@ fn draw_clip_overlays(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
 
 fn draw_effects_status(painter: &egui::Painter, s: &Session, id: ClipId, visible: Rect) {
     let status = soundcraft_mix::clip_effects_status(s, id);
-    let sections = [(status.eq, "EQ", "EQ Bypassed"), (status.dynamics, "Dynamics", "Dynamics Bypassed"), (status.gain, "Gain", "Gain Bypassed")];
+    let sections = [
+        (status.input_trim, "Input Trim", "Input Trim Bypassed"),
+        (status.eq, "EQ", "EQ Bypassed"),
+        (status.dynamics, "Dynamics", "Dynamics Bypassed"),
+        (status.gain, "Gain", "Gain Bypassed"),
+    ];
     let text = sections
         .into_iter()
         .filter(|(configured, _, _)| *configured)

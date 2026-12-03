@@ -33,7 +33,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Clip Effects",
             [],
             None,
-            "{clips?, dynamics?: compressor|gate, params?: {name: number}} — set the processor and/or clip-effect parameters (comp.* or gate.*)",
+            "{clips?, dynamics?: compressor|gate, params?: {name: number}} — Set clip effects. input_trim and gain are pre/post-stage dB values, comp.* and gate.* control dynamics",
             has_selection,
             effects_set
         ),
@@ -203,7 +203,7 @@ fn unloop(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn effects_set(e: &mut Engine, p: &Value) -> Result<Value> {
-    use soundcraft_mix::{CLIP_DYNAMICS_MODE, ClipDynamics};
+    use soundcraft_mix::{CLIP_DYNAMICS_MODE, CLIP_FX_INPUT_TRIM, ClipDynamics};
 
     let command = "clip.effects_set";
     let ids = clip_ids_param(e, p);
@@ -222,9 +222,13 @@ fn effects_set(e: &mut Engine, p: &Value) -> Result<Value> {
         .into_iter()
         .flatten()
         .filter(|(key, _)| key.as_str() != CLIP_DYNAMICS_MODE)
-        .filter_map(|(k, v)| v.as_f64().filter(|x| x.is_finite()).map(|x| (k.chars().take(64).collect(), x)))
+        .filter_map(|(k, v)| v.as_f64().filter(|x| x.is_finite()).map(|x| (k.chars().take(64).collect::<String>(), x)))
         .map(|(k, v)| {
-            let v = if k == "gain" { v.clamp(f64::from(soundcraft_dsp::MIN_DB), f64::from(soundcraft_mix::CLIP_FX_MAX_GAIN_DB)) } else { v };
+            let v = if matches!(k.as_str(), "gain" | CLIP_FX_INPUT_TRIM) {
+                v.clamp(f64::from(soundcraft_dsp::MIN_DB), f64::from(soundcraft_mix::CLIP_FX_MAX_GAIN_DB))
+            } else {
+                v
+            };
             (k, v)
         })
         .collect();
@@ -358,6 +362,24 @@ mod tests {
         let (mut e, _t, ids) = engine_with(&[(0, 100, 0)]);
         e.execute("clip.effects_set", &json!({"clip": ids[0].0, "params": {"gain": 500.0}})).unwrap();
         assert_eq!(e.session().edit.values.get(&format!("clip_fx.{}.gain", ids[0].0)).copied(), Some(24.0));
+    }
+
+    #[test]
+    fn clip_effects_input_trim_is_independent_and_survives_reopening() {
+        use soundcraft_mix::{CLIP_FX_INPUT_TRIM, clip_effects_status};
+
+        let (mut engine, _, ids) = engine_with(&[(0, 100, 0), (100, 100, 0)]);
+        let clip = ids[0];
+        let input = format!("clip_fx.{}.{CLIP_FX_INPUT_TRIM}", clip.0);
+        let output = format!("clip_fx.{}.gain", clip.0);
+        engine.execute("clip.effects_set", &json!({"clip": clip, "params": {"input_trim": 500.0, "gain": -6.0}})).unwrap();
+        assert_eq!(engine.session().edit.values.get(&input), Some(&24.0));
+        engine.execute("clip.effects_set", &json!({"clip": clip, "params": {"input_trim": -18.0}})).unwrap();
+        let reopened = Session::from_json(&engine.session().to_json().unwrap()).unwrap();
+        assert_eq!(reopened.edit.values.get(&input), Some(&-18.0));
+        assert_eq!(reopened.edit.values.get(&output), Some(&-6.0));
+        assert!(clip_effects_status(&reopened, clip).input_trim);
+        assert!(!clip_effects_status(&reopened, ids[1]).input_trim);
     }
 
     #[test]
