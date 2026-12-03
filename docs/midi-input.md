@@ -60,6 +60,11 @@ channel.
 Record-enable the track (its **R** button) or switch its input monitor on. The keyboard now plays
 the track's instrument, with the transport stopped or running.
 
+Turn on **Options › Monitor MIDI on Selected Instrument** to play the first selected active
+Instrument track through its assigned input. Selecting another instrument releases the first
+one's live notes unless it is still armed or input-monitored. Selection monitoring leaves
+record arming under your control.
+
 - Notes, the sustain pedal, the other controllers, pitch bend, aftertouch and program changes
   reach the instrument.
 - Several devices or channels can play one track. A note held on two of them sounds until both

@@ -829,6 +829,46 @@ fn heard(st: &mut AudioState, callbacks: usize) -> bool {
 }
 
 #[test]
+fn stopped_midi_monitoring_can_follow_unarmed_instrument_selection() {
+    use soundcraft_model::{ChannelFormat, Insert, MidiInput, TrackKind};
+
+    let (mut state, tx, feed, mut session, first) = keyboard_session();
+    feed.set_clock(1);
+    let port = feed.ports().assign("Virtual Keyboard");
+    let second = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Second"));
+    for id in [first, second] {
+        let track = session.track_mut(id).unwrap();
+        track.instrument = Some(Insert::new("subtractive_synth"));
+        track.mixer.record_arm = false;
+        track.mixer.input = MidiInput { device: Some("Virtual Keyboard"), channel: Some(0) }.route();
+    }
+    session.edit.selected_tracks = vec![first];
+    tx.send(Cmd::Session(Arc::new(session.clone()), Vec::new())).unwrap();
+    feed.receive(port, &[0x90, 60, 100]);
+    assert!(!heard(&mut state, 4), "selecting a track is silent with selection monitoring disabled");
+
+    session.edit.set_flag("options.midi_follow_selection", true);
+    tx.send(Cmd::Session(Arc::new(session.clone()), Vec::new())).unwrap();
+    assert!(!heard(&mut state, 4), "an event discarded while disabled is not replayed");
+    feed.receive(port, &[0x90, 60, 100]);
+    assert!(heard(&mut state, 4));
+    let peak = |state: &AudioState, id| state.mix.meters.get(&id).map_or(0.0, |meter| meter.peak[0]);
+    assert!(peak(&state, first) > 0.003 && peak(&state, second) < 1e-4);
+
+    session.edit.selected_tracks = vec![second];
+    tx.send(Cmd::Session(Arc::new(session.clone()), Vec::new())).unwrap();
+    feed.receive(port, &[0x90, 64, 100]);
+    assert!(heard(&mut state, 100));
+    assert!(peak(&state, second) > 0.003 && peak(&state, first) < 1e-4, "the old target releases its held note");
+    assert!(state.session.tracks.iter().all(|track| !track.mixer.record_arm));
+
+    session.edit.selected_tracks.clear();
+    tx.send(Cmd::Session(Arc::new(session), Vec::new())).unwrap();
+    assert!(!heard(&mut state, 4), "clearing focus ends monitoring");
+    assert!(!state.mix.has_pending_live_midi(&state.session));
+}
+
+#[test]
 fn a_midi_keyboard_plays_and_records_through_a_record_enabled_instrument() {
     let (mut st, tx, feed, mut s, t) = keyboard_session();
     // The feed's clock stands still: an event's place does not depend on how fast the test runs.
