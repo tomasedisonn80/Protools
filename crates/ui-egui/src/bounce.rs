@@ -15,6 +15,10 @@ pub struct RunningBounce {
 }
 
 impl RunningBounce {
+    pub fn path(&self) -> &std::path::Path {
+        self.job.path()
+    }
+
     pub fn range(&self) -> soundcraft_time::Range {
         self.job.range()
     }
