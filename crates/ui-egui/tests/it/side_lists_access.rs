@@ -59,6 +59,32 @@ fn groups_list_rows_are_named_and_report_whether_the_group_is_active() {
 }
 
 #[test]
+fn groups_panel_distinguishes_partial_full_and_extra_track_selection() {
+    let mut engine = soundcraft_engine::Engine::default();
+    engine.execute("track.new", &json!({"rows": [{"name": "Kick"}, {"name": "Snare"}, {"name": "Room"}]})).unwrap();
+    engine.execute("track.group", &json!({"name": "Rhythm", "tracks": ["Kick", "Snare"]})).unwrap();
+    let mut h = harness_for(SoundApp::new(engine, None, Services::default()));
+
+    for enabled in [Toggled::True, Toggled::False] {
+        for (tracks, text, description) in [
+            (vec!["Kick"], "Partial", "Some group tracks selected"),
+            (vec!["Kick", "Snare"], "All", "Only the group tracks are selected"),
+            (vec!["Kick", "Snare", "Room"], "All + Others", "The group tracks and other tracks are selected"),
+        ] {
+            h.state_mut().run("edit.select", json!({"tracks": tracks, "exact": true})).unwrap();
+            h.run_steps(2);
+            let node = h.get_by_role_and_label(Role::CheckBox, "Rhythm");
+            assert_eq!(node.accesskit_node().toggled(), Some(enabled));
+            assert_eq!(node.accesskit_node().description(), Some(description));
+            let rect = node.rect();
+            assert!(h.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(label)
+                if label.galley.text() == text && rect.contains(label.pos))));
+        }
+        h.state_mut().run("track.group_toggle", json!({"group": "Rhythm"})).unwrap();
+    }
+}
+
+#[test]
 fn filtering_groups_shows_combined_groups_in_each_type_without_editing_memberships() {
     let mut engine = soundcraft_engine::Engine::default();
     engine.execute("track.new", &json!({"name": "Lead"})).unwrap();

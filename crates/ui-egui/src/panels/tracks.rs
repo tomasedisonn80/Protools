@@ -3,6 +3,7 @@ use super::{
     with_pending_offset,
 };
 use soundcraft_model::{Group, Session, Track, TrackId};
+use std::collections::HashSet;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum GroupFilter {
@@ -42,6 +43,47 @@ fn group_filter_menu(ui: &mut Ui, header: Rect) -> GroupFilter {
     });
     ui.ctx().data_mut(|data| data.insert_temp(key, filter));
     filter
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GroupSelection {
+    None,
+    Partial,
+    MembersOnly,
+    MembersAndOthers,
+}
+
+fn group_selection(members: &[TrackId], selected: &HashSet<TrackId>) -> GroupSelection {
+    let contained = selected.iter().filter(|id| members.contains(id)).count();
+    if contained == 0 {
+        GroupSelection::None
+    } else if members.iter().any(|id| !selected.contains(id)) {
+        GroupSelection::Partial
+    } else if contained < selected.len() {
+        GroupSelection::MembersAndOthers
+    } else {
+        GroupSelection::MembersOnly
+    }
+}
+
+fn draw_group_selection(ui: &Ui, row: Rect, response: &egui::Response, state: GroupSelection) -> Rect {
+    let (label, description) = match state {
+        GroupSelection::None => (None, "No group tracks selected"),
+        GroupSelection::Partial => (Some("Partial"), "Some group tracks selected"),
+        GroupSelection::MembersOnly => (Some("All"), "Only the group tracks are selected"),
+        GroupSelection::MembersAndOthers => (Some("All + Others"), "The group tracks and other tracks are selected"),
+    };
+    let description = crate::localization::text(description);
+    ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(description));
+    let Some(label) = label else { return row };
+    response.clone().on_hover_text(description);
+    let t = Tokens::current();
+    let painter = ui.painter().with_clip_rect(row);
+    let galley = painter.layout_no_wrap(crate::localization::text(label).to_owned(), regular(10.0), t.text);
+    let left = (row.max.x - 4.0 - galley.size().x).max(row.min.x + 30.0);
+    let position = pos2(left, row.center().y - galley.size().y * 0.5);
+    painter.galley(position, galley, t.text);
+    row.with_max_x(left - 4.0)
 }
 
 fn list_depth(s: &Session, track: &Track) -> Option<usize> {
@@ -217,13 +259,13 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
     let group_header = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 22.0));
     panel_header(ui, "GROUPS");
     let filter = group_filter_menu(ui, group_header);
-    let groups: Vec<_> = app
-        .engine
-        .session()
+    let s = app.engine.session();
+    let selected = s.edit.selected_tracks.iter().copied().collect();
+    let groups: Vec<_> = s
         .groups
         .iter()
         .filter(|group| filter.includes(group))
-        .map(|group| (group.id.0, group.letter, group.name.clone(), group.active, group.color))
+        .map(|group| (group.id.0, group.letter, group.name.clone(), group.active, group.color, group_selection(&group.members, &selected)))
         .collect();
     let groups_area = with_pending_offset(egui::ScrollArea::vertical().id_salt("groups_scroll"), ui, "groups_scroll");
     let out = groups_area.auto_shrink([false, false]).scroll_bar_visibility(hidden).show(ui, |ui| {
@@ -245,7 +287,7 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
                 ui.close();
             }
         });
-        for (id, letter, name, active, color) in groups {
+        for (id, letter, name, active, color, selection) in groups {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 17.0), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, active, &name));
             if active {
@@ -258,7 +300,8 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
                 bold(10.0),
                 if active { t.text_dark } else { t.text_dim },
             );
-            ui.painter().with_clip_rect(r).text(pos2(r.min.x + 30.0, r.center().y), Align2::LEFT_CENTER, &name, regular(11.5), t.text);
+            let name_area = draw_group_selection(ui, r, &resp, selection);
+            ui.painter().with_clip_rect(name_area).text(pos2(r.min.x + 30.0, r.center().y), Align2::LEFT_CENTER, &name, regular(11.5), t.text);
             if resp.clicked() {
                 let _ = app.run("track.group_toggle", json!({"group": id}));
             }
