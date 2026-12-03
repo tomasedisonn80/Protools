@@ -84,6 +84,8 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({"selection": range}))
         }),
+        cmd!(noundo "edit.capture_selection_start", "Mark Edit Start at Playhead", ["Edit", "Selection"], None, "{}", playing, |e, _| capture_selection_edge(e, true)),
+        cmd!(noundo "edit.capture_selection_end", "Mark Edit End at Playhead", ["Edit", "Selection"], None, "{}", playing, |e, _| capture_selection_edge(e, false)),
         cmd!(noundo "edit.select_none", "Deselect All", [], None, "{}", always, |e, _| {
             let s = e.session_mut();
             s.edit.selected_tracks.clear();
@@ -782,6 +784,20 @@ fn shift_selection(e: &mut Engine, dir: i64) -> Result<Value> {
         s.edit.selection = s.edit.selection.shifted(-s.edit.selection.start);
     }
     Ok(json!({"selection": s.edit.selection}))
+}
+
+fn playing(e: &Engine) -> std::result::Result<(), String> {
+    if e.transport.playing { Ok(()) } else { Err("start playback first".into()) }
+}
+
+fn capture_selection_edge(e: &mut Engine, start: bool) -> Result<Value> {
+    let current = e.session().edit.selection;
+    let at = e.transport.position.clamp(0, soundcraft_time::MAX_POSITION);
+    let range = if start { soundcraft_time::Range::new(at, current.end.max(at)) } else { soundcraft_time::Range::new(current.start.min(at), at) };
+    if range != current {
+        super::tab::set_selection(e.session_mut(), range);
+    }
+    Ok(json!({"selection": range}))
 }
 
 fn scale_selection(e: &mut Engine, f: f64) -> Result<Value> {

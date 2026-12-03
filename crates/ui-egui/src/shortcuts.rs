@@ -327,6 +327,13 @@ fn fixed_more(app: &mut SoundApp, key: Key, m: Modifiers, mac: bool) -> bool {
             let _ = app.run(id, json!({}));
             true
         }
+        Key::ArrowUp | Key::ArrowDown
+            if plain && (app.ui.mix_separate || app.ui.window == MainWindow::Edit) && app.is_playing() && !piano_roll_has_pointer(app) =>
+        {
+            let id = if key == Key::ArrowUp { "edit.capture_selection_start" } else { "edit.capture_selection_end" };
+            let _ = app.run(id, json!({}));
+            true
+        }
         // With an edit selection (a selected clip makes one), Left/Right centre the Edit window on its start/end.
         // Over the piano roll the arrows move its notes instead.
         Key::ArrowLeft | Key::ArrowRight if plain && app.ui.window == MainWindow::Edit && !piano_roll_has_pointer(app) => {

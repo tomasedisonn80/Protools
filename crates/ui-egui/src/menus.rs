@@ -276,6 +276,8 @@ pub fn tree() -> Vec<MenuNode> {
     insert_path(&mut roots, "Edit > Selection > Shrink Edit Start to Next Edit Point");
     insert_path(&mut roots, "Edit > Selection > Nudge Edit Range Left");
     insert_path(&mut roots, "Edit > Selection > Nudge Edit Range Right");
+    insert_path(&mut roots, "Edit > Selection > Mark Edit Start at Playhead");
+    insert_path(&mut roots, "Edit > Selection > Mark Edit End at Playhead");
     insert_path(&mut roots, "View > Waveforms > Increase Selected Track Scale");
     insert_path(&mut roots, "View > Waveforms > Decrease Selected Track Scale");
     insert_path(&mut roots, "View > Waveforms > Match to Top Audio Track");

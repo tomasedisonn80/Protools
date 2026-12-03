@@ -2602,6 +2602,62 @@ fn a_click_in_a_track_while_playing_moves_the_insertion_point_and_the_arrow_not_
 }
 
 #[test]
+fn up_and_down_capture_exact_edit_boundaries_while_playback_keeps_advancing() {
+    use std::time::Duration;
+
+    for linked in [false, true] {
+        let mut h = harness(3);
+        let tracks = row_ids(&h);
+        let focus = [tracks[0], tracks[2]];
+        let timeline = Range::new(5_000, 9_000);
+        let app = h.state_mut();
+        app.engine.session_mut().edit.timeline_selection = timeline;
+        app.engine.session_mut().edit.link_timeline_edit = linked;
+        app.engine.execute("edit.select", &json!({"tracks": focus, "start": 7_000, "exact": true})).unwrap();
+        app.advance_test_clock(Duration::ZERO);
+        h.step();
+        h.key_press(egui::Key::ArrowUp);
+        h.step();
+        assert_eq!(h.state().engine.session().edit.selection, Range::point(7_000));
+        assert!(!h.state().is_playing());
+        let sr = h.state().engine.session().sample_rate;
+        let start = sr.samples(1.125);
+        let end = sr.samples(1.375);
+        let undo = h.state().engine.undo_history().len();
+
+        h.state_mut().engine.execute("transport.play", &json!({"from": sr.samples(1.0)})).unwrap();
+        h.step();
+        assert!(h.state().is_playing());
+        h.state_mut().advance_test_clock(Duration::from_millis(125));
+        h.key_press(egui::Key::ArrowUp);
+        h.step();
+        assert!(h.state().is_playing());
+        assert_eq!(h.state().position(), start);
+        assert_eq!(h.state().engine.session().edit.selection, Range::point(start));
+        assert!(h.state().engine.transport_requests.is_empty());
+
+        h.state_mut().advance_test_clock(Duration::from_millis(250));
+        h.key_press(egui::Key::ArrowDown);
+        h.step();
+        assert!(h.state().is_playing());
+        assert_eq!(h.state().position(), end);
+        let edit = &h.state().engine.session().edit;
+        let selected = Range::new(start, end);
+        assert_eq!(edit.selection, selected);
+        assert_eq!(edit.selected_tracks, focus);
+        assert_eq!(edit.timeline_selection, if linked { selected } else { timeline });
+        assert_eq!(h.state().engine.undo_history().len(), undo);
+        assert!(h.state().engine.transport_requests.is_empty());
+
+        h.state_mut().advance_test_clock(Duration::from_millis(125));
+        h.step();
+        assert!(h.state().is_playing());
+        assert_eq!(h.state().position(), sr.samples(1.5));
+        assert_eq!(h.state().engine.session().edit.selection, selected);
+    }
+}
+
+#[test]
 fn playhead_is_red_only_while_recording() {
     for t in [Tokens::DARK, Tokens::LIGHT] {
         assert_eq!(playhead_colour(&t, true), t.playhead);
