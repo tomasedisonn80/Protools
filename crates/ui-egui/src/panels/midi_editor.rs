@@ -1061,6 +1061,11 @@ fn selected_parts(selected: &[NoteRef]) -> Vec<serde_json::Value> {
 pub(crate) fn apply_selected_note_edit(app: &mut SoundApp, command: &str, mut params: serde_json::Value) -> Result<(), String> {
     params["parts"] = json!(selected_parts(&app.midi.selected));
     let result = app.run(command, params)?;
+    follow_note_edit_parts(app, &result);
+    Ok(())
+}
+
+fn follow_note_edit_parts(app: &mut SoundApp, result: &serde_json::Value) {
     // These edits can re-sort each sequence. Follow the note indices returned for each clip.
     app.midi.traversal = None;
     app.midi.selected = result["parts"]
@@ -1076,7 +1081,33 @@ pub(crate) fn apply_selected_note_edit(app: &mut SoundApp, command: &str, mut pa
                 .filter_map(move |index| Some(NoteRef { clip: clip?, index: usize::try_from(index.as_u64()?).ok()? }))
         })
         .collect();
-    Ok(())
+}
+
+fn note_split_menu(app: &mut SoundApp, ui: &Ui, g: &Roll<'_>, response: &egui::Response, only: Option<ClipId>) {
+    let menu = response.id.with("note_split");
+    if response.secondary_clicked() {
+        let candidate = response.interact_pointer_pos().and_then(|pos| {
+            let (key, _) = g.hit(pos, only)?;
+            let (part, note) = g.note(key)?;
+            let timeline_offset = ((pos.x - g.roll.min.x) / g.px_per_tick).round() as i64;
+            let tick = timeline_offset.saturating_sub(g.offset(part));
+            (tick > note.start && tick < note.end() && tick < part.length).then_some((key, tick))
+        });
+        ui.ctx().data_mut(|data| data.insert_temp(menu, candidate));
+    }
+    let candidate = ui.ctx().data(|data| data.get_temp::<Option<(NoteRef, i64)>>(menu)).flatten();
+    if let Some((key, tick)) = candidate {
+        response.context_menu(|ui| {
+            if ui.button(crate::localization::text("Split note here")).clicked() {
+                let params = json!({"clip": key.clip.0, "index": key.index, "at_ticks": tick});
+                if let Ok(result) = app.run("midi.note_split", params) {
+                    app.midi.clear_selection();
+                    follow_note_edit_parts(app, &result);
+                }
+                ui.close();
+            }
+        });
+    }
 }
 
 /// Pointer interaction on the roll: note and band selection, drags and clicks.
@@ -1084,6 +1115,7 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
     let Roll { roll, px_per_tick, grid_ticks, .. } = *g;
     let only = pencil.then_some(target.clip.id);
     let resp = ui.interact(roll, ui.scope_id().with("midi_roll"), Sense::click_and_drag());
+    note_split_menu(app, ui, g, &resp, only);
     let velocity_modifier = ui.input(|input| input.modifiers.alt && !input.modifiers.ctrl && !input.modifiers.command);
     let adjusting_velocity = app.midi.drag.as_ref().is_some_and(|drag| matches!(drag.edit, NoteDragEdit::Velocity(_)));
     if adjusting_velocity || (velocity_modifier && resp.hover_pos().is_some_and(|p| g.hit(p, only).is_some())) {

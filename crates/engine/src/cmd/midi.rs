@@ -31,6 +31,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!("midi.note_add", "Add Note", [], None, "{clip, pitch, start_ticks, length_ticks?: 480, velocity?: 100, channel?: 0}", always, note_add),
         cmd!("midi.note_edit", "Edit Note", [], None, "{clip, index, pitch?, start_ticks?, length_ticks?, velocity?}", always, note_edit),
+        cmd!("midi.note_split", "Split MIDI Note", [], None, "{clip, index, at_ticks: clip-local split point}", always, note_split),
         cmd!("midi.note_delete", "Delete Notes", [], None, "{clip, indices: [n]} | {parts: [{clip, indices: [n]}]}", always, note_delete),
         cmd!(
             "midi.notes_duplicate",
@@ -157,6 +158,33 @@ fn note_edit(e: &mut Engine, p: &Value) -> Result<Value> {
     let edited = *n;
     let index = sort_and_follow_notes(seq, &HashSet::from([idx])).into_iter().next();
     Ok(json!({"note": edited, "index": index}))
+}
+
+fn split_note_at(note: Note, at: i64) -> Option<[Note; 2]> {
+    let left = at.checked_sub(note.start)?;
+    if left <= 0 || left >= note.length {
+        return None;
+    }
+    Some([Note { length: left, ..note }, Note { start: at, length: note.length - left, ..note }])
+}
+
+fn note_split(e: &mut Engine, p: &Value) -> Result<Value> {
+    let command = "midi.note_split";
+    let clip = clip_id(p, command)?;
+    let index = p
+        .get("index")
+        .and_then(Value::as_u64)
+        .and_then(|value| usize::try_from(value).ok())
+        .ok_or_else(|| bad(command, "`index` must be a note index"))?;
+    let at = p.get("at_ticks").and_then(Value::as_i64).ok_or_else(|| bad(command, "`at_ticks` must be a clip-local tick"))?;
+    let sequence = seq_mut(e, clip, command)?;
+    let original = *sequence.notes.get(index).ok_or_else(|| bad(command, "note index out of range"))?;
+    let [left, right] = split_note_at(original, at).ok_or_else(|| bad(command, "the split point must be inside the note"))?;
+    sequence.notes[index] = left;
+    let right_index = sequence.notes.len();
+    sequence.notes.push(right);
+    let indices = sort_and_follow_notes(sequence, &HashSet::from([index, right_index]));
+    Ok(json!({"parts":[{"clip": clip.0, "indices": indices}]}))
 }
 
 fn indices(p: &Value) -> Vec<usize> {

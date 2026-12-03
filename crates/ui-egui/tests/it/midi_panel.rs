@@ -885,3 +885,39 @@ fn select_chord_voice_then_velocity_edits_only_the_chosen_extremes() {
     }
     assert_eq!(read(&mut h), original);
 }
+
+#[test]
+fn piano_roll_splits_a_sustained_note_at_the_pointer_and_undoes_both_halves() {
+    let (mut h, clip) = roll_harness(&[]);
+    for (pitch, start, length) in [(60, 240, 720), (67, 1500, 120)] {
+        h.state_mut()
+            .run(
+                "midi.note_add",
+                json!({
+                    "clip": clip, "pitch": pitch, "start_ticks": start, "length_ticks": length, "velocity": 81, "channel": 3,
+                }),
+            )
+            .unwrap();
+    }
+    h.run_steps(3);
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let original = read(&mut h);
+    let midpoint = drawn_note(&h, "C3").rect.center();
+    h.hover_at(midpoint);
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: midpoint, button: PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.get_by_label("Split note here").click();
+    h.run_steps(3);
+    let mut left = original["notes"][0].clone();
+    let mut right = left.clone();
+    left["length"] = json!(360);
+    right["start"] = json!(600);
+    right["length"] = json!(360);
+    assert_eq!(read(&mut h), json!({"notes": [left, right, original["notes"][1]]}));
+    assert_eq!(h.state().midi.selected.iter().map(|note| note.index).collect::<Vec<_>>(), [0, 1]);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&mut h), original);
+}
