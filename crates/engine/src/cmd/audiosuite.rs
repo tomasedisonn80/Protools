@@ -15,13 +15,13 @@ pub fn specs() -> Vec<CommandSpec> {
         "AudioSuite Process",
         [],
         None,
-        "{process: <built-in plugin id (engine.plugins)> | normalize | reverse | invert | gain | duplicate | time_stretch | pitch_shift | varispeed | speed_ramp | signal_generator, params?: {..}, clips?, tracks?, start?, end?, handle_seconds?: 0..60, use_in_playlist?: bool} — use_in_playlist=false returns processed source IDs without placing clips; handles retain processed audio beyond the selected clips for length-preserving effects; signal_generator fills start..end (default: the selection) on each selected audio track; speed_ramp takes change (0 slow down, 1 speed up), selection (0 fit to, 1 extend) and fades (1 on, 0 off)",
+        "{process: <built-in plugin id (engine.plugins)> | normalize | reverse | invert | gain | duplicate | time_stretch | pitch_shift | varispeed | speed_ramp | signal_generator, params?: {..}, clips?, tracks?, start?, end?, handle_seconds?: 0..60, use_in_playlist?: bool, continuous?: bool} — continuous=true renders the exact edit range on each selected audio track; use_in_playlist=false returns processed source IDs without placing clips; handles retain processed audio beyond the selected clips for length-preserving effects; signal_generator fills start..end (default: the selection) on each selected audio track; speed_ramp takes change (0 slow down, 1 speed up), selection (0 fit to, 1 extend) and fades (1 on, 0 off)",
         has_selection,
         process
     )]
 }
 
-/// Whether this offline process can keep the visible clip length with rendered handles.
+/// Whether this offline process can keep the exact duration for handles or continuous selection.
 pub fn audio_process_supports_handles(process: &str) -> bool {
     !soundcraft_dsp::is_generator(process) && !matches!(process, "time_stretch" | "varispeed" | "speed_ramp")
 }
@@ -117,15 +117,18 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
         None => true,
     };
     let wanted_handles = requested_handles(e, p, &name)?;
+    let continuous = match p.get("continuous") {
+        Some(value) => value.as_bool().ok_or_else(|| bad("audiosuite.process", "continuous must be boolean"))?,
+        None => false,
+    };
+    if continuous {
+        validate_continuous(p, &name, wanted_handles)?;
+    }
     if soundcraft_dsp::is_generator(&name) && p.get("clips").is_none() && p.get("clip").is_none() {
         let r = range_param(e, "audiosuite.process", p)?;
         if !r.is_empty() {
             return generate(e, p, &name, &params, r, use_in_playlist);
         }
-    }
-    let ids = clip_ids_param(e, p);
-    if ids.is_empty() {
-        return Err(bad("audiosuite.process", "select audio clips first"));
     }
     let sr = e.session().sample_rate;
     let ratio = f64::from(get("ratio", 1.0).clamp(0.25, 4.0));
@@ -135,25 +138,9 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
     let selection = if get("selection", 0.0) >= 0.5 { SpeedRampSelection::Extend } else { SpeedRampSelection::FitTo };
     let fades = get("fades", 1.0) >= 0.5;
     let most = frame_limit(&name, ratio, semitones, sr.as_f64(), to, selection);
-    // Each clip once: a clip listed again would otherwise process the result of its first pass
-    // (an expanding process compounding its length every time).
-    let mut seen = std::collections::HashSet::new();
-    let ids: Vec<_> = ids.into_iter().filter(|id| seen.insert(*id)).collect();
-    // Refuse before processing anything. Every result is kept as a new source for the life of
-    // the command (and undo holds it), so cap the total output across clips, not just each one.
-    // (pitch_shift resamples its stretched result back to the input length)
-    let grows = if name == "pitch_shift" { 1.0 } else { growth(&name, ratio, semitones, sr.as_f64(), to, selection).max(1.0) };
-    validate_budget(e.session(), &ids, wanted_handles, most, grows)?;
-    let mut sources = Vec::new();
-    for id in ids {
-        let Some((track, clip)) = e.session().find_clip(id).map(|(t, c)| (t, c.clone())) else { continue };
-        if !clip.is_audio() {
-            continue;
-        }
-        let handles = Handles::for_clip(e.session(), &clip, wanted_handles);
-        let mut audio = render_input(e.session(), track, &clip, handles);
+    let render = |mut audio: Vec<Vec<f32>>| -> Result<Vec<Vec<f32>>> {
         let srf = sr.as_f64() as f32;
-        let out: Vec<Vec<f32>> = match name.as_str() {
+        let out = match name.as_str() {
             "normalize" => {
                 soundcraft_dsp::offline::normalize(&mut audio, get("target_db", -0.1), false);
                 audio
@@ -180,6 +167,33 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
                 audio
             }
         };
+        Ok(out)
+    };
+
+    if continuous {
+        return render_continuous(e, p, &name, use_in_playlist, most, render);
+    }
+    let ids = clip_ids_param(e, p);
+    if ids.is_empty() {
+        return Err(bad("audiosuite.process", "select audio clips first"));
+    }
+    // Each clip once: a clip listed again would otherwise process the result of its first pass
+    // (an expanding process compounding its length every time).
+    let mut seen = std::collections::HashSet::new();
+    let ids: Vec<_> = ids.into_iter().filter(|id| seen.insert(*id)).collect();
+    // Refuse before processing anything. Every result is kept as a new source for the life of
+    // the command (and undo holds it), so cap the total output across clips, not just each one.
+    // (pitch_shift resamples its stretched result back to the input length)
+    let grows = if name == "pitch_shift" { 1.0 } else { growth(&name, ratio, semitones, sr.as_f64(), to, selection).max(1.0) };
+    validate_budget(e.session(), &ids, wanted_handles, most, grows)?;
+    let mut sources = Vec::new();
+    for id in ids {
+        let Some((track, clip)) = e.session().find_clip(id).map(|(t, c)| (t, c.clone())) else { continue };
+        if !clip.is_audio() {
+            continue;
+        }
+        let handles = Handles::for_clip(e.session(), &clip, wanted_handles);
+        let out = render(render_input(e.session(), track, &clip, handles))?;
         let frames = out.first().map_or(0, Vec::len);
         if frames == 0 {
             continue;
@@ -228,6 +242,86 @@ fn validate_budget(s: &Session, ids: &[ClipId], wanted_handles: Samples, limit: 
         budget = budget.checked_sub(samples).ok_or_else(|| bad("audiosuite.process", "too much audio to process in one command"))?;
     }
     Ok(())
+}
+
+fn validate_continuous(p: &Value, name: &str, handles: Samples) -> Result<()> {
+    let cmd = "audiosuite.process";
+    if !audio_process_supports_handles(name) {
+        return Err(bad(cmd, "this process does not support a continuous selection"));
+    }
+    if handles > 0 {
+        return Err(bad(cmd, "handles are available when processing individual clips"));
+    }
+    if p.get("clips").is_some() || p.get("clip").is_some() {
+        return Err(bad(cmd, "a continuous render takes an edit range and audio tracks"));
+    }
+    Ok(())
+}
+
+fn render_continuous(
+    e: &mut Engine,
+    p: &Value,
+    name: &str,
+    use_in_playlist: bool,
+    limit: usize,
+    render: impl Fn(Vec<Vec<f32>>) -> Result<Vec<Vec<f32>>>,
+) -> Result<Value> {
+    let cmd = "audiosuite.process";
+    let range = range_param(e, cmd, p)?;
+    if range.start < 0 || range.is_empty() {
+        return Err(bad(cmd, "select an audio range for continuous processing"));
+    }
+    let tracks = tracks_param(e, cmd, p)?;
+    let plan = continuous_tracks(e.session(), &tracks, range, use_in_playlist, limit)?;
+    let mut sources = Vec::new();
+    let mut clips = Vec::new();
+    for (id, label) in plan {
+        let audio = render(soundcraft_mix::render_clips(e.session(), id, range))?;
+        if audio.is_empty() || audio.iter().any(|c| c.len() as Samples != range.len()) {
+            return Err(bad(cmd, "continuous processing must preserve the selection length"));
+        }
+        let s = e.session_mut();
+        let buffer = AudioBuffer { sample_rate: s.sample_rate.hz(), channels: audio };
+        let name = format!("{label}-{}", short(name));
+        let source = crate::io::add_source(s, &name, buffer, None, FileFormat::Wav);
+        sources.push(source);
+        if use_in_playlist {
+            let clip_id = s.new_clip_id();
+            let clip = Clip::audio(clip_id, &name, source, 0, range.start, range.len());
+            crate::edit::place_clip(s, id, clip);
+            clips.push(clip_id);
+        }
+    }
+    if use_in_playlist {
+        let s = e.session_mut();
+        let surviving = s.edit.selected_clips.iter().copied().filter(|id| s.find_clip(*id).is_some()).collect();
+        s.edit.selected_clips = surviving;
+    }
+    Ok(json!({"processed": sources.len(), "process": name, "sources": sources, "clips": clips}))
+}
+
+fn continuous_tracks(s: &Session, tracks: &[TrackId], range: Range, replace: bool, limit: usize) -> Result<Vec<(TrackId, String)>> {
+    let cmd = "audiosuite.process";
+    let mut planned = Vec::new();
+    let mut budget = soundcraft_mix::MAX_RENDER_SAMPLES;
+    for track in tracks.iter().filter_map(|id| s.track(*id)).filter(|t| t.kind == TrackKind::Audio) {
+        if !track.clips().iter().any(|clip| clip.is_audio() && clip.range().overlaps(&range)) {
+            continue;
+        }
+        if replace && crate::edit::holds_locked(s, track.id, range) {
+            return Err(bad(cmd, crate::edit::LOCKED_IN_RANGE));
+        }
+        let channels = track.channels().max(1);
+        crate::io::refuse_longer(s, cmd, &track.name, "process", range.len(), limit.min(crate::io::render_limit(channels)))?;
+        budget = budget
+            .checked_sub((range.len() as usize).saturating_mul(channels))
+            .ok_or_else(|| bad(cmd, "too much audio to process in one command"))?;
+        planned.push((track.id, track.name.clone()));
+    }
+    if planned.is_empty() {
+        return Err(bad(cmd, "select a range containing audio on an audio track"));
+    }
+    Ok(planned)
 }
 
 fn render_input(s: &Session, track: TrackId, clip: &Clip, handles: Handles) -> Vec<Vec<f32>> {
@@ -494,6 +588,25 @@ mod tests {
         assert!((soundcraft_dsp::offline::peak(&audio.buffer.channels) - 0.5).abs() < 0.01);
         assert!(e.undo());
         assert_eq!(e.session(), before.as_ref());
+    }
+
+    #[test]
+    fn continuous_output_refuses_to_replace_locked_audio_but_can_render_it_to_the_clip_list() {
+        let (mut e, clip) = gained_clip();
+        let track = e.session().find_clip(clip).unwrap().0;
+        e.session_mut().find_clip_mut(clip).unwrap().edit_locked = true;
+        let before = e.session_arc();
+        let args = json!({"process": "invert", "continuous": true, "tracks": [track.0], "start": 0, "end": 128});
+        let error = e.execute("audiosuite.process", &args).unwrap_err();
+        assert!(error.to_string().contains(crate::edit::LOCKED_IN_RANGE));
+        assert_eq!(e.session(), before.as_ref());
+        let mut args = args;
+        args["use_in_playlist"] = json!(false);
+        let result = e.execute("audiosuite.process", &args).unwrap();
+        assert_eq!(result["processed"], 1);
+        let source = soundcraft_model::SourceId(result["sources"][0].as_u64().unwrap());
+        assert_eq!(e.session().pool.get(source).unwrap().frames(), 128);
+        assert_eq!(e.session().tracks, before.tracks);
     }
 
     #[test]
