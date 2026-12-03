@@ -278,9 +278,19 @@ tempo editing, MIDI note workflows, track presets, multichannel recording and li
 **903 inventory entries remain open.** [Linux verification](docs/codex-dex/verification.md)
 
 The native Linux desktop and CLI passed a smoke test that opened and edited a generated session,
-reopened its 11 tracks and rendered a 48 kHz WAV. The branch's packaging workflow builds Intel macOS,
-Apple Silicon and 32-bit Windows packages. The download links will appear here once the packages
-are available and verified.
+reopened its 11 tracks and rendered a 48 kHz WAV.
+
+### Codex-Dex downloads
+
+| Platform | Artifact |
+| --- | --- |
+| Windows x86 (32-bit) | [MSI installer and portable ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47174094802/artifacts/15761452751) |
+| Intel macOS | [Build run](https://github.com/tomasedisonn80/Protools/actions/runs/47174094802/job/144495099114) |
+| Apple Silicon | [Build run](https://github.com/tomasedisonn80/Protools/actions/runs/47177316784) |
+
+The Windows artifact is an unsigned GitHub Actions build of `468d51b4`. Its bundle includes
+`SOURCE-COMMIT` and `SHA256SUMS`. Both executables inside the portable ZIP were verified as
+32-bit x86 PE files after download.
 
 ## Status and roadmap
 
