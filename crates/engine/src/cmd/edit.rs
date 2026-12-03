@@ -556,7 +556,7 @@ fn repeat_automation_to_fill(e: &mut Engine, tracks: &[TrackId], range: soundcra
         return Err(bad(id, "automation fill would exceed 10,000 repeats"));
     }
     let automation = &e.clipboard.automation;
-    let lanes_for = |i| automation.get(i % automation.len().max(1)).into_iter().flatten().filter(|lane| !lane.points.is_empty());
+    let lanes_for = |i: usize| automation.get(i % automation.len().max(1)).into_iter().flatten().filter(|lane| !lane.points.is_empty());
     let total = tracks
         .iter()
         .enumerate()
