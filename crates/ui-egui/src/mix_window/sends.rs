@@ -391,7 +391,7 @@ fn send_level_scale(ui: &mut Ui, db: f32) {
     ui.painter().line_segment([pos2(x, r.min.y), pos2(x, line_y + 3.0)], Stroke::new(2.0, t.counter_text));
 }
 
-/// The most height of the send menu's contents.
+/// Preferred height when the header and actions leave room for a longer destination list.
 const SEND_MENU_HEIGHT: f32 = 330.0;
 
 /// A menu under `field` that opens and closes on its clicks and closes on a click outside it: `header` stays at the
@@ -411,7 +411,7 @@ fn header_footer_menu<H, R, F>(
     let screen = ui.ctx().content_rect();
     let room = (screen.bottom() - field.rect.bottom()).max(field.rect.top() - screen.top());
     let frame = egui::Frame::popup(ui.style()).total_margin().sum().y;
-    let height = SEND_MENU_HEIGHT.min(room - frame).max(0.0);
+    let height = (room - frame).max(0.0);
     let flipped: &'static [egui::RectAlign] =
         if ui.ctx().global_style().right_to_left { &[egui::RectAlign::TOP_END] } else { &[egui::RectAlign::TOP_START] };
     let popup = egui::Popup::menu(field);
@@ -424,23 +424,26 @@ fn header_footer_menu<H, R, F>(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_min_width(ui.available_width());
-            // egui offers the popup last pass's height; offer the full height so a list that shrank (a search with
-            // no matches) grows back.
-            ui.set_max_height(height.min(ui.available_height()));
+            let space = height.min(ui.available_height());
+            let header_top = ui.cursor().top();
             let header = header(ui);
-            // The footer comes after the list; keep the room it took last pass.
-            let footer_room = ui.data(|d| d.get_temp::<f32>(footer_id)).unwrap_or(0.0) + ui.spacing().item_spacing.y;
-            // Labels widen a narrow menu rather than wrap early, as in egui's combo box.
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            let header_height = ui.cursor().top() - header_top;
+            let previous_footer = ui.data(|d| d.get_temp::<f32>(footer_id)).unwrap_or(0.0);
+            let footer_room = previous_footer + ui.spacing().item_spacing.y;
+            // Only the destination list shrinks. Footer buttons keep distinct hit areas even
+            // when a populated send exposes more actions than the preferred height can fit.
             let total = total_rows(&header);
-            let list = egui::ScrollArea::vertical()
-                .max_height((ui.available_height() - footer_room).max(0.0))
-                .show_rows(ui, row_height, total, |ui, range| rows(ui, range, header))
-                .inner;
+            let preferred_list = (SEND_MENU_HEIGHT - header_height - footer_room).max(row_height * total.min(3) as f32);
+            let list_room = preferred_list.min((space - header_height - footer_room).max(0.0));
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            let list = egui::ScrollArea::vertical().max_height(list_room).show_rows(ui, row_height, total, |ui, range| rows(ui, range, header)).inner;
             let top = ui.cursor().top();
             let footer = footer(ui);
             let footer_height = ui.min_rect().bottom() - top;
             ui.data_mut(|d| d.insert_temp(footer_id, footer_height));
+            if (footer_height - previous_footer).abs() > 0.5 {
+                ui.ctx().request_repaint();
+            }
             (list, footer)
         })
         .map(|shown| shown.inner);
@@ -933,7 +936,10 @@ mod tests {
         let before = h.state().engine.session_arc();
         h.get_by_label("Send B for Kick").click();
         h.run();
-        h.get_by_label("Set Pre-fader").click();
+        let pre_fader = h.get_by_label("Set Pre-fader");
+        let remove = h.get_by_label("Remove send");
+        assert!(pre_fader.rect().bottom() <= remove.rect().top());
+        pre_fader.click();
         h.run();
         assert_eq!(shown_mode(&h, "Send B for Kick").as_deref(), Some("Pre-fader"));
         assert_eq!(painted(&h, "PRE"), 2);
