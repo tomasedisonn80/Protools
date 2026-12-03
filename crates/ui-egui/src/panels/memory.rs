@@ -55,14 +55,15 @@ pub(crate) fn memory_locations(app: &mut SoundApp, ui: &mut Ui) {
         let find = crate::localization::text("Find memory locations");
         let response = ui.add(egui::TextEdit::singleline(&mut filter.text).hint_text(find).desired_width(135.0));
         crate::widgets::named_text_field(response, find).on_hover_text(crate::localization::text("Search names and comments"));
-        egui::ComboBox::from_id_salt("memory_location_kind").selected_text(crate::localization::text(filter_kind_label(filter.kind))).show_ui(
-            ui,
-            |ui| {
+        let kind_filter = egui::ComboBox::from_id_salt("memory_location_kind")
+            .selected_text(crate::localization::text(filter_kind_label(filter.kind)))
+            .show_ui(ui, |ui| {
                 for kind in [None, Some(MarkerKind::Marker), Some(MarkerKind::Selection), Some(MarkerKind::None)] {
                     ui.selectable_value(&mut filter.kind, kind, crate::localization::text(filter_kind_label(kind)));
                 }
-            },
-        );
+            })
+            .response;
+        kind_filter.ctx.accesskit_node_builder(kind_filter.id, |node| node.set_label(crate::localization::text("Memory location type")));
         if ui.add_enabled(!filter.text.is_empty() || filter.kind.is_some(), egui::Button::new(crate::localization::text("Clear Filter"))).clicked() {
             filter = MemoryFilter::default();
         }
@@ -138,7 +139,9 @@ mod tests {
         h.step();
         assert_eq!(shown(&h), [true, true, true, false]);
 
-        h.get_by_label("All Types").click();
+        let kind_filter = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Memory location type");
+        assert_eq!(kind_filter.value().as_deref(), Some("All Types"));
+        kind_filter.click();
         h.run_steps(2);
         h.get_by_label("Selection").click();
         h.run_steps(2);
