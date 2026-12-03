@@ -156,6 +156,66 @@ Development uses original SoundCraft controls, artwork and fixtures. Public docu
 | DX-099 | Keep reference tracks visible when scrolling the edit window | A track command stores a pinned flag. Edit lane layout has no separate pinned region. 2026.4 guide pp. 369–374. [Track commands][track-cmd] · [Edit layout][edit-layout] | Pin a reference track, scroll the rest of the session vertically and verify the pinned track remains visible while all lanes retain project-time alignment. |
 | DX-100 | Move keyboard focus between pinned and scrolling tracks | The edit window has no focus transition between those regions. Depends on DX-099. 2026.11 release guide p. 27. [Edit layout][edit-layout] · [Release guide][new] | Use a keyboard action from a pinned track and verify focus moves to the scrolling region. Repeat to return and verify the focused control can be operated from the keyboard. |
 
+## Media cataloging and recovery
+
+These page references use the [Pro Tools 2026.11 guide][guide-new].
+
+| ID | User outcome | Baseline and reference | Acceptance |
+|---|---|---|---|
+| DX-101 | Recall favorite media folders | Workspace stores its current directory and navigates to a parent or child. It has no saved list of locations. P. 529. [Workspace][workspace] | Save two folders as favorites, restart and open each directly. A disconnected location remains identifiable without preventing access to the other. |
+| DX-102 | Build a media catalog combining files from multiple roots | Workspace lists a single physical folder. It has no persistent collections of references. Pp. 543–545. [Workspace][workspace] | Add files from two roots to a named catalog, reopen it and remove one entry without deleting its file. |
+| DX-103 | Save a media search result as a catalog | The navigator neither searches across roots nor saves a result set. Depends on search and catalog support. P. 522. [Workspace][workspace] | Save matching results to a named catalog. Reopen the result set after unrelated files are added and verify its original membership. |
+| DX-104 | Filter media by technical properties | The navigator filters supported filename extensions. It does not query sample rates, durations or channel counts. Pp. 518–521. [Workspace][workspace] | Combine stereo and sample-rate constraints. Include only files satisfying both and explicitly mark files whose metadata is unavailable. |
+| DX-105 | Tag audio assets and query by tags | Workspace items contain a path, name and directory flag. There is no tag metadata for audio assets. Pp. 524–528. [Workspace][workspace] | Apply two shared tags and an exclusion tag to generated media. Restart and check that an inclusion/exclusion query yields the intended asset set. |
+| DX-106 | Apply a metadata change to multiple media assets | The current workspace has no selection model for editing several files' metadata. P. 516. [Workspace][workspace] | Assign a comment to three selected assets in one action. Verify unrelated fields and unselected assets are unchanged after restart. |
+| DX-107 | Inspect a waveform in the browser before opening the asset | Workspace rows display filenames and a type icon. They do not display cached peaks. P. 530. [Workspace][workspace] | Browse a test tone and a transient file and distinguish their waveforms. Replacing a file invalidates its displayed peaks. |
+| DX-108 | Audition a library loop in sync with the session tempo | Workspace has no audition transport or tempo analysis exposed for files. Depends on preview. Pp. 535–536. [Workspace][workspace] | Preview a loop with a declared tempo against a differently paced session. Verify downbeats align and the media stays outside the timeline. |
+| DX-109 | Search selected roots for missing session audio | Opening a session resolves stored links and reports decoding failures. No missing-audio candidate search is exposed. P. 540. [Session loading][session-io] | Move two session files into a selected root. Find both and show unresolved sources separately without searching outside the chosen roots. |
+| DX-110 | Resolve an ambiguous relink with explicit candidate selection | The audio opener tries the stored path and reports failures. There is no candidate comparison-and-commit interface. Pp. 540–543. [Session loading][session-io] | Present two same-name files of different duration. Show distinguishing properties, choose one for a source and confirm reopening uses the committed choice. |
+| DX-111 | Copy an external media source into the open session and switch its link | Session copy saves a separate session. The missing-file path has no operation to copy and retarget one source in the current session. P. 538. [Session loading and copy][session-io] | Copy a source to the project's media directory, reopen with the original location unavailable and verify all clips referencing it still play. |
+| DX-112 | Inspect and cancel a pending media task from one window | The desktop Task Manager displays current bounce progress. It exposes no queue of cancellable media tasks. Pp. 546–548. [Utility windows][workspace] | Start a long media task, inspect its progress and cancel it. The task reaches a canceled state without silently adding a partial result. |
+| DX-113 | Defer background media work while playback is active | There is no playback-aware pause control in the Task Manager. P. 549. [Utility windows][workspace] | Enable deferral, start playback during a multi-file queue and verify pending work resumes after stop without repeated or lost jobs. |
+| DX-114 | Save and recall a workspace column layout | Workspace has a fixed filename view. There are no metadata columns or reusable layout presets. Pp. 507–510. [Workspace][workspace] | Hide, resize and reorder columns, save a view and restore it in a different folder after restart. |
+| DX-115 | Designate a source volume for transfer only | Browser navigation has no persistent media-volume classification. Pp. 497, 537–538. [Workspace][workspace] | Mark a removable test root as transfer only. The session can copy files from it but does not leave new playback media linked there. |
+| DX-116 | Choose which compatible directory tree to copy a catalog's assets into | Session save can write referenced session media, but there is no catalog-level collection action. P. 544. [Session writer][audio-io] · [Workspace][workspace] | Collect a catalog with two files that share a filename into a portable directory. Keep both originals, avoid overwrite and resolve each copied link correctly. |
+
+## Timecode and picture synchronization
+
+These page references use the [Pro Tools 2026.11 guide][guide-new].
+
+| ID | User outcome | Baseline and reference | Acceptance |
+|---|---|---|---|
+| DX-117 | Display two independent timecode rates for the same timeline position | The metadata panel shows one session rate and Spot uses that rate for its conversion. P. 1842. [Metadata panel][workspace] · [Spot dialog][spot] | Display an edit location in 24 fps and 29.97 drop-frame simultaneously. Both labels resolve to the same session sample position within frame precision. |
+| DX-118 | Apply a non-destructive audio pull factor while working against picture | Playback handles nominal and half-speed transport but does not expose standard pull factors in session setup. Pp. 1848–1849. [Desktop transport][desktop-transport] · [Audio callback][callback] | Select a standard 0.1% pull and measure the resulting audio clock against a fixed picture clock. Clearing the setting restores nominal playback without rewriting media. |
+| DX-119 | Apply a video pull factor independently of audio | Picture lookup follows the session clock and sync offset. No rate multiplier is applied independently to picture. Pp. 1850–1852. [Video track][video-track] | Change picture rate by a known pull factor. Over a long synthetic test sequence expected frame positions shift while audio cue positions stay unchanged. |
+| DX-120 | Spot to a saved user timestamp instead of the source time | Spot reads and offers the original BWF timestamp. The command list exposes a user timestamp view flag but no timestamp write path. Pp. 1861–1862. [Spot dialog][spot] · [Display commands][view-more] | Set a custom timestamp for a clip, move it, reopen and spot back to the custom time. The media's original time reference is preserved. |
+| DX-121 | Continue briefly through loss of incoming timecode | Transport has no external timecode chase state, including no configurable freewheel interval. Depends on incoming positional sync. P. 1845. [Desktop transport][desktop-transport] | Drop several frames from a synthetic reference and restore it inside the configured tolerance. Verify continuous playback. A longer loss follows the configured stop or disengage behavior. |
+| DX-122 | Rebase external timecode to account for a known positional offset | The session can store a video playback offset, but there is no external timecode conversion profile. Depends on external positional sync. P. 1844. [Setup commands][setup] | Feed the same generated external frame with zero, positive and negative offsets. Verify each resolves to the expected project position without altering the source timecode. |
+| DX-123 | Feed playback picture to a selected video output device | The output path presents decoded textures in an application viewport. It does not expose a video peripheral output. Pp. 1952–1953. [Video window][video-window] | On a supported video backend, select an output, play a generated frame sequence and verify mode negotiation, frame order and recovery after device disconnect. |
+| DX-124 | Configure the picture viewer for a specified display color space | The video window uploads decoded images and sizes them to its viewport. It provides no selectable viewing color transform. P. 1948. [Video window][video-window] | Display a generated color chart in two explicitly supported viewing spaces. Verify selected transforms against reference values and retain the original frames on disk. |
+
+## Notation and MIDI editing
+
+These page references use the [Pro Tools 2026.11 guide][guide-new].
+
+| ID | User outcome | Baseline and reference | Acceptance |
+|---|---|---|---|
+| DX-125 | Display selected tracks together as aligned staves | The score editor resolves one target clip. P. 1107. [Score editor][score-ui] | Show two of three tracks, verify their measures align and hide either staff without muting it. |
+| DX-126 | Choose a written clef per track | The screen uses a fixed grand staff and the export derives a clef from pitch. Pp. 1110–1111. [Score editor][score-ui] · [Score export][score-engine] | Set distinct clefs on two parts and verify they survive reopening and appear in both the viewer and exported score. |
+| DX-127 | Display a transposing part in its written key | Export maps sounding MIDI pitches directly to engraving. P. 1111. [Score export][score-engine] | Write a concert B-flat as C for a B-flat part while its playback pitch stays B-flat. |
+| DX-128 | Quantize notation display without moving MIDI events | The on-screen score uses event positions and export uses a fixed grid. Pp. 1111–1112. [Score editor][score-ui] · [Score export][score-engine] | Change one part's display grid. Its notation changes while exact MIDI ticks, playback and the other part's display remain unchanged. |
+| DX-129 | Insert a MIDI note directly from the staff | The score panel is read-only. P. 1116. [Score editor][score-ui] | Insert a note at a nonzero measure with chosen pitch and duration. Confirm the roll shows the same note and one undo removes it. |
+| DX-130 | Move an existing note in time directly on the staff | The score has no direct editing gestures even though the engine can move MIDI notes. Pp. 1115–1116. [Score editor][score-ui] · [MIDI commands][midi-cmd] | Move an existing note on the staff and verify its new onset, original pitch and duration, and exact undo. |
+| DX-131 | Spell written accidentals according to key changes | The score editor uses fixed sharp names even though the engine stores key events. P. 1119. [Score editor][score-ui] · [Event commands][events-cmd] | Display the same pitch as B-flat in F major and A-sharp in B major without changing either note's playback. |
+| DX-132 | Annotate a score with a chord symbol and optional fingering diagram | The score draws notes and has no editable annotation model for chords. Pp. 1120–1121. [Score editor][score-ui] | Add an original diagram and symbol to a bar, edit the symbol and reopen. Surrounding note data stays intact. |
+| DX-133 | Give piano-roll keys custom names per track | Key labels derive from pitch alone. Pp. 1076–1077. [MIDI editor][midi-ui] | Name the same key differently on two tracks, reopen and verify both labels while MIDI pitch stays unchanged. |
+| DX-134 | Edit notes from multiple tracks in one piano roll | The piano roll resolves and draws a single clip sequence. Pp. 1087–1088. [MIDI editor][midi-ui] | Show two tracks and move one note on the second. Verify the first track's notes remain visible and unchanged. |
+| DX-135 | Mute an individual MIDI note without deleting it | The note edit path changes timing, pitch and velocity. Playback schedules all notes in an unmuted clip. Pp. 1036–1037. [MIDI commands][midi-cmd] · [MIDI playback][mix-midi] | Mute one of two notes and verify the other plays. Unmuting restores the original note, including its timing and velocity. |
+| DX-136 | Draw and reshape MIDI CC events in a controller lane | The roll has a velocity lane but no arbitrary CC editing lane. Pp. 1043, 1096–1097. [MIDI editor][midi-ui] | Draw and move CC1 events on one channel. Confirm their playback timing and preserve adjacent notes and CC7 events. |
+| DX-137 | Filter the event list by MIDI event type | The existing list builds note rows without an event-type filter. P. 1125. [Utility windows][workspace] | Show only CC events and clear the filter. Previously hidden notes appear again and stored events and playback remain unchanged. |
+| DX-138 | Edit typed onset, pitch and duration from an event list row | List cells are read-only labels for these values. Engine commands already support typed note changes. P. 1129. [Utility windows][workspace] · [MIDI commands][midi-cmd] | Change all three values for one row. Verify that any list reordering retains the right note identity and undo preserves its neighbors. |
+| DX-139 | Quantize MIDI to a reusable groove extracted from a performance | Quantization uses a uniform grid with swing and strength controls. It does not accept an arbitrary groove template. Pp. 1410–1413. [Event commands][events-cmd] | Extract an original pattern with nonuniform offsets and apply it to another phrase. Verify selected notes move to the intended targets and unselected notes remain unchanged. |
+
 ## Verification and builds
 
 1. Check each candidate against current code and tests before implementation. Update its baseline evidence when a command or workflow already provides some of the behavior.
@@ -206,3 +266,13 @@ Development uses original SoundCraft controls, artwork and fixtures. Public docu
 [track-cmd]: ../../crates/engine/src/cmd/track.rs
 [surround]: ../../crates/engine/src/cmd/surround.rs
 [edit-layout]: ../../crates/ui-egui/src/edit_window/layout.rs
+[session-io]: ../../crates/engine/src/io/session.rs
+[spot]: ../../crates/ui-egui/src/dialogs/spot.rs
+[callback]: ../../crates/playback/src/callback.rs
+[video-track]: ../../crates/ui-egui/src/video_track.rs
+[view-more]: ../../crates/engine/src/cmd/view_more.rs
+[score-ui]: ../../crates/ui-egui/src/panels/score_editor.rs
+[score-engine]: ../../crates/engine/src/score.rs
+[midi-ui]: ../../crates/ui-egui/src/panels/midi_editor.rs
+[midi-cmd]: ../../crates/engine/src/cmd/midi.rs
+[events-cmd]: ../../crates/engine/src/cmd/event.rs
