@@ -74,7 +74,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Session",
             ["Setup"],
             Some("Cmd+2"),
-            "{frame_rate?: '29.97 Drop'…, bit_depth?: 16|24|32f, timecode_start?: position, name?}",
+            "{frame_rate?: '29.97 Drop'…, bit_depth?: 16|24|32f, recording_format?: wav|aiff, timecode_start?: position, name?}",
             always,
             session_setup
         ),
@@ -82,9 +82,11 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "setup.reset_edit_state", "Reset Edit Settings", [], None, "{}", always, |e, _| {
             let s = e.session_mut();
             let keep = (s.edit.selection, s.edit.selected_tracks.clone());
+            let recording_format = soundcraft_model::recording::RecordingFormat::of(s);
             s.edit = EditState::default();
             s.edit.selection = keep.0;
             s.edit.selected_tracks = keep.1;
+            recording_format.store(s);
             Ok(json!({}))
         }),
     ]
@@ -98,6 +100,7 @@ fn record_mode(e: &mut Engine, p: &Value, mode: &str) -> Result<Value> {
 }
 
 fn session_setup(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::recording::RecordingFormat;
     let fr = match str_param(p, "frame_rate") {
         Some(f) => {
             Some(FrameRate::ALL.into_iter().find(|r| r.label().eq_ignore_ascii_case(f)).ok_or_else(|| bad("setup.session", "unknown frame rate"))?)
@@ -112,6 +115,10 @@ fn session_setup(e: &mut Engine, p: &Value) -> Result<Value> {
         None => None,
     };
     let tc = position_param(e, "setup.session", p, "timecode_start")?;
+    let recording_format = p
+        .get("recording_format")
+        .map(|format| format.as_str().and_then(RecordingFormat::parse).ok_or_else(|| bad("setup.session", "`recording_format` must be WAV or AIFF")))
+        .transpose()?;
     let s = e.session_mut();
     if let Some(f) = fr {
         s.frame_rate = f;
@@ -119,11 +126,16 @@ fn session_setup(e: &mut Engine, p: &Value) -> Result<Value> {
     if let Some(b) = bd {
         s.bit_depth = b;
     }
+    if let Some(format) = recording_format {
+        format.store(s);
+    }
     if let Some(t) = tc {
         s.timecode_start = t;
     }
     if let Some(n) = p.get("name").and_then(Value::as_str) {
         s.name = n.to_string();
     }
-    Ok(json!({"frame_rate": s.frame_rate.label(), "bit_depth": s.bit_depth, "sample_rate": s.sample_rate.hz()}))
+    Ok(
+        json!({"frame_rate": s.frame_rate.label(), "bit_depth": s.bit_depth, "sample_rate": s.sample_rate.hz(), "recording_format": RecordingFormat::of(s).label()}),
+    )
 }

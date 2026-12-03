@@ -2,7 +2,7 @@
 //!
 //! A [`Recorder`] opens the default input device. While armed, the input callback copies each
 //! block into a preallocated lock-free ring (it never locks or allocates), and a writer thread
-//! streams the ring into one WAV file per take, rewriting the header every second so a crash leaves
+//! streams the ring into WAV or AIFF take files, rewriting the header every second so a crash leaves
 //! a playable file. A take that fills its file goes on in a new one ([`TakeFiles`]).
 
 use std::fs::File;
@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use soundcraft_model::TrackId;
+use soundcraft_model::recording::{RecordingFormat, TakeHeader};
 
 /// What [`Recorder::finish`] returns: the files of the takes that hold audio, a take's files in
 /// order, and the first problem met.
@@ -296,10 +297,21 @@ impl Recorder {
         if self.writer.is_some() {
             return Err("already recording".into());
         }
-        let takes = takes
-            .into_iter()
-            .map(|(id, inputs, path)| TakeWriter::create(id, inputs, path, self.sample_rate, files))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut writers = Vec::<TakeWriter>::with_capacity(takes.len());
+        for (id, inputs, path) in takes {
+            match TakeWriter::create(id, inputs, path, self.sample_rate, files) {
+                Ok(take) => writers.push(take),
+                Err(error) => {
+                    for TakeWriter { file, path, .. } in writers {
+                        drop(file);
+                        let _ = std::fs::remove_file(path);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        let takes = writers;
+        let claimed: Vec<_> = takes.iter().map(|take| take.path.clone()).collect();
         let live = takes.iter().map(|t| (t.id, Arc::clone(&t.live))).collect();
         let ring = &self.shared.ring;
         ring.tail.store(ring.head.load(Ordering::Acquire), Ordering::Release);
@@ -310,6 +322,9 @@ impl Recorder {
             Ok(w) => self.writer = Some((w, live)),
             Err(e) => {
                 self.shared.armed.store(false, Ordering::Release);
+                for path in claimed {
+                    let _ = std::fs::remove_file(path);
+                }
                 return Err(e.to_string());
             }
         }
@@ -390,6 +405,7 @@ fn write_takes(shared: &Shared, mut takes: Vec<TakeWriter>, channels: usize) -> 
     for mut t in takes {
         t.write_header();
         done.extend(t.full.drain(..).map(|path| (t.id, path)));
+        drop(t.file);
         if t.frames == 0 {
             let _ = std::fs::remove_file(&t.path);
         } else {
@@ -410,7 +426,8 @@ struct TakeWriter {
     file: File,
     /// The take's files before `path`, full, in order.
     full: Vec<PathBuf>,
-    rate: u32,
+    format: RecordingFormat,
+    header: TakeHeader,
     /// Frames in `path`.
     frames: u64,
     /// Frames in the files in `full`.
@@ -424,20 +441,27 @@ struct TakeWriter {
 }
 
 /// A new take file at `path`, its folder made if needed; never one that's there already.
-fn create_take_file(path: &Path) -> Result<File, String> {
-    let file = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| File::create_new(path));
-    file.map_err(|e| format!("{}: {e}", path.display()))
+fn create_take_file(path: &Path, header: &TakeHeader) -> Result<File, String> {
+    let error = |e: std::io::Error| format!("{}: {e}", path.display());
+    let empty = header.bytes(0).map_err(error)?;
+    let mut file = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| File::create_new(path)).map_err(error)?;
+    if let Err(err) = file.write_all(&empty) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(error(err));
+    }
+    Ok(file)
 }
 
 impl TakeWriter {
     fn create(id: TrackId, inputs: Vec<usize>, path: PathBuf, rate: u32, files: TakeFiles) -> Result<TakeWriter, String> {
-        let file = create_take_file(&path)?;
+        let format = RecordingFormat::from_path(&path);
+        let header = TakeHeader::new(format, rate, inputs.len()).map_err(|error| format!("{}: {error}", path.display()))?;
+        let file = create_take_file(&path, &header)?;
         let live = Arc::new(Mutex::new(vec![Vec::new(); inputs.len()]));
-        let limit = (files.samples / inputs.len().max(1) as u64).max(1);
+        let limit = (files.samples / inputs.len().max(1) as u64).max(1).min(header.frame_limit());
         let (full, part) = (Vec::new(), files.part);
-        let mut take = TakeWriter { id, inputs, path, file, full, rate, frames: 0, before: 0, limit, part, error: None, live };
-        take.write_header();
-        take.error.take().map_or(Ok(take), Err)
+        Ok(TakeWriter { id, inputs, path, file, full, format, header, frames: 0, before: 0, limit, part, error: None, live })
     }
 
     /// Append this take's channels of `block` (interleaved, `channels` wide), going on in a new
@@ -451,9 +475,10 @@ impl TakeWriter {
             }
             let room = usize::try_from(self.limit - self.frames).unwrap_or(usize::MAX).saturating_mul(channels);
             let (now, rest) = block.split_at(room.min(block.len()));
+            let format = self.format;
             let bytes: Vec<u8> = now
                 .chunks_exact(channels)
-                .flat_map(|f| self.inputs.iter().flat_map(move |&i| f.get(i).copied().unwrap_or(0.0).to_le_bytes()))
+                .flat_map(|samples| self.inputs.iter().flat_map(move |&i| format.sample_bytes(samples.get(i).copied().unwrap_or(0.0))))
                 .collect();
             match self.file.write_all(&bytes) {
                 Ok(()) => {
@@ -474,12 +499,11 @@ impl TakeWriter {
         }
         let first = self.full.first().unwrap_or(&self.path);
         let next = (self.part)(first, self.full.len() + 2);
-        match create_take_file(&next) {
+        match create_take_file(&next, &self.header) {
             Ok(file) => {
                 self.file = file;
                 self.full.push(std::mem::replace(&mut self.path, next));
                 self.before += std::mem::take(&mut self.frames);
-                self.write_header();
             }
             Err(e) => {
                 self.error.get_or_insert(e);
@@ -504,7 +528,7 @@ impl TakeWriter {
     }
 
     fn write_header(&mut self) {
-        let header = match craft_audio::wav_float_header(self.rate, u16::try_from(self.inputs.len()).unwrap_or(u16::MAX), self.frames) {
+        let header = match self.header.bytes(self.frames) {
             Ok(h) => h,
             Err(e) => return self.fail(e),
         };
@@ -529,7 +553,9 @@ mod tests {
 
     /// The `n`-th file of the take whose first file is `first`, in these tests.
     fn part(first: &Path, n: usize) -> PathBuf {
-        first.with_file_name(format!("{}-{n}.wav", first.file_stem().unwrap().to_string_lossy()))
+        let stem = first.file_stem().unwrap().to_string_lossy();
+        let extension = first.extension().unwrap().to_string_lossy();
+        first.with_file_name(format!("{stem}-{n}.{extension}"))
     }
 
     /// Files no take in these tests fills.
@@ -666,6 +692,39 @@ mod tests {
         assert_eq!((done.len(), problem), (2, None));
         assert_eq!(decode(&done[0].1), vec![channel(1), channel(2)]);
         assert_eq!(decode(&done[1].1), vec![[vec![0.5; 100], vec![0.25; 50], channel(0)].concat()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn float_aiff_and_wav_take_files_checkpoint_and_split_on_whole_frames() {
+        let dir = std::env::temp_dir().join(format!("soundcraft-take-container-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let input = [0.25, -0.5, 1.5, -0.75, 0.0, 0.5, -1.25, 0.75];
+        for (format, magic, container) in
+            [(RecordingFormat::Wav, b"RIFF", craft_audio::Container::Wav), (RecordingFormat::Aiff, b"FORM", craft_audio::Container::Aiff)]
+        {
+            let path = dir.join(format!("Keys.01.{}", format.extension()));
+            let files = TakeFiles { samples: 6, part };
+            let mut take = TakeWriter::create(TrackId(1), vec![1, 0], path.clone(), 48_000, files).unwrap();
+            take.write(&input[..4], 2);
+            take.write_header();
+            let checkpoint = std::fs::read(&path).unwrap();
+            assert_eq!(&checkpoint[..4], magic);
+            let (info, audio) = craft_audio::decode(&checkpoint, None).unwrap();
+            assert_eq!((info.container, info.sample_format, info.frames), (container, craft_audio::SampleFormat::Float32, 2));
+            assert_eq!(audio.channels, [vec![-0.5, -0.75], vec![0.25, 1.5]]);
+
+            let shared = Shared::new(CaptureRing::new(16));
+            shared.capture(&input[4..], &mut 0);
+            let (done, problem) = write_takes(&shared, vec![take], 2);
+            assert_eq!(problem, None);
+            assert_eq!(done, [(TrackId(1), path.clone()), (TrackId(1), part(&path, 2))]);
+            assert_eq!(decode(&done[0].1), [vec![-0.5, -0.75, 0.5], vec![0.25, 1.5, 0.0]]);
+            assert_eq!(decode(&done[1].1), [vec![0.75], vec![-1.25]]);
+        }
+        let header = TakeHeader::new(RecordingFormat::Aiff, 48_000, 2).unwrap();
+        assert!(header.bytes(header.frame_limit()).is_ok());
+        assert!(header.bytes(header.frame_limit() + 1).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

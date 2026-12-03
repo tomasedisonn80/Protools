@@ -402,6 +402,7 @@ fn take_folders(left: &Leftover) -> Vec<PathBuf> {
 /// rewrites the header only every second, so a crash leaves up to a second uncovered. Only a
 /// regular file in one of `folders` that starts with the header the recorder writes is touched.
 fn repair_take(path: &Path, folders: &[PathBuf], channels: usize, rate: u32) -> std::io::Result<u64> {
+    use soundcraft_model::recording::{RecordingFormat, TakeHeader};
     let refuse = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, why.to_string());
     if !std::fs::symlink_metadata(path)?.file_type().is_file() {
         return Err(refuse("not a regular file"));
@@ -410,41 +411,36 @@ fn repair_take(path: &Path, folders: &[PathBuf], channels: usize, rate: u32) -> 
     if !folder.is_some_and(|d| folders.contains(&d)) {
         return Err(refuse("not in a folder SoundCraft records into"));
     }
-    let header = |frames| take_header(channels, rate, frames);
-    let expected = header(0)?;
+    let header = TakeHeader::new(RecordingFormat::from_path(path), rate, channels)?;
     let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
-    let mut head = vec![0u8; expected.len()];
-    if std::io::Read::read_exact(&mut f, &mut head).is_err() || !is_take_header(&head, channels, rate) {
+    let mut head = vec![0u8; header.header_bytes()];
+    if std::io::Read::read_exact(&mut f, &mut head).is_err() || !header.matches(&head) {
         return Err(refuse("not a take SoundCraft recorded"));
     }
-    let audio = f.metadata()?.len().saturating_sub(expected.len() as u64);
-    let frames = audio / (channels.max(1) as u64 * 4);
+    let audio = f.metadata()?.len().saturating_sub(header.header_bytes() as u64);
+    let frames = audio / header.bytes_per_frame();
     std::io::Seek::rewind(&mut f)?;
-    f.write_all(&header(frames)?)?;
+    f.write_all(&header.bytes(frames)?)?;
     f.sync_all()?;
     Ok(frames)
 }
 
 /// The WAV header the recorder writes for a take of `channels` at `rate` holding `frames`: 32-bit
 /// float, RIFF or RF64 by size ([`craft_audio::wav_float_header`]).
+#[cfg(test)]
 fn take_header(channels: usize, rate: u32, frames: u64) -> std::io::Result<Vec<u8>> {
-    craft_audio::wav_float_header(rate, u16::try_from(channels).unwrap_or(u16::MAX), frames).map_err(std::io::Error::other)
+    use soundcraft_model::recording::{RecordingFormat, TakeHeader};
+    TakeHeader::new(RecordingFormat::Wav, rate, channels)?.bytes(frames)
 }
 
 /// `head` is a header the recorder writes for a take of `channels` at `rate`: exactly the one
 /// for the frame count its data chunk claims, RIFF or RF64. The recorder rewrites only the sizes
 /// and frame counts as the take grows, so a WAV with anything else in the header (its own
 /// metadata in the reserved chunk, another chunk, another format) isn't a take.
+#[cfg(test)]
 fn is_take_header(head: &[u8], channels: usize, rate: u32) -> bool {
-    let data_len = match head.get(..4) {
-        Some(b"RIFF") => {
-            head.len().checked_sub(4).and_then(|at| head.get(at..)).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes).map(u64::from)
-        }
-        Some(b"RF64") => head.get(28..36).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes),
-        _ => None,
-    };
-    let block = channels as u64 * 4;
-    data_len.filter(|n| block > 0 && n % block == 0).and_then(|n| take_header(channels, rate, n / block).ok()).is_some_and(|written| written == head)
+    use soundcraft_model::recording::{RecordingFormat, TakeHeader};
+    TakeHeader::new(RecordingFormat::Wav, rate, channels).is_ok_and(|header| header.matches(head))
 }
 
 /// Delete a leftover autosave.
@@ -943,6 +939,24 @@ mod tests {
         let at = fact.len() - 12;
         fact[at..at + 4].copy_from_slice(&11u32.to_le_bytes());
         assert!(!is_take_header(&fact, 2, 48_000), "a frame count the data doesn't hold");
+    }
+
+    #[test]
+    fn recovery_repairs_a_checkpointed_aiff_without_reading_a_partial_frame() {
+        use soundcraft_model::recording::{RecordingFormat, TakeHeader};
+        let dir = Gone(folder("recover-aiff-take"));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let file = dir.0.join("Part.aif");
+        let header = TakeHeader::new(RecordingFormat::Aiff, 48_000, 2).unwrap();
+        let mut bytes = header.bytes(1).unwrap();
+        bytes.extend([0.25f32, -0.75, 0.5, 0.625, 0.0].into_iter().flat_map(f32::to_be_bytes));
+        std::fs::write(&file, &bytes).unwrap();
+        let folders = [std::fs::canonicalize(&dir.0).unwrap()];
+        assert_eq!(repair_take(&file, &folders, 2, 48_000).unwrap(), 2);
+        let recorded = std::fs::read(file).unwrap();
+        assert_eq!(&recorded[..header.header_bytes()], header.bytes(2).unwrap());
+        let (_, audio) = craft_audio::decode(&recorded, None).unwrap();
+        assert_eq!(audio.channels, [vec![0.25, 0.5], vec![-0.75, 0.625]]);
     }
 
     #[test]

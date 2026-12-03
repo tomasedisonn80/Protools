@@ -26,12 +26,13 @@ pub struct Take {
 
 /// The `part`-th file (2, 3, …) of a take whose first file is `first`: a take recorded into
 /// `Vox_01.wav` goes on in `Vox_01-2.wav`, `Vox_01-3.wav` and so on once a file holds
-/// [`take_file_samples`]. The name is the first file's stem with `-part` and `.wav`, in its
-/// folder (a first file without a stem gives `-2.wav`); `part` is taken as given, the recorder
+/// [`take_file_samples`]. The name keeps the first file's extension and adds `-part` to its
+/// stem (an absent extension defaults to WAV); `part` is taken as given, the recorder
 /// asks for 2 and up.
 pub fn take_part(first: &Path, part: usize) -> PathBuf {
     let mut name = first.file_stem().unwrap_or_default().to_os_string();
-    name.push(format!("-{part}.wav"));
+    name.push(format!("-{part}."));
+    name.push(first.extension().unwrap_or(std::ffi::OsStr::new("wav")));
     first.with_file_name(name)
 }
 
@@ -115,26 +116,27 @@ struct TakeFile {
     path: PathBuf,
     len: Samples,
     resampled: bool,
+    format: FileFormat,
     audio: Option<AudioBuffer>,
 }
 
 /// A take file's audio at the session's rate `hz`, and whether it was recorded at another rate.
-fn decode_take(path: &Path, hz: u32) -> Result<(AudioBuffer, bool), EngineError> {
+fn decode_take(path: &Path, hz: u32) -> Result<(AudioBuffer, bool, FileFormat), EngineError> {
     let bytes = read_file(path)?;
-    let (_, mut buf) = craft_audio::decode(&bytes, None).map_err(|err| EngineError::Io(format!("{}: {err}", path.display())))?;
+    let (info, mut buf) = craft_audio::decode(&bytes, None).map_err(|err| EngineError::Io(format!("{}: {err}", path.display())))?;
     let resampled = buf.sample_rate != hz && buf.sample_rate > 0;
     if resampled {
         buf.channels = soundcraft_dsp::offline::resample(&buf.channels, buf.sample_rate, hz);
         buf.sample_rate = hz;
     }
-    Ok((buf, resampled))
+    Ok((buf, resampled, FileFormat::of(&info)))
 }
 
 /// A take file read and decoded, at the session's rate `hz`.
 fn read_take_file(path: &Path, hz: u32) -> Result<TakeFile, EngineError> {
-    let (buf, resampled) = decode_take(path, hz)?;
+    let (buf, resampled, format) = decode_take(path, hz)?;
     let len = i64::try_from(buf.frames()).unwrap_or(0);
-    Ok(TakeFile { path: path.to_path_buf(), len, resampled, audio: Some(buf) })
+    Ok(TakeFile { path: path.to_path_buf(), len, resampled, format, audio: Some(buf) })
 }
 
 /// A take file's length at the session's rate `hz`, parsed from its header, without decoding it.
@@ -144,7 +146,7 @@ fn measure_take_file(path: &Path, hz: u32) -> Result<TakeFile, EngineError> {
     let resampled = info.sample_rate != hz && info.sample_rate > 0;
     let frames = usize::try_from(info.frames).unwrap_or(usize::MAX);
     let len = if resampled { soundcraft_dsp::offline::resampled_len(frames, info.sample_rate, hz) } else { frames };
-    Ok(TakeFile { path: path.to_path_buf(), len: i64::try_from(len).unwrap_or(i64::MAX), resampled, audio: None })
+    Ok(TakeFile { path: path.to_path_buf(), len: i64::try_from(len).unwrap_or(i64::MAX), resampled, format: FileFormat::of(&info), audio: None })
 }
 
 /// Place one track's take, from its files in order, as [`add_recording_in`] says. A file that
@@ -198,7 +200,7 @@ fn place_take(
         }
         let read = match file.audio {
             Some(buf) => Ok(buf),
-            None => decode_take(&file.path, hz).map(|(buf, _)| buf),
+            None => decode_take(&file.path, hz).map(|(buf, _, _)| buf),
         };
         let buf = match read {
             Ok(buf) => buf,
@@ -210,7 +212,7 @@ fn place_take(
         // (its clips stay within what it holds, should the header have said more)
         let span = Range::new(span.start, span.start.saturating_add(i64::try_from(buf.frames()).unwrap_or(0).min(span.len())));
         let name = file.path.file_stem().and_then(OsStr::to_str).unwrap_or("Take").to_string();
-        let src = add_source(s, &name, buf, Some(&file.path.to_string_lossy()), FileFormat::Wav);
+        let src = add_source(s, &name, buf, Some(&file.path.to_string_lossy()), file.format);
         if let Some(x) = s.sources.last_mut() {
             x.unsaved = file.resampled;
         }
@@ -287,6 +289,47 @@ mod record_tests {
         assert_eq!((src.name.as_str(), src.path.as_str(), src.unsaved, src.frames), ("Vox_02", "Audio Files/Vox_02.wav", false, 4_800));
         e.execute("edit.undo", &json!({})).unwrap();
         assert!(e.session().find_clip(clips[0]).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sessions_reopen_wav_and_aiff_takes_after_moving_them_from_the_capture_folder() {
+        use craft_audio::{BitDepth, Container, EncodeFormat, EncodeOptions};
+        use soundcraft_model::recording::RecordingFormat;
+        let dir = std::env::temp_dir().join(format!("soundcraft-take-containers-reopen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let input = AudioBuffer { sample_rate: 44_100, channels: vec![(0..4096).map(|sample| (sample as f32 / 100.0).sin() * 0.25).collect()] };
+        for (format, codec, container, stored_format) in [
+            (RecordingFormat::Wav, EncodeFormat::Wav, Container::Wav, FileFormat::Wav),
+            (RecordingFormat::Aiff, EncodeFormat::Aiff, Container::Aiff, FileFormat::Aiff),
+        ] {
+            let mut engine = Engine::default();
+            engine.execute("session.new", &json!({"name": "Take", "recording_format": format.label()})).unwrap();
+            let track = armed(&mut engine, "Keys", "mono", "In 1");
+            let cache = dir.join(format!("capture-{}", format.extension()));
+            let plan = plan_takes(&engine, &cache, 1);
+            let path = &plan[0].2;
+            assert_eq!(path.extension().unwrap(), format.extension());
+            assert_eq!(take_part(path, 2).extension(), path.extension());
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let bytes = craft_audio::encode(&input, &EncodeOptions::new(codec).with_bit_depth(BitDepth::Float32)).unwrap();
+            std::fs::write(path, &bytes).unwrap();
+            let clips = add_recording(&mut engine, 12_000, vec![(track, path.clone())], None);
+            let clip = engine.session().find_clip(clips[0]).unwrap().1.clone();
+            let original = engine.session().pool.get(engine.session().sources[0].id).unwrap().buffer.channels.clone();
+            let session = dir.join(format.extension()).join("Take.scraft");
+            engine.execute("session.save_as", &json!({"path": session})).unwrap();
+            std::fs::remove_dir_all(cache).unwrap();
+
+            assert!(super::super::open_session(&mut engine, &session).unwrap().is_empty());
+            assert_eq!(RecordingFormat::of(engine.session()), format);
+            assert_eq!(engine.session().find_clip(clips[0]).unwrap().1, &clip);
+            let source = &engine.session().sources[0];
+            let saved_path = session.parent().unwrap().join(&source.path);
+            let info = craft_audio::probe(&std::fs::read(saved_path).unwrap(), None).unwrap();
+            assert_eq!((source.format, info.container, info.sample_rate), (stored_format, container, 48_000));
+            assert_eq!(engine.session().pool.get(source.id).unwrap().buffer.channels, original);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -8,7 +8,8 @@ use super::{
 };
 
 /// Save the session to `path` (a `.scraft` file). Audio that only exists in memory is written
-/// as 32-bit float WAV into `Audio Files/` next to it. Returns how many audio files were written.
+/// as 32-bit float WAV (or AIFF when its source was AIFF) in the project’s `Audio Files` folder.
+/// Returns how many audio files were written.
 ///
 /// In the browser there are no folders: the session and all its audio go out as one bundle file
 /// (`<name>.scraftz`, see [`session_bundle`]) through the host's delivery hook ([`set_deliver`]).

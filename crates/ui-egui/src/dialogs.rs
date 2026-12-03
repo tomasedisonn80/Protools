@@ -7,6 +7,7 @@ use egui::{Align2, vec2};
 use serde_json::{Value, json};
 use soundcraft_engine::Engine;
 use soundcraft_engine::io::StripNames;
+use soundcraft_model::recording::RecordingFormat;
 use soundcraft_model::{
     BeatRhythm, BeatUnit, BitDepthSetting, ClipId, GroupId, MeterClick, SEND_SLOTS, Session, SessionPosition, SourceId, TempoNotation, TrackId,
 };
@@ -75,6 +76,7 @@ pub enum Dialog {
         name: String,
         sample_rate: u32,
         bit_depth: BitDepthSetting,
+        recording_format: RecordingFormat,
         demo: bool,
         location: String,
         template_path: String,
@@ -189,6 +191,7 @@ pub enum Dialog {
     Session {
         frame_rate: String,
         bit_depth: String,
+        recording_format: RecordingFormat,
     },
     // Clip › Loop…: `length` is typed in `format`, measured from `start` (the first selected clip's).
     // `filled` is the text the field opened with and the exact length it stands for.
@@ -383,6 +386,7 @@ impl Dialogs {
                 name: "Untitled".into(),
                 sample_rate: 48_000,
                 bit_depth: BitDepthSetting::default(),
+                recording_format: RecordingFormat::default(),
                 demo: false,
                 location: String::new(),
                 template_path: String::new(),
@@ -495,7 +499,11 @@ impl Dialogs {
                 let members = s.tracks.iter().map(|t| (t.id.0, t.name.clone(), s.edit.selected_tracks.contains(&t.id))).collect();
                 Dialog::Group { id: None, name: format!("Group {}", s.groups.len() + 1), edit: true, mix: true, members }
             }
-            "setup.session" => Dialog::Session { frame_rate: e.session().frame_rate.label().into(), bit_depth: "24".into() },
+            "setup.session" => Dialog::Session {
+                frame_rate: e.session().frame_rate.label().into(),
+                bit_depth: session_depth_arg(e.session().bit_depth).into(),
+                recording_format: RecordingFormat::of(e.session()),
+            },
             "file.score_setup" => {
                 let s = soundcraft_engine::score::ScoreSetup::from_session(e.session());
                 Dialog::ScoreSetup { title: s.title, composer: s.composer, bars_per_system: s.bars_per_system, show_track_names: s.show_track_names }
@@ -809,7 +817,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some(("track.duplicate".into(), params));
                     }
                 }
-                Dialog::NewSession { name, sample_rate, bit_depth, demo, location, template_path, template_category } => {
+                Dialog::NewSession { name, sample_rate, bit_depth, recording_format, demo, location, template_path, template_category } => {
                     ui.horizontal(|ui| {
                         ui.label(crate::localization::text("Name"));
                         crate::widgets::named_text_field(ui.text_edit_singleline(name), crate::localization::text("Name"));
@@ -836,6 +844,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         });
                     });
                     if !cfg!(target_arch = "wasm32") {
+                        recording_format_choice(ui, recording_format, saved_template);
                         new_session_location(app, ui, location);
                     }
                     if saved_template {
@@ -847,6 +856,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         let mut params = json!({"name": name, "sample_rate": sample_rate, "bit_depth": depth, "template": if *demo { "demo" } else { "blank" }});
                         if saved_template {
                             params["template_path"] = json!(template_path.trim());
+                        } else {
+                            params["recording_format"] = json!(recording_format.label());
                         }
                         if !location.trim().is_empty() {
                             params["location"] = json!(location.trim());
@@ -1183,7 +1194,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some((cmd.into(), params));
                     }
                 }
-                Dialog::Session { frame_rate, bit_depth } => {
+                Dialog::Session { frame_rate, bit_depth, recording_format } => {
                     egui::ComboBox::from_label(crate::localization::text("Timecode Rate")).selected_text(crate::localization::text(frame_rate.as_str())).show_ui(ui, |ui| {
                         for r in soundcraft_time::FrameRate::ALL {
                             ui.selectable_value(frame_rate, r.label().to_string(), crate::localization::text(r.label()));
@@ -1194,8 +1205,11 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                             ui.selectable_value(bit_depth, b.to_string(), crate::localization::text(b));
                         }
                     });
+                    if !cfg!(target_arch = "wasm32") {
+                        recording_format_choice(ui, recording_format, false);
+                    }
                     if buttons(ui, "OK", enter) {
-                        action = Some(("setup.session".into(), json!({"frame_rate": frame_rate, "bit_depth": bit_depth})));
+                        action = Some(("setup.session".into(), json!({"frame_rate": frame_rate, "bit_depth": bit_depth, "recording_format": recording_format.label()})));
                     }
                 }
                 Dialog::Loop { by, count, length, format, start, filled } => {
@@ -1377,6 +1391,20 @@ fn session_depth_arg(depth: BitDepthSetting) -> &'static str {
         BitDepthSetting::Int24 => "24",
         BitDepthSetting::Float32 => "32f",
     }
+}
+
+fn recording_format_choice(ui: &mut egui::Ui, recording_format: &mut RecordingFormat, saved_template: bool) {
+    ui.add_enabled_ui(!saved_template, |ui| {
+        let selected = if saved_template { "From template" } else { recording_format.label() };
+        egui::ComboBox::from_label(crate::localization::text("Recording format")).selected_text(crate::localization::text(selected)).show_ui(
+            ui,
+            |ui| {
+                for format in [RecordingFormat::Wav, RecordingFormat::Aiff] {
+                    ui.selectable_value(recording_format, format, crate::localization::text(format.label()));
+                }
+            },
+        );
+    });
 }
 
 fn new_session_location(app: &mut SoundApp, ui: &mut egui::Ui, location: &mut String) {

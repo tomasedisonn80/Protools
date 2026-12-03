@@ -758,6 +758,7 @@ impl Drop for MediaWrites {
 }
 
 fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> Result<(Session, usize, PathBuf)> {
+    use craft_audio::EncodeFormat;
     use std::collections::{HashMap, HashSet};
     let p = session_file(path);
     // Before any audio is written: a session saved outside the write root changes nothing.
@@ -773,9 +774,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     let mut media = MediaWrites::default();
     let track_created = options.exclusive || options.pictures || options.complete_audio;
     let convert = options.audio.is_some();
-    let encoding = options.audio.unwrap_or_else(|| EncodeOptions::new(craft_audio::EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Float32));
-    let extension = encoding.format.extension();
-    let format = if encoding.format == craft_audio::EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
+    let encoding = options.audio.unwrap_or_else(|| EncodeOptions::new(EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Float32));
     if convert {
         s.bit_depth = match encoding.bit_depth {
             craft_audio::BitDepth::Int16 => soundcraft_model::BitDepthSetting::Int16,
@@ -796,9 +795,9 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     };
     // Files for audio in this save: sources playing the same audio share one. The files still to
     // write (their stem, audio and the sources naming them) are written once the size is checked.
-    let mut files: HashMap<*const SourceAudio, String> = HashMap::new();
-    let mut queued: HashMap<*const SourceAudio, usize> = HashMap::new();
-    let mut pending: Vec<(String, Arc<SourceAudio>, Vec<usize>)> = Vec::new();
+    let mut files = HashMap::new();
+    let mut queued = HashMap::<_, usize>::new();
+    let mut pending: Vec<(String, Arc<SourceAudio>, EncodeFormat, Vec<usize>)> = Vec::new();
     for (i, src) in s.sources.iter_mut().enumerate() {
         if !same_dir
             && s.pool.get(src.id).is_none()
@@ -818,13 +817,19 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             continue;
         }
         let Some(audio) = s.pool.get(src.id) else { continue };
-        if let Some(path) = files.get(&Arc::as_ptr(audio)) {
+        // A take recorded before Save As or at a different device rate still uses its AIFF
+        // container when its samples have to be written into the saved project.
+        let encode_format = if !convert && src.format == FileFormat::Aiff { EncodeFormat::Aiff } else { encoding.format };
+        let extension = encode_format.extension();
+        let format = if encode_format == EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
+        let key = (Arc::as_ptr(audio), encode_format);
+        if let Some(path) = files.get(&key) {
             src.path.clone_from(path);
             src.unsaved = false;
             src.format = format;
             continue;
         }
-        if let Some((stem, _, sources)) = queued.get(&Arc::as_ptr(audio)).and_then(|&k| pending.get_mut(k)) {
+        if let Some((stem, _, _, sources)) = queued.get(&key).and_then(|&k| pending.get_mut(k)) {
             // As long as any name the file can get, so the size checked is an upper bound.
             src.path = format!("Audio Files/{stem}_9999.{extension}");
             src.unsaved = false;
@@ -836,21 +841,22 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         if options.overwrite {
             // One file per source id so autosaves never collide or pile up.
             // (With only an automation write root, `file_found` cannot read an existing file, so each save
-            // writes a new numbered WAV: reuse never reads a file the roots do not allow, which keeps a save
+            // writes a new numbered file: reuse never reads a file the roots do not allow, which keeps a save
             // from revealing whether an unreadable file matches the audio.)
             stem = format!("{stem}_{}", src.id.0);
             if file_found(audio_dir.join(format!("{stem}.{extension}"))) {
                 src.path = format!("Audio Files/{stem}.{extension}");
                 src.unsaved = false;
-                files.insert(Arc::as_ptr(audio), src.path.clone());
+                src.format = format;
+                files.insert(key, src.path.clone());
                 continue;
             }
         }
         src.path = format!("Audio Files/{stem}_9999.{extension}");
         src.unsaved = false;
         src.format = format;
-        queued.insert(Arc::as_ptr(audio), pending.len());
-        pending.push((stem, Arc::clone(audio), vec![i]));
+        queued.insert(key, pending.len());
+        pending.push((stem, Arc::clone(audio), encode_format, vec![i]));
     }
     let mut picture_links = Vec::new();
     if options.pictures && !s.videos.is_empty() {
@@ -884,9 +890,10 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             make_dir(&audio_dir)?;
         }
     }
-    for (stem, audio, sources) in &pending {
-        let bytes = craft_audio::encode(&audio.buffer, &encoding).map_err(|err| EngineError::Io(format!("{stem}: {err}")))?;
-        let (name, new) = store_audio(&audio_dir, stem, extension, &bytes)?;
+    for (stem, audio, format, sources) in &pending {
+        let opts = encoding.clone().with_format(*format);
+        let bytes = craft_audio::encode(&audio.buffer, &opts).map_err(|err| EngineError::Io(format!("{stem}: {err}")))?;
+        let (name, new) = store_audio(&audio_dir, stem, format.extension(), &bytes)?;
         if new && track_created {
             media.files.push(audio_dir.join(&name));
         }
@@ -1255,10 +1262,11 @@ fn read_bundle(bytes: &[u8], limits: BundleLimits) -> Result<(String, std::colle
 /// The record-enabled audio tracks, each with the input channels it records (those its input
 /// route names, "In 3" → 2, wrapped to the device's `input_channels`; with no input,
 /// [`NO_INPUT_CHANNEL`](crate::no_input::NO_INPUT_CHANNEL), which records silence) and a new take file
-/// `<track>_<NN>.wav` in the `Audio Files` of the session's folder (`unsaved_dir` until it is saved).
+/// `<track>_<NN>` with the session's recording extension in `Audio Files` (`unsaved_dir` until saved).
 pub fn plan_takes(e: &Engine, unsaved_dir: &Path, input_channels: usize) -> Vec<(TrackId, Vec<usize>, PathBuf)> {
     let dir = e.path.as_deref().and_then(|p| Path::new(p).parent()).unwrap_or(unsaved_dir);
     let s = e.session();
+    let extension = soundcraft_model::recording::RecordingFormat::of(s).extension();
     let take_no = s.sources.len() + 1;
     s.tracks
         .iter()
@@ -1275,7 +1283,7 @@ pub fn plan_takes(e: &Engine, unsaved_dir: &Path, input_channels: usize) -> Vec<
             } else {
                 (0..t.channels()).map(|k| first.saturating_add(k) % input_channels.max(1)).collect()
             };
-            let file = |n: usize| dir.join("Audio Files").join(format!("{}_{n:02}.wav", sanitize_name(&t.name)));
+            let file = |n: usize| dir.join("Audio Files").join(format!("{}_{n:02}.{extension}", sanitize_name(&t.name)));
             let path = (take_no..take_no + 1_000).map(file).find(|p| !p.exists()).unwrap_or_else(|| file(take_no));
             (t.id, inputs, path)
         })
