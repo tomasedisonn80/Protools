@@ -145,6 +145,74 @@ fn an_instrument_menu_searches_as_soon_as_it_opens() {
     assert!(h.query_by_label(drums[0].name).is_none(), "picking closes the menu");
 }
 
+/// Favorite controls work independently of selecting an insert, and both choosers use
+/// the same saved catalog IDs after a session switch.
+#[test]
+fn plugin_favorites_survive_session_replacement_and_preference_reload() {
+    let plate = built_in(false, "plate")[0];
+    let gain = built_in(false, "gain").into_iter().find(|p| p.id == "gain").unwrap();
+    let drums = built_in(true, "drum")[0];
+    let mut engine = vox();
+    engine.execute("track.new", &json!({"kind": "instrument", "name": "Keys"})).unwrap();
+    let mut h = harness(engine);
+    h.state_mut().ui.mix_views.push("instruments".into());
+    h.run_steps(2);
+
+    for (slot, query, name) in
+        [("Insert A for Vox", "plate", plate.name), ("Insert A for Vox", "gain", gain.name), ("Instrument for Keys", "drum", drums.name)]
+    {
+        open(&mut h, slot);
+        type_text(&mut h, query);
+        open(&mut h, &format!("Add {name} to favorites"));
+        assert!(h.state_mut().take_recent_changed(), "a favorite change requests a preference save");
+        assert!(h.query_by_label(&format!("Remove {name} from favorites")).is_some());
+        assert!(h.state().engine.session().tracks.iter().all(|t| t.mixer.inserts.iter().all(Option::is_none)));
+        assert!(h.state().engine.session().tracks.iter().all(|t| t.instrument.is_none()));
+        press(&mut h, Key::Escape);
+    }
+
+    let favorites = h.state().ui.favorite_plugins.clone();
+    h.state_mut().run("session.new", json!({})).unwrap();
+    assert_eq!(h.state().ui.favorite_plugins, favorites);
+    let prefs = serde_json::to_string(&h.state().ui).unwrap();
+
+    let mut engine = vox();
+    engine.execute("track.new", &json!({"kind": "instrument", "name": "Keys"})).unwrap();
+    let mut h = harness(engine);
+    h.state_mut().ui = serde_json::from_str(&prefs).unwrap();
+    h.run_steps(2);
+    for (slot, name) in [("Insert A for Vox", plate.name), ("Insert B for Vox", gain.name), ("Instrument for Keys", drums.name)] {
+        open(&mut h, slot);
+        h.get_by_label("Favorites").hover();
+        h.run_steps(3);
+        open(&mut h, name);
+        // Keep parameter windows from obscuring the next chooser.
+        h.state_mut().ui.plugin_windows.clear();
+        h.run_steps(2);
+    }
+    {
+        let tracks = &h.state().engine.session().tracks;
+        assert_eq!(tracks[0].mixer.inserts[0].as_ref().unwrap().plugin, plate.id);
+        assert_eq!(tracks[0].mixer.inserts[1].as_ref().unwrap().plugin, gain.id);
+        assert_eq!(tracks[1].instrument.as_ref().unwrap().plugin, drums.id);
+    }
+
+    open(&mut h, "Insert C for Vox");
+    h.get_by_label("Favorites").hover();
+    h.run_steps(3);
+    open(&mut h, &format!("Remove {} from favorites", plate.name));
+    assert!(h.state_mut().take_recent_changed());
+    assert!(h.query_by_label(plate.name).is_none());
+    assert!(h.query_by_label(gain.name).is_some());
+    press(&mut h, Key::Escape);
+    press(&mut h, Key::Escape);
+
+    open(&mut h, "Insert C for Vox");
+    type_text(&mut h, "plate");
+    open(&mut h, plate.name);
+    assert_eq!(h.state().engine.session().tracks[0].mixer.inserts[2].as_ref().unwrap().plugin, plate.id);
+}
+
 /// Send and output menus filter buses as soon as they open, and Enter routes to the highlighted bus.
 #[test]
 fn send_and_output_menus_search_buses_as_soon_as_they_open() {

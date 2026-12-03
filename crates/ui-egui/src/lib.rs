@@ -96,6 +96,8 @@ pub fn build_version() -> &'static str {
 pub struct UiState {
     /// File › Open Recent, newest first (see `recent`).
     pub recent_sessions: Vec<String>,
+    /// Stable catalog IDs favorited in the insert and instrument choosers.
+    pub favorite_plugins: std::collections::BTreeSet<String>,
     /// Project parent folders used by New Session, most recently used first.
     pub session_locations: Vec<String>,
     /// Desktop template catalog. File contents stay in the user's chosen location.
@@ -241,6 +243,7 @@ impl Default for UiState {
     fn default() -> Self {
         UiState {
             recent_sessions: Vec::new(),
+            favorite_plugins: Default::default(),
             session_locations: Vec::new(),
             session_templates: Default::default(),
             session_import_profiles: Default::default(),

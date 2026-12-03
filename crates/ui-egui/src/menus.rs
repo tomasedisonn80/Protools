@@ -1170,7 +1170,8 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
                         }
                         let closed_preferences = app.ui.show_preferences && !ns.show_preferences;
                         let opened_editor = (!app.ui.show_midi_editor && ns.show_midi_editor) || (!app.ui.show_score && ns.show_score);
-                        app.recent_changed |= app.ui.clear_range_on_musical_editor_open != ns.clear_range_on_musical_editor_open;
+                        app.recent_changed |= app.ui.clear_range_on_musical_editor_open != ns.clear_range_on_musical_editor_open
+                            || app.ui.favorite_plugins != ns.favorite_plugins;
                         crate::docking::cancel_replaced_state(app, &ns);
                         app.recent_changed |= app.ui.console_monitor_indicators != ns.console_monitor_indicators
                             || app.ui.mute_armed_while_stopped != ns.mute_armed_while_stopped
