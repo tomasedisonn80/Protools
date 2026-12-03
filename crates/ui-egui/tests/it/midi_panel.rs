@@ -442,9 +442,9 @@ fn one_octave_duplicate_gesture_preserves_the_originals_and_every_other_note_fie
 
     let modifiers = egui::Modifiers { alt: true, shift: true, ..egui::Modifiers::NONE };
     h.event(Event::ModifiersChanged(modifiers));
-    h.event(Event::Key { key: egui::Key::ArrowUp, physical_key: None, pressed: true, repeat: false, modifiers });
+    h.event(Event::Key { key: egui::Key::PageUp, physical_key: None, pressed: true, repeat: false, modifiers });
     h.run_steps(1);
-    h.event(Event::Key { key: egui::Key::ArrowUp, physical_key: None, pressed: false, repeat: false, modifiers });
+    h.event(Event::Key { key: egui::Key::PageUp, physical_key: None, pressed: false, repeat: false, modifiers });
     h.event(Event::ModifiersChanged(egui::Modifiers::NONE));
     h.run_steps(2);
     let after = read(&mut h);
