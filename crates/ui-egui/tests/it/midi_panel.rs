@@ -580,3 +580,38 @@ fn a_typed_musical_start_moves_the_selected_notes_by_one_exact_delta() {
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(read(&mut h), before);
 }
+
+#[test]
+fn dragging_a_chord_tones_body_with_alt_changes_only_its_velocity() {
+    let (mut h, clip) = roll_harness(&[60, 64]);
+    h.state_mut().run("midi.note_edit", json!({"clip": clip, "index": 1, "start_ticks": 0})).unwrap();
+    h.run_steps(3);
+    let c = drawn_note(&h, "C3").rect;
+    let e = drawn_note(&h, "E3").rect;
+    assert_eq!(c.left(), e.left(), "the two velocity stalks share an onset");
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let before = read(&mut h);
+
+    let origin = e.center();
+    let end = origin - vec2(0.0, 32.0);
+    let modifiers = egui::Modifiers { alt: true, ..egui::Modifiers::NONE };
+    h.event(Event::ModifiersChanged(modifiers));
+    h.hover_at(origin);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: origin, button: PointerButton::Primary, pressed: true, modifiers });
+    h.run_steps(1);
+    h.hover_at(end);
+    h.run_steps(2);
+    h.event(Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers });
+    h.run_steps(2);
+    h.event(Event::ModifiersChanged(egui::Modifiers::NONE));
+
+    let after = read(&mut h);
+    let velocity = after["notes"][1]["velocity"].as_i64().unwrap();
+    assert!(velocity > before["notes"][1]["velocity"].as_i64().unwrap());
+    let mut expected = before.clone();
+    expected["notes"][1]["velocity"] = json!(velocity);
+    assert_eq!(after, expected);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&mut h), before);
+}
