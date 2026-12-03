@@ -95,6 +95,30 @@ fn marker_ruler_rename(app: &mut SoundApp, ui: &mut Ui, draft: egui::Id, ruler: 
     ui.ctx().data_mut(|d| d.insert_temp(draft, text));
 }
 
+// Use the same swatch for a marker head and its optional interval background.
+fn marker_color(marker: &soundcraft_model::MemoryLocation) -> Color32 {
+    marker.color.map_or(Color32::from_rgb(232, 200, 64), rgb)
+}
+
+fn paint_marker_intervals<'a>(
+    painter: &egui::Painter,
+    session: &Session,
+    row: Rect,
+    timeline: Rect,
+    markers: impl Iterator<Item = &'a soundcraft_model::MemoryLocation>,
+) {
+    let mut boundaries: Vec<_> = markers.filter(|marker| marker.kind != soundcraft_model::MarkerKind::None).collect();
+    boundaries.sort_unstable_by_key(|marker| (marker.start, marker.number));
+    for (index, marker) in boundaries.iter().enumerate() {
+        let left = x_of(session, timeline, marker.start).clamp(row.left(), row.right());
+        let right = boundaries.get(index + 1).map_or(row.right(), |next| x_of(session, timeline, next.start)).clamp(row.left(), row.right());
+        if left < right {
+            let bounds = Rect::from_min_max(pos2(left, row.top()), pos2(right, row.bottom()));
+            painter.rect_filled(bounds, 0.0, marker_color(marker).gamma_multiply(0.26));
+        }
+    }
+}
+
 pub fn ruler_height(id: &str) -> f32 {
     if id == "tempo_editor" { 70.0 } else { RULER_H }
 }
@@ -338,9 +362,12 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
                     (m.ruler == lane || (lane == 1 && m.ruler == 0))
                         && (m.kind != soundcraft_model::MarkerKind::None || !soundcraft_engine::cmd::marker_has_zoom_layout(&s, m.id))
                 };
+                if id != "chords" && s.edit.flag("view.marker.ruler_lane_color") {
+                    paint_marker_intervals(&painter, &s, row, tl, s.markers.iter().filter(shown));
+                }
                 for m in s.markers.iter().filter(shown) {
                     let x = x_of(&s, tl, m.start);
-                    let col = m.color.map_or(Color32::from_rgb(232, 200, 64), rgb);
+                    let col = marker_color(m);
                     if m.kind == soundcraft_model::MarkerKind::Selection {
                         let x1 = x_of(&s, tl, m.end);
                         painter.rect_filled(Rect::from_min_max(pos2(x, row.min.y + 3.0), pos2(x1, row.max.y - 3.0)), 2.0, col.gamma_multiply(0.5));

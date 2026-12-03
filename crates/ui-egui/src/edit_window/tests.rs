@@ -3445,3 +3445,41 @@ fn automation_selector_marks_only_lanes_with_breakpoints() {
     assert!(h.query_by_label("volume").is_some());
     assert!(h.query_by_label("volume • Contains automation").is_none());
 }
+
+#[test]
+fn marker_lane_tint_starts_and_stops_at_its_own_visible_markers() {
+    let _palette = crate::theme::lock_test_palette();
+    let colors = [[173, 91, 125], [68, 156, 111], [38, 101, 196], [187, 131, 46]];
+    let mut engine = soundcraft_engine::Engine::default();
+    for (index, (at, lane)) in [(30_000, 1), (180_000, 1), (540_000, 1), (130_000, 2)].into_iter().enumerate() {
+        let added = engine.execute("markers.add", &json!({"at": at, "ruler": lane, "name": format!("Point {index}")})).unwrap();
+        engine.execute("markers.edit", &json!({"number": added["number"], "color": colors[index]})).unwrap();
+    }
+    let mut app = SoundApp::new(engine, None, crate::Services::default());
+    let zoom = &mut app.engine.session_mut().edit.zoom;
+    zoom.scroll = 80_000;
+    zoom.samples_per_px = 1_000.0;
+    let timeline = Rect::from_min_max(pos2(100.0, 100.0), pos2(900.0, 500.0));
+    let area = Rect::from_min_max(Pos2::ZERO, pos2(900.0, 100.0));
+    let rulers = ["min_secs".to_string(), "markers".to_string(), "markers2".to_string(), "chords".to_string()];
+    let context = egui::Context::default();
+    crate::fonts::install(&context, true);
+    for on in [false, true, false] {
+        app.run("view.marker_ruler_lane_color", json!({"value": on})).unwrap();
+        let output = context.run_ui(egui::RawInput::default(), |ui| draw_rulers(&mut app, ui, area, timeline, &rulers));
+        for (color, (left, right, line)) in colors.into_iter().zip([(100.0, 200.0, 1), (200.0, 560.0, 1), (560.0, 900.0, 1), (150.0, 900.0, 2)]) {
+            let top = 3.0 + line as f32 * RULER_H;
+            let want = Rect::from_min_max(pos2(left, top), pos2(right, top + RULER_H));
+            let color = rgb(color).gamma_multiply(0.26);
+            let matching: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Rect(rect) if rect.fill == color => Some(rect.rect),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(matching, if on { vec![want] } else { vec![] });
+        }
+    }
+}
