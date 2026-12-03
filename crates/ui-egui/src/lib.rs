@@ -327,8 +327,8 @@ pub struct MeterDisplay {
 pub enum Gesture {
     Select { track: TrackId, anchor: Samples, tracks: Vec<TrackId> },
     MoveClips { clips: Vec<soundcraft_model::ClipId>, grab_at: Samples, delta: Samples, from_track: TrackId, to_track: TrackId },
-    TrimStart { clip: soundcraft_model::ClipId, track: TrackId, to: Samples },
-    TrimEnd { clip: soundcraft_model::ClipId, track: TrackId, to: Samples },
+    TrimStart { clip: soundcraft_model::ClipId, track: TrackId, to: Samples, audition: bool },
+    TrimEnd { clip: soundcraft_model::ClipId, track: TrackId, to: Samples, audition: bool },
     Fade { clip: soundcraft_model::ClipId, track: TrackId, fade_in: bool, to: Samples },
     FadeCurve { clip: soundcraft_model::ClipId, fade_in: bool, curvature: f32, anchor: (f32, f32), height: f32 },
     Scrub { track: TrackId, last: Samples },

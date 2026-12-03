@@ -179,7 +179,7 @@ fn scrub_output_reverses_two_generated_transients_without_starting_transport() {
     let queue = Arc::new(scrub::ScrubOutput::default());
     tx.send(Cmd::ScrubOutput(Arc::clone(&queue))).unwrap();
     for (from, to) in [(0, 6_000), (6_000, 0)] {
-        let frames = scrub::render(&s, track, from, to, 48_000);
+        let frames = scrub::render(&s, track, None, from, to, 48_000);
         assert!(frames.len() < 6_000, "fast scrubs use a bounded burst");
         queue.push(&frames);
         let mut out = vec![0.0; frames.len()];
@@ -190,7 +190,13 @@ fn scrub_output_reverses_two_generated_transients_without_starting_transport() {
         assert!(!shared.playing.load(Ordering::Relaxed));
         assert_eq!(shared.position.load(Ordering::Relaxed), 123);
     }
-    queue.push(&scrub::render(&s, track, 0, 6_000, 48_000));
+    // Trim audition also reads a transient in a source handle beyond the visible clip edge.
+    let clip = Clip::audio(id, "Shortened", source, 0, 0, 4_000);
+    let trim = scrub::render(&s, track, Some(&clip), 6_000, 0, 48_000);
+    let upper = trim.iter().position(|frame| frame[0] < -0.4).unwrap();
+    let lower = trim.iter().position(|frame| frame[0] > 0.6).unwrap();
+    assert!(upper < lower);
+    queue.push(&scrub::render(&s, track, None, 0, 6_000, 48_000));
     queue.clear();
     let mut out = [1.0; 512];
     state.fill(&mut out, 1);

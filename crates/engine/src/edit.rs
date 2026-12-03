@@ -1014,7 +1014,27 @@ pub fn grid_delta(s: &Session, clip: &Clip, raw: Samples, relative: bool, moving
 /// Shuffle mode the start stays put (the material slides under it) and later clips follow the
 /// change, up to a locked clip; otherwise a trim stops at the neighbouring clips.
 pub fn trim_clip(s: &mut Session, id: ClipId, start: Option<Samples>, end: Option<Samples>, shuffle: bool) -> Option<Clip> {
-    let (track, old) = s.find_clip(id).filter(|(_, c)| !c.edit_locked).map(|(t, c)| (t, c.clone()))?;
+    let (track, c, _) = proposed_trim(s, id, start, end, shuffle)?;
+    let old = s.find_clip(id)?.1.range();
+    let pl = s.track_mut(track).and_then(|t| t.playlist_mut())?;
+    *pl.clip_mut(id)? = c.clone();
+    pl.sort();
+    if shuffle {
+        let moved = ripple(s, track, old.start.saturating_add(1), c.end().saturating_sub(old.end));
+        follow_automation(s, track, old.end, moved);
+    }
+    Some(c)
+}
+
+/// Bound the proposed edge without editing the session. A Shuffle start trim reports the source
+/// boundary under the pointer, before shifting the material to its fixed timeline start.
+pub fn preview_trim_edge(s: &Session, id: ClipId, to: Samples, start: bool, shuffle: bool) -> Option<Samples> {
+    let (_, clip, start_at) = proposed_trim(s, id, start.then_some(to), (!start).then_some(to), shuffle)?;
+    Some(if start { start_at } else { clip.end() })
+}
+
+fn proposed_trim(s: &Session, id: ClipId, start: Option<Samples>, end: Option<Samples>, shuffle: bool) -> Option<(TrackId, Clip, Samples)> {
+    let (track, old) = s.find_clip(id).filter(|(_, c)| !c.edit_locked)?;
     let (mut lo, mut hi) = (Samples::MIN, Samples::MAX);
     if shuffle {
         let room = shuffle_room(s, track, old.end()).max(0);
@@ -1042,21 +1062,15 @@ pub fn trim_clip(s: &mut Session, id: ClipId, start: Option<Samples>, end: Optio
     if let Some(at) = start {
         c.trim_start_to(at.max(file(&c).map_or(lo, |(f, _)| lo.max(f))));
         rebase_midi_start(&mut c, old.start, t);
-        if shuffle {
-            c.start = old.start;
-        }
+    }
+    let start_at = c.start;
+    if shuffle {
+        c.start = old.start;
     }
     if let Some(at) = end {
         c.trim_end_to(at.min(file(&c).map_or(hi, |(_, f)| hi.min(f))));
     }
-    let pl = s.track_mut(track).and_then(|t| t.playlist_mut())?;
-    *pl.clip_mut(id)? = c.clone();
-    pl.sort();
-    if shuffle {
-        let moved = ripple(s, track, old.start.saturating_add(1), c.end().saturating_sub(old.end()));
-        follow_automation(s, track, old.end(), moved);
-    }
-    Some(c)
+    Some((track, c, start_at))
 }
 
 /// Length of the file or movie under a clip; None for MIDI, which has no end.

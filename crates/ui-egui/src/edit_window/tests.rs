@@ -1551,6 +1551,47 @@ fn scrubber_drag_tracks_both_directions_and_releases_while_stopped() {
 }
 
 #[test]
+fn shift_trim_audition_commits_the_release_edge_in_one_undo_step() {
+    use soundcraft_model::{ChannelFormat, FileFormat};
+    let mut s = Session::default();
+    s.edit.zoom.samples_per_px = 64.0;
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Trim audition"));
+    let mut samples = vec![0.0; 26_000];
+    samples[12_000..12_032].fill(0.5);
+    samples[16_000..16_032].fill(-0.5);
+    let audio = craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![samples] };
+    let source = soundcraft_engine::io::add_source(&mut s, "Transient pair", audio, None, FileFormat::Wav);
+    let clip = Clip::audio(s.new_clip_id(), "Pair", source, 0, 0, 20_000);
+    let id = clip.id;
+    ops::place_clip(&mut s, track, clip);
+    let mut engine = soundcraft_engine::Engine::new(s);
+    engine.execute("edit.mode", &json!({"mode": "slip"})).unwrap();
+    engine.execute("edit.tool", &json!({"tool": "trim"})).unwrap();
+    let mut h = harness_with(engine);
+    let before = h.state().engine.session_arc();
+    let undo = h.state().engine.undo_history().len();
+    let tl = timeline(&h);
+    let lane = lane_rect(before.track(track).unwrap(), row(&h, 0), tl);
+    let edge = pos2(x_of(&before, tl, 20_000) - 3.0, lane.center().y);
+    let release = pos2(x_of(&before, tl, 12_000), lane.center().y);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    start_drag(&mut h, edge);
+    assert!(matches!(h.state().gesture, Some(Gesture::TrimEnd { clip, audition: true, .. }) if clip == id));
+    h.hover_at(pos2(x_of(&before, tl, 15_000), lane.center().y));
+    h.step();
+    assert_eq!(h.state().engine.session(), before.as_ref());
+    h.drop_at(release);
+    h.step();
+    let e = &mut h.state_mut().engine;
+    let clip = e.session().find_clip(id).unwrap().1;
+    assert_eq!((clip.start, clip.end()), (0, 12_000));
+    assert!(!e.transport.playing);
+    assert_eq!(e.undo_history().len(), undo + 1);
+    assert!(e.undo());
+    assert_eq!(e.session(), before.as_ref());
+}
+
+#[test]
 fn a_flick_past_the_last_track_selects_down_to_it() {
     let mut h = harness(4);
     let ids = row_ids(&h);

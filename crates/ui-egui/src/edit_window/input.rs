@@ -297,10 +297,19 @@ fn start_gesture(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::
                 let clips = if s.edit.selected_clips.contains(&c.id) { s.edit.selected_clips.clone() } else { vec![c.id] };
                 Gesture::MoveClips { clips, grab_at: at_origin, delta: 0, from_track: track.id, to_track: track.id }
             }),
-            Tool::Trim => hit.as_ref().map(|c| match near_edge(inp, c) {
-                Some(false) => Gesture::TrimEnd { clip: c.id, track: track.id, to: c.end() },
-                _ if at_origin - c.start < c.end() - at_origin => Gesture::TrimStart { clip: c.id, track: track.id, to: c.start },
-                _ => Gesture::TrimEnd { clip: c.id, track: track.id, to: c.end() },
+            Tool::Trim => hit.as_ref().map(|c| {
+                let audition = mods.shift
+                    && resp.drag_started_by(egui::PointerButton::Primary)
+                    && c.is_audio()
+                    && !c.edit_locked
+                    && !app.is_playing()
+                    && !app.engine.transport.recording
+                    && s.edit.edit_mode != EditMode::Spot;
+                if near_edge(inp, c) != Some(false) && at_origin - c.start < c.end() - at_origin {
+                    Gesture::TrimStart { clip: c.id, track: track.id, to: c.start, audition }
+                } else {
+                    Gesture::TrimEnd { clip: c.id, track: track.id, to: c.end(), audition }
+                }
             }),
             Tool::Scrubber if resp.drag_started_by(egui::PointerButton::Primary) && !app.is_playing() && !app.engine.transport.recording => {
                 Some(Gesture::Scrub { track: track.id, last: at_origin })

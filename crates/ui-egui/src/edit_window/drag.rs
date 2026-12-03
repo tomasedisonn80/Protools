@@ -38,18 +38,18 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
         return;
     }
     let (s, tl) = (app.engine.session_arc(), rect(app.edit_layout.timeline));
-    if matches!(app.gesture, Some(Gesture::Scrub { .. }))
-        && (!ctx.input(|i| i.focused && i.pointer.primary_down() && !i.key_pressed(egui::Key::Escape))
-            || s.edit.tool != soundcraft_model::Tool::Scrubber
-            || app.is_playing()
-            || app.engine.transport.recording)
-    {
+    let scrub = matches!(app.gesture, Some(Gesture::Scrub { .. }));
+    let audition_trim = matches!(app.gesture, Some(Gesture::TrimStart { audition: true, .. } | Gesture::TrimEnd { audition: true, .. }));
+    let primary = ctx.input(|i| i.pointer.primary_down());
+    let cancel_preview = !ctx.input(|i| i.focused && !i.key_pressed(egui::Key::Escape)) || app.is_playing() || app.engine.transport.recording;
+    if (scrub && (!primary || s.edit.tool != soundcraft_model::Tool::Scrubber)) || ((scrub || audition_trim) && cancel_preview) {
         app.cancel_scrub();
         return;
     }
     let p = ctx.pointer_latest_pos();
-    if !ctx.input(|i| i.pointer.any_down()) {
-        finish_drag(app, &s, tl, p);
+    let flip = ctx.input(|i| i.modifiers.command);
+    if (audition_trim && !primary) || !ctx.input(|i| i.pointer.any_down()) {
+        finish_drag(app, &s, tl, p, flip);
         return;
     }
     let Some(p) = p else { return };
@@ -73,8 +73,14 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
             let plan = drag_plan(ctx, &s, app.engine.revision, clips, (*from_track, *tt), *grab_at);
             *delta = move_delta(&plan, &s, *from_track, at - *grab_at, ctx.input(|i| i.modifiers.command));
         }
-        Some(Gesture::TrimStart { clip, to, .. }) => *to = trim_drag_snap(&s, *clip, at, true, ctx.input(|i| i.modifiers.command)),
-        Some(Gesture::TrimEnd { clip, to, .. }) => *to = trim_drag_snap(&s, *clip, at, false, ctx.input(|i| i.modifiers.command)),
+        Some(Gesture::TrimStart { clip, to, audition, .. }) => {
+            let next = trim_drag_snap(&s, *clip, at, true, flip);
+            *to = if *audition { audition_edge(&s, app.player.as_ref(), *clip, *to, next, true) } else { next };
+        }
+        Some(Gesture::TrimEnd { clip, to, audition, .. }) => {
+            let next = trim_drag_snap(&s, *clip, at, false, flip);
+            *to = if *audition { audition_edge(&s, app.player.as_ref(), *clip, *to, next, false) } else { next };
+        }
         Some(Gesture::MidiClip { to, .. }) => *to = at,
         Some(Gesture::Fade { clip, fade_in, to, .. }) => {
             if let Some(range) = s.find_clip(*clip).and_then(|(_, c)| fade_drag_range(c, *fade_in, at)) {
@@ -168,7 +174,15 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
     }
 }
 
-fn finish_drag(app: &mut SoundApp, s: &Session, tl: Rect, p: Option<Pos2>) {
+fn finish_drag(app: &mut SoundApp, s: &Session, tl: Rect, p: Option<Pos2>, flip: bool) {
+    let trim_release = |clip, to, start, audition| {
+        if audition { p.map_or(to, |p| trim_drag_snap(s, clip, sample_at(s, tl, p.x).max(0), start, flip)) } else { to }
+    };
+    if matches!(app.gesture, Some(Gesture::TrimStart { audition: true, .. } | Gesture::TrimEnd { audition: true, .. }))
+        && let Some(player) = &app.player
+    {
+        player.stop_scrub();
+    }
     match app.gesture.take() {
         Some(Gesture::MoveClips { clips, delta, from_track, to_track, .. }) => drop_clips(app, clips, delta, from_track, to_track),
         Some(Gesture::Fade { clip, fade_in, to, .. }) => {
@@ -192,8 +206,8 @@ fn finish_drag(app: &mut SoundApp, s: &Session, tl: Rect, p: Option<Pos2>) {
                 }
             }
         }
-        Some(Gesture::TrimStart { clip, to, .. }) => trim_clip(app, clip, to, true),
-        Some(Gesture::TrimEnd { clip, to, .. }) => trim_clip(app, clip, to, false),
+        Some(Gesture::TrimStart { clip, to, audition, .. }) => trim_clip(app, clip, trim_release(clip, to, true, audition), true),
+        Some(Gesture::TrimEnd { clip, to, audition, .. }) => trim_clip(app, clip, trim_release(clip, to, false, audition), false),
         Some(Gesture::MidiClip { track, from, to }) => new_midi_clip(app, s, track, from, to),
         Some(Gesture::Pencil { track, points }) => {
             if let Some(param) = s.track(track).and_then(|t| AutoParam::parse(&t.view)) {
@@ -213,6 +227,18 @@ fn finish_drag(app: &mut SoundApp, s: &Session, tl: Rect, p: Option<Pos2>) {
         }
         _ => {}
     }
+}
+
+fn audition_edge(s: &Session, player: Option<&soundcraft_playback::Player>, id: ClipId, from: Samples, to: Samples, start: bool) -> Samples {
+    let shuffle = s.edit.edit_mode == EditMode::Shuffle;
+    let Some(edge) = ops::preview_trim_edge(s, id, to, start, shuffle) else { return to };
+    if edge != from
+        && let Some(player) = player
+        && let Some((track, clip)) = s.find_clip(id)
+    {
+        player.scrub_clip(s, track, clip, from, edge);
+    }
+    edge
 }
 
 /// Grid snapping while dragging; holding Cmd/Ctrl swaps Grid and Slip.

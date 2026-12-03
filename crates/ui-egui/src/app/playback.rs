@@ -30,7 +30,7 @@ impl SoundApp {
     }
 
     pub(crate) fn cancel_scrub(&mut self) {
-        if matches!(self.gesture, Some(Gesture::Scrub { .. })) {
+        if matches!(self.gesture, Some(Gesture::Scrub { .. } | Gesture::TrimStart { audition: true, .. } | Gesture::TrimEnd { audition: true, .. })) {
             self.gesture = None;
             if let Some(player) = &self.player {
                 player.stop_scrub();
