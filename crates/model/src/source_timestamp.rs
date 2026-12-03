@@ -1,7 +1,7 @@
 //! User-defined source timestamps, stored in session samples independently of the file header.
 
+use crate::soundcraft_time::{MAX_POSITION, Samples};
 use crate::{Clip, Session, SourceId};
-use soundcraft_time::{MAX_POSITION, Samples};
 
 pub const USER_TIMESTAMP_PREFIX: &str = "source.user_timestamp.";
 
