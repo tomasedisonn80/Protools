@@ -28,6 +28,7 @@ pub struct OpsState {
     pub quant_swing: f64,
     pub quant_include_within: u8,
     pub quant_exclude_within: u8,
+    pub quant_random: u8,
     pub transpose: i64,
     pub velocity_add: i64,
     pub velocity_scale: u16,
@@ -72,6 +73,7 @@ impl Default for OpsState {
             quant_swing: 0.0,
             quant_include_within: 100,
             quant_exclude_within: 0,
+            quant_random: 0,
             transpose: 12,
             velocity_add: 10,
             velocity_scale: 100,
@@ -306,6 +308,7 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                         ("Grid offset (ticks)", egui::DragValue::new(&mut app.ops.quant_origin_ticks)),
                         ("Include within (% of half grid)", egui::DragValue::new(&mut app.ops.quant_include_within).range(0..=100)),
                         ("Exclude within (% of half grid)", egui::DragValue::new(&mut app.ops.quant_exclude_within).range(0..=100)),
+                        ("Randomize timing (% of half grid)", egui::DragValue::new(&mut app.ops.quant_random).range(0..=100)),
                     ] {
                         ui.horizontal(|ui| {
                             let label = ui.label(crate::localization::text(label));
@@ -356,6 +359,7 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                             "target": if app.ops.quantize_releases { "releases" } else { "starts" },
                             "include_within": app.ops.quant_include_within,
                             "exclude_within": app.ops.quant_exclude_within,
+                            "random": app.ops.quant_random,
                         }),
                     ),
                     "transpose" => app.run("event.transpose", json!({"semitones": app.ops.transpose})),

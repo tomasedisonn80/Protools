@@ -219,7 +219,7 @@ pub enum Dialog {
         source: TrackId,
         path: String,
     },
-    Quantize { strength: f64, releases: bool },
+    Quantize { strength: f64, releases: bool, random: u8 },
     Spot(crate::spot::Spot),
     Fades {
         shape: String,
@@ -695,7 +695,7 @@ impl Dialogs {
             "event.transpose" => {
                 Dialog::Number { cmd: id.into(), title: "Transpose".into(), key: "semitones".into(), value: 12.0, suffix: "semitones".into() }
             }
-            "event.quantize" => Dialog::Quantize { strength: 100.0, releases: false },
+            "event.quantize" => Dialog::Quantize { strength: 100.0, releases: false, random: 0 },
             "automation.copy_to_send" => {
                 let tracks = e.target_tracks();
                 let session = e.session();
@@ -1392,7 +1392,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some((cmd.clone(), v));
                     }
                 }
-                Dialog::Quantize { strength, releases } => {
+                Dialog::Quantize { strength, releases, random } => {
                     ui.horizontal(|ui| {
                         ui.add(egui::DragValue::new(strength).range(0.0..=100.0).speed(0.1)).accessible_name(crate::localization::text("Value in %"));
                         ui.label("%");
@@ -1401,9 +1401,13 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         ui.radio_value(releases, false, crate::localization::text("Note attacks"));
                         ui.radio_value(releases, true, crate::localization::text("Note releases"));
                     });
+                    ui.horizontal(|ui| {
+                        let label = ui.label(crate::localization::text("Randomize timing (% of half grid)"));
+                        ui.add(egui::DragValue::new(random).range(0..=100)).labelled_by(label.id);
+                    });
                     if buttons(ui, "OK", enter) {
                         let target = if *releases { "releases" } else { "starts" };
-                        action = Some(("event.quantize".into(), json!({"strength": strength, "target": target})));
+                        action = Some(("event.quantize".into(), json!({"strength": strength, "target": target, "random": random})));
                     }
                 }
                 dialog @ (Dialog::TempoChange { .. } | Dialog::TempoStretch { .. } | Dialog::MeterChange { .. } | Dialog::RenumberBars { .. } | Dialog::BeatAnchor { .. } | Dialog::MoveBeatAnchor { .. } | Dialog::KeyChange { .. }) => {

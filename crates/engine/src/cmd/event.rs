@@ -242,7 +242,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Quantize...",
             ["Event", "MIDI Operations"],
             Some("Alt+0"),
-            "{grid?: 1/16 | ticks, strength?: 100, swing?: 0, target?: starts|releases, origin_ticks?: signed offset, include_within?: percent of half grid (default 100), exclude_within?: percent of half grid (default 0), clips?}",
+            "{grid?: 1/16 | ticks, strength?: 100, swing?: 0, target?: starts|releases, origin_ticks?: signed offset, include_within?: percent of half grid (default 100), exclude_within?: percent of half grid (default 0), random?: percent of half grid (default 0), seed?: u64, clips?}",
             has_selection,
             quantize
         ),
@@ -1045,9 +1045,14 @@ fn quantize(e: &mut Engine, p: &Value) -> Result<Value> {
         swing: (f32_or(p, "swing", 0.0) / 100.0).clamp(0.0, 1.0),
         include_within: (f32_or(p, "include_within", 100.0) / 100.0).clamp(0.0, 1.0),
         exclude_within: (f32_or(p, "exclude_within", 0.0) / 100.0).clamp(0.0, 1.0),
+        random: (f32_or(p, "random", 0.0) / 100.0).clamp(0.0, 1.0),
         ..QuantizeOptions::default()
     };
-    midi_op(e, p, move |n| soundcraft_midi::ops::quantize(n, &opts))
+    let seed = match p.get("seed") {
+        None => DEFAULT_SEED,
+        Some(value) => value.as_u64().ok_or_else(|| bad("event.quantize", "`seed` must be an unsigned integer"))?,
+    };
+    midi_op(e, p, move |n| soundcraft_midi::ops::quantize_with_seed(n, &opts, seed))
 }
 
 fn velocity(e: &mut Engine, p: &Value) -> Result<Value> {
