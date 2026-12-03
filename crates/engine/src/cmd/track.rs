@@ -1560,7 +1560,7 @@ mod tests {
         let buffer = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.1; frames]] };
         let source = crate::io::add_source(s, "Signal.wav", buffer, None, FileFormat::Wav);
         for (name, start, len) in [("Overlap", 99, 20), ("Touches start", 0, 100), ("Touches end", 200, 100), ("Alternate only", 120, 20)] {
-            let clip = Clip::audio(s.new_clip_id(), name, source, start, 0, len);
+            let clip = Clip::audio(s.new_clip_id(), name, source, 0, start, len);
             let track = s.tracks.iter_mut().find(|track| track.name == name).unwrap();
             if name == "Alternate only" {
                 track.playlists.push(Playlist { name: "Other take".into(), clips: vec![clip] });
