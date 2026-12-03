@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use soundcraft_engine::Engine;
 use soundcraft_engine::cmd::PresetRecall;
 use soundcraft_engine::io::StripNames;
+use soundcraft_engine::score::ScoreEditorCredits;
 use soundcraft_model::recording::RecordingFormat;
 use soundcraft_model::{
     BeatRhythm, BeatUnit, BitDepthSetting, ClipId, GroupId, MeterClick, SEND_SLOTS, Session, SessionPosition, SourceId, TempoNotation, TrackId,
@@ -249,6 +250,7 @@ pub enum Dialog {
         composer: String,
         bars_per_system: u32,
         show_track_names: bool,
+        credits: ScoreEditorCredits,
     },
     SaveChanges {
         then: (String, Value),
@@ -599,7 +601,13 @@ impl Dialogs {
             },
             "file.score_setup" => {
                 let s = soundcraft_engine::score::ScoreSetup::from_session(e.session());
-                Dialog::ScoreSetup { title: s.title, composer: s.composer, bars_per_system: s.bars_per_system, show_track_names: s.show_track_names }
+                Dialog::ScoreSetup {
+                    title: s.title,
+                    composer: s.composer,
+                    bars_per_system: s.bars_per_system,
+                    show_track_names: s.show_track_names,
+                    credits: ScoreEditorCredits::from_session(e.session()),
+                }
             }
             "clip.auto_rename" => return self.open_auto_rename(e, e.session().edit.selected_clips.clone()),
             "clip.rename" => {
@@ -1231,7 +1239,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = params.map(|p| ("clip.loop".into(), p));
                     }
                 }
-                Dialog::ScoreSetup { title, composer, bars_per_system, show_track_names } => {
+                Dialog::ScoreSetup { title, composer, bars_per_system, show_track_names, credits } => {
                     egui::Grid::new("score_setup").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
                         ui.label(crate::localization::text("Title"));
                         // The painted label is not an accesskit name; name the field itself.
@@ -1245,10 +1253,19 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         ui.end_row();
                     });
                     crate::widgets::checkbox(ui, show_track_names, crate::localization::text("Show track names"));
+                    crate::widgets::checkbox(ui, &mut credits.show_title, crate::localization::text("Show title in Score Editor"));
+                    crate::widgets::checkbox(ui, &mut credits.show_composer, crate::localization::text("Show composer in Score Editor"));
                     if buttons(ui, "OK", enter) {
                         action = Some((
                             "file.score_setup".into(),
-                            json!({"title": title, "composer": composer, "bars_per_system": bars_per_system, "show_track_names": show_track_names}),
+                            json!({
+                                "title": title,
+                                "composer": composer,
+                                "bars_per_system": bars_per_system,
+                                "show_track_names": show_track_names,
+                                "show_editor_title": credits.show_title,
+                                "show_editor_composer": credits.show_composer
+                            }),
                         ));
                     }
                 }

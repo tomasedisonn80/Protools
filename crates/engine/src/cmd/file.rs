@@ -168,10 +168,11 @@ pub fn specs() -> Vec<CommandSpec> {
             "Score Setup...",
             ["File"],
             None,
-            "{title?, composer?, bars_per_system?: 1..16, show_track_names?: bool} — returns the current setup",
+            "{title?, composer?, bars_per_system?: 1..16, show_track_names?: bool, show_editor_title?: bool, show_editor_composer?: bool} — returns the current setup",
             always,
             |e, p| {
                 let mut setup = crate::score::ScoreSetup::from_session(e.session());
+                let mut credits = crate::score::ScoreEditorCredits::from_session(e.session());
                 if let Some(t) = str_param(p, "title") {
                     setup.title = t.to_string();
                 }
@@ -184,10 +185,23 @@ pub fn specs() -> Vec<CommandSpec> {
                 if let Some(b) = p.get("show_track_names").and_then(serde_json::Value::as_bool) {
                     setup.show_track_names = b;
                 }
-                setup.store(e.session_mut());
-                Ok(
-                    json!({"title": setup.title, "composer": setup.composer, "bars_per_system": setup.bars_per_system, "show_track_names": setup.show_track_names}),
-                )
+                if let Some(show) = p.get("show_editor_title").and_then(Value::as_bool) {
+                    credits.show_title = show;
+                }
+                if let Some(show) = p.get("show_editor_composer").and_then(Value::as_bool) {
+                    credits.show_composer = show;
+                }
+                let session = e.session_mut();
+                setup.store(session);
+                credits.store(session);
+                Ok(json!({
+                    "title": setup.title,
+                    "composer": setup.composer,
+                    "bars_per_system": setup.bars_per_system,
+                    "show_track_names": setup.show_track_names,
+                    "show_editor_title": credits.show_title,
+                    "show_editor_composer": credits.show_composer
+                }))
             }
         ),
         cmd!("file.score_overlap", "Engrave Note Overlaps", [], None, "{track, mode?: tie|truncate}", always, |e, p| {

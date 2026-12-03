@@ -61,6 +61,24 @@ impl ScoreSetup {
     }
 }
 
+/// Visibility of score credits in the editor. The printed credits use the saved text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScoreEditorCredits {
+    pub show_title: bool,
+    pub show_composer: bool,
+}
+
+impl ScoreEditorCredits {
+    pub fn from_session(session: &Session) -> Self {
+        Self { show_title: !session.edit.flag("score.editor_hide_title"), show_composer: !session.edit.flag("score.editor_hide_composer") }
+    }
+
+    pub fn store(self, session: &mut Session) {
+        session.edit.set_flag("score.editor_hide_title", !self.show_title);
+        session.edit.set_flag("score.editor_hide_composer", !self.show_composer);
+    }
+}
+
 /// How an individual part engraves notes that extend beyond the next distinct onset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OverlapNotation {

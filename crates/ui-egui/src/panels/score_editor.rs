@@ -7,7 +7,7 @@
 use crate::SoundApp;
 use crate::theme::{bold, regular};
 use egui::{Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
-use soundcraft_engine::score::{OverlapNotation, truncate_overlaps};
+use soundcraft_engine::score::{OverlapNotation, ScoreEditorCredits, ScoreSetup, truncate_overlaps};
 use soundcraft_midi::Note;
 use soundcraft_model::ClipContent;
 use soundcraft_time::{Samples, TICKS_PER_QUARTER, TempoMap};
@@ -254,11 +254,19 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         .open(&mut open)
         .default_size(vec2(900.0, 340.0))
         .show(ctx, |ui| {
+            let s = app.engine.session();
+            let credits = ScoreEditorCredits::from_session(s);
+            let setup = ScoreSetup::from_session(s);
+            if credits.show_title && !setup.title.is_empty() {
+                ui.label(egui::RichText::new(setup.title).font(bold(18.0)));
+            }
+            if credits.show_composer && !setup.composer.is_empty() {
+                ui.label(egui::RichText::new(setup.composer).font(regular(13.0)));
+            }
             let Some(cid) = crate::midi_editor::target_clip(app) else {
                 ui.label(crate::localization::text("Select a MIDI clip or MIDI track."));
                 return;
             };
-            let s = app.engine.session();
             let Some((tid, clip)) = s.find_clip(cid).map(|(t, c)| (t, c.clone())) else { return };
             let ClipContent::Midi { sequence } = &clip.content else { return };
             let title = s.track(tid).map_or(String::new(), |t| t.name.clone());
@@ -394,6 +402,46 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::{Note, ScoreRest, TICKS_PER_QUARTER, TempoMap, score_measures, score_rests};
+
+    #[test]
+    fn score_editor_credits_follow_saved_text_and_independent_visibility() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::json;
+        use soundcraft_engine::{Engine, score::ScoreSetup};
+        use soundcraft_model::{ChannelFormat, Clip, Session, TrackKind};
+
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Piano track"));
+        let cid = session.new_clip_id();
+        let clip = Clip::midi(cid, "Opening", 0, 48_000, soundcraft_midi::Sequence::default());
+        session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        session.edit.selected_clips.push(cid);
+        let mut app = crate::SoundApp::new(Engine::new(session), None, crate::Services::default());
+        app.ui.show_score = true;
+        app.run("file.score_setup", json!({"title": "Night Signals", "composer": "Jules Vale"})).unwrap();
+        let mut harness = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(1200.0, 800.0))
+            .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Night Signals").is_some());
+        assert!(harness.query_by_label("Jules Vale").is_some());
+        assert!(harness.query_by_label("Piano track — Opening").is_some());
+
+        harness.state_mut().run("file.score_setup", json!({"show_editor_title": false})).unwrap();
+        let saved = harness.state().engine.session().to_json().unwrap();
+        harness.state_mut().engine.replace_session(Session::from_json(&saved).unwrap());
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Night Signals").is_none());
+        assert!(harness.query_by_label("Jules Vale").is_some());
+
+        harness.state_mut().run("file.score_setup", json!({"show_editor_title": true, "show_editor_composer": false})).unwrap();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Night Signals").is_some());
+        assert!(harness.query_by_label("Jules Vale").is_none());
+        let credits = ScoreSetup::from_session(harness.state().engine.session());
+        assert_eq!((credits.title.as_str(), credits.composer.as_str()), ("Night Signals", "Jules Vale"));
+    }
 
     #[test]
     fn score_shows_exact_partial_rests_and_a_silent_measure_without_editing_midi() {
