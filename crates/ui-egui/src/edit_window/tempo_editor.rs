@@ -1,5 +1,6 @@
 //! Tempo-ruler editing and its independent BPM viewport.
 
+use super::tempo_draft::Draft;
 use super::{
     SoundApp, Tokens, Ui,
     input::snap,
@@ -10,7 +11,7 @@ use crate::localization::text;
 use egui::{Align2, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use serde_json::json;
 use soundcraft_model::{Session, SessionPosition};
-use soundcraft_time::{TempoEvent, TempoMap, TimeFormat};
+use soundcraft_time::{TICKS_PER_QUARTER, TempoEvent, TempoMap, TimeFormat};
 use std::collections::BTreeSet;
 
 const MIN_BPM: f64 = 5.0;
@@ -51,7 +52,7 @@ impl BpmViewport {
         Self::from_span(self.low + fraction * self.span(), self.span())
     }
 
-    fn bpm_at(self, rect: Rect, y: f32) -> f64 {
+    pub(super) fn bpm_at(self, rect: Rect, y: f32) -> f64 {
         self.low + self.fraction_at(rect, y) * self.span()
     }
 
@@ -59,7 +60,7 @@ impl BpmViewport {
         f64::from((rect.bottom() - PAD - y) / (rect.height() - 2.0 * PAD))
     }
 
-    fn y_of(self, rect: Rect, bpm: f64) -> f32 {
+    pub(super) fn y_of(self, rect: Rect, bpm: f64) -> f32 {
         rect.bottom() - PAD - ((bpm - self.low) / self.span()) as f32 * (rect.height() - 2.0 * PAD)
     }
 }
@@ -74,6 +75,9 @@ enum Drag {
 pub struct Editor {
     pub viewport: Option<BpmViewport>,
     pub selected: BTreeSet<i64>,
+    pub interval_ticks: i64,
+    #[serde(skip)]
+    draft: Draft,
     #[serde(skip)]
     cursor: Option<i64>,
     #[serde(skip)]
@@ -110,8 +114,11 @@ fn select(editor: &mut Editor, tick: i64, extend: bool) {
 }
 
 pub(crate) fn nudge(app: &mut SoundApp, direction: i64) {
-    let ticks = &app.edit_layout.tempo_editor.selected;
-    if !ticks.is_empty()
+    let editor = &app.edit_layout.tempo_editor;
+    let ticks = &editor.selected;
+    if !editor.draft.drawing
+        && !editor.draft.pending()
+        && !ticks.is_empty()
         && let Ok(result) = app.run("event.tempo_nudge", json!({"ticks": ticks, "direction": direction}))
     {
         app.edit_layout.tempo_editor.follow_moved_events(&result);
@@ -137,6 +144,11 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: 
     }
     editor.selected.retain(|tick| evs.binary_search_by_key(tick, |ev| ev.tick).is_ok());
     let mut viewport = editor.viewport.unwrap_or_else(|| BpmViewport::fit(&s.tempo));
+    let pencil = s.edit.tool == soundcraft_model::Tool::Pencil;
+    if editor.interval_ticks == 0 {
+        editor.interval_ticks = TICKS_PER_QUARTER / 2;
+    }
+    let mut apply_draft = false;
     let label = label.shrink2(vec2(3.0, 0.0));
     {
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(label));
@@ -156,13 +168,36 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: 
                 }
             }
         });
+        if pencil || editor.draft.pending() {
+            const INTERVALS: &[(&str, i64)] =
+                &[("1/4", TICKS_PER_QUARTER), ("1/8", TICKS_PER_QUARTER / 2), ("1/16", TICKS_PER_QUARTER / 4), ("1/32", TICKS_PER_QUARTER / 8)];
+            ui.horizontal(|ui| {
+                let interval = INTERVALS.iter().find(|(_, ticks)| *ticks == editor.interval_ticks).map_or("1/8", |(name, _)| *name);
+                let menu = ui.menu_button(interval, |ui| {
+                    for &(name, ticks) in INTERVALS {
+                        if ui.selectable_value(&mut editor.interval_ticks, ticks, name).clicked() {
+                            ui.close();
+                        }
+                    }
+                });
+                menu.response
+                    .accessible_name(crate::localized_format!("{value} tempo point interval", value = interval))
+                    .on_hover_text(text("Tempo point interval"));
+                if editor.draft.pending() {
+                    apply_draft = ui.small_button(text("Apply")).clicked();
+                    if ui.small_button(text("Cancel")).clicked() {
+                        editor.draft = Draft::default();
+                    }
+                }
+            });
+        }
     }
     viewport = editor.viewport.unwrap_or_else(|| BpmViewport::fit(&s.tempo));
 
     let id = ui.scope_id().with("tempo_editor");
     let response = ui.interact(row, id, Sense::click_and_drag());
     editor.focus = Some(id);
-    if response.hovered() && editor.drag.is_none() {
+    if response.hovered() && editor.drag.is_none() && !editor.draft.drawing {
         let (zoom, scroll, y) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta.y, i.pointer.hover_pos().map(|p| p.y)));
         if zoom != 1.0 && zoom.is_finite() && zoom > 0.0 {
             viewport = viewport.zoom(f64::from(zoom), y.map_or(0.5, |y| viewport.fraction_at(row, y).clamp(0.0, 1.0)));
@@ -213,10 +248,49 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: 
     });
     ui.ctx().accesskit_node_builder(id, |node| {
         node.set_multiselectable();
-        node.set_description(text("Left and Right select tempo events. Shift extends the selection. Plus and Minus nudge it."));
+        node.set_description(if pencil {
+            text("Drag to draw a tempo curve. Preview it and move its handles before applying.")
+        } else {
+            text("Left and Right select tempo events. Shift extends the selection. Plus and Minus nudge it.")
+        });
     });
     let (alt, extend) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift));
-    if response.drag_started_by(egui::PointerButton::Primary)
+    let may_draw = pencil && !alt && !editor.draft.pending();
+    let point_at = |point: Pos2| TempoEvent {
+        tick: s.tempo.samples_to_ticks(sample_at(s, tl, point.x.clamp(row.left(), row.right())).max(0), s.sample_rate),
+        bpm: viewport.bpm_at(row, point.y).clamp(MIN_BPM, MAX_BPM),
+    };
+    if may_draw
+        && response.drag_started_by(egui::PointerButton::Primary)
+        && let Some(start) = ui.input(|i| i.pointer.press_origin())
+    {
+        response.request_focus();
+        editor.draft = Draft::default();
+        editor.draft.drawing = true;
+        editor.draft.push(point_at(start));
+    }
+    if editor.draft.drawing {
+        if let Some(pointer) = response.interact_pointer_pos() {
+            ui.input(|i| {
+                for event in &i.events {
+                    if let egui::Event::PointerMoved(point) = event {
+                        editor.draft.push(point_at(*point));
+                    }
+                }
+            });
+            editor.draft.push(point_at(pointer));
+        }
+        if response.drag_stopped_by(egui::PointerButton::Primary) {
+            editor.draft.drawing = false;
+        } else if !ui.input(|i| i.pointer.primary_down()) {
+            editor.draft = Draft::default();
+        }
+    }
+    let editing_curve = editor.draft.drawing || editor.draft.pending();
+
+    if !pencil
+        && !editing_curve
+        && response.drag_started_by(egui::PointerButton::Primary)
         && let Some(start) = ui.input(|i| i.pointer.press_origin())
     {
         response.request_focus();
@@ -287,6 +361,12 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: 
         painter.rect_stroke(Rect::from_two_pos(start, point).intersect(row), 0.0, Stroke::new(1.0, t.accent), StrokeKind::Inside);
     }
 
+    if editing_curve {
+        let x_at = |tick| x_of(s, tl, s.tempo.tick_to_samples(tick, s.sample_rate));
+        apply_draft |= editor.draft.show(ui, painter, row, viewport, x_at, editor.interval_ticks);
+    }
+    let apply_curve = apply_draft.then(|| (editor.draft.points(), editor.interval_ticks));
+
     let mut drag_scale = None;
     if response.drag_stopped_by(egui::PointerButton::Primary)
         && let Some(drag) = editor.drag.take()
@@ -309,7 +389,8 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: 
         editor.drag = None;
     }
     let mut point_command = None;
-    if response.clicked()
+    if !editing_curve
+        && response.clicked()
         && let Some(point) = pointer
     {
         response.request_focus();
@@ -329,8 +410,8 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: 
             point_command = Some(("event.tempo", json!({"at": at, "bpm": bpm})));
         }
     }
-    let has_selection = !editor.selected.is_empty();
-    let can_stretch = editor.selected.len() >= 2;
+    let has_selection = !editing_curve && !editor.selected.is_empty();
+    let can_stretch = !editing_curve && editor.selected.len() >= 2;
     response.context_menu(|ui| {
         for (label, factor) in [("Increase Selected Tempos", 1.05), ("Decrease Selected Tempos", 1.0 / 1.05)] {
             if ui.add_enabled(has_selection, egui::Button::new(text(label))).clicked() {
@@ -353,6 +434,11 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: 
             }
         }
     });
+    if let Some((points, interval)) = apply_curve
+        && app.run("event.tempo_draw", json!({"points": points, "interval_ticks": interval})).is_ok()
+    {
+        app.edit_layout.tempo_editor.draft = Draft::default();
+    }
     if let Some(factor) = drag_scale {
         scale(app, factor);
     }

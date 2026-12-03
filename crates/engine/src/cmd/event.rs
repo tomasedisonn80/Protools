@@ -58,6 +58,15 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             tempo_nudge
         ),
+        cmd!(
+            "event.tempo_draw",
+            "Apply Drawn Tempo Curve",
+            [],
+            None,
+            "{points: [{tick, bpm}], interval_ticks: positive integer}",
+            always,
+            tempo_draw
+        ),
         cmd!("event.tempo_constant", "Constant...", ["Event", "Tempo Operations"], None, "{bpm, start?, end?}", always, tempo_constant),
         cmd!("event.insert_time", "Insert Time...", ["Event", "Time Operations"], None, "{start?, length | end}", has_tracks, insert_time),
         cmd!("event.cut_time", "Cut Time...", ["Event", "Time Operations"], None, "{start?, end?}", has_tracks, cut_time),
@@ -327,6 +336,47 @@ pub(super) fn stretch_tempo_events(e: &mut Engine, p: &Value) -> Result<Value> {
         s.relocate_tempo_units(&moves);
     }
     Ok(json!({"ticks": new_ticks, "factor": factor, "length": soundcraft_time::to_samples(dst)}))
+}
+
+fn tempo_draw(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "event.tempo_draw";
+    let raw = p
+        .get("points")
+        .and_then(Value::as_array)
+        .filter(|points| points.len() <= crate::tempo_draw::MAX_TRACE_POINTS)
+        .ok_or_else(|| bad(id, "give an array of up to 4096 tempo points"))?;
+    let points: Vec<TempoEvent> = raw
+        .iter()
+        .map(|point| {
+            let tick = point.get("tick").and_then(Value::as_i64).ok_or_else(|| bad(id, "every tempo point needs an integer tick"))?;
+            let bpm = point.get("bpm").and_then(Value::as_f64).ok_or_else(|| bad(id, "every tempo point needs a BPM value"))?;
+            Ok(TempoEvent { tick, bpm })
+        })
+        .collect::<Result<_>>()?;
+    let interval = p.get("interval_ticks").and_then(Value::as_i64).ok_or_else(|| bad(id, "give interval_ticks in musical ticks"))?;
+    let curve = crate::tempo_draw::sample(&points, interval).map_err(|err| bad(id, err))?;
+    let s = e.session();
+    let start = curve[0].tick;
+    let end = curve[curve.len() - 1].tick;
+    let events = s.tempo.tempos();
+    let before = events.partition_point(|event| event.tick < start);
+    let after = events.partition_point(|event| event.tick <= end);
+    let resume = end + 1;
+    let mut tempos = Vec::with_capacity(before + curve.len() + 1 + events.len() - after);
+    tempos.extend_from_slice(&events[..before]);
+    tempos.extend_from_slice(&curve);
+    if events.get(after).is_none_or(|event| event.tick != resume) {
+        tempos.push(TempoEvent { tick: resume, bpm: s.tempo.tempo_at_tick(resume) });
+    }
+    tempos.extend_from_slice(&events[after..]);
+    let replaced: Vec<_> = events[before..after].iter().map(|event| event.tick).collect();
+    let new_map = conductor_map(id, &tempos, s.tempo.meters())?;
+    let s = e.session_mut();
+    s.tempo = new_map;
+    for tick in replaced {
+        s.set_tempo_unit(tick, BeatUnit::QUARTER);
+    }
+    Ok(json!({"start_tick": start, "end_tick": end, "points": curve.len()}))
 }
 
 fn tempo_constant(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -1023,6 +1073,32 @@ mod tests {
         }
         let map = e.session().tempo.tempos().to_vec();
         (e, map)
+    }
+
+    #[test]
+    fn drawn_tempo_density_changes_spacing_and_keeps_end_rate_and_exterior_intact() {
+        let mut e = crate::Engine::default();
+        e.session_mut().tempo.set_tempo(960, 112.0).unwrap();
+        e.session_mut().tempo.set_tempo(1800, 130.0).unwrap();
+        let prior = e.session().tempo.clone();
+        let points = json!([{"tick": 240, "bpm": 95.0}, {"tick": 720, "bpm": 150.0}, {"tick": 1400, "bpm": 105.0}]);
+
+        let mut counts = Vec::new();
+        for interval in [240, 120] {
+            let result = e.execute("event.tempo_draw", &json!({"points": points, "interval_ticks": interval})).unwrap();
+            counts.push(result["points"].as_u64().unwrap());
+            let map = &e.session().tempo;
+            assert_eq!(map.tempo_at_tick(240), 95.0);
+            assert_eq!(map.tempo_at_tick(720), 150.0);
+            assert_eq!(map.tempo_at_tick(1400), 105.0);
+            assert_eq!(map.tempo_at_tick(1401), prior.tempo_at_tick(1401));
+            assert_eq!(map.tempos().first(), prior.tempos().first());
+            assert_eq!(map.tempos().last(), prior.tempos().last());
+            assert_eq!(map.tempos()[2].tick - map.tempos()[1].tick, interval);
+            assert!(e.undo());
+            assert_eq!(e.session().tempo, prior);
+        }
+        assert!(counts[1] > counts[0]);
     }
 
     #[test]

@@ -155,3 +155,34 @@ fn reopened_tempo_shows_its_authored_dotted_quarter_rate() {
     h.run_steps(3);
     assert!(h.output().shapes.iter().any(|item| { matches!(&item.shape, Shape::Text(text) if text.galley.text() == "Dotted 1/4 note = 80") }));
 }
+
+#[test]
+fn a_pencil_curve_and_its_midpoint_remain_a_preview_until_the_handle_is_released() {
+    let mut h = tempo_harness();
+    h.state_mut().run("edit.tool", json!({"tool": "pencil"})).unwrap();
+    h.run_steps(2);
+    let before = h.state().engine.session().tempo.clone();
+    let graph = h.get_by_label("Tempo Editor, 0 events selected").rect();
+    let start = graph.left_top() + vec2(110.0, graph.height() * 0.75);
+    let points = [start + vec2(75.0, -10.0), start + vec2(145.0, -24.0), start + vec2(260.0, -8.0), start + vec2(400.0, -14.0)];
+    mouse(&mut h, start, true);
+    for point in points {
+        h.event(Event::PointerMoved(point));
+        h.run_steps(1);
+    }
+    mouse(&mut h, points[3], false);
+    h.run_steps(2);
+    assert_eq!(h.state().engine.session().tempo, before);
+    let pivot = h.get_by_label("Midpoint tempo handle").rect().center();
+    mouse(&mut h, pivot, true);
+    let moved = pivot - vec2(0.0, 12.0);
+    h.event(Event::PointerMoved(moved));
+    h.run_steps(1);
+    assert_eq!(h.state().engine.session().tempo, before);
+    mouse(&mut h, moved, false);
+    h.run_steps(2);
+    assert_ne!(h.state().engine.session().tempo, before);
+    assert!(h.state().engine.session().tempo.tempos().len() > before.tempos().len());
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state().engine.session().tempo, before);
+}

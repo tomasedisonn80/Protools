@@ -21,6 +21,7 @@ pub mod io;
 pub mod no_input;
 pub mod score;
 pub mod session_metadata;
+pub mod tempo_draw;
 
 use serde_json::{Value, json};
 use soundcraft_model::{ChannelFormat, Clip, Session, TrackId, TrackKind, ZoomState};

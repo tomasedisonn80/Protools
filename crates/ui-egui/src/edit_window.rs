@@ -22,6 +22,7 @@ mod layout;
 mod overlay;
 mod rulers;
 mod scroll;
+mod tempo_draft;
 pub(crate) mod tempo_editor;
 mod tracks;
 mod universe;

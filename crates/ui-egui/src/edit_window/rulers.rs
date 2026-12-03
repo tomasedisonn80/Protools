@@ -32,7 +32,7 @@ fn ruler_label(id: &str) -> &'static str {
 }
 
 pub fn ruler_height(id: &str) -> f32 {
-    if id == "tempo_editor" { 56.0 } else { RULER_H }
+    if id == "tempo_editor" { 70.0 } else { RULER_H }
 }
 
 /// A "nice" step in samples for ruler labels at the current zoom.
