@@ -1186,6 +1186,87 @@ mod tests {
         assert!(!harness.state().engine.can_undo());
     }
 
+    fn glyph_fixture(
+        notes: Vec<Note>,
+        keys: Vec<(super::Samples, String)>,
+        length: super::Samples,
+    ) -> egui_kittest::Harness<'static, crate::SoundApp> {
+        use soundcraft_engine::Engine;
+        use soundcraft_model::{ChannelFormat, Clip, Session, TrackKind};
+        let mut s = Session::default();
+        s.key_signatures = keys;
+        let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Part"));
+        let clip = s.new_clip_id();
+        let sequence = soundcraft_midi::Sequence { notes, ..Default::default() };
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(clip, "Phrase", 0, length, sequence));
+        s.edit.selected_clips.push(clip);
+        let mut app = crate::SoundApp::new(Engine::new(s), None, crate::Services::default());
+        app.ui.show_score = true;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_context_setup(setup_score_test)
+            .with_size(egui::vec2(1200.0, 800.0))
+            .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
+        harness.run_steps(3);
+        harness
+    }
+
+    fn glyph_note(start: i64, length: i64, pitch: u8) -> Note {
+        Note { pitch, start, length, velocity: 90, release_velocity: 64, channel: 0 }
+    }
+
+    #[test]
+    fn score_canvas_paints_flat_and_sharp_glyphs_from_the_active_key() {
+        use egui::{Rect, Shape, pos2, vec2};
+        use egui_kittest::kittest::Queryable;
+        let notes = vec![glyph_note(0, 480, 70), glyph_note(1920, 480, 70)];
+        let h = glyph_fixture(notes, vec![(0, "F major".into()), (48_000, "B major".into())], 96_000);
+        let staff = h.get_by_label("Score staff").rect();
+        let left = staff.left() + 70.0;
+        let c4 = staff.top() + 115.0;
+        let b_flat = pos2(left, c4 - 6.0 * super::STEP);
+        let a_sharp = pos2(left + 1920.0 * super::PX_PER_TICK, c4 - 5.0 * super::STEP);
+        let shapes = &h.output().shapes;
+        for head in [b_flat, a_sharp] {
+            assert!(shapes.iter().any(|draw| matches!(&draw.shape, Shape::Ellipse(ellipse) if ellipse.center.distance(head) < 0.2)));
+        }
+
+        let flat = Rect::from_center_size(b_flat - vec2(10.0, 0.0), vec2(10.0, 16.0));
+        assert!(
+            shapes
+                .iter()
+                .any(|draw| matches!(&draw.shape, Shape::Path(path) if !path.points.is_empty() && path.points.iter().all(|&p| flat.contains(p))))
+        );
+        let sharp = Rect::from_center_size(a_sharp - vec2(12.0, 0.0), vec2(11.0, 12.0));
+        let sharp_strokes = shapes
+            .iter()
+            .filter(|draw| matches!(&draw.shape, Shape::LineSegment { points, .. } if points.iter().all(|&p| sharp.contains(p))))
+            .count();
+        assert_eq!(sharp_strokes, 4);
+        assert!(
+            h.state().engine.session().tracks[0].clips()[0].content
+                == soundcraft_model::ClipContent::Midi {
+                    sequence: soundcraft_midi::Sequence { notes: vec![glyph_note(0, 480, 70), glyph_note(1920, 480, 70)], ..Default::default() }
+                }
+        );
+    }
+
+    #[test]
+    fn score_canvas_paints_a_quarter_rest_and_a_silent_measure() {
+        use egui::{Color32, Shape, pos2};
+        use egui_kittest::kittest::Queryable;
+        let h = glyph_fixture(vec![glyph_note(960, 960, 60)], Vec::new(), 192_000);
+        let r = h.get_by_label("Score staff").rect();
+        let x = r.left() + 70.0;
+        let y = r.top() + 115.0 - 6.0 * super::STEP;
+        let quarter = pos2(x - 2.0, y - 9.0);
+        let whole = pos2(x + 5760.0 * super::PX_PER_TICK, y - 10.0);
+        let shapes = &h.output().shapes;
+        assert!(shapes.iter().any(|draw| matches!(&draw.shape, Shape::Path(path) if path.points.first().is_some_and(|p| p.distance(quarter) < 0.2))));
+        assert!(shapes.iter().any(|draw| matches!(&draw.shape, Shape::Rect(rest) if rest.rect.center().distance(whole) < 0.2
+            && (rest.rect.width() - 10.0).abs() < 0.2 && (rest.rect.height() - 4.0).abs() < 0.2 && rest.fill == Color32::from_rgb(20, 20, 24))));
+        assert!(!h.state().engine.can_undo());
+    }
+
     #[test]
     fn canvas_paints_an_overlap_tie_only_when_the_part_keeps_durations() {
         use egui::{Shape, vec2};
