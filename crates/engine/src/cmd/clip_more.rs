@@ -413,6 +413,44 @@ mod tests {
     }
 
     #[test]
+    fn clip_eq_bypass_keeps_the_compressor_and_restores_the_configured_response() {
+        const FRAMES: i64 = 24_000;
+        let (mut engine, track, ids) = engine_with(&[(0, FRAMES, 0)]);
+        let clip = ids[0];
+        let tone = (0..FRAMES).map(|frame| 0.5 * (std::f32::consts::TAU * frame as f32 / 48.0).sin()).collect();
+        let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![tone] };
+        engine.session_mut().pool.insert(SourceId(9), std::sync::Arc::new(soundcraft_model::SourceAudio::new(audio)));
+        let render = |engine: &Engine| soundcraft_mix::render_clips(engine.session(), track, soundcraft_time::Range::new(0, FRAMES));
+        let peak = |samples: &[f32]| samples[12_000..].iter().map(|sample| sample.abs()).fold(0.0, f32::max);
+        let dry = render(&engine);
+        engine
+            .execute(
+                "clip.effects_set",
+                &json!({"clip": clip, "dynamics": "compressor", "params": {
+                    "comp.threshold": -24.0, "comp.ratio": 6.0, "comp.attack": 0.1, "comp.knee": 0.0,
+                }}),
+            )
+            .unwrap();
+        let compressed = render(&engine);
+        assert!(peak(&compressed[0]) < 0.5 * peak(&dry[0]));
+        engine.execute("clip.effects_set", &json!({"clip": clip, "params": {"eq.mid_freq": 1000.0, "eq.mid_gain": -12.0}})).unwrap();
+        let engaged = render(&engine);
+        assert_ne!(engaged, compressed);
+
+        engine.execute("clip.effects_set", &json!({"clip": clip, "params": {"eq_bypass": 1.0}})).unwrap();
+        let status = soundcraft_mix::clip_effects_status(engine.session(), clip);
+        assert!(status.eq && status.eq_bypassed && status.dynamics);
+        assert_eq!(render(&engine), compressed);
+        let parameters = &engine.session().edit.values;
+        assert_eq!(parameters.get(&format!("clip_fx.{}.eq.mid_gain", clip.0)), Some(&-12.0));
+        assert_eq!(parameters.get(&format!("clip_fx.{}.eq.mid_freq", clip.0)), Some(&1000.0));
+        assert_eq!(parameters.get(&format!("clip_fx.{}.comp.threshold", clip.0)), Some(&-24.0));
+
+        engine.execute("clip.effects_set", &json!({"clip": clip, "params": {"eq_bypass": 0.0}})).unwrap();
+        assert_eq!(render(&engine), engaged);
+    }
+
+    #[test]
     fn clip_input_cuts_and_eq_bypass_are_stored_independently() {
         use soundcraft_mix::{ClipInputCut, clip_effects_status};
 
