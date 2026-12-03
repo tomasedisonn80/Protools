@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use soundcraft_engine::Engine;
 use soundcraft_engine::cmd::PresetRecall;
 use soundcraft_engine::io::StripNames;
-use soundcraft_engine::score::{ScoreEditorCredits, ScoreOrientation, ScorePaper, ScorePaperSize};
+use soundcraft_engine::score::{ScoreEditorCredits, ScoreLengthUnit, ScoreOrientation, ScorePaper, ScorePaperSize};
 use soundcraft_model::recording::RecordingFormat;
 use soundcraft_model::{
     BeatRhythm, BeatUnit, BitDepthSetting, BusId, ClipId, GroupId, MeterClick, SEND_SLOTS, Session, SessionPosition, SourceId, TempoNotation, TrackId,
@@ -1784,7 +1784,13 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                                 "show_editor_title": credits.show_title,
                                 "show_editor_composer": credits.show_composer,
                                 "paper_size": paper.size.id(),
-                                "orientation": paper.orientation.id()
+                                "orientation": paper.orientation.id(),
+                                "margins_mm": {
+                                    "top": paper.margins_mm.top, "bottom": paper.margins_mm.bottom,
+                                    "left": paper.margins_mm.left, "right": paper.margins_mm.right
+                                },
+                                "staff_height_mm": paper.staff_height_mm,
+                                "units": paper.display_unit.id()
                             }),
                         ));
                     }
@@ -1925,6 +1931,59 @@ fn score_paper_controls(ui: &mut egui::Ui, paper: &mut ScorePaper) {
                 .accessible_name(text("Score page orientation"));
         });
     });
+    if paper.size != ScorePaperSize::Automatic {
+        score_staff_and_margin_controls(ui, paper);
+    }
+}
+
+fn score_staff_and_margin_controls(ui: &mut egui::Ui, paper: &mut ScorePaper) {
+    let text = crate::localization::text;
+    egui::Grid::new("score_print_measurements").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
+        let label = text("Print measurement units");
+        ui.label(label);
+        let unit_name = |unit| {
+            text(match unit {
+                ScoreLengthUnit::Millimeters => "Millimeters",
+                ScoreLengthUnit::Inches => "Inches",
+            })
+        };
+        egui::ComboBox::from_id_salt("score_measurement_units")
+            .selected_text(unit_name(paper.display_unit))
+            .show_ui(ui, |ui| {
+                for unit in [ScoreLengthUnit::Millimeters, ScoreLengthUnit::Inches] {
+                    ui.selectable_value(&mut paper.display_unit, unit, unit_name(unit));
+                }
+            })
+            .response
+            .accessible_name(label);
+        ui.end_row();
+        let scale = paper.display_unit.millimeters_per_unit();
+        for (label, mm) in [
+            ("Staff height (0 fits page)", &mut paper.staff_height_mm),
+            ("Top print margin", &mut paper.margins_mm.top),
+            ("Bottom print margin", &mut paper.margins_mm.bottom),
+            ("Left print margin", &mut paper.margins_mm.left),
+            ("Right print margin", &mut paper.margins_mm.right),
+        ] {
+            let label = text(label);
+            ui.label(label);
+            let mut shown = *mm / scale;
+            if ui
+                .add(
+                    egui::DragValue::new(&mut shown)
+                        .range(0.0..=f64::INFINITY)
+                        .speed(0.1 / scale)
+                        .fixed_decimals(3)
+                        .suffix(format!(" {}", paper.display_unit.id())),
+                )
+                .accessible_name(label)
+                .changed()
+            {
+                *mm = shown * scale;
+            }
+            ui.end_row();
+        }
+    });
 }
 
 fn session_setup_form(app: &SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<DialogCommand> {
@@ -2047,6 +2106,7 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
                         | Dialog::CreateSendReturn { .. }
                         | Dialog::MissingPlugins { .. }
                         | Dialog::RelinkAudio { .. }
+                        | Dialog::ScoreSetup { .. }
                 );
             }
         }
@@ -2560,6 +2620,39 @@ fn loop_length(s: &Session, text: &str, format: soundcraft_time::TimeFormat, sta
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn score_print_measurements_display_equivalent_inches() {
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+        use soundcraft_engine::score::{ScoreLengthUnit, ScoreMargins, ScorePaper};
+
+        let paper = ScorePaper {
+            staff_height_mm: 6.35,
+            margins_mm: ScoreMargins { top: 12.7, bottom: 25.4, left: 19.05, right: 31.75 },
+            ..Default::default()
+        };
+        let mut h = Harness::builder().build_ui_state(super::score_staff_and_margin_controls, paper);
+        h.run_steps(2);
+        let number = |h: &Harness<'_, ScorePaper>, label| h.query_all_by_label(label).find_map(|node| node.accesskit_node().numeric_value()).unwrap();
+        assert_eq!(number(&h, "Staff height (0 fits page)"), 6.35);
+        h.query_all_by_label("Print measurement units").find(|node| node.accesskit_node().role() == egui::Role::ComboBox).unwrap().click();
+        h.run_steps(2);
+        h.get_by_label("Inches").click();
+        h.run_steps(2);
+        for (label, inches) in [
+            ("Staff height (0 fits page)", 0.25),
+            ("Top print margin", 0.5),
+            ("Bottom print margin", 1.0),
+            ("Left print margin", 0.75),
+            ("Right print margin", 1.25),
+        ] {
+            assert!((number(&h, label) - inches).abs() < 1e-9);
+        }
+        assert_eq!(*h.state(), ScorePaper { display_unit: ScoreLengthUnit::Inches, ..paper });
+    }
+
     use super::*;
 
     #[test]

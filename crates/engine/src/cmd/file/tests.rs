@@ -12,15 +12,10 @@ fn tone_wav(dir: &std::path::Path, name: &str) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// Issue #597: the app decodes on a worker thread and hands the audio over; the command then
-/// only places it. Audio decoded for another rate is ignored and the file is read again.
-#[test]
-fn print_score_uses_saved_page_size_and_orientation() {
+fn score_print_fixture() -> Engine {
     use soundcraft_midi::{Note, Sequence};
     use soundcraft_model::Clip;
 
-    let dir = std::env::temp_dir().join(format!("sc-score-paper-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
     let mut s = Session::default();
     let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Piano"));
     let clip = s.new_clip_id();
@@ -30,7 +25,14 @@ fn print_score_uses_saved_page_size_and_orientation() {
         .collect();
     let sequence = Sequence { notes, ..Default::default() };
     s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(clip, "Original phrase", 0, 192_000, sequence));
-    let mut e = Engine::new(s);
+    Engine::new(s)
+}
+
+#[test]
+fn print_score_uses_saved_page_size_and_orientation() {
+    let dir = std::env::temp_dir().join(format!("sc-score-paper-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = score_print_fixture();
     e.execute("file.score_setup", &json!({"title": "Paper size fixture"})).unwrap();
 
     let print = |e: &mut Engine, stem| {
@@ -64,6 +66,49 @@ fn print_score_uses_saved_page_size_and_orientation() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn print_score_preserves_physical_staff_height_and_asymmetric_margins() {
+    let dir = std::env::temp_dir().join(format!("sc-score-margins-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("score.scraft");
+    let mut e = score_print_fixture();
+    let margins = json!({"top": 13.0, "bottom": 29.0, "left": 11.0, "right": 19.0});
+    e.execute("file.score_setup", &json!({"paper_size": "a4", "margins_mm": margins, "staff_height_mm": 5.6})).unwrap();
+    assert!(e.execute("file.score_setup", &json!({"margins_mm": {"left": 191.0}})).is_err());
+    e.execute("session.save_as", &json!({"path": path})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    let settings = reopened.execute("file.score_setup", &json!({"units": "in"})).unwrap();
+    assert_eq!(settings["margins_mm"], margins);
+    assert_eq!(settings["staff_height_mm"], 5.6);
+    assert_eq!(settings["units"], "in");
+
+    let output = dir.join("printed.svg");
+    reopened.execute("file.print_score", &json!({"path": output})).unwrap();
+    let svg = std::fs::read_to_string(&output).unwrap();
+    let inner = svg.lines().filter(|line| line.starts_with("<svg ")).nth(1).unwrap();
+    let number_after = |line: &str, key: &str| line.split_once(key).unwrap().1.split_once('"').unwrap().0.parse::<f64>().unwrap();
+    let x = number_after(inner, " x=\"");
+    let y = number_after(inner, " y=\"");
+    let width = number_after(inner, " width=\"");
+    let height = number_after(inner, " height=\"");
+    assert!(x >= 11.0 && 210.0 - x - width >= 19.0);
+    assert!(y >= 13.0 && 297.0 - y - height >= 29.0);
+    assert!((x - (210.0 - x - width) - (11.0 - 19.0)).abs() < 1e-8);
+    assert!((y - (297.0 - y - height) - (13.0 - 29.0)).abs() < 1e-8);
+    let lines: Vec<_> = svg.lines().filter(|line| line.starts_with("<line ")).take(5).map(|line| number_after(line, " y1=\"")).collect();
+    assert_eq!(lines.len(), 5);
+    let view_width = inner.split_once("viewBox=\"0 0 ").unwrap().1.split_whitespace().next().unwrap().parse::<f64>().unwrap();
+    assert!(((lines[4] - lines[0]) * width / view_width - 5.6).abs() < 1e-8);
+
+    reopened.execute("file.score_setup", &json!({"staff_height_mm": 20.0})).unwrap();
+    assert!(reopened.execute("file.print_score", &json!({"path": output})).is_err());
+    assert_eq!(std::fs::read_to_string(output).unwrap(), svg);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Issue #597: the app decodes on a worker thread and hands the audio over; the command then
+/// only places it. Audio decoded for another rate is ignored and the file is read again.
 #[test]
 fn import_audio_places_audio_offered_by_a_worker() {
     let dir = std::env::temp_dir().join(format!("sc-import-offered-{}", std::process::id()));

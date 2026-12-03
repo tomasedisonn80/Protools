@@ -113,10 +113,53 @@ impl ScoreOrientation {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct ScoreMargins {
+    pub top: f64,
+    pub bottom: f64,
+    pub left: f64,
+    pub right: f64,
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ScoreLengthUnit {
+    #[default]
+    Millimeters,
+    Inches,
+}
+
+impl ScoreLengthUnit {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Millimeters => "mm",
+            Self::Inches => "in",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        match id {
+            "mm" => Some(Self::Millimeters),
+            "in" => Some(Self::Inches),
+            _ => None,
+        }
+    }
+
+    pub const fn millimeters_per_unit(self) -> f64 {
+        match self {
+            Self::Millimeters => 1.0,
+            Self::Inches => 25.4,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct ScorePaper {
     pub size: ScorePaperSize,
     pub orientation: ScoreOrientation,
+    pub margins_mm: ScoreMargins,
+    /// Distance between the outside staff lines. Zero scales the engraving to fit.
+    pub staff_height_mm: f64,
+    pub display_unit: ScoreLengthUnit,
 }
 
 impl ScorePaper {
@@ -129,13 +172,39 @@ impl ScorePaper {
             ScorePaperSize::Automatic
         };
         let orientation = if s.edit.flag("score.paper.landscape") { ScoreOrientation::Landscape } else { ScoreOrientation::Portrait };
-        Self { size, orientation }
+        let measure = |key: &str| {
+            let mm = s.edit.value(key, 0.0);
+            if mm.is_finite() { mm.max(0.0) } else { 0.0 }
+        };
+        let margins_mm = ScoreMargins {
+            top: measure("score.paper.top_mm"),
+            bottom: measure("score.paper.bottom_mm"),
+            left: measure("score.paper.left_mm"),
+            right: measure("score.paper.right_mm"),
+        };
+        let staff_height_mm = measure("score.paper.staff_height_mm");
+        let display_unit = if s.edit.flag("score.paper.inches") { ScoreLengthUnit::Inches } else { ScoreLengthUnit::Millimeters };
+        Self { size, orientation, margins_mm, staff_height_mm, display_unit }
     }
 
     pub fn store(self, s: &mut Session) {
         s.edit.set_flag("score.paper.a4", self.size == ScorePaperSize::A4);
         s.edit.set_flag("score.paper.letter", self.size == ScorePaperSize::Letter);
         s.edit.set_flag("score.paper.landscape", self.orientation == ScoreOrientation::Landscape);
+        s.edit.set_flag("score.paper.inches", self.display_unit == ScoreLengthUnit::Inches);
+        for (key, mm) in [
+            ("score.paper.top_mm", self.margins_mm.top),
+            ("score.paper.bottom_mm", self.margins_mm.bottom),
+            ("score.paper.left_mm", self.margins_mm.left),
+            ("score.paper.right_mm", self.margins_mm.right),
+            ("score.paper.staff_height_mm", self.staff_height_mm),
+        ] {
+            if mm == 0.0 {
+                s.edit.values.remove(key);
+            } else {
+                s.edit.values.insert(key.into(), mm);
+            }
+        }
     }
 
     fn dimensions_mm(self) -> Option<(f64, f64)> {
@@ -145,6 +214,20 @@ impl ScorePaper {
             ScorePaperSize::Letter => (215.9, 279.4),
         };
         Some(if self.orientation == ScoreOrientation::Landscape { (height, width) } else { (width, height) })
+    }
+
+    pub(crate) fn printable_area_mm(self) -> Result<Option<(f64, f64)>, &'static str> {
+        let values = [self.staff_height_mm, self.margins_mm.top, self.margins_mm.bottom, self.margins_mm.left, self.margins_mm.right];
+        if !values.into_iter().all(|mm| mm.is_finite() && mm >= 0.0) {
+            return Err("Print dimensions must be nonnegative millimeters");
+        }
+        let Some((width, height)) = self.dimensions_mm() else { return Ok(None) };
+        let horizontal = width - self.margins_mm.left - self.margins_mm.right;
+        let vertical = height - self.margins_mm.top - self.margins_mm.bottom;
+        if horizontal <= 0.0 || vertical <= 0.0 {
+            return Err("Print margins must leave space on the page");
+        }
+        Ok(Some((horizontal, vertical)))
     }
 }
 
@@ -497,13 +580,49 @@ pub fn svg(parts: &[Part], setup: &ScoreSetup) -> Result<String, String> {
 /// preserves the notation positions and SVG's aspect-ratio fit keeps the entire score on the sheet.
 pub fn print_svg(parts: &[Part], setup: &ScoreSetup, paper: ScorePaper) -> Result<String, String> {
     let mut output = svg(parts, setup)?;
-    if let Some((width, height)) = paper.dimensions_mm() {
-        let header = output.lines().next().ok_or("score SVG is missing its header")?;
-        let start = header.find(" width=").ok_or("score SVG is missing its width")?;
-        let end = header.find(" viewBox=").filter(|&end| end > start).ok_or("score SVG is missing its viewBox")?;
+    let Some((width, height)) = paper.dimensions_mm() else { return Ok(output) };
+    let header = output.lines().next().ok_or("score SVG is missing its header")?;
+    let start = header.find(" width=").ok_or("score SVG is missing its width")?;
+    let end = header.find(" viewBox=").filter(|&end| end > start).ok_or("score SVG is missing its viewBox")?;
+    if paper.margins_mm == ScoreMargins::default() && paper.staff_height_mm == 0.0 {
         output.replace_range(start..end, &format!(" width=\"{width}mm\" height=\"{height}mm\" preserveAspectRatio=\"xMidYMid meet\""));
+        return Ok(output);
     }
+
+    let (native_width, native_height) = native_svg_size(header)?;
+    let (horizontal, vertical) = paper.printable_area_mm()?.ok_or("Select a physical page size")?;
+    let fit = (horizontal / native_width).min(vertical / native_height);
+    // The shared engraving draws five staff lines at seven viewBox units apart.
+    const STAFF_HEIGHT: f64 = 28.0;
+    let scale = if paper.staff_height_mm > 0.0 { paper.staff_height_mm / STAFF_HEIGHT } else { fit };
+    if scale > fit + 1e-9 {
+        return Err(
+            "The score does not fit this sheet at the requested staff height. Reduce the staff height or margins, or choose larger paper.".into()
+        );
+    }
+    let fitted_width = native_width * scale;
+    let fitted_height = native_height * scale;
+    let x = paper.margins_mm.left + (horizontal - fitted_width) * 0.5;
+    let y = paper.margins_mm.top + (vertical - fitted_height) * 0.5;
+    output.replace_range(start..end, &format!(" x=\"{x}\" y=\"{y}\" width=\"{fitted_width}\" height=\"{fitted_height}\" overflow=\"hidden\""));
+    output.insert_str(
+        0,
+        &format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}mm\" height=\"{height}mm\" viewBox=\"0 0 {width} {height}\">\n<rect width=\"100%\" height=\"100%\" fill=\"white\"/>\n"
+        ),
+    );
+    output.push_str("</svg>\n");
     Ok(output)
+}
+
+/// Read the intrinsic engraving bounds from the renderer's root viewBox.
+fn native_svg_size(header: &str) -> Result<(f64, f64), &'static str> {
+    let bounds = header.split_once(" viewBox=\"").and_then(|(_, tail)| tail.split_once('"')).ok_or("score SVG is missing its viewBox")?.0;
+    let mut values = bounds.split_ascii_whitespace().skip(2);
+    let dimension = |text: Option<&str>| {
+        text.and_then(|value| value.parse::<f64>().ok()).filter(|&value| value.is_finite() && value > 0.0).ok_or("score SVG has invalid bounds")
+    };
+    Ok((dimension(values.next())?, dimension(values.next())?))
 }
 
 #[cfg(test)]

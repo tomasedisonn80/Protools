@@ -216,7 +216,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Score Setup...",
             ["File"],
             None,
-            "{title?, composer?, bars_per_system?: 1..16, show_track_names?: bool, show_editor_title?: bool, show_editor_composer?: bool, paper_size?: automatic|a4|letter, orientation?: portrait|landscape} — returns the current setup",
+            "{title?, composer?, bars_per_system?: 1..16, show_track_names?: bool, show_editor_title?: bool, show_editor_composer?: bool, paper_size?: automatic|a4|letter, orientation?: portrait|landscape, margins_mm?: {top?, bottom?, left?, right?}, staff_height_mm?: number (0 fits the page), units?: mm|in} — returns the current setup",
             always,
             score_setup
         ),
@@ -628,7 +628,10 @@ fn score_setup(e: &mut Engine, p: &Value) -> Result<Value> {
         "show_editor_title": credits.show_title,
         "show_editor_composer": credits.show_composer,
         "paper_size": paper.size.id(),
-        "orientation": paper.orientation.id()
+        "orientation": paper.orientation.id(),
+        "margins_mm": {"top": paper.margins_mm.top, "bottom": paper.margins_mm.bottom, "left": paper.margins_mm.left, "right": paper.margins_mm.right},
+        "staff_height_mm": paper.staff_height_mm,
+        "units": paper.display_unit.id()
     }))
 }
 
@@ -646,7 +649,35 @@ fn score_paper(session: &Session, p: &Value) -> Result<crate::score::ScorePaper>
             .and_then(crate::score::ScoreOrientation::parse)
             .ok_or_else(|| bad("file.score_setup", "orientation must be portrait or landscape"))?;
     }
+    if let Some(unit) = p.get("units") {
+        paper.display_unit =
+            unit.as_str().and_then(crate::score::ScoreLengthUnit::parse).ok_or_else(|| bad("file.score_setup", "units must be mm or in"))?;
+    }
+    if let Some(height) = p.get("staff_height_mm") {
+        paper.staff_height_mm = score_length_mm(height)?;
+    }
+    if let Some(margins) = p.get("margins_mm") {
+        let margins = margins.as_object().ok_or_else(|| bad("file.score_setup", "margins_mm must contain named margins"))?;
+        for (name, value) in margins {
+            let field = match name.as_str() {
+                "top" => &mut paper.margins_mm.top,
+                "bottom" => &mut paper.margins_mm.bottom,
+                "left" => &mut paper.margins_mm.left,
+                "right" => &mut paper.margins_mm.right,
+                _ => return Err(bad("file.score_setup", "unknown print margin")),
+            };
+            *field = score_length_mm(value)?;
+        }
+    }
+    paper.printable_area_mm().map_err(|message| bad("file.score_setup", message))?;
     Ok(paper)
+}
+
+fn score_length_mm(value: &Value) -> Result<f64> {
+    value
+        .as_f64()
+        .filter(|mm| mm.is_finite() && *mm >= 0.0)
+        .ok_or_else(|| bad("file.score_setup", "print dimensions must be nonnegative millimeters"))
 }
 
 fn write_score(e: &mut Engine, p: &Value, id: &str, svg: bool) -> Result<Value> {
