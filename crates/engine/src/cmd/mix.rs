@@ -134,6 +134,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             ignore_reported_delay
         ),
+        cmd!(
+            "mix.manual_delay",
+            "Set Manual Track Delay",
+            [],
+            None,
+            "{track?, samples?: signed integer, bypass?: bool}",
+            has_selection,
+            manual_delay
+        ),
         cmd!("mix.insert_remove", "Remove Insert", [], None, "{track?, slot}", has_selection, insert_remove),
         cmd!("mix.insert_bypass", "Bypass Insert", [], None, "{track?, slot, value?: bool}", has_selection, insert_bypass),
         cmd!(
@@ -662,6 +671,32 @@ fn ignore_reported_delay(e: &mut Engine, p: &Value) -> Result<Value> {
         e.session_mut().edit.set_flag(&flag, value);
     }
     Ok(json!({"track": track, "ignored": value}))
+}
+
+fn manual_delay(e: &mut Engine, p: &Value) -> Result<Value> {
+    let command = "mix.manual_delay";
+    let track = tracks_required(e, command, p)?.first().copied().ok_or_else(|| bad(command, "no track"))?;
+    if e.session().track(track).is_none_or(|track| !soundcraft_model::supports_manual_delay(track.kind)) {
+        return Err(bad(command, "select a track with parallel delay compensation"));
+    }
+    let current = soundcraft_model::manual_delay(&e.session().edit, track);
+    let max = soundcraft_model::MAX_DELAY_COMPENSATION_SAMPLES;
+    let samples = match p.get("samples") {
+        Some(value) => value
+            .as_i64()
+            .and_then(|value| i32::try_from(value).ok())
+            .filter(|value| (-max..=max).contains(value))
+            .ok_or_else(|| bad(command, format!("`samples` must be a whole number from {} to {max}", -max)))?,
+        None => current.0,
+    };
+    let bypassed = match p.get("bypass") {
+        Some(value) => value.as_bool().ok_or_else(|| bad(command, "`bypass` must be a boolean"))?,
+        None => current.1,
+    };
+    if (samples, bypassed) != current {
+        soundcraft_model::set_manual_delay(&mut e.session_mut().edit, track, samples, bypassed);
+    }
+    Ok(json!({"track": track, "samples": samples, "bypass": bypassed}))
 }
 
 fn insert_remove(e: &mut Engine, p: &Value) -> Result<Value> {

@@ -76,6 +76,7 @@ pub(crate) struct Strip {
     pub(crate) latency: usize,
     pub(crate) reported_latency: usize,
     pub(crate) ignore_reported_delay: bool,
+    pub(crate) manual_delay: i32,
     /// Sample ages of the selected send taps after their actual applied alignment.
     pub(crate) send_pre_age: SignalAge,
     pub(crate) send_post_age: SignalAge,
@@ -90,7 +91,7 @@ pub(crate) struct Strip {
 
 /// Most latency delay compensation handles: 2^20 samples, about 22 s at 48 kHz. A strip reports
 /// at most this, whatever its plugins claim, so a bogus value can't stall offline renders.
-pub(crate) const MAX_LATENCY: usize = 1 << 20;
+pub(crate) const MAX_LATENCY: usize = soundcraft_model::MAX_DELAY_COMPENSATION_SAMPLES as usize;
 
 /// A multichannel delay line (samples). The rings only grow (keeping their contents), so a delay
 /// change in the callback moves the read offset instead of reallocating and zeroing.
@@ -169,6 +170,16 @@ impl Strip {
         if self.ignore_reported_delay { 0 } else { self.latency }
     }
 
+    /// The stage may need more common latency so a negative offset can advance this strip
+    /// relative to its peers by delaying the peers, without reading future audio.
+    pub(crate) fn alignment_floor(&self) -> usize {
+        self.compensation_latency().saturating_add(self.manual_delay.min(0).unsigned_abs() as usize).min(MAX_LATENCY)
+    }
+
+    pub(crate) fn alignment_delay(&self, floor: usize) -> usize {
+        floor.saturating_sub(self.compensation_latency()).saturating_add_signed(self.manual_delay as isize).min(MAX_LATENCY)
+    }
+
     pub(crate) fn instrument_latency(&self) -> usize {
         self.instrument.as_ref().filter(|slot| !slot.failed).map_or(0, |slot| slot.plugin.latency())
     }
@@ -194,6 +205,7 @@ impl Strip {
             latency: 0,
             reported_latency: 0,
             ignore_reported_delay: false,
+            manual_delay: 0,
             send_pre_age: SignalAge::Known(0),
             send_post_age: SignalAge::Known(0),
             align: DelayLine::default(),

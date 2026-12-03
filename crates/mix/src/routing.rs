@@ -54,6 +54,14 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
     for track in soundcraft_model::ignored_reported_delays(&s.edit) {
         track.hash(&mut h);
     }
+    "manual_delay_offsets".hash(&mut h);
+    for offset in soundcraft_model::manual_delay_offsets(&s.edit) {
+        offset.hash(&mut h);
+    }
+    "bypassed_manual_delays".hash(&mut h);
+    for track in soundcraft_model::bypassed_manual_delays(&s.edit) {
+        track.hash(&mut h);
+    }
     h.finish() as usize
 }
 

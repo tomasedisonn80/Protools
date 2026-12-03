@@ -173,6 +173,52 @@ pub fn ignored_reported_delays(edit: &EditState) -> impl Iterator<Item = TrackId
         .filter_map(|value| value.parse().ok().map(TrackId))
 }
 
+/// Maximum samples in one mixer's compensation delay line.
+pub const MAX_DELAY_COMPENSATION_SAMPLES: i32 = 1 << 20;
+const DELAY_OFFSET_PREFIX: &str = "mix.delay.manual.";
+const DELAY_OFFSET_BYPASS_PREFIX: &str = "mix.delay.manual_bypass.";
+
+pub fn supports_manual_delay(kind: TrackKind) -> bool {
+    !matches!(kind, TrackKind::Master | TrackKind::Vca)
+}
+
+fn clamp_manual_delay(samples: f64) -> i32 {
+    let max = f64::from(MAX_DELAY_COMPENSATION_SAMPLES);
+    if samples.is_finite() { samples.clamp(-max, max) as i32 } else { 0 }
+}
+
+pub fn manual_delay(edit: &EditState, track: TrackId) -> (i32, bool) {
+    let samples = edit.values.get(&format!("{DELAY_OFFSET_PREFIX}{}", track.0)).map_or(0, |&samples| clamp_manual_delay(samples));
+    let bypassed = edit.flag(&format!("{DELAY_OFFSET_BYPASS_PREFIX}{}", track.0));
+    (samples, bypassed)
+}
+
+pub fn set_manual_delay(edit: &mut EditState, track: TrackId, samples: i32, bypassed: bool) {
+    let key = format!("{DELAY_OFFSET_PREFIX}{}", track.0);
+    if samples == 0 {
+        edit.values.remove(&key);
+    } else {
+        edit.values.insert(key, f64::from(samples.clamp(-MAX_DELAY_COMPENSATION_SAMPLES, MAX_DELAY_COMPENSATION_SAMPLES)));
+    }
+    edit.set_flag(&format!("{DELAY_OFFSET_BYPASS_PREFIX}{}", track.0), bypassed);
+}
+
+pub fn manual_delay_offsets(edit: &EditState) -> impl Iterator<Item = (TrackId, i32)> + '_ {
+    use std::ops::Bound::{Included, Unbounded};
+    edit.values
+        .range::<str, _>((Included(DELAY_OFFSET_PREFIX), Unbounded))
+        .map_while(|(key, &samples)| key.strip_prefix(DELAY_OFFSET_PREFIX).map(|id| (id, samples)))
+        .filter_map(|(id, samples)| Some((TrackId(id.parse().ok()?), clamp_manual_delay(samples))))
+}
+
+pub fn bypassed_manual_delays(edit: &EditState) -> impl Iterator<Item = TrackId> + '_ {
+    use std::ops::Bound::{Included, Unbounded};
+    edit.flags
+        .range::<str, _>((Included(DELAY_OFFSET_BYPASS_PREFIX), Unbounded))
+        .map_while(|flag| flag.strip_prefix(DELAY_OFFSET_BYPASS_PREFIX))
+        .filter_map(|id| id.parse().ok().map(TrackId))
+}
+
 const INACTIVE_SEND_PREFIX: &str = "mix.send.inactive.";
 
 pub fn inactive_send_flag(track: TrackId, slot: usize) -> String {

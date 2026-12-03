@@ -667,7 +667,7 @@ fn delay_readouts(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) ->
     }
     let delay = app.meter_snapshot.tracks.get(&cx.id).and_then(|meter| meter.delay).filter(|_| !cx.track.inactive);
     let mut column = ui.new_child(
-        egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(cx.x0, y), vec2(cx.inner_w, 48.0))).layout(egui::Layout::top_down(egui::Align::Min)),
+        egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(cx.x0, y), vec2(cx.inner_w, 82.0))).layout(egui::Layout::top_down(egui::Align::Min)),
     );
     column.spacing_mut().item_spacing.y = 0.0;
     let t = Tokens::current();
@@ -719,7 +719,31 @@ fn delay_readouts(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) ->
             let _ = app.run("mix.ignore_reported_delay", json!({"track": cx.id, "value": !ignore}));
         }
     }
-    y + 49.0
+    manual_delay_controls(app, &mut column, cx);
+    y + 83.0
+}
+
+fn manual_delay_controls(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>) {
+    if !soundcraft_model::supports_manual_delay(cx.track.kind) {
+        return;
+    }
+    let (mut samples, bypassed) = soundcraft_model::manual_delay(&app.engine.session().edit, cx.id);
+    let label = crate::localized_format!("Manual delay offset for {} in samples", cx.track.name);
+    let max = soundcraft_model::MAX_DELAY_COMPENSATION_SAMPLES;
+    let field = ui
+        .add_sized(vec2(cx.inner_w, 17.0), egui::DragValue::new(&mut samples).range(-max..=max).speed(1.0))
+        .accessible_name(&label)
+        .on_hover_text(label);
+    if field.changed() {
+        let _ = app.engine.execute_merged("mix.manual_delay", &json!({"track": cx.id, "samples": samples}), &format!("manual_delay:{}", cx.id.0));
+    }
+    if field.drag_stopped() || field.lost_focus() {
+        app.engine.end_merge();
+    }
+    let label = crate::localized_format!("Bypass manual delay offset for {}", cx.track.name);
+    if text_toggle(ui, vec2(cx.inner_w, 17.0), crate::localization::text("Bypass"), bypassed, Tokens::current().accent, &label).clicked() {
+        let _ = app.run("mix.manual_delay", json!({"track": cx.id, "bypass": !bypassed}));
+    }
 }
 
 /// The fader and its meter.
@@ -881,6 +905,15 @@ mod tests {
         h.get_by_label(toggle).click();
         h.run_steps(2);
         assert!(!h.state().engine.session().edit.flag(&flag));
+        h.state_mut().run("mix.manual_delay", json!({"track": slow, "samples": -23})).unwrap();
+        h.run_steps(2);
+        assert!(h.query_by_label("Manual delay offset for Latent in samples").is_some());
+        h.get_by_label("Bypass manual delay offset for Latent").click();
+        h.run_steps(2);
+        assert_eq!(soundcraft_model::manual_delay(&h.state().engine.session().edit, slow), (-23, true));
+        h.get_by_label("Bypass manual delay offset for Latent").click();
+        h.run_steps(2);
+        assert_eq!(soundcraft_model::manual_delay(&h.state().engine.session().edit, slow), (-23, false));
     }
 
     #[test]

@@ -378,6 +378,7 @@ impl MixEngine {
             let ch = strip_channels(t, main_ch);
             let strip = self.strips.entry(t.id).or_insert_with(Strip::new);
             strip.ignore_reported_delay = false;
+            strip.manual_delay = 0;
             if strip.buf.len() != ch || strip.buf.first().map_or(0, Vec::len) != mb {
                 strip.buf = vec![vec![0.0; mb]; ch];
             }
@@ -423,6 +424,18 @@ impl MixEngine {
         for track in soundcraft_model::ignored_reported_delays(&s.edit) {
             if let Some(strip) = self.strips.get_mut(&track) {
                 strip.ignore_reported_delay = true;
+            }
+        }
+        for (track, samples) in soundcraft_model::manual_delay_offsets(&s.edit) {
+            if s.track(track).is_some_and(|track| soundcraft_model::supports_manual_delay(track.kind))
+                && let Some(strip) = self.strips.get_mut(&track)
+            {
+                strip.manual_delay = samples;
+            }
+        }
+        for track in soundcraft_model::bypassed_manual_delays(&s.edit) {
+            if let Some(strip) = self.strips.get_mut(&track) {
+                strip.manual_delay = 0;
             }
         }
         // Instances nobody claimed (the session changed again before they arrived).
@@ -473,10 +486,10 @@ impl MixEngine {
             if track.kind == TrackKind::Master {
                 masters = masters.saturating_add(strip.compensation_latency());
             } else if is_aux(track) {
-                returns = returns.max(strip.compensation_latency());
+                returns = returns.max(strip.alignment_floor());
             } else {
                 strip.set_reported_latency(strip.reported_latency.saturating_add(strip.instrument_latency()));
-                tracks = tracks.max(strip.compensation_latency());
+                tracks = tracks.max(strip.alignment_floor());
             }
         }
         self.note_aux_bus_outputs(s);
@@ -486,9 +499,9 @@ impl MixEngine {
             let compensation = if !pdc || track.kind == TrackKind::Master {
                 0
             } else if is_aux(track) {
-                returns.saturating_sub(strip.compensation_latency())
+                strip.alignment_delay(returns)
             } else {
-                tracks.saturating_sub(strip.compensation_latency()) + if self.waits_for_aux_output(track) { returns } else { 0 }
+                strip.alignment_delay(tracks) + if self.waits_for_aux_output(track) { returns } else { 0 }
             };
             self.meters.entry(track.id).or_default().delay = Some(StripDelay { reported: strip.reported_latency, compensation });
         }
@@ -648,9 +661,9 @@ impl MixEngine {
                 }
             }
         }
-        let lmax_t = if pdc { work.iter().map(|(_, st)| st.compensation_latency()).max().unwrap_or(0) } else { 0 };
+        let lmax_t = if pdc { work.iter().map(|(_, st)| st.alignment_floor()).max().unwrap_or(0) } else { 0 };
         let lmax_a = if pdc {
-            self.strips.iter().filter(|(id, _)| s.track(**id).is_some_and(is_aux)).map(|(_, st)| st.compensation_latency()).max().unwrap_or(0)
+            self.strips.iter().filter(|(id, _)| s.track(**id).is_some_and(is_aux)).map(|(_, st)| st.alignment_floor()).max().unwrap_or(0)
         } else {
             0
         };
@@ -663,7 +676,7 @@ impl MixEngine {
         for (i, st) in work.iter_mut() {
             let Some(t) = s.tracks.get(*i) else { continue };
             let ch = st.buf.len();
-            let align = lmax_t.saturating_sub(st.compensation_latency());
+            let align = if pdc { st.alignment_delay(lmax_t) } else { 0 };
             st.align.set(align, ch);
             st.align.process(&mut st.buf, frames);
             st.send_post_age = st.send_post_age.delayed(st.align.len);
@@ -699,7 +712,7 @@ impl MixEngine {
             let live_in = self.live_input(midi_target);
             process_strip(s, t, &mut st, &self.busses, &live_in, blk);
             let ch = st.buf.len();
-            st.align.set(if pdc { lmax_a.saturating_sub(st.compensation_latency()) } else { 0 }, ch);
+            st.align.set(if pdc { st.alignment_delay(lmax_a) } else { 0 }, ch);
             st.align.process(&mut st.buf, frames);
             st.send_post_age = st.send_post_age.delayed(st.align.len);
             st.out_extra.set(0, ch);

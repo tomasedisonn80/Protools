@@ -1035,6 +1035,61 @@ fn disregarding_one_reported_delay_keeps_its_effect_running_and_other_tracks_ali
     assert_eq!(hits(&out[1]), [64 + baseline]);
 }
 
+#[test]
+fn signed_manual_delay_offsets_shift_one_track_and_bypass_preserves_the_offset() {
+    let mut s = Session::default();
+    let source = SourceId(901);
+    let mut impulse = vec![0.0; 1024];
+    impulse[128] = 0.125;
+    s.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![impulse] })));
+    let [adjusted, peer] = [-1.0, 1.0].map(|pan| {
+        let id = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let clip = Clip::audio(s.new_clip_id(), "Generated impulse", source, 0, 0, 1024);
+        let track = s.track_mut(id).unwrap();
+        track.playlist_mut().unwrap().clips.push(clip);
+        track.mixer.pan = vec![pan];
+        id
+    });
+    let mut effect = Insert::new("compressor");
+    effect.params.insert("lookahead".into(), 2.0);
+    s.track_mut(adjusted).unwrap().mixer.inserts[0] = Some(effect);
+    let mut eng = MixEngine::new(48_000.0, 1024);
+    let mut out = [vec![0.0; 1024], vec![0.0; 1024]];
+    let hits = |out: &[Vec<f32>; 2]| out.each_ref().map(|channel| channel.iter().position(|value| value.abs() > 0.01).unwrap());
+
+    eng.render(&s, 0, 1024, &mut out);
+    let initial = eng.latency;
+    assert!(initial > 0);
+    let aligned = 128 + initial;
+    assert_eq!(hits(&out), [aligned, aligned]);
+
+    soundcraft_model::set_manual_delay(&mut s.edit, adjusted, 17, false);
+    eng.render(&s, 0, 1024, &mut out);
+    assert_eq!(hits(&out), [aligned + 17, aligned]);
+    assert_eq!(eng.reported_path_latency(&s, 0), initial);
+    assert_eq!(eng.meters[&adjusted].delay.unwrap().compensation, 17);
+
+    soundcraft_model::set_manual_delay(&mut s.edit, adjusted, -23, false);
+    eng.render(&s, 0, 1024, &mut out);
+    assert_eq!(hits(&out), [aligned, aligned + 23]);
+    assert_eq!(eng.latency, initial + 23);
+    assert_eq!(eng.reported_path_latency(&s, 0), initial + 23);
+    assert_eq!(eng.meters[&peer].delay.unwrap().compensation, initial + 23);
+
+    soundcraft_model::set_manual_delay(&mut s.edit, adjusted, -23, true);
+    eng.render(&s, 0, 1024, &mut out);
+    assert_eq!(hits(&out), [aligned, aligned]);
+    let saved = Session::from_json(&s.to_json().unwrap()).unwrap();
+    assert_eq!(soundcraft_model::manual_delay(&saved.edit, adjusted), (-23, true));
+
+    soundcraft_model::set_manual_delay(&mut s.edit, adjusted, -23, false);
+    eng.render(&s, 0, 1024, &mut out);
+    assert_eq!(hits(&out), [aligned, aligned + 23]);
+    s.edit.delay_compensation = false;
+    eng.render(&s, 0, 1024, &mut out);
+    assert_eq!(hits(&out), [aligned, 128]);
+}
+
 /// A reset (stop, locate) must not leave the previous position's audio in the alignment delay.
 #[test]
 fn reset_clears_delay_compensation_history() {
