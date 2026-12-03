@@ -298,6 +298,16 @@ fn start_gesture(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::
                 Gesture::MoveClips { clips, grab_at: at_origin, delta: 0, from_track: track.id, to_track: track.id }
             }),
             Tool::Trim => hit.as_ref().map(|c| {
+                let start = near_edge(inp, c) != Some(false) && at_origin - c.start < c.end() - at_origin;
+                let to = if start { c.start } else { c.end() };
+                if mods.alt
+                    && resp.drag_started_by(egui::PointerButton::Primary)
+                    && c.is_audio()
+                    && !ops::locked(c)
+                    && s.edit.edit_mode != EditMode::Spot
+                {
+                    return Gesture::StretchEdge { clip: c.id, start, to };
+                }
                 let audition = mods.shift
                     && resp.drag_started_by(egui::PointerButton::Primary)
                     && c.is_audio()
@@ -305,10 +315,10 @@ fn start_gesture(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::
                     && !app.is_playing()
                     && !app.engine.transport.recording
                     && s.edit.edit_mode != EditMode::Spot;
-                if near_edge(inp, c) != Some(false) && at_origin - c.start < c.end() - at_origin {
-                    Gesture::TrimStart { clip: c.id, track: track.id, to: c.start, audition }
+                if start {
+                    Gesture::TrimStart { clip: c.id, track: track.id, to, audition }
                 } else {
-                    Gesture::TrimEnd { clip: c.id, track: track.id, to: c.end(), audition }
+                    Gesture::TrimEnd { clip: c.id, track: track.id, to, audition }
                 }
             }),
             Tool::Scrubber if resp.drag_started_by(egui::PointerButton::Primary) && !app.is_playing() && !app.engine.transport.recording => {

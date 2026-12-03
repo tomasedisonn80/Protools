@@ -40,15 +40,20 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
     let (s, tl) = (app.engine.session_arc(), rect(app.edit_layout.timeline));
     let scrub = matches!(app.gesture, Some(Gesture::Scrub { .. }));
     let audition_trim = matches!(app.gesture, Some(Gesture::TrimStart { audition: true, .. } | Gesture::TrimEnd { audition: true, .. }));
+    let stretching = matches!(app.gesture, Some(Gesture::StretchEdge { .. }));
     let primary = ctx.input(|i| i.pointer.primary_down());
     let cancel_preview = !ctx.input(|i| i.focused && !i.key_pressed(egui::Key::Escape)) || app.is_playing() || app.engine.transport.recording;
     if (scrub && (!primary || s.edit.tool != soundcraft_model::Tool::Scrubber)) || ((scrub || audition_trim) && cancel_preview) {
         app.cancel_scrub();
         return;
     }
+    if stretching && cancel_preview {
+        app.gesture = None;
+        return;
+    }
     let p = ctx.pointer_latest_pos();
     let flip = ctx.input(|i| i.modifiers.command);
-    if (audition_trim && !primary) || !ctx.input(|i| i.pointer.any_down()) {
+    if ((audition_trim || stretching) && !primary) || !ctx.input(|i| i.pointer.any_down()) {
         finish_drag(app, &s, tl, p, flip);
         return;
     }
@@ -80,6 +85,12 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
         Some(Gesture::TrimEnd { clip, to, audition, .. }) => {
             let next = trim_drag_snap(&s, *clip, at, false, flip);
             *to = if *audition { audition_edge(&s, app.player.as_ref(), *clip, *to, next, false) } else { next };
+        }
+        Some(Gesture::StretchEdge { clip, start, to }) => {
+            let next = trim_drag_snap(&s, *clip, at, *start, flip);
+            if let Some(span) = stretch_span(&s, *clip, next, *start) {
+                *to = if *start { span.start } else { span.end };
+            }
         }
         Some(Gesture::MidiClip { to, .. }) => *to = at,
         Some(Gesture::Fade { clip, fade_in, to, .. }) => {
@@ -208,6 +219,14 @@ fn finish_drag(app: &mut SoundApp, s: &Session, tl: Rect, p: Option<Pos2>, flip:
         }
         Some(Gesture::TrimStart { clip, to, audition, .. }) => trim_clip(app, clip, trim_release(clip, to, true, audition), true),
         Some(Gesture::TrimEnd { clip, to, audition, .. }) => trim_clip(app, clip, trim_release(clip, to, false, audition), false),
+        Some(Gesture::StretchEdge { clip, start, to }) => {
+            let to = trim_release(clip, to, start, true);
+            if let Some(span) = stretch_span(s, clip, to, start)
+                && s.find_clip(clip).is_some_and(|(_, original)| original.range() != span)
+            {
+                let _ = app.run("edit.tce_to_timeline", json!({"clip": clip.0, "start": span.start, "end": span.end}));
+            }
+        }
         Some(Gesture::MidiClip { track, from, to }) => new_midi_clip(app, s, track, from, to),
         Some(Gesture::Pencil { track, points }) => {
             if let Some(param) = s.track(track).and_then(|t| AutoParam::parse(&t.view)) {
@@ -239,6 +258,22 @@ fn audition_edge(s: &Session, player: Option<&soundcraft_playback::Player>, id: 
         player.scrub_clip(s, track, clip, from, edge);
     }
     edge
+}
+
+fn stretch_span(s: &Session, id: ClipId, to: Samples, start: bool) -> Option<Range> {
+    let (track, clip) = s.find_clip(id)?;
+    let original = clip.range();
+    if original.is_empty() || original.start < 0 {
+        return None;
+    }
+    let others = s.track(track)?.clips().iter().filter(|other| other.id != id);
+    if start {
+        let limit = others.filter(|other| other.start < clip.start).map(Clip::end).max().unwrap_or(0).clamp(0, original.start);
+        Some(Range::new(to.clamp(limit, original.end - 1), original.end))
+    } else {
+        let limit = others.filter(|other| other.start > clip.start).map(|other| other.start).min().unwrap_or(soundcraft_time::MAX_POSITION);
+        Some(Range::new(original.start, to.clamp(original.start + 1, limit.max(original.end))))
+    }
 }
 
 /// Grid snapping while dragging; holding Cmd/Ctrl swaps Grid and Slip.

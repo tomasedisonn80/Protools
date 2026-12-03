@@ -201,6 +201,8 @@ fn tools(app: &mut SoundApp, ui: &mut Ui) {
                     if tool == Tool::Trim {
                         tip.push('\n');
                         tip.push_str(crate::localization::text("Shift-drag an audio edge to audition the trim"));
+                        tip.push('\n');
+                        tip.push_str(crate::localization::text("Alt-drag an audio edge to stretch without changing pitch"));
                     }
                     if icon_button(ui, vec2(36.0, 26.0), icon, cur == tool || smart_member, &tip).clicked() {
                         let _ = app.run("edit.tool", json!({"tool": tool.id()}));

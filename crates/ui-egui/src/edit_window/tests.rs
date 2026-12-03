@@ -1592,6 +1592,51 @@ fn shift_trim_audition_commits_the_release_edge_in_one_undo_step() {
 }
 
 #[test]
+fn alt_trim_stretches_either_edge_without_changing_pitch_and_undo_restores_the_source() {
+    use soundcraft_model::{ChannelFormat, FileFormat};
+    for (start, target) in [(false, 42_000), (true, 18_000)] {
+        let mut s = Session::default();
+        s.edit.zoom.samples_per_px = 64.0;
+        let rate = s.sample_rate.hz();
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Stretch"));
+        let samples = (0..24_000).map(|i| (std::f32::consts::TAU * 440.0 * i as f32 / rate as f32).sin() * 0.25).collect();
+        let audio = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![samples] };
+        let source = soundcraft_engine::io::add_source(&mut s, "440 Hz", audio, None, FileFormat::Wav);
+        let clip = Clip::audio(s.new_clip_id(), "Tone", source, 0, 12_000, 24_000);
+        let id = clip.id;
+        ops::place_clip(&mut s, track, clip);
+        let mut engine = soundcraft_engine::Engine::new(s);
+        engine.execute("edit.mode", &json!({"mode": "slip"})).unwrap();
+        engine.execute("edit.tool", &json!({"tool": "trim"})).unwrap();
+        let mut h = harness_with(engine);
+        let before = h.state().engine.session_arc();
+        let undo_len = h.state().engine.undo_history().len();
+        let tl = timeline(&h);
+        let lane = lane_rect(before.track(track).unwrap(), row(&h, 0), tl);
+        let edge_x = if start { x_of(&before, tl, 12_000) + 3.0 } else { x_of(&before, tl, 36_000) - 3.0 };
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+        start_drag(&mut h, pos2(edge_x, lane.center().y));
+        assert!(matches!(h.state().gesture, Some(Gesture::StretchEdge { clip, start: side, .. }) if clip == id && start == side));
+        h.drop_at(pos2(x_of(&before, tl, target), lane.center().y));
+        h.step();
+
+        let e = &mut h.state_mut().engine;
+        let after = e.session();
+        let clip = after.find_clip(id).unwrap().1;
+        assert_eq!(clip.range(), if start { Range::new(target, 36_000) } else { Range::new(12_000, target) });
+        let source = clip.source().unwrap();
+        let data = after.pool.get(source).unwrap().channel(0).unwrap();
+        let middle = &data[data.len() / 4..data.len() * 3 / 4];
+        let cycles = middle.windows(2).filter(|pair| pair[0] <= 0.0 && pair[1] > 0.0).count();
+        let hz = cycles as f64 * f64::from(rate) / middle.len() as f64;
+        assert!((hz - 440.0).abs() < 20.0, "expected the original pitch, received {hz:.1} Hz");
+        assert_eq!(e.undo_history().len(), undo_len + 1);
+        assert!(e.undo());
+        assert_eq!(e.session(), before.as_ref());
+    }
+}
+
+#[test]
 fn a_flick_past_the_last_track_selects_down_to_it() {
     let mut h = harness(4);
     let ids = row_ids(&h);
