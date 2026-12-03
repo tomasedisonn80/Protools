@@ -353,6 +353,36 @@ fn reverb_has_tail_and_decays() {
 }
 
 #[test]
+fn early_reflection_level_changes_only_early_reverb_and_tail_can_be_muted_independently() {
+    const LATE_START: usize = 4_800;
+    let mut impulse = vec![vec![0.0; 48_000]; 2];
+    impulse[0][0] = 1.0;
+    impulse[1][0] = 0.5;
+    for id in ["room_reverb", "plate_reverb"] {
+        let render = |early, late| {
+            let mut reverb = prepared(id);
+            assert!(reverb.set_param("mix", 100.0));
+            assert!(reverb.set_param("early_reflections", early));
+            assert!(reverb.set_param("late_tail", late));
+            reverb.reset();
+            run(reverb.as_mut(), &impulse)
+        };
+        let tail = render(0.0, 100.0);
+        let combined = render(100.0, 100.0);
+        let early = render(100.0, 0.0);
+        for channel in 0..2 {
+            assert!(peak(&early[channel][..LATE_START]) > 0.1, "{id} has no early reflections");
+            assert!(peak(&tail[channel][LATE_START..]) > 1e-4, "{id} needs a measurable tail in the test window");
+            assert_eq!(&combined[channel][LATE_START..], &tail[channel][LATE_START..], "{id} early gain changed the decay");
+            assert_eq!(peak(&early[channel][LATE_START..]), 0.0, "{id} late tail is muted");
+            let difference: Vec<_> = combined[channel][..LATE_START].iter().zip(&tail[channel]).map(|(wet, tail)| wet - tail).collect();
+            assert!(rms(&difference) > 0.002, "{id} early level did not change the early window");
+            assert!(difference.iter().zip(&early[channel]).all(|(difference, early)| (difference - early).abs() < 1e-7));
+        }
+    }
+}
+
+#[test]
 fn delay_repeats_at_time() {
     let mut p = prepared("mod_delay");
     p.set_param("time", 100.0);
