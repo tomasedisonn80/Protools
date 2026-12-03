@@ -1,10 +1,10 @@
 //! The MIDI Editor's Quantize button snaps to the grid the editor shows.
-use egui::vec2;
+use egui::{accesskit::Role, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::json;
 use soundcraft_ui_egui::{Services, SoundApp};
 
-fn quantize_on(grid: &str) -> i64 {
+fn quantize_on(grid: &str, strength: Option<f64>) -> i64 {
     let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
     app.run("track.new", json!({"name": "Grid Check", "kind": "midi"})).unwrap();
     let clip = app.run("midi.new_clip", json!({"track": "Grid Check", "start": 0, "end": 96_000})).unwrap()["clip"].clone();
@@ -21,6 +21,10 @@ fn quantize_on(grid: &str) -> i64 {
             app,
         );
     h.run_steps(5);
+    if let Some(strength) = strength {
+        h.get_by_role_and_label(Role::SpinButton, "Quantize strength").set_value_accesskit(strength);
+        h.run_steps(2);
+    }
     h.get_by_label("Quantize").click();
     h.run_steps(3);
     let notes = h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
@@ -30,10 +34,18 @@ fn quantize_on(grid: &str) -> i64 {
 
 #[test]
 fn quantize_follows_a_quarter_note_grid() {
-    assert_eq!(quantize_on("1/4"), 0);
+    assert_eq!(quantize_on("1/4", None), 0);
 }
 
 #[test]
 fn quantize_follows_a_sixteenth_note_grid() {
-    assert_eq!(quantize_on("1/16"), 240);
+    assert_eq!(quantize_on("1/16", None), 240);
+}
+
+#[test]
+fn toolbar_strength_scales_the_note_onset_correction() {
+    let full = quantize_on("1/16", Some(100.0));
+    let half = quantize_on("1/16", Some(50.0));
+    assert_eq!(300 - half, (300 - full) / 2);
+    assert!(full < half);
 }

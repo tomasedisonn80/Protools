@@ -4,14 +4,17 @@ use crate::SoundApp;
 use crate::theme::{Tokens, bold, regular};
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
-use soundcraft_model::{ClipContent, ClipId, Tool};
+use soundcraft_model::{ClipContent, ClipId, Tool, TrackId};
 use soundcraft_time::TICKS_PER_QUARTER;
+use std::collections::HashMap;
 
 const KEY_W: f32 = 48.0;
-const ROW_H: f32 = 9.0;
+const DEFAULT_ROW_H: f32 = 9.0;
+const MAX_ROW_H: f32 = 36.0;
+const MIN_MANUAL_ROW_H: f32 = 3.0;
 const VEL_H: f32 = 64.0;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct MidiEditorState {
     pub selected: Vec<usize>,
     pub drag: Option<NoteDrag>,
@@ -19,9 +22,40 @@ pub struct MidiEditorState {
     pub clip: Option<ClipId>,
     /// Rubber-band selection start (screen position).
     pub band: Option<egui::Pos2>,
+    row_height: f32,
+    fit_pitches: bool,
+    flats: bool,
+    used_pitches_only: bool,
+    velocity_colors: bool,
+    quantize_strength: u8,
+    pub(crate) recorded_pitches: HashMap<TrackId, [bool; 128]>,
+}
+
+impl Default for MidiEditorState {
+    fn default() -> Self {
+        Self {
+            selected: Vec::new(),
+            drag: None,
+            scroll: 0.0,
+            clip: None,
+            band: None,
+            row_height: DEFAULT_ROW_H,
+            fit_pitches: false,
+            flats: false,
+            used_pitches_only: false,
+            velocity_colors: false,
+            quantize_strength: 100,
+            recorded_pitches: HashMap::new(),
+        }
+    }
 }
 
 impl MidiEditorState {
+    /// Fit the displayed MIDI pitches on the next draw.
+    pub fn fit_pitches(&mut self) {
+        self.fit_pitches = true;
+    }
+
     /// Start editing `id`. Note indices only mean something inside one clip, so the selection and
     /// any gesture in progress are dropped when the clip changes.
     fn switch_clip(&mut self, id: ClipId) {
@@ -64,11 +98,10 @@ pub fn target_clip(app: &SoundApp) -> Option<ClipId> {
         .map(|c| c.id)
 }
 
-fn is_black(p: i32) -> bool {
-    matches!(p.rem_euclid(12), 1 | 3 | 6 | 8 | 10)
+fn is_black(p: u8) -> bool {
+    matches!(p % 12, 1 | 3 | 6 | 8 | 10)
 }
 
-/// Draw the MIDI editor for the target clip, with an empty-state prompt that adds a clip on the selected MIDI track.
 /// The piano roll's geometry: where it is drawn and how ticks and pitches map onto it.
 #[derive(Clone, Copy)]
 struct Roll<'a> {
@@ -80,7 +113,8 @@ struct Roll<'a> {
     len_ticks: i64,
     scroll: f32,
     grid_ticks: i64,
-    rows: i32,
+    pitches: &'a [u8],
+    row_height: f32,
 }
 
 impl Roll<'_> {
@@ -88,21 +122,29 @@ impl Roll<'_> {
         self.roll.min.x + tick as f32 * self.px_per_tick
     }
 
-    fn y_of(&self, pitch: i32) -> f32 {
-        self.roll.min.y + (127 - pitch) as f32 * ROW_H - self.scroll
+    fn y_of_row(&self, row: usize) -> f32 {
+        self.roll.min.y + row as f32 * self.row_height - self.scroll
     }
 
-    fn pitch_at(&self, y: f32) -> i32 {
-        127 - ((y - self.roll.min.y + self.scroll) / ROW_H).floor() as i32
+    fn row_at(&self, y: f32) -> usize {
+        ((y - self.roll.min.y + self.scroll) / self.row_height).floor() as usize
+    }
+
+    fn pitch_at(&self, y: f32) -> Option<u8> {
+        self.pitches.get(self.row_at(y)).copied()
+    }
+
+    fn note_rect(&self, start: i64, length: i64, pitch: u8) -> Option<Rect> {
+        let row = pitch_row(self.pitches, pitch)?;
+        let x = self.x_of(start);
+        let y = self.y_of_row(row);
+        Some(Rect::from_min_max(pos2(x, y), pos2(self.x_of(start.saturating_add(length)).max(x + 3.0), y + self.row_height)))
     }
 
     /// The note under `pos` and whether `pos` is on its resize edge.
     fn hit(&self, pos: egui::Pos2) -> Option<(usize, bool)> {
         self.sequence.notes.iter().enumerate().rev().find_map(|(i, n)| {
-            let r = Rect::from_min_max(
-                pos2(self.x_of(n.start), self.y_of(i32::from(n.pitch))),
-                pos2(self.x_of(n.start + n.length).max(self.x_of(n.start) + 3.0), self.y_of(i32::from(n.pitch)) + ROW_H),
-            );
+            let r = self.note_rect(n.start, n.length, n.pitch)?;
             r.contains(pos).then_some((i, pos.x > r.max.x - 5.0))
         })
     }
@@ -113,9 +155,22 @@ impl Roll<'_> {
     }
 }
 
+fn pitch_row(pitches: &[u8], pitch: u8) -> Option<usize> {
+    pitches.binary_search_by(|probe| pitch.cmp(probe)).ok()
+}
+
+fn used_pitches(sequence: &soundcraft_midi::Sequence, recorded: Option<&[bool; 128]>) -> Vec<u8> {
+    let mut used = recorded.copied().unwrap_or([false; 128]);
+    for note in &sequence.notes {
+        if let Some(present) = used.get_mut(usize::from(note.pitch)) {
+            *present = true;
+        }
+    }
+    (0..=127u8).rev().filter(|pitch| used[usize::from(*pitch)]).collect()
+}
+
 pub fn show(app: &mut SoundApp, ui: &mut Ui) {
-    // Painter-only contents do not advance the layout. Claim the resized
-    // space, including the empty state, so the dock keeps its chosen height.
+    // Painter-only contents do not advance the layout. Claim the resized space.
     ui.take_available_space();
     let t = Tokens::current();
     let full = ui.max_rect();
@@ -136,45 +191,54 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     let Some((track, clip)) = app.engine.session().find_clip(cid).map(|(t, c)| (t, c.clone())) else { return };
     let ClipContent::Midi { sequence } = &clip.content else { return };
     let track_color = app.engine.session().track(track).map_or([120, 120, 200], |t| t.color);
-    ui.painter().text(
-        pos2(header.min.x + 110.0, header.center().y),
-        Align2::LEFT_CENTER,
-        format!(
-            "{} · {} notes · {} selected · Pencil: add · drag: move/select · arrows: move · Delete: remove",
-            clip.name,
-            sequence.notes.len(),
-            app.midi.selected.len()
-        ),
-        regular(11.0),
-        t.text_dim,
+    let clip_changed = app.midi.clip != Some(cid);
+    app.midi.switch_clip(cid);
+    let title = crate::localized_format!(
+        "{clip} · {count} notes · {selected} selected",
+        clip = clip.name,
+        count = sequence.notes.len(),
+        selected = app.midi.selected.len()
     );
+    let title_rect = Rect::from_min_max(pos2(header.min.x + 110.0, header.min.y), pos2(header.max.x - 8.0, header.max.y));
+    ui.put(title_rect, egui::Label::new(egui::RichText::new(title).font(regular(11.0)).color(t.text_dim)).truncate());
+    let old_height = app.midi.row_height;
+    let old_focus = app.midi.used_pitches_only;
     let grid_ticks = grid_ticks_of(app);
-    midi_toolbar(app, ui, header, cid, grid_ticks);
+    let toolbar_bottom = midi_toolbar(app, ui, header, cid, grid_ticks);
     let s = app.engine.session_arc();
     let sr = s.sample_rate;
     let base_tick = s.tempo.samples_to_ticks(clip.start, sr);
     let len_ticks = (s.tempo.samples_to_ticks(clip.end(), sr) - base_tick).max(1);
-    let roll = Rect::from_min_max(pos2(full.min.x + KEY_W, header.max.y), pos2(full.max.x - 4.0, full.max.y - VEL_H - 4.0));
+    let roll = Rect::from_min_max(pos2(full.min.x + KEY_W, toolbar_bottom), pos2(full.max.x - 4.0, full.max.y - VEL_H - 4.0));
+    if roll.width() <= 0.0 || roll.height() <= 0.0 {
+        return;
+    }
     let keys = Rect::from_min_max(pos2(full.min.x, roll.min.y), pos2(roll.min.x, roll.max.y));
     let vel = Rect::from_min_max(pos2(roll.min.x, roll.max.y + 4.0), pos2(roll.max.x, full.max.y - 2.0));
-    // Vertical range: centre on the notes the first time.
-    let rows = (roll.height() / ROW_H).floor() as i32;
-    if app.midi.clip != Some(cid) {
-        let hi = sequence.notes.iter().map(|n| i32::from(n.pitch)).max().unwrap_or(72);
-        let lo = sequence.notes.iter().map(|n| i32::from(n.pitch)).min().unwrap_or(48);
-        app.midi.scroll = (127 - (hi + lo) / 2 - rows / 2) as f32 * ROW_H;
-        app.midi.switch_clip(cid);
+    let used = used_pitches(sequence, app.midi.recorded_pitches.get(&track));
+    let pitches: Vec<u8> = if app.midi.used_pitches_only && !used.is_empty() { used.clone() } else { (0..=127).rev().collect() };
+    let first = used.first().and_then(|pitch| pitch_row(&pitches, *pitch)).unwrap_or(55);
+    let last = used.last().and_then(|pitch| pitch_row(&pitches, *pitch)).unwrap_or(79);
+    let height = roll.height();
+    let fit = std::mem::take(&mut app.midi.fit_pitches);
+    if fit {
+        app.midi.row_height = (height / (last - first + 1) as f32).min(MAX_ROW_H);
     }
-    if ui.rect_contains_pointer(roll) {
+    let row_height = app.midi.row_height;
+    if fit || clip_changed || old_focus != app.midi.used_pitches_only {
+        app.midi.scroll = (first + last + 1) as f32 * row_height / 2.0 - height / 2.0;
+    } else if row_height != old_height {
+        // Keep the same pitch at the centre as the row height changes.
+        app.midi.scroll = (app.midi.scroll + height / 2.0) * row_height / old_height - height / 2.0;
+    }
+    if ui.rect_contains_pointer(roll.union(keys)) {
         app.midi.scroll -= ui.input(|i| i.smooth_scroll_delta.y);
     }
-    app.midi.scroll = app.midi.scroll.clamp(0.0, (128.0 * ROW_H - roll.height()).max(0.0));
-    let scroll = app.midi.scroll;
+    app.midi.scroll = app.midi.scroll.clamp(0.0, (pitches.len() as f32 * row_height - height).max(0.0));
     let px_per_tick = roll.width() / len_ticks as f32;
-    let g = Roll { sequence, roll, keys, vel, px_per_tick, len_ticks, scroll, grid_ticks, rows };
+    let g = Roll { sequence, roll, keys, vel, px_per_tick, len_ticks, scroll: app.midi.scroll, grid_ticks, pitches: &pitches, row_height };
     let painter = ui.painter().with_clip_rect(roll.union(keys));
-    draw_roll_background(&painter, &g);
-    // Notes.
+    draw_roll_background(ui, &painter, &g, app.midi.flats);
     let base = egui::Color32::from_rgb(track_color[0], track_color[1], track_color[2]);
     draw_notes(app, &painter, &g, base);
     note_pointer(app, ui, &g, cid, s.edit.tool == Tool::Pencil);
@@ -222,52 +286,82 @@ fn grid_ticks_of(app: &SoundApp) -> i64 {
     }
 }
 
-/// The header toolbar: whole-clip MIDI operations.
-fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, cid: ClipId, grid_ticks: i64) {
-    // Header toolbar: whole-clip MIDI operations.
-    let bar = Rect::from_min_max(pos2(header.max.x - 330.0, header.min.y + 1.0), pos2(header.max.x - 6.0, header.max.y - 1.0));
-    let mut tb = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Center)));
-    tb.spacing_mut().item_spacing.x = 4.0;
-    let mut op: Option<(&str, serde_json::Value)> = None;
-    if tb.small_button(crate::localization::text("Legato")).clicked() {
-        op = Some(("event.change_duration", json!({"legato": 0})));
+/// Whole-clip operations and piano-roll display controls.
+fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, cid: ClipId, grid_ticks: i64) -> f32 {
+    let bar = Rect::from_min_max(pos2(header.min.x + 6.0, header.max.y), pos2(header.max.x - 6.0, ui.max_rect().max.y));
+    let mut tb = ui.new_child(egui::UiBuilder::new().id_salt("midi_toolbar").max_rect(bar).layout(egui::Layout::top_down(egui::Align::Min)));
+    let mut op = None;
+    tb.horizontal_wrapped(|ui| {
+        if ui.small_button(crate::localization::text("Quantize")).on_hover_text(crate::localization::text("Quantize to the grid")).clicked() {
+            op = Some(("event.quantize", json!({"grid": grid_ticks, "strength": app.midi.quantize_strength})));
+        }
+        let strength = ui.label(crate::localization::text("Quantize strength"));
+        ui.add(egui::DragValue::new(&mut app.midi.quantize_strength).range(0..=100).suffix("%")).labelled_by(strength.id);
+        ui.separator();
+        if ui.small_button(crate::localization::text("Vel −10")).clicked() {
+            op = Some(("event.change_velocity", json!({"add": -10})));
+        }
+        if ui.small_button(crate::localization::text("Vel +10")).clicked() {
+            op = Some(("event.change_velocity", json!({"add": 10})));
+        }
+        if ui.small_button(crate::localization::text("Legato")).clicked() {
+            op = Some(("event.change_duration", json!({"legato": 0})));
+        }
+        ui.separator();
+        ui.menu_button(crate::localization::text("Piano roll view"), |ui| {
+            let zoom = ui.label(crate::localization::text("Pitch row height"));
+            let min_height = app.midi.row_height.min(MIN_MANUAL_ROW_H);
+            ui.add(egui::Slider::new(&mut app.midi.row_height, min_height..=MAX_ROW_H).max_decimals(1)).labelled_by(zoom.id);
+            if ui.button(crate::localization::text("Fit pitches")).clicked() {
+                app.midi.fit_pitches();
+                ui.close();
+            }
+            ui.separator();
+            ui.checkbox(&mut app.midi.flats, crate::localization::text("Spell notes with flats"));
+            ui.checkbox(&mut app.midi.used_pitches_only, crate::localization::text("Show used pitches only"));
+            ui.checkbox(&mut app.midi.velocity_colors, crate::localization::text("Color notes by velocity"));
+        });
+    });
+    if let Some((id, mut params)) = op {
+        params["clips"] = json!([cid.0]);
+        let _ = app.run(id, params);
     }
-    if tb.small_button(crate::localization::text("Vel −10")).clicked() {
-        op = Some(("event.change_velocity", json!({"add": -10})));
-    }
-    if tb.small_button(crate::localization::text("Vel +10")).clicked() {
-        op = Some(("event.change_velocity", json!({"add": 10})));
-    }
-    if tb.small_button(crate::localization::text("Quantize")).on_hover_text(crate::localization::text("Quantize to the grid")).clicked() {
-        op = Some(("event.quantize", json!({"grid": grid_ticks, "strength": 100})));
-    }
-    if let Some((id, mut p)) = op {
-        p["clips"] = json!([cid.0]);
-        let _ = app.run(id, p);
-    }
+    tb.min_rect().bottom() + 3.0
 }
 
 /// Background rows, piano keys and the grid.
-fn draw_roll_background(painter: &egui::Painter, g: &Roll<'_>) {
-    let Roll { roll, keys, px_per_tick, len_ticks, grid_ticks, rows, .. } = *g;
-    // Background rows and keys.
-    let top = g.pitch_at(roll.min.y);
-    for r in 0..=rows + 1 {
-        let pitch = top - r;
-        let y = g.y_of(pitch);
-        let row = Rect::from_min_size(pos2(roll.min.x, y), vec2(roll.width(), ROW_H));
-        painter.rect_filled(row, 0.0, if is_black(pitch) { Color32::from_rgb(30, 30, 32) } else { Color32::from_rgb(40, 40, 42) });
-        let key = Rect::from_min_size(pos2(keys.min.x, y), vec2(KEY_W - 2.0, ROW_H - 1.0));
-        painter.rect_filled(key, 1.0, if is_black(pitch) { Color32::from_rgb(20, 20, 20) } else { Color32::from_rgb(225, 225, 225) });
-        if pitch.rem_euclid(12) == 0 && (0..=127).contains(&pitch) {
+fn draw_roll_background(ui: &Ui, painter: &egui::Painter, g: &Roll<'_>, flats: bool) {
+    let Roll { roll, keys, px_per_tick, len_ticks, grid_ticks, row_height, pitches, .. } = *g;
+    let top = g.row_at(roll.min.y);
+    let bottom = (((roll.max.y - roll.min.y + g.scroll) / row_height).ceil() as usize).min(pitches.len());
+    for (r, &pitch) in pitches.iter().enumerate().take(bottom).skip(top) {
+        let y = g.y_of_row(r);
+        let black = is_black(pitch);
+        let row = Rect::from_min_size(pos2(roll.min.x, y), vec2(roll.width(), row_height));
+        painter.rect_filled(row, 0.0, if black { Color32::from_rgb(30, 30, 32) } else { Color32::from_rgb(40, 40, 42) });
+        let key = Rect::from_min_size(pos2(keys.min.x, y), vec2(KEY_W - 2.0, row_height));
+        painter.rect_filled(
+            key.shrink2(vec2(0.0, (row_height / 4.0).min(0.5))),
+            1.0,
+            if black { Color32::from_rgb(20, 20, 20) } else { Color32::from_rgb(225, 225, 225) },
+        );
+        let name = soundcraft_midi::spelled_note_name(pitch, flats);
+        let key_response = ui.interact(key.intersect(keys), ui.scope_id().with(("pitch", pitch)), Sense::hover());
+        key_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
+        if row_height >= 8.0 {
             painter.text(
                 pos2(key.max.x - 3.0, key.center().y),
                 Align2::RIGHT_CENTER,
-                soundcraft_midi::note_name(pitch as u8),
-                regular(8.0),
-                Color32::from_rgb(40, 40, 40),
+                name,
+                regular(row_height.mul_add(0.5, 3.5).min(12.0)),
+                if black { Color32::from_gray(220) } else { Color32::from_gray(40) },
             );
-            painter.line_segment([pos2(roll.min.x, y + ROW_H), pos2(roll.max.x, y + ROW_H)], Stroke::new(1.0, Color32::from_rgb(64, 64, 68)));
+        } else {
+            key_response.on_hover_text_at_pointer(name);
+        }
+        if pitch % 12 == 0 {
+            painter
+                .line_segment([pos2(roll.min.x, y + row_height), pos2(roll.max.x, y + row_height)], Stroke::new(1.0, Color32::from_rgb(64, 64, 68)));
         }
     }
     // Grid.
@@ -309,12 +403,12 @@ fn grid_stride(grid_ticks: i64, px_per_tick: f32) -> i64 {
 
 /// The notes, with a drag in progress applied.
 fn draw_notes(app: &SoundApp, painter: &egui::Painter, g: &Roll<'_>, base: Color32) {
-    let Roll { sequence, grid_ticks, .. } = *g;
-    // Notes.
-    let drag = app.midi.drag.clone();
+    let Roll { sequence, grid_ticks, row_height, .. } = *g;
+    let drag = &app.midi.drag;
+    let theme = Tokens::current();
     for (i, n) in sequence.notes.iter().enumerate() {
-        let (mut st, mut ln, mut p) = (n.start, n.length, i32::from(n.pitch));
-        if let Some(d) = &drag
+        let (mut st, mut ln, mut p) = (n.start, n.length, n.pitch);
+        if let Some(d) = drag
             && (d.index == i || (!d.resize && app.midi.selected.contains(&i) && app.midi.selected.contains(&d.index)))
         {
             if d.resize {
@@ -323,18 +417,23 @@ fn draw_notes(app: &SoundApp, painter: &egui::Painter, g: &Roll<'_>, base: Color
                 }
             } else {
                 st = (st + d.dx_ticks).max(0);
-                p = (p + d.dy_semi as i32).clamp(0, 127);
+                p = (i64::from(p) + d.dy_semi).clamp(0, 127) as u8;
             }
         }
-        let r = Rect::from_min_max(pos2(g.x_of(st), g.y_of(p) + 1.0), pos2(g.x_of(st + ln).max(g.x_of(st) + 3.0), g.y_of(p) + ROW_H - 1.0));
-        let sel = app.midi.selected.contains(&i);
-        let k = 0.45 + 0.55 * f32::from(n.velocity) / 127.0;
-        let fill = if sel {
+        let Some(r) = g.note_rect(st, ln, p) else { continue };
+        let r = r.shrink2(vec2(0.0, (row_height / 4.0).min(1.0)));
+        let selected = app.midi.selected.contains(&i);
+        let amount = f32::from(n.velocity) / 127.0;
+        let fill = if app.midi.velocity_colors {
+            theme.midi_velocity_low.lerp_to_gamma(theme.midi_velocity_high, amount)
+        } else if selected {
             Color32::WHITE
         } else {
+            let k = 0.45 + 0.55 * amount;
             Color32::from_rgb((f32::from(base.r()) * k) as u8, (f32::from(base.g()) * k) as u8, (f32::from(base.b()) * k) as u8)
         };
-        painter.rect(r, 2.0, fill, Stroke::new(1.0, Color32::BLACK), StrokeKind::Inside);
+        let border = if app.midi.velocity_colors && selected { Color32::WHITE } else { Color32::BLACK };
+        painter.rect(r, 2.0, fill, Stroke::new((row_height / 4.0).min(1.0), border), StrokeKind::Inside);
     }
 }
 
@@ -344,7 +443,7 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, cid: ClipId, penc
     // Interaction.
     let resp = ui.interact(roll, ui.scope_id().with(("roll", cid.0)), Sense::click_and_drag());
     if resp.drag_started()
-        && let Some(p) = resp.interact_pointer_pos()
+        && let Some(p) = ui.input(|input| input.pointer.press_origin())
     {
         if let Some((i, edge)) = g.hit(p) {
             if !app.midi.selected.contains(&i) {
@@ -370,13 +469,7 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, cid: ClipId, penc
                 .notes
                 .iter()
                 .enumerate()
-                .filter(|(_, n)| {
-                    let r = Rect::from_min_max(
-                        pos2(g.x_of(n.start), g.y_of(i32::from(n.pitch))),
-                        pos2(g.x_of(n.start + n.length), g.y_of(i32::from(n.pitch)) + ROW_H),
-                    );
-                    r.intersects(band)
-                })
+                .filter(|(_, n)| g.note_rect(n.start, n.length, n.pitch).is_some_and(|r| r.intersects(band)))
                 .map(|(i, _)| i)
                 .collect();
             app.midi.band = None;
@@ -386,7 +479,13 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, cid: ClipId, penc
         && let (Some(d), Some(p)) = (&mut app.midi.drag, resp.interact_pointer_pos())
     {
         d.dx_ticks = g.snap((p.x - d.start.x) / px_per_tick);
-        d.dy_semi = -((p.y - d.start.y) / ROW_H).round() as i64;
+        if let Some(note) = sequence.notes.get(d.index)
+            && let Some(row) = pitch_row(g.pitches, note.pitch)
+        {
+            let offset = ((p.y - d.start.y) / g.row_height).round() as isize;
+            let target = g.pitches[row.saturating_add_signed(offset).min(g.pitches.len() - 1)];
+            d.dy_semi = i64::from(target) - i64::from(note.pitch);
+        }
     }
     if resp.drag_stopped()
         && let Some(d) = app.midi.drag.take()
@@ -414,16 +513,16 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, cid: ClipId, penc
                 }
                 // Audition on the instrument would go here (needs a live MIDI input path).
             }
-            None if pencil => {
-                let pitch = g.pitch_at(p.y).clamp(0, 127);
-                let start = (((p.x - roll.min.x) / px_per_tick) as i64 / grid_ticks) * grid_ticks;
-                let _ = app.run(
-                    "midi.note_add",
-                    json!({"clip": cid.0, "pitch": pitch, "start_ticks": start.max(0), "length_ticks": grid_ticks, "velocity": 100}),
-                );
+            None => {
+                if pencil && let Some(pitch) = g.pitch_at(p.y) {
+                    let start = (((p.x - roll.min.x) / px_per_tick) as i64 / grid_ticks) * grid_ticks;
+                    let _ = app.run(
+                        "midi.note_add",
+                        json!({"clip": cid.0, "pitch": pitch, "start_ticks": start.max(0), "length_ticks": grid_ticks, "velocity": 100}),
+                    );
+                }
                 app.midi.selected.clear();
             }
-            None => app.midi.selected.clear(),
         }
     }
 }

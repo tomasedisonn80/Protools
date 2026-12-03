@@ -34,6 +34,7 @@ impl SoundApp {
             m.feed().take_recorded_lost();
         }
         self.midi_take.clear();
+        self.midi.recorded_pitches.clear();
         self.midi_take_lost = 0;
         self.midi_take_inputs = soundcraft_engine::io::midi_record_inputs(&self.engine);
         // From here on what is played belongs to the pass (punching in while playing: also what
@@ -93,6 +94,7 @@ impl SoundApp {
     /// and where that stopped inside the loop; keys still down end there. Returns how many
     /// clips, and what to tell the user when the take is not complete.
     pub(crate) fn finish_midi_take(&mut self, range: Range, with_audio: bool, confirmed: bool, pass: MidiPass) -> (usize, Option<String>) {
+        self.midi.recorded_pitches.clear();
         let Some(m) = &self.midi_inputs else { return (0, None) };
         let feed = m.feed();
         feed.take_recorded(&mut self.midi_take);
@@ -142,7 +144,13 @@ impl SoundApp {
                     m.rescan();
                 }
                 if self.engine.transport.recording {
+                    let count = self.midi_take.len();
                     m.feed().take_recorded(&mut self.midi_take);
+                    if !self.engine.session().edit.flag("midi.filter.notes") {
+                        collect_recorded_pitches(&mut self.midi.recorded_pitches, &self.midi_take_inputs, &self.midi_take[count..], |port| {
+                            m.feed().ports().name(port)
+                        });
+                    }
                     self.midi_take_lost = self.midi_take_lost.saturating_add(u64::from(m.feed().take_recorded_lost()));
                     // A take longer than the engine keeps: say so instead of growing without end.
                     let most = soundcraft_engine::io::MAX_MIDI_TAKE_EVENTS;
@@ -163,6 +171,26 @@ impl SoundApp {
         }
         // The session's own record of the devices in use follows the switch.
         let _ = self.run("setup.midi_input_devices", json!({ if on { "enable" } else { "disable" }: [name] }));
+    }
+}
+
+/// Retain the pitches heard by each recording track so the editor can add rows during the take.
+fn collect_recorded_pitches<'a>(
+    pitches: &mut std::collections::HashMap<soundcraft_model::TrackId, [bool; 128]>,
+    inputs: &[(soundcraft_model::TrackId, soundcraft_model::Route)],
+    events: &[soundcraft_playback::midi::RecordedMidi],
+    port_name: impl Fn(u8) -> Option<&'a str>,
+) {
+    for event in events {
+        if event.status & 0xF0 == 0x90 && event.data2 & 0x7F > 0 {
+            let port = port_name(event.port);
+            let channel = event.status & 0x0F;
+            for (track, route) in inputs {
+                if soundcraft_model::MidiInput::of(route).accepts(port, channel) {
+                    pitches.entry(*track).or_insert([false; 128])[usize::from(event.data1 & 0x7F)] = true;
+                }
+            }
+        }
     }
 }
 
@@ -232,6 +260,23 @@ fn midi_take_problem(gaps: usize, uncollected: u64, confirmed: bool) -> Option<S
 #[cfg(test)]
 mod tests {
     use super::{MidiPass, Range, midi_pass_waits, midi_take_problem, midi_take_span, pass_stop, pass_with_known_stop};
+
+    #[test]
+    fn incoming_pitches_follow_each_recording_tracks_device_and_channel() {
+        use soundcraft_model::{MidiInput, TrackId};
+        use soundcraft_playback::midi::RecordedMidi;
+
+        let keys = TrackId(1);
+        let pads = TrackId(2);
+        let inputs =
+            [(keys, MidiInput { device: Some("Keys"), channel: Some(2) }.route()), (pads, MidiInput { device: Some("Pads"), channel: None }.route())];
+        let event = |port, status, data1, data2| RecordedMidi { at: 0, port, status, data1, data2 };
+        let events = [event(0, 0x92, 61, 90), event(0, 0x93, 63, 90), event(0, 0x92, 64, 0), event(1, 0x93, 67, 90)];
+        let mut pitches = std::collections::HashMap::new();
+        super::collect_recorded_pitches(&mut pitches, &inputs, &events, |port| ["Keys", "Pads"].get(usize::from(port)).copied());
+        assert!(pitches[&keys][61] && !pitches[&keys][63] && !pitches[&keys][64] && !pitches[&keys][67]);
+        assert!(pitches[&pads][67] && !pitches[&pads][61]);
+    }
 
     #[test]
     fn the_stop_of_a_loop_pass_is_not_used_when_entries_of_the_take_went_missing() {
