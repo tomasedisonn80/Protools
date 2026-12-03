@@ -1642,7 +1642,7 @@ pub fn plan_takes(e: &Engine, unsaved_dir: &Path, input_channels: usize) -> Resu
                     crate::file_access::check_write(file).map_err(EngineError::Io)?;
                 }
                 if files.iter().all(|file| {
-                    !reserved.contains(file) && !(crate::file_access::check_read(file).is_ok() && std::fs::symlink_metadata(file).is_ok())
+                    !reserved.contains(file) && (crate::file_access::check_read(file).is_err() || std::fs::symlink_metadata(file).is_err())
                 }) {
                     reserved.extend(files);
                     return Ok((track.id, take_inputs(track, input_channels), take.path));

@@ -1907,6 +1907,9 @@ mod tests {
 
     #[test]
     fn only_musically_referenced_markers_follow_tempo_after_reopening() {
+        use super::marker_is_musical;
+        use crate::Engine;
+
         let mut e = Engine::default();
         e.execute("event.tempo", &json!({"at": 0, "bpm": 120.0})).unwrap();
         e.execute("markers.add", &json!({"name": "Beat", "at": 48_000, "reference": "musical"})).unwrap();
