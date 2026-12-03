@@ -6,6 +6,7 @@ use crate::SoundApp;
 use crate::theme::{ThemeMode, Tokens};
 use egui::{Key, Modifiers, RichText, Stroke, vec2};
 use serde_json::json;
+use soundcraft_model::TransportStep;
 
 const PREFERENCES_WINDOW_WIDTH: f32 = 900.0;
 const PREFERENCES_WINDOW_HEIGHT: f32 = 945.0;
@@ -227,6 +228,7 @@ struct PreferencesDraft {
     thin_automation_after_pass: bool,
     auto_arm_plugin_automation: bool,
     automation_thin_tolerance: f32,
+    transport_step: TransportStep,
     theme_edited: bool,
     reduce_visual_effects_edited: bool,
     undo_levels_edited: bool,
@@ -249,10 +251,11 @@ struct PreferencesDraft {
     thin_automation_edited: bool,
     auto_arm_plugin_automation_edited: bool,
     automation_thin_tolerance_edited: bool,
+    transport_step_edited: bool,
 }
 
 impl PreferencesDraft {
-    /// Starts a clean draft from the current live, per-machine settings.
+    /// Starts a clean draft from the current live settings.
     fn from_live(app: &SoundApp) -> Self {
         Self {
             theme: app.ui.theme,
@@ -273,6 +276,7 @@ impl PreferencesDraft {
             thin_automation_after_pass: app.ui.thin_automation_after_pass,
             auto_arm_plugin_automation: app.ui.auto_arm_plugin_automation,
             automation_thin_tolerance: app.ui.automation_thin_tolerance,
+            transport_step: TransportStep::for_session(app.engine.session()),
             theme_edited: false,
             reduce_visual_effects_edited: false,
             undo_levels_edited: false,
@@ -295,6 +299,7 @@ impl PreferencesDraft {
             thin_automation_edited: false,
             auto_arm_plugin_automation_edited: false,
             automation_thin_tolerance_edited: false,
+            transport_step_edited: false,
         }
     }
 
@@ -366,6 +371,9 @@ impl PreferencesDraft {
         if !self.automation_thin_tolerance_edited {
             self.automation_thin_tolerance = app.ui.automation_thin_tolerance;
         }
+        if !self.transport_step_edited {
+            self.transport_step = TransportStep::for_session(app.engine.session());
+        }
     }
 
     /// Remembers which values the user changed during the current UI frame.
@@ -392,6 +400,7 @@ impl PreferencesDraft {
         self.thin_automation_edited |= self.thin_automation_after_pass != before.thin_automation_after_pass;
         self.auto_arm_plugin_automation_edited |= self.auto_arm_plugin_automation != before.auto_arm_plugin_automation;
         self.automation_thin_tolerance_edited |= self.automation_thin_tolerance != before.automation_thin_tolerance;
+        self.transport_step_edited |= self.transport_step != before.transport_step;
     }
 }
 
@@ -443,6 +452,8 @@ enum Control {
     ThinAutomationAfterPass,
     AutomationThinTolerance,
     AutoArmPluginAutomation,
+    BackForwardAmount,
+    BackForwardTimeScale,
 }
 
 impl Control {
@@ -477,6 +488,8 @@ impl Control {
             Self::ThinAutomationAfterPass => "Thin Automation After Pass",
             Self::AutomationThinTolerance => "Thinning Tolerance",
             Self::AutoArmPluginAutomation => "Arm New Plugin Controls",
+            Self::BackForwardAmount => "Back/Forward Amount",
+            Self::BackForwardTimeScale => "Back/Forward Time Scale",
         }
     }
 
@@ -502,6 +515,10 @@ impl Control {
             Self::AfterWrite => {
                 let modes = AfterWrite::ALL.map(|mode| both(mode.label())).join(" ");
                 format!("{} {modes}", both(self.label()))
+            }
+            Self::BackForwardTimeScale => {
+                let units = TRANSPORT_STEP_UNITS.map(|(label, _)| both(label)).join(" ");
+                format!("{} {units}", both(self.label()))
             }
             _ => both(self.label()),
         }
@@ -566,6 +583,9 @@ const DISPLAY: &[Section] = &[
     },
 ];
 
+const TRANSPORT_STEP_UNITS: [(&str, TransportStep); 3] =
+    [("Seconds", TransportStep::Seconds(1.0)), ("Bars", TransportStep::Bars(2)), ("Quarter notes", TransportStep::QuarterNotes(1))];
+
 const OPERATION: &[Section] = &[
     Section {
         title: "Transport",
@@ -579,8 +599,8 @@ const OPERATION: &[Section] = &[
             Control::Check("Reserve Voices for Preview in Context"),
             Control::Value("Custom Shuttle Lock Speed", "800 %"),
             Control::Value("Custom Fast Forward/Rewind Speed", "300 %"),
-            Control::Value("Back/Forward Amount", "2|0|000"),
-            Control::Choice("Back/Forward Time Scale", "Bars|Beats"),
+            Control::BackForwardAmount,
+            Control::BackForwardTimeScale,
             Control::Radios("Numeric Keypad", &["Classic", "Transport", "Shuttle"]),
             Control::Check("Use Separate Play and Stop Keys"),
         ],
@@ -1117,6 +1137,14 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     "automation_thin_tolerance": draft.automation_thin_tolerance,
                 }),
             );
+            if draft.transport_step_edited {
+                let params = match draft.transport_step {
+                    TransportStep::Seconds(seconds) => json!({"seconds": seconds}),
+                    TransportStep::Bars(bars) => json!({"bars": bars}),
+                    TransportStep::QuarterNotes(notes) => json!({"quarter_notes": notes}),
+                };
+                let _ = app.run("transport.step", params);
+            }
             open = false;
             app.preferences.discard_draft();
         }
@@ -1358,6 +1386,29 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         Control::AutoArmPluginAutomation => {
             ui.checkbox(&mut draft.auto_arm_plugin_automation, label(control.label()))
                 .on_hover_text(crate::localization::text("Arm continuous controls when adding a built-in insert."));
+        }
+        Control::BackForwardTimeScale => {
+            let kind = std::mem::discriminant(&draft.transport_step);
+            let current = TRANSPORT_STEP_UNITS.iter().find(|(_, step)| std::mem::discriminant(step) == kind).map_or("Seconds", |(name, _)| *name);
+            egui::ComboBox::new(id, label("Back/Forward Time Scale")).selected_text(crate::localization::text(current)).show_ui(ui, |ui| {
+                for (name, default) in TRANSPORT_STEP_UNITS {
+                    if ui.selectable_label(name == current, crate::localization::text(name)).clicked() && name != current {
+                        draft.transport_step = default;
+                    }
+                }
+            });
+        }
+        Control::BackForwardAmount => {
+            let (value, unit) = match &mut draft.transport_step {
+                TransportStep::Seconds(seconds) => (egui::DragValue::new(seconds).range(0.0..=TransportStep::MAX_SECONDS).speed(0.05), "Seconds"),
+                TransportStep::Bars(bars) => (egui::DragValue::new(bars).range(1..=TransportStep::MAX_MUSICAL), "Bars"),
+                TransportStep::QuarterNotes(notes) => (egui::DragValue::new(notes).range(1..=TransportStep::MAX_MUSICAL), "Quarter notes"),
+            };
+            ui.horizontal(|ui| {
+                let caption = ui.label(label("Back/Forward Amount"));
+                ui.add(value).labelled_by(caption.id);
+                ui.label(crate::localization::text(unit));
+            });
         }
         Control::Check(text) => {
             let mut value = false;
@@ -1893,6 +1944,32 @@ mod tests {
             assert_eq!(clips.len(), 2);
             assert_eq!(clips[0].name != clips[1].name, numbered);
         }
+    }
+
+    #[test]
+    fn back_forward_preferences_apply_the_musical_step_to_the_toolbar() {
+        let mut harness = preferences_harness(egui::vec2(1600.0, 1000.0));
+        {
+            let app = harness.state_mut();
+            app.run("event.tempo", json!({"at": 96_000, "bpm": 60})).unwrap();
+            app.ui.preferences_page = PreferencesPage::Operation;
+        }
+        harness.run_steps(4);
+        harness.get_by_value("Seconds").click();
+        harness.run_steps(2);
+        harness.get_by_label("Bars").click();
+        harness.run_steps(2);
+        assert_eq!(TransportStep::for_session(harness.state().engine.session()), TransportStep::Seconds(1.0));
+        harness.get_by_label("OK").click();
+        harness.run_steps(2);
+
+        assert_eq!(TransportStep::for_session(harness.state().engine.session()), TransportStep::Bars(2));
+        harness.get_by_label("Fast Forward").click();
+        harness.run_steps(2);
+        assert_eq!(harness.state().engine.session().edit.playhead, 288_000);
+        harness.get_by_label("Rewind").click();
+        harness.run_steps(2);
+        assert_eq!(harness.state().engine.session().edit.playhead, 0);
     }
 
     /// Escape closes an open choice popup before it can cancel the complete window.

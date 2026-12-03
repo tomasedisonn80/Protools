@@ -65,6 +65,7 @@ pub mod metronome;
 mod midi_input;
 pub mod recording;
 mod timeline_axis;
+mod transport_step;
 mod waveform;
 
 pub use bar_numbering::SessionPosition;
@@ -127,3 +128,4 @@ pub fn track_uses_bus(track: &Track, bus: BusId) -> bool {
 pub fn send_pan_width_compatible(track: &Track, destination: ChannelFormat) -> bool {
     track.channels() == 1 && destination == ChannelFormat::Stereo
 }
+pub use transport_step::TransportStep;
