@@ -2,7 +2,7 @@ use super::bad;
 use crate::Result;
 use craft_aaf::{
     Identity, Report,
-    aaf::{WriteOptions, write},
+    aaf::WriteOptions,
     model::{CClip, CItem, CKind, CTrack, Composition, Document, Gain, Source},
     time::{FrameRate, Tick},
 };
@@ -197,10 +197,12 @@ pub(crate) fn write_export(session: &Session, path: &Path, selected: &[TrackId],
         product_id: *b"SoundCraft-aaf01",
     };
     let bytes = match format {
-        ExportFormat::Aaf => write(&doc, &WriteOptions { identity, small_sectors: false }, &mut sources.report),
-        ExportFormat::Omf => craft_aaf::omf::write(&doc, &identity, &mut sources.report),
-    }
-    .map_err(|error| bad(error.to_string()))?;
+        ExportFormat::Aaf => {
+            soundcraft_interchange::aaf::write_linked_aaf(&doc, &WriteOptions { identity, small_sectors: false }, &mut sources.report)
+                .map_err(|error| bad(error.to_string()))?
+        }
+        ExportFormat::Omf => craft_aaf::omf::write(&doc, &identity, &mut sources.report).map_err(|error| bad(error.to_string()))?,
+    };
     let manifest = if matches!(format, ExportFormat::Omf) {
         let document = path.file_name().and_then(|name| name.to_str()).ok_or_else(|| bad("Invalid OMF export name"))?;
         let tracks = doc.compositions.iter().flat_map(|composition| composition.tracks.iter().map(|track| track.name.as_str())).collect::<Vec<_>>();
