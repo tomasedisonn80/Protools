@@ -706,9 +706,9 @@ fn delay_readouts(app: &SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) -> f32
         if excess > 0 {
             let warning = crate::localized_format!("{} samples above the compensation limit", excess);
             resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(warning.clone()));
-            resp.on_hover_text(crate::localized_format!("{} · {}\n{}", label, accessible_value, warning));
+            resp.on_hover_text(format!("{label} · {accessible_value}\n{warning}"));
         } else {
-            resp.on_hover_text(crate::localized_format!("{} · {}", label, accessible_value));
+            resp.on_hover_text(format!("{label} · {accessible_value}"));
         }
     }
     y + 32.0

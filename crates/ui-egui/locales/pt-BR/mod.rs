@@ -647,6 +647,30 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Substitute Missing Audio…" => "Substituir áudio ausente…",
         "Substituted audio with {}" => "Áudio substituído por {}",
         "{} dB" => "{} dB",
+        "Add {} to favorites" => "Adicionar {} aos favoritos",
+        "Applied delay compensation for {}" => "Compensação de atraso aplicada a {}",
+        "Averages left and right into one channel. Surround sources are folded to stereo first." => {
+            "Combina a média dos canais esquerdo e direito em um canal. Fontes surround são convertidas primeiro para estéreo."
+        }
+        "Bounce this path…" => "Renderizar esta rota…",
+        "Delete selected notes" => "Excluir notas selecionadas",
+        "Favorites" => "Favoritos",
+        "Group Keyboard Focus" => "Foco de teclado nos grupos",
+        "Main Mix" => "Mixagem principal",
+        "Memory location type" => "Tipo de local de memória",
+        "No favorites available" => "Nenhum favorito disponível",
+        "Remove {} from favorites" => "Remover {} dos favoritos",
+        "Reported insert delay for {}" => "Atraso de inserção informado para {}",
+        "Scale degree shift" => "Deslocamento em graus da escala",
+        "Scale degrees" => "Graus da escala",
+        "Score staff for {track}" => "Pauta de {track}",
+        "Select notes" => "Selecionar notas",
+        "Separate MIDI Editor" => "Editor MIDI separado",
+        "Show {name} staff" => "Mostrar a pauta de {name}",
+        "Source" => "Fonte",
+        "Sum to mono" => "Somar em mono",
+        "Unavailable bus" => "Barramento indisponível",
+        "{} samples above the compensation limit" => "{} amostras acima do limite de compensação",
         _ => return menu_translate(source),
     })
 }

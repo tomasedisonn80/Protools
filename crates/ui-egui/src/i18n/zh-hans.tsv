@@ -1699,3 +1699,31 @@ automation	trim	微调
 	Substitute Missing Audio…	替换缺失音频…
 	Substituted audio with {}	已使用 {} 替换音频
 	{} dB	{} dB
+	Add {} to favorites	将 {} 添加到收藏
+	Applied delay compensation for {}	为 {} 应用的延迟补偿
+	Averages left and right into one channel. Surround sources are folded to stereo first.	将左右声道取平均值合成单声道。环绕声源先混缩为立体声。
+	Bounce this path…	导出此路径…
+	Delete selected notes	删除所选音符
+	Detailed Tool Tips	详细工具提示
+	Docked MIDI Editor	停靠的 MIDI 编辑器
+	Double-Clicking a MIDI Clip Opens	双击 MIDI 片段时打开
+	Edit Selection Follows Clip List Selection	编辑选区跟随片段列表选择
+	Favorites	收藏
+	Function Tool Tips	功能工具提示
+	Group Keyboard Focus	分组键盘焦点
+	Main Mix	主混音
+	Memory location type	记忆位置类型
+	No favorites available	没有可用的收藏
+	Remove {} from favorites	将 {} 从收藏中移除
+	Reported insert delay for {}	{} 报告的插入延迟
+	Scale degree shift	音级偏移量
+	Scale degrees	音级
+	Score staff for {track}	{track} 的五线谱
+	Select notes	选择音符
+	Separate MIDI Editor	独立 MIDI 编辑器
+	Show Target Playlists after Sending a Clip Selection	发送片段选区后显示目标播放列表
+	Show {name} staff	显示 {name} 的五线谱
+	Source	源
+	Sum to mono	合成为单声道
+	Unavailable bus	总线不可用
+	{} samples above the compensation limit	超出补偿上限 {} 个采样
