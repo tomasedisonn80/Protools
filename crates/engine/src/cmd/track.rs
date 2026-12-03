@@ -191,7 +191,9 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("track.clear_trim_automation", "Clear Trim Automation", ["Track"], None, "{tracks?}", has_selection, super::track_more::clear_trim),
         cmd!("track.create_click", "Create Click Track", ["Track"], None, "{}", always, create_click),
         cmd!("track.playlist_new", "New Playlist", [], None, "{track?, name?, at_top?: false}", has_selection, |e, p| new_playlist(e, p, false)),
-        cmd!("track.playlist_duplicate", "Duplicate Playlist", [], None, "{track?, name?, at_top?: false}", has_selection, |e, p| new_playlist(e, p, true)),
+        cmd!("track.playlist_duplicate", "Duplicate Playlist", [], None, "{track?, name?, at_top?: false}", has_selection, |e, p| new_playlist(
+            e, p, true
+        )),
         cmd!(
             "track.playlist_select",
             "Select Playlist",
