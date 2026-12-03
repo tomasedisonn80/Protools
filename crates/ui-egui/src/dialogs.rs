@@ -2460,7 +2460,7 @@ fn new_session_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, 
 }
 
 fn save_template_form(
-    app: &SoundApp,
+    app: &mut SoundApp,
     ui: &mut egui::Ui,
     path: &mut String,
     category: &mut String,
