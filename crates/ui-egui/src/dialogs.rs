@@ -113,6 +113,8 @@ pub enum Dialog {
         path: String,
         automation_only: bool,
         link_media: bool,
+        placement: SessionImportPlacement,
+        destination_timecode: String,
         source_track: String,
         destination_track: Option<TrackId>,
     },
@@ -276,6 +278,23 @@ pub enum LoopBy {
     Length,
     /// Loop Until End of Session or Next Clip.
     Fill,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionImportPlacement {
+    Relative,
+    Absolute,
+    Specified,
+}
+
+impl SessionImportPlacement {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Relative => "Relative to the session start",
+            Self::Absolute => "Match absolute timecode",
+            Self::Specified => "Place at a specified timecode",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -497,6 +516,8 @@ impl Dialogs {
                 path: home,
                 automation_only: false,
                 link_media: false,
+                placement: SessionImportPlacement::Relative,
+                destination_timecode: e.session().format_position(e.session().edit.selection.start, soundcraft_time::TimeFormat::Timecode),
                 source_track: String::new(),
                 destination_track: e.session().edit.selected_tracks.first().copied(),
             },
@@ -810,7 +831,9 @@ fn track_preset_form(
 }
 
 fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialog, enter: bool) -> Option<(String, Value)> {
-    let Dialog::ImportSessionData { path, automation_only, link_media, source_track, destination_track } = d else { return None };
+    let Dialog::ImportSessionData { path, automation_only, link_media, placement, destination_timecode, source_track, destination_track } = d else {
+        return None;
+    };
     crate::widgets::checkbox(ui, automation_only, crate::localization::text("Import only the saved automation range"));
     if *automation_only {
         let session = app.engine.session();
@@ -828,16 +851,43 @@ fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialo
     } else if !cfg!(target_arch = "wasm32") {
         crate::widgets::checkbox(ui, link_media, crate::localization::text("Link to the donor’s audio files"))
             .on_hover_text(crate::localization::text("Requires same-rate PCM WAV or AIFF. Leave unchecked to copy audio into this project."));
+        session_import_placement_form(ui, placement, destination_timecode);
     }
     path_prompt_form(app, ui, "file.import_session_data", path, "path", enter).map(|(cmd, mut params)| {
         if *automation_only {
             params["automation_from"] = json!(source_track.trim());
             params["automation_to"] = json!(destination_track);
-        } else if *link_media {
-            params["media"] = json!("link");
+        } else {
+            if *link_media {
+                params["media"] = json!("link");
+            }
+            match placement {
+                SessionImportPlacement::Relative => {}
+                SessionImportPlacement::Absolute => params["timecode_mapping"] = json!("absolute"),
+                SessionImportPlacement::Specified => {
+                    params["timecode_mapping"] = json!("specified");
+                    params["destination_timecode"] = json!(destination_timecode);
+                }
+            }
         }
         (cmd, params)
     })
+}
+
+fn session_import_placement_form(ui: &mut egui::Ui, placement: &mut SessionImportPlacement, destination_timecode: &mut String) {
+    use SessionImportPlacement::{Absolute, Relative, Specified};
+
+    ui.label(crate::localization::text("Donor session start"));
+    egui::ComboBox::from_id_salt("import_session_placement").selected_text(crate::localization::text(placement.label())).show_ui(ui, |ui| {
+        for choice in [Relative, Absolute, Specified] {
+            ui.selectable_value(placement, choice, crate::localization::text(choice.label()));
+        }
+    });
+    if *placement == Specified {
+        let label = crate::localization::text("Destination timecode");
+        ui.label(label);
+        crate::widgets::named_text_field(ui.text_edit_singleline(destination_timecode), label);
+    }
 }
 
 /// The Strip Silence form: the Strip Silence command to run, or the values to carry into Rename.

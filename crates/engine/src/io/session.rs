@@ -703,6 +703,72 @@ mod save_tests {
     }
 
     #[test]
+    fn session_data_maps_donor_timecode_with_all_playlists_and_automation_aligned() {
+        use soundcraft_model::{AutoParam, Playlist};
+        use soundcraft_time::{FrameRate, TimeFormat};
+
+        let scratch = Scratch::new("map-donor-timecode");
+        let path = scratch.0.join("Donor/Donor.scraft");
+        let mut original = with_take(0.5);
+        let session = original.session_mut();
+        session.timecode_start = 12 * 48_000;
+        session.frame_rate = FrameRate::Fps30;
+        let alternate = Clip::audio(session.new_clip_id(), "Alternate take", session.sources[0].id, 425, 720, 1500);
+        let track = &mut session.tracks[0];
+        track.playlists[0].clips[0].trim_start_to(100);
+        let mut playlist = Playlist::new("Alternate");
+        playlist.clips.push(alternate);
+        track.playlists.push(playlist);
+        track.lane_mut(&AutoParam::Volume).set_point(200, -3.0);
+        track.lane_mut(&AutoParam::Volume).set_point(900, -9.0);
+        save_session(&mut original, path.to_str().unwrap()).unwrap();
+        let donor = &original.session().tracks[0];
+
+        for (mode, destination_start, specified, delta) in [
+            ("relative", 10, None, 0),
+            ("absolute", 10, None, 2 * 48_000),
+            ("absolute", 14, None, -2 * 48_000),
+            ("specified", 10, Some("00:00:15:00"), 5 * 48_000),
+        ] {
+            let mut engine = Engine::default();
+            let session = engine.session_mut();
+            session.timecode_start = destination_start * 48_000;
+            session.frame_rate = FrameRate::Fps30;
+            let mut params = json!({"path": path, "timecode_mapping": mode});
+            if let Some(specified) = specified {
+                params["destination_timecode"] = json!(specified);
+            }
+            engine.execute("file.import_session_data", &params).unwrap();
+            let session = engine.session();
+            let track = &session.tracks[0];
+            assert_eq!(session.timecode_start, destination_start * 48_000);
+            if mode == "absolute" {
+                assert_eq!(session.format_position(delta, TimeFormat::Timecode), original.session().format_position(0, TimeFormat::Timecode));
+            }
+            assert_eq!(track.playlists.len(), 2);
+            for (incoming, source) in track.playlists.iter().zip(&donor.playlists) {
+                let clip = &incoming.clips[0];
+                let original = &source.clips[0];
+                assert_eq!((clip.start, clip.length, clip.source_offset()), (original.start + delta, original.length, original.source_offset()));
+            }
+            let lane = track.lane(&AutoParam::Volume).unwrap();
+            assert_eq!((lane.points[0].at, lane.points[0].value), (200 + delta, -3.0));
+            assert_eq!((lane.points[1].at, lane.points[1].value), (900 + delta, -9.0));
+        }
+
+        let mut engine = Engine::default();
+        engine.session_mut().frame_rate = FrameRate::Fps25;
+        let before = engine.session_arc();
+        for p in [
+            json!({"path": path, "timecode_mapping": "absolute"}),
+            json!({"path": path, "timecode_mapping": "specified", "destination_timecode": "00:00:00:99"}),
+        ] {
+            assert!(engine.execute("file.import_session_data", &p).is_err());
+            assert!(Arc::ptr_eq(&before, &engine.session_arc()));
+        }
+    }
+
+    #[test]
     fn session_data_import_can_link_or_copy_donor_audio() {
         let scratch = Scratch::new("link-donor-audio");
         let donor_dir = scratch.0.join("Donor");

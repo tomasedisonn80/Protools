@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 mod range_automation;
+mod session_placement;
 
 macro_rules! option {
     ($id:literal, $label:literal, $flag:literal) => {
@@ -135,7 +136,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Session Data...",
             ["File", "Import"],
             Some("Alt+Shift+I"),
-            "{path, tracks?: [names], media?: copy|link} imports new tracks. Link keeps compatible same-rate PCM WAV or AIFF in the donor folder. Pass automation_from: source track name and automation_to: destination track id or name to import only the saved automation range at its original timeline positions.",
+            "{path, tracks?: [names], media?: copy|link, timecode_mapping?: relative|absolute|specified, destination_timecode?: 'HH:MM:SS:FF' (specified mapping)} imports new tracks. Link keeps compatible same-rate PCM WAV or AIFF in the donor folder. Pass automation_from: source track name and automation_to: destination track id or name to import only the saved automation range at its original timeline positions.",
             always,
             import_session_data
         ),
@@ -482,6 +483,9 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     let text_v = crate::io::read_session_text(&path)?;
     let mut other = Session::from_json(&text_v).map_err(|err| EngineError::Io(format!("{path}: {err}")))?;
     if p.get("automation_from").is_some() || p.get("automation_to").is_some() {
+        if p.get("timecode_mapping").is_some() || p.get("destination_timecode").is_some() {
+            return Err(bad(id, "Import the saved automation range at its original positions, or choose timecode mapping for new tracks"));
+        }
         return range_automation::import(e, p, &other);
     }
     let link = match p.get("media").map(Value::as_str) {
@@ -493,7 +497,7 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     crate::no_input::upgrade_legacy_inputs(&mut other);
     let names: Option<Vec<String>> =
         p.get("tracks").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
-    let picked: Vec<soundcraft_model::Track> = match &names {
+    let mut picked: Vec<soundcraft_model::Track> = match &names {
         Some(ns) => {
             let mut v = Vec::new();
             for n in ns {
@@ -506,6 +510,7 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     if picked.is_empty() {
         return Err(bad(id, "nothing to import"));
     }
+    session_placement::map_tracks(&mut picked, &other, e.session(), p)?;
     let mut needed: Vec<SourceId> =
         picked.iter().flat_map(|t| t.playlists.iter().flat_map(|pl| pl.clips.iter().filter_map(|c| c.source()))).collect();
     // A Sampler's sample is session audio too.
