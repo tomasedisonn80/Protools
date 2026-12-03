@@ -756,19 +756,12 @@ mod tests {
     /// Kick's send A slot in a test harness, with buses "Aux" and "Other"; with `existing_send`, the
     /// slot already sends to "Other".
     fn kick_send_harness(existing_send: bool) -> (Harness<'static, (SoundApp, TrackId)>, TrackId) {
-        kick_send_harness_with_second(existing_send, false)
-    }
-
-    fn kick_send_harness_with_second(existing_send: bool, second_send: bool) -> (Harness<'static, (SoundApp, TrackId)>, TrackId) {
         let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, Services::default());
         app.run("mix.new_bus", json!({"name": "Aux"})).unwrap();
         app.run("mix.new_bus", json!({"name": "Other"})).unwrap();
         let kick = app.engine.session().track_by_name("Kick").unwrap().id;
         if existing_send {
             app.run("mix.send", json!({"track": kick.0, "slot": 0, "bus": "Other"})).unwrap();
-        }
-        if second_send {
-            app.run("mix.send", json!({"track": kick, "slot": "b", "bus": "Aux", "level_db": -18.0})).unwrap();
         }
         let mut ready = false;
         let h = Harness::builder().with_size(vec2(600.0, 800.0)).build_ui_state(
@@ -780,13 +773,8 @@ mod tests {
                     return;
                 }
                 let track = app.engine.session().track(*kick).cloned().unwrap();
-                let (rack, _) = ui.allocate_exact_size(vec2(145.0, 86.0), Sense::hover());
-                for slot in 0..2 {
-                    if slot == 0 || track.mixer.sends[slot].is_some() {
-                        let r = Rect::from_min_size(rack.min + vec2(12.0, 12.0 + 30.0 * slot as f32), vec2(120.0, 24.0));
-                        send_slot(app, ui, &track, slot, r);
-                    }
-                }
+                let (r, _) = ui.allocate_exact_size(vec2(120.0, 24.0), Sense::hover());
+                send_slot(app, ui, &track, 0, r);
                 send_windows(app, ui.ctx());
                 crate::dialogs::show(app, ui.ctx());
             },
@@ -916,22 +904,33 @@ mod tests {
     #[test]
     fn collapsed_sends_show_and_change_pre_and_post_fader_modes() {
         let _palette = crate::theme::lock_test_palette();
-        let (mut h, kick) = kick_send_harness_with_second(true, true);
-        h.state_mut().0.run("mix.send_level", json!({"track": kick, "slot": "a", "pre_fader": true, "db": -12.0})).unwrap();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+        app.run("window.mix", json!({})).unwrap();
+        let kick = TrackId(app.run("track.new", json!({"name": "Kick"})).unwrap()["tracks"][0].as_u64().unwrap());
+        app.run("mix.new_bus", json!({"name": "Other"})).unwrap();
+        app.run("mix.new_bus", json!({"name": "Aux"})).unwrap();
+        app.run("mix.send", json!({"track": kick, "slot": "a", "bus": "Other"})).unwrap();
+        app.run("mix.send_level", json!({"track": kick, "slot": "a", "pre_fader": true, "db": -12.0})).unwrap();
+        app.run("mix.send", json!({"track": kick, "slot": "b", "bus": "Aux", "level_db": -18.0})).unwrap();
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1280.0, 900.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
         h.run_steps(3);
-        assert!(h.state().0.engine.session().track(kick).unwrap().mixer.sends[1].is_some());
-        let shown_mode =
-            |h: &Harness<'_, (SoundApp, TrackId)>, label| h.get_by_label(label).accesskit_node().description().map(|mode| mode.to_string());
-        let painted = |h: &Harness<'_, (SoundApp, TrackId)>, mode: &str| {
+        let shown_mode = |h: &Harness<'_, SoundApp>, label| h.get_by_label(label).accesskit_node().description().map(|mode| mode.to_string());
+        let painted = |h: &Harness<'_, SoundApp>, mode: &str| {
             h.output().shapes.iter().filter(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == mode)).count()
         };
-        assert_eq!(shown_mode(&h, "Send A for Kick").as_deref(), Some("Pre-fader"));
-        assert_eq!(shown_mode(&h, "Send B for Kick").as_deref(), Some("Post-fader"));
         assert_eq!(painted(&h, "PRE"), 1);
         assert_eq!(painted(&h, "POST"), 1);
-        assert!(h.state().0.ui.send_windows.is_empty());
+        assert_eq!(shown_mode(&h, "Send A for Kick").as_deref(), Some("Pre-fader"));
+        assert_eq!(shown_mode(&h, "Send B for Kick").as_deref(), Some("Post-fader"));
+        assert!(h.state().ui.send_windows.is_empty());
 
-        let before = h.state().0.engine.session_arc();
+        let before = h.state().engine.session_arc();
         h.get_by_label("Send B for Kick").click();
         h.run();
         h.get_by_label("Set Pre-fader").click();
@@ -939,7 +938,7 @@ mod tests {
         assert_eq!(shown_mode(&h, "Send B for Kick").as_deref(), Some("Pre-fader"));
         assert_eq!(painted(&h, "PRE"), 2);
         assert_eq!(painted(&h, "POST"), 0);
-        let app = &mut h.state_mut().0;
+        let app = h.state_mut();
         let mut expected = before.track(kick).unwrap().mixer.sends.clone();
         expected[1].as_mut().unwrap().pre_fader = true;
         assert_eq!(app.engine.session().track(kick).unwrap().mixer.sends, expected);
