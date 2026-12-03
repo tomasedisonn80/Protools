@@ -981,7 +981,7 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
     let resp = ui.interact(roll, ui.scope_id().with("midi_roll"), Sense::click_and_drag());
     let velocity_modifier = ui.input(|input| input.modifiers.alt && !input.modifiers.ctrl && !input.modifiers.command);
     let adjusting_velocity = app.midi.drag.as_ref().is_some_and(|drag| matches!(drag.edit, NoteDragEdit::Velocity(_)));
-    if adjusting_velocity || (velocity_modifier && resp.hover_pos().is_some_and(|p| g.hit(p, only).is_some_and(|(_, edge)| !edge))) {
+    if adjusting_velocity || (velocity_modifier && resp.hover_pos().is_some_and(|p| g.hit(p, only).is_some())) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
     }
     if resp.drag_started()
@@ -993,10 +993,10 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
             if !app.midi.selected.contains(&note) {
                 app.midi.selected = vec![note];
             }
-            let edit = if edge {
-                NoteDragEdit::Resize { ticks: 0 }
-            } else if velocity_modifier && let Some((_, source)) = g.note(note) {
+            let edit = if velocity_modifier && let Some((_, source)) = g.note(note) {
                 NoteDragEdit::Velocity(source.velocity)
+            } else if edge {
+                NoteDragEdit::Resize { ticks: 0 }
             } else {
                 NoteDragEdit::Move { ticks: 0, semitones: 0 }
             };
