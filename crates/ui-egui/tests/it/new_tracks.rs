@@ -31,12 +31,12 @@ fn harness(tracks: usize) -> Harness<'static, SoundApp> {
 
 fn click(h: &mut Harness<SoundApp>, at: Pos2, modifiers: Modifiers) {
     h.hover_at(at);
-    h.input_mut().modifiers = modifiers;
+    h.event(Event::ModifiersChanged(modifiers));
     for pressed in [true, false] {
         h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers });
     }
     h.step();
-    h.input_mut().modifiers = Modifiers::NONE;
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
 }
 
 #[test]
