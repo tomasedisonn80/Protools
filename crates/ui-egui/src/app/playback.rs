@@ -598,8 +598,8 @@ impl SoundApp {
         if end > hold.start {
             let args = json!({"track": track, "start": hold.start, "end": end, "muted": hold.muted});
             if self.engine.execute_merged("automation.write_mute_run", &args, AUTOMATION_PASS).is_ok() {
-                self.record_written_span(TrackId(track), "mute".into(), hold.start, None);
-                self.record_written_span(TrackId(track), "mute".into(), end, Some(hold.start));
+                self.record_written_span(TrackId(track), "mute".into(), None, hold.start);
+                self.record_written_span(TrackId(track), "mute".into(), Some(hold.start), end);
             }
         }
         self.refresh_mute_monitor();
