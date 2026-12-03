@@ -221,6 +221,12 @@ ditto -c -k --keepParent "$CLI_DIR" "$CLI_ZIP"
 # A bare Mach-O can't carry a stapled ticket; Gatekeeper looks the notarization up online.
 if [[ "$NOTARIZE" = 1 ]]; then notarize "$CLI_ZIP"; fi
 
-"$WORK/bin/soundcraft-cli" --version
+host_arch="$(uname -m)"
+cli_archs="$(lipo -archs "$CLI_DIR/soundcraft-cli")"
+if [[ " $cli_archs " == *" $host_arch "* ]]; then
+  "$CLI_DIR/soundcraft-cli" --version
+else
+  echo "==> CLI version smoke requires a host matching the packaged architecture ($host_arch runner)"
+fi
 echo "==> done"
 ls -lh "$DMG" "$CLI_ZIP"
