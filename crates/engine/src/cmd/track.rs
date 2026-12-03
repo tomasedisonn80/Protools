@@ -5,7 +5,7 @@ use super::{
 
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_model::{ChannelFormat, ClipContent, Group, GroupId, Playlist, Route, Session, Track, TrackHeight, TrackId, TrackKind};
+use soundcraft_model::{ChannelFormat, ClipContent, Group, GroupId, Playlist, Route, Session, Track, TrackHeight, TrackId, TrackKind, TrackPitch};
 
 mod duplicate_vca;
 
@@ -82,6 +82,15 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!("track.delete", "Delete", ["Track"], None, "{tracks?}", has_selection, delete),
         cmd!("track.rename", "Rename Track", [], None, "{track, name}", has_tracks, rename),
+        cmd!(
+            "track.unpitched",
+            "Set Track Unpitched",
+            [],
+            None,
+            "{track? | tracks?, unpitched: bool} — excludes MIDI or Instrument tracks from key-change pitch edits",
+            has_tracks,
+            unpitched
+        ),
         cmd!("track.comments", "Track Comments", [], None, "{track, comments}", has_tracks, comments),
         cmd!("track.color", "Track Color", [], None, "{tracks?, color: [r,g,b] | palette index}", has_selection, color),
         cmd!(
@@ -505,6 +514,9 @@ fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
             for clip in track.playlists.iter_mut().flat_map(|playlist| &mut playlist.clips) {
                 clip.id = s.new_clip_id();
             }
+            if s.edit.track_unpitched(t) {
+                s.edit.set_track_unpitched(track.id, true);
+            }
             out.push(track.id);
             s.tracks.insert(idx + offset, track);
         }
@@ -893,6 +905,9 @@ fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     s.tracks.retain(|t| !tracks.contains(&t.id));
+    for &track in &tracks {
+        s.edit.set_track_unpitched(track, false);
+    }
     s.edit.selected_tracks.retain(|t| !tracks.contains(t));
     for g in &mut s.groups {
         g.members.retain(|t| !tracks.contains(t));
@@ -902,6 +917,26 @@ fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
         reroute_deleted_bus(s, bus, &replacement);
     }
     Ok(json!({"deleted": tracks.len()}))
+}
+
+fn unpitched(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "track.unpitched";
+    if p.get("tracks").is_some_and(|tracks| !tracks.is_array()) {
+        return Err(bad(id, "tracks must be an array of track ids or names"));
+    }
+    let tracks = tracks_required(e, id, p)?;
+    let unpitched = p.get("unpitched").and_then(Value::as_bool).ok_or_else(|| bad(id, "give unpitched as true or false"))?;
+    let s = e.session();
+    if tracks.iter().any(|track| s.track(*track).is_none_or(|track| !track.kind.is_midi())) {
+        return Err(bad(id, "only MIDI and Instrument tracks have a pitched setting"));
+    }
+    if tracks.iter().any(|&track| s.edit.track_unpitched(track) != unpitched) {
+        let s = e.session_mut();
+        for &track in &tracks {
+            s.edit.set_track_unpitched(track, unpitched);
+        }
+    }
+    Ok(json!({"tracks": tracks, "unpitched": unpitched}))
 }
 
 fn rename(e: &mut Engine, p: &Value) -> Result<Value> {

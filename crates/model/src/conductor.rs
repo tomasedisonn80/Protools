@@ -1,7 +1,7 @@
-//! Note values used to author conductor events without changing the tempo map's quarter-note timebase.
+//! SoundCraft conductor settings stored alongside the shared tempo map.
 
-use crate::Session;
 use crate::soundcraft_time::{NoteValue, TICKS_PER_QUARTER};
+use crate::{EditState, Session, TrackId};
 use std::io::Write;
 
 const TEMPO_UNIT: &str = "tempo.beat_unit.";
@@ -134,6 +134,21 @@ impl MeterClick for Session {
         for (to, unit) in units {
             self.set_meter_click_unit(to, unit);
         }
+    }
+}
+
+pub trait TrackPitch {
+    fn track_unpitched(&self, track: TrackId) -> bool;
+    fn set_track_unpitched(&mut self, track: TrackId, unpitched: bool);
+}
+
+impl TrackPitch for EditState {
+    fn track_unpitched(&self, track: TrackId) -> bool {
+        self.flag(&format!("track.unpitched.{}", track.0))
+    }
+
+    fn set_track_unpitched(&mut self, track: TrackId, unpitched: bool) {
+        self.set_flag(&format!("track.unpitched.{}", track.0), unpitched);
     }
 }
 

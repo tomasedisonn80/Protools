@@ -6,7 +6,7 @@ use super::{
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_midi::ops::{DurationOp, QuantizeOptions, VelocityOp};
-use soundcraft_model::{BeatUnit, ClipContent, MarkerKind, MeterClick, SessionPosition, TempoNotation};
+use soundcraft_model::{BeatUnit, ClipContent, MarkerKind, MeterClick, SessionPosition, TempoNotation, TrackPitch};
 use soundcraft_time::{GridValue, MeterEvent, NoteValue, TICKS_PER_QUARTER, TempoEvent, TempoMap};
 use std::collections::BTreeSet;
 
@@ -471,7 +471,7 @@ fn add_key_change(e: &mut Engine, p: &Value) -> Result<Value> {
         let sr = s.sample_rate;
         let next_key = s.key_signatures.iter().map(|(at, _)| *at).filter(|&marker| marker > at).min().unwrap_or(i64::MAX);
         let end = requested_end.map_or(next_key, |end| end.min(next_key));
-        for track in &mut s.tracks {
+        for track in s.tracks.iter_mut().filter(|track| track.kind.is_midi() && !s.edit.track_unpitched(track.id)) {
             let Some(playlist) = track.playlist_mut() else { continue };
             for clip in playlist.clips.iter_mut().filter(|clip| !clip.edit_locked && clip.start < end && clip.end() > at) {
                 let begin_tick = map.samples_to_ticks(clip.start, sr);
@@ -1171,6 +1171,27 @@ mod tests {
         assert!(e.undo());
         assert_eq!(clip_notes(e.session(), clip), clip_notes(&before, clip));
         assert_eq!(e.session().key_signatures, before.key_signatures);
+    }
+
+    #[test]
+    fn unpitched_tracks_keep_every_note_through_both_key_change_edits_after_reopening() {
+        let mut e = crate::Engine::default();
+        let (_, melody) = generated_midi_clip(&mut e, "Melody", &[(0, 60), (480, 61)]);
+        let (drum_track, drums) = generated_midi_clip(&mut e, "Drums", &[(0, 36), (480, 37)]);
+        e.execute("track.unpitched", &json!({"track": drum_track.0, "unpitched": true})).unwrap();
+        let saved = e.session().to_json().unwrap();
+        e.replace_session(soundcraft_model::Session::from_json(&saved).unwrap());
+        assert_eq!(e.execute("track.inspect", &json!({"track": "Drums"})).unwrap()["unpitched"], true);
+        assert_eq!(e.execute("track.inspect", &json!({"track": "Melody"})).unwrap()["unpitched"], false);
+        let original = e.session_arc();
+        for edit in ["transpose", "constrain"] {
+            let mut params = json!({"key": "D minor", "at": 0});
+            params[edit] = json!(true);
+            e.execute("event.add_key_change", &params).unwrap();
+            assert_eq!(clip_notes(e.session(), drums), clip_notes(&original, drums));
+            assert_ne!(clip_notes(e.session(), melody), clip_notes(&original, melody));
+            assert!(e.undo());
+        }
     }
 
     fn marker_name(e: &crate::Engine, id: u64) -> String {

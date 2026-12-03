@@ -15,7 +15,7 @@ mod midi_input;
 mod waveform;
 
 pub use bar_numbering::SessionPosition;
-pub use conductor::{BeatRhythm, BeatUnit, MeterClick, TempoNotation};
+pub use conductor::{BeatRhythm, BeatUnit, MeterClick, TempoNotation, TrackPitch};
 
 pub use midi_input::MidiInput;
 pub use waveform::{TRACK_WAVEFORM_SCALE_PREFIX, reset_track_waveform_scales, set_track_waveform_scale, track_waveform_scale};

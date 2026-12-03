@@ -8,6 +8,8 @@ use super::{
     rgb, vec2,
 };
 
+use soundcraft_model::TrackPitch;
+
 pub(super) fn in_edit_window(s: &Session, t: &Track) -> bool {
     ops::shown(s, t)
 }
@@ -288,6 +290,16 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
         }
         if ui.button(crate::localization::text("Remove from Folder")).clicked() {
             let _ = app.run("track.remove_from_folder", json!({"tracks": selection}));
+        }
+    }
+    if app.engine.session().track(id).is_some_and(|track| track.kind.is_midi()) {
+        let mut unpitched = app.engine.session().edit.track_unpitched(id);
+        if ui
+            .checkbox(&mut unpitched, crate::localization::text("Unpitched"))
+            .on_hover_text(crate::localization::text("Exclude this track from key-change pitch edits"))
+            .changed()
+        {
+            let _ = app.run("track.unpitched", json!({"track": tid, "unpitched": unpitched}));
         }
     }
     // Only the track clicked: the command has one target, and the selection stays as it is.

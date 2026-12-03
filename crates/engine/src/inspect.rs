@@ -2,6 +2,7 @@
 
 use crate::Engine;
 use serde_json::{Value, json};
+use soundcraft_model::TrackPitch;
 use soundcraft_model::{Clip, ClipContent, ClipId, Track, TrackId};
 use soundcraft_time::TimeFormat;
 
@@ -61,6 +62,9 @@ fn track_json(e: &Engine, t: &Track, full: bool) -> Value {
         "hidden": t.hidden, "inactive": t.inactive, "view": t.view, "height": t.height.label(),
         "automation": t.automation.iter().filter(|l| !l.points.is_empty()).map(|l| json!({"param": l.param.label(), "points": if full { json!(l.points) } else { json!(l.points.len()) }})).collect::<Vec<_>>(),
     });
+    if t.kind.is_midi() {
+        v["unpitched"] = json!(e.session().edit.track_unpitched(t.id));
+    }
     if let Some(i) = &t.instrument {
         v["instrument"] = json!(i.plugin);
     }
