@@ -46,17 +46,39 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-fn bounce_from_dialog(h: &mut Harness<'_, SoundApp>, file: &Path) {
+fn open_bounce_dialog(h: &mut Harness<'_, SoundApp>, file: &Path) {
     let app = h.state_mut();
     assert!(app.dialogs.open_for_command(&app.engine, "file.bounce_mix"));
     if let Some(Dialog::Bounce { path, .. }) = &mut app.dialogs.open {
         *path = file.to_string_lossy().into_owned();
     }
     h.run_steps(2);
+}
+
+fn bounce_from_dialog(h: &mut Harness<'_, SoundApp>, file: &Path) {
+    open_bounce_dialog(h, file);
     h.get_by_label("Bounce").click();
     h.run_steps(3);
     assert!(h.state().bounce.is_some(), "{}", h.state().ui.status);
     assert!(h.query_by_label("Bounce Mix").is_none());
+}
+
+fn start_bounce_with_import(h: &mut Harness<'_, SoundApp>, file: &Path) {
+    open_bounce_dialog(h, file);
+    h.get_by_label("Import bounce into session").click();
+    h.run_steps(2);
+    h.get_by_label("Bounce").click();
+    h.run_steps(2);
+}
+
+fn finish_bounce_and_import(h: &mut Harness<'_, SoundApp>) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while h.state().bounce.is_some() || h.state().imports.busy() {
+        h.step();
+        assert!(std::time::Instant::now() < until, "{}", h.state().ui.status);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    h.run_steps(2);
 }
 
 fn add_bounce_signal(session: &mut Session, name: &str, level: f32, route: Route) -> TrackId {
@@ -232,6 +254,59 @@ fn bounce_dialog_pads_to_picture_frames_without_changing_the_selection() {
 }
 
 #[test]
+fn a_successful_bounce_imports_the_delivery_at_its_original_start() {
+    let dir = scratch("bounce-import-success");
+    let file = dir.join("Delivered Mix.wav");
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("session.new", json!({})).unwrap();
+    let session = app.engine.session_mut();
+    add_bounce_signal(session, "Generated signal", 0.5, Route::Main);
+    let range = soundcraft_time::Range::new(2400, 3600);
+    session.edit.selection = range;
+    start_bounce_with_import(&mut h, &file);
+    finish_bounce_and_import(&mut h);
+
+    let app = h.state_mut();
+    assert!(app.ui.status.contains("Bounced and imported Delivered Mix.wav"), "{}", app.ui.status);
+    let session = app.engine.session();
+    assert_eq!(session.tracks.len(), 2);
+    assert_eq!(session.sources.len(), 2);
+    assert_eq!(session.edit.selection, range);
+    let track = session.track_by_name("Delivered Mix").unwrap();
+    let clip = &track.clips()[0];
+    assert_eq!((clip.start, clip.length), (range.start, range.len()));
+    let source = session.pool.get(clip.source().unwrap()).unwrap();
+    let (_, delivered) = craft_audio::decode(&std::fs::read(&file).unwrap(), Some("wav")).unwrap();
+    assert_eq!(source.buffer.channels, delivered.channels);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(app.engine.session().tracks.len(), 1);
+    assert!(file.is_file());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_failed_bounce_publication_does_not_import_a_clip() {
+    let dir = scratch("bounce-import-failure");
+    let destination = dir.join("Occupied.wav");
+    std::fs::create_dir(&destination).unwrap();
+    let mut h = harness();
+    h.state_mut().run("session.new", json!({})).unwrap();
+    let session = h.state_mut().engine.session_mut();
+    add_bounce_signal(session, "Generated signal", 0.25, Route::Main);
+    start_bounce_with_import(&mut h, &destination);
+    finish_bounce_and_import(&mut h);
+
+    let app = h.state();
+    assert!(app.ui.status.contains("Occupied.wav"), "{}", app.ui.status);
+    assert_eq!(app.engine.session().tracks.len(), 1);
+    assert_eq!(app.engine.session().sources.len(), 1);
+    assert!(destination.is_dir());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn enter_on_a_focused_cancel_closes_the_dialog_and_starts_no_bounce() {
     let dir = scratch("bounce-enter-cancel");
     let file = dir.join("Mix.wav");
@@ -315,15 +390,21 @@ fn the_session_cannot_be_replaced_while_it_bounces() {
 fn cancel_or_escape_stops_a_bounce_and_leaves_no_file() {
     let dir = scratch("bounce-cancel");
     let mut h = harness();
-    bounce_from_dialog(&mut h, &dir.join("Clicked.wav"));
+    let before = h.state().engine.session_arc();
+    start_bounce_with_import(&mut h, &dir.join("Clicked.wav"));
+    assert!(h.state().bounce.is_some());
     h.get_by_label("Cancel").click();
     h.run_steps(2);
     assert!(h.state().bounce.is_none());
     assert_eq!(h.state().ui.status, "Bounce cancelled");
-    bounce_from_dialog(&mut h, &dir.join("Escaped.wav"));
+    start_bounce_with_import(&mut h, &dir.join("Escaped.wav"));
+    assert!(h.state().bounce.is_some());
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
     assert!(h.state().bounce.is_none());
+    assert!(!h.state().imports.busy());
+    assert_eq!(h.state().engine.session().tracks.len(), before.tracks.len());
+    assert_eq!(h.state().engine.session().sources.len(), before.sources.len());
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     let _ = std::fs::remove_dir_all(&dir);
 }

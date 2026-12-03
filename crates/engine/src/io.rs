@@ -33,8 +33,8 @@ pub use audio_relink::{can_substitute_audio, has_audio_identity};
 pub(crate) use audio_relink::{relink_audio_identity, substitute_missing_audio};
 use bundle::BundleLimits;
 pub use bundle::{BUNDLE_EXTENSION, open_session_bytes, session_bundle};
+pub(crate) use import::{AudioImportPlacement, MAX_IMPORT_SAMPLES, at_rate, place_decoded};
 pub use import::{DecodedImport, add_source, decode_import, decode_import_with_format, import_audio_bytes, load_sampler_bytes, relink_videos};
-pub(crate) use import::{MAX_IMPORT_SAMPLES, at_rate, place_decoded};
 pub use midi::{export_midi, import_midi_bytes};
 pub use midi_take::{
     MAX_MIDI_TAKE_EVENTS, MidiPass, MidiTake, MidiTakeEvent, add_midi_recording, add_midi_recording_from, midi_record_inputs, records_midi,

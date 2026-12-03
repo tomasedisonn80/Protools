@@ -156,6 +156,7 @@ pub enum Dialog {
         bit_depth: String,
         sum_mono: bool,
         pad_to_frame: bool,
+        import_back: bool,
         normalize: bool,
         dither: bool,
     },
@@ -664,6 +665,7 @@ impl Dialogs {
             bit_depth: "24".into(),
             sum_mono: false,
             pad_to_frame: false,
+            import_back: false,
             normalize: false,
             dither: false,
         });
@@ -2410,7 +2412,9 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
 }
 
 fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<Value> {
-    let Dialog::Bounce { path, default_folder, source, format, bit_depth, sum_mono, pad_to_frame, normalize, dither } = dialog else { return None };
+    let Dialog::Bounce { path, default_folder, source, format, bit_depth, sum_mono, pad_to_frame, import_back, normalize, dither } = dialog else {
+        return None;
+    };
     bounce_file_row(app, ui, path, format);
     if !cfg!(target_arch = "wasm32") && app.engine.path.is_some() {
         bounce_default_folder_form(app, ui, path, default_folder, *format);
@@ -2433,6 +2437,10 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
     crate::widgets::checkbox(ui, pad_to_frame, crate::localization::text("Pad to picture frames"))
         .on_hover_text(crate::localization::text("Adds silence from the surrounding session timecode frame edges to the bounce range."));
     crate::widgets::checkbox(ui, normalize, crate::localization::text("Normalize to -0.1 dBFS"));
+    if !cfg!(target_arch = "wasm32") {
+        crate::widgets::checkbox(ui, import_back, crate::localization::text("Import bounce into session"))
+            .on_hover_text(crate::localization::text("Places the delivered audio on a new track at the bounce start."));
+    }
     // 32-bit float keeps every sample as it is: there is nothing to dither.
     ui.add_enabled_ui(bit_depth.as_str() != "32f", |ui| {
         crate::widgets::checkbox(ui, dither, crate::localization::text("Dither (TPDF)")).on_hover_text(crate::localization::text(
@@ -2455,6 +2463,9 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
         }
         if *pad_to_frame {
             params["pad_to_frame"] = json!(true);
+        }
+        if *import_back {
+            params["import_back"] = json!(true);
         }
         return Some(params);
     }
