@@ -5,7 +5,7 @@ use super::{
     Align2, Color32, Gesture, GridValue, NoteValue, Range, Rect, Samples, Sense, Session, Shape, SoundApp, Stroke, StrokeKind, TimeFormat, Tokens,
     Tool, Ui, bold, format_position, json, pos2, regular, rgb, vec2,
 };
-use soundcraft_model::SessionPosition;
+use soundcraft_model::{BeatUnit, SessionPosition, TempoNotation};
 
 // ---- rulers ----------------------------------------------------------------------------------
 
@@ -125,11 +125,19 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
                 if tresp.double_clicked()
                     && let Some(p) = tresp.interact_pointer_pos()
                 {
-                    let at = snap(&s, sample_at(&s, tl, p.x).max(0));
-                    let bpm = s.tempo.tempo_at_tick(s.tempo.samples_to_ticks(at, sr));
-                    app.dialogs.set(crate::dialogs::Dialog::TempoChange { at, bpm });
+                    let at = s
+                        .tempo
+                        .tempos()
+                        .iter()
+                        .map(|event| s.tempo.tick_to_samples(event.tick, sr))
+                        .find(|at| {
+                            let offset = p.x - x_of(&s, tl, *at);
+                            (-2.0..=8.0).contains(&offset)
+                        })
+                        .unwrap_or_else(|| snap(&s, sample_at(&s, tl, p.x).max(0)));
+                    app.dialogs.open_tempo_change(&s, at);
                 }
-                let mut last_label = f32::MIN;
+                let mut label_end = f32::MIN;
                 for ev in s.tempo.tempos() {
                     let x = x_of(&s, tl, s.tempo.tick_to_samples(ev.tick, sr));
                     painter.add(Shape::convex_polygon(
@@ -137,15 +145,18 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
                         Color32::from_rgb(220, 60, 50),
                         Stroke::NONE,
                     ));
-                    if x - last_label > 46.0 {
-                        last_label = x;
-                        painter.text(
-                            pos2(x + 10.0, row.center().y),
-                            Align2::LEFT_CENTER,
-                            format!("{}", (ev.bpm * 100.0).round() / 100.0),
-                            bold(11.0),
-                            Color32::from_rgb(230, 240, 230),
-                        );
+                    if x > label_end {
+                        let unit = s.tempo_unit(ev.tick);
+                        let authored = (ev.bpm / unit.quarter_ratio() * 100.0).round() / 100.0;
+                        let label = if unit == BeatUnit::QUARTER {
+                            authored.to_string()
+                        } else {
+                            let note = crate::dialogs::beat_unit_label(unit);
+                            crate::localized_format!("{note} = {bpm}", note = note, bpm = authored)
+                        };
+                        let bounds =
+                            painter.text(pos2(x + 10.0, row.center().y), Align2::LEFT_CENTER, label, bold(11.0), Color32::from_rgb(230, 240, 230));
+                        label_end = (bounds.max.x + 6.0).max(x + 46.0);
                     }
                 }
             }

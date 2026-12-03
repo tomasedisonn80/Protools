@@ -10,10 +10,12 @@ pub use craft_scraft_format::*;
 pub const AUTOMATION_SUSPENDED: &str = "automation.suspended";
 
 mod bar_numbering;
+mod conductor;
 mod midi_input;
 mod waveform;
 
 pub use bar_numbering::SessionPosition;
+pub use conductor::{BeatRhythm, BeatUnit, TempoNotation};
 
 pub use midi_input::MidiInput;
 pub use waveform::{TRACK_WAVEFORM_SCALE_PREFIX, reset_track_waveform_scales, set_track_waveform_scale, track_waveform_scale};

@@ -7,7 +7,7 @@ use egui::{Align2, vec2};
 use serde_json::{Value, json};
 use soundcraft_engine::Engine;
 use soundcraft_engine::io::StripNames;
-use soundcraft_model::{BitDepthSetting, ClipId, GroupId, Session, SessionPosition, SourceId, TrackId};
+use soundcraft_model::{BeatRhythm, BeatUnit, BitDepthSetting, ClipId, GroupId, Session, SessionPosition, SourceId, TempoNotation, TrackId};
 use soundcraft_time::Samples;
 use std::sync::Arc;
 
@@ -51,7 +51,7 @@ pub enum Dialog {
     ClearClips { clips: Vec<ClipId>, sources: Vec<SourceId>, message: String },
     PathPrompt { cmd: String, title: String, path: String, key: String },
     Number { cmd: String, title: String, key: String, value: f64, suffix: String },
-    TempoChange { at: Samples, bpm: f64 }, // from double-clicking the tempo ruler
+    TempoChange { at: Samples, bpm: f64, unit: BeatUnit }, // from double-clicking the tempo ruler
     MeterChange { at: Samples, numerator: u32, denominator: u32, exact: bool },
     RenumberBars { at: Samples, bar: i64 },
     Spot(crate::spot::Spot),
@@ -191,6 +191,14 @@ impl Dialogs {
         let names = first.auto_name.and_then(|k| s.auto_names.get(&k)).map_or_else(StripNames::default, StripNames::from);
         self.set(Dialog::AutoRename { clips, names });
         true
+    }
+
+    pub fn open_tempo_change(&mut self, s: &Session, at: Samples) {
+        let tick = s.tempo.samples_to_ticks(at, s.sample_rate);
+        let event_tick = s.tempo.tempos().iter().rev().find(|event| event.tick <= tick).map_or(0, |event| event.tick);
+        let unit = s.tempo_unit(event_tick);
+        let bpm = s.tempo.tempo_at_tick(tick) / unit.quarter_ratio();
+        self.set(Dialog::TempoChange { at, bpm, unit });
     }
 
     pub fn open_meter_change(&mut self, s: &Session, at: Samples) {
@@ -699,14 +707,24 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some((cmd.clone(), v));
                     }
                 }
-                Dialog::TempoChange { at, bpm } => {
+                Dialog::TempoChange { at, bpm, unit } => {
+                    let previous = unit.quarter_ratio();
+                    egui::ComboBox::from_label(crate::localization::text("Beat unit")).selected_text(beat_unit_label(*unit)).show_ui(ui, |ui| {
+                        for value in BeatUnit::choices() {
+                            ui.selectable_value(unit, value, beat_unit_label(value));
+                        }
+                    });
+                    let ratio = unit.quarter_ratio();
+                    if ratio != previous {
+                        *bpm *= previous / ratio;
+                    }
                     ui.horizontal(|ui| {
-                        // Same limits the engine enforces (time crate `valid_bpm`).
-                        ui.add(egui::DragValue::new(bpm).speed(0.1).range(5.0..=1000.0)).accessible_name(crate::localization::text("Tempo (BPM)"));
+                        ui.add(egui::DragValue::new(bpm).speed(0.1).range(5.0 / ratio..=1000.0 / ratio))
+                            .accessible_name(crate::localization::text("Tempo (BPM)"));
                         ui.label(crate::localization::text("bpm"));
                     });
                     if buttons(ui, "OK", enter) {
-                        action = Some(tempo_change_action(*at, *bpm));
+                        action = Some(tempo_change_action(*at, *bpm, *unit));
                     }
                 }
                 Dialog::MeterChange { at, numerator, denominator, exact } => {
@@ -1055,8 +1073,17 @@ fn name_field(ui: &mut egui::Ui, name: &mut String) {
 }
 
 /// The command the tempo-change dialog runs on OK.
-fn tempo_change_action(at: Samples, bpm: f64) -> (String, Value) {
-    ("event.tempo".into(), json!({"bpm": bpm, "at": at}))
+fn tempo_change_action(at: Samples, bpm: f64, unit: BeatUnit) -> (String, Value) {
+    ("event.tempo".into(), json!({"bpm": bpm, "beat_unit": unit.id(), "at": at}))
+}
+
+pub(crate) fn beat_unit_label(unit: BeatUnit) -> String {
+    let note = crate::localization::text(unit.note().label());
+    match unit.rhythm() {
+        BeatRhythm::Straight => note.into(),
+        BeatRhythm::Dotted => crate::localized_format!("Dotted {note}", note = note),
+        BeatRhythm::Triplet => crate::localized_format!("{note} triplet", note = note),
+    }
 }
 
 /// The `clip.loop` params the Clip Looping dialog's OK sends; None while the typed length does not
@@ -1407,7 +1434,7 @@ mod tests {
 
     #[test]
     fn tempo_change_dialog_runs_a_real_command_at_its_position() {
-        let (cmd, params) = tempo_change_action(96_000, 133.5);
+        let (cmd, params) = tempo_change_action(96_000, 133.5, BeatUnit::QUARTER);
         assert!(soundcraft_engine::command_specs().iter().any(|c| c.id == cmd), "{cmd} is not a command");
         assert_eq!(params["at"], 96_000);
         assert_eq!(params["bpm"], 133.5);

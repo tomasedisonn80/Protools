@@ -141,3 +141,17 @@ fn the_meter_ruler_marks_a_partial_measure_and_only_that_measure() {
     assert!(visible("5/4"));
     assert!(!visible("5/4 *"));
 }
+
+#[test]
+fn reopened_tempo_shows_its_authored_dotted_quarter_rate() {
+    let mut h = harness(&[
+        ("view.zoom_set", json!({"samples_per_px": 100.0})),
+        ("view.ruler", json!({"ruler": "tempo", "visible": true})),
+        ("event.meter", json!({"numerator": 6, "denominator": 8})),
+        ("event.tempo", json!({"at": "bars_beats:2|1|0", "bpm": 80, "beat_unit": "1/4."})),
+    ]);
+    let json = h.state().engine.session().to_json().unwrap();
+    h.state_mut().engine.replace_session(soundcraft_model::Session::from_json(&json).unwrap());
+    h.run_steps(3);
+    assert!(h.output().shapes.iter().any(|item| { matches!(&item.shape, Shape::Text(text) if text.galley.text() == "Dotted 1/4 note = 80") }));
+}

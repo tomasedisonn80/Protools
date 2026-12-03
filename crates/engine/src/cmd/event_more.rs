@@ -12,6 +12,7 @@ use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_midi::Note;
 use soundcraft_midi::ops::QuantizeOptions;
+use soundcraft_model::{BeatUnit, TempoNotation};
 use soundcraft_model::{ChannelFormat, Clip, ClipContent, ClipId, MarkerKind, Session, TrackId, TrackKind};
 use soundcraft_time::{MAX_POSITION, Range, Samples, TICKS_PER_QUARTER, TempoMap};
 
@@ -158,7 +159,10 @@ pub fn specs() -> Vec<CommandSpec> {
 
 fn time_state(s: &Session) -> Value {
     json!({
-        "tempos": s.tempo.tempos(),
+        "tempos": s.tempo.tempos().iter().map(|event| {
+            let unit = s.tempo_unit(event.tick);
+            json!({"tick": event.tick, "bpm": event.bpm, "beat_unit": unit.id(), "authored_bpm": event.bpm / unit.quarter_ratio()})
+        }).collect::<Vec<_>>(),
         "meters": s.tempo.meters(),
         "song_start": s.edit.value("song.start", 0.0),
         "selection": s.edit.selection,
@@ -208,7 +212,9 @@ fn move_song_start(e: &mut Engine, p: &Value) -> Result<Value> {
     for m in old.meters().iter().filter(|m| m.tick > 0) {
         map.set_meter((m.tick + dticks).max(1), m.numerator, m.denominator).map_err(|err| bad(id, err.to_string()))?;
     }
+    let tempo_moves: Vec<_> = old.tempos().iter().filter(|event| event.tick > 0).map(|event| (event.tick, (event.tick + dticks).max(1))).collect();
     s.tempo = map;
+    s.relocate_tempo_units(&tempo_moves);
     let mut moved = 0;
     for tr in s.tracks.iter_mut().filter(|t| t.ticks_timebase && t.kind.has_playlist()) {
         if let Some(pl) = tr.playlist_mut() {
@@ -252,6 +258,7 @@ fn tempo_curve(e: &mut Engine, p: &Value, curve: Curve, id: &str) -> Result<Valu
     let inside: Vec<i64> = s.tempo.tempos().iter().map(|x| x.tick).filter(|t| *t > t0 && *t < t1).collect();
     for t in inside {
         s.tempo.remove_tempo(t);
+        s.set_tempo_unit(t, BeatUnit::QUARTER);
     }
     let mut n = 0;
     let mut tick = t0;

@@ -6,18 +6,30 @@ use super::{
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_midi::ops::{DurationOp, QuantizeOptions, VelocityOp};
-use soundcraft_model::{ClipContent, MarkerKind, SessionPosition};
+use soundcraft_model::{BeatUnit, ClipContent, MarkerKind, SessionPosition, TempoNotation};
 use soundcraft_time::{GridValue, MeterEvent, NoteValue, TICKS_PER_QUARTER, TempoEvent, TempoMap};
 use std::collections::BTreeSet;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!("event.tempo", "Tempo Change", [], None, "{bpm, at?: position (default session start)}", always, tempo),
+        cmd!(
+            "event.tempo",
+            "Tempo Change",
+            [],
+            None,
+            "{bpm, beat_unit?: 1/4|1/4.|1/8t|etc. (default BPM in quarter notes), at?: position (default session start)}",
+            always,
+            tempo
+        ),
         cmd!("event.tempo_remove", "Remove Tempo Change", [], None, "{at}", always, |e, p| {
             let at = position_param(e, "event.tempo_remove", p, "at")?.unwrap_or(0);
             let s = e.session_mut();
             let tick = s.tempo.samples_to_ticks(at, s.sample_rate);
-            Ok(json!({"removed": s.tempo.remove_tempo(tick)}))
+            let removed = s.tempo.remove_tempo(tick);
+            if removed {
+                s.set_tempo_unit(tick, BeatUnit::QUARTER);
+            }
+            Ok(json!({"removed": removed}))
         }),
         cmd!(
             "event.meter",
@@ -134,12 +146,22 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 fn tempo(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "event.tempo";
     let bpm = f64_or(p, "bpm", f64::NAN);
-    let at = position_param(e, "event.tempo", p, "at")?.or(position_param(e, "event.tempo", p, "start")?).unwrap_or(0);
+    let unit = p
+        .get("beat_unit")
+        .map(|unit| unit.as_str().and_then(BeatUnit::by_id).ok_or_else(|| bad(id, "give a note value such as 1/4 or dotted 1/4.")))
+        .transpose()?;
+    let quarter_bpm = unit.map_or(bpm, |unit| bpm * unit.quarter_ratio());
+    let at = position_param(e, id, p, "at")?.or(position_param(e, id, p, "start")?).unwrap_or(0);
     let s = e.session_mut();
-    let tick = s.tempo.samples_to_ticks(at, s.sample_rate);
-    s.tempo.set_tempo(tick, bpm).map_err(|err| bad("event.tempo", err.to_string()))?;
-    Ok(json!({"tick": tick, "bpm": bpm}))
+    let tick = s.tempo.samples_to_ticks(at, s.sample_rate).max(0);
+    s.tempo.set_tempo(tick, quarter_bpm).map_err(|err| bad(id, err.to_string()))?;
+    if let Some(unit) = unit {
+        s.set_tempo_unit(tick, unit);
+    }
+    let unit = s.tempo_unit(tick);
+    Ok(json!({"tick": tick, "bpm": quarter_bpm, "beat_unit": unit.id(), "authored_bpm": quarter_bpm / unit.quarter_ratio()}))
 }
 
 /// Compose an edited map through the shared session format so its derived tempo index is built once.
@@ -225,7 +247,11 @@ fn tempo_nudge(e: &mut Engine, p: &Value) -> Result<Value> {
     if tempos.windows(2).any(|pair| pair[0].tick == pair[1].tick) {
         return Err(bad(id, "the destination already contains a tempo event"));
     }
-    e.session_mut().tempo = conductor_map(id, &tempos, map.meters())?;
+    let new_map = conductor_map(id, &tempos, map.meters())?;
+    let moves: Vec<_> = selected.into_iter().zip(moved.iter().copied()).collect();
+    let s = e.session_mut();
+    s.tempo = new_map;
+    s.relocate_tempo_units(&moves);
     Ok(json!({"ticks": moved, "by_ticks": offset}))
 }
 
@@ -248,6 +274,7 @@ fn tempo_constant(e: &mut Engine, p: &Value) -> Result<Value> {
     let inside: Vec<i64> = s.tempo.tempos().iter().map(|x| x.tick).filter(|t| *t > t0 && *t < t1).collect();
     for t in inside {
         s.tempo.remove_tempo(t);
+        s.set_tempo_unit(t, BeatUnit::QUARTER);
     }
     if !had_end {
         s.tempo.set_tempo(t1, after).map_err(|err| bad(id, err.to_string()))?;
@@ -598,7 +625,7 @@ fn step_marker(e: &mut Engine, dir: i64) -> Result<Value> {
 mod tests {
     use crate::demo::demo_engine;
     use serde_json::json;
-    use soundcraft_model::SessionPosition;
+    use soundcraft_model::{BeatUnit, SessionPosition, TempoNotation};
     use soundcraft_time::TICKS_PER_QUARTER;
 
     #[test]
@@ -699,6 +726,27 @@ mod tests {
         assert_eq!(map.bar_beat_at_tick(later.tick), BarBeat { bar: 3, beat: 1, tick: 0 });
         let bar2_beat3 = BarBeat { bar: 2, beat: 3, tick: 0 };
         assert_eq!(map.bar_beat_at_tick(map.tick_at_bar_beat(bar2_beat3)), bar2_beat3);
+    }
+
+    #[test]
+    fn dotted_tempo_round_trips_its_authored_unit_and_uses_quarter_timing() {
+        let mut e = crate::Engine::default();
+        e.execute("event.meter", &json!({"numerator": 6, "denominator": 8})).unwrap();
+        e.execute("event.tempo", &json!({"at": "bars_beats:2|1|0", "bpm": 80, "beat_unit": "1/4."})).unwrap();
+        let session = e.session();
+        let tick = session.tempo.bar_start_tick(2);
+        let samples = |t| session.tempo.tick_to_samples(t, session.sample_rate);
+        assert_eq!(samples(tick + TICKS_PER_QUARTER) - samples(tick), session.sample_rate.samples(0.5));
+        assert_eq!(session.tempo.tempo_at_tick(tick), 120.0);
+        let json = session.to_json().unwrap();
+        let reopened = soundcraft_model::Session::from_json(&json).unwrap();
+        let dotted = BeatUnit::by_id("1/4.").unwrap();
+        assert_eq!(reopened.tempo_unit(tick), dotted);
+        assert_eq!(reopened.tempo.tempo_at_tick(tick) / dotted.quarter_ratio(), 80.0);
+        assert_eq!(reopened.tempo_unit(0), BeatUnit::QUARTER);
+        let moved = e.execute("event.tempo_nudge", &json!({"ticks": [tick], "step_ticks": 240})).unwrap();
+        assert_eq!(e.session().tempo_unit(moved["ticks"][0].as_i64().unwrap()), dotted);
+        assert_eq!(e.session().tempo_unit(tick), BeatUnit::QUARTER);
     }
 
     fn tempo_fixture() -> (crate::Engine, Vec<soundcraft_time::TempoEvent>) {
