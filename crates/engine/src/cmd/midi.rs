@@ -269,8 +269,9 @@ fn note_parts(p: &Value, command: &str) -> Result<Option<Vec<NotePart>>> {
     Ok(Some(result))
 }
 
-/// Apply a velocity operation and return the selected note indices after sorting.
-pub(super) fn apply_to_selected_velocities(
+/// Apply a note operation and return the selected note indices after sorting.
+/// When grouping across clips, the operation reads timeline ticks and the saved starts stay local.
+pub(super) fn apply_to_selected_notes(
     e: &mut Engine,
     p: &Value,
     command: &str,
@@ -321,7 +322,8 @@ pub(super) fn apply_to_selected_velocities(
         }
         let sequence = seq_mut(e, part.clip, command)?;
         for (&index, note) in part.indices.iter().zip(&selected[range]) {
-            sequence.notes[index].velocity = note.velocity;
+            let start = if span_across_clips { sequence.notes[index].start } else { note.start };
+            sequence.notes[index] = Note { start, ..*note };
         }
         edited.push(json!({"clip": part.clip.0, "indices": sort_and_follow_notes(sequence, &part.indices.into_iter().collect())}));
     }

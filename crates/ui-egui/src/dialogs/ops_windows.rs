@@ -30,6 +30,8 @@ pub struct OpsState {
     pub quant_exclude_within: u8,
     pub quant_random: u8,
     pub transpose: i64,
+    pub transpose_by_degrees: bool,
+    pub transpose_degrees: i64,
     pub velocity_add: i64,
     pub velocity_scale: u16,
     pub velocity_random: u8,
@@ -77,6 +79,8 @@ impl Default for OpsState {
             quant_exclude_within: 0,
             quant_random: 0,
             transpose: 12,
+            transpose_by_degrees: false,
+            transpose_degrees: 1,
             velocity_add: 10,
             velocity_scale: 100,
             velocity_random: 0,
@@ -329,7 +333,16 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                     }
                 }
                 "transpose" => {
-                    ui.add(egui::Slider::new(&mut app.ops.transpose, -48..=48).text(crate::localization::text("Semitones")));
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut app.ops.transpose_by_degrees, false, crate::localization::text("Semitones"));
+                        ui.radio_value(&mut app.ops.transpose_by_degrees, true, crate::localization::text("Scale degrees"));
+                    });
+                    if app.ops.transpose_by_degrees {
+                        let label = ui.label(crate::localization::text("Scale degree shift"));
+                        ui.add(egui::DragValue::new(&mut app.ops.transpose_degrees).range(-28..=28)).labelled_by(label.id);
+                    } else {
+                        ui.add(egui::Slider::new(&mut app.ops.transpose, -48..=48).text(crate::localization::text("Semitones")));
+                    }
                 }
                 "change velocity" => {
                     for (label, field) in [
@@ -360,8 +373,9 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 _ => {}
             }
-            let selected_notes =
-                matches!(app.ops.midi_op.as_str(), "change velocity" | "velocity ramp") && app.ui.show_midi_editor && !app.midi.selected.is_empty();
+            let supports_notes = matches!(app.ops.midi_op.as_str(), "change velocity" | "velocity ramp")
+                || (app.ops.midi_op == "transpose" && app.ops.transpose_by_degrees);
+            let selected_notes = supports_notes && app.ui.show_midi_editor && !app.midi.selected.is_empty();
             let target = if selected_notes {
                 "Applies to the selected piano roll notes."
             } else {
@@ -383,6 +397,15 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                             "random": app.ops.quant_random,
                         }),
                     ),
+                    "transpose" if app.ops.transpose_by_degrees => {
+                        let params = json!({"degrees": app.ops.transpose_degrees});
+                        if selected_notes {
+                            crate::midi_editor::apply_selected_note_edit(app, "event.transpose", params)
+                                .map(|()| json!({"notes": app.midi.selected.len()}))
+                        } else {
+                            app.run("event.transpose", params)
+                        }
+                    }
                     "transpose" => app.run("event.transpose", json!({"semitones": app.ops.transpose})),
                     "change velocity" | "velocity ramp" => {
                         let params = if app.ops.midi_op == "velocity ramp" {

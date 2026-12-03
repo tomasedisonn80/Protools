@@ -6,7 +6,7 @@ use super::{
 
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_midi::ops::{DEFAULT_SEED, DurationCurve, DurationOp, QuantizeOptions, VelocityOp, VelocityTransform};
+use soundcraft_midi::ops::{DEFAULT_SEED, DiatonicKey, DurationCurve, DurationOp, QuantizeOptions, VelocityOp, VelocityTransform};
 use soundcraft_model::{
     BeatUnit, ClipContent, MarkerId, MarkerKind, MeterClick, Session, SessionPosition, TempoNotation, TrackId, TrackPitch, ZoomToggle,
 };
@@ -164,7 +164,6 @@ pub(crate) fn project_musical_markers(e: &mut Engine) {
         s.markers.sort_by_key(|m| m.start);
     }
 }
-
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -246,10 +245,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             quantize
         ),
-        cmd!("event.transpose", "Transpose...", ["Event", "MIDI Operations"], Some("Alt+T"), "{semitones, clips?}", has_selection, |e, p| {
-            let st = i64_or(p, "semitones", 0).clamp(-127, 127) as i32;
-            midi_op(e, p, move |n| soundcraft_midi::ops::transpose(n, st))
-        }),
+        cmd!(
+            "event.transpose",
+            "Transpose...",
+            ["Event", "MIDI Operations"],
+            Some("Alt+T"),
+            "{semitones, clips?} | {degrees, clips? | parts?} (uses the session key at each attack)",
+            has_selection,
+            transpose
+        ),
         cmd!(
             "event.change_velocity",
             "Change Velocity...",
@@ -1055,6 +1059,32 @@ fn quantize(e: &mut Engine, p: &Value) -> Result<Value> {
     midi_op(e, p, move |n| soundcraft_midi::ops::quantize_with_seed(n, &opts, seed))
 }
 
+fn transpose(e: &mut Engine, p: &Value) -> Result<Value> {
+    let command = "event.transpose";
+    let Some(value) = p.get("degrees") else {
+        let semitones = i64_or(p, "semitones", 0).clamp(-127, 127) as i32;
+        return midi_op(e, p, move |notes| soundcraft_midi::ops::transpose(notes, semitones));
+    };
+    let degrees = value.as_i64().ok_or_else(|| bad(command, "`degrees` must be a signed integer"))?.clamp(-127, 127) as i32;
+    let s = e.session();
+    let mut keys: Vec<_> = s
+        .key_signatures
+        .iter()
+        .filter_map(|(at, name)| {
+            let key = DiatonicKey::parse(name)?;
+            Some((s.tempo.samples_to_ticks(*at, s.sample_rate), key))
+        })
+        .collect();
+    keys.sort_by_key(|&(tick, _)| tick);
+    super::midi::apply_to_selected_notes(e, p, command, true, |notes| {
+        for note in notes {
+            let key_at_attack = keys.partition_point(|(tick, _)| *tick <= note.start);
+            let key = key_at_attack.checked_sub(1).and_then(|index| keys.get(index)).map_or(DiatonicKey::default(), |(_, key)| *key);
+            note.pitch = key.transpose(note.pitch, degrees);
+        }
+    })
+}
+
 fn velocity(e: &mut Engine, p: &Value) -> Result<Value> {
     if let Some(ramp) = p.get("ramp") {
         let command = "event.change_velocity";
@@ -1066,7 +1096,7 @@ fn velocity(e: &mut Engine, p: &Value) -> Result<Value> {
                 .ok_or_else(|| bad(command, format!("`ramp.{key}` must be an integer from 1 to 127")))
         };
         let op = VelocityOp::Ramp { from: endpoint("from")?, to: endpoint("to")? };
-        return super::midi::apply_to_selected_velocities(e, p, command, true, |notes| soundcraft_midi::ops::change_velocity(notes, op));
+        return super::midi::apply_to_selected_notes(e, p, command, true, |notes| soundcraft_midi::ops::change_velocity(notes, op));
     }
     if let Some(value) = p.get("release_add") {
         let offset = value.as_i64().ok_or_else(|| bad("event.change_velocity", "`release_add` must be an integer"))?;
@@ -1086,7 +1116,7 @@ fn velocity(e: &mut Engine, p: &Value) -> Result<Value> {
         let seed = p.get("seed").and_then(Value::as_u64).unwrap_or(DEFAULT_SEED);
         let apply = |notes: &mut [soundcraft_midi::Note]| soundcraft_midi::ops::transform_velocity(notes, settings, seed);
         if p.get("parts").is_some() {
-            return super::midi::apply_to_selected_velocities(e, p, "event.change_velocity", false, apply);
+            return super::midi::apply_to_selected_notes(e, p, "event.change_velocity", false, apply);
         }
         return midi_op(e, p, apply);
     }

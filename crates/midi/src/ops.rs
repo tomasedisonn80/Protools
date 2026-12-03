@@ -145,6 +145,55 @@ pub fn transpose(notes: &mut [Note], semitones: i32) {
     }
 }
 
+/// A major or natural-minor scale from a session key signature.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DiatonicKey {
+    tonic: i64,
+    minor: bool,
+}
+
+impl DiatonicKey {
+    /// Recognizes key signatures such as C major, F♯ minor, Bb, and Am.
+    pub fn parse(signature: &str) -> Option<Self> {
+        let mut chars = signature.trim().chars();
+        let tonic: i64 = match chars.next()?.to_ascii_uppercase() {
+            'C' => 0,
+            'D' => 2,
+            'E' => 4,
+            'F' => 5,
+            'G' => 7,
+            'A' => 9,
+            'B' => 11,
+            _ => return None,
+        };
+        let (accidental, mode) = match chars.as_str().strip_prefix(['♯', '#']) {
+            Some(mode) => (1, mode),
+            None => match chars.as_str().strip_prefix(['♭', 'b']) {
+                Some(mode) => (-1, mode),
+                None => (0, chars.as_str()),
+            },
+        };
+        let minor = match mode.trim().to_ascii_lowercase().as_str() {
+            "" | "maj" | "major" => false,
+            "m" | "min" | "minor" => true,
+            _ => return None,
+        };
+        Some(Self { tonic: (tonic + accidental).rem_euclid(12), minor })
+    }
+
+    /// Moves a pitch by scale degrees, retaining a chromatic offset above its lower scale tone.
+    pub fn transpose(self, pitch: u8, degrees: i32) -> u8 {
+        let scale = if self.minor { [0, 2, 3, 5, 7, 8, 10] } else { [0, 2, 4, 5, 7, 9, 11] };
+        let relative = i64::from(pitch) - self.tonic;
+        let chromatic = relative.rem_euclid(12);
+        let degree = scale.partition_point(|&interval| interval <= chromatic).saturating_sub(1);
+        let accidental = chromatic - scale[degree];
+        let target = relative.div_euclid(12) * 7 + degree as i64 + i64::from(degrees);
+        let pitch = self.tonic + target.div_euclid(7) * 12 + scale[target.rem_euclid(7) as usize] + accidental;
+        pitch.clamp(0, 127) as u8
+    }
+}
+
 /// Velocity change for [`change_velocity`]. Results are clamped to 1..=127.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum VelocityOp {

@@ -1036,3 +1036,38 @@ fn piano_roll_splits_a_sustained_note_at_the_pointer_and_undoes_both_halves() {
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(read(&mut h), original);
 }
+
+#[test]
+fn scale_degree_transpose_uses_the_key_at_each_selected_notes_attack() {
+    use soundcraft_model::ClipId;
+    let (mut h, clip) = roll_harness(&[62, 64, 66, 69]);
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let original = read(&mut h);
+    let app = h.state_mut();
+    let session = app.engine.session();
+    let change = session.tempo.tick_to_samples(480, session.sample_rate);
+    app.run("event.add_key_change", json!({"key": "C major", "at": 0})).unwrap();
+    app.run("event.add_key_change", json!({"key": "G major", "at": change})).unwrap();
+    let id = ClipId(clip.as_u64().unwrap());
+    app.midi.selected = [0, 1, 2].map(|index| midi_editor::NoteRef { clip: id, index }).to_vec();
+    app.ui.show_midi_ops = true;
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ComboBox, "Operation").click();
+    h.run_steps(3);
+    h.get_by_label("transpose").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::RadioButton, "Scale degrees").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::SpinButton, "Scale degree shift").set_value_accesskit(1.0);
+    h.run_steps(2);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+
+    let mut expected = original.clone();
+    for (index, pitch) in [(0_usize, 64), (1, 65), (2, 67)] {
+        expected["notes"][index]["pitch"] = json!(pitch);
+    }
+    assert_eq!(read(&mut h), expected);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&mut h), original);
+}
