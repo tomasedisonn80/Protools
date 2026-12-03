@@ -1831,3 +1831,39 @@ automation	trim	微调
 	Previewing {name}	正在试听 {name}
 	Recall Plugin Preset	调用插件预设
 	User Presets	用户预设
+	Embedded audio sources: {count}	嵌入的音频源：{count}
+	Default score display grid	乐谱默认显示网格
+	Separate tags with commas	用逗号分隔标签
+	Tags	标签
+	Click a take to promote it or drag a clip to another alternate lane	单击录次以提升它，或将片段拖到另一条候选轨道
+	Show MIDI controller lane	显示 MIDI 控制器轨道
+	Internal Detector	内部检测器
+	Key Input	触发输入
+	Unavailable Key Bus	触发总线不可用
+	Follow Score Setup ({grid})	遵循乐谱设置（{grid}）
+	Dynamics Processor	动态处理器
+	Timed text for {}	{} 的定时文本
+	Search Transcript	搜索转录文本
+	Import Timed Text	导入定时文本
+	No transcript matches	没有匹配的转录文本
+	Showing the first 500 results	显示前 500 个结果
+	Select one audio clip to attach timed text.	请选择一个音频片段以附加定时文本。
+	Paste start and end times in milliseconds relative to the clip, then the word. Separate columns with tabs.	粘贴相对于片段的起止时间（毫秒）及其后的词语。用制表符分隔各列。
+	Timed transcript	定时转录文本
+	Attach	附加
+	Expander/Gate	扩展器/噪声门
+	Assign Alternate Playlist	分配候选播放列表
+	Playlists for {}	{} 的播放列表
+	{} · {}	{} · {}
+	{track}, samples {start}–{end}: missing media	{track}，采样 {start}–{end}：缺少媒体
+	Handle length (seconds)	音频余量长度（秒）
+	Estimated source tempo: {bpm:.1} BPM	估算的源速度：{bpm:.1} BPM
+	Field Recorder Metadata	现场录音机元数据
+	Channel {index}	通道 {index}
+	Scene	场次
+	Take	镜次
+	Analyze Source Tempo	分析源速度
+	Apply Stretch	应用伸缩
+	Source tempo could not be determined.	无法估算源速度。
+	Analyzing source audio…	正在分析源音频…
+	Save Translation Report…	保存转换报告…

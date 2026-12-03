@@ -8,7 +8,7 @@ use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{
     AUTOMATION_SUSPENDED, AutoParam, AutomationLane, AutomationMode, AutomationWriteType, INSERT_SLOTS, Insert, SEND_SLOTS, SendSlot, Session,
-    TrackId, plugin_automation_arm_flag, plugin_automation_arm_prefix, plugin_automation_protected_flag, plugin_automation_write_enabled,
+    TrackId, plugin_automation_arm_flag, plugin_automation_arm_prefix, plugin_automation_protected_flag, plugin_automation_write_enabled, sidechain,
 };
 
 mod session_presets;
@@ -180,6 +180,15 @@ pub fn specs() -> Vec<CommandSpec> {
             manual_delay
         ),
         cmd!("mix.insert_remove", "Remove Insert", [], None, "{track?, slot}", has_selection, insert_remove),
+        cmd!(
+            "mix.insert_key",
+            "Set Compressor Key Input",
+            [],
+            None,
+            "{track?, slot, bus?: bus id | null (internal); omit bus to read}",
+            has_selection,
+            insert_key
+        ),
         cmd!("mix.insert_bypass", "Bypass Insert", [], None, "{track?, slot, value?: bool}", has_selection, insert_bypass),
         cmd!(
             "automation.plugin_arm",
@@ -770,6 +779,7 @@ fn insert(e: &mut Engine, p: &Value) -> Result<Value> {
     if let Some(sl) = tr.mixer.inserts.get_mut(slot) {
         *sl = Some(ins);
     }
+    sidechain::set_insert_key(&mut s.edit, t, slot, None);
     let arm_prefix = plugin_automation_arm_prefix(t, slot);
     s.edit.flags.retain(|key| !key.starts_with(&arm_prefix));
     if auto_arm {
@@ -831,10 +841,39 @@ fn insert_remove(e: &mut Engine, p: &Value) -> Result<Value> {
         && let Some(insert) = tr.mixer.inserts.get_mut(slot)
     {
         *insert = None;
+        sidechain::set_insert_key(&mut s.edit, t, slot, None);
         let prefix = plugin_automation_arm_prefix(t, slot);
         s.edit.flags.retain(|key| !key.starts_with(&prefix));
     }
     Ok(json!({}))
+}
+
+fn insert_key(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "mix.insert_key";
+    let (track, slot) = track_slot(e, p, id, INSERT_SLOTS)?;
+    let session = e.session();
+    let supported = session.track(track).is_some_and(|track| {
+        track.mixer.inserts.get(slot).and_then(Option::as_ref).is_some_and(|insert| sidechain::supports_insert_key(track.kind, &insert.plugin))
+    });
+    if !supported {
+        return Err(bad(id, "choose a built-in compressor insert on an Aux Input or Routing Folder"));
+    }
+    let current = sidechain::insert_key(&session.edit, track, slot);
+    let bus = match p.get("bus") {
+        None => return Ok(json!({"track": track, "slot": slot, "bus": current})),
+        Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .map(soundcraft_model::BusId)
+                .filter(|&bus| session.bus(bus).is_some_and(|bus| sidechain::supports_key_format(bus.format)))
+                .ok_or_else(|| bad(id, "choose an existing mono or stereo key bus"))?,
+        ),
+    };
+    if current != bus {
+        sidechain::set_insert_key(&mut e.session_mut().edit, track, slot, bus);
+    }
+    Ok(json!({"track": track, "slot": slot, "bus": bus}))
 }
 
 fn insert_bypass(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -981,6 +1020,10 @@ fn insert_move(e: &mut Engine, p: &Value) -> Result<Value> {
     if let Some(tr) = s.track_mut(t) {
         tr.mixer.inserts.swap(from, to);
         if from != to {
+            let from_key = sidechain::insert_key(&s.edit, t, from);
+            let to_key = sidechain::insert_key(&s.edit, t, to);
+            sidechain::set_insert_key(&mut s.edit, t, from, to_key);
+            sidechain::set_insert_key(&mut s.edit, t, to, from_key);
             let src = plugin_automation_arm_prefix(t, from);
             let dst = plugin_automation_arm_prefix(t, to);
             let mut moved = Vec::new();

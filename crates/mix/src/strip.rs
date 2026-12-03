@@ -31,6 +31,7 @@ pub(crate) struct PluginSlot {
     /// Scratch for `apply_params`: indexes of the track's automation lanes for this slot, kept
     /// so the audio thread reuses its allocation.
     lanes: Vec<usize>,
+    pub(crate) key_alignment: super::key_alignment::KeyAlignment,
     pub(crate) failed: bool,
     /// A failed plugin is retried once on the next reset; a second failure keeps it out for the
     /// rest of the session, so a plugin that always fails stops oscillating the track's latency
@@ -41,7 +42,7 @@ pub(crate) struct PluginSlot {
 #[cfg(test)]
 impl PluginSlot {
     pub(crate) fn test_instance(id: String, ch: usize, plugin: Box<dyn Plugin>) -> Self {
-        Self { id, ch, plugin, applied: Vec::new(), lanes: Vec::new(), failed: false, retried: false }
+        Self { id, ch, plugin, applied: Vec::new(), lanes: Vec::new(), key_alignment: Default::default(), failed: false, retried: false }
     }
 }
 
@@ -75,6 +76,10 @@ pub(crate) struct Strip {
     /// Total latency of the active inserts (samples).
     pub(crate) latency: usize,
     pub(crate) reported_latency: usize,
+    pub(crate) key_inputs: [Option<BusId>; soundcraft_model::INSERT_SLOTS],
+    /// The part of the ordinary aux alignment available to move ahead of keyed inserts.
+    pub(crate) key_program_budget: Option<usize>,
+    pub(crate) key_program_delay: usize,
     pub(crate) console_tone: super::console::ToneState,
     console_post_insert: bool,
     console_bypass: bool,
@@ -184,6 +189,12 @@ impl Strip {
         floor.saturating_sub(self.compensation_latency()).saturating_add_signed(self.manual_delay as isize).min(MAX_LATENCY)
     }
 
+    pub(crate) fn clear_key_alignment(&mut self) {
+        for slot in self.plugins.iter_mut().flatten() {
+            slot.key_alignment.clear();
+        }
+    }
+
     pub(crate) fn set_console_track(&mut self, post_insert: bool, bypass: bool) {
         if (self.console_post_insert, self.console_bypass) != (post_insert, bypass) {
             self.console_post_insert = post_insert;
@@ -224,6 +235,9 @@ impl Strip {
             clipbuf: Vec::new(),
             latency: 0,
             reported_latency: 0,
+            key_inputs: Default::default(),
+            key_program_budget: None,
+            key_program_delay: 0,
             console_tone: Default::default(),
             console_post_insert: false,
             console_bypass: false,
@@ -282,7 +296,16 @@ impl SlotCtx<'_> {
             let state = if third { ins.state_bytes() } else { None };
             create_instance_for(&ins.plugin, state.as_deref(), self.sr, self.mb, ch, self.offline).map(|n| n.plugin)
         }?;
-        Some(PluginSlot { id: ins.plugin.clone(), ch, plugin, applied: Vec::new(), lanes: Vec::new(), failed: false, retried: false })
+        Some(PluginSlot {
+            id: ins.plugin.clone(),
+            ch,
+            plugin,
+            applied: Vec::new(),
+            lanes: Vec::new(),
+            key_alignment: Default::default(),
+            failed: false,
+            retried: false,
+        })
     }
 }
 
@@ -490,20 +513,32 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
 }
 
 /// Run the active inserts in order; records their latency and the first gain reduction.
-fn run_inserts(t: &Track, strip: &mut Strip, blk: Block, transport: &Transport, input_age: SignalAge) {
+fn run_inserts(t: &Track, strip: &mut Strip, blk: Block, transport: &Transport, input_age: SignalAge, busses: &HashMap<BusId, BusBuf>) {
     let Block { pos, frames, .. } = blk;
     let mut gr = 0.0f32;
     let inst_latency = strip.instrument_latency();
     let mut latency = inst_latency;
     let mut send_age = input_age.delayed(inst_latency);
+    let mut program_delay = 0usize;
     for (i, ins) in t.mixer.inserts.iter().enumerate() {
         let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get_mut(i)) else { continue };
         if !ins.active || ins.bypass || slot.failed {
+            slot.key_alignment.clear();
             continue;
         }
-        apply_params(slot, ins, t, i, pos, blk.automation_suspended);
+        apply_params(slot, ins, t, i, pos.saturating_sub(program_delay as Samples), blk.automation_suspended);
         slot.plugin.set_transport(transport);
-        slot.plugin.process(&mut strip.buf, frames);
+        if let Some(id) = strip.key_inputs.get(i).copied().flatten() {
+            let bus = busses.get(&id).filter(|bus| soundcraft_model::sidechain::supports_key_format(bus.fmt));
+            let budget = strip.key_program_budget.map(|base| base.saturating_sub(program_delay));
+            let (key, pad) = slot.key_alignment.align(id, bus, &mut strip.buf, frames, budget, send_age);
+            slot.plugin.process_with_key(&mut strip.buf, frames, key);
+            program_delay += pad;
+            send_age = send_age.delayed(pad);
+        } else {
+            slot.key_alignment.clear();
+            slot.plugin.process(&mut strip.buf, frames);
+        }
         if contain_failure(slot, &mut strip.buf, frames) {
             strip.failures.record(i);
             continue;
@@ -516,6 +551,7 @@ fn run_inserts(t: &Track, strip: &mut Strip, blk: Block, transport: &Transport, 
         }
     }
     strip.gr = gr;
+    strip.key_program_delay = program_delay;
     strip.set_reported_latency(latency);
     strip.send_pre_age = send_age;
     strip.send_post_age = send_age;
@@ -611,7 +647,7 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
     if audio && !strip.console_post_insert {
         strip.apply_console(blk);
     }
-    run_inserts(t, strip, blk, &transport, input_age);
+    run_inserts(t, strip, blk, &transport, input_age, busses);
     if audio && strip.console_post_insert {
         strip.apply_console(blk);
     }
@@ -625,8 +661,9 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
             d.extend_from_slice(src.get(..frames).unwrap_or(&[]));
         }
     }
-    apply_fader(t, vca, strip, blk);
-    gate_mute_automation(t, vca, strip, blk);
+    let fader_block = Block { pos: pos.saturating_sub(strip.key_program_delay as Samples), ..blk };
+    apply_fader(t, vca, strip, fader_block);
+    gate_mute_automation(t, vca, strip, fader_block);
 }
 
 /// Silences a block the plugin filled with NaN or infinity and takes the plugin out until the
@@ -755,7 +792,19 @@ mod apply_params_tests {
     fn recorder() -> (PluginSlot, Arc<Mutex<Vec<(String, f32)>>>) {
         let sets = Arc::new(Mutex::new(Vec::new()));
         let plugin = Box::new(Recorder { inner: soundcraft_dsp::create("gain").unwrap(), sets: Arc::clone(&sets) });
-        (PluginSlot { id: "gain".into(), ch: 2, plugin, applied: Vec::new(), lanes: Vec::new(), failed: false, retried: false }, sets)
+        (
+            PluginSlot {
+                id: "gain".into(),
+                ch: 2,
+                plugin,
+                applied: Vec::new(),
+                lanes: Vec::new(),
+                key_alignment: Default::default(),
+                failed: false,
+                retried: false,
+            },
+            sets,
+        )
     }
 
     fn lane(slot: u8, param: &str, point: Option<f32>) -> AutomationLane {

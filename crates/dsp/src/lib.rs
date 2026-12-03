@@ -216,6 +216,10 @@ pub trait Plugin: Send {
     fn param(&self, id: &str) -> Option<f32>;
     /// In-place processing of `channels` planar buffers each `frames` long.
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize);
+    /// A separate detector input. A connected key may contain no channels when its bus is unavailable.
+    fn process_with_key(&mut self, io: &mut [Vec<f32>], frames: usize, _key: &[Vec<f32>]) {
+        self.process(io, frames);
+    }
     /// Processing latency in samples (for delay compensation).
     fn latency(&self) -> usize {
         0

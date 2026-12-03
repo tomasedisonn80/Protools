@@ -1705,6 +1705,86 @@ fn alt_trim_stretches_either_edge_without_changing_pitch_and_undo_restores_the_s
 }
 
 #[test]
+fn monophonic_elastic_properties_and_stretch_drag_keep_the_voiced_melody_and_its_rest() {
+    use soundcraft_model::{ChannelFormat, FileFormat};
+
+    const FRAMES: usize = 38_400;
+    const NOTES: [(usize, usize, f32); 3] = [(0, 12_000, 173.0), (12_000, 24_000, 293.0), (26_400, FRAMES, 217.0)];
+    let mut s = Session::default();
+    s.edit.zoom.samples_per_px = 128.0;
+    let rate = s.sample_rate.hz();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Voiced melody"));
+    let mut samples = vec![0.0; FRAMES];
+    for (start, end, hz) in NOTES {
+        for (i, sample) in samples[start..end].iter_mut().enumerate() {
+            let phase = std::f32::consts::TAU * i as f32 * hz / rate as f32;
+            let envelope = i.min(end - start - 1 - i).min(240) as f32 / 240.0;
+            *sample = envelope * (0.32 * phase.sin() + 0.13 * (2.0 * phase + 0.48).sin() + 0.066 * (3.0 * phase + 0.21).sin());
+        }
+    }
+    let dry = vec![samples];
+    let source = soundcraft_engine::io::add_source(
+        &mut s,
+        "Synthesized monophonic source",
+        craft_audio::AudioBuffer { sample_rate: rate, channels: dry.clone() },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = Clip::audio(s.new_clip_id(), "Melody", source, 0, 6_144, FRAMES as i64);
+    let id = clip.id;
+    ops::place_clip(&mut s, track, clip.clone());
+    let mut h = harness_with(soundcraft_engine::Engine::new(s));
+    h.state_mut().run("track.elastic", json!({"track": track.0, "algorithm": "monophonic"})).unwrap();
+    h.state_mut().run("edit.mode", json!({"mode": "slip"})).unwrap();
+    h.state_mut().run("edit.tool", json!({"tool": "trim"})).unwrap();
+    h.run_steps(2);
+    let before = h.state().engine.session_arc();
+    let history = h.state().engine.undo_history().len();
+    let check = |app: &SoundApp, ratio: f64| {
+        let s = app.engine.session();
+        let result = s.find_clip(id).unwrap().1;
+        let length = (clip.length as f64 * ratio).round() as i64;
+        assert_eq!(result.range(), Range::new(clip.start, clip.start + length));
+        assert_eq!(result.stretch, 1.0);
+        assert_eq!(s.pool.get(source).unwrap().buffer.channels, dry);
+        let rendered = soundcraft_mix::render_clips(s, track, result.range());
+        let mono = &rendered[0];
+        assert_eq!(mono.len(), length as usize);
+        let generic = soundcraft_dsp::offline::time_stretch(&dry, ratio, rate as f32);
+        assert!(mono.iter().zip(&generic[0]).any(|(a, b)| (a - b).abs() > 0.07));
+        for (start, end, expected) in NOTES {
+            let middle = (((start + end) / 2) as f64 * ratio).round() as usize;
+            let frame = &mono[middle - 1_200..middle + 1_200];
+            let hz = soundcraft_dsp::pitch_detect::yin(frame, rate as f32, 90.0, 400.0, 0.15).expect("each voice is still pitched");
+            assert!((hz - expected).abs() < 3.0, "expected {expected} Hz, got {hz} Hz");
+            let peak = frame.iter().map(|x| x.abs()).fold(0.0_f32, f32::max);
+            assert!(peak > 0.30, "the note must retain its waveform energy");
+        }
+        let rest = (25_200.0 * ratio).round() as usize;
+        assert!(mono[rest - 120..rest + 120].iter().all(|sample| sample.abs() < 0.005));
+        assert_eq!(app.engine.undo_history().len(), history + 1);
+    };
+
+    h.state_mut().run("clip.elastic_properties", json!({"clip": id.0, "ratio": 0.7})).unwrap();
+    check(h.state(), 0.7);
+    assert!(h.state_mut().engine.undo());
+    assert_eq!(h.state().engine.session(), before.as_ref());
+    h.run_steps(2);
+
+    let tl = timeline(&h);
+    let lane = lane_rect(before.track(track).unwrap(), row(&h, 0), tl);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    start_drag(&mut h, pos2(x_of(&before, tl, clip.end()) - 3.0, lane.center().y));
+    assert!(matches!(h.state().gesture, Some(Gesture::StretchEdge { clip, start: false, .. }) if clip == id));
+    let target = clip.start + 57_600;
+    h.drop_at(pos2(x_of(&before, tl, target), lane.center().y));
+    h.step();
+    check(h.state(), 1.5);
+    assert!(h.state_mut().engine.undo());
+    assert_eq!(h.state().engine.session(), before.as_ref());
+}
+
+#[test]
 fn a_flick_past_the_last_track_selects_down_to_it() {
     let mut h = harness(4);
     let ids = row_ids(&h);
@@ -2655,6 +2735,102 @@ fn shift_arrow_cycles_each_edit_track_from_its_own_playlist() {
 
     h.state_mut().run("track.toggle_recent_playlist", json!({})).unwrap();
     assert_eq!(playlists(&h), [1, 0, 1]);
+}
+
+#[test]
+fn the_playlist_selector_assigns_an_inactive_take_to_a_compatible_track() {
+    use soundcraft_model::{ChannelFormat, Playlist};
+
+    let mut engine = soundcraft_engine::Engine::default();
+    let s = engine.session_mut();
+    let from = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Donor"));
+    let to = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Receiver"));
+    let mono = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Mono"));
+    let clip = test_clip(s.new_clip_id().0, 42_000, 5_000);
+    let take = Playlist { name: "Vox Take".into(), clips: vec![clip] };
+    s.track_mut(from).unwrap().playlists.push(take.clone());
+    s.track_mut(mono).unwrap().playlists.push(Playlist::new("Incompatible Take"));
+    let original = engine.session_arc();
+    let mut h = harness_with(engine);
+    let undo = h.state().engine.undo_history().len();
+
+    h.get_by_role_and_label(Role::ComboBox, "Playlists for Receiver").click();
+    h.run_steps(3);
+    let submenu = h.get_by_label("Assign Alternate Playlist").rect().center();
+    h.hover_at(submenu);
+    h.run_steps(20);
+    assert!(h.query_by_label("Mono · Incompatible Take").is_none());
+    assert!(h.query_by_label("Donor · Donor").is_none(), "the main playlist can't be reassigned");
+    h.get_by_label("Donor · Vox Take").click();
+    h.run_steps(3);
+
+    let current = h.state().engine.session();
+    assert_eq!(current.track(to).unwrap().playlist(), Some(&take));
+    assert_eq!(current.track(from).unwrap().playlists.len(), 1);
+    assert_eq!(current.track(from).unwrap().playlist(), original.track(from).unwrap().playlist());
+    assert_eq!(h.state().engine.undo_history().len(), undo + 1);
+    assert!(h.state_mut().engine.undo());
+    assert_eq!(h.state().engine.session().tracks, original.tracks);
+}
+
+#[test]
+fn dragging_an_alternate_clip_between_tracks_preserves_the_main_playlists_and_undoes_once() {
+    use soundcraft_model::{ChannelFormat, FileFormat, Playlist};
+
+    let mut engine = soundcraft_engine::Engine::default();
+    engine.execute("edit.mode", &json!({"mode": "slip"})).unwrap();
+    let s = engine.session_mut();
+    let tracks = [("Original", ChannelFormat::Stereo), ("Edited", ChannelFormat::Stereo), ("Incompatible", ChannelFormat::Mono)]
+        .map(|(name, format)| s.add_track(TrackKind::Audio, format, Some(name)));
+    let buffer = craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![vec![0.25; 25_000], vec![0.5; 25_000]] };
+    let source = soundcraft_engine::io::add_source(s, "Stereo audio", buffer, None, FileFormat::Wav);
+    let clip = Clip::audio(s.new_clip_id(), "Trimmed take", source, 3_000, 16_000, 9_000);
+    for (index, track) in tracks.into_iter().enumerate() {
+        let main = Clip::audio(s.new_clip_id(), "Main", source, 0, 1_000, 3_000);
+        let track = s.track_mut(track).unwrap();
+        track.view = "playlists".into();
+        track.playlists[0].clips.push(main);
+        track.playlists.push(Playlist { name: format!("Take {index}"), clips: if index == 0 { vec![clip.clone()] } else { Vec::new() } });
+    }
+    let before = engine.session_arc();
+    let undo = engine.undo_history().len();
+    let mut h = harness_with(engine);
+    let tl = timeline(&h);
+    let point = |i, at| {
+        let lane_y = row(&h, i).top() + before.track(tracks[i]).unwrap().height.points() + LANE_H * 0.5;
+        pos2(x_of(&before, tl, at), lane_y)
+    };
+    let from = point(0, 18_000);
+    let bad_drop = point(2, 32_000);
+    let good_drop = point(1, 32_000);
+    let expected_start = sample_at(&before, tl, good_drop.x) - (sample_at(&before, tl, from.x) - clip.start);
+    let transfer = |h: &mut Harness<SoundApp>, to| {
+        h.hover_at(from);
+        h.step();
+        h.drag_at(from);
+        h.step();
+        h.hover_at(to);
+        h.step();
+        h.drop_at(to);
+        h.step();
+    };
+    transfer(&mut h, bad_drop);
+    assert!(h.state().ui.status.contains("compatible"));
+    assert!(std::sync::Arc::ptr_eq(&before, &h.state().engine.session_arc()));
+    assert_eq!(h.state().engine.undo_history().len(), undo);
+
+    transfer(&mut h, good_drop);
+    let after = h.state().engine.session();
+    assert!(after.track(tracks[0]).unwrap().playlists[1].clips.is_empty());
+    assert_eq!(after.track(tracks[1]).unwrap().playlists[1].clips, [Clip { start: expected_start, ..clip }]);
+    for track in tracks {
+        let (old, new) = (before.track(track).unwrap(), after.track(track).unwrap());
+        assert_eq!(new.active_playlist, old.active_playlist);
+        assert_eq!(new.playlist(), old.playlist());
+    }
+    assert_eq!(h.state().engine.undo_history().len(), undo + 1);
+    assert!(h.state_mut().engine.undo());
+    assert_eq!(h.state().engine.session().tracks, before.tracks);
 }
 
 #[test]

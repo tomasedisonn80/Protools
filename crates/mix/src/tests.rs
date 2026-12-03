@@ -1323,6 +1323,133 @@ fn saturation_activity_reflects_signal_strength_and_excludes_bypassed_tracks() {
 }
 
 #[test]
+fn external_compressor_key_ducks_program_without_summing_the_key_bus() {
+    use soundcraft_model::sidechain::{COMPRESSOR, set_insert_key};
+
+    let mut session = Session::default();
+    session.edit.click = false;
+    let program_input = session.add_bus("Program source", ChannelFormat::Mono);
+    let program = session.add_bus("Program", ChannelFormat::Mono);
+    let key_input = session.add_bus("Key source", ChannelFormat::Mono);
+    let key_bus = session.add_bus("Key only", ChannelFormat::Mono);
+    // The compressor is earlier in the track list than either feeder and needs both buses.
+    let receiver = session.add_track(TrackKind::Aux, ChannelFormat::Mono, None);
+    let receiver_track = session.track_mut(receiver).unwrap();
+    receiver_track.mixer.input = Route::Bus(program);
+    receiver_track.mixer.pan = vec![-1.0];
+    let mut compressor = Insert::new(COMPRESSOR);
+    compressor.params.extend([("threshold".into(), -20.0), ("ratio".into(), 16.0), ("attack".into(), 0.1), ("release".into(), 5.0)]);
+    receiver_track.mixer.inserts[0] = Some(compressor);
+    receiver_track.mixer.inserts[1] = Some(Insert::new("gain"));
+    for (input, output) in [(program_input, program), (key_input, key_bus)] {
+        let feeder = session.add_track(TrackKind::Aux, ChannelFormat::Mono, None);
+        let track = session.track_mut(feeder).unwrap();
+        track.mixer.input = Route::Bus(input);
+        track.mixer.output = Route::Bus(output);
+    }
+    let samples = 16_384usize;
+    let tone: Vec<_> =
+        (0..samples).map(|frame| if frame < 12_288 { 0.1 * (std::f32::consts::TAU * frame as f32 / 48.0).sin() } else { 0.0 }).collect();
+    let pulses: Vec<_> = (0..samples).map(|frame| if (4_096..8_192).contains(&frame) || frame >= 12_288 { 0.9 } else { 0.0 }).collect();
+    for (idx, (input, signal)) in [(program_input, tone), (key_input, pulses)].into_iter().enumerate() {
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let source = SourceId(800 + idx as u64);
+        session.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![signal] })));
+        let clip = session.new_clip_id();
+        let track = session.track_mut(track).unwrap();
+        track.mixer.output = Route::Bus(input);
+        track.playlist_mut().unwrap().clips.push(Clip::audio(clip, "Generated", source, 0, 0, samples as i64));
+    }
+    let neighbor = add_dc_track(&mut session, 0.03, samples);
+    session.track_mut(neighbor).unwrap().mixer.pan = vec![1.0];
+    let internal = render_range(&session, Range::new(0, samples as i64), 256);
+    let inserts = session.track(receiver).unwrap().mixer.inserts.clone();
+    set_insert_key(&mut session.edit, receiver, 0, Some(key_bus));
+    let keyed = render_range(&session, Range::new(0, samples as i64), 256);
+    let peak = |output: &[f32]| output.iter().fold(0.0f32, |peak, x| peak.max(x.abs()));
+    assert_eq!(&keyed[0][1024..4096], &internal[0][1024..4096]);
+    let unkeyed_peak = peak(&internal[0][6144..8192]);
+    assert!(unkeyed_peak > 0.04, "program signal should be present: {unkeyed_peak}");
+    let keyed_peak = peak(&keyed[0][6144..8192]);
+    assert!(keyed_peak < 0.5 * unkeyed_peak, "compressor did not duck the program: {keyed_peak} / {unkeyed_peak}");
+    assert!(peak(&keyed[0][10_240..12_288]) > 0.99 * peak(&internal[0][10_240..12_288]));
+    assert!(peak(&keyed[0][13_312..]) < 1e-8, "key must never enter the program buffer or main output");
+    assert_eq!(keyed[1], internal[1]);
+    assert_eq!(session.track(receiver).unwrap().mixer.inserts, inserts);
+}
+
+#[test]
+fn sidechain_delay_keeps_gain_reduction_on_the_program_event() {
+    use soundcraft_model::sidechain::{COMPRESSOR, set_insert_key};
+
+    const FRAMES: usize = 8192;
+    const EVENT: usize = 4096;
+    let (mut session, program) = session_with_dc(0.1, FRAMES);
+    session.edit.click = false;
+    let program_bus = session.add_bus("Program", ChannelFormat::Mono);
+    let key_source = session.add_bus("Key source", ChannelFormat::Mono);
+    let key_bus = session.add_bus("Key return", ChannelFormat::Mono);
+    let compressor = session.add_track(TrackKind::Aux, ChannelFormat::Mono, None);
+    let key_return = session.add_track(TrackKind::Aux, ChannelFormat::Mono, None);
+    session.track_mut(program).unwrap().mixer.output = Route::Bus(program_bus);
+    let receiver = session.track_mut(compressor).unwrap();
+    receiver.mixer.input = Route::Bus(program_bus);
+    receiver.mixer.pan = vec![-1.0];
+    let mut keyed = Insert::new(COMPRESSOR);
+    keyed.params.extend([("threshold".into(), -20.0), ("ratio".into(), 16.0), ("attack".into(), 0.1), ("release".into(), 5.0)]);
+    receiver.mixer.inserts[1] = Some(keyed);
+    set_insert_key(&mut session.edit, compressor, 1, Some(key_bus));
+
+    let key_track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    let pulse: Vec<_> = (0..FRAMES).map(|frame| if (EVENT..EVENT + 1024).contains(&frame) { 0.9 } else { 0.0 }).collect();
+    let key_audio = SourceId(899);
+    session.pool.insert(key_audio, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![pulse] })));
+    let id = session.new_clip_id();
+    let track = session.track_mut(key_track).unwrap();
+    track.mixer.output = Route::Bus(key_source);
+    track.playlist_mut().unwrap().clips.push(Clip::audio(id, "Generated key", key_audio, 0, 0, FRAMES as i64));
+    let track = session.track_mut(key_return).unwrap();
+    track.mixer.input = Route::Bus(key_source);
+    track.mixer.output = Route::Bus(key_bus);
+
+    let render = |session: &Session, block| render_range(session, Range::new(0, FRAMES as i64), block);
+    let control = render(&session, 127);
+    let reduction_start = |out: &[f32]| {
+        let dry = out[EVENT - 16].abs();
+        (EVENT..FRAMES).find(|&frame| out[frame].abs() < 0.75 * dry).unwrap()
+    };
+    let event_start = reduction_start(&control[0]);
+    assert!(event_start < EVENT + 16, "expected immediate reduction at key onset: {event_start}");
+    assert!(control[1].iter().all(|sample| sample.abs() < 1e-6));
+
+    // A second built-in Compressor with unity ratio adds exactly its lookahead delay.
+    let mut latency = Insert::new(COMPRESSOR);
+    latency.params.extend([("ratio".into(), 1.0), ("lookahead".into(), 5.0)]);
+    session.track_mut(key_return).unwrap().mixer.inserts[0] = Some(latency.clone());
+    let mut raw = session.clone();
+    raw.edit.delay_compensation = false;
+    let unaligned = render(&raw, 127);
+    assert_eq!(reduction_start(&unaligned[0]), event_start + 240);
+
+    let compensated = render(&session, 127);
+    assert_eq!(reduction_start(&compensated[0]), event_start);
+    assert!(control[0].iter().zip(&compensated[0]).all(|(a, b)| (a - b).abs() < 1e-6));
+
+    // The converse case keeps the earlier key in a sidechain-only delay line.
+    let former_return = session.track_mut(key_return).unwrap();
+    former_return.mixer.inserts[0] = None;
+    former_return.mixer.output = Route::None;
+    let direct_key = session.track_mut(key_track).unwrap();
+    direct_key.mixer.output = Route::Bus(key_bus);
+    // Removing a mono pan stage removes its center attenuation as well.
+    direct_key.mixer.trim_db = PanLaw::Minus3.center_db();
+    session.track_mut(compressor).unwrap().mixer.inserts[0] = Some(latency);
+    let earlier_key = render(&session, 127);
+    assert_eq!(reduction_start(&earlier_key[0]), event_start);
+    assert!(control[0].iter().zip(&earlier_key[0]).all(|(a, b)| (a - b).abs() < 1e-6));
+}
+
+#[test]
 fn delay_compensation_aligns_latent_tracks() {
     let mut s = Session::default();
     let mut imp = vec![0.0f32; 48_000];
@@ -2508,6 +2635,105 @@ fn render_clips_full_span(s: &Session, track: TrackId, range: Range) -> Vec<Vec<
         }
     }
     out
+}
+
+#[test]
+fn clip_effects_input_trim_changes_detector_activity_but_output_gain_does_not() {
+    let (mut session, track) = session_with_dc(0.5, 4096);
+    session.edit.click = false;
+    let track_state = session.track_mut(track).unwrap();
+    track_state.mixer.pan = vec![-1.0];
+    let clip = track_state.clips()[0].id;
+    let key = |param| format!("clip_fx.{}.{param}", clip.0);
+    let trim = key(crate::CLIP_FX_INPUT_TRIM);
+    let gain = key("gain");
+    let range = Range::new(0, 4096);
+    let render = |session: &Session| render_range(session, range, 233);
+    let raw = render(&session);
+    for (param, value) in [("comp.threshold", -18.0), ("comp.ratio", 8.0), ("comp.knee", 0.0), ("comp.attack", 0.1)] {
+        session.edit.values.insert(key(param), value);
+    }
+    let compressed = render(&session);
+    let sample = 3000;
+    let source = raw[0][sample];
+    let compressed_level = compressed[0][sample];
+    assert!(compressed_level < 0.4 * source, "the untrimmed detector should engage");
+
+    session.edit.values.insert(trim.clone(), -18.0);
+    let trimmed = render(&session);
+    let level_factor = db_to_gain(-18.0);
+    assert!(source * level_factor < db_to_gain(-18.0), "the input trim moves the detector below threshold");
+    assert!((trimmed[0][sample] / level_factor - source).abs() < 1e-6);
+    assert!(crate::clip_effects_status(&session, clip).input_trim);
+    let baked = render_clips(&session, track, range);
+    assert_eq!(trimmed[0], baked[0]);
+
+    session.edit.values.remove(&trim);
+    session.edit.values.insert(gain, -18.0);
+    let after = render(&session);
+    assert!((after[0][sample] / level_factor - compressed_level).abs() < 1e-6, "output gain must not change the detector");
+    assert!(after[0][sample] < 0.4 * trimmed[0][sample]);
+    assert!(!crate::clip_effects_status(&session, clip).input_trim);
+}
+
+#[test]
+fn clip_gate_attenuates_quiet_audio_without_processing_the_neighbor_clip() {
+    use crate::{CLIP_DYNAMICS_MODE, ClipDynamics, clip_effects_status};
+
+    let mut session = Session::default();
+    session.edit.click = false;
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    let gated = session.new_clip_id();
+    let neighbor = session.new_clip_id();
+    let source = SourceId(900);
+    let audio: Vec<_> = (0..8192).map(|frame| if (4096..6144).contains(&frame) { 0.5 } else { 0.02 }).collect();
+    session.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![audio] })));
+    let track_model = session.track_mut(track).unwrap();
+    track_model.mixer.pan = vec![-1.0];
+    track_model
+        .playlist_mut()
+        .unwrap()
+        .clips
+        .extend([Clip::audio(gated, "Quiet and loud", source, 0, 0, 8192), Clip::audio(neighbor, "Adjacent copy", source, 0, 8192, 8192)]);
+    let set = |session: &mut Session, param: &str, value| {
+        session.edit.values.insert(format!("clip_fx.{}.{param}", gated.0), value);
+    };
+    let span = Range::new(0, 16_384);
+    let dry = render_range(&session, span, 257);
+    for (parameter, value) in [
+        ("comp.threshold", -12.0),
+        ("comp.ratio", 8.0),
+        ("comp.attack", 0.1),
+        ("gate.threshold", -20.0),
+        ("gate.range", 18.0),
+        ("gate.hold", 0.0),
+        ("gate.attack", 0.05),
+        ("gate.release", 1.0),
+    ] {
+        set(&mut session, parameter, value);
+    }
+    // Existing compressor parameters are active in a session that has never selected a mode.
+    let legacy = render_range(&session, span, 257);
+    assert!(legacy[0][5400] < 0.8 * dry[0][5400]);
+    set(&mut session, CLIP_DYNAMICS_MODE, ClipDynamics::Gate.stored());
+    let wet = render_range(&session, span, 257);
+    let baked = render_clips(&session, track, span);
+    for output in [&wet[0], &baked[0]] {
+        for at in [2048, 7800] {
+            assert!((output[at] / dry[0][at] - db_to_gain(-18.0)).abs() < 1e-5, "incorrect gate range at {at}");
+        }
+        assert!((output[5400] - dry[0][5400]).abs() < 1e-6);
+        assert_eq!(&output[8192..], &dry[0][8192..]);
+    }
+    assert!(clip_effects_status(&session, gated).dynamics);
+    assert!(!clip_effects_status(&session, neighbor).dynamics);
+
+    let mut reopened = Session::from_json(&session.to_json().unwrap()).unwrap();
+    reopened.pool = session.pool.clone();
+    assert_eq!(ClipDynamics::of(&reopened, gated), ClipDynamics::Gate);
+    assert_eq!(render_range(&reopened, span, 257), wet);
+    set(&mut reopened, CLIP_DYNAMICS_MODE, ClipDynamics::Compressor.stored());
+    assert_eq!(render_range(&reopened, span, 257), legacy);
 }
 
 #[test]

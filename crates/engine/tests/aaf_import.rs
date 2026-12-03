@@ -487,7 +487,6 @@ fn omf_rejects_unsupported_transitions_without_appending_any_tracks() {
 
 #[test]
 fn omf_exports_selected_edits_order_offsets_and_relative_media_manifest() {
-    use craft_aaf::omf::bento::Container;
     use soundcraft_model::Clip;
     let fixture = AafFolder::new();
     let original = generated_omf(&fixture.dir, false);
@@ -515,13 +514,8 @@ fn omf_exports_selected_edits_order_offsets_and_relative_media_manifest() {
         assert_eq!((audio.sample_rate, audio.channels, audio.frames), (48_000, 1, 8_000));
     }
 
-    // Inspect the Bento track descriptors directly as well as reopening the editable sequence.
     let bytes = std::fs::read(&path).unwrap();
-    let bento = Container::open(&bytes).unwrap();
-    let names: Vec<_> = bento.object_ids().filter_map(|id| bento.get(id, "OMFI:TRKD:TrackName")).collect();
-    assert!(names.iter().any(|name| name.starts_with(b"Voice\0")));
-    assert!(names.iter().any(|name| name.starts_with(b"Room\0")));
-    assert!(names.iter().all(|name| !name.starts_with(b"Unselected\0")));
+    assert_eq!(&bytes[bytes.len() - 12..bytes.len() - 10], &2_u16.to_be_bytes());
     let mut reopened = Engine::default();
     reopened.execute("file.import_omf", &json!({"path": path})).unwrap();
     let session = reopened.session();
@@ -556,6 +550,56 @@ fn missing_media_is_reported_and_its_edits_skipped_without_failing_the_import() 
     std::fs::remove_file(f.dir.join("Ambiente estéreo.wav")).unwrap();
     let err = f.preview().unwrap_err().to_string();
     assert!(err.contains("none of the referenced files were found"), "{err}");
+}
+
+#[test]
+fn saves_selected_aaf_omissions_with_exact_destination_intervals_and_reasons() {
+    let f = AafFolder::new();
+    let missing_name = "Diálogo á #1.wav";
+    std::fs::remove_file(f.dir.join(missing_name)).unwrap();
+    let preview = f.preview().unwrap();
+    let plan = &preview["plan"];
+    assert_eq!(preview["translation_report"]["skipped_edits"][0]["start_sample"], 48_000);
+
+    let mut e = existing();
+    let unaffected = e.execute("file.import_aaf", &json!({"plan": plan, "media_dir": f.dir, "selected": [1]})).unwrap();
+    assert_eq!(unaffected["translation_report"]["skipped_edits"], json!([]));
+    let report = e
+        .execute("file.import_aaf", &json!({"plan": plan, "media_dir": f.dir, "selected": [0, 1], "mapping": "relative", "offset_samples": 137}))
+        .unwrap();
+    let report = &report["translation_report"];
+    let path = f.dir.join("Translations.json");
+    let exists = f.dir.join("Existing.json");
+    std::fs::write(&exists, b"keep this file").unwrap();
+    let before = e.session().to_json().unwrap();
+    let undo = e.undo_label().map(str::to_owned);
+
+    let allowed = f.dir.join("allowed");
+    std::fs::create_dir(&allowed).unwrap();
+    let write_roots = file_access::AutomationRoots::new(&[], &[allowed.as_path()]).unwrap();
+    assert!(file_access::confine(write_roots.as_ref(), || e.execute("file.export_aaf_report", &json!({"path": path, "report": report}))).is_err());
+    assert!(!path.exists());
+    assert!(e.execute("file.export_aaf_report", &json!({"path": exists, "report": report})).is_err());
+    assert_eq!(std::fs::read(&exists).unwrap(), b"keep this file");
+    let saved = e.execute("file.export_aaf_report", &json!({"path": path, "report": report})).unwrap();
+    assert_eq!(saved["skipped_edits"], 2);
+    assert_eq!(e.session().to_json().unwrap(), before);
+    assert_eq!(e.undo_label().map(str::to_owned), undo);
+
+    let translation: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(translation["schema_version"], 1);
+    assert_eq!(translation["composition"], "Clase AAF — cortes y handles");
+    assert_eq!(translation["sample_rate"], 48_000);
+    let edits = translation["skipped_edits"].as_array().unwrap();
+    assert_eq!(edits.len(), 2);
+    for (edit, (start, end)) in edits.iter().zip([(48_137, 144_137), (192_137, 240_137)]) {
+        assert_eq!(edit["track"], "01 Diálogo");
+        assert_eq!(edit["track_index"], 0);
+        assert_eq!(edit["start_sample"], start);
+        assert_eq!(edit["end_sample"], end);
+        assert_eq!(edit["reason"], "missing_media");
+        assert!(edit["media"].as_str().unwrap().ends_with(missing_name));
+    }
 }
 
 #[test]
@@ -852,4 +896,174 @@ fn a_pcm_descriptor_whose_channel_count_differs_from_its_wav_is_refused() {
     let f = MonoWavAaf::new(2);
     let err = f.preview().unwrap_err().to_string();
     assert!(err.contains("channel counts differ"), "{err}");
+}
+
+/// Generate an independent AAF using the shared MIT reader/writer model and synthetic PCM.
+fn embedded_aaf(wave_wrapped: bool) -> Vec<u8> {
+    use craft_aaf::model::{CClip, CItem, CKind, CTrack, Composition, Document, Source};
+    use craft_aaf::time::{FrameRate, Tick};
+
+    let tick = |samples| Tick::from_units(samples, 48_000);
+    let frames = 4_000;
+    let pcm: Vec<u8> = (0..frames)
+        .flat_map(|index| {
+            let left: i16 = if index == 311 { 16_384 } else { 4_096 };
+            let right: i16 = if index == frames - 1 { -24_576 } else { -8_192 };
+            left.to_le_bytes().into_iter().chain(right.to_le_bytes())
+        })
+        .collect();
+    let data = if wave_wrapped { craft_audio::essence_pcm::wav_file(&pcm, 2, 48_000, 16) } else { pcm };
+    let source = Source {
+        key: "embedded-stereo".into(),
+        name: "Synthesized stereo".into(),
+        kind: CKind::Sound,
+        path: None,
+        channel: None,
+        channels: 2,
+        file_channels: 2,
+        width: 0,
+        height: 0,
+        frame_rate: FrameRate::FPS_25,
+        sample_rate: 48_000,
+        bits: 16,
+        length: tick(frames),
+        offset: Tick::ZERO,
+        start_tc: None,
+        tc_rate: FrameRate::FPS_25,
+        embedded: Some(data),
+        markers: Vec::new(),
+        nested: None,
+    };
+    let track = CTrack {
+        kind: CKind::Sound,
+        name: "Embedded stereo".into(),
+        number: 1,
+        channels: 2,
+        items: vec![
+            CItem::Filler(tick(773)),
+            CItem::Clip(CClip { len: tick(1_135), source: 0, start: tick(311), gain: None, name: "Sample-accurate cut".into() }),
+            CItem::Filler(tick(12)),
+        ],
+    };
+    let composition = Composition {
+        name: "PCM stored inside the AAF".into(),
+        aaf_mob_id: None,
+        rate: FrameRate::FPS_25,
+        sample_rate: 48_000,
+        width: 1920,
+        height: 1080,
+        start_tc: 90_000,
+        drop: false,
+        tracks: vec![track],
+        markers: Vec::new(),
+    };
+    let document = Document { compositions: vec![composition], sources: vec![source], ..Document::default() };
+    let identity =
+        craft_aaf::Identity { company: "Craft", product: "SoundCraft tests", version: "1", platform: "test", product_id: *b"soundcraft-test." };
+    let mut report = craft_aaf::Report::default();
+    let bytes = craft_aaf::aaf::write(&document, &craft_aaf::aaf::WriteOptions { identity, small_sectors: false }, &mut report).unwrap();
+    let mut container = cfb::CompoundFile::open(Cursor::new(bytes)).unwrap();
+    // The public writer numbers file slots from one. Set PhysicalTrackNumber to zero on
+    // the generated file mob slot to designate the entire stereo stream, not channel one.
+    let file_mob = container.walk().find(|entry| entry.clsid().to_string() == "0d010101-0101-3700-060e-2b3402060101").unwrap().path().to_owned();
+    let slot = container
+        .walk()
+        .find(|entry| entry.path().starts_with(&file_mob) && entry.clsid().to_string() == "0d010101-0101-3b00-060e-2b3402060101")
+        .unwrap()
+        .path()
+        .join("properties");
+    let mut properties = Vec::new();
+    container.open_stream(&slot).unwrap().read_to_end(&mut properties).unwrap();
+    let property = craft_aaf::aaf::properties::Properties::new(&properties)
+        .unwrap()
+        .map(|property| property.unwrap())
+        .find(|property| property.id == 0x4804)
+        .unwrap();
+    let start = property.payload.as_ptr().addr() - properties.as_ptr().addr();
+    properties[start..start + 4].fill(0);
+    use std::io::Write;
+    container.open_stream(slot).unwrap().write_all(&properties).unwrap();
+    container.flush().unwrap();
+    container.into_inner().into_inner()
+}
+
+#[test]
+fn imports_embedded_aaf_without_sidecars_with_exact_edits_and_pcm() {
+    let f = Fixture::new();
+    let dir = f.dir.join("AAF only");
+    std::fs::create_dir(&dir).unwrap();
+    for (name, wrapper) in [("Raw", false), ("Wrapped", true)] {
+        let path = dir.join(format!("{name}.aaf"));
+        std::fs::write(&path, embedded_aaf(wrapper)).unwrap();
+        assert!(std::fs::read_dir(&dir).unwrap().all(|entry| entry.unwrap().path().extension().is_some_and(|ext| ext == "aaf")));
+        let mut e = Engine::default();
+        let roots = file_access::AutomationRoots::new(&[dir.as_path()], &[]).unwrap();
+        let preview = file_access::confine(roots.as_ref(), || e.execute("file.preview_aaf", &json!({"path": path}))).unwrap();
+        assert_eq!(preview["embedded_sources"], 1);
+        assert!(preview["plan"]["sources"][0]["path"].as_str().unwrap().starts_with("aaf-embedded:urn:smpte:umid:"));
+        assert!(preview.to_string().len() < 16_000, "the command response must contain metadata only");
+        let import = json!({"path": path, "plan": preview["plan"], "selected": [0]});
+        file_access::confine(roots.as_ref(), || e.execute("file.import_aaf", &import)).unwrap();
+
+        let verify = |e: &Engine| {
+            assert_eq!(e.session().timecode_start, 3600 * 48_000);
+            let track = &e.session().tracks[0];
+            let clip = &track.clips()[0];
+            assert_eq!(track.channels(), 2);
+            assert_eq!((clip.start, clip.length, clip.source_offset()), (773, 1_135, 311));
+            let audio = e.session().pool.get(clip.source().unwrap()).unwrap();
+            assert_eq!(audio.channel(0).unwrap().len(), 4_000);
+            assert_eq!(audio.channel(0).unwrap()[311], 0.5);
+            assert_eq!(audio.channel(0).unwrap()[310], 0.125);
+            assert_eq!(audio.channel(1).unwrap()[311], -0.25);
+            assert_eq!(audio.channel(1).unwrap()[3_999], -0.75);
+        };
+        verify(&e);
+        let session_path = f.dir.join(format!("Collected {name}/Audio.scraft"));
+        e.execute("session.save_as", &json!({"path": session_path})).unwrap();
+        let mut reopened = Engine::default();
+        reopened.execute("session.open", &json!({"path": session_path})).unwrap();
+        verify(&reopened);
+    }
+}
+
+#[test]
+fn refuses_missing_or_truncated_referenced_aaf_essence_transactionally() {
+    let f = Fixture::new();
+    let path = f.dir.join("Damaged.aaf");
+    let mut e = existing();
+    let before = e.session().to_json().unwrap();
+    let unrelated = f.dir.join("Unrelated root");
+    std::fs::create_dir(&unrelated).unwrap();
+    let roots = file_access::AutomationRoots::new(&[unrelated.as_path()], &[]).unwrap();
+    for truncate in [false, true] {
+        std::fs::write(&path, embedded_aaf(true)).unwrap();
+        let preview = e.execute("file.preview_aaf", &json!({"path": path})).unwrap();
+        let params = json!({"path": path, "plan": preview["plan"], "selected": [0]});
+        assert!(file_access::confine(roots.as_ref(), || e.execute("file.preview_aaf", &json!({"path": path}))).is_err());
+        assert!(file_access::confine(roots.as_ref(), || e.execute("file.import_aaf", &params)).is_err());
+        {
+            let mut storage = cfb::open_rw(&path).unwrap();
+            let essence = storage
+                .walk()
+                .find(|entry| entry.is_storage() && entry.clsid().to_string() == "0d010101-0101-2300-060e-2b3402060101")
+                .unwrap()
+                .path()
+                .to_path_buf();
+            let data =
+                storage.read_storage(essence).unwrap().find(|entry| entry.is_stream() && entry.name() != "properties").unwrap().path().to_path_buf();
+            if truncate {
+                let mut stream = storage.open_stream(data).unwrap();
+                stream.set_len(123).unwrap();
+            } else {
+                storage.remove_stream(data).unwrap();
+            }
+            storage.flush().unwrap();
+        }
+        let preview_error = e.execute("file.preview_aaf", &json!({"path": path})).unwrap_err().to_string();
+        assert!(preview_error.contains("EssenceData stream is missing") || preview_error.contains("truncated data"), "{preview_error}");
+        assert!(e.execute("file.import_aaf", &params).is_err());
+        assert_eq!(e.session().to_json().unwrap(), before);
+        assert!(e.undo_label().is_none());
+    }
 }

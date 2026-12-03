@@ -2,7 +2,7 @@ use crate::{SoundApp, localization::text};
 use egui::{Context, Ui};
 use serde_json::json;
 use soundcraft_engine::Engine;
-use soundcraft_engine::io::{AudioFileProperties, audio_source_file, probe_audio_file_properties};
+use soundcraft_engine::io::{AudioFileProperties, FieldRecorderMetadata, audio_source_file, field_recorder_metadata, probe_audio_file_properties};
 use soundcraft_model::{ClipId, SourceId, source_timestamp::source_user_timestamp};
 use soundcraft_time::Range;
 use std::sync::{Arc, OnceLock};
@@ -11,6 +11,7 @@ use std::sync::{Arc, OnceLock};
 pub struct SourceProperties {
     source: SourceId,
     timestamp: String,
+    production: Option<FieldRecorderMetadata>,
     name: String,
     path: String,
     clip_range: Option<(String, Range, u32)>,
@@ -25,6 +26,7 @@ impl SourceProperties {
         let mut props = Self {
             source: id,
             timestamp: source_user_timestamp(s, id).map(|samples| samples.to_string()).unwrap_or_default(),
+            production: field_recorder_metadata(s, id),
             name: source.name.clone(),
             path: source.path.clone(),
             clip_range,
@@ -83,6 +85,9 @@ impl SourceProperties {
                 ui.label(crate::localization::text("Reading file properties…"));
             }
         }
+        if let Some(metadata) = &self.production {
+            show_production(ui, metadata);
+        }
         if let Some((name, range, rate)) = &self.clip_range {
             ui.separator();
             ui.heading(crate::localization::text("Edited Clip"));
@@ -115,4 +120,22 @@ fn property(ui: &mut Ui, label: &'static str, value: impl Into<egui::WidgetText>
     ui.label(crate::localization::text(label));
     ui.add(egui::Label::new(value).wrap());
     ui.end_row();
+}
+
+fn show_production(ui: &mut Ui, metadata: &FieldRecorderMetadata) {
+    ui.separator();
+    ui.heading(crate::localization::text("Field Recorder Metadata"));
+    egui::Grid::new("source_production_metadata").num_columns(2).striped(true).show(ui, |ui| {
+        if let Some(scene) = &metadata.scene {
+            property(ui, "Scene", scene.as_str());
+        }
+        if let Some(take) = &metadata.take {
+            property(ui, "Take", take.as_str());
+        }
+        for (index, name) in &metadata.channels {
+            ui.label(crate::localized_format!("Channel {index}", index = index));
+            ui.add(egui::Label::new(name).wrap());
+            ui.end_row();
+        }
+    });
 }

@@ -2,7 +2,7 @@
 
 use crate::SoundApp;
 use crate::theme::{Tokens, mono};
-use egui::{Color32, Sense, vec2};
+use egui::{Color32, Sense, Ui, vec2};
 use serde_json::{Value, json};
 use soundcraft_midi::{CtrlEvent, CtrlKind, Note, Sequence, SysExEvent};
 use soundcraft_model::{AutomationMode, ClipContent, ClipId, Session};
@@ -12,8 +12,10 @@ use std::sync::Arc;
 
 mod color_palette;
 mod disk_usage;
+mod transcript;
 mod workspace;
 pub(crate) use color_palette::ColorPaletteState;
+pub(crate) use transcript::TranscriptWindow;
 pub(crate) use workspace::{WorkspacePreview, WorkspaceSearch, reveal_source_folder};
 
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
@@ -27,6 +29,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     event_list(app, ctx);
     midi_keyboard(app, ctx);
     workspace::show(app, ctx);
+    transcript::show(app, ctx);
     configurations(app, ctx);
     playback_engine(app, ctx);
     io_setup(app, ctx);
@@ -738,6 +741,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.audio_clip_double_click = app.ui.audio_clip_double_click;
     st.fade_presets = app.ui.fade_presets.clone();
     st.midi_clip_double_click_separate = app.ui.midi_clip_double_click_separate;
+    st.midi_controller_pencil_ms = app.ui.midi_controller_pencil_ms;
     st.new_tracks_tick_timebase = app.ui.new_tracks_tick_timebase;
     st.new_playlists_at_top = app.ui.new_playlists_at_top;
     st.show_target_playlists_after_send = app.ui.show_target_playlists_after_send;
@@ -1279,8 +1283,8 @@ pub fn shortcuts_window(app: &mut SoundApp, ctx: &egui::Context) {
 pub fn clip_effects(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_clip_effects;
     win(ctx, &mut open, "Clip Effects", vec2(560.0, 420.0), |ui| {
-        let clip = app.engine.session().edit.selected_clips.first().copied().or_else(|| {
-            let s = app.engine.session();
+        let s = app.engine.session();
+        let clip = s.edit.selected_clips.iter().copied().find(|&id| s.find_clip(id).is_some_and(|(_, c)| c.is_audio())).or_else(|| {
             s.tracks
                 .iter()
                 .filter(|t| s.edit.selected_tracks.contains(&t.id))
@@ -1306,50 +1310,154 @@ pub fn clip_effects(app: &mut SoundApp, ctx: &egui::Context) {
                 let _ = app.run("edit.clear_clip_effects", json!({"clips": [cid.0]}));
             }
         });
-        let get = |app: &SoundApp, k: &str, d: f32| app.engine.session().edit.values.get(&format!("clip_fx.{}.{k}", cid.0)).map_or(d, |v| *v as f32);
         egui::ScrollArea::vertical().show(ui, |ui| {
+            clip_fx_gain_slider(app, ui, cid, soundcraft_mix::CLIP_FX_INPUT_TRIM, "Clip effects input trim (dB)", f64::from(soundcraft_dsp::MIN_DB));
             ui.columns(2, |cols| {
-                for (col, (title, plugin, prefix)) in cols.iter_mut().zip([("EQ", "eq_7band", "eq."), ("Dynamics", "compressor", "comp.")]) {
-                    col.label(egui::RichText::new(title).strong());
-                    let Some(info) = soundcraft_dsp::plugin_info(plugin) else { continue };
-                    for p in info.params {
-                        let key = format!("{prefix}{}", p.id);
-                        let mut v = get(app, &key, p.default);
-                        let before = v;
-                        let mut wide = f64::from(v);
-                        crate::widgets::FineSlider::new(&mut wide, f64::from(p.min)..=f64::from(p.max))
-                            .text(p.name)
-                            .logarithmic(p.taper == soundcraft_dsp::Taper::Log && p.min > 0.0)
-                            .default_value(f64::from(p.default))
-                            .show(col);
-                        v = wide as f32;
-                        if (v - before).abs() > f32::EPSILON {
-                            let mut m = serde_json::Map::new();
-                            m.insert(key.clone(), json!(v));
-                            let _ = app.engine.execute_merged(
-                                "clip.effects_set",
-                                &json!({"clips": [cid.0], "params": m}),
-                                &format!("cfx:{}:{key}", cid.0),
-                            );
-                        }
-                    }
-                }
+                let [eq, dynamics] = cols else { return };
+                eq.label(egui::RichText::new(crate::localization::text("EQ")).strong());
+                clip_effect_module(app, eq, cid, "eq_7band", "eq.");
+                let mode = clip_dynamics_selector(app, dynamics, cid);
+                clip_effect_module(app, dynamics, cid, mode.plugin(), mode.prefix());
             });
-            let mut g = get(app, "gain", 0.0);
-            let before = g;
-            let mut wide = f64::from(g);
-            crate::widgets::FineSlider::new(&mut wide, -36.0..=24.0)
-                .text(crate::localization::text("Clip effects gain (dB)"))
-                .default_value(0.0)
-                .show(ui);
-            g = wide as f32;
-            if (g - before).abs() > f32::EPSILON {
-                let _ =
-                    app.engine.execute_merged("clip.effects_set", &json!({"clips": [cid.0], "params": {"gain": g}}), &format!("cfx:{}:gain", cid.0));
-            }
+            clip_fx_gain_slider(app, ui, cid, "gain", "Clip effects gain (dB)", -36.0);
         });
     });
     app.ui.show_clip_effects = open;
+}
+
+fn clip_fx_gain_slider(app: &mut SoundApp, ui: &mut Ui, clip: soundcraft_model::ClipId, key: &str, label: &str, min_db: f64) {
+    let stored = format!("clip_fx.{}.{key}", clip.0);
+    let before = app.engine.session().edit.values.get(&stored).copied().unwrap_or_default();
+    let mut value = before;
+    crate::widgets::FineSlider::new(&mut value, min_db..=f64::from(soundcraft_mix::CLIP_FX_MAX_GAIN_DB))
+        .text(crate::localization::text(label))
+        .default_value(0.0)
+        .show(ui);
+    if (value - before).abs() > f64::EPSILON {
+        let mut params = serde_json::Map::new();
+        params.insert(key.to_owned(), json!(value));
+        let _ = app.engine.execute_merged("clip.effects_set", &json!({"clips": [clip.0], "params": params}), &format!("cfx:{}:{key}", clip.0));
+    }
+}
+
+fn clip_dynamics_selector(app: &mut SoundApp, ui: &mut Ui, clip: soundcraft_model::ClipId) -> soundcraft_mix::ClipDynamics {
+    use soundcraft_mix::ClipDynamics;
+    let before = ClipDynamics::of(app.engine.session(), clip);
+    let mut mode = before;
+    let label = |mode| {
+        crate::localization::text(match mode {
+            ClipDynamics::Compressor => "Compressor",
+            ClipDynamics::Gate => "Expander/Gate",
+        })
+    };
+    let caption = crate::localization::text("Dynamics Processor");
+    egui::ComboBox::new(("clip_dynamics", clip.0), caption)
+        .selected_text(label(mode))
+        .show_ui(ui, |ui| {
+            for option in [ClipDynamics::Compressor, ClipDynamics::Gate] {
+                ui.selectable_value(&mut mode, option, label(option));
+            }
+        })
+        .response
+        .accessible_name(caption);
+    if mode != before {
+        let _ = app.run("clip.effects_set", json!({"clips": [clip.0], "dynamics": mode.id()}));
+    }
+    ClipDynamics::of(app.engine.session(), clip)
+}
+
+fn clip_effect_module(app: &mut SoundApp, ui: &mut Ui, clip: soundcraft_model::ClipId, plugin: &str, prefix: &str) {
+    let Some(info) = soundcraft_dsp::plugin_info(plugin) else { return };
+    for p in info.params {
+        let key = format!("{prefix}{}", p.id);
+        let stored = format!("clip_fx.{}.{key}", clip.0);
+        let before = app.engine.session().edit.values.get(&stored).copied().unwrap_or_else(|| f64::from(p.default));
+        let mut value = before;
+        crate::widgets::FineSlider::new(&mut value, f64::from(p.min)..=f64::from(p.max))
+            .text(crate::localization::text(p.name))
+            .logarithmic(p.taper == soundcraft_dsp::Taper::Log && p.min > 0.0)
+            .default_value(f64::from(p.default))
+            .show(ui);
+        if (value - before).abs() > f64::EPSILON {
+            let mut params = serde_json::Map::new();
+            params.insert(key.clone(), json!(value));
+            let _ = app.engine.execute_merged("clip.effects_set", &json!({"clips": [clip.0], "params": params}), &format!("cfx:{}:{key}", clip.0));
+        }
+    }
+}
+
+#[cfg(test)]
+mod clip_dynamics_tests {
+    use super::*;
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
+    use soundcraft_mix::ClipDynamics;
+    use soundcraft_model::{ChannelFormat, Clip, SourceId, TrackKind};
+
+    #[test]
+    fn clip_effects_shows_independent_input_trim_and_output_gain_values() {
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        let session = app.engine.session_mut();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let clip = session.new_clip_id();
+        session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(clip, "Selected", SourceId(9), 0, 0, 100));
+        session.edit.selected_clips = vec![clip];
+        app.run("clip.effects_set", json!({"clip": clip, "params": {"input_trim": -80.0, "gain": -6.0}})).unwrap();
+
+        let mut harness = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(800.0, 360.0)).build_ui_state(
+            move |ui, app: &mut SoundApp| {
+                clip_fx_gain_slider(
+                    app,
+                    ui,
+                    clip,
+                    soundcraft_mix::CLIP_FX_INPUT_TRIM,
+                    "Clip effects input trim (dB)",
+                    f64::from(soundcraft_dsp::MIN_DB),
+                );
+                clip_fx_gain_slider(app, ui, clip, "gain", "Clip effects gain (dB)", -36.0);
+            },
+            app,
+        );
+        harness.run_steps(2);
+        for (label, value) in [("Clip effects input trim (dB)", -80.0), ("Clip effects gain (dB)", -6.0)] {
+            let node = harness.query_all_by_label(label).find(|node| node.accesskit_node().role() == egui::Role::Slider).unwrap();
+            assert_eq!(node.accesskit_node().numeric_value(), Some(value));
+        }
+        let edit = &harness.state().engine.session().edit;
+        assert_eq!(edit.values.get(&format!("clip_fx.{}.input_trim", clip.0)), Some(&-80.0));
+        assert_eq!(edit.values.get(&format!("clip_fx.{}.gain", clip.0)), Some(&-6.0));
+    }
+
+    #[test]
+    fn clip_dynamics_selector_applies_gate_to_the_selected_clip_only() {
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        let session = app.engine.session_mut();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let selected = session.new_clip_id();
+        let other = session.new_clip_id();
+        let lane = session.track_mut(track).unwrap().playlist_mut().unwrap();
+        lane.clips.extend([Clip::audio(selected, "Selected", SourceId(9), 0, 0, 100), Clip::audio(other, "Other", SourceId(9), 0, 100, 100)]);
+
+        let mut harness = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(640.0, 360.0)).build_ui_state(
+            move |ui, app: &mut SoundApp| {
+                let mode = clip_dynamics_selector(app, ui, selected);
+                clip_effect_module(app, ui, selected, mode.plugin(), mode.prefix());
+            },
+            app,
+        );
+        harness.run_steps(2);
+        harness.query_all_by_label("Dynamics Processor").find(|node| node.accesskit_node().role() == egui::Role::ComboBox).unwrap().click();
+        harness.run_steps(2);
+        harness.get_by_label("Expander/Gate").click();
+        harness.run_steps(2);
+        let session = harness.state().engine.session();
+        assert_eq!(ClipDynamics::of(session, selected), ClipDynamics::Gate);
+        assert_eq!(ClipDynamics::of(session, other), ClipDynamics::Compressor);
+    }
 }
 
 #[cfg(test)]

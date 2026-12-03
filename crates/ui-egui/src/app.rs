@@ -80,6 +80,7 @@ impl SoundApp {
             palette: palette::PaletteState::default(),
             color_palette: panels::windows::ColorPaletteState::default(),
             workspace_search: panels::windows::WorkspaceSearch::default(),
+            transcript_window: panels::windows::TranscriptWindow::default(),
             workspace_preview: panels::windows::WorkspacePreview::default(),
             preferences: preferences::PreferencesState::default(),
             clip_list_selection: None,

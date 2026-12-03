@@ -65,6 +65,7 @@ mod automation;
 mod clips;
 mod console;
 mod instances;
+mod key_alignment;
 mod live_midi;
 mod meter;
 mod midi;
@@ -76,7 +77,9 @@ mod strip;
 mod threads;
 
 use automation::{copy_with_gain, pan_at, pan_segment, send_level, transport_at, volume_level};
-pub use clips::{ClipEffectsStatus, clip_effects_status, render_clip_scrub_span, render_scrub_span};
+pub use clips::{
+    CLIP_DYNAMICS_MODE, CLIP_FX_INPUT_TRIM, ClipDynamics, ClipEffectsStatus, clip_effects_status, render_clip_scrub_span, render_scrub_span,
+};
 pub use instances::{INSTRUMENT_SLOT, InstanceSpec, NewInstance, PluginFailures, PreparedInstance, create_instance, instance_specs, is_third_party};
 pub use live_midi::{LiveMidi, MAX_MIDI_PORTS, MAX_OWNERS, MidiPorts, midi_port_bit, midi_thru, midi_thru_for, midi_thru_target};
 pub use meter::{StripDelay, StripMeter};
@@ -91,7 +94,7 @@ pub use offline::{
 pub use pan::itu_stereo_fold;
 use pan::{PanSpec, apply_matrix, apply_matrix_span, build_matrix};
 pub use routing::solo_mutes;
-use routing::{InactiveRoutes, any_solo, processing_order, structure_fingerprint};
+use routing::{RouteSettings, any_solo, processing_order, structure_fingerprint};
 use strip::{
     Block, BusBuf, LiveInput, SlotCtx, Strip, apply_params, contain_failure, note_insert_latency, process_strip, strip_channels, strip_format,
 };
@@ -150,7 +153,7 @@ pub struct MixEngine {
     /// Snapshot key of the session the strips/order were synced to.
     synced: (usize, usize, usize),
     order: Vec<usize>,
-    inactive_routes: InactiveRoutes,
+    route_settings: RouteSettings,
     /// Current total compensation delay (samples) of the main mix: the slowest track and aux
     /// returns, and the master faders' inserts.
     pub latency: usize,
@@ -213,7 +216,7 @@ impl MixEngine {
             last_end: 0,
             synced: (0, 0, 0),
             order: Vec::new(),
-            inactive_routes: InactiveRoutes::default(),
+            route_settings: RouteSettings::default(),
             latency: 0,
             track_latency: 0,
             aux_fed: Vec::new(),
@@ -298,6 +301,7 @@ impl MixEngine {
         for s in self.strips.values_mut() {
             for p in s.plugins.iter_mut().flatten() {
                 p.plugin.reset();
+                p.key_alignment.clear();
                 if p.failed && !p.retried {
                     p.failed = false;
                     p.retried = true;
@@ -379,11 +383,13 @@ impl MixEngine {
                 cx.retire(st.instrument.take());
             }
         }
+        self.route_settings.sync(s);
         let console_post_inserts: HashSet<_> = soundcraft_model::console::post_insert_tracks(&s.edit).collect();
         let console_bypassed: HashSet<_> = soundcraft_model::console::bypassed_tracks(&s.edit).collect();
         for t in &s.tracks {
             let ch = strip_channels(t, main_ch);
             let strip = self.strips.entry(t.id).or_insert_with(Strip::new);
+            strip.key_inputs = self.route_settings.keys(t.id);
             strip.set_console_track(console_post_inserts.contains(&t.id), console_bypassed.contains(&t.id));
             strip.ignore_reported_delay = false;
             strip.manual_delay = 0;
@@ -393,6 +399,7 @@ impl MixEngine {
             }
             if t.inactive {
                 strip.console_tone.clear();
+                strip.clear_key_alignment();
                 if let Some(meter) = self.meters.get_mut(&t.id) {
                     meter.console_activity = None;
                 }
@@ -482,8 +489,7 @@ impl MixEngine {
         let key = (structure_fingerprint(s), s.tracks.len(), s.busses.len());
         if key != self.synced {
             self.sync(s);
-            self.inactive_routes.sync(s);
-            self.order = processing_order(s, &self.inactive_routes);
+            self.order = processing_order(s, &self.route_settings);
             self.synced = key;
         }
     }
@@ -633,6 +639,7 @@ impl MixEngine {
                     st.chase = true;
                     st.live.clear();
                     st.console_tone.clear();
+                    st.clear_key_alignment();
                 }
             }
             self.last_end = pos.saturating_add(frames as i64);
@@ -655,7 +662,7 @@ impl MixEngine {
         if s.edit.delay_compensation {
             for t in s.tracks.iter().filter(|t| is_aux(t) && is_live(t)) {
                 if let Route::Bus(bus) = &t.mixer.output
-                    && !self.inactive_routes.output(t.id)
+                    && !self.route_settings.output(t.id)
                     && !self.aux_fed.contains(bus)
                 {
                     self.aux_fed.push(*bus);
@@ -743,9 +750,11 @@ impl MixEngine {
                 st.scratch.resize(self.max_block, 0.0);
             }
             let live_in = self.live_input(midi_target);
+            st.key_program_budget = pdc.then(|| st.alignment_delay(lmax_a));
             process_strip(s, t, &mut st, &self.busses, &live_in, blk);
             let ch = st.buf.len();
-            st.align.set(if pdc { st.alignment_delay(lmax_a) } else { 0 }, ch);
+            let tail_alignment = if pdc { st.alignment_delay(lmax_a).saturating_sub(st.key_program_delay) } else { 0 };
+            st.align.set(tail_alignment, ch);
             st.align.process(&mut st.buf, frames);
             st.send_post_age = st.send_post_age.delayed(st.align.len);
             st.out_extra.set(0, ch);
@@ -853,9 +862,10 @@ impl MixEngine {
             *aggregate = Some(aggregate.map_or(activity, |peak| peak.max(activity)));
         }
         m.plugin_failures = strip.failures;
-        m.delay = Some(StripDelay { reported: strip.reported_latency, compensation: strip.align.len + strip.out_extra.len });
+        m.delay =
+            Some(StripDelay { reported: strip.reported_latency, compensation: strip.key_program_delay + strip.align.len + strip.out_extra.len });
         let src_fmt = strip_format(t, strip.buf.len());
-        let inactive_sends = self.inactive_routes.sends(t.id);
+        let inactive_sends = self.route_settings.sends(t.id);
         for (i, snd) in t.mixer.sends.iter().enumerate() {
             let Some(snd) = snd else { continue };
             if strip.muted || inactive_sends.get(i).copied().unwrap_or_default() {
@@ -909,7 +919,7 @@ impl MixEngine {
             _ => &strip.buf,
         };
         // Keep the output delay line current while the assignment is off.
-        if self.inactive_routes.output(t.id) {
+        if self.route_settings.output(t.id) {
             return;
         }
         let (dst, dst_fmt) = match &t.mixer.output {

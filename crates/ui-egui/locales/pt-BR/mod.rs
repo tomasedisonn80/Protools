@@ -1,6 +1,41 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Assign Alternate Playlist" => "Atribuir playlist alternativa",
+        "Playlists for {}" => "Playlists de {}",
+        "{} · {}" => "{} · {}",
+        "{track}, samples {start}–{end}: missing media" => "{track}, amostras {start}–{end}: mídia ausente",
+        "Handle length (seconds)" => "Duração das margens (segundos)",
+        "Estimated source tempo: {bpm:.1} BPM" => "Andamento estimado da fonte: {bpm:.1} BPM",
+        "Field Recorder Metadata" => "Metadados do gravador de campo",
+        "Channel {index}" => "Canal {index}",
+        "Scene" => "Cena",
+        "Take" => "Tomada",
+        "Analyze Source Tempo" => "Analisar andamento da fonte",
+        "Apply Stretch" => "Aplicar alongamento",
+        "Source tempo could not be determined." => "Não foi possível estimar o andamento da fonte.",
+        "Analyzing source audio…" => "Analisando o áudio da fonte…",
+        "Save Translation Report…" => "Salvar relatório de conversão…",
+        "Embedded audio sources: {count}" => "Fontes de áudio incorporadas: {count}",
+        "Default score display grid" => "Grade padrão de exibição da partitura",
+        "Separate tags with commas" => "Separe as tags com vírgulas",
+        "Tags" => "Tags",
+        "Click a take to promote it or drag a clip to another alternate lane" => "Clique em uma tomada para promovê-la ou arraste um clipe para outra pista alternativa",
+        "Show MIDI controller lane" => "Mostrar pista de controladores MIDI",
+        "Internal Detector" => "Detector interno",
+        "Key Input" => "Entrada de controle",
+        "Unavailable Key Bus" => "Barramento de controle indisponível",
+        "Follow Score Setup ({grid})" => "Seguir Configuração da Partitura ({grid})",
+        "Dynamics Processor" => "Processador de dinâmica",
+        "Timed text for {}" => "Texto sincronizado de {}",
+        "Search Transcript" => "Pesquisar transcrição",
+        "Import Timed Text" => "Importar texto sincronizado",
+        "No transcript matches" => "Nenhum resultado na transcrição",
+        "Showing the first 500 results" => "Exibindo os primeiros 500 resultados",
+        "Select one audio clip to attach timed text." => "Selecione um clipe de áudio para anexar texto sincronizado.",
+        "Paste start and end times in milliseconds relative to the clip, then the word. Separate columns with tabs." => "Cole os tempos inicial e final em milissegundos relativos ao clipe, seguidos da palavra. Separe as colunas com tabulações.",
+        "Timed transcript" => "Transcrição sincronizada",
+        "Attach" => "Anexar",
         "Current Preset" => "Predefinição atual",
         "Show Only Alternate Lanes with Clips in Selection" => "Mostrar apenas pistas alternativas com clipes na seleção",
         "Select a time range to filter alternate lanes" => "Selecione um intervalo de tempo para filtrar as pistas alternativas",
@@ -8,7 +43,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Master Saturation" => "Saturação no master",
         "Master Saturation Activity" => "Atividade de saturação no master",
         "Inactive" => "Inativo",
-        "Peak signal change from saturation, shown as a percentage of full scale" => "Alteração máxima no sinal causada pela saturação, em porcentagem da escala total",
+        "Peak signal change from saturation, shown as a percentage of full scale" => {
+            "Alteração máxima no sinal causada pela saturação, em porcentagem da escala total"
+        }
         "Analog Saturation placement for {}" => "Posição da saturação analógica para {}",
         "Bypass Analog Saturation for {}" => "Ignorar saturação analógica para {}",
         "Saturation Activity for {}" => "Atividade de saturação para {}",
@@ -39,7 +76,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Shared drive for audio tracks" => "Intensidade compartilhada pelas faixas de áudio",
         "Tone " => "Timbre ",
         "Analog Saturation Tone" => "Timbre da saturação analógica",
-        "Negative values darken the sound. Positive values brighten it." => "Valores negativos deixam o som mais escuro. Valores positivos deixam o som mais brilhante.",
+        "Negative values darken the sound. Positive values brighten it." => {
+            "Valores negativos deixam o som mais escuro. Valores positivos deixam o som mais brilhante."
+        }
         "Character" => "Caráter",
         "Track: {}" => "Faixa: {}",
         "Existing Name" => "Nome atual",
@@ -59,7 +98,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Bounce saved, but audio import failed: {error}" => "Mixagem salva, mas a importação do áudio falhou: {error}",
         "Bounced and imported {name}" => "Mixagem renderizada e importada: {name}",
         "Show real-time note changes" => "Mostrar alterações de notas em tempo real",
-        "Outlines show playback positions. Edit the filled source notes." => "Os contornos indicam as posições de reprodução. Edite as notas preenchidas da origem.",
+        "Outlines show playback positions. Edit the filled source notes." => {
+            "Os contornos indicam as posições de reprodução. Edite as notas preenchidas da origem."
+        }
         "Link Same-Type Tracks" => "Vincular faixas do mesmo tipo",
         "+ Marker" => "+ Marcador",
         "+ Selection" => "+ Seleção",
@@ -760,7 +801,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Score playback scrolling" => "Rolagem da partitura durante a reprodução",
         "Tick delay" => "Atraso em ticks",
         "A4" => "A4",
-        "Adds silence from the surrounding session timecode frame edges to the bounce range." => "Adiciona silêncio entre o intervalo renderizado e os limites dos quadros de timecode.",
+        "Adds silence from the surrounding session timecode frame edges to the bounce range." => {
+            "Adiciona silêncio entre o intervalo renderizado e os limites dos quadros de timecode."
+        }
         "Automatic height" => "Altura automática",
         "Landscape" => "Paisagem",
         "Letter" => "Carta",

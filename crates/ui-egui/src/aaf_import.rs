@@ -1,6 +1,6 @@
 //! Session-data import UI. File parsing goes through engine commands; successful insertion is
 //! a single undoable command. Nothing in this window replaces or saves the active document.
-use crate::SoundApp;
+use crate::{SoundApp, localization::text};
 use egui::{RichText, ScrollArea};
 use serde_json::{Value, json};
 use std::sync::mpsc::{self, Receiver};
@@ -145,7 +145,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     if state.pending {
         state.pending = false;
         let indices: Vec<_> = state.selected.iter().enumerate().filter_map(|(i, on)| on.then_some(i)).collect();
-        let params = json!({"plan":state.preview.as_ref().and_then(|v|v.get("plan")),"media_dir":state.media_dir,"selected":indices,"media":"copy","mapping":if state.absolute{"absolute"}else{"relative"},"offset_samples":state.offset.parse::<i64>().ok()});
+        let params = json!({"plan":state.preview.as_ref().and_then(|v|v.get("plan")),"path":state.path,"composition":(!state.composition.is_empty()).then_some(&state.composition),"media_dir":state.media_dir,"selected":indices,"media":"copy","mapping":if state.absolute{"absolute"}else{"relative"},"offset_samples":state.offset.parse::<i64>().ok()});
         match app.run("file.import_aaf", params) {
             Ok(v) => {
                 state.report = Some(v);
@@ -167,7 +167,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     && let Some(path)=app.services.pick_open.as_ref().and_then(|pick|pick("file.import_aaf",&["aaf"])) {
                     match crate::dialogs::unicode(&path) { Ok(p)=>state.set_path(p.to_string()), Err(e)=>state.error=Some(e.to_string()) }
                 }
-                if ui.add_enabled(state.busy.is_none()&&!state.path.is_empty()&&!state.media_dir.is_empty(),egui::Button::new("Analyze AAF")).clicked() { state.analyze(ctx); }
+                if ui.add_enabled(state.busy.is_none()&&!state.path.is_empty(),egui::Button::new("Analyze AAF")).clicked() { state.analyze(ctx); }
             });
             if state.busy.is_some() { ui.horizontal(|ui|{ui.spinner();ui.label("Reading source properties and locating media…");}); }
             if !state.compositions.is_empty() {
@@ -194,7 +194,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         ui.label(RichText::new("Source Properties").strong());
                         if let Some(p)=&preview {
                             ui.label(format!("Name: {}",p["name"].as_str().unwrap_or("")));
-                            ui.label("Type: AAF • external PCM WAV");
+                            ui.label(text("Type: AAF"));
+                            if let Some(count) = p["embedded_sources"].as_u64().filter(|count| *count > 0) {
+                                ui.label(crate::localized_format!("Embedded audio sources: {count}", count = count));
+                            }
                             ui.label(format!("Start: {}",p["start_timecode"].as_str().unwrap_or("")));
                             ui.label(format!("Frame rate: {} fps",p["frame_rate"].as_str().unwrap_or("")));
                             ui.label(format!("Sample rate: {} Hz",p["sample_rate"]));
@@ -204,7 +207,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     ui.add_space(8.0);
                     ui.group(|ui| {
                         ui.label(RichText::new("Media Options").strong());
-                        ui.label("Locate source WAV files in:");
+                        ui.label(text("Linked WAV files folder (if needed):"));
                         if ui.add_enabled(state.busy.is_none(),egui::TextEdit::singleline(&mut state.media_dir).desired_width(275.0)).changed(){state.preview=None;}
                         if ui.add_enabled(state.busy.is_none(),egui::Button::new("Choose media folder…")).clicked()
                             && let Some(dir)=app.services.pick_folder.as_ref().and_then(|pick|pick(std::path::Path::new(&state.media_dir))){
@@ -273,36 +276,75 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             state.open = false;
         }
     }
-    if let Some(report) = &state.report {
-        let mut open = true;
-        egui::Window::new("AAF Import Report").id(egui::Id::unique("aaf_import_report")).open(&mut open).default_size([640.0, 400.0]).show(
-            ctx,
-            |ui| {
-                ui.heading("Session data imported");
-                ui.label(format!("{} new tracks • {} complete sources", report["tracks"].as_array().map_or(0, Vec::len), report["sources"]));
-                ui.label("Clips remain editable. Use Save Session to collect copied media.");
-                if ui.button("Go to first imported clip").clicked()
-                    && let Some(at) = report["first_clip_sample"].as_i64()
-                {
-                    let _ = app.run("transport.locate", json!({"at":at}));
-                }
-                if ui.button("Copy complete report").clicked() {
-                    ctx.copy_text(serde_json::to_string_pretty(report).unwrap_or_default());
-                }
-                ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                    if let Some(warnings) = report["warnings"].as_array() {
-                        for w in warnings {
-                            ui.label(w.as_str().unwrap_or(""));
-                        }
-                    }
-                });
-            },
-        );
-        if !open {
-            state.report = None;
-        }
+    if let Some(report) = &state.report
+        && !show_import_report(app, ctx, report)
+    {
+        state.report = None;
     }
     app.aaf_import = state;
+}
+
+fn show_import_report(app: &mut SoundApp, ctx: &egui::Context, report: &Value) -> bool {
+    let mut open = true;
+    egui::Window::new(text("AAF Import Report")).id(egui::Id::unique("aaf_import_report")).open(&mut open).default_size([640.0, 400.0]).show(
+        ctx,
+        |ui| {
+            ui.heading(text("Session data imported"));
+            ui.label(format!("{} new tracks • {} complete sources", report["tracks"].as_array().map_or(0, Vec::len), report["sources"]));
+            ui.label(text("Clips remain editable. Use Save Session to collect copied media."));
+            if ui.button(text("Go to first imported clip")).clicked()
+                && let Some(at) = report["first_clip_sample"].as_i64()
+            {
+                let _ = app.run("transport.locate", json!({"at":at}));
+            }
+            if ui.button(text("Copy complete report")).clicked() {
+                ctx.copy_text(serde_json::to_string_pretty(report).unwrap_or_default());
+            }
+            let translation = &report["translation_report"];
+            if ui.add_enabled(app.services.pick_save.is_some(), egui::Button::new(text("Save Translation Report…"))).clicked() {
+                save_import_report(app, translation);
+            }
+            draw_skipped_intervals(ui, translation);
+            ScrollArea::vertical().id_salt("aaf_import_notices").max_height(160.0).show(ui, |ui| {
+                if let Some(warnings) = report["warnings"].as_array() {
+                    for warning in warnings {
+                        ui.label(warning.as_str().unwrap_or(""));
+                    }
+                }
+            });
+        },
+    );
+    open
+}
+
+fn draw_skipped_intervals(ui: &mut egui::Ui, report: &Value) {
+    let Some(edits) = report["skipped_edits"].as_array().filter(|edits| !edits.is_empty()) else { return };
+    ui.heading(text("Skipped edits"));
+    let row_height = ui.text_style_height(&egui::TextStyle::Body);
+    ScrollArea::vertical().id_salt("aaf_skipped_intervals").max_height(130.0).show_rows(ui, row_height, edits.len(), |ui, rows| {
+        for edit in &edits[rows] {
+            let track = edit["track"].as_str().unwrap_or_default();
+            let start = edit["start_sample"].as_i64().unwrap_or_default();
+            let end = edit["end_sample"].as_i64().unwrap_or_default();
+            let media = edit["media"].as_str().unwrap_or_default();
+            let label = crate::localized_format!("{track}, samples {start}–{end}: missing media", track = track, start = start, end = end);
+            ui.add(egui::Label::new(label).truncate()).on_hover_text(media);
+        }
+    });
+}
+
+fn save_import_report(app: &mut SoundApp, report: &Value) {
+    let title = soundcraft_engine::io::sanitize_name(report["composition"].as_str().unwrap_or("AAF"));
+    let suggested = std::path::PathBuf::from(format!("{title} - AAF translation.json"));
+    let Some(path) = app.services.pick_save.as_ref().and_then(|pick| pick("file.export_aaf_report", &suggested)) else { return };
+    match crate::dialogs::unicode(&path) {
+        Ok(path) => {
+            if app.run("file.export_aaf_report", json!({"path": path, "report": report})).is_ok() {
+                app.ui.status = text("AAF translation report saved.").into();
+            }
+        }
+        Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
+    }
 }
 
 /// (name, MobID) pairs from the reader's "Choose exactly one composition" error, so the window
@@ -321,6 +363,41 @@ fn composition_choices(error: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn saves_the_translation_report_from_the_import_results_window() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-AAF-Report").unwrap();
+        let path = dir.join("Report.json");
+        let destination = path.clone();
+        let services = crate::Services {
+            pick_save: Some(Box::new(move |purpose, _| {
+                assert_eq!(purpose, "file.export_aaf_report");
+                Some(destination.clone())
+            })),
+            ..Default::default()
+        };
+        let translation = json!({
+            "schema_version": 1,
+            "composition": "Generated dub",
+            "sample_rate": 48_000,
+            "warnings": [],
+            "skipped_edits": [{"track_index":0,"track":"Dialogue","start_sample":1200,"end_sample":2400,"reason":"missing_media","media":"Tone.wav"}]
+        });
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, services);
+        app.aaf_import.report = Some(json!({"translation_report": translation}));
+        let mut harness = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app: &mut SoundApp| show(app, ui.ctx()), app);
+        harness.run_steps(3);
+        harness.get_by_label("Save Translation Report…").click();
+        harness.run_steps(2);
+        let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved, translation);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn several_compositions_become_choices() {
         let e = r#"io: interchange: Choose exactly one composition by MobID: [("Reel 1", "urn:smpte:umid:060a2b34.01"), ("Alt cut", "urn:smpte:umid:060a2b34.02")]"#;

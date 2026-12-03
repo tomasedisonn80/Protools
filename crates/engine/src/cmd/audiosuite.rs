@@ -1,13 +1,13 @@
 //! AudioSuite-style offline processing of selected clips.
 use super::{CommandSpec, bad, clip_ids_param, has_selection, range_param, str_param, tracks_param};
-use soundcraft_time::Range;
+use soundcraft_time::{MAX_POSITION, Range, Samples};
 
 use crate::{Engine, Result, cmd};
 use craft_audio::AudioBuffer;
 use serde_json::{Value, json};
 use soundcraft_dsp::offline::{SpeedRampChange, SpeedRampSelection};
 use soundcraft_model::FileFormat;
-use soundcraft_model::{Clip, ClipContent, TrackKind};
+use soundcraft_model::{Clip, ClipContent, ClipId, Session, TrackId, TrackKind};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![cmd!(
@@ -15,10 +15,51 @@ pub fn specs() -> Vec<CommandSpec> {
         "AudioSuite Process",
         [],
         None,
-        "{process: <built-in plugin id (engine.plugins)> | normalize | reverse | invert | gain | duplicate | time_stretch | pitch_shift | varispeed | speed_ramp | signal_generator, params?: {..}, clips?, tracks?, start?, end?} — signal_generator fills start..end (default: the selection) with a new clip on each audio track in `tracks` (default: the selected tracks); speed_ramp takes change (0 slow down, 1 speed up), selection (0 fit to, 1 extend) and fades (1 on, 0 off)",
+        "{process: <built-in plugin id (engine.plugins)> | normalize | reverse | invert | gain | duplicate | time_stretch | pitch_shift | varispeed | speed_ramp | signal_generator, params?: {..}, clips?, tracks?, start?, end?, handle_seconds?: 0..60} — handles retain processed audio beyond the selected clips for length-preserving effects; signal_generator fills start..end (default: the selection) with a new clip on each audio track in `tracks` (default: the selected tracks); speed_ramp takes change (0 slow down, 1 speed up), selection (0 fit to, 1 extend) and fades (1 on, 0 off)",
         has_selection,
         process
     )]
+}
+
+/// Whether this offline process can keep the visible clip length with rendered handles.
+pub fn audio_process_supports_handles(process: &str) -> bool {
+    !soundcraft_dsp::is_generator(process) && !matches!(process, "time_stretch" | "varispeed" | "speed_ramp")
+}
+
+fn requested_handles(e: &Engine, p: &Value, name: &str) -> Result<Samples> {
+    let Some(value) = p.get("handle_seconds") else { return Ok(0) };
+    let seconds = value
+        .as_f64()
+        .filter(|seconds| (0.0..=60.0).contains(seconds))
+        .ok_or_else(|| bad("audiosuite.process", "handle_seconds must be between 0 and 60"))?;
+    if seconds > 0.0 && !audio_process_supports_handles(name) {
+        return Err(bad("audiosuite.process", "this process does not support handles"));
+    }
+    Ok(e.session().sample_rate.samples(seconds))
+}
+
+#[derive(Clone, Copy, Default)]
+struct Handles {
+    before: Samples,
+    after: Samples,
+}
+
+impl Handles {
+    fn for_clip(s: &Session, clip: &Clip, want: Samples) -> Self {
+        let Some(audio) = clip.source().and_then(|src| s.pool.get(src)).filter(|_| want > 0) else { return Self::default() };
+        let (file_start, file_end) = super::edit::file_span(clip, audio.frames() as Samples);
+        let before = clip.start.saturating_sub(file_start.max(-MAX_POSITION)).clamp(0, want);
+        let after = file_end.min(MAX_POSITION).saturating_sub(clip.end()).clamp(0, want);
+        Self { before, after }
+    }
+
+    fn span(self, clip: &Clip) -> Range {
+        Range::new(clip.start - self.before, clip.end() + self.after)
+    }
+
+    fn rendered_start(self, process: &str) -> Samples {
+        if process == "reverse" { self.after } else { self.before }
+    }
 }
 
 /// How many times longer than its input a process's output can be.
@@ -71,6 +112,7 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
     if !known {
         return Err(bad("audiosuite.process", format!("unknown process `{name}`")));
     }
+    let wanted_handles = requested_handles(e, p, &name)?;
     if soundcraft_dsp::is_generator(&name) && p.get("clips").is_none() && p.get("clip").is_none() {
         let r = range_param(e, "audiosuite.process", p)?;
         if !r.is_empty() {
@@ -97,38 +139,15 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
     // the command (and undo holds it), so cap the total output across clips, not just each one.
     // (pitch_shift resamples its stretched result back to the input length)
     let grows = if name == "pitch_shift" { 1.0 } else { growth(&name, ratio, semitones, sr.as_f64(), to, selection).max(1.0) };
-    let mut budget = soundcraft_mix::MAX_RENDER_SAMPLES;
-    for id in &ids {
-        let Some((track, clip)) = e.session().find_clip(*id) else { continue };
-        if !clip.is_audio() {
-            continue;
-        }
-        let channels = e.session().track(track).map_or(1, |t| t.channels()).max(1);
-        crate::io::refuse_longer(e.session(), "audiosuite.process", &clip.name, "process", clip.length, most.min(crate::io::render_limit(channels)))?;
-        let frames = (clip.length.max(0) as f64 * grows).ceil() as usize;
-        budget = budget
-            .checked_sub(frames.saturating_mul(channels))
-            .ok_or_else(|| bad("audiosuite.process", "too much audio to process in one command"))?;
-    }
+    validate_budget(e.session(), &ids, wanted_handles, most, grows)?;
     let mut done = 0;
     for id in ids {
         let Some((track, clip)) = e.session().find_clip(id).map(|(t, c)| (t, c.clone())) else { continue };
         if !clip.is_audio() {
             continue;
         }
-        let mut audio = soundcraft_mix::render_clips(e.session(), track, clip.range());
-        // Render without the clip's own fades: re-render a copy without fades so they stay editable.
-        let mut tmp = e.session().clone();
-        if let Some(c) = tmp.find_clip_mut(id) {
-            c.fade_in = Default::default();
-            c.fade_out = Default::default();
-            c.gain_db = 0.0;
-            c.gain_env.clear();
-        }
-        if let Some(pl) = tmp.track_mut(track).and_then(|t| t.playlist_mut()) {
-            pl.clips.retain(|c| c.id == id);
-            audio = soundcraft_mix::render_clips(&tmp, track, clip.range());
-        }
+        let handles = Handles::for_clip(e.session(), &clip, wanted_handles);
+        let mut audio = render_input(e.session(), track, &clip, handles);
         let srf = sr.as_f64() as f32;
         let out: Vec<Vec<f32>> = match name.as_str() {
             "normalize" => {
@@ -167,8 +186,11 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
         let src = crate::io::add_source(s, &new_name, buf, None, FileFormat::Wav);
         let mut nc: Clip = clip.clone();
         nc.name = new_name;
-        nc.content = ClipContent::Audio { source: src, offset: 0 };
-        nc.length = i64::try_from(frames).unwrap_or(nc.length);
+        nc.content = ClipContent::Audio { source: src, offset: handles.rendered_start(&name) };
+        nc.length = match wanted_handles {
+            0 => i64::try_from(frames).unwrap_or(nc.length),
+            _ => clip.length,
+        };
         nc.clamp_fades();
         // The render already has the clip's stretch applied; keeping it would stretch the new file again.
         nc.stretch = 1.0;
@@ -182,6 +204,41 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
         done += 1;
     }
     Ok(json!({"processed": done, "process": name}))
+}
+
+fn validate_budget(s: &Session, ids: &[ClipId], wanted_handles: Samples, limit: usize, growth: f64) -> Result<()> {
+    let mut budget = soundcraft_mix::MAX_RENDER_SAMPLES;
+    for &id in ids {
+        let Some((track, clip)) = s.find_clip(id).filter(|(_, clip)| clip.is_audio()) else { continue };
+        let channels = s.track(track).map_or(1, |t| t.channels()).max(1);
+        let frames = Handles::for_clip(s, clip, wanted_handles).span(clip).len();
+        crate::io::refuse_longer(s, "audiosuite.process", &clip.name, "process", frames, limit.min(crate::io::render_limit(channels)))?;
+        let samples = ((frames.max(0) as f64 * growth).ceil() as usize).saturating_mul(channels);
+        budget = budget.checked_sub(samples).ok_or_else(|| bad("audiosuite.process", "too much audio to process in one command"))?;
+    }
+    Ok(())
+}
+
+fn render_input(s: &Session, track: TrackId, clip: &Clip, handles: Handles) -> Vec<Vec<f32>> {
+    let mut tmp = s.clone();
+    let span = handles.span(clip);
+    let mut input = clip.clone();
+    // Leave clip-level fades and gain out of the rendered file, as for a handle-free render.
+    input.fade_in = Default::default();
+    input.fade_out = Default::default();
+    input.gain_db = 0.0;
+    input.gain_env.clear();
+    if handles.before > 0 {
+        input.trim_start_to(span.start);
+    }
+    if handles.after > 0 {
+        input.trim_end_to(span.end);
+    }
+    if let Some(pl) = tmp.track_mut(track).and_then(|t| t.playlist_mut()) {
+        pl.clips.clear();
+        pl.clips.push(input);
+    }
+    soundcraft_mix::render_clips(&tmp, track, span)
 }
 
 /// Fill `r` on each selected audio track with a new clip from the generator `name`, over
@@ -285,6 +342,30 @@ mod tests {
         assert_eq!(c.gain_env, vec![(0, 0.0), (32, -12.0)]);
         let sample = e.session().pool.get(c.source().unwrap()).unwrap().buffer.channels[0][0];
         assert!((sample - 0.5).abs() < 1e-3, "duplicate keeps the file level and the clip gain, got {sample}");
+    }
+
+    #[test]
+    fn reverse_swaps_asymmetric_handles_around_the_same_visible_clip() {
+        let mut s = Session::default();
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Reverse"));
+        let input: Vec<_> = (0..720).map(|i| i as f32 / 720.0).collect();
+        let buf = AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![input.clone()] };
+        let source = crate::io::add_source(&mut s, "Asymmetric source", buf, None, FileFormat::Wav);
+        let clip = Clip::audio(s.new_clip_id(), "Interior", source, 100, 1_000, 240);
+        let id = clip.id;
+        crate::edit::place_clip(&mut s, track, clip.clone());
+        let mut e = Engine::new(s);
+        let before = e.session_arc();
+        let unsupported = json!({"process": "speed_ramp", "clip": id.0, "handle_seconds": 0.005});
+        assert!(e.execute("audiosuite.process", &unsupported).is_err());
+        assert_eq!(e.session(), before.as_ref());
+        e.execute("audiosuite.process", &json!({"process": "reverse", "clip": id.0, "handle_seconds": 0.005})).unwrap();
+        let s = e.session();
+        let result = s.find_clip(id).unwrap().1;
+        assert_eq!(result.range(), clip.range());
+        assert_eq!(result.source_offset(), 240);
+        assert_eq!(s.pool.get(result.source().unwrap()).unwrap().buffer.channels[0], input[..580].iter().rev().copied().collect::<Vec<_>>());
+        assert_eq!(soundcraft_mix::render_clips(s, track, clip.range())[0], input[100..340].iter().rev().copied().collect::<Vec<_>>());
     }
 
     #[test]

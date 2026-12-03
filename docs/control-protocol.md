@@ -132,3 +132,9 @@ ceil((frame_count * 100 + ss) * sample_rate * rate_den / (100 * rate_num)) + N
 ```
 
 The two digits `ss` count hundredths from the start of the decoded frame and `N` is the remaining whole samples. Subtract the reported `TIMECODE START SAMPLES` from the decoded `START TIME` and `END TIME` to get positions relative to session sample zero. `DURATION` has a zero origin. `USER TIMESTAMP` is absolute and uses signed decimal samples when subframes are disabled.
+
+## AAF translation reports
+
+`file.preview_aaf` and `file.import_aaf` return a `translation_report` object. Pass it as `report` to `file.export_aaf_report` with a new `path` to save it as JSON. The command preserves existing files.
+
+Each entry in `skipped_edits` includes the donor track name and zero-based index, the media path and the reason. `start_sample` is inclusive and `end_sample` is exclusive at the reported `sample_rate`. An analysis report measures intervals from the composition start. An import report lists skipped edits only on selected tracks and measures intervals from the destination session start after the requested time mapping and offset.

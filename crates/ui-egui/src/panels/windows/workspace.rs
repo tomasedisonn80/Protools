@@ -19,6 +19,7 @@ pub(crate) fn reveal_source_folder(app: &mut SoundApp, ctx: &egui::Context, sour
     let folder = path.parent().ok_or_else(|| "Audio source has no parent folder".to_string())?;
     soundcraft_engine::file_access::check_read(folder)?;
     app.ui.workspace_dir = crate::dialogs::unicode(folder).map_err(|error| error.to_string())?.to_owned();
+    app.workspace_search.set_preset_mode(false);
     app.workspace_search.clear();
     app.workspace_preview.folder_changed(&app.ui.workspace_dir, app.player.as_ref());
     app.workspace_preview.select(&path);
@@ -76,6 +77,11 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let dir = choose_folder(app, ui);
             ui.separator();
             if !cfg!(target_arch = "wasm32") {
+                if app.workspace_search.presets {
+                    app.workspace_preview.stop(app.player.as_ref());
+                    show_preset_search(app, ui, &dir);
+                    return;
+                }
                 app.workspace_preview.folder_changed(&dir, app.player.as_ref());
                 app.workspace_preview.controls(ui, app.player.as_ref());
                 search_field(app, ui, &dir);
@@ -155,10 +161,30 @@ fn choose_folder(app: &mut SoundApp, ui: &mut egui::Ui) -> String {
     dir
 }
 
+fn show_preset_search(app: &mut SoundApp, ui: &mut egui::Ui, dir: &str) {
+    search_field(app, ui, dir);
+    let search = &mut app.workspace_search;
+    if search.query.trim().is_empty() {
+        ui.label(text("Enter a tag to find saved track presets in this folder and its subfolders."));
+        return;
+    }
+    if let Some((path, open)) = search_results(ui, search, search.selected_preset.as_deref()) {
+        search.selected_preset = Some(path.clone());
+        if open {
+            match crate::dialogs::unicode(&path) {
+                Ok(path) => {
+                    let _ = app.run("track.import_presets", serde_json::json!({"paths": [path]}));
+                }
+                Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
+            }
+        }
+    }
+}
+
 fn search_field(app: &mut SoundApp, ui: &mut egui::Ui, root: &str) {
     let search = &mut app.workspace_search;
     ui.horizontal(|ui| {
-        let label = ui.label(text("Search filenames"));
+        let label = ui.label(text(if search.presets { "Search preset tags" } else { "Search filenames" }));
         let field = ui.add(egui::TextEdit::singleline(&mut search.query).desired_width(210.0)).labelled_by(label.id);
         search.update(root, field.changed(), ui.ctx());
         if search.busy() && ui.button(text("Cancel Search")).clicked() {
@@ -180,13 +206,17 @@ fn search_results(ui: &mut egui::Ui, search: &WorkspaceSearch, selected: Option<
         }
     };
     if report.paths.is_empty() {
-        ui.label(text("No matching media files."));
+        ui.label(text(if search.presets { "No matching track presets." } else { "No matching media files." }));
     }
     if report.skipped > 0 {
         ui.label(text("Some files or folders could not be read."));
     }
     if report.limited {
-        ui.label(text("Search limit reached. Narrow the filename or choose a smaller folder."));
+        ui.label(text(if search.presets {
+            "Search limit reached. Choose a smaller folder."
+        } else {
+            "Search limit reached. Narrow the filename or choose a smaller folder."
+        }));
     }
     let root = std::path::absolute(&search.root).ok();
     let mut open = None;

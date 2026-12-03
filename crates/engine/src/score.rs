@@ -516,18 +516,43 @@ impl WrittenRhythmGrid {
         format!("score.written_grid.{}", track.0)
     }
 
-    pub fn for_track(session: &Session, track: TrackId) -> Self {
-        let stored = session.edit.value(&Self::key(track), 0.0);
-        Self::ALL.into_iter().find(|grid| grid.ticks().is_some_and(|step| step as f64 == stored)).unwrap_or_default()
+    const DEFAULT_KEY: &str = "score.default_written_grid";
+
+    pub fn session_default(session: &Session) -> Self {
+        session.edit.values.get(Self::DEFAULT_KEY).copied().and_then(Self::from_stored_value).unwrap_or_default()
     }
 
-    pub fn store(self, session: &mut Session, track: TrackId) {
+    pub fn store_session_default(self, session: &mut Session) {
+        if self == Self::Source {
+            session.edit.values.remove(Self::DEFAULT_KEY);
+        } else {
+            session.edit.values.insert(Self::DEFAULT_KEY.into(), self.stored_value());
+        }
+    }
+
+    pub fn for_track(session: &Session, track: TrackId) -> Self {
+        Self::track_override(session, track).unwrap_or_else(|| Self::session_default(session))
+    }
+
+    pub fn track_override(session: &Session, track: TrackId) -> Option<Self> {
+        session.edit.values.get(&Self::key(track)).copied().and_then(Self::from_stored_value)
+    }
+
+    pub fn store_track_override(session: &mut Session, track: TrackId, grid: Option<Self>) {
         let key = Self::key(track);
-        if let Some(step) = self.ticks() {
-            session.edit.values.insert(key, step as f64);
+        if let Some(grid) = grid {
+            session.edit.values.insert(key, grid.stored_value());
         } else {
             session.edit.values.remove(&key);
         }
+    }
+
+    fn from_stored_value(value: f64) -> Option<Self> {
+        Self::ALL.into_iter().find(|grid| grid.stored_value() == value)
+    }
+
+    fn stored_value(self) -> f64 {
+        self.ticks().unwrap_or(0) as f64
     }
 
     pub const fn id(self) -> &'static str {

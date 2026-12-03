@@ -310,6 +310,7 @@ struct PreferencesDraft {
     clip_gain_nudge_db: f64,
     audio_clip_double_click: AudioClipDoubleClick,
     midi_clip_double_click_separate: bool,
+    midi_controller_pencil_ms: u16,
     new_tracks_tick_timebase: bool,
     new_playlists_at_top: bool,
     show_target_playlists_after_send: bool,
@@ -348,6 +349,7 @@ struct PreferencesDraft {
     clip_gain_nudge_edited: bool,
     audio_clip_double_click_edited: bool,
     midi_clip_double_click_separate_edited: bool,
+    midi_controller_pencil_ms_edited: bool,
     new_tracks_tick_timebase_edited: bool,
     new_playlists_at_top_edited: bool,
     show_target_playlists_after_send_edited: bool,
@@ -397,6 +399,7 @@ impl PreferencesDraft {
             clip_gain_nudge_db: app.ui.clip_gain_nudge_db,
             audio_clip_double_click: app.ui.audio_clip_double_click,
             midi_clip_double_click_separate: app.ui.midi_clip_double_click_separate,
+            midi_controller_pencil_ms: app.ui.midi_controller_pencil_ms,
             new_tracks_tick_timebase: app.ui.new_tracks_tick_timebase,
             new_playlists_at_top: app.ui.new_playlists_at_top,
             show_target_playlists_after_send: app.ui.show_target_playlists_after_send,
@@ -435,6 +438,7 @@ impl PreferencesDraft {
             clip_gain_nudge_edited: false,
             audio_clip_double_click_edited: false,
             midi_clip_double_click_separate_edited: false,
+            midi_controller_pencil_ms_edited: false,
             new_tracks_tick_timebase_edited: false,
             new_playlists_at_top_edited: false,
             show_target_playlists_after_send_edited: false,
@@ -502,6 +506,9 @@ impl PreferencesDraft {
         }
         if !self.audio_clip_double_click_edited {
             self.audio_clip_double_click = app.ui.audio_clip_double_click;
+        }
+        if !self.midi_controller_pencil_ms_edited {
+            self.midi_controller_pencil_ms = app.ui.midi_controller_pencil_ms;
         }
         if !self.midi_clip_double_click_separate_edited {
             self.midi_clip_double_click_separate = app.ui.midi_clip_double_click_separate;
@@ -619,6 +626,7 @@ impl PreferencesDraft {
         self.auto_marker_color_edited |= self.auto_marker_color != before.auto_marker_color;
         self.clip_gain_nudge_edited |= self.clip_gain_nudge_db != before.clip_gain_nudge_db;
         self.audio_clip_double_click_edited |= self.audio_clip_double_click != before.audio_clip_double_click;
+        self.midi_controller_pencil_ms_edited |= self.midi_controller_pencil_ms != before.midi_controller_pencil_ms;
         self.midi_clip_double_click_separate_edited |= self.midi_clip_double_click_separate != before.midi_clip_double_click_separate;
         self.new_tracks_tick_timebase_edited |= self.new_tracks_tick_timebase != before.new_tracks_tick_timebase;
         self.new_playlists_at_top_edited |= self.new_playlists_at_top != before.new_playlists_at_top;
@@ -661,6 +669,8 @@ pub struct PreferencesState {
     popup_open: bool,
 }
 
+pub(crate) const MAX_CONTROLLER_PENCIL_MS: u16 = 1000;
+
 const CLIP_GAIN_NUDGE_STEPS: [f64; 7] = [0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 6.0];
 
 impl PreferencesState {
@@ -694,6 +704,7 @@ enum Control {
     ClipGainNudge,
     AudioClipDoubleClick,
     MidiClipDoubleClick,
+    ControllerPencilResolution,
     NewTracksTickTimebase,
     NewPlaylistsAtTop,
     ShowTargetPlaylistsAfterSend,
@@ -752,6 +763,7 @@ impl Control {
             Self::ClipGainNudge => "Clip Gain Nudge Value",
             Self::AudioClipDoubleClick => "Double-Clicking an Audio Clip Opens",
             Self::MidiClipDoubleClick => "Double-Clicking a MIDI Clip Opens",
+            Self::ControllerPencilResolution => "Pencil Resolution for Controller Data",
             Self::NewTracksTickTimebase => "New Tracks Default to Tick Timebase",
             Self::NewPlaylistsAtTop => "Add New Playlists",
             Self::ShowTargetPlaylistsAfterSend => "Show Target Playlists after Sending a Clip Selection",
@@ -1217,7 +1229,7 @@ const MIDI: &[Section] = &[
             Control::Check("Use F11 for Wait for Note"),
             Control::AutoClickTrack,
             Control::Check("MIDI Input Monitoring Follows Selected Track"),
-            Control::Value("Pencil Resolution for Controller Data", "30 ms"),
+            Control::ControllerPencilResolution,
             Control::Value("Global MIDI Playback Offset", "0 samples"),
             Control::MidiClipDoubleClick,
             Control::Choice("MIDI Merge Release Mode", "Latch Until Next Event"),
@@ -1462,6 +1474,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     "absolute_group_pan": draft.absolute_group_pan,
                     "delay_time_mode": draft.delay_time_mode,
                     "clear_range_on_musical_editor_open": draft.clear_range_on_musical_editor_open,
+                    "midi_controller_pencil_ms": draft.midi_controller_pencil_ms,
                     "automation_match_ms": draft.automation_match_ms,
                     "edit_length_seconds": draft.edit_length_seconds,
                     "release_input_on_disarm": draft.release_input_on_disarm,
@@ -1678,6 +1691,11 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                 ui.selectable_value(&mut draft.midi_clip_double_click_separate, false, label("Docked MIDI Editor"));
                 ui.selectable_value(&mut draft.midi_clip_double_click_separate, true, label("Separate MIDI Editor"));
             });
+        }
+        Control::ControllerPencilResolution => {
+            let title = ui.label(label(control.label()));
+            ui.add(egui::DragValue::new(&mut draft.midi_controller_pencil_ms).range(1..=MAX_CONTROLLER_PENCIL_MS).suffix(" ms"))
+                .labelled_by(title.id);
         }
         Control::NewTracksTickTimebase => {
             ui.checkbox(&mut draft.new_tracks_tick_timebase, label(control.label()));

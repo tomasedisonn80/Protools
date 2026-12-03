@@ -1367,3 +1367,205 @@ fn event_list_types_three_note_values_in_one_edit_and_keeps_row_identity_when_so
     assert_eq!(read(&h), externally_edited);
     h.get(by().role(Role::Label).value("The clip's notes changed. Reopen the note to edit it."));
 }
+
+#[test]
+fn piano_roll_draws_then_moves_cc1_points_without_touching_notes_or_other_controllers() {
+    use soundcraft_midi::{CtrlEvent, CtrlKind};
+    use soundcraft_model::{ClipContent, ClipId};
+
+    let (mut h, clip) = roll_harness(&[60, 64]);
+    let id = ClipId(clip.as_u64().unwrap());
+    let cc = |tick, channel, number, value| CtrlEvent { tick, channel, kind: CtrlKind::Cc(number), value };
+    let (_, initial) = h.state().engine.session().find_clip(id).unwrap();
+    let ClipContent::Midi { sequence } = &initial.content else { panic!("MIDI clip required") };
+    // Synthetic control events on a second lane and on a second channel.
+    let mut original = sequence.clone();
+    original.ctrls = vec![cc(360, 0, 7, 77), cc(480, 1, 1, 25)];
+    h.state_mut().engine.session_mut().find_clip_mut(id).unwrap().content = ClipContent::Midi { sequence: original.clone() };
+    h.state_mut().run("edit.tool", json!({"tool": "pencil"})).unwrap();
+    h.state_mut().run("ui.set", json!({"midi_controller_pencil_ms": 125})).unwrap();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ComboBox, "Piano roll grid").click();
+    h.run_steps(3);
+    h.get_by_label("1/16 note").click();
+    h.run_steps(3);
+    h.get_by_label("Piano roll view").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, "Show MIDI controller lane").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    let plot = h.get_by_role_and_label(Role::Canvas, "MIDI controller points").rect();
+    let point = |tick, value| pos2(plot.left() + plot.width() * tick as f32 / 3840.0, plot.bottom() - plot.height() * value as f32 / 127.0);
+    let drag = |h: &mut Harness<'_, SoundApp>, from, to| {
+        for event in [Event::PointerMoved(from), button(from, true), Event::PointerMoved(to), button(to, false)] {
+            h.event(event);
+            h.step();
+        }
+        h.run_steps(3);
+    };
+    let read = |h: &Harness<'_, SoundApp>| {
+        let (_, clip) = h.state().engine.session().find_clip(id).unwrap();
+        let ClipContent::Midi { sequence } = &clip.content else { panic!("MIDI clip required") };
+        sequence.clone()
+    };
+    drag(&mut h, point(240, 30), point(720, 90));
+    let mut drawn = original.clone();
+    drawn.ctrls = vec![cc(240, 0, 1, 30), cc(360, 0, 7, 77), cc(480, 1, 1, 25), cc(480, 0, 1, 60), cc(720, 0, 1, 90)];
+    assert_eq!(read(&h), drawn);
+
+    drag(&mut h, point(480, 60), point(960, 100));
+    let mut moved = original.clone();
+    moved.ctrls = vec![cc(240, 0, 1, 30), cc(360, 0, 7, 77), cc(480, 1, 1, 25), cc(720, 0, 1, 90), cc(960, 0, 1, 100)];
+    assert_eq!(read(&h), moved);
+    check_edited_controller_playback(read(&h));
+
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&h), drawn);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&h), original);
+}
+
+fn check_edited_controller_playback(sequence: soundcraft_midi::Sequence) {
+    use soundcraft_dsp::{Plugin, PluginInfo};
+    use soundcraft_mix::{INSTRUMENT_SLOT, MixEngine, PreparedInstance};
+    use soundcraft_model::{ChannelFormat, Clip, Insert, Session, TrackKind};
+    use std::sync::{Arc, Mutex};
+
+    type Event = (usize, [u8; 3]);
+    struct Trace {
+        inner: Box<dyn Plugin>,
+        events: Arc<Mutex<Vec<Event>>>,
+    }
+
+    impl Plugin for Trace {
+        fn info(&self) -> &'static PluginInfo {
+            self.inner.info()
+        }
+        fn prepare(&mut self, rate: f32, max_block: usize, channels: usize) {
+            self.inner.prepare(rate, max_block, channels);
+        }
+        fn reset(&mut self) {
+            self.inner.reset();
+        }
+        fn set_param(&mut self, id: &str, value: f32) -> bool {
+            self.inner.set_param(id, value)
+        }
+        fn param(&self, id: &str) -> Option<f32> {
+            self.inner.param(id)
+        }
+        fn process(&mut self, audio: &mut [Vec<f32>], frames: usize) {
+            self.inner.process(audio, frames);
+        }
+        fn midi(&mut self, offset: usize, message: [u8; 3]) {
+            if message[0] & 0xf0 == 0xb0 && matches!(message[1], 1 | 7) {
+                self.events.lock().unwrap().push((offset, message));
+            }
+        }
+    }
+
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Edited controller playback"));
+    let clip = session.new_clip_id();
+    let instrument = "clap:test.cc-trace";
+    let owner = session.track_mut(track).unwrap();
+    owner.instrument = Some(Insert::new(instrument));
+    owner.playlist_mut().unwrap().clips.push(Clip::midi(clip, "Edited controls", 0, 96_000, sequence));
+    const BLOCK: usize = 512;
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let trace = Trace { inner: soundcraft_dsp::create("gain").unwrap(), events: Arc::clone(&events) };
+    let mut mixer = MixEngine::new(48_000.0, BLOCK);
+    mixer.set_external_instances(true);
+    mixer.adopt(vec![PreparedInstance { track, slot: INSTRUMENT_SLOT, id: instrument.into(), ch: 2, plugin: Box::new(trace) }]);
+    let mut audio = vec![vec![0.0; BLOCK]; 2];
+    let mut heard = Vec::new();
+    for start in (0..25_000).step_by(BLOCK) {
+        mixer.render(&session, start, BLOCK, &mut audio);
+        heard.extend(events.lock().unwrap().drain(..).map(|(offset, message)| (start + offset as i64, message[1], message[2])));
+    }
+    assert_eq!(heard, [(6_000, 1, 30), (9_000, 7, 77), (12_000, 1, 25), (18_000, 1, 90), (24_000, 1, 100)]);
+}
+
+#[test]
+fn controller_pencil_preference_changes_density_of_the_same_half_second_gesture() {
+    use soundcraft_midi::{CtrlEvent, CtrlKind};
+    use soundcraft_model::{ClipContent, ClipId};
+    use soundcraft_ui_egui::preferences::PreferencesPage;
+
+    let (mut h, clip) = roll_harness(&[60, 64]);
+    let id = ClipId(clip.as_u64().unwrap());
+    let read = |h: &Harness<'_, SoundApp>| {
+        let (_, clip) = h.state().engine.session().find_clip(id).unwrap();
+        let ClipContent::Midi { sequence } = &clip.content else { panic!("MIDI clip required") };
+        sequence.clone()
+    };
+    // Authored fixture with two notes plus unrelated volume and second-channel modulation events.
+    let mut original = read(&h);
+    original.ctrls = vec![
+        CtrlEvent { tick: 360, channel: 0, kind: CtrlKind::Cc(7), value: 77 },
+        CtrlEvent { tick: 480, channel: 1, kind: CtrlKind::Cc(1), value: 25 },
+    ];
+    h.state_mut().engine.session_mut().find_clip_mut(id).unwrap().content = ClipContent::Midi { sequence: original.clone() };
+    h.state_mut().run("edit.tool", json!({"tool": "pencil"})).unwrap();
+    h.run_steps(3);
+    h.get_by_label("Piano roll view").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, "Show MIDI controller lane").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+
+    let mut expected_live_resolution = 30;
+    let mut densities = Vec::new();
+    for interval in [10, 50] {
+        h.state_mut().ui.preferences_page = PreferencesPage::Midi;
+        h.state_mut().run("setup.preferences", json!({"value": true})).unwrap();
+        h.run_steps(5);
+        h.get_by_role_and_label(Role::SpinButton, "Pencil Resolution for Controller Data").set_value_accesskit(f64::from(interval));
+        h.run_steps(2);
+        assert_eq!(h.state().ui.midi_controller_pencil_ms, expected_live_resolution, "the draft has not been applied");
+        h.get_by_label("OK").click();
+        h.run_steps(4);
+        assert_eq!(h.state().ui.midi_controller_pencil_ms, interval);
+        expected_live_resolution = interval;
+
+        let plot = h.get_by_role_and_label(Role::Canvas, "MIDI controller points").rect();
+        let at = |tick, value| pos2(plot.left() + plot.width() * tick as f32 / 3840.0, plot.bottom() - plot.height() * value as f32 / 127.0);
+        let first = at(240, 20);
+        let end = at(1200, 110);
+        for event in [
+            Event::PointerMoved(first),
+            button(first, true),
+            Event::PointerMoved(at(560, 50)),
+            Event::PointerMoved(at(880, 80)),
+            Event::PointerMoved(end),
+            button(end, false),
+        ] {
+            h.event(event);
+            h.step();
+        }
+        h.run_steps(3);
+        let mut actual = read(&h);
+        let drawn: Vec<_> = actual.ctrls.iter().filter(|event| event.channel == 0 && event.kind == CtrlKind::Cc(1)).copied().collect();
+        actual.ctrls.retain(|event| event.channel != 0 || event.kind != CtrlKind::Cc(1));
+        assert_eq!(actual, original);
+        let first = drawn.first().unwrap();
+        let last = drawn.last().unwrap();
+        assert_eq!(((first.tick, first.value), (last.tick, last.value)), ((240, 20), (1200, 110)));
+
+        let s = h.state().engine.session();
+        let to_sample = |tick| s.tempo.tick_to_samples(tick, s.sample_rate);
+        let start = to_sample(first.tick);
+        let duration = to_sample(last.tick) - start;
+        assert_eq!(duration, s.sample_rate.samples(0.5));
+        let step = s.sample_rate.samples(f64::from(interval) / 1000.0);
+        let expected: Vec<_> = (0..=duration / step).map(|index| s.tempo.samples_to_ticks(start + index * step, s.sample_rate)).collect();
+        assert_eq!(drawn.iter().map(|event| event.tick).collect::<Vec<_>>(), expected);
+        densities.push(drawn.len());
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(read(&h), original);
+        h.run_steps(3);
+    }
+    assert_eq!(densities, [51, 11]);
+}

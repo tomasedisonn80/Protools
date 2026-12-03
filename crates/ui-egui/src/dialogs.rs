@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use soundcraft_engine::Engine;
 use soundcraft_engine::cmd::PresetRecall;
 use soundcraft_engine::io::StripNames;
-use soundcraft_engine::score::{ScoreEditorCredits, ScoreLengthUnit, ScoreOrientation, ScorePaper, ScorePaperSize};
+use soundcraft_engine::score::{ScoreEditorCredits, ScoreLengthUnit, ScoreOrientation, ScorePaper, ScorePaperSize, WrittenRhythmGrid};
 use soundcraft_model::recording::RecordingFormat;
 use soundcraft_model::{
     BeatRhythm, BeatUnit, BitDepthSetting, BusId, ClipId, GroupId, MeterClick, SEND_SLOTS, Session, SessionPosition, SourceId, TempoNotation, TrackId,
@@ -21,6 +21,7 @@ mod batch_rename;
 mod batch_track_rename;
 mod disk_allocation;
 mod duplicate_tracks;
+mod elastic_properties;
 mod fades;
 pub use fades::FadePreset;
 mod files;
@@ -233,10 +234,12 @@ pub enum Dialog {
     TrackPreset {
         track: TrackId,
         path: String,
+        tags: String,
         include_members: Option<bool>,
         recall: PresetRecall,
     },
     SourceProperties(source_properties::SourceProperties),
+    ElasticProperties(elastic_properties::ElasticProperties),
     ImportPresets(import_presets::ImportPresets),
     PresetReceiver {
         source: TrackId,
@@ -323,6 +326,7 @@ pub enum Dialog {
         show_track_names: bool,
         credits: ScoreEditorCredits,
         paper: ScorePaper,
+        display_grid: WrittenRhythmGrid,
     },
     SaveChanges {
         then: (String, Value),
@@ -515,6 +519,7 @@ impl Dialogs {
             Dialog::RenameMarker { .. } => "rename_marker",
             Dialog::ClearClips { .. } => "clear_clips",
             Dialog::SourceProperties(_) => "source_properties",
+            Dialog::ElasticProperties(_) => "elastic_properties",
             Dialog::PathPrompt { .. } => "path",
             Dialog::TrackPreset { include_members: Some(_), .. } => "folder_preset",
             Dialog::TrackPreset { .. } => "track_preset",
@@ -742,6 +747,7 @@ impl Dialogs {
                 Dialog::TrackPreset {
                     track: track.id,
                     path: format!("{home}/{name} Track Preset.json"),
+                    tags: String::new(),
                     include_members: folder.then_some(true),
                     recall,
                 }
@@ -841,6 +847,10 @@ impl Dialogs {
                 let bar = s.tempo.bar_beat_at(at, s.sample_rate).bar.saturating_add(s.bar_number_offset());
                 Dialog::RenumberBars { at, bar }
             }
+            "clip.elastic_properties" => {
+                let Some(properties) = elastic_properties::ElasticProperties::new(e) else { return false };
+                Dialog::ElasticProperties(properties)
+            }
             "clip.pitch_shift" => {
                 let Some(value) = soundcraft_engine::cmd::selected_pitch_shift(e) else { return false };
                 Dialog::Number { cmd: id.into(), title: "Pitch Shift".into(), key: "semitones".into(), value, suffix: "semitones".into() }
@@ -930,6 +940,7 @@ impl Dialogs {
                     show_track_names: s.show_track_names,
                     credits: ScoreEditorCredits::from_session(e.session()),
                     paper: ScorePaper::from_session(e.session()),
+                    display_grid: WrittenRhythmGrid::session_default(e.session()),
                 }
             }
             "clip.auto_rename" => return self.open_auto_rename(e, e.session().edit.selected_clips.clone()),
@@ -1493,6 +1504,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::RenameMarker { .. } => "Rename Marker",
         Dialog::ClearClips { .. } => "Clear",
         Dialog::SourceProperties(_) => "Audio Source Properties",
+        Dialog::ElasticProperties(_) => "Elastic Properties",
         Dialog::PathPrompt { title, .. } | Dialog::Number { title, .. } => title.as_str(),
         Dialog::TrackPreset { include_members: Some(_), .. } => "Save Folder Preset",
         Dialog::TrackPreset { .. } => "Save Track Preset",
@@ -1620,11 +1632,20 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     }
                 }
                 Dialog::SourceProperties(properties) => keep = !properties.show(app, ui, enter),
+                Dialog::ElasticProperties(properties) => action = properties.show(app, ui, enter),
                 Dialog::PathPrompt { cmd, path, key, .. } => {
                     action = native_import_path_form(app, ui, cmd, path, key, enter);
                 }
-                Dialog::TrackPreset { track, path, include_members, recall } => {
-                    action = track_preset_form(app, ui, *track, path, include_members, recall, enter);
+                Dialog::TrackPreset { track, path, tags, include_members, recall } => {
+                    ui.horizontal(|ui| {
+                        let label = ui.label(crate::localization::text("Tags"));
+                        ui.add(egui::TextEdit::singleline(tags).hint_text(crate::localization::text("Separate tags with commas")))
+                            .labelled_by(label.id);
+                    });
+                    action = track_preset_form(app, ui, *track, path, include_members, recall, enter).map(|(cmd, mut params)| {
+                        params["tags"] = json!(tags.split(',').collect::<Vec<_>>());
+                        (cmd, params)
+                    });
                 }
                 Dialog::ImportPresets(presets) => {
                     action = presets.show(app, ui, enter).map(|params| ("track.import_presets".into(), params));
@@ -1836,7 +1857,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = params.map(|p| ("clip.loop".into(), p));
                     }
                 }
-                Dialog::ScoreSetup { title, composer, bars_per_system, show_track_names, credits, paper } => {
+                Dialog::ScoreSetup { title, composer, bars_per_system, show_track_names, credits, paper, display_grid } => {
                     egui::Grid::new("score_setup").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
                         ui.label(crate::localization::text("Title"));
                         // The painted label is not an accesskit name; name the field itself.
@@ -1849,6 +1870,13 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         ui.add(egui::DragValue::new(bars_per_system).range(1..=16)).accessible_name(crate::localization::text("Bars per system"));
                         ui.end_row();
                     });
+                    *display_grid = crate::score_editor::written_grid_control(
+                        ui,
+                        crate::localization::text("Default score display grid"),
+                        Some(*display_grid),
+                        None,
+                    )
+                    .unwrap_or_default();
                     score_paper_controls(ui, paper);
                     crate::widgets::checkbox(ui, show_track_names, crate::localization::text("Show track names"));
                     crate::widgets::checkbox(ui, &mut credits.show_title, crate::localization::text("Show title in Score Editor"));
@@ -1860,6 +1888,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                                 "title": title,
                                 "composer": composer,
                                 "bars_per_system": bars_per_system,
+                                "display_grid": display_grid.id(),
                                 "show_track_names": show_track_names,
                                 "show_editor_title": credits.show_title,
                                 "show_editor_composer": credits.show_composer,
@@ -2532,16 +2561,19 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
         bounce_default_folder_form(app, ui, path, default_folder, *format);
     }
     let have_source = bounce_source_form(ui, app.engine.session(), source);
+    let format_label = |format: EncodeFormat| if format == EncodeFormat::Mp3 { "MP3" } else { format.container().name() };
     ui.horizontal(|ui| {
-        egui::ComboBox::from_label(crate::localization::text("Format")).selected_text(format.container().name()).show_ui(ui, |ui| {
-            for &f in EncodeFormat::ALL {
-                ui.selectable_value(format, f, f.container().name());
+        egui::ComboBox::from_label(crate::localization::text("Format")).selected_text(format_label(*format)).show_ui(ui, |ui| {
+            for &choice in EncodeFormat::ALL.iter().filter(|format| format.is_built()) {
+                ui.selectable_value(format, choice, format_label(choice));
             }
         });
-        egui::ComboBox::from_label(crate::localization::text("Bit Depth")).selected_text(format!("{bit_depth}-bit")).show_ui(ui, |ui| {
-            for b in ["16", "24", "32f"] {
-                ui.selectable_value(bit_depth, b.to_string(), crate::localized_format!("{b}-bit", b = b));
-            }
+        ui.add_enabled_ui(*format != EncodeFormat::Mp3, |ui| {
+            egui::ComboBox::from_label(crate::localization::text("Bit Depth")).selected_text(format!("{bit_depth}-bit")).show_ui(ui, |ui| {
+                for b in ["16", "24", "32f"] {
+                    ui.selectable_value(bit_depth, b.to_string(), crate::localized_format!("{b}-bit", b = b));
+                }
+            });
         });
     });
     crate::widgets::checkbox(ui, sum_mono, crate::localization::text("Sum to mono"))
@@ -2554,7 +2586,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
             .on_hover_text(crate::localization::text("Places the delivered audio on a new track at the bounce start."));
     }
     // 32-bit float keeps every sample as it is: there is nothing to dither.
-    ui.add_enabled_ui(bit_depth.as_str() != "32f", |ui| {
+    ui.add_enabled_ui(*format != EncodeFormat::Mp3 && bit_depth.as_str() != "32f", |ui| {
         crate::widgets::checkbox(ui, dither, crate::localization::text("Dither (TPDF)")).on_hover_text(crate::localization::text(
             "Adds ±1 LSB triangular dither when writing 16- or 24-bit files. Leave it off when the master chain already dithers.",
         ));

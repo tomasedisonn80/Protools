@@ -6,10 +6,17 @@ use std::path::Path;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(query "file.preview_aaf", "Analyze AAF", [], None, "{path, media_dir, composition?} — read-only plan and source properties", always, |_,p| {
+        cmd!(query "file.preview_aaf", "Analyze AAF", [], None, "{path, media_dir?, composition?} — read-only plan and source properties", always, |_,p| {
             let path = str_param(p,"path").ok_or_else(|| bad("file.preview_aaf","path required"))?;
-            let media = str_param(p,"media_dir").ok_or_else(|| bad("file.preview_aaf","media_dir required"))?;
+            let media = str_param(p,"media_dir");
             crate::aaf::preview(path,media,str_param(p,"composition"))
+        }),
+        cmd!(noundo "file.export_aaf_report", "Save AAF Translation Report", [], None,
+        "{path, report} — save translation_report from AAF analysis or import as JSON at a new path", always, |_,p| {
+            const ID: &str = "file.export_aaf_report";
+            let path = str_param(p, "path").ok_or_else(|| bad(ID, "`path` required"))?;
+            let report = p.get("report").ok_or_else(|| bad(ID, "`report` required"))?;
+            crate::aaf::save_translation_report(path, report)
         }),
         cmd!(noundo "file.export_aaf", "Selected Tracks as AAF...", ["File", "Export"], None,
             "{path, tracks?, start?, end?} — editable mono or stereo tracks with linked WAV media", has_selection,
@@ -39,7 +46,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Session Data (AAF)...",
             ["File", "Import"],
             None,
-            "{plan, media_dir, selected:[track indices], media?: copy, mapping?: absolute|relative, offset_samples?: 0} — new tracks, full source handles, undoable",
+            "{plan, path? (required for embedded PCM), composition?, media_dir?, selected:[track indices], media?: copy, mapping?: absolute|relative, offset_samples?: 0} — new tracks, full source handles, undoable",
             stopped,
             |e, p| {
                 stopped(e).map_err(|why| bad("file.import_aaf", why))?;

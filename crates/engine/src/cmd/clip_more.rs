@@ -33,7 +33,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Clip Effects",
             [],
             None,
-            "{clips?, params: {name: number}} — stores clip-effect settings on the clips",
+            "{clips?, dynamics?: compressor|gate, params?: {name: number}} — Set clip effects. input_trim and gain are pre/post-stage dB values, comp.* and gate.* control dynamics",
             has_selection,
             effects_set
         ),
@@ -51,7 +51,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Render",
             ["Clip", "Clip Effects"],
             None,
-            "{clips?} — renders clip gain and fades into new audio and clears the clip effects",
+            "{clips?} — renders clip gain and clip effects into new audio, then clears the effects",
             has_selection,
             effects_render
         ),
@@ -203,13 +203,32 @@ fn unloop(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn effects_set(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_mix::{CLIP_DYNAMICS_MODE, CLIP_FX_INPUT_TRIM, ClipDynamics};
+
+    let command = "clip.effects_set";
     let ids = clip_ids_param(e, p);
-    let params = p.get("params").and_then(Value::as_object).ok_or_else(|| bad("clip.effects_set", "`params` must be an object of numbers"))?;
+    let dynamics = p
+        .get("dynamics")
+        .map(|mode| mode.as_str().and_then(ClipDynamics::parse).ok_or_else(|| bad(command, "`dynamics` must be compressor or gate")))
+        .transpose()?;
+    if dynamics.is_some() && (ids.is_empty() || ids.iter().any(|&id| e.session().find_clip(id).is_none_or(|(_, clip)| !clip.is_audio()))) {
+        return Err(bad(command, "select audio clips for clip dynamics"));
+    }
+    let params = match p.get("params") {
+        None if dynamics.is_some() => None,
+        params => Some(params.and_then(Value::as_object).ok_or_else(|| bad(command, "`params` must be an object of numbers"))?),
+    };
     let vals: Vec<(String, f64)> = params
-        .iter()
-        .filter_map(|(k, v)| v.as_f64().filter(|x| x.is_finite()).map(|x| (k.chars().take(64).collect(), x)))
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| key.as_str() != CLIP_DYNAMICS_MODE)
+        .filter_map(|(k, v)| v.as_f64().filter(|x| x.is_finite()).map(|x| (k.chars().take(64).collect::<String>(), x)))
         .map(|(k, v)| {
-            let v = if k == "gain" { v.clamp(f64::from(soundcraft_dsp::MIN_DB), f64::from(soundcraft_mix::CLIP_FX_MAX_GAIN_DB)) } else { v };
+            let v = if matches!(k.as_str(), "gain" | CLIP_FX_INPUT_TRIM) {
+                v.clamp(f64::from(soundcraft_dsp::MIN_DB), f64::from(soundcraft_mix::CLIP_FX_MAX_GAIN_DB))
+            } else {
+                v
+            };
             (k, v)
         })
         .collect();
@@ -217,6 +236,9 @@ fn effects_set(e: &mut Engine, p: &Value) -> Result<Value> {
     for c in &ids {
         for (k, v) in &vals {
             s.edit.values.insert(format!("clip_fx.{}.{k}", c.0), *v);
+        }
+        if let Some(mode) = dynamics {
+            s.edit.values.insert(format!("clip_fx.{}.{CLIP_DYNAMICS_MODE}", c.0), mode.stored());
         }
     }
     Ok(json!({"clips": ids.len(), "params": vals.len()}))
@@ -340,6 +362,51 @@ mod tests {
         let (mut e, _t, ids) = engine_with(&[(0, 100, 0)]);
         e.execute("clip.effects_set", &json!({"clip": ids[0].0, "params": {"gain": 500.0}})).unwrap();
         assert_eq!(e.session().edit.values.get(&format!("clip_fx.{}.gain", ids[0].0)).copied(), Some(24.0));
+    }
+
+    #[test]
+    fn clip_effects_input_trim_is_independent_and_survives_reopening() {
+        use soundcraft_mix::{CLIP_FX_INPUT_TRIM, clip_effects_status};
+
+        let (mut engine, _, ids) = engine_with(&[(0, 100, 0), (100, 100, 0)]);
+        let clip = ids[0];
+        let input = format!("clip_fx.{}.{CLIP_FX_INPUT_TRIM}", clip.0);
+        let output = format!("clip_fx.{}.gain", clip.0);
+        engine.execute("clip.effects_set", &json!({"clip": clip, "params": {"input_trim": 500.0, "gain": -6.0}})).unwrap();
+        assert_eq!(engine.session().edit.values.get(&input), Some(&24.0));
+        engine.execute("clip.effects_set", &json!({"clip": clip, "params": {"input_trim": -18.0}})).unwrap();
+        let reopened = Session::from_json(&engine.session().to_json().unwrap()).unwrap();
+        assert_eq!(reopened.edit.values.get(&input), Some(&-18.0));
+        assert_eq!(reopened.edit.values.get(&output), Some(&-6.0));
+        assert!(clip_effects_status(&reopened, clip).input_trim);
+        assert!(!clip_effects_status(&reopened, ids[1]).input_trim);
+    }
+
+    #[test]
+    fn clip_gate_settings_copy_and_switch_without_overwriting_compressor_settings() {
+        use soundcraft_mix::{CLIP_DYNAMICS_MODE, ClipDynamics};
+
+        let (mut engine, _, ids) = engine_with(&[(0, 100, 0), (100, 100, 0)]);
+        let target = ids[0];
+        let other = ids[1];
+        let get = |engine: &Engine, clip: ClipId, param| engine.session().edit.values.get(&format!("clip_fx.{}.{param}", clip.0)).copied();
+        engine.execute("clip.effects_set", &json!({"clip": target, "params": {"comp.threshold": -10.0}})).unwrap();
+        assert!(engine.execute("clip.effects_set", &json!({"clip": target, "dynamics": "invalid", "params": {"comp.threshold": 0.0}})).is_err());
+        assert_eq!(get(&engine, target, "comp.threshold"), Some(-10.0));
+        assert_eq!(get(&engine, target, CLIP_DYNAMICS_MODE), None);
+        engine.execute("clip.effects_set", &json!({"clip": target, "dynamics": "gate", "params": {"gate.range": 23.0}})).unwrap();
+        assert_eq!(ClipDynamics::of(engine.session(), target), ClipDynamics::Gate);
+        assert_eq!(ClipDynamics::of(engine.session(), other), ClipDynamics::Compressor);
+        assert_eq!(get(&engine, target, "comp.threshold"), Some(-10.0));
+
+        engine.execute("edit.copy_clip_effects", &json!({"clip": target})).unwrap();
+        engine.execute("edit.paste_clip_effects", &json!({"clip": other})).unwrap();
+        engine.execute("clip.effects_set", &json!({"clip": target, "dynamics": "compressor"})).unwrap();
+        assert_eq!(ClipDynamics::of(engine.session(), target), ClipDynamics::Compressor);
+        assert_eq!(ClipDynamics::of(engine.session(), other), ClipDynamics::Gate);
+        assert_eq!(get(&engine, other, "gate.range"), Some(23.0));
+        engine.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(ClipDynamics::of(engine.session(), target), ClipDynamics::Gate);
     }
 
     #[test]

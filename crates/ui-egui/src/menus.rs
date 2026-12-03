@@ -41,6 +41,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("window.task_manager", "Task Manager", "Window > Task Manager", Some("Alt+'")),
     ("window.metadata", "Metadata Inspector", "Window > Metadata Inspector", None),
     ("window.event_list", "MIDI Event List", "Window > MIDI Event List", Some("Alt+=")),
+    ("window.transcript", "Transcript", "Window > Transcript", None),
     ("window.midi_keyboard", "MIDI Keyboard", "Window > MIDI Keyboard", Some("Shift+K")),
     ("window.workspace", "Workspace", "Window > New Workspace > Default", Some("Alt+I")),
     ("window.workspace_presets", "Workspace", "Window > New Workspace > Track Presets", None),
@@ -216,6 +217,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "clip.rename",
     "clip.rename_batch",
     "clip.loop",
+    "clip.elastic_properties",
 ];
 
 /// Shared menu hierarchy for egui and native desktop hosts.
@@ -890,8 +892,12 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
         "window.task_manager" => toggle(&mut app.ui.show_task_manager),
         "window.metadata" => toggle(&mut app.ui.show_metadata),
         "window.event_list" => toggle(&mut app.ui.show_event_list),
+        "window.transcript" => toggle(&mut app.transcript_window.open),
         "window.midi_keyboard" => toggle(&mut app.ui.show_midi_keyboard),
         "window.workspace" | "window.workspace_presets" | "window.workspace_sounds" | "window.workspace_front" => {
+            if id != "window.workspace_front" {
+                app.workspace_search.set_preset_mode(id == "window.workspace_presets");
+            }
             app.ui.show_workspace = true;
             json!({"value": true})
         }
@@ -1172,6 +1178,9 @@ fn set_ui_state(app: &mut SoundApp, patch: &Value) -> Result<Value, String> {
     if next.automation_match_ms > crate::preferences::MAX_AUTOMATION_MATCH_MS {
         return Err(format!("automation_match_ms must be 0 to {}", crate::preferences::MAX_AUTOMATION_MATCH_MS));
     }
+    if !(1..=crate::preferences::MAX_CONTROLLER_PENCIL_MS).contains(&next.midi_controller_pencil_ms) {
+        return Err(format!("midi_controller_pencil_ms must be 1 to {}", crate::preferences::MAX_CONTROLLER_PENCIL_MS));
+    }
     if !(1..=86_400).contains(&next.edit_length_seconds) {
         return Err("edit_length_seconds must be 1 to 86400".into());
     }
@@ -1182,7 +1191,8 @@ fn set_ui_state(app: &mut SoundApp, patch: &Value) -> Result<Value, String> {
 
     let closed_preferences = app.ui.show_preferences && !next.show_preferences;
     let opened_editor = (!app.ui.show_midi_editor && next.show_midi_editor) || (!app.ui.show_score && next.show_score);
-    app.recent_changed |= app.ui.clear_range_on_musical_editor_open != next.clear_range_on_musical_editor_open
+    app.recent_changed |= app.ui.midi_controller_pencil_ms != next.midi_controller_pencil_ms
+        || app.ui.clear_range_on_musical_editor_open != next.clear_range_on_musical_editor_open
         || app.ui.favorite_plugins != next.favorite_plugins
         || app.ui.insert_default_presets != next.insert_default_presets
         || app.ui.group_link_presets != next.group_link_presets

@@ -19,6 +19,7 @@ mod clip;
 mod clip_list;
 mod clip_more;
 mod clip_pitch;
+mod clip_tempo;
 mod edit;
 mod edit_more;
 mod event;
@@ -43,6 +44,7 @@ mod surround;
 mod tab;
 mod track;
 mod track_more;
+mod transcript;
 mod transport;
 mod video;
 mod view;
@@ -50,7 +52,9 @@ mod view_more;
 mod vst3;
 mod zoom_toggle;
 
+pub use clip::elastic_ratio;
 pub use clip_pitch::selected_pitch_shift;
+pub use clip_tempo::{ClipTempoEstimate, ClipTempoInput};
 pub(crate) use event::project_musical_markers;
 pub use event::{marker_has_zoom_layout, marker_is_musical, marker_recall_tracks_enabled};
 pub use event_more::{held_chord_name, input_quantize_options};
@@ -80,6 +84,7 @@ mod panic_probe {
     }
 }
 
+pub use audiosuite::audio_process_supports_handles;
 pub use automation_pattern::{AutomationPattern, automation_pattern_points};
 pub use bounce_destination::{bounce_folder, project_bounce_path};
 pub use file::bounce_job;
@@ -88,6 +93,7 @@ pub(crate) use edit::remember_selection;
 pub use strip_silence::strip_silence_scan;
 pub use tab::tab_stop_ahead;
 pub use track_more::PresetRecall;
+pub use track_more::playlist_assignment_compatible;
 
 pub type Run = fn(&mut Engine, &Value) -> Result<Value>;
 /// `Err(reason)` = disabled.
@@ -189,6 +195,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(zoom_toggle::specs());
         v.extend(strip_silence::specs());
         v.extend(room_tone::specs());
+        v.extend(transcript::specs());
         #[cfg(test)]
         v.extend(panic_probe::specs());
         v
