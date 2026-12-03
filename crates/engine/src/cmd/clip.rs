@@ -161,7 +161,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(
             query "clip.source_tempo", "Estimate Source Tempo", [], None,
-            "{clip?} — estimate the rhythmic tempo of a clip's original audio",
+            "{clip?} — estimate quarter-note BPM and group source pulses using the declared source meter",
             always, super::clip_tempo::run
         ),
         cmd!(
@@ -172,6 +172,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{clip?, bpm?: number|null} — read or declare the original tempo without changing playback",
             has_selection,
             super::clip_tempo::declare
+        ),
+        cmd!(
+            "clip.set_source_meter",
+            "Set Clip Source Meter",
+            [],
+            None,
+            "{clip?, meter?: {numerator, denominator}|null} — original bar grouping without changing project meter",
+            has_selection,
+            super::clip_tempo::declare_meter
         ),
         cmd!("clip.remove_warp", "Remove Warp", ["Clip"], None, "{clips?}", has_selection, remove_warp),
         cmd!(
