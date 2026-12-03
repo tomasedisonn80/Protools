@@ -269,6 +269,14 @@ The code never panics on bad input: errors are values, and a malformed file or a
 produces a message, never a crash. `cargo xtask ci` runs formatting, clippy, the tests, the asset
 and layering checks and the WebAssembly build.
 
+## Codex-Dex development branch
+
+Codex-Dex tracks SoundCraft workflow parity against the Pro Tools 2026.4 public reference.
+The [parity inventory](docs/codex-dex/parity.md) records open gaps, baseline evidence and
+acceptance checks. This branch starts from SoundCraft's pre-alpha baseline. Its native Linux
+build and smoke checks come first, followed by Intel macOS, Apple Silicon and 32-bit Windows
+builds for an integrated commit that passes the Linux checks.
+
 ## Status and roadmap
 
 SoundCraft is **pre-alpha**: it covers 94 % of the incumbent's menu items (measured), about 70 % of
