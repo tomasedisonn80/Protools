@@ -200,6 +200,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "automation.copy_to_send",
     "setup.session",
     "setup.disk_allocation",
+    "event.input_quantize",
     "event.quantize",
     "event.transpose",
     "event.meter",

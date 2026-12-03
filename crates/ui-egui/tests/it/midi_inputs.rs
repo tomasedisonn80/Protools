@@ -229,3 +229,36 @@ fn a_midi_pass_without_a_connected_device_says_so() {
     assert!(!h.state().engine.transport.recording);
     assert!(h.state().ui.status.contains("no MIDI input device is connected"), "{}", h.state().ui.status);
 }
+
+#[test]
+fn input_quantize_dialog_controls_the_ordinary_midi_recording_path() {
+    use serde_json::json;
+    use soundcraft_engine::io::{MidiTakeEvent, add_midi_recording};
+    use soundcraft_time::Range;
+    let (mut h, synth, _) = recording_harness();
+    arm(&mut h, synth, true);
+    let params = h.state_mut().run("event.input_quantize", json!({})).unwrap();
+    assert_eq!(params["enabled"], false);
+    soundcraft_ui_egui::menus::invoke_menu(h.state_mut(), "event.input_quantize", "Event > MIDI Operations > Input Quantize...");
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, "Quantize recorded MIDI").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::SpinButton, "Input grid (ticks)").set_value_accesskit(960.0);
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let app = h.state_mut();
+    let params = app.run("event.input_quantize", json!({})).unwrap();
+    assert_eq!(params["enabled"], true);
+    assert_eq!(params["grid_ticks"], json!(960.0));
+
+    let s = app.engine.session();
+    let tick = |tick| s.tempo.tick_to_samples(tick, s.sample_rate);
+    let on = MidiTakeEvent { at: tick(1260), device: 0, status: 0x90, data1: 62, data2: 81 };
+    let off = MidiTakeEvent { at: tick(1380), status: 0x80, data2: 24, ..on };
+    let take = add_midi_recording(&mut app.engine, Range::new(0, 96_000), &[on, off], &["Keys".into()], false);
+    assert_eq!(take.clips.len(), 1);
+    let notes = app.run("midi.notes", json!({"clip": take.clips[0]})).unwrap();
+    let note = &notes["notes"][0];
+    assert_eq!((note["start"].as_i64(), note["pitch"].as_u64(), note["velocity"].as_u64()), (Some(960), Some(62), Some(81)));
+}

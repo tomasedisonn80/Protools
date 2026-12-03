@@ -215,6 +215,15 @@ fn midi_take_sequence(s: &Session, input: &MidiInput<'_>, range: Range, pass: Mi
     for (key, open) in down {
         close(&mut seq, key, open, stop_at.map_or(end_tick, tick), 64, round, stop_at.unwrap_or(range.end));
     }
+    if pass == MidiPass::Linear && s.edit.flag("midi.input_quantize") {
+        let mut options = crate::cmd::input_quantize_options(s);
+        options.origin_ticks = base.saturating_neg();
+        soundcraft_midi::ops::quantize(&mut seq.notes, &options);
+        for note in &mut seq.notes {
+            note.start = note.start.clamp(0, last_start);
+            note.length = note.length.min(end_tick.saturating_sub(note.start)).max(1);
+        }
+    }
     seq.sort();
     seq
 }
@@ -348,6 +357,39 @@ mod tests {
         assert_eq!(clip.range(), range);
         let ClipContent::Midi { sequence } = clip.content else { panic!("not a MIDI clip") };
         sequence
+    }
+
+    #[test]
+    fn ordinary_midi_recording_quantizes_only_when_input_quantize_is_enabled() {
+        let capture = |enabled| {
+            let mut e = Engine::default();
+            let track = armed(&mut e, "Keys", "none");
+            e.execute("event.input_quantize", &json!({"enabled": enabled, "grid": "1/4"})).unwrap();
+            let s = e.session();
+            let tick = |tick| s.tempo.tick_to_samples(tick, s.sample_rate);
+            let range = Range::new(tick(100), tick(2000));
+            let events = [
+                ev(tick(925), 0, 0x93, 62, 81),
+                ev(tick(1000), 0, 0xB3, 1, 63),
+                ev(tick(1045), 0, 0x83, 62, 24),
+                ev(tick(1260), 0, 0x93, 65, 104),
+                ev(tick(1340), 0, 0x83, 65, 17),
+            ];
+            let take = add_midi_recording(&mut e, range, &events, &["Keys".into()], false);
+            assert_eq!(take.clips.len(), 1);
+            let result = sequence(&e, track, range);
+            assert_eq!(e.undo_label(), Some("Record"));
+            e.execute("edit.undo", &json!({})).unwrap();
+            assert!(e.session().track(track).unwrap().clips().is_empty());
+            result
+        };
+        let plain = capture(false);
+        let quantized = capture(true);
+        assert_eq!(plain.notes.iter().map(|n| n.start).collect::<Vec<_>>(), [825, 1160]);
+        let mut expected = plain.clone();
+        expected.notes[0].start = 860;
+        expected.notes[1].start = 860;
+        assert_eq!(quantized, expected);
     }
 
     #[test]

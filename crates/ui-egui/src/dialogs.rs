@@ -229,6 +229,12 @@ pub enum Dialog {
         source: TrackId,
         path: String,
     },
+    InputQuantize {
+        enabled: bool,
+        grid: i64,
+        strength: f64,
+        swing: f64,
+    },
     Quantize {
         strength: f64,
         releases: bool,
@@ -481,6 +487,7 @@ impl Dialogs {
             Dialog::ImportPresets(_) => "import_presets",
             Dialog::PresetReceiver { .. } => "preset_receiver",
             Dialog::Number { .. } | Dialog::Quantize { .. } => "number",
+            Dialog::InputQuantize { .. } => "input_quantize",
             Dialog::TempoChange { .. } => "tempo_change",
             Dialog::TempoStretch { .. } => "tempo_stretch",
             Dialog::MeterChange { .. } => "meter_change",
@@ -767,6 +774,16 @@ impl Dialogs {
                 Dialog::Number { cmd: id.into(), title: "Transpose".into(), key: "semitones".into(), value: 12.0, suffix: "semitones".into() }
             }
             "event.quantize" => Dialog::Quantize { strength: 100.0, releases: false, random: 0 },
+            "event.input_quantize" => {
+                let s = e.session();
+                let options = soundcraft_engine::cmd::input_quantize_options(s);
+                Dialog::InputQuantize {
+                    enabled: s.edit.flag("midi.input_quantize"),
+                    grid: options.grid_ticks,
+                    strength: s.edit.value("midi.input_quantize.strength", 100.0),
+                    swing: s.edit.value("midi.input_quantize.swing", 0.0),
+                }
+            }
             "automation.copy_to_send" => {
                 let tracks = e.target_tracks();
                 let session = e.session();
@@ -1370,6 +1387,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::ImportPresets(_) => "Import Track Presets",
         Dialog::PresetReceiver { .. } => "Create Aux from Preset",
         Dialog::Quantize { .. } => "Quantize strength",
+        Dialog::InputQuantize { .. } => "Input Quantize",
         Dialog::TempoChange { .. } => "Tempo Change (BPM)",
         Dialog::TempoStretch { .. } => "Stretch Selected Tempos",
         Dialog::MeterChange { .. } => "Change Meter",
@@ -1522,6 +1540,22 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     if buttons(ui, "OK", enter) {
                         let v = if key == "by_seconds" { json!({"by": {"seconds": value}}) } else { json!({key.as_str(): value}) };
                         action = Some((cmd.clone(), v));
+                    }
+                }
+                Dialog::InputQuantize { enabled, grid, strength, swing } => {
+                    ui.checkbox(enabled, crate::localization::text("Quantize recorded MIDI"));
+                    for (label, field) in [
+                        ("Input grid (ticks)", egui::DragValue::new(grid).range(1..=16 * soundcraft_time::TICKS_PER_QUARTER)),
+                        ("Strength (%)", egui::DragValue::new(strength).range(0.0..=100.0)),
+                        ("Swing (%)", egui::DragValue::new(swing).range(0.0..=100.0)),
+                    ] {
+                        ui.horizontal(|ui| {
+                            let label = ui.label(crate::localization::text(label));
+                            ui.add(field).labelled_by(label.id);
+                        });
+                    }
+                    if buttons(ui, "OK", enter) {
+                        action = Some(("event.input_quantize".into(), json!({"enabled": enabled, "grid": grid, "strength": strength, "swing": swing})));
                     }
                 }
                 Dialog::Quantize { strength, releases, random } => {
