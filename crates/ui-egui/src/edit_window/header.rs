@@ -91,14 +91,14 @@ fn strip_buttons(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect) {
     let ink = shade(strip, -0.8);
     let round = at(2.0, 2.0, 10.0, 10.0);
     let rresp = ui.interact(round, ui.scope_id().with(("options", id.0)), Sense::click());
-    ui.painter().circle_filled(round.center(), 5.0, shade(strip, if rresp.hovered() { 0.6 } else { 0.45 }));
+    ui.painter().circle_filled(round.center(), 5.0, shade(strip, if rresp.hovered() || rresp.has_focus() { 0.6 } else { 0.45 }));
     arrow(ui.painter(), round.center(), !track.is_folder() || track.folder_open, ink);
     if track.is_folder() {
         let label = crate::localization::text(if track.folder_open { "Close folder" } else { "Open folder" });
         let name = format!("{label} {}", track.name);
         rresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, ui.is_enabled(), &name));
         ui.ctx().accesskit_node_builder(rresp.id, |node| node.set_expanded(track.folder_open));
-        if rresp.clone().on_hover_text(&label).clicked() {
+        if rresp.clone().on_hover_text(label).clicked() {
             let modifiers = ui.input(|i| i.modifiers);
             let scope = if modifiers.alt && modifiers.shift {
                 "recursive"
