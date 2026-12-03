@@ -1124,7 +1124,11 @@ pub(crate) fn apply_selected_note_edit(app: &mut SoundApp, command: &str, mut pa
 fn follow_note_edit_parts(app: &mut SoundApp, result: &serde_json::Value) {
     // These edits can re-sort each sequence. Follow the note indices returned for each clip.
     app.midi.traversal = None;
-    app.midi.selected = result["parts"]
+    app.midi.selected = note_refs_from_parts(result);
+}
+
+pub(crate) fn note_refs_from_parts(result: &serde_json::Value) -> Vec<NoteRef> {
+    result["parts"]
         .as_array()
         .into_iter()
         .flatten()
@@ -1136,7 +1140,7 @@ fn follow_note_edit_parts(app: &mut SoundApp, result: &serde_json::Value) {
                 .flatten()
                 .filter_map(move |index| Some(NoteRef { clip: clip?, index: usize::try_from(index.as_u64()?).ok()? }))
         })
-        .collect();
+        .collect()
 }
 
 fn note_split_menu(app: &mut SoundApp, ui: &Ui, g: &Roll<'_>, response: &egui::Response, only: Option<ClipId>) {

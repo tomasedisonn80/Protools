@@ -5,7 +5,7 @@
 //! meter map, rests for silent spans, and the clef split at middle C.
 
 use crate::SoundApp;
-use crate::midi_editor::{NoteRef, selected_parts};
+use crate::midi_editor::{NoteRef, note_refs_from_parts, selected_parts};
 use crate::theme::{bold, regular};
 use egui::{Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 use soundcraft_engine::score::{OverlapNotation, ScoreEditorCredits, ScoreSetup, StaffTie, staff_ties, truncate_overlaps};
@@ -834,12 +834,44 @@ struct StaffSelection {
     enabled: bool,
     revision: u64,
     anchor: Option<Pos2>,
+    pitch_drag: Option<StaffPitchDrag>,
     notes: Vec<NoteRef>,
+}
+
+#[derive(Clone, Copy)]
+struct ScoreNoteTarget {
+    note: NoteRef,
+    head: Rect,
+    pitch: u8,
+    key: KeySpelling,
+}
+
+#[derive(Clone)]
+struct StaffPitchDrag {
+    origin: Pos2,
+    target: ScoreNoteTarget,
+    range: std::ops::RangeInclusive<i64>,
+    delta: i64,
+}
+
+impl StaffPitchDrag {
+    fn update(&mut self, point: Pos2) {
+        let steps = ((self.origin.y - point.y) / STEP).round() as i32;
+        let pitch = self.target.pitch;
+        let step = self.target.key.staff_pitch(pitch).0;
+        let delta = if steps == 0 {
+            0
+        } else {
+            let next = self.target.key.pitch_at_step(step.saturating_add(steps)).unwrap_or(if steps < 0 { 0 } else { 127 });
+            i64::from(next) - i64::from(pitch)
+        };
+        self.delta = delta.clamp(*self.range.start(), *self.range.end());
+    }
 }
 
 struct ScoreSelectionTargets {
     bounds: Rect,
-    heads: Vec<(NoteRef, Rect)>,
+    heads: Vec<ScoreNoteTarget>,
 }
 
 impl Default for ScoreSelectionTargets {
@@ -849,59 +881,108 @@ impl Default for ScoreSelectionTargets {
 }
 
 impl StaffSelection {
-    fn controls(&mut self, ui: &mut egui::Ui, multi: bool, revision: u64, parts: &[ScorePart<'_>], hidden: &BTreeSet<TrackId>) -> bool {
+    fn controls(&mut self, ui: &mut egui::Ui, revision: u64, parts: &[ScorePart<'_>], hidden: &BTreeSet<TrackId>) -> bool {
         if self.revision != revision {
             self.revision = revision;
             self.anchor = None;
+            self.pitch_drag = None;
             self.notes.clear();
         }
-        if !multi {
-            self.enabled = false;
+        let count = self.notes.len();
+        self.notes.retain(|note| {
+            parts.iter().any(|part| !hidden.contains(&part.track.id) && part.clip.is_some_and(|clip| clip.id == note.clip && !clip.edit_locked))
+        });
+        if self.notes.len() != count {
+            self.pitch_drag = None;
         }
-        if multi {
-            self.notes.retain(|note| {
-                parts.iter().any(|part| !hidden.contains(&part.track.id) && part.clip.is_some_and(|clip| clip.id == note.clip && !clip.edit_locked))
-            });
-        }
-        let requested = multi
-            && ui
-                .horizontal(|ui| {
-                    ui.toggle_value(&mut self.enabled, crate::localization::text("Select notes"));
-                    self.enabled
-                        && ui.add_enabled(!self.notes.is_empty(), egui::Button::new(crate::localization::text("Delete selected notes"))).clicked()
-                })
-                .inner;
+        let requested = ui
+            .horizontal(|ui| {
+                ui.toggle_value(&mut self.enabled, crate::localization::text("Select notes"));
+                self.enabled
+                    && ui
+                        .add_enabled(
+                            !self.notes.is_empty() && self.pitch_drag.is_none(),
+                            egui::Button::new(crate::localization::text("Delete selected notes")),
+                        )
+                        .clicked()
+            })
+            .inner;
         if !self.enabled {
             self.anchor = None;
+            self.pitch_drag = None;
             self.notes.clear();
         }
         requested
     }
 
-    fn paint_head(&self, targets: &mut ScoreSelectionTargets, note: NoteRef, head: Rect, editable: bool, ink: Color32) -> Color32 {
-        if !self.enabled || !editable {
-            return ink;
+    fn display_note(&self, targets: &mut ScoreSelectionTargets, target: ScoreNoteTarget, ink: Color32) -> (Rect, i32, i16, Color32) {
+        targets.heads.push(target);
+        let (original_step, original_accidental) = target.key.staff_pitch(target.pitch);
+        if !self.notes.contains(&target.note) {
+            return (target.head, original_step, original_accidental, ink);
         }
-        targets.heads.push((note, head));
-        if self.notes.contains(&note) { Color32::from_rgb(36, 85, 159) } else { ink }
+        let delta = self.pitch_drag.as_ref().map_or(0, |drag| drag.delta);
+        let pitch = (i64::from(target.pitch) + delta) as u8;
+        let (step, accidental) = target.key.staff_pitch(pitch);
+        let head = target.head.translate(vec2(0.0, (original_step - step) as f32 * STEP));
+        (head, step, accidental, Color32::from_rgb(36, 85, 159))
     }
 
-    fn marquee(&mut self, ui: &egui::Ui, id: egui::Id, targets: ScoreSelectionTargets) -> bool {
+    fn start_gesture(&mut self, session: &Session, origin: Pos2, targets: &ScoreSelectionTargets) {
+        let selected = targets.heads.iter().rfind(|target| target.head.contains(origin) && self.notes.contains(&target.note));
+        if let Some(&target) = selected {
+            // Limit the common delta so an edge pitch cannot collapse intervals in the group.
+            let (low, high) = self
+                .notes
+                .iter()
+                .filter_map(|note| {
+                    let (_, clip) = session.find_clip(note.clip)?;
+                    let ClipContent::Midi { sequence } = &clip.content else { return None };
+                    sequence.notes.get(note.index).map(|note| i64::from(note.pitch))
+                })
+                .fold((127, 0), |(low, high), pitch| (low.min(pitch), high.max(pitch)));
+            self.pitch_drag = Some(StaffPitchDrag { origin, target, range: -low..=(127 - high), delta: 0 });
+        } else {
+            self.anchor = Some(origin);
+        }
+    }
+
+    fn gesture(&mut self, ui: &egui::Ui, id: egui::Id, targets: ScoreSelectionTargets, session: &Session) -> (bool, i64) {
         let visible = targets.bounds.intersect(ui.clip_rect());
         if !self.enabled || !visible.is_positive() {
             self.anchor = None;
-            return false;
+            self.pitch_drag = None;
+            return (false, 0);
         }
         let response = ui.interact(visible, id, Sense::click_and_drag());
-        if response.clicked_by(egui::PointerButton::Primary) {
+        if response.clicked_by(egui::PointerButton::Primary)
+            && response
+                .interact_pointer_pos()
+                .is_some_and(|point| !targets.heads.iter().any(|target| target.head.contains(point) && self.notes.contains(&target.note)))
+        {
             self.notes.clear();
         }
         if response.drag_started_by(egui::PointerButton::Primary) {
-            self.anchor = ui.input(|i| i.pointer.press_origin());
+            if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
+                self.start_gesture(session, origin, &targets);
+            }
             response.request_focus();
         }
         if crate::framework::escape_pressed(ui.ctx()) {
             self.anchor = None;
+            self.pitch_drag = None;
+        }
+        let stopped = response.drag_stopped_by(egui::PointerButton::Primary);
+        if let Some(drag) = &mut self.pitch_drag {
+            if let Some(point) = response.interact_pointer_pos() {
+                let previous = drag.delta;
+                drag.update(point);
+                if previous != drag.delta {
+                    ui.ctx().request_repaint();
+                }
+            }
+            let delta = if stopped { self.pitch_drag.take().map_or(0, |drag| drag.delta) } else { 0 };
+            return (false, delta);
         }
         if let (Some(anchor), Some(point)) = (self.anchor, response.interact_pointer_pos()) {
             let band = Rect::from_two_pos(anchor, point).intersect(visible);
@@ -912,12 +993,12 @@ impl StaffSelection {
                 Stroke::new(1.0, Color32::from_rgb(48, 91, 154)),
                 egui::StrokeKind::Inside,
             );
-            if response.drag_stopped_by(egui::PointerButton::Primary) {
-                self.notes = targets.heads.into_iter().filter_map(|(note, head)| band.intersects(head).then_some(note)).collect();
+            if stopped {
+                self.notes = targets.heads.into_iter().filter_map(|target| band.intersects(target.head).then_some(target.note)).collect();
                 self.anchor = None;
             }
         }
-        response.has_focus() && !self.notes.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete))
+        (response.has_focus() && !self.notes.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)), 0)
     }
 }
 
@@ -952,11 +1033,17 @@ fn paint_secondary_score(
     paint_staff_ties(&painter, &geometry, score, offset, &ties);
     for (index, note) in notes.iter().enumerate().filter(|(_, note)| (0..length).contains(&note.start)) {
         let at = s.tempo.tick_to_samples(base.saturating_add(note.start), s.sample_rate);
-        let (step, alteration) = written_pitch(score.keys, note.pitch, at);
+        let key = key_at(score.keys, at);
+        let (step, alteration) = key.staff_pitch(note.pitch);
         let center = pos2(geometry.x(offset.saturating_add(note.start)), geometry.y(step));
         if painter.clip_rect().expand(12.0).contains(center) {
             let head = Rect::from_center_size(center, vec2(10.0, 7.5));
-            let ink = selection.paint_head(targets, NoteRef { clip: clip.id, index }, head, !clip.edit_locked, Color32::from_rgb(20, 20, 24));
+            let ink = Color32::from_rgb(20, 20, 24);
+            let (head, step, alteration, ink) = if selection.enabled && !clip.edit_locked {
+                selection.display_note(targets, ScoreNoteTarget { note: NoteRef { clip: clip.id, index }, head, pitch: note.pitch, key }, ink)
+            } else {
+                (head, step, alteration, ink)
+            };
             paint_note(&painter, head, step, alteration, tied_head_length(&ties, note), ink);
         }
     }
@@ -978,6 +1065,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let mut note_change = None;
     let mut note_insert = None;
     let mut delete_notes = Vec::new();
+    let mut transpose = None;
     let mut tool_change = None;
     let mut entry = app.ui.score_entry;
     let mut preview = None;
@@ -1008,7 +1096,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let hidden = score_part_visibility(ui, &parts, document);
             let selection_id = ui.scope_id().with(("score_note_selection", document));
             let mut selection = ui.ctx().data(|data| data.get_temp::<StaffSelection>(selection_id)).unwrap_or_default();
-            let delete = selection.controls(ui, multi, revision, &parts, &hidden);
+            let delete = selection.controls(ui, revision, &parts, &hidden);
             let track_name = s.track(tid).map_or("", |t| t.name.as_str());
             let title = format!("{track_name} — {}", clip.name);
             if !multi {
@@ -1048,7 +1136,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let width = (span_length as f32 * PX_PER_TICK + 120.0).max(ui.available_width());
             let shared = SharedScore { session: s, document, revision, base: span_start, width, measures: &measures, keys: &keys };
             let scroll = if multi { egui::ScrollArea::both().max_height(520.0) } else { egui::ScrollArea::horizontal() };
-            let keyboard_delete = scroll
+            let (keyboard_delete, pitch_delta) = scroll
                 .show(ui, |ui| {
                     let mut targets = ScoreSelectionTargets::default();
                     for part in parts.iter().filter(|part| !hidden.contains(&part.track.id)) {
@@ -1077,12 +1165,13 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         // Notes.
                         for (index, n) in notes.iter().enumerate() {
                             let x = left + n.start as f32 * PX_PER_TICK;
-                            let spelling_at = |start: i64| {
+                            let key_for = |start: i64| {
                                 let onset = s.tempo.tick_to_samples(base.saturating_add(start), s.sample_rate);
-                                written_pitch(&keys, n.pitch, onset)
+                                key_at(&keys, onset)
                             };
+                            let key = key_for(n.start);
                             let make_head = |x, step| Rect::from_center_size(pos2(x, y_of(step)), vec2(10.0, 7.5));
-                            let (mut step, mut alteration) = spelling_at(n.start);
+                            let (mut step, mut alteration) = key.staff_pitch(n.pitch);
                             let mut head = make_head(x, step);
                             let mut shown_length = tied_head_length(&ties, n);
                             let editable = !clip.edit_locked && (0..len_ticks).contains(&n.start);
@@ -1094,14 +1183,13 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                                 let (length, trim_to) =
                                     note_time_handle(ui, id.with("duration"), head, revision, original, len_ticks, NoteTimeEdit::Duration);
                                 if let Some(start) = start {
-                                    (step, alteration) = spelling_at(start);
+                                    (step, alteration) = key_for(start).staff_pitch(n.pitch);
                                     head = make_head(left + start as f32 * PX_PER_TICK, step);
                                 }
                                 shown_length = length.unwrap_or(shown_length);
                                 let edit = move_to.map(NoteEdit::Onset).or(trim_to.map(NoteEdit::Duration));
                                 // The center handle changes only pitch. The two edges remain time controls.
-                                let original_sample = s.tempo.tick_to_samples(base.saturating_add(original.start), s.sample_rate);
-                                let key = key_at(&keys, original_sample);
+                                let key = key_for(original.start);
                                 let pitch = pitch_handle(
                                     ui,
                                     id.with("pitch"),
@@ -1124,7 +1212,15 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                                     note_change = Some((cid, index, edit));
                                 }
                             }
-                            let ink = selection.paint_head(&mut targets, NoteRef { clip: cid, index }, head, editable, ink);
+                            let (head, step, alteration, ink) = if selection.enabled && editable {
+                                selection.display_note(
+                                    &mut targets,
+                                    ScoreNoteTarget { note: NoteRef { clip: cid, index }, head, pitch: n.pitch, key },
+                                    ink,
+                                )
+                            } else {
+                                (head, step, alteration, ink)
+                            };
                             paint_note(&p, head, step, alteration, shown_length, ink);
                         }
                         if pencil
@@ -1142,14 +1238,18 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                             }
                         }
                     }
-                    selection.marquee(ui, selection_id.with("marquee"), targets)
+                    selection.gesture(ui, selection_id.with("marquee"), targets, s)
                 })
                 .inner;
             if delete || keyboard_delete {
                 delete_notes = std::mem::take(&mut selection.notes);
+            } else if pitch_delta != 0 {
+                transpose = Some((selection_id, pitch_delta, selection.notes.clone()));
             }
             if selection.enabled {
-                ui.label(egui::RichText::new(text("Drag across the staves to select notes.")).small());
+                ui.label(
+                    egui::RichText::new(text("Drag across the staves to select notes. Drag a selected notehead vertically to transpose.")).small(),
+                );
             } else if !clip.edit_locked && !hidden.contains(&tid) {
                 let instruction = if pencil {
                     "Click the staff to add a note."
@@ -1167,6 +1267,19 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     app.ui.score_entry = entry;
     if !delete_notes.is_empty() && open && app.run("midi.note_delete", serde_json::json!({"parts": selected_parts(&delete_notes)})).is_ok() {
         app.midi.selected.retain(|note| !delete_notes.iter().any(|deleted| deleted.clip == note.clip));
+    }
+    if open
+        && let Some((id, delta, notes)) = transpose
+        && let Ok(result) = app.run("midi.notes_move", serde_json::json!({"parts": selected_parts(&notes), "semitones": delta}))
+    {
+        app.midi.selected.retain(|note| !notes.iter().any(|moved| moved.clip == note.clip));
+        ctx.data_mut(|data| {
+            if let Some(mut selection) = data.get_temp::<StaffSelection>(id) {
+                selection.revision = app.engine.revision;
+                selection.notes = note_refs_from_parts(&result);
+                data.insert_temp(id, selection);
+            }
+        });
     }
     if let Some(tool) = tool_change {
         let _ = app.run("edit.tool", serde_json::json!({"tool": tool.id()}));
@@ -1436,12 +1549,31 @@ mod tests {
         assert_eq!(harness.state_mut().run("midi.notes", json!({"clip": cid.0})).unwrap(), before);
     }
 
-    #[test]
-    fn score_marquee_deletes_only_the_notes_selected_across_two_staves() {
+    struct ScoreSelectionFixture {
+        harness: egui_kittest::Harness<'static, crate::SoundApp>,
+        clips: Vec<soundcraft_model::ClipId>,
+        originals: Vec<Vec<Note>>,
+        lead_head: egui::Pos2,
+    }
+
+    impl ScoreSelectionFixture {
+        fn notes(&self) -> Vec<Vec<Note>> {
+            self.clips
+                .iter()
+                .map(|id| {
+                    let (_, clip) = self.harness.state().engine.session().find_clip(*id).unwrap();
+                    let soundcraft_model::ClipContent::Midi { sequence } = &clip.content else { panic!("expected a MIDI clip") };
+                    sequence.notes.clone()
+                })
+                .collect()
+        }
+    }
+
+    fn select_two_score_parts() -> ScoreSelectionFixture {
         use egui::{Event, Modifiers, PointerButton, pos2, vec2};
         use egui_kittest::{Harness, kittest::Queryable};
         use soundcraft_engine::Engine;
-        use soundcraft_model::{ChannelFormat, Clip, ClipContent, Session, TrackKind};
+        use soundcraft_model::{ChannelFormat, Clip, Session, TrackKind};
 
         let mut s = Session::default();
         let mut clips = Vec::new();
@@ -1482,24 +1614,56 @@ mod tests {
         h.event(button(to, false));
         h.run_steps(2);
 
-        let notes = |app: &crate::SoundApp| {
-            clips
-                .iter()
-                .map(|id| {
-                    let (_, clip) = app.engine.session().find_clip(*id).unwrap();
-                    let ClipContent::Midi { sequence } = &clip.content else { panic!("expected a MIDI clip") };
-                    sequence.notes.clone()
-                })
-                .collect::<Vec<_>>()
+        let lead_head = pos2(x, lead.top() + 115.0 - 2.0 * super::STEP);
+        ScoreSelectionFixture { harness: h, clips, originals, lead_head }
+    }
+
+    #[test]
+    fn score_marquee_deletes_only_the_notes_selected_across_two_staves() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut fixture = select_two_score_parts();
+        assert_eq!(fixture.notes(), fixture.originals);
+        assert!(!fixture.harness.state().engine.can_undo());
+        fixture.harness.get_by_label("Delete selected notes").click();
+        fixture.harness.run_steps(2);
+        assert_eq!(fixture.notes(), [vec![fixture.originals[0][1]], vec![fixture.originals[1][1]]]);
+        assert!(fixture.harness.state_mut().engine.undo());
+        assert_eq!(fixture.notes(), fixture.originals);
+        assert!(!fixture.harness.state().engine.can_undo());
+    }
+
+    #[test]
+    fn score_drag_transposes_selected_notes_across_staves_in_one_undo() {
+        use egui::{Event, Modifiers, PointerButton, Shape, vec2};
+
+        let mut fixture = select_two_score_parts();
+        let from = fixture.lead_head;
+        let to = from - vec2(0.0, 2.0 * super::STEP);
+        let painted_at = |fixture: &ScoreSelectionFixture, point| {
+            fixture.harness.output().shapes.iter().any(|draw| matches!(&draw.shape, Shape::Ellipse(ellipse) if ellipse.center.distance(point) < 0.2))
         };
-        assert_eq!(notes(h.state()), originals);
-        assert!(!h.state().engine.can_undo());
-        h.get_by_label("Delete selected notes").click();
-        h.run_steps(2);
-        assert_eq!(notes(h.state()), [vec![originals[0][1]], vec![originals[1][1]]]);
-        assert!(h.state_mut().engine.undo());
-        assert_eq!(notes(h.state()), originals);
-        assert!(!h.state().engine.can_undo());
+        assert!(painted_at(&fixture, from));
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        fixture.harness.event(Event::PointerMoved(from));
+        fixture.harness.run_steps(1);
+        fixture.harness.event(button(from, true));
+        fixture.harness.run_steps(1);
+        fixture.harness.event(Event::PointerMoved(to));
+        fixture.harness.run_steps(2);
+        assert!(painted_at(&fixture, to));
+        assert!(!painted_at(&fixture, from));
+        assert_eq!(fixture.notes(), fixture.originals);
+        assert!(!fixture.harness.state().engine.can_undo());
+        fixture.harness.event(button(to, false));
+        fixture.harness.run_steps(2);
+        let mut expected = fixture.originals.clone();
+        expected[0][0].pitch = 67;
+        expected[1][0].pitch = 63;
+        assert_eq!(fixture.notes(), expected);
+        assert!(fixture.harness.state_mut().engine.undo());
+        assert_eq!(fixture.notes(), fixture.originals);
+        assert!(!fixture.harness.state().engine.can_undo());
     }
 
     #[test]
