@@ -1,6 +1,6 @@
 use crate::localization::text;
 use soundcraft_engine::file_access::{self, AutomationRoots};
-use soundcraft_engine::io::{WorkspaceMatches, search_workspace};
+use soundcraft_engine::io::{WorkspaceMatches, search_track_presets, search_workspace};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +15,8 @@ pub(crate) struct WorkspaceSearch {
     pub(super) query: String,
     pub(super) root: String,
     pub(super) result: Option<Result<WorkspaceMatches, String>>,
+    pub(super) presets: bool,
+    pub(super) selected_preset: Option<PathBuf>,
     generation: u64,
     pending: Option<Request>,
     active: Option<Worker>,
@@ -24,6 +26,7 @@ struct Request {
     generation: u64,
     folder: PathBuf,
     query: String,
+    presets: bool,
     roots: Option<Arc<AutomationRoots>>,
 }
 
@@ -40,6 +43,13 @@ impl Drop for Worker {
 }
 
 impl WorkspaceSearch {
+    pub(crate) fn set_preset_mode(&mut self, presets: bool) {
+        if self.presets != presets {
+            self.clear();
+            self.presets = presets;
+        }
+    }
+
     pub(super) fn update(&mut self, root: &str, query_changed: bool, ctx: &egui::Context) {
         if query_changed || self.root != root {
             self.replace_request(root);
@@ -60,8 +70,13 @@ impl WorkspaceSearch {
         root.clone_into(&mut self.root);
         let query = self.query.trim();
         if !query.is_empty() {
-            self.pending =
-                Some(Request { generation: self.generation, folder: PathBuf::from(root), query: query.to_owned(), roots: file_access::current() });
+            self.pending = Some(Request {
+                generation: self.generation,
+                folder: PathBuf::from(root),
+                query: query.to_owned(),
+                presets: self.presets,
+                roots: file_access::current(),
+            });
         }
     }
 
@@ -72,6 +87,7 @@ impl WorkspaceSearch {
         }
         self.pending = None;
         self.result = None;
+        self.selected_preset = None;
     }
 
     pub(super) fn clear(&mut self) {
@@ -101,12 +117,16 @@ impl WorkspaceSearch {
 }
 
 fn start_worker(request: Request, ctx: egui::Context) -> std::io::Result<Worker> {
-    let Request { generation, folder, query, roots } = request;
+    let Request { generation, folder, query, presets, roots } = request;
     let canceled = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&canceled);
     let (tx, result) = channel();
     std::thread::Builder::new().name("workspace-search".into()).spawn(move || {
-        let search = || search_workspace(&folder, &query, || stop.load(Ordering::Relaxed)).map_err(|error| error.to_string());
+        let search = || {
+            let canceled = || stop.load(Ordering::Relaxed);
+            let result = if presets { search_track_presets(&folder, &query, canceled) } else { search_workspace(&folder, &query, canceled) };
+            result.map_err(|error| error.to_string())
+        };
         let completed = match roots.as_ref() {
             Some(roots) => file_access::confine(Some(roots), search),
             None => file_access::unconfined(search),

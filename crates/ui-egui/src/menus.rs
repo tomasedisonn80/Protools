@@ -891,6 +891,9 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
         "window.event_list" => toggle(&mut app.ui.show_event_list),
         "window.midi_keyboard" => toggle(&mut app.ui.show_midi_keyboard),
         "window.workspace" | "window.workspace_presets" | "window.workspace_sounds" | "window.workspace_front" => {
+            if id != "window.workspace_front" {
+                app.workspace_search.set_preset_mode(id == "window.workspace_presets");
+            }
             app.ui.show_workspace = true;
             json!({"value": true})
         }

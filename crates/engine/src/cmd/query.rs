@@ -31,10 +31,15 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!(v))
         }),
         cmd!(query "engine.parity", "Parity Report", [], None, "{}", always, |_, _| Ok(crate::catalog::parity_json())),
-        cmd!(query "workspace.search", "Search Workspace Filenames", [], None, "{root, query} — searches subfolders for matching media filenames", always, |_, p| {
+        cmd!(query "workspace.search", "Search Workspace", [], None, "{root, query, by?: filename|preset_tag} — searches subfolders for media filenames or exact track preset tags", always, |_, p| {
             let root = str_param(p, "root").filter(|root| !root.is_empty()).ok_or_else(|| bad("workspace.search", "`root` required"))?;
+            let root = std::path::Path::new(root);
             let query = str_param(p, "query").ok_or_else(|| bad("workspace.search", "`query` required"))?;
-            let matches = crate::io::search_workspace(std::path::Path::new(root), query, || false)?;
+            let matches = match p.get("by").map(Value::as_str) {
+                None | Some(Some("filename")) => crate::io::search_workspace(root, query, || false),
+                Some(Some("preset_tag")) => crate::io::search_track_presets(root, query, || false),
+                _ => return Err(bad("workspace.search", "`by` must be filename or preset_tag")),
+            }?;
             serde_json::to_value(matches).map_err(|error| crate::EngineError::Io(error.to_string()))
         }),
         cmd!(query "session.format_time", "Format Time", [], None, "{at: samples, format?: bars_beats|min_secs|timecode|feet_frames|samples}", always, |e, p| {

@@ -21,7 +21,7 @@ pub fn trim_param() -> AutoParam {
     AutoParam::Plugin { slot: u8::MAX, param: "trim".into() }
 }
 
-const PRESET_FORMAT: &str = "soundcraft-track-preset";
+const PRESET_FORMAT: &str = crate::io::TRACK_PRESET_FORMAT;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -64,7 +64,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             extract_midi
         ),
-        cmd!(noundo "track.save_preset", "Save Track Preset...", ["Track"], None, "{path, track?, include_members?: bool, recall?: {mixer?, inserts?, sends?, instrument?, automation?, comments?}} — only enabled fields in `recall` apply by default", has_selection, save_preset),
+        cmd!(noundo "track.save_preset", "Save Track Preset...", ["Track"], None, "{path, track?, include_members?: bool, tags?: [string], recall?: {mixer?, inserts?, sends?, instrument?, automation?, comments?}} — only enabled fields in `recall` apply by default", has_selection, save_preset),
         cmd!(
             "track.load_preset",
             "Load Track Preset...",
@@ -323,8 +323,23 @@ fn extract_midi(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"tracks": out}))
 }
 
+fn preset_tags(p: &Value) -> Result<Vec<&str>> {
+    let Some(tags) = p.get("tags") else { return Ok(Vec::new()) };
+    let tags = tags.as_array().ok_or_else(|| bad("track.save_preset", "`tags` must list text tags"))?;
+    let mut unique = std::collections::HashSet::new();
+    let mut result = Vec::new();
+    for tag in tags {
+        let tag = tag.as_str().ok_or_else(|| bad("track.save_preset", "each tag must be text"))?.trim();
+        if !tag.is_empty() && unique.insert(tag.to_lowercase()) {
+            result.push(tag);
+        }
+    }
+    Ok(result)
+}
+
 fn save_preset(e: &mut Engine, p: &Value) -> Result<Value> {
     let choices = recall::choices(p, "track.save_preset")?;
+    let tags = preset_tags(p)?;
     let path = str_param(p, "path").filter(|x| !x.trim().is_empty()).ok_or_else(|| bad("track.save_preset", "`path` required"))?.to_string();
     let t = tracks_required(e, "track.save_preset", p)?;
     let first = *t.first().ok_or_else(|| bad("track.save_preset", "no track"))?;
@@ -355,6 +370,9 @@ fn save_preset(e: &mut Engine, p: &Value) -> Result<Value> {
         if preset["version"] == 1 {
             preset["automation"] = json!(tr.automation);
         }
+    }
+    if !tags.is_empty() {
+        preset["tags"] = json!(tags);
     }
     let text = serde_json::to_string_pretty(&preset).map_err(|err| EngineError::Io(err.to_string()))?;
     crate::io::write_file(&path, text.as_bytes())?;

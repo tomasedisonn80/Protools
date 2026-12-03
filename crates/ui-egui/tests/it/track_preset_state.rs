@@ -68,6 +68,10 @@ fn folder_preset_dialog_can_save_the_folder_alone_and_recall_it() {
     h.run_steps(2);
     h.get_by_label("Automation").click();
     h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Tags").focus();
+    h.run_steps(2);
+    h.event(egui::Event::Text(" dialogue, Film, DIALOGUE ".into()));
+    h.run_steps(2);
     h.get_by_label("Browse…").click();
     h.run_steps(2);
     h.get_by_label("OK").click();
@@ -77,6 +81,7 @@ fn folder_preset_dialog_can_save_the_folder_alone_and_recall_it() {
     assert_eq!(preset["recall"]["inserts"], false);
     assert_eq!(preset["recall"]["automation"], true);
     assert_eq!(preset["recall"]["comments"], true);
+    assert_eq!(preset["tags"], json!(["dialogue", "Film"]));
 
     h.state_mut().run("session.new", json!({"name": "Receiver"})).unwrap();
     soundcraft_ui_egui::menus::invoke_menu(h.state_mut(), "track.load_preset", "Track > Load Track Preset...");

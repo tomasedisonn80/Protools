@@ -1,12 +1,17 @@
-//! Bounded filename searches of user-selected media libraries.
+//! Bounded searches of user-selected media and track preset libraries.
 
-use super::{ChannelFormat, EngineError, Path, PathBuf, Result, WorkspaceEntry, open_workspace_preview, workspace_children};
+use super::{
+    ChannelFormat, EngineError, Path, PathBuf, Result, TRACK_PRESET_FORMAT, WorkspaceEntry, open_checked_file, open_workspace_preview,
+    workspace_children,
+};
 use craft_audio::{AudioBuffer, DecodeOptions, Decoder};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::io::{BufReader, Read};
 
 const MAX_MATCHES: usize = 1_000;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_DEPTH: usize = 32;
+const MAX_PRESET_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Serialize)]
 pub struct WorkspaceMatches {
@@ -22,10 +27,26 @@ pub fn search_workspace(root: &Path, query: &str, canceled: impl Fn() -> bool) -
         return Err(EngineError::BadParams("workspace.search".into(), "enter a filename to search for".into()));
     }
     let root = std::path::absolute(root).map_err(|error| EngineError::Io(error.to_string()))?;
-    walk(&root, &query.trim().to_lowercase(), canceled, workspace_children)
+    let query = query.trim().to_lowercase();
+    walk(&root, canceled, workspace_children, |path| media_matches(path, &query))
 }
 
-fn walk<I>(root: &Path, query: &str, canceled: impl Fn() -> bool, mut children: impl FnMut(&Path) -> Result<I>) -> Result<Option<WorkspaceMatches>>
+/// Find saved track presets bearing the exact tag, ignoring case and surrounding whitespace.
+pub fn search_track_presets(root: &Path, tag: &str, canceled: impl Fn() -> bool) -> Result<Option<WorkspaceMatches>> {
+    let tag = tag.trim().to_lowercase();
+    if tag.is_empty() {
+        return Err(EngineError::BadParams("workspace.search".into(), "enter a preset tag to search for".into()));
+    }
+    let root = std::path::absolute(root).map_err(|error| EngineError::Io(error.to_string()))?;
+    walk(&root, canceled, workspace_children, |path| preset_matches(path, &tag))
+}
+
+fn walk<I>(
+    root: &Path,
+    canceled: impl Fn() -> bool,
+    mut children: impl FnMut(&Path) -> Result<I>,
+    mut matches: impl FnMut(&Path) -> Result<bool>,
+) -> Result<Option<WorkspaceMatches>>
 where
     I: Iterator<Item = std::io::Result<WorkspaceEntry>>,
 {
@@ -65,10 +86,14 @@ where
                     Err(_) => report.skipped += 1,
                 }
             }
-        } else if entry.file && name.to_lowercase().contains(query) && is_workspace_media(&entry.path) {
-            if crate::file_access::check_read(&entry.path).is_err() {
-                report.skipped += 1;
-                continue;
+        } else if entry.file {
+            match matches(&entry.path) {
+                Ok(false) => continue,
+                Err(_) => {
+                    report.skipped += 1;
+                    continue;
+                }
+                Ok(true) => {}
             }
             if report.paths.len() == MAX_MATCHES {
                 report.limited = true;
@@ -82,6 +107,37 @@ where
     }
     report.paths.sort_by_cached_key(|path| path.to_string_lossy().to_lowercase());
     Ok(Some(report))
+}
+
+fn media_matches(path: &Path, query: &str) -> Result<bool> {
+    if !is_workspace_media(path) || !path.file_name().unwrap_or_default().to_string_lossy().to_lowercase().contains(query) {
+        return Ok(false);
+    }
+    crate::file_access::check_read(path).map_err(EngineError::Io)?;
+    Ok(true)
+}
+
+fn preset_matches(path: &Path, tag: &str) -> Result<bool> {
+    if !path.extension().and_then(std::ffi::OsStr::to_str).is_some_and(|extension| extension.eq_ignore_ascii_case("json")) {
+        return Ok(false);
+    }
+    #[derive(Deserialize)]
+    struct PresetTags {
+        format: String,
+        #[serde(default)]
+        tags: Vec<String>,
+    }
+    let (file, _) = open_checked_file(path)?;
+    let metadata = file.metadata().map_err(|error| EngineError::Io(error.to_string()))?;
+    if metadata.len() > MAX_PRESET_BYTES {
+        return Err(EngineError::Io(format!("{}: file exceeds the Workspace preset search limit", path.display())));
+    }
+    let preset = serde_json::from_reader::<_, PresetTags>(BufReader::new(file.take(MAX_PRESET_BYTES + 1)));
+    match preset {
+        Ok(preset) => Ok(preset.format == TRACK_PRESET_FORMAT && preset.tags.iter().any(|candidate| candidate.trim().to_lowercase() == tag)),
+        Err(error) if error.is_io() => Err(EngineError::Io(error.to_string())),
+        Err(_) => Ok(false),
+    }
 }
 
 fn is_workspace_media(path: &Path) -> bool {
@@ -138,7 +194,10 @@ pub fn decode_workspace_preview(path: &Path, canceled: impl Fn() -> bool) -> Res
 
 #[cfg(test)]
 mod tests {
-    use super::{EngineError, MAX_MATCHES, Path, WorkspaceEntry, decode_workspace_preview, search_workspace, walk, workspace_children};
+    use super::{
+        EngineError, MAX_MATCHES, MAX_PRESET_BYTES, Path, WorkspaceEntry, decode_workspace_preview, media_matches, search_track_presets,
+        search_workspace, walk, workspace_children,
+    };
     use crate::file_access::{AutomationRoots, confine};
 
     #[test]
@@ -159,11 +218,11 @@ mod tests {
         }
         let report = walk(
             &root,
-            "harp",
             || false,
             |path| {
                 if path.ends_with("Unavailable") { Err(EngineError::Io("permission denied".into())) } else { workspace_children(path) }
             },
+            |path| media_matches(path, "harp"),
         )
         .unwrap()
         .unwrap();
@@ -181,7 +240,8 @@ mod tests {
         let children = |_: &Path| {
             Ok((0..MAX_MATCHES + 2).map(move |i| Ok(WorkspaceEntry { path: root.join(format!("Tone {i}.wav")), directory: false, file: true })))
         };
-        let report = walk(root, "tone", || false, children).unwrap().unwrap();
+        let matches = |path: &Path| media_matches(path, "tone");
+        let report = walk(root, || false, children, matches).unwrap().unwrap();
         assert_eq!(report.paths.len(), MAX_MATCHES);
         assert!(report.limited);
         let checks = std::cell::Cell::new(0);
@@ -190,7 +250,36 @@ mod tests {
             checks.set(count + 1);
             count > 3
         };
-        assert!(walk(root, "tone", canceled, children).unwrap().is_none());
+        assert!(walk(root, canceled, children, matches).unwrap().is_none());
+    }
+
+    #[test]
+    fn workspace_preset_tags_search_exact_metadata_within_the_read_scope() {
+        use serde_json::json;
+
+        let root = crate::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Presets").unwrap();
+        let library = root.join("Library");
+        std::fs::create_dir_all(library.join("Nested")).unwrap();
+        let first = library.join("One.json");
+        let second = library.join("Nested/Two.JSON");
+        let tagged = json!({"format": super::TRACK_PRESET_FORMAT, "tags": ["Dialogue", "Voice"]});
+        for path in [&first, &second, &root.join("Outside.json")] {
+            std::fs::write(path, tagged.to_string()).unwrap();
+        }
+        std::fs::write(library.join("dialogue.json"), json!({"format": super::TRACK_PRESET_FORMAT, "tags": ["Dialogue Bus"]}).to_string()).unwrap();
+        std::fs::write(library.join("Unrelated.json"), json!({"format": "unrelated", "tags": ["Dialogue"]}).to_string()).unwrap();
+        std::fs::File::create(library.join("Oversized.json")).unwrap().set_len(MAX_PRESET_BYTES + 1).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("Outside.json"), library.join("Outside.json")).unwrap();
+        let roots = AutomationRoots::new(&[&library], &[]).unwrap().unwrap();
+        confine(Some(&roots), || {
+            assert!(search_track_presets(&root, "dialogue", || false).is_err());
+            assert!(search_track_presets(&library, "dialogue", || true).unwrap().is_none());
+            let report = search_track_presets(&library, " DiALoGuE ", || false).unwrap().unwrap();
+            assert_eq!(report.paths, [second, first]);
+            assert_eq!(report.skipped, 1);
+        });
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

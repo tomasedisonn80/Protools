@@ -46,6 +46,54 @@ fn the_workspace_finds_recursively_matching_media_files() {
 }
 
 #[test]
+fn the_workspace_finds_only_presets_with_the_saved_tag_after_restart() {
+    let library = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Tagged-Presets").unwrap();
+    let first = Path::new("First").join("Lead.json");
+    let second = Path::new("Second").join("Deeper").join("Backing.JSON");
+    let different = Path::new("Second").join("dialogue.json");
+    let mut original = soundcraft_engine::Engine::default();
+    original.execute("track.new", &json!({"name": "Vox"})).unwrap();
+    let before = original.session_arc();
+    let undo = original.undo_history().len();
+    for (relative, tags) in [(&first, json!(["Dialogue", "VO"])), (&second, json!([" dialogue "])), (&different, json!(["dialogue bus"]))] {
+        let path = library.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        original.execute("track.save_preset", &json!({"track": "Vox", "path": path, "tags": tags})).unwrap();
+    }
+    assert!(std::sync::Arc::ptr_eq(&before, &original.session_arc()));
+    assert_eq!(original.undo_history().len(), undo);
+    std::fs::write(library.join("unrelated.json"), r#"{"format":"unrelated","tags":["dialogue"]}"#).unwrap();
+    drop(original);
+
+    let app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1400.0, 950.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.state_mut().ui.workspace_dir = library.to_str().unwrap().into();
+    h.state_mut().run("window.workspace_presets", json!({})).unwrap();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "Search preset tags").focus();
+    h.run_steps(2);
+    h.event(egui::Event::Text(" DiALOGuE ".into()));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.query_by_label(&second.to_string_lossy()).is_none() {
+        h.step();
+        assert!(std::time::Instant::now() < until, "workspace preset search did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    h.get_by_label(&first.to_string_lossy());
+    assert!(h.query_by_label(&different.to_string_lossy()).is_none());
+    assert!(h.query_by_label("unrelated.json").is_none());
+    assert!(h.state().engine.session().tracks.is_empty());
+    std::fs::remove_dir_all(library).unwrap();
+}
+
+#[test]
 fn the_workspace_plays_switches_and_stops_file_audio_without_editing_the_project() {
     use soundcraft_playback::Player;
 

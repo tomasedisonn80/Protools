@@ -233,6 +233,7 @@ pub enum Dialog {
     TrackPreset {
         track: TrackId,
         path: String,
+        tags: String,
         include_members: Option<bool>,
         recall: PresetRecall,
     },
@@ -743,6 +744,7 @@ impl Dialogs {
                 Dialog::TrackPreset {
                     track: track.id,
                     path: format!("{home}/{name} Track Preset.json"),
+                    tags: String::new(),
                     include_members: folder.then_some(true),
                     recall,
                 }
@@ -1637,8 +1639,16 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::PathPrompt { cmd, path, key, .. } => {
                     action = native_import_path_form(app, ui, cmd, path, key, enter);
                 }
-                Dialog::TrackPreset { track, path, include_members, recall } => {
-                    action = track_preset_form(app, ui, *track, path, include_members, recall, enter);
+                Dialog::TrackPreset { track, path, tags, include_members, recall } => {
+                    ui.horizontal(|ui| {
+                        let label = ui.label(crate::localization::text("Tags"));
+                        ui.add(egui::TextEdit::singleline(tags).hint_text(crate::localization::text("Separate tags with commas")))
+                            .labelled_by(label.id);
+                    });
+                    action = track_preset_form(app, ui, *track, path, include_members, recall, enter).map(|(cmd, mut params)| {
+                        params["tags"] = json!(tags.split(',').collect::<Vec<_>>());
+                        (cmd, params)
+                    });
                 }
                 Dialog::ImportPresets(presets) => {
                     action = presets.show(app, ui, enter).map(|params| ("track.import_presets".into(), params));
