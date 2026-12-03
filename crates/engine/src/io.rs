@@ -882,7 +882,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         let format = if encode_format == EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
         let compatible_source = if options.preserve_compatible && !convert && native_source::extension(src.format).is_some() {
             let from_doc = from.as_deref().unwrap_or(Path::new(".")).join("session.scraft");
-            stored_path(&src.path, &from_doc).ok().filter(file_found)
+            stored_path(&src.path, &from_doc).ok().filter(|path| file_found(path.as_path()))
         } else {
             None
         };

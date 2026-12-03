@@ -165,7 +165,8 @@ fn scrub_output_reverses_two_generated_transients_without_starting_transport() {
     samples[4_800..4_832].fill(-0.5);
     let buffer = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![samples] };
     s.pool.insert(source, Arc::new(SourceAudio::new(buffer)));
-    let clip = Clip::audio(s.new_clip_id(), "Transients", source, 0, 0, 12_000);
+    let id = s.new_clip_id();
+    let clip = Clip::audio(id, "Transients", source, 0, 0, 12_000);
     s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
     let s = Arc::new(s);
     let shared = Arc::new(Shared {
