@@ -123,7 +123,8 @@ pub enum Dialog {
     },
     RelinkAudio {
         source: SourceId,
-        directory: String,
+        location: String,
+        substitute: bool,
     },
     DiskAllocation(disk_allocation::DiskAllocation),
     ImportSessionData {
@@ -429,8 +430,17 @@ impl Dialogs {
         if !soundcraft_engine::io::has_audio_identity(e.session(), source) {
             return false;
         }
-        let directory = e.session().folder.as_ref().map_or_else(default_dir, |folder| folder.join("Audio Files").to_string_lossy().into_owned());
-        self.set(Dialog::RelinkAudio { source, directory });
+        let location = e.session().folder.as_ref().map_or_else(default_dir, |folder| folder.join("Audio Files").to_string_lossy().into_owned());
+        self.set(Dialog::RelinkAudio { source, location, substitute: false });
+        true
+    }
+
+    pub(crate) fn open_audio_substitute(&mut self, e: &Engine, source: SourceId) -> bool {
+        if !soundcraft_engine::io::can_substitute_audio(e.session(), source) {
+            return false;
+        }
+        let location = e.session().folder.as_ref().map_or_else(default_dir, |folder| folder.to_string_lossy().into_owned());
+        self.set(Dialog::RelinkAudio { source, location, substitute: true });
         true
     }
 
@@ -686,6 +696,12 @@ impl Dialogs {
             "file.relink_audio_identity" => {
                 return match e.session().edit.selected_sources.as_slice() {
                     [source] => self.open_relink_audio(e, *source),
+                    _ => false,
+                };
+            }
+            "file.substitute_missing_audio" => {
+                return match e.session().edit.selected_sources.as_slice() {
+                    [source] => self.open_audio_substitute(e, *source),
                     _ => false,
                 };
             }
@@ -968,6 +984,8 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         "Export Report"
     } else if cmd == "file.relink_audio_identity" {
         "Find Matching Audio"
+    } else if cmd == "file.substitute_missing_audio" {
+        "Use Substitute"
     } else if replaces {
         "Replace"
     } else {
@@ -1280,7 +1298,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::SaveSessionCopy { .. } => "Save Session Copy",
         Dialog::SessionCredits(_) => "Edit Session Metadata",
         Dialog::MissingPlugins { .. } => "Missing Plug-ins",
-        Dialog::RelinkAudio { .. } => "Relink Audio by Identity",
+        Dialog::RelinkAudio { substitute: false, .. } => "Relink Audio by Identity",
+        Dialog::RelinkAudio { substitute: true, .. } => "Substitute Missing Audio",
         Dialog::DiskAllocation(_) => "Disk Allocation...",
         Dialog::ImportSessionData { .. } => "Import Session Data",
         Dialog::Bounce { .. } => "Bounce Mix",
@@ -1360,11 +1379,12 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     missing_plugin_rows(ui, plugins);
                     action = path_prompt_form(app, ui, "session.export_missing_plugins", path, "path", enter);
                 }
-                Dialog::RelinkAudio { source, directory } => {
+                Dialog::RelinkAudio { source, location, substitute } => {
                     if let Some(file) = app.engine.session().source(*source) {
                         ui.label(&file.name);
                     }
-                    action = path_prompt_form(app, ui, "file.relink_audio_identity", directory, "dir", enter).map(|(cmd, mut params)| {
+                    let (command, field) = if *substitute { ("file.substitute_missing_audio", "path") } else { ("file.relink_audio_identity", "dir") };
+                    action = path_prompt_form(app, ui, command, location, field, enter).map(|(cmd, mut params)| {
                         params["source"] = json!(source);
                         (cmd, params)
                     });
@@ -1812,6 +1832,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Ok(v) if cmd == "file.relink_audio_identity" => {
                     app.ui.status = crate::localized_format!("Relinked audio to {}", v["path"].as_str().unwrap_or_default());
+                }
+                Ok(v) if cmd == "file.substitute_missing_audio" => {
+                    app.ui.status = crate::localized_format!("Substituted audio with {}", v["path"].as_str().unwrap_or_default());
                 }
                 Ok(v) if cmd == "event.tempo_stretch" => app.edit_layout.tempo_editor.follow_moved_events(&v),
                 Ok(_) => {}

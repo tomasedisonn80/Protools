@@ -18,6 +18,7 @@ mod midi;
 mod midi_take;
 mod missing_plugins;
 pub(crate) mod native_source;
+mod pcm_depth;
 mod picture_copy;
 mod range_copy;
 mod record;
@@ -27,8 +28,8 @@ mod source_folders;
 pub(crate) mod split_source;
 mod strip;
 
-pub use audio_relink::has_audio_identity;
-pub(crate) use audio_relink::relink_audio_identity;
+pub use audio_relink::{can_substitute_audio, has_audio_identity};
+pub(crate) use audio_relink::{relink_audio_identity, substitute_missing_audio};
 use bundle::BundleLimits;
 pub use bundle::{BUNDLE_EXTENSION, open_session_bytes, session_bundle};
 pub use import::{DecodedImport, add_source, decode_import, decode_import_with_format, import_audio_bytes, load_sampler_bytes, relink_videos};
@@ -1049,6 +1050,12 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     for (source, paths) in split_links {
         split_source::set_paths(&mut s, source, &paths)?;
     }
+    // Reserve the exact metadata field length before the document-size check. Byte-preserving
+    // copies fill in the original width once the bytes are read for writing.
+    for index in pending.iter().flat_map(|item| item.sources.iter().copied()) {
+        let source = s.sources[index].id;
+        pcm_depth::set(&mut s, source, pcm_depth::for_encoding(encoding.bit_depth));
+    }
     let mut picture_links = Vec::new();
     if options.pictures && !s.videos.is_empty() {
         make_dir(&dir)?;
@@ -1135,8 +1142,12 @@ fn write_interleaved_audio(
             craft_audio::encode(&item.audio.buffer, &opts).map_err(|err| EngineError::Io(format!("{}: {err}", item.stem)))?
         };
         let (path, new) = write_managed_audio(audio_dir, &item.folder, &item.stem, item.format.extension(), &bytes, tracked, media)?;
+        let depth = pcm_depth::read(&bytes, file_format);
         for i in item.sources {
-            session.sources[i].path.clone_from(&path);
+            let source = &mut session.sources[i];
+            source.path.clone_from(&path);
+            let id = source.id;
+            pcm_depth::set(session, id, depth);
         }
         written += usize::from(new);
     }

@@ -36,14 +36,22 @@ pub fn specs() -> Vec<CommandSpec> {
             |e, p| {
                 let id = "file.relink_audio_identity";
                 let folder = str_param(p, "dir").filter(|path| !path.trim().is_empty()).ok_or_else(|| bad(id, "choose a media folder"))?;
-                let source = match p.get("source") {
-                    Some(value) => SourceId(value.as_u64().ok_or_else(|| bad(id, "`source` must be an audio source ID"))?),
-                    None => match e.session().edit.selected_sources.as_slice() {
-                        [source] => *source,
-                        _ => return Err(bad(id, "select one audio source in the Clip List")),
-                    },
-                };
+                let source = relink_source(e, p, id)?;
                 crate::io::relink_audio_identity(e, source, std::path::Path::new(folder))
+            }
+        ),
+        cmd!(
+            "file.substitute_missing_audio",
+            "Substitute Missing Audio…",
+            [],
+            None,
+            "{path, source?: ID of one selected offline audio source} — explicitly relinks to a compatible PCM file",
+            always,
+            |e, p| {
+                let id = "file.substitute_missing_audio";
+                let file = str_param(p, "path").filter(|path| !path.trim().is_empty()).ok_or_else(|| bad(id, "choose a substitute audio file"))?;
+                let source = relink_source(e, p, id)?;
+                crate::io::substitute_missing_audio(e, source, std::path::Path::new(file))
             }
         ),
         cmd!(noundo "session.close", "Close Session", ["File"], Some("Cmd+Shift+W"), "{}", always, |e, _| { e.replace_session(Session::default()); e.path = None; Ok(json!({})) }),
@@ -286,6 +294,16 @@ fn refuse_replacing(e: &Engine, id: &str, file: &std::path::Path, p: &Value) -> 
         return Err(bad(id, format!("{} already exists: pass `replace: true` to replace it", file.display())));
     }
     Ok(())
+}
+
+fn relink_source(engine: &Engine, params: &Value, command: &str) -> Result<SourceId> {
+    match params.get("source") {
+        Some(value) => value.as_u64().map(SourceId).ok_or_else(|| bad(command, "`source` must be an audio source ID")),
+        None => match engine.session().edit.selected_sources.as_slice() {
+            [source] => Ok(*source),
+            _ => Err(bad(command, "select one audio source in the Clip List")),
+        },
+    }
 }
 
 fn save_session_copy(e: &mut Engine, p: &Value) -> Result<Value> {
