@@ -93,7 +93,7 @@ fn probe_directory(path: &Path) -> io::Result<PathBuf> {
     let path = std::path::absolute(path)?;
     for ancestor in path.ancestors() {
         match std::fs::metadata(ancestor) {
-            Ok(meta) if meta.is_dir() => return Ok(std::fs::canonicalize(ancestor)?),
+            Ok(meta) if meta.is_dir() => return std::fs::canonicalize(ancestor),
             Ok(_) => return Err(io::ErrorKind::NotADirectory.into()),
             Err(error) if error.kind() == io::ErrorKind::NotFound && !ancestor.is_symlink() => {}
             Err(error) => return Err(error),
