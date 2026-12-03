@@ -1,6 +1,6 @@
 use super::drag::fade_drag_preview;
 use super::input::{clip_gain_icon, near_fade_midpoint};
-use super::layout::{sample_at, x_of};
+use super::layout::{pixel_span, sample_at, x_of};
 use super::{
     Align2, Clip, ClipContent, Color32, CornerRadius, Gesture, GridValue, NoteValue, Pos2, Range, Rect, Samples, Session, Shape, SoundApp, Stroke,
     StrokeKind, TimeFormat, Tokens, Tool, Track, bold, clip_colors, format_position, pos2, regular, vec2,
@@ -42,12 +42,14 @@ impl GridLines {
         let sr = s.sample_rate;
         // Bar lines always; grid lines when enabled and dense enough.
         let bar = GridValue::Note { value: NoteValue::Bar, dotted: false, triplet: false };
-        let bar_px = bar.step_samples(view.start, sr, &s.tempo, s.frame_rate) as f64 / s.edit.zoom.samples_per_px;
+        let bar_step = bar.step_samples(view.start, sr, &s.tempo, s.frame_rate);
+        let bar_px = pixel_span(s, view.start, view.start.saturating_add(bar_step));
         if bar_px > 6.0 {
             lines.bars = bar.lines(view.start, view.end, sr, &s.tempo, s.frame_rate, 600).into_iter().map(|at| x_of(s, tl, at)).collect();
         }
         if s.edit.grid_lines {
-            let step_px = s.edit.grid.step_samples(view.start, sr, &s.tempo, s.frame_rate) as f64 / s.edit.zoom.samples_per_px;
+            let step = s.edit.grid.step_samples(view.start, sr, &s.tempo, s.frame_rate);
+            let step_px = pixel_span(s, view.start, view.start.saturating_add(step));
             if s.edit.grid_clips_markers || step_px > 7.0 {
                 let visible_columns = tl.width().ceil().clamp(1.0, 16_384.0) as usize;
                 lines.grid = s.grid_lines(view.start, view.end, visible_columns).into_iter().map(|at| x_of(s, tl, at)).collect();

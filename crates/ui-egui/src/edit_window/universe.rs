@@ -1,5 +1,6 @@
 use super::overlay::playhead_colour;
 use super::{Color32, Rect, Samples, Sense, Session, SoundApp, Stroke, StrokeKind, Tokens, Track, Ui, json, pos2, rgb, vec2};
+use soundcraft_model::TimelineAxis;
 
 /// The Universe's clip blocks for one document revision and area: each track's clips merged into
 /// runs of one colour. A drum edit holds tens of thousands of clips a pixel or less wide here;
@@ -14,7 +15,8 @@ struct UniverseRuns {
 /// Each clip covers `[x0, max(x1, x0 + 1)]`; neighbours of one colour that touch or overlap are
 /// painted as one rect, which covers exactly the same pixels in the same order.
 fn universe_runs(s: &Session, r: Rect) -> Vec<(Rect, Color32)> {
-    let total = (s.content_end() + s.sample_rate.samples(10.0)).max(1) as f32;
+    let axis = TimelineAxis::new(s);
+    let total = axis.project((s.content_end() + s.sample_rate.samples(10.0)).max(1)) as f32;
     let tracks: Vec<&Track> = s.tracks.iter().filter(|t| !t.hidden).collect();
     let n = tracks.len().max(1) as f32;
     let rh = (r.height() / n).max(1.0);
@@ -24,8 +26,8 @@ fn universe_runs(s: &Session, r: Rect) -> Vec<(Rect, Color32)> {
         let block = |x0: f32, x1: f32, color| (Rect::from_min_max(pos2(x0, y + 0.5), pos2(x1, y + rh - 0.5)), color);
         let mut run: Option<(f32, f32, Color32)> = None;
         for c in t.clips() {
-            let x0 = r.min.x + c.start as f32 / total * r.width();
-            let x1 = (r.min.x + c.end() as f32 / total * r.width()).max(x0 + 1.0);
+            let x0 = r.min.x + axis.project(c.start) as f32 / total * r.width();
+            let x1 = (r.min.x + axis.project(c.end()) as f32 / total * r.width()).max(x0 + 1.0);
             let color = rgb(c.color.unwrap_or(t.color));
             run = match run {
                 Some((a, b, col)) if col == color && x0 >= a && x0 <= b => Some((a, b.max(x1), col)),
@@ -75,14 +77,15 @@ pub(super) fn universe(app: &mut SoundApp, ui: &mut Ui) {
     }
     let end = content_end(app, ui.ctx());
     let s = app.engine.session();
-    let total = (end + s.sample_rate.samples(10.0)).max(1) as f32;
-    let vis0 = s.edit.zoom.scroll as f32 / total;
+    let axis = TimelineAxis::new(s);
+    let total = axis.project((end + s.sample_rate.samples(10.0)).max(1)) as f32;
+    let vis0 = axis.project(s.edit.zoom.scroll) as f32 / total;
     let tlw = app.edit_layout.timeline[2] - app.edit_layout.timeline[0];
     let vis1 = vis0 + (f64::from(tlw.max(100.0)) * s.edit.zoom.samples_per_px) as f32 / total;
     let vr = Rect::from_min_max(pos2(r.min.x + vis0 * r.width(), r.min.y - 2.0), pos2(r.min.x + vis1.min(1.0) * r.width(), r.max.y + 2.0));
     ui.painter().rect_stroke(vr, 2.0, Stroke::new(1.5, Tokens::current().universe_view), StrokeKind::Outside);
     if app.is_playing() {
-        let x = r.min.x + app.position() as f32 / total * r.width();
+        let x = r.min.x + axis.project(app.position()) as f32 / total * r.width();
         let line = [pos2(x, r.min.y), pos2(x, r.max.y)];
         // The Universe paints clips in their raw track colours, some as light as the neutral playback line: a dark
         // edge on each side keeps it readable over all of them.
@@ -95,7 +98,13 @@ pub(super) fn universe(app: &mut SoundApp, ui: &mut Ui) {
     {
         let half = (vis1 - vis0) * 0.5;
         let k = ((p.x - r.min.x) / r.width() - half).clamp(0.0, 1.0);
-        let _ = app.engine.execute("view.scroll", &json!({"to": (k * total) as i64}));
+        let unit = k * total;
+        let to = if soundcraft_model::TimelineScale::for_session(s) == soundcraft_model::TimelineScale::Samples {
+            unit as i64
+        } else {
+            axis.unproject(f64::from(unit))
+        };
+        let _ = app.engine.execute("view.scroll", &json!({"to": to}));
     }
 }
 

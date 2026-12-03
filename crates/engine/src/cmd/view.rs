@@ -3,12 +3,21 @@ use super::{CommandSpec, always, bad, bool_or, f32_or, f64_or, i64_or, position_
 
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_model::{TrackKind, reset_track_waveform_scales, set_track_waveform_scale, track_waveform_scale};
+use soundcraft_model::{
+    MUSICAL_TIMELINE, TimelineAxis, TimelineScale, TrackKind, reset_track_waveform_scales, set_track_waveform_scale, track_waveform_scale,
+};
 use soundcraft_time::{FeetFramesValue, GridScale, GridValue, MAX_POSITION, NoteValue, TimeFormat, TimecodeValue};
 
 /// Returns commands that control saved view, counter, Grid, and Nudge state.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        cmd!(noundo "view.timeline_scale", "Timeline Spacing", [], None, "{scale: samples|musical}", always, |e, p| {
+            let scale = str_param(p, "scale").and_then(TimelineScale::from_id).ok_or_else(|| bad("view.timeline_scale", "choose samples or musical spacing"))?;
+            if TimelineScale::for_session(e.session()) != scale {
+                e.session_mut().edit.set_flag(MUSICAL_TIMELINE, scale == TimelineScale::Musical);
+            }
+            Ok(json!({"scale": scale.id()}))
+        }),
         cmd!(view "view.zoom_in", "Zoom In", [], Some("Cmd+]"), "{}", always, |e, _| zoom(e, 0.5, None)),
         cmd!(view "view.zoom_out", "Zoom Out", [], Some("Cmd+["), "{}", always, |e, _| zoom(e, 2.0, None)),
         cmd!(view "view.zoom_by", "Zoom By", [], None, "{factor: >1 zooms in, x?: px into the timeline to hold (else the insertion point if on screen)}", always, |e, p| {
@@ -29,8 +38,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 return Err(bad(cmd, "the time range must have a duration"));
             }
             let w = f64_or(p, "width_px", 1200.0).max(1.0);
+            let axis = TimelineAxis::new(e.session());
+            let span = axis.project(range.end) - axis.project(range.start);
             let z = e.zoom_mut();
-            z.samples_per_px = (range.len() as f64 / w).clamp(MIN_SPP, MAX_SPP);
+            z.samples_per_px = (span / w).clamp(MIN_SPP, MAX_SPP);
             z.scroll = range.start;
             Ok(json!({"samples_per_px": z.samples_per_px, "scroll": z.scroll}))
         }),
@@ -46,10 +57,13 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(view "view.zoom_to_selection", "Zoom to Selection", [], Some("Alt+F"), "{width_px?: 1200}", always, |e, p| {
             let w = f64_or(p, "width_px", 1200.0).max(100.0);
-            let r = e.session().edit.selection;
+            let s = e.session();
+            let r = s.edit.selection;
             if !r.is_empty() {
+                let axis = TimelineAxis::new(s);
+                let span = axis.project(r.end) - axis.project(r.start);
                 let z = e.zoom_mut();
-                z.samples_per_px = (r.len() as f64 / w).clamp(MIN_SPP, MAX_SPP);
+                z.samples_per_px = (span / w).clamp(MIN_SPP, MAX_SPP);
                 z.scroll = r.start;
             }
             Ok(json!({}))
@@ -59,10 +73,18 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(view "view.scroll", "Scroll Timeline", [], None, "{to?: position, by_px?: n}", always, |e, p| {
             let to = position_param(e, "view.scroll", p, "to")?;
             let by = f64_or(p, "by_px", 0.0);
-            let z = e.zoom_mut();
-            let by = soundcraft_time::to_samples(by * z.samples_per_px);
-            z.scroll = to.unwrap_or(z.scroll.saturating_add(by)).clamp(0, MAX_POSITION);
-            Ok(json!({"scroll": z.scroll}))
+            let s = e.session();
+            let z = s.edit.zoom;
+            let axis = TimelineAxis::new(s);
+            let scroll = to.unwrap_or_else(|| {
+                if TimelineScale::for_session(s) == TimelineScale::Samples {
+                    z.scroll.saturating_add(soundcraft_time::to_samples(by * z.samples_per_px))
+                } else {
+                    axis.unproject(axis.project(z.scroll) + by * z.samples_per_px)
+                }
+            }).clamp(0, MAX_POSITION);
+            e.zoom_mut().scroll = scroll;
+            Ok(json!({"scroll": scroll}))
         }),
         cmd!(view "view.waveform_zoom", "Waveform Zoom", [], Some("Cmd+Alt+[ / ]"), "{factor?: 2 | value}", always, |e, p| {
             let z = e.zoom_mut();
@@ -155,9 +177,9 @@ fn zoom_fit(e: &mut Engine, p: &Value, reset_waveform: bool) -> Result<Value> {
     let width = f64_or(p, "width_px", 1200.0).max(100.0);
     let minimum = f64_or(p, "min_duration_seconds", 30.0).clamp(1.0, 86_400.0);
     let s = e.session();
-    let end = s.content_end().max(s.sample_rate.samples(minimum));
+    let end = TimelineAxis::new(s).project(s.content_end().max(s.sample_rate.samples(minimum)));
     let zoom = e.zoom_mut();
-    zoom.samples_per_px = (end as f64 * 1.05 / width).clamp(MIN_SPP, MAX_SPP);
+    zoom.samples_per_px = (end * 1.05 / width).clamp(MIN_SPP, MAX_SPP);
     zoom.scroll = 0;
     if reset_waveform {
         zoom.waveform_zoom = 1.0;
@@ -233,21 +255,23 @@ const MAX_SPP: f64 = 1_000_000.0;
 const OFFSCREEN_CURSOR_PX: f64 = 500.0;
 
 fn zoom(e: &mut Engine, f: f64, x: Option<f64>) -> Result<Value> {
-    let insertion = e.session().edit.selection.start as f64;
-    let z = e.zoom_mut();
-    let (old, scroll) = (z.samples_per_px, z.scroll as f64);
+    let s = e.session();
+    let axis = TimelineAxis::new(s);
+    let (old, scroll) = (s.edit.zoom.samples_per_px, axis.project(s.edit.zoom.scroll));
+    let insertion = axis.project(s.edit.selection.start);
     let new = (old * f).clamp(MIN_SPP, MAX_SPP);
-    // Without a pointer, the edit cursor is the reference: held in place when visible, centred when off-screen.
+    // Without a pointer, hold the edit cursor when visible and centre it when off-screen.
     let cursor_x = (insertion - scroll) / old;
-    if let Some(x) = x {
-        z.scroll = soundcraft_time::to_samples(scroll + x * (old - new)).clamp(0, MAX_POSITION);
-    } else if (0.0..4000.0).contains(&cursor_x) {
-        z.scroll = soundcraft_time::to_samples(scroll + cursor_x * (old - new)).clamp(0, MAX_POSITION);
-    } else {
-        z.scroll = soundcraft_time::to_samples(insertion - OFFSCREEN_CURSOR_PX * new).clamp(0, MAX_POSITION);
-    }
+    let target = match x {
+        Some(x) => scroll + x * (old - new),
+        None if (0.0..4000.0).contains(&cursor_x) => scroll + cursor_x * (old - new),
+        None => insertion - OFFSCREEN_CURSOR_PX * new,
+    };
+    let scroll = axis.unproject(target.clamp(0.0, axis.project(MAX_POSITION)));
+    let z = e.zoom_mut();
+    z.scroll = scroll;
     z.samples_per_px = new;
-    Ok(json!({"samples_per_px": new, "scroll": z.scroll}))
+    Ok(json!({"samples_per_px": new, "scroll": scroll}))
 }
 
 fn ruler(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -481,6 +505,26 @@ mod tests {
         assert!((scroll as f64 + spp * 800.0 - 72_000.0).abs() <= 1.0);
         assert_eq!(e.session().edit.selection, insertion);
         assert_eq!(e.undo_history().len(), undo_len);
+    }
+
+    #[test]
+    fn musical_timeline_keeps_the_sample_under_the_pointer_during_zoom() {
+        let mut e = Engine::default();
+        e.execute("event.tempo", &json!({"at": 96_000, "bpm": 60})).unwrap();
+        let original = e.session_arc();
+        let transport = e.transport.position;
+        e.execute("view.timeline_scale", &json!({"scale": "musical"})).unwrap();
+        e.execute("view.zoom_set", &json!({"samples_per_px": 300.0})).unwrap();
+        let under_pointer = |s: &soundcraft_model::Session| {
+            let axis = TimelineAxis::new(s);
+            axis.unproject(axis.project(s.edit.zoom.scroll) + 480.0 * s.edit.zoom.samples_per_px)
+        };
+        let before = under_pointer(e.session());
+        assert_eq!(before, 192_000);
+        e.execute("view.zoom_by", &json!({"factor": 2.0, "x": 480.0})).unwrap();
+        assert!((under_pointer(e.session()) - before).abs() <= 1);
+        assert_eq!(e.session().tempo, original.tempo);
+        assert_eq!(e.transport.position, transport);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use super::automation::{auto_value, automation_id, lane_range, plugin_range};
 use super::input::{new_midi_clip, snap};
-use super::layout::{lane_rect, rect, sample_at};
+use super::layout::{lane_rect, pixel_span, rect, sample_at};
 use super::{
     Arc, AutoParam, Clip, ClipId, Dialog, EditMode, Gesture, HashSet, Pos2, Range, Rect, Samples, Session, SoundApp, Spot, TrackId, json, ops, pos2,
 };
@@ -128,7 +128,7 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
                     (lo, hi)
                 };
                 let k = ((lane.max.y - 4.0 - p.y) / (lane.height() - 8.0)).clamp(0.0, 1.0);
-                if points.last().is_none_or(|(a, _)| (at - a).abs() as f64 > s.edit.zoom.samples_per_px * 3.0) {
+                if points.last().is_none_or(|(a, _)| pixel_span(&s, *a, at).abs() > 3.0) {
                     points.push((at, lo + (hi - lo) * k));
                 }
             }

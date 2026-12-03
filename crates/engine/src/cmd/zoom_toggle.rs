@@ -1,7 +1,7 @@
 //! Zoom Toggle: zoom in on the edit selection, then back out to the view before. Cancel Zoom Toggle turns it off
 //! and keeps the current view.
 use super::{CommandSpec, always, bool_or, f64_or};
-use soundcraft_model::{TrackHeight, ZoomToggle};
+use soundcraft_model::{TimelineAxis, TrackHeight, ZoomToggle};
 use soundcraft_time::{MAX_POSITION, Range};
 
 use crate::{Engine, Result, cmd};
@@ -47,12 +47,15 @@ fn toggle(e: &mut Engine, p: &Value) -> Result<Value> {
     for t in s.tracks.iter_mut().filter(|t| heights.iter().any(|(id, _)| *id == t.id)) {
         t.height = fit;
     }
-    let (r, z) = (s.edit.selection, &mut s.edit.zoom);
+    let r = s.edit.selection;
+    let axis = TimelineAxis::new(s);
+    let span = axis.project(r.end) - axis.project(r.start);
+    let z = &mut s.edit.zoom;
     s.edit.zoom_toggle = Some(ZoomToggle { samples_per_px: z.samples_per_px, scroll: z.scroll, heights });
     if let Some(scale) = last_scale {
         z.samples_per_px = scale.clamp(0.25, 1_000_000.0);
     } else if !r.is_empty() {
-        z.samples_per_px = (r.len() as f64 / f64_or(p, "width_px", 1200.0).max(100.0)).clamp(0.25, 1_000_000.0);
+        z.samples_per_px = (span / f64_or(p, "width_px", 1200.0).max(100.0)).clamp(0.25, 1_000_000.0);
     }
     if last_scale.is_some() || !r.is_empty() {
         z.scroll = r.start;

@@ -2,6 +2,7 @@ use super::layout::track_height;
 use super::tracks::in_edit_window;
 use super::universe::content_end;
 use super::{Rect, Samples, Sense, SoundApp, Tokens, TrackId, Ui, json, pos2, vec2};
+use soundcraft_model::TimelineAxis;
 
 /// Scroll Into View: track `id` to the top, as far as the scroll bar reaches. A track the Edit
 /// window doesn't show (hidden, or in a closed folder) leaves the view where it is.
@@ -43,13 +44,16 @@ pub(super) fn scroll_and_zoom(app: &mut SoundApp, ui: &Ui, area: Rect, tl: Rect)
 }
 
 fn pan(app: &mut SoundApp, px: f64) {
-    let z = app.engine.session().edit.zoom;
-    let want = (z.scroll as f64 + app.edit_layout.scroll_carry + px * z.samples_per_px).clamp(0.0, soundcraft_engine::cmd::MAX_POSITION as f64);
+    let s = app.engine.session();
+    let z = s.edit.zoom;
+    let axis = TimelineAxis::new(s);
+    let want = (axis.project(z.scroll) + app.edit_layout.scroll_carry + px * z.samples_per_px)
+        .clamp(0.0, axis.project(soundcraft_engine::cmd::MAX_POSITION));
     if want.is_nan() {
         return;
     }
-    let to = soundcraft_time::to_samples(want);
-    app.edit_layout.scroll_carry = want - to as f64;
+    let to = axis.unproject(want);
+    app.edit_layout.scroll_carry = want - axis.project(to);
     if to != z.scroll {
         let _ = app.engine.execute("view.scroll", &json!({"to": to}));
     }
@@ -61,13 +65,14 @@ pub(super) fn hscrollbar(app: &mut SoundApp, ui: &mut Ui, sb: Rect, tl: Rect) {
     ui.painter().rect_filled(sb, 0.0, t.panel_bg);
     let end = content_end(app, ui.ctx());
     let s = app.engine.session();
+    let axis = TimelineAxis::new(s);
     let vis = f64::from(tl.width()) * s.edit.zoom.samples_per_px;
     let minimum = s.sample_rate.samples(f64::from(app.ui.edit_length_seconds.clamp(1, 86_400)));
     let extent = if end > 0 { end.saturating_add(s.sample_rate.samples(30.0)) } else { 0 };
-    let total = extent.max(minimum) as f64;
-    let total = total.max(s.edit.zoom.scroll as f64 + vis);
+    let scroll = axis.project(s.edit.zoom.scroll);
+    let total = axis.project(extent.max(minimum)).max(scroll + vis);
     let frac = (vis / total).clamp(0.02, 1.0) as f32;
-    let off = (s.edit.zoom.scroll as f64 / total).clamp(0.0, 1.0) as f32;
+    let off = (scroll / total).clamp(0.0, 1.0) as f32;
     let thumb = Rect::from_min_size(pos2(sb.min.x + sb.width() * off, sb.min.y + 3.0), vec2((sb.width() * frac).max(24.0), sb.height() - 6.0));
     ui.painter().rect_filled(thumb, 3.0, t.button_hi);
     let resp = ui.interact(sb, ui.scope_id().with("hscroll"), Sense::drag());

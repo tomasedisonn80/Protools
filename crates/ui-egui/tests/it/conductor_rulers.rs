@@ -186,3 +186,48 @@ fn a_pencil_curve_and_its_midpoint_remain_a_preview_until_the_handle_is_released
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(h.state().engine.session().tempo, before);
 }
+
+#[test]
+fn musical_spacing_keeps_equal_bars_equal_across_tempo_changes_and_selects_the_same_clip() {
+    let mut h = harness(&[
+        ("view.zoom_set", json!({"samples_per_px": 300.0})),
+        ("view.main_counter", json!({"format": "bars_beats"})),
+        ("view.ruler_minimal", json!({})),
+        ("event.tempo", json!({"at": 96_000, "bpm": 60})),
+        ("track.new", json!({"kind": "instrument", "name": "Keys"})),
+        ("midi.new_clip", json!({"track": "Keys", "start": 0, "end": 96_000})),
+        ("midi.new_clip", json!({"track": "Keys", "start": 96_000, "end": 288_000})),
+        ("edit.tool", json!({"tool": "grabber"})),
+    ]);
+    let bar_x = |h: &Harness<'_, SoundApp>, bar: &str| {
+        let [left, top, _, _] = h.state().edit_layout.timeline;
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|entry| match &entry.shape {
+                Shape::Text(text) if text.galley.text() == bar && text.pos.x >= left && (top - 38.0..top).contains(&text.pos.y) => Some(text.pos.x),
+                _ => None,
+            })
+            .expect("visible musical bar label")
+    };
+    let widths = |h: &Harness<'_, SoundApp>| {
+        let second = bar_x(h, "2");
+        (second - bar_x(h, "1"), bar_x(h, "3") - second)
+    };
+    let original = h.state().engine.session_arc();
+    let clip = original.track_by_name("Keys").unwrap().clips()[1].id;
+    let (first, second) = widths(&h);
+    assert!((second - first * 2.0).abs() < 0.1);
+    h.state_mut().run("view.timeline_scale", json!({"scale": "musical"})).unwrap();
+    h.run_steps(3);
+    let (first, second) = widths(&h);
+    assert!((first - second).abs() < 0.1);
+    let row = h.state().edit_layout.rows[0].1;
+    let point = Pos2::new((bar_x(&h, "2") + bar_x(&h, "3")) / 2.0, (row[1] + row[3]) / 2.0);
+    mouse(&mut h, point, true);
+    mouse(&mut h, point, false);
+    let s = h.state().engine.session();
+    assert!(s.edit.selected_clips.contains(&clip));
+    assert!(s.all_clips().eq(original.all_clips()));
+    assert_eq!(s.tempo, original.tempo);
+}

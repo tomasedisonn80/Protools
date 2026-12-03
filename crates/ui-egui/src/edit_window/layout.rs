@@ -1,4 +1,5 @@
 use super::{Rect, Samples, Session, Track, pos2};
+use soundcraft_model::{TimelineAxis, TimelineScale};
 
 pub const HEADER_W: f32 = 136.0;
 
@@ -87,11 +88,23 @@ pub(super) fn lane_rect(track: &Track, row: Rect, tl: Rect) -> Rect {
 }
 
 pub fn x_of(s: &Session, tl: Rect, at: Samples) -> f32 {
-    tl.min.x + ((at - s.edit.zoom.scroll) as f64 / s.edit.zoom.samples_per_px.max(0.01)) as f32
+    let axis = TimelineAxis::new(s);
+    tl.min.x + ((axis.project(at) - axis.project(s.edit.zoom.scroll)) / s.edit.zoom.samples_per_px.max(0.01)) as f32
 }
 
 pub fn sample_at(s: &Session, tl: Rect, x: f32) -> Samples {
-    s.edit.zoom.scroll + soundcraft_time::to_samples(f64::from(x - tl.min.x) * s.edit.zoom.samples_per_px)
+    let offset = f64::from(x - tl.min.x) * s.edit.zoom.samples_per_px;
+    if TimelineScale::for_session(s) == TimelineScale::Samples {
+        s.edit.zoom.scroll.saturating_add(soundcraft_time::to_samples(offset))
+    } else {
+        let axis = TimelineAxis::new(s);
+        axis.unproject(axis.project(s.edit.zoom.scroll) + offset)
+    }
+}
+
+pub(super) fn pixel_span(s: &Session, start: Samples, end: Samples) -> f64 {
+    let axis = TimelineAxis::new(s);
+    (axis.project(end) - axis.project(start)) / s.edit.zoom.samples_per_px.max(0.01)
 }
 
 pub const LANE_H: f32 = 46.0;

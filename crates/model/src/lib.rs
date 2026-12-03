@@ -62,12 +62,14 @@ impl AutomationWriteType {
 
 pub mod metronome;
 mod midi_input;
+mod timeline_axis;
 mod waveform;
 
 pub use bar_numbering::SessionPosition;
 pub use conductor::{BeatRhythm, BeatUnit, MeterClick, TempoNotation, TrackPitch};
 
 pub use midi_input::MidiInput;
+pub use timeline_axis::{MUSICAL_TIMELINE, TimelineAxis, TimelineScale};
 pub use waveform::{TRACK_WAVEFORM_SCALE_PREFIX, reset_track_waveform_scales, set_track_waveform_scale, track_waveform_scale};
 
 /// Prefix shared by the saved arms for one insert slot on a track.

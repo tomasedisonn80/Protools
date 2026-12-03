@@ -1,11 +1,11 @@
 use super::input::snap;
-use super::layout::{COLUMN_TITLES_H, COLUMNS, Column, HEADER_W, RULER_H, edit_columns, header_width, sample_at, x_of};
+use super::layout::{COLUMN_TITLES_H, COLUMNS, Column, HEADER_W, RULER_H, edit_columns, header_width, pixel_span, sample_at, x_of};
 use super::tempo_editor;
 use super::{
     Align2, Color32, Gesture, GridValue, NoteValue, Range, Rect, Samples, Sense, Session, Shape, SoundApp, Stroke, StrokeKind, TimeFormat, Tokens,
     Tool, Ui, bold, format_position, json, pos2, regular, rgb, vec2,
 };
-use soundcraft_model::{BeatUnit, SessionPosition, TempoNotation};
+use soundcraft_model::{BeatUnit, SessionPosition, TempoNotation, TimelineScale};
 
 // ---- rulers ----------------------------------------------------------------------------------
 
@@ -370,14 +370,20 @@ fn timebase_ruler(painter: &egui::Painter, s: &Session, place: &RulerRow, f: Tim
     let RulerRow { tl, row, view, bottom } = *place;
     let t = Tokens::current();
     let sr = s.sample_rate;
-    let spp = s.edit.zoom.samples_per_px;
+    let spp = if TimelineScale::for_session(s) == TimelineScale::Musical {
+        (view.len() as f64 / f64::from(row.width().max(1.0))).max(0.01)
+    } else {
+        s.edit.zoom.samples_per_px
+    };
     let mut marks: Vec<(Samples, bool)> = Vec::new();
     match f {
         TimeFormat::BarsBeats => {
             // Bars every n so labels are ≥ 60 px apart.
             let bar_px = {
                 let b = GridValue::Note { value: NoteValue::Bar, dotted: false, triplet: false };
-                b.step_samples(view.start.max(0), sr, &s.tempo, rate) as f64 / spp
+                let start = view.start.max(0);
+                let step = b.step_samples(start, sr, &s.tempo, rate);
+                pixel_span(s, start, start.saturating_add(step))
             };
             let every = [1i64, 2, 4, 8, 16, 32, 64, 128].into_iter().find(|n| bar_px * *n as f64 >= 60.0).unwrap_or(256);
             let first = s.tempo.bar_beat_at(view.start.max(0), sr).bar;
@@ -500,6 +506,15 @@ pub(super) fn views_button(app: &mut SoundApp, ui: &mut Ui, rulers: Rect) {
             }
         }
         ui.separator();
+        ui.menu_button(crate::localization::text("Timeline Spacing"), |ui| {
+            let current = TimelineScale::for_session(app.engine.session());
+            for (scale, label) in [(TimelineScale::Samples, "Sample spacing"), (TimelineScale::Musical, "Musical spacing")] {
+                if ui.radio(current == scale, crate::localization::text(label)).clicked() {
+                    let _ = app.run("view.timeline_scale", json!({"scale": scale.id()}));
+                    ui.close();
+                }
+            }
+        });
         if ui.button(crate::localization::text("All")).clicked() {
             let _ = app.run("view.edit_all", json!({}));
         }
