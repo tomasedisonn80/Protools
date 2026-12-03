@@ -1754,3 +1754,17 @@ automation	trim	微调
 	Millisecond delay	毫秒延迟
 	Score playback scrolling	乐谱播放滚动
 	Tick delay	刻度延迟
+	A4	A4
+	Adds silence from the surrounding session timecode frame edges to the bounce range.	在导出范围两端添加静音，使其对齐会话时间码的帧边界。
+	Automatic height	自动高度
+	Landscape	横向
+	Letter	Letter
+	Manual delay offset for {} in milliseconds	{} 的手动延迟偏移（毫秒）
+	Pad to picture frames	填充到画面帧边界
+	Playback grid (ticks)	播放网格（刻度）
+	Playback quantize	播放量化
+	Portrait	纵向
+	Score page orientation	乐谱页面方向
+	Score page size	乐谱页面尺寸
+	{} ms	{} 毫秒
+	{} ms above the compensation limit	超出补偿上限 {} 毫秒
