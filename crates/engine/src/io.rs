@@ -2064,26 +2064,47 @@ pub(crate) fn read_interchange_file(path: &Path, limit: u64) -> Result<Vec<u8>> 
     Ok(bytes)
 }
 
-/// Reads an AAF with the pure-Rust interchange reader. Only the user-chosen AAF and media folder
-/// are opened; every referenced WAV must be named in that folder (exact name, no search).
+/// Opens a checked AAF once, confining linked media to the explicit folder or the AAF's folder.
+/// Preview supplies an empty key set and reads slice metadata only.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn read_aaf_plan(path: &str, media_dir: &str, composition: Option<&str>) -> Result<Value> {
-    use soundcraft_interchange::aaf::{AafOptions, read_aaf};
+pub(crate) fn read_aaf_plan(
+    path: &str,
+    media_dir: Option<&str>,
+    composition: Option<&str>,
+    embedded_keys: &std::collections::HashSet<String>,
+    accept: impl FnMut(
+        &soundcraft_interchange::Media,
+        soundcraft_interchange::aaf::Essence,
+    ) -> std::result::Result<(), soundcraft_interchange::ImportError>,
+) -> Result<soundcraft_interchange::Plan> {
+    use soundcraft_interchange::aaf::{AafOptions, read_aaf_embedded};
     crate::file_access::check_read(path).map_err(EngineError::Io)?;
-    crate::file_access::check_read(media_dir).map_err(EngineError::Io)?;
-    let meta = std::fs::metadata(path).map_err(|e| EngineError::Io(e.to_string()))?;
-    if !meta.is_file() || meta.len() > 512 * 1024 * 1024 || !Path::new(media_dir).is_dir() {
-        return Err(EngineError::Io("choose an AAF file (at most 512 MiB) and its media folder".into()));
-    }
     let aaf = std::fs::canonicalize(path).map_err(|e| EngineError::Io(e.to_string()))?;
-    let media_dir = std::fs::canonicalize(media_dir).map_err(|e| EngineError::Io(e.to_string()))?;
-    let base = aaf.parent().map(Path::to_path_buf).unwrap_or_default();
+    let base = aaf.parent().unwrap_or(Path::new("."));
     let stem = aaf.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let folder = match media_dir.filter(|dir| !dir.is_empty()) {
+        None => base.to_path_buf(),
+        Some(dir) => {
+            crate::file_access::check_read(dir).map_err(EngineError::Io)?;
+            std::fs::canonicalize(dir).map_err(|error| EngineError::Io(format!("media folder {dir}: {error}")))?
+        }
+    };
+    if !folder.is_dir() {
+        return Err(EngineError::Io("choose a directory for linked AAF media".into()));
+    }
+    let check_file = |meta: std::fs::Metadata| {
+        if meta.is_file() && meta.len() <= 512 * 1024 * 1024 {
+            Ok(())
+        } else {
+            Err(EngineError::Io("choose a regular AAF file (at most 512 MiB)".into()))
+        }
+    };
+    check_file(std::fs::metadata(&aaf).map_err(|e| EngineError::Io(e.to_string()))?)?;
     let file = std::fs::File::open(&aaf).map_err(|e| EngineError::Io(e.to_string()))?;
-    let options = AafOptions { composition, base_dir: &base, default_name: &stem };
-    let plan = read_aaf(std::io::BufReader::new(file), &options, &mut LocalMedia { media_dir: Some(media_dir) })
-        .map_err(|e| EngineError::Io(e.to_string()))?;
-    serde_json::to_value(plan).map_err(|e| EngineError::Io(e.to_string()))
+    check_file(file.metadata().map_err(|e| EngineError::Io(e.to_string()))?)?;
+    let options = AafOptions { composition, base_dir: base, default_name: &stem };
+    read_aaf_embedded(std::io::BufReader::new(file), &options, &mut LocalMedia { media_dir: Some(folder) }, embedded_keys, accept)
+        .map_err(|e| EngineError::Io(e.to_string()))
 }
 
 /// Resolves AAF locators to local WAV files, optionally relinking by exact file name.
@@ -2153,7 +2174,13 @@ fn lenient_canonical(path: &Path) -> PathBuf {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn read_aaf_plan(_: &str, _: &str, _: Option<&str>) -> Result<Value> {
+pub(crate) fn read_aaf_plan(
+    _: &str,
+    _: Option<&str>,
+    _: Option<&str>,
+    _: &std::collections::HashSet<String>,
+    _: impl FnMut(&soundcraft_interchange::Media, soundcraft_interchange::aaf::Essence) -> std::result::Result<(), soundcraft_interchange::ImportError>,
+) -> Result<soundcraft_interchange::Plan> {
     Err(EngineError::Io("AAF import needs the desktop app: its media files are read from a local folder".into()))
 }
 

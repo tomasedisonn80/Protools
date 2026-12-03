@@ -3,7 +3,7 @@
 //! Reads the AAF structured-storage object model directly (properties streams, strong
 //! reference vectors/sets and dictionary weak references) for a deliberately small subset:
 //! one CompositionMob whose timeline slots hold Sequences of SourceClip, Filler and constant
-//! mono or stereo gain. Sources resolve through MasterMobs to external WAVE or PCM descriptors.
+//! mono or stereo gain. Sources resolve through MasterMobs to external WAVE or embedded PCM media.
 //! Anything else in an audio slot aborts instead of producing a misleading montage.
 //!
 //! No filesystem access happens here: the caller passes the opened AAF and a [`MediaResolver`]
@@ -31,7 +31,9 @@
 //! - locator URLs are data: only local `file:` or scheme-less paths, never `..`, and a relative
 //!   locator resolves under the AAF's folder (see `locator_path`). A file that cannot be found
 //!   is reported and its edits skipped; it does not abort the import.
+mod embedded;
 mod write_linked;
+pub use embedded::{Essence, embedded_key};
 pub use write_linked::write_linked_aaf;
 
 use crate::{ImportClip, ImportError, ImportTrack, Media, Plan, Rational, TimecodeRate};
@@ -686,7 +688,8 @@ struct Builder<'a, F> {
     store: Store<F>,
     root: Obj,
     mobs: HashMap<String, Obj>,
-    embedded: Vec<String>,
+    embedded: HashMap<String, Obj>,
+    essence: HashMap<String, embedded::Stream>,
     options: &'a AafOptions<'a>,
     media: &'a mut dyn MediaResolver,
     sources: Vec<Media>,
@@ -746,9 +749,6 @@ impl<F: Read + Seek> Builder<'_, F> {
         let start = clip.i64(PID_START_TIME, "SourceClip StartTime")?;
         offset = offset.add(Q::int(start).div(rr)?)?;
         let name = mob.string(PID_MOB_NAME);
-        if mob.is(CLASS_SOURCE_MOB) && self.embedded.contains(&key_urn) {
-            return Err(fail(format!("Embedded essence unsupported: {}", name.unwrap_or_default())));
-        }
         if mob.is(CLASS_SOURCE_MOB) {
             let desc = self.store.opt_strong(&mob, PID_SOURCE_MOB_DESCRIPTOR, "EssenceDescription")?;
             if let Some(desc) = desc.filter(|d| d.audio_descriptor().is_some()) {
@@ -789,6 +789,25 @@ impl<F: Read + Seek> Builder<'_, F> {
             return Ok((key, offset));
         }
         let name = mob.string(PID_MOB_NAME);
+        let info = if let Some(object) = self.embedded.get(&key) {
+            let (info, stream) = embedded::inspect(&mut self.store, object, &key, desc)?;
+            self.essence.insert(key.clone(), stream);
+            MediaInfo {
+                path: embedded::source_path(&key),
+                relinked_from: None,
+                channels: info.channels,
+                frames: info.frames,
+                sample_rate: info.sample_rate,
+            }
+        } else {
+            let Some(info) = self.linked_source(desc, &key, name.as_deref())? else { return Ok((key, offset)) };
+            info
+        };
+        self.register_source(desc, &key, name, physical, info)?;
+        Ok((key, offset))
+    }
+
+    fn linked_source(&mut self, desc: &Obj, key: &str, name: Option<&str>) -> Result<Option<MediaInfo>> {
         let locators = self.store.vector(desc, PID_DESCRIPTOR_LOCATORS, "locators", false)?;
         let urls: Vec<String> = locators.iter().map(|l| l.data(PID_URL_STRING).map(utf16).unwrap_or_default()).collect();
         let [url] = urls.as_slice() else {
@@ -799,14 +818,34 @@ impl<F: Read + Seek> Builder<'_, F> {
             Ok(info) => info,
             // Reported with the edits that need it; the rest of the composition still imports.
             Err(MediaError::Missing(path)) => {
-                self.missing.push(MissingMedia { key: key.clone(), path, url: url.clone(), edits: 0 });
-                return Ok((key, offset));
+                self.missing.push(MissingMedia { key: key.to_owned(), path, url: url.clone(), edits: 0 });
+                return Ok(None);
             }
             Err(MediaError::Invalid(m)) => return Err(fail(m)),
         };
         if let Some(from) = &info.relinked_from {
             self.warnings.push(format!("Relinked {from} -> {}", info.path));
         }
+        Ok(Some(info))
+    }
+
+    fn read_essence(&mut self, selected: &HashSet<String>, mut accept: impl FnMut(&Media, Essence) -> Result<()>) -> Result<()> {
+        if selected.is_empty() {
+            return Ok(());
+        }
+        let mut remaining = selected.len();
+        for source in self.sources.iter().filter(|source| selected.contains(&source.key)) {
+            let stream = self.essence.get(source.key.as_str()).ok_or_else(|| fail("Referenced embedded PCM source has no EssenceData"))?;
+            accept(source, stream.read(&mut self.store)?)?;
+            remaining -= 1;
+        }
+        if remaining != 0 {
+            return Err(fail("Referenced embedded PCM source is absent from the AAF"));
+        }
+        Ok(())
+    }
+
+    fn register_source(&mut self, desc: &Obj, key: &str, name: Option<String>, physical: Option<u32>, info: MediaInfo) -> Result<()> {
         if !matches!(info.channels, 1 | 2) {
             return Err(fail("Only mono/stereo PCM WAV supported"));
         }
@@ -827,16 +866,21 @@ impl<F: Read + Seek> Builder<'_, F> {
         if physical == Some(1) && info.channels != 1 {
             return Err(fail("Physical channel selection / split stereo unsupported"));
         }
-        let stem = Path::new(&info.path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let stem = || {
+            if embedded_key(&info.path).is_some() {
+                return "Embedded audio".into();
+            }
+            Path::new(&info.path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+        };
         self.sources.push(Media {
-            key: key.clone(),
-            name: name.unwrap_or(stem),
+            key: key.to_owned(),
+            name: name.unwrap_or_else(stem),
             path: info.path,
             channels: info.channels,
             frames: info.frames,
             sample_rate: info.sample_rate,
         });
-        Ok((key, offset))
+        Ok(())
     }
 }
 
@@ -845,6 +889,18 @@ impl<F: Read + Seek> Builder<'_, F> {
 /// found: each missing file is listed in the plan's warnings and its edits are left out (the
 /// timeline positions of the other edits are unchanged). It fails only if no file is found.
 pub fn read_aaf<F: Read + Seek>(file: F, options: &AafOptions, media: &mut dyn MediaResolver) -> Result<Plan> {
+    read_aaf_embedded(file, options, media, &HashSet::new(), |_, _| Ok(()))
+}
+
+/// Revalidates an AAF and supplies only the requested, referenced PCM streams to the importer.
+/// Essence bytes stay outside the serializable interchange plan.
+pub fn read_aaf_embedded<F: Read + Seek>(
+    file: F,
+    options: &AafOptions,
+    media: &mut dyn MediaResolver,
+    embedded_keys: &HashSet<String>,
+    accept: impl FnMut(&Media, Essence) -> Result<()>,
+) -> Result<Plan> {
     let mut store = Store::open(file)?;
     let root = store.object("/")?;
     let header = store.strong(&root, PID_HEADER, "Header")?;
@@ -862,10 +918,7 @@ pub fn read_aaf<F: Read + Seek>(file: F, options: &AafOptions, media: &mut dyn M
         }
         mobs.insert(urn, mob);
     }
-    let mut embedded = Vec::new();
-    for e in store.set(&content, PID_CONTENT_ESSENCE, "essence data")? {
-        embedded.push(mob_urn(&e.bytes::<32>(PID_ESSENCE_MOB_ID, "EssenceData MobID")?));
-    }
+    let embedded = embedded::entries(&mut store, &content)?;
     if let Some(id) = options.composition {
         compositions.retain(|(urn, _)| urn == id);
     }
@@ -879,14 +932,14 @@ pub fn read_aaf<F: Read + Seek>(file: F, options: &AafOptions, media: &mut dyn M
         root,
         mobs,
         embedded,
+        essence: HashMap::new(),
         options,
         media,
         sources: Vec::new(),
         missing: Vec::new(),
         warnings: vec![
             "AAF subset: plugins, routing, automation and metadata are not transferred.".into(),
-            "Clip gain, fades, transitions, selectors, nested sequences and embedded media are unsupported; encountered editorial structures fail."
-                .into(),
+            "Fades, transitions, selectors and nested sequences are unsupported; encountered editorial structures fail.".into(),
         ],
     };
     let mut plan_tracks = Vec::new();
@@ -1021,6 +1074,7 @@ pub fn read_aaf<F: Read + Seek>(file: F, options: &AafOptions, media: &mut dyn M
     if frame_rate.is_none() {
         b.warnings.push("No composition timecode: start=0, frame rate defaults to 30".into());
     }
+    b.read_essence(embedded_keys, accept)?;
     Ok(Plan {
         schema_version: 1,
         name: comp.string(PID_MOB_NAME).unwrap_or_else(|| options.default_name.to_string()),
@@ -1044,7 +1098,11 @@ pub struct WavInfo {
 const KSDATAFORMAT_SUBTYPE_PCM: [u8; 16] = [1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71];
 
 /// Integer PCM RIFF/WAVE only (format 1, or WAVE_FORMAT_EXTENSIBLE with the PCM subtype).
-pub fn wav_info<R: Read + Seek>(mut r: R) -> std::result::Result<WavInfo, String> {
+pub fn wav_info<R: Read + Seek>(r: R) -> std::result::Result<WavInfo, String> {
+    inspect_wav(r, None)
+}
+
+fn inspect_wav<R: Read + Seek>(mut r: R, essence_length: Option<u64>) -> std::result::Result<WavInfo, String> {
     let mut head = [0u8; 12];
     r.read_exact(&mut head).map_err(|_| "not a RIFF/WAVE file".to_string())?;
     if &head[..4] != b"RIFF" || &head[8..] != b"WAVE" {
@@ -1079,6 +1137,13 @@ pub fn wav_info<R: Read + Seek>(mut r: R) -> std::result::Result<WavInfo, String
                 let frame = u64::from(channels) * u64::from(bits.div_ceil(8));
                 if frame == 0 || sample_rate == 0 {
                     return Err("invalid WAV format".into());
+                }
+                if let Some(length) = essence_length {
+                    let data_end = u64::from(size).saturating_add(r.stream_position().map_err(|error| error.to_string())?);
+                    let riff_end = u64::from(u32::from_le_bytes([head[4], head[5], head[6], head[7]])) + 8;
+                    if !matches!(bits, 8 | 16 | 24 | 32) || !u64::from(size).is_multiple_of(frame) || data_end > riff_end || riff_end > length {
+                        return Err("embedded PCM WAVE has invalid sample alignment or truncated data".into());
+                    }
                 }
                 return Ok(WavInfo { channels, sample_rate, frames: u64::from(size) / frame });
             }

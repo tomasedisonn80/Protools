@@ -52,7 +52,7 @@ pub struct TimecodeRate {
     pub rate: Rational,
     pub drop: bool,
 }
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Media {
     pub key: String,

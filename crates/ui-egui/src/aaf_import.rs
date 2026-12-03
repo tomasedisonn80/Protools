@@ -1,6 +1,6 @@
 //! Session-data import UI. File parsing goes through engine commands; successful insertion is
 //! a single undoable command. Nothing in this window replaces or saves the active document.
-use crate::SoundApp;
+use crate::{SoundApp, localization::text};
 use egui::{RichText, ScrollArea};
 use serde_json::{Value, json};
 use std::sync::mpsc::{self, Receiver};
@@ -145,7 +145,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     if state.pending {
         state.pending = false;
         let indices: Vec<_> = state.selected.iter().enumerate().filter_map(|(i, on)| on.then_some(i)).collect();
-        let params = json!({"plan":state.preview.as_ref().and_then(|v|v.get("plan")),"media_dir":state.media_dir,"selected":indices,"media":"copy","mapping":if state.absolute{"absolute"}else{"relative"},"offset_samples":state.offset.parse::<i64>().ok()});
+        let params = json!({"plan":state.preview.as_ref().and_then(|v|v.get("plan")),"path":state.path,"composition":(!state.composition.is_empty()).then_some(&state.composition),"media_dir":state.media_dir,"selected":indices,"media":"copy","mapping":if state.absolute{"absolute"}else{"relative"},"offset_samples":state.offset.parse::<i64>().ok()});
         match app.run("file.import_aaf", params) {
             Ok(v) => {
                 state.report = Some(v);
@@ -167,7 +167,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     && let Some(path)=app.services.pick_open.as_ref().and_then(|pick|pick("file.import_aaf",&["aaf"])) {
                     match crate::dialogs::unicode(&path) { Ok(p)=>state.set_path(p.to_string()), Err(e)=>state.error=Some(e.to_string()) }
                 }
-                if ui.add_enabled(state.busy.is_none()&&!state.path.is_empty()&&!state.media_dir.is_empty(),egui::Button::new("Analyze AAF")).clicked() { state.analyze(ctx); }
+                if ui.add_enabled(state.busy.is_none()&&!state.path.is_empty(),egui::Button::new("Analyze AAF")).clicked() { state.analyze(ctx); }
             });
             if state.busy.is_some() { ui.horizontal(|ui|{ui.spinner();ui.label("Reading source properties and locating media…");}); }
             if !state.compositions.is_empty() {
@@ -194,7 +194,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         ui.label(RichText::new("Source Properties").strong());
                         if let Some(p)=&preview {
                             ui.label(format!("Name: {}",p["name"].as_str().unwrap_or("")));
-                            ui.label("Type: AAF • external PCM WAV");
+                            ui.label(text("Type: AAF"));
+                            if let Some(count) = p["embedded_sources"].as_u64().filter(|count| *count > 0) {
+                                ui.label(crate::localized_format!("Embedded audio sources: {count}", count = count));
+                            }
                             ui.label(format!("Start: {}",p["start_timecode"].as_str().unwrap_or("")));
                             ui.label(format!("Frame rate: {} fps",p["frame_rate"].as_str().unwrap_or("")));
                             ui.label(format!("Sample rate: {} Hz",p["sample_rate"]));
@@ -204,7 +207,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     ui.add_space(8.0);
                     ui.group(|ui| {
                         ui.label(RichText::new("Media Options").strong());
-                        ui.label("Locate source WAV files in:");
+                        ui.label(text("Linked WAV files folder (if needed):"));
                         if ui.add_enabled(state.busy.is_none(),egui::TextEdit::singleline(&mut state.media_dir).desired_width(275.0)).changed(){state.preview=None;}
                         if ui.add_enabled(state.busy.is_none(),egui::Button::new("Choose media folder…")).clicked()
                             && let Some(dir)=app.services.pick_folder.as_ref().and_then(|pick|pick(std::path::Path::new(&state.media_dir))){
