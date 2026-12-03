@@ -31,6 +31,7 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({"removed": removed}))
         }),
+        cmd!("event.tempo_move", "Move Tempo Point", [], None, "{tick, to_tick?: integer, bpm?: quarter-note BPM}", always, tempo_move),
         cmd!(
             "event.meter",
             "Change Meter...",
@@ -171,6 +172,42 @@ fn tempo(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let unit = s.tempo_unit(tick);
     Ok(json!({"tick": tick, "bpm": quarter_bpm, "beat_unit": unit.id(), "authored_bpm": quarter_bpm / unit.quarter_ratio()}))
+}
+
+fn tempo_move(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "event.tempo_move";
+    let tick = p.get("tick").and_then(Value::as_i64).ok_or_else(|| bad(id, "give the original tempo event tick"))?;
+    let s = e.session();
+    let events = s.tempo.tempos();
+    let pos = events.binary_search_by_key(&tick, |event| event.tick).map_err(|_| bad(id, "no tempo event at that tick"))?;
+    let to = p
+        .get("to_tick")
+        .map_or(Some(tick), Value::as_i64)
+        .filter(|tick| (0..=super::MAX_POSITION).contains(tick))
+        .ok_or_else(|| bad(id, "the destination must be a tick inside the session"))?;
+    let bpm = p
+        .get("bpm")
+        .map_or(Some(events[pos].bpm), Value::as_f64)
+        .filter(|bpm| (5.0..=1000.0).contains(bpm))
+        .ok_or_else(|| bad(id, "the tempo must be between 5 and 1000 BPM"))?;
+    if tick == 0 && to != tick {
+        return Err(bad(id, "the initial tempo must stay at the start of the session"));
+    }
+    if to != tick && events.binary_search_by_key(&to, |event| event.tick).is_ok() {
+        return Err(bad(id, "the destination already contains a tempo event"));
+    }
+    if to != tick || bpm != events[pos].bpm {
+        let mut tempos = events.to_vec();
+        tempos[pos] = TempoEvent { tick: to, bpm };
+        tempos.sort_unstable_by_key(|event| event.tick);
+        let map = conductor_map(id, &tempos, s.tempo.meters())?;
+        let s = e.session_mut();
+        s.tempo = map;
+        if to != tick {
+            s.relocate_tempo_units(&[(tick, to)]);
+        }
+    }
+    Ok(json!({"ticks": [to], "bpm": bpm}))
 }
 
 /// Compose an edited map through the shared session format so its derived tempo index is built once.
@@ -1099,6 +1136,26 @@ mod tests {
             assert_eq!(e.session().tempo, prior);
         }
         assert!(counts[1] > counts[0]);
+    }
+
+    #[test]
+    fn moving_a_tempo_point_keeps_its_beat_unit_and_rejects_collisions_atomically() {
+        let mut e = crate::Engine::default();
+        e.execute("event.tempo", &json!({"at": "bars_beats:1|2|0", "bpm": 80, "beat_unit": "1/4."})).unwrap();
+        e.execute("event.tempo", &json!({"at": "bars_beats:1|3|0", "bpm": 95})).unwrap();
+        let before = e.session_arc();
+        assert!(e.execute("event.tempo_move", &json!({"tick": 960, "to_tick": 1920, "bpm": 133})).is_err());
+        assert_eq!(e.session().tempo, before.tempo);
+        e.execute("event.tempo_move", &json!({"tick": 960, "to_tick": 1440, "bpm": 133})).unwrap();
+        let s = e.session();
+        let events = s.tempo.tempos();
+        assert_eq!((events[0], events[2]), (before.tempo.tempos()[0], before.tempo.tempos()[2]));
+        assert_eq!((events[1].tick, events[1].bpm), (1440, 133.0));
+        assert_eq!(s.tempo_unit(1440), before.tempo_unit(960));
+        assert_eq!(s.tempo_unit(960), BeatUnit::QUARTER);
+        assert!(e.undo());
+        assert_eq!(e.session().tempo, before.tempo);
+        assert_eq!(e.session().tempo_unit(960), before.tempo_unit(960));
     }
 
     #[test]

@@ -231,3 +231,24 @@ fn musical_spacing_keeps_equal_bars_equal_across_tempo_changes_and_selects_the_s
     assert!(s.all_clips().eq(original.all_clips()));
     assert_eq!(s.tempo, original.tempo);
 }
+
+#[test]
+fn dragging_one_point_moves_its_tick_and_bpm_as_one_undoable_edit() {
+    let mut h = tempo_harness();
+    let before = h.state().engine.session_arc();
+    let point = h.get_by_label_contains("122.0 BPM at 1| 3").rect().center();
+    let release = point + vec2(85.0, -9.0);
+    mouse(&mut h, point, true);
+    h.event(Event::PointerMoved(release));
+    h.run_steps(1);
+    assert_eq!(h.state().engine.session().tempo, before.tempo);
+    mouse(&mut h, release, false);
+    h.run_steps(2);
+    let old = before.tempo.tempos();
+    let edited = h.state().engine.session().tempo.tempos();
+    assert_eq!((&edited[..2], &edited[3..]), (&old[..2], &old[3..]));
+    assert!(edited[2].tick > old[2].tick);
+    assert!(edited[2].bpm > old[2].bpm);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state().engine.session().tempo, before.tempo);
+}

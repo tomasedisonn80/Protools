@@ -68,6 +68,7 @@ impl BpmViewport {
 #[derive(Clone, Copy, Debug)]
 enum Drag {
     Select { start: Pos2, additive: bool },
+    Move { start: Pos2, event: TempoEvent },
     Scale { start: Pos2, bpm: f64, min: f64, max: f64 },
 }
 
@@ -251,10 +252,10 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: 
         node.set_description(if pencil {
             text("Drag to draw a tempo curve. Preview it and move its handles before applying.")
         } else {
-            text("Left and Right select tempo events. Shift extends the selection. Plus and Minus nudge it.")
+            text("Drag a point to move it. Drag a selected group to scale it. Left and Right select events, Shift extends the selection, and Plus and Minus nudge it.")
         });
     });
-    let (alt, extend) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift));
+    let (alt, extend, command) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift, i.modifiers.command));
     let may_draw = pencil && !alt && !editor.draft.pending();
     let point_at = |point: Pos2| TempoEvent {
         tick: s.tempo.samples_to_ticks(sample_at(s, tl, point.x.clamp(row.left(), row.right())).max(0), s.sample_rate),
@@ -295,20 +296,43 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: 
     {
         response.request_focus();
         editor.drag = if let Some(ev) = hit(start) {
-            if !editor.selected.contains(&ev.tick) {
-                select(editor, ev.tick, extend);
+            if !command && editor.selected.len() > 1 && editor.selected.contains(&ev.tick) {
+                let (min, max) = evs
+                    .iter()
+                    .filter(|event| editor.selected.contains(&event.tick))
+                    .fold((MAX_BPM, MIN_BPM), |(min, max), event| (min.min(event.bpm), max.max(event.bpm)));
+                Some(Drag::Scale { start, bpm: ev.bpm, min, max })
+            } else {
+                select(editor, ev.tick, false);
+                Some(Drag::Move { start, event: *ev })
             }
-            let (min, max) = evs
-                .iter()
-                .filter(|ev| editor.selected.contains(&ev.tick))
-                .fold((MAX_BPM, MIN_BPM), |(min, max), ev| (min.min(ev.bpm), max.max(ev.bpm)));
-            Some(Drag::Scale { start, bpm: ev.bpm, min, max })
         } else {
             Some(Drag::Select { start, additive: extend })
         };
     }
     let pointer = response.interact_pointer_pos();
     let factor = editor.drag.zip(pointer).and_then(|(drag, point)| scale_factor(viewport, row, drag, point)).unwrap_or(1.0);
+    let moved = match (editor.drag, pointer) {
+        (Some(Drag::Move { start, event }), Some(point)) => {
+            let delta = point - start;
+            let x = (point_of(&event).x + delta.x).clamp(row.left(), row.right());
+            let bpm = if delta.y.abs() < 0.5 {
+                event.bpm
+            } else {
+                let bpm = viewport.bpm_at(row, point_of(&event).y + delta.y).clamp(MIN_BPM, MAX_BPM);
+                (bpm * 10.0).round() / 10.0
+            };
+            let tick = if event.tick == 0 || delta.x.abs() < 0.5 {
+                event.tick
+            } else {
+                let at = snap(s, sample_at(s, tl, x).max(0));
+                s.tempo.samples_to_ticks(at, s.sample_rate)
+            };
+            Some((event, TempoEvent { tick, bpm }))
+        }
+        _ => None,
+    };
+
     painter.rect_filled(row, 0.0, t.panel_bg);
     if response.has_focus() {
         painter.rect_stroke(row.shrink(1.0), 0.0, Stroke::new(1.0, t.accent), StrokeKind::Inside);
@@ -361,6 +385,15 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: 
         painter.rect_stroke(Rect::from_two_pos(start, point).intersect(row), 0.0, Stroke::new(1.0, t.accent), StrokeKind::Inside);
     }
 
+    if let Some((event, destination)) = moved {
+        let from = point_of(&event);
+        let to = point_of(&destination);
+        let collision = event.tick != destination.tick && evs.binary_search_by_key(&destination.tick, |e| e.tick).is_ok();
+        let colour = if collision { t.rec } else { t.accent };
+        painter.line_segment([from, to], Stroke::new(1.0, colour));
+        painter.circle_stroke(to, 5.0, Stroke::new(2.0, colour));
+    }
+
     if editing_curve {
         let x_at = |tick| x_of(s, tl, s.tempo.tick_to_samples(tick, s.sample_rate));
         apply_draft |= editor.draft.show(ui, painter, row, viewport, x_at, editor.interval_ticks);
@@ -368,12 +401,14 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: 
     let apply_curve = apply_draft.then(|| (editor.draft.points(), editor.interval_ticks));
 
     let mut drag_scale = None;
+    let mut drag_move = None;
     if response.drag_stopped_by(egui::PointerButton::Primary)
         && let Some(drag) = editor.drag.take()
         && let Some(point) = pointer
     {
         match drag {
             Drag::Scale { .. } if factor != 1.0 => drag_scale = Some(factor),
+            Drag::Move { .. } => drag_move = moved.filter(|(from, to)| from != to),
             Drag::Select { start, additive } => {
                 if !additive {
                     editor.selected.clear();
@@ -441,6 +476,11 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: 
     }
     if let Some(factor) = drag_scale {
         scale(app, factor);
+    }
+    if let Some((from, to)) = drag_move
+        && let Ok(result) = app.run("event.tempo_move", json!({"tick": from.tick, "to_tick": to.tick, "bpm": to.bpm}))
+    {
+        app.edit_layout.tempo_editor.follow_moved_events(&result);
     }
     if let Some((id, params)) = point_command {
         let _ = app.run(id, params);
