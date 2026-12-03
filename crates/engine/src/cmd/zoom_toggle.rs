@@ -1,8 +1,8 @@
 //! Zoom Toggle: zoom in on the edit selection, then back out to the view before. Cancel Zoom Toggle turns it off
 //! and keeps the current view.
 use super::{CommandSpec, always, bool_or, f64_or};
-use soundcraft_model::{Session, TimelineAxis, TrackHeight, TrackId, TrackKind, ZoomToggle};
-use soundcraft_time::{MAX_POSITION, Range};
+use soundcraft_model::{EditState, Session, TimelineAxis, TrackHeight, TrackId, TrackKind, ZoomToggle};
+use soundcraft_time::{GridValue, MAX_POSITION, Range};
 
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
@@ -10,10 +10,46 @@ use serde_json::{Value, json};
 // Historical ZoomToggle snapshots store only heights and horizontal zoom. Keep the original
 // view strings in saved edit flags so older project files still use that snapshot format.
 const ORIGINAL_VIEW: &str = "view.zoom_toggle.original_track_view.";
+const NORMAL_GRID: &str = "view.zoom_toggle.grid.normal.";
+const ZOOMED_GRID: &str = "view.zoom_toggle.grid.zoomed.";
+
+/// Settings read by the Grid control, grid drawing, and snapping. Nudge is separate.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct GridSnapshot {
+    grid: GridValue,
+    follow_main: bool,
+    clips_markers: bool,
+    lines: bool,
+}
+
+impl GridSnapshot {
+    fn capture(edit: &EditState) -> Self {
+        Self { grid: edit.grid, follow_main: edit.grid_follow_main, clips_markers: edit.grid_clips_markers, lines: edit.grid_lines }
+    }
+
+    fn load(edit: &EditState, prefix: &str) -> Option<Self> {
+        edit.flags.iter().filter_map(|flag| flag.strip_prefix(prefix)).find_map(|data| serde_json::from_str(data).ok())
+    }
+
+    fn store(self, edit: &mut EditState, prefix: &str) {
+        if let Ok(data) = serde_json::to_string(&self) {
+            edit.flags.retain(|flag| !flag.starts_with(prefix));
+            edit.flags.insert(format!("{prefix}{data}"));
+        }
+    }
+
+    fn apply(self, edit: &mut EditState) {
+        let main_scale = super::view::grid_scale(edit.main_counter);
+        edit.grid = if self.follow_main && self.grid.scale() != main_scale { GridValue::for_scale(main_scale) } else { self.grid };
+        edit.grid_follow_main = self.follow_main;
+        edit.grid_clips_markers = self.clips_markers && !self.follow_main;
+        edit.grid_lines = self.lines;
+    }
+}
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(noundo "view.zoom_toggle", "Zoom Toggle", [], None, "{width_px?: 1200, height_px?: 600, last_scale?: false, collapse_range?: false, waveforms_and_notes?: false}", always, toggle),
+        cmd!(noundo "view.zoom_toggle", "Zoom Toggle", [], None, "{width_px?: 1200, height_px?: 600, last_scale?: false, collapse_range?: false, waveforms_and_notes?: false, separate_grid?: false}", always, toggle),
         cmd!(noundo "view.zoom_toggle_cancel", "Cancel Zoom Toggle", [], Some("Alt+Shift+E"), "{}", always, cancel),
     ]
 }
@@ -24,6 +60,9 @@ fn cancel(e: &mut Engine, _: &Value) -> Result<Value> {
     let s = e.session_mut();
     let was_on = s.edit.zoom_toggle.take().is_some();
     s.edit.flags.retain(|flag| !flag.starts_with(ORIGINAL_VIEW));
+    if was_on {
+        leave_zoom_grid(&mut s.edit, true);
+    }
     Ok(json!({"on": false, "canceled": was_on}))
 }
 
@@ -71,6 +110,17 @@ fn restore_track_views(s: &mut Session) {
     }
 }
 
+fn leave_zoom_grid(edit: &mut EditState, keep_zoomed: bool) {
+    let normal = GridSnapshot::load(edit, NORMAL_GRID);
+    edit.flags.retain(|flag| !flag.starts_with(NORMAL_GRID));
+    if let Some(normal) = normal {
+        GridSnapshot::capture(edit).store(edit, ZOOMED_GRID);
+        if !keep_zoomed {
+            normal.apply(edit);
+        }
+    }
+}
+
 fn toggle(e: &mut Engine, p: &Value) -> Result<Value> {
     remember_scale(e);
     let last_scale = e.last_zoom_toggle_scale.filter(|_| bool_or(p, "last_scale", false));
@@ -82,9 +132,17 @@ fn toggle(e: &mut Engine, p: &Value) -> Result<Value> {
             t.height = back.heights.iter().find(|(id, _)| *id == t.id).map_or(t.height, |(_, h)| *h);
         }
         restore_track_views(s);
+        leave_zoom_grid(&mut s.edit, false);
         return Ok(json!({"on": false}));
     }
     s.edit.flags.retain(|flag| !flag.starts_with(ORIGINAL_VIEW));
+    s.edit.flags.retain(|flag| !flag.starts_with(NORMAL_GRID));
+    if bool_or(p, "separate_grid", false) {
+        GridSnapshot::capture(&s.edit).store(&mut s.edit, NORMAL_GRID);
+        if let Some(zoomed) = GridSnapshot::load(&s.edit, ZOOMED_GRID) {
+            zoomed.apply(&mut s.edit);
+        }
+    }
     if bool_or(p, "waveforms_and_notes", false) {
         switch_track_views(s);
     }
@@ -240,6 +298,61 @@ mod tests {
         e.execute("view.zoom_toggle", &json!({})).unwrap();
         e.execute("view.zoom_toggle", &json!({})).unwrap();
         assert_eq!(e.session().track(audio).unwrap().view, "waveform");
+    }
+
+    #[test]
+    fn separate_zoom_grid_restores_both_grids_and_does_not_move_clips_after_reopening() {
+        let mut e = Engine::default();
+        let track = e.execute("track.new", &json!({"kind": "midi"})).unwrap()["tracks"][0].clone();
+        e.execute("midi.new_clip", &json!({"track": track, "start": 12_345, "end": 50_001})).unwrap();
+        e.execute("edit.select", &json!({"tracks": [track], "start": 10_000, "end": 60_000})).unwrap();
+        e.execute("view.grid", &json!({"value": "1/2", "lines": false, "follow_main": false})).unwrap();
+        e.execute("view.nudge", &json!({"value": {"frames": 3}})).unwrap();
+        let normal = GridSnapshot::capture(&e.session().edit);
+        let nudge = e.session().edit.nudge;
+        let clips = e.session().tracks[0].clips().to_vec();
+
+        e.execute("view.zoom_toggle", &json!({"separate_grid": true})).unwrap();
+        assert_eq!(GridSnapshot::capture(&e.session().edit), normal, "the first entry starts with the normal grid");
+        e.execute("view.grid", &json!({"value": "1/64t", "lines": true})).unwrap();
+        let fine = GridSnapshot::capture(&e.session().edit);
+        assert_ne!(fine, normal);
+
+        let (bytes, _) = crate::io::session_bundle(e.session()).unwrap();
+        let mut reopened = Engine::default();
+        crate::io::open_session_bytes(&mut reopened, "Zoom grid.scraftz", &bytes).unwrap();
+        assert_eq!(GridSnapshot::capture(&reopened.session().edit), fine);
+        reopened.execute("view.zoom_toggle", &json!({})).unwrap();
+        assert_eq!(GridSnapshot::capture(&reopened.session().edit), normal);
+
+        reopened.execute("view.zoom_toggle", &json!({"separate_grid": true})).unwrap();
+        assert_eq!(GridSnapshot::capture(&reopened.session().edit), fine);
+        reopened.execute("view.grid", &json!({"format": "clips_markers"})).unwrap();
+        reopened.execute("view.zoom_toggle", &json!({"separate_grid": true})).unwrap();
+        assert_eq!(GridSnapshot::capture(&reopened.session().edit), normal);
+        reopened.execute("view.zoom_toggle", &json!({"separate_grid": true})).unwrap();
+        assert_eq!(GridSnapshot::capture(&reopened.session().edit), GridSnapshot { clips_markers: true, ..fine });
+        assert_eq!(reopened.session().tracks[0].clips(), clips);
+        assert_eq!(reopened.session().edit.nudge, nudge);
+    }
+
+    #[test]
+    fn zoom_toggle_shares_the_grid_by_default_and_cancel_keeps_the_active_grid() {
+        let mut e = engine(json!({"start": 10_000, "end": 60_000}));
+        e.execute("view.grid", &json!({"value": "1/2"})).unwrap();
+        e.execute("view.zoom_toggle", &json!({})).unwrap();
+        e.execute("view.grid", &json!({"value": "1/8"})).unwrap();
+        let shared = GridSnapshot::capture(&e.session().edit);
+        e.execute("view.zoom_toggle", &json!({})).unwrap();
+        assert_eq!(GridSnapshot::capture(&e.session().edit), shared);
+
+        e.execute("view.zoom_toggle", &json!({"separate_grid": true})).unwrap();
+        e.execute("view.grid", &json!({"value": {"samples": 2}})).unwrap();
+        let active = GridSnapshot::capture(&e.session().edit);
+        e.execute("view.zoom_toggle_cancel", &json!({})).unwrap();
+        assert_eq!(GridSnapshot::capture(&e.session().edit), active);
+        assert!(GridSnapshot::load(&e.session().edit, NORMAL_GRID).is_none());
+        assert_eq!(GridSnapshot::load(&e.session().edit, ZOOMED_GRID), Some(active));
     }
 
     #[test]

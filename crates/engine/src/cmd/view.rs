@@ -295,7 +295,7 @@ fn value_or_step(p: &Value, current: GridValue) -> Option<GridValue> {
 }
 
 /// Maps a counter format to the corresponding Grid/Nudge scale.
-fn grid_scale(format: TimeFormat) -> GridScale {
+pub(super) fn grid_scale(format: TimeFormat) -> GridScale {
     match format {
         TimeFormat::BarsBeats => GridScale::BarsBeats,
         TimeFormat::MinSecs => GridScale::MinSecs,

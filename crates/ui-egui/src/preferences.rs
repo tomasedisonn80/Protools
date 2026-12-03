@@ -202,6 +202,7 @@ pub struct ZoomToggleSettings {
     pub last_scale: bool,
     pub collapse_range: bool,
     pub waveforms_and_notes: bool,
+    pub separate_grid: bool,
 }
 
 /// Values edited in the window before the user applies or cancels them.
@@ -230,6 +231,7 @@ struct PreferencesDraft {
     last_zoom_scale_edited: bool,
     collapse_zoom_range_edited: bool,
     zoom_track_view_edited: bool,
+    separate_zoom_grid_edited: bool,
     edit_length_edited: bool,
     release_input_edited: bool,
     after_write_edited: bool,
@@ -266,6 +268,7 @@ impl PreferencesDraft {
             last_zoom_scale_edited: false,
             collapse_zoom_range_edited: false,
             zoom_track_view_edited: false,
+            separate_zoom_grid_edited: false,
             edit_length_edited: false,
             release_input_edited: false,
             after_write_edited: false,
@@ -305,6 +308,9 @@ impl PreferencesDraft {
         if !self.zoom_track_view_edited {
             self.zoom_toggle.waveforms_and_notes = app.ui.zoom_toggle.waveforms_and_notes;
         }
+        if !self.separate_zoom_grid_edited {
+            self.zoom_toggle.separate_grid = app.ui.zoom_toggle.separate_grid;
+        }
         if !self.edit_length_edited {
             self.edit_length_seconds = app.ui.edit_length_seconds;
         }
@@ -339,6 +345,7 @@ impl PreferencesDraft {
         self.last_zoom_scale_edited |= self.zoom_toggle.last_scale != before.zoom_toggle.last_scale;
         self.collapse_zoom_range_edited |= self.zoom_toggle.collapse_range != before.zoom_toggle.collapse_range;
         self.zoom_track_view_edited |= self.zoom_toggle.waveforms_and_notes != before.zoom_toggle.waveforms_and_notes;
+        self.separate_zoom_grid_edited |= self.zoom_toggle.separate_grid != before.zoom_toggle.separate_grid;
         self.edit_length_edited |= self.edit_length_seconds != before.edit_length_seconds;
         self.release_input_edited |= self.release_input_on_disarm != before.release_input_on_disarm;
         self.after_write_edited |= self.after_write != before.after_write;
@@ -384,6 +391,7 @@ enum Control {
     ZoomHorizontal,
     CollapseZoomRange,
     ZoomTrackView,
+    SeparateZoomGrid,
     EditLength,
     ReleaseInputOnDisarm,
     AfterWrite,
@@ -412,6 +420,7 @@ impl Control {
             Self::ZoomHorizontal => "Horizontal Zoom",
             Self::CollapseZoomRange => "Remove Range Selection after Zooming In",
             Self::ZoomTrackView => "Track View",
+            Self::SeparateZoomGrid => "Separate Grid Settings when Zoomed In",
             Self::EditLength => "Edit Window Default Length",
             Self::ReleaseInputOnDisarm => "Disable Input Monitoring when Disarming a Stopped Track",
             Self::AfterWrite => "After Write Pass, Switch To",
@@ -638,7 +647,7 @@ const EDITING: &[Section] = &[
             Control::CollapseZoomRange,
             Control::Choice("Track Height", "Fit to Window"),
             Control::ZoomTrackView,
-            Control::Check("Separate Grid Settings when Zoomed In"),
+            Control::SeparateZoomGrid,
             Control::Check("Zoom Toggle Follows Edit Selection"),
         ],
     },
@@ -1237,6 +1246,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                 ui.selectable_value(value, true, label("Waveforms and Notes"));
             });
         }
+        Control::SeparateZoomGrid => {
+            ui.checkbox(&mut draft.zoom_toggle.separate_grid, label(control.label()));
+        }
         Control::EditLength => {
             ui.horizontal(|ui| {
                 let caption = ui.label(label("Edit Window Default Length"));
@@ -1761,6 +1773,34 @@ mod tests {
             crate::edit_window::zoom_toggle(app);
             let tracks = &app.engine.session().tracks;
             assert_eq!((&tracks[0].view[..], &tracks[1].view[..]), ("volume", "regions"));
+        }
+    }
+
+    #[test]
+    fn zoom_toggle_uses_the_applied_separate_grid_preference() {
+        let label = "Separate Grid Settings when Zoomed In";
+        for (button, separate) in [("OK", true), ("Cancel", false)] {
+            let mut harness = preferences_harness(egui::vec2(1280.0, 1000.0));
+            harness.state_mut().preferences.search = label.into();
+            harness.run_steps(4);
+            harness.get_by_label(label).click();
+            harness.run_steps(2);
+            assert!(!harness.state().ui.zoom_toggle.separate_grid);
+            harness.get_by_label(button).click();
+            harness.run_steps(2);
+
+            let app = harness.state_mut();
+            assert_eq!(app.ui.zoom_toggle.separate_grid, separate);
+            app.run("view.grid", json!({"value": "1/2"})).unwrap();
+            let coarse = app.engine.session().edit.grid;
+            app.run("edit.select", json!({"start": 48_000, "end": 96_000})).unwrap();
+            crate::edit_window::zoom_toggle(app);
+            app.run("view.grid", json!({"value": "1/64"})).unwrap();
+            let fine = app.engine.session().edit.grid;
+            crate::edit_window::zoom_toggle(app);
+            assert_eq!(app.engine.session().edit.grid, if separate { coarse } else { fine });
+            crate::edit_window::zoom_toggle(app);
+            assert_eq!(app.engine.session().edit.grid, fine);
         }
     }
 
