@@ -37,10 +37,14 @@ fn session_report_exports_two_checked_edit_lists_and_inserts_without_markers() {
     soundcraft_ui_egui::menus::invoke_menu(&mut app, "file.export_session_text", "File > Export > Session Info as Text...");
     assert_eq!(app.dialogs.open_name(), Some("export_session_text"));
 
-    let mut h = Harness::builder()
-        .with_context_setup(soundcraft_ui_egui::framework::install_headless)
-        .with_size(egui::vec2(1400.0, 900.0))
-        .build_ui_state(|ui, app: &mut SoundApp| app.ui(ui), app);
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
     h.run_steps(3);
     for label in ["Only checked tracks", "Include Atlas", "Include Birch", "Plug-in inventory", "Markers"] {
         h.get_by_role_and_label(Role::CheckBox, label).click();

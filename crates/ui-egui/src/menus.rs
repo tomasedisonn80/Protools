@@ -184,6 +184,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "track.duplicate",
     "track.delete",
     "file.bounce_mix",
+    "file.export_session_text",
     "session.new",
     "file.import_audio",
     "file.import_midi",
