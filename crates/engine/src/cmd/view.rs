@@ -39,8 +39,8 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({}))
         }),
-        cmd!(view "view.zoom_fit", "Fit Session Horizontally", ["View"], Some("Ctrl+Alt+A"), "{width_px?: 1200}", always, |e, p| zoom_fit(e, p, false)),
-        cmd!(view "view.zoom_fit_all", "Fit Session and Reset Scales", ["View"], Some("Alt+A"), "{width_px?: 1200}", always, |e, p| zoom_fit(e, p, true)),
+        cmd!(view "view.zoom_fit", "Fit Session Horizontally", ["View"], Some("Ctrl+Alt+A"), "{width_px?: 1200, min_duration_seconds?: 30}", always, |e, p| zoom_fit(e, p, false)),
+        cmd!(view "view.zoom_fit_all", "Fit Session and Reset Scales", ["View"], Some("Alt+A"), "{width_px?: 1200, min_duration_seconds?: 30}", always, |e, p| zoom_fit(e, p, true)),
         cmd!(view "view.scroll", "Scroll Timeline", [], None, "{to?: position, by_px?: n}", always, |e, p| {
             let to = position_param(e, "view.scroll", p, "to")?;
             let by = f64_or(p, "by_px", 0.0);
@@ -135,8 +135,9 @@ pub fn specs() -> Vec<CommandSpec> {
 
 fn zoom_fit(e: &mut Engine, p: &Value, reset_waveform: bool) -> Result<Value> {
     let width = f64_or(p, "width_px", 1200.0).max(100.0);
+    let minimum = f64_or(p, "min_duration_seconds", 30.0).clamp(1.0, 86_400.0);
     let s = e.session();
-    let end = s.content_end().max(s.sample_rate.samples(30.0));
+    let end = s.content_end().max(s.sample_rate.samples(minimum));
     let zoom = e.zoom_mut();
     zoom.samples_per_px = (end as f64 * 1.05 / width).clamp(MIN_SPP, MAX_SPP);
     zoom.scroll = 0;
@@ -254,6 +255,17 @@ pub fn grid_param(p: &Value, key: &str) -> Option<GridValue> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fit_can_include_a_longer_default_edit_extent() {
+        let mut engine = Engine::default();
+        engine.execute("view.zoom_fit", &json!({"width_px": 1000})).unwrap();
+        let ordinary = engine.session().edit.zoom.samples_per_px;
+
+        engine.execute("view.zoom_fit", &json!({"width_px": 1000, "min_duration_seconds": 120})).unwrap();
+        assert_eq!(engine.session().edit.zoom.samples_per_px, ordinary * 4.0);
+        assert_eq!(engine.session().content_end(), 0);
+    }
+
     #[test]
     fn full_session_fit_resets_waveform_zoom_without_changing_horizontal_fit() {
         let mut engine = Engine::default();

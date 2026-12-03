@@ -18,6 +18,7 @@ impl SoundApp {
             if width.is_finite() && width > 0.0 {
                 params.entry("width_px").or_insert_with(|| Value::from(width));
             }
+            params.entry("min_duration_seconds").or_insert_with(|| Value::from(self.ui.edit_length_seconds));
         }
         if id.starts_with("session.save") || id.starts_with("file.bounce") || id == "track.save_preset" {
             // Third-party plugins keep state the session can't see: store it first.

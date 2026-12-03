@@ -212,6 +212,7 @@ struct PreferencesDraft {
     auto_name_separated_clips: bool,
     sends_default: SendsDefault,
     zoom_toggle: ZoomToggleSettings,
+    edit_length_seconds: u32,
     after_write: AfterWrite,
     automation_match_ms: u32,
     theme_edited: bool,
@@ -221,6 +222,7 @@ struct PreferencesDraft {
     sends_default_edited: bool,
     last_zoom_scale_edited: bool,
     collapse_zoom_range_edited: bool,
+    edit_length_edited: bool,
     after_write_edited: bool,
     automation_match_edited: bool,
 }
@@ -235,6 +237,7 @@ impl PreferencesDraft {
             auto_name_separated_clips: app.ui.auto_name_separated_clips,
             sends_default: app.ui.sends_default,
             zoom_toggle: app.ui.zoom_toggle,
+            edit_length_seconds: app.ui.edit_length_seconds,
             after_write: app.ui.after_write,
             automation_match_ms: app.ui.automation_match_ms,
             theme_edited: false,
@@ -244,6 +247,7 @@ impl PreferencesDraft {
             sends_default_edited: false,
             last_zoom_scale_edited: false,
             collapse_zoom_range_edited: false,
+            edit_length_edited: false,
             after_write_edited: false,
             automation_match_edited: false,
         }
@@ -272,6 +276,9 @@ impl PreferencesDraft {
         if !self.collapse_zoom_range_edited {
             self.zoom_toggle.collapse_range = app.ui.zoom_toggle.collapse_range;
         }
+        if !self.edit_length_edited {
+            self.edit_length_seconds = app.ui.edit_length_seconds;
+        }
         if !self.after_write_edited {
             self.after_write = app.ui.after_write;
         }
@@ -289,6 +296,7 @@ impl PreferencesDraft {
         self.sends_default_edited |= self.sends_default != before.sends_default;
         self.last_zoom_scale_edited |= self.zoom_toggle.last_scale != before.zoom_toggle.last_scale;
         self.collapse_zoom_range_edited |= self.zoom_toggle.collapse_range != before.zoom_toggle.collapse_range;
+        self.edit_length_edited |= self.edit_length_seconds != before.edit_length_seconds;
         self.after_write_edited |= self.after_write != before.after_write;
         self.automation_match_edited |= self.automation_match_ms != before.automation_match_ms;
     }
@@ -327,6 +335,7 @@ enum Control {
     SendsDefault,
     ZoomHorizontal,
     CollapseZoomRange,
+    EditLength,
     AfterWrite,
     AutomationMatchTime,
 }
@@ -348,6 +357,7 @@ impl Control {
             Self::SendsDefault => "Sends Default to",
             Self::ZoomHorizontal => "Horizontal Zoom",
             Self::CollapseZoomRange => "Remove Range Selection after Zooming In",
+            Self::EditLength => "Edit Window Default Length",
             Self::AfterWrite => "After Write Pass, Switch To",
             Self::AutomationMatchTime => "Automation Match Time",
         }
@@ -394,7 +404,7 @@ const DISPLAY: &[Section] = &[
             Control::Check("Track Position Numbers Stay with Hidden Tracks"),
             Control::Check("Function Tool Tips"),
             Control::Check("Detailed Tool Tips"),
-            Control::Value("Edit Window Default Length", "00:00:00:00"),
+            Control::EditLength,
             Control::Choice("Organize Plugin Menus By", "Category & Manufacturer"),
             Control::Choice("Organize Track I/O Menus By", "Type"),
             Control::Check("Auto-Switch Input Language"),
@@ -972,7 +982,14 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let _ = app.run("ui.auto_name_separated_clips", json!({"value": draft.auto_name_separated_clips}));
             let _ = app.run("ui.sends_default", json!({"level": draft.sends_default.id()}));
             let _ = app.run("ui.zoom_toggle_settings", json!(draft.zoom_toggle));
-            let _ = app.run("ui.set", json!({"after_write": draft.after_write, "automation_match_ms": draft.automation_match_ms}));
+            let _ = app.run(
+                "ui.set",
+                json!({
+                    "after_write": draft.after_write,
+                    "automation_match_ms": draft.automation_match_ms,
+                    "edit_length_seconds": draft.edit_length_seconds,
+                }),
+            );
             open = false;
             app.preferences.discard_draft();
         }
@@ -1143,6 +1160,12 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::CollapseZoomRange => {
             ui.checkbox(&mut draft.zoom_toggle.collapse_range, label("Remove Range Selection after Zooming In"));
+        }
+        Control::EditLength => {
+            ui.horizontal(|ui| {
+                let caption = ui.label(label("Edit Window Default Length"));
+                ui.add(egui::DragValue::new(&mut draft.edit_length_seconds).range(1..=86_400).suffix(" s")).labelled_by(caption.id);
+            });
         }
         Control::AfterWrite => {
             egui::ComboBox::new(id, label(control.label())).selected_text(crate::localization::text(draft.after_write.label())).show_ui(ui, |ui| {
