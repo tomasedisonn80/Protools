@@ -18,7 +18,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Clip Duration %" => "Duração do clipe (%)",
         "Clip Transpose" => "Transposição do clipe",
         "Clip Velocity +" => "Ajuste de velocidade do clipe",
-        "Clip adjustments apply after the track’s playback settings." => "Os ajustes do clipe são aplicados após as configurações de reprodução da faixa.",
+        "Clip adjustments apply after the track’s playback settings." => {
+            "Os ajustes do clipe são aplicados após as configurações de reprodução da faixa."
+        }
         "MIDI tracks" => "Faixas MIDI",
         "Selected MIDI clips" => "Clipes MIDI selecionados",
         "Audition playlist {}" => "Pré-escutar a playlist {}",
@@ -40,7 +42,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Choose a recording" => "Escolha uma gravação",
         "Expand Field Recorder Channels" => "Expandir canais do gravador de campo",
         "Disable Elastic Audio" => "Desativar Áudio Elástico",
-        "Keep the current clip timing or restore the original source timing?" => "Manter o tempo atual do clipe ou restaurar o tempo original da fonte?",
+        "Keep the current clip timing or restore the original source timing?" => {
+            "Manter o tempo atual do clipe ou restaurar o tempo original da fonte?"
+        }
         "Keep Timing" => "Manter o tempo",
         "Restore Original Timing" => "Restaurar o tempo original",
         "Adds one file per selected audio track to the Clip List." => "Adiciona um arquivo à Lista de Clipes para cada faixa de áudio selecionada.",
@@ -97,7 +101,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Default score display grid" => "Grade padrão de exibição da partitura",
         "Separate tags with commas" => "Separe as tags com vírgulas",
         "Tags" => "Tags",
-        "Click a take to promote it or drag a clip to another alternate lane" => "Clique em uma tomada para promovê-la ou arraste um clipe para outra pista alternativa",
+        "Click a take to promote it or drag a clip to another alternate lane" => {
+            "Clique em uma tomada para promovê-la ou arraste um clipe para outra pista alternativa"
+        }
         "Show MIDI controller lane" => "Mostrar pista de controladores MIDI",
         "Internal Detector" => "Detector interno",
         "Key Input" => "Entrada de controle",
@@ -110,7 +116,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "No transcript matches" => "Nenhum resultado na transcrição",
         "Showing the first 500 results" => "Exibindo os primeiros 500 resultados",
         "Select one audio clip to attach timed text." => "Selecione um clipe de áudio para anexar texto sincronizado.",
-        "Paste start and end times in milliseconds relative to the clip, then the word. Separate columns with tabs." => "Cole os tempos inicial e final em milissegundos relativos ao clipe, seguidos da palavra. Separe as colunas com tabulações.",
+        "Paste start and end times in milliseconds relative to the clip, then the word. Separate columns with tabs." => {
+            "Cole os tempos inicial e final em milissegundos relativos ao clipe, seguidos da palavra. Separe as colunas com tabulações."
+        }
         "Timed transcript" => "Transcrição sincronizada",
         "Attach" => "Anexar",
         "Current Preset" => "Predefinição atual",
