@@ -201,7 +201,10 @@ pub(crate) fn write_export(session: &Session, path: &Path, selected: &[TrackId],
             soundcraft_interchange::aaf::write_linked_aaf(&doc, &WriteOptions { identity, small_sectors: false }, &mut sources.report)
                 .map_err(|error| bad(error.to_string()))?
         }
-        ExportFormat::Omf => craft_aaf::omf::write(&doc, &identity, &mut sources.report).map_err(|error| bad(error.to_string()))?,
+        ExportFormat::Omf => {
+            let bytes = craft_aaf::omf::write(&doc, &identity, &mut sources.report).map_err(|error| bad(error.to_string()))?;
+            super::omf_bento::group(bytes).map_err(bad)?
+        }
     };
     let manifest = if matches!(format, ExportFormat::Omf) {
         let document = path.file_name().and_then(|name| name.to_str()).ok_or_else(|| bad("Invalid OMF export name"))?;

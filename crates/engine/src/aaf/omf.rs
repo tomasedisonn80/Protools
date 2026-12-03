@@ -18,6 +18,7 @@ pub(crate) fn import_omf(destination: &Session, path: &Path, media_dir: Option<&
         return Err(bad("OMF import is available in the desktop build"));
     }
     let bytes = crate::io::read_interchange_file(path, MAX_OMF_BYTES)?;
+    let bytes = super::omf_bento::ungroup(bytes).map_err(bad)?;
     let mut report = Report::default();
     let mut document = craft_aaf::omf::read(&bytes, &mut report).map_err(|error| bad(error.to_string()))?;
     drop(bytes);

@@ -2,6 +2,7 @@
 //! verifies and decodes media and maps new tracks into the destination as one undoable edit.
 mod export;
 mod omf;
+mod omf_bento;
 
 pub(crate) use export::{ExportFormat, LinkedAudio, write_export};
 pub(crate) use omf::import_omf;

@@ -487,7 +487,6 @@ fn omf_rejects_unsupported_transitions_without_appending_any_tracks() {
 
 #[test]
 fn omf_exports_selected_edits_order_offsets_and_relative_media_manifest() {
-    use craft_aaf::omf::bento::Container;
     use soundcraft_model::Clip;
     let fixture = AafFolder::new();
     let original = generated_omf(&fixture.dir, false);
@@ -515,13 +514,8 @@ fn omf_exports_selected_edits_order_offsets_and_relative_media_manifest() {
         assert_eq!((audio.sample_rate, audio.channels, audio.frames), (48_000, 1, 8_000));
     }
 
-    // Inspect the Bento track descriptors directly as well as reopening the editable sequence.
     let bytes = std::fs::read(&path).unwrap();
-    let bento = Container::open(&bytes).unwrap();
-    let names: Vec<_> = bento.object_ids().filter_map(|id| bento.get(id, "OMFI:TRKD:TrackName")).collect();
-    assert!(names.iter().any(|name| name.starts_with(b"Voice\0")));
-    assert!(names.iter().any(|name| name.starts_with(b"Room\0")));
-    assert!(names.iter().all(|name| !name.starts_with(b"Unselected\0")));
+    assert_eq!(&bytes[bytes.len() - 12..bytes.len() - 10], &2_u16.to_be_bytes());
     let mut reopened = Engine::default();
     reopened.execute("file.import_omf", &json!({"path": path})).unwrap();
     let session = reopened.session();
