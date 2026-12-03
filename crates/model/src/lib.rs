@@ -222,6 +222,26 @@ pub fn bypassed_manual_delays(edit: &EditState) -> impl Iterator<Item = TrackId>
         .filter_map(|id| id.parse().ok().map(TrackId))
 }
 
+const INACTIVE_OUTPUT_PREFIX: &str = "mix.output.inactive.";
+
+pub fn inactive_output_flag(track: TrackId) -> String {
+    format!("{INACTIVE_OUTPUT_PREFIX}{}", track.0)
+}
+
+/// Existing main and bus assignments can be switched off independently of track processing.
+pub fn supports_output_deactivation(track: &Track) -> bool {
+    !matches!(track.kind, TrackKind::Master | TrackKind::Vca) && matches!(track.mixer.output, Route::Main | Route::Bus(_))
+}
+
+/// Track outputs with a stored assignment that is temporarily disabled.
+pub fn inactive_outputs(edit: &EditState) -> impl Iterator<Item = TrackId> + '_ {
+    use std::ops::Bound::{Included, Unbounded};
+    edit.flags
+        .range::<str, _>((Included(INACTIVE_OUTPUT_PREFIX), Unbounded))
+        .map_while(|flag| flag.strip_prefix(INACTIVE_OUTPUT_PREFIX))
+        .filter_map(|id| id.parse().ok().map(TrackId))
+}
+
 const INACTIVE_SEND_PREFIX: &str = "mix.send.inactive.";
 
 pub fn inactive_send_flag(track: TrackId, slot: usize) -> String {

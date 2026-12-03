@@ -4,7 +4,7 @@
 
 use super::*;
 use craft_audio::AudioBuffer;
-use soundcraft_model::{Insert, SourceAudio, SourceId};
+use soundcraft_model::{AutomationMode, Insert, SourceAudio, SourceId};
 use std::sync::Arc;
 
 fn synth_session(level_db: f32) -> Session {
@@ -1067,6 +1067,49 @@ fn delay_compensation_aligns_latent_tracks() {
     s.edit.delay_compensation = false;
     let out = render_range(&s, Range::new(0, 8000), 512);
     assert_ne!(argmax(&out[0]), argmax(&out[1]));
+}
+
+#[test]
+fn inactive_output_keeps_its_route_automation_and_independent_send() {
+    let (mut s, a) = session_with_dc(0.25, 1024);
+    let b = add_dc_track(&mut s, 0.25, 1024);
+    let shared = s.add_bus("Shared output", ChannelFormat::Stereo);
+    let cue = s.add_bus("Independent send", ChannelFormat::Stereo);
+    for id in [a, b] {
+        let track = s.track_mut(id).unwrap();
+        track.mixer.output = Route::Bus(shared);
+        track.mixer.pan = vec![-1.0];
+    }
+    let track = s.track_mut(a).unwrap();
+    let mut send = soundcraft_model::SendSlot::new(Route::Bus(cue));
+    send.level_db = 0.0;
+    send.pan = -1.0;
+    track.mixer.sends[0] = Some(send);
+    track.mixer.automation_mode = AutomationMode::Read;
+    track.lane_mut(&AutoParam::Volume).set_point(0, -6.0);
+    let original_settings = track.mixer.clone();
+    let original_automation = track.automation.clone();
+
+    let mut eng = MixEngine::new(48_000.0, 512);
+    render_block(&mut eng, &s, 0);
+    let levels = |eng: &MixEngine| (eng.busses[&shared].buf[0][100], eng.busses[&cue].buf[0][100]);
+    let (combined, send_level) = levels(&eng);
+    assert!((0.05..0.2).contains(&send_level) && (combined - send_level - 0.25).abs() < 1e-6);
+
+    let flag = soundcraft_model::inactive_output_flag(a);
+    s.edit.set_flag(&flag, true);
+    render_block(&mut eng, &s, 0);
+    assert_eq!(levels(&eng), (0.25, send_level));
+    assert_eq!(s.track(a).unwrap().mixer, original_settings);
+    assert_eq!(s.track(a).unwrap().automation, original_automation);
+
+    let restored = Session::from_json(&s.to_json().unwrap()).unwrap();
+    assert!(restored.edit.flag(&flag));
+    assert_eq!(restored.track(a).unwrap().mixer.output, Route::Bus(shared));
+
+    s.edit.set_flag(&flag, false);
+    render_block(&mut eng, &s, 0);
+    assert_eq!(levels(&eng), (combined, send_level));
 }
 
 #[test]

@@ -10,6 +10,15 @@ pub(crate) fn route_name(app: &SoundApp, r: &Route) -> String {
     }
 }
 
+pub(crate) fn output_name(app: &SoundApp, track: &Track) -> String {
+    let name = route_name(app, &track.mixer.output);
+    if soundcraft_model::supports_output_deactivation(track) && app.engine.session().edit.flag(&soundcraft_model::inactive_output_flag(track.id)) {
+        crate::localized_format!("{} (inactive)", name)
+    } else {
+        name
+    }
+}
+
 /// Meter the route's summed destination rather than the source strip.
 pub(super) fn destination_meter(app: &SoundApp, ui: &mut Ui, route: &Route, label: &str) {
     let meter = match route {
@@ -108,9 +117,26 @@ pub(crate) fn route_popup(app: &mut SoundApp, resp: &egui::Response, id: TrackId
         .show(|ui| if midi { midi_input_menu(app, ui, id) } else { route_menu(app, ui, resp.id, id, input) });
 }
 
+fn toggle_output_assignment(app: &mut SoundApp, ui: &mut Ui, id: TrackId) -> bool {
+    if !app.engine.session().track(id).is_some_and(soundcraft_model::supports_output_deactivation) {
+        return false;
+    }
+    let inactive = app.engine.session().edit.flag(&soundcraft_model::inactive_output_flag(id));
+    let label = crate::localization::text(if inactive { "Activate Output Assignment" } else { "Deactivate Output Assignment" });
+    if !ui.button(label).clicked() {
+        return false;
+    }
+    let _ = app.run("track.output_active", json!({"track": id, "active": inactive}));
+    true
+}
+
 /// Input or output menu: no route and buses on both, plus the main output (outputs) or inputs 1-8
 /// (inputs). Its search field takes typing at once and finds any of them, not just the buses.
 fn route_menu(app: &mut SoundApp, ui: &mut Ui, selector: egui::Id, id: TrackId, input: bool) {
+    if !input && toggle_output_assignment(app, ui, id) {
+        ui.close();
+        return;
+    }
     let key = if input { "input" } else { "output" };
     let cmd = if input { "track.input" } else { "track.output" };
     let hint = crate::localization::text(if input { "Search inputs…" } else { "Search outputs…" });

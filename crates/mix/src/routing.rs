@@ -1,20 +1,29 @@
 use super::{BusId, Route, Session, Track, TrackId, TrackKind};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Default)]
-pub(crate) struct InactiveSends(HashMap<TrackId, [bool; soundcraft_model::SEND_SLOTS]>);
+pub(crate) struct InactiveRoutes {
+    sends: HashMap<TrackId, [bool; soundcraft_model::SEND_SLOTS]>,
+    outputs: HashSet<TrackId>,
+}
 
-impl InactiveSends {
+impl InactiveRoutes {
     pub(crate) fn sync(&mut self, s: &Session) {
-        self.0.clear();
+        self.sends.clear();
         for (track, slot) in soundcraft_model::inactive_send_slots(&s.edit) {
-            self.0.entry(track).or_default()[slot] = true;
+            self.sends.entry(track).or_default()[slot] = true;
         }
+        self.outputs.clear();
+        self.outputs.extend(soundcraft_model::inactive_outputs(&s.edit));
     }
 
-    pub(crate) fn for_track(&self, track: TrackId) -> [bool; soundcraft_model::SEND_SLOTS] {
-        self.0.get(&track).copied().unwrap_or_default()
+    pub(crate) fn sends(&self, track: TrackId) -> [bool; soundcraft_model::SEND_SLOTS] {
+        self.sends.get(&track).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn output(&self, track: TrackId) -> bool {
+        self.outputs.contains(&track)
     }
 }
 
@@ -50,6 +59,10 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
     for slot in soundcraft_model::inactive_send_slots(&s.edit) {
         slot.hash(&mut h);
     }
+    "inactive_outputs".hash(&mut h);
+    for track in soundcraft_model::inactive_outputs(&s.edit) {
+        track.hash(&mut h);
+    }
     "ignored_reported_delays".hash(&mut h);
     for track in soundcraft_model::ignored_reported_delays(&s.edit) {
         track.hash(&mut h);
@@ -66,7 +79,7 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
 }
 
 /// Audio/instrument tracks first, then auxes ordered so bus producers come before consumers.
-pub(crate) fn processing_order(s: &Session, inactive: &InactiveSends) -> Vec<usize> {
+pub(crate) fn processing_order(s: &Session, inactive: &InactiveRoutes) -> Vec<usize> {
     let mut order: Vec<usize> =
         (0..s.tracks.len()).filter(|&i| s.tracks.get(i).is_some_and(|t| !matches!(t.kind, TrackKind::Aux | TrackKind::Folder))).collect();
     let mut auxes: Vec<usize> =
@@ -86,7 +99,7 @@ pub(crate) fn processing_order(s: &Session, inactive: &InactiveSends) -> Vec<usi
 
 /// Exact aux-hop depths when the whole Aux/Folder graph is acyclic. Bus joins retain only
 /// producer counts and consumers, avoiding a producer-by-consumer adjacency matrix.
-fn acyclic_aux_depths(s: &Session, auxes: &[usize], inactive: &InactiveSends) -> Option<Vec<usize>> {
+fn acyclic_aux_depths(s: &Session, auxes: &[usize], inactive: &InactiveRoutes) -> Option<Vec<usize>> {
     #[derive(Default)]
     struct BusDependencies {
         remaining: usize,
@@ -141,9 +154,11 @@ fn acyclic_aux_depths(s: &Session, auxes: &[usize], inactive: &InactiveSends) ->
     (processed == auxes.len()).then_some(depths)
 }
 
-fn aux_output_busses<'a>(t: &'a Track, inactive: &InactiveSends) -> impl Iterator<Item = BusId> + 'a {
-    let mask = inactive.for_track(t.id);
-    std::iter::once(&t.mixer.output)
+fn aux_output_busses<'a>(t: &'a Track, inactive: &InactiveRoutes) -> impl Iterator<Item = BusId> + 'a {
+    let mask = inactive.sends(t.id);
+    (!inactive.output(t.id))
+        .then_some(&t.mixer.output)
+        .into_iter()
         .chain(
             t.mixer
                 .sends
@@ -162,7 +177,7 @@ const MAX_BOUNDED_DEPTH: usize = 8;
 /// writes), capped at [`MAX_BOUNDED_DEPTH`] hops. One pass per hop over the tracks and their bus
 /// writes, so the cost is linear in the routing, not a fresh feeder search per track per
 /// sort comparison.
-fn bounded_aux_depths(s: &Session, inactive: &InactiveSends) -> Vec<usize> {
+fn bounded_aux_depths(s: &Session, inactive: &InactiveRoutes) -> Vec<usize> {
     let is_aux = |t: &Track| matches!(t.kind, TrackKind::Aux | TrackKind::Folder);
     // Tracks with a feeder chain of the current length ending at them (length 0: every aux).
     let mut reached: Vec<bool> = s.tracks.iter().map(is_aux).collect();
@@ -192,7 +207,7 @@ fn bounded_aux_depths(s: &Session, inactive: &InactiveSends) -> Vec<usize> {
 pub(crate) fn receives_solo(s: &Session, t: &Track) -> bool {
     let Route::Bus(b) = &t.mixer.input else { return false };
     s.tracks.iter().any(|source| {
-        (source.mixer.output == Route::Bus(*b)
+        ((source.mixer.output == Route::Bus(*b) && !soundcraft_model::inactive_outputs(&s.edit).any(|track| track == source.id))
             || source.mixer.sends.iter().enumerate().any(|(slot, send)| {
                 send.as_ref().is_some_and(|send| send.target == Route::Bus(*b))
                     && !soundcraft_model::inactive_send_slots(&s.edit).any(|inactive| inactive == (source.id, slot))
@@ -257,7 +272,7 @@ mod processing_order_tests {
         folder.mixer.output = Route::Bus(join);
         folder.mixer.sends[0] = Some(SendSlot::new(Route::Bus(join)));
 
-        assert_eq!(processing_order(&s, &InactiveSends::default()), vec![0, 2, 3, 4, 1]);
+        assert_eq!(processing_order(&s, &InactiveRoutes::default()), vec![0, 2, 3, 4, 1]);
     }
 
     #[test]
@@ -270,7 +285,7 @@ mod processing_order_tests {
             track.mixer.input = Route::Bus(busses[i]);
             track.mixer.output = if i == 0 { Route::Main } else { Route::Bus(busses[i - 1]) };
         }
-        assert_eq!(processing_order(&s, &InactiveSends::default()), vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
+        assert_eq!(processing_order(&s, &InactiveRoutes::default()), vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
         let cycle_bus = s.add_bus("Feedback", ChannelFormat::Stereo);
         let cycle = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, None);
         let track = s.track_mut(cycle).unwrap();
@@ -278,7 +293,25 @@ mod processing_order_tests {
         track.mixer.output = Route::Bus(cycle_bus);
 
         // Both deepest independent returns tie with the cycle at the legacy eight-hop cap.
-        assert_eq!(processing_order(&s, &InactiveSends::default()), vec![9, 8, 7, 6, 5, 4, 3, 2, 0, 1, 10]);
+        assert_eq!(processing_order(&s, &InactiveRoutes::default()), vec![9, 8, 7, 6, 5, 4, 3, 2, 0, 1, 10]);
+    }
+
+    #[test]
+    fn an_inactive_aux_output_removes_only_its_own_graph_edge() {
+        let mut s = Session::default();
+        let bus = s.add_bus("Aux join", ChannelFormat::Stereo);
+        let receiver = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, None);
+        let producer = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, None);
+        s.track_mut(receiver).unwrap().mixer.input = Route::Bus(bus);
+        s.track_mut(producer).unwrap().mixer.output = Route::Bus(bus);
+        let mut inactive = InactiveRoutes::default();
+        assert_eq!(processing_order(&s, &inactive), [1, 0]);
+
+        s.edit.set_flag(&soundcraft_model::inactive_output_flag(producer), true);
+        inactive.sync(&s);
+        assert_eq!(processing_order(&s, &inactive), [0, 1]);
+        s.track_mut(producer).unwrap().mixer.sends[0] = Some(SendSlot::new(Route::Bus(bus)));
+        assert_eq!(processing_order(&s, &inactive), [1, 0]);
     }
 
     /// The per-track feeder search `bounded_aux_depths` replaced, kept as its reference.
@@ -331,7 +364,7 @@ mod processing_order_tests {
                 t.mixer.sends[0] = Some(SendSlot::new(send));
             }
         }
-        let depths = bounded_aux_depths(&s, &InactiveSends::default());
+        let depths = bounded_aux_depths(&s, &InactiveRoutes::default());
         for (i, (t, depth)) in s.tracks.iter().zip(&depths).enumerate() {
             if matches!(t.kind, TrackKind::Aux | TrackKind::Folder) {
                 assert_eq!(*depth, reference_depth(&s, i), "track {i}");
@@ -353,7 +386,7 @@ mod processing_order_tests {
             t.mixer.sends[0] = Some(SendSlot::new(Route::Bus(bus)));
         }
         let start = std::time::Instant::now();
-        let order = processing_order(&s, &InactiveSends::default());
+        let order = processing_order(&s, &InactiveRoutes::default());
         assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
         assert_eq!(order, (0..3000).collect::<Vec<_>>());
     }
