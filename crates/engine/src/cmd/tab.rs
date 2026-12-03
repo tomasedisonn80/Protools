@@ -389,7 +389,7 @@ mod tests {
 
     #[test]
     fn tab_only_considers_the_requested_controller_on_the_selected_clip_and_channel() {
-        use soundcraft_midi::CtrlEvent;
+        use soundcraft_midi::{CtrlEvent, CtrlKind};
         let mut s = Session::new("Controller stops", SampleRate::HZ_48000);
         let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("MIDI"));
         let id = s.new_clip_id();
