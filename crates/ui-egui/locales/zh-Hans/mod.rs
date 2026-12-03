@@ -934,6 +934,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Reset Edit Settings" => "重置编辑设置",
         "Reset Panel Layout" => "重置面板布局",
         "Reset Preferences" => "重置首选项",
+        "Resize session overview" => "调整会话概览大小",
         "Restore Last Selection" => "恢复上次选区",
         "Restore Performance..." => "恢复演奏...",
         "Restore Track Visibility" => "恢复轨道可见性",

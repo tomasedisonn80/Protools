@@ -476,6 +476,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Duplicate notes" => "Duplicar notas",
         "Expand members of {}" => "Expandir pistas de {}",
         "Freehand" => "À mão livre",
+        "Resize session overview" => "Redimensionar a visão geral da sessão",
         "Middle-drag the ruler to pan the timeline" => "Arraste a régua com o botão do meio para rolar a linha do tempo",
         "Minutes" => "Minutos",
         "Pencil pattern" => "Padrão do lápis",

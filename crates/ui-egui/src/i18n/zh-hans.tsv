@@ -1550,3 +1550,4 @@ automation	trim	微调
 	Write Back to Punch	向前回写至切入点
 	Write endpoint at sample {}	写入终点位于采样点 {}
 	Write to End on Stop	停止时写入到终点
+	Resize session overview	调整会话概览大小

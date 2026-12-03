@@ -2821,7 +2821,7 @@ fn resizing_the_session_overview_trades_vertical_space_with_the_lanes_at_the_sam
     for dy in [72.0, -88.0] {
         let before = overview(&h);
         let lanes = timeline(&h);
-        let edge = pos2(before.center().x, before.max.y + 1.0);
+        let edge = pos2(before.center().x, before.max.y - 3.0);
         h.hover_at(edge);
         h.step();
         assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::ResizeVertical);
