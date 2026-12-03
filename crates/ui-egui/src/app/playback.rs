@@ -207,6 +207,9 @@ impl SoundApp {
         }
         let already_playing = self.is_playing();
         self.engine.transport.recording = true;
+        if self.engine.cancel_playlist_range_preview() && already_playing {
+            self.refresh_playback_monitor();
+        }
         if !self.automation_recording_allowed() {
             self.reset_record_automation_span();
         }
@@ -416,11 +419,11 @@ impl SoundApp {
             Some(action @ ("audition_stored" | "audition_proposed")) => {
                 let preview = self.volume_preview.as_mut().ok_or("Fader preview is inactive.")?;
                 preview.audition_stored = action == "audition_stored";
-                self.refresh_automation_monitor();
+                self.refresh_playback_monitor();
             }
             Some("cancel") => {
                 self.volume_preview = None;
-                self.refresh_automation_monitor();
+                self.refresh_playback_monitor();
             }
             Some("commit") => {
                 let proposals = self
@@ -439,7 +442,7 @@ impl SoundApp {
                     .execute("automation.commit_volume_preview", &json!({"values": values, "start": range.start, "end": range.end}))
                     .map_err(|error| error.to_string())?;
                 self.volume_preview = None;
-                self.refresh_automation_monitor();
+                self.refresh_playback_monitor();
             }
             _ => return Err("Choose begin, audition_stored, audition_proposed, cancel, commit, or status.".into()),
         }
@@ -487,7 +490,7 @@ impl SoundApp {
         }
         let preview = self.volume_preview.as_mut().ok_or("Fader preview is inactive.")?;
         preview.proposals.extend(volumes.iter().copied());
-        self.refresh_automation_monitor();
+        self.refresh_playback_monitor();
         let reported: Vec<_> = volumes.iter().map(|(id, db)| json!({"track": id.0, "db": db})).collect();
         Ok(json!({"tracks": reported.len(), "volumes": reported, "clamped": clamped}))
     }
@@ -744,7 +747,7 @@ impl SoundApp {
         let entry = self.held_mutes.entry(track.0);
         if let std::collections::btree_map::Entry::Vacant(entry) = entry {
             entry.insert(crate::MuteHold { start, muted, pointer });
-            self.refresh_automation_monitor();
+            self.refresh_playback_monitor();
         }
     }
 
@@ -758,7 +761,7 @@ impl SoundApp {
                 self.record_written_span(TrackId(track), "mute".into(), Some(hold.start), end);
             }
         }
-        self.refresh_automation_monitor();
+        self.refresh_playback_monitor();
     }
 
     pub(crate) fn release_pointer_mutes(&mut self) {
@@ -774,7 +777,7 @@ impl SoundApp {
         }
     }
 
-    fn refresh_automation_monitor(&self) {
+    pub(super) fn refresh_playback_monitor(&self) {
         if let Some(player) = &self.player {
             player.update_session(self.playback_session());
         }
@@ -782,7 +785,7 @@ impl SoundApp {
 
     /// Overlay temporary monitor values without mutating the document or its lanes.
     pub(crate) fn playback_session(&self) -> std::sync::Arc<soundcraft_model::Session> {
-        let mut session = self.engine.session_arc();
+        let mut session = self.engine.playlist_range_playback().unwrap_or_else(|| self.engine.session_arc());
         let proposals = self
             .volume_preview
             .as_ref()

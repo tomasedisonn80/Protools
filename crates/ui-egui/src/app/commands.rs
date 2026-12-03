@@ -85,6 +85,9 @@ impl SoundApp {
         self.apply_editing_preferences(id, &mut params);
         match self.engine.execute(id, &params) {
             Ok(v) => {
+                if id == "track.playlist_cycle_range" {
+                    self.refresh_playback_monitor();
+                }
                 if id == "session.new"
                     && let Some(location) = self.engine.path.as_deref().and_then(|p| std::path::Path::new(p).parent()?.parent()?.to_str())
                     && crate::recent::note(&mut self.ui.session_locations, location)

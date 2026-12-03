@@ -9,6 +9,7 @@ use soundcraft_model::{AutoParam, AutomationPoint, Clip, ClipContent, ClipId, Fa
 use soundcraft_time::{Range, SampleRate, Samples, TempoMap};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+pub(crate) mod playlist_cycle;
 mod split_fades;
 
 /// Edit-state flag: the Edit cursor and selections snap to the grid in Shuffle, Slip and Spot.

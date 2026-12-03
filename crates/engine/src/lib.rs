@@ -241,6 +241,7 @@ pub struct Engine {
     last_zoom_toggle_scale: Option<f64>,
     /// The most recently created track's settings for direct track creation.
     last_track_settings: Option<(TrackKind, ChannelFormat, bool)>,
+    playlist_range_preview: Option<edit::playlist_cycle::RangePreview>,
     /// Audio decoded off the UI thread, waiting for its `file.import_audio` (see `offer_import`).
     imports: Vec<io::DecodedImport>,
 }
@@ -278,6 +279,7 @@ impl Engine {
             last_selection: None,
             last_zoom_toggle_scale: None,
             last_track_settings: None,
+            playlist_range_preview: None,
             imports: Vec::new(),
         }
     }
@@ -315,6 +317,7 @@ impl Engine {
 
     /// Mutable access (copy-on-write). Callers outside commands should prefer `execute`.
     pub fn session_mut(&mut self) -> &mut Session {
+        self.playlist_range_preview = None;
         self.revision = self.revision.wrapping_add(1);
         self.dirty = true;
         Arc::make_mut(&mut self.doc)
@@ -323,6 +326,7 @@ impl Engine {
     /// Mutable access for live state that redraws and reaches playback but is not part of the
     /// saved document. Callers must also keep the fields out of serialization and Undo/Redo.
     pub(crate) fn runtime_session_mut(&mut self) -> &mut Session {
+        self.playlist_range_preview = None;
         self.revision = self.revision.wrapping_add(1);
         Arc::make_mut(&mut self.doc)
     }
@@ -345,6 +349,7 @@ impl Engine {
         self.undo.clear();
         self.redo.clear();
         self.last_selection = None;
+        self.playlist_range_preview = None;
         self.last_zoom_toggle_scale = None;
         self.automation_capture = Arc::default();
         self.revision = self.revision.wrapping_add(1);
@@ -414,6 +419,7 @@ impl Engine {
     /// Restore the previous document while retaining current edit mode and live input flags.
     pub fn undo(&mut self) -> bool {
         let Some(mut h) = self.undo.pop() else { return false };
+        self.playlist_range_preview = None;
         std::mem::swap(&mut self.doc, &mut h.doc);
         self.keep_edit_mode(&h.doc);
         self.keep_runtime_track_states(&h.doc);
@@ -426,6 +432,7 @@ impl Engine {
     /// Restore the next document while retaining current edit mode and live input flags.
     pub fn redo(&mut self) -> bool {
         let Some(mut h) = self.redo.pop() else { return false };
+        self.playlist_range_preview = None;
         std::mem::swap(&mut self.doc, &mut h.doc);
         self.keep_edit_mode(&h.doc);
         self.keep_runtime_track_states(&h.doc);

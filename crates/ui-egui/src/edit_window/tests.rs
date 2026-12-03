@@ -2738,6 +2738,39 @@ fn shift_arrow_cycles_each_edit_track_from_its_own_playlist() {
 }
 
 #[test]
+fn the_playlist_selector_auditions_the_selection_without_switching_the_main_playlist() {
+    use soundcraft_model::{ChannelFormat, Playlist};
+
+    let mut engine = soundcraft_engine::Engine::default();
+    let s = engine.session_mut();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Comp"));
+    let original = test_clip(s.new_clip_id().0, 100, 1_000);
+    let alternate = test_clip(s.new_clip_id().0, 300, 400);
+    let lane = s.track_mut(track).unwrap();
+    lane.playlists[0].clips.push(original.clone());
+    lane.playlists.push(Playlist { name: "Alternate".into(), clips: vec![alternate] });
+    engine.execute("edit.select", &json!({"track": track, "start": 300, "end": 600})).unwrap();
+    let mut h = harness_with(engine);
+    let before = h.state().engine.session_arc();
+    let audition = |h: &mut Harness<SoundApp>| {
+        h.get_by_role_and_label(Role::ComboBox, "Playlists for Comp").click();
+        h.run_steps(3);
+        h.get_by_label("Audition Next Take in Selection").click();
+        h.run_steps(3);
+    };
+    audition(&mut h);
+    let preview = h.state().engine.playlist_range_playback().unwrap();
+    assert_eq!(h.state().engine.playlist_range_name(), Some("Alternate"));
+    let lane = preview.track(track).unwrap();
+    assert_eq!(lane.active_playlist, 0);
+    assert_eq!(lane.clips().iter().map(|clip| (clip.start, clip.end())).collect::<Vec<_>>(), [(100, 300), (600, 1_100), (300, 600)]);
+    audition(&mut h);
+    assert!(h.state().engine.playlist_range_playback().is_none());
+    assert!(std::sync::Arc::ptr_eq(&before, &h.state().engine.session_arc()));
+    assert_eq!(h.state().engine.session().track(track).unwrap().clips(), [original]);
+}
+
+#[test]
 fn the_playlist_selector_assigns_an_inactive_take_to_a_compatible_track() {
     use soundcraft_model::{ChannelFormat, Playlist};
 

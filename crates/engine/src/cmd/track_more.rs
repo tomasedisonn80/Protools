@@ -240,6 +240,15 @@ pub fn specs() -> Vec<CommandSpec> {
             playlist_assignment::assign
         ),
         cmd!(
+            query "track.playlist_cycle_range",
+            "Audition Alternate Audio in Selection",
+            [],
+            None,
+            "{track?, start?, end?, direction?: next|previous} — preview one track's selection without editing its main playlist",
+            always,
+            crate::edit::playlist_cycle::cycle
+        ),
+        cmd!(
             "track.show_target_playlist",
             "Show Target Playlist",
             ["Track"],
