@@ -442,10 +442,8 @@ fn automation_auto_arm_applies_only_to_eligible_controls_in_new_inserts() {
     assert!(armed(&mut app, 0, "q"));
 }
 
-#[test]
-fn automation_armed_insert_gesture_records_and_replays_after_reopen() {
-    use soundcraft_model::{AutoParam, Clip, FileFormat};
-    use soundcraft_time::Range;
+fn automation_plugin_test_track() -> (SoundApp, TrackId, soundcraft_time::SampleRate, i64) {
+    use soundcraft_model::{Clip, FileFormat};
     let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
     app.run("track.new", json!({"format": "mono"})).unwrap();
     let track = app.engine.session().tracks[0].id;
@@ -461,6 +459,51 @@ fn automation_armed_insert_gesture_records_and_replays_after_reopen() {
     );
     let clip = Clip::audio(s.new_clip_id(), "Test tone", source, 0, 0, duration);
     s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+    (app, track, sr, duration)
+}
+
+#[test]
+fn automation_protect_keeps_the_curve_playing_while_another_insert_writes() {
+    use soundcraft_model::AutoParam;
+    use soundcraft_time::Range;
+    let (mut app, track, _, duration) = automation_plugin_test_track();
+    for slot in [0, 1] {
+        app.run("mix.insert", json!({"track": track.0, "slot": slot, "plugin": "eq_1band", "auto_arm": true})).unwrap();
+    }
+    let protected = AutoParam::Plugin { slot: 0, param: "output_gain".into() };
+    let other = AutoParam::Plugin { slot: 1, param: "output_gain".into() };
+    app.run("automation.set_point", json!({"track": track.0, "param": "plugin:a:output_gain", "at": 0, "value": -18.0})).unwrap();
+    app.run("automation.plugin_protect", json!({"track": track.0, "slot": 0, "value": true})).unwrap();
+    app.run("mix.automation_mode", json!({"track": track.0, "mode": "touch"})).unwrap();
+    let original = app.engine.session().track(track).unwrap().lane(&protected).unwrap().clone();
+
+    app.run("transport.play", json!({})).unwrap();
+    app.handle_transport(0.1);
+    app.move_insert_parameter(track, 0, "output_gain", 6.0, true);
+    app.move_insert_parameter(track, 1, "output_gain", -3.0, true);
+    app.handle_transport(0.1);
+    app.move_insert_parameter(track, 1, "output_gain", -6.0, true);
+    app.run("transport.stop", json!({})).unwrap();
+    app.handle_transport(0.0);
+
+    let s = app.engine.session();
+    let tr = s.track(track).unwrap();
+    assert_eq!(tr.lane(&protected).unwrap(), &original);
+    assert_eq!(tr.lane(&other).unwrap().points.iter().map(|p| p.value).collect::<Vec<_>>(), [-3.0, -6.0]);
+    let render = |s| soundcraft_mix::render_range(s, Range::new(0, duration), 128);
+    let observed = render(s);
+    let mut unprotected = s.clone();
+    unprotected.edit.set_flag(&soundcraft_model::plugin_automation_protected_flag(track, 0), false);
+    assert_eq!(observed, render(&unprotected));
+    unprotected.track_mut(track).unwrap().automation.retain(|lane| lane.param != protected);
+    assert_ne!(observed, render(&unprotected), "the protected curve still affects playback");
+}
+
+#[test]
+fn automation_armed_insert_gesture_records_and_replays_after_reopen() {
+    use soundcraft_model::AutoParam;
+    use soundcraft_time::Range;
+    let (mut app, track, sr, duration) = automation_plugin_test_track();
     app.run("mix.insert", json!({"track": track.0, "slot": 0, "plugin": "eq_1band"})).unwrap();
     app.run("mix.automation_mode", json!({"track": track.0, "mode": "touch"})).unwrap();
     app.run("automation.plugin_arm", json!({"track": track.0, "slot": 0, "param": "output_gain", "value": true})).unwrap();

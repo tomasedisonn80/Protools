@@ -54,6 +54,17 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                         }
                     }
                 });
+                if !instrument && info.params.iter().any(|param| soundcraft_dsp::insert_automation_eligible(&ins.plugin, param)) {
+                    let flag = soundcraft_model::plugin_automation_protected_flag(tid, slot);
+                    let mut protected = app.engine.session().edit.flag(&flag);
+                    if ui
+                        .checkbox(&mut protected, crate::localization::text("Protect Automation"))
+                        .on_hover_text(crate::localization::text("Keep existing plugin automation playing while preventing new recordings."))
+                        .changed()
+                    {
+                        let _ = app.run("automation.plugin_protect", json!({"track": tid.0, "slot": slot, "value": protected}));
+                    }
+                }
                 if instrument && soundcraft_mix::is_third_party(&ins.plugin) {
                     // A hosted instrument keeps its sounds and settings in its own editor.
                     ui.label(

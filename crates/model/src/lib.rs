@@ -78,3 +78,8 @@ pub fn plugin_automation_arm_prefix(track: TrackId, slot: usize) -> String {
 pub fn plugin_automation_arm_flag(track: TrackId, slot: usize, param: &str) -> String {
     format!("{}{param}", plugin_automation_arm_prefix(track, slot))
 }
+
+/// The saved write protection for an insert, moved and cleared with that slot's arms.
+pub fn plugin_automation_protected_flag(track: TrackId, slot: usize) -> String {
+    format!("{}:write_protected", plugin_automation_arm_prefix(track, slot))
+}

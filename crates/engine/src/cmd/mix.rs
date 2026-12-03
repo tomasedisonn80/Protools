@@ -7,7 +7,7 @@ use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{
     AUTOMATION_SUSPENDED, AutoParam, AutomationLane, AutomationMode, AutomationWriteType, INSERT_SLOTS, Insert, SEND_SLOTS, SendSlot, Session,
-    TrackId, plugin_automation_arm_flag, plugin_automation_arm_prefix,
+    TrackId, plugin_automation_arm_flag, plugin_automation_arm_prefix, plugin_automation_protected_flag,
 };
 
 /// Commands for mixer controls, with live input toggles kept outside document history.
@@ -121,6 +121,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{track?, slot, param, value?: bool} (omitted: read current state)",
             has_selection,
             plugin_arm
+        ),
+        cmd!(
+            "automation.plugin_protect",
+            "Protect Plugin Automation",
+            [],
+            None,
+            "{track?, slot, value?: bool} (omitted: read current state)",
+            has_selection,
+            plugin_protect
         ),
         cmd!(
             "mix.insert_param",
@@ -543,6 +552,24 @@ fn plugin_arm(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"value": value}))
 }
 
+fn plugin_protect(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "automation.plugin_protect";
+    let (track, slot) = track_slot(e, p, id, INSERT_SLOTS)?;
+    if e.session().track(track).and_then(|t| t.mixer.inserts.get(slot)).and_then(Option::as_ref).is_none() {
+        return Err(bad(id, "empty slot"));
+    }
+    let flag = plugin_automation_protected_flag(track, slot);
+    let current = e.session().edit.flag(&flag);
+    let value = match p.get("value") {
+        None => current,
+        Some(v) => v.as_bool().ok_or_else(|| bad(id, "`value` must be a boolean"))?,
+    };
+    if value != current {
+        e.session_mut().edit.set_flag(&flag, value);
+    }
+    Ok(json!({"value": value}))
+}
+
 fn insert_param(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "mix.insert_param";
     let (t, slot) = track_slot(e, p, id, INSERT_SLOTS)?;
@@ -562,6 +589,7 @@ fn insert_param(e: &mut Engine, p: &Value) -> Result<Value> {
         && matches!(tr.mixer.automation_mode, AutomationMode::Write | AutomationMode::Touch | AutomationMode::Latch | AutomationMode::TouchLatch)
         && !edit.flag(AUTOMATION_SUSPENDED)
         && !edit.flag(AutomationWriteType::Plugin.disarmed_flag())
+        && !edit.flag(&plugin_automation_protected_flag(t, slot))
         && soundcraft_dsp::insert_automation_eligible(&ins.plugin, pi)
         && edit.flag(&plugin_automation_arm_flag(t, slot, param));
     let at = writing.then_some(e.transport.position.max(0));
