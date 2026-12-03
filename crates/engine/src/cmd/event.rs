@@ -1,6 +1,7 @@
 //! Event menu: time/tempo operations, MIDI operations, markers.
 use super::{
     CommandSpec, always, bad, bool_or, clip_ids_param, f32_or, f64_or, has_selection, has_tracks, i64_or, position_param, range_param, str_param,
+    track_param,
 };
 
 use crate::{Engine, Result, cmd};
@@ -237,7 +238,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "New Memory Location",
             [],
             Some("Enter"),
-            "{name?, at?, start?, end?, kind?: marker|selection|none (save zoom and track heights), ruler?: 1..5, reference?: absolute|musical}",
+            "{name?, at?, start?, end?, kind?: marker|selection|none, ruler?: 1..5, track?: id|name, reference?: absolute|musical}",
             always,
             add_marker
         ),
@@ -1074,8 +1075,9 @@ fn add_marker(e: &mut Engine, p: &Value) -> Result<Value> {
         },
     };
     let musical = marker_reference(p, "markers.add")?.unwrap_or(false);
-    if musical && kind == MarkerKind::None {
-        return Err(bad("markers.add", "a view-only location has no time reference"));
+    let track = track_param(e, "markers.add", p, "track")?;
+    if kind == MarkerKind::None && (musical || track.is_some()) {
+        return Err(bad("markers.add", "a view-only location has no time reference or track"));
     }
     let (a, b) = match (at, st, en) {
         (Some(a), _, _) => (a, a),
@@ -1088,11 +1090,15 @@ fn add_marker(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     };
     let s = e.session_mut();
+    if track.is_some() && s.markers.iter().all(|marker| marker.track.is_none()) {
+        s.edit.set_flag(super::view_more::TRACK_MARKER_LANE_FLAG, true);
+    }
     let n = s.markers.len() + 1;
     let name = str_param(p, "name").map_or_else(|| format!("Marker {n}"), str::to_string);
     let id = s.add_marker(&name, kind, a.max(0), b.max(a).max(0));
     if let Some(m) = s.markers.iter_mut().find(|m| m.id == id) {
         m.ruler = i64_or(p, "ruler", 1).clamp(1, 5) as u8;
+        m.track = track;
     }
     if kind == MarkerKind::None {
         let layout = ZoomToggle {

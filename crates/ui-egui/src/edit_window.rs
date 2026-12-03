@@ -10,7 +10,7 @@ use serde_json::json;
 use soundcraft_engine::edit as ops;
 use soundcraft_model::{AutoParam, Clip, ClipContent, ClipId, EditMode, Session, Tool, Track, TrackHeight, TrackId, TrackKind};
 use soundcraft_time::{GridValue, NoteValue, Range, Samples, TimeFormat, format_position};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 mod automation;
@@ -184,12 +184,27 @@ fn main_area_content(app: &mut SoundApp, ui: &mut Ui) {
     let clip_rect = Rect::from_min_max(pos2(full.min.x, tl.min.y), pos2(full.max.x, tl.max.y));
     let grid = clips::GridLines::new(app.engine.session(), tl);
     let grid_revision = app.engine.revision;
+    let marker_session = app.engine.session_arc();
+    let mut track_markers: BTreeMap<TrackId, Vec<_>> = BTreeMap::new();
+    if marker_session.edit.flag("view.marker.track_lane") {
+        for marker in &marker_session.markers {
+            if let Some(track) = marker.track
+                && soundcraft_engine::cmd::track_marker_visibility(&marker_session, track)
+            {
+                track_markers.entry(track).or_default().push(marker);
+            }
+        }
+    }
     for (id, r) in app.edit_layout.rows.clone() {
         let row = rect(r);
         if row.max.y >= clip_rect.min.y && row.min.y <= clip_rect.max.y {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(row));
             child.set_clip_rect(clip_rect);
-            track_row(app, &mut child, TrackId(id), row, tl, &cols, &grid);
+            let track = TrackId(id);
+            track_row(app, &mut child, track, row, tl, &cols, &grid);
+            if let Some(markers) = track_markers.get(&track) {
+                draw_track_markers(app, &mut child, &marker_session, row, tl, markers);
+            }
         }
     }
     // Keep one consistent grid snapshot during this pass, then refresh after a row edits it.
@@ -223,6 +238,36 @@ fn main_area_content(app: &mut SoundApp, ui: &mut Ui) {
         let resp = ui.interact(vs, ui.scope_id().with("vscroll"), Sense::drag());
         if resp.dragged() {
             app.edit_layout.scroll_by(resp.drag_delta().y / frac, tl.height());
+        }
+    }
+}
+
+fn draw_track_markers(app: &mut SoundApp, ui: &mut Ui, s: &Session, row: Rect, tl: Rect, markers: &[&soundcraft_model::MemoryLocation]) {
+    let lane = Rect::from_min_max(pos2(tl.min.x, row.min.y + 1.0), pos2(tl.max.x, row.max.y.min(row.min.y + 15.0)));
+    let painter = ui.painter().with_clip_rect(lane.intersect(ui.clip_rect()));
+    let t = Tokens::current();
+    for m in markers {
+        let x = x_of(s, tl, m.start);
+        if !lane.x_range().contains(x) {
+            continue;
+        }
+        let track_color = if s.edit.flag("view.marker.track_lane_color") { m.track.and_then(|id| s.track(id)).map(|t| t.color) } else { None };
+        let color = m.color.or(track_color).map_or(Color32::from_rgb(232, 200, 64), rgb);
+        let name = painter.layout_no_wrap(m.name.clone(), bold(10.0), t.marker_text);
+        let hit = Rect::from_min_max(pos2(x - 3.0, lane.min.y), pos2(x + name.size().x + 10.0, lane.max.y)).intersect(lane);
+        painter.rect_filled(hit, 2.0, t.marker_ruler);
+        painter.add(Shape::convex_polygon(
+            vec![pos2(x - 3.0, lane.min.y + 2.0), pos2(x + 5.0, lane.min.y + 2.0), pos2(x, lane.max.y - 2.0)],
+            color,
+            Stroke::NONE,
+        ));
+        painter.galley(pos2(x + 7.0, lane.center().y - name.size().y * 0.5), name, t.marker_text);
+        let response = ui.interact(hit, ui.scope_id().with(("track_marker", m.id.0)), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &m.name));
+        if response.double_clicked() {
+            app.dialogs.open_rename_marker(m.id, &m.name);
+        } else if response.clicked() {
+            let _ = app.run("markers.recall", json!({"id": m.id.0, "extend": ui.input(|i| i.modifiers.shift)}));
         }
     }
 }

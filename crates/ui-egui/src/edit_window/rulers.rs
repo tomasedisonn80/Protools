@@ -359,7 +359,8 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
                 };
                 painter.rect_filled(row, 0.0, if id == "chords" { Color32::from_rgb(40, 56, 60) } else { t.marker_ruler });
                 let shown = |m: &&soundcraft_model::MemoryLocation| {
-                    (m.ruler == lane || (lane == 1 && m.ruler == 0))
+                    m.track.is_none()
+                        && (m.ruler == lane || (lane == 1 && m.ruler == 0))
                         && (m.kind != soundcraft_model::MarkerKind::None || !soundcraft_engine::cmd::marker_has_zoom_layout(&s, m.id))
                 };
                 if id != "chords" && s.edit.flag("view.marker.ruler_lane_color") {

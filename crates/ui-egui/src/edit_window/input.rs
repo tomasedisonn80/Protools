@@ -131,16 +131,32 @@ fn lane_menu_and_drops(app: &mut SoundApp, ui: &mut Ui, track: &Track, lane: Rec
     // is over the popup, the lane has no hover position, and the rest of this function bails out.
     // The clip is remembered at the right-click so the menu keeps its target while it is used.
     let menu_clip_id = id.with("menu_clip");
+    let menu_position_id = id.with("menu_position");
     if resp.secondary_clicked() {
-        let clip = resp.interact_pointer_pos().and_then(|p| {
-            let s = app.engine.session();
-            clip_at(track, sample_at(s, tl, p.x).max(0)).map(|c| c.id)
+        let at = resp.interact_pointer_pos().map(|p| sample_at(app.engine.session(), tl, p.x).max(0));
+        let clip = at.and_then(|at| clip_at(track, at).map(|c| c.id));
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(menu_clip_id, clip);
+            d.insert_temp(menu_position_id, at);
         });
-        ui.ctx().data_mut(|d| d.insert_temp(menu_clip_id, clip));
     }
     // The clip may have been removed or moved since the right-click; only use it if it still exists.
     let menu_clip = ui.ctx().data(|d| d.get_temp::<Option<ClipId>>(menu_clip_id)).flatten().filter(|c| track.clips().iter().any(|x| x.id == *c));
-    resp.context_menu(|ui| clip_context_menu(app, ui, menu_clip));
+    resp.context_menu(|ui| {
+        clip_context_menu(app, ui, menu_clip);
+        ui.separator();
+        if ui.button(crate::localization::text("Add Track Marker")).clicked() {
+            let at = ui.ctx().data(|d| d.get_temp::<Option<Samples>>(menu_position_id)).flatten();
+            let at = at.unwrap_or(app.engine.session().edit.selection.start);
+            let _ = app.run("markers.add", json!({"track": track.id.0, "at": at}));
+            ui.close();
+        }
+        let mut visible = soundcraft_engine::cmd::track_marker_visibility(app.engine.session(), track.id);
+        if ui.checkbox(&mut visible, crate::localization::text("Show Track Markers")).changed() {
+            let _ = app.run("view.track_marker_visibility", json!({"track": track.id.0, "visible": visible}));
+            ui.close();
+        }
+    });
     // Audio files dropped from the Clip List.
     if let Some(src) = resp.dnd_release_payload::<crate::DragSource>()
         && let Some(p) = ui.ctx().pointer_latest_pos()

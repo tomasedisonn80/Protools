@@ -49,7 +49,7 @@ pub(crate) use event::project_musical_markers;
 pub use event::{marker_has_zoom_layout, marker_is_musical};
 pub use event_more::held_chord_name;
 pub use midi::trim_note_end_delta;
-pub use view_more::marker_ruler_name;
+pub use view_more::{marker_ruler_name, track_marker_visibility};
 
 #[cfg(test)]
 mod panic_probe {
