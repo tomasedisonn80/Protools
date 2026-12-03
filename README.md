@@ -273,12 +273,13 @@ and layering checks and the WebAssembly build.
 
 Codex-Dex tracks SoundCraft workflow parity against Avid's public documentation through Pro Tools 2026.11.
 The [1,000-workflow inventory](docs/codex-dex/parity.md) records each gap, baseline evidence and
-acceptance check. Linux regression evidence covers **127 workflows**, including tempo and marker editing, MIDI note
-workflows, track presets, multichannel recording, automation, and portable session copies.
-**873 inventory entries remain open.** [Linux verification](docs/codex-dex/verification.md)
+acceptance check. Linux regression evidence covers **178 workflows**, including alternate marker rulers, selection
+counters, MIDI note timing, automation preview, session media import, and clip filtering.
+**822 inventory entries remain open.** [Linux verification](docs/codex-dex/verification.md)
 
 The native Linux desktop and CLI passed a smoke test that opened and edited a generated session,
-reopened its 11 tracks and rendered a 48 kHz WAV.
+reopened its 11 tracks and rendered a two-second 48 kHz WAV. A separate desktop test resized the
+session overview while keeping the horizontal timeline scale fixed.
 
 ### Codex-Dex downloads
 
@@ -286,12 +287,12 @@ reopened its 11 tracks and rendered a 48 kHz WAV.
 | --- | --- |
 | Windows x86 (32-bit) | [MSI installer and portable ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47174094802/artifacts/15761452751) |
 | Intel macOS | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47174094802/artifacts/15762483899) |
-| Apple Silicon | [Build run](https://github.com/tomasedisonn80/Protools/actions/runs/47177316784) |
+| Apple Silicon | [Intel-hosted packaging run](https://github.com/tomasedisonn80/Protools/actions/runs/47186216251) |
 
 The Intel and Windows artifacts were built from `468d51b4`. Both bundles include `SOURCE-COMMIT`
-and `SHA256SUMS`. The Windows packages are unsigned, and both executables in their portable ZIP
-were verified as 32-bit x86 PE files. The Intel job checked the app and CLI for x86_64, and the
-downloaded CLI ZIP was checked again independently.
+and `SHA256SUMS`. The Windows packages are unsigned. The installer platform and both portable
+executables were verified as 32-bit x86. The Intel app disk image and CLI ZIP were independently
+verified as x86_64. The macOS package uses ad-hoc signing and is unnotarized.
 
 ## Status and roadmap
 

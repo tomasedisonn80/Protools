@@ -3,7 +3,9 @@ name: Codex-Dex downloads
 on:
   push:
     branches: [Codex-Dex]
-    paths: [.github/workflows/codex-dex-downloads.yml]
+    paths:
+      - .github/workflows/codex-dex-downloads.yml
+      - docs/codex-dex/verification.md
   workflow_dispatch:
 
 permissions:
