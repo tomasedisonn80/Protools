@@ -83,6 +83,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.reduce_visual_effects", "Reduce Visual Effects", "", None),
     ("ui.undo_levels", "Levels of Undo", "", None),
     ("ui.sends_default", "Sends Default to", "", None),
+    ("ui.zoom_toggle_settings", "Zoom Toggle Settings", "", None),
 ];
 
 /// Extra catalog mappings handled by the UI layer.
@@ -863,6 +864,20 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             };
             app.ui.sends_default = level;
             json!({"level": level.id()})
+        }
+        "ui.zoom_toggle_settings" => {
+            let settings = &mut app.ui.zoom_toggle;
+            let mut next = *settings;
+            for (key, value) in [("last_scale", &mut next.last_scale), ("collapse_range", &mut next.collapse_range)] {
+                if let Some(input) = p.get(key) {
+                    let Some(flag) = input.as_bool() else {
+                        return Some(Err(format!("{key} must be a boolean")));
+                    };
+                    *value = flag;
+                }
+            }
+            *settings = next;
+            json!(next)
         }
         "ui.set" => match serde_json::to_value(&app.ui) {
             Ok(mut cur) => {

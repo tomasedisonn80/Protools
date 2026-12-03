@@ -83,7 +83,16 @@ pub fn zoom_toggle(app: &mut SoundApp) {
         return;
     }
     let [x0, y0, x1, y1] = app.edit_layout.timeline;
-    let _ = app.run("view.zoom_toggle", json!({"width_px": x1 - x0, "height_px": y1 - y0}));
+    let settings = app.ui.zoom_toggle;
+    let _ = app.run(
+        "view.zoom_toggle",
+        json!({
+            "width_px": x1 - x0,
+            "height_px": y1 - y0,
+            "last_scale": settings.last_scale,
+            "collapse_range": settings.collapse_range,
+        }),
+    );
 }
 
 /// Zoom Toggle scrolls the first track it fitted to the top, and back when it turns off.

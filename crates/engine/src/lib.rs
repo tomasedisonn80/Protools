@@ -210,6 +210,8 @@ pub struct Engine {
     /// The edit selection (range, tracks) before the last change, for Restore Last Selection.
     /// Kept out of the document so selecting never marks the session modified.
     pub last_selection: Option<(soundcraft_time::Range, Vec<TrackId>)>,
+    /// Horizontal scale last used inside Zoom Toggle for the current session.
+    last_zoom_toggle_scale: Option<f64>,
     /// Audio decoded off the UI thread, waiting for its `file.import_audio` (see `offer_import`).
     imports: Vec<io::DecodedImport>,
 }
@@ -243,6 +245,7 @@ impl Engine {
             merge_hold: None,
             messages: Vec::new(),
             last_selection: None,
+            last_zoom_toggle_scale: None,
             imports: Vec::new(),
         }
     }
@@ -310,6 +313,7 @@ impl Engine {
         self.undo.clear();
         self.redo.clear();
         self.last_selection = None;
+        self.last_zoom_toggle_scale = None;
         self.revision = self.revision.wrapping_add(1);
         self.dirty = false;
     }

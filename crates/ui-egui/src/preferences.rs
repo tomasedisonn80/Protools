@@ -163,6 +163,14 @@ impl PreferencesPage {
     }
 }
 
+/// Application-level choices used when entering Zoom Toggle.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ZoomToggleSettings {
+    pub last_scale: bool,
+    pub collapse_range: bool,
+}
+
 /// Values edited in the window before the user applies or cancels them.
 #[derive(Debug, Clone, Copy)]
 struct PreferencesDraft {
@@ -170,10 +178,13 @@ struct PreferencesDraft {
     reduce_visual_effects: ReduceVisualEffects,
     undo_levels: usize,
     sends_default: SendsDefault,
+    zoom_toggle: ZoomToggleSettings,
     theme_edited: bool,
     reduce_visual_effects_edited: bool,
     undo_levels_edited: bool,
     sends_default_edited: bool,
+    last_zoom_scale_edited: bool,
+    collapse_zoom_range_edited: bool,
 }
 
 impl PreferencesDraft {
@@ -184,10 +195,13 @@ impl PreferencesDraft {
             reduce_visual_effects: app.ui.reduce_visual_effects,
             undo_levels: app.ui.undo_levels,
             sends_default: app.ui.sends_default,
+            zoom_toggle: app.ui.zoom_toggle,
             theme_edited: false,
             reduce_visual_effects_edited: false,
             undo_levels_edited: false,
             sends_default_edited: false,
+            last_zoom_scale_edited: false,
+            collapse_zoom_range_edited: false,
         }
     }
 
@@ -205,6 +219,12 @@ impl PreferencesDraft {
         if !self.sends_default_edited {
             self.sends_default = app.ui.sends_default;
         }
+        if !self.last_zoom_scale_edited {
+            self.zoom_toggle.last_scale = app.ui.zoom_toggle.last_scale;
+        }
+        if !self.collapse_zoom_range_edited {
+            self.zoom_toggle.collapse_range = app.ui.zoom_toggle.collapse_range;
+        }
     }
 
     /// Remembers which values the user changed during the current UI frame.
@@ -213,6 +233,8 @@ impl PreferencesDraft {
         self.reduce_visual_effects_edited |= self.reduce_visual_effects != before.reduce_visual_effects;
         self.undo_levels_edited |= self.undo_levels != before.undo_levels;
         self.sends_default_edited |= self.sends_default != before.sends_default;
+        self.last_zoom_scale_edited |= self.zoom_toggle.last_scale != before.zoom_toggle.last_scale;
+        self.collapse_zoom_range_edited |= self.zoom_toggle.collapse_range != before.zoom_toggle.collapse_range;
     }
 }
 
@@ -246,6 +268,8 @@ enum Control {
     ReduceVisualEffects,
     UndoLevels,
     SendsDefault,
+    ZoomHorizontal,
+    CollapseZoomRange,
 }
 
 impl Control {
@@ -262,6 +286,8 @@ impl Control {
             Self::ReduceVisualEffects => "Reduce Visual Effects",
             Self::UndoLevels => "Levels of Undo",
             Self::SendsDefault => "Sends Default to",
+            Self::ZoomHorizontal => "Horizontal Zoom",
+            Self::CollapseZoomRange => "Remove Range Selection after Zooming In",
         }
     }
 
@@ -282,6 +308,7 @@ impl Control {
                 let levels = SendsDefault::ALL.map(|level| both(level.label())).join(" ");
                 format!("{} {levels}", both(self.label()))
             }
+            Self::ZoomHorizontal => format!("{} {} {}", both(self.label()), both("Selection"), both("Last Used")),
             _ => both(self.label()),
         }
     }
@@ -471,8 +498,8 @@ const EDITING: &[Section] = &[
         title: "Zoom Toggle",
         controls: &[
             Control::Choice("Vertical MIDI Zoom", "Selection"),
-            Control::Choice("Horizontal Zoom", "Selection"),
-            Control::Check("Remove Range Selection after Zooming In"),
+            Control::ZoomHorizontal,
+            Control::CollapseZoomRange,
             Control::Choice("Track Height", "Fit to Window"),
             Control::Choice("Track View", "No Change"),
             Control::Check("Separate Grid Settings when Zoomed In"),
@@ -877,6 +904,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let _ = app.run("ui.reduce_visual_effects", json!({"mode": draft.reduce_visual_effects.id()}));
             let _ = app.run("ui.undo_levels", json!({"levels": draft.undo_levels}));
             let _ = app.run("ui.sends_default", json!({"level": draft.sends_default.id()}));
+            let _ = app.run("ui.zoom_toggle_settings", json!(draft.zoom_toggle));
             open = false;
             app.preferences.discard_draft();
         }
@@ -1034,6 +1062,16 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                     }
                 },
             );
+        }
+        Control::ZoomHorizontal => {
+            let current = if draft.zoom_toggle.last_scale { "Last Used" } else { "Selection" };
+            egui::ComboBox::new(id, label("Horizontal Zoom")).selected_text(label(current)).show_ui(ui, |ui| {
+                ui.selectable_value(&mut draft.zoom_toggle.last_scale, false, label("Selection"));
+                ui.selectable_value(&mut draft.zoom_toggle.last_scale, true, label("Last Used"));
+            });
+        }
+        Control::CollapseZoomRange => {
+            ui.checkbox(&mut draft.zoom_toggle.collapse_range, label("Remove Range Selection after Zooming In"));
         }
         Control::Check(text) => {
             let mut value = false;
@@ -1466,6 +1504,26 @@ mod tests {
             harness.run_steps(2);
             assert_eq!(harness.state().ui.sends_default, expected, "after {button}");
             assert!(!harness.state().ui.show_preferences);
+        }
+    }
+
+    #[test]
+    fn zoom_toggle_uses_the_applied_range_preference() {
+        for (button, collapsed) in [("OK", true), ("Cancel", false)] {
+            let mut harness = preferences_harness(egui::vec2(1280.0, 1000.0));
+            harness.state_mut().preferences.search = "Remove Range Selection after Zooming In".into();
+            harness.run_steps(4);
+            harness.get_by_label("Remove Range Selection after Zooming In").click();
+            harness.run_steps(2);
+            assert!(!harness.state().ui.zoom_toggle.collapse_range);
+            harness.get_by_label(button).click();
+            harness.run_steps(2);
+
+            let app = harness.state_mut();
+            assert_eq!(app.ui.zoom_toggle.collapse_range, collapsed);
+            app.run("edit.select", json!({"start": 48_000, "end": 96_000})).unwrap();
+            crate::edit_window::zoom_toggle(app);
+            assert_eq!(app.engine.session().edit.selection.is_empty(), collapsed);
         }
     }
 

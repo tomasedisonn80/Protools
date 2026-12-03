@@ -1,26 +1,36 @@
 //! Zoom Toggle: zoom in on the edit selection, then back out to the view before. Cancel Zoom Toggle turns it off
 //! and keeps the current view.
-use super::{CommandSpec, always, f64_or};
+use super::{CommandSpec, always, bool_or, f64_or};
 use soundcraft_model::{TrackHeight, ZoomToggle};
-use soundcraft_time::MAX_POSITION;
+use soundcraft_time::{MAX_POSITION, Range};
 
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(noundo "view.zoom_toggle", "Zoom Toggle", [], None, "{width_px?: 1200, height_px?: 600}", always, toggle),
+        cmd!(noundo "view.zoom_toggle", "Zoom Toggle", [], None, "{width_px?: 1200, height_px?: 600, last_scale?: false, collapse_range?: false}", always, toggle),
         cmd!(noundo "view.zoom_toggle_cancel", "Cancel Zoom Toggle", [], Some("Alt+Shift+E"), "{}", always, cancel),
     ]
 }
 
 /// Forget the view Zoom Toggle would go back to, leaving the zoom, scroll and track heights as they are.
 fn cancel(e: &mut Engine, _: &Value) -> Result<Value> {
+    remember_scale(e);
     let was_on = e.session_mut().edit.zoom_toggle.take().is_some();
     Ok(json!({"on": false, "canceled": was_on}))
 }
 
+fn remember_scale(e: &mut Engine) {
+    let edit = &e.session().edit;
+    if edit.zoom_toggle.is_some() && edit.zoom.samples_per_px.is_finite() {
+        e.last_zoom_toggle_scale = Some(edit.zoom.samples_per_px);
+    }
+}
+
 fn toggle(e: &mut Engine, p: &Value) -> Result<Value> {
+    remember_scale(e);
+    let last_scale = e.last_zoom_toggle_scale.filter(|_| bool_or(p, "last_scale", false));
     let s = e.session_mut();
     if let Some(back) = s.edit.zoom_toggle.take() {
         s.edit.zoom.samples_per_px = back.samples_per_px.clamp(0.25, 1_000_000.0);
@@ -39,9 +49,20 @@ fn toggle(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let (r, z) = (s.edit.selection, &mut s.edit.zoom);
     s.edit.zoom_toggle = Some(ZoomToggle { samples_per_px: z.samples_per_px, scroll: z.scroll, heights });
-    if !r.is_empty() {
+    if let Some(scale) = last_scale {
+        z.samples_per_px = scale.clamp(0.25, 1_000_000.0);
+    } else if !r.is_empty() {
         z.samples_per_px = (r.len() as f64 / f64_or(p, "width_px", 1200.0).max(100.0)).clamp(0.25, 1_000_000.0);
+    }
+    if last_scale.is_some() || !r.is_empty() {
         z.scroll = r.start;
+    }
+    if !r.is_empty() && bool_or(p, "collapse_range", false) {
+        s.edit.selection = Range::point(r.start);
+        s.edit.selected_clips.clear();
+        if s.edit.link_timeline_edit {
+            s.edit.timeline_selection = s.edit.selection;
+        }
     }
     Ok(json!({"on": true}))
 }
@@ -99,6 +120,36 @@ mod tests {
         assert_eq!(view(&e), (200.0, 48_000, vec![Fit(249), Medium, Fit(249)]), "the toggle goes back to the view it saw after the cancel");
         let spec = crate::cmd::command_specs().iter().find(|c| c.id == "view.zoom_toggle_cancel").unwrap();
         assert_eq!(spec.shortcut, Some("Alt+Shift+E"));
+    }
+
+    #[test]
+    fn last_scale_reuses_a_zoomed_view_at_a_different_range() {
+        let mut e = engine(json!({"start": 48_000, "end": 96_000}));
+        e.execute("view.zoom_toggle", &json!({"width_px": 1000.0})).unwrap();
+        e.execute("view.zoom_in", &json!({})).unwrap();
+        let previous_scale = view(&e).0;
+        e.execute("view.zoom_toggle", &json!({})).unwrap();
+
+        e.execute("edit.select", &json!({"start": 96_000, "end": 192_000})).unwrap();
+        e.execute("view.zoom_toggle", &json!({"width_px": 1000.0, "last_scale": true})).unwrap();
+        assert_eq!((view(&e).0, view(&e).1), (previous_scale, 96_000));
+        e.execute("view.zoom_toggle", &json!({})).unwrap();
+        assert_eq!(view(&e).0, 500.0);
+    }
+
+    #[test]
+    fn collapsing_the_range_keeps_the_fit_and_respects_timeline_linking() {
+        let initial = Range::new(48_000, 96_000);
+        for linked in [false, true] {
+            let mut e = engine(json!({"tracks": ["Audio 2"], "start": initial.start, "end": initial.end}));
+            e.session_mut().edit.link_timeline_edit = linked;
+            e.execute("view.zoom_toggle", &json!({"width_px": 1000.0, "collapse_range": true})).unwrap();
+            let edit = &e.session().edit;
+            assert_eq!((edit.zoom.samples_per_px, edit.zoom.scroll), (48.0, initial.start));
+            assert_eq!(edit.selection, Range::point(initial.start));
+            assert_eq!(edit.timeline_selection, if linked { edit.selection } else { initial });
+            assert_eq!(edit.selected_tracks, [e.session().tracks[1].id]);
+        }
     }
 
     #[test]
