@@ -31,6 +31,9 @@
 //! - locator URLs are data: only local `file:` or scheme-less paths, never `..`, and a relative
 //!   locator resolves under the AAF's folder (see `locator_path`). A file that cannot be found
 //!   is reported and its edits skipped; it does not abort the import.
+mod write_linked;
+pub use write_linked::write_linked_aaf;
+
 use crate::{ImportClip, ImportError, ImportTrack, Media, Plan, Rational, TimecodeRate};
 use craft_aaf::aaf::linked_audio::{AudioFileDescriptor, DescriptorFieldError, DescriptorKind, DescriptorProperty};
 use craft_aaf::aaf::properties::{Properties, Property, PropertyError};
