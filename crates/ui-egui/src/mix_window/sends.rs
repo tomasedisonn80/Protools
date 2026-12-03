@@ -773,9 +773,10 @@ mod tests {
                     return;
                 }
                 let track = app.engine.session().track(*kick).cloned().unwrap();
+                let (rack, _) = ui.allocate_exact_size(vec2(145.0, 86.0), Sense::hover());
                 for slot in 0..2 {
                     if slot == 0 || track.mixer.sends[slot].is_some() {
-                        let r = Rect::from_min_size(ui.max_rect().min + vec2(20.0, 20.0 + 30.0 * slot as f32), vec2(120.0, 24.0));
+                        let r = Rect::from_min_size(rack.min + vec2(12.0, 12.0 + 30.0 * slot as f32), vec2(120.0, 24.0));
                         send_slot(app, ui, &track, slot, r);
                     }
                 }
