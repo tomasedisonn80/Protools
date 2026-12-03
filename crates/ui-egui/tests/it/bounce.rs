@@ -59,6 +59,55 @@ fn bounce_from_dialog(h: &mut Harness<'_, SoundApp>, file: &Path) {
 }
 
 #[test]
+fn choosing_a_bus_in_the_bounce_dialog_excludes_the_main_only_signal() {
+    use egui::accesskit::Role;
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Route, TrackKind};
+
+    let dir = scratch("bounce-bus-source");
+    let bus_file = dir.join("Bus.wav");
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("session.new", json!({})).unwrap();
+    let session = app.engine.session_mut();
+    let bus = session.add_bus("Dialogue Bus", ChannelFormat::Mono);
+    for (name, level, route) in [("Main signal", 0.375, Route::Main), ("Bus signal", -0.625, Route::Bus(bus))] {
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
+        let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 4800]] };
+        let source = soundcraft_engine::io::add_source(session, name, audio, None, FileFormat::Wav);
+        let clip = Clip::audio(session.new_clip_id(), name, source, 0, 0, 4800);
+        let track = session.track_mut(track).unwrap();
+        track.mixer.output = route;
+        track.playlists[0].clips.push(clip);
+    }
+
+    let main_file = dir.join("Main.wav");
+    app.run("file.bounce_mix", json!({"path": main_file, "dither": false})).unwrap();
+    assert!(app.dialogs.open_for_command(&app.engine, "file.bounce_mix"));
+    if let Some(Dialog::Bounce { path, .. }) = &mut app.dialogs.open {
+        *path = bus_file.to_string_lossy().into_owned();
+    }
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::ComboBox, "Source").click();
+    h.run_steps(2);
+    h.get_by_label("Dialogue Bus").click();
+    h.run_steps(2);
+    assert!(matches!(&h.state().dialogs.open, Some(Dialog::Bounce { source: Some(id), .. }) if *id == bus));
+    h.get_by_label("Bounce").click();
+    h.run_steps(2);
+    finish_bounce(&mut h);
+
+    let (_, main) = craft_audio::decode(&std::fs::read(main_file).unwrap(), Some("wav")).unwrap();
+    let (_, bus) = craft_audio::decode(&std::fs::read(bus_file).unwrap(), Some("wav")).unwrap();
+    assert_eq!(main.frames(), 4800);
+    assert_eq!(bus.frames(), main.frames());
+    assert_eq!(bus.num_channels(), 1);
+    assert!(main.channels[0].iter().all(|sample| *sample > 0.1));
+    let expected_bus_level = -0.625 * 10.0_f32.powf(-3.0 / 20.0);
+    assert!(bus.channels[0].iter().all(|sample| (*sample - expected_bus_level).abs() < 0.000_1));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn enter_on_a_focused_cancel_closes_the_dialog_and_starts_no_bounce() {
     let dir = scratch("bounce-enter-cancel");
     let file = dir.join("Mix.wav");

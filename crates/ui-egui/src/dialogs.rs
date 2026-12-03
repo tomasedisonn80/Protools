@@ -144,6 +144,7 @@ pub enum Dialog {
     Bounce {
         path: String,
         default_folder: String,
+        source: Option<soundcraft_model::BusId>,
         format: EncodeFormat,
         bit_depth: String,
         normalize: bool,
@@ -669,6 +670,7 @@ impl Dialogs {
                     path: soundcraft_engine::cmd::project_bounce_path(e, "wav")
                         .map_or_else(|| format!("{dir}/{name} Bounce.wav"), |path| path.to_string_lossy().into_owned()),
                     default_folder: soundcraft_engine::cmd::bounce_folder(e.session()).unwrap_or_default(),
+                    source: None,
                     format: EncodeFormat::Wav,
                     bit_depth: "24".into(),
                     normalize: false,
@@ -2169,11 +2171,12 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
 }
 
 fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<Value> {
-    let Dialog::Bounce { path, default_folder, format, bit_depth, normalize, dither } = dialog else { return None };
+    let Dialog::Bounce { path, default_folder, source, format, bit_depth, normalize, dither } = dialog else { return None };
     bounce_file_row(app, ui, path, format);
     if !cfg!(target_arch = "wasm32") && app.engine.path.is_some() {
         bounce_default_folder_form(app, ui, path, default_folder, *format);
     }
+    let have_source = bounce_source_form(ui, app.engine.session(), source);
     ui.horizontal(|ui| {
         egui::ComboBox::from_label(crate::localization::text("Format")).selected_text(format.container().name()).show_ui(ui, |ui| {
             for &f in EncodeFormat::ALL {
@@ -2198,13 +2201,30 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
             .small()
             .color(Tokens::current().text_dim),
     );
-    if buttons(ui, "Bounce", enter) {
+    if buttons_enabled(ui, "Bounce", enter, have_source) {
         let p = bounce_path(path, *format);
-        return Some(
-            json!({"path": p.to_string_lossy(), "format": format.extension(), "bit_depth": bit_depth, "normalize": normalize, "dither": *dither && bit_depth.as_str() != "32f"}),
-        );
+        let mut params = json!({"path": p.to_string_lossy(), "format": format.extension(), "bit_depth": bit_depth, "normalize": normalize, "dither": *dither && bit_depth.as_str() != "32f"});
+        if let Some(bus) = source {
+            params["source"] = json!(bus.0);
+        }
+        return Some(params);
     }
     None
+}
+
+fn bounce_source_form(ui: &mut egui::Ui, session: &Session, source: &mut Option<soundcraft_model::BusId>) -> bool {
+    let main = crate::localization::text("Main Mix");
+    let selected = match *source {
+        None => main,
+        Some(bus) => session.bus(bus).map_or_else(|| crate::localization::text("Unavailable bus"), |bus| bus.name.as_str()),
+    };
+    egui::ComboBox::from_label(crate::localization::text("Source")).selected_text(selected).show_ui(ui, |ui| {
+        ui.selectable_value(source, None, main);
+        for bus in &session.busses {
+            ui.selectable_value(source, Some(bus.id), &bus.name);
+        }
+    });
+    source.is_none_or(|bus| session.bus(bus).is_some())
 }
 
 fn bounce_default_folder_form(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String, folder: &mut String, format: EncodeFormat) {

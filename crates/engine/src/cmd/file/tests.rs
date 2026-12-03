@@ -254,11 +254,16 @@ fn bounce_source_renders_the_named_bus() {
     assert!(main_peak - stem_peak > 6.0 && main_peak - stem_peak < 18.0, "main {main_peak} stem {stem_peak}");
     assert_ne!(empty_bytes, main_bytes);
     assert!(empty_peak < -100.0, "{empty_peak}");
+    let by_id = dir.join("stem-by-id.wav");
+    e.execute("file.bounce_mix", &json!({"path": by_id, "source": stem.0, "start": 0, "end": 4800, "bit_depth": "32f", "dither": false})).unwrap();
+    assert_eq!(std::fs::read(by_id).unwrap(), stem_bytes);
     let missing = dir.join("missing.wav");
     let err = e
         .execute("file.bounce_mix", &json!({"path": missing.to_string_lossy(), "source": "NoSuchBus", "start": 0, "end": 4800, "dither": false}))
         .unwrap_err();
     assert!(err.to_string().contains("unknown bus"), "{err}");
+    let invalid = e.execute("file.bounce_mix", &json!({"path": missing, "source": u64::MAX, "start": 0, "end": 4800})).unwrap_err();
+    assert!(invalid.to_string().contains("unknown bus ID"), "{invalid}");
     assert!(!missing.exists());
     assert!(std::fs::remove_dir_all(&dir).is_ok());
 }

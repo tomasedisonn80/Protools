@@ -6,7 +6,7 @@ use super::{
 
 use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_model::{Session, SourceId, TrackId, TrackKind};
+use soundcraft_model::{BusId, Session, SourceId, TrackId, TrackKind};
 use soundcraft_time::SampleRate;
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -140,7 +140,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             super::bounce_destination::configure
         ),
-        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, source?: main|bus name, normalize?: false, dither?: true, fold_down?: stereo}", always, bounce),
+        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, source?: main|bus name|bus ID, normalize?: false, dither?: true, fold_down?: stereo}", always, bounce),
         cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
             let dir = str_param(p, "dir").ok_or_else(|| bad("file.bounce_stems", "`dir` required"))?.to_string();
             let r = range_param(e, "file.bounce_stems", p)?;
@@ -494,12 +494,16 @@ fn import_audio_target(e: &Engine, p: &Value) -> Result<Option<TrackId>> {
     selected.map(Some).ok_or_else(|| bad("file.import_audio", "`new_tracks: false` needs `track` or a selected audio track"))
 }
 
-/// `source` omitted or `main` is the main mix. Any other name is a bus, and an unknown bus is an error.
-fn bounce_bus(e: &Engine, p: &Value) -> Result<Option<soundcraft_model::BusId>> {
-    let Some(name) = str_param(p, "source").map(str::trim).filter(|s| !s.is_empty()) else {
+/// An absent source is the main mix. Bus IDs disambiguate a bus named "Main" and survive renames.
+fn bounce_bus(e: &Engine, p: &Value) -> Result<Option<BusId>> {
+    let Some(source) = p.get("source").filter(|value| !value.is_null()) else {
         return Ok(None);
     };
-    if name.eq_ignore_ascii_case("main") {
+    if let Some(id) = source.as_u64() {
+        return e.session().bus(BusId(id)).map(|bus| Some(bus.id)).ok_or_else(|| bad("file.bounce_mix", format!("unknown bus ID {id}")));
+    }
+    let name = source.as_str().ok_or_else(|| bad("file.bounce_mix", "`source` must be main, a bus name or a bus ID"))?.trim();
+    if name.is_empty() || name.eq_ignore_ascii_case("main") {
         return Ok(None);
     }
     e.session().bus_by_name(name).map(|b| Some(b.id)).ok_or_else(|| bad("file.bounce_mix", format!("unknown bus `{name}`")))
