@@ -95,10 +95,11 @@ fn session_with_dc(level: f32, frames: usize) -> (Session, TrackId) {
 fn add_dc_track(s: &mut Session, level: f32, frames: usize) -> TrackId {
     let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
     let buf = AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; frames]] };
-    s.pool.insert(SourceId(900), Arc::new(SourceAudio::new(buf)));
+    let source = (900..).map(SourceId).find(|id| s.pool.get(*id).is_none()).unwrap();
+    s.pool.insert(source, Arc::new(SourceAudio::new(buf)));
     let id = s.new_clip_id();
     if let Some(pl) = s.track_mut(t).and_then(|t| t.playlist_mut()) {
-        pl.clips.push(Clip::audio(id, "dc", SourceId(900), 0, 0, frames as i64));
+        pl.clips.push(Clip::audio(id, "dc", source, 0, 0, frames as i64));
     }
     t
 }
@@ -1098,7 +1099,7 @@ fn console_drive_is_neutral_at_zero_and_gives_two_audio_tracks_distinct_harmonic
 
     for character in [ConsoleCharacter::Soft, ConsoleCharacter::Firm] {
         let mut reference = [vec![1.0, -1.0, 0.00001]];
-        super::console::apply(ConsoleColoration { enabled: true, bypass: false, drive: 100.0, tone: 0.0, character }, &mut reference, 3);
+        let _ = super::console::apply(ConsoleColoration { enabled: true, bypass: false, drive: 100.0, tone: 0.0, character }, &mut reference, 3);
         assert_eq!(&reference[0][..2], [0.5, -0.5], "{character:?}");
         assert!((reference[0][2] - 0.00001).abs() < 2e-10, "small-signal unity for {character:?}");
     }
@@ -1284,6 +1285,41 @@ fn console_global_bypass_restores_only_tracks_without_local_bypass() {
         assert!(!track_bypassed(&s.edit, right));
         assert_eq!(ConsoleColoration::of(&s.edit), configured);
     }
+}
+
+#[test]
+fn saturation_activity_reflects_signal_strength_and_excludes_bypassed_tracks() {
+    use soundcraft_model::console::{ConsoleCharacter, ConsoleColoration, set_track_bypass};
+
+    let (mut session, quiet) = session_with_dc(0.05, 5 * 512);
+    let loud = add_dc_track(&mut session, 0.75, 5 * 512);
+    session.edit.click = false;
+    let mut settings = ConsoleColoration { enabled: true, bypass: false, drive: 80.0, tone: 0.0, character: ConsoleCharacter::Soft };
+    settings.store(&mut session.edit);
+    let mut mixer = MixEngine::new(48_000.0, 512);
+    let mut pos = 0;
+    let mut output = [vec![0.0; 512], vec![0.0; 512]];
+    let mut activity = |session: &Session| {
+        mixer.render(session, pos, 512, &mut output);
+        pos += 512;
+        [mixer.meters[&quiet].console_activity, mixer.meters[&loud].console_activity, mixer.main_meter.console_activity]
+    };
+    let [quiet_activity, loud_activity, aggregate] = activity(&session);
+    let dry_wet_change = |dry| dry - dry / (1.0 + dry * 0.8);
+    assert!((quiet_activity.unwrap() - dry_wet_change(0.05f32)).abs() < 1e-6);
+    assert!((loud_activity.unwrap() - dry_wet_change(0.75f32)).abs() < 1e-6);
+    assert!(loud_activity > quiet_activity && quiet_activity > Some(0.0));
+    assert_eq!(aggregate, loud_activity);
+    set_track_bypass(&mut session.edit, loud, true);
+    assert_eq!(activity(&session), [quiet_activity, None, quiet_activity]);
+    settings.bypass = true;
+    settings.store(&mut session.edit);
+    assert_eq!(activity(&session), [None; 3]);
+    settings.bypass = false;
+    settings.store(&mut session.edit);
+    assert_eq!(activity(&session), [quiet_activity, None, quiet_activity]);
+    session.track_mut(quiet).unwrap().inactive = true;
+    assert_eq!(activity(&session), [None; 3]);
 }
 
 #[test]

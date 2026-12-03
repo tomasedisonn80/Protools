@@ -4,11 +4,13 @@ use soundcraft_model::console::{ConsoleCharacter, ConsoleColoration};
 
 /// Both curves have unity slope at zero and halve a full-scale input at maximum drive.
 /// Soft uses a first-order magnitude term, and Firm uses a squared term for a different
-/// harmonic balance. The dry path at zero drive is bit-for-bit unchanged.
-pub(crate) fn apply(settings: ConsoleColoration, channels: &mut [Vec<f32>], frames: usize) {
+/// harmonic balance. The dry path at zero drive is bit-for-bit unchanged. The reading
+/// is the largest absolute sample change at the saturation stage, in full-scale units.
+pub(crate) fn apply(settings: ConsoleColoration, channels: &mut [Vec<f32>], frames: usize) -> Option<f32> {
     if !settings.active() {
-        return;
+        return None;
     }
+    let mut peak_change = 0.0f32;
     let drive = settings.drive * 0.01;
     for sample in channels.iter_mut().flat_map(|channel| channel.iter_mut().take(frames)) {
         if !sample.is_finite() {
@@ -16,11 +18,14 @@ pub(crate) fn apply(settings: ConsoleColoration, channels: &mut [Vec<f32>], fram
             continue;
         }
         let magnitude = sample.abs() * drive;
+        let dry = *sample;
         *sample /= match settings.character {
             ConsoleCharacter::Soft => 1.0 + magnitude,
             ConsoleCharacter::Firm => (1.0 + 3.0 * magnitude * magnitude).sqrt(),
         };
+        peak_change = peak_change.max((dry - *sample).abs());
     }
+    Some(peak_change)
 }
 
 /// Coefficients for a one-pole high shelf, prepared once for the block. A centered tone

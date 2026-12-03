@@ -78,6 +78,7 @@ pub(crate) struct Strip {
     pub(crate) console_tone: super::console::ToneState,
     console_post_insert: bool,
     console_bypass: bool,
+    pub(crate) console_activity: Option<f32>,
     pub(crate) ignore_reported_delay: bool,
     pub(crate) manual_delay: i32,
     /// Sample ages of the selected send taps after their actual applied alignment.
@@ -195,7 +196,7 @@ impl Strip {
         if self.console_bypass {
             return;
         }
-        super::console::apply(blk.console, &mut self.buf, blk.frames);
+        self.console_activity = super::console::apply(blk.console, &mut self.buf, blk.frames);
         self.console_tone.process(blk.console_tone, &mut self.buf, blk.frames);
     }
 
@@ -226,6 +227,7 @@ impl Strip {
             console_tone: Default::default(),
             console_post_insert: false,
             console_bypass: false,
+            console_activity: None,
             ignore_reported_delay: false,
             manual_delay: 0,
             send_pre_age: SignalAge::Known(0),
@@ -576,6 +578,7 @@ fn monitors_instrument(track: &Track, strip: &Strip, live: &LiveInput<'_>) -> bo
 
 pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &HashMap<BusId, BusBuf>, live: &LiveInput<'_>, blk: Block) {
     let Block { pos, frames, any_solo, click_track, .. } = blk;
+    strip.console_activity = None;
     zero_buf(&mut strip.buf, frames);
     let mut input_age = SignalAge::Known(0);
     let transport = transport_at(s, pos, !live.monitor_only, live.recording);

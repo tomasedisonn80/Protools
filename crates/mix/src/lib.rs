@@ -393,6 +393,9 @@ impl MixEngine {
             }
             if t.inactive {
                 strip.console_tone.clear();
+                if let Some(meter) = self.meters.get_mut(&t.id) {
+                    meter.console_activity = None;
+                }
             }
             while strip.plugins.len() > t.mixer.inserts.len() {
                 let p = strip.plugins.pop().flatten();
@@ -635,6 +638,7 @@ impl MixEngine {
             self.last_end = pos.saturating_add(frames as i64);
         }
         self.ensure_synced(s);
+        self.main_meter.console_activity = None;
         for b in self.busses.values_mut() {
             b.age = send_automation::SignalAge::Empty;
             for c in b.buf.iter_mut() {
@@ -843,6 +847,11 @@ impl MixEngine {
         let Block { pos, frames, automation_suspended, .. } = blk;
         let m = self.meters.entry(t.id).or_default();
         m.measure(&strip.buf, frames, strip.gr);
+        m.console_activity = strip.console_activity;
+        if let Some(activity) = strip.console_activity {
+            let aggregate = &mut self.main_meter.console_activity;
+            *aggregate = Some(aggregate.map_or(activity, |peak| peak.max(activity)));
+        }
         m.plugin_failures = strip.failures;
         m.delay = Some(StripDelay { reported: strip.reported_latency, compensation: strip.align.len + strip.out_extra.len });
         let src_fmt = strip_format(t, strip.buf.len());
