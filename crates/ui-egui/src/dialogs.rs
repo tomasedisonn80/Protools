@@ -824,14 +824,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             match &mut d {
                 Dialog::NewTracks(tracks) => {
-                    if let Some(params) = tracks.show(ui, enter) {
-                        action = Some(("track.new".into(), params));
-                    }
+                    action = tracks.show(ui, enter).map(|params| ("track.new".into(), params));
                 }
                 Dialog::DuplicateTracks(tracks) => {
-                    if let Some(params) = tracks.show(ui, enter) {
-                        action = Some(("track.duplicate".into(), params));
-                    }
+                    action = tracks.show(ui, enter).map(|params| ("track.duplicate".into(), params));
                 }
                 Dialog::NewSession { name, sample_rate, bit_depth, recording_format, demo, location, template_path, template_category } => {
                     ui.horizontal(|ui| {
