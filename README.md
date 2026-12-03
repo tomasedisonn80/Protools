@@ -289,13 +289,13 @@ A native mixer playtest changed the pre-fader mode of Send B independently and v
 | --- | --- | --- |
 | Windows x86 (32-bit) | `f111cb2e` | [MSI installer and portable ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47222320004/artifacts/15784367771) |
 | Intel macOS | `f111cb2e` | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47222320004/artifacts/15782584104) |
-| Apple Silicon | `c18dc749` | [App disk image and CLI ZIP, cross-built on Intel](https://github.com/tomasedisonn80/Protools/actions/runs/47218254049/artifacts/15780858692) |
+| Apple Silicon | `f111cb2e` | [App disk image and CLI ZIP, cross-built on Intel](https://github.com/tomasedisonn80/Protools/actions/runs/47222320028/artifacts/15783991977) |
 
 Each bundle includes `SOURCE-COMMIT` and `SHA256SUMS`. The Windows packages are unsigned. The
 installer platform and both portable executables were verified as 32-bit x86. The two macOS app and
 CLI bundles were independently verified as x86_64 and ARM64, respectively. The macOS apps use ad-hoc
 signing and are unnotarized. GitHub reported a capacity limit for native Apple Silicon runners.
-[Windows x86 workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47222320004) · [Intel macOS workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47222320004) · [Apple Silicon packaging workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47218254049) · [Native Apple Silicon runner attempt](https://github.com/tomasedisonn80/Protools/actions/runs/47219129160)
+[Windows x86 workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47222320004) · [Intel macOS workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47222320004) · [Apple Silicon packaging workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47222320028) · [Native Apple Silicon runner attempt](https://github.com/tomasedisonn80/Protools/actions/runs/47219129160)
 
 ## Status and roadmap
 
