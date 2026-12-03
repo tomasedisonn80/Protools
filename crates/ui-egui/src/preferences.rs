@@ -256,6 +256,7 @@ struct PreferencesDraft {
     save_logs_requested: bool,
     theme: ThemeMode,
     reduce_visual_effects: ReduceVisualEffects,
+    tooltips: crate::widgets::TooltipSettings,
     undo_levels: usize,
     auto_name_separated_clips: bool,
     auto_name_memory_locations: bool,
@@ -286,6 +287,8 @@ struct PreferencesDraft {
     checkpoints: CheckpointPreferences,
     theme_edited: bool,
     reduce_visual_effects_edited: bool,
+    function_tooltips_edited: bool,
+    detailed_tooltips_edited: bool,
     undo_levels_edited: bool,
     auto_name_separated_clips_edited: bool,
     auto_name_memory_locations_edited: bool,
@@ -328,6 +331,7 @@ impl PreferencesDraft {
             save_logs_requested: false,
             theme: app.ui.theme,
             reduce_visual_effects: app.ui.reduce_visual_effects,
+            tooltips: app.ui.tooltips,
             undo_levels: app.ui.undo_levels,
             auto_name_separated_clips: app.ui.auto_name_separated_clips,
             auto_name_memory_locations: app.ui.auto_name_memory_locations,
@@ -358,6 +362,8 @@ impl PreferencesDraft {
             checkpoints: app.ui.historical_checkpoints,
             theme_edited: false,
             reduce_visual_effects_edited: false,
+            function_tooltips_edited: false,
+            detailed_tooltips_edited: false,
             undo_levels_edited: false,
             auto_name_separated_clips_edited: false,
             auto_name_memory_locations_edited: false,
@@ -400,6 +406,12 @@ impl PreferencesDraft {
         }
         if !self.reduce_visual_effects_edited {
             self.reduce_visual_effects = app.ui.reduce_visual_effects;
+        }
+        if !self.function_tooltips_edited {
+            self.tooltips.functions = app.ui.tooltips.functions;
+        }
+        if !self.detailed_tooltips_edited {
+            self.tooltips.details = app.ui.tooltips.details;
         }
         if !self.undo_levels_edited {
             self.undo_levels = app.ui.undo_levels;
@@ -503,6 +515,8 @@ impl PreferencesDraft {
     fn remember_user_edits(&mut self, before: Self) {
         self.theme_edited |= self.theme != before.theme;
         self.reduce_visual_effects_edited |= self.reduce_visual_effects != before.reduce_visual_effects;
+        self.function_tooltips_edited |= self.tooltips.functions != before.tooltips.functions;
+        self.detailed_tooltips_edited |= self.tooltips.details != before.tooltips.details;
         self.undo_levels_edited |= self.undo_levels != before.undo_levels;
         self.auto_name_separated_clips_edited |= self.auto_name_separated_clips != before.auto_name_separated_clips;
         self.auto_name_memory_locations_edited |= self.auto_name_memory_locations != before.auto_name_memory_locations;
@@ -568,6 +582,8 @@ enum Control {
     Radios(&'static str, &'static [&'static str]),
     Theme,
     ReduceVisualEffects,
+    FunctionTooltips,
+    DetailedTooltips,
     UndoLevels,
     AutoNameSeparatedClips,
     EnglishAutomaticNames,
@@ -618,6 +634,8 @@ impl Control {
             | Self::Radios(label, _) => label,
             Self::Theme => "UI Theme",
             Self::ReduceVisualEffects => "Reduce Visual Effects",
+            Self::FunctionTooltips => "Function Tool Tips",
+            Self::DetailedTooltips => "Detailed Tool Tips",
             Self::UndoLevels => "Levels of Undo",
             Self::AutoNameSeparatedClips => "Auto-Name Separated Clips",
             Self::EnglishAutomaticNames => "Default Automatic Naming to English",
@@ -710,8 +728,8 @@ const DISPLAY: &[Section] = &[
         title: "Basics",
         controls: &[
             Control::HiddenTrackNumbers,
-            Control::Check("Function Tool Tips"),
-            Control::Check("Detailed Tool Tips"),
+            Control::FunctionTooltips,
+            Control::DetailedTooltips,
             Control::EditLength,
             Control::Choice("Organize Plugin Menus By", "Category & Manufacturer"),
             Control::Choice("Organize Track I/O Menus By", "Type"),
@@ -1282,6 +1300,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Some(Action::Apply) => {
             let _ = app.run("ui.theme", json!({"mode": draft.theme.id()}));
             let _ = app.run("ui.reduce_visual_effects", json!({"mode": draft.reduce_visual_effects.id()}));
+            if app.ui.tooltips != draft.tooltips {
+                app.ui.tooltips = draft.tooltips;
+                app.recent_changed = true;
+            }
             let _ = app.run("ui.undo_levels", json!({"levels": draft.undo_levels}));
             if app.ui.english_automatic_names != draft.english_automatic_names {
                 app.ui.english_automatic_names = draft.english_automatic_names;
@@ -1473,6 +1495,12 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                         ui.selectable_value(&mut draft.reduce_visual_effects, mode, crate::localization::text(mode.label()));
                     }
                 });
+        }
+        Control::FunctionTooltips => {
+            ui.checkbox(&mut draft.tooltips.functions, label(control.label()));
+        }
+        Control::DetailedTooltips => {
+            ui.checkbox(&mut draft.tooltips.details, label(control.label()));
         }
         Control::UndoLevels => {
             ui.horizontal(|ui| {
@@ -1803,6 +1831,67 @@ mod tests {
         assert!(text_matches(&control.search_text(), crate::localization::Language::PortugueseBrazil.text("Auto Backup")));
         assert!(text_matches(&control.search_text(), "auto backup"));
         assert!(!text_matches(&control.search_text(), "mixagem"));
+    }
+
+    fn tooltip_text_count(h: &Harness<SoundApp>, matches: impl Fn(&str) -> bool) -> usize {
+        h.output().shapes.iter().filter(|shape| matches!(&shape.shape, egui::Shape::Text(text) if matches(&text.galley.job.text))).count()
+    }
+
+    #[test]
+    fn toolbar_function_tips_and_truncated_track_names_follow_independent_saved_preferences() {
+        const NAME: &str = "Narration reference track with an intentionally long field name";
+        const TRIM: &str = "Trim (F6)";
+        let size = egui::vec2(1400.0, 920.0);
+        let default_settings: crate::UiState = serde_json::from_value(json!({})).unwrap();
+        assert!(default_settings.tooltips.functions && default_settings.tooltips.details);
+        let mut settings = default_settings;
+        for (functions, details) in [(false, true), (true, false)] {
+            let mut h = preferences_harness(size);
+            {
+                let app = h.state_mut();
+                app.ui.tooltips = settings.tooltips;
+                app.ui.preferences_page = PreferencesPage::Display;
+                app.preferences.search = "Tool Tips".into();
+            }
+            h.run_steps(4);
+            if settings.tooltips.functions != functions {
+                h.get_by_label("Function Tool Tips").click();
+                h.run_steps(2);
+            }
+            if settings.tooltips.details != details {
+                h.get_by_label("Detailed Tool Tips").click();
+                h.run_steps(2);
+            }
+            assert_eq!(h.state().ui.tooltips, settings.tooltips);
+            h.get_by_label("OK").click();
+            h.run_steps(2);
+            assert_eq!(h.state().ui.tooltips, crate::widgets::TooltipSettings { functions, details });
+            assert!(h.state_mut().take_recent_changed());
+            settings = serde_json::from_slice(&serde_json::to_vec(&h.state().ui).unwrap()).unwrap();
+
+            let mut reopened = preferences_harness(size);
+            let app = reopened.state_mut();
+            app.ui = settings.clone();
+            assert!(!app.ui.show_preferences);
+            let track = app.run("track.new", json!({"name": NAME})).unwrap()["tracks"][0].as_u64().unwrap();
+            reopened.run_steps(4);
+            reopened.get_by_label(TRIM).hover();
+            reopened.run_steps(5);
+            let trim_hint = |text: &str| text.contains("Shift-drag an audio edge to audition the trim");
+            assert_eq!(tooltip_text_count(&reopened, trim_hint) > 0, functions);
+
+            reopened.remove_cursor();
+            reopened.run_steps(4);
+            let without_hover = tooltip_text_count(&reopened, |text| text == NAME);
+            let [left, top, _, _] = reopened.state().edit_layout.rows.iter().find(|(id, _)| *id == track).unwrap().1;
+            reopened.hover_at(egui::pos2(left + 40.0, top + 8.0));
+            reopened.run_steps(5);
+            assert_eq!(tooltip_text_count(&reopened, |text| text == NAME) > without_hover, details);
+
+            reopened.get_by_label(TRIM).click();
+            reopened.run_steps(2);
+            assert_eq!(reopened.state().engine.session().edit.tool, soundcraft_model::Tool::Trim);
+        }
     }
 
     #[test]

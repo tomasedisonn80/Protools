@@ -570,6 +570,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.preferences_page = app.ui.preferences_page;
     st.preferences_window_pos = app.ui.preferences_window_pos;
     st.reduce_visual_effects = app.ui.reduce_visual_effects;
+    st.tooltips = app.ui.tooltips;
     st.undo_levels = app.ui.undo_levels.clamp(1, 64);
     st.undo_history_show_timestamps = app.ui.undo_history_show_timestamps;
     st.keep_hidden_track_numbers = app.ui.keep_hidden_track_numbers;

@@ -160,6 +160,7 @@ pub struct UiState {
     pub preferences_page: preferences::PreferencesPage,
     pub preferences_window_pos: Option<[f32; 2]>,
     pub reduce_visual_effects: preferences::ReduceVisualEffects,
+    pub tooltips: widgets::TooltipSettings,
     pub undo_levels: usize,
     pub auto_name_separated_clips: bool,
     /// Use the displayed position for unnamed Memory Locations created during playback.
@@ -283,6 +284,7 @@ impl Default for UiState {
             preferences_page: preferences::PreferencesPage::default(),
             preferences_window_pos: None,
             reduce_visual_effects: preferences::ReduceVisualEffects::default(),
+            tooltips: widgets::TooltipSettings::default(),
             undo_levels: 64,
             auto_name_separated_clips: false,
             auto_name_memory_locations: false,
