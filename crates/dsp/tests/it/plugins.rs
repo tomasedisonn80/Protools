@@ -953,3 +953,43 @@ fn freq_shifter_parameter_changes_do_not_click() {
         }
     }
 }
+
+#[test]
+fn dither_profiles_keep_the_bit_depth_and_change_the_noise_spectrum() {
+    const FRAMES: usize = 32_768;
+    const LSB: f32 = 1.0 / 32_768.0;
+    let input = vec![sine(997.0, 1.75 * LSB, FRAMES)];
+    let spectra: Vec<_> = [0.0, 1.0, 2.0]
+        .into_iter()
+        .map(|profile| {
+            let mut plugin = prepared("dither");
+            assert!(plugin.set_param("bits", 0.0));
+            assert!(plugin.set_param("noise_shaping", profile));
+            let rendered = run(&mut *plugin, &input);
+            let error: Vec<_> = rendered[0]
+                .iter()
+                .zip(&input[0])
+                .map(|(output, source)| {
+                    assert_eq!(output / LSB, (output / LSB).round());
+                    (output - source) / LSB
+                })
+                .collect();
+            // FFT magnitudes are floored, so measure the quiet error in LSB units.
+            soundcraft_dsp::spectrum::magnitude_db(&error, FRAMES)
+        })
+        .collect();
+    let band_power = |spectrum: &[f32], start: f32, end: f32| {
+        spectrum
+            .iter()
+            .enumerate()
+            .filter(|(bin, _)| (start..end).contains(&soundcraft_dsp::spectrum::bin_hz(*bin, FRAMES, SR)))
+            .map(|(_, db)| 10.0_f64.powf(f64::from(*db) / 10.0))
+            .sum::<f64>()
+    };
+    for (lighter, stronger) in [(0, 1), (1, 2)] {
+        let low = band_power(&spectra[stronger], 300.0, 3000.0) / band_power(&spectra[lighter], 300.0, 3000.0);
+        let high = band_power(&spectra[stronger], 15_000.0, 22_000.0) / band_power(&spectra[lighter], 15_000.0, 22_000.0);
+        assert!(low < 0.25, "profile {stronger} relative lower-band power was {low}");
+        assert!(high > 2.0, "profile {stronger} relative upper-band power was {high}");
+    }
+}

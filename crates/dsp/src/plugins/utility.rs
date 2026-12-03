@@ -451,7 +451,8 @@ impl Plugin for SignalGenerator {
 
 // ---------------------------------------------------------------------------------------------
 
-static DITHER_PARAMS: [ParamInfo; 2] = [choice("bits", "Bit Depth", &["16", "20", "24"], 0), toggle("noise_shaping", "Noise Shaping", false)];
+static DITHER_PARAMS: [ParamInfo; 2] =
+    [choice("bits", "Bit Depth", &["16", "20", "24"], 0), choice("noise_shaping", "Noise Shaping", &["Off", "First Order", "Second Order"], 0)];
 
 pub static DITHER_INFO: PluginInfo = PluginInfo {
     id: "dither",
@@ -463,12 +464,12 @@ pub static DITHER_INFO: PluginInfo = PluginInfo {
     audiosuite: true,
 };
 
-/// TPDF dither and requantization with optional first-order error-feedback noise shaping.
+/// TPDF dither and requantization with selectable error-feedback noise shaping.
 /// Digital silence passes through as silence.
 pub struct Dither {
     p: Params,
     rng: Rng,
-    err: Vec<f32>,
+    errors: Vec<[f32; 2]>,
 }
 
 impl Default for Dither {
@@ -479,7 +480,7 @@ impl Default for Dither {
 
 impl Dither {
     pub fn new() -> Self {
-        Self { p: Params::new(&DITHER_PARAMS), rng: Rng::new(0xD17E), err: Vec::new() }
+        Self { p: Params::new(&DITHER_PARAMS), rng: Rng::new(0xD17E), errors: Vec::new() }
     }
 
     fn update(&mut self) {}
@@ -489,31 +490,35 @@ impl Plugin for Dither {
     param_plumbing!(DITHER_INFO);
 
     fn prepare(&mut self, _sample_rate: f32, _max_block: usize, channels: usize) {
-        self.err = vec![0.0; sane_channels(channels)];
+        self.errors = vec![[0.0; 2]; sane_channels(channels)];
     }
 
     fn reset(&mut self) {
-        self.err.iter_mut().for_each(|e| *e = 0.0);
+        self.errors.fill([0.0; 2]);
     }
 
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
-        let ch = self.err.len().min(io.len());
+        let ch = self.errors.len().min(io.len());
         let frames = frames_in(io, frames, ch);
         let bits = [16.0f32, 20.0, 24.0].get(self.p.choice(0)).copied().unwrap_or(16.0);
         let lsb = 2f32.powf(1.0 - bits);
-        let shape = self.p.on(1);
-        for (b, e) in io.iter_mut().zip(self.err.iter_mut()) {
-            for x in b.iter_mut().take(frames) {
-                if *x == 0.0 || !x.is_finite() {
-                    *x = 0.0;
-                    *e = 0.0;
+        let (previous, earlier) = match self.p.choice(1) {
+            1 => (1.0, 0.0),
+            2 => (2.0, -1.0),
+            _ => (0.0, 0.0),
+        };
+        for (buffer, errors) in io.iter_mut().zip(&mut self.errors) {
+            for sample in buffer.iter_mut().take(frames) {
+                if *sample == 0.0 || !sample.is_finite() {
+                    *sample = 0.0;
+                    *errors = [0.0; 2];
                     continue;
                 }
-                let v = if shape { *x - *e } else { *x };
-                let d = (self.rng.bipolar() + self.rng.bipolar()) * 0.5 * lsb;
-                let q = ((v + d) / lsb).round() * lsb;
-                *e = q - v;
-                *x = q.clamp(-1.0, 1.0 - lsb);
+                let shaped = *sample - previous * errors[0] - earlier * errors[1];
+                let dither = (self.rng.bipolar() + self.rng.bipolar()) * 0.5 * lsb;
+                let quantized = ((shaped + dither) / lsb).round() * lsb;
+                *errors = [quantized - shaped, errors[0]];
+                *sample = quantized.clamp(-1.0, 1.0 - lsb);
             }
         }
     }
