@@ -333,6 +333,26 @@ fn bounce_source_renders_the_named_bus() {
     assert!(std::fs::remove_dir_all(&dir).is_ok());
 }
 
+#[test]
+fn bounce_frame_padding_preserves_an_exact_exclusive_end_at_fractional_rates() {
+    let dir = crate::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Bounce-Frames").unwrap();
+    let file = dir.join("Fractional.wav");
+    let mut e = Engine::default();
+    e.session_mut().frame_rate = soundcraft_time::FrameRate::Fps29_97Drop;
+    // 48 kHz at 30000/1001 fps has sample boundaries 0, 1602, 3204, 4805 and so on.
+    let result = e
+        .execute("file.bounce_mix", &json!({"path": file, "start": 1650, "end": 3204, "pad_to_frame": true, "normalize": true, "dither": false}))
+        .unwrap();
+    assert_eq!(result["requested_range"], json!({"start": 1650, "end": 3204}));
+    assert_eq!(result["delivery_range"], json!({"start": 1602, "end": 3204}));
+    assert_eq!(result["padding"], json!({"before_samples": 48, "after_samples": 0}));
+    let bytes = std::fs::read(&file).unwrap();
+    let (_, audio) = craft_audio::decode(&bytes, Some("wav")).unwrap();
+    assert_eq!(audio.frames(), 1602);
+    assert_eq!(craft_audio::probe(&bytes, None).unwrap().bwf.unwrap().time_reference, 1602);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn remove_media(dir: &std::path::Path) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = entry.path();

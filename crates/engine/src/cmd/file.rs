@@ -4,7 +4,7 @@ use super::{
     tracks_param, tracks_required,
 };
 
-use crate::io::BounceFoldDown;
+use crate::io::{BounceFoldDown, BounceSpan};
 use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{BusId, Session, SourceId, TrackId, TrackKind};
@@ -141,7 +141,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             super::bounce_destination::configure
         ),
-        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, source?: main|bus name|bus ID, normalize?: false, dither?: true, fold_down?: stereo|mono}", always, bounce),
+        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, source?: main|bus name|bus ID, normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames)}", always, bounce),
         cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
             let dir = str_param(p, "dir").ok_or_else(|| bad("file.bounce_stems", "`dir` required"))?.to_string();
             let r = range_param(e, "file.bounce_stems", p)?;
@@ -532,15 +532,22 @@ fn fold_down_param(p: &Value, id: &str) -> Result<BounceFoldDown> {
 fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
     let job = bounce_job(e, p)?;
     let (path, seconds) = (job.path().to_string_lossy().into_owned(), e.session().sample_rate.seconds(job.range().len()));
+    let span = job.span();
     let done = job.run()?;
-    Ok(json!({
+    let mut result = json!({
         "path": path,
         "bytes": done.bytes,
         "seconds": seconds,
         "peak_db": done.peak_db,
         "lufs": done.lufs,
         "true_peak_db": done.true_peak_db,
-    }))
+    });
+    if bool_or(p, "pad_to_frame", false) {
+        result["requested_range"] = json!(span.audio);
+        result["delivery_range"] = json!(span.delivery);
+        result["padding"] = json!({"before_samples": span.leading(), "after_samples": span.trailing()});
+    }
+    Ok(result)
 }
 
 /// The bounce `file.bounce_mix` runs for `p`, not rendered yet.
@@ -552,6 +559,9 @@ pub fn bounce_job(e: &Engine, p: &Value) -> Result<crate::io::Bounce> {
     };
     let r = range_param(e, "file.bounce_mix", p)?;
     let r = if r.is_empty() { soundcraft_time::Range::new(0, e.session().content_end().max(1)) } else { r };
+    let pad_to_frame =
+        p.get("pad_to_frame").map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad("file.bounce_mix", "`pad_to_frame` must be a boolean")))?;
+    let span = BounceSpan::new(r, e.session(), pad_to_frame);
     let ext = path.and_then(|path| std::path::Path::new(path).extension()).and_then(std::ffi::OsStr::to_str).unwrap_or("wav").to_ascii_lowercase();
     let format_name = str_param(p, "format").unwrap_or(ext.as_str());
     let format = craft_audio::encode_format_for(format_name).ok_or_else(|| {
@@ -568,7 +578,7 @@ pub fn bounce_job(e: &Engine, p: &Value) -> Result<crate::io::Bounce> {
     let fold = fold_down_param(p, "file.bounce_mix")?;
     let bus = bounce_bus(e, p)?;
     let destination = super::bounce_destination::destination(e, path, format.extension())?;
-    let start = || crate::io::Bounce::new_with_fold(e.session_arc(), &destination.path, r, &opts, bus, normalize, fold);
+    let start = || crate::io::Bounce::new_with_fold(e.session_arc(), &destination.path, span, &opts, bus, normalize, fold);
     match destination.project.as_ref() {
         Some((root, folder)) => crate::io::with_project_bounce_folder(root, std::path::Path::new(folder), start),
         None => start(),

@@ -189,6 +189,49 @@ fn mono_bounce_sums_both_stereo_channels_into_one_file() {
 }
 
 #[test]
+fn bounce_dialog_pads_to_picture_frames_without_changing_the_selection() {
+    let dir = scratch("bounce-frame-padding");
+    let original = dir.join("Selected.wav");
+    let padded = dir.join("Padded.wav");
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("session.new", json!({})).unwrap();
+    let session = app.engine.session_mut();
+    session.frame_rate = soundcraft_time::FrameRate::Fps25;
+    session.timecode_start = 500;
+    add_bounce_signal(session, "Signal through the selection edges", 0.5, Route::Main);
+    let selection = soundcraft_time::Range::new(2000, 2900);
+    session.edit.selection = selection;
+    app.run("file.bounce_mix", json!({"path": original, "dither": false})).unwrap();
+    assert!(app.dialogs.open_for_command(&app.engine, "file.bounce_mix"));
+    if let Some(Dialog::Bounce { path, .. }) = &mut app.dialogs.open {
+        *path = padded.to_string_lossy().into_owned();
+    }
+    h.run_steps(2);
+    h.get_by_label("Pad to picture frames").click();
+    h.run_steps(2);
+    h.get_by_label("Bounce").click();
+    h.run_steps(2);
+    finish_bounce(&mut h);
+
+    let (_, original) = craft_audio::decode(&std::fs::read(original).unwrap(), Some("wav")).unwrap();
+    let bytes = std::fs::read(padded).unwrap();
+    let (_, output) = craft_audio::decode(&bytes, Some("wav")).unwrap();
+    // Absolute frame edges are 1920 and 3840. In the project they are 1420 and 3340.
+    assert_eq!(output.frames(), 1920);
+    assert_eq!(original.frames(), 900);
+    assert_eq!(craft_audio::probe(&bytes, None).unwrap().bwf.unwrap().time_reference, 1920);
+    for (channel, unchanged) in output.channels.iter().zip(&original.channels) {
+        assert!(channel[..580].iter().all(|sample| *sample == 0.0));
+        assert!(unchanged.iter().any(|sample| *sample > 0.1));
+        assert_eq!(&channel[580..1480], unchanged.as_slice());
+        assert!(channel[1480..].iter().all(|sample| *sample == 0.0));
+    }
+    assert_eq!(h.state().engine.session().edit.selection, selection);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn enter_on_a_focused_cancel_closes_the_dialog_and_starts_no_bounce() {
     let dir = scratch("bounce-enter-cancel");
     let file = dir.join("Mix.wav");
