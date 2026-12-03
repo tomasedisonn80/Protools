@@ -50,14 +50,6 @@ impl SoundApp {
         if id == "mix.insert" {
             self.apply_insert_defaults(&mut params);
         }
-        if id == "session.new" && self.ui.auto_click_track {
-            if params.is_null() {
-                params = serde_json::json!({});
-            }
-            if let Some(params) = params.as_object_mut() {
-                params.entry("create_click_track").or_insert(Value::Bool(true));
-            }
-        }
         if id == "mix.volume" && self.volume_preview_controls().is_some() {
             return self.preview_volume_command(&params);
         }
@@ -183,6 +175,14 @@ impl SoundApp {
     }
 
     fn apply_editing_preferences(&self, id: &str, params: &mut Value) {
+        if id == "session.new" && self.ui.auto_click_track {
+            if params.is_null() {
+                *params = serde_json::json!({});
+            }
+            if let Some(params) = params.as_object_mut() {
+                params.entry("create_click_track").or_insert(Value::Bool(true));
+            }
+        }
         if id == "track.new" && self.ui.new_tracks_tick_timebase {
             apply_track_timebase_defaults(params);
         }

@@ -1530,8 +1530,7 @@ mod tests {
     ) -> egui_kittest::Harness<'static, crate::SoundApp> {
         use soundcraft_engine::Engine;
         use soundcraft_model::{ChannelFormat, Clip, Session, TrackKind};
-        let mut s = Session::default();
-        s.key_signatures = keys;
+        let mut s = Session { key_signatures: keys, ..Session::default() };
         let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Part"));
         let clip = s.new_clip_id();
         let sequence = soundcraft_midi::Sequence { notes, ..Default::default() };
