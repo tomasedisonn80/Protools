@@ -288,13 +288,13 @@ test captured two independent input channels to separate configured folders and 
 | --- | --- | --- |
 | Windows x86 (32-bit) | `75ea1f00` | [MSI installer and portable ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47202212898/artifacts/15774715406) |
 | Intel macOS | `49a2e778` | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47195806480/artifacts/15772438069) |
-| Apple Silicon | `49a2e778` | [App disk image and CLI ZIP, cross-built on Intel](https://github.com/tomasedisonn80/Protools/actions/runs/47195806449/artifacts/15771442027) |
+| Apple Silicon | `75ea1f00` | [App disk image and CLI ZIP, cross-built on Intel](https://github.com/tomasedisonn80/Protools/actions/runs/47202212990/artifacts/15775905420) |
 
 Each bundle includes `SOURCE-COMMIT` and `SHA256SUMS`. The Windows packages are unsigned. The
 installer platform and both portable executables were verified as 32-bit x86. The two macOS app and
 CLI bundles were independently verified as x86_64 and ARM64, respectively. The macOS apps use ad-hoc
 signing and are unnotarized. GitHub reported a capacity limit for native Apple Silicon runners.
-[Platform build](https://github.com/tomasedisonn80/Protools/actions/runs/47195806480) · [Apple Silicon packaging run](https://github.com/tomasedisonn80/Protools/actions/runs/47195806449)
+[Platform build](https://github.com/tomasedisonn80/Protools/actions/runs/47202212898) · [Apple Silicon packaging run](https://github.com/tomasedisonn80/Protools/actions/runs/47202212990)
 
 ## Status and roadmap
 
