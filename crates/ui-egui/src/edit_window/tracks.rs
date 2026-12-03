@@ -258,6 +258,14 @@ pub(super) fn view_menu(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
     }
 }
 
+pub(crate) fn batch_rename_track_item(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
+    let selected = &app.engine.session().edit.selected_tracks;
+    if selected.len() > 1 && selected.contains(&id) && ui.button(crate::localization::text("Batch Rename…")).clicked() {
+        let _ = app.dialogs.open_for_command(&app.engine, "track.rename_batch");
+        ui.close();
+    }
+}
+
 pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
     let tid = id.0;
     let items: [(&str, &str); 10] = [
@@ -276,6 +284,7 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
         let selected = &app.engine.session().edit.selected_tracks;
         if selected.contains(&id) { selected.iter().map(|track| track.0).collect() } else { vec![tid] }
     };
+    batch_rename_track_item(app, ui, id);
     for (label, cmd) in items {
         if ui.button(label).clicked() {
             if cmd == "ui.rename_track" {

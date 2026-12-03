@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 mod audiosuite;
 mod batch_rename;
+mod batch_track_rename;
 mod disk_allocation;
 mod duplicate_tracks;
 mod fades;
@@ -97,6 +98,7 @@ pub enum Dialog {
     DeleteFolderTracks(Vec<TrackId>),
     BatchRename(batch_rename::BatchRename),
     NumberMarkers(marker_numbering::NumberMarkers),
+    BatchTrackRename(batch_track_rename::BatchTrackRename),
     NewSession {
         name: String,
         sample_rate: u32,
@@ -496,6 +498,7 @@ impl Dialogs {
             Dialog::RenameClip { .. } => "rename_clip",
             Dialog::BatchRename(_) => "batch_rename_clips",
             Dialog::NumberMarkers(_) => "number_markers",
+            Dialog::BatchTrackRename(_) => "batch_rename_tracks",
             Dialog::RenameMarker { .. } => "rename_marker",
             Dialog::ClearClips { .. } => "clear_clips",
             Dialog::SourceProperties(_) => "source_properties",
@@ -697,6 +700,13 @@ impl Dialogs {
             }
             "setup.disk_allocation" => Dialog::DiskAllocation(disk_allocation::DiskAllocation::new(e.session())),
             "track.new" => Dialog::NewTracks(new_tracks::NewTracks::default()),
+            "track.rename_batch" => {
+                let tracks = e.target_tracks();
+                if tracks.is_empty() {
+                    return false;
+                }
+                Dialog::BatchTrackRename(batch_track_rename::BatchTrackRename::new(tracks))
+            }
             "track.duplicate" => {
                 self.open_duplicate_tracks(e.target_tracks());
                 return true;
@@ -1438,6 +1448,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::RenameClip { .. } => "Rename Clip",
         Dialog::BatchRename(_) => "Batch Rename Clips",
         Dialog::NumberMarkers(_) => "Number Marker Names",
+        Dialog::BatchTrackRename(_) => "Batch Rename Tracks",
         Dialog::RenameMarker { .. } => "Rename Marker",
         Dialog::ClearClips { .. } => "Clear",
         Dialog::SourceProperties(_) => "Audio Source Properties",
@@ -1557,6 +1568,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     if buttons(ui, "OK", enter) {
                         action = Some(("clip.rename".into(), json!({"clip": id.0, "name": name})));
                     }
+                }
+                Dialog::BatchTrackRename(rename) => {
+                    action = rename.show(app.engine.session(), ui, enter).map(|params| ("track.rename_batch".into(), params));
                 }
                 Dialog::BatchRename(rename) => {
                     action = rename.show(ui, enter).map(|params| ("clip.rename_batch".into(), params));

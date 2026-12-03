@@ -181,6 +181,7 @@ pub const AUDIOSUITE: &[(&str, &str)] = &[
 const DIALOG_COMMANDS: &[&str] = &[
     "clip.clear",
     "track.new",
+    "track.rename_batch",
     "track.duplicate",
     "track.delete",
     "file.bounce_mix",

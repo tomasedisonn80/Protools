@@ -61,7 +61,9 @@ pub use scroll::zoom_toggle;
 #[cfg(test)]
 use scroll::{FollowFrame, follow_update};
 use scroll::{follow_zoom_toggle, hscrollbar, scroll_and_zoom, scroll_into_view};
-pub(crate) use tracks::{click_track, create_track_context_menu, create_track_from_last, height_targets, track_context_menu};
+pub(crate) use tracks::{
+    batch_rename_track_item, click_track, create_track_context_menu, create_track_from_last, height_targets, track_context_menu,
+};
 use tracks::{in_edit_window, track_row};
 use universe::universe;
 

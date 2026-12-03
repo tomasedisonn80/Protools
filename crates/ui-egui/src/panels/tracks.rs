@@ -212,8 +212,13 @@ fn draw_track_row(app: &mut SoundApp, ui: &mut Ui, row: &TrackRow, order: &[Trac
         crate::edit_window::click_track(app, row.id, ui.input(|i| i.modifiers), |s, track| list_depth(s, track).is_some());
     }
     let session = app.engine.session_arc();
-    if let Some(track) = session.track(row.id).filter(|track| track.playlists.len() > 1) {
-        resp.context_menu(|ui| alternate_lane_items(app, ui, track));
+    if let Some(track) = session.track(row.id).filter(|track| track.playlists.len() > 1 || (row.selected && session.edit.selected_tracks.len() > 1)) {
+        resp.context_menu(|ui| {
+            crate::edit_window::batch_rename_track_item(app, ui, row.id);
+            if track.playlists.len() > 1 {
+                alternate_lane_items(app, ui, track);
+            }
+        });
     }
     if resp.dragged() || resp.drag_stopped() {
         drag_track(app, ui, r, row.id, order, resp.drag_stopped());
