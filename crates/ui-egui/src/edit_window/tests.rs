@@ -1555,6 +1555,7 @@ fn scrub_then_shift_scrub_selects_the_exact_release_boundaries_in_both_direction
     let mut h = harness(2);
     h.state_mut().engine.execute("edit.tool", &json!({"tool": "scrubber"})).unwrap();
     let track = row_ids(&h)[1];
+    h.state_mut().engine.execute("edit.select", &json!({"tracks": [track.0], "start": 0, "exact": true})).unwrap();
     let origin = lane_point(&h, 1);
     let left = origin + vec2(50.0, 0.0);
     let right = origin + vec2(200.0, 0.0);
