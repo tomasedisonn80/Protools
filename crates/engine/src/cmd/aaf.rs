@@ -19,6 +19,23 @@ pub fn specs() -> Vec<CommandSpec> {
             crate::aaf::write_export(e.session(), Path::new(path), &tracks, range)
         }),
         cmd!(
+            "file.import_omf",
+            "Session Data (OMF)...",
+            ["File", "Import"],
+            None,
+            "{path, media_dir?} — OMF 2 audio tracks with embedded PCM or linked WAV/AIFF",
+            stopped,
+            |e, p| {
+                const ID: &str = "file.import_omf";
+                stopped(e).map_err(|why| bad(ID, why))?;
+                let path = str_param(p, "path").ok_or_else(|| bad(ID, "`path` required"))?;
+                let folder = str_param(p, "media_dir").map(Path::new);
+                let (session, report) = crate::aaf::import_omf(e.session(), Path::new(path), folder)?;
+                *e.session_mut() = session;
+                Ok(report)
+            }
+        ),
+        cmd!(
             "file.import_aaf",
             "Session Data (AAF)...",
             ["File", "Import"],

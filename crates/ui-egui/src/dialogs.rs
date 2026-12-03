@@ -1045,8 +1045,10 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
             | "session.save_template"
             | "track.save_preset"
             | "session.export_missing_plugins"
+            | "file.export_aaf"
             | "file.export_session_text"
     );
+    let extensions: &[&str] = if cmd == "file.import_omf" { &["omf"] } else { &[] };
     // Import Audio picks several files at once; every other open dialog takes one.
     let multi = cmd == "file.import_audio" && app.services.pick_open_many.is_some();
     if multi
@@ -1069,7 +1071,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         && !saving
         && key != "dir"
         && ui.button(crate::localization::text("Browse…")).clicked()
-        && let Some(p) = pick(cmd, &[])
+        && let Some(p) = pick(cmd, extensions)
     {
         picked = Some(p);
     }

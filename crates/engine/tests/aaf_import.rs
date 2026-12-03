@@ -383,11 +383,106 @@ fn export_selected_aaf_keeps_sample_positions_offsets_and_linked_channel_order()
     for (file, levels) in media.iter().zip([vec![0.125], vec![0.25, -0.5]]) {
         let (_, audio) = craft_audio::decode(&std::fs::read(file.as_str().unwrap()).unwrap(), Some("wav")).unwrap();
         assert_eq!(audio.frames(), 8_000);
-        assert_eq!(audio.num_channels(), levels.len());
+        assert_eq!(usize::from(audio.num_channels()), levels.len());
         for (channel, level) in audio.channels.iter().zip(levels) {
             assert!((channel[1_000] - level).abs() < 1e-6);
         }
     }
+}
+
+fn generated_omf(dir: &std::path::Path, transition: bool) -> PathBuf {
+    use craft_aaf::model::{CClip, CItem, CKind, CTrack, CTransition, Composition, Document, Source};
+    use craft_aaf::time::{FrameRate, Tick};
+    let tick = |frames| Tick::from_units(frames, 48_000);
+    let mut sources = Vec::new();
+    let mut tracks = Vec::new();
+    for (index, (name, level)) in [("Voice", 8192_i16), ("Room", -16384_i16)].into_iter().enumerate() {
+        let pcm: Vec<u8> = (0..8_000).flat_map(|_| level.to_le_bytes()).collect();
+        let external = index == 1;
+        let filename = "OMF room tone.wav";
+        if external {
+            std::fs::write(dir.join(filename), craft_audio::essence_pcm::wav_file(&pcm, 1, 48_000, 16)).unwrap();
+        }
+        sources.push(Source {
+            key: format!("test:{index}"),
+            name: name.into(),
+            kind: CKind::Sound,
+            path: external.then(|| filename.into()),
+            channel: None,
+            channels: 1,
+            file_channels: 1,
+            width: 0,
+            height: 0,
+            frame_rate: FrameRate::FPS_25,
+            sample_rate: 48_000,
+            bits: 16,
+            length: tick(8_000),
+            offset: Tick::ZERO,
+            start_tc: None,
+            tc_rate: FrameRate::FPS_25,
+            embedded: (!external).then_some(pcm),
+            markers: Vec::new(),
+            nested: None,
+        });
+        let clip = CClip { len: tick(1_440), source: index, start: tick(480 + index as i64 * 10), gain: None, name: format!("{name} edit") };
+        let mut items = vec![CItem::Filler(tick(900 + index as i64 * 50)), CItem::Clip(clip.clone())];
+        if transition && index == 0 {
+            items.push(CItem::Transition(CTransition { len: tick(240), cut: tick(120), effect: "constant_power".into() }));
+            items.push(CItem::Clip(clip));
+        }
+        tracks.push(CTrack { kind: CKind::Sound, name: name.into(), number: index as u32 + 1, channels: 1, items });
+    }
+    let composition = Composition {
+        name: "Generated OMF".into(),
+        aaf_mob_id: None,
+        rate: FrameRate::FPS_25,
+        sample_rate: 48_000,
+        width: 1920,
+        height: 1080,
+        start_tc: 90_000,
+        drop: false,
+        tracks,
+        markers: Vec::new(),
+    };
+    let document = Document { compositions: vec![composition], sources, ..Document::default() };
+    let id = craft_aaf::Identity { company: "Craft", product: "SoundCraft tests", version: "1", platform: "test", product_id: *b"soundcraft-test." };
+    let data = craft_aaf::omf::write(&document, &id, &mut craft_aaf::Report::default()).unwrap();
+    let path = dir.join(if transition { "Unsupported OMF transition.omf" } else { "PCM room tone.omf" });
+    std::fs::write(&path, data).unwrap();
+    path
+}
+
+#[test]
+fn omf_imports_embedded_and_linked_pcm_edits_with_source_offsets_and_one_undo() {
+    let fixture = AafFolder::new();
+    let path = generated_omf(&fixture.dir, false);
+    let mut engine = Engine::default();
+    let before = engine.session().to_json().unwrap();
+    let report = engine.execute("file.import_omf", &json!({"path": path})).unwrap();
+    assert_eq!(report["sources"], 2);
+    let session = engine.session();
+    assert_eq!(session.timecode_start, 172_800_000);
+    for (track, (name, start, offset, level)) in session.tracks.iter().zip([("Voice", 900, 480, 0.25), ("Room", 950, 490, -0.5)]) {
+        assert_eq!(track.name, name);
+        let clip = &track.clips()[0];
+        assert_eq!((clip.start, clip.length, clip.source_offset()), (start, 1_440, offset));
+        let audio = session.pool.get(clip.source().unwrap()).unwrap();
+        assert_eq!(audio.channel(0).unwrap()[offset as usize], level);
+    }
+    engine.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(engine.session().to_json().unwrap(), before);
+}
+
+#[test]
+fn omf_rejects_unsupported_transitions_without_appending_any_tracks() {
+    let fixture = AafFolder::new();
+    let path = generated_omf(&fixture.dir, true);
+    let mut engine = existing();
+    let before = engine.session().to_json().unwrap();
+    let error = engine.execute("file.import_omf", &json!({"path": path})).unwrap_err();
+    assert!(error.to_string().contains("OMF transitions are unsupported"), "{error}");
+    assert_eq!(engine.session().to_json().unwrap(), before);
+    assert!(engine.undo_label().is_none());
 }
 
 #[test]

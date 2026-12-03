@@ -1,8 +1,10 @@
 //! AAF boundary: the reusable interchange crate constructs the source document, then this module
 //! verifies and decodes media and maps new tracks into the destination as one undoable edit.
 mod export;
+mod omf;
 
 pub(crate) use export::{LinkedAudio, write_export};
+pub(crate) use omf::import_omf;
 
 use crate::{EngineError, Result};
 use serde_json::{Value, json};
@@ -101,8 +103,15 @@ pub fn import_into(destination: &Session, params: &Value) -> Result<(Session, Va
         }
     }
     load_media(&mut incoming, Path::new(media_dir), original_media)?;
+    let (target, track_ids, sources) = append_audio_tracks(destination, incoming)?;
+    let first_clip = target.tracks.iter().filter(|t| track_ids.contains(&t.id)).flat_map(|t| t.clips()).map(|c| c.start).min();
+    let report = json!({"first_clip_sample":first_clip,"tracks":track_ids,"sources":sources,"warnings":built.report.warnings,"handles":built.report.handles,"mapping":mapping,"shift_samples":shift,"media":media});
+    Ok((target, report))
+}
+
+fn append_audio_tracks(destination: &Session, incoming: Session) -> Result<(Session, Vec<TrackId>, usize)> {
     let mut target = destination.clone();
-    if empty {
+    if destination.tracks.is_empty() && destination.sources.is_empty() {
         target.sample_rate = incoming.sample_rate;
         target.frame_rate = incoming.frame_rate;
         target.timecode_start = incoming.timecode_start;
@@ -138,9 +147,7 @@ pub fn import_into(destination: &Session, params: &Value) -> Result<(Session, Va
         track_ids.push(track.id);
         target.tracks.push(track);
     }
-    let first_clip = target.tracks.iter().filter(|t| track_ids.contains(&t.id)).flat_map(|t| t.clips()).map(|c| c.start).min();
-    let report = json!({"first_clip_sample":first_clip,"tracks":track_ids,"sources":source_ids.len(),"warnings":built.report.warnings,"handles":built.report.handles,"mapping":mapping,"shift_samples":shift,"media":media});
-    Ok((target, report))
+    Ok((target, track_ids, source_ids.len()))
 }
 
 fn load_media(session: &mut Session, media_dir: &Path, original_media: Vec<(u32, u16, u64)>) -> Result<()> {
