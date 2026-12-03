@@ -48,15 +48,17 @@ struct Preview {
 struct CachedPreview {
     revision: u64,
     shape: FadeShape,
+    adjust_existing: bool,
     result: std::result::Result<Arc<Preview>, &'static str>,
 }
 
-pub(super) fn waveform_preview(ui: &mut Ui, engine: &Engine, shape: FadeShape) {
+pub(super) fn waveform_preview(ui: &mut Ui, engine: &Engine, shape: FadeShape, adjust_existing: bool) {
     let cache_id = ui.scope_id().with("crossfade_preview");
     let revision = engine.revision;
     let cached = ui.ctx().data(|d| d.get_temp::<CachedPreview>(cache_id));
-    let cached = cached.filter(|c| c.revision == revision && c.shape == shape).unwrap_or_else(|| {
-        let cached = CachedPreview { revision, shape, result: build_preview(engine.session(), shape).map(Arc::new) };
+    let cached = cached.filter(|c| c.revision == revision && c.shape == shape && c.adjust_existing == adjust_existing).unwrap_or_else(|| {
+        let cached =
+            CachedPreview { revision, shape, adjust_existing, result: build_preview(engine.session(), shape, adjust_existing).map(Arc::new) };
         ui.ctx().data_mut(|d| d.insert_temp(cache_id, cached.clone()));
         cached
     });
@@ -94,15 +96,20 @@ pub(super) fn waveform_preview(ui: &mut Ui, engine: &Engine, shape: FadeShape) {
     }
 }
 
-fn build_preview(s: &Session, shape: FadeShape) -> std::result::Result<Preview, &'static str> {
+fn build_preview(s: &Session, shape: FadeShape, adjust_existing: bool) -> std::result::Result<Preview, &'static str> {
     let range = s.edit.selection;
+    let propose = if adjust_existing { soundcraft_engine::edit::preview_reshaped_crossfade } else { soundcraft_engine::edit::preview_crossfade };
     let Some((track, outgoing, incoming)) = s
         .tracks
         .iter()
         .filter(|t| s.edit.selected_tracks.contains(&t.id))
-        .find_map(|track| soundcraft_engine::edit::preview_crossfade(s, track.id, range, shape).map(|(a, b)| (track, a, b)))
+        .find_map(|track| propose(s, track.id, range, shape).map(|(a, b)| (track, a, b)))
     else {
-        return Err("Select an edit between two audio clips to preview a crossfade.");
+        return Err(if adjust_existing {
+            "Select one or more existing crossfades to preview a shape change."
+        } else {
+            "Select an edit between two audio clips to preview a crossfade."
+        });
     };
     let audio = |clip: &Clip| clip.source().and_then(|id| s.pool.get(id)).filter(|audio| audio.frames() > 0);
     let (Some(a), Some(b)) = (audio(&outgoing), audio(&incoming)) else {
@@ -223,8 +230,8 @@ mod tests {
     fn crossfade_preview_draws_project_samples_and_sums_after_the_curves() {
         let mut e = pair();
         let before = e.session().clone();
-        let linear = build_preview(e.session(), FadeShape::Linear).unwrap();
-        let power = build_preview(e.session(), FadeShape::EqualPower).unwrap();
+        let linear = build_preview(e.session(), FadeShape::Linear, false).unwrap();
+        let power = build_preview(e.session(), FadeShape::EqualPower, false).unwrap();
         let peaks = |p: &Preview, side: Trace| p.columns[p.columns.len() / 2][side as usize].high;
         let (a, b, sum) = (peaks(&linear, Trace::Outgoing), peaks(&linear, Trace::Incoming), peaks(&linear, Trace::Sum));
         assert!((a - 0.25).abs() < 1e-5 && (b + 0.125).abs() < 1e-5, "the midpoint halves the two source samples");
@@ -266,6 +273,64 @@ mod tests {
             let clips = h.state().engine.session().tracks[0].clips();
             assert_eq!(clips[0].range().intersect(&clips[1].range()), Some(range));
         }
+    }
+
+    #[test]
+    fn fades_dialog_reshapes_selected_crossfades_in_one_undo_without_changing_lengths() {
+        let mut e = pair();
+        let s = e.session_mut();
+        let track = s.tracks[0].id;
+        let original = s.tracks[0].clips().to_vec();
+        for offset in [1_400, 2_800] {
+            for mut clip in original.iter().cloned() {
+                clip.id = s.new_clip_id();
+                clip.start += offset;
+                soundcraft_engine::edit::place_clip(s, track, clip);
+            }
+        }
+        for (start, end) in [(440, 760), (1_900, 2_100), (3_290, 3_510)] {
+            e.execute("edit.fades_create", &json!({"start": start, "end": end, "shape": "linear"})).unwrap();
+        }
+        {
+            let clips = &mut e.session_mut().track_mut(track).unwrap().playlist_mut().unwrap().clips;
+            clips[0].fade_out.curvature = 0.25;
+            clips[3].fade_in.curvature = -0.4;
+        }
+        e.execute("edit.select", &json!({"start": 400, "end": 2_200})).unwrap();
+        let before = e.session_arc();
+        let history = e.undo_history().len();
+        let mut expected = before.tracks[0].clips().to_vec();
+        assert_eq!((expected[0].fade_out.len, expected[2].fade_out.len, expected[4].fade_out.len), (320, 200, 220));
+        for index in [0, 2] {
+            expected[index].fade_out.shape = FadeShape::SCurve;
+            expected[index + 1].fade_in.shape = FadeShape::SCurve;
+        }
+        let app = crate::SoundApp::new(e, None, crate::Services::default());
+        let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_context_setup(crate::framework::install_headless).build_ui_state(
+            |ui, app| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::CheckBox, "Adjust Existing Crossfade Shape").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::RadioButton, "S-Curve").click();
+        h.run_steps(2);
+        assert!(h.query_by_label("Outgoing waveform").is_some());
+        assert!(h.query_by_label("Incoming waveform").is_some());
+        assert_eq!(h.state().engine.session(), before.as_ref());
+
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(2);
+        assert_eq!(h.state().engine.session().tracks[0].clips(), expected);
+        assert_eq!(h.state().engine.undo_history().len(), history + 1);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(h.state().engine.session(), before.as_ref());
     }
 
     #[test]

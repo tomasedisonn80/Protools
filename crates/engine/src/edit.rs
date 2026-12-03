@@ -1217,6 +1217,49 @@ fn proposed_crossfade(a: &Clip, b: &Clip, range: Range, a_handle: Samples, shape
     Some((a, b))
 }
 
+fn selected_crossfade(a: &Clip, b: &Clip, range: Range) -> bool {
+    let overlap = a.end().saturating_sub(b.start);
+    a.is_audio()
+        && b.is_audio()
+        && !locked(a)
+        && !locked(b)
+        && a.start <= b.start
+        && a.end() <= b.end()
+        && overlap > 0
+        && a.fade_out.len >= overlap
+        && b.fade_in.len >= overlap
+        && range.start <= b.start
+        && range.end >= a.end()
+}
+
+/// Propose a shape change on the first existing crossfade entirely inside the edit range.
+pub fn preview_reshaped_crossfade(s: &Session, track: TrackId, range: Range, shape: FadeShape) -> Option<(Clip, Clip)> {
+    let (a, b) = s.track(track)?.clips().windows(2).find_map(|pair| {
+        let [a, b] = pair else { return None };
+        selected_crossfade(a, b, range).then_some((a, b))
+    })?;
+    let (mut a, mut b) = (a.clone(), b.clone());
+    a.fade_out.shape = shape;
+    b.fade_in.shape = shape;
+    Some((a, b))
+}
+
+/// Change the shape of each selected crossfade in place, keeping its clip and curve boundaries.
+pub fn reshape_crossfades(s: &mut Session, track: TrackId, range: Range, shape: FadeShape) -> usize {
+    let Some(playlist) = s.track_mut(track).and_then(|track| track.playlist_mut()) else { return 0 };
+    let mut found = 0;
+    for i in 1..playlist.clips.len() {
+        let (earlier, later) = playlist.clips.split_at_mut(i);
+        let (a, b) = (&mut earlier[i - 1], &mut later[0]);
+        if selected_crossfade(a, b, range) {
+            a.fade_out.shape = shape;
+            b.fade_in.shape = shape;
+            found += 1;
+        }
+    }
+    found
+}
+
 /// Create fades from a selection: a range touching a splice can crossfade adjacent clips.
 /// An isolated start or end receives its own edge fade.
 pub fn create_fades(s: &mut Session, track: TrackId, range: Range, shape: FadeShape) -> usize {

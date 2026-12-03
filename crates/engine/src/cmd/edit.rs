@@ -198,7 +198,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Create...",
             ["Edit", "Fades"],
             Some("Cmd+F"),
-            "{shape?: linear|equal power|s-curve|exponential|logarithmic, tracks?, start?, end?} or {clip: id, side: in|out, length: samples, shape?, curvature?: -1..1}",
+            "{shape?: linear|equal power|s-curve|exponential|logarithmic, tracks?, start?, end?, adjust_existing_shape?: false} or {clip: id, side: in|out, length: samples, shape?, curvature?: -1..1}",
             has_range,
             fades_create
         ),
@@ -1317,6 +1317,11 @@ pub(super) fn strip_names(cmd: &str, p: &Value) -> Result<Option<crate::io::Stri
 }
 
 fn fades_create(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "edit.fades_create";
+    let adjust_existing = match p.get("adjust_existing_shape") {
+        None => false,
+        Some(value) => value.as_bool().ok_or_else(|| bad(id, "`adjust_existing_shape` must be boolean"))?,
+    };
     let shape = match p.get("shape") {
         None => FadeShape::EqualPower,
         Some(v) => v
@@ -1325,6 +1330,9 @@ fn fades_create(e: &mut Engine, p: &Value) -> Result<Value> {
             .ok_or_else(|| bad("edit.fades_create", "shape must be linear|equal power|s-curve|exponential|logarithmic"))?,
     };
     if p.get("clip").is_some() || p.get("side").is_some() {
+        if adjust_existing {
+            return Err(bad(id, "adjusting existing crossfades requires an edit range"));
+        }
         let curvature = match p.get("curvature") {
             None => 0.0,
             Some(value) => value
@@ -1366,9 +1374,15 @@ fn fades_create(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "edit.fades_create", p)?;
     let r = range_param(e, "edit.fades_create", p)?;
     let s = e.session_mut();
-    let n: usize = tracks.iter().map(|t| ops::create_fades(s, *t, r, shape)).sum();
+    let apply_fades = if adjust_existing { ops::reshape_crossfades } else { ops::create_fades };
+    let n: usize = tracks.iter().map(|t| apply_fades(s, *t, r, shape)).sum();
     if n == 0 {
-        return Err(bad("edit.fades_create", "the selection must cover a clip start, end or the boundary between two clips"));
+        let message = if adjust_existing {
+            "select one or more existing crossfades"
+        } else {
+            "the selection must cover a clip start, end or the boundary between two clips"
+        };
+        return Err(bad(id, message));
     }
     Ok(json!({"fades": n}))
 }

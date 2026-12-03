@@ -247,6 +247,7 @@ pub enum Dialog {
     Spot(crate::spot::Spot),
     Fades {
         shape: String,
+        adjust_existing_shape: bool,
     },
     CopyToSends(CopyToSends),
     CreateSendReturn {
@@ -845,7 +846,7 @@ impl Dialogs {
                     envelopes: false,
                 })
             }
-            "edit.fades_create" => Dialog::Fades { shape: "equal power".into() },
+            "edit.fades_create" => Dialog::Fades { shape: "equal power".into(), adjust_existing_shape: false },
             "edit.strip_silence" => {
                 let StripValues([threshold, min_ms, pre_ms, post_ms]) = self.strip_values;
                 Dialog::StripSilence { threshold, min_ms, pre_ms, post_ms }
@@ -1617,15 +1618,16 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = d.command(app.engine.session());
                     }
                 }
-                Dialog::Fades { shape } => {
+                Dialog::Fades { shape, adjust_existing_shape } => {
+                    ui.checkbox(adjust_existing_shape, crate::localization::text("Adjust Existing Crossfade Shape"));
                     for s in soundcraft_model::FadeShape::ALL {
                         ui.radio_value(shape, s.label().to_lowercase(), crate::localization::text(s.label()));
                     }
                     if let Some(proposed) = soundcraft_model::FadeShape::from_id(shape) {
-                        fades::waveform_preview(ui, &app.engine, proposed);
+                        fades::waveform_preview(ui, &app.engine, proposed, *adjust_existing_shape);
                     }
                     if buttons(ui, "OK", enter) {
-                        action = Some(("edit.fades_create".into(), json!({"shape": shape})));
+                        action = Some(("edit.fades_create".into(), json!({"shape": shape, "adjust_existing_shape": adjust_existing_shape})));
                     }
                 }
                 Dialog::StripSilence { threshold, min_ms, pre_ms, post_ms } => {
