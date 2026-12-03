@@ -273,13 +273,14 @@ and layering checks and the WebAssembly build.
 
 Codex-Dex tracks SoundCraft workflow parity against Avid's public documentation through Pro Tools 2026.11.
 The [1,000-workflow inventory](docs/codex-dex/parity.md) records each gap, baseline evidence and
-acceptance check. Linux regression evidence covers **178 workflows**, including alternate marker rulers, selection
-counters, MIDI note timing, automation preview, session media import, and clip filtering.
-**822 inventory entries remain open.** [Linux verification](docs/codex-dex/verification.md)
+acceptance check. Linux regression evidence covers **210 workflows**, including track-specific marker rulers,
+Score Editor note editing, per-track recording folders, session playlist imports, and send automation.
+**790 inventory entries remain open.** [Linux verification](docs/codex-dex/verification.md)
 
 The native Linux desktop and CLI passed a smoke test that opened and edited a generated session,
 reopened its 11 tracks and rendered a two-second 48 kHz WAV. A separate desktop test resized the
-session overview while keeping the horizontal timeline scale fixed.
+session overview while keeping the horizontal timeline scale fixed. The latest desktop recording
+test captured two independent input channels to separate configured folders and reopened both takes.
 
 ### Codex-Dex downloads
 
@@ -295,9 +296,9 @@ both portable executables were verified as 32-bit x86. The Intel Mac bundle was 
 include `SOURCE-COMMIT` and `SHA256SUMS`. The macOS package uses ad-hoc signing and is unnotarized.
 
 The Apple Silicon bundle was built from `5677dd88` on an Intel Mac runner. Both packaged executables
-were independently verified as arm64 against the SHA-256 manifest and source commit. For the newer
-Linux-verified revision, GitHub reported a native Apple Silicon runner capacity limit and the
-Intel-hosted build is running. [Native platform run](https://github.com/tomasedisonn80/Protools/actions/runs/47190751930) · [Apple Silicon packaging run](https://github.com/tomasedisonn80/Protools/actions/runs/47191849159)
+were independently verified as arm64 against the SHA-256 manifest and source commit. GitHub reported
+a native Apple Silicon runner capacity limit for `9f1d9459`. The Intel-hosted build of that snapshot
+is running. [Native platform run](https://github.com/tomasedisonn80/Protools/actions/runs/47190751930) · [Apple Silicon packaging run](https://github.com/tomasedisonn80/Protools/actions/runs/47191849159)
 
 ## Status and roadmap
 
