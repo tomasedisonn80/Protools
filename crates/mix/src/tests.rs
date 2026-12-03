@@ -735,8 +735,17 @@ fn fixed_midi_delay_stays_twenty_milliseconds_across_a_tempo_change() {
     for (mode, value, offsets) in [("delay_ms", 20.0, [960, 960]), ("delay", 48.0, [1200, 2400])] {
         session.edit.values.clear();
         session.edit.values.insert(format!("rtp.{}.{mode}", track.0), value);
-        for note in &sequence.notes {
+        session.edit.values.insert(format!("rtp.{}.transpose", track.0), 5.0);
+        let owner = session.track(track).unwrap();
+        let clip = session.find_clip(clip).unwrap().1;
+        let playback = MidiPlaybackTransform::new(&session, owner);
+        let preview: Vec<_> = playback.preview_notes(&session, clip, &sequence.notes).collect();
+        assert_eq!(preview.len(), sequence.notes.len());
+        for ((note, shown), offset) in sequence.notes.iter().zip(&preview).zip(offsets) {
             let pos = session.tempo.tick_to_samples(note.start, session.sample_rate);
+            assert_eq!(shown.on, pos + offset);
+            assert_eq!(shown.off, session.tempo.tick_to_samples(note.end(), session.sample_rate) + offset);
+            assert_eq!(shown.pitch, note.pitch + 5);
             schedule_notes(
                 &session,
                 session.track(track).unwrap(),
@@ -748,7 +757,7 @@ fn fixed_midi_delay_stays_twenty_milliseconds_across_a_tempo_change() {
                 NotePlayback { chase: false, onsets_from: None },
             );
         }
-        assert_eq!(std::mem::take(&mut *timed.lock().unwrap()), [(offsets[0], 60), (offsets[1], 62)]);
+        assert_eq!(std::mem::take(&mut *timed.lock().unwrap()), [(offsets[0] as usize, 65), (offsets[1] as usize, 67)]);
     }
     let ClipContent::Midi { sequence: stored } = &session.find_clip(clip).unwrap().1.content else { panic!("MIDI clip required") };
     assert_eq!(*stored, sequence);

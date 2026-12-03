@@ -81,7 +81,8 @@ pub use live_midi::{LiveMidi, MAX_MIDI_PORTS, MAX_OWNERS, MidiPorts, midi_port_b
 pub use meter::{StripDelay, StripMeter};
 use midi::sync_sample;
 pub use midi::{
-    MIDI_NOTE_CHASE_DISABLED_PREFIX, MIDI_RTP_MAX_DELAY_MS, MidiRtpQuantize, midi_note_chase_enabled, midi_rtp_delay_ms, midi_rtp_quantize,
+    MIDI_NOTE_CHASE_DISABLED_PREFIX, MIDI_RTP_MAX_DELAY_MS, MidiPlaybackNote, MidiPlaybackTransform, MidiRtpQuantize, midi_note_chase_enabled,
+    midi_rtp_delay_ms, midi_rtp_quantize,
 };
 pub use offline::{
     MAX_RENDER_SAMPLES, RangeRender, fold_down_stereo, render_bus, render_clips, render_range, render_track_pre_fader, source_channels,
