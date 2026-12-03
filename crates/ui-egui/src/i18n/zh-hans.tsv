@@ -1944,3 +1944,5 @@ automation	trim	微调
 	Automation Safe	自动化写入保护
 	auto {} · Safe	自动化 {} · 已保护
 	Safe	已保护
+	Use User Time Stamp	使用用户时间戳
+	Spot to the saved user time stamp	定位到保存的用户时间戳

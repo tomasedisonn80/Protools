@@ -1,6 +1,8 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Use User Time Stamp" => "Usar o registro de tempo do usuário",
+        "Spot to the saved user time stamp" => "Posicionar no registro de tempo salvo pelo usuário",
         "Safe" => "Protegido",
         "auto {} · Safe" => "auto {} · protegido",
         "Automation Safe" => "Proteção de automação",
