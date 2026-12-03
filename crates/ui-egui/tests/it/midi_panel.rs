@@ -1,25 +1,10 @@
-use egui::{Event, Id, PointerButton, Pos2, RawInput, Rect, accesskit::Role, pos2, vec2};
+use egui::{Event, PointerButton, Pos2, Rect, accesskit::Role, pos2, vec2};
 use egui_kittest::{
     Harness,
     kittest::{Queryable, by},
 };
 use serde_json::json;
 use soundcraft_ui_egui::{Services, SoundApp, midi_editor};
-
-fn frame(ctx: &egui::Context, app: &mut SoundApp, events: Vec<Event>) {
-    let raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))), events, ..Default::default() };
-    ctx.run_ui(raw, |ui| {
-        app.logic(ui.ctx());
-        app.ui(ui);
-    })
-    .textures_delta
-    .clear();
-}
-
-/// The MIDI editor's last laid-out body rectangle, stored by the dock.
-fn panel(ctx: &egui::Context) -> Rect {
-    ctx.data(|data| data.get_temp::<Rect>(Id::unique("soundcraft-midi-body"))).unwrap()
-}
 
 fn button(pos: Pos2, pressed: bool) -> Event {
     Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() }
@@ -47,33 +32,25 @@ fn a_selected_video_clip_is_not_a_midi_target() {
 
 #[test]
 fn only_pencil_inserts_notes_in_the_midi_roll() {
-    use soundcraft_model::{ClipContent, Tool};
+    use soundcraft_model::Tool;
 
-    let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, Services::default());
-    app.ui.show_midi_editor = true;
-    let created = app.run("midi.new_clip", json!({"track": "Keys", "start": 0, "length": 96000})).unwrap();
-    let clip = created["clip"].as_u64().unwrap();
-    app.run("edit.select", json!({"clips": [clip]})).unwrap();
-    let ctx = egui::Context::default();
-    soundcraft_ui_egui::framework::install_headless(&ctx);
-    for _ in 0..6 {
-        frame(&ctx, &mut app, vec![]);
-    }
-    let body = panel(&ctx);
-    let point = pos2(body.left() + 200.0, body.top() + 60.0);
+    let (mut h, clip) = roll_harness(&[]);
+    let row = h.get_by_role_and_label(Role::Button, "C3").rect();
+    let point = pos2(row.right() + 200.0, row.center().y);
     for tool in Tool::ALL.into_iter().filter(|tool| *tool != Tool::Pencil).chain([Tool::Pencil]) {
-        app.run("edit.tool", json!({"tool": tool.id()})).unwrap();
-        let before = app.engine.session().clone();
-        frame(&ctx, &mut app, vec![Event::PointerMoved(point)]);
-        frame(&ctx, &mut app, vec![button(point, true)]);
-        frame(&ctx, &mut app, vec![button(point, false)]);
-        let (_, edited) = app.engine.session().find_clip(soundcraft_model::ClipId(clip)).unwrap();
-        let ClipContent::Midi { sequence } = &edited.content else { panic!("MIDI clip required") };
+        h.state_mut().run("edit.tool", json!({"tool": tool.id()})).unwrap();
+        let before = h.state().engine.session_arc();
+        click_roll(&mut h, point, egui::Modifiers::NONE);
+        let notes = h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+        let notes = notes["notes"].as_array().unwrap();
         if tool == Tool::Pencil {
-            assert_eq!(sequence.notes.len(), 1);
-            app.run("edit.undo", json!({})).unwrap();
+            assert_eq!(notes.len(), 1);
+            assert_eq!(notes[0]["pitch"], 60);
+            h.state_mut().run("edit.undo", json!({})).unwrap();
+        } else {
+            assert!(notes.is_empty(), "{tool:?} click must not insert a note");
         }
-        assert!(*app.engine.session() == before, "{tool:?} click must not change the session");
+        assert!(*h.state().engine.session() == *before, "{tool:?} click must not change the session after undoing the Pencil insertion");
     }
 }
 
