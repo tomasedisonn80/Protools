@@ -136,7 +136,7 @@ fn aaf_converts_audio_to_an_existing_session_rate_and_keeps_media_confined() {
 fn mixed_rate_aaf_media_preserves_edit_positions_offsets_and_pitch() {
     let mut fixture = Fixture::new();
     let path = fixture.dir.join("Tone 44.1k.wav");
-    let tone = |sample: usize, rate| (sample as f32 * 440.0 * std::f32::consts::TAU / rate).sin() * 0.5;
+    let tone = |sample: usize, rate: f32| (sample as f32 * 440.0 * std::f32::consts::TAU / rate).sin() * 0.5;
     let audio = AudioBuffer { sample_rate: 44_100, channels: vec![(0..44_100).map(|sample| tone(sample, 44_100.0)).collect()] };
     let bytes = craft_audio::encode(&audio, &EncodeOptions::new(craft_audio::EncodeFormat::Wav).with_bit_depth(BitDepth::Int16)).unwrap();
     std::fs::write(&path, bytes).unwrap();
