@@ -9,7 +9,7 @@ use super::more_util::toggle_flag;
 use crate::edit as ops;
 use crate::{Clipboard, Engine, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_model::{Clip, ClipId, EditMode, Fade, FadeShape, Session, TrackId};
+use soundcraft_model::{AutomationPoint, Clip, ClipId, EditMode, Fade, FadeShape, Session, TrackId};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -58,7 +58,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Repeat to Fill Selection",
             ["Edit", "Paste Special"],
             Some("Cmd+Alt+V"),
-            "{}",
+            "{tracks?, start?, end?} — repeats clips or automation-only clipboard data",
             has_clipboard,
             repeat_to_fill
         ),
@@ -502,15 +502,21 @@ fn clear_automation(e: &mut Engine, p: &Value, which: Option<&str>) -> Result<Va
     Ok(json!({"points_removed": n}))
 }
 
+const MAX_FILL_REPEATS: Samples = 10_000;
+const MAX_FILL_AUTOMATION_POINTS: usize = 1_000_000;
+
 fn repeat_to_fill(e: &mut Engine, p: &Value) -> Result<Value> {
     let range = range_param(e, "edit.paste_repeat_to_fill", p)?;
     let len = e.clipboard.length.max(1);
     let tracks = tracks_required(e, "edit.paste_repeat_to_fill", p)?;
+    if e.clipboard.automation_only {
+        return repeat_automation_to_fill(e, &tracks, range);
+    }
     let cb = clipboard_for_paste(e);
     let s = e.session_mut();
     let mut at = range.start;
     let mut n = 0;
-    while at < range.end && n < 10_000 {
+    while at < range.end && n < MAX_FILL_REPEATS {
         for (i, t) in tracks.iter().enumerate() {
             if let Some(clips) = cb.tracks.get(i % cb.tracks.len().max(1)) {
                 let trimmed: Vec<_> = clips
@@ -532,6 +538,65 @@ fn repeat_to_fill(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     e.clipboard = cb;
     Ok(json!({"repeats": n}))
+}
+
+fn repeat_automation_to_fill(e: &mut Engine, tracks: &[TrackId], range: soundcraft_time::Range) -> Result<Value> {
+    let id = "edit.paste_repeat_to_fill";
+    let range = soundcraft_time::Range::new(range.start.max(0), range.end.max(0));
+    let length = e.clipboard.length;
+    if range.is_empty() || length <= 0 {
+        return Err(bad(id, "automation fill needs a nonempty source and destination range"));
+    }
+    let repeats = (range.len() - 1) / length + 1;
+    if repeats > MAX_FILL_REPEATS {
+        return Err(bad(id, "automation fill would exceed 10,000 repeats"));
+    }
+    let automation = &e.clipboard.automation;
+    let lanes_for = |i| automation.get(i % automation.len().max(1)).into_iter().flatten().filter(|lane| !lane.points.is_empty());
+    let total = tracks
+        .iter()
+        .enumerate()
+        .flat_map(|(i, _)| lanes_for(i))
+        .fold(0usize, |total, lane| total.saturating_add(lane.points.len().saturating_add(2).saturating_mul(repeats as usize).saturating_add(2)));
+    if total == 0 {
+        return Err(bad(id, "no automation has been copied"));
+    }
+    if total > MAX_FILL_AUTOMATION_POINTS {
+        return Err(bad(id, "automation fill would generate too many points"));
+    }
+
+    let automation = automation.clone();
+    let s = e.session_mut();
+    for (i, id) in tracks.iter().enumerate() {
+        let Some(sources) = automation.get(i % automation.len().max(1)) else { continue };
+        let Some(track) = s.track_mut(*id) else { continue };
+        let mut seen = std::collections::HashSet::new();
+        for source in sources.iter().filter(|&lane| !lane.points.is_empty() && seen.insert(&lane.param)) {
+            let base = super::mix::current_value(track, &source.param);
+            let dst = track.lane_mut(&source.param);
+            let mut points = Vec::new();
+            let first = range.start.saturating_sub(1).max(0);
+            if first < range.start {
+                points.push(AutomationPoint { at: first, value: dst.value_at(first, base) });
+            }
+            for i in 0..repeats {
+                let at = range.start + i * length;
+                let last = length.min(range.end - at) - 1;
+                points.push(AutomationPoint { at, value: source.value_at(0, base) });
+                points.extend(
+                    source.points.iter().filter(|pt| pt.at > 0 && pt.at < last).map(|pt| AutomationPoint { at: at + pt.at, value: pt.value }),
+                );
+                if last > 0 {
+                    points.push(AutomationPoint { at: at + last, value: source.value_at(last, base) });
+                }
+            }
+            points.push(AutomationPoint { at: range.end, value: dst.value_at(range.end, base) });
+            let start = dst.points.partition_point(|point| point.at < first);
+            let end = dst.points.partition_point(|point| point.at <= range.end);
+            dst.points.splice(start..end, points);
+        }
+    }
+    Ok(json!({"repeats": repeats}))
 }
 
 fn select_all(e: &mut Engine, _: &Value) -> Result<Value> {
@@ -1169,6 +1234,50 @@ fn consolidate(e: &mut Engine, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn repeat_automation_fills_complete_cycles_and_a_bounded_partial_cycle() {
+        use soundcraft_model::{AutoParam, ChannelFormat, SourceId, TrackKind};
+        let mut s = Session::default();
+        let source = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Pan pattern"));
+        let dest = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Destination"));
+        let pan = AutoParam::Pan(0);
+        let pattern = s.track_mut(source).unwrap().lane_mut(&pan);
+        for (at, value) in [(0, -0.8), (25, 0.4), (75, 0.7), (99, -0.2)] {
+            pattern.set_point(at, value);
+        }
+        let pattern = pattern.clone();
+        let clip = Clip::audio(s.new_clip_id(), "Audio across the selection", SourceId(1), 0, 100, 900);
+        let track = s.track_mut(dest).unwrap();
+        track.playlist_mut().unwrap().clips.push(clip);
+        let pan_lane = track.lane_mut(&pan);
+        for (at, value) in [(200, 0.9), (310, -0.9), (620, 1.0)] {
+            pan_lane.set_point(at, value);
+        }
+        let old_pan = pan_lane.clone();
+        track.lane_mut(&AutoParam::Volume).set_point(310, -18.0);
+        let old_volume = track.lane(&AutoParam::Volume).unwrap().clone();
+        let old_clips = track.clips().to_vec();
+        s.edit.edit_mode = EditMode::Shuffle;
+        let mut e = Engine::new(s);
+        e.execute("edit.copy_pan_automation", &json!({"track": source.0, "start": 0, "end": 100})).unwrap();
+        e.execute("edit.select", &json!({"tracks": [dest.0], "start": 250, "end": 500})).unwrap();
+        assert_eq!(e.execute("edit.paste_repeat_to_fill", &json!({})).unwrap()["repeats"], 3);
+        let track = e.session().track(dest).unwrap();
+        assert_eq!(track.clips(), old_clips);
+        assert_eq!(track.lane(&AutoParam::Volume), Some(&old_volume));
+        let result = track.lane(&pan).unwrap();
+        for at in 250..500 {
+            let expect = pattern.value_at((at - 250) % 100, 0.0);
+            assert!((result.value_at(at, 0.0) - expect).abs() < 1e-6, "wrong pan at {at}");
+        }
+        for at in (200..250).chain(500..621) {
+            assert!((result.value_at(at, 0.0) - old_pan.value_at(at, 0.0)).abs() < 1e-6, "changed outside fill at {at}");
+        }
+        assert!(result.points.iter().any(|p| p.at == 499));
+        assert!(e.undo());
+        assert_eq!(e.session().track(dest).unwrap().lane(&pan), Some(&old_pan));
+    }
+
     use super::*;
     use soundcraft_model::{ChannelFormat, Clip, ClipContent, TrackId, TrackKind};
 
