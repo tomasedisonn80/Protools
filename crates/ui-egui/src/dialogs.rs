@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 mod audiosuite;
 mod duplicate_tracks;
+mod fades;
 mod files;
 mod session_credits;
 mod strip_silence;
@@ -745,6 +746,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::Fades { shape } => {
                     for s in soundcraft_model::FadeShape::ALL {
                         ui.radio_value(shape, s.label().to_lowercase(), crate::localization::text(s.label()));
+                    }
+                    if let Some(proposed) = soundcraft_model::FadeShape::from_id(shape) {
+                        fades::waveform_preview(ui, &app.engine, proposed);
                     }
                     if buttons(ui, "OK", enter) {
                         action = Some(("edit.fades_create".into(), json!({"shape": shape})));

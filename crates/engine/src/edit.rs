@@ -994,15 +994,48 @@ fn material_len(s: &Session, c: &Clip) -> Option<Samples> {
     }
 }
 
+fn crossfade_tail_handle(s: &Session, c: &Clip) -> Samples {
+    material_len(s, c).map_or(0, |n| n.saturating_sub(c.source_offset()).saturating_sub(c.length))
+}
+
+/// The first proposed audio crossfade on the selected track. The returned temporary clips use
+/// the same source handles and fade boundaries as Create Fades.
+pub fn preview_crossfade(s: &Session, track: TrackId, range: Range, shape: FadeShape) -> Option<(Clip, Clip)> {
+    let mut clips: Vec<_> = s.track(track)?.clips().iter().filter(|c| c.range().overlaps(&range)).collect();
+    clips.sort_by_key(|c| (c.start, c.id.0));
+    clips.windows(2).find_map(|pair| {
+        let [a, b] = pair else { return None };
+        if a.is_audio() && b.is_audio() { proposed_crossfade(a, b, range, crossfade_tail_handle(s, a), shape) } else { None }
+    })
+}
+
+fn proposed_crossfade(a: &Clip, b: &Clip, range: Range, a_handle: Samples, shape: FadeShape) -> Option<(Clip, Clip)> {
+    let boundary = a.end();
+    if b.start != boundary || range.start >= boundary || range.end <= boundary {
+        return None;
+    }
+    let before = boundary - range.start.max(a.start);
+    let after = range.end.min(b.end()) - boundary;
+    // Extend each clip into the other's territory using its handles.
+    let ext_a = after.min(a_handle).max(0);
+    let ext_b = before.min(b.source_offset()).max(0);
+    let (mut a, mut b) = (a.clone(), b.clone());
+    a.length += ext_a;
+    a.fade_out = Fade { len: (ext_a + before).min(a.length), shape, curvature: 0.0 };
+    b.trim_start_to(b.start - ext_b);
+    b.fade_in = Fade { len: (ext_b + after).min(b.length), shape, curvature: 0.0 };
+    Some((a, b))
+}
+
 /// Create fades from a selection (the incumbent's Edit › Fades › Create semantics):
 /// a range across a clip boundary makes a crossfade; at a clip start a fade-in; at its end a fade-out.
 pub fn create_fades(s: &mut Session, track: TrackId, range: Range, shape: FadeShape) -> usize {
     if range.is_empty() {
         return 0;
     }
-    let handles: Vec<(ClipId, Samples)> = {
+    let handles: HashMap<ClipId, Samples> = {
         let Some(tr) = s.track(track) else { return 0 };
-        tr.clips().iter().map(|c| (c.id, material_len(s, c).map_or(0, |n| n.saturating_sub(c.source_offset()).saturating_sub(c.length)))).collect()
+        tr.clips().iter().map(|c| (c.id, crossfade_tail_handle(s, c))).collect()
     };
     let Some(pl) = s.track_mut(track).and_then(|t| t.playlist_mut()) else { return 0 };
     pl.sort();
@@ -1011,25 +1044,12 @@ pub fn create_fades(s: &mut Session, track: TrackId, range: Range, shape: FadeSh
     let n = pl.clips.len();
     // Crossfades between adjacent clips whose boundary is inside the range.
     for i in 0..n.saturating_sub(1) {
-        let (Some(a), Some(b)) = (pl.clips.get(i).cloned(), pl.clips.get(i + 1).cloned()) else { continue };
-        let boundary = a.end();
-        if b.start == boundary && range.start < boundary && range.end > boundary {
-            let before = boundary - range.start.max(a.start);
-            let after = range.end.min(b.end()) - boundary;
-            let a_handle = handles.iter().find(|h| h.0 == a.id).map_or(0, |h| h.1);
-            let b_handle = b.source_offset();
-            // Extend each clip into the other's territory using its handles.
-            let ext_a = after.min(a_handle).max(0);
-            let ext_b = before.min(b_handle).max(0);
-            if let Some(ca) = pl.clips.get_mut(i) {
-                ca.length += ext_a;
-                ca.fade_out = Fade { len: (ext_a + before).min(ca.length), shape, curvature: 0.0 };
-            }
-            if let Some(cb) = pl.clips.get_mut(i + 1) {
-                let old = cb.start;
-                cb.trim_start_to(old - ext_b);
-                cb.fade_in = Fade { len: (ext_b + after).min(cb.length), shape, curvature: 0.0 };
-            }
+        let (earlier, later) = pl.clips.split_at_mut(i + 1);
+        let (Some(a), Some(b)) = (earlier.last_mut(), later.first_mut()) else { continue };
+        let a_handle = handles.get(&a.id).copied().unwrap_or(0);
+        if let Some((outgoing, incoming)) = proposed_crossfade(a, b, range, a_handle, shape) {
+            *a = outgoing;
+            *b = incoming;
             made += 1;
             xfaded.push(a.id);
             xfaded.push(b.id);
