@@ -796,3 +796,33 @@ fn duration_can_convert_sustain_holds_and_optionally_remove_processed_events() {
         assert_eq!(read(h.state()), original);
     }
 }
+
+#[test]
+fn midi_step_input_writes_three_eighty_percent_notes_in_two_quarter_steps() {
+    let (mut h, clip) = roll_harness(&[]);
+    let app = h.state_mut();
+    app.run("edit.select", json!({"clips": [clip], "start": 0})).unwrap();
+    soundcraft_ui_egui::menus::invoke_menu(app, "event.step_input", "Event > MIDI Operations > Step Input...");
+    assert!(app.ui.show_midi_keyboard);
+    h.run_steps(5);
+    for (label, value) in [("Step length (ticks)", 960.0), ("Tuplet notes", 3.0), ("In time of", 2.0), ("Gate (%)", 80.0)] {
+        h.get_by_role_and_label(Role::SpinButton, label).set_value_accesskit(value);
+        h.run_steps(2);
+    }
+    let keys = h.get_by_label("Step input keys").rect();
+    let width = keys.width() / 28.0;
+    for white in [0_u8, 2, 4] {
+        let point = pos2(keys.left() + (f32::from(white) + 0.5) * width, keys.bottom() - 8.0);
+        click_roll(&mut h, point, egui::Modifiers::NONE);
+    }
+    let notes = h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let produced: Vec<_> = notes["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| (n["pitch"].as_u64().unwrap(), n["start"].as_i64().unwrap(), n["length"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(produced, [(48, 0, 512), (52, 640, 512), (55, 1280, 512)]);
+    let session = h.state().engine.session();
+    assert_eq!(session.tempo.samples_to_ticks(session.edit.selection.start, session.sample_rate), 1920);
+}

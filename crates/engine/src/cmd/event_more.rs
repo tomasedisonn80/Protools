@@ -94,7 +94,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Step Input...",
             ["Event", "MIDI Operations"],
             None,
-            "{track?, pitch?: 60 | pitches?: [..], duration?: '1/8'|ticks, velocity?: 100, rest?: bool, advance?: true}",
+            "{track?, pitch?: 60 | pitches?: [..], duration?: '1/8'|ticks, tuplet?: {notes, in_time_of}, gate_percent?: 1..100, velocity?: 100, rest?: bool, advance?: true}",
             has_tracks,
             step_input
         ),
@@ -439,10 +439,40 @@ fn midi_target(e: &Engine, p: &Value, id: &str) -> Result<TrackId> {
         .ok_or_else(|| bad(id, "select a MIDI or instrument track"))
 }
 
+/// Return separate cursor advance and note length in musical ticks.
+fn step_lengths(p: &Value) -> Result<(i64, i64)> {
+    let id = "event.step_input";
+    let base = note_ticks(p.get("duration"), TICKS_PER_QUARTER / 2);
+    let step = if let Some(tuplet) = p.get("tuplet") {
+        let member = |key| {
+            tuplet
+                .get(key)
+                .and_then(Value::as_i64)
+                .filter(|value| (1..=16).contains(value))
+                .ok_or_else(|| bad(id, format!("`tuplet.{key}` must be an integer from 1 to 16")))
+        };
+        let notes = member("notes")?;
+        let ticks = base * member("in_time_of")?;
+        if ticks % notes != 0 {
+            return Err(bad(id, "the tuplet step must be a whole number of ticks"));
+        }
+        ticks / notes
+    } else {
+        base
+    };
+    let gate = match p.get("gate_percent") {
+        None => 100,
+        Some(value) => {
+            value.as_i64().filter(|percent| (1..=100).contains(percent)).ok_or_else(|| bad(id, "`gate_percent` must be an integer from 1 to 100"))?
+        }
+    };
+    Ok((step, ((step * gate + 50) / 100).max(1)))
+}
+
 fn step_input(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "event.step_input";
     let t = midi_target(e, p, id)?;
-    let dur = note_ticks(p.get("duration"), TICKS_PER_QUARTER / 2);
+    let (step, note_length) = step_lengths(p)?;
     let vel = i64_or(p, "velocity", 100).clamp(1, 127) as u8;
     let rest = bool_or(p, "rest", false);
     let pitches: Vec<u8> = match p.get("pitches").and_then(Value::as_array) {
@@ -453,7 +483,7 @@ fn step_input(e: &mut Engine, p: &Value) -> Result<Value> {
     let sr = s.sample_rate;
     let at = s.edit.selection.start.max(0);
     let tick = s.tempo.samples_to_ticks(at, sr);
-    let end_tick = tick.saturating_add(dur);
+    let end_tick = tick.saturating_add(step);
     let end = s.tempo.tick_to_samples(end_tick, sr);
     // Continue the clip under (or ending at) the insertion point, else start a new one.
     let host = s.track(t).and_then(|tr| {
@@ -478,7 +508,14 @@ fn step_input(e: &mut Engine, p: &Value) -> Result<Value> {
         if let ClipContent::Midi { sequence } = &mut c.content {
             if !rest {
                 for pitch in &pitches {
-                    sequence.notes.push(Note { pitch: *pitch, velocity: vel, release_velocity: 64, channel: 0, start: tick - base, length: dur });
+                    sequence.notes.push(Note {
+                        pitch: *pitch,
+                        velocity: vel,
+                        release_velocity: 64,
+                        channel: 0,
+                        start: tick - base,
+                        length: note_length,
+                    });
                     added += 1;
                 }
             }

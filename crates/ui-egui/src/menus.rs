@@ -603,6 +603,7 @@ const MENU_WINDOWS: &[(&str, &str)] = &[
     ("Event > Tempo Operations > Tempo Operations Window", "window.tempo_ops"),
     ("Event > Time Operations > Time Operations Window", "window.time_ops"),
     ("Event > MIDI Operations > MIDI Operations Window", "window.midi_ops"),
+    ("Event > MIDI Operations > Step Input...", "window.midi_keyboard"),
     ("Event > MIDI Real-Time Properties", "window.rtp"),
 ];
 
