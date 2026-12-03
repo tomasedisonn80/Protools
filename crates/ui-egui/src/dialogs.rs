@@ -23,6 +23,7 @@ mod fades;
 mod files;
 mod import_presets;
 mod session_credits;
+mod session_import_matches;
 pub(crate) mod session_import_profiles;
 pub(crate) mod session_templates;
 mod source_properties;
@@ -34,6 +35,7 @@ use audiosuite::audiosuite_window;
 pub use files::{NotUnicode, ask_to_save, open_path, open_session_bytes, run_or_ask, takes_path, unicode};
 use files::{OPEN_PENDING, default_dir, open_pending_session, path_dialog};
 pub use session_credits::CreditsDraft;
+pub use session_import_matches::MatchDraft;
 pub use session_import_profiles::SessionImportAttribute;
 use strip_silence::{AUTO_NAME_LABELS, STRIP_NAME_LABELS, StripRectangles, StripValues, auto_rename_action, strip_name_fields, strip_silence_action};
 pub use strip_silence::{StripRects, strip_silence_rectangles};
@@ -126,6 +128,7 @@ pub enum Dialog {
         destination_track: Option<TrackId>,
         marker_rulers: [bool; 5],
         marker_offset: String,
+        match_tracks: MatchDraft,
     },
     Bounce {
         path: String,
@@ -299,6 +302,7 @@ pub enum SessionImportMode {
     ExistingTrack,
     AutomationRange,
     MarkerRulers,
+    MatchTracks,
 }
 
 impl SessionImportMode {
@@ -308,6 +312,7 @@ impl SessionImportMode {
             Self::ExistingTrack => "Import into an existing track",
             Self::AutomationRange => "Import only the saved automation range",
             Self::MarkerRulers => "Import marker rulers",
+            Self::MatchTracks => "Match existing tracks by name",
         }
     }
 }
@@ -619,6 +624,7 @@ impl Dialogs {
                 destination_track: e.session().edit.selected_tracks.first().copied(),
                 marker_rulers: [true, false, false, false, false],
                 marker_offset: "0".to_owned(),
+                match_tracks: MatchDraft::default(),
             },
             "session.open" => Dialog::PathPrompt { cmd: id.into(), title: "Open Session".into(), path: home, key: "path".into() },
             "session.save_template" => Dialog::SaveSessionTemplate {
@@ -939,7 +945,7 @@ fn track_preset_form(
 }
 
 fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialog, enter: bool) -> Option<(String, Value)> {
-    use SessionImportMode::{AutomationRange, ExistingTrack, MarkerRulers, NewTracks};
+    use SessionImportMode::{AutomationRange, ExistingTrack, MarkerRulers, MatchTracks, NewTracks};
 
     let Dialog::ImportSessionData {
         path,
@@ -953,17 +959,21 @@ fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialo
         destination_track,
         marker_rulers,
         marker_offset,
+        match_tracks,
     } = d
     else {
         return None;
     };
     egui::ComboBox::from_id_salt("import_session_mode").selected_text(crate::localization::text(mode.label())).show_ui(ui, |ui| {
-        for choice in [NewTracks, ExistingTrack, AutomationRange, MarkerRulers] {
+        for choice in [NewTracks, ExistingTrack, MatchTracks, AutomationRange, MarkerRulers] {
             ui.selectable_value(mode, choice, crate::localization::text(choice.label()));
         }
     });
     if *mode == MarkerRulers {
         return import_marker_rulers_form(app, ui, path, marker_rulers, marker_offset, enter);
+    }
+    if *mode == MatchTracks {
+        return session_import_matches::show(app, ui, path, match_tracks, enter);
     }
     if *mode != NewTracks {
         let session = app.engine.session();

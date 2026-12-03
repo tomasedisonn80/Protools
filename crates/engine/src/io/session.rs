@@ -703,6 +703,77 @@ mod save_tests {
     }
 
     #[test]
+    fn session_data_previews_name_matches_and_imports_only_the_approved_destinations() {
+        let scratch = Scratch::new("match-import-tracks");
+        let path = scratch.0.join("Donor/Donor.scraft");
+        let mut donor = Engine::default();
+        let session = donor.session_mut();
+        let mut unapproved_media = None;
+        for (name, level) in [("Voice", 0.25), ("drums", 0.5), ("Lead", 0.75), ("Skipped", 0.125)] {
+            let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
+            let source = add_source(session, name, AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 2048]] }, None, FileFormat::Wav);
+            let clip = Clip::audio(session.new_clip_id(), name, source, 100, 550, 900);
+            crate::edit::place_clip(session, track, clip);
+            if name == "Skipped" {
+                unapproved_media = Some(source);
+            }
+        }
+        save_session(&mut donor, path.to_str().unwrap()).unwrap();
+        let unapproved = donor.session().source(unapproved_media.unwrap()).unwrap();
+        std::fs::remove_file(path.parent().unwrap().join(&unapproved.path)).unwrap();
+
+        let mut destination = Engine::default();
+        let session = destination.session_mut();
+        let existing = add_source(session, "Existing", AudioBuffer { sample_rate: 48_000, channels: vec![vec![-0.5; 2048]] }, None, FileFormat::Wav);
+        for name in ["Voice", "VOICE", "Drums", "LEAD", "lead", "Room"] {
+            let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
+            let clip = Clip::audio(session.new_clip_id(), "Existing", existing, 0, 0, 2048);
+            crate::edit::place_clip(session, track, clip);
+            session.track_mut(track).unwrap().mixer.volume_db = -3.0;
+        }
+        let wrong_width = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Stereo"));
+        let before = destination.session_arc();
+        let preview = destination.execute("file.session_import_matches", &json!({"path": path})).unwrap();
+        assert!(Arc::ptr_eq(&before, &destination.session_arc()));
+        let rows = preview["matches"].as_array().unwrap();
+        assert_eq!(rows.iter().map(|row| row["status"].as_str().unwrap()).collect::<Vec<_>>(), ["exact", "approximate", "ambiguous", "unmatched"]);
+        assert_eq!(rows[0]["candidates"].as_array().unwrap().len(), 1);
+        assert_eq!(rows[2]["candidates"].as_array().unwrap().len(), 2);
+        let ambiguous = rows[2]["candidates"].as_array().unwrap().iter().find(|candidate| candidate["name"] == "lead").unwrap();
+        let approved = json!([
+            {"source": rows[0]["source"], "destination": rows[0]["candidates"][0]["id"]},
+            {"source": rows[1]["source"], "destination": rows[1]["candidates"][0]["id"]},
+            {"source": rows[2]["source"], "destination": ambiguous["id"]},
+        ]);
+        for invalid in [wrong_width.0, approved[0]["destination"].as_u64().unwrap()] {
+            let mut rows = approved.clone();
+            rows[1]["destination"] = json!(invalid);
+            assert!(destination.execute("file.import_session_data", &json!({"path": path, "track_map": rows})).is_err());
+            assert!(Arc::ptr_eq(&before, &destination.session_arc()));
+        }
+
+        let applied = destination.execute("file.import_session_data", &json!({"path": path, "track_map": approved})).unwrap();
+        assert_eq!(applied["tracks"], json!([approved[0]["destination"], approved[1]["destination"], approved[2]["destination"]]));
+        let session = destination.session();
+        assert_eq!(session.tracks.len(), before.tracks.len());
+        for (name, level) in [("Voice", 0.25), ("Drums", 0.5), ("lead", 0.75)] {
+            let target = session.track_by_name(name).unwrap();
+            let prior = before.track_by_name(name).unwrap();
+            assert_eq!(target.id, prior.id);
+            assert_eq!(target.mixer, prior.mixer);
+            let clip = &target.clips()[0];
+            assert_eq!((clip.start, clip.source_offset(), clip.length), (550, 100, 900));
+            assert_eq!(session.pool.get(clip.source().unwrap()).unwrap().buffer.channels[0][0], level);
+        }
+        for unchanged in ["VOICE", "LEAD", "Room", "Stereo"] {
+            assert_eq!(session.track_by_name(unchanged), before.track_by_name(unchanged));
+        }
+        destination.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(destination.session().tracks, before.tracks);
+        assert_eq!(destination.session().sources, before.sources);
+    }
+
+    #[test]
     fn session_data_preserves_imported_playlist_groups_without_linking_unrelated_tracks() {
         let scratch = Scratch::new("import-playlist-groups");
         let path = scratch.0.join("Donor/Donor.scraft");
