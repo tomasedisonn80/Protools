@@ -59,6 +59,10 @@ pub(super) fn overlay(app: &mut SoundApp, ui: &mut Ui, tl: Rect, area: Rect) {
         }
         ui.ctx().request_repaint_after_secs(((1.0 - phase.fract()) / 2.0) as f32);
     }
+    if let Some(Gesture::Scrub { last, .. }) = app.gesture {
+        let x = x_of(s, tl, last);
+        painter.line_segment([pos2(x, area.min.y), pos2(x, area.max.y)], Stroke::new(1.5, playhead_colour(&t, false)));
+    }
     if app.is_playing() {
         let x = x_of(s, tl, app.position());
         painter.line_segment([pos2(x, area.min.y), pos2(x, area.max.y)], Stroke::new(1.5, playhead_colour(&t, app.engine.transport.recording)));

@@ -43,12 +43,33 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
     let stretching = matches!(app.gesture, Some(Gesture::StretchEdge { .. }));
     let primary = ctx.input(|i| i.pointer.primary_down());
     let cancel_preview = !ctx.input(|i| i.focused && !i.key_pressed(egui::Key::Escape)) || app.is_playing() || app.engine.transport.recording;
-    if (scrub && (!primary || s.edit.tool != soundcraft_model::Tool::Scrubber)) || ((scrub || audition_trim) && cancel_preview) {
+    if (scrub && s.edit.tool != soundcraft_model::Tool::Scrubber) || ((scrub || audition_trim) && cancel_preview) {
         app.cancel_scrub();
         return;
     }
     if stretching && cancel_preview {
         app.gesture = None;
+        return;
+    }
+    if let Some(Gesture::Scrub { track, anchor, .. }) = app.gesture
+        && !primary
+    {
+        app.cancel_scrub();
+        let release = ctx.input(|i| {
+            i.events.iter().rev().find_map(|event| match event {
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => Some(*pos),
+                _ => None,
+            })
+        });
+        if let Some(p) = release {
+            let at = sample_at(&s, tl, p.x).max(0);
+            let _ = app.engine.execute("transport.locate", &json!({"at": at}));
+            let mut select = json!({"start": anchor.unwrap_or(at), "end": at});
+            if s.edit.selected_tracks.is_empty() || (anchor.is_none() && !s.edit.selected_tracks.contains(&track)) {
+                select["tracks"] = json!([track.0]);
+            }
+            let _ = app.engine.execute("edit.select", &select);
+        }
         return;
     }
     let p = ctx.pointer_latest_pos();
@@ -112,12 +133,17 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
                 invalid_fade = true;
             }
         }
-        Some(Gesture::Scrub { track, last }) if at != *last => {
+        Some(Gesture::Scrub { track, last, anchor }) if at != *last => {
             if let Some(player) = &app.player {
                 player.scrub(&s, *track, *last, at);
             }
             *last = at;
-            let _ = app.engine.execute("transport.locate", &json!({"at": at}));
+            if anchor.is_some() {
+                app.engine.session_mut().edit.playhead = at;
+                app.engine.transport_requests.push(soundcraft_engine::TransportRequest::Scrub(at));
+            } else {
+                let _ = app.engine.execute("transport.locate", &json!({"at": at}));
+            }
         }
         Some(Gesture::Breakpoint { track, param, at: from }) => {
             if let Some(t) = s.track(*track)

@@ -1522,7 +1522,7 @@ fn a_drag_keeps_going_when_its_row_scrolls_away() {
 fn a_gesture_left_over_after_the_release_is_dropped() {
     let mut h = harness(1);
     let track = row_ids(&h)[0];
-    h.state_mut().gesture = Some(Gesture::Scrub { track, last: 0 });
+    h.state_mut().gesture = Some(Gesture::Scrub { track, last: 0, anchor: None });
     h.step();
     assert!(h.state().gesture.is_none());
 }
@@ -1548,6 +1548,49 @@ fn scrubber_drag_tracks_both_directions_and_releases_while_stopped() {
     h.step();
     assert!(h.state().gesture.is_none());
     assert!(!h.state().engine.transport.playing);
+}
+
+#[test]
+fn scrub_then_shift_scrub_selects_the_exact_release_boundaries_in_both_directions() {
+    let mut h = harness(2);
+    h.state_mut().engine.execute("edit.tool", &json!({"tool": "scrubber"})).unwrap();
+    let track = row_ids(&h)[1];
+    let origin = lane_point(&h, 1);
+    let left = origin + vec2(50.0, 0.0);
+    let right = origin + vec2(200.0, 0.0);
+    let sample = |p: Pos2| super::layout::sample_at(h.state().engine.session(), timeline(&h), p.x);
+    let expected = Range::new(sample(left), sample(right));
+    let undo_len = h.state().engine.undo_history().len();
+    for (first, second, a, b) in [(left, right, expected.start, expected.end), (right, left, expected.end, expected.start)] {
+        start_drag(&mut h, origin);
+        h.drop_at(first);
+        h.step();
+        let edit = &h.state().engine.session().edit;
+        assert_eq!(edit.selection, Range::point(a));
+        assert_eq!(edit.selected_tracks, vec![track]);
+
+        h.input_mut().modifiers = egui::Modifiers::SHIFT;
+        h.hover_at(first);
+        h.event(egui::Event::PointerButton { pos: first, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::SHIFT });
+        h.hover_at(first.lerp(second, 0.5));
+        h.step();
+        assert!(matches!(h.state().gesture, Some(Gesture::Scrub { anchor: Some(at), .. }) if at == a));
+        h.hover_at(first.lerp(second, 0.75));
+        h.step();
+        assert_eq!(h.state().engine.session().edit.selection, Range::point(a));
+
+        // Releasing Shift before the pointer does not lose the starting boundary.
+        h.input_mut().modifiers = egui::Modifiers::NONE;
+        h.drop_at(second);
+        h.step();
+        let edit = &h.state().engine.session().edit;
+        assert_eq!(edit.selection, expected);
+        assert_eq!(edit.playhead, b);
+        assert_eq!(edit.selected_tracks, vec![track]);
+        assert!(!h.state().engine.transport.playing);
+        assert!(h.state().gesture.is_none());
+    }
+    assert_eq!(h.state().engine.undo_history().len(), undo_len);
 }
 
 #[test]

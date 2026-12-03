@@ -335,7 +335,7 @@ pub enum Gesture {
     StretchEdge { clip: soundcraft_model::ClipId, start: bool, to: Samples },
     Fade { clip: soundcraft_model::ClipId, track: TrackId, fade_in: bool, to: Samples },
     FadeCurve { clip: soundcraft_model::ClipId, fade_in: bool, curvature: f32, anchor: (f32, f32), height: f32 },
-    Scrub { track: TrackId, last: Samples },
+    Scrub { track: TrackId, last: Samples, anchor: Option<Samples> },
     Fader { track: TrackId, start_db: f32 },
     SendFader { track: TrackId, slot: usize },
     SendPan { track: TrackId, slot: usize },

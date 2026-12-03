@@ -322,7 +322,7 @@ fn start_gesture(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::
                 }
             }),
             Tool::Scrubber if resp.drag_started_by(egui::PointerButton::Primary) && !app.is_playing() && !app.engine.transport.recording => {
-                Some(Gesture::Scrub { track: track.id, last: at_origin })
+                Some(Gesture::Scrub { track: track.id, last: at_origin, anchor: mods.shift.then_some(s.edit.selection.start) })
             }
             Tool::Scrubber => None,
             Tool::Pencil if auto_view.is_none() && track.kind.is_midi() => {
