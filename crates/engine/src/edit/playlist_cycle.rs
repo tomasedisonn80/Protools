@@ -9,11 +9,12 @@ use soundcraft_time::Range;
 use std::sync::Arc;
 
 const CMD: &str = "track.playlist_cycle_range";
+const AUDITION: &str = "track.playlist_audition";
 
 pub(crate) struct RangePreview {
     revision: u64,
     track: TrackId,
-    range: Range,
+    range: Option<Range>,
     playlist: usize,
     name: String,
     session: Arc<Session>,
@@ -24,7 +25,7 @@ impl Engine {
         self.playlist_range_preview.as_ref().filter(|preview| preview.revision == self.revision && !self.transport.recording)
     }
 
-    /// Current playback snapshot for alternate range audition, when it still matches the document.
+    /// Current playback snapshot for alternate audition, when it still matches the document.
     pub fn playlist_range_playback(&self) -> Option<Arc<Session>> {
         self.current_range_preview().map(|preview| Arc::clone(&preview.session))
     }
@@ -36,6 +37,38 @@ impl Engine {
     pub fn cancel_playlist_range_preview(&mut self) -> bool {
         self.playlist_range_preview.take().is_some()
     }
+
+    pub fn auditioning_playlist(&self, track: TrackId, playlist: usize) -> bool {
+        self.current_range_preview().is_some_and(|preview| preview.track == track && preview.playlist == playlist && preview.range.is_none())
+    }
+}
+
+pub(crate) fn audition(engine: &mut Engine, params: &Value) -> Result<Value> {
+    if engine.transport.recording {
+        return Err(bad(AUDITION, "stop recording before auditioning takes"));
+    }
+    let id = track_param(engine, AUDITION, params, "track")?.ok_or_else(|| bad(AUDITION, "`track` required"))?;
+    let playlist = params
+        .get("playlist")
+        .and_then(Value::as_u64)
+        .and_then(|index| usize::try_from(index).ok())
+        .ok_or_else(|| bad(AUDITION, "give an alternate playlist index"))?;
+    if engine.auditioning_playlist(id, playlist) {
+        engine.cancel_playlist_range_preview();
+        return Ok(json!({"track": id, "playlist": playlist, "auditioning": false}));
+    }
+    let mut snapshot = engine.session().clone();
+    let track = snapshot
+        .track_mut(id)
+        .filter(|track| track.kind == TrackKind::Audio && track.active_playlist != playlist)
+        .ok_or_else(|| bad(AUDITION, "choose an alternate playlist on an audio track"))?;
+    let take = track.playlists.get_mut(playlist).ok_or_else(|| bad(AUDITION, "the alternate playlist is unavailable"))?;
+    let name = take.name.clone();
+    let clips = std::mem::take(&mut take.clips);
+    track.playlist_mut().ok_or_else(|| bad(AUDITION, "the main playlist is unavailable"))?.clips = clips;
+    engine.playlist_range_preview =
+        Some(RangePreview { revision: engine.revision, track: id, range: None, playlist, name, session: Arc::new(snapshot) });
+    Ok(json!({"track": id, "playlist": playlist, "auditioning": true}))
 }
 
 pub(crate) fn cycle(engine: &mut Engine, params: &Value) -> Result<Value> {
@@ -56,7 +89,7 @@ pub(crate) fn cycle(engine: &mut Engine, params: &Value) -> Result<Value> {
         .ok_or_else(|| bad(CMD, "select an audio track"))?;
     let session = engine.session();
     let track = session.track(id).filter(|track| track.kind == TrackKind::Audio).ok_or_else(|| bad(CMD, "choose an audio track"))?;
-    let current = engine.current_range_preview().filter(|preview| preview.track == id && preview.range == range);
+    let current = engine.current_range_preview().filter(|preview| preview.track == id && preview.range == Some(range));
     let start = current.map_or(track.active_playlist, |preview| preview.playlist);
     let playlist = adjacent(track, start, range, forward).ok_or_else(|| bad(CMD, "no alternate takes intersect the selection"))?;
     let name = track.playlists[playlist].name.clone();
@@ -65,7 +98,7 @@ pub(crate) fn cycle(engine: &mut Engine, params: &Value) -> Result<Value> {
         None
     } else {
         let snapshot = preview_session(session, id, playlist, range).ok_or_else(|| bad(CMD, "the playlist is unavailable"))?;
-        Some(RangePreview { revision: engine.revision, track: id, range, playlist, name: name.clone(), session: Arc::new(snapshot) })
+        Some(RangePreview { revision: engine.revision, track: id, range: Some(range), playlist, name: name.clone(), session: Arc::new(snapshot) })
     };
     Ok(json!({"track": id, "playlist": playlist, "name": name, "original": original}))
 }

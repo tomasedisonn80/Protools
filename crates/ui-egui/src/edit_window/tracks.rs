@@ -199,7 +199,14 @@ fn playlist_lanes(app: &mut SoundApp, ui: &mut Ui, track: &Track, row: Rect, mai
             let label = crate::localized_format!("Playlist lane {}", pl.name);
             egui::WidgetInfo::labeled(egui::Role::Group, ui.is_enabled(), label)
         });
-        ui.painter().text(pos2(head.min.x + 4.0, head.center().y), Align2::LEFT_CENTER, &pl.name, regular(10.5), t.text_dim);
+        let name_rect = playlist_audition_control(app, ui, track, i, head).map_or(head, |button| head.with_max_x(button.min.x - 4.0));
+        ui.painter().with_clip_rect(name_rect.intersect(ui.clip_rect())).text(
+            pos2(head.min.x + 4.0, head.center().y),
+            Align2::LEFT_CENTER,
+            &pl.name,
+            regular(10.5),
+            t.text_dim,
+        );
         let painter = ui.painter().with_clip_rect(lane.intersect(ui.clip_rect()));
         let sorted = track.clips().is_sorted_by_key(|c| c.start);
         let view = Range::new(sample_at(&s, tl, tl.min.x), sample_at(&s, tl, tl.max.x));
@@ -247,6 +254,22 @@ fn playlist_lanes(app: &mut SoundApp, ui: &mut Ui, track: &Track, row: Rect, mai
         resp.on_hover_text(crate::localization::text("Click a take to promote it or drag a clip to another alternate lane"));
         y += LANE_H;
     }
+}
+
+fn playlist_audition_control(app: &mut SoundApp, ui: &mut Ui, track: &Track, playlist: usize, head: Rect) -> Option<Rect> {
+    if track.kind != TrackKind::Audio {
+        return None;
+    }
+    let active = app.engine.auditioning_playlist(track.id, playlist);
+    let name = &track.playlists[playlist].name;
+    let label =
+        if active { crate::localized_format!("Stop auditioning playlist {}", name) } else { crate::localized_format!("Audition playlist {}", name) };
+    let bounds = Rect::from_center_size(pos2(head.max.x - 16.0, head.center().y), vec2(22.0, 20.0));
+    if ui.put(bounds, egui::Button::new(if active { "■" } else { "▶" }).selected(active)).accessible_name(&label).on_hover_text(&label).clicked()
+    {
+        let _ = app.run("track.playlist_audition", json!({"track": track.id, "playlist": playlist}));
+    }
+    Some(bounds)
 }
 
 pub(super) fn view_label(track: &Track, view: &str, label: Option<&str>, compact: bool) -> String {

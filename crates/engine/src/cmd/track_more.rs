@@ -249,6 +249,15 @@ pub fn specs() -> Vec<CommandSpec> {
             crate::edit::playlist_cycle::cycle
         ),
         cmd!(
+            query "track.playlist_audition",
+            "Audition Alternate Playlist",
+            [],
+            None,
+            "{track, playlist: alternate index} — toggle playback of this take on the track",
+            always,
+            crate::edit::playlist_cycle::audition
+        ),
+        cmd!(
             "track.show_target_playlist",
             "Show Target Playlist",
             ["Track"],

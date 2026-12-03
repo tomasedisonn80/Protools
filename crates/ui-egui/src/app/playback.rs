@@ -82,12 +82,16 @@ impl SoundApp {
 
     pub(crate) fn stop_play(&mut self) {
         let write_final_point = self.automation_recording_allowed();
+        let restore_playlist = self.engine.cancel_playlist_range_preview();
         self.finish_mute_holds();
         self.cancel_scrub();
         if let Some(p) = &self.player {
             // Half-speed is a separate command. Stop must not leave that rate for the next Play.
             p.set_speed(1.0);
             p.stop();
+        }
+        if restore_playlist {
+            self.refresh_playback_monitor();
         }
         if self.engine.transport.recording {
             self.finish_recording();

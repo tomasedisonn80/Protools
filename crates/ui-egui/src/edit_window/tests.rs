@@ -2738,6 +2738,68 @@ fn shift_arrow_cycles_each_edit_track_from_its_own_playlist() {
 }
 
 #[test]
+fn alternate_playlist_lane_audition_keeps_other_tracks_audible_and_stop_restores_the_comp() {
+    use soundcraft_model::{ChannelFormat, FileFormat, Playlist};
+    use soundcraft_playback::Player;
+
+    let mut engine = soundcraft_engine::Engine::default();
+    let s = engine.session_mut();
+    let comp = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Comp"));
+    let backing = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Backing"));
+    let mut clip = |name, left, right| {
+        let audio = craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![vec![left; 8_000], vec![right; 8_000]] };
+        let source = soundcraft_engine::io::add_source(s, name, audio, None, FileFormat::Wav);
+        Clip::audio(s.new_clip_id(), name, source, 0, 0, 8_000)
+    };
+    let original_clip = clip("Main take", 0.25, 0.0);
+    let alternate_clip = clip("Alternate take", -0.375, 0.0);
+    let backing_clip = clip("Backing audio", 0.0, 0.125);
+    s.track_mut(backing).unwrap().playlists[0].clips.push(backing_clip);
+    let track = s.track_mut(comp).unwrap();
+    track.view = "playlists".into();
+    track.playlists[0].clips.push(original_clip);
+    track.playlists.push(Playlist { name: "Alternate take".into(), clips: vec![alternate_clip] });
+    s.edit.insertion_follows_playback = false;
+    s.edit.selection = Range::new(130, 270);
+    let (player, mut callback) = Player::callback_fixture(engine.session_arc());
+    let mut h = harness_with(engine);
+    h.state_mut().player = Some(player);
+    let before = h.state().engine.session_arc();
+    let undo = h.state().engine.undo_history().len();
+
+    let transport = |h: &mut Harness<SoundApp>, id| {
+        h.state_mut().run(id, json!({"from": 0})).unwrap();
+        h.state_mut().handle_transport(0.0);
+    };
+    let mut sample = || {
+        let mut output = [0.0_f32; 1024];
+        callback(&mut output);
+        [output[512], output[513]]
+    };
+    let close = |got: [f32; 2], expected: [f32; 2]| {
+        assert!(got.into_iter().zip(expected).all(|(left, right)| (left - right).abs() < 0.001), "{got:?} vs {expected:?}");
+    };
+    transport(&mut h, "transport.play");
+    close(sample(), [0.25, 0.125]);
+
+    h.get_by_role_and_label(Role::Button, "Audition playlist Alternate take").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Stop auditioning playlist Alternate take");
+    close(sample(), [-0.375, 0.125]);
+
+    transport(&mut h, "transport.stop");
+    close(sample(), [0.0, 0.0]);
+    assert!(h.state().engine.playlist_range_playback().is_none());
+    transport(&mut h, "transport.play");
+    close(sample(), [0.25, 0.125]);
+    let after = h.state().engine.session();
+    assert_eq!(after.tracks, before.tracks);
+    assert_eq!(after.sources, before.sources);
+    assert_eq!(after.edit.selection, before.edit.selection);
+    assert_eq!(h.state().engine.undo_history().len(), undo);
+}
+
+#[test]
 fn the_playlist_selector_auditions_the_selection_without_switching_the_main_playlist() {
     use soundcraft_model::{ChannelFormat, Playlist};
 

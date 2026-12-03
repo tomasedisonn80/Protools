@@ -85,7 +85,7 @@ impl SoundApp {
         self.apply_editing_preferences(id, &mut params);
         match self.engine.execute(id, &params) {
             Ok(v) => {
-                if id == "track.playlist_cycle_range" {
+                if matches!(id, "track.playlist_cycle_range" | "track.playlist_audition") {
                     self.refresh_playback_monitor();
                 }
                 if id == "session.new"
