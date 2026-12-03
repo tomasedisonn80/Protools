@@ -125,6 +125,52 @@ fn set_point_from_drops_the_points_in_between() {
 }
 
 #[test]
+fn constrained_breakpoints_copy_the_requested_neighbors_and_undo_individually() {
+    let mut s = Session::default();
+    let id = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Pan lane"));
+    let empty = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Empty lane"));
+    let tr = s.track_mut(id).unwrap();
+    tr.view = "pan".into();
+    let lane = tr.lane_mut(&AutoParam::Pan(0));
+    lane.set_point(100, -0.75);
+    lane.set_point(900, 0.5);
+    let original = lane.clone();
+    tr.lane_mut(&AutoParam::Volume).set_point(300, -18.0);
+    let volume = tr.lane(&AutoParam::Volume).unwrap().clone();
+    let mut e = Engine::new(s);
+    e.execute("edit.select", &json!({"track": id.0, "start": 300})).unwrap();
+    assert_eq!(e.execute("automation.insert_previous_value", &json!({})).unwrap(), json!({"at": 300, "points": 1}));
+    assert_eq!(
+        e.execute("automation.insert_next_value", &json!({"track": id.0, "param": "pan", "at": 600})).unwrap(),
+        json!({"at": 600, "points": 1})
+    );
+    let tr = e.session().track(id).unwrap();
+    let lane = tr.lane(&AutoParam::Pan(0)).unwrap();
+    assert_eq!(lane.points.iter().map(|point| (point.at, point.value)).collect::<Vec<_>>(), [(100, -0.75), (300, -0.75), (600, 0.5), (900, 0.5)]);
+    assert_eq!(tr.lane(&AutoParam::Volume), Some(&volume));
+    assert_eq!(e.undo_history().len(), 2);
+
+    let edited = e.session_arc();
+    let rev = e.revision;
+    for params in [
+        json!({"tracks": [id.0, empty.0], "param": "pan", "at": 750}),
+        json!({"track": id.0, "param": "pan", "at": 600}),
+        json!({"track": id.0, "param": "pan", "at": 1000}),
+    ] {
+        assert!(e.execute("automation.insert_next_value", &params).is_err());
+    }
+    assert!(std::sync::Arc::ptr_eq(&edited, &e.session_arc()));
+    assert_eq!(e.revision, rev);
+    assert_eq!(e.undo_history().len(), 2);
+    assert!(e.undo());
+    let lane = e.session().track(id).unwrap().lane(&AutoParam::Pan(0)).unwrap();
+    assert!(lane.points.iter().any(|point| point.at == 300));
+    assert!(!lane.points.iter().any(|point| point.at == 600));
+    assert!(e.undo());
+    assert_eq!(e.session().track(id).unwrap().lane(&AutoParam::Pan(0)), Some(&original));
+}
+
+#[test]
 fn clip_gain_points_inside_the_selection_are_kept() {
     let (mut e, t) = tone_session(&[(0, -6.0), (8192, -6.0)]);
     let clip = e.session().track(t).unwrap().clips()[0].id;

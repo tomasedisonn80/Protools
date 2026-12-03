@@ -202,6 +202,24 @@ pub fn specs() -> Vec<CommandSpec> {
             set_point
         ),
         cmd!(
+            "automation.insert_previous_value",
+            "Add Breakpoint at Previous Value",
+            ["Edit", "Automation"],
+            None,
+            "{tracks?, param?, at?} — uses the shown lane and edit insertion by default",
+            has_selection,
+            |e, p| insert_adjacent_point(e, p, "automation.insert_previous_value", false)
+        ),
+        cmd!(
+            "automation.insert_next_value",
+            "Add Breakpoint at Next Value",
+            ["Edit", "Automation"],
+            None,
+            "{tracks?, param?, at?} — uses the shown lane and edit insertion by default",
+            has_selection,
+            |e, p| insert_adjacent_point(e, p, "automation.insert_next_value", true)
+        ),
+        cmd!(
             "automation.write_mute_run",
             "Write Mute Interval",
             [],
@@ -859,6 +877,37 @@ fn set_point(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"at": at, "value": v}))
+}
+
+fn insert_adjacent_point(e: &mut Engine, p: &Value, id: &str, next: bool) -> Result<Value> {
+    let tracks = tracks_required(e, id, p)?;
+    let param =
+        p.get("param").map(|param| param.as_str().and_then(AutoParam::parse).ok_or_else(|| bad(id, "unknown automation parameter"))).transpose()?;
+    let at = position_param(e, id, p, "at")?.unwrap_or(e.session().edit.selection.start);
+    if at < 0 {
+        return Err(bad(id, "choose a nonnegative breakpoint position"));
+    }
+    let mut points = Vec::with_capacity(tracks.len());
+    for track in tracks {
+        let track = e.session().track(track).ok_or_else(|| bad(id, "no track"))?;
+        let param = param.clone().or_else(|| AutoParam::parse(&track.view)).unwrap_or(AutoParam::Volume);
+        let direction = if next { "next" } else { "previous" };
+        let missing = || bad(id, format!("{} has no {direction} {} breakpoint", track.name, param.label()));
+        let lane = track.lane(&param).ok_or_else(&missing)?;
+        let Err(index) = lane.points.binary_search_by_key(&at, |point| point.at) else {
+            return Err(bad(id, format!("{} already has a {} breakpoint at this position", track.name, param.label())));
+        };
+        let neighbor = if next { lane.points.get(index) } else { index.checked_sub(1).and_then(|index| lane.points.get(index)) };
+        let value = neighbor.ok_or_else(missing)?.value;
+        points.push((track.id, param, value));
+    }
+    let session = e.session_mut();
+    for (track, param, value) in &points {
+        if let Some(track) = session.track_mut(*track) {
+            track.lane_mut(param).set_point(at, *value);
+        }
+    }
+    Ok(json!({"at": at, "points": points.len()}))
 }
 
 fn write_mute_run(e: &mut Engine, p: &Value) -> Result<Value> {

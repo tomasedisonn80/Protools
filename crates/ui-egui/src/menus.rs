@@ -284,6 +284,8 @@ pub fn tree() -> Vec<MenuNode> {
     insert_path(&mut roots, "View > Waveforms > Match to Top Audio Track");
     insert_path(&mut roots, "Edit > Paste Special > Merge Automation");
     insert_path(&mut roots, "Edit > Automation > Glide and Hold to Next Breakpoint");
+    insert_path(&mut roots, "Edit > Automation > Add Breakpoint at Previous Value");
+    insert_path(&mut roots, "Edit > Automation > Add Breakpoint at Next Value");
     // Not in the observed catalog either; Pro Tools lists it right under Identify Sync Point.
     if let Some(clip) = roots.iter_mut().find(|n| n.path == "Clip") {
         let at = clip.children.iter().position(|n| n.path == "Clip > Identify Sync Point").map_or(clip.children.len(), |i| i + 1);
