@@ -1628,3 +1628,77 @@ fn tab_to_transients_visits_visible_sustain_and_notes_in_both_directions() {
     assert_eq!(clip.content, ClipContent::Midi { sequence: original });
     assert_eq!(h.state().engine.undo_history().len(), history);
 }
+
+#[test]
+fn piano_roll_key_names_are_independent_per_track_and_survive_session_reopen() {
+    use soundcraft_engine::Engine;
+
+    let (mut h, first) = roll_harness(&[60]);
+    h.state_mut().run("track.new", json!({"name": "Layer", "kind": "instrument"})).unwrap();
+    let layer = h.state_mut().run("midi.new_clip", json!({"track": "Layer", "start": 0, "end": 48_000})).unwrap()["clip"].clone();
+    h.state_mut()
+        .run("midi.note_add", json!({"clip": layer, "pitch": 60, "start_ticks": 240, "length_ticks": 360, "velocity": 75, "channel": 4}))
+        .unwrap();
+    let read = |h: &mut Harness<'_, SoundApp>| -> [serde_json::Value; 2] {
+        [&first, &layer].map(|clip| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap())
+    };
+    let original_notes = read(&mut h);
+    let selected = |h: &mut Harness<'_, SoundApp>, clip: &serde_json::Value| {
+        h.state_mut().run("edit.select", json!({"clips": [clip]})).unwrap();
+        h.run_steps(4);
+    };
+    let name = |h: &mut Harness<'_, SoundApp>, value: &str| {
+        h.get_by_role_and_label(Role::TextInput, "Piano key name").click();
+        h.step();
+        h.event(Event::Text(value.to_owned()));
+        h.run_steps(2);
+        h.get_by_label("Apply Key Name").click();
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::Button, value);
+    };
+    let open_from_key = |h: &mut Harness<'_, SoundApp>, label: &str| {
+        let at = h.get_by_role_and_label(Role::Button, label).rect().center();
+        h.event(Event::PointerMoved(at));
+        h.step();
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+            h.step();
+        }
+        h.run_steps(4);
+    };
+    selected(&mut h, &first);
+    open_from_key(&mut h, "C3");
+    name(&mut h, "Kick A");
+    selected(&mut h, &layer);
+    h.get_by_role_and_label(Role::Button, "C3").click();
+    h.run_steps(2);
+    h.get_by_label("Piano roll view").click();
+    h.run_steps(3);
+    h.get_by_label("Name Piano Key…").click();
+    h.run_steps(4);
+    name(&mut h, "Tom B");
+    assert_eq!(read(&mut h), original_notes);
+
+    let folder = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-MIDI-key-names").unwrap();
+    let path = folder.join("Named keys.scraft");
+    h.state_mut().run("session.save_as", json!({"path": path})).unwrap();
+    let mut engine = Engine::default();
+    engine.execute("session.open", &json!({"path": path})).unwrap();
+    let mut reopened = SoundApp::new(engine, None, Services::default());
+    reopened.ui.show_midi_editor = true;
+    *h.state_mut() = reopened;
+    for (clip, label) in [(&first, "Kick A"), (&layer, "Tom B")] {
+        selected(&mut h, clip);
+        h.get_by_role_and_label(Role::Button, label);
+    }
+    assert_eq!(read(&mut h), original_notes);
+
+    open_from_key(&mut h, "Tom B");
+    h.get_by_label("Restore Standard Name").click();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "C3");
+    selected(&mut h, &first);
+    h.get_by_role_and_label(Role::Button, "Kick A");
+    assert_eq!(read(&mut h), original_notes);
+    std::fs::remove_dir_all(folder).unwrap();
+}

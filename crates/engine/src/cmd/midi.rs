@@ -4,7 +4,7 @@ use super::{CommandSpec, always, bad, clip_id, clip_ids_param, has_selection, ha
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_midi::{CtrlEvent, CtrlKind, Note, Sequence};
-use soundcraft_model::{Clip, ClipContent, ClipId};
+use soundcraft_model::{Clip, ClipContent, ClipId, Session, TrackId};
 use soundcraft_time::{BarBeat, TICKS_PER_QUARTER, TempoMap};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -18,6 +18,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{track? | tracks?, enabled?: bool} (toggles when omitted)",
             has_selection,
             set_note_chase
+        ),
+        cmd!(
+            "track.midi_key_name",
+            "Set MIDI Key Name",
+            [],
+            None,
+            "{track?, pitch: 0..127, name?: text (empty restores standard name)}",
+            always,
+            midi_key_name
         ),
         cmd!(query "midi.notes", "List MIDI Notes", [], None, "{clip}", always, notes),
         cmd!(
@@ -97,6 +106,61 @@ pub fn specs() -> Vec<CommandSpec> {
             notes_move
         ),
     ]
+}
+
+pub const MAX_MIDI_KEY_NAME: usize = 80;
+
+fn midi_key_prefix(track: TrackId) -> String {
+    format!("midi.key_name.{}.", track.0)
+}
+
+/// Custom piano-roll labels on one MIDI or Instrument track, indexed by the sounding pitch.
+pub fn midi_key_names(session: &Session, track: TrackId) -> BTreeMap<u8, &str> {
+    let prefix = midi_key_prefix(track);
+    session
+        .edit
+        .flags
+        .range(prefix.clone()..)
+        .map_while(|flag| flag.strip_prefix(&prefix))
+        .filter_map(|entry| {
+            let (pitch, name) = entry.split_once('=')?;
+            let pitch = pitch.parse::<u8>().ok().filter(|pitch| *pitch <= 127)?;
+            (!name.is_empty()).then_some((pitch, name))
+        })
+        .collect()
+}
+
+fn midi_key_name(e: &mut Engine, p: &Value) -> Result<Value> {
+    let command = "track.midi_key_name";
+    let tracks = tracks_required(e, command, p)?;
+    let [track] = tracks.as_slice() else { return Err(bad(command, "choose one MIDI or Instrument track")) };
+    if !e.session().track(*track).is_some_and(|owner| owner.kind.is_midi()) {
+        return Err(bad(command, "choose one MIDI or Instrument track"));
+    }
+    let pitch = p
+        .get("pitch")
+        .and_then(Value::as_u64)
+        .filter(|pitch| *pitch <= 127)
+        .map(|pitch| pitch as u8)
+        .ok_or_else(|| bad(command, "`pitch` must be in 0..=127"))?;
+    let key = format!("{}{pitch}", midi_key_prefix(*track));
+    let current = super::more_util::text(&e.session().edit, &key);
+    let name = match p.get("name") {
+        None => current,
+        Some(value) => {
+            let name = value
+                .as_str()
+                .map(str::trim)
+                .filter(|name| name.chars().count() <= MAX_MIDI_KEY_NAME && !name.chars().any(char::is_control))
+                .ok_or_else(|| bad(command, "a key name must be plain text of at most 80 characters"))?;
+            let custom = (!name.is_empty()).then_some(name);
+            if current.as_deref() != custom {
+                super::more_util::set_text(&mut e.session_mut().edit, &key, custom);
+            }
+            custom.map(str::to_owned)
+        }
+    };
+    Ok(json!({"track": track.0, "pitch": pitch, "name": name}))
 }
 
 fn set_note_chase(e: &mut Engine, p: &Value) -> Result<Value> {
