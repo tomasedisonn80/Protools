@@ -108,7 +108,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Insert Plugin",
             [],
             None,
-            "{track?, slot?: 0..9 | a..j, plugin: id, params?: {id: value}, auto_arm?: bool}",
+            "{track?, slot?: 0..9 | a..j, plugin: id, params?: {id: value}, preset?: string, auto_arm?: bool}",
             has_selection,
             insert
         ),
@@ -569,6 +569,9 @@ fn insert(e: &mut Engine, p: &Value) -> Result<Value> {
     let slot =
         explicit.or_else(|| tr.mixer.inserts.iter().position(Option::is_none)).ok_or_else(|| bad("mix.insert", "all insert slots are in use"))?;
     let mut ins = Insert::new(info.id);
+    if let Some(name) = str_param(p, "preset") {
+        ins.preset = name.to_owned();
+    }
     for pi in info.params {
         ins.params.insert(pi.id.to_string(), pi.default);
     }

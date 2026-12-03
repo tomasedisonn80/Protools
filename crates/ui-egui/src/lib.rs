@@ -90,6 +90,13 @@ pub fn build_version() -> &'static str {
     BUILD_VERSION.get().map_or(env!("CARGO_PKG_VERSION"), String::as_str)
 }
 
+/// A user parameter preset kept as the starting settings for new inserts of one plugin.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct InsertDefaultPreset {
+    pub name: String,
+    pub params: std::collections::BTreeMap<String, f32>,
+}
+
 /// UI state (serde, so agents can read and set it).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -98,6 +105,8 @@ pub struct UiState {
     pub recent_sessions: Vec<String>,
     /// Stable catalog IDs favorited in the insert and instrument choosers.
     pub favorite_plugins: std::collections::BTreeSet<String>,
+    /// Default user presets by catalog ID, applied to newly created inserts.
+    pub insert_default_presets: std::collections::BTreeMap<String, InsertDefaultPreset>,
     /// Project parent folders used by New Session, most recently used first.
     pub session_locations: Vec<String>,
     /// Desktop template catalog. File contents stay in the user's chosen location.
@@ -246,6 +255,7 @@ impl Default for UiState {
         UiState {
             recent_sessions: Vec::new(),
             favorite_plugins: Default::default(),
+            insert_default_presets: Default::default(),
             session_locations: Vec::new(),
             session_templates: Default::default(),
             session_import_profiles: Default::default(),

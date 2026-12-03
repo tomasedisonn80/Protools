@@ -258,6 +258,26 @@ fn save_preset(dir: &std::path::Path, name: &str, body: &serde_json::Value) -> s
     std::fs::rename(&staged, &target)
 }
 
+fn read_preset(dir: &std::path::Path, name: &str, info: &soundcraft_dsp::PluginInfo) -> Option<crate::InsertDefaultPreset> {
+    let text = std::fs::read_to_string(dir.join(format!("{name}.json"))).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    if value.get("plugin").is_some_and(|plugin| plugin.as_str() != Some(info.id)) {
+        return None;
+    }
+    let params = value
+        .get("params")?
+        .as_object()?
+        .iter()
+        .filter_map(|(key, raw)| {
+            // Ignore removed parameter IDs so old user presets remain readable.
+            let parameter = info.param(key)?;
+            let number = raw.as_f64().filter(|number| number.is_finite())? as f32;
+            Some((key.clone(), number.clamp(parameter.min, parameter.max)))
+        })
+        .collect();
+    Some(crate::InsertDefaultPreset { name: name.to_owned(), params })
+}
+
 /// Factory default plus user presets for a plugin insert; user presets need a desktop preset directory.
 fn preset_menu(
     app: &mut SoundApp,
@@ -272,29 +292,50 @@ fn preset_menu(
         let _ = app.run("mix.insert_params", json!({"track": tid.0, "slot": slot, "params": defaults, "preset": "<factory default>"}));
         ui.close();
     }
-    let Some(dir) = preset_dir(app, info.id) else {
+    let dir = preset_dir(app, info.id);
+    let mut names: Vec<String> = dir
+        .as_ref()
+        .and_then(|dir| std::fs::read_dir(dir).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension()? == "json" { path.file_stem()?.to_str().map(str::to_owned) } else { None }
+        })
+        .collect();
+    names.sort();
+    let default = app.ui.insert_default_presets.get(info.id).map(|preset| preset.name.clone());
+    if default.is_some() || !names.is_empty() {
+        ui.menu_button(crate::localization::text("Default for New Inserts"), |ui| {
+            if ui.selectable_label(default.is_none(), crate::localization::text("Use Factory Settings")).clicked() {
+                app.recent_changed |= app.ui.insert_default_presets.remove(info.id).is_some();
+                ui.close();
+            }
+            for name in &names {
+                let label = crate::localized_format!("Set {} as Default", name);
+                if ui.selectable_label(default.as_ref() == Some(name), label).clicked() {
+                    if let Some(preset) = dir.as_ref().and_then(|dir| read_preset(dir, name, info)) {
+                        app.ui.insert_default_presets.insert(info.id.to_owned(), preset);
+                        app.recent_changed = true;
+                    } else {
+                        app.ui.status = crate::localization::text("Could not read the preset").into();
+                    }
+                    ui.close();
+                }
+            }
+        });
+    }
+    let Some(dir) = dir else {
         ui.label(crate::localization::text("User presets need the desktop app."));
         return;
     };
-    let mut names: Vec<String> = std::fs::read_dir(&dir)
-        .map(|rd| rd.flatten().filter_map(|e| e.path().file_stem().and_then(std::ffi::OsStr::to_str).map(str::to_string)).collect())
-        .unwrap_or_default();
-    names.sort();
-    for n in &names {
-        if ui.button(n).clicked() {
-            if let Ok(text) = std::fs::read_to_string(dir.join(format!("{n}.json")))
-                && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
-            {
-                // Old presets may carry parameters the plugin no longer exposes; drop them so recall succeeds.
-                let params: serde_json::Map<String, serde_json::Value> = v
-                    .get("params")
-                    .and_then(serde_json::Value::as_object)
-                    .into_iter()
-                    .flatten()
-                    .filter(|(k, val)| info.params.iter().any(|pi| pi.id == k.as_str()) && val.as_f64().is_some_and(f64::is_finite))
-                    .map(|(k, val)| (k.clone(), val.clone()))
-                    .collect();
-                let _ = app.run("mix.insert_params", json!({"track": tid.0, "slot": slot, "params": params, "preset": n}));
+    for name in &names {
+        if ui.button(name).clicked() {
+            if let Some(preset) = read_preset(&dir, name, info) {
+                let _ = app.run("mix.insert_params", json!({"track": tid.0, "slot": slot, "params": preset.params, "preset": preset.name}));
+            } else {
+                app.ui.status = crate::localization::text("Could not read the preset").into();
             }
             ui.close();
         }
