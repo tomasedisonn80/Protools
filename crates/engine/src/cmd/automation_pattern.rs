@@ -196,9 +196,7 @@ mod tests {
 
     #[test]
     fn square_pattern_switches_mute_at_frame_grid_half_cycles_and_retains_the_edges() {
-        let mut session = Session::default();
-        session.sample_rate = soundcraft_time::SampleRate::HZ_48000;
-        session.frame_rate = FrameRate::Fps24;
+        let mut session = Session { sample_rate: soundcraft_time::SampleRate::HZ_48000, frame_rate: FrameRate::Fps24, ..Session::default() };
         session.edit.grid = GridValue::Frames(1);
         let span = Range::new(500, 4500);
         let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Mute"));
