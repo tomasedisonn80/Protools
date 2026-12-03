@@ -438,8 +438,14 @@ fn header_footer_menu<H, R, F>(
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             let list = egui::ScrollArea::vertical().max_height(list_room).show_rows(ui, row_height, total, |ui, range| rows(ui, range, header)).inner;
             let top = ui.cursor().top();
-            let footer = footer(ui);
-            let footer_height = ui.min_rect().bottom() - top;
+            let remaining = (space - (top - header_top)).max(row_height);
+            let (footer, footer_height) = if previous_footer > remaining {
+                let scrolling = egui::ScrollArea::vertical().id_salt("send-actions").max_height(remaining).show(ui, footer);
+                (scrolling.inner, scrolling.content_size.y)
+            } else {
+                let selected = footer(ui);
+                (selected, ui.min_rect().bottom() - top)
+            };
             ui.data_mut(|d| d.insert_temp(footer_id, footer_height));
             if (footer_height - previous_footer).abs() > 0.5 {
                 ui.ctx().request_repaint();
