@@ -5,13 +5,15 @@ use super::{CommandSpec, always, bad, command_specs, i64_or, str_param, track_pa
 use super::more_util::{set_text, store_value, text, toggle_flag, values_with_prefix};
 use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_model::{BusId, ChannelFormat, ClipContent, OutputPath, Route, Session, SourceId, TrackId, TrackKind};
+use soundcraft_model::{BusId, ChannelFormat, OutputPath, Route, Session, SourceId, Track, TrackId, TrackKind};
 use soundcraft_time::Timecode;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
 mod range_automation;
 mod session_placement;
+mod session_playlists;
 
 macro_rules! option {
     ($id:literal, $label:literal, $flag:literal) => {
@@ -136,7 +138,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Session Data...",
             ["File", "Import"],
             Some("Alt+Shift+I"),
-            "{path, tracks?: [names], media?: copy|link, timecode_mapping?: relative|absolute|specified, destination_timecode?: 'HH:MM:SS:FF' (specified mapping)} imports new tracks. Link keeps compatible same-rate PCM WAV or AIFF in the donor folder. Pass automation_from: source track name and automation_to: destination track id or name to import only the saved automation range at its original timeline positions.",
+            "{path, tracks?: [names], destination_track?: id|name (replace playlists on an existing track using one donor), media?: copy|link, timecode_mapping?: relative|absolute|specified, destination_timecode?: 'HH:MM:SS:FF' (specified mapping)}. With no destination, adds new tracks. Link keeps compatible PCM WAV or AIFF in the donor folder. Pass automation_from: source track name and automation_to: destination track id or name to import only the saved automation range.",
             always,
             import_session_data
         ),
@@ -483,8 +485,8 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     let text_v = crate::io::read_session_text(&path)?;
     let mut other = Session::from_json(&text_v).map_err(|err| EngineError::Io(format!("{path}: {err}")))?;
     if p.get("automation_from").is_some() || p.get("automation_to").is_some() {
-        if p.get("timecode_mapping").is_some() || p.get("destination_timecode").is_some() {
-            return Err(bad(id, "Import the saved automation range at its original positions, or choose timecode mapping for new tracks"));
+        if ["timecode_mapping", "destination_timecode", "destination_track"].iter().any(|key| p.get(*key).is_some()) {
+            return Err(bad(id, "Import the saved automation range at its original positions, or import donor playlists"));
         }
         return range_automation::import(e, p, &other);
     }
@@ -497,7 +499,7 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     crate::no_input::upgrade_legacy_inputs(&mut other);
     let names: Option<Vec<String>> =
         p.get("tracks").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
-    let mut picked: Vec<soundcraft_model::Track> = match &names {
+    let mut picked: Vec<Track> = match &names {
         Some(ns) => {
             let mut v = Vec::new();
             for n in ns {
@@ -510,41 +512,30 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     if picked.is_empty() {
         return Err(bad(id, "nothing to import"));
     }
+    let target = track_param(e, id, p, "destination_track")?;
+    if let Some(target) = target {
+        session_playlists::validate_target(e.session(), &picked, target)?;
+    }
     session_placement::map_tracks(&mut picked, &other, e.session(), p)?;
-    let mut needed: Vec<SourceId> =
-        picked.iter().flat_map(|t| t.playlists.iter().flat_map(|pl| pl.clips.iter().filter_map(|c| c.source()))).collect();
-    // A Sampler's sample is session audio too.
-    needed.extend(picked.iter().filter_map(|t| t.instrument.as_ref().and_then(|i| i.sample)));
-    needed.sort_by_key(|x| x.0);
-    needed.dedup();
+    let needed = session_playlists::donor_source_ids(&picked, target.is_none());
     let s = e.session_mut();
     let (map, missing) = import_session_sources(s, &other, Path::new(&path), &needed, link)?;
+    if let Some(target) = target {
+        session_playlists::require_audio(needed.len(), map.len(), &missing)?;
+        let mut donor = picked.pop().ok_or_else(|| bad(id, "Choose one donor track"))?;
+        session_playlists::remap_clips(s, &other, &mut donor, &map, &mut BTreeMap::new());
+        session_playlists::replace(s, target, donor)?;
+        return Ok(json!({"tracks": [target], "sources": map.len(), "missing": missing}));
+    }
     let mut out = Vec::new();
     // The donor's Auto Rename schemes come along under new keys, shared as they were.
-    let mut names: std::collections::BTreeMap<u64, u64> = Default::default();
+    let mut names = BTreeMap::new();
     for mut tr in picked {
         tr.id = TrackId(s.alloc());
         tr.name = s.unique_track_name(&tr.name);
         tr.folder = None;
         tr.mixer.vca = None;
-        for pl in &mut tr.playlists {
-            for c in &mut pl.clips {
-                c.id = s.new_clip_id();
-                if let ClipContent::Audio { source, .. } = &mut c.content
-                    && let Some(n) = map.get(&source.0)
-                {
-                    *source = *n;
-                }
-                c.auto_name = c.auto_name.and_then(|k| {
-                    let scheme = other.auto_names.get(&k)?;
-                    Some(*names.entry(k).or_insert_with(|| {
-                        let (key, id) = (s.alloc(), crate::new_scheme_id(s));
-                        s.auto_names.insert(key, soundcraft_model::AutoName { id, ..scheme.clone() });
-                        key
-                    }))
-                });
-            }
-        }
+        session_playlists::remap_clips(s, &other, &mut tr, &map, &mut names);
         // The donor's source ids mean nothing here: remap the sample, or drop it when it didn't come along.
         if let Some(ins) = tr.instrument.as_mut() {
             ins.sample = ins.sample.and_then(|sid| map.get(&sid.0).copied());

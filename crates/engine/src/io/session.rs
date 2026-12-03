@@ -703,6 +703,65 @@ mod save_tests {
     }
 
     #[test]
+    fn session_data_replaces_selected_track_playlists_as_one_undo() {
+        use soundcraft_model::{AutoParam, Playlist, Route};
+
+        let scratch = Scratch::new("replace-donor-playlists");
+        let path = scratch.0.join("Donor/Donor.scraft");
+        let mut donor = with_take(0.75);
+        let session = donor.session_mut();
+        let alternate = Clip::audio(session.new_clip_id(), "Donor alternate clip", session.sources[0].id, 480, 960, 2400);
+        let track = &mut session.tracks[0];
+        track.name = "Donor dialogue".to_owned();
+        let mut playlist = Playlist::new("Donor alternate");
+        playlist.clips.push(alternate.clone());
+        track.playlists.push(playlist);
+        track.active_playlist = 1;
+        track.mixer.volume_db = 1.0;
+        save_session(&mut donor, path.to_str().unwrap()).unwrap();
+
+        let mut existing = with_take(-0.25);
+        let session = existing.session_mut();
+        let other = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Stereo destination"));
+        let track = &mut session.tracks[0];
+        track.name = "Existing dialogue".to_owned();
+        track.mixer.volume_db = -6.0;
+        track.mixer.output = Route::None;
+        track.lane_mut(&AutoParam::Volume).set_point(1500, -12.0);
+        let previous = track.clone();
+        let before = existing.session_arc();
+        let incompatible = json!({"path": path, "tracks": ["Donor dialogue"], "destination_track": other.0});
+        assert!(existing.execute("file.import_session_data", &incompatible).is_err());
+        assert!(Arc::ptr_eq(&before, &existing.session_arc()));
+
+        let params = json!({"path": path, "tracks": ["Donor dialogue"], "destination_track": previous.name});
+        let result = existing.execute("file.import_session_data", &params).unwrap();
+        assert_eq!(result["tracks"], json!([previous.id]));
+        assert_eq!(existing.session().tracks.len(), before.tracks.len());
+        assert_eq!(existing.session().track(other), before.track(other));
+        let imported = existing.session().track(previous.id).unwrap();
+        assert_eq!(imported.name, previous.name);
+        assert_eq!(imported.mixer, previous.mixer);
+        assert_eq!(imported.automation, previous.automation);
+        assert_eq!(imported.active_playlist, 1);
+        assert_eq!(imported.playlists.len(), 2);
+        assert_eq!(imported.playlists[1].name, "Donor alternate");
+        let clip = &imported.clips()[0];
+        assert_eq!((clip.name.as_str(), clip.start, clip.source_offset(), clip.length), (alternate.name.as_str(), 960, 480, 2400));
+        let audio = existing.session().pool.get(clip.source().unwrap()).unwrap();
+        assert_eq!(audio.buffer.channels[0][0], 0.75);
+        existing.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(existing.session().track(previous.id).unwrap(), &previous);
+        assert_eq!(existing.session().sources, before.sources);
+
+        let source = &donor.session().sources[0];
+        std::fs::remove_file(path.parent().unwrap().join(&source.path)).unwrap();
+        let before = existing.session_arc();
+        assert!(existing.execute("file.import_session_data", &params).is_err());
+        assert!(Arc::ptr_eq(&before, &existing.session_arc()));
+    }
+
+    #[test]
     fn session_data_maps_donor_timecode_with_all_playlists_and_automation_aligned() {
         use soundcraft_model::{AutoParam, Playlist};
         use soundcraft_time::{FrameRate, TimeFormat};

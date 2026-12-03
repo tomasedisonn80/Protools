@@ -111,7 +111,7 @@ pub enum Dialog {
     SessionCredits(CreditsDraft),
     ImportSessionData {
         path: String,
-        automation_only: bool,
+        mode: SessionImportMode,
         link_media: bool,
         placement: SessionImportPlacement,
         destination_timecode: String,
@@ -278,6 +278,23 @@ pub enum LoopBy {
     Length,
     /// Loop Until End of Session or Next Clip.
     Fill,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionImportMode {
+    NewTracks,
+    ReplacePlaylists,
+    AutomationRange,
+}
+
+impl SessionImportMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::NewTracks => "Add new tracks",
+            Self::ReplacePlaylists => "Replace playlists on an existing track",
+            Self::AutomationRange => "Import only the saved automation range",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -514,7 +531,7 @@ impl Dialogs {
             "file.import_midi" => Dialog::PathPrompt { cmd: id.into(), title: "Import MIDI".into(), path: home, key: "path".into() },
             "file.import_session_data" => Dialog::ImportSessionData {
                 path: home,
-                automation_only: false,
+                mode: SessionImportMode::NewTracks,
                 link_media: false,
                 placement: SessionImportPlacement::Relative,
                 destination_timecode: e.session().format_position(e.session().edit.selection.start, soundcraft_time::TimeFormat::Timecode),
@@ -831,33 +848,44 @@ fn track_preset_form(
 }
 
 fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialog, enter: bool) -> Option<(String, Value)> {
-    let Dialog::ImportSessionData { path, automation_only, link_media, placement, destination_timecode, source_track, destination_track } = d else {
+    use SessionImportMode::{AutomationRange, NewTracks, ReplacePlaylists};
+
+    let Dialog::ImportSessionData { path, mode, link_media, placement, destination_timecode, source_track, destination_track } = d else {
         return None;
     };
-    crate::widgets::checkbox(ui, automation_only, crate::localization::text("Import only the saved automation range"));
-    if *automation_only {
+    egui::ComboBox::from_id_salt("import_session_mode").selected_text(crate::localization::text(mode.label())).show_ui(ui, |ui| {
+        for choice in [NewTracks, ReplacePlaylists, AutomationRange] {
+            ui.selectable_value(mode, choice, crate::localization::text(choice.label()));
+        }
+    });
+    if *mode != NewTracks {
         let session = app.engine.session();
         ui.label(crate::localization::text("Source track name"));
         crate::widgets::named_text_field(ui.text_edit_singleline(source_track), crate::localization::text("Source track name"));
         ui.label(crate::localization::text("Destination track"));
         let name = destination_track.and_then(|id| session.track(id)).map(|track| track.name.as_str());
-        egui::ComboBox::from_id_salt("import_automation_destination")
+        egui::ComboBox::from_id_salt("import_session_destination")
             .selected_text(name.unwrap_or(crate::localization::text("Select a track")))
             .show_ui(ui, |ui| {
                 for track in &session.tracks {
                     ui.selectable_value(destination_track, Some(track.id), &track.name);
                 }
             });
-    } else if !cfg!(target_arch = "wasm32") {
+    }
+    if *mode != AutomationRange && !cfg!(target_arch = "wasm32") {
         crate::widgets::checkbox(ui, link_media, crate::localization::text("Link to the donor’s audio files"))
             .on_hover_text(crate::localization::text("Requires same-rate PCM WAV or AIFF. Leave unchecked to copy audio into this project."));
         session_import_placement_form(ui, placement, destination_timecode);
     }
     path_prompt_form(app, ui, "file.import_session_data", path, "path", enter).map(|(cmd, mut params)| {
-        if *automation_only {
+        if *mode == AutomationRange {
             params["automation_from"] = json!(source_track.trim());
             params["automation_to"] = json!(destination_track);
         } else {
+            if *mode == ReplacePlaylists {
+                params["tracks"] = json!([source_track.trim()]);
+                params["destination_track"] = json!(destination_track);
+            }
             if *link_media {
                 params["media"] = json!("link");
             }
