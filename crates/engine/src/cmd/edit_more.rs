@@ -5,7 +5,7 @@ use super::{
     tracks_required,
 };
 
-use super::more_util::{clip_db, render_stretched, replace_clip, set_clip_env, target_playlist};
+use super::more_util::{clip_db, render_stretched_on_track, replace_clip, set_clip_env, target_playlist};
 use crate::edit as ops;
 use crate::{Clipboard, Engine, Result, TransportRequest, cmd};
 use serde_json::{Value, json};
@@ -875,7 +875,7 @@ fn tce(e: &mut Engine, p: &Value) -> Result<Value> {
         [(track, clip)] => {
             let ratio = target.len() as f64 / clip.length.max(1) as f64;
             let s = e.session_mut();
-            let fitted = fit_tce_clip(s, id, clip, target, ratio)?;
+            let fitted = fit_tce_clip(s, *track, id, clip, target, ratio)?;
             let source = fitted.source();
             replace_clip(s, *track, clip.id, fitted);
             s.edit.selected_clips = vec![clip.id];
@@ -899,7 +899,7 @@ fn tce_group(e: &mut Engine, id: &str, audio: &[(TrackId, Clip)], target: Range)
     let mut fitted = Vec::with_capacity(audio.len());
     for (track, clip) in audio {
         let span = Range::new(position(clip.start), position(clip.end()));
-        fitted.push((*track, fit_tce_clip(s, id, clip, span, ratio)?));
+        fitted.push((*track, fit_tce_clip(s, *track, id, clip, span, ratio)?));
     }
     let selected: Vec<_> = fitted.iter().map(|(_, clip)| clip.id).collect();
     let old_ids: std::collections::HashSet<_> = selected.iter().copied().collect();
@@ -923,11 +923,11 @@ fn tce_group(e: &mut Engine, id: &str, audio: &[(TrackId, Clip)], target: Range)
     }))
 }
 
-fn fit_tce_clip(s: &mut Session, id: &str, clip: &Clip, span: Range, ratio: f64) -> Result<Clip> {
+fn fit_tce_clip(s: &mut Session, track: TrackId, id: &str, clip: &Clip, span: Range, ratio: f64) -> Result<Clip> {
     if ops::locked(clip) {
         return Err(bad(id, "the clip is locked"));
     }
-    let Some(source) = render_stretched(s, id, clip, span.len())? else { return Err(bad(id, "the clip's audio is not loaded")) };
+    let Some(source) = render_stretched_on_track(s, track, id, clip, span.len())? else { return Err(bad(id, "the clip's audio is not loaded")) };
     let scale = |x: Samples| soundcraft_time::to_samples(x as f64 * ratio);
     let mut fitted = clip.clone();
     fitted.content = ClipContent::Audio { source, offset: 0 };

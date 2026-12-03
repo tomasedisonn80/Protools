@@ -241,7 +241,7 @@ fn elastic(e: &mut Engine, p: &Value) -> Result<Value> {
             continue;
         }
         let out_len = soundcraft_time::to_samples(base.length as f64 * ratio).max(1);
-        let Some(src) = super::more_util::render_stretched(s, "clip.elastic_properties", &base, out_len)? else { continue };
+        let Some(src) = super::more_util::render_stretched_on_track(s, t, "clip.elastic_properties", &base, out_len)? else { continue };
         if orig.is_none()
             && let soundcraft_model::ClipContent::Audio { source, offset } = base.content
         {
@@ -539,6 +539,90 @@ mod tests {
             e.execute("clip.elastic_properties", &json!({"clips": [cid.0], "ratio": ratio})).unwrap();
             assert_eq!(e.session().find_clip(cid).unwrap().1.length, len, "ratio {ratio}");
         }
+    }
+
+    const DRUM_HITS: [usize; 3] = [4_800, 14_400, 25_200];
+    const DRUM_FRAMES: usize = 36_000;
+
+    fn dry_percussion(rate: u32) -> Vec<f32> {
+        let phase = |frame: usize, hz: f32| std::f32::consts::TAU * frame as f32 * hz / rate as f32;
+        let mut pcm: Vec<_> = (0..DRUM_FRAMES).map(|i| phase(i, 500.0).sin() * 0.035).collect();
+        for hit in DRUM_HITS {
+            pcm[hit] += 0.9;
+            for j in 1..=480 {
+                pcm[hit + j] += phase(j, 1_800.0).cos() * (1.0 - j as f32 / 480.0) * 0.45;
+            }
+        }
+        pcm
+    }
+
+    fn pitch_bin(samples: &[f32], rate: u32, hz: f32) -> f32 {
+        let (real, imaginary) = samples.iter().enumerate().fold((0.0, 0.0), |(real, imaginary), (i, &sample)| {
+            let (sin, cos) = (std::f32::consts::TAU * i as f32 * hz / rate as f32).sin_cos();
+            (real + sample * cos, imaginary + sample * sin)
+        });
+        real.hypot(imaginary) / samples.len() as f32
+    }
+
+    #[test]
+    fn rhythmic_audio_stretch_repositions_attacks_without_smearing_them_or_retuning_the_tail() {
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+        use soundcraft_time::Range;
+
+        let mut s = Session::default();
+        let rate = s.sample_rate.hz();
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Rhythmic fixture"));
+        let dry = dry_percussion(rate);
+        let dry_channels: Vec<_> = vec![dry.clone(), dry.iter().map(|sample| -0.5 * sample).collect()];
+        let source_offset = 1_536;
+        let fixture = dry_channels.iter().map(|c| [vec![0.99; source_offset], c.clone(), vec![0.99; 1_536]].concat()).collect::<Vec<_>>();
+        let source = crate::io::add_source(
+            &mut s,
+            "Generated drum pattern",
+            craft_audio::AudioBuffer { sample_rate: rate, channels: fixture.clone() },
+            None,
+            FileFormat::Wav,
+        );
+        let clip = Clip::audio(s.new_clip_id(), "Trimmed drum pattern", source, source_offset as i64, 6_000, DRUM_FRAMES as i64);
+        crate::edit::place_clip(&mut s, track, clip.clone());
+        let mut engine = crate::Engine::new(s);
+
+        for (command, ratio) in [("clip.elastic_properties", 0.65), ("edit.tce_to_timeline", 1.5)] {
+            let target = (clip.length as f64 * ratio).round() as i64;
+            engine.execute("track.elastic", &json!({"track": track.0, "algorithm": "rhythmic"})).unwrap();
+            let before = engine.session_arc();
+            let history = engine.undo_history().len();
+            let args = json!({"clip": clip.id.0, "ratio": ratio, "start": clip.start, "end": clip.start + target});
+            engine.execute(command, &args).unwrap();
+            let s = engine.session();
+            let warped = s.find_clip(clip.id).unwrap().1;
+            assert_eq!(warped.range(), Range::new(clip.start, clip.start + target));
+            assert_eq!(warped.stretch, 1.0);
+            assert_eq!(s.pool.get(source).unwrap().buffer.channels, fixture);
+            let pcm = soundcraft_mix::render_clips(s, track, warped.range());
+            assert_eq!(pcm[0].len(), target as usize);
+            let peaks: Vec<_> = pcm[0].iter().enumerate().filter_map(|(i, &value)| (value > 0.75).then_some(i)).collect();
+            assert_eq!(peaks.len(), DRUM_HITS.len(), "there must be one attack per hit");
+            for (input, output) in DRUM_HITS.into_iter().zip(peaks) {
+                let expected = (input as f64 * ratio).round() as usize;
+                assert!(output.abs_diff(expected) <= 24, "expected attack at {expected}, found {output}");
+                assert!(pcm[0][output..output + 120].iter().zip(&dry[input..input + 120]).all(|(a, b)| (a - b).abs() < 1e-6));
+            }
+            let between = (7_000.0 * ratio) as usize;
+            let tail = &pcm[0][between..between + 1_600];
+            let pitch = pitch_bin(tail, rate, 500.0);
+            assert!(pitch > 0.01 && pitch > 8.0 * pitch_bin(tail, rate, (500.0 / ratio) as f32));
+            assert!(pcm[0].iter().zip(&pcm[1]).all(|(left, right)| (left * -0.5 - right).abs() < 1e-6));
+            assert_eq!(engine.undo_history().len(), history + 1);
+            assert!(engine.undo());
+            assert_eq!(engine.session(), before.as_ref());
+        }
+
+        engine.execute("track.elastic", &json!({"track": track.0, "algorithm": "polyphonic"})).unwrap();
+        engine.execute("clip.elastic_properties", &json!({"clip": clip.id.0, "ratio": 1.5})).unwrap();
+        let s = engine.session();
+        let source = s.find_clip(clip.id).unwrap().1.source().unwrap();
+        assert_eq!(s.pool.get(source).unwrap().buffer.channels, soundcraft_dsp::offline::time_stretch(&dry_channels, 1.5, rate as f32));
     }
 
     #[test]
