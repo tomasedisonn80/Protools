@@ -16,6 +16,16 @@ pub const SHUFFLE_LOCK: &str = "edit.shuffle_lock";
 /// Edit-state flag: the Grid mode last used was Relative, so choosing Grid again picks it.
 pub const RELATIVE_GRID: &str = "edit.relative_grid";
 
+pub(crate) fn elastic_key(id: ClipId, field: &str) -> String {
+    format!("elastic.{}.{field}", id.0)
+}
+
+/// Whether an audio clip has non-neutral varispeed or a rendered elastic warp.
+pub fn clip_has_elastic_processing(s: &Session, clip: &Clip) -> bool {
+    let active = |ratio: f64| ratio.is_finite() && ratio > 0.0 && ratio != 1.0;
+    clip.is_audio() && (active(clip.stretch) || s.edit.values.get(&elastic_key(clip.id, "ratio")).copied().is_some_and(active))
+}
+
 /// Whether `track` sits inside `folder`, directly or through nested folders.
 pub(crate) fn in_folder(s: &Session, track: TrackId, folder: TrackId) -> bool {
     folder_chain_contains(s, s.track(track).and_then(|track| track.folder), folder)

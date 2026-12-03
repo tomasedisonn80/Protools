@@ -524,7 +524,13 @@ pub(crate) fn draw_clip_labels(painter: &egui::Painter, s: &Session, tl: Rect, l
         return;
     }
     let show_name = clip_name_shown(s, lane);
-    let marks = clip_marks(clip, s.edit.flag("view.clip.rating"));
+    let mut marks = clip_marks(clip, s.edit.flag("view.clip.rating"));
+    if s.edit.flag("view.clip.processing_state") && soundcraft_engine::edit::clip_has_elastic_processing(s, clip) {
+        if !marks.is_empty() {
+            marks.push(' ');
+        }
+        marks.push_str(crate::localization::text("Warped"));
+    }
     draw_clip_pills(painter, lane, r, show_name.then_some(clip.name.as_str()), &marks);
 }
 

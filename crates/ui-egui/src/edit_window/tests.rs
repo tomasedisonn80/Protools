@@ -2264,6 +2264,58 @@ fn display_on_all_channels_repeats_only_names_with_room_in_the_waveform() {
 }
 
 #[test]
+fn processing_state_marks_only_the_clip_with_a_warp() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let s = engine.session_mut();
+    s.edit.zoom.samples_per_px = 400.0;
+    let id = s.add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Elastic fixture"));
+    let rate = s.sample_rate.hz();
+    let frames = rate as usize;
+    let buffer = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.15; frames]] };
+    let source = soundcraft_engine::io::add_source(s, "Wave.wav", buffer, None, soundcraft_model::FileFormat::Wav);
+    let clean = Clip::audio(s.new_clip_id(), "Plain clip", source, 0, 0, frames as i64);
+    let warped = Clip::audio(s.new_clip_id(), "Stretched clip", source, 0, frames as i64 * 2, frames as i64);
+    let warped_id = warped.id;
+    let track = s.track_mut(id).unwrap();
+    track.height = TrackHeight::from_points(80.0);
+    track.playlist_mut().unwrap().clips.extend([clean.clone(), warped]);
+    engine.execute("track.elastic", &json!({"track": id, "algorithm": "polyphonic"})).unwrap();
+    engine.execute("view.clip_processing_state", &json!({"value": true})).unwrap();
+    let mut h = harness_with(engine);
+    let markers = |h: &Harness<'_, SoundApp>| {
+        h.output()
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text() == "Warped" => Some(text.pos.x),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(markers(&h).is_empty());
+    let result = h.state_mut().engine.execute("clip.elastic_properties", &json!({"clips": [warped_id], "ratio": 1.5})).unwrap();
+    assert_eq!(result["rendered"], 1);
+    h.run_steps(2);
+    let marks = markers(&h);
+    assert_eq!(marks.len(), 1);
+    let s = h.state().engine.session();
+    let warped = s.find_clip(warped_id).unwrap().1;
+    let tl = timeline(&h);
+    assert!(marks[0] > x_of(s, tl, warped.start));
+    assert!(marks[0] < x_of(s, tl, warped.end()));
+    assert_eq!(s.find_clip(clean.id).unwrap().1, &clean);
+
+    h.state_mut().engine.execute("view.clip_processing_state", &json!({"value": false})).unwrap();
+    h.run_steps(2);
+    assert!(markers(&h).is_empty());
+    h.state_mut().engine.execute("view.clip_processing_state", &json!({"value": true})).unwrap();
+    h.state_mut().engine.execute("clip.remove_warp", &json!({"clips": [warped_id]})).unwrap();
+    h.run_steps(2);
+    assert!(markers(&h).is_empty());
+    assert_eq!(h.state().engine.session().find_clip(clean.id).unwrap().1, &clean);
+}
+
+#[test]
 fn the_rating_stars_follow_the_rating_switch_whatever_the_name_switch_says() {
     for (show_name, show_rating) in [(false, true), (true, true), (true, false), (false, false)] {
         let mut h = smart_demo();
