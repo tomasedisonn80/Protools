@@ -1038,7 +1038,8 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
                         let opened_editor = (!app.ui.show_midi_editor && ns.show_midi_editor) || (!app.ui.show_score && ns.show_score);
                         app.recent_changed |= app.ui.clear_range_on_musical_editor_open != ns.clear_range_on_musical_editor_open;
                         crate::docking::cancel_replaced_state(app, &ns);
-                        app.recent_changed |= app.ui.console_monitor_indicators != ns.console_monitor_indicators;
+                        app.recent_changed |= app.ui.console_monitor_indicators != ns.console_monitor_indicators
+                            || app.ui.mute_armed_while_stopped != ns.mute_armed_while_stopped;
                         let was_allowed = app.automation_recording_allowed();
                         app.ui = ns;
                         if opened_editor {

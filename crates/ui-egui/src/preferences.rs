@@ -244,6 +244,7 @@ struct PreferencesDraft {
     allow_latch_prime_in_stop: bool,
     enable_automation_in_record: bool,
     console_monitor_indicators: bool,
+    mute_armed_while_stopped: bool,
     thin_automation_after_pass: bool,
     auto_arm_plugin_automation: bool,
     automation_thin_tolerance: f32,
@@ -268,6 +269,7 @@ struct PreferencesDraft {
     allow_latch_prime_edited: bool,
     automation_in_record_edited: bool,
     console_monitor_indicators_edited: bool,
+    mute_armed_while_stopped_edited: bool,
     thin_automation_edited: bool,
     auto_arm_plugin_automation_edited: bool,
     automation_thin_tolerance_edited: bool,
@@ -294,6 +296,7 @@ impl PreferencesDraft {
             allow_latch_prime_in_stop: app.ui.allow_latch_prime_in_stop,
             enable_automation_in_record: app.ui.enable_automation_in_record,
             console_monitor_indicators: app.ui.console_monitor_indicators,
+            mute_armed_while_stopped: app.ui.mute_armed_while_stopped,
             thin_automation_after_pass: app.ui.thin_automation_after_pass,
             auto_arm_plugin_automation: app.ui.auto_arm_plugin_automation,
             automation_thin_tolerance: app.ui.automation_thin_tolerance,
@@ -318,6 +321,7 @@ impl PreferencesDraft {
             allow_latch_prime_edited: false,
             automation_in_record_edited: false,
             console_monitor_indicators_edited: false,
+            mute_armed_while_stopped_edited: false,
             thin_automation_edited: false,
             auto_arm_plugin_automation_edited: false,
             automation_thin_tolerance_edited: false,
@@ -366,6 +370,9 @@ impl PreferencesDraft {
         }
         if !self.edit_length_edited {
             self.edit_length_seconds = app.ui.edit_length_seconds;
+        }
+        if !self.mute_armed_while_stopped_edited {
+            self.mute_armed_while_stopped = app.ui.mute_armed_while_stopped;
         }
         if !self.console_monitor_indicators_edited {
             self.console_monitor_indicators = app.ui.console_monitor_indicators;
@@ -417,6 +424,7 @@ impl PreferencesDraft {
         self.separate_zoom_grid_edited |= self.zoom_toggle.separate_grid != before.zoom_toggle.separate_grid;
         self.follow_zoom_selection_edited |= self.zoom_toggle.follow_selection != before.zoom_toggle.follow_selection;
         self.edit_length_edited |= self.edit_length_seconds != before.edit_length_seconds;
+        self.mute_armed_while_stopped_edited |= self.mute_armed_while_stopped != before.mute_armed_while_stopped;
         self.console_monitor_indicators_edited |= self.console_monitor_indicators != before.console_monitor_indicators;
         self.release_input_edited |= self.release_input_on_disarm != before.release_input_on_disarm;
         self.after_write_edited |= self.after_write != before.after_write;
@@ -476,6 +484,7 @@ enum Control {
     AllowLatchPrimeInStop,
     EnableAutomationInRecord,
     ConsoleMonitorIndicators,
+    MuteArmedWhileStopped,
     ThinAutomationAfterPass,
     AutomationThinTolerance,
     AutoArmPluginAutomation,
@@ -515,6 +524,7 @@ impl Control {
             Self::AllowLatchPrimeInStop => "Allow Latch Prime in Stop",
             Self::EnableAutomationInRecord => "Enable Automation in Record",
             Self::ConsoleMonitorIndicators => "Console-Style Input Monitoring Indicators",
+            Self::MuteArmedWhileStopped => "Mute Record-Armed Tracks While Stopped",
             Self::ThinAutomationAfterPass => "Thin Automation After Pass",
             Self::AutomationThinTolerance => "Thinning Tolerance",
             Self::AutoArmPluginAutomation => "Arm New Plugin Controls",
@@ -647,7 +657,7 @@ const OPERATION: &[Section] = &[
             Control::Check("Audio Track Record Lock"),
             Control::Check("Transport Record Lock"),
             Control::ReleaseInputOnDisarm,
-            Control::Check("Mute Record-Armed Tracks While Stopped"),
+            Control::MuteArmedWhileStopped,
             Control::Check("Enable DSP Mode for Record-Armed or Input-Monitored Tracks"),
             Control::Check("Disable DSP Mode when Disabling Record and Input"),
             Control::ConsoleMonitorIndicators,
@@ -1158,6 +1168,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     "allow_latch_prime_in_stop": draft.allow_latch_prime_in_stop,
                     "enable_automation_in_record": draft.enable_automation_in_record,
                     "console_monitor_indicators": draft.console_monitor_indicators,
+                    "mute_armed_while_stopped": draft.mute_armed_while_stopped,
                     "thin_automation_after_pass": draft.thin_automation_after_pass,
                 "auto_arm_plugin_automation": draft.auto_arm_plugin_automation,
                     "automation_thin_tolerance": draft.automation_thin_tolerance,
@@ -1383,6 +1394,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                     ui.selectable_value(&mut draft.after_write, mode, crate::localization::text(mode.label()));
                 }
             });
+        }
+        Control::MuteArmedWhileStopped => {
+            ui.checkbox(&mut draft.mute_armed_while_stopped, label(control.label()));
         }
         Control::ConsoleMonitorIndicators => {
             ui.checkbox(&mut draft.console_monitor_indicators, label(control.label()));

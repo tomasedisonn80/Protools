@@ -161,6 +161,8 @@ pub struct MixEngine {
     pub midi_lost: u64,
     /// Transport stopped: only monitored inputs sound (no clips).
     pub monitor_only: bool,
+    /// While stopped, live audio needs explicit monitoring even on an armed track.
+    pub mute_armed_while_stopped: bool,
     /// Recording: record-armed tracks hear their input (auto input).
     pub recording: bool,
     /// Mix the metronome (Options > Click) into the output. Playback turns this on; offline renders
@@ -203,6 +205,7 @@ impl MixEngine {
             midi_ports: None,
             midi_lost: 0,
             monitor_only: false,
+            mute_armed_while_stopped: false,
             recording: false,
             metronome: false,
             external: false,
@@ -483,6 +486,7 @@ impl MixEngine {
             midi_lost: self.midi_lost,
             midi_target,
             monitor_only: self.monitor_only,
+            mute_armed_while_stopped: self.mute_armed_while_stopped,
             recording: self.recording,
         }
     }

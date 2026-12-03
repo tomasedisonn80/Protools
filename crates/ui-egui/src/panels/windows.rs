@@ -493,6 +493,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.auto_click_track = app.ui.auto_click_track;
     st.enable_automation_in_record = app.ui.enable_automation_in_record;
     st.console_monitor_indicators = app.ui.console_monitor_indicators;
+    st.mute_armed_while_stopped = app.ui.mute_armed_while_stopped;
     st.clear_range_on_musical_editor_open = app.ui.clear_range_on_musical_editor_open;
     st.after_write = app.ui.after_write;
     st.automation_match_ms = app.ui.automation_match_ms;

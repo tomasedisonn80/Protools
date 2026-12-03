@@ -1250,6 +1250,38 @@ fn input_monitoring_replaces_clips() {
     assert!(out[0][100].abs() < 1e-6, "stopped, unmonitored: silence");
 }
 
+#[test]
+fn stopped_armed_audio_can_require_explicit_monitoring_without_muting_recording() {
+    let (mut session, id) = session_with_dc(0.5, 8192);
+    let track = session.track_mut(id).unwrap();
+    track.mixer.input = Route::Hardware("In 1".into());
+    track.mixer.record_arm = true;
+    let mut mixer = MixEngine::new(48_000.0, 512);
+    mixer.input = vec![vec![0.25; 512]];
+    mixer.monitor_only = true;
+    let mut output = vec![vec![0.0; 512]; 2];
+
+    mixer.render(&session, 0, 512, &mut output);
+    let live_baseline = output.clone();
+    assert!(live_baseline[0][128] > 0.1);
+    mixer.mute_armed_while_stopped = true;
+    mixer.render(&session, 0, 512, &mut output);
+    assert!(output.iter().flatten().all(|sample| *sample == 0.0));
+
+    session.track_mut(id).unwrap().mixer.input_monitor = true;
+    mixer.render(&session, 0, 512, &mut output);
+    assert_eq!(output, live_baseline);
+    session.track_mut(id).unwrap().mixer.input_monitor = false;
+    mixer.monitor_only = false;
+    mixer.render(&session, 0, 512, &mut output);
+    assert!(output[0][128] > live_baseline[0][128]);
+
+    mixer.recording = true;
+    mixer.render(&session, 0, 512, &mut output);
+    assert_eq!(output, live_baseline);
+    assert!(session.track(id).unwrap().mixer.record_arm);
+}
+
 /// A track whose input is "no input" (`Route::None`) hears nothing, not hardware input 1.
 #[test]
 fn a_track_with_no_input_monitors_nothing() {

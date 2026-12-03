@@ -173,6 +173,8 @@ pub struct UiState {
     pub enable_automation_in_record: bool,
     /// Show Direct or Playback on the Mix input-monitoring switch.
     pub console_monitor_indicators: bool,
+    /// Stopped tracks use explicit input monitoring even when armed.
+    pub mute_armed_while_stopped: bool,
     pub thin_automation_after_pass: bool,
     pub auto_arm_plugin_automation: bool,
     pub automation_thin_tolerance: f32,
@@ -273,6 +275,7 @@ impl Default for UiState {
             allow_latch_prime_in_stop: false,
             enable_automation_in_record: true,
             console_monitor_indicators: false,
+            mute_armed_while_stopped: false,
             thin_automation_after_pass: false,
             auto_arm_plugin_automation: false,
             automation_thin_tolerance: 0.1,
