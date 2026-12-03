@@ -5,6 +5,7 @@ use crate::SoundApp;
 use crate::theme::Tokens;
 use egui::vec2;
 use serde_json::{Value, json};
+use soundcraft_engine::cmd::{GrooveSettings, MAX_GROOVE_COMMENT, groove_infos};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -28,6 +29,16 @@ pub struct OpsState {
     groove_selected: String,
     #[serde(skip)]
     groove_result: Option<Result<String, String>>,
+    #[serde(skip)]
+    groove_comment: String,
+    #[serde(skip)]
+    groove_duration_strength: f64,
+    #[serde(skip)]
+    groove_velocity_strength: f64,
+    #[serde(skip)]
+    groove_recall: bool,
+    #[serde(skip)]
+    groove_recalled: Option<(String, GrooveSettings)>,
     pub quant_origin_ticks: i64,
     pub quantize_releases: bool,
     pub quantize_audio_starts: bool,
@@ -87,6 +98,11 @@ impl Default for OpsState {
             groove_name: String::new(),
             groove_selected: String::new(),
             groove_result: None,
+            groove_comment: String::new(),
+            groove_duration_strength: 0.0,
+            groove_velocity_strength: 0.0,
+            groove_recall: false,
+            groove_recalled: None,
             quant_origin_ticks: 0,
             quantize_releases: false,
             quantize_audio_starts: false,
@@ -481,50 +497,81 @@ fn choose_quantize_grid(ui: &mut egui::Ui, grid: &mut String) {
 }
 
 fn groove_quantize(app: &mut SoundApp, ui: &mut egui::Ui) {
-    choose_quantize_grid(ui, &mut app.ops.quant_grid);
-    let label = ui.label(crate::localization::text("New groove name"));
-    ui.add(egui::TextEdit::singleline(&mut app.ops.groove_name).char_limit(80)).labelled_by(label.id);
-    if ui.button(crate::localization::text("Save Groove from Selected Clip")).clicked() {
-        let name = app.ops.groove_name.trim().to_owned();
-        let result = app.run("event.groove_extract", json!({"name": name, "grid": app.ops.quant_grid}));
-        if result.is_ok() {
-            app.ops.groove_selected = name.clone();
-            app.ops.groove_name.clear();
-        }
-        app.ops.groove_result = Some(result.map(|_| crate::localized_format!("Saved groove {name}", name = name)));
+    let grooves = groove_infos(app.engine.session());
+    if !grooves.contains_key(&app.ops.groove_selected) {
+        app.ops.groove_selected = grooves.keys().next().cloned().unwrap_or_default();
     }
-
-    ui.separator();
-    let names = soundcraft_engine::cmd::groove_names(app.engine.session());
-    if !names.contains(&app.ops.groove_selected) {
-        app.ops.groove_selected = names.first().cloned().unwrap_or_default();
-    }
-    ui.add_enabled_ui(!names.is_empty(), |ui| {
+    ui.add_enabled_ui(!grooves.is_empty(), |ui| {
         let selected_text = if app.ops.groove_selected.is_empty() { crate::localization::text("No saved grooves") } else { &app.ops.groove_selected };
         egui::ComboBox::from_label(crate::localization::text("Saved groove")).selected_text(selected_text).show_ui(ui, |ui| {
-            for name in names {
+            for name in grooves.keys() {
                 ui.selectable_value(&mut app.ops.groove_selected, name.clone(), name);
             }
         });
-        ui.add(egui::Slider::new(&mut app.ops.quant_strength, 0.0..=100.0).text(crate::localization::text("Strength %")));
-        let selected_notes = app.ui.show_midi_editor && !app.midi.selected.is_empty();
-        let target = if selected_notes {
-            "Applies to the selected piano roll notes."
-        } else {
-            "Applies to the selected MIDI clips (or those under the selection)."
-        };
-        ui.label(egui::RichText::new(crate::localization::text(target)).small());
-        if ui.button(crate::localization::text("Apply Groove")).clicked() {
-            let params = json!({"name": app.ops.groove_selected, "strength": app.ops.quant_strength});
-            let result = if selected_notes {
-                crate::midi_editor::apply_selected_note_edit(app, "event.groove_quantize", params)
-            } else {
-                app.run("event.groove_quantize", params)
-            };
-            let name = &app.ops.groove_selected;
-            app.ops.groove_result = Some(result.map(|_| crate::localized_format!("Applied groove {name}", name = name)));
-        }
     });
+    ui.checkbox(&mut app.ops.groove_recall, crate::localization::text("Recall saved groove settings"));
+    let selected = grooves.get(&app.ops.groove_selected);
+    if let Some(info) = selected.filter(|info| !info.comment.is_empty()) {
+        ui.label(&info.comment);
+    }
+    let settings_to_recall = selected.filter(|_| app.ops.groove_recall).map(|info| (app.ops.groove_selected.clone(), info.settings));
+    if settings_to_recall != app.ops.groove_recalled {
+        if let Some((_, settings)) = &settings_to_recall {
+            app.ops.quant_strength = settings.strength;
+            app.ops.groove_duration_strength = settings.duration_strength;
+            app.ops.groove_velocity_strength = settings.velocity_strength;
+        }
+        app.ops.groove_recalled = settings_to_recall;
+    }
+    for (label, slider) in [
+        ("Strength %", &mut app.ops.quant_strength),
+        ("Groove duration %", &mut app.ops.groove_duration_strength),
+        ("Groove velocity %", &mut app.ops.groove_velocity_strength),
+    ] {
+        ui.add(egui::Slider::new(slider, 0.0..=100.0).text(crate::localization::text(label)));
+    }
+    let params = json!({
+        "strength": app.ops.quant_strength, "duration_strength": app.ops.groove_duration_strength, "velocity_strength": app.ops.groove_velocity_strength,
+    });
+    let selected_notes = app.ui.show_midi_editor && !app.midi.selected.is_empty();
+    let target = if selected_notes {
+        "Applies to the selected piano roll notes."
+    } else {
+        "Applies to the selected MIDI clips (or those under the selection)."
+    };
+    ui.label(egui::RichText::new(crate::localization::text(target)).small());
+    if ui.add_enabled(selected.is_some(), egui::Button::new(crate::localization::text("Apply Groove"))).clicked() {
+        let mut args = params.clone();
+        args["name"] = json!(app.ops.groove_selected);
+        let result = if selected_notes {
+            crate::midi_editor::apply_selected_note_edit(app, "event.groove_quantize", args)
+        } else {
+            app.run("event.groove_quantize", args)
+        };
+        let name = &app.ops.groove_selected;
+        app.ops.groove_result = Some(result.map(|_| crate::localized_format!("Applied groove {name}", name = name)));
+    }
+
+    ui.separator();
+    choose_quantize_grid(ui, &mut app.ops.quant_grid);
+    let label = ui.label(crate::localization::text("New groove name"));
+    ui.add(egui::TextEdit::singleline(&mut app.ops.groove_name).char_limit(80)).labelled_by(label.id);
+    let label = ui.label(crate::localization::text("New groove comment"));
+    ui.add(egui::TextEdit::multiline(&mut app.ops.groove_comment).desired_rows(2).char_limit(MAX_GROOVE_COMMENT)).labelled_by(label.id);
+    if ui.button(crate::localization::text("Save Groove from Selected Clip")).clicked() {
+        let name = app.ops.groove_name.trim().to_owned();
+        let mut args = params;
+        args["name"] = json!(name);
+        args["grid"] = json!(app.ops.quant_grid);
+        args["comment"] = json!(app.ops.groove_comment);
+        let result = app.run("event.groove_extract", args);
+        if result.is_ok() {
+            app.ops.groove_selected = name.clone();
+            app.ops.groove_name.clear();
+            app.ops.groove_comment.clear();
+        }
+        app.ops.groove_result = Some(result.map(|_| crate::localized_format!("Saved groove {name}", name = name)));
+    }
     if let Some(result) = &app.ops.groove_result {
         let (message, color) = match result {
             Ok(message) => (message, Tokens::current().counter_text),

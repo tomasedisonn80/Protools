@@ -1132,3 +1132,83 @@ fn groove_quantize_reuses_the_selected_performances_timing_on_selected_notes() {
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(h.state_mut().run("midi.notes", json!({"clip": target})).unwrap(), original);
 }
+
+#[test]
+fn groove_recall_reloads_two_sets_of_sliders_and_applies_their_edits() {
+    use egui_kittest::kittest::NodeT;
+    use soundcraft_model::{ClipId, Session};
+
+    let (mut h, source) = roll_harness(&[]);
+    let (target, doc) = {
+        let app = h.state_mut();
+        let target = app.run("midi.new_clip", json!({"track": "Test MIDI", "start": 96_000, "end": 144_000})).unwrap()["clip"].clone();
+        for (clip, tick, length, velocity) in [(&source, 24, 120, 100), (&target, 0, 60, 60), (&target, 240, 90, 81)] {
+            app.run("midi.note_add", json!({"clip": clip, "pitch": 60, "start_ticks": tick, "length_ticks": length, "velocity": velocity})).unwrap();
+        }
+        for (name, comment, strength, duration, velocity) in
+            [("Soft take", "Rounder accents", 25, 100, 50), ("Firm take", "Shorter notes", 75, 25, 100)]
+        {
+            app.run("event.groove_extract", json!({
+                "clip": source, "name": name, "comment": comment, "strength": strength, "duration_strength": duration, "velocity_strength": velocity,
+            })).unwrap();
+        }
+        (target, app.engine.session().to_json().unwrap())
+    };
+    let mut reopened = SoundApp::new(soundcraft_engine::Engine::new(Session::from_json(&doc).unwrap()), None, Services::default());
+    reopened.run("edit.select", json!({"clips": [target]})).unwrap();
+    reopened.ui.show_midi_editor = true;
+    reopened.ui.show_midi_ops = true;
+    reopened.ops.midi_op = "groove quantize".into();
+    *h.state_mut() = reopened;
+    h.run_steps(5);
+
+    let id = ClipId(target.as_u64().unwrap());
+    let labels = ["Strength %", "Groove duration %", "Groove velocity %"];
+    let sliders =
+        |h: &Harness<'_, SoundApp>| labels.map(|label| h.get_by_role_and_label(Role::Slider, label).accesskit_node().numeric_value().unwrap());
+    let select = |h: &mut Harness<'_, SoundApp>, name: &str| {
+        h.get_by_role_and_label(Role::ComboBox, "Saved groove").click();
+        h.run_steps(3);
+        h.get_by_label(name).click();
+        h.run_steps(3);
+    };
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": target})).unwrap();
+    let original = read(&mut h);
+    assert_eq!(sliders(&h), [100.0, 0.0, 0.0]);
+    h.get_by_role_and_label(Role::CheckBox, "Recall saved groove settings").click();
+    h.run_steps(3);
+
+    for (name, comment, strengths, (start, duration, velocity)) in
+        [("Soft take", "Rounder accents", [25.0, 100.0, 50.0], (6, 120, 80)), ("Firm take", "Shorter notes", [75.0, 25.0, 100.0], (18, 75, 100))]
+    {
+        select(&mut h, name);
+        h.get_by_value(comment);
+        assert_eq!(sliders(&h), strengths);
+        h.state_mut().midi.selected = vec![midi_editor::NoteRef { clip: id, index: 0 }];
+        h.run_steps(2);
+        h.get_by_label("Apply Groove").click();
+        h.run_steps(3);
+        let mut expected = original.clone();
+        expected["notes"][0]["start"] = json!(start);
+        expected["notes"][0]["length"] = json!(duration);
+        expected["notes"][0]["velocity"] = json!(velocity);
+        assert_eq!(read(&mut h), expected);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(read(&mut h), original);
+    }
+    h.get_by_role_and_label(Role::CheckBox, "Recall saved groove settings").click();
+    h.run_steps(3);
+    for (label, value) in labels.into_iter().zip([50.0, 0.0, 0.0]) {
+        h.get_by_role_and_label(Role::Slider, label).set_value_accesskit(value);
+        h.run_steps(2);
+    }
+    select(&mut h, "Soft take");
+    assert_eq!(sliders(&h), [50.0, 0.0, 0.0]);
+    h.state_mut().midi.selected = vec![midi_editor::NoteRef { clip: id, index: 0 }];
+    h.run_steps(2);
+    h.get_by_label("Apply Groove").click();
+    h.run_steps(3);
+    let mut expected = original.clone();
+    expected["notes"][0]["start"] = json!(12);
+    assert_eq!(read(&mut h), expected);
+}

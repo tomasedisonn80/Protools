@@ -54,7 +54,7 @@ pub use clip_pitch::selected_pitch_shift;
 pub(crate) use event::project_musical_markers;
 pub use event::{marker_has_zoom_layout, marker_is_musical, marker_recall_tracks_enabled};
 pub use event_more::{held_chord_name, input_quantize_options};
-pub use groove::groove_names;
+pub use groove::{GrooveInfo, GrooveSettings, MAX_GROOVE_COMMENT, groove_infos, groove_names};
 pub use marker_batch::{MarkerRename, plan_marker_numbering, ruler_markers_in_range};
 pub use midi::{trim_note_end_delta, trim_note_start_delta};
 pub use view_more::{marker_ruler_name, track_marker_visibility};

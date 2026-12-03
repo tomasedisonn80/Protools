@@ -273,6 +273,10 @@
 	MIDI Operations	MIDI 操作
 	groove quantize	律动量化
 	New groove name	新律动名称
+	New groove comment	新律动备注
+	Recall saved groove settings	恢复已保存的律动设置
+	Groove duration %	律动音符时长 %
+	Groove velocity %	律动音符力度 %
 	Save Groove from Selected Clip	从所选片段保存律动
 	Saved groove	已保存的律动
 	No saved grooves	没有已保存的律动
