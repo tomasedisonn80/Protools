@@ -159,6 +159,11 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             elastic
         ),
+        cmd!(
+            query "clip.source_tempo", "Estimate Source Tempo", [], None,
+            "{clip?} — estimate the rhythmic tempo of a clip's original audio",
+            always, super::clip_tempo::run
+        ),
         cmd!("clip.remove_warp", "Remove Warp", ["Clip"], None, "{clips?}", has_selection, remove_warp),
         cmd!(
             "clip.place_source",
@@ -284,8 +289,15 @@ fn remove_warp(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"restored": n}))
 }
 
+/// The last authored Elastic ratio, including clips whose stretch is baked into a rendered source.
+pub fn elastic_ratio(s: &soundcraft_model::Session, id: ClipId) -> Option<f64> {
+    let (_, clip) = s.find_clip(id)?;
+    let value = s.edit.value(&crate::edit::elastic_key(id, "ratio"), clip.stretch);
+    Some(if value.is_finite() { value.clamp(0.05, 20.0) } else { 1.0 })
+}
+
 /// The audio a warped clip was rendered from, while that file is still in the session.
-fn warp_original(s: &soundcraft_model::Session, id: ClipId) -> Option<(soundcraft_model::SourceId, Samples, Samples)> {
+pub(super) fn warp_original(s: &soundcraft_model::Session, id: ClipId) -> Option<(soundcraft_model::SourceId, Samples, Samples)> {
     let v = |k: &str| s.edit.values.get(&crate::edit::elastic_key(id, k)).copied();
     let src = soundcraft_model::SourceId(v("src")? as u64);
     s.source(src)?;

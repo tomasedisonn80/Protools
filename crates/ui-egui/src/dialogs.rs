@@ -21,6 +21,7 @@ mod batch_rename;
 mod batch_track_rename;
 mod disk_allocation;
 mod duplicate_tracks;
+mod elastic_properties;
 mod fades;
 pub use fades::FadePreset;
 mod files;
@@ -238,6 +239,7 @@ pub enum Dialog {
         recall: PresetRecall,
     },
     SourceProperties(source_properties::SourceProperties),
+    ElasticProperties(elastic_properties::ElasticProperties),
     ImportPresets(import_presets::ImportPresets),
     PresetReceiver {
         source: TrackId,
@@ -517,6 +519,7 @@ impl Dialogs {
             Dialog::RenameMarker { .. } => "rename_marker",
             Dialog::ClearClips { .. } => "clear_clips",
             Dialog::SourceProperties(_) => "source_properties",
+            Dialog::ElasticProperties(_) => "elastic_properties",
             Dialog::PathPrompt { .. } => "path",
             Dialog::TrackPreset { include_members: Some(_), .. } => "folder_preset",
             Dialog::TrackPreset { .. } => "track_preset",
@@ -843,6 +846,10 @@ impl Dialogs {
                 let at = s.edit.selection.start.max(0);
                 let bar = s.tempo.bar_beat_at(at, s.sample_rate).bar.saturating_add(s.bar_number_offset());
                 Dialog::RenumberBars { at, bar }
+            }
+            "clip.elastic_properties" => {
+                let Some(properties) = elastic_properties::ElasticProperties::new(e) else { return false };
+                Dialog::ElasticProperties(properties)
             }
             "clip.pitch_shift" => {
                 let Some(value) = soundcraft_engine::cmd::selected_pitch_shift(e) else { return false };
@@ -1497,6 +1504,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::RenameMarker { .. } => "Rename Marker",
         Dialog::ClearClips { .. } => "Clear",
         Dialog::SourceProperties(_) => "Audio Source Properties",
+        Dialog::ElasticProperties(_) => "Elastic Properties",
         Dialog::PathPrompt { title, .. } | Dialog::Number { title, .. } => title.as_str(),
         Dialog::TrackPreset { include_members: Some(_), .. } => "Save Folder Preset",
         Dialog::TrackPreset { .. } => "Save Track Preset",
@@ -1624,6 +1632,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     }
                 }
                 Dialog::SourceProperties(properties) => keep = !properties.show(app, ui, enter),
+                Dialog::ElasticProperties(properties) => action = properties.show(app, ui, enter),
                 Dialog::PathPrompt { cmd, path, key, .. } => {
                     action = native_import_path_form(app, ui, cmd, path, key, enter);
                 }

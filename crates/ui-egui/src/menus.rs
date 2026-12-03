@@ -217,6 +217,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "clip.rename",
     "clip.rename_batch",
     "clip.loop",
+    "clip.elastic_properties",
 ];
 
 /// Shared menu hierarchy for egui and native desktop hosts.
