@@ -76,6 +76,8 @@ pub struct MeterSnapshot {
     pub tracks: HashMap<TrackId, StripMeter>,
     pub main: StripMeter,
     pub busses: HashMap<BusId, StripMeter>,
+    /// Total compensated output delay of the latest render or stopped-path report.
+    pub output_delay_samples: Option<usize>,
     /// Something was written since the UI last took the values.
     fresh: bool,
 }

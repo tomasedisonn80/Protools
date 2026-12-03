@@ -27,6 +27,7 @@ impl SoundApp {
         // Routing controls belong to the old session. New tracks can reuse the same ids.
         self.ui.output_windows.clear();
         self.ui.send_windows.clear();
+        self.meter_snapshot.output_delay_samples = None;
         self.bus_users_filter = None;
         self.clear_latch_primes();
         self.held_mutes.clear();

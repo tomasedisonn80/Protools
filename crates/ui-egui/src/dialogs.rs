@@ -1555,6 +1555,15 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     }
                 }
                 Dialog::Session { frame_rate, bit_depth, recording_format, split_mono } => {
+                    ui.horizontal(|ui| {
+                        ui.label(crate::localization::text("Total mix delay"));
+                        let delay = app.meter_snapshot.output_delay_samples;
+                        let value = delay.map_or_else(
+                            || crate::localization::text("Unavailable").to_owned(),
+                            |samples| crate::localized_format!("{} samples", samples),
+                        );
+                        ui.label(value);
+                    });
                     egui::ComboBox::from_label(crate::localization::text("Timecode Rate")).selected_text(crate::localization::text(frame_rate.as_str())).show_ui(ui, |ui| {
                         for r in soundcraft_time::FrameRate::ALL {
                             ui.selectable_value(frame_rate, r.label().to_string(), crate::localization::text(r.label()));
@@ -2200,6 +2209,29 @@ fn loop_length(s: &Session, text: &str, format: soundcraft_time::TimeFormat, sta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_setup_displays_the_latest_reported_total_mix_delay() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut app = SoundApp::new(Engine::default(), None, crate::Services::default());
+        assert!(app.dialogs.open_for_command(&app.engine, "setup.session"));
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1000.0, 700.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        assert!(h.query_by_label("Total mix delay").is_some());
+        assert!(h.query_by_label("Unavailable").is_some());
+
+        for samples in [480, 240, 0] {
+            h.state_mut().meter_snapshot.output_delay_samples = Some(samples);
+            h.run_steps(2);
+            assert!(h.query_by_label(&format!("{samples} samples")).is_some());
+        }
+    }
 
     /// Opens and settles the dialog for a chosen desktop operating system.
     fn tracks_dialog(os: egui::os::OperatingSystem) -> (egui::Context, SoundApp) {

@@ -275,6 +275,55 @@ fn a_spike_in_one_block_among_quiet_ones_reaches_the_ui() {
 }
 
 #[test]
+fn total_mix_delay_reports_track_and_return_inserts_and_refreshes_after_removal() {
+    use soundcraft_model::{ChannelFormat, Insert, Route, TrackKind};
+    let mut s = Session::default();
+    s.edit.delay_compensation = true;
+    s.edit.click = false;
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Source"));
+    let aux = s.add_track(TrackKind::Aux, ChannelFormat::Mono, Some("Return"));
+    let bus = s.add_bus("Return Input", ChannelFormat::Mono);
+    s.track_mut(track).unwrap().mixer.output = Route::Bus(bus);
+    s.track_mut(aux).unwrap().mixer.input = Route::Bus(bus);
+    let shared = Arc::new(Shared {
+        position: AtomicI64::new(0),
+        playing: AtomicBool::new(false),
+        speed: AtomicU32::new(1000),
+        meters: Mutex::new(MeterSnapshot::default()),
+    });
+    let (tx, rx) = channel();
+    let mut state = AudioState::new(rx, Arc::clone(&shared), Arc::new(s.clone()), 48_000.0, channel().0);
+    let delay = soundcraft_dsp::create("maximizer").unwrap().latency();
+    assert!(delay > 0);
+    let mut out = [0.0; BLOCK * 2];
+    let mut ui = MeterSnapshot::default();
+    let read = |state: &mut AudioState, out: &mut [f32], ui: &mut MeterSnapshot| {
+        state.fill(out, 2);
+        assert!(take_meter_snapshot(&mut shared.meters.lock().unwrap(), ui));
+        ui.output_delay_samples
+    };
+    assert_eq!(read(&mut state, &mut out, &mut ui), Some(0));
+
+    s.track_mut(track).unwrap().mixer.inserts[0] = Some(Insert::new("maximizer"));
+    s.track_mut(aux).unwrap().mixer.inserts[0] = Some(Insert::new("maximizer"));
+    tx.send(Cmd::Session(Arc::new(s.clone()), Vec::new())).unwrap();
+    assert_eq!(read(&mut state, &mut out, &mut ui), Some(delay * 2));
+    assert!(!shared.playing.load(Ordering::Relaxed));
+
+    tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
+    assert_eq!(read(&mut state, &mut out, &mut ui), Some(delay * 2));
+    assert_eq!(state.mix.latency, delay * 2);
+    s.track_mut(aux).unwrap().mixer.inserts[0] = None;
+    tx.send(Cmd::Session(Arc::new(s.clone()), Vec::new())).unwrap();
+    assert_eq!(read(&mut state, &mut out, &mut ui), Some(delay));
+
+    tx.send(Cmd::Stop).unwrap();
+    s.track_mut(track).unwrap().mixer.inserts[0] = None;
+    tx.send(Cmd::Session(Arc::new(s), Vec::new())).unwrap();
+    assert_eq!(read(&mut state, &mut out, &mut ui), Some(0));
+}
+
+#[test]
 fn bus_destination_meter_reports_the_sum_and_drops_a_muted_contribution() {
     use soundcraft_model::{ChannelFormat, Clip, Route, SendSlot, SourceAudio, SourceId, TrackKind};
     let mut s = Session::default();

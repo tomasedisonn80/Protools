@@ -431,6 +431,30 @@ impl MixEngine {
         }
     }
 
+    /// Inspect the prepared processors at a stopped position without consuming audio.
+    pub fn reported_path_latency(&mut self, s: &Session, pos: Samples) -> usize {
+        self.ensure_synced(s);
+        if !s.edit.delay_compensation {
+            return 0;
+        }
+        let blk =
+            Block { pos, frames: 0, any_solo: false, automation_suspended: s.edit.flag(soundcraft_model::AUTOMATION_SUSPENDED), click_track: None };
+        let (mut tracks, mut returns, mut masters) = (0, 0, 0_usize);
+        for track in s.tracks.iter().filter(|track| !track.inactive && track.kind != TrackKind::Vca) {
+            let Some(strip) = self.strips.get_mut(&track.id) else { continue };
+            note_insert_latency(track, strip, blk);
+            if track.kind == TrackKind::Master {
+                masters = masters.saturating_add(strip.latency);
+            } else if is_aux(track) {
+                returns = returns.max(strip.latency);
+            } else {
+                let delay = strip.latency.saturating_add(strip.instrument_latency()).min(strip::MAX_LATENCY);
+                tracks = tracks.max(delay);
+            }
+        }
+        tracks.saturating_add(returns).saturating_add(masters)
+    }
+
     /// Render `frames` (≤ max_block) samples starting at `pos` into `out` (≥ 2 channels).
     pub fn render(&mut self, s: &Session, pos: Samples, frames: usize, out: &mut [Vec<f32>]) {
         let frames = frames.min(self.max_block);

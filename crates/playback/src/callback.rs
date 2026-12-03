@@ -270,6 +270,7 @@ impl AudioState {
 
     fn drain(&mut self) {
         let mut changed = false;
+        let mut reset_position_or_processing = false;
         while let Ok(c) = self.rx.try_recv() {
             match c {
                 Cmd::Input(r) => self.input = Some(r),
@@ -346,6 +347,7 @@ impl AudioState {
                     self.mix.reset();
                 }
                 Cmd::Stop => {
+                    reset_position_or_processing = true;
                     self.midi_stopped = (self.playing && self.recording).then(|| self.midi.as_ref().map_or(i64::MAX, |f| f.clock()));
                     self.playing = false;
                     self.end = None;
@@ -355,6 +357,7 @@ impl AudioState {
                 }
                 Cmd::Audition(target) => self.audition = target.map(|(source, channel)| Audition::new(source, channel)),
                 Cmd::Locate(at) => {
+                    reset_position_or_processing = true;
                     self.midi_stopped = None;
                     self.pos = at;
                     self.pending_len = 0;
@@ -363,9 +366,11 @@ impl AudioState {
                 }
             }
         }
-        if changed {
-            // Place adopted instances now (not only once playback starts), so editors see them;
-            // `sync` creates no third-party plugins here.
+        if !self.playing && (changed || reset_position_or_processing || self.unsent.output_delay_samples.is_none()) {
+            // With no playback block to meter, the configured processors can still report delay.
+            self.unsent.output_delay_samples = Some(self.mix.reported_path_latency(&self.session, self.pos));
+        } else if changed {
+            // Place adopted instances now (not only once playback starts), so editors see them.
             self.mix.ensure_synced(&self.session);
         }
         self.send_garbage();
@@ -693,10 +698,12 @@ impl AudioState {
     fn publish_meters(&mut self, frames: usize) {
         self.unsent.accumulate(&self.mix.main_meter, &self.mix.meters);
         self.unsent.accumulate_busses(self.mix.measure_bus_peaks(frames));
+        self.unsent.output_delay_samples = Some(self.mix.latency);
         self.forget_meters();
         if let Ok(mut m) = self.shared.meters.try_lock() {
             m.accumulate(&self.unsent.main, &self.unsent.tracks);
             m.accumulate_busses(&self.unsent.busses);
+            m.output_delay_samples = self.unsent.output_delay_samples;
             self.unsent.reset_levels();
         }
     }
@@ -779,6 +786,7 @@ impl AudioState {
             self.forget_meters();
             if let Ok(mut m) = self.shared.meters.try_lock() {
                 m.silence();
+                m.output_delay_samples = self.unsent.output_delay_samples;
             }
             self.mix_scrub(out, channels);
             return;
@@ -1101,6 +1109,7 @@ pub(crate) fn copy_meter_snapshot(source: &MeterSnapshot, out: &mut MeterSnapsho
         out.tracks.entry(*id).or_default().copy_from(meter);
     }
     out.main.copy_from(&source.main);
+    out.output_delay_samples = source.output_delay_samples;
     out.busses.retain(|id, _| source.busses.contains_key(id));
     for (id, meter) in &source.busses {
         out.busses.entry(*id).or_default().copy_from(meter);
