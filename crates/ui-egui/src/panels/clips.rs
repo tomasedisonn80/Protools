@@ -7,44 +7,85 @@ enum ClipRow {
     Clip { track: usize, clip: usize },
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum ClipCategory {
+    #[default]
+    All,
+    Files,
+    EditedClips,
+}
+
 /// The clip list's rows for one document revision and filter. A drum edit holds tens of thousands
 /// of clips: the rows are listed (and filtered) when either changes, not every frame.
 #[derive(Clone)]
 struct ClipRows {
     revision: u64,
     filter: String,
+    category: ClipCategory,
     rows: std::sync::Arc<Vec<ClipRow>>,
 }
 
-fn clip_rows(s: &soundcraft_model::Session, needle: &str) -> Vec<ClipRow> {
+fn clip_rows(s: &soundcraft_model::Session, needle: &str, category: ClipCategory) -> Vec<ClipRow> {
     let shown = |name: &str| needle.is_empty() || name.to_lowercase().contains(needle);
     // Whole files first (bold), then clips on tracks.
-    let sources =
-        s.sources.iter().enumerate().filter(|(_, src)| shown(&format!("{} ({}ch)", src.name, src.channels))).map(|(i, _)| ClipRow::Source(i));
+    let sources = s
+        .sources
+        .iter()
+        .enumerate()
+        .filter(|(_, src)| category != ClipCategory::EditedClips && shown(&format!("{} ({}ch)", src.name, src.channels)))
+        .map(|(i, _)| ClipRow::Source(i));
     let clips =
-        s.tracks.iter().enumerate().flat_map(|(track, tr)| {
+        s.tracks.iter().enumerate().filter(|_| category != ClipCategory::Files).flat_map(|(track, tr)| {
             tr.clips().iter().enumerate().filter(|(_, c)| shown(&c.name)).map(move |(clip, _)| ClipRow::Clip { track, clip })
         });
     sources.chain(clips).collect()
 }
 
+fn clip_category_menu(ui: &mut Ui, header: Rect) -> ClipCategory {
+    let key = egui::Id::unique("clip_list_category");
+    let mut category = ui.ctx().data(|data| data.get_temp(key)).unwrap_or_default();
+    let options = Rect::from_center_size(pos2(header.max.x - 13.0, header.center().y), vec2(18.0, 18.0));
+    let menu = crate::widgets::icon_button(
+        &mut ui.new_child(egui::UiBuilder::new().max_rect(options)),
+        options.size(),
+        "triangle_down",
+        category != ClipCategory::All,
+        "Filter Clip List",
+    );
+    egui::Popup::menu(&menu).show(|ui| {
+        for (kind, label) in
+            [(ClipCategory::All, "All Clips and Files"), (ClipCategory::Files, "Whole Files Only"), (ClipCategory::EditedClips, "Edited Clips Only")]
+        {
+            if ui.selectable_value(&mut category, kind, crate::localization::text(label)).clicked() {
+                ui.close();
+            }
+        }
+    });
+    ui.ctx().data_mut(|data| data.insert_temp(key, category));
+    category
+}
+
 /// Clips panel with a filter and a revision-cached list of audio sources and clips.
 pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
     let t = Tokens::current();
+    let header = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 22.0));
     panel_header(ui, "CLIPS");
+    let category = clip_category_menu(ui, header);
     let fkey = egui::Id::unique("clip_filter");
     let mut filter: String = ui.ctx().memory(|m| m.data.get_temp(fkey)).unwrap_or_default();
-    ui.add(egui::TextEdit::singleline(&mut filter).hint_text(crate::localization::text("🔍 Find clips")).desired_width(f32::INFINITY));
+    let search = ui.add(egui::TextEdit::singleline(&mut filter).hint_text(crate::localization::text("🔍 Find clips")).desired_width(f32::INFINITY));
+    crate::widgets::named_text_field(search, crate::localization::text("Find Clips"));
     ui.ctx().memory_mut(|m| m.data.insert_temp(fkey, filter.clone()));
     let needle = filter.to_lowercase();
     let rkey = egui::Id::unique("clip_rows");
     let revision = app.engine.revision;
-    let cached = ui.ctx().memory(|m| m.data.get_temp::<ClipRows>(rkey)).filter(|c| c.revision == revision && c.filter == needle);
+    let cached =
+        ui.ctx().memory(|m| m.data.get_temp::<ClipRows>(rkey)).filter(|c| c.revision == revision && c.filter == needle && c.category == category);
     let rows = match cached {
         Some(c) => c.rows,
         None => {
-            let rows = std::sync::Arc::new(clip_rows(app.engine.session(), &needle));
-            ui.ctx().memory_mut(|m| m.data.insert_temp(rkey, ClipRows { revision, filter: needle, rows: rows.clone() }));
+            let rows = std::sync::Arc::new(clip_rows(app.engine.session(), &needle, category));
+            ui.ctx().memory_mut(|m| m.data.insert_temp(rkey, ClipRows { revision, filter: needle, category, rows: rows.clone() }));
             rows
         }
     };
@@ -71,6 +112,14 @@ pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
         };
         for (id, name, whole, color, selected) in items {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), if whole { Sense::click_and_drag() } else { Sense::click() });
+            resp.widget_info(|| {
+                let label = if whole {
+                    crate::localized_format!("Whole file {name}", name = name)
+                } else {
+                    crate::localized_format!("Clip {name}", name = name)
+                };
+                egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
+            });
             resp.context_menu(|ui| {
                 if whole {
                     if ui.button(crate::localization::text("Place on New Track")).clicked() {
@@ -126,6 +175,11 @@ pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::accesskit::Role;
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
     use soundcraft_model::{ChannelFormat, Clip, Session, TrackKind};
 
     #[test]
@@ -146,8 +200,45 @@ mod tests {
                 })
                 .collect()
         };
-        assert_eq!(names(clip_rows(&s, "")), ["Kick 1", "Snare 1", "Kick 2", "Tom"]);
-        assert_eq!(names(clip_rows(&s, "kick")), ["Kick 1", "Kick 2"]);
-        assert!(clip_rows(&s, "cowbell").is_empty());
+        assert_eq!(names(clip_rows(&s, "", ClipCategory::All)), ["Kick 1", "Snare 1", "Kick 2", "Tom"]);
+        assert_eq!(names(clip_rows(&s, "kick", ClipCategory::All)), ["Kick 1", "Kick 2"]);
+        assert!(clip_rows(&s, "cowbell", ClipCategory::All).is_empty());
+    }
+
+    #[test]
+    fn clip_list_category_filters_compose_with_the_name_query() {
+        let mut engine = soundcraft_engine::Engine::default();
+        let s = engine.session_mut();
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Drums"));
+        let rate = s.sample_rate.hz();
+        for (i, name) in ["Kick", "Snare"].into_iter().enumerate() {
+            let buffer = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.1; 128]] };
+            let source = soundcraft_engine::io::add_source(s, &format!("{name} file.wav"), buffer, None, soundcraft_model::FileFormat::Wav);
+            let clip = Clip::audio(s.new_clip_id(), format!("{name} edit"), source, 32, i as i64 * 100, 64);
+            s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        }
+        let revision = engine.revision;
+        let app = SoundApp::new(engine, None, crate::Services::default());
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(320.0, 400.0))
+            .build_ui_state(|ui, app| clip_list(app, ui), app);
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::TextInput, "Find Clips").click();
+        h.run_steps(2);
+        h.event(egui::Event::Text("kick".into()));
+        h.run_steps(2);
+
+        for (label, files, clips) in [("Whole Files Only", true, false), ("Edited Clips Only", false, true), ("All Clips and Files", true, true)] {
+            h.get_by_role_and_label(Role::Button, "Filter Clip List").click();
+            h.run_steps(2);
+            h.get_by_label(label).click();
+            h.run_steps(2);
+            assert_eq!(h.query_by_role_and_label(Role::Button, "Whole file Kick file (1ch)").is_some(), files);
+            assert_eq!(h.query_by_role_and_label(Role::Button, "Clip Kick edit").is_some(), clips);
+            assert!(h.query_by_role_and_label(Role::Button, "Whole file Snare file (1ch)").is_none());
+            assert!(h.query_by_role_and_label(Role::Button, "Clip Snare edit").is_none());
+            assert_eq!(h.state().engine.revision, revision);
+        }
     }
 }
