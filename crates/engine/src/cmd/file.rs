@@ -131,7 +131,16 @@ pub fn specs() -> Vec<CommandSpec> {
                 crate::io::import_video_bytes(e, &path, bytes, at)
             }
         ),
-        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, source?: main|bus name, normalize?: false, dither?: true, fold_down?: stereo}", always, bounce),
+        cmd!(
+            "session.bounce_folder",
+            "Default Project Bounce Folder",
+            [],
+            None,
+            "{folder?: relative path (empty clears)} — edits the current session's default bounce folder",
+            always,
+            super::bounce_destination::configure
+        ),
+        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, source?: main|bus name, normalize?: false, dither?: true, fold_down?: stereo}", always, bounce),
         cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
             let dir = str_param(p, "dir").ok_or_else(|| bad("file.bounce_stems", "`dir` required"))?.to_string();
             let r = range_param(e, "file.bounce_stems", p)?;
@@ -521,10 +530,14 @@ fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
 
 /// The bounce `file.bounce_mix` runs for `p`, not rendered yet.
 pub fn bounce_job(e: &Engine, p: &Value) -> Result<crate::io::Bounce> {
-    let path = str_param(p, "path").ok_or_else(|| bad("file.bounce_mix", "`path` required"))?.to_string();
+    let path = if let Some(value) = p.get("path") {
+        Some(value.as_str().ok_or_else(|| bad("file.bounce_mix", "`path` must be a file path"))?)
+    } else {
+        None
+    };
     let r = range_param(e, "file.bounce_mix", p)?;
     let r = if r.is_empty() { soundcraft_time::Range::new(0, e.session().content_end().max(1)) } else { r };
-    let ext = std::path::Path::new(&path).extension().and_then(std::ffi::OsStr::to_str).unwrap_or("wav").to_ascii_lowercase();
+    let ext = path.and_then(|path| std::path::Path::new(path).extension()).and_then(std::ffi::OsStr::to_str).unwrap_or("wav").to_ascii_lowercase();
     let format_name = str_param(p, "format").unwrap_or(ext.as_str());
     let format = craft_audio::encode_format_for(format_name).ok_or_else(|| {
         let supported = craft_audio::ENCODE_EXTENSIONS.join(", ");
@@ -539,7 +552,12 @@ pub fn bounce_job(e: &Engine, p: &Value) -> Result<crate::io::Bounce> {
     let normalize = bool_or(p, "normalize", false);
     let fold = fold_down_param(p, "file.bounce_mix")?;
     let bus = bounce_bus(e, p)?;
-    crate::io::Bounce::new(e.session_arc(), std::path::Path::new(&path), r, &opts, bus, normalize, fold)
+    let destination = super::bounce_destination::destination(e, path, format.extension())?;
+    let start = || crate::io::Bounce::new(e.session_arc(), &destination.path, r, &opts, bus, normalize, fold);
+    match destination.project.as_ref() {
+        Some((root, folder)) => crate::io::with_project_bounce_folder(root, std::path::Path::new(folder), start),
+        None => start(),
+    }
 }
 
 /// Write the score of the chosen MIDI tracks as MusicXML (or SVG when `svg`).

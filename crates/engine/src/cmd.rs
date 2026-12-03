@@ -13,6 +13,7 @@ mod audiosuite;
 mod auto_rename;
 mod automation_pattern;
 mod beat_anchors;
+mod bounce_destination;
 mod clap;
 mod clip;
 mod clip_list;
@@ -74,6 +75,7 @@ mod panic_probe {
 }
 
 pub use automation_pattern::{AutomationPattern, automation_pattern_points};
+pub use bounce_destination::{bounce_folder, project_bounce_path};
 pub use file::bounce_job;
 
 pub(crate) use edit::remember_selection;

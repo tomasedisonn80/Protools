@@ -703,6 +703,48 @@ mod save_tests {
     }
 
     #[test]
+    fn saved_default_bounce_folder_follows_the_project_after_a_move() {
+        let scratch = Scratch::new("portable-bounce-folder");
+        let original = scratch.0.join("Original");
+        let moved = scratch.0.join("Moved");
+        let path = original.join("Dialogue.scraft");
+        let mut engine = with_take(0.5);
+        assert!(engine.execute("file.bounce_mix", &json!({})).is_err());
+        engine.execute("session.bounce_folder", &json!({"folder": "Deliverables/Review"})).unwrap();
+        let before = engine.session_arc();
+        for folder in ["../Outside", "Mix/.. /Outside", "/Absolute", "C:\\Absolute"] {
+            assert!(engine.execute("session.bounce_folder", &json!({"folder": folder})).is_err());
+            assert!(Arc::ptr_eq(&before, &engine.session_arc()));
+        }
+        save_session(&mut engine, path.to_str().unwrap()).unwrap();
+        std::fs::rename(&original, &moved).unwrap();
+        let path = moved.join("Dialogue.scraft");
+        let mut engine = reopen(path.to_str().unwrap());
+        assert_eq!(engine.execute("session.bounce_folder", &json!({})).unwrap()["folder"], "Deliverables/Review");
+
+        #[cfg(unix)]
+        {
+            let outside = scratch.0.join("Outside");
+            std::fs::create_dir(&outside).unwrap();
+            std::os::unix::fs::symlink(&outside, moved.join("Deliverables")).unwrap();
+            assert!(engine.execute("file.bounce_mix", &json!({})).is_err());
+            assert!(!outside.join("Review").exists());
+            std::fs::remove_file(moved.join("Deliverables")).unwrap();
+        }
+
+        let bounce = engine.execute("file.bounce_mix", &json!({"start": 0, "end": 4800, "dither": false})).unwrap();
+        let output = moved.join("Deliverables/Review/Dialogue Bounce.wav");
+        assert_eq!(bounce["path"], json!(output));
+        let audio = craft_audio::probe(&std::fs::read(output).unwrap(), Some("wav")).unwrap();
+        assert_eq!(audio.frames, 4800);
+        assert!(!original.exists());
+
+        let custom = scratch.0.join("Explicit.wav");
+        let result = engine.execute("file.bounce_mix", &json!({"path": custom, "start": 0, "end": 32})).unwrap();
+        assert_eq!(result["path"], json!(custom));
+    }
+
+    #[test]
     fn missing_audio_accepts_only_a_compatible_substitute_and_keeps_clip_offsets() {
         use craft_audio::{BitDepth, EncodeFormat, EncodeOptions};
 

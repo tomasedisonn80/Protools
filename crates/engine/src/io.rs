@@ -897,6 +897,22 @@ fn configure_converted_session(session: &mut Session, encoding: &EncodeOptions, 
     session.edit.set_flag(picture_copy::PORTABLE_PICTURE, pictures && !session.videos.is_empty());
 }
 
+/// Prepare a configured bounce folder without following symlinks below the project root.
+pub(crate) fn with_project_bounce_folder<T>(root: &Path, folder: &Path, start: impl FnOnce() -> Result<T>) -> Result<T> {
+    let mut created = MediaWrites::default();
+    let mut destination = root.to_path_buf();
+    for segment in folder.components() {
+        let std::path::Component::Normal(name) = segment else {
+            return Err(EngineError::Io("The bounce folder must stay within the project".into()));
+        };
+        destination.push(name);
+        created.mkdir(&destination, false)?;
+    }
+    let job = start()?;
+    created.commit();
+    Ok(job)
+}
+
 fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> Result<(Session, usize, PathBuf)> {
     use craft_audio::EncodeFormat;
     use std::collections::HashMap;

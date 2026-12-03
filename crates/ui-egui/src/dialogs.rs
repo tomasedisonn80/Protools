@@ -143,6 +143,7 @@ pub enum Dialog {
     },
     Bounce {
         path: String,
+        default_folder: String,
         format: EncodeFormat,
         bit_depth: String,
         normalize: bool,
@@ -665,7 +666,9 @@ impl Dialogs {
                     .filter(|d| !d.as_os_str().is_empty())
                     .map_or(home.clone(), |d| d.display().to_string());
                 Dialog::Bounce {
-                    path: format!("{dir}/{name} Bounce.wav"),
+                    path: soundcraft_engine::cmd::project_bounce_path(e, "wav")
+                        .map_or_else(|| format!("{dir}/{name} Bounce.wav"), |path| path.to_string_lossy().into_owned()),
+                    default_folder: soundcraft_engine::cmd::bounce_folder(e.session()).unwrap_or_default(),
                     format: EncodeFormat::Wav,
                     bit_depth: "24".into(),
                     normalize: false,
@@ -2166,8 +2169,11 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
 }
 
 fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<Value> {
-    let Dialog::Bounce { path, format, bit_depth, normalize, dither } = dialog else { return None };
+    let Dialog::Bounce { path, default_folder, format, bit_depth, normalize, dither } = dialog else { return None };
     bounce_file_row(app, ui, path, format);
+    if !cfg!(target_arch = "wasm32") && app.engine.path.is_some() {
+        bounce_default_folder_form(app, ui, path, default_folder, *format);
+    }
     ui.horizontal(|ui| {
         egui::ComboBox::from_label(crate::localization::text("Format")).selected_text(format.container().name()).show_ui(ui, |ui| {
             for &f in EncodeFormat::ALL {
@@ -2199,6 +2205,22 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
         );
     }
     None
+}
+
+fn bounce_default_folder_form(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String, folder: &mut String, format: EncodeFormat) {
+    ui.collapsing(crate::localization::text("Default Project Folder"), |ui| {
+        let label = crate::localization::text("Folder relative to the session");
+        ui.label(label);
+        crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(folder).desired_width(260.0)), label);
+        if ui.button(crate::localization::text("Set Default Folder")).clicked()
+            && let Ok(result) = app.run("session.bounce_folder", json!({"folder": folder}))
+        {
+            *folder = result["folder"].as_str().unwrap_or_default().to_owned();
+            if let Some(default_path) = soundcraft_engine::cmd::project_bounce_path(&app.engine, format.extension()) {
+                *path = default_path.to_string_lossy().into_owned();
+            }
+        }
+    });
 }
 
 fn recording_format_choice(ui: &mut egui::Ui, recording_format: &mut RecordingFormat, saved_template: bool) {

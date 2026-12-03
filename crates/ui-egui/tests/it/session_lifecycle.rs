@@ -53,6 +53,31 @@ fn new_session(h: &mut Harness<'_, SoundApp>) {
 }
 
 #[test]
+fn bounce_dialog_recalls_a_default_subfolder_from_the_moved_session() {
+    let scratch = Scratch::new("move-bounce-session");
+    let original = scratch.0.join("Original");
+    let moved = scratch.0.join("Moved");
+    let path = original.join("Song.scraft");
+    let mut h = harness(UiState::default());
+    h.state_mut().run("session.save_as", json!({"path": path})).unwrap();
+    menus::invoke_menu(h.state_mut(), "file.bounce_mix", "File > Bounce Mix...");
+    h.run_steps(4);
+    click(&mut h, "Default Project Folder");
+    type_text(&mut h, "Folder relative to the session", "Review Bounces");
+    click(&mut h, "Set Default Folder");
+    click(&mut h, "Cancel");
+    h.state_mut().run("session.save", json!({})).unwrap();
+
+    std::fs::rename(original, &moved).unwrap();
+    h.state_mut().run("session.open", json!({"path": moved.join("Song.scraft")})).unwrap();
+    menus::invoke_menu(h.state_mut(), "file.bounce_mix", "File > Bounce Mix...");
+    h.run_steps(4);
+    click(&mut h, "Bounce");
+    h.run_steps(4);
+    assert!(moved.join("Review Bounces/Song Bounce.wav").is_file());
+}
+
+#[test]
 fn missing_plugin_report_opens_with_the_session_and_exports_from_the_dialog() {
     use soundcraft_model::{ChannelFormat, Insert, TrackKind};
 
