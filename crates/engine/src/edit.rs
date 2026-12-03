@@ -16,6 +16,33 @@ pub const SHUFFLE_LOCK: &str = "edit.shuffle_lock";
 /// Edit-state flag: the Grid mode last used was Relative, so choosing Grid again picks it.
 pub const RELATIVE_GRID: &str = "edit.relative_grid";
 
+/// Whether `track` sits inside `folder`, directly or through nested folders.
+pub(crate) fn in_folder(s: &Session, track: TrackId, folder: TrackId) -> bool {
+    folder_chain_contains(s, s.track(track).and_then(|track| track.folder), folder)
+}
+
+fn folder_chain_contains(s: &Session, mut current: Option<TrackId>, folder: TrackId) -> bool {
+    // The depth cap guards against a cyclic folder chain in a hostile session file.
+    for _ in 0..64 {
+        match current {
+            Some(parent) if parent == folder => return true,
+            Some(parent) => current = s.track(parent).and_then(|track| track.folder),
+            None => return false,
+        }
+    }
+    false
+}
+
+/// Tracks contributing their active playlists to a closed folder's Edit overview.
+pub fn folder_overview_tracks(s: &Session, folder: TrackId) -> impl Iterator<Item = &Track> {
+    let closed = s.track(folder).is_some_and(|track| track.is_folder() && !track.folder_open && s.track_shown(track));
+    closed
+        .then_some(s.tracks.as_slice())
+        .into_iter()
+        .flatten()
+        .filter(move |track| track.id != folder && !track.hidden && track.kind.has_playlist() && folder_chain_contains(s, track.folder, folder))
+}
+
 /// Context needed to split MIDI clips in musical time.
 #[derive(Clone, Copy)]
 pub struct TimeCtx<'a> {
