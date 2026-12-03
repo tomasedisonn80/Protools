@@ -15,7 +15,16 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "session.open", "Open Session...", ["File"], Some("Cmd+O"), "{path}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.open", "`path` required"))?.to_string();
             let missing = crate::io::open_session(e, &path)?;
-            Ok(json!({"name": e.session().name, "tracks": e.session().tracks.len(), "missing": missing}))
+            let missing_plugins = crate::io::missing_plugins(e.session());
+            Ok(json!({"name": e.session().name, "tracks": e.session().tracks.len(), "missing": missing, "missing_plugins": missing_plugins}))
+        }),
+        cmd!(query "session.missing_plugins", "Missing Plug-ins", ["File"], None, "{} — lists unavailable plug-in IDs, tracks and slots", always, |e, _| {
+            Ok(json!({"missing_plugins": crate::io::missing_plugins(e.session())}))
+        }),
+        cmd!(noundo "session.export_missing_plugins", "Export Missing Plug-ins Report…", [], None, "{path} — writes a JSON report to a new file", always, |e, p| {
+            let path = str_param(p, "path").filter(|path| !path.trim().is_empty()).ok_or_else(|| bad("session.export_missing_plugins", "`path` required"))?;
+            let count = crate::io::export_missing_plugins(e.session(), path)?;
+            Ok(json!({"path": path, "missing_plugins": count}))
         }),
         cmd!(noundo "session.close", "Close Session", ["File"], Some("Cmd+Shift+W"), "{}", always, |e, _| { e.replace_session(Session::default()); e.path = None; Ok(json!({})) }),
         cmd!(noundo "session.save", "Save Session", ["File"], Some("Cmd+S"), "{path?, replace?: false}", always, |e, p| {

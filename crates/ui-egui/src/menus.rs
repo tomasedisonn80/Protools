@@ -182,6 +182,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "file.import_midi",
     "file.import_session_data",
     "session.open",
+    "session.missing_plugins",
     "session.save",
     "session.save_as",
     "session.save_copy",

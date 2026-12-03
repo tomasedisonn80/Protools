@@ -703,6 +703,60 @@ mod save_tests {
     }
 
     #[test]
+    fn opening_a_session_reports_and_exports_missing_plugins_without_changing_slots() {
+        use soundcraft_model::Insert;
+
+        let scratch = Scratch::new("missing-plugins-report");
+        let path = scratch.0.join("Source/Source.scraft");
+        let mut source = Engine::default();
+        let session = source.session_mut();
+        let audio = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Dialogue"));
+        let synth = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Keys"));
+        let mut unavailable_eq = Insert::new("fixture_unavailable_effect");
+        unavailable_eq.params.insert("threshold".to_owned(), -8.5);
+        unavailable_eq.state = Some("Y3VzdG9tIGZpeHR1cmU=".to_owned());
+        unavailable_eq.bypass = true;
+        unavailable_eq.preset = "Fixture preset".to_owned();
+        let dialogue = session.track_mut(audio).unwrap();
+        dialogue.mixer.inserts[0] = Some(Insert::new("compressor"));
+        dialogue.mixer.inserts[2] = Some(unavailable_eq.clone());
+        let mut unavailable_instrument = Insert::new("fixture_unavailable_instrument");
+        unavailable_instrument.params.insert("release".to_owned(), 0.45);
+        unavailable_instrument.active = false;
+        session.track_mut(synth).unwrap().instrument = Some(unavailable_instrument.clone());
+        save_session(&mut source, path.to_str().unwrap()).unwrap();
+
+        let expected = json!([
+            {"plugin_id": "fixture_unavailable_effect", "track_id": audio, "track_name": "Dialogue", "slot": "C"},
+            {"plugin_id": "fixture_unavailable_instrument", "track_id": synth, "track_name": "Keys", "slot": "instrument"},
+        ]);
+        let mut engine = Engine::default();
+        let opened = engine.execute("session.open", &json!({"path": path})).unwrap();
+        assert_eq!(opened["missing"], json!([]));
+        assert_eq!(opened["missing_plugins"], expected);
+        assert_eq!(engine.execute("session.missing_plugins", &json!({})).unwrap()["missing_plugins"], expected);
+        let current = engine.session_arc();
+        let report_path = scratch.0.join("Missing Plugins.json");
+        let report = engine.execute("session.export_missing_plugins", &json!({"path": report_path})).unwrap();
+        assert_eq!(report["missing_plugins"], 2);
+        let bytes = std::fs::read(&report_path).unwrap();
+        let exported: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(exported["missing_plugins"], expected);
+        assert!(engine.execute("session.export_missing_plugins", &json!({"path": report_path})).is_err());
+        assert_eq!(std::fs::read(report_path).unwrap(), bytes);
+        assert!(Arc::ptr_eq(&current, &engine.session_arc()));
+
+        let saved = scratch.0.join("Saved/Saved.scraft");
+        save_session(&mut engine, saved.to_str().unwrap()).unwrap();
+        let reopened = engine.execute("session.open", &json!({"path": saved})).unwrap();
+        assert_eq!(reopened["missing_plugins"], expected);
+        let dialogue = engine.session().track(audio).unwrap();
+        assert_eq!(dialogue.mixer.inserts[0].as_ref().unwrap().plugin, "compressor");
+        assert_eq!(dialogue.mixer.inserts[2], Some(unavailable_eq));
+        assert_eq!(engine.session().track(synth).unwrap().instrument, Some(unavailable_instrument));
+    }
+
+    #[test]
     fn session_data_previews_name_matches_and_imports_only_the_approved_destinations() {
         let scratch = Scratch::new("match-import-tracks");
         let path = scratch.0.join("Donor/Donor.scraft");

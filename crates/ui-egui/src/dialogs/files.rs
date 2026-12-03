@@ -100,6 +100,10 @@ pub(super) fn open_pending_session(app: &mut SoundApp) {
         Ok(missing) => {
             // This path replaces the document without going through `SoundApp::run`.
             app.document_replaced();
+            let plugins = soundcraft_engine::io::missing_plugins(app.engine.session());
+            if !plugins.is_empty() {
+                app.dialogs.open_missing_plugins(&app.engine, plugins);
+            }
             if missing.is_empty() {
                 crate::localized_format!("Opened {name}", name = name)
             } else {

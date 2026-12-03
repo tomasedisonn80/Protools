@@ -108,6 +108,11 @@ impl SoundApp {
                     // An explicit open counts even when it reopens the current path.
                     self.recent_seen = None;
                     self.note_recent_session();
+                    if let Ok(plugins) = serde_json::from_value::<Vec<soundcraft_engine::io::MissingPlugin>>(v["missing_plugins"].clone())
+                        && !plugins.is_empty()
+                    {
+                        self.dialogs.open_missing_plugins(&self.engine, plugins);
+                    }
                 }
                 if replacing || (id.starts_with("session.save") && !self.engine.is_dirty()) {
                     self.release_autosave(false);

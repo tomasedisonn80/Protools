@@ -115,6 +115,10 @@ pub enum Dialog {
         dither: bool,
     },
     SessionCredits(CreditsDraft),
+    MissingPlugins {
+        plugins: Vec<soundcraft_engine::io::MissingPlugin>,
+        path: String,
+    },
     DiskAllocation(disk_allocation::DiskAllocation),
     ImportSessionData {
         path: String,
@@ -409,6 +413,13 @@ pub struct Dialogs {
 }
 
 impl Dialogs {
+    pub(crate) fn open_missing_plugins(&mut self, e: &Engine, plugins: Vec<soundcraft_engine::io::MissingPlugin>) {
+        let name = soundcraft_engine::io::sanitize_name(&e.session().name);
+        let filename = format!("{name} Missing Plugins.json");
+        let folder = e.path.as_deref().and_then(|path| std::path::Path::new(path).parent()).unwrap_or_else(|| std::path::Path::new(""));
+        self.set(Dialog::MissingPlugins { plugins, path: folder.join(filename).to_string_lossy().into_owned() });
+    }
+
     /// Returns the stable UI identifier of the currently open dialog.
     pub fn open_name(&self) -> Option<&'static str> {
         self.open.as_ref().map(|d| match d {
@@ -419,6 +430,7 @@ impl Dialogs {
             Dialog::SaveSessionTemplate { .. } => "save_session_template",
             Dialog::SaveSessionCopy { .. } => "save_session_copy",
             Dialog::SessionCredits(_) => "session_credits",
+            Dialog::MissingPlugins { .. } => "missing_plugins",
             Dialog::DiskAllocation(_) => "disk_allocation",
             Dialog::Bounce { .. } => "bounce",
             Dialog::RenameTrack { .. } => "rename_track",
@@ -634,6 +646,10 @@ impl Dialogs {
                 match_tracks: MatchDraft::default(),
             },
             "session.open" => Dialog::PathPrompt { cmd: id.into(), title: "Open Session".into(), path: home, key: "path".into() },
+            "session.missing_plugins" => {
+                self.open_missing_plugins(e, soundcraft_engine::io::missing_plugins(e.session()));
+                return true;
+            }
             "session.save_template" => Dialog::SaveSessionTemplate {
                 path: if home.is_empty() { format!("{name} Template.scraft") } else { format!("{home}/{name} Template.scraft") },
                 category: String::new(),
@@ -857,7 +873,8 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
     let label = if key == "dir" { crate::localization::text("Folder path") } else { crate::localization::text("File path") };
     crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(path).desired_width(420.0)), label);
     let mut picked = None;
-    let saving = matches!(cmd, "session.save_as" | "session.save_copy" | "session.save_template" | "track.save_preset");
+    let saving =
+        matches!(cmd, "session.save_as" | "session.save_copy" | "session.save_template" | "track.save_preset" | "session.export_missing_plugins");
     // Import Audio picks several files at once; every other open dialog takes one.
     let multi = cmd == "file.import_audio" && app.services.pick_open_many.is_some();
     if multi
@@ -908,7 +925,14 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
     if replaces {
         ui.label(crate::localized_format!("“{}” already exists. Do you want to replace it?", file.file_name().unwrap_or_default().to_string_lossy()));
     }
-    if buttons(ui, crate::localization::text(if replaces { "Replace" } else { "OK" }), enter && !replaces) {
+    let submit = if cmd == "session.export_missing_plugins" {
+        "Export Report"
+    } else if replaces {
+        "Replace"
+    } else {
+        "OK"
+    };
+    if buttons(ui, crate::localization::text(submit), enter && !replaces) {
         let mut v = json!({});
         v[key] = json!(path);
         if replaces {
@@ -949,6 +973,28 @@ fn track_preset_form(
     }
     params["recall"] = json!(recall);
     Some((cmd, params))
+}
+
+fn missing_plugin_rows(ui: &mut egui::Ui, plugins: &[soundcraft_engine::io::MissingPlugin]) {
+    if plugins.is_empty() {
+        ui.label(crate::localization::text("No missing plug-ins"));
+        return;
+    }
+    egui::ScrollArea::vertical().id_salt("missing_plugins").max_height(240.0).show(ui, |ui| {
+        egui::Grid::new("missing_plugin_slots").striped(true).show(ui, |ui| {
+            ui.strong(crate::localization::text("Track"));
+            ui.strong(crate::localization::text("Slot"));
+            ui.strong(crate::localization::text("Plug-in ID"));
+            ui.end_row();
+            for plugin in plugins {
+                ui.label(&plugin.track_name);
+                let slot = if plugin.slot == "instrument" { crate::localization::text("Instrument") } else { plugin.slot.as_str() };
+                ui.label(slot);
+                ui.label(&plugin.plugin_id);
+                ui.end_row();
+            }
+        });
+    });
 }
 
 fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialog, enter: bool) -> Option<(String, Value)> {
@@ -1192,6 +1238,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::SaveSessionTemplate { .. } => "Save Session Template",
         Dialog::SaveSessionCopy { .. } => "Save Session Copy",
         Dialog::SessionCredits(_) => "Edit Session Metadata",
+        Dialog::MissingPlugins { .. } => "Missing Plug-ins",
         Dialog::DiskAllocation(_) => "Disk Allocation...",
         Dialog::ImportSessionData { .. } => "Import Session Data",
         Dialog::Bounce { .. } => "Bounce Mix",
@@ -1262,6 +1309,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::SessionCredits(draft) => {
                     action = draft.form(ui).map(|params| ("session.set_metadata".into(), params));
+                }
+                Dialog::MissingPlugins { plugins, path } => {
+                    missing_plugin_rows(ui, plugins);
+                    action = path_prompt_form(app, ui, "session.export_missing_plugins", path, "path", enter);
                 }
                 Dialog::SaveSessionTemplate { path, category, include_media } => {
                     if !cfg!(target_arch = "wasm32") {
@@ -1647,6 +1698,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         app.ui.send_window = Some((TrackId(track), slot));
                     }
                 }
+                Ok(_) if cmd == "session.export_missing_plugins" => {
+                    app.ui.status = crate::localization::text("Missing plug-ins report exported").to_owned();
+                }
                 Ok(v) if cmd == "event.tempo_stretch" => app.edit_layout.tempo_editor.follow_moved_events(&v),
                 Ok(_) => {}
                 Err(e) => {
@@ -1658,6 +1712,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                             | Dialog::SaveSessionTemplate { .. }
                             | Dialog::SaveSessionCopy { .. }
                             | Dialog::CreateSendReturn { .. }
+                            | Dialog::MissingPlugins { .. }
                     );
                 }
             }
