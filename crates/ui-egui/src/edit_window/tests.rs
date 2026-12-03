@@ -2219,6 +2219,51 @@ fn the_clip_name_is_a_pill_over_the_waveform_not_a_bar() {
 }
 
 #[test]
+fn display_on_all_channels_repeats_only_names_with_room_in_the_waveform() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let s = engine.session_mut();
+    let format = soundcraft_model::ChannelFormat::for_channels(3);
+    let id = s.add_track(TrackKind::Audio, format, Some("Three channels"));
+    let rate = s.sample_rate.hz();
+    let frames = rate as usize * 2;
+    let buffer = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.15; frames]; 3] };
+    let source = soundcraft_engine::io::add_source(s, "Wave.wav", buffer, None, soundcraft_model::FileFormat::Wav);
+    let clip = Clip::audio(s.new_clip_id(), "Repeated waveform name", source, 0, 0, frames as i64);
+    s.track_mut(id).unwrap().playlist_mut().unwrap().clips.push(clip.clone());
+    let mut h = harness_with(engine);
+
+    for (all_channels, show_name, view, height, count) in [
+        (false, true, "waveform", 160.0, 1),
+        (true, true, "waveform", 160.0, 3),
+        (true, true, "waveform", 45.0, 1),
+        (true, true, "blocks", 160.0, 1),
+        (true, false, "waveform", 160.0, 0),
+    ] {
+        let engine = &mut h.state_mut().engine;
+        engine.execute("view.clip_all_channels", &json!({"value": all_channels})).unwrap();
+        engine.execute("view.clip_name", &json!({"value": show_name})).unwrap();
+        let track = engine.session_mut().track_mut(id).unwrap();
+        track.height = TrackHeight::from_points(height);
+        track.view = view.into();
+        h.run_steps(2);
+        let labels: Vec<_> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text() == clip.name => Some(text.pos.y),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels.len(), count);
+        if count == 3 {
+            assert!(labels.windows(2).all(|pair| ((pair[1] - pair[0]) - (height - 2.0) / 3.0).abs() < 1.0));
+        }
+        assert_eq!(h.state().engine.session().track(id).unwrap().clips(), std::slice::from_ref(&clip));
+    }
+}
+
+#[test]
 fn the_rating_stars_follow_the_rating_switch_whatever_the_name_switch_says() {
     for (show_name, show_rating) in [(false, true), (true, true), (true, false), (false, false)] {
         let mut h = smart_demo();

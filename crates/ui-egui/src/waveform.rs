@@ -22,12 +22,16 @@ pub(crate) fn track_zoom(s: &Session, track: TrackId) -> f32 {
 }
 
 pub(crate) fn draw_scaled(canvas: Canvas<'_>, clip: &Clip, audio: &SourceAudio, channels: usize, body: Rect, wave: Color32, zoom: f32) {
-    for (ch, band) in bands(body, channels.min(audio.peaks.len()).max(1)).enumerate() {
+    for (ch, band) in bands(body, channel_count(audio, channels)).enumerate() {
         channel(canvas, clip, audio, ch, band, wave, zoom);
     }
 }
 
-fn bands(body: Rect, n: usize) -> impl Iterator<Item = Rect> {
+pub(crate) fn channel_count(audio: &SourceAudio, track_channels: usize) -> usize {
+    track_channels.min(audio.peaks.len()).max(1)
+}
+
+pub(crate) fn bands(body: Rect, n: usize) -> impl Iterator<Item = Rect> {
     let h = body.height() / n as f32;
     (0..n).map(move |k| Rect::from_min_size(pos2(body.min.x, body.min.y + h * k as f32), vec2(body.width(), h)))
 }

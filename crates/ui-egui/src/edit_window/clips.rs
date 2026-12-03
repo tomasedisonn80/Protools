@@ -263,7 +263,7 @@ fn draw_clip_content(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
                         wave,
                         waveform_zoom,
                     );
-                    let n = track.channels().min(audio.peaks.len()).max(1);
+                    let n = crate::waveform::channel_count(audio, track.channels());
                     for k in 1..n {
                         let y = body_r.min.y + body_r.height() / n as f32 * k as f32;
                         painter.line_segment([pos2(vis.min.x, y), pos2(vis.max.x, y)], Stroke::new(1.0, body.gamma_multiply(0.7)));
@@ -466,10 +466,26 @@ fn draw_clip_overlays(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
     // Video clips get their pills from `video_track::draw_lane`, after their thumbnails.
     if !clip.is_video() {
         draw_clip_labels(painter, s, tl, lane, clip);
+        repeat_waveform_labels(cl, clip, r);
     }
     if cut.left {
         // The cut's one line, on top of the waveform so it runs the full height.
         painter.rect_filled(Rect::from_min_size(r.min, vec2(1.0, r.height())), 0.0, CLIP_OUTLINE);
+    }
+}
+
+fn repeat_waveform_labels(cl: &ClipLane<'_>, clip: &Clip, rect: Rect) {
+    let ClipLane { painter, s, track, lane, .. } = *cl;
+    if !s.edit.flag("view.clip.all_channels") || !clip_name_shown(s, lane) || track.view == "blocks" {
+        return;
+    }
+    let ClipContent::Audio { source, .. } = clip.content else { return };
+    let Some(audio) = s.pool.get(source) else { return };
+    let channels = crate::waveform::channel_count(audio, track.channels());
+    for band in crate::waveform::bands(rect, channels).skip(1) {
+        if band.height() >= PILL_HEIGHT + 2.0 * PILL_INSET {
+            draw_clip_pills(painter, lane, band, Some(&clip.name), "");
+        }
     }
 }
 
