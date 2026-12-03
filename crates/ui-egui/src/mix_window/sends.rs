@@ -909,10 +909,13 @@ mod tests {
     fn collapsed_sends_show_and_change_pre_and_post_fader_modes() {
         let _palette = crate::theme::lock_test_palette();
         let (mut h, kick) = kick_send_harness(true);
+        h.run();
         let app = &mut h.state_mut().0;
         app.run("mix.send_level", json!({"track": kick, "slot": "a", "pre_fader": true, "db": -12.0})).unwrap();
-        app.run("mix.send", json!({"track": kick, "slot": "b", "bus": "Aux", "level_db": -18.0})).unwrap();
-        h.run();
+        let send = app.run("mix.send", json!({"track": kick, "slot": "b", "bus": "Aux", "level_db": -18.0})).unwrap();
+        assert_eq!(send["slot"], 1);
+        assert!(app.engine.session().track(kick).unwrap().mixer.sends[1].is_some());
+        h.run_steps(3);
         let shown_mode =
             |h: &Harness<'_, (SoundApp, TrackId)>, label| h.get_by_label(label).accesskit_node().description().map(|mode| mode.to_string());
         let painted = |h: &Harness<'_, (SoundApp, TrackId)>, mode: &str| {
