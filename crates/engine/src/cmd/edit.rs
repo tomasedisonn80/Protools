@@ -20,6 +20,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "edit.copy", "Copy", ["Edit"], Some("Cmd+C"), "{tracks?, start?, end?}", has_range, |e, p| cut_copy(e, p, false, "edit.copy")),
         cmd!("edit.paste", "Paste", ["Edit"], Some("Cmd+V"), "{tracks?, at?}", has_clipboard, paste),
         cmd!("edit.clear", "Clear", ["Edit"], Some("Cmd+B"), "{tracks?, start?, end?}", has_range, clear),
+        cmd!(
+            "edit.clear_front_layer",
+            "Clear Front Layer",
+            ["Edit"],
+            None,
+            "{track?, tracks?, start?, end?}",
+            has_layer_clear_range,
+            clear_front_layer
+        ),
         cmd!("edit.delete_clip_keep_selection", "Delete Clip and Keep Selection", [], None, "{clip: id}", always, delete_clip_keep_selection),
         cmd!("edit.cut_clip_gain", "Clip Gain", ["Edit", "Cut Special"], Some("Cmd+Ctrl+X"), "{}", has_range, |e, p| {
             super::edit_more::copy_clip_gain(e, p)?;
@@ -415,6 +424,35 @@ fn clear(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"removed": n}))
+}
+
+fn has_layer_clear_range(e: &Engine) -> std::result::Result<(), String> {
+    let edit = &e.session().edit;
+    if edit.selection.is_empty() || edit.selected_tracks.is_empty() { Err("make an edit range first".into()) } else { Ok(()) }
+}
+
+fn clear_front_layer(e: &mut Engine, p: &Value) -> Result<Value> {
+    let cmd = "edit.clear_front_layer";
+    let range = range_param(e, cmd, p)?;
+    if range.is_empty() {
+        return Err(bad(cmd, "make an edit range first"));
+    }
+    let plans = tracks_required(e, cmd, p)?
+        .into_iter()
+        .filter_map(|id| e.session().track(id))
+        .filter_map(|track| {
+            let ranges = ops::front_layer_ranges(track.clips(), range);
+            ranges.iter().any(|ranges| !ranges.is_empty()).then_some((track.id, ranges))
+        })
+        .collect::<Vec<_>>();
+    if plans.is_empty() {
+        return Ok(json!({"removed": 0}));
+    }
+    let s = e.session_mut();
+    let removed: usize = plans.into_iter().map(|(track, ranges)| ops::clear_front_layer(s, track, ranges)).sum();
+    let selected = s.edit.selected_clips.iter().copied().filter(|id| s.find_clip(*id).is_some()).collect();
+    s.edit.selected_clips = selected;
+    Ok(json!({"removed": removed}))
 }
 
 fn delete_clip_keep_selection(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -1338,6 +1376,47 @@ mod tests {
 
     fn bounds(e: &Engine, t: TrackId) -> Vec<(Samples, Samples, Samples)> {
         e.session().track(t).unwrap().clips().iter().map(|c| (c.start, c.end(), c.source_offset())).collect()
+    }
+
+    #[test]
+    fn front_layer_clear_reveals_the_bed_while_regular_clear_removes_its_audio() {
+        use soundcraft_model::{ChannelFormat, FileFormat, TrackKind};
+        use soundcraft_time::Range;
+        let mut s = Session::default();
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Layered audio"));
+        let rate = s.sample_rate.hz();
+        let mut make_clip = |name, sample, start| {
+            let audio = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![sample; 12_000]] };
+            let src = crate::io::add_source(&mut s, name, audio, None, FileFormat::Wav);
+            Clip::audio(s.new_clip_id(), name, src, 0, start, 12_000)
+        };
+        let foreground = make_clip("Foreground", 0.5, 0);
+        let bed = make_clip("Bed", 0.25, 2_000);
+        s.track_mut(track).and_then(soundcraft_model::Track::playlist_mut).unwrap().clips = vec![foreground.clone(), bed.clone()];
+        let range = Range::new(4_000, 8_000);
+        let mut e = Engine::new(s);
+        // The foreground starts first, so the edit must honor layer order instead of the latest start.
+        e.execute("clip.bring_to_front", &json!({"clips": [foreground.id]})).unwrap();
+        e.execute("edit.select", &json!({"tracks": [track], "start": range.start, "end": range.end})).unwrap();
+        e.execute("edit.mode", &json!({"mode": "shuffle"})).unwrap();
+        let before = e.session().clone();
+        let undo_len = e.undo_history().len();
+        assert_eq!(e.execute("edit.clear_front_layer", &json!({})).unwrap()["removed"], 1);
+        let changed = e.session();
+        let clips = changed.track(track).unwrap().clips();
+        assert_eq!(clips[0], bed);
+        assert_eq!(changed.edit.selection, range);
+        assert_eq!(clips[1].range(), Range::new(foreground.start, range.start));
+        assert_eq!(clips[2].range(), Range::new(range.end, foreground.end()));
+        assert_eq!(clips[2].source_offset(), range.end);
+        assert!(soundcraft_mix::render_clips(changed, track, range)[0].iter().all(|&v| v == 0.25));
+        assert_eq!(e.undo_history().len(), undo_len + 1);
+        assert!(e.undo());
+        assert_eq!(e.session(), &before);
+
+        e.execute("edit.mode", &json!({"mode": "slip"})).unwrap();
+        assert_eq!(e.execute("edit.clear", &json!({})).unwrap()["removed"], 2);
+        assert!(soundcraft_mix::render_clips(e.session(), track, range)[0].iter().all(|&v| v == 0.0));
     }
 
     #[test]

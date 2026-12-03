@@ -579,6 +579,14 @@ fn clip_context_menu(app: &mut SoundApp, ui: &mut Ui, clip: Option<ClipId>) {
     if ui.button(crate::localization::text("Delete Clip and Keep Selection")).clicked() {
         let _ = app.run("edit.delete_clip_keep_selection", json!({"clip": c.0}));
     }
+    if in_selection && app.engine.session().edit.selected_clips.is_empty() {
+        if ui.button(crate::localization::text("Clear Front Layer")).clicked() {
+            let _ = app.run("edit.clear_front_layer", json!({}));
+        }
+        if ui.button(crate::localization::text("Clear All Layers")).clicked() {
+            let _ = app.run("edit.clear", json!({}));
+        }
+    }
 }
 
 /// Whether `c` is part of the edit selection: one of the selected clips or, when no clip is selected, a clip on a

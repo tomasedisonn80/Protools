@@ -7,7 +7,7 @@
 
 use soundcraft_model::{AutoParam, AutomationPoint, Clip, ClipContent, ClipId, Fade, FadeShape, Session, Track, TrackId};
 use soundcraft_time::{Range, SampleRate, Samples, TempoMap};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Edit-state flag: the Edit cursor and selections snap to the grid in Shuffle, Slip and Spot.
 pub const SNAP_TO_GRID: &str = "edit.snap_to_grid";
@@ -267,6 +267,80 @@ pub fn clear_range(s: &mut Session, track: TrackId, range: Range, shuffle: bool)
 /// operations, which cut the whole timeline, locked clips included.
 pub fn clear_all_range(s: &mut Session, track: TrackId, range: Range, shuffle: bool) -> Vec<Clip> {
     remove_range(s, track, range, shuffle, false)
+}
+
+/// The selected spans of each originally visible top clip, indexed by playlist order.
+/// A locked clip still shields the clips under it. Resolving the whole range before cutting
+/// keeps a newly exposed clip from being cleared by the same edit.
+pub(crate) fn front_layer_ranges(clips: &[Clip], range: Range) -> Vec<Vec<Range>> {
+    let mut edges = Vec::new();
+    for (i, clip) in clips.iter().enumerate() {
+        if let Some(span) = clip.range().intersect(&range).filter(|span| !span.is_empty()) {
+            edges.push((span.start, i, true));
+            edges.push((span.end, i, false));
+        }
+    }
+    edges.sort_unstable();
+    let mut ranges = vec![Vec::<Range>::new(); clips.len()];
+    let mut layers = BTreeSet::<usize>::new();
+    let mut from = range.start;
+    for (at, layer, enters) in edges {
+        if at > from
+            && let Some(&top) = layers.last()
+            && !locked(&clips[top])
+        {
+            let spans = &mut ranges[top];
+            if let Some(last) = spans.last_mut().filter(|last| last.end == from) {
+                last.end = at;
+            } else {
+                spans.push(Range::new(from, at));
+            }
+        }
+        if enters {
+            layers.insert(layer);
+        } else {
+            layers.remove(&layer);
+        }
+        from = at;
+    }
+    ranges
+}
+
+/// Remove the planned visible portions in place, retaining playlist order as the layer order.
+pub(crate) fn clear_front_layer(s: &mut Session, track: TrackId, ranges: Vec<Vec<Range>>) -> usize {
+    let Some(playlist) = s.track_mut(track).and_then(Track::playlist_mut) else { return 0 };
+    let clips = std::mem::take(&mut playlist.clips);
+    let mut output = Vec::with_capacity(clips.len());
+    let tempo = s.tempo.clone();
+    let time = TimeCtx { tempo: &tempo, sr: s.sample_rate };
+    let mut names = std::mem::take(&mut s.auto_names);
+    let mut count = 0;
+    for (clip, cuts) in clips.into_iter().zip(ranges) {
+        let mut rest = Some(clip);
+        for cut in cuts {
+            let Some(mut clip) = rest.take() else { break };
+            if cut.start > clip.start
+                && let Some((left, mut right)) = split_clip(&clip, cut.start, s.new_clip_id(), time)
+            {
+                output.push(left);
+                take_auto_name(&mut names, &mut right);
+                clip = right;
+            }
+            if cut.end < clip.end()
+                && let Some((_, mut right)) = split_clip(&clip, cut.end, s.new_clip_id(), time)
+            {
+                take_auto_name(&mut names, &mut right);
+                rest = Some(right);
+            }
+            count += 1;
+        }
+        output.extend(rest);
+    }
+    s.auto_names = names;
+    if let Some(playlist) = s.track_mut(track).and_then(Track::playlist_mut) {
+        playlist.clips = output;
+    }
+    count
 }
 
 /// Whether a time- or edit-locked clip on `track` covers any of `range`.

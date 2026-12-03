@@ -41,6 +41,20 @@ fn copy_range_resets_fades_at_cut_edges() {
 }
 
 #[test]
+fn a_locked_top_layer_shields_only_the_time_it_covers() {
+    let (mut s, track) = session_with_clip();
+    let mut top = Clip::audio(s.new_clip_id(), "Locked top", SourceId(500), 0, 2_000, 2_000);
+    top.edit_locked = true;
+    s.track_mut(track).and_then(Track::playlist_mut).unwrap().clips.push(top.clone());
+    let range = Range::new(1_500, 4_500);
+    let plan = front_layer_ranges(s.track(track).unwrap().clips(), range);
+    assert_eq!(clear_front_layer(&mut s, track, plan), 2);
+    let clips = s.track(track).unwrap().clips();
+    assert_eq!(clips.last(), Some(&top));
+    assert_eq!(clips[..3].iter().map(Clip::range).collect::<Vec<_>>(), [Range::new(1_000, 1_500), top.range(), Range::new(4_500, 5_000)]);
+}
+
+#[test]
 fn separate_splits_and_heal_rejoins() {
     let (mut s, t) = session_with_clip();
     assert_eq!(separate_at(&mut s, t, 3000), 1);
