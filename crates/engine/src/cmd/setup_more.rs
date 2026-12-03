@@ -71,6 +71,7 @@ pub fn specs() -> Vec<CommandSpec> {
             |e, p| engine_settings(e, p, "setup.playback_engine")
         ),
         cmd!(noundo "setup.disk_allocation", "Disk Allocation...", ["Setup"], None, "{path?: folder or null, track?} — capture folder for the session or one audio track; null resets the override", always, disk_allocation),
+        cmd!(noundo "setup.recording_time", "Available Recording Time", [], None, "{sample_rate?: active capture rate} — estimates available time per armed-track volume", always, recording_time),
         cmd!(noundo "setup.peripherals", "Peripherals...", ["Setup"], None, "{settings?: {name: number|bool|string}} — control surface / sync device settings", always, peripherals),
         cmd!(
             "setup.io",
@@ -279,6 +280,21 @@ fn disk_allocation(e: &mut Engine, p: &Value) -> Result<Value> {
         })
         .collect();
     Ok(json!({"root": root, "tracks": rows}))
+}
+
+fn recording_time(e: &mut Engine, p: &Value) -> Result<Value> {
+    let rate = p
+        .get("sample_rate")
+        .map(|rate| {
+            rate.as_u64()
+                .and_then(|rate| u32::try_from(rate).ok())
+                .filter(|rate| *rate > 0)
+                .ok_or_else(|| bad("setup.recording_time", "sample_rate must be a positive integer"))
+        })
+        .transpose()?;
+    let fallback = if cfg!(target_arch = "wasm32") { std::path::PathBuf::new() } else { std::env::temp_dir() };
+    let report = crate::io::recording_time(e, &fallback, rate);
+    serde_json::to_value(report).map_err(|error| EngineError::Io(error.to_string()))
 }
 
 fn peripherals(e: &mut Engine, p: &Value) -> Result<Value> {

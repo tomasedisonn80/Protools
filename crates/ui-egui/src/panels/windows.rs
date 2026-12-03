@@ -11,13 +11,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 mod color_palette;
+mod disk_usage;
 pub(crate) use color_palette::ColorPaletteState;
 
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     audio_health(app, ctx);
     automation(app, ctx);
     color_palette::show(app, ctx);
-    disk_usage(app, ctx);
+    disk_usage::show(app, ctx);
     system_usage(app, ctx);
     task_manager(app, ctx);
     metadata(app, ctx);
@@ -209,21 +210,6 @@ fn automation(app: &mut SoundApp, ctx: &egui::Context) {
         }
     });
     app.ui.show_automation = open;
-}
-
-fn disk_usage(app: &mut SoundApp, ctx: &egui::Context) {
-    let mut open = app.ui.show_disk_usage;
-    win(ctx, &mut open, "Disk Usage", vec2(360.0, 160.0), |ui| {
-        let s = app.engine.session();
-        let bytes: u64 = s.sources.iter().map(|x| x.frames * u64::from(x.channels) * 4).sum();
-        ui.label(crate::localized_format!("Session media: {} files, {:.1} MB in memory (32-bit float)", s.sources.len(), bytes as f64 / 1_048_576.0));
-        let per_min = f64::from(s.sample_rate.hz()) * 60.0 * 3.0 / 1_048_576.0;
-        ui.label(crate::localized_format!("Recording at 24-bit uses {per_min:.1} MB per mono track-minute", per_min = per_min));
-        if let Some(p) = &app.engine.path {
-            ui.label(crate::localized_format!("Session file: {p}", p = p));
-        }
-    });
-    app.ui.show_disk_usage = open;
 }
 
 fn system_usage(app: &mut SoundApp, ctx: &egui::Context) {

@@ -22,6 +22,7 @@ mod pcm_depth;
 mod picture_copy;
 mod range_copy;
 mod record;
+mod recording_time;
 mod render;
 mod session;
 mod source_folders;
@@ -42,6 +43,7 @@ pub(crate) use missing_plugins::export_missing_plugins;
 pub use missing_plugins::{MissingPlugin, missing_plugins};
 pub(crate) use range_copy::{exported_range, splice_automation};
 pub use record::{Recording, Take, add_recording, live_span, place_recording, take_file_samples, take_part};
+pub use recording_time::{RecordingTime, RecordingVolume, UnavailableRecordingTarget, recording_time};
 pub use render::{commit_track, consolidate, refuse_longer, render_clip_gain, render_limit, sanitize_name};
 pub(crate) use session::{DecodedFiles, create_saved_session, decode_file, load_session_template, open_session_linked, save_portable_session};
 pub use session::{open_session, save_copy, save_session, save_session_copy};
@@ -1733,6 +1735,10 @@ fn take_inputs(track: &soundcraft_model::Track, input_channels: usize) -> Vec<us
 
 pub type PlannedTake = (TrackId, Vec<usize>, PathBuf);
 
+fn recording_tracks(s: &Session) -> impl Iterator<Item = &soundcraft_model::Track> {
+    s.tracks.iter().filter(|track| track.mixer.record_arm && track.kind == TrackKind::Audio && !track.inactive)
+}
+
 /// Record-enabled audio tracks, their device input channels and a fresh take path in their
 /// allocated folder. The default is the project's Audio Files folder, or the unsaved take folder.
 pub fn plan_takes(e: &Engine, unsaved_dir: &Path, input_channels: usize) -> Result<Vec<PlannedTake>> {
@@ -1743,9 +1749,7 @@ pub fn plan_takes(e: &Engine, unsaved_dir: &Path, input_channels: usize) -> Resu
     let split_mono = soundcraft_model::recording::split_mono(s);
     let take_no = s.sources.len() + 1;
     let mut reserved = std::collections::HashSet::new();
-    s.tracks
-        .iter()
-        .filter(|track| track.mixer.record_arm && track.kind == TrackKind::Audio && !track.inactive)
+    recording_tracks(s)
         .map(|track| {
             let dir = recording_directory(s, track.id, document)?;
             let stem = sanitize_name(&track.name);
