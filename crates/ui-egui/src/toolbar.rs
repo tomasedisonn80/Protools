@@ -665,6 +665,14 @@ fn tempo_meter(app: &mut SoundApp, ui: &mut Ui) {
         mono(11.0),
         t.counter_text,
     );
+    let tap = Rect::from_min_size(pos2(r.min.x + 6.0, r.min.y + 24.0), vec2(33.0, 15.0));
+    let response = ui.interact(tap, ui.scope_id().with("tap_tempo"), Sense::click());
+    key(ui.painter(), tap, &response, t.counter_off);
+    ui.painter().text(tap.center(), Align2::CENTER_CENTER, crate::localization::text("Tap"), bold(10.0), t.mode_off_text);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, crate::localization::text("Tap Tempo")));
+    if response.on_hover_text(crate::localization::text("Tap four times to measure the tempo at the playhead")).clicked() {
+        tap_tempo(app, ui);
+    }
     ui.painter().text(pos2(r.min.x + 70.0, r.min.y + 32.0), Align2::RIGHT_CENTER, crate::localization::text("Meter"), regular(11.0), t.counter_label);
     ui.painter().text(pos2(r.max.x - 8.0, r.min.y + 32.0), Align2::RIGHT_CENTER, meter, mono(11.0), t.counter_text);
     ui.painter().text(pos2(r.min.x + 70.0, r.min.y + 48.0), Align2::RIGHT_CENTER, crate::localization::text("Tempo"), regular(11.0), t.counter_label);
@@ -674,6 +682,52 @@ fn tempo_meter(app: &mut SoundApp, ui: &mut Ui) {
     icons::draw(ui.painter(), clk, "click", if click { t.counter_text } else { t.text_dim });
     if ui.interact(clk, ui.scope_id().with("click"), Sense::click()).on_hover_text(crate::localization::text("Click")).clicked() {
         let _ = app.run("options.click", json!({}));
+    }
+}
+
+#[derive(Clone)]
+struct TapHistory {
+    epoch: u64,
+    tick: i64,
+    taps: Vec<f64>,
+}
+
+fn tap_tempo(app: &mut SoundApp, ui: &Ui) {
+    use soundcraft_engine::tap_tempo::{MAX_TAP_GAP, MAX_TAPS, MIN_TAPS};
+    let at = app.position();
+    let s = app.engine.session();
+    let tick = s.tempo.samples_to_ticks(at, s.sample_rate);
+    let tick = s.tempo.tempos().iter().rev().find(|event| event.tick <= tick).map_or(0, |event| event.tick);
+    let now = ui.input(|input| input.time);
+    let id = ui.scope_id().with("tap_tempo_history");
+    let epoch = app.doc_epoch;
+    let (taps, reset) = ui.ctx().data_mut(|data| {
+        let history = data.get_temp_mut_or_insert_with(id, || TapHistory { epoch, tick, taps: Vec::new() });
+        let reset = history.epoch != epoch || history.tick != tick || history.taps.last().is_none_or(|last| now <= *last || now - last > MAX_TAP_GAP);
+        if reset {
+            history.epoch = epoch;
+            history.tick = tick;
+            history.taps.clear();
+        }
+        if history.taps.len() >= MAX_TAPS {
+            history.taps.remove(0);
+        }
+        history.taps.push(now);
+        (history.taps.clone(), reset)
+    });
+    if reset && app.engine.merge_key().is_some_and(|key| key == "tap_tempo") {
+        app.engine.end_merge();
+    }
+    if taps.len() >= MIN_TAPS {
+        match app.engine.execute_merged("event.tempo_tap", &json!({"at": at, "taps": taps}), "tap_tempo") {
+            Ok(result) => {
+                let bpm = result["bpm"].as_f64().unwrap_or_default();
+                app.ui.status = crate::localized_format!("Measured tempo: {bpm:.2} BPM", bpm = bpm);
+            }
+            Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
+        }
+    } else {
+        app.ui.status = crate::localized_format!("Tap Tempo: {count} of {needed} taps", count = taps.len(), needed = MIN_TAPS);
     }
 }
 

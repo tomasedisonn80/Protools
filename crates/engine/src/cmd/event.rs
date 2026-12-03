@@ -31,6 +31,15 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({"removed": removed}))
         }),
+        cmd!(
+            "event.tempo_tap",
+            "Tap Tempo",
+            [],
+            None,
+            "{taps: [4–9 increasing timestamps in seconds], at?: position (default playhead)}",
+            always,
+            tap_tempo
+        ),
         cmd!("event.tempo_move", "Move Tempo Point", [], None, "{tick, to_tick?: integer, bpm?: quarter-note BPM}", always, tempo_move),
         cmd!(noundo "event.tempo_copy", "Copy Tempo Events", [], None, "{ticks: [tempo event tick]}", always, tempo_copy),
         cmd!("event.tempo_paste", "Paste Tempo Events", [], None, "{at?: position (default selection start)}", always, tempo_paste),
@@ -174,6 +183,30 @@ fn tempo(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let unit = s.tempo_unit(tick);
     Ok(json!({"tick": tick, "bpm": quarter_bpm, "beat_unit": unit.id(), "authored_bpm": quarter_bpm / unit.quarter_ratio()}))
+}
+
+fn tap_tempo(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "event.tempo_tap";
+    let timestamps = p
+        .get("taps")
+        .and_then(Value::as_array)
+        .filter(|taps| taps.len() <= crate::tap_tempo::MAX_TAPS)
+        .ok_or_else(|| bad(id, "give four to nine tap timestamps in seconds"))?;
+    let taps: Vec<_> =
+        timestamps.iter().map(|stamp| stamp.as_f64().ok_or_else(|| bad(id, "tap timestamps must be numbers"))).collect::<Result<_>>()?;
+    let bpm = crate::tap_tempo::estimate(&taps).map_err(|error| bad(id, error))?;
+    let explicit = position_param(e, id, p, "at")?;
+    let s = e.session();
+    let at = explicit.unwrap_or(if e.transport.playing { e.transport.position } else { s.edit.playhead });
+    let tick = s.tempo.samples_to_ticks(at, s.sample_rate);
+    let events = s.tempo.tempos();
+    let index = events.partition_point(|event| event.tick <= tick).saturating_sub(1);
+    let event = events.get(index).ok_or_else(|| bad(id, "the session has no tempo event"))?;
+    let tick = event.tick;
+    if event.bpm != bpm {
+        e.session_mut().tempo.set_tempo(tick, bpm).map_err(|error| bad(id, error.to_string()))?;
+    }
+    Ok(json!({"tick": tick, "bpm": bpm}))
 }
 
 fn tempo_move(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -1186,6 +1219,27 @@ mod tests {
             assert_eq!(e.session().tempo, prior);
         }
         assert!(counts[1] > counts[0]);
+    }
+
+    #[test]
+    fn tapped_tempo_ignores_one_stray_interval_and_updates_only_the_active_step() {
+        let (mut e, _) = tempo_fixture();
+        e.execute("event.tempo", &json!({"at": "bars_beats:1|2|0", "bpm": 96, "beat_unit": "1/4."})).unwrap();
+        let before = e.session_arc();
+        let result = e.execute("event.tempo_tap", &json!({"at": "bars_beats:1|2|120", "taps": [0.0, 0.6, 1.2, 3.4]})).unwrap();
+        assert_eq!(result["bpm"], 100.0);
+        let s = e.session();
+        let old = before.tempo.tempos();
+        let new = s.tempo.tempos();
+        assert_eq!((&new[..1], &new[2..]), (&old[..1], &old[2..]));
+        assert_eq!(new[1].tick, old[1].tick);
+        assert_eq!(new[1].bpm, 100.0);
+        assert_eq!(s.tempo_unit(new[1].tick), before.tempo_unit(old[1].tick));
+        let measured = s.tempo.clone();
+        assert!(e.execute("event.tempo_tap", &json!({"taps": [0.0, 0.01, 0.02, 0.03]})).is_err());
+        assert_eq!(e.session().tempo, measured);
+        assert!(e.undo());
+        assert_eq!(e.session().tempo, before.tempo);
     }
 
     #[test]

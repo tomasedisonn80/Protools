@@ -22,7 +22,11 @@ impl Rig {
     }
 
     fn frame(&mut self, events: Vec<Event>) {
-        let raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))), events, ..Default::default() };
+        self.frame_at(events, None);
+    }
+
+    fn frame_at(&mut self, events: Vec<Event>, time: Option<f64>) {
+        let raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))), events, time, ..Default::default() };
         let mut out = self.ctx.run_ui(raw, |ui| {
             self.app.logic(ui.ctx());
             self.app.ui(ui);
@@ -43,14 +47,17 @@ impl Rig {
 
     /// Centre of the toolbar's tempo, which shows `bpm`.
     fn field(&self, bpm: f64) -> Pos2 {
-        let text = format!("{bpm:.4}");
+        self.label(&format!("{bpm:.4}"))
+    }
+
+    fn label(&self, text: &str) -> Pos2 {
         self.shapes
             .iter()
             .find_map(|c| match &c.shape {
                 Shape::Text(t) if t.galley.text() == text => Some(t.galley.rect.translate(t.pos.to_vec2()).center()),
                 _ => None,
             })
-            .expect("tempo not in the toolbar")
+            .expect("expected label in the toolbar")
     }
 
     fn button(&mut self, at: Pos2, pressed: bool) {
@@ -103,4 +110,29 @@ fn the_toolbar_tempo_edits_the_tempo_change_in_effect_at_the_playhead() {
     let field = r.field(140.0);
     r.type_into(field, "150");
     assert_eq!((r.bpm(0), r.bpm(bar5), r.app.engine.session().tempo.tempos().len()), (120.0, 150.0, 2));
+}
+
+#[test]
+fn the_toolbar_tap_button_measures_a_repeated_rhythm_at_the_playhead() {
+    let mut r = Rig::new();
+    r.app.run("event.tempo", json!({"at": 24_000, "bpm": 145.0})).unwrap();
+    r.app.run("transport.locate", json!({"at": 27_000})).unwrap();
+    r.frames(2);
+    let at = r.label("Tap");
+    for (index, stamp) in [1.0, 1.6, 2.2, 4.0].into_iter().enumerate() {
+        for (pressed, time) in [(true, stamp), (false, stamp + 0.025)] {
+            r.frame_at(
+                vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }],
+                Some(time),
+            );
+        }
+        if index < 3 {
+            assert_eq!(r.bpm(960), 145.0);
+        }
+    }
+    assert_eq!(r.bpm(0), 120.0);
+    assert_eq!(r.bpm(960), 100.0);
+    assert_eq!(r.app.engine.session().tempo.tempos().len(), 2);
+    r.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(r.bpm(960), 145.0);
 }

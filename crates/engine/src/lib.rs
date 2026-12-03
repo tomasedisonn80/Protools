@@ -21,6 +21,7 @@ pub mod io;
 pub mod no_input;
 pub mod score;
 pub mod session_metadata;
+pub mod tap_tempo;
 pub mod tempo_draw;
 
 use serde_json::{Value, json};
