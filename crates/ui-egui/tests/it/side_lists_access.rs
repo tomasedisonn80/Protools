@@ -64,12 +64,7 @@ fn duplicate_group_menu_makes_a_distinct_inactive_group() {
     h.get_by_role_and_label(Role::CheckBox, "Rhythm").click();
     h.run_steps(2);
     let original = h.state().engine.session().groups[0].clone();
-    let position = h.get_by_role_and_label(Role::CheckBox, "Rhythm").rect().center();
-    h.event(egui::Event::PointerMoved(position));
-    for pressed in [true, false] {
-        h.event(egui::Event::PointerButton { pos: position, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
-        h.run_steps(1);
-    }
+    open_group_context_menu(&mut h, "Rhythm");
     h.get_by_label("Duplicate Group").click();
     h.run_steps(2);
     let copy = h.get_by_role_and_label(Role::CheckBox, "Rhythm Copy");
@@ -80,6 +75,31 @@ fn duplicate_group_menu_makes_a_distinct_inactive_group() {
     assert_ne!(groups[1].id, original.id);
     assert_eq!(groups[1].members, original.members);
     assert_eq!(groups[1].attributes, original.attributes);
+}
+
+fn open_group_context_menu(h: &mut Harness<'_, SoundApp>, name: &str) {
+    let position = h.get_by_role_and_label(Role::CheckBox, name).rect().center();
+    h.event(egui::Event::PointerMoved(position));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: position, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+}
+
+#[test]
+fn show_only_group_tracks_reveals_members_from_the_groups_menu() {
+    let mut engine = soundcraft_engine::Engine::default();
+    engine.execute("track.new", &json!({"rows": [{"name": "Lead"}, {"name": "Drums"}, {"name": "Room"}]})).unwrap();
+    engine.execute("track.hide", &json!({"track": "Lead", "hidden": true})).unwrap();
+    engine.execute("track.group", &json!({"name": "Live", "tracks": ["Lead", "Drums"]})).unwrap();
+    let mut h = harness_for(SoundApp::new(engine, None, Services::default()));
+    open_group_context_menu(&mut h, "Live");
+    h.get_by_label("Show Only Group Tracks").click();
+    h.run_steps(2);
+    let s = h.state().engine.session();
+    assert!(!s.track_by_name("Lead").unwrap().hidden);
+    assert!(!s.track_by_name("Drums").unwrap().hidden);
+    assert!(s.track_by_name("Room").unwrap().hidden);
 }
 
 #[test]

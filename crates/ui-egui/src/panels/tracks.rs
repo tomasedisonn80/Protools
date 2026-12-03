@@ -224,6 +224,10 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
                     let _ = app.run("edit.select", json!({"tracks": members, "exact": true}));
                     ui.close();
                 }
+                if ui.add_enabled(!members.is_empty(), egui::Button::new(crate::localization::text("Show Only Group Tracks"))).clicked() {
+                    let _ = app.run("track.group_show_only", json!({"group": id}));
+                    ui.close();
+                }
                 if ui.button(crate::localization::text(if active { "Disable" } else { "Enable" })).clicked() {
                     let _ = app.run("track.group_toggle", json!({"group": id}));
                     ui.close();

@@ -44,6 +44,7 @@ pub fn specs() -> Vec<CommandSpec> {
             group
         ),
         cmd!("track.group_duplicate", "Duplicate Group", [], None, "{group: id|name}", always, duplicate_group),
+        cmd!("track.group_show_only", "Show Only Group Tracks", [], None, "{group: id|name}", always, show_only_group),
         cmd!("track.ungroup", "Delete Group", [], None, "{group: id|name}", always, delete_group),
         cmd!("track.delete_active_groups", "Delete Active Groups", [], None, "{}", always, delete_active_groups),
         cmd!("track.group_toggle", "Toggle Group Active", [], None, "{group: id|name}", always, toggle_group),
@@ -455,6 +456,19 @@ fn duplicate_group(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(result)
 }
 
+fn show_only_group(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "track.group_show_only";
+    let id = find_group(e, p, CMD)?;
+    let s = e.session();
+    let group = s.group(id).ok_or_else(|| bad(CMD, "unknown `group`"))?;
+    let members: Vec<_> = s.tracks.iter().filter(|track| group.members.contains(&track.id)).map(|track| track.id).collect();
+    if members.is_empty() {
+        return Err(bad(CMD, "the group has no tracks to show"));
+    }
+    show_only_tracks(e, &members);
+    Ok(json!({"tracks": members}))
+}
+
 fn group_copy_name(s: &Session, name: &str) -> String {
     let mut n = 1usize;
     loop {
@@ -767,10 +781,16 @@ fn show_in_selection(e: &mut Engine, _: &Value) -> Result<Value> {
     let s = e.session();
     let matches: Vec<_> =
         s.tracks.iter().filter(|track| track.clips().iter().any(|clip| clip.range().overlaps(&range))).map(|track| track.id).collect();
-    let matching: HashSet<_> = matches.iter().copied().collect();
+    show_only_tracks(e, &matches);
+    Ok(json!({"tracks": matches}))
+}
+
+fn show_only_tracks(e: &mut Engine, tracks: &[TrackId]) {
+    let s = e.session();
+    let matching: HashSet<_> = tracks.iter().copied().collect();
     // Keep the folder headers needed to reveal a matching member in the Edit window.
     let mut ancestors = HashSet::new();
-    for &id in &matches {
+    for &id in tracks {
         let mut parent = s.track(id).and_then(|track| track.folder);
         while let Some(folder) = parent.filter(|id| ancestors.insert(*id)) {
             parent = s.track(folder).and_then(|track| track.folder);
@@ -783,7 +803,6 @@ fn show_in_selection(e: &mut Engine, _: &Value) -> Result<Value> {
             track.folder_open |= ancestors.contains(&track.id);
         }
     }
-    Ok(json!({"tracks": matches}))
 }
 
 /// A routing folder owns its summing bus; never reuse a user bus with the same name.
@@ -1897,6 +1916,55 @@ mod tests {
         assert_eq!(kick.mixer.output, Route::Main);
         assert!(e.session().bus(inner_bus).is_none(), "the deleted folder's owned bus must be removed");
         assert!(e.session().bus(outer_bus).is_some(), "the surviving parent folder's bus must remain");
+    }
+
+    #[test]
+    fn showing_only_group_tracks_preserves_routing_selection_and_audio() {
+        use soundcraft_model::{Clip, FileFormat};
+
+        let mut e = Engine::default();
+        e.execute("track.new", &json!({"rows": [{"kind": "folder", "name": "Band"}, {"name": "Lead"}, {"name": "Drums"}, {"name": "Room"}]}))
+            .unwrap();
+        e.execute("track.move_to_folder", &json!({"folder": "Band", "track": "Lead"})).unwrap();
+        e.execute("track.folder_toggle", &json!({"track": "Band", "open": false})).unwrap();
+        e.execute("track.hide", &json!({"track": "Lead", "hidden": true})).unwrap();
+        e.execute("track.group", &json!({"name": "Live", "tracks": ["Lead", "Drums"]})).unwrap();
+        e.execute("track.group_toggle", &json!({"group": "Live"})).unwrap();
+        e.execute("edit.select", &json!({"track": "Room"})).unwrap();
+
+        let frames = 128;
+        let s = e.session_mut();
+        s.edit.click = false;
+        let rate = s.sample_rate.hz();
+        let buffer = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.1; frames]] };
+        let source = crate::io::add_source(s, "Signal.wav", buffer, None, FileFormat::Wav);
+        for name in ["Lead", "Drums", "Room"] {
+            let clip = Clip::audio(s.new_clip_id(), name, source, 0, 0, frames as i64);
+            let id = s.track_by_name(name).unwrap().id;
+            s.track_mut(id).unwrap().playlist_mut().unwrap().clips.push(clip);
+        }
+        let render = |s: &Session| {
+            let mut mix = soundcraft_mix::MixEngine::new(rate as f32, frames);
+            let mut output = vec![vec![0.0; frames]; 2];
+            mix.render(s, 0, frames, &mut output);
+            output
+        };
+        let before = e.session_arc();
+        let expected = render(&before);
+        assert!(expected[0].iter().any(|sample| *sample > 0.0));
+        let undo = e.undo_history().len();
+        e.execute("track.group_show_only", &json!({"group": "Live"})).unwrap();
+        let s = e.session();
+        let visible = s.tracks.iter().filter(|track| s.track_shown(track)).map(|track| track.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(visible, ["Band", "Lead", "Drums"]);
+        assert_eq!(s.groups, before.groups);
+        assert_eq!(s.edit.selected_tracks, before.edit.selected_tracks);
+        assert_eq!(render(s), expected);
+        assert_eq!(e.undo_history().len(), undo + 1);
+        assert!(e.undo());
+        assert!(e.session().track_by_name("Lead").unwrap().hidden);
+        assert!(!e.session().track_by_name("Band").unwrap().folder_open);
+        assert!(!e.session().track_by_name("Room").unwrap().hidden);
     }
 
     #[test]
