@@ -2255,6 +2255,57 @@ fn touch_mute_playback_fixture(points: &[(i64, f32)]) -> (soundcraft_model::Sess
 }
 
 #[test]
+fn automation_fader_preview_auditions_cancels_and_commits_one_edit() {
+    use soundcraft_model::AutoParam;
+    use soundcraft_time::Range;
+    let (mut s, track, duration) = touch_mute_playback_fixture(&[]);
+    let target = s.track_mut(track).unwrap();
+    target.lane_mut(&AutoParam::Volume).set_point(0, -18.0);
+    target.lane_mut(&AutoParam::Volume).set_point(duration as i64, -18.0);
+    let unrelated = s.add_track(soundcraft_model::TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Untouched"));
+    let tr = s.track_mut(unrelated).unwrap();
+    tr.mixer.automation_mode = soundcraft_model::AutomationMode::Write;
+    tr.lane_mut(&AutoParam::Volume).set_point(100, -9.0);
+    let render = |s| soundcraft_mix::render_range(s, Range::new(0, duration as i64), 64);
+    let original = render(&s);
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+    app.run("edit.select", json!({"track": track.0, "start": 640, "end": 1280})).unwrap();
+    app.run("transport.play", json!({"from": 640})).unwrap();
+    app.handle_transport(0.0);
+    let doc = app.engine.session_arc();
+    let history = app.engine.undo_history().len();
+
+    app.run("automation.preview", json!({"action": "begin"})).unwrap();
+    app.move_track_fader(track, -6.0, true);
+    app.handle_transport(0.005);
+    app.write_automation();
+    assert_eq!(app.displayed_volume(doc.track(track).unwrap()), -6.0);
+    let preview = render(&app.playback_session());
+    let (stored, louder) = original.iter().flatten().zip(preview.iter().flatten()).find(|(stored, _)| stored.abs() > 0.01).unwrap();
+    assert!((louder / stored - 10.0_f32.powf(12.0 / 20.0)).abs() < 1e-4);
+    assert!(std::sync::Arc::ptr_eq(&doc, &app.engine.session_arc()));
+    assert_eq!(app.engine.undo_history().len(), history);
+    app.run("automation.preview", json!({"action": "cancel"})).unwrap();
+    assert_eq!(render(&app.playback_session()), original);
+    assert!(std::sync::Arc::ptr_eq(&doc, &app.engine.session_arc()));
+
+    app.run("automation.preview", json!({"action": "begin"})).unwrap();
+    app.run("mix.volume", json!({"track": track.0, "db": -6.0})).unwrap();
+    app.run("automation.preview", json!({"action": "commit"})).unwrap();
+    let session = app.engine.session();
+    let lane = session.track(track).unwrap().lane(&AutoParam::Volume).unwrap();
+    assert_eq!(lane.value_at(640, 0.0), -6.0);
+    assert_eq!(lane.value_at(1279, 0.0), -6.0);
+    assert_eq!(lane.value_at(639, 0.0), -18.0);
+    assert_eq!(lane.value_at(1280, 0.0), -18.0);
+    assert_eq!(session.track(track).unwrap().mixer.volume_db, doc.track(track).unwrap().mixer.volume_db);
+    assert_eq!(session.track(unrelated).unwrap().automation, doc.track(unrelated).unwrap().automation);
+    assert_eq!(app.engine.undo_history().len(), history + 1);
+    assert!(app.engine.undo());
+    assert_eq!(render(&app.playback_session()), original);
+}
+
+#[test]
 fn automation_mute_touch_hold_renders_the_held_samples_and_preserves_other_events() {
     use soundcraft_time::Range;
     let (s, track, duration) = touch_mute_playback_fixture(&[(0, 0.0), (250, 1.0), (400, 0.0), (1300, 1.0), (1500, 0.0)]);

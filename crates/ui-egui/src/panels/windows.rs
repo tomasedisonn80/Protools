@@ -150,6 +150,24 @@ fn automation(app: &mut SoundApp, ctx: &egui::Context) {
             }
         }
         ui.separator();
+        if let Some(controls) = app.volume_preview_controls() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(crate::localized_format!("Previewing {} faders", controls));
+                if ui.add_enabled(controls > 0, egui::Button::new(crate::localization::text("Commit Preview"))).clicked() {
+                    if let Err(error) = app.run("automation.preview", json!({"action": "commit"})) {
+                        app.ui.status = crate::localization::error_text(&error);
+                    }
+                }
+                if ui.button(crate::localization::text("Cancel Preview")).clicked() {
+                    let _ = app.run("automation.preview", json!({"action": "cancel"}));
+                }
+            });
+        } else if ui.button(crate::localization::text("Preview Faders")).clicked() {
+            if let Err(error) = app.run("automation.preview", json!({"action": "begin"})) {
+                app.ui.status = crate::localization::error_text(&error);
+            }
+        }
+        ui.separator();
         if ui.button(crate::localization::text("Capture Shown Automation")).clicked() {
             let _ = app.run("automation.capture_current", json!({}));
         }

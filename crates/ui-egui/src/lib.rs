@@ -565,6 +565,8 @@ pub struct SoundApp {
     /// Tracks whose automation was touched during this pass (Touch/Latch writing).
     touched: std::collections::HashSet<TrackId>,
     held_mutes: std::collections::BTreeMap<u64, MuteHold>,
+    /// Proposed fader values, applied only to the monitor session until committed.
+    volume_preview: Option<std::collections::BTreeMap<TrackId, f32>>,
     /// Latch controls prepared while stopped for the next playback pass.
     latch_primes: std::collections::BTreeSet<(u64, soundcraft_model::AutoParam)>,
     /// Selected start sample for the pending Latch write.

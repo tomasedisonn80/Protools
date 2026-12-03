@@ -63,7 +63,7 @@ impl SoundApp {
         self.engine.transport.playing = true;
         self.engine.transport.position = from;
         self.break_automation_write_span();
-        if self.automation_recording_allowed() && self.latch_punch_at.is_none_or(|punch| from >= punch) {
+        if self.live_automation_writes_allowed() && self.latch_punch_at.is_none_or(|punch| from >= punch) {
             self.begin_primed_latch(from);
         }
         // A fresh start resumes the playhead follow: clear a manual hold and
@@ -356,9 +356,104 @@ impl SoundApp {
         }
     }
 
+    pub(crate) fn volume_preview_controls(&self) -> Option<usize> {
+        self.volume_preview.as_ref().map(|proposals| proposals.len())
+    }
+
+    pub(crate) fn automation_preview_command(&mut self, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        match params.get("action").and_then(serde_json::Value::as_str) {
+            None | Some("status") => {}
+            Some("begin") if self.volume_preview.is_none() => {
+                if !self.held_mutes.is_empty() {
+                    return Err("Release the held Mute before starting Preview.".into());
+                }
+                self.clear_automation_pass();
+                self.volume_preview = Some(Default::default());
+            }
+            Some("begin") => {}
+            Some("cancel") => {
+                self.volume_preview = None;
+                self.refresh_automation_monitor();
+            }
+            Some("commit") => {
+                let proposals = self.volume_preview.as_ref().filter(|proposals| !proposals.is_empty()).ok_or("Move a fader in Preview first.")?;
+                let values: Vec<_> = proposals.iter().map(|(track, db)| json!({"track": track.0, "db": db})).collect();
+                let mut range = self.engine.session().edit.selection;
+                if range.is_empty() {
+                    let at = self.position().clamp(0, soundcraft_engine::cmd::MAX_POSITION - 1);
+                    range = Range::new(at, at + 1);
+                }
+                self.engine
+                    .execute("automation.commit_volume_preview", &json!({"values": values, "start": range.start, "end": range.end}))
+                    .map_err(|error| error.to_string())?;
+                self.volume_preview = None;
+                self.refresh_automation_monitor();
+            }
+            _ => return Err("Choose begin, cancel, commit, or status.".into()),
+        }
+        Ok(json!({"active": self.volume_preview.is_some(), "controls": self.volume_preview_controls().unwrap_or_default()}))
+    }
+
+    /// The strip, Edit and Output faders share the same preview and normal drag path.
+    pub(crate) fn move_track_fader(&mut self, track: TrackId, db: f32, dragging: bool) {
+        let args = json!({"track": track.0, "db": db});
+        if self.volume_preview.is_some() {
+            if let Err(error) = self.preview_volume_command(&args) {
+                self.ui.status = crate::localization::error_text(&error);
+            }
+        } else {
+            if dragging {
+                let start_db = self.engine.session().track(track).map_or(db, |track| track.mixer.volume_db);
+                self.gesture = Some(Gesture::Fader { track, start_db });
+            }
+            let _ = self.engine.execute_merged("mix.volume", &args, &format!("fader:{}", track.0));
+            if dragging {
+                self.remember_stopped_latch_gesture();
+            }
+        }
+    }
+
+    pub(crate) fn preview_volume_command(&mut self, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let tracks = soundcraft_engine::cmd::tracks_required(&self.engine, "mix.volume", params).map_err(|error| error.to_string())?;
+        let absolute = params.get("db").and_then(serde_json::Value::as_f64);
+        let delta = params.get("delta_db").and_then(serde_json::Value::as_f64);
+        if absolute.or(delta).is_none() {
+            return Err("Provide a fader value or a relative change.".into());
+        }
+        let mut volumes = Vec::new();
+        let mut clamped = false;
+        for id in tracks {
+            let track = self.engine.session().track(id).ok_or("No track.")?;
+            if track.inactive || matches!(track.kind, soundcraft_model::TrackKind::Video | soundcraft_model::TrackKind::Folder) {
+                return Err("Preview requires an active fader.".into());
+            }
+            let value = absolute.unwrap_or_else(|| f64::from(self.displayed_volume(track)) + delta.unwrap_or_default());
+            let db = value.clamp(-144.0, 12.0) as f32;
+            clamped |= !(-144.0..=12.0).contains(&value);
+            volumes.push((id, db));
+        }
+        let proposals = self.volume_preview.as_mut().ok_or("Fader preview is inactive.")?;
+        proposals.extend(volumes.iter().copied());
+        self.refresh_automation_monitor();
+        let reported: Vec<_> = volumes.iter().map(|(id, db)| json!({"track": id.0, "db": db})).collect();
+        Ok(json!({"tracks": reported.len(), "volumes": reported, "clamped": clamped}))
+    }
+
     /// Position of a Touch fader during playback, including its written return to the curve.
     pub(crate) fn displayed_volume(&self, track: &soundcraft_model::Track) -> f32 {
         let value = track.mixer.volume_db;
+        if let Some(proposals) = &self.volume_preview {
+            if let Some(db) = proposals.get(&track.id) {
+                return *db;
+            }
+            if track.mixer.automation_mode.reads()
+                && track.mixer.automation_mode != soundcraft_model::AutomationMode::Write
+                && !self.engine.session().edit.flag(soundcraft_model::AUTOMATION_SUSPENDED)
+                && let Some(lane) = track.lane(&soundcraft_model::AutoParam::Volume)
+            {
+                return lane.value_at(self.position(), value);
+            }
+        }
         if self.is_playing()
             && track.mixer.automation_mode == soundcraft_model::AutomationMode::Touch
             && !self.engine.session().edit.flag(soundcraft_model::AUTOMATION_SUSPENDED)
@@ -372,7 +467,7 @@ impl SoundApp {
 
     /// Change an insert control and let the engine decide if the gesture writes automation.
     pub(crate) fn move_insert_parameter(&mut self, track: TrackId, slot: usize, param: &'static str, value: f32, continuing_drag: bool) {
-        let mut args = json!({"track": track.0, "slot": slot, "param": param, "value": value, "gesture": self.automation_recording_allowed()});
+        let mut args = json!({"track": track.0, "slot": slot, "param": param, "value": value, "gesture": self.live_automation_writes_allowed()});
         let from = self
             .plugin_param_drag
             .as_ref()
@@ -527,7 +622,7 @@ impl SoundApp {
         use soundcraft_model::{AUTOMATION_SUSPENDED, AutomationMode, AutomationWriteType, TrackKind};
         let s = self.engine.session();
         self.is_playing()
-            && self.automation_recording_allowed()
+            && self.live_automation_writes_allowed()
             && !s.edit.flag(AUTOMATION_SUSPENDED)
             && !s.edit.flag(AutomationWriteType::Mute.disarmed_flag())
             && s.track(track).is_some_and(|t| {
@@ -590,7 +685,7 @@ impl SoundApp {
         let entry = self.held_mutes.entry(track.0);
         if let std::collections::btree_map::Entry::Vacant(entry) = entry {
             entry.insert(crate::MuteHold { start, muted, pointer });
-            self.refresh_mute_monitor();
+            self.refresh_automation_monitor();
         }
     }
 
@@ -604,7 +699,7 @@ impl SoundApp {
                 self.record_written_span(TrackId(track), "mute".into(), Some(hold.start), end);
             }
         }
-        self.refresh_mute_monitor();
+        self.refresh_automation_monitor();
     }
 
     pub(crate) fn release_pointer_mutes(&mut self) {
@@ -620,17 +715,26 @@ impl SoundApp {
         }
     }
 
-    fn refresh_mute_monitor(&self) {
+    fn refresh_automation_monitor(&self) {
         if let Some(player) = &self.player {
             player.update_session(self.playback_session());
         }
     }
 
-    /// Only playback sees the temporary held mute. The document receives the bounded run on release.
+    /// Overlay temporary monitor values without mutating the document or its lanes.
     pub(crate) fn playback_session(&self) -> std::sync::Arc<soundcraft_model::Session> {
         let mut session = self.engine.session_arc();
-        if !self.held_mutes.is_empty() {
+        let proposals = self.volume_preview.as_ref().filter(|proposals| !proposals.is_empty());
+        if !self.held_mutes.is_empty() || proposals.is_some() {
             let session = std::sync::Arc::make_mut(&mut session);
+            if let Some(proposals) = proposals {
+                for (track, db) in proposals {
+                    if let Some(track) = session.track_mut(*track) {
+                        track.mixer.volume_db = *db;
+                        track.automation.retain(|lane| lane.param != soundcraft_model::AutoParam::Volume);
+                    }
+                }
+            }
             for (track, hold) in &self.held_mutes {
                 if let Some(track) = session.track_mut(TrackId(*track)) {
                     track.mixer.mute = hold.muted;
@@ -643,6 +747,10 @@ impl SoundApp {
 
     pub(crate) fn automation_recording_allowed(&self) -> bool {
         self.ui.enable_automation_in_record || !self.engine.transport.recording
+    }
+
+    pub(crate) fn live_automation_writes_allowed(&self) -> bool {
+        self.volume_preview.is_none() && self.automation_recording_allowed()
     }
 
     pub(crate) fn reset_record_automation_span(&mut self) {
@@ -661,6 +769,9 @@ impl SoundApp {
     /// dragged during it, its fader included, are one undo step.
     pub(crate) fn write_automation(&mut self) {
         use soundcraft_model::{AutoParam, AutomationMode as M, AutomationWriteType as W};
+        if self.volume_preview.is_some() {
+            return;
+        }
         if !self.automation_recording_allowed() {
             self.reset_record_automation_span();
             return;
@@ -864,7 +975,7 @@ impl SoundApp {
     pub(crate) fn write_back_to_punch(&mut self) -> Result<serde_json::Value, String> {
         use soundcraft_model::{AUTOMATION_SUSPENDED, AutoParam, AutomationMode as M, AutomationWriteType as W, Route, send_pan_width_compatible};
         let s = self.engine.session();
-        if !self.is_playing() || !self.automation_recording_allowed() || s.edit.flag(AUTOMATION_SUSPENDED) {
+        if !self.is_playing() || !self.live_automation_writes_allowed() || s.edit.flag(AUTOMATION_SUSPENDED) {
             return Err("Write Back to Punch needs running, enabled automation.".into());
         }
         let at = self.engine.transport.position;
@@ -1192,6 +1303,7 @@ impl SoundApp {
                     self.gesture = None;
                     self.clear_latch_primes();
                     self.held_mutes.clear();
+                    self.volume_preview = None;
                     self.automation_write_end = None;
                     self.clear_automation_pass();
                     self.edit_layout.follow_hold = false;

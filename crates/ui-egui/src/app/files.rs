@@ -30,6 +30,7 @@ impl SoundApp {
         self.bus_users_filter = None;
         self.clear_latch_primes();
         self.held_mutes.clear();
+        self.volume_preview = None;
         self.automation_write_end = None;
     }
 

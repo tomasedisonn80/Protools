@@ -235,6 +235,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_automation_capture,
             punch_automation_capture
         ),
+        cmd!(
+            "automation.commit_volume_preview",
+            "Commit Volume Preview",
+            [],
+            None,
+            "{values: [{track, db}], start, end} — writes proposed values over the half-open range",
+            has_tracks,
+            commit_volume_preview
+        ),
         cmd!("automation.write_to_current", "Write to Current", ["Edit", "Automation"], Some("Cmd+/"), "{tracks?}", has_range, |e, p| write_current(
             e, p, false
         )),
@@ -991,18 +1000,50 @@ fn punch_automation_capture(e: &mut Engine, p: &Value) -> Result<Value> {
     for control in capture.iter() {
         let Some(track) = s.track_mut(control.track) else { continue };
         let base = current_value(track, &control.param);
-        let lane = track.lane_mut(&control.param);
-        let before = lane.value_at(range.start.saturating_sub(1), base);
-        let after = lane.value_at(range.end, base);
-        lane.clear_range(range.start, range.end);
-        if range.start > 0 {
-            lane.set_point(range.start - 1, before);
-        }
-        lane.set_point(range.start, control.value);
-        lane.set_point(range.end - 1, control.value);
-        lane.set_point(range.end, after);
+        write_automation_interval(track.lane_mut(&control.param), range, base, control.value);
     }
     Ok(json!({"controls": capture.len()}))
+}
+
+fn write_automation_interval(lane: &mut AutomationLane, range: soundcraft_time::Range, base: f32, value: f32) {
+    let before = lane.value_at(range.start.saturating_sub(1), base);
+    let after = lane.value_at(range.end, base);
+    lane.clear_range(range.start, range.end);
+    if range.start > 0 {
+        lane.set_point(range.start - 1, before);
+    }
+    lane.set_point(range.start, value);
+    lane.set_point(range.end - 1, value);
+    lane.set_point(range.end, after);
+}
+
+fn commit_volume_preview(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "automation.commit_volume_preview";
+    let range = range_param(e, id, p)?;
+    if range.is_empty() || range.start < 0 {
+        return Err(bad(id, "choose a nonempty, nonnegative automation range"));
+    }
+    let values = p.get("values").and_then(Value::as_array).filter(|values| !values.is_empty()).ok_or_else(|| bad(id, "no proposed values"))?;
+    let mut changes = std::collections::BTreeMap::new();
+    for entry in values {
+        let track = track_param(e, id, entry, "track")?.ok_or_else(|| bad(id, "each value must name a track"))?;
+        if e.session()
+            .track(track)
+            .is_some_and(|track| track.inactive || matches!(track.kind, soundcraft_model::TrackKind::Video | soundcraft_model::TrackKind::Folder))
+        {
+            return Err(bad(id, "preview requires an active fader"));
+        }
+        let value = entry.get("db").and_then(Value::as_f64).filter(|v| (-144.0..=12.0).contains(v)).ok_or_else(|| bad(id, "invalid fader value"))?;
+        changes.insert(track, value as f32);
+    }
+    let s = e.session_mut();
+    for (track, value) in &changes {
+        if let Some(track) = s.track_mut(*track) {
+            let base = track.mixer.volume_db;
+            write_automation_interval(track.lane_mut(&AutoParam::Volume), range, base, *value);
+        }
+    }
+    Ok(json!({"controls": changes.len()}))
 }
 
 fn clear_lane(e: &mut Engine, p: &Value) -> Result<Value> {
