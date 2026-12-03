@@ -160,6 +160,7 @@ pub struct UiState {
     pub after_write: preferences::AfterWrite,
     pub automation_match_ms: u32,
     pub thin_automation_after_pass: bool,
+    pub auto_arm_plugin_automation: bool,
     pub automation_thin_tolerance: f32,
     /// The audio device choice (Setup › Playback Engine), kept with the preferences: per machine.
     pub audio: soundcraft_playback::AudioConfig,
@@ -248,6 +249,7 @@ impl Default for UiState {
             after_write: preferences::AfterWrite::default(),
             automation_match_ms: 250,
             thin_automation_after_pass: false,
+            auto_arm_plugin_automation: false,
             automation_thin_tolerance: 0.1,
             audio: soundcraft_playback::AudioConfig::default(),
             mix_separate: false,

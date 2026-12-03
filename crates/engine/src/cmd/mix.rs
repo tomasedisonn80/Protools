@@ -102,7 +102,15 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             write_enable
         ),
-        cmd!("mix.insert", "Insert Plugin", [], None, "{track?, slot?: 0..9 | a..j, plugin: id, params?: {id: value}}", has_selection, insert),
+        cmd!(
+            "mix.insert",
+            "Insert Plugin",
+            [],
+            None,
+            "{track?, slot?: 0..9 | a..j, plugin: id, params?: {id: value}, auto_arm?: bool}",
+            has_selection,
+            insert
+        ),
         cmd!("mix.insert_remove", "Remove Insert", [], None, "{track?, slot}", has_selection, insert_remove),
         cmd!("mix.insert_bypass", "Bypass Insert", [], None, "{track?, slot, value?: bool}", has_selection, insert_bypass),
         cmd!(
@@ -452,6 +460,10 @@ fn insert(e: &mut Engine, p: &Value) -> Result<Value> {
     let info = super::clap::plugin_info(&plugin).ok_or_else(|| bad("mix.insert", format!("unknown plugin `{plugin}`")))?;
     let t = tracks_required(e, "mix.insert", p)?.first().copied().ok_or_else(|| bad("mix.insert", "no track"))?;
     let explicit = optional_slot(p, "mix.insert", INSERT_SLOTS)?;
+    let auto_arm = match p.get("auto_arm") {
+        Some(value) => value.as_bool().ok_or_else(|| bad("mix.insert", "`auto_arm` must be a boolean"))?,
+        None => false,
+    };
     let s = e.session_mut();
     let tr = s.track_mut(t).ok_or_else(|| bad("mix.insert", "no track"))?;
     let slot =
@@ -474,6 +486,11 @@ fn insert(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let arm_prefix = plugin_automation_arm_prefix(t, slot);
     s.edit.flags.retain(|key| !key.starts_with(&arm_prefix));
+    if auto_arm {
+        for param in info.params.iter().filter(|param| soundcraft_dsp::insert_automation_eligible(info.id, param)) {
+            s.edit.set_flag(&plugin_automation_arm_flag(t, slot, param.id), true);
+        }
+    }
     Ok(json!({"track": t, "slot": slot, "plugin": info.id}))
 }
 

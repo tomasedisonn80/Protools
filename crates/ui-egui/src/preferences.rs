@@ -217,6 +217,7 @@ struct PreferencesDraft {
     after_write: AfterWrite,
     automation_match_ms: u32,
     thin_automation_after_pass: bool,
+    auto_arm_plugin_automation: bool,
     automation_thin_tolerance: f32,
     theme_edited: bool,
     reduce_visual_effects_edited: bool,
@@ -230,6 +231,7 @@ struct PreferencesDraft {
     after_write_edited: bool,
     automation_match_edited: bool,
     thin_automation_edited: bool,
+    auto_arm_plugin_automation_edited: bool,
     automation_thin_tolerance_edited: bool,
 }
 
@@ -248,6 +250,7 @@ impl PreferencesDraft {
             after_write: app.ui.after_write,
             automation_match_ms: app.ui.automation_match_ms,
             thin_automation_after_pass: app.ui.thin_automation_after_pass,
+            auto_arm_plugin_automation: app.ui.auto_arm_plugin_automation,
             automation_thin_tolerance: app.ui.automation_thin_tolerance,
             theme_edited: false,
             reduce_visual_effects_edited: false,
@@ -261,6 +264,7 @@ impl PreferencesDraft {
             after_write_edited: false,
             automation_match_edited: false,
             thin_automation_edited: false,
+            auto_arm_plugin_automation_edited: false,
             automation_thin_tolerance_edited: false,
         }
     }
@@ -303,6 +307,9 @@ impl PreferencesDraft {
         if !self.thin_automation_edited {
             self.thin_automation_after_pass = app.ui.thin_automation_after_pass;
         }
+        if !self.auto_arm_plugin_automation_edited {
+            self.auto_arm_plugin_automation = app.ui.auto_arm_plugin_automation;
+        }
         if !self.automation_thin_tolerance_edited {
             self.automation_thin_tolerance = app.ui.automation_thin_tolerance;
         }
@@ -322,6 +329,7 @@ impl PreferencesDraft {
         self.after_write_edited |= self.after_write != before.after_write;
         self.automation_match_edited |= self.automation_match_ms != before.automation_match_ms;
         self.thin_automation_edited |= self.thin_automation_after_pass != before.thin_automation_after_pass;
+        self.auto_arm_plugin_automation_edited |= self.auto_arm_plugin_automation != before.auto_arm_plugin_automation;
         self.automation_thin_tolerance_edited |= self.automation_thin_tolerance != before.automation_thin_tolerance;
     }
 }
@@ -365,6 +373,7 @@ enum Control {
     AutomationMatchTime,
     ThinAutomationAfterPass,
     AutomationThinTolerance,
+    AutoArmPluginAutomation,
 }
 
 impl Control {
@@ -390,6 +399,7 @@ impl Control {
             Self::AutomationMatchTime => "Automation Match Time",
             Self::ThinAutomationAfterPass => "Thin Automation After Pass",
             Self::AutomationThinTolerance => "Thinning Tolerance",
+            Self::AutoArmPluginAutomation => "Arm New Plugin Controls",
         }
     }
 
@@ -657,7 +667,7 @@ const MIXING: &[Section] = &[
         controls: &[
             Control::ThinAutomationAfterPass,
             Control::AutomationThinTolerance,
-            Control::Check("Plugin Controls Default to Auto-Enabled"),
+            Control::AutoArmPluginAutomation,
             Control::Check("Suppress Automation Write-To Warnings"),
             Control::Check("Latch Switch Controls in Touch Mode"),
             Control::Check("Allow Latch Prime in Stop"),
@@ -1020,6 +1030,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     "edit_length_seconds": draft.edit_length_seconds,
                     "release_input_on_disarm": draft.release_input_on_disarm,
                     "thin_automation_after_pass": draft.thin_automation_after_pass,
+                "auto_arm_plugin_automation": draft.auto_arm_plugin_automation,
                     "automation_thin_tolerance": draft.automation_thin_tolerance,
                 }),
             );
@@ -1231,6 +1242,10 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                     .suffix(crate::localization::text(" dB"));
                 ui.add_enabled(draft.thin_automation_after_pass, tolerance).labelled_by(caption.id);
             });
+        }
+        Control::AutoArmPluginAutomation => {
+            ui.checkbox(&mut draft.auto_arm_plugin_automation, label(control.label()))
+                .on_hover_text(crate::localization::text("Arm continuous controls when adding a built-in insert."));
         }
         Control::Check(text) => {
             let mut value = false;

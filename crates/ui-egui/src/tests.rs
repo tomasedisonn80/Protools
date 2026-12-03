@@ -419,6 +419,30 @@ fn automation_thins_only_written_data_within_tolerance_and_one_undo() {
 }
 
 #[test]
+fn automation_auto_arm_applies_only_to_eligible_controls_in_new_inserts() {
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    app.run("track.new", json!({"format": "mono"})).unwrap();
+    let track = app.engine.session().tracks[0].id;
+    app.run("ui.set", json!({"auto_arm_plugin_automation": true})).unwrap();
+    app.run("mix.insert", json!({"track": track.0, "slot": 0, "plugin": "eq_1band"})).unwrap();
+
+    let armed = |app: &mut SoundApp, slot, param| {
+        app.run("automation.plugin_arm", json!({"track": track.0, "slot": slot, "param": param})).unwrap()["value"] == true
+    };
+    assert!(armed(&mut app, 0, "output_gain"));
+    assert!(armed(&mut app, 0, "q"));
+    let discrete_flag = soundcraft_model::plugin_automation_arm_flag(track, 0, "type");
+    assert!(!app.engine.session().edit.flag(&discrete_flag));
+
+    app.run("ui.set", json!({"auto_arm_plugin_automation": false})).unwrap();
+    app.run("mix.insert", json!({"track": track.0, "slot": 1, "plugin": "eq_1band"})).unwrap();
+    assert!(!armed(&mut app, 1, "output_gain"));
+    assert!(!armed(&mut app, 1, "q"));
+    assert!(armed(&mut app, 0, "output_gain"));
+    assert!(armed(&mut app, 0, "q"));
+}
+
+#[test]
 fn automation_armed_insert_gesture_records_and_replays_after_reopen() {
     use soundcraft_model::{AutoParam, Clip, FileFormat};
     use soundcraft_time::Range;

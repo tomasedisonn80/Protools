@@ -44,6 +44,12 @@ impl SoundApp {
             // Third-party plugins keep state the session can't see: store it first.
             self.capture_plugin_states();
         }
+        if id == "mix.insert"
+            && self.ui.auto_arm_plugin_automation
+            && let Some(object) = params.as_object_mut()
+        {
+            object.entry("auto_arm").or_insert(Value::Bool(true));
+        }
         let replacing = matches!(id, "session.new" | "session.open" | "session.close" | "session.revert");
         // Capture the preference in the command so recovery uses the naming policy from the edit.
         if id == "edit.separate"
