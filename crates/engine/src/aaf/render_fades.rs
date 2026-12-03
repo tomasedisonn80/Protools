@@ -112,9 +112,12 @@ fn linked_clips(session: &Session, track: &Track, selection: Range, intervals: &
 fn validate_render_input(session: &Session, track: &Track, clip: &Clip, id: soundcraft_model::SourceId, range: Range) -> Result<()> {
     let audio = session.pool.get(id).ok_or_else(|| bad(format!("Audio is offline: {}", clip.name)))?;
     let effect = soundcraft_mix::clip_effects_status(session, clip.id);
-    let active_effect = !effect.bypassed && (effect.input_trim || effect.eq || effect.dynamics || effect.gain);
+    let active_effect = !effect.bypassed && (effect.input_inverted || effect.input_trim || effect.eq || effect.dynamics || effect.gain);
     if !clip.gain_env.is_empty() || active_effect {
         return Err(bad(format!("Remove clip gain envelopes and effects from {} before rendering fades for AAF", clip.name)));
+    }
+    if clip.stretch != 1.0 {
+        return Err(bad(format!("Render the time stretch on {} before exporting its fades to AAF", clip.name)));
     }
     if audio.buffer.channels.len() != track.channels() || audio.buffer.sample_rate != session.sample_rate.hz() {
         return Err(bad(format!("AAF export requires matching source and track channels at the session rate: {}", clip.name)));
