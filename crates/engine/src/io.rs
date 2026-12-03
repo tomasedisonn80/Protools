@@ -1103,11 +1103,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         let source = s.sources[index].id;
         pcm_depth::set(&mut s, source, pcm_depth::for_encoding(encoding.bit_depth));
     }
-    let mut picture_links = Vec::new();
-    if options.pictures && !s.videos.is_empty() {
-        make_dir(&dir)?;
-        picture_links = picture_copy::copy_pictures(&mut s, &dir, options.exclusive, &mut media)?;
-    }
+    let picture_links = picture_copy::copy_pictures(&mut s, &dir, options.pictures, options.exclusive, &mut media)?;
     s.folder = Some(dir.clone());
     if !options.overwrite
         && !options.exclusive
