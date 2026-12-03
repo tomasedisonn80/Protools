@@ -271,7 +271,7 @@ and layering checks and the WebAssembly build.
 
 ## Codex-Dex development branch
 
-Codex-Dex tracks SoundCraft workflow parity against the Pro Tools 2026.4 public reference.
+Codex-Dex tracks SoundCraft workflow parity against Avid's public documentation through Pro Tools 2026.11.
 The [parity inventory](docs/codex-dex/parity.md) records open gaps, baseline evidence and
 acceptance checks. This branch starts from SoundCraft's pre-alpha baseline. Its native Linux
 build and smoke checks come first, followed by Intel macOS, Apple Silicon and 32-bit Windows
