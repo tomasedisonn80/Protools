@@ -703,3 +703,38 @@ fn change_release_velocity_offsets_note_offs_without_editing_attacks() {
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(read(&mut h), original);
 }
+
+#[test]
+fn change_velocity_scales_then_randomizes_and_enforces_final_limits_on_selected_notes() {
+    use soundcraft_model::ClipId;
+    let (mut h, clip) = roll_harness(&[60, 64, 67, 72]);
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let original = read(&mut h);
+    let id = ClipId(clip.as_u64().unwrap());
+    h.state_mut().midi.selected = [0, 1, 3].map(|index| midi_editor::NoteRef { clip: id, index }).to_vec();
+    h.state_mut().ui.show_midi_ops = true;
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ComboBox, "Operation").click();
+    h.run_steps(3);
+    h.get_by_label("change velocity").click();
+    h.run_steps(3);
+    for (label, value) in [
+        ("Velocity scale (%)", 150.0),
+        ("Velocity offset", 0.0),
+        ("Velocity randomization (±)", 10.0),
+        ("Minimum velocity", 40.0),
+        ("Maximum velocity", 110.0),
+    ] {
+        h.get_by_role_and_label(Role::SpinButton, label).set_value_accesskit(value);
+        h.run_steps(2);
+    }
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    let mut expected = original.clone();
+    for (index, velocity) in [(0, 40), (1, 80), (3, 110)] {
+        expected["notes"][index]["velocity"] = json!(velocity);
+    }
+    assert_eq!(read(&mut h), expected);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&mut h), original);
+}

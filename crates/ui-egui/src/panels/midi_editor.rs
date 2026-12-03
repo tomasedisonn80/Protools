@@ -1004,7 +1004,7 @@ fn selected_parts(selected: &[NoteRef]) -> Vec<serde_json::Value> {
     grouped.into_iter().map(|(clip, indices)| json!({"clip": clip, "indices": indices})).collect()
 }
 
-fn apply_selected_note_edit(app: &mut SoundApp, command: &str, mut params: serde_json::Value) -> Result<(), String> {
+pub(crate) fn apply_selected_note_edit(app: &mut SoundApp, command: &str, mut params: serde_json::Value) -> Result<(), String> {
     params["parts"] = json!(selected_parts(&app.midi.selected));
     let result = app.run(command, params)?;
     // These edits can re-sort each sequence. Follow the note indices returned for each clip.

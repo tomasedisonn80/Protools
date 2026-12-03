@@ -196,6 +196,29 @@ pub fn change_velocity_with_seed(notes: &mut [Note], op: VelocityOp, seed: u64) 
     }
 }
 
+/// Ordered note-on velocity transform. Random offsets are symmetric in MIDI velocity units.
+#[derive(Debug, Clone, Copy)]
+pub struct VelocityTransform {
+    pub scale: f32,
+    pub offset: i32,
+    pub random: u8,
+    pub min: u8,
+    pub max: u8,
+}
+
+/// Scale and offset each velocity, add bounded random variation, then enforce the output limits.
+pub fn transform_velocity(notes: &mut [Note], settings: VelocityTransform, seed: u64) {
+    let lo = clamp_vel(i64::from(settings.min.min(settings.max)));
+    let hi = clamp_vel(i64::from(settings.min.max(settings.max)));
+    let scale = if settings.scale.is_finite() { settings.scale } else { 1.0 };
+    let mut rng = XorShift::new(seed);
+    for note in notes {
+        let scaled = round_i64(f64::from(note.velocity) * f64::from(scale));
+        let random = round_i64(rng.next_signed() * f64::from(settings.random));
+        note.velocity = scaled.saturating_add(i64::from(settings.offset)).saturating_add(random).clamp(i64::from(lo), i64::from(hi)) as u8;
+    }
+}
+
 /// Offsets note-off velocities, which may range from 0 to 127.
 pub fn offset_release_velocity(notes: &mut [Note], offset: i32) {
     for note in notes {

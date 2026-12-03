@@ -26,6 +26,10 @@ pub struct OpsState {
     pub quant_swing: f64,
     pub transpose: i64,
     pub velocity_add: i64,
+    pub velocity_scale: u16,
+    pub velocity_random: u8,
+    pub velocity_min: u8,
+    pub velocity_max: u8,
     pub release_velocity_add: i64,
     pub rtp_velocity: i64,
     pub rtp_transpose: i64,
@@ -58,6 +62,10 @@ impl Default for OpsState {
             quant_swing: 0.0,
             transpose: 12,
             velocity_add: 10,
+            velocity_scale: 100,
+            velocity_random: 0,
+            velocity_min: 1,
+            velocity_max: 127,
             release_velocity_add: 10,
             rtp_velocity: 0,
             rtp_transpose: 0,
@@ -279,7 +287,18 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                     ui.add(egui::Slider::new(&mut app.ops.transpose, -48..=48).text(crate::localization::text("Semitones")));
                 }
                 "change velocity" => {
-                    ui.add(egui::Slider::new(&mut app.ops.velocity_add, -127..=127).text(crate::localization::text("Add")));
+                    for (label, field) in [
+                        ("Velocity scale (%)", egui::DragValue::new(&mut app.ops.velocity_scale).range(0..=1000)),
+                        ("Velocity offset", egui::DragValue::new(&mut app.ops.velocity_add).range(-127..=127)),
+                        ("Velocity randomization (±)", egui::DragValue::new(&mut app.ops.velocity_random).range(0..=127)),
+                        ("Minimum velocity", egui::DragValue::new(&mut app.ops.velocity_min).range(1..=127)),
+                        ("Maximum velocity", egui::DragValue::new(&mut app.ops.velocity_max).range(1..=127)),
+                    ] {
+                        ui.horizontal(|ui| {
+                            let label = ui.label(crate::localization::text(label));
+                            ui.add(field).labelled_by(label.id);
+                        });
+                    }
                 }
                 "change release velocity" => {
                     ui.add(
@@ -288,13 +307,33 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 _ => {}
             }
-            ui.label(egui::RichText::new(crate::localization::text("Applies to the selected MIDI clips (or those under the selection).")).small());
+            let selected_notes = app.ops.midi_op == "change velocity" && app.ui.show_midi_editor && !app.midi.selected.is_empty();
+            let target = if selected_notes {
+                "Applies to the selected piano roll notes."
+            } else {
+                "Applies to the selected MIDI clips (or those under the selection)."
+            };
+            ui.label(egui::RichText::new(crate::localization::text(target)).small());
             if ui.button(egui::RichText::new(crate::localization::text("Apply")).strong()).clicked() {
                 let r = match app.ops.midi_op.as_str() {
                     "quantize" => app
                         .run("event.quantize", json!({"grid": app.ops.quant_grid, "strength": app.ops.quant_strength, "swing": app.ops.quant_swing})),
                     "transpose" => app.run("event.transpose", json!({"semitones": app.ops.transpose})),
-                    "change velocity" => app.run("event.change_velocity", json!({"add": app.ops.velocity_add})),
+                    "change velocity" => {
+                        let params = json!({
+                            "scale": f32::from(app.ops.velocity_scale) / 100.0,
+                            "add": app.ops.velocity_add,
+                            "humanize": app.ops.velocity_random,
+                            "min": app.ops.velocity_min,
+                            "max": app.ops.velocity_max,
+                        });
+                        if selected_notes {
+                            crate::midi_editor::apply_selected_note_edit(app, "event.change_velocity", params)
+                                .map(|()| json!({"notes": app.midi.selected.len()}))
+                        } else {
+                            app.run("event.change_velocity", params)
+                        }
+                    }
                     "change release velocity" => app.run("event.change_velocity", json!({"release_add": app.ops.release_velocity_add})),
                     "flatten performance" => app.run("event.flatten_performance", json!({})),
                     _ => app.run("event.restore_performance", json!({})),

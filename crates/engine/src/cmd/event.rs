@@ -5,7 +5,7 @@ use super::{
 
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_midi::ops::{DurationCurve, DurationOp, QuantizeOptions, VelocityOp};
+use soundcraft_midi::ops::{DEFAULT_SEED, DurationCurve, DurationOp, QuantizeOptions, VelocityOp, VelocityTransform};
 use soundcraft_model::{BeatUnit, ClipContent, MarkerId, MarkerKind, MeterClick, Session, SessionPosition, TempoNotation, TrackPitch, ZoomToggle};
 use soundcraft_time::{GridValue, MeterEvent, NoteValue, TICKS_PER_QUARTER, TempoEvent, TempoMap};
 use std::collections::{BTreeMap, BTreeSet};
@@ -183,7 +183,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change Velocity...",
             ["Event", "MIDI Operations"],
             None,
-            "{set?|add?|scale?|min?,max?|release_add?: signed note-off offset, clips?}",
+            "{set?|add?|scale?|min?,max?|release_add?: signed note-off offset, clips?} | {scale?, add?, humanize: 0..127, min?, max?, seed?, clips? | parts?}",
             has_selection,
             velocity
         ),
@@ -971,6 +971,23 @@ fn velocity(e: &mut Engine, p: &Value) -> Result<Value> {
         let offset = value.as_i64().ok_or_else(|| bad("event.change_velocity", "`release_add` must be an integer"))?;
         let offset = offset.clamp(-127, 127) as i32;
         return midi_op(e, p, move |notes| soundcraft_midi::ops::offset_release_velocity(notes, offset));
+    }
+    if let Some(value) = p.get("humanize") {
+        let amount =
+            value.as_u64().filter(|amount| *amount <= 127).ok_or_else(|| bad("event.change_velocity", "`humanize` must be between 0 and 127"))?;
+        let settings = VelocityTransform {
+            scale: f32_or(p, "scale", 1.0).clamp(0.0, 10.0),
+            offset: i64_or(p, "add", 0).clamp(-127, 127) as i32,
+            random: amount as u8,
+            min: i64_or(p, "min", 1).clamp(1, 127) as u8,
+            max: i64_or(p, "max", 127).clamp(1, 127) as u8,
+        };
+        let seed = p.get("seed").and_then(Value::as_u64).unwrap_or(DEFAULT_SEED);
+        let apply = |notes: &mut [soundcraft_midi::Note]| soundcraft_midi::ops::transform_velocity(notes, settings, seed);
+        if p.get("parts").is_some() {
+            return super::midi::apply_to_selected_velocities(e, p, "event.change_velocity", apply);
+        }
+        return midi_op(e, p, apply);
     }
     let op = if let Some(v) = p.get("set").and_then(Value::as_u64) {
         VelocityOp::Set(v.min(127) as u8)
