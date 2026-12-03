@@ -2,8 +2,8 @@ use super::input::snap;
 use super::layout::{COLUMN_TITLES_H, COLUMNS, Column, HEADER_W, RULER_H, edit_columns, header_width, sample_at, x_of};
 use super::tempo_editor;
 use super::{
-    Align2, Color32, GridValue, NoteValue, Range, Rect, Samples, Sense, Session, Shape, SoundApp, Stroke, TimeFormat, Tokens, Ui, bold,
-    format_position, json, pos2, regular, rgb, vec2,
+    Align2, Color32, Gesture, GridValue, NoteValue, Range, Rect, Samples, Sense, Session, Shape, SoundApp, Stroke, StrokeKind, TimeFormat, Tokens,
+    Tool, Ui, bold, format_position, json, pos2, regular, rgb, vec2,
 };
 use soundcraft_model::SessionPosition;
 
@@ -217,6 +217,9 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
                     soundcraft_time::FrameRate::Fps25
                 };
                 timebase_ruler(&painter, &s, &RulerRow { tl, row, view, bottom: i + 1 == rulers.len() }, TimeFormat::Timecode, alt);
+                if s.edit.tool == Tool::Zoom {
+                    timebase_input(app, ui, &painter, &s, tl, row, id);
+                }
             }
             "markers" | "markers2" | "markers3" | "markers4" | "markers5" | "chords" => {
                 let lane: u8 = match id.as_str() {
@@ -277,14 +280,7 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
             _ => {
                 if let Some(f) = fmt {
                     timebase_ruler(&painter, &s, &RulerRow { tl, row, view, bottom: i + 1 == rulers.len() }, f, s.frame_rate);
-                    // Clicking a timebase ruler locates.
-                    let resp = ui.interact(row, ui.scope_id().with(("ruler", id.as_str())), Sense::click_and_drag());
-                    if (resp.clicked() || resp.dragged())
-                        && let Some(p) = resp.interact_pointer_pos()
-                    {
-                        let at = sample_at(&s, tl, p.x).max(0);
-                        let _ = app.run("transport.locate", json!({"at": at}));
-                    }
+                    timebase_input(app, ui, &painter, &s, tl, row, id);
                 }
             }
         }
@@ -307,6 +303,38 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
         }
     }
     ui.painter().line_segment([pos2(area.min.x, area.max.y - 1.0), pos2(area.max.x, area.max.y - 1.0)], Stroke::new(1.0, t.border));
+}
+
+/// The Zoom tool anchors clicks to the ruler pointer and previews a dragged time range.
+fn timebase_input(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &Session, tl: Rect, row: Rect, id: &str) {
+    let resp = ui.interact(row, ui.scope_id().with(("ruler", id)), Sense::click_and_drag());
+    let zoom = s.edit.tool == Tool::Zoom;
+    let zoom_out = ui.input(|i| i.modifiers.alt);
+    if zoom && resp.hovered() {
+        ui.ctx().set_cursor_icon(if zoom_out { egui::CursorIcon::ZoomOut } else { egui::CursorIcon::ZoomIn });
+    }
+    let Some(p) = resp.interact_pointer_pos() else { return };
+    if !zoom {
+        if resp.clicked() || resp.dragged() {
+            let at = sample_at(s, tl, p.x).max(0);
+            let _ = app.run("transport.locate", json!({"at": at}));
+        }
+        return;
+    }
+    if resp.clicked() {
+        let _ = app.run("view.zoom_by", json!({"factor": if zoom_out { 0.5 } else { 2.0 }, "x": p.x - tl.min.x}));
+    } else if resp.dragged() {
+        if resp.drag_started()
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+        {
+            app.gesture = Some(Gesture::ZoomBox { start: origin.x });
+        }
+        if let Some(Gesture::ZoomBox { start }) = app.gesture {
+            let span = Rect::from_min_max(pos2(start.min(p.x), row.min.y), pos2(start.max(p.x), row.max.y));
+            let t = Tokens::current();
+            painter.rect(span, 0.0, t.selection, Stroke::new(1.0, t.accent), StrokeKind::Inside);
+        }
+    }
 }
 
 /// Where a timebase ruler sits: the timeline, its row and the visible range, and whether it is the bottom ruler.

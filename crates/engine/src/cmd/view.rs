@@ -19,6 +19,20 @@ pub fn specs() -> Vec<CommandSpec> {
             e.zoom_mut().samples_per_px = v;
             Ok(json!({"samples_per_px": v}))
         }),
+        cmd!(view "view.zoom_to_range", "Zoom to Time Range", [], None, "{start, end, width_px?: 1200}", always, |e, p| {
+            let cmd = "view.zoom_to_range";
+            let start = position_param(e, cmd, p, "start")?.ok_or_else(|| bad(cmd, "start is required"))?.max(0);
+            let end = position_param(e, cmd, p, "end")?.ok_or_else(|| bad(cmd, "end is required"))?.max(0);
+            let range = soundcraft_time::Range::new(start, end);
+            if range.is_empty() {
+                return Err(bad(cmd, "the time range must have a duration"));
+            }
+            let w = f64_or(p, "width_px", 1200.0).max(1.0);
+            let z = e.zoom_mut();
+            z.samples_per_px = (range.len() as f64 / w).clamp(MIN_SPP, MAX_SPP);
+            z.scroll = range.start;
+            Ok(json!({"samples_per_px": z.samples_per_px, "scroll": z.scroll}))
+        }),
         cmd!(view "view.zoom_preset", "Zoom Preset", [], Some("Cmd+Ctrl+1-5"), "{preset: 1..5, store?: bool}", always, |e, p| {
             let i = (i64_or(p, "preset", 1).clamp(1, 5) - 1) as usize;
             let z = e.zoom_mut();
@@ -349,6 +363,20 @@ mod tests {
         assert_eq!(view(&e), (50.0, 78_000 - 300 * 50));
         e.execute("view.zoom_by", &json!({"factor": 0.5, "x": 300.0})).unwrap();
         assert_eq!(view(&e), (100.0, 48_000));
+    }
+
+    #[test]
+    fn zoom_to_time_range_fits_both_edges_without_changing_the_insertion() {
+        let mut e = Engine::default();
+        e.execute("edit.select", &json!({"start": 96_000})).unwrap();
+        let insertion = e.session().edit.selection;
+        let undo_len = e.undo_history().len();
+        e.execute("view.zoom_to_range", &json!({"start": 72_000, "end": 24_000, "width_px": 800.0})).unwrap();
+        let (spp, scroll) = view(&e);
+        assert_eq!(scroll, 24_000);
+        assert!((scroll as f64 + spp * 800.0 - 72_000.0).abs() <= 1.0);
+        assert_eq!(e.session().edit.selection, insertion);
+        assert_eq!(e.undo_history().len(), undo_len);
     }
 
     #[test]

@@ -2416,6 +2416,48 @@ fn shift_click_on_a_ruler_marker_extends_the_selected_tracks() {
 }
 
 #[test]
+fn zooming_from_a_timebase_ruler_anchors_the_click_and_fits_the_drag() {
+    for ruler in ["samples", "timecode2"] {
+        let mut engine = soundcraft_engine::demo::demo_engine();
+        engine.session_mut().edit.rulers = vec![ruler.into()];
+        engine.execute("edit.tool", &json!({"tool": "zoom"})).unwrap();
+        engine.execute("edit.select", &json!({"start": 96_000})).unwrap();
+        let mut h = harness_with(engine);
+        let tl = timeline(&h);
+        let ruler_y = tl.min.y - 11.5;
+        let anchor = pos2(tl.min.x + 180.0, ruler_y);
+        let from = anchor + vec2(90.0, 0.0);
+        let to = anchor - vec2(110.0, 0.0);
+        let before = h.state().engine.session_arc();
+        let at = sample_at(&before, tl, anchor.x);
+
+        click(&mut h, anchor);
+
+        let clicked = h.state().engine.session_arc();
+        assert!(clicked.edit.zoom.samples_per_px < before.edit.zoom.samples_per_px, "{ruler}");
+        assert!((sample_at(&clicked, tl, anchor.x) - at).abs() <= 1);
+        assert_eq!(clicked.edit.selection, before.edit.selection);
+        assert_eq!(clicked.edit.playhead, before.edit.playhead);
+        let expected = Range::new(sample_at(&clicked, tl, from.x), sample_at(&clicked, tl, to.x));
+
+        h.hover_at(from);
+        h.drag_at(from);
+        h.hover_at(to);
+        h.step();
+        assert!(matches!(h.state().gesture, Some(Gesture::ZoomBox { .. })), "{ruler}");
+        assert_eq!(h.state().engine.session().edit.zoom, clicked.edit.zoom);
+        h.drop_at(to);
+        h.run_steps(2);
+
+        let s = h.state().engine.session();
+        assert!((sample_at(s, tl, tl.min.x) - expected.start).abs() <= 1);
+        assert!((sample_at(s, tl, tl.max.x) - expected.end).abs() <= 1);
+        assert_eq!(s.edit.selection, before.edit.selection);
+        assert_eq!(s.edit.playhead, before.edit.playhead);
+    }
+}
+
+#[test]
 fn short_track_name_is_centered_and_long_name_is_left_aligned() {
     let mut h = harness(2);
     let s = h.state().engine.session_arc();

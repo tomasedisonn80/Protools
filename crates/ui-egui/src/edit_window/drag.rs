@@ -193,12 +193,10 @@ fn finish_drag(app: &mut SoundApp, s: &Session, tl: Rect, p: Option<Pos2>) {
         }
         Some(Gesture::ZoomBox { start }) => {
             let Some(p) = p else { return };
-            let a = sample_at(s, tl, start.min(p.x));
-            let b = sample_at(s, tl, start.max(p.x));
+            let a = sample_at(s, tl, start.min(p.x)).max(0);
+            let b = sample_at(s, tl, start.max(p.x)).max(0);
             if b > a {
-                let spp = ((b - a) as f64 / f64::from(tl.width())).max(0.25);
-                let _ = app.run("view.zoom_set", json!({"samples_per_px": spp}));
-                let _ = app.run("view.scroll", json!({"to": a}));
+                let _ = app.run("view.zoom_to_range", json!({"start": a, "end": b, "width_px": tl.width()}));
             }
         }
         _ => {}
