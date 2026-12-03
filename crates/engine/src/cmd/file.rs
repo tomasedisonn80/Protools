@@ -190,6 +190,22 @@ pub fn specs() -> Vec<CommandSpec> {
                 )
             }
         ),
+        cmd!("file.score_overlap", "Engrave Note Overlaps", [], None, "{track, mode?: tie|truncate}", always, |e, p| {
+            let id = "file.score_overlap";
+            let track = track_param(e, id, p, "track")?
+                .filter(|&track| e.session().track(track).is_some_and(|part| part.kind.is_midi()))
+                .ok_or_else(|| bad(id, "choose a MIDI or instrument track"))?;
+            let mode = match p.get("mode") {
+                None => crate::score::OverlapNotation::for_track(e.session(), track),
+                Some(value) => {
+                    value.as_str().and_then(crate::score::OverlapNotation::parse).ok_or_else(|| bad(id, "mode must be tie or truncate"))?
+                }
+            };
+            if mode != crate::score::OverlapNotation::for_track(e.session(), track) {
+                mode.store(e.session_mut(), track);
+            }
+            Ok(json!({"track": track.0, "mode": mode.id()}))
+        }),
         cmd!(noundo "file.export_clip_groups", "Export Clip Groups...", [], None, "{path, clips?} — writes a .scgrp clip group file with its audio", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("file.export_clip_groups", "`path` required"))?.to_string();
             let ids = clip_ids_param(e, p);

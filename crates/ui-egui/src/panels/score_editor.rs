@@ -7,9 +7,11 @@
 use crate::SoundApp;
 use crate::theme::{bold, regular};
 use egui::{Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
+use soundcraft_engine::score::{OverlapNotation, truncate_overlaps};
 use soundcraft_midi::Note;
 use soundcraft_model::ClipContent;
 use soundcraft_time::{Samples, TICKS_PER_QUARTER, TempoMap};
+use std::borrow::Cow;
 
 const STEP: f32 = 6.0; // half the distance between staff lines
 
@@ -221,6 +223,24 @@ fn draw_rest(p: &egui::Painter, x: f32, y: f32, rest: ScoreRest, ink: Color32) {
     }
 }
 
+fn engraved_notes(notes: &[Note], length: i64, overlap: OverlapNotation) -> Cow<'_, [Note]> {
+    if overlap == OverlapNotation::Tie {
+        return Cow::Borrowed(notes);
+    }
+    let mut spans: Vec<_> = notes
+        .iter()
+        .enumerate()
+        .filter(|(_, note)| (0..length).contains(&note.start) && note.length > 0)
+        .map(|(index, note)| (note.start, note.end(), index))
+        .collect();
+    truncate_overlaps(&mut spans);
+    let mut written = notes.to_vec();
+    for (start, end, index) in spans {
+        written[index].length = end - start;
+    }
+    Cow::Owned(written)
+}
+
 /// Read-only score view for the target MIDI clip, drawing its notes as notation; notes are edited in the MIDI Editor
 /// or Event List.
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
@@ -228,6 +248,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     if !open {
         return;
     }
+    let mut overlap_change = None;
     egui::Window::new(crate::localization::text("Score Editor"))
         .id(egui::Id::unique("Score Editor"))
         .open(&mut open)
@@ -244,6 +265,24 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             ui.label(egui::RichText::new(format!("{title} — {}", clip.name)).font(bold(13.0)));
             let base = s.tempo.samples_to_ticks(clip.start, s.sample_rate);
             let len_ticks = s.tempo.samples_to_ticks(clip.end(), s.sample_rate).saturating_sub(base).max(1);
+            let overlap = OverlapNotation::for_track(s, tid);
+            let mut selected = overlap;
+            let text = crate::localization::text;
+            let label = |mode| {
+                text(match mode {
+                    OverlapNotation::Tie => "Keep durations with ties",
+                    OverlapNotation::Truncate => "Truncate at next onset",
+                })
+            };
+            egui::ComboBox::from_label(text("Overlapping notes")).selected_text(label(selected)).show_ui(ui, |ui| {
+                for mode in [OverlapNotation::Tie, OverlapNotation::Truncate] {
+                    ui.selectable_value(&mut selected, mode, label(mode));
+                }
+            });
+            if selected != overlap {
+                overlap_change = Some((tid, selected));
+            }
+            let notes = engraved_notes(&sequence.notes, len_ticks, selected);
             let measures = score_measures(&s.tempo, base, len_ticks);
             let keys = score_keys(&s.key_signatures);
             let px_per_tick = 0.07f32;
@@ -286,7 +325,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     let x = left + last.end as f32 * px_per_tick - 8.0;
                     p.line_segment([pos2(x, y_of(10)), pos2(x, y_of(-10))], Stroke::new(1.0, ink));
                 }
-                for rest in score_rests(&sequence.notes, &measures) {
+                for rest in score_rests(&notes, &measures) {
                     let tick = if rest.whole_measure { rest.start + rest.length / 2 } else { rest.start };
                     let x = left + tick as f32 * px_per_tick;
                     if (ui.clip_rect().min.x - 12.0..=ui.clip_rect().max.x + 12.0).contains(&x) {
@@ -294,7 +333,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     }
                 }
                 // Notes.
-                for n in &sequence.notes {
+                for n in notes.iter() {
                     let x = left + n.start as f32 * px_per_tick;
                     let onset = s.tempo.tick_to_samples(base.saturating_add(n.start), s.sample_rate);
                     let (step, alteration) = written_pitch(&keys, n.pitch, onset);
@@ -347,6 +386,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             );
         });
     app.ui.show_score = open;
+    if let Some((track, mode)) = overlap_change {
+        let _ = app.run("file.score_overlap", serde_json::json!({"track": track.0, "mode": mode.id()}));
+    }
 }
 
 #[cfg(test)]
