@@ -159,6 +159,11 @@ pub enum Dialog {
         minor: bool,
         pitch_edit: KeyPitchEdit,
     },
+    FolderPreset {
+        track: TrackId,
+        path: String,
+        include_members: bool,
+    },
     Spot(crate::spot::Spot),
     Fades {
         shape: String,
@@ -268,6 +273,7 @@ impl Dialogs {
             Dialog::RenameMarker { .. } => "rename_marker",
             Dialog::ClearClips { .. } => "clear_clips",
             Dialog::PathPrompt { .. } => "path",
+            Dialog::FolderPreset { .. } => "folder_preset",
             Dialog::Number { .. } => "number",
             Dialog::TempoChange { .. } => "tempo_change",
             Dialog::TempoStretch { .. } => "tempo_stretch",
@@ -381,6 +387,15 @@ impl Dialogs {
             "track.duplicate" => {
                 self.open_duplicate_tracks(e.target_tracks());
                 return true;
+            }
+            "track.save_preset" => {
+                if let Some(track) = e.target_tracks().first().and_then(|id| e.session().track(*id)).filter(|track| track.is_folder()) {
+                    Dialog::FolderPreset { track: track.id, path: format!("{home}/{name} Folder Preset.json"), include_members: true }
+                } else if let Some(dialog) = path_dialog(id, &home, &name) {
+                    dialog
+                } else {
+                    return false;
+                }
             }
             "session.new" => Dialog::NewSession {
                 name: "Untitled".into(),
@@ -614,7 +629,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
     let label = if key == "dir" { crate::localization::text("Folder path") } else { crate::localization::text("File path") };
     crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(path).desired_width(420.0)), label);
     let mut picked = None;
-    let saving_session = matches!(cmd, "session.save_as" | "session.save_copy" | "session.save_template");
+    let saving = matches!(cmd, "session.save_as" | "session.save_copy" | "session.save_template" | "track.save_preset");
     // Import Audio picks several files at once; every other open dialog takes one.
     let multi = cmd == "file.import_audio" && app.services.pick_open_many.is_some();
     if multi
@@ -634,7 +649,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
     }
     if let Some(pick) = &app.services.pick_open
         && !multi
-        && !saving_session
+        && !saving
         && key != "dir"
         && ui.button(crate::localization::text("Browse…")).clicked()
         && let Some(p) = pick(cmd, &[])
@@ -649,7 +664,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         picked = Some(p);
     }
     if let Some(pick) = &app.services.pick_save
-        && saving_session
+        && saving
         && ui.button(crate::localization::text("Browse…")).clicked()
         && let Some(p) = pick(cmd, std::path::Path::new(path.as_str()))
     {
@@ -770,6 +785,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::RenameMarker { .. } => "Rename Marker",
         Dialog::ClearClips { .. } => "Clear",
         Dialog::PathPrompt { title, .. } | Dialog::Number { title, .. } => title.as_str(),
+        Dialog::FolderPreset { .. } => "Save Folder Preset",
         Dialog::TempoChange { .. } => "Tempo Change (BPM)",
         Dialog::TempoStretch { .. } => "Stretch Selected Tempos",
         Dialog::MeterChange { .. } => "Change Meter",
@@ -983,6 +999,14 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::PathPrompt { cmd, path, key, .. } => {
                     if let Some(c) = path_prompt_form(app, ui, cmd, path, key, enter) {
                         action = Some(c);
+                    }
+                }
+                Dialog::FolderPreset { track, path, include_members } => {
+                    ui.checkbox(include_members, crate::localization::text("Include Member Tracks"));
+                    if let Some((cmd, mut params)) = path_prompt_form(app, ui, "track.save_preset", path, "path", enter) {
+                        params["track"] = json!(track);
+                        params["include_members"] = json!(include_members);
+                        action = Some((cmd, params));
                     }
                 }
                 Dialog::Number { cmd, key, value, suffix, .. } => {

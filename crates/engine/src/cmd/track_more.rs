@@ -1,6 +1,6 @@
 //! More Track menu commands: Convert Aux to Routing Folder, Extract MIDI, track presets, insert /
 //! send bypass subsets, MIDI real-time properties, trim/VCA coalescing and target playlists.
-use super::{CommandSpec, bad, has_selection, has_tracks, range_param, str_param, tracks_param, tracks_required};
+use super::{CommandSpec, always, bad, has_selection, has_tracks, range_param, str_param, tracks_param, tracks_required};
 
 use super::more_util::{activate_playlist, target_playlist, track_key};
 use crate::{Engine, EngineError, Result, cmd};
@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 use soundcraft_dsp::Category;
 use soundcraft_model::{AutoParam, AutomationLane, ChannelFormat, Clip, ClipContent, Insert, Route, Session, Track, TrackId, TrackKind};
 use soundcraft_time::Samples;
+
+mod folder_preset;
 
 /// Trim automation lives in a lane addressed past the last insert slot, so the mixer ignores it
 /// until it is coalesced into the volume lane.
@@ -58,14 +60,14 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             extract_midi
         ),
-        cmd!(noundo "track.save_preset", "Save Track Preset...", ["Track"], None, "{path, track?} — writes the track's type, width, mixer, inserts, sends and instrument as JSON", has_selection, save_preset),
+        cmd!(noundo "track.save_preset", "Save Track Preset...", ["Track"], None, "{path, track?, include_members?: bool} — pass `include_members` for a folder template, with or without its descendants", has_selection, save_preset),
         cmd!(
             "track.load_preset",
-            "Load Track Preset",
-            [],
+            "Load Track Preset...",
+            ["Track"],
             None,
-            "{path, tracks?} — applies a saved track preset's mixer, inserts, sends and instrument",
-            has_selection,
+            "{path, tracks?} — recalls a folder template as new tracks or applies a single-track preset to existing tracks",
+            always,
             load_preset
         ),
         cmd!(
@@ -268,18 +270,26 @@ fn save_preset(e: &mut Engine, p: &Value) -> Result<Value> {
     let t = tracks_required(e, "track.save_preset", p)?;
     let first = *t.first().ok_or_else(|| bad("track.save_preset", "no track"))?;
     let tr = e.session().track(first).ok_or_else(|| bad("track.save_preset", "no track"))?;
-    let preset = json!({
-        "format": PRESET_FORMAT,
-        "version": 1,
-        "name": tr.name,
-        "kind": tr.kind.id(),
-        "width": tr.format.label(),
-        "color": tr.color,
-        "mixer": tr.mixer,
-        "instrument": tr.instrument,
-        "elastic": tr.elastic,
-        "comments": tr.comments,
-    });
+    let include_members = p
+        .get("include_members")
+        .map(|value| value.as_bool().ok_or_else(|| bad("track.save_preset", "`include_members` must be a boolean")))
+        .transpose()?;
+    let preset = match include_members {
+        Some(include) if tr.is_folder() => folder_preset::capture(e.session(), tr, include)?,
+        Some(true) => return Err(bad("track.save_preset", "select a folder to include its members")),
+        _ => json!({
+            "format": PRESET_FORMAT,
+            "version": 1,
+            "name": tr.name,
+            "kind": tr.kind.id(),
+            "width": tr.format.label(),
+            "color": tr.color,
+            "mixer": tr.mixer,
+            "instrument": tr.instrument,
+            "elastic": tr.elastic,
+            "comments": tr.comments,
+        }),
+    };
     let text = serde_json::to_string_pretty(&preset).map_err(|err| EngineError::Io(err.to_string()))?;
     crate::io::write_file(&path, text.as_bytes())?;
     Ok(json!({"path": path, "track": first}))
@@ -289,12 +299,17 @@ fn save_preset(e: &mut Engine, p: &Value) -> Result<Value> {
 fn load_preset(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "track.load_preset";
     let path = str_param(p, "path").ok_or_else(|| bad(id, "`path` required"))?.to_string();
-    let tracks = tracks_required(e, id, p)?;
     let text = crate::io::read_text(&path)?;
     let v: Value = serde_json::from_str(&text).map_err(|err| EngineError::Io(format!("{path}: {err}")))?;
     if v.get("format").and_then(Value::as_str) != Some(PRESET_FORMAT) {
         return Err(EngineError::Io(format!("{path}: not a SoundCraft track preset")));
     }
+    match v.get("version").and_then(Value::as_u64) {
+        Some(folder_preset::VERSION) => return folder_preset::restore(e, v),
+        None | Some(1) => {}
+        Some(version) => return Err(EngineError::Io(format!("{path}: unsupported track preset version {version}"))),
+    }
+    let tracks = tracks_required(e, id, p)?;
     let mut mixer: soundcraft_model::Mixer =
         serde_json::from_value(v.get("mixer").cloned().unwrap_or(Value::Null)).map_err(|err| EngineError::Io(format!("{path}: {err}")))?;
     mixer.sanitize();

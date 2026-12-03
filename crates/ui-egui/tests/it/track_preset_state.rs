@@ -3,6 +3,7 @@
 #[path = "../../../clap-host/tests/common/mod.rs"]
 mod common;
 
+use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::{Value, json};
 use soundcraft_engine::Engine;
 use soundcraft_model::{ChannelFormat, Insert, TrackKind, b64};
@@ -33,4 +34,52 @@ fn track_preset_captures_live_plugin_state_before_serializing() {
     let preset: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     std::fs::remove_file(path).unwrap();
     assert_eq!(preset["mixer"]["inserts"][0]["state"], b64::encode(&live), "the preset must contain the current hosted state");
+}
+
+#[test]
+fn folder_preset_dialog_can_save_the_folder_alone_and_recall_it() {
+    let mut engine = Engine::default();
+    engine.execute("track.new", &json!({"kind": "folder", "name": "Vocals"})).unwrap();
+    engine.execute("track.new", &json!({"name": "Lead"})).unwrap();
+    engine.execute("track.move_to_folder", &json!({"track": "Lead", "folder": "Vocals"})).unwrap();
+    engine.execute("edit.select", &json!({"track": "Vocals"})).unwrap();
+
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("folder-preset-dialog-{}.json", std::process::id()));
+    let save = path.clone();
+    let open = path.clone();
+    let services = Services {
+        pick_save: Some(Box::new(move |_, _| Some(save.clone()))),
+        pick_open: Some(Box::new(move |_, _| Some(open.clone()))),
+        ..Services::default()
+    };
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            SoundApp::new(engine, None, services),
+        );
+    soundcraft_ui_egui::menus::invoke_menu(h.state_mut(), "track.save_preset", "Track > Save Track Preset...");
+    h.run_steps(4);
+    h.get_by_label("Include Member Tracks").click();
+    h.run_steps(2);
+    h.get_by_label("Browse…").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let preset: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(preset["tracks"].as_array().unwrap().len(), 1);
+
+    h.state_mut().run("session.new", json!({"name": "Receiver"})).unwrap();
+    soundcraft_ui_egui::menus::invoke_menu(h.state_mut(), "track.load_preset", "Track > Load Track Preset...");
+    h.run_steps(4);
+    h.get_by_label("Browse…").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let s = h.state().engine.session();
+    assert_eq!(s.tracks.len(), 1);
+    assert!(s.track_by_name("Vocals").unwrap().is_folder());
+    std::fs::remove_file(path).unwrap();
 }
