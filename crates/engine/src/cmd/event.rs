@@ -255,7 +255,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change Velocity...",
             ["Event", "MIDI Operations"],
             None,
-            "{set?|add?|scale?|min?,max?|release_add?: signed note-off offset, clips?} | {scale?, add?, humanize: 0..127, min?, max?, seed?, clips? | parts?}",
+            "{set?|add?|scale?|min?,max?|release_add?: signed note-off offset, clips?} | {scale?, add?, humanize: 0..127, min?, max?, seed?, clips? | parts?} | {ramp: {from, to}, clips? | parts?}",
             has_selection,
             velocity
         ),
@@ -1056,6 +1056,18 @@ fn quantize(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn velocity(e: &mut Engine, p: &Value) -> Result<Value> {
+    if let Some(ramp) = p.get("ramp") {
+        let command = "event.change_velocity";
+        let endpoint = |key| {
+            ramp.get(key)
+                .and_then(Value::as_u64)
+                .filter(|v| (1..=127).contains(v))
+                .map(|v| v as u8)
+                .ok_or_else(|| bad(command, format!("`ramp.{key}` must be an integer from 1 to 127")))
+        };
+        let op = VelocityOp::Ramp { from: endpoint("from")?, to: endpoint("to")? };
+        return super::midi::apply_to_selected_velocities(e, p, command, true, |notes| soundcraft_midi::ops::change_velocity(notes, op));
+    }
     if let Some(value) = p.get("release_add") {
         let offset = value.as_i64().ok_or_else(|| bad("event.change_velocity", "`release_add` must be an integer"))?;
         let offset = offset.clamp(-127, 127) as i32;
@@ -1074,7 +1086,7 @@ fn velocity(e: &mut Engine, p: &Value) -> Result<Value> {
         let seed = p.get("seed").and_then(Value::as_u64).unwrap_or(DEFAULT_SEED);
         let apply = |notes: &mut [soundcraft_midi::Note]| soundcraft_midi::ops::transform_velocity(notes, settings, seed);
         if p.get("parts").is_some() {
-            return super::midi::apply_to_selected_velocities(e, p, "event.change_velocity", apply);
+            return super::midi::apply_to_selected_velocities(e, p, "event.change_velocity", false, apply);
         }
         return midi_op(e, p, apply);
     }

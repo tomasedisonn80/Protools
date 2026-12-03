@@ -826,3 +826,33 @@ fn midi_step_input_writes_three_eighty_percent_notes_in_two_quarter_steps() {
     let session = h.state().engine.session();
     assert_eq!(session.tempo.samples_to_ticks(session.edit.selection.start, session.sample_rate), 1920);
 }
+
+#[test]
+fn velocity_ramp_updates_only_selected_notes_and_interpolates_by_onset() {
+    use soundcraft_model::ClipId;
+    let (mut h, clip) = roll_harness(&[60, 62, 64, 67, 69]);
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let original = read(&mut h);
+    let id = ClipId(clip.as_u64().unwrap());
+    h.state_mut().midi.selected = [1, 2, 3].map(|index| midi_editor::NoteRef { clip: id, index }).to_vec();
+    h.state_mut().ui.show_midi_ops = true;
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ComboBox, "Operation").click();
+    h.run_steps(3);
+    h.get_by_label("velocity ramp").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::SpinButton, "Start velocity").set_value_accesskit(30.0);
+    h.get_by_role_and_label(Role::SpinButton, "End velocity").set_value_accesskit(90.0);
+    h.run_steps(2);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+
+    let mut expected = original.clone();
+    for (index, velocity) in [(1, 30), (2, 60), (3, 90)] {
+        expected["notes"][index]["velocity"] = json!(velocity);
+    }
+    assert_eq!(read(&mut h), expected);
+    assert_eq!(h.state().midi.selected.iter().map(|note| note.index).collect::<Vec<_>>(), [1, 2, 3]);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&mut h), original);
+}

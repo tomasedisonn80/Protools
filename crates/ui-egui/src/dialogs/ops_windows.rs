@@ -33,6 +33,8 @@ pub struct OpsState {
     pub velocity_add: i64,
     pub velocity_scale: u16,
     pub velocity_random: u8,
+    pub velocity_ramp_from: u8,
+    pub velocity_ramp_to: u8,
     pub velocity_min: u8,
     pub velocity_max: u8,
     pub release_velocity_add: i64,
@@ -78,6 +80,8 @@ impl Default for OpsState {
             velocity_add: 10,
             velocity_scale: 100,
             velocity_random: 0,
+            velocity_ramp_from: 30,
+            velocity_ramp_to: 90,
             velocity_min: 1,
             velocity_max: 127,
             release_velocity_add: 10,
@@ -286,7 +290,15 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
             egui::ComboBox::from_label(crate::localization::text("Operation")).selected_text(crate::localization::text(&app.ops.midi_op)).show_ui(
                 ui,
                 |ui| {
-                    for c in ["quantize", "transpose", "change velocity", "change release velocity", "flatten performance", "restore performance"] {
+                    for c in [
+                        "quantize",
+                        "transpose",
+                        "change velocity",
+                        "velocity ramp",
+                        "change release velocity",
+                        "flatten performance",
+                        "restore performance",
+                    ] {
                         ui.selectable_value(&mut app.ops.midi_op, c.to_string(), crate::localization::text(c));
                     }
                 },
@@ -333,6 +345,14 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                         });
                     }
                 }
+                "velocity ramp" => {
+                    for (label, value) in [("Start velocity", &mut app.ops.velocity_ramp_from), ("End velocity", &mut app.ops.velocity_ramp_to)] {
+                        ui.horizontal(|ui| {
+                            let label = ui.label(crate::localization::text(label));
+                            ui.add(egui::DragValue::new(value).range(1..=127)).labelled_by(label.id);
+                        });
+                    }
+                }
                 "change release velocity" => {
                     ui.add(
                         egui::Slider::new(&mut app.ops.release_velocity_add, -127..=127).text(crate::localization::text("Release velocity offset")),
@@ -340,7 +360,8 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 _ => {}
             }
-            let selected_notes = app.ops.midi_op == "change velocity" && app.ui.show_midi_editor && !app.midi.selected.is_empty();
+            let selected_notes =
+                matches!(app.ops.midi_op.as_str(), "change velocity" | "velocity ramp") && app.ui.show_midi_editor && !app.midi.selected.is_empty();
             let target = if selected_notes {
                 "Applies to the selected piano roll notes."
             } else {
@@ -363,14 +384,18 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
                         }),
                     ),
                     "transpose" => app.run("event.transpose", json!({"semitones": app.ops.transpose})),
-                    "change velocity" => {
-                        let params = json!({
-                            "scale": f32::from(app.ops.velocity_scale) / 100.0,
-                            "add": app.ops.velocity_add,
-                            "humanize": app.ops.velocity_random,
-                            "min": app.ops.velocity_min,
-                            "max": app.ops.velocity_max,
-                        });
+                    "change velocity" | "velocity ramp" => {
+                        let params = if app.ops.midi_op == "velocity ramp" {
+                            json!({"ramp":{"from": app.ops.velocity_ramp_from, "to": app.ops.velocity_ramp_to}})
+                        } else {
+                            json!({
+                                "scale": f32::from(app.ops.velocity_scale) / 100.0,
+                                "add": app.ops.velocity_add,
+                                "humanize": app.ops.velocity_random,
+                                "min": app.ops.velocity_min,
+                                "max": app.ops.velocity_max,
+                            })
+                        };
                         if selected_notes {
                             crate::midi_editor::apply_selected_note_edit(app, "event.change_velocity", params)
                                 .map(|()| json!({"notes": app.midi.selected.len()}))
