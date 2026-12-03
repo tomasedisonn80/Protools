@@ -6,9 +6,22 @@ use super::{
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_midi::ops::{DurationOp, QuantizeOptions, VelocityOp};
-use soundcraft_model::{BeatUnit, ClipContent, MarkerKind, MeterClick, SessionPosition, TempoNotation, TrackPitch};
+use soundcraft_model::{BeatUnit, ClipContent, MarkerId, MarkerKind, MeterClick, Session, SessionPosition, TempoNotation, TrackPitch, ZoomToggle};
 use soundcraft_time::{GridValue, MeterEvent, NoteValue, TICKS_PER_QUARTER, TempoEvent, TempoMap};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+fn marker_zoom_key(id: MarkerId) -> String {
+    format!("markers.zoom.{}=", id.0)
+}
+
+fn marker_zoom_layout(s: &Session, id: MarkerId) -> Option<&str> {
+    let key = marker_zoom_key(id);
+    s.edit.flags.range(key.clone()..).next()?.strip_prefix(&key)
+}
+
+pub fn marker_has_zoom_layout(s: &Session, id: MarkerId) -> bool {
+    marker_zoom_layout(s, id).is_some()
+}
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -154,7 +167,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "New Memory Location",
             [],
             Some("Enter"),
-            "{name?, at?, start?, end?, kind?: marker|selection|none, ruler?: 1..5}",
+            "{name?, at?, start?, end?, kind?: marker|selection|none (save zoom and track heights), ruler?: 1..5}",
             always,
             add_marker
         ),
@@ -935,6 +948,15 @@ fn add_marker(e: &mut Engine, p: &Value) -> Result<Value> {
     if let Some(m) = s.markers.iter_mut().find(|m| m.id == id) {
         m.ruler = i64_or(p, "ruler", 1).clamp(1, 5) as u8;
     }
+    if kind == MarkerKind::None {
+        let layout = ZoomToggle {
+            samples_per_px: s.edit.zoom.samples_per_px,
+            scroll: s.edit.zoom.scroll,
+            heights: s.tracks.iter().map(|t| (t.id, t.height)).collect(),
+        };
+        let encoded = serde_json::to_string(&layout).map_err(|err| bad("markers.add", format!("could not store zoom layout: {err}")))?;
+        s.edit.flags.insert(format!("{}{encoded}", marker_zoom_key(id)));
+    }
     let number = s.marker(id).map_or(0, |m| m.number);
     Ok(json!({"id": id, "number": number}))
 }
@@ -955,7 +977,12 @@ fn marker_index(e: &Engine, p: &Value, cmd: &str) -> Result<usize> {
 
 fn delete_marker(e: &mut Engine, p: &Value) -> Result<Value> {
     let i = marker_index(e, p, "markers.delete")?;
-    e.session_mut().markers.remove(i);
+    let s = e.session_mut();
+    let marker = s.markers.remove(i);
+    if marker.kind == MarkerKind::None {
+        let key = marker_zoom_key(marker.id);
+        s.edit.flags.retain(|f| !f.starts_with(&key));
+    }
     Ok(json!({}))
 }
 
@@ -999,6 +1026,12 @@ fn recall_marker(e: &mut Engine, p: &Value) -> Result<Value> {
     let i = marker_index(e, p, "markers.recall")?;
     let s = e.session();
     let Some(m) = s.markers.get(i).cloned() else { return Err(bad("markers.recall", "gone")) };
+    if m.kind == MarkerKind::None
+        && let Some(encoded) = marker_zoom_layout(s, m.id)
+    {
+        let layout: ZoomToggle = serde_json::from_str(encoded).map_err(|err| bad("markers.recall", format!("could not read zoom layout: {err}")))?;
+        return recall_zoom_layout(e, layout);
+    }
     if bool_or(p, "extend", false) {
         let end = match m.kind {
             MarkerKind::Marker => m.start,
@@ -1020,14 +1053,30 @@ fn recall_marker(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"at": m.start}))
 }
 
+fn recall_zoom_layout(e: &mut Engine, layout: ZoomToggle) -> Result<Value> {
+    let s = e.session();
+    let heights: BTreeMap<_, _> = layout.heights.into_iter().collect();
+    let changed = s.edit.zoom.samples_per_px != layout.samples_per_px
+        || s.edit.zoom.scroll != layout.scroll
+        || s.tracks.iter().any(|t| heights.get(&t.id).is_some_and(|height| *height != t.height));
+    if changed {
+        let s = e.session_mut();
+        s.edit.zoom.samples_per_px = layout.samples_per_px;
+        s.edit.zoom.scroll = layout.scroll;
+        for track in &mut s.tracks {
+            if let Some(height) = heights.get(&track.id) {
+                track.height = *height;
+            }
+        }
+    }
+    Ok(json!({"view_only": true}))
+}
+
 fn step_marker(e: &mut Engine, dir: i64) -> Result<Value> {
     let cur = e.session().edit.selection.start;
     let s = e.session();
-    let target = if dir > 0 {
-        s.markers.iter().map(|m| m.start).filter(|t| *t > cur).min()
-    } else {
-        s.markers.iter().map(|m| m.start).filter(|t| *t < cur).max()
-    };
+    let markers = s.markers.iter().filter(|m| m.kind != MarkerKind::None || !marker_has_zoom_layout(s, m.id)).map(|m| m.start);
+    let target = if dir > 0 { markers.filter(|t| *t > cur).min() } else { markers.filter(|t| *t < cur).max() };
     let Some(t) = target else { return Ok(json!({"moved": false})) };
     let s = e.session_mut();
     s.edit.selection = soundcraft_time::Range::point(t);

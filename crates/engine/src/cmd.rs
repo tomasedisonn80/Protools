@@ -45,6 +45,7 @@ mod view_more;
 mod vst3;
 mod zoom_toggle;
 
+pub use event::marker_has_zoom_layout;
 pub use event_more::held_chord_name;
 pub use midi::trim_note_end_delta;
 pub use view_more::marker_ruler_name;

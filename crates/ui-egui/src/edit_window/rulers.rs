@@ -334,7 +334,11 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
                     _ => 1,
                 };
                 painter.rect_filled(row, 0.0, if id == "chords" { Color32::from_rgb(40, 56, 60) } else { t.marker_ruler });
-                for m in s.markers.iter().filter(|m| m.ruler == lane || (lane == 1 && m.ruler == 0)) {
+                let shown = |m: &&soundcraft_model::MemoryLocation| {
+                    (m.ruler == lane || (lane == 1 && m.ruler == 0))
+                        && (m.kind != soundcraft_model::MarkerKind::None || !soundcraft_engine::cmd::marker_has_zoom_layout(&s, m.id))
+                };
+                for m in s.markers.iter().filter(shown) {
                     let x = x_of(&s, tl, m.start);
                     let col = m.color.map_or(Color32::from_rgb(232, 200, 64), rgb);
                     if m.kind == soundcraft_model::MarkerKind::Selection {
@@ -357,11 +361,7 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
                 // Click on the marker ruler: recall a marker; double-click renames it, or adds one.
                 let resp = ui.interact(row, ui.scope_id().with(("marker_ruler", lane)), Sense::click());
                 if let Some(p) = resp.interact_pointer_pos() {
-                    let hit = s
-                        .markers
-                        .iter()
-                        .filter(|m| m.ruler == lane || (lane == 1 && m.ruler == 0))
-                        .find(|m| (x_of(&s, tl, m.start) - p.x).abs() < 8.0);
+                    let hit = s.markers.iter().filter(shown).find(|m| (x_of(&s, tl, m.start) - p.x).abs() < 8.0);
                     let modifiers = ui.input(|i| i.modifiers);
                     if resp.double_clicked() && !modifiers.shift {
                         match hit {

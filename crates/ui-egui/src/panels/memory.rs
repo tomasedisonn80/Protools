@@ -35,7 +35,7 @@ fn memory_location_row(app: &mut SoundApp, ui: &mut Ui, n: u32, name: &str, loc:
     }
     ui.label(egui::RichText::new(loc).font(mono(11.0)));
     ui.label(egui::RichText::new(len).font(mono(11.0)));
-    ui.label(crate::localization::text(kind));
+    ui.label(crate::localization::text(if kind == "none" { "View Only" } else { kind }));
     if crate::widgets::close_button(ui, "Delete marker").clicked() {
         let _ = app.run("markers.delete", json!({"number": n}));
     }
@@ -51,6 +51,9 @@ pub(crate) fn memory_locations(app: &mut SoundApp, ui: &mut Ui) {
         }
         if ui.button(crate::localization::text("+ Selection")).clicked() {
             let _ = app.run("markers.add", json!({"kind": "selection"}));
+        }
+        if ui.button(crate::localization::text("+ View")).on_hover_text(crate::localization::text("Save zoom and track heights")).clicked() {
+            let _ = app.run("markers.add", json!({"kind": "none"}));
         }
         let find = crate::localization::text("Find memory locations");
         let response = ui.add(egui::TextEdit::singleline(&mut filter.text).hint_text(find).desired_width(135.0));
@@ -82,7 +85,9 @@ pub(crate) fn memory_locations(app: &mut SoundApp, ui: &mut Ui) {
                     MarkerKind::None => "none",
                 };
                 let len = if m.kind == MarkerKind::Selection { f(m.end - m.start) } else { String::new() };
-                (m.number, m.name.clone(), f(m.start), len, kind.to_string())
+                let at =
+                    if m.kind == MarkerKind::None && soundcraft_engine::cmd::marker_has_zoom_layout(s, m.id) { String::new() } else { f(m.start) };
+                (m.number, m.name.clone(), at, len, kind.to_string())
             })
             .collect()
     };
@@ -106,6 +111,68 @@ mod tests {
     use egui::{Event, Modifiers, PointerButton};
     use egui_kittest::{Harness, kittest::Queryable};
     use soundcraft_time::Range;
+
+    #[test]
+    fn a_reopened_view_only_location_recalls_zoom_and_heights_without_moving_either_range() {
+        use soundcraft_model::TrackHeight;
+
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        app.run("track.new", json!({"count": 2})).unwrap();
+        let s = app.engine.session_mut();
+        s.tracks[0].height = TrackHeight::Large;
+        s.tracks[1].height = TrackHeight::Medium;
+        let targets = [s.tracks[0].id, s.tracks[1].id];
+        s.edit.zoom.samples_per_px = 96.0;
+        s.edit.zoom.scroll = 32_000;
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(700.0, 400.0))
+            .build_ui_state(|ui, app| memory_locations(app, ui), app);
+        h.run_steps(3);
+        h.get_by_label("+ View").click();
+        h.run_steps(2);
+        let number = h.state().engine.session().markers[0].number.to_string();
+        assert_eq!(h.state().engine.session().markers[0].kind, MarkerKind::None);
+
+        let app = h.state_mut();
+        app.run("track.new", json!({})).unwrap();
+        let s = app.engine.session_mut();
+        for track in &mut s.tracks {
+            track.height = TrackHeight::Jumbo;
+        }
+        s.edit.link_timeline_edit = false;
+        s.edit.zoom.samples_per_px = 512.0;
+        s.edit.zoom.scroll = 4_000;
+        s.edit.playhead = 23_000;
+        app.run("edit.select", json!({"tracks": [targets[1]], "start": 12_000, "end": 17_000})).unwrap();
+        app.run("edit.select_timeline", json!({"start": 50_000, "end": 54_000})).unwrap();
+        let (bytes, _) = soundcraft_engine::io::session_bundle(app.engine.session()).unwrap();
+        let mut reopened = soundcraft_engine::Engine::default();
+        soundcraft_engine::io::open_session_bytes(&mut reopened, "Layout.scraftz", &bytes).unwrap();
+        reopened.transport_requests.clear();
+        let before = reopened.session_arc();
+        let transport = reopened.transport;
+        let app = SoundApp::new(reopened, None, crate::Services::default());
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(700.0, 400.0))
+            .build_ui_state(|ui, app| memory_locations(app, ui), app);
+        h.run_steps(3);
+        h.get_by_label(number.as_str()).click();
+        h.run_steps(2);
+        let engine = &h.state().engine;
+        let after = engine.session();
+        assert_eq!(after.edit.zoom.samples_per_px, 96.0);
+        assert_eq!(after.edit.zoom.scroll, 32_000);
+        assert_eq!(after.tracks.iter().map(|t| t.height).collect::<Vec<_>>(), [TrackHeight::Large, TrackHeight::Medium, TrackHeight::Jumbo]);
+        assert_eq!(after.edit.selection, before.edit.selection);
+        assert_eq!(after.edit.timeline_selection, before.edit.timeline_selection);
+        assert_eq!(after.edit.selected_tracks, before.edit.selected_tracks);
+        assert_eq!(after.edit.playhead, before.edit.playhead);
+        assert_eq!(engine.transport, transport);
+        assert!(engine.transport_requests.is_empty());
+        assert!(engine.undo_history().is_empty());
+    }
 
     #[test]
     fn memory_location_filters_combine_comments_and_type_without_editing_the_session() {
