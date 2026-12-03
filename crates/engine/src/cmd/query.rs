@@ -31,13 +31,19 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!(v))
         }),
         cmd!(query "engine.parity", "Parity Report", [], None, "{}", always, |_, _| Ok(crate::catalog::parity_json())),
-        cmd!(query "workspace.search", "Search Workspace", [], None, "{root, query, by?: filename|preset_tag} — searches subfolders for media filenames or exact track preset tags", always, |_, p| {
+        cmd!(query "workspace.search", "Search Workspace", [], None, "{root, query?, by?: filename|preset_tag, audio?: {channels?, sample_rate?}} — audio filters apply to filenames", always, |_, p| {
             let root = str_param(p, "root").filter(|root| !root.is_empty()).ok_or_else(|| bad("workspace.search", "`root` required"))?;
             let root = std::path::Path::new(root);
-            let query = str_param(p, "query").ok_or_else(|| bad("workspace.search", "`query` required"))?;
+            let query = p.get("query").map(|value| value.as_str().ok_or_else(|| bad("workspace.search", "`query` must be text"))).transpose()?.unwrap_or("");
+            let audio: crate::io::WorkspaceAudioFilter = p
+                .get("audio")
+                .map(|audio| serde_json::from_value(audio.clone()).map_err(|error| bad("workspace.search", format!("invalid audio filter ({error})"))))
+                .transpose()?
+                .unwrap_or_default();
             let matches = match p.get("by").map(Value::as_str) {
-                None | Some(Some("filename")) => crate::io::search_workspace(root, query, || false),
-                Some(Some("preset_tag")) => crate::io::search_track_presets(root, query, || false),
+                None | Some(Some("filename")) => crate::io::search_workspace_audio(root, query, audio, || false),
+                Some(Some("preset_tag")) if !audio.active() => crate::io::search_track_presets(root, query, || false),
+                Some(Some("preset_tag")) => return Err(bad("workspace.search", "audio filters apply to filename searches")),
                 _ => return Err(bad("workspace.search", "`by` must be filename or preset_tag")),
             }?;
             serde_json::to_value(matches).map_err(|error| crate::EngineError::Io(error.to_string()))

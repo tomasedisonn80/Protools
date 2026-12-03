@@ -715,6 +715,11 @@
 	Route as an immersive object or to the bed	作为沉浸声对象或送入底层声床
 	Sample Rate	采样率
 	Sample rate	采样率
+	Stereo only	仅立体声
+	Sample rate (Hz)	采样率 (Hz)
+	Any	不限
+	Enter the sample rate as a positive whole number in Hz.	请输入大于零的整数采样率，单位为 Hz。
+	{} · Metadata unavailable	{} · 元数据不可用
 	Save	保存
 	Scan CLAP	扫描 CLAP
 	Scan VST3	扫描 VST3

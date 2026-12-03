@@ -87,7 +87,7 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 app.workspace_preview.folder_changed(&dir, app.player.as_ref());
                 app.workspace_preview.controls(ui, app.player.as_ref());
                 search_field(app, ui, &dir);
-                if !app.workspace_search.query.trim().is_empty() {
+                if app.workspace_search.requested() {
                     if let Some((path, open)) = search_results(ui, &app.workspace_search, app.workspace_preview.selected.as_deref()) {
                         app.workspace_preview.select(&path);
                         if open {
@@ -194,10 +194,20 @@ fn show_preset_search(app: &mut SoundApp, ui: &mut egui::Ui, dir: &str) {
 
 fn search_field(app: &mut SoundApp, ui: &mut egui::Ui, root: &str) {
     let search = &mut app.workspace_search;
+    let filter_changed = !search.presets
+        && ui
+            .horizontal(|ui| {
+                let stereo = ui.checkbox(&mut search.stereo_only, text("Stereo only")).changed();
+                let label = ui.label(text("Sample rate (Hz)"));
+                let rate =
+                    ui.add(egui::TextEdit::singleline(&mut search.sample_rate).hint_text(text("Any")).desired_width(80.0)).labelled_by(label.id);
+                stereo || rate.changed()
+            })
+            .inner;
     ui.horizontal(|ui| {
         let label = ui.label(text(if search.presets { "Search preset tags" } else { "Search filenames" }));
         let field = ui.add(egui::TextEdit::singleline(&mut search.query).desired_width(210.0)).labelled_by(label.id);
-        search.update(root, field.changed(), ui.ctx());
+        search.update(root, field.changed() || filter_changed, ui.ctx());
         if search.busy() && ui.button(text("Cancel Search")).clicked() {
             search.cancel();
         }
@@ -232,9 +242,16 @@ fn search_results(ui: &mut egui::Ui, search: &WorkspaceSearch, selected: Option<
     let root = std::path::absolute(&search.root).ok();
     let mut open = None;
     let row_height = ui.spacing().interact_size.y;
-    egui::ScrollArea::vertical().id_salt("workspace-search-results").show_rows(ui, row_height, report.paths.len(), |ui, rows| {
-        for path in &report.paths[rows] {
+    let count = report.paths.len() + report.metadata_unavailable.len();
+    egui::ScrollArea::vertical().id_salt("workspace-search-results").show_rows(ui, row_height, count, |ui, rows| {
+        for index in rows {
+            let unavailable = index >= report.paths.len();
+            let path = if unavailable { &report.metadata_unavailable[index - report.paths.len()] } else { &report.paths[index] };
             let relative = root.as_ref().and_then(|root| path.strip_prefix(root).ok()).unwrap_or(path);
+            if unavailable {
+                ui.label(crate::localized_format!("{} · Metadata unavailable", relative.display())).on_hover_text(path.to_string_lossy());
+                continue;
+            }
             let row = ui.selectable_label(selected == Some(path.as_path()), relative.to_string_lossy()).on_hover_text(path.to_string_lossy());
             if row.clicked() || row.double_clicked() {
                 open = Some((path.clone(), row.double_clicked()));

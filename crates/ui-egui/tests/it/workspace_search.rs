@@ -120,6 +120,50 @@ fn the_workspace_finds_recursively_matching_media_files() {
 }
 
 #[test]
+fn the_workspace_combines_stereo_and_sample_rate_and_labels_unavailable_metadata() {
+    let library = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Audio-Filter").unwrap();
+    for (file, sample_rate, channels) in [("Match.wav", 48_000, 2), ("Unmatched Rate.wav", 44_100, 2), ("Unmatched Width.wav", 48_000, 1)] {
+        let audio = craft_audio::AudioBuffer { sample_rate, channels: vec![vec![0.25; 96]; channels] };
+        let bytes = craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap();
+        std::fs::write(library.join(file), bytes).unwrap();
+    }
+    std::fs::write(library.join("Broken.wav"), b"not a WAV file").unwrap();
+
+    let app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1400.0, 950.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.state_mut().ui.workspace_dir = library.to_str().unwrap().into();
+    h.state_mut().run("window.workspace", json!({})).unwrap();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, "Stereo only").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Sample rate (Hz)").focus();
+    h.run_steps(2);
+    h.event(egui::Event::Text("48000".into()));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        h.step();
+        if h.query_by_label("Match.wav").is_some()
+            && h.query_by_label("Broken.wav · Metadata unavailable").is_some()
+            && h.query_by_label("Unmatched Rate.wav").is_none()
+        {
+            break;
+        }
+        assert!(std::time::Instant::now() < until, "combined Workspace metadata search did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(h.query_by_label("Unmatched Width.wav").is_none());
+    assert!(h.query_by_label("Broken.wav").is_none());
+    std::fs::remove_dir_all(library).unwrap();
+}
+
+#[test]
 fn the_workspace_finds_only_presets_with_the_saved_tag_after_restart() {
     let library = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Tagged-Presets").unwrap();
     let first = Path::new("First").join("Lead.json");
