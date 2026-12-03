@@ -19,6 +19,7 @@ mod picture_copy;
 mod record;
 mod render;
 mod session;
+pub(crate) mod split_source;
 mod strip;
 
 use bundle::BundleLimits;
@@ -772,7 +773,8 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         return Err(EngineError::Io(format!("{}: audio is offline", src.name)));
     }
     let mut media = MediaWrites::default();
-    let track_created = options.exclusive || options.pictures || options.complete_audio;
+    let split_sources: HashMap<_, _> = s.sources.iter().filter_map(|src| split_source::channel_paths(&s, src).map(|paths| (src.id, paths))).collect();
+    let track_created = options.exclusive || options.pictures || options.complete_audio || !split_sources.is_empty();
     let convert = options.audio.is_some();
     let encoding = options.audio.unwrap_or_else(|| EncodeOptions::new(EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Float32));
     if convert {
@@ -798,7 +800,48 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     let mut files = HashMap::new();
     let mut queued = HashMap::<_, usize>::new();
     let mut pending: Vec<(String, Arc<SourceAudio>, EncodeFormat, Vec<usize>)> = Vec::new();
+    let mut pending_split = Vec::new();
+    let mut split_links = Vec::new();
     for (i, src) in s.sources.iter_mut().enumerate() {
+        if let Some(paths) = split_sources.get(&src.id) {
+            let from_doc = from.as_deref().unwrap_or(Path::new(".")).join("session.scraft");
+            let files = split_source::resolve(paths, &from_doc)?;
+            let keep = if same_dir && !options.complete_audio && !src.unsaved {
+                let base = std::path::absolute(if audio_dir.is_absolute() { audio_dir.as_path() } else { Path::new(".") })
+                    .map_err(|error| EngineError::Io(error.to_string()))?;
+                let audio_base = if audio_dir.is_absolute() { base } else { base.join(&audio_dir) };
+                files
+                    .iter()
+                    .map(|file| {
+                        let name = file.strip_prefix(&audio_base).ok()?.to_str()?;
+                        (file_found(file) && !name.contains(['/', '\\'])).then(|| format!("Audio Files/{name}"))
+                    })
+                    .collect::<Option<Vec<_>>>()
+            } else {
+                None
+            };
+            let paths = if let Some(paths) = keep {
+                paths
+            } else if let Some(audio) = s.pool.get(src.id) {
+                let format = if !convert && src.format == FileFormat::Aiff { EncodeFormat::Aiff } else { encoding.format };
+                let stem = sanitize_name(&src.name);
+                let channels = audio.buffer.channels.len();
+                if channels != paths.len() {
+                    return Err(EngineError::Io(format!("{}: split take channel count changed", src.name)));
+                }
+                let names = split_output_names(&stem, format.extension(), channels);
+                let placeholders = names.iter().map(|name| format!("Audio Files/{name}_9999.{}", format.extension())).collect();
+                pending_split.push((src.id, names, Arc::clone(audio), format));
+                src.unsaved = false;
+                src.format = if format == EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
+                placeholders
+            } else {
+                files.iter().map(|file| file.to_string_lossy().into_owned()).collect()
+            };
+            src.path.clone_from(&paths[0]);
+            split_links.push((src.id, paths));
+            continue;
+        }
         if !same_dir
             && s.pool.get(src.id).is_none()
             && Path::new(&src.path).is_relative()
@@ -858,6 +901,9 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         queued.insert(key, pending.len());
         pending.push((stem, Arc::clone(audio), encode_format, vec![i]));
     }
+    for (source, paths) in split_links {
+        split_source::set_paths(&mut s, source, &paths)?;
+    }
     let mut picture_links = Vec::new();
     if options.pictures && !s.videos.is_empty() {
         make_dir(&dir)?;
@@ -872,7 +918,8 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     }
     // Before any audio is written: a session too large to open again is not saved (#892). With no
     // audio to write, the text checked is the text saved.
-    let checked = if pending.is_empty() {
+    let audio_pending = !(pending.is_empty() && pending_split.is_empty());
+    let checked = if !audio_pending {
         let label = p.display().to_string();
         let text = craft_scraft_format::write_session_named(&s, &label, session_limit()).map_err(|error| EngineError::Io(error.to_string()))?;
         Some(text)
@@ -882,7 +929,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         None
     };
     let mut written = 0;
-    if !pending.is_empty() {
+    if audio_pending {
         if track_created {
             make_dir(&dir)?;
             media.mkdir(&audio_dir, options.exclusive)?;
@@ -903,6 +950,24 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             }
         }
         written += usize::from(new);
+    }
+    for (id, names, audio, format) in pending_split {
+        let opts = encoding.clone().with_format(format);
+        let mut paths = Vec::with_capacity(names.len());
+        for (name, samples) in names.iter().zip(&audio.buffer.channels) {
+            let mono = AudioBuffer { sample_rate: audio.buffer.sample_rate, channels: vec![samples.clone()] };
+            let bytes = craft_audio::encode(&mono, &opts).map_err(|err| EngineError::Io(format!("{name}: {err}")))?;
+            let (name, new) = store_audio(&audio_dir, name, format.extension(), &bytes)?;
+            if new {
+                media.files.push(audio_dir.join(&name));
+            }
+            written += usize::from(new);
+            paths.push(format!("Audio Files/{name}"));
+        }
+        if let Some(src) = s.sources.iter_mut().find(|src| src.id == id) {
+            src.path.clone_from(&paths[0]);
+        }
+        split_source::set_paths(&mut s, id, &paths)?;
     }
     if written > 0 {
         sync_dir(&audio_dir);
@@ -935,6 +1000,16 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     }
     media.commit();
     Ok((s, written, p))
+}
+
+fn split_output_names(stem: &str, extension: &str, channels: usize) -> Vec<String> {
+    let base = PathBuf::from(format!("{stem}.{extension}"));
+    (0..channels)
+        .map(|channel| {
+            let file = soundcraft_model::recording::split_channel_path(&base, channel, channels);
+            file.file_stem().and_then(OsStr::to_str).unwrap_or(stem).to_owned()
+        })
+        .collect()
 }
 
 /// Portable writes may share a directory with other projects. Claim a fresh temporary name
@@ -1267,6 +1342,7 @@ pub fn plan_takes(e: &Engine, unsaved_dir: &Path, input_channels: usize) -> Vec<
     let dir = e.path.as_deref().and_then(|p| Path::new(p).parent()).unwrap_or(unsaved_dir);
     let s = e.session();
     let extension = soundcraft_model::recording::RecordingFormat::of(s).extension();
+    let split_mono = soundcraft_model::recording::split_mono(s);
     let take_no = s.sources.len() + 1;
     s.tracks
         .iter()
@@ -1284,7 +1360,15 @@ pub fn plan_takes(e: &Engine, unsaved_dir: &Path, input_channels: usize) -> Vec<
                 (0..t.channels()).map(|k| first.saturating_add(k) % input_channels.max(1)).collect()
             };
             let file = |n: usize| dir.join("Audio Files").join(format!("{}_{n:02}.{extension}", sanitize_name(&t.name)));
-            let path = (take_no..take_no + 1_000).map(file).find(|p| !p.exists()).unwrap_or_else(|| file(take_no));
+            let path = (take_no..take_no + 1_000)
+                .map(file)
+                .find(|p| {
+                    !p.exists()
+                        && (!split_mono
+                            || t.channels() < 2
+                            || (0..t.channels()).all(|channel| !soundcraft_model::recording::split_channel_path(p, channel, t.channels()).exists()))
+                })
+                .unwrap_or_else(|| file(take_no));
             (t.id, inputs, path)
         })
         .collect()

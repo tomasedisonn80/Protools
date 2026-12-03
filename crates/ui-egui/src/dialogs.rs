@@ -84,6 +84,7 @@ pub enum Dialog {
         sample_rate: u32,
         bit_depth: BitDepthSetting,
         recording_format: RecordingFormat,
+        split_mono: bool,
         demo: bool,
         location: String,
         template_path: String,
@@ -211,6 +212,7 @@ pub enum Dialog {
         frame_rate: String,
         bit_depth: String,
         recording_format: RecordingFormat,
+        split_mono: bool,
     },
     // Clip › Loop…: `length` is typed in `format`, measured from `start` (the first selected clip's).
     // `filled` is the text the field opened with and the exact length it stands for.
@@ -424,6 +426,7 @@ impl Dialogs {
                 sample_rate: 48_000,
                 bit_depth: BitDepthSetting::default(),
                 recording_format: RecordingFormat::default(),
+                split_mono: false,
                 demo: false,
                 location: String::new(),
                 template_path: String::new(),
@@ -541,6 +544,7 @@ impl Dialogs {
                 frame_rate: e.session().frame_rate.label().into(),
                 bit_depth: session_depth_arg(e.session().bit_depth).into(),
                 recording_format: RecordingFormat::of(e.session()),
+                split_mono: soundcraft_model::recording::split_mono(e.session()),
             },
             "file.score_setup" => {
                 let s = soundcraft_engine::score::ScoreSetup::from_session(e.session());
@@ -886,7 +890,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::DuplicateTracks(tracks) => {
                     action = tracks.show(ui, enter).map(|params| ("track.duplicate".into(), params));
                 }
-                Dialog::NewSession { name, sample_rate, bit_depth, recording_format, demo, location, template_path, template_category } => {
+                Dialog::NewSession { name, sample_rate, bit_depth, recording_format, split_mono, demo, location, template_path, template_category } => {
                     ui.horizontal(|ui| {
                         ui.label(crate::localization::text("Name"));
                         crate::widgets::named_text_field(ui.text_edit_singleline(name), crate::localization::text("Name"));
@@ -914,6 +918,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     });
                     if !cfg!(target_arch = "wasm32") {
                         recording_format_choice(ui, recording_format, saved_template);
+                        ui.add_enabled_ui(!saved_template, |ui| {
+                            crate::widgets::checkbox(ui, split_mono, crate::localization::text("Record multichannel takes as separate mono files"));
+                        });
                         new_session_location(app, ui, location);
                     }
                     if saved_template {
@@ -927,6 +934,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                             params["template_path"] = json!(template_path.trim());
                         } else {
                             params["recording_format"] = json!(recording_format.label());
+                            params["split_mono"] = json!(split_mono);
                         }
                         if !location.trim().is_empty() {
                             params["location"] = json!(location.trim());
@@ -1281,7 +1289,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some((cmd.into(), params));
                     }
                 }
-                Dialog::Session { frame_rate, bit_depth, recording_format } => {
+                Dialog::Session { frame_rate, bit_depth, recording_format, split_mono } => {
                     egui::ComboBox::from_label(crate::localization::text("Timecode Rate")).selected_text(crate::localization::text(frame_rate.as_str())).show_ui(ui, |ui| {
                         for r in soundcraft_time::FrameRate::ALL {
                             ui.selectable_value(frame_rate, r.label().to_string(), crate::localization::text(r.label()));
@@ -1294,9 +1302,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     });
                     if !cfg!(target_arch = "wasm32") {
                         recording_format_choice(ui, recording_format, false);
+                        crate::widgets::checkbox(ui, split_mono, crate::localization::text("Record multichannel takes as separate mono files"));
                     }
                     if buttons(ui, "OK", enter) {
-                        action = Some(("setup.session".into(), json!({"frame_rate": frame_rate, "bit_depth": bit_depth, "recording_format": recording_format.label()})));
+                        action = Some(("setup.session".into(), json!({"frame_rate": frame_rate, "bit_depth": bit_depth, "recording_format": recording_format.label(), "split_mono": split_mono})));
                     }
                 }
                 Dialog::Loop { by, count, length, format, start, filled } => {

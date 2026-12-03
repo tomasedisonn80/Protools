@@ -125,8 +125,14 @@ fn read_linked_session(path: &Path, links: &Path) -> Result<(Session, Vec<String
     let mut missing = Vec::new();
     let mut files = DecodedFiles::new();
     for src in &s.sources {
-        let decoded =
-            stored_path(&src.path, links).map_err(|why| format!("{}: {why}", src.path)).and_then(|p| decode_file(&mut files, &p, s.sample_rate.hz()));
+        let decoded = if let Some(paths) = super::split_source::channel_paths(&s, src) {
+            super::split_source::resolve(&paths, links)
+                .and_then(|paths| super::split_source::load(&paths, s.sample_rate.hz()))
+                .map(|(audio, _)| Arc::new(SourceAudio::new(audio)))
+                .map_err(|error| error.to_string())
+        } else {
+            stored_path(&src.path, links).map_err(|why| format!("{}: {why}", src.path)).and_then(|p| decode_file(&mut files, &p, s.sample_rate.hz()))
+        };
         match decoded {
             Ok(audio) => s.pool.insert(src.id, audio),
             Err(err) => missing.push(err),

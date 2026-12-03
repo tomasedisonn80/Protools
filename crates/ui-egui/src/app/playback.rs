@@ -215,6 +215,7 @@ impl SoundApp {
         };
         let Some(r) = &mut self.recorder else { return Err(crate::localization::text("no audio input device").into()) };
         let plan = soundcraft_engine::io::plan_takes(&self.engine, &unsaved_dir, r.channels);
+        let split_mono = soundcraft_model::recording::split_mono(self.engine.session());
         if plan.is_empty() {
             return Err(crate::localization::text("no audio track is record-enabled").into());
         }
@@ -228,14 +229,19 @@ impl SoundApp {
         }
         let takes = plan
             .iter()
-            .map(|(track, inputs, path)| soundcraft_engine::io::Take { track: *track, path: path.clone(), channels: inputs.len() })
+            .map(|(track, inputs, path)| soundcraft_engine::io::Take {
+                track: *track,
+                path: path.clone(),
+                channels: inputs.len(),
+                split_mono: split_mono && inputs.len() > 1,
+            })
             .collect();
         // Each take file holds no more than the session can read back; a longer take goes on in the next.
         let files = soundcraft_playback::record::TakeFiles {
             samples: soundcraft_engine::io::take_file_samples(r.sample_rate, self.engine.session().sample_rate.hz()),
             part: soundcraft_engine::io::take_part,
         };
-        r.arm(plan, files)?;
+        r.arm_with_layout(plan, files, split_mono)?;
         Ok(takes)
     }
 
@@ -274,14 +280,14 @@ impl SoundApp {
         // so place what it holds; with neither, there is nothing to place.
         let (takes, problem) = match (&mut self.recorder, &plan) {
             (Some(r), _) => r.finish(),
-            (None, Some(plan)) => (plan.takes.iter().map(|t| (t.track, t.path.clone())).collect(), None),
+            (None, Some(plan)) => (plan.takes.iter().flat_map(|t| t.paths(1).into_iter().map(move |path| (t.track, path))).collect(), None),
             (None, None) => (Vec::new(), None),
         };
         let midi_confirmed = self.await_midi_capture(midi_pass);
         // Where the pass ended: the audio engine's own position is the freshest.
         let engine_at = self.player.as_ref().map(|p| p.position());
         let stopped_at = super::midi::pass_stop(engine_at, self.engine.transport.position);
-        let tracks = takes.len().max(1);
+        let tracks = takes.iter().map(|(track, _)| *track).collect::<std::collections::HashSet<_>>().len().max(1);
         let plan = plan.unwrap_or_else(|| soundcraft_engine::io::Recording {
             start: self.record_start,
             pass: None,
@@ -289,7 +295,9 @@ impl SoundApp {
             rate: 0,
             takes: Vec::new(),
         });
+        let before = self.engine.messages.last().cloned();
         let ids = soundcraft_engine::io::place_recording(&mut self.engine, &plan, takes);
+        let take_problem = self.engine.messages.last().filter(|message| Some(*message) != before.as_ref()).cloned();
         // The audio engine may have confirmed the pass while the audio takes were finished: the
         // stop position and what the user is told go by one answer.
         let midi_confirmed = midi_confirmed || self.midi_pass_stopped_at(midi_pass).is_some();
@@ -317,7 +325,7 @@ impl SoundApp {
         if let Some(p) = midi_problem {
             self.ui.status = format!("{} ({p})", self.ui.status);
         }
-        if let Some(p) = problem {
+        if let Some(p) = problem.or(take_problem) {
             log::warn!("recording: {p}");
             self.ui.status = format!("{} ({p})", self.ui.status);
         }
@@ -1115,7 +1123,7 @@ mod tests {
             pass: None,
             punch: app.punch,
             rate: 48_000,
-            takes: vec![soundcraft_engine::io::Take { track, path: take.clone(), channels: 1 }],
+            takes: vec![soundcraft_engine::io::Take { track, path: take.clone(), channels: 1, split_mono: false }],
         });
         // Punch out two seconds in: the playhead must keep its place, not restart from the top.
         app.start_play(96_000, None, None);

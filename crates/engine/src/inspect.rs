@@ -80,6 +80,7 @@ pub fn session(e: &Engine, full: bool) -> Value {
     json!({
         "name": s.name, "path": e.path, "dirty": e.is_dirty(), "sample_rate": s.sample_rate.hz(), "bit_depth": s.bit_depth,
         "frame_rate": s.frame_rate.label(), "recording_format": soundcraft_model::recording::RecordingFormat::of(s).label(),
+        "split_mono": soundcraft_model::recording::split_mono(s),
         "tempo": s.tempo.tempos(), "meter": s.tempo.meters(), "main_format": s.main_format().label(),
         "tempo_range": {"min_bpm": min_bpm, "max_bpm": max_bpm}, "credits": crate::session_metadata::SessionCredits::from_session(s), "comments": s.comments,
         "length_samples": s.content_end(),
@@ -89,7 +90,7 @@ pub fn session(e: &Engine, full: bool) -> Value {
         "groups": s.groups.iter().map(|g| json!({"id": g.id, "name": g.name, "letter": g.letter, "members": g.members, "active": g.active})).collect::<Vec<_>>(),
         "sources": s.sources.iter().map(|x| json!({
             "id": x.id, "name": x.name, "channels": x.channels, "frames": x.frames, "path": x.path,
-            "loaded": s.pool.contains(x.id),
+            "loaded": s.pool.contains(x.id), "split_files": crate::io::split_source::channel_paths(s, x),
         })).collect::<Vec<_>>(),
         "selection": {"start": s.edit.selection.start, "end": s.edit.selection.end, "tracks": s.edit.selected_tracks, "clips": s.edit.selected_clips},
         "edit_mode": s.edit.edit_mode, "tool": s.edit.tool, "grid": s.edit.grid.label(), "nudge": s.edit.nudge.label(),

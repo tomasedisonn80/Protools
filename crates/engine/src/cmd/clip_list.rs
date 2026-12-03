@@ -55,6 +55,9 @@ fn clear(e: &mut Engine, p: &Value) -> Result<Value> {
         pl.clips.retain(|c| !gone.contains(&c.id));
     }
     s.sources.retain(|f| !sources.contains(&f.id));
+    for source in &sources {
+        crate::io::split_source::remove(s, *source);
+    }
     for f in &sources {
         s.pool.remove(*f);
     }

@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use soundcraft_model::{BusId, ChannelFormat, ClipContent, OutputPath, Route, Session, SourceId, TrackId, TrackKind};
 use soundcraft_time::Timecode;
 use std::path::Path;
+use std::sync::Arc;
 
 macro_rules! option {
     ($id:literal, $label:literal, $flag:literal) => {
@@ -507,6 +508,20 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     for src in needed.iter().filter_map(|sid| other.source(*sid)) {
         let mut ns = src.clone();
         ns.id = SourceId(s.alloc());
+        if let Some(paths) = crate::io::split_source::channel_paths(&other, src) {
+            let files = crate::io::split_source::resolve(&paths, Path::new(&path))?;
+            let (audio, _) = crate::io::split_source::load(&files, sr)?;
+            ns.frames = audio.frames() as u64;
+            ns.sample_rate = sr;
+            ns.unsaved = false;
+            let paths: Vec<_> = files.iter().map(|file| file.to_string_lossy().into_owned()).collect();
+            ns.path.clone_from(&paths[0]);
+            crate::io::split_source::set_paths(s, ns.id, &paths)?;
+            s.pool.insert(ns.id, Arc::new(soundcraft_model::SourceAudio::new(audio)));
+            map.insert(src.id.0, ns.id);
+            s.sources.push(ns);
+            continue;
+        }
         match crate::io::stored_path(&src.path, Path::new(&path)) {
             Ok(abs) => {
                 ns.path = abs.to_string_lossy().into_owned();

@@ -74,7 +74,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Session",
             ["Setup"],
             Some("Cmd+2"),
-            "{frame_rate?: '29.97 Drop'…, bit_depth?: 16|24|32f, recording_format?: wav|aiff, timecode_start?: position, name?}",
+            "{frame_rate?: '29.97 Drop'…, bit_depth?: 16|24|32f, recording_format?: wav|aiff, split_mono?: bool, timecode_start?: position, name?}",
             always,
             session_setup
         ),
@@ -83,10 +83,14 @@ pub fn specs() -> Vec<CommandSpec> {
             let s = e.session_mut();
             let keep = (s.edit.selection, s.edit.selected_tracks.clone());
             let recording_format = soundcraft_model::recording::RecordingFormat::of(s);
+            let split = soundcraft_model::recording::split_mono(s);
+            let linked = crate::io::split_source::saved_flags(s);
             s.edit = EditState::default();
             s.edit.selection = keep.0;
             s.edit.selected_tracks = keep.1;
             recording_format.store(s);
+            soundcraft_model::recording::set_split_mono(s, split);
+            s.edit.flags.extend(linked);
             Ok(json!({}))
         }),
     ]
@@ -115,6 +119,7 @@ fn session_setup(e: &mut Engine, p: &Value) -> Result<Value> {
         None => None,
     };
     let tc = position_param(e, "setup.session", p, "timecode_start")?;
+    let split = p.get("split_mono").map(|value| value.as_bool().ok_or_else(|| bad("setup.session", "`split_mono` must be a boolean"))).transpose()?;
     let recording_format = p
         .get("recording_format")
         .map(|format| format.as_str().and_then(RecordingFormat::parse).ok_or_else(|| bad("setup.session", "`recording_format` must be WAV or AIFF")))
@@ -129,6 +134,9 @@ fn session_setup(e: &mut Engine, p: &Value) -> Result<Value> {
     if let Some(format) = recording_format {
         format.store(s);
     }
+    if let Some(split) = split {
+        soundcraft_model::recording::set_split_mono(s, split);
+    }
     if let Some(t) = tc {
         s.timecode_start = t;
     }
@@ -136,6 +144,6 @@ fn session_setup(e: &mut Engine, p: &Value) -> Result<Value> {
         s.name = n.to_string();
     }
     Ok(
-        json!({"frame_rate": s.frame_rate.label(), "bit_depth": s.bit_depth, "sample_rate": s.sample_rate.hz(), "recording_format": RecordingFormat::of(s).label()}),
+        json!({"frame_rate": s.frame_rate.label(), "bit_depth": s.bit_depth, "sample_rate": s.sample_rate.hz(), "recording_format": RecordingFormat::of(s).label(), "split_mono": soundcraft_model::recording::split_mono(s)}),
     )
 }

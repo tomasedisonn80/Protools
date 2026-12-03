@@ -3,6 +3,32 @@ use crate::Session;
 use std::io::{self, Cursor};
 use std::path::Path;
 
+const SPLIT_FLAG: &str = "recording.split_mono";
+
+pub fn split_mono(session: &Session) -> bool {
+    session.edit.flag(SPLIT_FLAG)
+}
+
+pub fn set_split_mono(session: &mut Session, split: bool) {
+    session.edit.set_flag(SPLIT_FLAG, split);
+}
+
+/// Name one file of a split take in track channel order. Stereo uses the conventional L/R
+/// suffixes, while wider formats use channel numbers so their on-disk order is unambiguous.
+pub fn split_channel_path(base: &Path, channel: usize, channels: usize) -> std::path::PathBuf {
+    let mut name = base.file_stem().unwrap_or_default().to_os_string();
+    if channels == 2 {
+        name.push(if channel == 0 { ".L" } else { ".R" });
+    } else {
+        name.push(format!(".ch{:02}", channel + 1));
+    }
+    if let Some(extension) = base.extension() {
+        name.push(".");
+        name.push(extension);
+    }
+    base.with_file_name(name)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RecordingFormat {
     #[default]
