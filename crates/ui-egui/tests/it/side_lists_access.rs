@@ -149,12 +149,9 @@ fn duplicate_group_menu_makes_a_distinct_inactive_group() {
 }
 
 fn open_group_context_menu(h: &mut Harness<'_, SoundApp>, name: &str) {
-    let position = h.get_by_role_and_label(Role::CheckBox, name).rect().center();
-    h.event(egui::Event::PointerMoved(position));
-    for pressed in [true, false] {
-        h.event(egui::Event::PointerButton { pos: position, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
-        h.run_steps(1);
-    }
+    h.get_by_role_and_label(Role::CheckBox, name).click_secondary();
+    // The popup's accessibility actions appear after its first layout.
+    h.run_steps(3);
 }
 
 #[test]
