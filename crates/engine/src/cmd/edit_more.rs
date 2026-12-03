@@ -887,7 +887,7 @@ fn tce(e: &mut Engine, p: &Value) -> Result<Value> {
 
 fn tce_group(e: &mut Engine, id: &str, audio: &[(TrackId, Clip)], target: Range) -> Result<Value> {
     let edit = e.session().edit.selection;
-    let enclosing = audio.iter().map(|(_, clip)| clip.range()).reduce(|a, b| Range::new(a.start.min(b.start), a.end.max(b.end())));
+    let enclosing = audio.iter().map(|(_, clip)| clip.range()).reduce(|a, b| Range::new(a.start.min(b.start), a.end.max(b.end)));
     let Some(enclosing) = enclosing else { return Err(bad(id, "select an audio clip")) };
     let source = if edit.is_empty() { enclosing } else { edit };
     if source.is_empty() || enclosing.start < source.start || enclosing.end > source.end {
