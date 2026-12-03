@@ -4,6 +4,7 @@ use crate::EditState;
 
 const ENABLED: &str = "mix.console.enabled";
 const DRIVE: &str = "mix.console.drive";
+const TONE: &str = "mix.console.tone";
 const FIRM: &str = "mix.console.firm";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -35,6 +36,8 @@ pub struct ConsoleColoration {
     pub enabled: bool,
     /// Shared drive from 0 (unity) to 100.
     pub drive: f32,
+    /// High shelf from -100 (dark) through 0 (neutral) to 100 (bright).
+    pub tone: f32,
     pub character: ConsoleCharacter,
 }
 
@@ -43,6 +46,7 @@ impl ConsoleColoration {
         Self {
             enabled: edit.flag(ENABLED),
             drive: edit.values.get(DRIVE).copied().filter(|value| value.is_finite()).unwrap_or(0.0).clamp(0.0, 100.0) as f32,
+            tone: edit.values.get(TONE).copied().filter(|value| value.is_finite()).unwrap_or(0.0).clamp(-100.0, 100.0) as f32,
             character: if edit.flag(FIRM) { ConsoleCharacter::Firm } else { ConsoleCharacter::Soft },
         }
     }
@@ -54,6 +58,11 @@ impl ConsoleColoration {
             edit.values.insert(DRIVE.into(), f64::from(self.drive.min(100.0)));
         } else {
             edit.values.remove(DRIVE);
+        }
+        if self.tone.is_finite() && self.tone != 0.0 {
+            edit.values.insert(TONE.into(), f64::from(self.tone.clamp(-100.0, 100.0)));
+        } else {
+            edit.values.remove(TONE);
         }
     }
 }

@@ -30,7 +30,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Analog Saturation Settings",
             [],
             None,
-            "{enabled?: bool, drive?: 0..100, character?: soft|firm} (omitted: read current settings)",
+            "{enabled?: bool, drive?: 0..100, tone?: -100..100, character?: soft|firm} (omitted: read current settings)",
             always,
             console_coloration
         ),
@@ -664,13 +664,17 @@ fn console_coloration(e: &mut Engine, p: &Value) -> Result<Value> {
         settings.drive =
             drive.as_f64().filter(|drive| (0.0..=100.0).contains(drive)).ok_or_else(|| bad(command, "`drive` must be between 0 and 100"))? as f32;
     }
+    if let Some(tone) = p.get("tone") {
+        settings.tone =
+            tone.as_f64().filter(|tone| (-100.0..=100.0).contains(tone)).ok_or_else(|| bad(command, "`tone` must be between -100 and 100"))? as f32;
+    }
     if let Some(character) = p.get("character") {
         settings.character = character.as_str().and_then(ConsoleCharacter::parse).ok_or_else(|| bad(command, "`character` must be soft or firm"))?;
     }
     if settings != current {
         settings.store(&mut e.session_mut().edit);
     }
-    Ok(json!({"enabled": settings.enabled, "drive": settings.drive, "character": settings.character.id()}))
+    Ok(json!({"enabled": settings.enabled, "drive": settings.drive, "tone": settings.tone, "character": settings.character.id()}))
 }
 
 fn insert(e: &mut Engine, p: &Value) -> Result<Value> {

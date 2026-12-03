@@ -314,6 +314,7 @@ impl MixEngine {
             s.held.clear();
             s.chase = true;
             s.live.clear();
+            s.console_tone.clear();
             s.align.clear();
             s.align_pre.clear();
             s.out_extra.clear();
@@ -385,6 +386,10 @@ impl MixEngine {
             strip.manual_delay = 0;
             if strip.buf.len() != ch || strip.buf.first().map_or(0, Vec::len) != mb {
                 strip.buf = vec![vec![0.0; mb]; ch];
+                strip.console_tone.clear();
+            }
+            if t.inactive {
+                strip.console_tone.clear();
             }
             while strip.plugins.len() > t.mixer.inserts.len() {
                 let p = strip.plugins.pop().flatten();
@@ -487,6 +492,7 @@ impl MixEngine {
             automation_suspended: s.edit.flag(soundcraft_model::AUTOMATION_SUSPENDED),
             click_track: None,
             console: Default::default(),
+            console_tone: None,
         };
         let (mut tracks, mut returns, mut masters) = (0, 0, 0_usize);
         let pdc = s.edit.delay_compensation;
@@ -526,13 +532,15 @@ impl MixEngine {
         // Only playback enables the metronome. Offline renders never print it.
         let click_enabled = self.metronome && !self.monitor_only && s.edit.click && (!s.edit.flag("click.only_during_record") || self.recording);
         let click_track = click_enabled.then(|| soundcraft_model::metronome::routed_track(s)).flatten();
+        let console = soundcraft_model::console::ConsoleColoration::of(&s.edit);
         let blk = Block {
             pos,
             frames,
             any_solo: any_solo(s),
             automation_suspended: s.edit.flag(soundcraft_model::AUTOMATION_SUSPENDED),
             click_track,
-            console: soundcraft_model::console::ConsoleColoration::of(&s.edit),
+            console,
+            console_tone: console::ToneFilter::new(console, self.sample_rate),
         };
         let order = std::mem::take(&mut self.order);
         // Phase 1: independent strips (audio, instrument, MIDI), in parallel except on the audio thread.
@@ -618,6 +626,7 @@ impl MixEngine {
                     st.held.clear();
                     st.chase = true;
                     st.live.clear();
+                    st.console_tone.clear();
                 }
             }
             self.last_end = pos.saturating_add(frames as i64);

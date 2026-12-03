@@ -141,7 +141,7 @@ fn analog_saturation_controls(app: &mut SoundApp, ui: &mut Ui) {
     if !app.ui.mix_views.iter().any(|view| view == "analog_saturation") {
         return;
     }
-    let ConsoleColoration { mut enabled, mut drive, mut character } = ConsoleColoration::of(&app.engine.session().edit);
+    let ConsoleColoration { mut enabled, mut drive, mut tone, mut character } = ConsoleColoration::of(&app.engine.session().edit);
     let character_label = |character| {
         crate::localization::text(match character {
             ConsoleCharacter::Soft => "Soft",
@@ -160,6 +160,16 @@ fn analog_saturation_controls(app: &mut SoundApp, ui: &mut Ui) {
             let _ = app.engine.execute_merged("mix.console_coloration", &json!({"drive": drive}), "console-drive");
         }
         if field.drag_stopped() || field.lost_focus() {
+            app.engine.end_merge();
+        }
+        let tone_field = ui
+            .add(egui::DragValue::new(&mut tone).range(-100.0..=100.0).speed(1.0).prefix(crate::localization::text("Tone ")))
+            .accessible_name(crate::localization::text("Analog Saturation Tone"))
+            .on_hover_text(crate::localization::text("Negative values darken the sound. Positive values brighten it."));
+        if tone_field.changed() {
+            let _ = app.engine.execute_merged("mix.console_coloration", &json!({"tone": tone}), "console-tone");
+        }
+        if tone_field.drag_stopped() || tone_field.lost_focus() {
             app.engine.end_merge();
         }
         let previous = character;

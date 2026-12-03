@@ -1050,6 +1050,14 @@ fn clip_effects_gain_and_trim_automation_apply() {
     assert!(out[0][2000] < 0.2, "{}", out[0][2000]);
 }
 
+fn console_tone_amplitude(samples: &[f32], bin: usize) -> f64 {
+    let (sin, cos) = samples.iter().enumerate().fold((0.0, 0.0), |(sin, cos), (n, &value)| {
+        let (y, x) = (std::f64::consts::TAU * bin as f64 * n as f64 / samples.len() as f64).sin_cos();
+        (sin + f64::from(value) * y, cos + f64::from(value) * x)
+    });
+    sin.hypot(cos)
+}
+
 #[test]
 fn console_drive_is_neutral_at_zero_and_gives_two_audio_tracks_distinct_harmonics() {
     use soundcraft_model::console::{ConsoleCharacter, ConsoleColoration};
@@ -1073,22 +1081,15 @@ fn console_drive_is_neutral_at_zero_and_gives_two_audio_tracks_distinct_harmonic
 
     let render = |s: &Session| render_range(s, Range::new(0, frames as i64), 256);
     let dry = render(&s);
-    ConsoleColoration { enabled: true, drive: 0.0, character: ConsoleCharacter::Firm }.store(&mut s.edit);
+    ConsoleColoration { enabled: true, drive: 0.0, tone: 0.0, character: ConsoleCharacter::Firm }.store(&mut s.edit);
     assert_eq!(render(&s), dry, "neutral drive preserves the complete mix on both channels");
 
-    ConsoleColoration { enabled: true, drive: 100.0, character: ConsoleCharacter::Soft }.store(&mut s.edit);
+    ConsoleColoration { enabled: true, drive: 100.0, tone: 0.0, character: ConsoleCharacter::Soft }.store(&mut s.edit);
     let soft = render(&s);
-    ConsoleColoration { enabled: true, drive: 100.0, character: ConsoleCharacter::Firm }.store(&mut s.edit);
+    ConsoleColoration { enabled: true, drive: 100.0, tone: 0.0, character: ConsoleCharacter::Firm }.store(&mut s.edit);
     let firm = render(&s);
-    let amplitude = |samples: &[f32], bin: usize| {
-        let (sin, cos) = samples.iter().enumerate().fold((0.0, 0.0), |(sin, cos), (n, &value)| {
-            let (y, x) = (TAU * bin as f64 * n as f64 / frames as f64).sin_cos();
-            (sin + f64::from(value) * y, cos + f64::from(value) * x)
-        });
-        sin.hypot(cos)
-    };
     for (i, bin) in bins.into_iter().enumerate() {
-        let third_to_fundamental = |samples: &[f32]| amplitude(samples, 3 * bin) / amplitude(samples, bin);
+        let third_to_fundamental = |samples: &[f32]| console_tone_amplitude(samples, 3 * bin) / console_tone_amplitude(samples, bin);
         assert!(third_to_fundamental(&dry[i]) < 1e-6);
         let soft_ratio = third_to_fundamental(&soft[i]);
         let firm_ratio = third_to_fundamental(&firm[i]);
@@ -1097,7 +1098,7 @@ fn console_drive_is_neutral_at_zero_and_gives_two_audio_tracks_distinct_harmonic
 
     for character in [ConsoleCharacter::Soft, ConsoleCharacter::Firm] {
         let mut reference = [vec![1.0, -1.0, 0.00001]];
-        super::console::apply(ConsoleColoration { enabled: true, drive: 100.0, character }, &mut reference, 3);
+        super::console::apply(ConsoleColoration { enabled: true, drive: 100.0, tone: 0.0, character }, &mut reference, 3);
         assert_eq!(&reference[0][..2], [0.5, -0.5], "{character:?}");
         assert!((reference[0][2] - 0.00001).abs() < 2e-10, "small-signal unity for {character:?}");
     }
@@ -1116,6 +1117,74 @@ fn console_drive_is_neutral_at_zero_and_gives_two_audio_tracks_distinct_harmonic
     })
     .join()
     .unwrap();
+}
+
+#[test]
+fn console_tone_changes_the_upper_spectrum_without_changing_drive_or_inserts() {
+    use soundcraft_model::console::{ConsoleCharacter, ConsoleColoration};
+    use std::f64::consts::TAU;
+
+    let mut s = Session::default();
+    s.edit.click = false;
+    let frames = 4096;
+    let analysis_frames = frames / 2;
+    let low_bin = 16;
+    let high_bin = 400;
+    for (i, pan) in [-1.0, 1.0].into_iter().enumerate() {
+        let source = SourceId(900 + i as u64);
+        let tone = (0..frames)
+            .map(|n| {
+                let phase = TAU * n as f64 / analysis_frames as f64;
+                let low = (low_bin as f64 * phase).sin();
+                let high = (high_bin as f64 * phase + i as f64).sin();
+                (0.18 * low + 0.12 * high) as f32
+            })
+            .collect();
+        s.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![tone] })));
+        let id = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let clip = Clip::audio(s.new_clip_id(), "Generated low and high bands", source, 0, 0, frames as i64);
+        let track = s.track_mut(id).unwrap();
+        track.playlist_mut().unwrap().clips.push(clip);
+        track.mixer.pan = vec![pan];
+        let mut gain = Insert::new("gain");
+        gain.params.insert("gain".into(), if i == 0 { -3.0 } else { 2.0 });
+        track.mixer.inserts[0] = Some(gain);
+    }
+
+    let inserts: Vec<_> = s.tracks.iter().map(|track| track.mixer.inserts.clone()).collect();
+    let render = |s: &Session| render_range(s, Range::new(0, frames as i64), 256);
+    let dry = render(&s);
+    let mut settings = ConsoleColoration { enabled: true, drive: 60.0, tone: -100.0, character: ConsoleCharacter::Soft };
+    settings.store(&mut s.edit);
+    let dark = render(&s);
+    settings.tone = 100.0;
+    settings.store(&mut s.edit);
+    let bright = render(&s);
+    for channel in 0..2 {
+        let bands = |audio: &[f32]| {
+            let settled = &audio[analysis_frames..];
+            (console_tone_amplitude(settled, low_bin), console_tone_amplitude(settled, high_bin))
+        };
+        let (dark_low, dark_high) = bands(&dark[channel]);
+        let (bright_low, bright_high) = bands(&bright[channel]);
+        assert!(dark_low > 0.0 && dark_high > 0.0);
+        assert!((bright_low / dark_low - 1.0).abs() < 0.06, "the low band stays near unity");
+        assert!((bright_high / bright_low) > 2.0 * (dark_high / dark_low), "channel {channel} upper band changes at fixed drive");
+    }
+    assert_eq!(s.tracks.iter().map(|track| &track.mixer.inserts).collect::<Vec<_>>(), inserts.iter().collect::<Vec<_>>());
+    assert_eq!(ConsoleColoration::of(&s.edit), settings);
+    let saved = Session::from_json(&s.to_json().unwrap()).unwrap();
+    assert_eq!(ConsoleColoration::of(&saved.edit), settings);
+
+    let mut realtime = MixEngine::new(48_000.0, 256);
+    let mut out = [vec![0.0; 256], vec![0.0; 256]];
+    realtime.render(&s, 0, 256, &mut out);
+    realtime.render(&s, frames as i64 * 2, 256, &mut out);
+    assert!(out.iter().flatten().all(|&sample| sample == 0.0), "seeking clears the filter history");
+
+    settings.drive = 0.0;
+    settings.store(&mut s.edit);
+    assert_eq!(render(&s), dry, "zero drive remains neutral even with tone configured");
 }
 
 #[test]

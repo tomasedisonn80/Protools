@@ -75,6 +75,7 @@ pub(crate) struct Strip {
     /// Total latency of the active inserts (samples).
     pub(crate) latency: usize,
     pub(crate) reported_latency: usize,
+    pub(crate) console_tone: super::console::ToneState,
     pub(crate) ignore_reported_delay: bool,
     pub(crate) manual_delay: i32,
     /// Sample ages of the selected send taps after their actual applied alignment.
@@ -204,6 +205,7 @@ impl Strip {
             clipbuf: Vec::new(),
             latency: 0,
             reported_latency: 0,
+            console_tone: Default::default(),
             ignore_reported_delay: false,
             manual_delay: 0,
             send_pre_age: SignalAge::Known(0),
@@ -287,6 +289,7 @@ pub(crate) struct Block {
     pub(crate) automation_suspended: bool,
     pub(crate) click_track: Option<soundcraft_model::TrackId>,
     pub(crate) console: soundcraft_model::console::ConsoleColoration,
+    pub(crate) console_tone: Option<super::console::ToneFilter>,
 }
 
 fn zero_buf(buf: &mut [Vec<f32>], frames: usize) {
@@ -583,6 +586,7 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
     }
     if t.kind == TrackKind::Audio {
         super::console::apply(blk.console, &mut strip.buf, frames);
+        strip.console_tone.process(blk.console_tone, &mut strip.buf, frames);
     }
     run_inserts(t, strip, blk, &transport, input_age);
     let soloed_out = solo_muted(s, t, any_solo);

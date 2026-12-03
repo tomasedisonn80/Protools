@@ -8,10 +8,12 @@ use std::sync::Arc;
 fn console_commands_store_sessions_settings_and_reject_invalid_updates_atomically() {
     let mut e = Engine::default();
     let command = "mix.console_coloration";
-    assert_eq!(e.execute(command, &json!({})).unwrap(), json!({"enabled": false, "drive": 0.0, "character": "soft"}));
-    let settings = json!({"enabled": true, "drive": 37.5, "character": "firm"});
+    assert_eq!(e.execute(command, &json!({})).unwrap(), json!({"enabled": false, "drive": 0.0, "tone": 0.0, "character": "soft"}));
+    let settings = json!({"enabled": true, "drive": 37.5, "tone": -40.0, "character": "firm"});
     assert_eq!(e.execute(command, &settings).unwrap(), settings);
     assert!(e.execute(command, &json!({"enabled": false, "drive": 101})).is_err());
+    assert_eq!(e.execute(command, &json!({})).unwrap(), settings);
+    assert!(e.execute(command, &json!({"drive": 11, "tone": -101})).is_err());
     assert_eq!(e.execute(command, &json!({})).unwrap(), settings);
 
     let serialized = e.session().to_json().unwrap();
@@ -20,7 +22,7 @@ fn console_commands_store_sessions_settings_and_reject_invalid_updates_atomicall
     reopened.execute("setup.reset_edit_state", &json!({})).unwrap();
     assert_eq!(reopened.execute(command, &json!({})).unwrap(), settings);
     reopened.execute("options.analog_saturation", &json!({"value": false})).unwrap();
-    assert_eq!(reopened.execute(command, &json!({})).unwrap(), json!({"enabled": false, "drive": 37.5, "character": "firm"}));
+    assert_eq!(reopened.execute(command, &json!({})).unwrap(), json!({"enabled": false, "drive": 37.5, "tone": -40.0, "character": "firm"}));
 }
 
 #[test]
