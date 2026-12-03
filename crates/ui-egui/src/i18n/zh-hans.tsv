@@ -1511,3 +1511,6 @@ automation	trim	微调
 	{track} · {clip}	{track} · {clip}
 	{value} tempo point interval	速度点间隔 {value}
 	{} • Contains automation	{} • 包含自动化
+	Enable Automation in Record	录制时启用自动化
+	Import Track Presets	导入轨道预设
+	Remove {}	移除 {}

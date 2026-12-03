@@ -453,6 +453,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "{track} · {clip}" => "{track} · {clip}",
         "{value} tempo point interval" => "Intervalo de {value} entre pontos de andamento",
         "{} • Contains automation" => "{} • Contém automação",
+        "Import Track Presets" => "Importar presets de pista",
+        "Remove {}" => "Remover {}",
         _ => return menu_translate(source),
     })
 }

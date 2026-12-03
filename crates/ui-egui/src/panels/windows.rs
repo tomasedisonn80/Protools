@@ -479,6 +479,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.release_input_on_disarm = app.ui.release_input_on_disarm;
     st.auto_name_separated_clips = app.ui.auto_name_separated_clips;
     st.auto_click_track = app.ui.auto_click_track;
+    st.enable_automation_in_record = app.ui.enable_automation_in_record;
     st.clear_range_on_musical_editor_open = app.ui.clear_range_on_musical_editor_open;
     st.after_write = app.ui.after_write;
     st.automation_match_ms = app.ui.automation_match_ms;
