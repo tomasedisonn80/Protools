@@ -43,6 +43,7 @@ pub fn specs() -> Vec<CommandSpec> {
             group
         ),
         cmd!("track.ungroup", "Delete Group", [], None, "{group: id|name}", always, delete_group),
+        cmd!("track.delete_active_groups", "Delete Active Groups", [], None, "{}", always, delete_active_groups),
         cmd!("track.group_toggle", "Toggle Group Active", [], None, "{group: id|name}", always, toggle_group),
         cmd!(
             "track.group_modify",
@@ -436,6 +437,14 @@ fn delete_group(e: &mut Engine, p: &Value) -> Result<Value> {
     let g = find_group(e, p, "track.ungroup")?;
     e.session_mut().groups.retain(|x| x.id != g);
     Ok(json!({}))
+}
+
+fn delete_active_groups(e: &mut Engine, _: &Value) -> Result<Value> {
+    let deleted: Vec<_> = e.session().groups.iter().filter(|group| group.active).map(|group| group.id).collect();
+    if !deleted.is_empty() {
+        e.session_mut().groups.retain(|group| !group.active);
+    }
+    Ok(json!({"groups": deleted}))
 }
 
 fn toggle_group(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -1695,6 +1704,31 @@ mod tests {
         e.execute("track.playlist_promote", &json!({"track": kick, "playlist": 0, "start": {"seconds": 10.0}, "end": {"seconds": 12.0}})).unwrap();
         assert!(!gap(&e));
         assert!(e.execute("track.playlist_promote", &json!({"track": kick, "playlist": 1, "start": 0, "end": 10})).is_err());
+    }
+
+    #[test]
+    fn delete_active_groups_preserves_disabled_groups_and_all_member_tracks() {
+        let mut e = crate::demo::demo_engine();
+        let edit = e.execute("track.group", &json!({"name": "Edit", "tracks": ["Kick", "Snare"], "mix": false})).unwrap()["group"].clone();
+        let disabled = e.execute("track.group", &json!({"name": "Disabled", "tracks": ["Pad", "Bass"]})).unwrap()["group"].clone();
+        let mix = e.execute("track.group", &json!({"name": "Mix", "tracks": ["Kick", "Bass"], "edit": false})).unwrap()["group"].clone();
+        e.execute("track.group_toggle", &json!({"group": disabled})).unwrap();
+        let saved = e.session_arc();
+        let history = e.undo_history().len();
+        assert_eq!(e.execute("track.delete_active_groups", &json!({})).unwrap()["groups"], json!([edit, mix]));
+        assert_eq!(e.session().groups, [saved.groups[1].clone()]);
+        assert_eq!(e.session().tracks, saved.tracks);
+        assert_eq!(e.session().edit, saved.edit);
+        assert_eq!(e.undo_history().len(), history + 1);
+
+        let rev = e.revision;
+        assert_eq!(e.execute("track.delete_active_groups", &json!({})).unwrap()["groups"], json!([]));
+        assert_eq!(e.revision, rev);
+        assert_eq!(e.undo_history().len(), history + 1);
+        assert!(e.undo());
+        assert_eq!(e.session(), saved.as_ref());
+        assert!(e.redo());
+        assert_eq!(e.session().groups, [saved.groups[1].clone()]);
     }
 
     #[test]

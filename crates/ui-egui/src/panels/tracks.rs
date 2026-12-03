@@ -191,6 +191,11 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
                 let _ = app.dialogs.open_for_command(&app.engine, "track.group");
                 ui.close();
             }
+            let has_active = app.engine.session().groups.iter().any(|group| group.active);
+            if ui.add_enabled(has_active, egui::Button::new(crate::localization::text("Delete Active Groups"))).clicked() {
+                let _ = app.run("track.delete_active_groups", json!({}));
+                ui.close();
+            }
         });
         for (id, letter, name, active, color) in groups {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 17.0), Sense::click());
