@@ -2,7 +2,47 @@ use super::{
     Align2, Color32, Rect, Sense, SoundApp, Stroke, Tokens, Ui, bold, gutter_scroll, json, panel_header, pos2, regular, rgb, vec2,
     with_pending_offset,
 };
-use soundcraft_model::{Session, Track, TrackId};
+use soundcraft_model::{Group, Session, Track, TrackId};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum GroupFilter {
+    #[default]
+    All,
+    Edit,
+    Mix,
+}
+
+impl GroupFilter {
+    fn includes(self, group: &Group) -> bool {
+        match self {
+            Self::All => true,
+            Self::Edit => group.edit,
+            Self::Mix => group.mix,
+        }
+    }
+}
+
+fn group_filter_menu(ui: &mut Ui, header: Rect) -> GroupFilter {
+    let key = egui::Id::unique("group_list_filter");
+    let mut filter: GroupFilter = ui.ctx().data(|data| data.get_temp(key)).unwrap_or_default();
+    let options = Rect::from_center_size(pos2(header.max.x - 13.0, header.center().y), vec2(18.0, 18.0));
+    let menu = crate::widgets::icon_button(
+        &mut ui.new_child(egui::UiBuilder::new().max_rect(options)),
+        options.size(),
+        "triangle_down",
+        filter != GroupFilter::All,
+        "Filter Groups",
+    );
+    egui::Popup::menu(&menu).show(|ui| {
+        for (kind, label) in [(GroupFilter::All, "All Groups"), (GroupFilter::Edit, "Edit Groups"), (GroupFilter::Mix, "Mix Groups")] {
+            if ui.selectable_value(&mut filter, kind, crate::localization::text(label)).clicked() {
+                ui.close();
+            }
+        }
+    });
+    ui.ctx().data_mut(|data| data.insert_temp(key, filter));
+    filter
+}
 
 fn list_depth(s: &Session, track: &Track) -> Option<usize> {
     let mut current = track.folder;
@@ -174,9 +214,17 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
     });
     gutter_scroll(ui, gutter, &out);
     ui.add_space(4.0);
+    let group_header = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 22.0));
     panel_header(ui, "GROUPS");
-    let groups: Vec<(u64, char, String, bool, [u8; 3])> =
-        app.engine.session().groups.iter().map(|g| (g.id.0, g.letter, g.name.clone(), g.active, g.color)).collect();
+    let filter = group_filter_menu(ui, group_header);
+    let groups: Vec<_> = app
+        .engine
+        .session()
+        .groups
+        .iter()
+        .filter(|group| filter.includes(group))
+        .map(|group| (group.id.0, group.letter, group.name.clone(), group.active, group.color))
+        .collect();
     let groups_area = with_pending_offset(egui::ScrollArea::vertical().id_salt("groups_scroll"), ui, "groups_scroll");
     let out = groups_area.auto_shrink([false, false]).scroll_bar_visibility(hidden).show(ui, |ui| {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 17.0), Sense::hover());

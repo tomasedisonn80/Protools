@@ -59,6 +59,28 @@ fn groups_list_rows_are_named_and_report_whether_the_group_is_active() {
 }
 
 #[test]
+fn filtering_groups_shows_combined_groups_in_each_type_without_editing_memberships() {
+    let mut engine = soundcraft_engine::Engine::default();
+    engine.execute("track.new", &json!({"name": "Lead"})).unwrap();
+    for (name, edit, mix) in [("Edit only", true, false), ("Mix only", false, true), ("Edit and Mix", true, true)] {
+        engine.execute("track.group", &json!({"name": name, "track": "Lead", "edit": edit, "mix": mix})).unwrap();
+    }
+    let mut h = harness_for(SoundApp::new(engine, None, Services::default()));
+    let before = h.state().engine.session_arc();
+    for (label, edit, mix) in [("Edit Groups", true, false), ("Mix Groups", false, true), ("All Groups", true, true)] {
+        h.get_by_role_and_label(Role::Button, "Filter Groups").click();
+        h.run_steps(2);
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        assert_eq!(h.query_by_role_and_label(Role::CheckBox, "Edit only").is_some(), edit);
+        assert_eq!(h.query_by_role_and_label(Role::CheckBox, "Mix only").is_some(), mix);
+        h.get_by_role_and_label(Role::CheckBox, "Edit and Mix");
+        h.get_by_role_and_label(Role::Button, "<ALL>");
+        assert!(std::sync::Arc::ptr_eq(&before, &h.state().engine.session_arc()));
+    }
+}
+
+#[test]
 fn duplicate_group_menu_makes_a_distinct_inactive_group() {
     let mut h = harness();
     h.get_by_role_and_label(Role::CheckBox, "Rhythm").click();
