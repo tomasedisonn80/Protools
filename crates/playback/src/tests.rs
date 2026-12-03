@@ -1025,6 +1025,36 @@ fn stopped_midi_monitoring_can_follow_unarmed_instrument_selection() {
 }
 
 #[test]
+fn virtual_audition_sounds_only_on_its_target_while_transport_is_stopped() {
+    use soundcraft_mix::AuditionEvent;
+    use soundcraft_model::{ChannelFormat, Insert, TrackKind};
+
+    let (mut st, tx, feed, mut session, target) = keyboard_session();
+    feed.set_connected(0);
+    session.track_mut(target).unwrap().mixer.record_arm = false;
+    let other = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+    session.track_mut(other).unwrap().instrument = Some(Insert::new("subtractive_synth"));
+    tx.send(Cmd::Session(Arc::new(session), Vec::new())).unwrap();
+    assert!(!heard(&mut st, 2));
+    tx.send(Cmd::NoteAudition(Some(AuditionEvent { track: target, pitch: 64, velocity: 90 }))).unwrap();
+    assert!(heard(&mut st, 3));
+    {
+        let meters = st.shared.meters.lock().unwrap();
+        assert!(meters.tracks.get(&target).is_some_and(|m| m.peak[0] > 0.003));
+        assert!(meters.tracks.get(&other).is_none_or(|m| m.peak[0] == 0.0));
+    }
+    tx.send(Cmd::NoteAudition(Some(AuditionEvent { track: target, pitch: 67, velocity: 90 }))).unwrap();
+    assert!(heard(&mut st, 3));
+    tx.send(Cmd::NoteAudition(None)).unwrap();
+    assert!(!heard(&mut st, 24));
+    assert!(!st.shared.playing.load(Ordering::Relaxed));
+    assert_eq!(st.shared.position.load(Ordering::Relaxed), 0);
+    let mut recorded = Vec::new();
+    feed.take_recorded(&mut recorded);
+    assert!(recorded.is_empty());
+}
+
+#[test]
 fn a_midi_keyboard_plays_and_records_through_a_record_enabled_instrument() {
     let (mut st, tx, feed, mut s, t) = keyboard_session();
     // The feed's clock stands still: an event's place does not depend on how fast the test runs.

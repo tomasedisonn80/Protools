@@ -121,6 +121,14 @@ pub fn main_channels(s: &Session) -> usize {
     s.main_format().channels().clamp(MAIN_CHANNELS, MAX_CHANNELS)
 }
 
+/// A score preview for one instrument, at the start of the next block. Zero velocity releases it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuditionEvent {
+    pub track: TrackId,
+    pub pitch: u8,
+    pub velocity: u8,
+}
+
 /// Renders sessions. Keep one per playback stream; plugin state persists across blocks.
 pub struct MixEngine {
     sample_rate: f32,
@@ -155,6 +163,8 @@ pub struct MixEngine {
     /// Live MIDI input for the next block, set by the audio host: record-enabled and
     /// input-monitored MIDI and instrument tracks play it. Keep its capacity; `render` only reads.
     pub midi: Vec<LiveMidi>,
+    /// Direct editor previews, independent of the recorded MIDI input feed.
+    pub audition: [Option<AuditionEvent>; 2],
     /// Names of the ports the events in `midi` come from (for tracks that listen to one device).
     pub midi_ports: Option<Arc<MidiPorts>>,
     /// Ports ([`midi_port_bit`]) whose events were dropped before this block, set by the audio
@@ -206,6 +216,7 @@ impl MixEngine {
             midi: Vec::new(),
             midi_ports: None,
             midi_lost: 0,
+            audition: [None; 2],
             monitor_only: false,
             mute_armed_while_stopped: false,
             recording: false,
@@ -277,6 +288,7 @@ impl MixEngine {
 
     /// Reset all plugin state (on stop / seek).
     pub fn reset(&mut self) {
+        self.audition = [None; 2];
         for s in self.strips.values_mut() {
             for p in s.plugins.iter_mut().flatten() {
                 p.plugin.reset();
@@ -516,6 +528,7 @@ impl MixEngine {
         LiveInput {
             input: &self.input,
             midi: &self.midi,
+            audition: &self.audition,
             ports: self.midi_ports.as_deref(),
             midi_lost: self.midi_lost,
             midi_target,
