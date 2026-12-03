@@ -121,6 +121,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+#[allow(clippy::panic, clippy::unwrap_used)]
 mod tests {
     use super::{SoundApp, start, step};
     use crate::{Services, import};
