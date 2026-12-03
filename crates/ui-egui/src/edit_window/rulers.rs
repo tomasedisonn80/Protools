@@ -158,6 +158,61 @@ pub(super) fn selection_markers(x0: f32, x1: f32, row: Rect, fill: Color32, outl
 }
 
 /// Draw each enabled ruler and handle its clicks and double-clicks against the visible sample range.
+fn draw_marker_ruler(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &Session, place: &RulerRow, id: &str) {
+    let (row, tl) = (place.row, place.tl);
+    let t = Tokens::current();
+    let lane: u8 = match id {
+        "markers2" | "chords" => 2,
+        "markers3" => 3,
+        "markers4" => 4,
+        "markers5" => 5,
+        _ => 1,
+    };
+    painter.rect_filled(row, 0.0, if id == "chords" { Color32::from_rgb(40, 56, 60) } else { t.marker_ruler });
+    for m in s.markers.iter().filter(|m| m.ruler == lane || (lane == 1 && m.ruler == 0)) {
+        let x = x_of(s, tl, m.start);
+        let col = m.color.map_or(Color32::from_rgb(232, 200, 64), rgb);
+        if m.kind == soundcraft_model::MarkerKind::Selection {
+            let x1 = x_of(s, tl, m.end);
+            painter.rect_filled(Rect::from_min_max(pos2(x, row.min.y + 3.0), pos2(x1, row.max.y - 3.0)), 2.0, col.gamma_multiply(0.5));
+        }
+        painter.add(Shape::convex_polygon(
+            vec![
+                pos2(x - 5.0, row.min.y + 2.0),
+                pos2(x + 5.0, row.min.y + 2.0),
+                pos2(x + 5.0, row.max.y - 6.0),
+                pos2(x, row.max.y - 2.0),
+                pos2(x - 5.0, row.max.y - 6.0),
+            ],
+            col,
+            Stroke::NONE,
+        ));
+        painter.text(pos2(x + 8.0, row.center().y), Align2::LEFT_CENTER, &m.name, bold(11.0), t.marker_text);
+    }
+    // Click on the marker ruler: recall a marker; double-click renames it, or adds one.
+    let resp = ui.interact(row, ui.scope_id().with(("marker_ruler", lane)), Sense::click());
+    if let Some(p) = resp.interact_pointer_pos() {
+        let hit = s.markers.iter().filter(|m| m.ruler == lane || (lane == 1 && m.ruler == 0)).find(|m| (x_of(s, tl, m.start) - p.x).abs() < 8.0);
+        let modifiers = ui.input(|i| i.modifiers);
+        if resp.double_clicked() && !modifiers.shift {
+            match hit {
+                Some(m) => app.dialogs.open_rename_marker(m.id, &m.name),
+                None => {
+                    let _ = app.run("markers.add", json!({"at": sample_at(s, tl, p.x).max(0), "ruler": lane}));
+                }
+            }
+        } else if resp.clicked()
+            && let Some(m) = hit
+        {
+            if modifiers.alt {
+                let _ = app.run("markers.delete", json!({"number": m.number}));
+            } else {
+                let _ = app.run("markers.recall", json!({"number": m.number, "extend": modifiers.shift}));
+            }
+        }
+    }
+}
+
 pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect, rulers: &[String]) {
     let t = Tokens::current();
     let s = app.engine.session_arc();
@@ -326,60 +381,7 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
                 timebase_input(app, ui, &painter, &s, &place, id, i == main);
             }
             "markers" | "markers2" | "markers3" | "markers4" | "markers5" | "chords" => {
-                let lane: u8 = match id.as_str() {
-                    "markers2" | "chords" => 2,
-                    "markers3" => 3,
-                    "markers4" => 4,
-                    "markers5" => 5,
-                    _ => 1,
-                };
-                painter.rect_filled(row, 0.0, if id == "chords" { Color32::from_rgb(40, 56, 60) } else { t.marker_ruler });
-                for m in s.markers.iter().filter(|m| m.ruler == lane || (lane == 1 && m.ruler == 0)) {
-                    let x = x_of(&s, tl, m.start);
-                    let col = m.color.map_or(Color32::from_rgb(232, 200, 64), rgb);
-                    if m.kind == soundcraft_model::MarkerKind::Selection {
-                        let x1 = x_of(&s, tl, m.end);
-                        painter.rect_filled(Rect::from_min_max(pos2(x, row.min.y + 3.0), pos2(x1, row.max.y - 3.0)), 2.0, col.gamma_multiply(0.5));
-                    }
-                    painter.add(Shape::convex_polygon(
-                        vec![
-                            pos2(x - 5.0, row.min.y + 2.0),
-                            pos2(x + 5.0, row.min.y + 2.0),
-                            pos2(x + 5.0, row.max.y - 6.0),
-                            pos2(x, row.max.y - 2.0),
-                            pos2(x - 5.0, row.max.y - 6.0),
-                        ],
-                        col,
-                        Stroke::NONE,
-                    ));
-                    painter.text(pos2(x + 8.0, row.center().y), Align2::LEFT_CENTER, &m.name, bold(11.0), t.marker_text);
-                }
-                // Click on the marker ruler: recall a marker; double-click renames it, or adds one.
-                let resp = ui.interact(row, ui.scope_id().with(("marker_ruler", lane)), Sense::click());
-                if let Some(p) = resp.interact_pointer_pos() {
-                    let hit = s
-                        .markers
-                        .iter()
-                        .filter(|m| m.ruler == lane || (lane == 1 && m.ruler == 0))
-                        .find(|m| (x_of(&s, tl, m.start) - p.x).abs() < 8.0);
-                    let modifiers = ui.input(|i| i.modifiers);
-                    if resp.double_clicked() && !modifiers.shift {
-                        match hit {
-                            Some(m) => app.dialogs.open_rename_marker(m.id, &m.name),
-                            None => {
-                                let _ = app.run("markers.add", json!({"at": sample_at(&s, tl, p.x).max(0), "ruler": lane}));
-                            }
-                        }
-                    } else if resp.clicked()
-                        && let Some(m) = hit
-                    {
-                        if modifiers.alt {
-                            let _ = app.run("markers.delete", json!({"number": m.number}));
-                        } else {
-                            let _ = app.run("markers.recall", json!({"number": m.number, "extend": modifiers.shift}));
-                        }
-                    }
-                }
+                draw_marker_ruler(app, ui, &painter, &s, &place, id);
             }
             _ => {
                 if let Some(f) = fmt {

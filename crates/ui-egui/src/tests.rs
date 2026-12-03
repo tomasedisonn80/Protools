@@ -2331,7 +2331,7 @@ fn automation_fader_preview_auditions_cancels_and_commits_one_edit() {
     let tr = s.track_mut(unrelated).unwrap();
     tr.mixer.automation_mode = soundcraft_model::AutomationMode::Write;
     tr.lane_mut(&AutoParam::Volume).set_point(100, -9.0);
-    let render = |s| soundcraft_mix::render_range(s, Range::new(0, duration as i64), 64);
+    let render = |s: &soundcraft_model::Session| soundcraft_mix::render_range(s, Range::new(0, duration as i64), 64);
     let original = render(&s);
     let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
     app.run("edit.select", json!({"track": track.0, "start": 640, "end": 1280})).unwrap();
@@ -2378,7 +2378,7 @@ fn automation_preview_audition_switch_preserves_proposals_for_commit() {
     let lane = s.track_mut(track).unwrap().lane_mut(&AutoParam::Volume);
     lane.set_point(0, -18.0);
     lane.set_point(duration as i64, -18.0);
-    let render = |s| soundcraft_mix::render_range(s, Range::new(0, duration as i64), 64);
+    let render = |s: &soundcraft_model::Session| soundcraft_mix::render_range(s, Range::new(0, duration as i64), 64);
     let stored_pcm = render(&s);
     let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
     app.run("edit.select", json!({"track": track.0, "start": 640, "end": 1280})).unwrap();

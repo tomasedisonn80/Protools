@@ -40,7 +40,7 @@ pub(crate) fn undo_history(app: &mut SoundApp, ui: &mut Ui) {
 mod tests {
     use super::*;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
     use std::time::Duration;
 
     #[test]
