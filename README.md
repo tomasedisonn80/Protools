@@ -273,11 +273,12 @@ and layering checks and the WebAssembly build.
 
 Codex-Dex tracks SoundCraft workflow parity against Avid's public documentation through Pro Tools 2026.11.
 The [1,000-workflow inventory](docs/codex-dex/parity.md) records each gap, baseline evidence and
-acceptance check. Linux regression evidence covers **341 workflows**, including
-stereo MP3 bounce, linked PCM OMF export, clip transcription navigation, and AudioSuite render handles.
-**659 inventory entries remain open.** [Linux verification](docs/codex-dex/verification.md)
+acceptance check. Linux regression evidence covers **371 workflows**, including
+technical media filters, Spot to saved timestamps, external media collection, and independent
+early-reflection and late-tail reverb controls.
+**629 inventory entries remain open.** [Linux verification](docs/codex-dex/verification.md)
 
-The native Linux desktop and CLI passed a smoke test at `6bb651d5` that opened and edited a generated session,
+The native Linux desktop and CLI passed a smoke test at `7580b179` that opened and edited a generated session,
 reopened its 11 tracks and rendered a two-second 48 kHz WAV. A separate desktop test resized the
 session overview while keeping the horizontal timeline scale fixed. The latest desktop recording
 test captured two independent input channels to separate configured folders and reopened both takes.
@@ -302,7 +303,8 @@ signing and are unnotarized. GitHub reported a capacity limit for native Apple S
 Codex-Dex is a **pre-alpha development branch**. The Linux checks cover audio recording, editing,
 mixing, and delivery using generated sessions. The playback layer supports audio-device selection
 and MIDI input. Session interchange supports linked AAF import and export, including mixed-rate
-WAV sources on import. The bounded legacy PCM OMF path supports import and export with linked WAV media. The remaining inventory
+WAV sources on import. Standard mono and stereo gain operations preserve editable gains in linked AAFs.
+The bounded legacy PCM OMF path supports import and export with linked WAV media. The remaining inventory
 includes additional interchange, hardware integration, editing, and delivery workflows. [Branch inventory](docs/codex-dex/parity.md)
 
 Brazilian Portuguese (`pt-BR`) is available under **Setup › Appearance**. The catalog supports
