@@ -5,7 +5,7 @@ use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_midi::{Note, Sequence};
 use soundcraft_model::{Clip, ClipContent, ClipId};
-use soundcraft_time::TICKS_PER_QUARTER;
+use soundcraft_time::{BarBeat, TICKS_PER_QUARTER, TempoMap};
 use std::collections::{HashMap, HashSet};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -49,6 +49,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{clip, indices: [n] | parts: [{clip, indices: [n]}], ticks: signed delta}",
             always,
             notes_trim_end
+        ),
+        cmd!(
+            "midi.notes_set_start",
+            "Set Selected Notes Start",
+            [],
+            None,
+            "{clip, indices: [n] | parts: [{clip, indices: [n]}], start: 'bar|beat|tick'}",
+            always,
+            notes_set_start
         ),
         cmd!(
             "midi.notes_move",
@@ -279,6 +288,57 @@ fn notes_trim_end(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"parts": adjusted, "ticks": delta}))
 }
 
+/// Parse directly to musical ticks. The sample clock may quantize positions at fast tempos.
+fn parse_note_start(tempo: &TempoMap, input: &str) -> Option<i64> {
+    let mut fields = input.split(['|', '.', ' ']).filter(|part| !part.is_empty());
+    let position = BarBeat { bar: fields.next()?.parse().ok()?, beat: fields.next()?.parse().ok()?, tick: fields.next()?.parse().ok()? };
+    if fields.next().is_some() || position.bar < 1 {
+        return None;
+    }
+    let tick = tempo.tick_at_bar_beat(position);
+    (tick >= 0 && tick < i64::MAX && tempo.bar_beat_at_tick(tick) == position).then_some(tick)
+}
+
+fn notes_set_start(e: &mut Engine, p: &Value) -> Result<Value> {
+    let command = "midi.notes_set_start";
+    let session = e.session();
+    let start = str_param(p, "start")
+        .and_then(|text| parse_note_start(&session.tempo, text))
+        .ok_or_else(|| bad(command, "`start` must be a valid bar, beat and tick, such as 2|1|000"))?;
+    let parts = match note_parts(p, command)? {
+        Some(parts) => parts,
+        None => vec![NotePart { clip: clip_id(p, command)?, indices: indices(p) }],
+    };
+    let mut first = None;
+    let mut earliest_delta = i64::MIN;
+    let mut latest_delta = i64::MAX;
+    for part in &parts {
+        let Some((_, clip)) = session.find_clip(part.clip) else { return Err(bad(command, "no such clip")) };
+        let ClipContent::Midi { sequence } = &clip.content else { return Err(bad(command, "not a MIDI clip")) };
+        let clip_start = session.tempo.samples_to_ticks(clip.start, session.sample_rate);
+        let clip_end = session.tempo.samples_to_ticks(clip.end(), session.sample_rate);
+        let length = clip_end.saturating_sub(clip_start).max(1);
+        for index in &part.indices {
+            let note = sequence.notes.get(*index).ok_or_else(|| bad(command, "note index out of range"))?;
+            let onset = clip_start.saturating_add(note.start);
+            first = Some(first.map_or(onset, |prior: i64| prior.min(onset)));
+            earliest_delta = earliest_delta.max(note.start.saturating_neg());
+            latest_delta = latest_delta.min((length - 1).saturating_sub(note.start));
+        }
+    }
+    let first = first.ok_or_else(|| bad(command, "select at least one MIDI note"))?;
+    let ticks = start.checked_sub(first).ok_or_else(|| bad(command, "note position is out of range"))?;
+    if !(earliest_delta..=latest_delta).contains(&ticks) {
+        return Err(bad(command, "the new position would move an onset outside its MIDI clip"));
+    }
+    let mut moved = Vec::with_capacity(parts.len());
+    for part in parts.into_iter().filter(|part| !part.indices.is_empty()) {
+        let indices = if ticks != 0 { move_notes(seq_mut(e, part.clip, command)?, &part.indices, ticks, 0) } else { part.indices };
+        moved.push(json!({"clip": part.clip.0, "indices": indices}));
+    }
+    Ok(json!({"parts": moved, "start_ticks": start, "ticks": ticks}))
+}
+
 fn notes_move(e: &mut Engine, p: &Value) -> Result<Value> {
     let command = "midi.notes_move";
     let dt = i64_or(p, "ticks", 0);
@@ -315,7 +375,9 @@ fn move_notes(seq: &mut Sequence, idx: &[usize], dt: i64, ds: i64) -> Vec<usize>
     for (i, n) in seq.notes.iter_mut().enumerate() {
         if selected.contains(&i) {
             n.start = n.start.saturating_add(dt).max(0);
-            n.pitch = i64::from(n.pitch).saturating_add(ds).clamp(0, 127) as u8;
+            if ds != 0 {
+                n.pitch = i64::from(n.pitch).saturating_add(ds).clamp(0, 127) as u8;
+            }
         }
     }
     sort_and_follow_notes(seq, &selected)

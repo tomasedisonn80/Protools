@@ -543,3 +543,40 @@ fn dragging_one_selected_release_changes_only_the_selected_note_lengths() {
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(read(&mut h), before);
 }
+
+#[test]
+fn a_typed_musical_start_moves_the_selected_notes_by_one_exact_delta() {
+    use soundcraft_time::TICKS_PER_QUARTER;
+
+    let (mut h, clip) = roll_harness(&[60, 63, 67, 70]);
+    h.state_mut().run("view.main_counter", json!({"format": "samples"})).unwrap();
+    h.run_steps(3);
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let before = read(&mut h);
+    for (pitch, shift) in [("C3", false), ("D#3", true), ("G3", true)] {
+        let note = drawn_note(&h, pitch).rect;
+        click_roll(&mut h, note.center(), egui::Modifiers { shift, ..egui::Modifiers::NONE });
+    }
+    assert_eq!(h.state().midi.selected.len(), 3);
+
+    h.get_by_label("Set note start").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "Bar|Beat|Tick").set_text_value_accesskit("1|2|007");
+    h.run_steps(2);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+
+    let originals = before["notes"].as_array().unwrap();
+    let after = read(&mut h);
+    let edited = after["notes"].as_array().unwrap();
+    assert_eq!(edited.len(), originals.len());
+    let delta = TICKS_PER_QUARTER + 7 - originals[0]["start"].as_i64().unwrap();
+    for note in &originals[..3] {
+        let mut shifted = note.clone();
+        shifted["start"] = json!(note["start"].as_i64().unwrap() + delta);
+        assert!(edited.contains(&shifted), "the same exact tick delta must apply to each selected onset");
+    }
+    assert!(edited.contains(&originals[3]), "the unselected note stays in place");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&mut h), before);
+}

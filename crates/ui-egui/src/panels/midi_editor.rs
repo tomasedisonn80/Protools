@@ -39,6 +39,8 @@ pub struct MidiEditorState {
     velocity_drag: Option<NoteRef>,
     pitch_anchor: Option<u8>,
     traversal: Option<NoteTraversal>,
+    note_start_input: String,
+    note_start_error: Option<String>,
     /// Rubber-band selection start (screen position).
     pub band: Option<egui::Pos2>,
     row_height: f32,
@@ -65,6 +67,8 @@ impl Default for MidiEditorState {
             velocity_drag: None,
             pitch_anchor: None,
             traversal: None,
+            note_start_input: String::new(),
+            note_start_error: None,
             band: None,
             row_height: DEFAULT_ROW_H,
             fit_pitches: false,
@@ -581,6 +585,47 @@ fn pencil_target_selector(ui: &mut Ui, parts: &[Part<'_>], target: &mut Option<C
         .labelled_by(label.id);
 }
 
+fn note_start_control(app: &mut SoundApp, ui: &mut Ui, parts: &[Part<'_>]) {
+    let button = ui.add_enabled(!app.midi.selected.is_empty(), egui::Button::new(crate::localization::text("Set note start")).small());
+    if button.clicked() {
+        let first = app
+            .midi
+            .selected
+            .iter()
+            .filter_map(|key| {
+                let part = parts.iter().find(|part| part.clip.id == key.clip)?;
+                Some(part.start.saturating_add(part.sequence.notes.get(key.index)?.start))
+            })
+            .min();
+        app.midi.note_start_input = first.map_or_else(String::new, |tick| {
+            let position = app.engine.session().tempo.bar_beat_at_tick(tick);
+            format!("{}|{}|{:03}", position.bar, position.beat, position.tick)
+        });
+        app.midi.note_start_error = None;
+    }
+    egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        let label = ui.label(crate::localization::text("Bar|Beat|Tick"));
+        let field = ui.add(egui::TextEdit::singleline(&mut app.midi.note_start_input).desired_width(120.0)).labelled_by(label.id);
+        if button.clicked() {
+            field.request_focus();
+        }
+        if field.changed() {
+            app.midi.note_start_error = None;
+        }
+        let enter = (field.has_focus() || field.lost_focus()) && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        if ui.button(crate::localization::text("Apply")).clicked() || enter {
+            let params = json!({"start": app.midi.note_start_input});
+            match apply_selected_note_edit(app, "midi.notes_set_start", params) {
+                Ok(()) => ui.close(),
+                Err(error) => app.midi.note_start_error = Some(error),
+            }
+        }
+        if let Some(error) = &app.midi.note_start_error {
+            ui.colored_label(Tokens::current().rec, error);
+        }
+    });
+}
+
 /// Whole-clip operations and piano-roll display controls.
 fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>]) -> f32 {
     let bar = Rect::from_min_max(pos2(header.min.x + 6.0, header.max.y), pos2(header.max.x - 6.0, ui.max_rect().max.y));
@@ -614,6 +659,7 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
                 }
             });
         });
+        note_start_control(app, ui, parts);
         ui.separator();
         pencil_target_selector(ui, parts, &mut app.midi.pencil_target, app.engine.session());
         let velocity = ui.label(crate::localization::text("New note velocity"));
@@ -643,7 +689,7 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
         }
     }
     if let Some(semitones) = duplicate {
-        apply_selected_note_edit(app, "midi.notes_duplicate", json!({"semitones": semitones}));
+        let _ = apply_selected_note_edit(app, "midi.notes_duplicate", json!({"semitones": semitones}));
     }
     tb.min_rect().bottom() + 3.0
 }
@@ -893,25 +939,25 @@ fn selected_parts(selected: &[NoteRef]) -> Vec<serde_json::Value> {
     grouped.into_iter().map(|(clip, indices)| json!({"clip": clip, "indices": indices})).collect()
 }
 
-fn apply_selected_note_edit(app: &mut SoundApp, command: &str, mut params: serde_json::Value) {
+fn apply_selected_note_edit(app: &mut SoundApp, command: &str, mut params: serde_json::Value) -> Result<(), String> {
     params["parts"] = json!(selected_parts(&app.midi.selected));
-    if let Ok(result) = app.run(command, params) {
-        // These edits can re-sort each sequence. Follow the note indices returned for each clip.
-        app.midi.traversal = None;
-        app.midi.selected = result["parts"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|part| {
-                let clip = part["clip"].as_u64().map(ClipId);
-                part["indices"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(move |index| Some(NoteRef { clip: clip?, index: usize::try_from(index.as_u64()?).ok()? }))
-            })
-            .collect();
-    }
+    let result = app.run(command, params)?;
+    // These edits can re-sort each sequence. Follow the note indices returned for each clip.
+    app.midi.traversal = None;
+    app.midi.selected = result["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|part| {
+            let clip = part["clip"].as_u64().map(ClipId);
+            part["indices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(move |index| Some(NoteRef { clip: clip?, index: usize::try_from(index.as_u64()?).ok()? }))
+        })
+        .collect();
+    Ok(())
 }
 
 /// Pointer interaction on the roll: note and band selection, drags and clicks.
@@ -976,10 +1022,10 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
     {
         if drag.resize {
             if drag.dx_ticks != 0 {
-                apply_selected_note_edit(app, "midi.notes_trim_end", json!({"ticks": drag.dx_ticks}));
+                let _ = apply_selected_note_edit(app, "midi.notes_trim_end", json!({"ticks": drag.dx_ticks}));
             }
         } else if drag.dx_ticks != 0 || drag.dy_semi != 0 {
-            apply_selected_note_edit(app, "midi.notes_move", json!({"ticks": drag.dx_ticks, "semitones": drag.dy_semi}));
+            let _ = apply_selected_note_edit(app, "midi.notes_move", json!({"ticks": drag.dx_ticks, "semitones": drag.dy_semi}));
         }
     }
     if resp.clicked()
@@ -1072,7 +1118,7 @@ fn note_keys(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, pitch_focused: bool)
             traverse_notes(&mut app.midi, g, step > 0, extend);
         }
         if duplicate != 0 && !app.midi.selected.is_empty() {
-            apply_selected_note_edit(app, "midi.notes_duplicate", json!({"semitones": duplicate}));
+            let _ = apply_selected_note_edit(app, "midi.notes_duplicate", json!({"semitones": duplicate}));
         }
         let (all, up, down, left, right, shift) = ui.input(|i| {
             let arrows = !i.modifiers.alt && !i.modifiers.command && !i.modifiers.ctrl;
@@ -1092,7 +1138,7 @@ fn note_keys(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, pitch_focused: bool)
         let semitones = (i64::from(up) - i64::from(down)) * if shift { 12 } else { 1 };
         let ticks = (i64::from(right) - i64::from(left)) * grid_ticks;
         if (semitones != 0 || ticks != 0) && !app.midi.selected.is_empty() {
-            apply_selected_note_edit(app, "midi.notes_move", json!({"ticks": ticks, "semitones": semitones}));
+            let _ = apply_selected_note_edit(app, "midi.notes_move", json!({"ticks": ticks, "semitones": semitones}));
         }
     }
     if !app.midi.selected.is_empty() && available && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) {
