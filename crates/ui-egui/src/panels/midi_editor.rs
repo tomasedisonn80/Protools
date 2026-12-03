@@ -575,6 +575,7 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
     let bar = Rect::from_min_max(pos2(header.min.x + 6.0, header.max.y), pos2(header.max.x - 6.0, ui.max_rect().max.y));
     let mut tb = ui.new_child(egui::UiBuilder::new().id_salt("midi_toolbar").max_rect(bar).layout(egui::Layout::top_down(egui::Align::Min)));
     let mut op = None;
+    let mut duplicate = None;
     tb.horizontal_wrapped(|ui| {
         grid_selector(ui, &mut app.midi.grid);
         if ui.small_button(crate::localization::text("Quantize")).on_hover_text(crate::localization::text("Quantize to the grid")).clicked() {
@@ -592,6 +593,16 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
         if ui.small_button(crate::localization::text("Legato")).clicked() {
             op = Some(("event.change_duration", json!({"legato": 0})));
         }
+        ui.add_enabled_ui(!app.midi.selected.is_empty(), |ui| {
+            ui.menu_button(crate::localization::text("Duplicate notes"), |ui| {
+                for (semitones, label) in [(12, "Octave up"), (-12, "Octave down")] {
+                    if ui.button(crate::localization::text(label)).clicked() {
+                        duplicate = Some(semitones);
+                        ui.close();
+                    }
+                }
+            });
+        });
         ui.separator();
         pencil_target_selector(ui, parts, &mut app.midi.pencil_target, app.engine.session());
         let velocity = ui.label(crate::localization::text("New note velocity"));
@@ -619,6 +630,9 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
         if app.run(id, params).is_ok() {
             app.midi.clear_selection();
         }
+    }
+    if let Some(semitones) = duplicate {
+        apply_selected_note_edit(app, "midi.notes_duplicate", json!({"semitones": semitones}));
     }
     tb.min_rect().bottom() + 3.0
 }
@@ -867,10 +881,10 @@ fn selected_parts(selected: &[NoteRef]) -> Vec<serde_json::Value> {
     grouped.into_iter().map(|(clip, indices)| json!({"clip": clip, "indices": indices})).collect()
 }
 
-fn move_selected(app: &mut SoundApp, ticks: i64, semitones: i64) {
-    let parts = selected_parts(&app.midi.selected);
-    if let Ok(result) = app.run("midi.notes_move", json!({"parts": parts, "ticks": ticks, "semitones": semitones})) {
-        // A move can re-sort each sequence. Follow notes in the clip whose indices were returned.
+fn apply_selected_note_edit(app: &mut SoundApp, command: &str, mut params: serde_json::Value) {
+    params["parts"] = json!(selected_parts(&app.midi.selected));
+    if let Ok(result) = app.run(command, params) {
+        // These edits can re-sort each sequence. Follow the note indices returned for each clip.
         app.midi.selected = result["parts"]
             .as_array()
             .into_iter()
@@ -952,7 +966,7 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
                 }
             }
         } else if drag.dx_ticks != 0 || drag.dy_semi != 0 {
-            move_selected(app, drag.dx_ticks, drag.dy_semi);
+            apply_selected_note_edit(app, "midi.notes_move", json!({"ticks": drag.dx_ticks, "semitones": drag.dy_semi}));
         }
     }
     if resp.clicked()
@@ -995,6 +1009,17 @@ fn note_keys(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, pitch_focused: bool)
         }
     }
     if available && (pitch_focused || ui.rect_contains_pointer(roll)) {
+        let duplicate = ui.input(|input| {
+            let m = input.modifiers;
+            if m.alt && m.shift && !m.command && !m.ctrl {
+                12 * (i64::from(input.key_pressed(egui::Key::ArrowUp)) - i64::from(input.key_pressed(egui::Key::ArrowDown)))
+            } else {
+                0
+            }
+        });
+        if duplicate != 0 && !app.midi.selected.is_empty() {
+            apply_selected_note_edit(app, "midi.notes_duplicate", json!({"semitones": duplicate}));
+        }
         let (all, up, down, left, right, shift) = ui.input(|i| {
             let arrows = !i.modifiers.alt && !i.modifiers.command && !i.modifiers.ctrl;
             (
@@ -1012,7 +1037,7 @@ fn note_keys(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, pitch_focused: bool)
         let semitones = (i64::from(up) - i64::from(down)) * if shift { 12 } else { 1 };
         let ticks = (i64::from(right) - i64::from(left)) * grid_ticks;
         if (semitones != 0 || ticks != 0) && !app.midi.selected.is_empty() {
-            move_selected(app, ticks, semitones);
+            apply_selected_note_edit(app, "midi.notes_move", json!({"ticks": ticks, "semitones": semitones}));
         }
     }
     if !app.midi.selected.is_empty() && available && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) {

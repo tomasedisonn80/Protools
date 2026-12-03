@@ -24,6 +24,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("midi.note_edit", "Edit Note", [], None, "{clip, index, pitch?, start_ticks?, length_ticks?, velocity?}", always, note_edit),
         cmd!("midi.note_delete", "Delete Notes", [], None, "{clip, indices: [n]} | {parts: [{clip, indices: [n]}]}", always, note_delete),
         cmd!(
+            "midi.notes_duplicate",
+            "Duplicate Notes at New Pitch",
+            [],
+            None,
+            "{clip, indices: [n] | parts: [{clip, indices: [n]}], semitones?: 12}",
+            always,
+            notes_duplicate
+        ),
+        cmd!(
             "midi.notes_move",
             "Move Notes",
             [],
@@ -152,6 +161,48 @@ fn note_delete(e: &mut Engine, p: &Value) -> Result<Value> {
         deleted += before - seq.notes.len();
     }
     Ok(json!({"deleted": deleted}))
+}
+
+fn notes_duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
+    let command = "midi.notes_duplicate";
+    let semitones = i64_or(p, "semitones", 12);
+    if semitones == 0 || !(-127..=127).contains(&semitones) {
+        return Err(bad(command, "`semitones` must move notes by 1 to 127 semitones"));
+    }
+    let parts = match note_parts(p, command)? {
+        Some(parts) => parts,
+        None => vec![NotePart { clip: clip_id(p, command)?, indices: indices(p) }],
+    };
+    let mut duplicated = Vec::with_capacity(parts.len());
+    for part in parts.into_iter().filter(|part| !part.indices.is_empty()) {
+        let seq = seq_mut(e, part.clip, command)?;
+        let mut selected = part.indices;
+        selected.sort_unstable();
+        selected.dedup();
+        let copies = duplicate_notes(seq, &selected, semitones)?;
+        duplicated.push(json!({"clip": part.clip.0, "indices": copies}));
+    }
+    Ok(json!({"parts": duplicated}))
+}
+
+fn duplicate_notes(seq: &mut Sequence, indices: &[usize], semitones: i64) -> Result<Vec<usize>> {
+    let command = "midi.notes_duplicate";
+    let start = seq.notes.len();
+    let copies = indices
+        .iter()
+        .map(|i| {
+            let mut copy = *seq.notes.get(*i).ok_or_else(|| bad(command, "note index out of range"))?;
+            let pitch = i64::from(copy.pitch) + semitones;
+            if !(0..=127).contains(&pitch) {
+                return Err(bad(command, "a copied note would be outside the MIDI pitch range"));
+            }
+            copy.pitch = pitch as u8;
+            Ok(copy)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    seq.notes.extend(copies);
+    let copied = (start..seq.notes.len()).collect();
+    Ok(sort_and_follow_notes(seq, &copied))
 }
 
 fn notes_move(e: &mut Engine, p: &Value) -> Result<Value> {

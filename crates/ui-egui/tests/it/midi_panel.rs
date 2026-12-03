@@ -428,3 +428,37 @@ fn piano_keys_select_all_notes_of_a_pitch_and_extend_across_adjacent_pitches() {
     assert_eq!(read(&h), [60, 60, 61, 62]);
     assert_eq!(h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap(), before);
 }
+
+#[test]
+fn one_octave_duplicate_gesture_preserves_the_originals_and_every_other_note_field() {
+    let (mut h, clip) = roll_harness(&[60, 65, 70]);
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let before = read(&mut h);
+    let first = drawn_note(&h, "C3").rect;
+    let second = drawn_note(&h, "F3").rect;
+    click_roll(&mut h, first.center(), egui::Modifiers::NONE);
+    click_roll(&mut h, second.center(), egui::Modifiers::SHIFT);
+    assert_eq!(h.state().midi.selected.len(), 2);
+
+    let modifiers = egui::Modifiers { alt: true, shift: true, ..egui::Modifiers::NONE };
+    h.event(Event::ModifiersChanged(modifiers));
+    h.event(Event::Key { key: egui::Key::ArrowUp, physical_key: None, pressed: true, repeat: false, modifiers });
+    h.run_steps(1);
+    h.event(Event::Key { key: egui::Key::ArrowUp, physical_key: None, pressed: false, repeat: false, modifiers });
+    h.event(Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(2);
+    let after = read(&mut h);
+    let originals = before["notes"].as_array().unwrap();
+    let notes = after["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), originals.len() + 2);
+    for note in originals {
+        assert!(notes.contains(note));
+    }
+    for note in &originals[..2] {
+        let mut copy = note.clone();
+        copy["pitch"] = json!(note["pitch"].as_u64().unwrap() + 12);
+        assert!(notes.contains(&copy), "the copy should differ only in pitch");
+    }
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&mut h), before);
+}
