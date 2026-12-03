@@ -287,6 +287,51 @@ pub fn midi_record_inputs(e: &Engine) -> Vec<(TrackId, Route)> {
     e.session().tracks.iter().filter(|t| records_midi_on(t)).map(|t| (t.id, t.mixer.input.clone())).collect()
 }
 
+/// Fit to surrounding barlines without extending a take over neighboring material.
+fn fit_midi_take_to_bars(s: &Session, existing: &[Clip], recorded: Range, sequence: &mut Sequence) -> Range {
+    let timeline_ticks = sequence
+        .notes
+        .iter()
+        .map(|note| (note.start, note.end()))
+        .chain(sequence.ctrls.iter().map(|event| (event.tick, event.tick.saturating_add(1))))
+        .chain(sequence.sysex.iter().map(|event| (event.tick, event.tick.saturating_add(1))));
+    let Some((first, end)) =
+        timeline_ticks.fold(None, |span, (first, end)| Some(span.map_or((first, end), |(lo, hi): (i64, i64)| (lo.min(first), hi.max(end)))))
+    else {
+        return recorded;
+    };
+    let tempo = &s.tempo;
+    let rate = s.sample_rate;
+    let base = tempo.samples_to_ticks(recorded.start, rate);
+    let first_bar = tempo.bar_beat_at_tick(base.saturating_add(first)).bar;
+    // A release on a barline closes the previous bar. A controller on it belongs to the next bar.
+    let last_bar = tempo.bar_beat_at_tick(base.saturating_add(end).saturating_sub(1)).bar;
+    let start = tempo.tick_to_samples(tempo.bar_start_tick(first_bar), rate).max(0);
+    let end = tempo.tick_to_samples(tempo.bar_start_tick(last_bar.saturating_add(1)), rate);
+    if end <= start {
+        return recorded;
+    }
+    let before_pass = Range::new(start.min(recorded.start), recorded.start);
+    let after_pass = Range::new(recorded.end, end.max(recorded.end));
+    if existing.iter().any(|clip| {
+        let range = clip.range();
+        (!before_pass.is_empty() && range.overlaps(&before_pass)) || (!after_pass.is_empty() && range.overlaps(&after_pass))
+    }) {
+        return recorded;
+    }
+    let shift = base.saturating_sub(tempo.samples_to_ticks(start, rate));
+    for note in &mut sequence.notes {
+        note.start = note.start.saturating_add(shift);
+    }
+    for event in &mut sequence.ctrls {
+        event.tick = event.tick.saturating_add(shift);
+    }
+    for event in &mut sequence.sysex {
+        event.tick = event.tick.saturating_add(shift);
+    }
+    Range::new(start, end)
+}
+
 /// [`add_midi_recording`] for the tracks that were in record when the pass started, with the MIDI
 /// inputs they had then (`inputs`, from [`midi_record_inputs`]), and for a pass that went over
 /// `range` as `pass` says. What a pass records is settled when it starts: a track listed takes
@@ -312,18 +357,23 @@ pub fn add_midi_recording_from(
     out.gaps =
         events.iter().take(MAX_MIDI_TAKE_EVENTS).filter(|ev| ev.status == MidiTakeEvent::LOST && ev.at >= range.start && ev.at < range.end).count()
             + usize::from(events.len() > MAX_MIDI_TAKE_EVENTS);
-    let takes: Vec<(TrackId, String, Sequence)> = {
+    let takes: Vec<_> = {
         let s = e.session();
+        let fit_bars = pass == MidiPass::Linear && s.edit.flag("options.midi_record_bar_bounds");
         s.tracks
             .iter()
             .filter_map(|t| {
                 let (_, route) = inputs.iter().find(|(id, _)| *id == t.id)?;
-                Some((t.id, t.name.clone(), midi_take_sequence(s, &MidiInput::of(route), range, pass, events, devices)))
+                let mut sequence = midi_take_sequence(s, &MidiInput::of(route), range, pass, events, devices);
+                if sequence.notes.is_empty() && sequence.ctrls.is_empty() {
+                    return None;
+                }
+                let clip_range = if fit_bars { fit_midi_take_to_bars(s, t.clips(), range, &mut sequence) } else { range };
+                Some((t.id, t.name.clone(), clip_range, sequence))
             })
-            .filter(|(_, _, seq)| !seq.notes.is_empty() || !seq.ctrls.is_empty())
             .collect()
     };
-    for (tid, name, seq) in takes {
+    for (tid, name, range, seq) in takes {
         let s = e.session_mut();
         let cid = s.new_clip_id();
         crate::edit::place_clip(s, tid, Clip::midi(cid, name, range.start, range.len(), seq));
@@ -357,6 +407,54 @@ mod tests {
         assert_eq!(clip.range(), range);
         let ClipContent::Midi { sequence } = clip.content else { panic!("not a MIDI clip") };
         sequence
+    }
+
+    #[test]
+    fn bar_fitted_midi_takes_preserve_the_performance_across_a_meter_change() {
+        let mut e = Engine::default();
+        let track = armed(&mut e, "Keys", "none");
+        e.session_mut().tempo.set_meter(3840, 3, 4).unwrap();
+        e.execute("options.midi_record_bar_bounds", &json!({"value": true})).unwrap();
+        let s = e.session();
+        let tick = |tick| s.tempo.tick_to_samples(tick, s.sample_rate);
+        let recorded = Range::new(tick(3500), tick(6900));
+        let fitted = Range::new(tick(0), tick(6720));
+        let events = [
+            ev(tick(3600), 0, 0x91, 62, 81),
+            ev(tick(3900), 0, 0xB1, 1, 67),
+            ev(tick(4000), 0, 0x81, 62, 24),
+            ev(tick(6500), 0, 0x92, 65, 104),
+            ev(tick(6700), 0, 0x82, 65, 17),
+        ];
+        assert_eq!(add_midi_recording(&mut e, recorded, &events, &["Keys".into()], false).clips.len(), 1);
+        let seq = sequence(&e, track, fitted);
+        assert_eq!(
+            seq.notes,
+            [
+                Note { start: 3600, length: 400, pitch: 62, velocity: 81, release_velocity: 24, channel: 1 },
+                Note { start: 6500, length: 200, pitch: 65, velocity: 104, release_velocity: 17, channel: 2 },
+            ]
+        );
+        assert_eq!(seq.ctrls, [CtrlEvent { tick: 3900, channel: 1, kind: CtrlKind::Cc(1), value: 67 }]);
+        e.execute("edit.undo", &json!({})).unwrap();
+        assert!(e.session().track(track).unwrap().clips().is_empty());
+    }
+
+    #[test]
+    fn fitting_does_not_overwrite_material_before_the_recording_pass() {
+        let mut e = Engine::default();
+        let track = armed(&mut e, "Keys", "none");
+        e.execute("options.midi_record_bar_bounds", &json!({"value": true})).unwrap();
+        let s = e.session_mut();
+        let neighbor = Clip::midi(s.new_clip_id(), "Existing take", 0, 3000, Sequence::default());
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(neighbor.clone());
+        let recorded = Range::new(12_000, 36_000);
+        let events = [ev(15_000, 0, 0x90, 62, 81), ev(18_000, 0, 0x80, 62, 24)];
+        let take = add_midi_recording(&mut e, recorded, &events, &["Keys".into()], false);
+        assert_eq!(take.clips.len(), 1);
+        let s = e.session();
+        assert_eq!(*s.find_clip(neighbor.id).unwrap().1, neighbor);
+        assert_eq!(s.find_clip(take.clips[0]).unwrap().1.range(), recorded);
     }
 
     #[test]

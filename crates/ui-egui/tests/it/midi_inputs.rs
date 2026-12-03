@@ -262,3 +262,18 @@ fn input_quantize_dialog_controls_the_ordinary_midi_recording_path() {
     let note = &notes["notes"][0];
     assert_eq!((note["start"].as_i64(), note["pitch"].as_u64(), note["velocity"].as_u64()), (Some(960), Some(62), Some(81)));
 }
+
+#[test]
+fn fit_midi_recordings_to_bars_is_a_checked_session_option() {
+    use soundcraft_ui_egui::menus::{command_for_path, invoke_menu, item_state};
+    const PATH: &str = "Options > Fit MIDI Recordings to Bars";
+    const COMMAND: &str = "options.midi_record_bar_bounds";
+    let (mut h, _, _) = recording_harness();
+    assert_eq!(command_for_path(PATH, &[]).as_deref(), Some(COMMAND));
+    let app = h.state_mut();
+    assert_eq!(item_state(app, PATH, Some(COMMAND)), (true, false));
+    invoke_menu(app, COMMAND, PATH);
+    assert_eq!(item_state(app, PATH, Some(COMMAND)), (true, true));
+    invoke_menu(app, COMMAND, PATH);
+    assert_eq!(item_state(app, PATH, Some(COMMAND)), (true, false));
+}
