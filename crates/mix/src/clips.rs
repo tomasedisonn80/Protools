@@ -2,7 +2,65 @@ use super::{Bound, Clip, ClipContent, Plugin, Range, Samples, Session, TrackId, 
 use soundcraft_model::ClipId;
 
 const EQ_PREFIX: &str = "eq.";
-const DYNAMICS_PREFIX: &str = "comp.";
+pub const CLIP_DYNAMICS_MODE: &str = "dynamics.mode";
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ClipDynamics {
+    #[default]
+    Compressor,
+    Gate,
+}
+
+impl ClipDynamics {
+    pub fn parse(mode: &str) -> Option<Self> {
+        match mode {
+            "compressor" => Some(Self::Compressor),
+            "gate" => Some(Self::Gate),
+            _ => None,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Compressor => "compressor",
+            Self::Gate => "gate",
+        }
+    }
+
+    pub fn plugin(self) -> &'static str {
+        match self {
+            Self::Compressor => "compressor",
+            Self::Gate => "expander_gate",
+        }
+    }
+
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Self::Compressor => "comp.",
+            Self::Gate => "gate.",
+        }
+    }
+
+    pub fn stored(self) -> f64 {
+        match self {
+            Self::Compressor => 0.0,
+            Self::Gate => 1.0,
+        }
+    }
+
+    pub fn of(session: &Session, clip: ClipId) -> Self {
+        configured_clip_fx_params(session, clip.0).and_then(clip_dynamics_mode).unwrap_or_default()
+    }
+}
+
+fn clip_dynamics_mode<'a>(mut params: impl Iterator<Item = (&'a str, f32)>) -> Option<ClipDynamics> {
+    let (_, value) = params.find(|(key, _)| *key == CLIP_DYNAMICS_MODE)?;
+    match value {
+        0.0 => Some(ClipDynamics::Compressor),
+        1.0 => Some(ClipDynamics::Gate),
+        _ => None,
+    }
+}
 
 /// The configured processing sections and bypass state for an audio clip.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -16,19 +74,23 @@ pub struct ClipEffectsStatus {
 /// Read the same clip effect configuration used for playback and offline rendering.
 pub fn clip_effects_status(s: &Session, clip: ClipId) -> ClipEffectsStatus {
     let mut status = ClipEffectsStatus { bypassed: clip_fx_bypassed(s, clip.0), ..Default::default() };
-    for (key, _) in configured_clip_fx_params(s, clip.0).into_iter().flatten() {
-        status.eq |= key.starts_with(EQ_PREFIX);
-        status.dynamics |= key.starts_with(DYNAMICS_PREFIX);
-        status.gain |= key == "gain";
+    if let Some(params) = configured_clip_fx_params(s, clip.0) {
+        let mode = clip_dynamics_mode(params.clone());
+        let prefix = mode.unwrap_or_default().prefix();
+        status.dynamics = mode.is_some();
+        for (key, _) in params {
+            status.eq |= key.starts_with(EQ_PREFIX);
+            status.dynamics |= key.starts_with(prefix);
+            status.gain |= key == "gain";
+        }
     }
     status
 }
 
-/// Clip Effects: an EQ and a compressor per clip, configured from `edit.values`
-/// (`clip_fx.<clip>.eq.<param>`, `clip_fx.<clip>.comp.<param>`, `clip_fx.<clip>.gain`).
+/// EQ, dynamics and output gain configured by the clip's stored effects settings.
 pub(crate) struct ClipFx {
     eq: Option<Box<dyn Plugin>>,
-    comp: Option<Box<dyn Plugin>>,
+    dynamics: Option<(ClipDynamics, Box<dyn Plugin>)>,
     gain_db: f32,
     sr: f32,
     ch: usize,
@@ -90,12 +152,12 @@ impl std::fmt::Write for Key {
 
 impl ClipFx {
     pub(crate) fn new(sr: f32, ch: usize) -> ClipFx {
-        ClipFx { eq: None, comp: None, gain_db: 0.0, sr, ch }
+        ClipFx { eq: None, dynamics: None, gain_db: 0.0, sr, ch }
     }
     /// Clear filter, detector and lookahead history (transport stop / locate).
     pub(crate) fn reset(&mut self) {
-        for p in self.eq.iter_mut().chain(self.comp.iter_mut()) {
-            p.reset();
+        for plugin in self.eq.iter_mut().chain(self.dynamics.iter_mut().map(|(_, plugin)| plugin)) {
+            plugin.reset();
         }
     }
     fn make(&self, id: &str) -> Option<Box<dyn Plugin>> {
@@ -104,20 +166,21 @@ impl ClipFx {
             p
         })
     }
-    /// Modules exist only when one of their parameters is set.
+    /// Legacy modules exist only when a parameter is set. A selected dynamics mode is explicit.
     pub(crate) fn configure<'a>(&mut self, params: impl Iterator<Item = (&'a str, f32)> + Clone) {
         self.gain_db = 0.0;
         let has_eq = params.clone().any(|(k, _)| k.starts_with(EQ_PREFIX));
-        let has_comp = params.clone().any(|(k, _)| k.starts_with(DYNAMICS_PREFIX));
+        let mode = clip_dynamics_mode(params.clone());
+        let selected = mode.unwrap_or_default();
+        let prefix = selected.prefix();
+        let dynamics = (mode.is_some() || params.clone().any(|(k, _)| k.starts_with(prefix))).then_some(selected);
         if has_eq && self.eq.is_none() {
             self.eq = self.make("eq_7band");
         } else if !has_eq {
             self.eq = None;
         }
-        if has_comp && self.comp.is_none() {
-            self.comp = self.make("compressor");
-        } else if !has_comp {
-            self.comp = None;
+        if dynamics != self.dynamics.as_ref().map(|(mode, _)| *mode) {
+            self.dynamics = dynamics.and_then(|mode| self.make(mode.plugin()).map(|plugin| (mode, plugin)));
         }
         for (k, v) in params {
             if let Some(p) = k.strip_prefix(EQ_PREFIX) {
@@ -126,8 +189,8 @@ impl ClipFx {
                 {
                     eq.set_param(p, v);
                 }
-            } else if let Some(p) = k.strip_prefix(DYNAMICS_PREFIX) {
-                if let Some(c) = &mut self.comp
+            } else if let Some(p) = k.strip_prefix(prefix) {
+                if let Some((_, c)) = &mut self.dynamics
                     && c.param(p) != Some(v)
                 {
                     c.set_param(p, v);
@@ -137,16 +200,16 @@ impl ClipFx {
             }
         }
     }
-    /// Whether the EQ or compressor is on: only they carry parameters that settle (a gain does not).
+    /// Whether a configured module needs time to settle (output gain alone does not).
     pub(crate) fn has_smoothed_modules(&self) -> bool {
-        self.eq.is_some() || self.comp.is_some()
+        self.eq.is_some() || self.dynamics.is_some()
     }
     pub(crate) fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
         if let Some(eq) = &mut self.eq {
             eq.process(io, frames);
         }
-        if let Some(c) = &mut self.comp {
-            c.process(io, frames);
+        if let Some((_, dynamics)) = &mut self.dynamics {
+            dynamics.process(io, frames);
         }
         if self.gain_db.abs() > 1e-6 {
             let g = db_to_gain(self.gain_db);

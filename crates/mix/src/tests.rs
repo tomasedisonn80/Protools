@@ -2638,6 +2638,66 @@ fn render_clips_full_span(s: &Session, track: TrackId, range: Range) -> Vec<Vec<
 }
 
 #[test]
+fn clip_gate_attenuates_quiet_audio_without_processing_the_neighbor_clip() {
+    use crate::{CLIP_DYNAMICS_MODE, ClipDynamics, clip_effects_status};
+
+    let mut session = Session::default();
+    session.edit.click = false;
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    let gated = session.new_clip_id();
+    let neighbor = session.new_clip_id();
+    let source = SourceId(900);
+    let audio: Vec<_> = (0..8192).map(|frame| if (4096..6144).contains(&frame) { 0.5 } else { 0.02 }).collect();
+    session.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![audio] })));
+    let track_model = session.track_mut(track).unwrap();
+    track_model.mixer.pan = vec![-1.0];
+    track_model
+        .playlist_mut()
+        .unwrap()
+        .clips
+        .extend([Clip::audio(gated, "Quiet and loud", source, 0, 0, 8192), Clip::audio(neighbor, "Adjacent copy", source, 0, 8192, 8192)]);
+    let set = |session: &mut Session, param: &str, value| {
+        session.edit.values.insert(format!("clip_fx.{}.{param}", gated.0), value);
+    };
+    let span = Range::new(0, 16_384);
+    let dry = render_range(&session, span, 257);
+    for (parameter, value) in [
+        ("comp.threshold", -12.0),
+        ("comp.ratio", 8.0),
+        ("comp.attack", 0.1),
+        ("gate.threshold", -20.0),
+        ("gate.range", 18.0),
+        ("gate.hold", 0.0),
+        ("gate.attack", 0.05),
+        ("gate.release", 1.0),
+    ] {
+        set(&mut session, parameter, value);
+    }
+    // Existing compressor parameters are active in a session that has never selected a mode.
+    let legacy = render_range(&session, span, 257);
+    assert!(legacy[0][5400] < 0.8 * dry[0][5400]);
+    set(&mut session, CLIP_DYNAMICS_MODE, ClipDynamics::Gate.stored());
+    let wet = render_range(&session, span, 257);
+    let baked = render_clips(&session, track, span);
+    for output in [&wet[0], &baked[0]] {
+        for at in [2048, 7800] {
+            assert!((output[at] / dry[0][at] - db_to_gain(-18.0)).abs() < 1e-5, "incorrect gate range at {at}");
+        }
+        assert!((output[5400] - dry[0][5400]).abs() < 1e-6);
+        assert_eq!(&output[8192..], &dry[0][8192..]);
+    }
+    assert!(clip_effects_status(&session, gated).dynamics);
+    assert!(!clip_effects_status(&session, neighbor).dynamics);
+
+    let mut reopened = Session::from_json(&session.to_json().unwrap()).unwrap();
+    reopened.pool = session.pool.clone();
+    assert_eq!(ClipDynamics::of(&reopened, gated), ClipDynamics::Gate);
+    assert_eq!(render_range(&reopened, span, 257), wet);
+    set(&mut reopened, CLIP_DYNAMICS_MODE, ClipDynamics::Compressor.stored());
+    assert_eq!(render_range(&reopened, span, 257), legacy);
+}
+
+#[test]
 fn consolidate_clip_effects_cover_the_clip_and_its_tail() {
     let fx_sets: [&[(&str, f64)]; 3] =
         [&[("comp.lookahead", 5.0), ("comp.threshold", -20.0), ("gain", -6.0)], &[("eq.hpf_on", 1.0), ("gain", 3.0)], &[("eq.low_shelf_gain", 12.0)]];
