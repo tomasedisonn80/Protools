@@ -567,3 +567,51 @@ fn live_input_states_of_restored_tracks_start_disabled() {
     assert!(!mixer.record_arm && !mixer.input_monitor);
     assert!(e.session().track(b).unwrap().mixer.input_monitor);
 }
+
+#[test]
+fn send_transfer_preserves_routing_settings_and_retargets_all_three_lanes() {
+    let mut s = Session::default();
+    let source = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Source"));
+    let dest = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Destination"));
+    let bus = s.add_bus("Effects", ChannelFormat::Stereo);
+    let mut e = Engine::new(s);
+    e.execute("mix.send", &json!({"track": source.0, "slot": "a", "bus": "Effects", "level_db": -8.5, "pre_fader": true})).unwrap();
+    e.execute("mix.send_level", &json!({"track": source.0, "slot": "a", "pan": 0.4, "mute": true})).unwrap();
+    for (param, first, last) in [("level", -11.0, -4.0), ("pan", -0.4, 0.2), ("mute", 0.0, 1.0)] {
+        for (at, value) in [(10, first), (40, last)] {
+            e.execute("automation.set_point", &json!({"track": source.0, "param": format!("send_a_{param}"), "at": at, "value": value})).unwrap();
+        }
+    }
+    // An otherwise empty destination can still have an envelope from an earlier send.
+    e.execute("automation.set_point", &json!({"track": dest.0, "param": "send_j_pan", "at": 20, "value": -0.6})).unwrap();
+    let undo_before = e.undo_history().len();
+    assert!(e.execute("mix.send_copy", &json!({"track": source.0, "slot": "a", "to_track": dest.0, "to_slot": "j"})).is_err());
+    assert_eq!(e.undo_history().len(), undo_before);
+    let original = e.session().track(source).unwrap().clone();
+    assert_eq!(original.mixer.sends[0].as_ref().unwrap().target, soundcraft_model::Route::Bus(bus));
+
+    e.execute("mix.send_copy", &json!({"track": source.0, "slot": "a", "to_track": dest.0, "to_slot": "b"})).unwrap();
+    let copied = e.session().track(dest).unwrap().clone();
+    assert_eq!(copied.mixer.sends[1], original.mixer.sends[0]);
+    e.execute("mix.send_move", &json!({"track": dest.0, "slot": "b", "to_slot": "c"})).unwrap();
+    let moved = e.session().track(dest).unwrap();
+    assert!(moved.mixer.sends[1].is_none());
+    assert_eq!(moved.mixer.sends[2], original.mixer.sends[0]);
+    for (before, copy, after) in [
+        (AutoParam::SendLevel(0), AutoParam::SendLevel(1), AutoParam::SendLevel(2)),
+        (AutoParam::SendPan(0), AutoParam::SendPan(1), AutoParam::SendPan(2)),
+        (AutoParam::SendMute(0), AutoParam::SendMute(1), AutoParam::SendMute(2)),
+    ] {
+        assert_eq!(copied.lane(&copy).unwrap().points, original.lane(&before).unwrap().points);
+        assert_eq!(moved.lane(&after).unwrap().points, original.lane(&before).unwrap().points);
+        assert!(moved.lane(&copy).is_none());
+    }
+    assert_eq!(moved.lane(&AutoParam::SendPan(9)), copied.lane(&AutoParam::SendPan(9)));
+    assert_eq!(e.session().track(source).unwrap().automation, original.automation);
+    assert_eq!(e.undo_history().len(), undo_before + 2);
+    assert!(e.undo());
+    assert_eq!(e.session().track(dest).unwrap().mixer.sends, copied.mixer.sends);
+    assert_eq!(e.session().track(dest).unwrap().automation, copied.automation);
+    assert!(e.undo());
+    assert!(e.session().track(dest).unwrap().mixer.sends.iter().all(Option::is_none));
+}

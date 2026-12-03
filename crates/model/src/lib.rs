@@ -95,3 +95,18 @@ pub fn plugin_automation_write_enabled(edit: &EditState, track: &Track, insert: 
         && !edit.flag(&plugin_automation_protected_flag(track.id, slot))
         && edit.flag(&plugin_automation_arm_flag(track.id, slot, param))
 }
+
+/// Send lanes retain slot identity independently of the current route assignment.
+pub fn send_automation_slot(param: &AutoParam) -> Option<usize> {
+    match param {
+        AutoParam::SendLevel(slot) | AutoParam::SendPan(slot) | AutoParam::SendMute(slot) => Some(usize::from(*slot)),
+        _ => None,
+    }
+}
+
+/// A destination is free only when neither a send nor recorded automation occupies it.
+pub fn send_transfer_destination_available(track: &Track, slot: usize) -> bool {
+    !matches!(track.kind, TrackKind::Master | TrackKind::Vca | TrackKind::Video)
+        && track.mixer.sends.get(slot).is_some_and(Option::is_none)
+        && !track.automation.iter().any(|lane| send_automation_slot(&lane.param) == Some(slot) && !lane.points.is_empty())
+}

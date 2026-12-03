@@ -159,6 +159,12 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             send
         ),
+        cmd!("mix.send_move", "Move Send", [], None, "{track?, slot, to_track?, to_slot} (empty destination)", has_selection, |e, p| transfer_send(
+            e, p, false
+        )),
+        cmd!("mix.send_copy", "Copy Send", [], None, "{track?, slot, to_track?, to_slot} (empty destination)", has_selection, |e, p| transfer_send(
+            e, p, true
+        )),
         cmd!("mix.send_remove", "Remove Send", [], None, "{track?, slot}", has_selection, |e, p| {
             let (t, slot) = track_slot(e, p, "mix.send_remove", SEND_SLOTS)?;
             if let Some(tr) = e.session_mut().track_mut(t)
@@ -688,6 +694,52 @@ fn send(e: &mut Engine, p: &Value) -> Result<Value> {
         *x = Some(sl);
     }
     Ok(json!({"slot": slot, "bus": bid}))
+}
+
+fn transfer_send(e: &mut Engine, p: &Value, copy: bool) -> Result<Value> {
+    use soundcraft_model::{Route, send_automation_slot, send_transfer_destination_available};
+    let id = if copy { "mix.send_copy" } else { "mix.send_move" };
+    let (from, slot) = track_slot(e, p, id, SEND_SLOTS)?;
+    let to = super::track_param(e, id, p, "to_track")?.unwrap_or(from);
+    let to_slot = slot_of(p, "to_slot", SEND_SLOTS).ok_or_else(|| bad(id, "`to_slot` must name a send slot"))?;
+    let s = e.session();
+    let source = s.track(from).ok_or_else(|| bad(id, "no source track"))?;
+    let send = source.mixer.sends.get(slot).and_then(Option::as_ref).ok_or_else(|| bad(id, "empty source slot"))?;
+    if !matches!(&send.target, Route::Bus(bus) if s.bus(*bus).is_some()) {
+        return Err(bad(id, "source send must route to an existing bus"));
+    }
+    let destination = s.track(to).ok_or_else(|| bad(id, "no destination track"))?;
+    if !send_transfer_destination_available(destination, to_slot) {
+        return Err(bad(id, "destination must support sends and have an empty slot with no recorded automation"));
+    }
+
+    let send = send.clone();
+    let lanes: Vec<_> = source
+        .automation
+        .iter()
+        .filter(|lane| send_automation_slot(&lane.param) == Some(slot))
+        .cloned()
+        .map(|mut lane| {
+            lane.param = match lane.param {
+                AutoParam::SendLevel(_) => AutoParam::SendLevel(to_slot as u8),
+                AutoParam::SendPan(_) => AutoParam::SendPan(to_slot as u8),
+                AutoParam::SendMute(_) => AutoParam::SendMute(to_slot as u8),
+                _ => lane.param,
+            };
+            lane
+        })
+        .collect();
+    let s = e.session_mut();
+    if !copy {
+        let source = s.track_mut(from).ok_or_else(|| bad(id, "no source track"))?;
+        source.mixer.sends[slot] = None;
+        source.automation.retain(|lane| send_automation_slot(&lane.param) != Some(slot));
+    }
+    let destination = s.track_mut(to).ok_or_else(|| bad(id, "no destination track"))?;
+    destination.mixer.sends[to_slot] = Some(send);
+    destination.automation.retain(|lane| send_automation_slot(&lane.param) != Some(to_slot));
+    destination.automation.extend(lanes);
+    Ok(json!({"track": to, "slot": to_slot}))
 }
 
 fn send_level(e: &mut Engine, p: &Value) -> Result<Value> {

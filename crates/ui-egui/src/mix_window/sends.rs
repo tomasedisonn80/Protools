@@ -397,6 +397,37 @@ enum SendFooter {
     /// A new bus in this format (`mono` or `stereo`), with the send going to it.
     NewBus(&'static str),
     RemoveSend,
+    Transfer {
+        copy: bool,
+        track: TrackId,
+        slot: usize,
+    },
+}
+
+fn send_transfer_menu(ui: &mut Ui, app: &SoundApp, label: &str, copy: bool) -> Option<SendFooter> {
+    let mut picked = None;
+    ui.menu_button(crate::localization::text(label), |ui| {
+        egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+            for track in &app.engine.session().tracks {
+                let slots: Vec<_> =
+                    (0..soundcraft_model::SEND_SLOTS).filter(|&slot| soundcraft_model::send_transfer_destination_available(track, slot)).collect();
+                if slots.is_empty() {
+                    continue;
+                }
+                ui.push_id(track.id.0, |ui| {
+                    ui.menu_button(&track.name, |ui| {
+                        for slot in slots {
+                            if ui.button(crate::localized_format!("Send {}", (b'A' + slot as u8) as char)).clicked() {
+                                picked = Some(SendFooter::Transfer { copy, track: track.id, slot });
+                                egui::Popup::close_all(ui.ctx());
+                            }
+                        }
+                    });
+                });
+            }
+        });
+    });
+    picked
 }
 
 /// The send's destination menu: a title and the bus search on top, the matching buses in a list
@@ -452,6 +483,13 @@ fn send_route_menu(app: &mut SoundApp, ui: &Ui, field: &egui::Response, id: Trac
                     return Some(SendFooter::NewBus(format));
                 }
             }
+            if matches!(target, Some(Route::Bus(bus)) if app.engine.session().bus(*bus).is_some()) {
+                for (label, copy) in [("Move send to…", false), ("Copy send to…", true)] {
+                    if let Some(action) = send_transfer_menu(ui, app, label, copy) {
+                        return Some(action);
+                    }
+                }
+            }
             if has_send && ui.button(crate::localization::text("Remove send")).clicked() {
                 ui.close();
                 return Some(SendFooter::RemoveSend);
@@ -493,6 +531,15 @@ fn send_route_menu(app: &mut SoundApp, ui: &Ui, field: &egui::Response, id: Trac
                 && app.run("mix.send", send_params(app, &format!("Bus {n}"))).is_ok()
             {
                 show_new_send(app);
+            }
+        }
+        Some(SendFooter::Transfer { copy, track, slot: destination }) => {
+            let command = if copy { "mix.send_copy" } else { "mix.send_move" };
+            if app.run(command, json!({"track": id.0, "slot": slot, "to_track": track.0, "to_slot": destination})).is_ok()
+                && !copy
+                && app.ui.send_window == Some((id, slot))
+            {
+                app.ui.send_window = Some((track, destination));
             }
         }
         Some(SendFooter::RemoveSend) => {
