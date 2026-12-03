@@ -1,6 +1,21 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Assign Alternate Playlist" => "Atribuir playlist alternativa",
+        "Playlists for {}" => "Playlists de {}",
+        "{} · {}" => "{} · {}",
+        "{track}, samples {start}–{end}: missing media" => "{track}, amostras {start}–{end}: mídia ausente",
+        "Handle length (seconds)" => "Duração das margens (segundos)",
+        "Estimated source tempo: {bpm:.1} BPM" => "Andamento estimado da fonte: {bpm:.1} BPM",
+        "Field Recorder Metadata" => "Metadados do gravador de campo",
+        "Channel {index}" => "Canal {index}",
+        "Scene" => "Cena",
+        "Take" => "Tomada",
+        "Analyze Source Tempo" => "Analisar andamento da fonte",
+        "Apply Stretch" => "Aplicar alongamento",
+        "Source tempo could not be determined." => "Não foi possível estimar o andamento da fonte.",
+        "Analyzing source audio…" => "Analisando o áudio da fonte…",
+        "Save Translation Report…" => "Salvar relatório de conversão…",
         "Embedded audio sources: {count}" => "Fontes de áudio incorporadas: {count}",
         "Default score display grid" => "Grade padrão de exibição da partitura",
         "Separate tags with commas" => "Separe as tags com vírgulas",

@@ -1852,3 +1852,18 @@ automation	trim	微调
 	Timed transcript	定时转录文本
 	Attach	附加
 	Expander/Gate	扩展器/噪声门
+	Assign Alternate Playlist	分配候选播放列表
+	Playlists for {}	{} 的播放列表
+	{} · {}	{} · {}
+	{track}, samples {start}–{end}: missing media	{track}，采样 {start}–{end}：缺少媒体
+	Handle length (seconds)	音频余量长度（秒）
+	Estimated source tempo: {bpm:.1} BPM	估算的源速度：{bpm:.1} BPM
+	Field Recorder Metadata	现场录音机元数据
+	Channel {index}	通道 {index}
+	Scene	场次
+	Take	镜次
+	Analyze Source Tempo	分析源速度
+	Apply Stretch	应用伸缩
+	Source tempo could not be determined.	无法估算源速度。
+	Analyzing source audio…	正在分析源音频…
+	Save Translation Report…	保存转换报告…
