@@ -15,7 +15,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "AudioSuite Process",
         [],
         None,
-        "{process: <built-in plugin id (engine.plugins)> | normalize | reverse | invert | gain | duplicate | time_stretch | pitch_shift | varispeed | speed_ramp | signal_generator, params?: {..}, clips?, tracks?, start?, end?, handle_seconds?: 0..60} — handles retain processed audio beyond the selected clips for length-preserving effects; signal_generator fills start..end (default: the selection) with a new clip on each audio track in `tracks` (default: the selected tracks); speed_ramp takes change (0 slow down, 1 speed up), selection (0 fit to, 1 extend) and fades (1 on, 0 off)",
+        "{process: <built-in plugin id (engine.plugins)> | normalize | reverse | invert | gain | duplicate | time_stretch | pitch_shift | varispeed | speed_ramp | signal_generator, params?: {..}, clips?, tracks?, start?, end?, handle_seconds?: 0..60, use_in_playlist?: bool} — use_in_playlist=false returns processed source IDs without placing clips; handles retain processed audio beyond the selected clips for length-preserving effects; signal_generator fills start..end (default: the selection) on each selected audio track; speed_ramp takes change (0 slow down, 1 speed up), selection (0 fit to, 1 extend) and fades (1 on, 0 off)",
         has_selection,
         process
     )]
@@ -83,7 +83,7 @@ fn frame_limit(name: &str, ratio: f64, semitones: f32, sr: f64, to: u32, selecti
     }
 }
 
-/// Process each target clip's audio and replace the clip with one backed by a new source.
+/// Process each target clip's audio into a new source, optionally using it in the playlist.
 fn process(e: &mut Engine, p: &Value) -> Result<Value> {
     let name = str_param(p, "process").or_else(|| str_param(p, "plugin")).ok_or_else(|| bad("audiosuite.process", "`process` required"))?.to_string();
     let params: Vec<(String, f32)> = p
@@ -112,11 +112,15 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
     if !known {
         return Err(bad("audiosuite.process", format!("unknown process `{name}`")));
     }
+    let use_in_playlist = match p.get("use_in_playlist") {
+        Some(value) => value.as_bool().ok_or_else(|| bad("audiosuite.process", "use_in_playlist must be boolean"))?,
+        None => true,
+    };
     let wanted_handles = requested_handles(e, p, &name)?;
     if soundcraft_dsp::is_generator(&name) && p.get("clips").is_none() && p.get("clip").is_none() {
         let r = range_param(e, "audiosuite.process", p)?;
         if !r.is_empty() {
-            return generate(e, p, &name, &params, r);
+            return generate(e, p, &name, &params, r, use_in_playlist);
         }
     }
     let ids = clip_ids_param(e, p);
@@ -140,7 +144,7 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
     // (pitch_shift resamples its stretched result back to the input length)
     let grows = if name == "pitch_shift" { 1.0 } else { growth(&name, ratio, semitones, sr.as_f64(), to, selection).max(1.0) };
     validate_budget(e.session(), &ids, wanted_handles, most, grows)?;
-    let mut done = 0;
+    let mut sources = Vec::new();
     for id in ids {
         let Some((track, clip)) = e.session().find_clip(id).map(|(t, c)| (t, c.clone())) else { continue };
         if !clip.is_audio() {
@@ -184,6 +188,10 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
         let new_name = format!("{}-{}", clip.name, short(&name));
         let s = e.session_mut();
         let src = crate::io::add_source(s, &new_name, buf, None, FileFormat::Wav);
+        sources.push(src);
+        if !use_in_playlist {
+            continue;
+        }
         let mut nc: Clip = clip.clone();
         nc.name = new_name;
         nc.content = ClipContent::Audio { source: src, offset: handles.rendered_start(&name) };
@@ -201,9 +209,12 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
             nc.gain_env.clear();
         }
         super::more_util::replace_clip(s, track, id, nc);
-        done += 1;
     }
-    Ok(json!({"processed": done, "process": name}))
+    if use_in_playlist {
+        Ok(json!({"processed": sources.len(), "process": name}))
+    } else {
+        Ok(json!({"processed": sources.len(), "process": name, "sources": sources}))
+    }
 }
 
 fn validate_budget(s: &Session, ids: &[ClipId], wanted_handles: Samples, limit: usize, growth: f64) -> Result<()> {
@@ -243,7 +254,7 @@ fn render_input(s: &Session, track: TrackId, clip: &Clip, handles: Handles) -> V
 
 /// Fill `r` on each selected audio track with a new clip from the generator `name`, over
 /// whatever was there, like Pro Tools' Signal Generator.
-fn generate(e: &mut Engine, p: &Value, name: &str, params: &[(String, f32)], r: Range) -> Result<Value> {
+fn generate(e: &mut Engine, p: &Value, name: &str, params: &[(String, f32)], r: Range, use_in_playlist: bool) -> Result<Value> {
     let sr = e.session().sample_rate;
     let tracks = tracks_param(e, "audiosuite.process", p)?;
     let mut budget = soundcraft_mix::MAX_RENDER_SAMPLES;
@@ -259,6 +270,7 @@ fn generate(e: &mut Engine, p: &Value, name: &str, params: &[(String, f32)], r: 
             .ok_or_else(|| bad("audiosuite.process", "too much audio to generate in one command"))?;
     }
     let mut clips = Vec::new();
+    let mut sources = Vec::new();
     for track in tracks {
         let Some(t) = e.session().track(track).filter(|t| t.kind == TrackKind::Audio) else { continue };
         let channels = t.channels().max(1);
@@ -268,14 +280,21 @@ fn generate(e: &mut Engine, p: &Value, name: &str, params: &[(String, f32)], r: 
         apply(name, params, &mut audio, sr.as_f64() as f32)?;
         let s = e.session_mut();
         let src = crate::io::add_source(s, &clip_name, AudioBuffer { sample_rate: sr.hz(), channels: audio }, None, FileFormat::Wav);
-        let id = s.new_clip_id();
-        crate::edit::place_clip(s, track, Clip::audio(id, &clip_name, src, 0, r.start, i64::try_from(frames).unwrap_or(0)));
-        clips.push(id.0);
+        sources.push(src);
+        if use_in_playlist {
+            let id = s.new_clip_id();
+            crate::edit::place_clip(s, track, Clip::audio(id, &clip_name, src, 0, r.start, i64::try_from(frames).unwrap_or(0)));
+            clips.push(id.0);
+        }
     }
-    if clips.is_empty() {
+    if sources.is_empty() {
         return Err(bad("audiosuite.process", "select an audio track to generate on"));
     }
-    Ok(json!({"processed": clips.len(), "process": name, "clips": clips}))
+    if use_in_playlist {
+        Ok(json!({"processed": clips.len(), "process": name, "clips": clips}))
+    } else {
+        Ok(json!({"processed": sources.len(), "process": name, "sources": sources}))
+    }
 }
 
 /// Run plugin `id` with `params` over `audio`, in place.
@@ -453,6 +472,28 @@ mod tests {
         e.execute("audiosuite.process", &generator).unwrap();
         let ranges: Vec<_> = e.session().tracks[0].clips().iter().map(|c| (c.start, c.length)).collect();
         assert_eq!(ranges, vec![(0, 32), (32, 64)]);
+    }
+
+    #[test]
+    fn a_source_only_generator_leaves_audio_under_the_selection_intact() {
+        let (mut e, id) = gained_clip();
+        let track = e.session().find_clip(id).unwrap().0;
+        let before = e.session_arc();
+        let args = json!({
+            "process": "signal_generator", "tracks": [track.0], "start": 16, "end": 4_816,
+            "params": {"freq": 440.0, "level": -6.0}, "use_in_playlist": false,
+        });
+        let result = e.execute("audiosuite.process", &args).unwrap();
+        assert_eq!(result["processed"], 1);
+        let source = soundcraft_model::SourceId(result["sources"][0].as_u64().unwrap());
+        let s = e.session();
+        assert_eq!(s.tracks, before.tracks);
+        assert_eq!(s.edit, before.edit);
+        let audio = s.pool.get(source).unwrap();
+        assert_eq!(audio.frames(), 4_800);
+        assert!((soundcraft_dsp::offline::peak(&audio.buffer.channels) - 0.5).abs() < 0.01);
+        assert!(e.undo());
+        assert_eq!(e.session(), before.as_ref());
     }
 
     #[test]
