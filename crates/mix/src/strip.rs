@@ -243,12 +243,13 @@ pub(crate) struct LiveInput<'a> {
     pub(crate) recording: bool,
 }
 
-/// The block being rendered: where it starts, its length, and whether any track is soloed.
+/// The block being rendered and its session-wide control state.
 #[derive(Clone, Copy)]
 pub(crate) struct Block {
     pub(crate) pos: Samples,
     pub(crate) frames: usize,
     pub(crate) any_solo: bool,
+    pub(crate) automation_suspended: bool,
 }
 
 fn zero_buf(buf: &mut [Vec<f32>], frames: usize) {
@@ -343,7 +344,7 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
         // instance and the rendered audio matches the plugin's defaults — e.g. a saved
         // `level = -12 dB` sounds the same as `level = -6 dB`.
         if let Some(ins) = &t.instrument {
-            apply_params(inst, ins, t, INSTRUMENT_SLOT, pos);
+            apply_params(inst, ins, t, INSTRUMENT_SLOT, pos, blk.automation_suspended);
         }
         inst.plugin.set_transport(transport);
         // Whether the clips' controller values were sent to the instrument for this block.
@@ -429,7 +430,7 @@ fn run_inserts(t: &Track, strip: &mut Strip, blk: Block, transport: &Transport, 
         if !ins.active || ins.bypass || slot.failed {
             continue;
         }
-        apply_params(slot, ins, t, i, pos);
+        apply_params(slot, ins, t, i, pos, blk.automation_suspended);
         slot.plugin.set_transport(transport);
         slot.plugin.process(&mut strip.buf, frames);
         if contain_failure(slot, &mut strip.buf, frames) {
@@ -457,19 +458,23 @@ fn apply_fader(s: &Session, t: &Track, strip: &mut Strip, blk: Block) {
         .automation
         .iter()
         .find(|l| matches!(&l.param, AutoParam::Plugin { slot: u8::MAX, param } if param == "trim"))
-        .filter(|l| !l.points.is_empty())
+        .filter(|l| !blk.automation_suspended && !l.points.is_empty())
         .map_or(Level::Fixed(0.0), |l| Level::Lane(l, 0.0));
     // VCA master: its fader offsets the member's, and its mute mutes the member.
     let mut vca_level = Level::Fixed(0.0);
     if let Some(vid) = t.mixer.vca
         && let Some(vca) = s.tracks.iter().find(|x| x.id.0 == vid && x.kind == TrackKind::Vca)
     {
-        vca_level = volume_level(vca);
+        vca_level = volume_level(vca, blk.automation_suspended);
         if vca.mixer.mute {
             strip.muted = true;
         }
     }
-    let levels = if strip.muted { [Level::Fixed(-144.0), Level::Fixed(0.0), Level::Fixed(0.0)] } else { [volume_level(t), trim, vca_level] };
+    let levels = if strip.muted {
+        [Level::Fixed(-144.0), Level::Fixed(0.0), Level::Fixed(0.0)]
+    } else {
+        [volume_level(t, blk.automation_suspended), trim, vca_level]
+    };
     apply_gain(&levels, pos, frames, 12.0, &mut strip.buf);
 }
 
@@ -478,7 +483,8 @@ fn apply_fader(s: &Session, t: &Track, strip: &mut Strip, blk: Block) {
 /// clock. Processor/bus age and Master/VCA automation policy are separate concerns.
 fn gate_mute_automation(t: &Track, strip: &mut Strip, blk: Block) {
     let Block { pos, frames, .. } = blk;
-    if t.mixer.automation_mode.reads()
+    if !blk.automation_suspended
+        && t.mixer.automation_mode.reads()
         && let Some(lane) = t.lane(&AutoParam::Mute).filter(|lane| !lane.points.is_empty())
     {
         for i in 0..frames {
@@ -495,7 +501,7 @@ fn gate_mute_automation(t: &Track, strip: &mut Strip, blk: Block) {
 }
 
 pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &HashMap<BusId, BusBuf>, live: &LiveInput<'_>, blk: Block) {
-    let Block { pos, frames, any_solo } = blk;
+    let Block { pos, frames, any_solo, .. } = blk;
     zero_buf(&mut strip.buf, frames);
     let mut input_age = SignalAge::Known(0);
     let transport = transport_at(s, pos, !live.monitor_only, live.recording);
@@ -562,23 +568,23 @@ pub(crate) fn strip_format(t: &Track, n: usize) -> ChannelFormat {
 }
 
 /// Record insert latency without processing audio, so this block can compensate for it.
-pub(crate) fn note_insert_latency(t: &Track, strip: &mut Strip, pos: Samples) {
+pub(crate) fn note_insert_latency(t: &Track, strip: &mut Strip, blk: Block) {
     let mut latency = 0usize;
     for (i, ins) in t.mixer.inserts.iter().enumerate() {
         let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get_mut(i)) else { continue };
         if !ins.active || ins.bypass || slot.failed {
             continue;
         }
-        apply_params(slot, ins, t, i, pos);
+        apply_params(slot, ins, t, i, blk.pos, blk.automation_suspended);
         latency = latency.saturating_add(slot.plugin.latency());
     }
     strip.latency = latency.min(MAX_LATENCY);
 }
 
-pub(crate) fn apply_params(slot: &mut PluginSlot, ins: &soundcraft_model::Insert, t: &Track, i: usize, pos: Samples) {
+pub(crate) fn apply_params(slot: &mut PluginSlot, ins: &soundcraft_model::Insert, t: &Track, i: usize, pos: Samples, suspended: bool) {
     // Automation lanes address insert slots; the instrument (`INSTRUMENT_SLOT`) has none, so it
     // must not pick up slot A's lanes.
-    let Ok(slot_u8) = u8::try_from(i) else {
+    let Some(slot_u8) = u8::try_from(i).ok().filter(|_| !suspended) else {
         return apply_values(slot, ins, |_, v| v);
     };
     let lanes = &t.automation;
@@ -693,12 +699,12 @@ mod apply_params_tests {
             ins.params.insert(k.into(), v);
         }
         let (mut slot, sets) = recorder();
-        apply_params(&mut slot, &ins, tr, 0, 0);
+        apply_params(&mut slot, &ins, tr, 0, 0, false);
         let got = sets.lock().unwrap().clone();
         let want: Vec<(String, f32)> = [("a", 1.0), ("b", 9.0), ("c", 3.0), ("d", 4.0)].iter().map(|(k, v)| (k.to_string(), *v)).collect();
         assert_eq!(got, want);
         // Unchanged values are not sent again.
-        apply_params(&mut slot, &ins, tr, 0, 0);
+        apply_params(&mut slot, &ins, tr, 0, 0, false);
         assert_eq!(sets.lock().unwrap().len(), 4);
     }
 
@@ -715,7 +721,7 @@ mod apply_params_tests {
         }
         let (mut slot, sets) = recorder();
         let start = std::time::Instant::now();
-        apply_params(&mut slot, &ins, tr, 0, 0);
+        apply_params(&mut slot, &ins, tr, 0, 0, false);
         assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
         let got = sets.lock().unwrap();
         assert_eq!(got.len(), n);

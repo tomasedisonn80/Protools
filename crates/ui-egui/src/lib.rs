@@ -152,6 +152,8 @@ pub struct UiState {
     /// The level a send made in the Mix window starts at (Preferences › Mixing).
     pub sends_default: preferences::SendsDefault,
     pub zoom_toggle: preferences::ZoomToggleSettings,
+    pub after_write: preferences::AfterWrite,
+    pub automation_match_ms: u32,
     /// The audio device choice (Setup › Playback Engine), kept with the preferences: per machine.
     pub audio: soundcraft_playback::AudioConfig,
     /// The Mix window lives in its own native window (Window › Mix in Separate Window); the main
@@ -232,6 +234,8 @@ impl Default for UiState {
             undo_levels: 64,
             sends_default: preferences::SendsDefault::default(),
             zoom_toggle: preferences::ZoomToggleSettings::default(),
+            after_write: preferences::AfterWrite::default(),
+            automation_match_ms: 250,
             audio: soundcraft_playback::AudioConfig::default(),
             mix_separate: false,
             show_io_setup: false,
@@ -302,6 +306,13 @@ pub enum Gesture {
     Breakpoint { track: TrackId, param: soundcraft_model::AutoParam, at: Samples },
     MidiClip { track: TrackId, from: Samples, to: Samples },
     ZoomBox { start: f32 },
+}
+
+/// The curve underneath a touched fader, captured before recording overwrites it.
+struct TouchVolume {
+    track: TrackId,
+    previous: Option<soundcraft_model::AutomationLane>,
+    last_at: Samples,
 }
 
 pub struct SoundApp {
@@ -471,6 +482,9 @@ pub struct SoundApp {
     pub arrange_request: bool,
     /// Tracks whose automation was touched during this pass (Touch/Latch writing).
     touched: std::collections::HashSet<TrackId>,
+    /// Tracks that wrote at least one point in Write mode during the current pass.
+    wrote_tracks: std::collections::HashSet<TrackId>,
+    touch_volume: Option<TouchVolume>,
     /// Sends whose level was touched during this pass (Touch/Latch writing), as (track, slot).
     touched_sends: std::collections::HashSet<(TrackId, usize)>,
     /// The pass's last point; `i64::MIN` after a stop or a jump, so the next point erases nothing it skipped.

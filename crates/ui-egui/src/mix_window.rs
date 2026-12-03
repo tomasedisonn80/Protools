@@ -611,7 +611,7 @@ fn fader_and_meter(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32, s
     let fh = (r.max.y - STRIP_FOOT_H - y).max(120.0);
     let wide_meter = (if track.kind == TrackKind::Master { app.engine.session().main_format() } else { track.format }).channels() > 2;
     let fr = Rect::from_min_size(pos2(x0, y), vec2(inner_w * if wide_meter { 0.45 } else { 0.6 }, fh));
-    if let Some(db) = fader(ui, fr, track.mixer.volume_db, ui.scope_id().with(("fader", id.0)), &format!("{} level", track.name)) {
+    if let Some(db) = fader(ui, fr, app.displayed_volume(track), ui.scope_id().with(("fader", id.0)), &format!("{} level", track.name)) {
         app.gesture = Some(crate::Gesture::Fader { track: id, start_db: track.mixer.volume_db });
         let _ = app.engine.execute_merged("mix.volume", &json!({"track": id.0, "db": db}), &format!("fader:{}", id.0));
     }
@@ -649,14 +649,15 @@ fn name_and_readout(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>) {
     // Volume readout and name.
     let vr = Rect::from_min_size(pos2(x0 + 4.0, r.max.y - STRIP_FOOT_H + 4.0), vec2(inner_w - 8.0, 15.0));
     inset(ui.painter(), vr, t.counter_bg);
+    let volume = app.displayed_volume(track);
     let (_, entered) = editable_readout(
         ui,
         vr,
         ui.scope_id().with(("volume-value", id.0)),
         Readout {
             name: &crate::localized_format!("{} volume", track.name),
-            display: &db_text(track.mixer.volume_db),
-            edit_initial: &format!("{:.1}", track.mixer.volume_db),
+            display: &db_text(volume),
+            edit_initial: &format!("{volume:.1}"),
             parse: parse_db,
             reset: 0.0,
         },

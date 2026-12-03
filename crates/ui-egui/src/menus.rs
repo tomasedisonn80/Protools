@@ -889,6 +889,9 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
                 }
                 match serde_json::from_value::<crate::UiState>(cur) {
                     Ok(ns) => {
+                        if ns.automation_match_ms > crate::preferences::MAX_AUTOMATION_MATCH_MS {
+                            return Some(Err(format!("automation_match_ms must be 0 to {}", crate::preferences::MAX_AUTOMATION_MATCH_MS)));
+                        }
                         if let Err(error) = crate::docking::validate(&ns.docking).and_then(|()| crate::docking::validate_mix(&ns.mix_docking)) {
                             return Some(Err(error));
                         }

@@ -2424,3 +2424,26 @@ fn short_track_name_is_centered_and_long_name_is_left_aligned() {
     let first_center_x = first_pos.x + first_size.x * 0.5;
     assert!((first_center_x - (r0.min.x + 64.5)).abs() <= 0.1, "short name should be centered (center was at {first_center_x})");
 }
+
+#[test]
+fn automation_selector_marks_only_lanes_with_breakpoints() {
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+    app.run("track.new", serde_json::json!({"format": "mono"})).unwrap();
+    let id = app.engine.session().tracks[0].id;
+    app.run("automation.set_point", serde_json::json!({"track": id.0, "param": "volume", "at": 1, "value": -12.0})).unwrap();
+    let mut h = Harness::new_ui_state(
+        move |ui, app: &mut SoundApp| {
+            let track = app.engine.session().track(id).unwrap().clone();
+            super::tracks::view_menu(app, ui, &track);
+        },
+        app,
+    );
+    h.run();
+    assert!(h.query_by_label("volume • Contains automation").is_some());
+    assert!(h.query_by_label("pan").is_some());
+    assert!(h.query_by_label("pan • Contains automation").is_none());
+    h.state_mut().run("automation.clear", serde_json::json!({"track": id.0, "param": "volume"})).unwrap();
+    h.run();
+    assert!(h.query_by_label("volume").is_some());
+    assert!(h.query_by_label("volume • Contains automation").is_none());
+}

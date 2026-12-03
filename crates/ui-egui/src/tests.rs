@@ -274,6 +274,103 @@ fn a_pass_and_the_fader_ride_driving_it_are_one_undo_step() {
     assert_eq!(app.engine.undo_history().len(), steps + 1);
 }
 
+#[test]
+fn automation_write_pass_switches_only_tracks_that_wrote() {
+    use soundcraft_model::{AutoParam, AutomationMode};
+    for (setting, expected) in [("touch", AutomationMode::Touch), ("latch", AutomationMode::Latch), ("no_change", AutomationMode::Write)] {
+        let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, Services::default());
+        app.run("ui.set", json!({"after_write": setting})).unwrap();
+        app.run("mix.automation_mode", json!({"tracks": ["Kick", "Snare"], "mode": "write"})).unwrap();
+        app.run("track.make_inactive", json!({"track": "Snare", "inactive": true})).unwrap();
+        app.run("transport.play", json!({})).unwrap();
+        let start = app.engine.undo_history().len();
+        app.handle_transport(0.1);
+        app.write_automation();
+        app.run("transport.stop", json!({})).unwrap();
+        app.handle_transport(0.0);
+        let kick = app.engine.session().track_by_name("Kick").unwrap();
+        let snare = app.engine.session().track_by_name("Snare").unwrap();
+        assert_eq!(kick.mixer.automation_mode, expected);
+        assert_eq!(snare.mixer.automation_mode, AutomationMode::Write);
+        assert!(snare.lane(&AutoParam::Volume).is_none());
+        assert_eq!(app.engine.undo_history().len(), start + 1);
+    }
+}
+
+#[test]
+fn automation_suspend_blocks_pass_writes_and_resumes_without_bridging_the_gap() {
+    use soundcraft_model::{AutoParam, AutomationMode};
+    let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, Services::default());
+    let kick = app.engine.session().track_by_name("Kick").unwrap().id;
+    app.run("mix.automation_mode", json!({"track": kick.0, "mode": "touch"})).unwrap();
+    let gap = app.engine.session().sample_rate.samples(0.2);
+    app.run("automation.set_point", json!({"track": kick.0, "at": gap, "value": -20.0})).unwrap();
+    app.run("transport.play", json!({})).unwrap();
+    app.pointer_down = true;
+    app.gesture = Some(super::Gesture::Fader { track: kick, start_db: 0.0 });
+    app.handle_transport(0.1);
+    app.write_automation();
+
+    app.run("automation.suspend", json!({"value": true})).unwrap();
+    let lane = app.engine.session().track(kick).unwrap().lane(&AutoParam::Volume).unwrap().clone();
+    app.run("mix.volume", json!({"track": kick.0, "db": -6.0})).unwrap();
+    app.handle_transport(0.2);
+    app.write_automation();
+    let track = app.engine.session().track(kick).unwrap();
+    assert_eq!(track.lane(&AutoParam::Volume).unwrap(), &lane);
+    assert_eq!(track.mixer.automation_mode, AutomationMode::Touch);
+    assert_eq!(app.run("automation.suspend", json!({})).unwrap()["value"], true);
+
+    app.run("automation.suspend", json!({"value": false})).unwrap();
+    app.handle_transport(0.1);
+    app.write_automation();
+    let resumed = app.engine.session().track(kick).unwrap().lane(&AutoParam::Volume).unwrap();
+    assert!(resumed.points.iter().any(|p| p.at > gap && p.value == -6.0));
+    assert!(resumed.points.iter().any(|p| p.at == gap && p.value == -20.0));
+}
+
+#[test]
+fn automation_touch_release_matches_the_old_curve_over_the_configured_time() {
+    use soundcraft_model::AutoParam;
+    for ms in [80, 250] {
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+        app.run("track.new", json!({"format": "mono"})).unwrap();
+        let track = app.engine.session().tracks[0].id;
+        let sr = app.engine.session().sample_rate;
+        for (time, value) in [(0.0, -24.0), (0.14, -25.0), (0.3, -30.0), (0.5, -36.0), (0.8, -42.0)] {
+            app.run("automation.set_point", json!({"track": track.0, "at": sr.samples(time), "value": value})).unwrap();
+        }
+        let before = app.engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap().clone();
+        app.run("ui.set", json!({"automation_match_ms": ms})).unwrap();
+        app.run("mix.automation_mode", json!({"track": track.0, "mode": "touch"})).unwrap();
+        app.run("transport.play", json!({})).unwrap();
+        app.pointer_down = true;
+        app.gesture = Some(super::Gesture::Fader { track, start_db: -24.0 });
+        app.run("mix.volume", json!({"track": track.0, "db": -6.0})).unwrap();
+        app.handle_transport(0.1);
+        app.write_automation();
+        app.handle_transport(0.05);
+        app.write_automation();
+
+        app.pointer_down = false;
+        app.gesture = None;
+        app.handle_transport(0.006);
+        let release = app.engine.transport.position;
+        app.write_automation();
+        let end = release + sr.samples(f64::from(ms) / 1000.0);
+        let after = app.engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap();
+        let goal = before.value_at(end, 0.0);
+        assert_eq!(after.value_at(release, 0.0), -6.0);
+        assert_eq!(after.value_at(end, 0.0), goal);
+        let mid = after.value_at((release + end) / 2, 0.0);
+        assert!((goal..-6.0).contains(&mid));
+        assert!(before.points.iter().filter(|p| p.at > end).all(|p| after.points.contains(p)));
+        assert_eq!(after.value_at(sr.samples(0.45), 0.0), before.value_at(sr.samples(0.45), 0.0));
+        app.engine.transport.position = (release + end) / 2;
+        assert_eq!(app.displayed_volume(app.engine.session().track(track).unwrap()), mid);
+    }
+}
+
 /// #1146: a send's level writes its own automation lane, by the track's mode like its fader: Touch
 /// while the send is dragged, Latch from the first drag until stop, Write throughout. The track's
 /// volume lane is left alone.

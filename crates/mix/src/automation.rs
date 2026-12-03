@@ -48,8 +48,9 @@ impl Level<'_> {
 }
 
 /// A track's volume: its automation lane when the mode reads it, else the fader.
-pub(crate) fn volume_level(t: &Track) -> Level<'_> {
-    if t.mixer.automation_mode.reads()
+pub(crate) fn volume_level(t: &Track, suspended: bool) -> Level<'_> {
+    if !suspended
+        && t.mixer.automation_mode.reads()
         && t.mixer.automation_mode != soundcraft_model::AutomationMode::Write
         && let Some(l) = t.lane(&AutoParam::Volume)
         && !l.points.is_empty()
@@ -165,9 +166,10 @@ pub(crate) fn copy_with_gain(levels: &[Level<'_>], pos: Samples, frames: usize, 
     });
 }
 
-pub(crate) fn pan_at(t: &Track, idx: usize, pos: Samples) -> f32 {
+pub(crate) fn pan_at(t: &Track, idx: usize, pos: Samples, suspended: bool) -> f32 {
     let base = t.mixer.pan.get(idx).copied().unwrap_or(if idx == 0 { 0.0 } else { 1.0 });
-    if t.mixer.automation_mode.reads()
+    if !suspended
+        && t.mixer.automation_mode.reads()
         && let Some(l) = t.lane(&AutoParam::Pan(u8::try_from(idx).unwrap_or(0)))
         && !l.points.is_empty()
     {
@@ -182,8 +184,9 @@ const PAN_STEP: Samples = 64;
 
 /// The position to read the pan at for the frames from `start` of the block at `pos`, and the end
 /// of the frames that share it. Without pan automation the whole block shares one pan.
-pub(crate) fn pan_segment(t: &Track, pos: Samples, start: usize, frames: usize) -> (Samples, usize) {
-    let automated = t.mixer.automation_mode.reads() && t.automation.iter().any(|l| matches!(l.param, AutoParam::Pan(_)) && !l.points.is_empty());
+pub(crate) fn pan_segment(t: &Track, pos: Samples, start: usize, frames: usize, suspended: bool) -> (Samples, usize) {
+    let automated =
+        !suspended && t.mixer.automation_mode.reads() && t.automation.iter().any(|l| matches!(l.param, AutoParam::Pan(_)) && !l.points.is_empty());
     if !automated {
         return (pos, frames);
     }

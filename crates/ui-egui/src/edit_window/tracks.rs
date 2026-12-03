@@ -168,10 +168,14 @@ fn playlist_lanes(app: &mut SoundApp, ui: &mut Ui, track: &Track, row: Rect, mai
     }
 }
 
-pub(super) fn view_label(v: &str) -> String {
-    match AutoParam::parse(v) {
-        Some(p) => p.label(),
-        None => v.to_string(),
+pub(super) fn view_label(track: &Track, view: &str, label: Option<&str>, compact: bool) -> String {
+    let param = AutoParam::parse(view);
+    let label = label.map_or_else(|| param.as_ref().map_or_else(|| view.to_string(), AutoParam::label), str::to_string);
+    let label = crate::localization::text(&label);
+    if param.as_ref().and_then(|p| track.lane(p)).is_some_and(|lane| !lane.points.is_empty()) {
+        if compact { format!("• {label}") } else { crate::localized_format!("{} • Contains automation", label) }
+    } else {
+        label.to_owned()
     }
 }
 
@@ -185,7 +189,7 @@ pub(super) fn view_menu(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
     }
     opts.extend(["volume", "pan", "mute"]);
     for o in opts {
-        if ui.selectable_label(track.view == o, crate::localization::text(&view_label(o))).clicked() {
+        if ui.selectable_label(track.view == o, view_label(track, o, None, false)).clicked() {
             let _ = app.run("track.view", json!({"track": id, "view": o}));
         }
     }
@@ -195,7 +199,7 @@ pub(super) fn view_menu(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
         ui.menu_button(info.name, |ui| {
             for p in info.params {
                 let v = format!("plugin:{}:{}", (b'a' + slot as u8) as char, p.id);
-                if ui.button(p.name).clicked() {
+                if ui.selectable_label(track.view == v, view_label(track, &v, Some(p.name), false)).clicked() {
                     let _ = app.run("track.view", json!({"track": id, "view": v}));
                 }
             }

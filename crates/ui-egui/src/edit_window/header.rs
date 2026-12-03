@@ -269,7 +269,7 @@ fn view_selector(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect) {
             ui,
             at(17.0, view_y, 105.0, 17.0),
             ui.scope_id().with(("view", id.0)),
-            crate::localization::text(&view_label(&track.view)),
+            &view_label(track, &track.view, None, true),
             t.text,
             true,
             &crate::localized_format!("Track view for {}", track.name),
@@ -733,7 +733,7 @@ fn reset_pan(app: &mut SoundApp, track: &Track) {
 fn volume_fader(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
     let t = Tokens::current();
     let id = track.id;
-    let db = track.mixer.volume_db;
+    let db = app.displayed_volume(track);
     let key = format!("fader:{}", id.0);
     let (well, _) = ui.allocate_exact_size(vec2(56.0, 16.0), Sense::hover());
     crate::widgets::inset(ui.painter(), well, t.counter_bg);

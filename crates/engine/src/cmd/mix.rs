@@ -5,7 +5,7 @@ use super::{
 
 use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_model::{AutoParam, AutomationMode, INSERT_SLOTS, Insert, SEND_SLOTS, SendSlot, Session, TrackId};
+use soundcraft_model::{AUTOMATION_SUSPENDED, AutoParam, AutomationMode, INSERT_SLOTS, Insert, SEND_SLOTS, SendSlot, Session, TrackId};
 
 /// Commands for mixer controls, with live input toggles kept outside document history.
 pub fn specs() -> Vec<CommandSpec> {
@@ -94,6 +94,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "{tracks?, mode: off|read|touch|latch|touch/latch|write|trim}",
             has_selection,
             automation_mode
+        ),
+        cmd!(
+            noundo "automation.suspend", "Suspend Automation", [], None, "{value?: bool} (omitted: read current state)", always, suspend
         ),
         cmd!("mix.insert", "Insert Plugin", [], None, "{track?, slot?: 0..9 | a..j, plugin: id, params?: {id: value}}", has_selection, insert),
         cmd!("mix.insert_remove", "Remove Insert", [], None, "{track?, slot}", has_selection, insert_remove),
@@ -323,6 +326,18 @@ fn solo(e: &mut Engine, p: &Value) -> Result<Value> {
         set_grouped(s, *t, "solo", |tr| tr.mixer.solo = v);
     }
     Ok(json!({"value": v}))
+}
+
+fn suspend(e: &mut Engine, p: &Value) -> Result<Value> {
+    let current = e.session().edit.flag(AUTOMATION_SUSPENDED);
+    let value = match p.get("value") {
+        None => current,
+        Some(value) => value.as_bool().ok_or_else(|| bad("automation.suspend", "`value` must be a boolean"))?,
+    };
+    if current != value {
+        e.session_mut().edit.set_flag(AUTOMATION_SUSPENDED, value);
+    }
+    Ok(json!({"value": value}))
 }
 
 fn automation_mode(e: &mut Engine, p: &Value) -> Result<Value> {

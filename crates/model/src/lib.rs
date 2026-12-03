@@ -6,6 +6,9 @@
 
 pub use craft_scraft_format::*;
 
+/// Session edit flag for globally bypassing automation playback and pass writing.
+pub const AUTOMATION_SUSPENDED: &str = "automation.suspended";
+
 mod midi_input;
 
 pub use midi_input::MidiInput;

@@ -93,6 +93,11 @@ fn win(ctx: &egui::Context, open: &mut bool, title: &str, size: egui::Vec2, body
 fn automation(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_automation;
     win(ctx, &mut open, "Automation", vec2(260.0, 260.0), |ui| {
+        let mut suspended = app.engine.session().edit.flag(soundcraft_model::AUTOMATION_SUSPENDED);
+        if ui.checkbox(&mut suspended, crate::localization::text("Suspend Automation")).changed() {
+            let _ = app.run("automation.suspend", json!({"value": suspended}));
+        }
+        ui.separator();
         ui.label(crate::localization::text("Write automation for the selected tracks:"));
         let tracks = app.engine.session().edit.selected_tracks.clone();
         ui.horizontal_wrapped(|ui| {

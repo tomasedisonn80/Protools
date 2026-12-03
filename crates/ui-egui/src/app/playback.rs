@@ -41,6 +41,7 @@ impl SoundApp {
         self.engine.transport.playing = true;
         self.engine.transport.position = from;
         self.last_write_at = i64::MIN;
+        self.touch_volume = None;
         // A fresh start resumes the playhead follow: clear a manual hold and
         // re-sync the follow tracker so the current view is not mistaken for
         // an outside move on the first frame.
@@ -62,6 +63,7 @@ impl SoundApp {
         self.play_loop = None;
         self.engine.transport.playing = false;
         self.engine.transport.recording = false;
+        self.write_automation();
         let stop_at = self.engine.transport.position;
         // Snapshot the session flags first: `session_mut` below needs a
         // mutable borrow, so no session borrow may span it.
@@ -305,6 +307,20 @@ impl SoundApp {
         }
     }
 
+    /// Position of a Touch fader during playback, including its written return to the curve.
+    pub(crate) fn displayed_volume(&self, track: &soundcraft_model::Track) -> f32 {
+        let value = track.mixer.volume_db;
+        if self.is_playing()
+            && track.mixer.automation_mode == soundcraft_model::AutomationMode::Touch
+            && !self.engine.session().edit.flag(soundcraft_model::AUTOMATION_SUSPENDED)
+            && !(self.pointer_down && matches!(self.gesture, Some(Gesture::Fader { track: id, .. }) if id == track.id))
+            && let Some(lane) = track.lane(&soundcraft_model::AutoParam::Volume)
+        {
+            return lane.value_at(self.engine.transport.position, value);
+        }
+        value
+    }
+
     /// While playing, record volume automation from fader positions for tracks in Write mode, and
     /// for Touch/Latch tracks whose fader is (or, for Latch, was) being moved. Send levels follow the
     /// same rules, per send, from its slot or its floating send window. Each point replaces the
@@ -313,6 +329,12 @@ impl SoundApp {
     pub(crate) fn write_automation(&mut self) {
         use soundcraft_model::AutomationMode as M;
         const PASS: &str = "automation_pass";
+        if self.engine.session().edit.flag(soundcraft_model::AUTOMATION_SUSPENDED) {
+            if self.last_write_at != i64::MIN || !self.touched.is_empty() || !self.touched_sends.is_empty() {
+                self.clear_automation_pass();
+            }
+            return;
+        }
         let playing = self.is_playing();
         let may_write =
             playing && self.engine.session().tracks.iter().any(|t| matches!(t.mixer.automation_mode, M::Write | M::Touch | M::Latch | M::TouchLatch));
@@ -322,43 +344,63 @@ impl SoundApp {
             return;
         }
         let pos = self.engine.transport.position;
+        // The gesture state cached from the known UI phase, never hidden-tick stale input.
+        let dragging = self.pointer_down;
+        let fader_track = match &self.gesture {
+            Some(Gesture::Fader { track, .. }) if dragging => Some(*track),
+            _ => None,
+        };
+        if playing {
+            self.match_touch_release(fader_track, pos, PASS);
+        }
         let step = self.engine.session().sample_rate.samples(0.02);
         if playing && !automation_step_due(pos, self.last_write_at, step) {
             return;
         }
         let from = std::mem::replace(&mut self.last_write_at, if playing { pos } else { i64::MIN });
-        // The gesture state cached from the known UI phase, never hidden-tick stale input.
-        let dragging = self.pointer_down;
-        let fader_track = match &self.gesture {
-            Some(Gesture::Fader { track, .. }) => Some(*track),
-            _ => None,
-        };
         let send_fader = match &self.gesture {
             Some(Gesture::SendFader { track, slot }) => Some((*track, *slot)),
             _ => None,
         };
-        let writes: Vec<(TrackId, f32)> = self
+        let writes: Vec<(TrackId, M, f32)> = self
             .engine
             .session()
             .tracks
             .iter()
+            .filter(|t| !t.inactive)
             .filter_map(|t| {
                 let m = t.mixer.automation_mode;
                 let touched_now = dragging && fader_track == Some(t.id);
                 let write = match m {
-                    M::Write => true,
+                    M::Write => playing || self.wrote_tracks.contains(&t.id),
                     M::Touch => touched_now,
                     M::Latch | M::TouchLatch => touched_now || self.touched.contains(&t.id),
                     _ => false,
                 };
-                write.then_some((t.id, t.mixer.volume_db))
+                write.then_some((t.id, m, t.mixer.volume_db))
             })
             .collect();
+        let touch_from = self.touch_volume.as_ref().map(|touch| touch.last_at);
+        if playing && let Some((track, M::Touch, _)) = writes.iter().find(|&&(track, _, _)| Some(track) == fader_track) {
+            if let Some(touch) = &mut self.touch_volume {
+                touch.last_at = pos;
+            } else {
+                let previous = self
+                    .engine
+                    .session()
+                    .track(*track)
+                    .and_then(|t| t.lane(&soundcraft_model::AutoParam::Volume))
+                    .filter(|lane| !lane.points.is_empty())
+                    .cloned();
+                self.touch_volume = Some(crate::TouchVolume { track: *track, previous, last_at: pos });
+            }
+        }
         let send_writes: Vec<(TrackId, usize, f32)> = self
             .engine
             .session()
             .tracks
             .iter()
+            .filter(|t| !t.inactive)
             .flat_map(|t| {
                 let m = t.mixer.automation_mode;
                 t.mixer.sends.iter().enumerate().filter_map(move |(slot, s)| s.as_ref().map(|s| (t.id, m, slot, s.level_db)))
@@ -366,7 +408,7 @@ impl SoundApp {
             .filter(|&(t, m, slot, _)| {
                 let touched_now = dragging && send_fader == Some((t, slot));
                 match m {
-                    M::Write => true,
+                    M::Write => playing || self.wrote_tracks.contains(&t),
                     M::Touch => touched_now,
                     M::Latch | M::TouchLatch => touched_now || self.touched_sends.contains(&(t, slot)),
                     _ => false,
@@ -374,18 +416,20 @@ impl SoundApp {
             })
             .map(|(t, _, slot, db)| (t, slot, db))
             .collect();
-        let points: Vec<(TrackId, String, f32)> = writes
+        let points = writes
             .iter()
-            .map(|&(t, v)| (t, "volume".to_string(), v))
-            .chain(send_writes.iter().map(|&(t, slot, v)| (t, format!("send_{}_level", (b'a' + slot as u8) as char), v)))
-            .collect();
-        for &(t, _) in &writes {
+            .map(|&(t, mode, v)| (t, "volume".to_string(), v, if mode == M::Touch { touch_from.unwrap_or(i64::MIN) } else { from }))
+            .chain(send_writes.iter().map(|&(t, slot, v)| (t, format!("send_{}_level", (b'a' + slot as u8) as char), v, from)));
+        for &(t, mode, _) in &writes {
             self.touched.insert(t);
+            if playing && mode == M::Write {
+                self.wrote_tracks.insert(t);
+            }
         }
         for &(t, slot, _) in &send_writes {
             self.touched_sends.insert((t, slot));
         }
-        for (t, param, v) in points {
+        for (t, param, v, from) in points {
             let mut point = serde_json::json!({"track": t.0, "param": param, "at": pos, "value": v});
             if from != i64::MIN {
                 point["from"] = from.into();
@@ -393,10 +437,58 @@ impl SoundApp {
             let _ = self.engine.execute_merged("automation.set_point", &point, PASS);
         }
         if !playing {
-            self.touched.clear();
-            self.touched_sends.clear();
-            self.engine.end_merge();
+            if let Some(mode) = self.ui.after_write.mode() {
+                let tracks = self
+                    .engine
+                    .session()
+                    .tracks
+                    .iter()
+                    .filter(|t| self.wrote_tracks.contains(&t.id) && t.mixer.automation_mode == M::Write)
+                    .map(|t| t.id.0)
+                    .collect::<Vec<_>>();
+                if !tracks.is_empty() {
+                    let _ = self.engine.execute_merged("mix.automation_mode", &json!({"tracks": tracks, "mode": mode.label()}), PASS);
+                }
+            }
+            self.clear_automation_pass();
         }
+    }
+
+    fn match_touch_release(&mut self, fader_track: Option<TrackId>, pos: Samples, key: &str) {
+        let Some(touch) = &self.touch_volume else { return };
+        let track =
+            self.engine.session().track(touch.track).filter(|t| !t.inactive && t.mixer.automation_mode == soundcraft_model::AutomationMode::Touch);
+        let Some(track) = track.filter(|_| pos >= touch.last_at) else {
+            // Changing mode or wrapping playback ends this stretch of the pass.
+            self.touch_volume = None;
+            return;
+        };
+        if fader_track == Some(touch.track) {
+            return;
+        }
+        let release = track.mixer.volume_db;
+        let Some(touch) = self.touch_volume.take() else { return };
+        let Some(previous) = touch.previous else { return };
+        let duration = self.engine.session().sample_rate.samples(f64::from(self.ui.automation_match_ms) / 1000.0);
+        let end = pos.saturating_add(duration.max(1));
+        let destination = previous.value_at(end, release);
+        let _ = self.engine.execute_merged(
+            "automation.set_point",
+            &json!({"track": touch.track.0, "at": pos, "from": touch.last_at, "value": release}),
+            key,
+        );
+        let _ =
+            self.engine.execute_merged("automation.set_point", &json!({"track": touch.track.0, "at": end, "from": pos, "value": destination}), key);
+    }
+
+    fn clear_automation_pass(&mut self) {
+        self.touched.clear();
+        self.touched_sends.clear();
+        self.wrote_tracks.clear();
+        self.touch_volume = None;
+        self.last_write_at = i64::MIN;
+        self.engine.hold_merge(None);
+        self.engine.end_merge();
     }
 
     /// Play from the selection, honouring loop playback and selection end.
@@ -433,9 +525,7 @@ impl SoundApp {
                     self.recorder_failed = false;
                     self.punch = None;
                     self.gesture = None;
-                    self.touched.clear();
-                    self.touched_sends.clear();
-                    self.last_write_at = i64::MIN;
+                    self.clear_automation_pass();
                     self.edit_layout.follow_hold = false;
                     self.meters.clear();
                     self.main_meter = MeterDisplay::default();
@@ -456,6 +546,7 @@ impl SoundApp {
                         }
                         self.play_loop = None;
                         self.last_write_at = i64::MIN;
+                        self.touch_volume = None;
                         self.engine.transport.position = at;
                     } else {
                         self.start_play(at, None, None);
@@ -492,6 +583,7 @@ impl SoundApp {
                             sim.0 = at;
                         }
                         self.last_write_at = i64::MIN;
+                        self.touch_volume = None;
                     }
                     self.engine.transport.position = at;
                 }

@@ -12,6 +12,7 @@ const PREFERENCES_WINDOW_HEIGHT: f32 = 945.0;
 const PREFERENCES_BODY_HEIGHT: f32 = 800.0;
 const PREFERENCES_SCREEN_MARGIN: f32 = 24.0;
 const PREFERENCES_MIN_HEIGHT: f32 = 320.0;
+pub(crate) const MAX_AUTOMATION_MATCH_MS: u32 = 10_000;
 
 /// One of the pages exposed by the Preferences window, in shortcut order.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -119,6 +120,37 @@ impl SendsDefault {
     }
 }
 
+/// The mode a track enters when it stops writing in Write mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterWrite {
+    Touch,
+    Latch,
+    #[default]
+    NoChange,
+}
+
+impl AfterWrite {
+    const ALL: [Self; 3] = [Self::Touch, Self::Latch, Self::NoChange];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Touch => "Touch",
+            Self::Latch => "Latch",
+            Self::NoChange => "No Change",
+        }
+    }
+
+    pub(crate) const fn mode(self) -> Option<soundcraft_model::AutomationMode> {
+        use soundcraft_model::AutomationMode;
+        match self {
+            Self::Touch => Some(AutomationMode::Touch),
+            Self::Latch => Some(AutomationMode::Latch),
+            Self::NoChange => None,
+        }
+    }
+}
+
 impl PreferencesPage {
     pub const ALL: [Self; 9] = [
         Self::Display,
@@ -179,12 +211,16 @@ struct PreferencesDraft {
     undo_levels: usize,
     sends_default: SendsDefault,
     zoom_toggle: ZoomToggleSettings,
+    after_write: AfterWrite,
+    automation_match_ms: u32,
     theme_edited: bool,
     reduce_visual_effects_edited: bool,
     undo_levels_edited: bool,
     sends_default_edited: bool,
     last_zoom_scale_edited: bool,
     collapse_zoom_range_edited: bool,
+    after_write_edited: bool,
+    automation_match_edited: bool,
 }
 
 impl PreferencesDraft {
@@ -196,12 +232,16 @@ impl PreferencesDraft {
             undo_levels: app.ui.undo_levels,
             sends_default: app.ui.sends_default,
             zoom_toggle: app.ui.zoom_toggle,
+            after_write: app.ui.after_write,
+            automation_match_ms: app.ui.automation_match_ms,
             theme_edited: false,
             reduce_visual_effects_edited: false,
             undo_levels_edited: false,
             sends_default_edited: false,
             last_zoom_scale_edited: false,
             collapse_zoom_range_edited: false,
+            after_write_edited: false,
+            automation_match_edited: false,
         }
     }
 
@@ -225,6 +265,12 @@ impl PreferencesDraft {
         if !self.collapse_zoom_range_edited {
             self.zoom_toggle.collapse_range = app.ui.zoom_toggle.collapse_range;
         }
+        if !self.after_write_edited {
+            self.after_write = app.ui.after_write;
+        }
+        if !self.automation_match_edited {
+            self.automation_match_ms = app.ui.automation_match_ms;
+        }
     }
 
     /// Remembers which values the user changed during the current UI frame.
@@ -235,6 +281,8 @@ impl PreferencesDraft {
         self.sends_default_edited |= self.sends_default != before.sends_default;
         self.last_zoom_scale_edited |= self.zoom_toggle.last_scale != before.zoom_toggle.last_scale;
         self.collapse_zoom_range_edited |= self.zoom_toggle.collapse_range != before.zoom_toggle.collapse_range;
+        self.after_write_edited |= self.after_write != before.after_write;
+        self.automation_match_edited |= self.automation_match_ms != before.automation_match_ms;
     }
 }
 
@@ -270,6 +318,8 @@ enum Control {
     SendsDefault,
     ZoomHorizontal,
     CollapseZoomRange,
+    AfterWrite,
+    AutomationMatchTime,
 }
 
 impl Control {
@@ -288,6 +338,8 @@ impl Control {
             Self::SendsDefault => "Sends Default to",
             Self::ZoomHorizontal => "Horizontal Zoom",
             Self::CollapseZoomRange => "Remove Range Selection after Zooming In",
+            Self::AfterWrite => "After Write Pass, Switch To",
+            Self::AutomationMatchTime => "Automation Match Time",
         }
     }
 
@@ -309,6 +361,10 @@ impl Control {
                 format!("{} {levels}", both(self.label()))
             }
             Self::ZoomHorizontal => format!("{} {} {}", both(self.label()), both("Selection"), both("Last Used")),
+            Self::AfterWrite => {
+                let modes = AfterWrite::ALL.map(|mode| both(mode.label())).join(" ");
+                format!("{} {modes}", both(self.label()))
+            }
             _ => both(self.label()),
         }
     }
@@ -560,10 +616,10 @@ const MIXING: &[Section] = &[
             Control::Check("Include Sends in Trim Mode"),
             Control::Check("Include Control Changes in Undo Queue"),
             Control::Check("Link Object and Audio Recording"),
-            Control::Radios("After Write Pass, Switch To", &["Touch", "Latch", "No Change"]),
+            Control::AfterWrite,
             Control::Radios("Coalesce Trim Automation", &["After Every Pass", "On Exiting Trim Mode", "Manually"]),
             Control::Value("Steep Breakpoint Smoothing Time", "0 ms"),
-            Control::Value("Automation Match Time", "250 ms"),
+            Control::AutomationMatchTime,
             Control::Value("Automation Glide Time", "1000 ms"),
         ],
     },
@@ -905,6 +961,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let _ = app.run("ui.undo_levels", json!({"levels": draft.undo_levels}));
             let _ = app.run("ui.sends_default", json!({"level": draft.sends_default.id()}));
             let _ = app.run("ui.zoom_toggle_settings", json!(draft.zoom_toggle));
+            let _ = app.run("ui.set", json!({"after_write": draft.after_write, "automation_match_ms": draft.automation_match_ms}));
             open = false;
             app.preferences.discard_draft();
         }
@@ -1072,6 +1129,22 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::CollapseZoomRange => {
             ui.checkbox(&mut draft.zoom_toggle.collapse_range, label("Remove Range Selection after Zooming In"));
+        }
+        Control::AfterWrite => {
+            egui::ComboBox::new(id, label(control.label())).selected_text(crate::localization::text(draft.after_write.label())).show_ui(ui, |ui| {
+                for mode in AfterWrite::ALL {
+                    ui.selectable_value(&mut draft.after_write, mode, crate::localization::text(mode.label()));
+                }
+            });
+        }
+        Control::AutomationMatchTime => {
+            ui.horizontal(|ui| {
+                let caption = ui.label(label(control.label()));
+                ui.add(
+                    egui::DragValue::new(&mut draft.automation_match_ms).range(0..=MAX_AUTOMATION_MATCH_MS).suffix(crate::localization::text(" ms")),
+                )
+                .labelled_by(caption.id);
+            });
         }
         Control::Check(text) => {
             let mut value = false;

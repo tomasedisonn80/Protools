@@ -240,3 +240,23 @@ fn hosted_processing_keeps_the_callers_blocks_and_unmuted_pcm() {
         gated(&output, &reference, 101, 200);
     }
 }
+
+#[test]
+fn automation_suspend_renders_the_static_mix_then_restores_its_curves() {
+    let (mut s, t) = fixture();
+    let static_mix = rendered(&s, 128);
+    let track = s.track_mut(t).unwrap();
+    track.mixer.automation_mode = AutomationMode::Touch;
+    let volume = track.lane_mut(&AutoParam::Volume);
+    volume.set_point(0, -12.0);
+    volume.set_point(LEN as i64, -6.0);
+    mute(&mut s, t, 101, 200);
+
+    let automated = rendered(&s, 128);
+    assert_ne!(automated, static_mix);
+    s.edit.set_flag(soundcraft_model::AUTOMATION_SUSPENDED, true);
+    assert_eq!(rendered(&s, 128), static_mix);
+    s.edit.set_flag(soundcraft_model::AUTOMATION_SUSPENDED, false);
+    assert_eq!(rendered(&s, 128), automated);
+    assert_eq!(s.track(t).unwrap().mixer.automation_mode, AutomationMode::Touch);
+}
