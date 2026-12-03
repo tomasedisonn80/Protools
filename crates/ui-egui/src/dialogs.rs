@@ -25,6 +25,7 @@ pub use fades::FadePreset;
 mod files;
 mod group_link_presets;
 mod import_presets;
+mod marker_numbering;
 mod recording_recovery;
 mod session_credits;
 mod session_import_matches;
@@ -95,6 +96,7 @@ pub enum Dialog {
     DuplicateTracks(duplicate_tracks::DuplicateTracks),
     DeleteFolderTracks(Vec<TrackId>),
     BatchRename(batch_rename::BatchRename),
+    NumberMarkers(marker_numbering::NumberMarkers),
     NewSession {
         name: String,
         sample_rate: u32,
@@ -493,6 +495,7 @@ impl Dialogs {
             Dialog::RenameTrack { .. } => "rename_track",
             Dialog::RenameClip { .. } => "rename_clip",
             Dialog::BatchRename(_) => "batch_rename_clips",
+            Dialog::NumberMarkers(_) => "number_markers",
             Dialog::RenameMarker { .. } => "rename_marker",
             Dialog::ClearClips { .. } => "clear_clips",
             Dialog::SourceProperties(_) => "source_properties",
@@ -575,6 +578,10 @@ impl Dialogs {
         }
         self.set(Dialog::BatchRename(batch_rename::BatchRename::new(clips)));
         true
+    }
+
+    pub(crate) fn open_marker_numbering(&mut self, ids: Vec<soundcraft_model::MarkerId>) {
+        self.set(Dialog::NumberMarkers(marker_numbering::NumberMarkers::new(ids)));
     }
 
     pub fn open_rename_marker(&mut self, id: soundcraft_model::MarkerId, name: &str) {
@@ -1430,6 +1437,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::RenameTrack { .. } => "Rename Track",
         Dialog::RenameClip { .. } => "Rename Clip",
         Dialog::BatchRename(_) => "Batch Rename Clips",
+        Dialog::NumberMarkers(_) => "Number Marker Names",
         Dialog::RenameMarker { .. } => "Rename Marker",
         Dialog::ClearClips { .. } => "Clear",
         Dialog::SourceProperties(_) => "Audio Source Properties",
@@ -1552,6 +1560,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::BatchRename(rename) => {
                     action = rename.show(ui, enter).map(|params| ("clip.rename_batch".into(), params));
+                }
+                Dialog::NumberMarkers(numbering) => {
+                    action = numbering.show(ui, app.engine.session(), enter).map(|params| ("markers.rename_batch".into(), params));
                 }
                 Dialog::RenameMarker { id, name } => {
                     name_field(ui, name);

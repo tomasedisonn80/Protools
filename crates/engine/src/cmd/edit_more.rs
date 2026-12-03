@@ -1122,10 +1122,7 @@ fn copy_ruler_markers(e: &mut Engine, p: &Value) -> Result<Value> {
     let ruler = marker_ruler_param(p, id)?.ok_or_else(|| bad(id, "`ruler` required"))?;
     let s = e.session();
     let range = if p.get("start").is_some() || p.get("end").is_some() { range_param(e, id, p)? } else { active_ruler_range(s) };
-    let markers = s
-        .markers
-        .iter()
-        .filter(|m| m.ruler.max(1) == ruler && m.track.is_none() && m.kind != soundcraft_model::MarkerKind::None && range.contains(m.start))
+    let markers = super::ruler_markers_in_range(s, ruler, range)
         .map(|m| {
             let mut m = m.clone();
             m.start = m.start.saturating_sub(range.start);

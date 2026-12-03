@@ -3201,6 +3201,62 @@ fn marker_ruler_copy_and_paste_transfers_only_that_rulers_markers_and_keeps_clip
 }
 
 #[test]
+fn numbering_the_selected_ruler_markers_previews_and_saves_names_without_moving_locations() {
+    let mut engine = soundcraft_engine::Engine::default();
+    engine.session_mut().edit.rulers = vec!["markers2".into()];
+    engine.execute("options.link_timeline_edit", &json!({"value": false})).unwrap();
+    engine.execute("edit.select", &json!({"start": 100, "end": 900})).unwrap();
+    engine.execute("edit.select_timeline", &json!({"start": 10_000, "end": 35_000})).unwrap();
+    let later = engine
+        .execute(
+            "markers.add",
+            &json!({"name": "Original range", "kind": "selection", "start": 24_000, "end": 48_000, "ruler": 2, "reference": "musical"}),
+        )
+        .unwrap();
+    let earlier = engine.execute("markers.add", &json!({"name": "Original point", "at": 12_000, "ruler": 2})).unwrap();
+    engine.execute("markers.edit", &json!({"number": later["number"], "comments": "Keep range", "color": [50, 110, 80]})).unwrap();
+    engine.execute("markers.add", &json!({"name": "Other ruler", "at": 16_000, "ruler": 1})).unwrap();
+    engine.execute("markers.add", &json!({"name": "Range end", "at": 35_000, "ruler": 2})).unwrap();
+    let mut expected = engine.session().markers.clone();
+    for (number, name) in [(earlier["number"].as_u64().unwrap(), "Scene 01"), (later["number"].as_u64().unwrap(), "Scene 02")] {
+        expected.iter_mut().find(|marker| u64::from(marker.number) == number).unwrap().name = name.into();
+    }
+    let before = engine.session_arc();
+    let undo = engine.undo_history().len();
+    let mut h = harness_with(engine);
+    let timeline = timeline(&h);
+    let pos = pos2(x_of(h.state().engine.session(), timeline, 16_000), timeline.min.y - 11.5);
+    h.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+    }
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Batch Rename Markers…").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "Name Prefix").focus();
+    h.step();
+    h.event(egui::Event::Text("Scene ".into()));
+    h.run_steps(2);
+    h.get_by_label("Scene 01");
+    h.get_by_label("Scene 02");
+    assert!(h.query_by_label("Scene 03").is_none());
+    assert_eq!(h.state().engine.session(), before.as_ref());
+
+    h.get_by_role_and_label(Role::Button, "Rename").click();
+    h.run_steps(2);
+    let e = &h.state().engine;
+    assert_eq!(e.session().markers, expected);
+    assert_eq!(e.session().edit, before.edit);
+    assert_eq!(e.undo_history().len(), undo + 1);
+    let (bytes, _) = soundcraft_engine::io::session_bundle(e.session()).unwrap();
+    let mut reopened = soundcraft_engine::Engine::default();
+    soundcraft_engine::io::open_session_bytes(&mut reopened, "Marker names.scraftz", &bytes).unwrap();
+    assert_eq!(reopened.session().markers, expected);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state().engine.session(), before.as_ref());
+}
+
+#[test]
 fn shift_click_on_a_ruler_marker_extends_the_selected_tracks() {
     let mut engine = soundcraft_engine::demo::demo_engine();
     engine.session_mut().edit.rulers = vec!["markers".into()];

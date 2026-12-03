@@ -327,6 +327,15 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             edit_marker
         ),
+        cmd!(
+            "markers.rename_batch",
+            "Number Marker Names",
+            [],
+            None,
+            "{ids: [marker IDs], prefix?, start_number?: 1, digits?: 2}",
+            always,
+            super::marker_batch::rename
+        ),
         cmd!(noundo "markers.recall", "Recall Memory Location", [], Some("Period + n + Period"), "{number | id | name, extend?: bool}", always, recall_marker),
         cmd!(noundo "markers.next", "Go to Next Marker", [], None, "{}", always, |e, _| step_marker(e, 1)),
         cmd!(noundo "markers.previous", "Go to Previous Marker", [], None, "{}", always, |e, _| step_marker(e, -1)),
