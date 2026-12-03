@@ -294,6 +294,7 @@ fn bus_destination_meter_reports_the_sum_and_drops_a_muted_contribution() {
         member.mixer.output = Route::None;
         let mut send = SendSlot::new(Route::Bus(bus));
         send.level_db = 0.0;
+        send.pan = 0.0;
         member.mixer.sends[0] = Some(send);
         tracks.push(track);
     }
@@ -311,7 +312,9 @@ fn bus_destination_meter_reports_the_sum_and_drops_a_muted_contribution() {
     let mut ui = MeterSnapshot::default();
     state.fill(&mut output, 2);
     assert!(take_meter_snapshot(&mut shared.meters.lock().unwrap(), &mut ui));
-    assert!((ui.busses[&bus].peaks[0] - 0.5).abs() < 1e-6);
+    // A centered mono send uses the mixer's −3 dB pan law before averaging L and R to mono.
+    let center_gain = 10.0_f32.powf(-3.0 / 20.0);
+    assert!((ui.busses[&bus].peaks[0] - 0.5 * center_gain).abs() < 1e-6, "{:?}", ui.busses[&bus]);
     assert_eq!(ui.busses[&unrelated_bus].peaks, [0.0]);
     assert_eq!(ui.main.peak, [0.0, 0.0]);
 
@@ -320,7 +323,7 @@ fn bus_destination_meter_reports_the_sum_and_drops_a_muted_contribution() {
     tx.send(Cmd::Session(Arc::new(s), Vec::new())).unwrap();
     state.fill(&mut output, 2);
     assert!(take_meter_snapshot(&mut shared.meters.lock().unwrap(), &mut ui));
-    assert!((ui.busses[&bus].peaks[0] - 0.125).abs() < 1e-6);
+    assert!((ui.busses[&bus].peaks[0] - 0.125 * center_gain).abs() < 1e-6, "{:?}", ui.busses[&bus]);
     assert!(!ui.busses.contains_key(&unrelated_bus));
     ui.clear_levels();
     assert_eq!(ui.busses[&bus].peaks, [0.0]);
