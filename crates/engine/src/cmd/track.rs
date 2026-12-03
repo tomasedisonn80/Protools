@@ -197,25 +197,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_tracks,
             folder_toggle
         ),
-        cmd!("track.vca", "Assign to VCA", [], None, "{tracks?, vca: VCA track id|name | null}", has_selection, |e, p| {
-            let tracks = tracks_required(e, "track.vca", p)?;
-            let vca = match p.get("vca") {
-                Some(Value::Null) => None,
-                _ => track_param(e, "track.vca", p, "vca")?,
-            };
-            if let Some(v) = vca
-                && e.session().track(v).is_none_or(|t| t.kind != TrackKind::Vca)
-            {
-                return Err(bad("track.vca", "`vca` must be a VCA Master track"));
-            }
-            let s = e.session_mut();
-            for t in &tracks {
-                if let Some(tr) = s.track_mut(*t) {
-                    tr.mixer.vca = vca.map(|v| v.0);
-                }
-            }
-            Ok(json!({"vca": vca}))
-        }),
+        cmd!(
+            "track.vca",
+            "Assign to VCA",
+            [],
+            None,
+            "{tracks?, vca: VCA track id|name | null, preserve_automation?: false (coalesce level and mute when detaching)}",
+            has_selection,
+            assign_vca
+        ),
         cmd!(
             "track.playlist_promote",
             "Promote to Main Playlist",
@@ -469,6 +459,42 @@ fn modify_group(e: &mut Engine, p: &Value) -> Result<Value> {
     gr.edit = bool_or(p, "edit", gr.edit);
     gr.mix = bool_or(p, "mix", gr.mix);
     Ok(json!({"group": g, "name": gr.name, "tracks": gr.members, "edit": gr.edit, "mix": gr.mix}))
+}
+
+fn assign_vca(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "track.vca";
+    let tracks = tracks_required(e, id, p)?;
+    let vca = match p.get("vca") {
+        Some(Value::Null) => None,
+        _ => track_param(e, id, p, "vca")?,
+    };
+    let preserve_automation = bool_or(p, "preserve_automation", false);
+    if let Some(vca) = vca {
+        if e.session().track(vca).is_none_or(|track| track.kind != TrackKind::Vca) {
+            return Err(bad(id, "`vca` must be a VCA Master track"));
+        }
+        if preserve_automation {
+            return Err(bad(id, "preserve_automation requires removing the VCA assignment"));
+        }
+    }
+    let s = e.session_mut();
+    // Snapshot controllers before editing any targets so detaching several selected tracks
+    // always uses the original levels.
+    let controllers: std::collections::BTreeMap<_, _> = if preserve_automation {
+        let ids: std::collections::BTreeSet<_> = tracks.iter().filter_map(|id| s.track(*id)?.mixer.vca).collect();
+        ids.into_iter().filter_map(|id| s.track(TrackId(id)).filter(|track| track.kind == TrackKind::Vca).map(|track| (id, track.clone()))).collect()
+    } else {
+        Default::default()
+    };
+    for id in tracks {
+        if let Some(track) = s.track_mut(id) {
+            if let Some(controller) = track.mixer.vca.and_then(|id| controllers.get(&id)) {
+                duplicate_vca::coalesce(track, controller, true);
+            }
+            track.mixer.vca = vca.map(|vca| vca.0);
+        }
+    }
+    Ok(json!({"vca": vca}))
 }
 
 fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -1846,6 +1872,69 @@ mod tests {
         assert_eq!(e.undo_history().len(), steps);
         e.execute("track.height_down", &json!({"tracks": ["Kick"]})).unwrap();
         assert_eq!(height(&e, "Kick"), Some(TrackHeight::Jumbo));
+    }
+
+    #[test]
+    fn removing_one_vca_member_can_preserve_its_rendered_level_and_mute() {
+        use soundcraft_model::{AutoParam, Clip, FileFormat};
+        use soundcraft_time::Range;
+        let mut s = Session::default();
+        s.edit.click = false;
+        let frames = 512;
+        let rate = s.sample_rate.hz();
+        let tone = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.125; frames]] };
+        let source = crate::io::add_source(&mut s, "Signal.wav", tone, None, FileFormat::Wav);
+        let master = s.add_track(TrackKind::Vca, ChannelFormat::Mono, Some("Level"));
+        let leaving = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Leaving"));
+        let remaining = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Remaining"));
+        for (index, track) in [leaving, remaining].into_iter().enumerate() {
+            let clip = Clip::audio(s.new_clip_id(), "Signal", source, 0, 0, frames as i64);
+            let member = s.track_mut(track).unwrap();
+            member.playlist_mut().unwrap().clips.push(clip);
+            member.mixer.vca = Some(master.0);
+            member.lane_mut(&AutoParam::Volume).set_point(0, -6.0 - index as f32);
+            member.lane_mut(&AutoParam::Volume).set_point(400, -9.0 - index as f32);
+        }
+        let controller = s.track_mut(master).unwrap();
+        controller.lane_mut(&AutoParam::Volume).set_point(0, -3.0);
+        controller.lane_mut(&AutoParam::Volume).set_point(500, 3.0);
+        for (at, value) in [(0, 0.0), (100, 1.0), (200, 0.0)] {
+            controller.lane_mut(&AutoParam::Mute).set_point(at, value);
+        }
+        let render = |s: &Session, track: TrackId| {
+            let mut s = s.clone();
+            s.tracks.retain(|t| t.id == track || t.id == master);
+            soundcraft_mix::render_range(&s, Range::new(0, frames as i64), 64).remove(0)
+        };
+        let original = render(&s, leaving);
+        let other = render(&s, remaining);
+        assert!(original[100..200].iter().all(|sample| *sample == 0.0));
+        assert!((original[0] - original[400]).abs() > 0.005);
+        let other_lanes = s.track(remaining).unwrap().automation.clone();
+        let controller_lanes = s.track(master).unwrap().automation.clone();
+        let original_lanes = s.track(leaving).unwrap().automation.clone();
+        let mut e = Engine::new(s);
+
+        assert!(e.execute("track.vca", &json!({"track": leaving.0, "vca": master.0, "preserve_automation": true})).is_err());
+        assert!(e.undo_history().is_empty());
+        e.execute("track.vca", &json!({"track": leaving.0, "vca": null, "preserve_automation": true})).unwrap();
+        let s = e.session();
+        assert_eq!(s.track(leaving).unwrap().mixer.vca, None);
+        assert_eq!(s.track(remaining).unwrap().mixer.vca, Some(master.0));
+        assert_eq!(s.track(remaining).unwrap().automation, other_lanes);
+        assert_eq!(s.track(master).unwrap().automation, controller_lanes);
+        let detached = render(s, leaving);
+        assert!(detached.iter().zip(&original).all(|(a, b)| (a - b).abs() < 1e-6));
+        assert_eq!(render(s, remaining), other);
+        assert_eq!(e.undo_history().len(), 1);
+        assert!(e.undo());
+        assert_eq!(e.session().track(leaving).unwrap().mixer.vca, Some(master.0));
+        assert_eq!(e.session().track(leaving).unwrap().automation, original_lanes);
+        assert_eq!(render(e.session(), leaving), original);
+        assert!(e.redo());
+        e.session_mut().track_mut(master).unwrap().mixer.mute = true;
+        assert_eq!(render(e.session(), leaving), detached);
+        assert!(render(e.session(), remaining).iter().all(|sample| *sample == 0.0));
     }
 
     #[test]

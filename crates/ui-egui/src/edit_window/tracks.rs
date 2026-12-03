@@ -287,6 +287,12 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
             }
         }
     }
+    if app.engine.session().track(id).is_some_and(|track| track.mixer.vca.is_some())
+        && ui.button(crate::localization::text("Remove from VCA and Keep Automation")).clicked()
+    {
+        let _ = app.run("track.vca", json!({"tracks": selection, "vca": null, "preserve_automation": true}));
+        ui.close();
+    }
     if let Some(folder) = app.engine.session().track(id).filter(|track| track.is_folder()) {
         let open = !folder.folder_open;
         let labels = if open {
