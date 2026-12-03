@@ -165,7 +165,7 @@ fn scheduled_checkpoints_keep_dirty_history_and_stop_when_disabled() {
         counts.sort_unstable();
         counts
     };
-    assert_eq!(app.run("ui.session_checkpoints", json!({})).unwrap(), json!({"enabled": false, "minutes": 5}));
+    assert_eq!(app.run("ui.session_checkpoints", json!({})).unwrap(), json!({"enabled": false, "minutes": 5, "keep_backups": 10}));
     assert!(app.run("ui.session_checkpoints", json!({"enabled": true, "minutes": 0})).is_err());
     assert!(!app.ui.historical_checkpoints.enabled);
     app.run("ui.session_checkpoints", json!({"enabled": true, "minutes": 1})).unwrap();
@@ -190,6 +190,46 @@ fn scheduled_checkpoints_keep_dirty_history_and_stop_when_disabled() {
     assert!(app.engine.is_dirty());
     assert!(app.engine.path.is_none());
     drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn numbered_session_backups_keep_the_configured_latest_versions() {
+    use soundcraft_engine::{Engine, autosave};
+    use soundcraft_model::Session;
+
+    let dir = autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-backup-retention-test").unwrap();
+    let path = dir.join("Song.scraft");
+    let backups = dir.join("Backups");
+    std::fs::create_dir(&backups).unwrap();
+    std::fs::write(backups.join("Other backup 1.scraft"), "other project").unwrap();
+    std::fs::write(backups.join("Song backup 0001.scraft"), "unmanaged file").unwrap();
+    let mut app = SoundApp::new(Engine::new(Session::default()), None, Services::default());
+    assert_eq!(app.run("ui.session_checkpoints", json!({"keep_backups": 3})).unwrap()["keep_backups"], 3);
+    assert!(app.run("ui.session_checkpoints", json!({"keep_backups": 0})).is_err());
+    let saved: crate::UiState = serde_json::from_str(&serde_json::to_string(&app.ui).unwrap()).unwrap();
+    assert_eq!(saved.historical_checkpoints.keep_backups, 3);
+
+    app.run("session.save_as", json!({"path": path})).unwrap();
+    let old = std::fs::read(&path).unwrap();
+    let mut versions = vec![old];
+    for number in 1..=5 {
+        app.run("track.new", json!({"name": format!("Version {number}")})).unwrap();
+        app.run("session.save", json!({})).unwrap();
+        versions.push(std::fs::read(&path).unwrap());
+    }
+
+    for number in 2..=6 {
+        let backup = backups.join(format!("Song backup {number}.scraft"));
+        if number >= 4 {
+            assert_eq!(std::fs::read(backup).unwrap(), versions[number - 2]);
+        } else {
+            assert!(!backup.exists());
+        }
+    }
+    assert_eq!(std::fs::read_to_string(backups.join("Other backup 1.scraft")).unwrap(), "other project");
+    assert_eq!(std::fs::read_to_string(backups.join("Song backup 0001.scraft")).unwrap(), "unmanaged file");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

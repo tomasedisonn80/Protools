@@ -17,7 +17,7 @@ pub fn save_session(e: &mut Engine, path: &str) -> Result<usize> {
     if cfg!(target_arch = "wasm32") {
         return save_session_bundle(e, path);
     }
-    let (fresh, written, p) = write_session(e.session(), path, false)?;
+    let (fresh, written, p) = write_session(e.session(), path, false, e.session_backup_limit)?;
     // Keep the in-memory document in sync (paths, unsaved flags) without an undo step.
     *e.session_mut() = fresh;
     e.path = Some(p.to_string_lossy().into_owned());
@@ -92,14 +92,19 @@ pub(crate) fn load_session_template(path: &str) -> Result<Session> {
 /// Write a copy of the session (and any audio it needs) without touching the open document —
 /// used for autosave / crash recovery. Audio already written for a source is reused.
 pub fn save_copy(e: &Engine, path: &str) -> Result<usize> {
-    write_session(e.session(), path, true).map(|(_, n, _)| n)
+    write_session(e.session(), path, true, e.session_backup_limit).map(|(_, n, _)| n)
 }
 
 /// File › Save Session Copy In: a normal session folder that does not rename, retarget or
 /// clean the session that stays open.
 pub fn save_session_copy(e: &Engine, path: &str) -> Result<usize> {
     let pictures = e.session().edit.flag(picture_copy::PORTABLE_PICTURE);
-    write_session_files(e.session(), path, SaveOptions { pictures, preserve_compatible: true, ..Default::default() }).map(|(_, n, _)| n)
+    write_session_files(
+        e.session(),
+        path,
+        SaveOptions { pictures, preserve_compatible: true, keep_backups: Some(e.session_backup_limit), ..Default::default() },
+    )
+    .map(|(_, n, _)| n)
 }
 
 /// Open a `.scraft` session and decode its audio files (missing files are reported, not fatal).
@@ -178,7 +183,7 @@ pub(crate) fn decode_file(files: &mut DecodedFiles, p: &Path, rate: u32) -> std:
 
 #[cfg(test)]
 mod save_tests {
-    use super::super::{AudioBuffer, ChannelFormat, Clip, Engine, FileFormat, Range, TrackKind, back_up, copy_new};
+    use super::super::{AudioBuffer, ChannelFormat, Clip, DEFAULT_SESSION_BACKUP_LIMIT, Engine, FileFormat, Range, TrackKind, back_up, copy_new};
     use super::*;
     use serde_json::json;
 
@@ -837,7 +842,7 @@ mod save_tests {
         std::fs::write(&path, b"session").unwrap();
         let last = dir.join(format!("Backups/Song backup {}.scraft", u32::MAX));
         std::fs::write(&last, b"sentinel").unwrap();
-        back_up(&path);
+        back_up(&path, DEFAULT_SESSION_BACKUP_LIMIT);
         assert_eq!(std::fs::read(&last).unwrap(), b"sentinel");
         let dest = dir.join("Backups/Song backup 1.scraft");
         std::fs::write(&dest, b"taken").unwrap();
@@ -857,7 +862,7 @@ mod save_tests {
         let path = dir.join("Project/Song.scraft");
         std::fs::write(&path, b"session").unwrap();
         std::os::unix::fs::symlink(&outside, dir.join(format!("Project/Backups/Song backup {}.scraft", u32::MAX))).unwrap();
-        back_up(&path);
+        back_up(&path, DEFAULT_SESSION_BACKUP_LIMIT);
         let link = dir.join("Project/Backups/Song backup 1.scraft");
         std::os::unix::fs::symlink(&outside, &link).unwrap();
         assert!(copy_new(&path, &link).is_err());

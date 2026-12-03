@@ -959,11 +959,18 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
                 };
                 prefs.minutes = minutes;
             }
-            if prefs != app.ui.historical_checkpoints {
-                app.ui.historical_checkpoints = prefs;
+            if let Some(keep) = p.get("keep_backups") {
+                let max = soundcraft_engine::io::MAX_SESSION_BACKUP_LIMIT;
+                let Some(keep) = keep.as_u64().and_then(|v| usize::try_from(v).ok()).filter(|v| (1..=max).contains(v)) else {
+                    return Some(Err(format!("keep_backups must be a whole number from 1 to {max}")));
+                };
+                prefs.keep_backups = keep;
+            }
+            if prefs.enabled != app.ui.historical_checkpoints.enabled || prefs.minutes != app.ui.historical_checkpoints.minutes {
                 app.checkpoint_schedule = None;
             }
-            json!({"enabled": prefs.enabled, "minutes": prefs.minutes})
+            app.ui.historical_checkpoints = prefs;
+            json!({"enabled": prefs.enabled, "minutes": prefs.minutes, "keep_backups": prefs.keep_backups})
         }
         "ui.sends_default" => {
             // No `level` reads the value back; a `level` that is not a string is an error, so

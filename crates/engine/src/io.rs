@@ -702,9 +702,9 @@ fn clip_file(dir: &str, stem: &str, names: &mut ClipNames, on_disk: impl Fn(&Pat
 
 /// Write `session` to `path`; returns the session with updated media paths, the number of audio
 /// files written and the final path.
-fn write_session(session: &Session, path: &str, overwrite: bool) -> Result<(Session, usize, PathBuf)> {
+fn write_session(session: &Session, path: &str, overwrite: bool, keep_backups: usize) -> Result<(Session, usize, PathBuf)> {
     let pictures = !overwrite && session.edit.flag(picture_copy::PORTABLE_PICTURE);
-    write_session_files(session, path, SaveOptions { overwrite, pictures, ..Default::default() })
+    write_session_files(session, path, SaveOptions { overwrite, pictures, keep_backups: Some(keep_backups), ..Default::default() })
 }
 
 #[derive(Default)]
@@ -716,6 +716,7 @@ struct SaveOptions {
     complete_audio: bool,
     preserve_compatible: bool,
     preserve_folders: bool,
+    keep_backups: Option<usize>,
     audio: Option<EncodeOptions>,
 }
 
@@ -990,7 +991,13 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     if written > 0 {
         sync_dir(&audio_dir);
     }
-    finish_session_file(&s, &p, &dir, checked, options.exclusive || options.exclusive_file, options.overwrite, track_created)?;
+    let publication = SessionPublication {
+        exclusive: options.exclusive || options.exclusive_file,
+        overwrite: options.overwrite,
+        track_created,
+        keep_backups: options.keep_backups.unwrap_or(DEFAULT_SESSION_BACKUP_LIMIT),
+    };
+    finish_session_file(&s, &p, &dir, checked, publication)?;
     for (video, link) in s.videos.iter_mut().zip(picture_links) {
         video.path = link;
         video.offline = None;
@@ -999,15 +1006,15 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     Ok((s, written, p))
 }
 
-fn finish_session_file(
-    session: &Session,
-    path: &Path,
-    dir: &Path,
-    checked: Option<String>,
+struct SessionPublication {
     exclusive: bool,
     overwrite: bool,
     track_created: bool,
-) -> Result<()> {
+    keep_backups: usize,
+}
+
+fn finish_session_file(session: &Session, path: &Path, dir: &Path, checked: Option<String>, publication: SessionPublication) -> Result<()> {
+    let SessionPublication { exclusive, overwrite, track_created, keep_backups } = publication;
     let text = match checked {
         Some(text) => text,
         None => {
@@ -1022,7 +1029,7 @@ fn finish_session_file(
         // Atomic-ish write: temp file then rename.
         let tmp = path.with_extension("scraft.tmp");
         if !overwrite && read_file(path).is_ok_and(|old| old != text.as_bytes()) {
-            back_up(path);
+            back_up(path, keep_backups);
         }
         if track_created {
             replace_with_owned_temp(path, text.as_bytes())?;
@@ -1241,9 +1248,14 @@ fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Copy the session file about to be replaced to `Backups/<name> backup <n>.<ext>`, keeping the
-/// newest ten.
-fn back_up(file: &Path) {
+/// Numbered save backups kept per file when the host has no custom setting.
+pub const DEFAULT_SESSION_BACKUP_LIMIT: usize = 10;
+
+/// Highest supported value for the installed backup retention preference.
+pub const MAX_SESSION_BACKUP_LIMIT: usize = 999;
+
+/// Copy the session file about to be replaced to `Backups/<name> backup <n>.<ext>`.
+fn back_up(file: &Path, keep: usize) {
     let (Some(dir), Some(stem), Some(ext)) = (file.parent(), file.file_stem().and_then(OsStr::to_str), file.extension().and_then(OsStr::to_str))
     else {
         return;
@@ -1255,13 +1267,20 @@ fn back_up(file: &Path) {
     }
     let prefix = format!("{stem} backup ");
     let suffix = format!(".{ext}");
-    let numbers: Vec<u32> = std::fs::read_dir(&backups)
+    let mut entries: Vec<_> = std::fs::read_dir(&backups)
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|f| f.file_name().to_str()?.strip_prefix(&prefix)?.strip_suffix(&suffix)?.parse().ok())
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let digits = name.to_str()?.strip_prefix(&prefix)?.strip_suffix(&suffix)?;
+            let number: u32 = digits.parse().ok()?;
+            let managed = digits == number.to_string() && entry.file_type().is_ok_and(|ty| ty.is_file());
+            Some((number, managed))
+        })
         .collect();
-    let Some(next) = numbers.iter().max().map_or(Some(1), |n| n.checked_add(1)) else {
+    entries.sort_unstable_by_key(|&(n, _)| std::cmp::Reverse(n));
+    let Some(next) = entries.first().map_or(Some(1), |(n, _)| n.checked_add(1)) else {
         log::warn!("no backup of {}: backup numbers are exhausted", file.display());
         return;
     };
@@ -1274,8 +1293,12 @@ fn back_up(file: &Path) {
         log::warn!("no backup of {}: {err}", file.display());
         return;
     }
-    for n in numbers.into_iter().filter(|n| n.saturating_add(10) <= next) {
-        let _ = std::fs::remove_file(backups.join(format!("{prefix}{n}{suffix}")));
+    let keep_previous = keep.clamp(1, MAX_SESSION_BACKUP_LIMIT) - 1;
+    for (n, _) in entries.into_iter().filter(|&(_, managed)| managed).skip(keep_previous) {
+        let old = backups.join(format!("{prefix}{n}{suffix}"));
+        if crate::file_access::check_write(&old).is_ok() {
+            let _ = std::fs::remove_file(old);
+        }
     }
 }
 

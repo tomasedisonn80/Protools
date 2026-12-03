@@ -207,12 +207,13 @@ pub struct ZoomToggleSettings {
     pub follow_selection: bool,
 }
 
-/// The per-installation schedule of native session history checkpoints.
+/// Per-installation settings for scheduled and numbered session history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct CheckpointPreferences {
     pub enabled: bool,
     pub minutes: u32,
+    pub keep_backups: usize,
 }
 
 impl CheckpointPreferences {
@@ -221,7 +222,7 @@ impl CheckpointPreferences {
 
 impl Default for CheckpointPreferences {
     fn default() -> Self {
-        Self { enabled: false, minutes: 5 }
+        Self { enabled: false, minutes: 5, keep_backups: soundcraft_engine::io::DEFAULT_SESSION_BACKUP_LIMIT }
     }
 }
 
@@ -482,6 +483,7 @@ enum Control {
     BackForwardTimeScale,
     EnableCheckpoints,
     CheckpointMinutes,
+    SessionBackupRetention,
 }
 
 impl Control {
@@ -518,6 +520,7 @@ impl Control {
             Self::AutoArmPluginAutomation => "Arm New Plugin Controls",
             Self::EnableCheckpoints => "Enable Session File Auto Backup",
             Self::CheckpointMinutes => "Backup Every",
+            Self::SessionBackupRetention => "Keep Most Recent Session Backups",
             Self::BackForwardAmount => "Back/Forward Amount",
             Self::BackForwardTimeScale => "Back/Forward Time Scale",
         }
@@ -653,10 +656,7 @@ const OPERATION: &[Section] = &[
             Control::Value("Destructive Punch File Length", "25 minutes"),
         ],
     },
-    Section {
-        title: "Auto Backup",
-        controls: &[Control::EnableCheckpoints, Control::Value("Keep Most Recent Session Backups", "10"), Control::CheckpointMinutes],
-    },
+    Section { title: "Auto Backup", controls: &[Control::EnableCheckpoints, Control::SessionBackupRetention, Control::CheckpointMinutes] },
     Section {
         title: "Miscellaneous",
         controls: &[
@@ -1164,7 +1164,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }),
             );
             if draft.checkpoints_edited {
-                let _ = app.run("ui.session_checkpoints", json!({"enabled": draft.checkpoints.enabled, "minutes": draft.checkpoints.minutes}));
+                let _ = app.run(
+                    "ui.session_checkpoints",
+                    json!({"enabled": draft.checkpoints.enabled, "minutes": draft.checkpoints.minutes, "keep_backups": draft.checkpoints.keep_backups}),
+                );
             }
             if draft.transport_step_edited {
                 let params = match draft.transport_step {
@@ -1419,6 +1422,14 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         Control::EnableCheckpoints => {
             ui.add_enabled_ui(!cfg!(target_arch = "wasm32"), |ui| {
                 ui.checkbox(&mut draft.checkpoints.enabled, label(control.label()));
+            });
+        }
+        Control::SessionBackupRetention => {
+            ui.add_enabled_ui(!cfg!(target_arch = "wasm32"), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(label(control.label()));
+                    ui.add(egui::DragValue::new(&mut draft.checkpoints.keep_backups).range(1..=soundcraft_engine::io::MAX_SESSION_BACKUP_LIMIT));
+                });
             });
         }
         Control::CheckpointMinutes => {
