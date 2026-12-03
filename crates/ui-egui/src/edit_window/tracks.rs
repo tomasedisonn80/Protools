@@ -180,7 +180,7 @@ fn playlist_lanes(app: &mut SoundApp, ui: &mut Ui, track: &Track, row: Rect, mai
     let s = app.engine.session_arc();
     let mut y = row.min.y + main_h;
     for (i, pl) in track.playlists.iter().enumerate() {
-        if !app.playlist_visibility.is_shown(track, i) {
+        if !app.playlist_visibility.lane_is_shown(track, i, s.edit.selection) {
             continue;
         }
         let lane = Rect::from_min_max(pos2(tl.min.x, y), pos2(tl.max.x, y + LANE_H));
@@ -266,6 +266,22 @@ pub(crate) fn batch_rename_track_item(app: &mut SoundApp, ui: &mut Ui, id: Track
     }
 }
 
+pub(crate) fn playlist_selection_filter_item(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
+    if track.view != "playlists" || track.playlists.len() < 2 {
+        return;
+    }
+    let mut filtered = app.playlist_visibility.filters_selection(track.id);
+    let enabled = filtered || !app.engine.session().edit.selection.is_empty();
+    let label = crate::localization::text("Show Only Alternate Lanes with Clips in Selection");
+    if ui
+        .add_enabled(enabled, egui::Checkbox::new(&mut filtered, label))
+        .on_disabled_hover_text(crate::localization::text("Select a time range to filter alternate lanes"))
+        .changed()
+    {
+        app.playlist_visibility.set_selection_filter(track.id, filtered);
+    }
+}
+
 pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
     let tid = id.0;
     let items: [(&str, &str); 10] = [
@@ -285,6 +301,9 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
         if selected.contains(&id) { selected.iter().map(|track| track.0).collect() } else { vec![tid] }
     };
     batch_rename_track_item(app, ui, id);
+    if let Some(track) = app.engine.session_arc().track(id) {
+        playlist_selection_filter_item(app, ui, track);
+    }
     for (label, cmd) in items {
         if ui.button(label).clicked() {
             if cmd == "ui.rename_track" {

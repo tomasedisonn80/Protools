@@ -2508,6 +2508,66 @@ fn track_list_can_hide_and_reveal_one_alternate_playlist_lane() {
 }
 
 #[test]
+fn alternate_lanes_can_follow_the_current_edit_range_without_editing_contents() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let s = engine.session_mut();
+    let id = s.add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Filter takes"));
+    let names = ["Take one", "Take two", "Take three"];
+    let takes = names
+        .into_iter()
+        .zip([50, 250, 500])
+        .map(|(name, start)| soundcraft_model::Playlist { name: name.into(), clips: vec![test_clip(s.new_clip_id().0, start, 76)] })
+        .collect::<Vec<_>>();
+    let track = s.track_mut(id).unwrap();
+    track.view = "playlists".into();
+    track.playlists.extend(takes);
+    let original = track.clone();
+    engine.execute("edit.select", &json!({"track": id, "start": 125, "end": 250})).unwrap();
+    let before = engine.session_arc();
+    let revision = engine.revision;
+    let mut h = harness_with(engine);
+    let lane_is_shown = |h: &Harness<'_, SoundApp>, name: &str| h.query_by_role_and_label(Role::Group, &format!("Playlist lane {name}")).is_some();
+    let open_filter = |h: &mut Harness<'_, SoundApp>| {
+        h.query_all_by_role_and_label(Role::Button, "Filter takes")
+            .min_by(|left, right| left.rect().min.x.total_cmp(&right.rect().min.x))
+            .expect("Track List row")
+            .click_secondary();
+        h.run_steps(3);
+    };
+    let full_height = row(&h, 0).height();
+    let toggle = "Show Only Alternate Lanes with Clips in Selection";
+    assert_eq!(names.map(|name| lane_is_shown(&h, name)), [true, true, true]);
+    open_filter(&mut h);
+    h.get_by_role_and_label(Role::CheckBox, toggle).click();
+    h.run_steps(3);
+    assert_eq!(names.map(|name| lane_is_shown(&h, name)), [true, false, false]);
+    assert_eq!(row(&h, 0).height(), full_height - 2.0 * LANE_H);
+    assert_eq!(h.state().engine.revision, revision);
+    assert!(std::sync::Arc::ptr_eq(&before, &h.state().engine.session_arc()));
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.state_mut().engine.execute("edit.select", &json!({"track": id, "start": 270, "end": 285})).unwrap();
+    h.run_steps(3);
+    assert_eq!(names.map(|name| lane_is_shown(&h, name)), [false, true, false]);
+    let after_selection = h.state().engine.session_arc();
+    open_filter(&mut h);
+    h.get_by_role_and_label(Role::CheckBox, toggle).click();
+    h.run_steps(3);
+    assert_eq!(names.map(|name| lane_is_shown(&h, name)), [true, true, true]);
+    assert_eq!(row(&h, 0).height(), full_height);
+    assert_eq!(h.state().engine.session().track(id), Some(&original));
+    assert!(std::sync::Arc::ptr_eq(&after_selection, &h.state().engine.session_arc()));
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.state_mut().engine.execute("edit.select", &json!({"track": id, "start": 270})).unwrap();
+    h.run_steps(3);
+    open_filter(&mut h);
+    assert!(h.get_by_role_and_label(Role::CheckBox, toggle).accesskit_node().is_disabled());
+}
+
+#[test]
 fn pitch_shift_changes_pcm_and_reopens_with_a_restorable_original_source() {
     use soundcraft_model::{ChannelFormat, FileFormat};
 

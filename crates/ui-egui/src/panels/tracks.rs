@@ -227,6 +227,7 @@ fn draw_track_row(app: &mut SoundApp, ui: &mut Ui, row: &TrackRow, order: &[Trac
 
 fn alternate_lane_items(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
     ui.label(crate::localization::text("Alternate Playlist Lanes"));
+    crate::edit_window::playlist_selection_filter_item(app, ui, track);
     egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
         for (index, playlist) in track.playlists.iter().enumerate().filter(|(index, _)| *index != track.active_playlist) {
             let mut shown = app.playlist_visibility.is_shown(track, index);

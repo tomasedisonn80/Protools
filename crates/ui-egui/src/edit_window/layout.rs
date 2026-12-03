@@ -119,8 +119,11 @@ pub fn track_height(t: &Track) -> f32 {
     t.height.points() + alt
 }
 
-pub(super) fn displayed_track_height(track: &Track, visibility: &super::PlaylistVisibility) -> f32 {
-    let alternates =
-        if track.view == "playlists" { (0..track.playlists.len()).filter(|&index| visibility.is_shown(track, index)).count() } else { 0 };
+pub(super) fn displayed_track_height(track: &Track, visibility: &super::PlaylistVisibility, selection: super::Range) -> f32 {
+    let alternates = if track.view == "playlists" {
+        (0..track.playlists.len()).filter(|&index| visibility.lane_is_shown(track, index, selection)).count()
+    } else {
+        0
+    };
     track.height.points() + alternates as f32 * LANE_H
 }
