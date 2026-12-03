@@ -998,7 +998,17 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             }
             json!({"levels": app.ui.undo_levels})
         }
-        "ui.score_entry" => return Some(app.ui.score_entry.command(p)),
+        "ui.score_entry" => {
+            let was_enabled = app.ui.score_entry.audition;
+            let result = app.ui.score_entry.command(p);
+            if was_enabled
+                && !app.ui.score_entry.audition
+                && let Some(player) = &app.player
+            {
+                player.stop_note_audition();
+            }
+            return Some(result);
+        }
         "ui.auto_name_separated_clips" => {
             if let Some(value) = p.get("value") {
                 let Some(value) = value.as_bool() else {
