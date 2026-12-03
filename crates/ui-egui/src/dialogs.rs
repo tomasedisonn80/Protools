@@ -1316,6 +1316,8 @@ fn draw_delete_folder_tracks(ui: &mut egui::Ui, tracks: &[TrackId], keep: &mut b
     });
 }
 
+type DialogCommand = (String, Value);
+
 /// Show the open dialog, if any.
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     audiosuite_window(app, ctx);
@@ -1336,9 +1338,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         ctx.memory_mut(|m| m.stop_text_input());
     }
     let mut keep = true;
-    let mut action: Option<(String, Value)> = None;
+    let mut action: Option<DialogCommand> = None;
     let mut bounce_params: Option<Value> = None;
-    let mut save_first: Option<(String, Value)> = None;
+    let mut save_first: Option<DialogCommand> = None;
     let confirmed = matches!(d, Dialog::SaveChanges { .. });
     // Strip Silence's Rename button, and the naming scheme its dialog's OK keeps.
     let mut rename_from: Option<[f64; 4]> = None;
@@ -1655,53 +1657,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some((cmd.into(), params));
                     }
                 }
-                Dialog::Session { frame_rate, bit_depth, recording_format, split_mono, pan_depth_db } => {
-                    ui.horizontal(|ui| {
-                        ui.label(crate::localization::text("Total mix delay"));
-                        let delay = app.meter_snapshot.output_delay_samples;
-                        let value = delay.map_or_else(
-                            || crate::localization::text("Unavailable").to_owned(),
-                            |samples| crate::localized_format!("{} samples", samples),
-                        );
-                        ui.label(value);
-                    });
-                    egui::ComboBox::from_label(crate::localization::text("Timecode Rate"))
-                        .selected_text(crate::localization::text(frame_rate.as_str()))
-                        .show_ui(ui, |ui| {
-                            for r in soundcraft_time::FrameRate::ALL {
-                                ui.selectable_value(frame_rate, r.label().to_string(), crate::localization::text(r.label()));
-                            }
-                        });
-                    egui::ComboBox::from_label(crate::localization::text("Bit Depth"))
-                        .selected_text(crate::localization::text(bit_depth.as_str()))
-                        .show_ui(ui, |ui| {
-                            for b in ["16", "24", "32f"] {
-                                ui.selectable_value(bit_depth, b.to_string(), crate::localization::text(b));
-                            }
-                        });
-                    let shown_depth = pan_depth_db.unwrap_or(-3.0);
-                    egui::ComboBox::from_label(crate::localization::text("Stereo pan depth"))
-                        .selected_text(crate::localized_format!("{} dB", shown_depth))
-                        .show_ui(ui, |ui| {
-                            for depth in soundcraft_model::STEREO_PAN_DEPTHS {
-                                if ui.selectable_label(depth == shown_depth, crate::localized_format!("{} dB", depth)).clicked() {
-                                    *pan_depth_db = Some(depth);
-                                }
-                            }
-                        });
-                    if !cfg!(target_arch = "wasm32") {
-                        recording_format_choice(ui, recording_format, false);
-                        crate::widgets::checkbox(ui, split_mono, crate::localization::text("Record multichannel takes as separate mono files"));
-                    }
-                    if buttons(ui, "OK", enter) {
-                        let mut params = json!({
-                            "frame_rate": frame_rate, "bit_depth": bit_depth, "recording_format": recording_format.label(), "split_mono": split_mono,
-                        });
-                        if let Some(depth) = pan_depth_db {
-                            params["stereo_pan_depth_db"] = json!(depth);
-                        }
-                        action = Some(("setup.session".into(), params));
-                    }
+                dialog @ Dialog::Session { .. } => {
+                    action = session_setup_form(app, ui, dialog, enter);
                 }
                 Dialog::Loop { by, count, length, format, start, filled } => {
                     let s = app.engine.session();
@@ -1751,30 +1708,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     }
                 }
                 Dialog::SaveChanges { then } => {
-                    let name = &app.engine.session().name;
-                    let revert = then.0 == "session.revert";
-                    if revert || cfg!(target_arch = "wasm32") {
-                        let (question, ok) = if revert {
-                            (crate::localized_format!("Revert “{name}” to its last saved version?", name = name), "Revert")
-                        } else {
-                            (crate::localized_format!("Close “{name}” without saving?", name = name), "Don't Save")
-                        };
-                        ui.label(crate::localized_format!("{question} Your changes will be lost.", question = question));
-                        if buttons(ui, ok, false) {
-                            action = Some(then.clone());
-                        }
-                    } else {
-                        ui.label(crate::localized_format!("Save changes to “{name}” before closing?", name = name));
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            if ui.button(crate::localization::text("Don't Save")).clicked() {
-                                action = Some(then.clone());
-                            }
-                            if buttons(ui, "Save", enter) {
-                                save_first = Some(then.clone());
-                            }
-                        });
-                    }
+                    (action, save_first) = save_changes_form(ui, &app.engine.session().name, then, enter);
                 }
             }
         });
@@ -1835,46 +1769,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     }
     let saving = action.as_ref().is_some_and(|(cmd, _)| cmd.starts_with("session.save"));
     if let Some((cmd, params)) = action {
-        keep = false;
-        if cmd == "file.import_audio" {
-            // Decoded in the background so a long file doesn't freeze the app (#597).
-            crate::import::start(app, params);
-        } else {
-            match run_then(app, &cmd, params) {
-                Ok(v) if cmd == "file.export_clips" => {
-                    app.ui.status = crate::localized_format!("Exported {} clip(s) to {}", v["written"], v["dir"].as_str().unwrap_or_default());
-                }
-                Ok(v) if cmd == "mix.send_to_new_aux" && v["new_send"] == true => {
-                    if let (Some(track), Some(slot)) = (v["track"].as_u64(), v["slot"].as_u64().and_then(|slot| usize::try_from(slot).ok())) {
-                        crate::mix_window::open_send_window(app, TrackId(track), slot);
-                    }
-                }
-                Ok(_) if cmd == "session.export_missing_plugins" => {
-                    app.ui.status = crate::localization::text("Missing plug-ins report exported").to_owned();
-                }
-                Ok(v) if cmd == "file.relink_audio_identity" => {
-                    app.ui.status = crate::localized_format!("Relinked audio to {}", v["path"].as_str().unwrap_or_default());
-                }
-                Ok(v) if cmd == "file.substitute_missing_audio" => {
-                    app.ui.status = crate::localized_format!("Substituted audio with {}", v["path"].as_str().unwrap_or_default());
-                }
-                Ok(v) if cmd == "event.tempo_stretch" => app.edit_layout.tempo_editor.follow_moved_events(&v),
-                Ok(_) => {}
-                Err(e) => {
-                    app.ui.status = e;
-                    keep = matches!(
-                        d,
-                        Dialog::NewSession { .. }
-                            | Dialog::SessionCredits(_)
-                            | Dialog::SaveSessionTemplate { .. }
-                            | Dialog::SaveSessionCopy { .. }
-                            | Dialog::CreateSendReturn { .. }
-                            | Dialog::MissingPlugins { .. }
-                            | Dialog::RelinkAudio { .. }
-                    );
-                }
-            }
-        }
+        keep = run_dialog_action(app, &d, &cmd, params);
     }
     if saving
         && let Some((then, params)) = app.dialogs.after_save.take()
@@ -1886,6 +1781,131 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     if keep {
         app.dialogs.open = Some(d);
     }
+}
+
+fn session_setup_form(app: &SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<DialogCommand> {
+    let Dialog::Session { frame_rate, bit_depth, recording_format, split_mono, pan_depth_db } = dialog else { return None };
+    ui.horizontal(|ui| {
+        ui.label(crate::localization::text("Total mix delay"));
+        let delay = app.meter_snapshot.output_delay_samples;
+        let value =
+            delay.map_or_else(|| crate::localization::text("Unavailable").to_owned(), |samples| crate::localized_format!("{} samples", samples));
+        ui.label(value);
+    });
+    egui::ComboBox::from_label(crate::localization::text("Timecode Rate")).selected_text(crate::localization::text(frame_rate.as_str())).show_ui(
+        ui,
+        |ui| {
+            for r in soundcraft_time::FrameRate::ALL {
+                ui.selectable_value(frame_rate, r.label().to_string(), crate::localization::text(r.label()));
+            }
+        },
+    );
+    egui::ComboBox::from_label(crate::localization::text("Bit Depth")).selected_text(crate::localization::text(bit_depth.as_str())).show_ui(
+        ui,
+        |ui| {
+            for b in ["16", "24", "32f"] {
+                ui.selectable_value(bit_depth, b.to_string(), crate::localization::text(b));
+            }
+        },
+    );
+    let shown_depth = pan_depth_db.unwrap_or(-3.0);
+    egui::ComboBox::from_label(crate::localization::text("Stereo pan depth")).selected_text(crate::localized_format!("{} dB", shown_depth)).show_ui(
+        ui,
+        |ui| {
+            for depth in soundcraft_model::STEREO_PAN_DEPTHS {
+                if ui.selectable_label(depth == shown_depth, crate::localized_format!("{} dB", depth)).clicked() {
+                    *pan_depth_db = Some(depth);
+                }
+            }
+        },
+    );
+    if !cfg!(target_arch = "wasm32") {
+        recording_format_choice(ui, recording_format, false);
+        crate::widgets::checkbox(ui, split_mono, crate::localization::text("Record multichannel takes as separate mono files"));
+    }
+    if buttons(ui, "OK", enter) {
+        let mut params = json!({
+            "frame_rate": frame_rate, "bit_depth": bit_depth, "recording_format": recording_format.label(), "split_mono": split_mono,
+        });
+        if let Some(depth) = pan_depth_db {
+            params["stereo_pan_depth_db"] = json!(depth);
+        }
+        return Some(("setup.session".into(), params));
+    }
+    None
+}
+
+fn save_changes_form(ui: &mut egui::Ui, name: &str, then: &DialogCommand, enter: bool) -> (Option<DialogCommand>, Option<DialogCommand>) {
+    let mut action = None;
+    let mut save_first = None;
+    let revert = then.0 == "session.revert";
+    if revert || cfg!(target_arch = "wasm32") {
+        let (question, ok) = if revert {
+            (crate::localized_format!("Revert “{name}” to its last saved version?", name = name), "Revert")
+        } else {
+            (crate::localized_format!("Close “{name}” without saving?", name = name), "Don't Save")
+        };
+        ui.label(crate::localized_format!("{question} Your changes will be lost.", question = question));
+        if buttons(ui, ok, false) {
+            action = Some(then.clone());
+        }
+    } else {
+        ui.label(crate::localized_format!("Save changes to “{name}” before closing?", name = name));
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.button(crate::localization::text("Don't Save")).clicked() {
+                action = Some(then.clone());
+            }
+            if buttons(ui, "Save", enter) {
+                save_first = Some(then.clone());
+            }
+        });
+    }
+    (action, save_first)
+}
+
+/// Runs the command accepted by a dialog. Returns whether its draft should remain open.
+fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Value) -> bool {
+    if cmd == "file.import_audio" {
+        // Decoded in the background so a long file doesn't freeze the app (#597).
+        crate::import::start(app, params);
+    } else {
+        match run_then(app, cmd, params) {
+            Ok(v) if cmd == "file.export_clips" => {
+                app.ui.status = crate::localized_format!("Exported {} clip(s) to {}", v["written"], v["dir"].as_str().unwrap_or_default());
+            }
+            Ok(v) if cmd == "mix.send_to_new_aux" && v["new_send"] == true => {
+                if let (Some(track), Some(slot)) = (v["track"].as_u64(), v["slot"].as_u64().and_then(|slot| usize::try_from(slot).ok())) {
+                    crate::mix_window::open_send_window(app, TrackId(track), slot);
+                }
+            }
+            Ok(_) if cmd == "session.export_missing_plugins" => {
+                app.ui.status = crate::localization::text("Missing plug-ins report exported").to_owned();
+            }
+            Ok(v) if cmd == "file.relink_audio_identity" => {
+                app.ui.status = crate::localized_format!("Relinked audio to {}", v["path"].as_str().unwrap_or_default());
+            }
+            Ok(v) if cmd == "file.substitute_missing_audio" => {
+                app.ui.status = crate::localized_format!("Substituted audio with {}", v["path"].as_str().unwrap_or_default());
+            }
+            Ok(v) if cmd == "event.tempo_stretch" => app.edit_layout.tempo_editor.follow_moved_events(&v),
+            Ok(_) => {}
+            Err(e) => {
+                app.ui.status = e;
+                return matches!(
+                    dialog,
+                    Dialog::NewSession { .. }
+                        | Dialog::SessionCredits(_)
+                        | Dialog::SaveSessionTemplate { .. }
+                        | Dialog::SaveSessionCopy { .. }
+                        | Dialog::CreateSendReturn { .. }
+                        | Dialog::MissingPlugins { .. }
+                        | Dialog::RelinkAudio { .. }
+                );
+            }
+        }
+    }
+    false
 }
 
 /// Runs a dialog's command, or what `SaveChanges` carries on with.
