@@ -51,11 +51,14 @@ pub struct OpsState {
     pub rtp_delay: i64,
     pub rtp_delay_ms: f64,
     pub rtp_delay_in_ms: bool,
+    pub rtp_quantize: bool,
+    pub rtp_quantize_grid: i64,
     /// The MIDI tracks the Real-Time Properties form was last filled from, and the values it read:
     /// the form re-reads the tracks when either changes (#444).
     pub rtp_targets: Vec<soundcraft_model::TrackId>,
     pub rtp_loaded: Option<RtpValues>,
     pub rtp_loaded_ms: Option<f64>,
+    pub rtp_loaded_quantize: Option<(bool, i64)>,
     pub identify_bars: u32,
 }
 
@@ -104,9 +107,12 @@ impl Default for OpsState {
             rtp_delay: 0,
             rtp_delay_ms: 0.0,
             rtp_delay_in_ms: false,
+            rtp_quantize: false,
+            rtp_quantize_grid: soundcraft_time::TICKS_PER_QUARTER / 4,
             rtp_targets: Vec::new(),
             rtp_loaded: None,
             rtp_loaded_ms: None,
+            rtp_loaded_quantize: None,
             identify_bars: 1,
         }
     }
@@ -492,6 +498,15 @@ fn rtp(app: &mut SoundApp, ctx: &egui::Context) {
                 ui.add(egui::Slider::new(&mut app.ops.rtp_delay, -960..=960).text(crate::localization::text("Delay (ticks)"))).changed()
             };
             changed.delay = was_ms != app.ops.rtp_delay_in_ms || value_changed;
+            changed.quantize = ui.checkbox(&mut app.ops.rtp_quantize, crate::localization::text("Playback quantize")).changed();
+            changed.quantize_grid = ui
+                .horizontal(|ui| {
+                    let label = ui.label(crate::localization::text("Playback grid (ticks)"));
+                    ui.add(egui::DragValue::new(&mut app.ops.rtp_quantize_grid).range(1..=16 * soundcraft_time::TICKS_PER_QUARTER))
+                        .labelled_by(label.id)
+                        .changed()
+                })
+                .inner;
             if let Some(p) = rtp_params(changed, &app.ops) {
                 let _ = app.engine.execute_merged("event.midi_rtp", &p, "rtp");
             }
@@ -507,6 +522,8 @@ fn rtp(app: &mut SoundApp, ctx: &egui::Context) {
                     app.ops.rtp_delay = 0;
                     app.ops.rtp_delay_ms = 0.0;
                     app.ops.rtp_delay_in_ms = false;
+                    app.ops.rtp_quantize = false;
+                    app.ops.rtp_quantize_grid = soundcraft_time::TICKS_PER_QUARTER / 4;
                 }
             });
         });
@@ -520,6 +537,8 @@ struct RtpChanged {
     transpose: bool,
     duration: bool,
     delay: bool,
+    quantize: bool,
+    quantize_grid: bool,
 }
 
 /// A form change submits only the properties the user touched: the command stores each key it is
@@ -539,6 +558,12 @@ fn rtp_params(changed: RtpChanged, ops: &OpsState) -> Option<Value> {
         let (key, delay) = if ops.rtp_delay_in_ms { ("delay_ms", json!(ops.rtp_delay_ms)) } else { ("delay", json!(ops.rtp_delay)) };
         p.insert(key.into(), delay);
     }
+    if changed.quantize {
+        p.insert("quantize".into(), json!(ops.rtp_quantize));
+    }
+    if changed.quantize_grid {
+        p.insert("quantize_grid".into(), json!(ops.rtp_quantize_grid));
+    }
     (!p.is_empty()).then_some(Value::Object(p))
 }
 
@@ -551,18 +576,25 @@ pub type RtpValues = (i64, i64, f64, i64);
 fn sync_rtp_form(ops: &mut OpsState, s: &soundcraft_model::Session, targets: Vec<soundcraft_model::TrackId>, dragging: bool) {
     let values = rtp_form_values(s, &targets);
     let delay_ms = targets.first().and_then(|&track| soundcraft_mix::midi_rtp_delay_ms(s, track));
-    let changed = ops.rtp_loaded != Some(values) || ops.rtp_loaded_ms != delay_ms;
+    let quantize = targets
+        .first()
+        .map(|&track| soundcraft_mix::midi_rtp_quantize(s, track))
+        .map(|quantize| (quantize.enabled, quantize.grid_ticks))
+        .unwrap_or((false, soundcraft_time::TICKS_PER_QUARTER / 4));
+    let changed = ops.rtp_loaded != Some(values) || ops.rtp_loaded_ms != delay_ms || ops.rtp_loaded_quantize != Some(quantize);
     if ops.rtp_targets != targets || (changed && !dragging) {
         let (velocity, transpose, duration, delay) = values;
         ops.rtp_targets = targets;
         ops.rtp_loaded = Some(values);
         ops.rtp_loaded_ms = delay_ms;
+        ops.rtp_loaded_quantize = Some(quantize);
         ops.rtp_velocity = velocity;
         ops.rtp_transpose = transpose;
         ops.rtp_duration = duration;
         ops.rtp_delay = delay;
         ops.rtp_delay_ms = delay_ms.unwrap_or(0.0);
         ops.rtp_delay_in_ms = delay_ms.is_some();
+        (ops.rtp_quantize, ops.rtp_quantize_grid) = quantize;
     }
 }
 

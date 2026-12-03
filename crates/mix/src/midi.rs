@@ -2,6 +2,8 @@ use super::clips::Key;
 use super::live_midi::LiveNotes;
 use super::strip::{PluginSlot, Strip};
 use super::{ClipContent, CtrlKind, Range, SampleSource, Samples, Session, SourceAudio, Track, TrackId};
+use soundcraft_midi::ops::QuantizeOptions;
+use soundcraft_time::TICKS_PER_QUARTER;
 use std::sync::Arc;
 
 /// The track's MIDI Track Offset (`midi.offset.<id>` in the edit values), in samples. Looked up
@@ -37,6 +39,36 @@ fn rtp_offset(s: &Session, t: &Track) -> (Samples, i64) {
     }
     let ticks = Key::new(format_args!("rtp.{}.delay", t.id.0)).map_or(0.0, |k| s.edit.value(k.as_str(), 0.0)).clamp(-1e7, 1e7) as i64;
     (offset, ticks)
+}
+
+/// Playback-only note quantization. Bypass keeps the selected grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MidiRtpQuantize {
+    pub enabled: bool,
+    pub grid_ticks: i64,
+}
+
+impl MidiRtpQuantize {
+    /// Find the clip-local snapped onset on the session grid. Notes cannot leave the clip.
+    pub fn start(self, start: i64, clip_base: i64, clip_end: i64) -> i64 {
+        if !self.enabled || !(0..clip_end).contains(&start) {
+            return start;
+        }
+        let grid = QuantizeOptions { grid_ticks: self.grid_ticks, ..QuantizeOptions::default() };
+        grid.nearest_grid_line(clip_base.saturating_add(start))
+            .map(|tick| tick.saturating_sub(clip_base))
+            .filter(|tick| (0..clip_end).contains(tick))
+            .unwrap_or(start)
+    }
+}
+
+pub fn midi_rtp_quantize(s: &Session, track: TrackId) -> MidiRtpQuantize {
+    let value = |property, default| Key::new(format_args!("rtp.{}.{property}", track.0)).map_or(default, |key| s.edit.value(key.as_str(), default));
+    let grid = (TICKS_PER_QUARTER / 4) as f64;
+    MidiRtpQuantize {
+        enabled: value("quantize", 0.0) != 0.0,
+        grid_ticks: (value("quantize_grid_ticks", grid) as i64).clamp(1, TICKS_PER_QUARTER * 16),
+    }
 }
 
 /// Session flag prefix for tracks that skip note-ons before a playback start.
@@ -77,6 +109,7 @@ pub(crate) fn schedule_notes(
     // MIDI Track Offsets: the track's notes sound `offset` samples later (earlier if negative), so
     // the block looks that far back into the clips.
     let (offset, delay) = rtp_offset(s, t);
+    let quantize = midi_rtp_quantize(s, t.id);
     let pos = pos.saturating_sub(offset);
     let end = pos.saturating_add(frames as i64);
     let onsets_from = playback.onsets_from.map(|start| start.saturating_sub(offset));
@@ -91,6 +124,7 @@ pub(crate) fn schedule_notes(
             continue;
         }
         let base = s.tempo.samples_to_ticks(clip.start, sr);
+        let end_tick = if quantize.enabled { s.tempo.samples_to_ticks(clip.end(), sr).saturating_sub(base) } else { i64::MAX };
         // MIDI Real-Time Properties (non-destructive velocity/transpose/duration/delay).
         let rtp = |name: &str, d: f64| Key::new(format_args!("rtp.{}.{name}", t.id.0)).map_or(d, |k| s.edit.value(k.as_str(), d));
         let (dv, dp, dur) = if s.edit.values.is_empty() {
@@ -110,7 +144,7 @@ pub(crate) fn schedule_notes(
             n.velocity = (i64::from(n.velocity) + dv).clamp(1, 127) as u8;
             n.pitch = (i64::from(n.pitch) + dp).clamp(0, 127) as u8;
             n.length = ((n.length as f64 * dur) as i64).max(1);
-            n.start = n.start.saturating_add(delay).max(0);
+            n.start = quantize.start(n.start, base, end_tick).saturating_add(delay).max(0);
             // A note whose on and off both fall outside the block sends nothing: skip it before
             // converting its positions, so a long sequence costs a comparison per note per block.
             if n.start > *near.end() || n.start.saturating_add(n.length) < *near.start() {

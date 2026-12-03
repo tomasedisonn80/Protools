@@ -674,6 +674,43 @@ impl Plugin for Keys {
 }
 
 #[test]
+fn playback_quantization_snaps_the_sounding_attack_and_bypass_restores_it() {
+    use crate::live_midi::LiveNotes;
+    use crate::midi::{NotePlayback, schedule_notes};
+    use crate::strip::PluginSlot;
+    use soundcraft_midi::{Note, Sequence};
+
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+    let id = session.new_clip_id();
+    let note = Note { pitch: 62, start: 205, length: 38, velocity: 82, release_velocity: 24, channel: 0 };
+    let start = session.tempo.tick_to_samples(100, session.sample_rate);
+    let block = session.tempo.tick_to_samples(240, session.sample_rate);
+    let original = Sequence { notes: vec![note], ..Sequence::default() };
+    session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "Off-grid note", start, 24_000, original.clone()));
+    session.edit.values.insert(format!("rtp.{}.quantize_grid_ticks", track.0), 240.0);
+    let timed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let keys = Keys { inner: soundcraft_dsp::create("gain").unwrap(), heard: Arc::default(), timed: Some(Arc::clone(&timed)) };
+    let mut inst = PluginSlot::test_instance("clap:test.keys".into(), 2, Box::new(keys));
+    for (enabled, offset) in [(true, 0), (false, 1625)] {
+        session.edit.values.insert(format!("rtp.{}.quantize", track.0), f64::from(u8::from(enabled)));
+        schedule_notes(
+            &session,
+            session.track(track).unwrap(),
+            block,
+            4096,
+            &mut inst,
+            &mut Vec::new(),
+            &mut LiveNotes::default(),
+            NotePlayback { chase: false, onsets_from: None },
+        );
+        assert_eq!(std::mem::take(&mut *timed.lock().unwrap()), [(offset, 62)]);
+        let ClipContent::Midi { sequence } = &session.find_clip(id).unwrap().1.content else { panic!("MIDI clip required") };
+        assert_eq!(*sequence, original);
+    }
+}
+
+#[test]
 fn fixed_midi_delay_stays_twenty_milliseconds_across_a_tempo_change() {
     use crate::live_midi::LiveNotes;
     use crate::midi::{NotePlayback, schedule_notes};
