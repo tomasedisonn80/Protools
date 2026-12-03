@@ -69,3 +69,43 @@ fn the_roll_keeps_its_own_grid_when_reopened() {
     assert_eq!(local_sixteenth, quantize_on("1/16", None, None));
     assert_ne!(local_sixteenth, eighth);
 }
+
+#[test]
+fn midi_operations_quantize_shifts_the_half_note_grid_by_a_quarter() {
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    app.run("track.new", json!({"name": "Grid Check", "kind": "midi"})).unwrap();
+    let clip = app.run("midi.new_clip", json!({"track": "Grid Check", "start": 0, "end": 96_000})).unwrap()["clip"].clone();
+    for (pitch, start) in [(60, 910), (61, 2810)] {
+        app.run("midi.note_add", json!({"clip": clip, "pitch": pitch, "start_ticks": start, "length_ticks": 120})).unwrap();
+    }
+    app.run("edit.select", json!({"clips": [clip]})).unwrap();
+    app.ui.show_midi_ops = true;
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+    h.get_by_role_and_label(Role::ComboBox, "Grid").click();
+    h.run_steps(3);
+    h.get_by_label("1/2").click();
+    h.run_steps(3);
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let original = read(&mut h);
+    for (offset, expected_starts) in [(960.0, [960, 2880]), (0.0, [0, 1920])] {
+        h.get_by_role_and_label(Role::SpinButton, "Grid offset (ticks)").set_value_accesskit(offset);
+        h.run_steps(2);
+        h.get_by_label("Apply").click();
+        h.run_steps(3);
+        let mut expected = original.clone();
+        for (note, start) in expected["notes"].as_array_mut().unwrap().iter_mut().zip(expected_starts) {
+            note["start"] = json!(start);
+        }
+        assert_eq!(read(&mut h), expected);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(read(&mut h), original);
+    }
+}

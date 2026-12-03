@@ -22,6 +22,7 @@ pub struct OpsState {
     pub meter_den: u32,
     pub midi_op: String,
     pub quant_grid: String,
+    pub quant_origin_ticks: i64,
     pub quant_strength: f64,
     pub quant_swing: f64,
     pub transpose: i64,
@@ -58,6 +59,7 @@ impl Default for OpsState {
             meter_den: 4,
             midi_op: "quantize".into(),
             quant_grid: "1/16".into(),
+            quant_origin_ticks: 0,
             quant_strength: 100.0,
             quant_swing: 0.0,
             transpose: 12,
@@ -276,12 +278,16 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
             match app.ops.midi_op.as_str() {
                 "quantize" => {
                     egui::ComboBox::from_label(crate::localization::text("Grid")).selected_text(app.ops.quant_grid.clone()).show_ui(ui, |ui| {
-                        for g in ["1/4", "1/8", "1/8t", "1/16", "1/16t", "1/32"] {
+                        for g in ["1/1", "1/2", "1/4", "1/8", "1/8t", "1/16", "1/16t", "1/32"] {
                             ui.selectable_value(&mut app.ops.quant_grid, g.to_string(), g);
                         }
                     });
                     ui.add(egui::Slider::new(&mut app.ops.quant_strength, 0.0..=100.0).text(crate::localization::text("Strength %")));
                     ui.add(egui::Slider::new(&mut app.ops.quant_swing, 0.0..=100.0).text(crate::localization::text("Swing %")));
+                    ui.horizontal(|ui| {
+                        let origin = ui.label(crate::localization::text("Grid offset (ticks)"));
+                        ui.add(egui::DragValue::new(&mut app.ops.quant_origin_ticks)).labelled_by(origin.id);
+                    });
                 }
                 "transpose" => {
                     ui.add(egui::Slider::new(&mut app.ops.transpose, -48..=48).text(crate::localization::text("Semitones")));
@@ -316,8 +322,15 @@ fn midi_ops(app: &mut SoundApp, ctx: &egui::Context) {
             ui.label(egui::RichText::new(crate::localization::text(target)).small());
             if ui.button(egui::RichText::new(crate::localization::text("Apply")).strong()).clicked() {
                 let r = match app.ops.midi_op.as_str() {
-                    "quantize" => app
-                        .run("event.quantize", json!({"grid": app.ops.quant_grid, "strength": app.ops.quant_strength, "swing": app.ops.quant_swing})),
+                    "quantize" => app.run(
+                        "event.quantize",
+                        json!({
+                            "grid": app.ops.quant_grid,
+                            "strength": app.ops.quant_strength,
+                            "swing": app.ops.quant_swing,
+                            "origin_ticks": app.ops.quant_origin_ticks,
+                        }),
+                    ),
                     "transpose" => app.run("event.transpose", json!({"semitones": app.ops.transpose})),
                     "change velocity" => {
                         let params = json!({

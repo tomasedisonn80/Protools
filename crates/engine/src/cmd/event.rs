@@ -171,7 +171,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Quantize...",
             ["Event", "MIDI Operations"],
             Some("Alt+0"),
-            "{grid?: 1/16 | ticks, strength?: 100, swing?: 0, clips?}",
+            "{grid?: 1/16 | ticks, strength?: 100, swing?: 0, origin_ticks?: signed offset, clips?}",
             has_selection,
             quantize
         ),
@@ -960,6 +960,7 @@ fn grid_ticks(p: &Value) -> i64 {
 fn quantize(e: &mut Engine, p: &Value) -> Result<Value> {
     let opts = QuantizeOptions {
         grid_ticks: grid_ticks(p),
+        origin_ticks: i64_or(p, "origin_ticks", 0),
         strength: (f32_or(p, "strength", 100.0) / 100.0).clamp(0.0, 1.0),
         swing: (f32_or(p, "swing", 0.0) / 100.0).clamp(0.0, 1.0),
         ..QuantizeOptions::default()
