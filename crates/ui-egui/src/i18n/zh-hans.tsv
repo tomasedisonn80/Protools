@@ -1423,3 +1423,91 @@ automation	trim	微调
 	The device did not take {} samples; it runs at its default buffer.	设备未接受 {} 个采样；它以默认缓冲区运行。
 	The device runs at {} samples, not {}.	设备以 {} 个采样运行，而不是 {}。
 	The device runs only at {} samples.	设备只能以 {} 个采样运行。
+	 dB	 dB
+	 ms	 毫秒
+	Anchor Beat Here…	在此锚定拍点…
+	Arm continuous controls when adding a built-in insert.	添加内置插入效果时启用连续控件。
+	Arm {}	启用 {}
+	Audio format	音频格式
+	Audio sample {sample}	音频采样点 {sample}
+	Automation Envelopes	自动化包络
+	Beat anchor {beat}	拍点锚点 {beat}
+	Beat unit	拍点单位
+	Choose location…	选择位置…
+	Chord · {chord}	和弦 · {chord}
+	Clear All Layers	清除所有图层
+	Clear Front Layer	清除前景图层
+	Clear Latch Primes	清除锁存预备项
+	Clear Punch	清除切入点
+	Color notes by velocity	按力度为音符着色
+	Convert audio files	转换音频文件
+	Copying pan requires a mono track sending to a stereo bus.	复制声像需要一条发送到立体声总线的单声道轨道。
+	Crossfade Waveforms	交叉淡变波形
+	Current Mix Values	当前混音值
+	Delete Clip and Keep Selection	删除片段并保留选区
+	Dither integer audio	对整数格式音频应用抖动
+	Dotted {note}	附点{note}
+	Edit Session Metadata	编辑会话元数据
+	Exclude this track from key-change pitch edits	调性改变时，不调整此轨道的音高
+	Fit pitches	适配音高范围
+	Follow timeline grid	跟随时间线网格
+	From template	从模板创建
+	Held notes · {notes}	按住的音符 · {notes}
+	Hold to mute. Shift-hold to write the current mute state.	按住以静音。按住 Shift 的同时按住可写入当前静音状态。
+	Include Member Tracks	包含成员轨道
+	Include audio, MIDI and picture	包含音频、MIDI 和视频
+	Include linked picture files	包含链接的视频文件
+	Incoming: {clip}	淡入：{clip}
+	Keep existing plugin automation playing while preventing new recordings.	继续播放现有插件自动化，同时禁止写入新数据。
+	Latch punch at sample {}	锁存切入采样点 {}
+	Leave the location blank to create an unsaved session.	将位置留空可创建未保存的会话。
+	Move Beat Anchor…	移动拍点锚点…
+	New note velocity	新音符的力度
+	New span in seconds	新范围的时长（秒）
+	No tracks use this bus.	没有轨道使用此总线。
+	Outgoing: {clip}	淡出：{clip}
+	Pencil target	铅笔目标
+	Piano roll grid	钢琴卷帘网格
+	Piano roll view	钢琴卷帘视图
+	Pitch row height	音高行高度
+	Primed controls: {}	已预备的控件：{}
+	Project folder location	项目文件夹位置
+	Protect Automation	保护自动化
+	Recall by Default	默认调用
+	Record multichannel takes as separate mono files	将多声道录音保存为独立的单声道文件
+	Recording format	录制格式
+	Remove Beat Anchor	移除拍点锚点
+	Remove Range Selection after Opening a MIDI or Score Editor	打开 MIDI 或乐谱编辑器后清除范围选区
+	Remove Range Selection after Zooming In	放大后清除范围选区
+	Remove {} from recent sessions	从最近会话中移除 {}
+	Removed {} from recent sessions	已从最近会话中移除 {}
+	Restore Track Visibility	恢复轨道可见性
+	Saved locations	已保存的位置
+	Select Sibling Tracks	选择同级轨道
+	Send pan (drag; double-click centres)	发送声像（拖动调整，双击居中）
+	Send {}	发送 {}
+	Set Punch at Edit Insertion	将切入点设为编辑插入位置
+	Show piano roll bars and beats	在钢琴卷帘中显示小节和拍点
+	Show piano roll meter	在钢琴卷帘中显示拍号
+	Show piano roll tempo	在钢琴卷帘中显示速度
+	Show tracks using {}	显示使用 {} 的轨道
+	Show used pitches only	只显示已使用的音高
+	Spell notes with flats	以降号表示音名
+	Suspend Automation	暂停自动化
+	Swatch {} RGB {}, {}, {}	色样 {} RGB {}, {}, {}
+	Tempo Editor, {count} events selected	速度编辑器，已选择 {count} 个事件
+	The selected tracks have no assigned send slots in common.	所选轨道没有共同分配的发送插槽。
+	Timeline Spacing	时间线间距
+	Tracks using {}	使用 {} 的轨道
+	Unpitched	无固定音高
+	{bpm:.1} BPM at {position}	{position} 处为 {bpm:.1} BPM
+	{bpm} BPM	{bpm} BPM
+	{meter} follows a partial measure	{meter} 位于不完整小节之后
+	{min} BPM	{min} BPM
+	{min}–{max} BPM	{min}–{max} BPM
+	{note} = {bpm}	{note} = {bpm}
+	{outgoing} (thick), {incoming} (thin)	{outgoing}（粗线），{incoming}（细线）
+	{part} · {position}	{part} · {position}
+	{track} · {clip}	{track} · {clip}
+	{value} tempo point interval	速度点间隔 {value}
+	{} • Contains automation	{} • 包含自动化

@@ -1769,7 +1769,7 @@ mod tests {
     fn zoom_toggle_uses_the_applied_range_preference() {
         for (button, collapsed) in [("OK", true), ("Cancel", false)] {
             let mut harness = preferences_harness(egui::vec2(1280.0, 1000.0));
-            harness.state_mut().preferences.search = "Remove Range Selection after Zooming In".into();
+            harness.state_mut().ui.preferences_page = PreferencesPage::Editing;
             harness.run_steps(4);
             harness.get_by_label("Remove Range Selection after Zooming In").click();
             harness.run_steps(2);
