@@ -169,7 +169,7 @@ pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
                     }
                     ui.separator();
                 }
-                reveal_source_item(app, ui, id, whole);
+                source_items(app, ui, id, whole);
                 if !whole && ui.button(crate::localization::text("Auto Rename…")).clicked() {
                     // The selected clips when the row is one of them, otherwise the row's clip.
                     let clips = if selected { app.engine.session().edit.selected_clips.clone() } else { vec![ClipId(id)] };
@@ -215,11 +215,16 @@ fn audio_row_source(s: &soundcraft_model::Session, id: u64, whole: bool) -> Opti
     if clip.is_audio() { clip.source() } else { None }
 }
 
-fn reveal_source_item(app: &mut SoundApp, ui: &mut Ui, id: u64, whole: bool) {
-    if !cfg!(target_arch = "wasm32")
-        && let Some(source) = audio_row_source(app.engine.session(), id, whole)
-        && ui.button(crate::localization::text("Reveal Source in Workspace")).clicked()
-    {
+fn source_items(app: &mut SoundApp, ui: &mut Ui, id: u64, whole: bool) {
+    if cfg!(target_arch = "wasm32") {
+        return;
+    }
+    let Some(source) = audio_row_source(app.engine.session(), id, whole) else { return };
+    if ui.button(crate::localization::text("Source Properties…")).clicked() {
+        app.dialogs.open_source_properties(&app.engine, ui.ctx(), source, (!whole).then_some(ClipId(id)));
+        ui.close();
+    }
+    if ui.button(crate::localization::text("Reveal Source in Workspace")).clicked() {
         if let Err(error) = super::windows::reveal_source_folder(app, ui.ctx(), source) {
             app.ui.status = crate::localization::error_text(&error);
         }
@@ -236,6 +241,29 @@ mod tests {
         kittest::{NodeT, Queryable},
     };
     use soundcraft_model::{ChannelFormat, Clip, Session, TrackKind};
+
+    struct TestFolder(std::path::PathBuf);
+
+    impl TestFolder {
+        fn new(prefix: &str) -> Self {
+            Self(soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), prefix).unwrap())
+        }
+    }
+
+    impl Drop for TestFolder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn open_clip_context_menu(h: &mut Harness<'_, SoundApp>, label: &str) {
+        let pos = h.get_by_label(label).rect().center();
+        h.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(1);
+        }
+    }
 
     #[test]
     fn clip_rows_list_every_clip_in_track_order_and_filter_by_name() {
@@ -337,14 +365,7 @@ mod tests {
 
     #[test]
     fn reveal_from_clip_list_selects_saved_source_and_reports_missing_path() {
-        let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-clip-reveal").unwrap();
-        struct TestFolder(std::path::PathBuf);
-        impl Drop for TestFolder {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let dir = TestFolder(dir);
+        let dir = TestFolder::new("soundcraft-clip-reveal");
         let mut engine = soundcraft_engine::Engine::default();
         let s = engine.session_mut();
         let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Source fixture"));
@@ -367,12 +388,7 @@ mod tests {
         );
         h.run_steps(3);
         let reveal = |h: &mut Harness<'_, SoundApp>| {
-            let pos = h.get_by_label("Clip Trimmed audio").rect().center();
-            h.event(egui::Event::PointerMoved(pos));
-            for pressed in [true, false] {
-                h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
-                h.run_steps(1);
-            }
+            open_clip_context_menu(h, "Clip Trimmed audio");
             h.get_by_label("Reveal Source in Workspace").click();
             h.run_steps(3);
         };
@@ -389,5 +405,54 @@ mod tests {
         assert_eq!(h.state().ui.workspace_dir, previous);
         assert!(!h.state().ui.show_workspace);
         assert!(h.state().ui.status.contains(source.to_str().unwrap()));
+    }
+
+    #[test]
+    fn clip_list_source_properties_keep_original_file_values_separate_from_the_clip_range() {
+        let dir = TestFolder::new("soundcraft-source-properties");
+        let path = dir.0.join("Original.wav");
+        let buffer = craft_audio::AudioBuffer { sample_rate: 44_100, channels: vec![vec![0.1; 4_410]] };
+        std::fs::write(&path, craft_audio::encode(&buffer, &craft_audio::EncodeOptions::default()).unwrap()).unwrap();
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.session_mut().sample_rate = soundcraft_time::SampleRate::HZ_48000;
+        let result = engine.execute("file.import_audio", &json!({"path": path.to_str().unwrap()})).unwrap();
+        engine.execute("edit.trim_clip", &json!({"clip": result["imported"][0]["clip"], "start": 1000, "end": 3000})).unwrap();
+        let revision = engine.revision;
+        let app = SoundApp::new(engine, None, crate::Services::default());
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(800.0, 600.0)).build_ui_state(
+            |ui, app| {
+                clip_list(app, ui);
+                crate::dialogs::show(app, &ui.ctx().clone());
+            },
+            app,
+        );
+        h.run_steps(3);
+        let inspect = |h: &mut Harness<'_, SoundApp>| {
+            open_clip_context_menu(h, "Clip Original");
+            h.get_by_label("Source Properties…").click();
+            h.run_steps(3);
+            assert_eq!(h.state().dialogs.open_name(), Some("source_properties"));
+        };
+        inspect(&mut h);
+        for _ in 0..80 {
+            if h.query_by_label("44100 Hz").is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            h.run_steps(1);
+        }
+        for label in ["Original Sample Rate", "44100 Hz", "Original File Frames", "4410", "48000 Hz", "1000 samples", "2000 samples"] {
+            h.get_by_label(label);
+        }
+        h.get_by_label(path.to_str().unwrap());
+        assert_eq!(h.state().engine.revision, revision);
+
+        h.get_by_label("Close").click();
+        h.run_steps(3);
+        std::fs::remove_file(path).unwrap();
+        inspect(&mut h);
+        h.get_by_label_contains("Audio source file is unavailable");
+        h.get_by_label("2000 samples");
+        assert_eq!(h.state().engine.revision, revision);
     }
 }

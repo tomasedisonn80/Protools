@@ -25,6 +25,7 @@ mod import_presets;
 mod session_credits;
 pub(crate) mod session_import_profiles;
 pub(crate) mod session_templates;
+mod source_properties;
 mod strip_silence;
 
 #[cfg(test)]
@@ -205,6 +206,7 @@ pub enum Dialog {
         include_members: Option<bool>,
         recall: PresetRecall,
     },
+    SourceProperties(source_properties::SourceProperties),
     ImportPresets(import_presets::ImportPresets),
     PresetReceiver {
         source: TrackId,
@@ -411,6 +413,7 @@ impl Dialogs {
             Dialog::RenameClip { .. } => "rename_clip",
             Dialog::RenameMarker { .. } => "rename_marker",
             Dialog::ClearClips { .. } => "clear_clips",
+            Dialog::SourceProperties(_) => "source_properties",
             Dialog::PathPrompt { .. } => "path",
             Dialog::TrackPreset { include_members: Some(_), .. } => "folder_preset",
             Dialog::TrackPreset { .. } => "track_preset",
@@ -453,6 +456,12 @@ impl Dialogs {
 
     pub fn open_rename_track(&mut self, id: TrackId, name: &str) {
         self.set(Dialog::RenameTrack { id, name: name.to_string() });
+    }
+
+    pub(crate) fn open_source_properties(&mut self, engine: &Engine, ctx: &egui::Context, id: SourceId, clip: Option<ClipId>) {
+        if let Some(properties) = source_properties::SourceProperties::open(engine, ctx, id, clip) {
+            self.set(Dialog::SourceProperties(properties));
+        }
     }
 
     pub(crate) fn open_duplicate_tracks(&mut self, tracks: Vec<TrackId>) {
@@ -1170,6 +1179,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::RenameClip { .. } => "Rename Clip",
         Dialog::RenameMarker { .. } => "Rename Marker",
         Dialog::ClearClips { .. } => "Clear",
+        Dialog::SourceProperties(_) => "Audio Source Properties",
         Dialog::PathPrompt { title, .. } | Dialog::Number { title, .. } => title.as_str(),
         Dialog::TrackPreset { include_members: Some(_), .. } => "Save Folder Preset",
         Dialog::TrackPreset { .. } => "Save Track Preset",
@@ -1281,6 +1291,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some(("clip.clear".into(), json!({"clips": clips, "sources": sources, "with_clips": true})));
                     }
                 }
+                Dialog::SourceProperties(properties) => keep = !properties.show(ui, enter),
                 Dialog::PathPrompt { cmd, path, key, .. } => {
                     action = native_import_path_form(app, ui, cmd, path, key, enter);
                 }

@@ -104,13 +104,8 @@ const O_NONBLOCK: i32 = if cfg!(all(
     0
 };
 
-/// [`read_file`] for a file that must lie inside `root` (a canonical folder): the file is opened
-/// once, and the bytes come from that handle only after the handle is shown to be the file the
-/// path resolves to inside `root`. A file swapped in for the path after a check by name is
-/// refused instead of read. Where the handle's identity can't be read (non-Unix targets) the
-/// resolved path is checked against `root` alone.
-pub(crate) fn read_file_inside(path: &Path, root: &Path) -> Result<Vec<u8>> {
-    use std::io::Read;
+/// Open a regular file inside the read scope and verify its identity where the host allows it.
+fn open_checked_file(path: &Path) -> Result<(std::fs::File, PathBuf)> {
     crate::file_access::check_read(path).map_err(EngineError::Io)?;
     let err = |err: std::io::Error| EngineError::Io(format!("{}: {err}", path.display()));
     // opened without waiting for a FIFO's writer (the type is checked on the opened handle, below)
@@ -118,7 +113,7 @@ pub(crate) fn read_file_inside(path: &Path, root: &Path) -> Result<Vec<u8>> {
     options.read(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, O_NONBLOCK);
-    let mut file = options.open(path).map_err(err)?;
+    let file = options.open(path).map_err(err)?;
     if !file.metadata().map_err(err)?.is_file() {
         return Err(EngineError::Io(format!("{}: not a regular file", path.display())));
     }
@@ -131,11 +126,18 @@ pub(crate) fn read_file_inside(path: &Path, root: &Path) -> Result<Vec<u8>> {
             return Err(EngineError::Io(format!("{}: changed while it was opened", path.display())));
         }
     }
+    Ok((file, key))
+}
+
+/// [`read_file`] for a file that must also resolve inside the canonical folder `root`.
+pub(crate) fn read_file_inside(path: &Path, root: &Path) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let (mut file, key) = open_checked_file(path)?;
     if !key.starts_with(root) {
         return Err(EngineError::Io(format!("{}: outside the folder it must stay in", path.display())));
     }
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(err)?;
+    file.read_to_end(&mut bytes).map_err(|err| EngineError::Io(format!("{}: {err}", path.display())))?;
     Ok(bytes)
 }
 
@@ -248,6 +250,30 @@ pub fn audio_source_file(e: &Engine, id: soundcraft_model::SourceId) -> std::res
         return Err(format!("Audio source file is unavailable at {}", path.display()));
     }
     Ok(path)
+}
+
+/// Measurements from the disk file before any session sample-rate conversion or clip edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioFileProperties {
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub frames: Option<u64>,
+}
+
+/// Inspect a checked regular audio file, without decoding samples to determine its length.
+pub fn probe_audio_file_properties(path: &Path) -> Result<AudioFileProperties> {
+    let error = |message: &dyn std::fmt::Display| EngineError::Io(format!("{}: {message}", path.display()));
+    let (file, _) = open_checked_file(path)?;
+    // Some decoder fallbacks map the whole encoded file. Keep the probe within the existing
+    // in-memory document byte budget, including when a small file grows after it is opened.
+    let input = craft_audio::ReadSeekSource::new(file).map_err(|err| error(&err))?;
+    if craft_audio::ByteSource::len(&input) > MAX_SESSION_BYTES {
+        return Err(error(&"audio file is too large to inspect"));
+    }
+    let ext = path.extension().and_then(OsStr::to_str);
+    let decoder = craft_audio::Decoder::open(input, ext, &craft_audio::DecodeOptions::default()).map_err(|err| error(&err))?;
+    let info = decoder.info();
+    Ok(AudioFileProperties { sample_rate: info.sample_rate, channels: info.channels, frames: decoder.length_known().then_some(info.frames) })
 }
 
 /// Create `dir` and its parents, inside the automation write root when there is one. The browser

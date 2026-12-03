@@ -1151,6 +1151,34 @@ mod save_tests {
     }
 
     #[test]
+    fn probing_audio_source_reports_original_rate_and_length_after_import_and_trim() {
+        let dir = Scratch::new("original-audio-properties");
+        let path = dir.0.join("Original.wav");
+        let input = AudioBuffer { sample_rate: 44_100, channels: vec![vec![0.1; 4_410]] };
+        let bytes = craft_audio::encode(&input, &craft_audio::EncodeOptions::default()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+
+        let mut e = Engine::default();
+        e.session_mut().sample_rate = soundcraft_time::SampleRate::HZ_48000;
+        let result = e.execute("file.import_audio", &serde_json::json!({"path": path.to_str().unwrap()})).unwrap();
+        let source = soundcraft_model::SourceId(result["imported"][0]["source"].as_u64().unwrap());
+        let clip = soundcraft_model::ClipId(result["imported"][0]["clip"].as_u64().unwrap());
+        e.execute("edit.trim_clip", &serde_json::json!({"clip": clip, "start": 1000, "end": 3000})).unwrap();
+
+        let timeline = e.session().find_clip(clip).unwrap().1;
+        assert_eq!((timeline.start, timeline.length), (1000, 2000));
+        assert_eq!(e.session().source(source).unwrap().sample_rate, 48_000);
+        let file = super::super::audio_source_file(&e, source).unwrap();
+        assert_eq!(file, path);
+        assert_eq!(
+            super::super::probe_audio_file_properties(&file).unwrap(),
+            super::super::AudioFileProperties { sample_rate: 44_100, channels: 1, frames: Some(4_410) }
+        );
+        std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_len(super::super::MAX_SESSION_BYTES + 1).unwrap();
+        assert!(super::super::probe_audio_file_properties(&file).unwrap_err().to_string().contains("too large to inspect"));
+    }
+
+    #[test]
     fn a_session_file_too_large_to_parse_is_refused_unread() {
         // #892: a session file is read whole and parsed; past the cap it is refused by its size.
         // The file's length is set, not written, so it takes no time or space to make.
