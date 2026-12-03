@@ -1,6 +1,13 @@
 //! Bounded, private essence-stream references in strict AAF audio imports.
 
-use super::*;
+use super::{
+    CLASS_WAVE_DESCRIPTOR, Obj, PID_CONTENT_ESSENCE, PID_ESSENCE_MOB_ID, Result, Store, WavInfo, descriptor_error, fail, inspect_wav, mob_urn, utf16,
+};
+use craft_aaf::aaf::linked_audio::DescriptorKind;
+use std::{
+    collections::HashMap,
+    io::{Read, Seek},
+};
 
 const CLASS_ESSENCE_DATA: &str = "0d010101-0101-2300-060e-2b3402060101";
 const PID_ESSENCE_STREAM: u16 = 0x2702;
