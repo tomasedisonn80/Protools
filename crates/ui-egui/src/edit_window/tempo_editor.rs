@@ -325,6 +325,19 @@ fn paint_tempo_events(ui: &Ui, painter: &egui::Painter, s: &Session, editor: &Ed
     }
 }
 
+fn update_viewport(ui: &Ui, response: &egui::Response, editor: &mut Editor, row: Rect, viewport: &mut BpmViewport) {
+    if response.hovered() && editor.drag.is_none() && !editor.draft.drawing {
+        let (zoom, scroll, y) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta.y, i.pointer.hover_pos().map(|p| p.y)));
+        if zoom != 1.0 && zoom.is_finite() && zoom > 0.0 {
+            *viewport = viewport.zoom(f64::from(zoom), y.map_or(0.5, |y| viewport.fraction_at(row, y).clamp(0.0, 1.0)));
+            editor.viewport = Some(*viewport);
+        } else if scroll != 0.0 && scroll.is_finite() {
+            *viewport = viewport.pan(-f64::from(scroll) / 120.0);
+            editor.viewport = Some(*viewport);
+        }
+    }
+}
+
 pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &Session, tl: Rect, row: Rect, label: Rect) {
     let t = Tokens::current();
     let evs = s.tempo.tempos();
@@ -344,16 +357,7 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: 
     let id = ui.scope_id().with("tempo_editor");
     let response = ui.interact(row, id, Sense::click_and_drag());
     editor.focus = Some(id);
-    if response.hovered() && editor.drag.is_none() && !editor.draft.drawing {
-        let (zoom, scroll, y) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta.y, i.pointer.hover_pos().map(|p| p.y)));
-        if zoom != 1.0 && zoom.is_finite() && zoom > 0.0 {
-            viewport = viewport.zoom(f64::from(zoom), y.map_or(0.5, |y| viewport.fraction_at(row, y).clamp(0.0, 1.0)));
-            editor.viewport = Some(viewport);
-        } else if scroll != 0.0 && scroll.is_finite() {
-            viewport = viewport.pan(-f64::from(scroll) / 120.0);
-            editor.viewport = Some(viewport);
-        }
-    }
+    update_viewport(ui, &response, editor, row, &mut viewport);
     let point_of = |ev: &TempoEvent| pos2(x_of(s, tl, s.tempo.tick_to_samples(ev.tick, s.sample_rate)), viewport.y_of(row, ev.bpm));
     let hit = |point: Pos2| {
         evs.iter()

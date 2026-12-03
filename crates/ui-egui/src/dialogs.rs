@@ -905,9 +905,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     action = new_session_form(app, ui, dialog, enter);
                 }
                 Dialog::SessionCredits(draft) => {
-                    if let Some(params) = draft.form(ui) {
-                        action = Some(("session.set_metadata".into(), params));
-                    }
+                    action = draft.form(ui).map(|params| ("session.set_metadata".into(), params));
                 }
                 Dialog::SaveSessionTemplate { path, category, include_media } => {
                     if !cfg!(target_arch = "wasm32") {
@@ -956,9 +954,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     }
                 }
                 Dialog::PathPrompt { cmd, path, key, .. } => {
-                    if let Some(c) = path_prompt_form(app, ui, cmd, path, key, enter) {
-                        action = Some(c);
-                    }
+                    action = path_prompt_form(app, ui, cmd, path, key, enter);
                 }
                 Dialog::TrackPreset { track, path, include_members, recall } => {
                     action = track_preset_form(app, ui, *track, path, include_members, recall, enter);
