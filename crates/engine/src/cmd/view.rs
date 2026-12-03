@@ -1,8 +1,9 @@
 //! View menu commands that change saved view state (zoom, rulers, counters, grid/nudge).
-use super::{CommandSpec, always, bad, bool_or, f32_or, f64_or, i64_or, position_param, str_param};
+use super::{CommandSpec, always, bad, bool_or, f32_or, f64_or, i64_or, position_param, str_param, tracks_required};
 
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
+use soundcraft_model::{TrackKind, set_track_waveform_scale, track_waveform_scale};
 use soundcraft_time::{FeetFramesValue, GridScale, GridValue, MAX_POSITION, NoteValue, TimeFormat, TimecodeValue};
 
 /// Returns commands that control saved view, counter, Grid, and Nudge state.
@@ -69,6 +70,8 @@ pub fn specs() -> Vec<CommandSpec> {
             z.waveform_zoom = if w.is_finite() { w.clamp(0.25, 64.0) } else { 1.0 };
             Ok(json!({"waveform_zoom": z.waveform_zoom}))
         }),
+        cmd!(noundo "view.waveform_track_zoom", "Increase Selected Track Scale", ["View", "Waveforms"], None, "{track?, tracks?, factor?: 2, value?: relative scale}", audio_selected, |e, p| scale_track_waveforms(e, p, 2.0)),
+        cmd!(noundo "view.waveform_track_zoom_out", "Decrease Selected Track Scale", ["View", "Waveforms"], None, "{track?, tracks?}", audio_selected, |e, p| scale_track_waveforms(e, p, 0.5)),
         cmd!(noundo "view.ruler", "Rulers", ["View", "Rulers"], None, "{ruler: bars_beats|min_secs|timecode|feet_frames|samples|tempo|meter|markers|key|chords, visible?: bool}", always, ruler),
         cmd!(noundo "view.main_counter", "Main Counter", ["View", "Main Counter"], None, "{format: bars_beats|min_secs|timecode|feet_frames|samples}", always, |e, p| {
             let f = str_param(p, "format").and_then(TimeFormat::from_id).ok_or_else(|| bad("view.main_counter", "unknown format"))?;
@@ -157,8 +160,43 @@ fn zoom_fit(e: &mut Engine, p: &Value, reset_waveform: bool) -> Result<Value> {
     zoom.scroll = 0;
     if reset_waveform {
         zoom.waveform_zoom = 1.0;
+        soundcraft_model::reset_track_waveform_scales(&mut e.session_mut().edit);
     }
     Ok(json!({}))
+}
+
+fn audio_selected(e: &Engine) -> std::result::Result<(), String> {
+    let s = e.session();
+    if s.tracks.iter().any(|t| t.kind == TrackKind::Audio && s.edit.selected_tracks.contains(&t.id)) {
+        Ok(())
+    } else {
+        Err("select an audio track".into())
+    }
+}
+
+fn scale_track_waveforms(e: &mut Engine, p: &Value, default_factor: f64) -> Result<Value> {
+    let cmd = if default_factor > 1.0 { "view.waveform_track_zoom" } else { "view.waveform_track_zoom_out" };
+    let tracks = tracks_required(e, cmd, p)?;
+    let factor = f64_or(p, "factor", default_factor);
+    let absolute = p.get("value").and_then(Value::as_f64);
+    let s = e.session();
+    let scales = tracks
+        .into_iter()
+        .filter_map(|id| s.track(id).filter(|t| t.kind == TrackKind::Audio))
+        .map(|t| {
+            let scale = absolute.unwrap_or_else(|| track_waveform_scale(&s.edit, t.id) * factor);
+            (t.id, scale)
+        })
+        .collect::<Vec<_>>();
+    if scales.is_empty() {
+        return Err(bad(cmd, "select an audio track"));
+    }
+    let edit = &mut e.session_mut().edit;
+    for (id, scale) in &scales {
+        set_track_waveform_scale(edit, *id, *scale);
+    }
+    let scales = scales.into_iter().map(|(id, _)| json!({"track": id, "scale": track_waveform_scale(edit, id)})).collect::<Vec<_>>();
+    Ok(json!({"tracks": scales}))
 }
 
 const MIN_SPP: f64 = 0.25;
@@ -363,6 +401,27 @@ mod tests {
         assert_eq!(view(&e), (50.0, 78_000 - 300 * 50));
         e.execute("view.zoom_by", &json!({"factor": 0.5, "x": 300.0})).unwrap();
         assert_eq!(view(&e), (100.0, 48_000));
+    }
+
+    #[test]
+    fn waveform_track_zoom_keeps_lane_heights_and_global_zoom_independent() {
+        let mut e = Engine::default();
+        e.execute("track.new", &json!({"count": 2})).unwrap();
+        let ids = e.session().tracks.iter().map(|t| t.id).collect::<Vec<_>>();
+        let heights = e.session().tracks.iter().map(|t| t.height).collect::<Vec<_>>();
+        let global = e.session().edit.zoom.waveform_zoom;
+        let undo_len = e.undo_history().len();
+        e.mark_clean();
+        e.execute("view.waveform_track_zoom", &json!({"track": ids[0], "factor": 3.0})).unwrap();
+        assert_eq!(e.session().edit.zoom.waveform_zoom, global);
+        e.execute("view.waveform_zoom", &json!({"factor": 2.0})).unwrap();
+        let s = e.session();
+        assert_eq!(track_waveform_scale(&s.edit, ids[0]), 3.0);
+        assert_eq!(track_waveform_scale(&s.edit, ids[1]), 1.0);
+        assert!(s.tracks.iter().map(|t| t.height).eq(heights));
+        assert_eq!(s.edit.zoom.waveform_zoom, global * 2.0);
+        assert_eq!(e.undo_history().len(), undo_len);
+        assert!(!e.is_dirty(), "display magnification should not turn into a project edit");
     }
 
     #[test]

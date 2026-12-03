@@ -1,7 +1,7 @@
 //! Clip waveforms, drawn per physical pixel, or as a line through the samples at the sample level.
 
 use egui::{Color32, Mesh, Painter, Rect, Shape, Stroke, pos2, vec2};
-use soundcraft_model::{Clip, Session, SourceAudio};
+use soundcraft_model::{Clip, Session, SourceAudio, TrackId, track_waveform_scale};
 use soundcraft_time::Samples;
 
 /// Where to draw: the painter, the session and the timeline rect that maps samples to x.
@@ -14,8 +14,16 @@ pub struct Canvas<'a> {
 
 /// Draw a clip's audio across `body`, one band per channel, `channels` of them at most.
 pub fn draw(canvas: Canvas<'_>, clip: &Clip, audio: &SourceAudio, channels: usize, body: Rect, wave: Color32) {
+    draw_scaled(canvas, clip, audio, channels, body, wave, canvas.s.edit.zoom.waveform_zoom);
+}
+
+pub(crate) fn track_zoom(s: &Session, track: TrackId) -> f32 {
+    s.edit.zoom.waveform_zoom * track_waveform_scale(&s.edit, track) as f32
+}
+
+pub(crate) fn draw_scaled(canvas: Canvas<'_>, clip: &Clip, audio: &SourceAudio, channels: usize, body: Rect, wave: Color32, zoom: f32) {
     for (ch, band) in bands(body, channels.min(audio.peaks.len()).max(1)).enumerate() {
-        channel(canvas, clip, audio, ch, band, wave);
+        channel(canvas, clip, audio, ch, band, wave, zoom);
     }
 }
 
@@ -24,13 +32,13 @@ fn bands(body: Rect, n: usize) -> impl Iterator<Item = Rect> {
     (0..n).map(move |k| Rect::from_min_size(pos2(body.min.x, body.min.y + h * k as f32), vec2(body.width(), h)))
 }
 
-fn channel(canvas: Canvas<'_>, clip: &Clip, audio: &SourceAudio, ch: usize, band: Rect, wave: Color32) {
+fn channel(canvas: Canvas<'_>, clip: &Clip, audio: &SourceAudio, ch: usize, band: Rect, wave: Color32, zoom: f32) {
     let Canvas { painter, s, tl } = canvas;
     let (Some(samples), Some(peaks)) = (audio.channel(ch), audio.peaks.get(ch)) else { return };
     let Some(g) = Grid::new(painter, s, tl, band) else { return };
     let (rectified, power, outlines) = (s.edit.flag("waveform.rectified"), s.edit.flag("waveform.power"), s.edit.flag("waveform.outlines"));
     let origin = clip.start.saturating_sub(clip.source_offset()) as f64;
-    let gain = |pos: f64| clip.gain_at((pos as Samples).saturating_sub(clip.start).min(clip.length).max(0)) * s.edit.zoom.waveform_zoom;
+    let gain = |pos: f64| clip.gain_at((pos as Samples).saturating_sub(clip.start).min(clip.length).max(0)) * zoom;
     if g.step <= 1.0 {
         let first = (g.pos_at(g.vis.min.x) - origin).floor().max(0.0) as usize;
         let last = (g.pos_at(g.vis.max.x) - origin).ceil() as usize;
@@ -69,8 +77,11 @@ fn channel(canvas: Canvas<'_>, clip: &Clip, audio: &SourceAudio, ch: usize, band
 /// (min, max) per block of input frames, the blocks `block_len` timeline samples long from
 /// timeline position `origin`.
 pub fn draw_live(canvas: Canvas<'_>, origin: f64, block_len: f64, blocks: &[Vec<(f32, f32)>], body: Rect, wave: Color32) {
+    draw_live_scaled(canvas, origin, block_len, blocks, body, wave, canvas.s.edit.zoom.waveform_zoom);
+}
+
+pub(crate) fn draw_live_scaled(canvas: Canvas<'_>, origin: f64, block_len: f64, blocks: &[Vec<(f32, f32)>], body: Rect, wave: Color32, zoom: f32) {
     let Canvas { painter, s, tl } = canvas;
-    let zoom = s.edit.zoom.waveform_zoom;
     for (blocks, band) in blocks.iter().zip(bands(body, blocks.len())) {
         let Some(g) = Grid::new(painter, s, tl, band) else { continue };
         let ys: Vec<Option<(f32, f32)>> = (0..g.cols)

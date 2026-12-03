@@ -137,13 +137,14 @@ pub(super) fn draw_live_take(app: &SoundApp, painter: &egui::Painter, s: &Sessio
     let (body, _, wave) = clip_colors([t.rec.r(), t.rec.g(), t.rec.b()], false);
     painter.rect(r, CornerRadius::same(2), body, Stroke::new(1.0, Color32::from_rgb(10, 10, 10)), StrokeKind::Inside);
     if track.view != "blocks" {
-        crate::waveform::draw_live(
+        crate::waveform::draw_live_scaled(
             crate::waveform::Canvas { painter: &painter.with_clip_rect(r.intersect(lane)), s, tl },
             origin as f64,
             block_len,
             &take,
             r,
             wave,
+            crate::waveform::track_zoom(s, track.id),
         );
     }
 }
@@ -182,6 +183,7 @@ struct ClipGeom<'a> {
     x1: f32,
     body: Color32,
     wave: Color32,
+    waveform_zoom: f32,
     selected: bool,
     dim: bool,
     fade_in: soundcraft_model::Fade,
@@ -224,7 +226,8 @@ pub(super) fn draw_clip(cl: &ClipLane<'_>, clip: &Clip, cut: ClipCut, dim: bool)
     // The waveform and fade curve share the same temporary envelope every frame.
     let (fade_in, fade_out) = clip_preview_fades(clip, app.gesture.as_ref());
     let prev = crossfade_partner(track, clip);
-    let g = ClipGeom { r, body_r, vis, x0, x1, body, wave, selected, dim, fade_in, fade_out, prev, cut };
+    let waveform_zoom = crate::waveform::track_zoom(s, track.id);
+    let g = ClipGeom { r, body_r, vis, x0, x1, body, wave, waveform_zoom, selected, dim, fade_in, fade_out, prev, cut };
     draw_clip_content(cl, clip, &g);
     draw_crossfade_tail(cl, &g);
     draw_gain_line(cl, clip, &g);
@@ -235,7 +238,7 @@ pub(super) fn draw_clip(cl: &ClipLane<'_>, clip: &Clip, cut: ClipCut, dim: bool)
 /// The clip body: waveform, MIDI notes or the offline notice.
 fn draw_clip_content(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
     let ClipLane { painter, s, track, tl, .. } = *cl;
-    let ClipGeom { body_r, vis, body, wave, selected, fade_in, fade_out, .. } = *g;
+    let ClipGeom { body_r, vis, body, wave, waveform_zoom, selected, fade_in, fade_out, .. } = *g;
     match &clip.content {
         _ if track.view == "blocks" => {}
         ClipContent::Audio { source, .. } => {
@@ -249,13 +252,14 @@ fn draw_clip_content(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
                         preview = Clip { fade_in, fade_out, ..clip.clone() };
                         &preview
                     };
-                    crate::waveform::draw(
+                    crate::waveform::draw_scaled(
                         crate::waveform::Canvas { painter: &painter.with_clip_rect(vis), s, tl },
                         shown,
                         audio,
                         track.channels(),
                         body_r,
                         wave,
+                        waveform_zoom,
                     );
                     let n = track.channels().min(audio.peaks.len()).max(1);
                     for k in 1..n {
@@ -308,7 +312,7 @@ fn draw_clip_content(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
 /// The waveform of the clip this one crossfades with, drawn over the overlap.
 fn draw_crossfade_tail(cl: &ClipLane<'_>, g: &ClipGeom<'_>) {
     let ClipLane { painter, s, track, tl, .. } = *cl;
-    let ClipGeom { body_r, vis, x0, x1, dim, prev, .. } = *g;
+    let ClipGeom { body_r, vis, x0, x1, waveform_zoom, dim, prev, .. } = *g;
     if s.edit.flag("waveform.overlapped_crossfades")
         && track.view != "blocks"
         && let Some(prev) = prev
@@ -321,7 +325,15 @@ fn draw_crossfade_tail(cl: &ClipLane<'_>, g: &ClipGeom<'_>) {
         } else {
             clip_colors(prev.color.unwrap_or(track.color), false).2.gamma_multiply(0.6)
         };
-        crate::waveform::draw(crate::waveform::Canvas { painter: &painter.with_clip_rect(xf), s, tl }, prev, audio, track.channels(), body_r, tail);
+        crate::waveform::draw_scaled(
+            crate::waveform::Canvas { painter: &painter.with_clip_rect(xf), s, tl },
+            prev,
+            audio,
+            track.channels(),
+            body_r,
+            tail,
+            waveform_zoom,
+        );
     }
 }
 

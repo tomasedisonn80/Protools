@@ -667,6 +667,50 @@ fn waveform_geometry(h: &Harness<SoundApp>, clip_rect: Rect) -> Vec<Vec<Pos2>> {
         .collect()
 }
 
+#[test]
+fn per_track_waveform_scale_changes_the_waveform_but_not_the_lane_height() {
+    use soundcraft_model::{ChannelFormat, FileFormat};
+    let mut s = Session::default();
+    s.edit.zoom.samples_per_px = 256.0;
+    let samples = (0..32_000).map(|n| if n % 2 == 0 { 0.08 } else { -0.08 }).collect();
+    let audio = craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![samples] };
+    let source = soundcraft_engine::io::add_source(&mut s, "Tone", audio, None, FileFormat::Wav);
+    let tracks = ["First", "Second"].map(|name| {
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
+        let clip = Clip::audio(s.new_clip_id(), "Tone", source, 0, 0, 32_000);
+        ops::place_clip(&mut s, track, clip);
+        track
+    });
+    let mut h = harness_with(soundcraft_engine::Engine::new(s));
+    let geometry = |h: &Harness<SoundApp>| {
+        let s = h.state().engine.session();
+        let tl = timeline(h);
+        tracks.map(|track| {
+            let t = s.track(track).unwrap();
+            let clip = &t.clips()[0];
+            let r = row(h, row_ids(h).iter().position(|id| *id == track).unwrap());
+            let lane = lane_rect(t, r, tl);
+            let pixels = waveform_geometry(h, super::clips::clip_rect(s, tl, lane, clip));
+            assert!(!pixels.is_empty());
+            let (top, bottom) =
+                pixels.into_iter().flatten().map(|p| p.y).fold((f32::INFINITY, f32::NEG_INFINITY), |(top, bottom), y| (top.min(y), bottom.max(y)));
+            (r.height(), bottom - top)
+        })
+    };
+    let original = geometry(&h);
+    h.state_mut().run("view.waveform_track_zoom", json!({"track": tracks[0], "factor": 2.0})).unwrap();
+    h.run_steps(2);
+    let scaled = geometry(&h);
+    assert!(scaled[0].1 > original[0].1);
+    assert_eq!(scaled[1], original[1]);
+    h.state_mut().run("view.waveform_zoom", json!({"factor": 2.0})).unwrap();
+    h.run_steps(2);
+    let global = geometry(&h);
+    assert!(global[0].1 > scaled[0].1 && global[1].1 > scaled[1].1);
+    assert!(global[0].1 > global[1].1);
+    assert_eq!(global.map(|(height, _)| height), original.map(|(height, _)| height));
+}
+
 /// Replace the clip's mono source with a stereo one whose right channel is half the left, and make the track stereo.
 fn make_stereo(h: &mut Harness<'static, SoundApp>, tid: soundcraft_model::TrackId, source: soundcraft_model::SourceId) {
     let audio = h.state().engine.session().pool.get(source).unwrap().clone();
