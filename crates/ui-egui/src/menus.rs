@@ -180,6 +180,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "event.transpose",
     "event.meter",
     "event.renumber_bars",
+    "event.add_key_change",
     "edit.strip_silence",
     "clip.auto_rename",
     "clip.rename",

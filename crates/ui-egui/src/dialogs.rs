@@ -43,6 +43,20 @@ fn meter_change_dialog(s: &Session, at: Samples) -> Dialog {
     Dialog::MeterChange { at, numerator: meter.numerator, denominator: meter.denominator, exact, click_unit: s.meter_click_unit(meter.tick) }
 }
 
+const KEY_TONICS: &[&str] = &["C", "C#", "Db", "D", "D#", "Eb", "E", "F", "F#", "Gb", "G", "G#", "Ab", "A", "A#", "Bb", "B"];
+
+fn key_change_dialog(s: &Session, at: Samples) -> Dialog {
+    let (tonic, mode) = s
+        .key_signatures
+        .iter()
+        .filter(|(marker, _)| *marker <= at)
+        .max_by_key(|(marker, _)| *marker)
+        .and_then(|(_, key)| key.split_once(' '))
+        .filter(|(tonic, _)| KEY_TONICS.contains(tonic))
+        .unwrap_or(("C", "major"));
+    Dialog::KeyChange { at, tonic: tonic.into(), minor: mode == "minor", constrain: false }
+}
+
 #[derive(Debug, Clone)]
 pub enum Dialog {
     NewTracks(new_tracks::NewTracks),
@@ -60,6 +74,7 @@ pub enum Dialog {
     TempoStretch { ticks: Vec<i64>, seconds: f64 },
     MeterChange { at: Samples, numerator: u32, denominator: u32, exact: bool, click_unit: Option<BeatUnit> },
     RenumberBars { at: Samples, bar: i64 },
+    KeyChange { at: Samples, tonic: String, minor: bool, constrain: bool },
     Spot(crate::spot::Spot),
     Fades { shape: String },
     StripSilence { threshold: f64, min_ms: f64, pre_ms: f64, post_ms: f64 },
@@ -124,6 +139,7 @@ impl Dialogs {
             Dialog::TempoStretch { .. } => "tempo_stretch",
             Dialog::MeterChange { .. } => "meter_change",
             Dialog::RenumberBars { .. } => "renumber_bars",
+            Dialog::KeyChange { .. } => "key_change",
             Dialog::Spot(_) => "spot",
             Dialog::Fades { .. } => "fades",
             Dialog::StripSilence { .. } => "strip_silence",
@@ -208,6 +224,10 @@ impl Dialogs {
         self.set(Dialog::TempoChange { at, bpm, unit });
     }
 
+    pub fn open_key_change(&mut self, s: &Session, at: Samples) {
+        self.set(key_change_dialog(s, at));
+    }
+
     pub fn open_meter_change(&mut self, s: &Session, at: Samples) {
         self.set(meter_change_dialog(s, at));
     }
@@ -269,6 +289,7 @@ impl Dialogs {
                 Dialog::Number { cmd: id.into(), title: "Shift (seconds)".into(), key: "by_seconds".into(), value: 1.0, suffix: "s".into() }
             }
             "event.meter" => meter_change_dialog(e.session(), e.session().edit.selection.start),
+            "event.add_key_change" => key_change_dialog(e.session(), e.session().edit.selection.start),
             "event.renumber_bars" => {
                 let s = e.session();
                 let at = s.edit.selection.start.max(0);
@@ -560,6 +581,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::TempoStretch { .. } => "Stretch Selected Tempos",
         Dialog::MeterChange { .. } => "Change Meter",
         Dialog::RenumberBars { .. } => "Renumber Bars",
+        Dialog::KeyChange { .. } => "Add Key Change",
         Dialog::Spot(_) => "Spot",
         Dialog::Fades { .. } => "Fades",
         Dialog::StripSilence { .. } => "Strip Silence",
@@ -783,6 +805,23 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     });
                     if buttons(ui, "OK", enter) {
                         action = Some(("event.renumber_bars".into(), json!({"at": at, "bar": bar})));
+                    }
+                }
+                Dialog::KeyChange { at, tonic, minor, constrain } => {
+                    let text = crate::localization::text;
+                    ui.horizontal(|ui| {
+                        egui::ComboBox::from_label(text("Tonic")).selected_text(tonic.as_str()).show_ui(ui, |ui| {
+                            for &root in KEY_TONICS {
+                                ui.selectable_value(tonic, root.into(), root);
+                            }
+                        });
+                        ui.radio_value(minor, false, text("Major"));
+                        ui.radio_value(minor, true, text("Minor"));
+                    });
+                    ui.checkbox(constrain, text("Constrain existing notes to this key"));
+                    if buttons(ui, "OK", enter) {
+                        let mode = if *minor { "minor" } else { "major" };
+                        action = Some(("event.add_key_change".into(), json!({"at": at, "key": format!("{tonic} {mode}"), "constrain": constrain})));
                     }
                 }
                 Dialog::Spot(d) => {

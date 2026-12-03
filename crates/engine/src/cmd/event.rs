@@ -105,15 +105,15 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({"removed": n}))
         }),
-        cmd!("event.add_key_change", "Add Key Change...", ["Event"], None, "{key: 'C major', at?}", always, |e, p| {
-            let key = str_param(p, "key").unwrap_or("C major").to_string();
-            let at = position_param(e, "event.add_key_change", p, "at")?.unwrap_or(0);
-            let s = e.session_mut();
-            s.key_signatures.retain(|(t, _)| *t != at);
-            s.key_signatures.push((at, key));
-            s.key_signatures.sort_by_key(|k| k.0);
-            Ok(json!({}))
-        }),
+        cmd!(
+            "event.add_key_change",
+            "Add Key Change...",
+            ["Event"],
+            None,
+            "{key?: 'C major', at?: position, constrain?: bool (default false), end?: position (up to the next key change)}",
+            always,
+            add_key_change
+        ),
         cmd!(
             "event.renumber_bars",
             "Renumber Bars...",
@@ -431,6 +431,88 @@ fn renumber_bars(e: &mut Engine, p: &Value) -> Result<Value> {
         e.session_mut().set_bar_number_offset(offset);
     }
     Ok(json!({"at": start, "bar": number}))
+}
+
+fn add_key_change(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "event.add_key_change";
+    let key = str_param(p, "key").unwrap_or("C major");
+    let at = position_param(e, id, p, "at")?.unwrap_or(0);
+    let pitches = super::bool_or(p, "constrain", false)
+        .then(|| key_pitches(key).ok_or_else(|| bad(id, "constraining pitches requires a major or minor key such as D minor")))
+        .transpose()?;
+    let requested_end = if pitches.is_some() { position_param(e, id, p, "end")? } else { None };
+    if requested_end.is_some_and(|end| end <= at) {
+        return Err(bad(id, "the end of the passage must follow the key change"));
+    }
+    let s = e.session_mut();
+    let mut changed = 0;
+    if let Some(pitches) = pitches {
+        let map = &s.tempo;
+        let sr = s.sample_rate;
+        let next_key = s.key_signatures.iter().map(|(at, _)| *at).filter(|&marker| marker > at).min().unwrap_or(i64::MAX);
+        let end = requested_end.map_or(next_key, |end| end.min(next_key));
+        for track in &mut s.tracks {
+            let Some(playlist) = track.playlist_mut() else { continue };
+            for clip in playlist.clips.iter_mut().filter(|clip| !clip.edit_locked && clip.start < end && clip.end() > at) {
+                let begin_tick = map.samples_to_ticks(clip.start, sr);
+                let clip_end = clip.end().min(end);
+                let ClipContent::Midi { sequence } = &mut clip.content else { continue };
+                let mut modified = false;
+                for note in &mut sequence.notes {
+                    let on = map.tick_to_samples(begin_tick.saturating_add(note.start), sr);
+                    if (at..clip_end).contains(&on)
+                        && let Some(&pitch) = pitches.get(usize::from(note.pitch))
+                        && pitch != note.pitch
+                    {
+                        note.pitch = pitch;
+                        modified = true;
+                        changed += 1;
+                    }
+                }
+                if modified {
+                    sequence.sort();
+                }
+            }
+        }
+    }
+    s.key_signatures.retain(|(t, _)| *t != at);
+    s.key_signatures.push((at, key.to_string()));
+    s.key_signatures.sort_by_key(|k| k.0);
+    Ok(json!({"notes_changed": changed}))
+}
+
+/// Learn the permitted pitch classes from the key signature. Equally close degrees choose the
+/// lower pitch, unless the lower pitch is outside the MIDI range.
+fn key_pitches(key: &str) -> Option<[u8; 128]> {
+    let (root, mode) = key.trim().split_once(char::is_whitespace)?;
+    let mut letters = root.chars();
+    let base = match letters.next()?.to_ascii_uppercase() {
+        'C' => 0i16,
+        'D' => 2,
+        'E' => 4,
+        'F' => 5,
+        'G' => 7,
+        'A' => 9,
+        'B' => 11,
+        _ => return None,
+    };
+    let accidental = match letters.as_str() {
+        "" => 0,
+        "#" | "♯" => 1,
+        "b" | "♭" => -1,
+        _ => return None,
+    };
+    let tonic = base + accidental;
+    let degrees = match mode.trim().to_ascii_lowercase().as_str() {
+        "major" | "maj" => [0, 2, 4, 5, 7, 9, 11],
+        "minor" | "min" => [0, 2, 3, 5, 7, 8, 10],
+        _ => return None,
+    };
+    let allowed = |pitch: i16| (0..128).contains(&pitch) && degrees.contains(&(pitch - tonic).rem_euclid(12));
+    Some(std::array::from_fn(|pitch| {
+        let pitch = pitch as i16;
+        [0, -1, 1, -2, 2].into_iter().map(|delta| pitch + delta).find(|&p| allowed(p)).unwrap_or(pitch) as u8
+    }))
 }
 
 fn insert_time(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -979,6 +1061,34 @@ mod tests {
         assert_eq!(reopened.format_timeline_position(at, soundcraft_time::TimeFormat::BarsBeats), "17| 1| 000");
         assert!(e.undo());
         assert_eq!(format(&mut e, at, "bars_beats")["text"], "4| 1| 000");
+    }
+
+    #[test]
+    fn constraining_a_key_changes_only_chromatic_onsets_within_its_passage() {
+        let mut e = crate::Engine::default();
+        let track = e.session_mut().add_track(soundcraft_model::TrackKind::Instrument, soundcraft_model::ChannelFormat::Stereo, None);
+        let result = e.execute("midi.new_clip", &json!({"track": track.0, "start": 0, "end": 72_000})).unwrap();
+        let clip = result["clip"].as_u64().unwrap();
+        for (tick, pitch) in [(0, 61), (480, 62), (960, 66), (1440, 71), (1920, 66)] {
+            e.execute("midi.note_add", &json!({"clip": clip, "start_ticks": tick, "pitch": pitch, "length_ticks": 160})).unwrap();
+        }
+        e.execute("event.add_key_change", &json!({"at": 48_000, "key": "G major"})).unwrap();
+        let before = e.session_arc();
+        let notes = |session: &soundcraft_model::Session| {
+            let (_, clip) = session.find_clip(soundcraft_model::ClipId(clip)).unwrap();
+            let soundcraft_model::ClipContent::Midi { sequence } = &clip.content else { panic!("expected MIDI clip") };
+            sequence.notes.clone()
+        };
+        let mut expected = notes(&before);
+        expected[2].pitch = 65;
+        expected[3].pitch = 70;
+        let result = e.execute("event.add_key_change", &json!({"at": 12_000, "key": "D minor", "constrain": true})).unwrap();
+        assert_eq!(result["notes_changed"], 2);
+        assert_eq!(notes(e.session()), expected);
+        assert_eq!(e.session().key_signatures.len(), before.key_signatures.len() + 1);
+        assert!(e.undo());
+        assert_eq!(notes(e.session()), notes(&before));
+        assert_eq!(e.session().key_signatures, before.key_signatures);
     }
 
     fn marker_name(e: &crate::Engine, id: u64) -> String {

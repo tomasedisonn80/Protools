@@ -226,7 +226,7 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
                     && let Some(p) = resp.interact_pointer_pos()
                 {
                     let at = snap(&s, sample_at(&s, tl, p.x).max(0));
-                    let _ = app.run("event.add_key_change", json!({"at": at, "key": "G major"}));
+                    app.dialogs.open_key_change(&s, at);
                 }
             }
             "timecode2" => {
