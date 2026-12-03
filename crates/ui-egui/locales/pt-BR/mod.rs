@@ -1,6 +1,10 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Band Pass" => "Passa-faixa",
+        "High Pass" => "Passa-altas",
+        "Low Pass" => "Passa-baixas",
+        "Filter Type" => "Tipo de filtro",
         "Audio collected. Save the session to keep the new link." => "Áudio copiado. Salve a sessão para manter o novo vínculo.",
         "Copy Audio Source into Project" => "Copiar fonte de áudio para o projeto",
         "Write Capture to Next Breakpoints" => "Gravar captura até os próximos pontos de automação",
