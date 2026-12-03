@@ -52,6 +52,50 @@ struct CachedPreview {
     result: std::result::Result<Arc<Preview>, &'static str>,
 }
 
+pub(super) fn audition_controls(ui: &mut Ui, app: &mut crate::SoundApp, shape: FadeShape, adjust_existing: bool) {
+    let available = !app.is_playing() && app.player.as_ref().is_some_and(|player| !player.silent);
+    ui.horizontal(|ui| {
+        if ui.add_enabled(available, egui::Button::new(crate::localization::text("Audition"))).clicked() {
+            super::stop_fade_audition(app);
+            if let Err(error) = start_audition(app, shape, adjust_existing) {
+                app.ui.status = crate::localization::text(error).into();
+            }
+        }
+        if ui.add_enabled(app.dialogs.fade_audition, egui::Button::new(crate::localization::text("Stop Audition"))).clicked() {
+            super::stop_fade_audition(app);
+        }
+    });
+}
+
+fn start_audition(app: &mut crate::SoundApp, shape: FadeShape, adjust_existing: bool) -> std::result::Result<(), &'static str> {
+    let Some(player) = &app.player else { return Err("No audio output is available for audition.") };
+    let mut preview = app.engine.session().clone();
+    let range = preview.edit.selection;
+    let apply = if adjust_existing { soundcraft_engine::edit::reshape_crossfades } else { soundcraft_engine::edit::create_fades };
+    // Apply the same change as OK to a private snapshot. The audio pool's buffers remain shared.
+    for track in preview.edit.selected_tracks.clone() {
+        if preview.track(track).is_none_or(|track| track.kind != soundcraft_model::TrackKind::Audio || track.inactive)
+            || apply(&mut preview, track, range, shape) == 0
+        {
+            continue;
+        }
+        if !preview.track(track).is_some_and(|track| {
+            track
+                .clips()
+                .iter()
+                .filter(|clip| clip.is_audio() && !clip.muted && clip.range().overlaps(&range))
+                .all(|clip| clip.source().and_then(|source| preview.pool.get(source)).is_some_and(|audio| audio.frames() > 0))
+        }) {
+            return Err("Audio sources must be online to audition a fade.");
+        }
+        if player.audition_track_range(&preview, track, range) {
+            app.dialogs.fade_audition = true;
+            return Ok(());
+        }
+    }
+    Err("Select an audio fade or crossfade to audition.")
+}
+
 pub(super) fn waveform_preview(ui: &mut Ui, engine: &Engine, shape: FadeShape, adjust_existing: bool) {
     let cache_id = ui.scope_id().with("crossfade_preview");
     let revision = engine.revision;
@@ -331,6 +375,52 @@ mod tests {
         assert_eq!(h.state().engine.undo_history().len(), history + 1);
         h.state_mut().run("edit.undo", json!({})).unwrap();
         assert_eq!(h.state().engine.session(), before.as_ref());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn fades_dialog_auditions_the_proposed_curve_and_cancels_remaining_audio() {
+        for (range, expected) in [(Range::new(0, 160), 0.25_f32), (Range::new(440, 760), 0.3125)] {
+            let mut e = pair();
+            e.execute("edit.select", &json!({"start": range.start, "end": range.end})).unwrap();
+            let before = e.session_arc();
+            let history = e.undo_history().len();
+            let (player, mut render) = soundcraft_playback::Player::callback_fixture(before.clone());
+            player.locate(123);
+            let app = crate::SoundApp::new(e, Some(player), crate::Services::default());
+            let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_context_setup(crate::framework::install_headless).build_ui_state(
+                |ui, app| {
+                    let ctx = ui.ctx().clone();
+                    app.logic(&ctx);
+                    app.ui(ui);
+                },
+                app,
+            );
+            h.run_steps(4);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+            h.run_steps(3);
+            h.get_by_role_and_label(Role::RadioButton, "Linear").click();
+            h.run_steps(2);
+            h.get_by_role_and_label(Role::Button, "Audition").click();
+            h.run_steps(2);
+            let mut pcm = [0.0; 192];
+            render(&mut pcm);
+            assert!((pcm[160] - expected).abs() < 1e-6);
+            assert_eq!(pcm[160], pcm[161]);
+            assert!(Arc::ptr_eq(&h.state().engine.session_arc(), &before));
+            assert_eq!(h.state().engine.undo_history().len(), history);
+
+            h.get_by_role_and_label(Role::Button, "Cancel").click();
+            h.run_steps(2);
+            render(&mut pcm);
+            assert_eq!(pcm, [0.0; 192]);
+            assert_eq!(h.state().dialogs.open_name(), None);
+            let player = h.state().player.as_ref().unwrap();
+            assert!(!player.is_playing());
+            assert_eq!(player.position(), 123);
+            assert!(Arc::ptr_eq(&h.state().engine.session_arc(), &before));
+            assert_eq!(h.state().engine.undo_history().len(), history);
+        }
     }
 
     #[test]

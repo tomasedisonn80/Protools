@@ -251,6 +251,7 @@ impl Player {
             device_buffer_running: None,
             silent: false,
         };
+        let _ = player.tx.send(Cmd::ScrubOutput(Arc::clone(&player.scrub)));
         (player, move |output| state.fill(output, 2))
     }
 
@@ -653,6 +654,19 @@ impl Player {
         if !self.is_playing() && !self.silent && from != to {
             self.scrub.push(&scrub::render(session, track, clip, from, to, self.device_rate));
         }
+    }
+
+    /// Play a full-speed preview of one track while stopped, independently of the transport.
+    pub fn audition_track_range(&self, session: &Session, track: TrackId, range: Range) -> bool {
+        if self.is_playing() || self.silent {
+            return false;
+        }
+        let frames = scrub::render_audition(session, track, range, self.device_rate);
+        if frames.is_empty() {
+            return false;
+        }
+        self.scrub.replace(frames);
+        true
     }
 
     /// Discard any preview audio the device has not yet requested.

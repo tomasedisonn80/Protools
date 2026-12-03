@@ -437,6 +437,7 @@ pub struct Dialogs {
     strip_values: StripValues,
     /// The Strip Silence rectangles the Edit window draws while Strip Silence is open.
     strip_rectangles: StripRectangles,
+    fade_audition: bool,
     /// True while a dialog was drawn on the previous frame.
     shown: bool,
 }
@@ -1370,7 +1371,22 @@ fn draw_delete_folder_tracks(ui: &mut egui::Ui, tracks: &[TrackId], keep: &mut b
 type DialogCommand = (String, Value);
 
 /// Show the open dialog, if any.
+pub(crate) fn stop_fade_audition(app: &mut SoundApp) {
+    if std::mem::take(&mut app.dialogs.fade_audition)
+        && let Some(player) = &app.player
+    {
+        player.stop_scrub();
+    }
+}
+
+fn discard_unowned_fade_audition(app: &mut SoundApp) {
+    if !matches!(app.dialogs.open, Some(Dialog::Fades { .. })) {
+        stop_fade_audition(app);
+    }
+}
+
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
+    discard_unowned_fade_audition(app);
     audiosuite_window(app, ctx);
     crate::bounce::show(app, ctx);
     crate::import::show(app, ctx);
@@ -1645,6 +1661,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         ui.radio_value(shape, s.label().to_lowercase(), crate::localization::text(s.label()));
                     }
                     if let Some(proposed) = soundcraft_model::FadeShape::from_id(shape) {
+                        fades::audition_controls(ui, app, proposed, *adjust_existing_shape);
                         fades::waveform_preview(ui, &app.engine, proposed, *adjust_existing_shape);
                     }
                     if buttons(ui, "OK", enter) {
@@ -1859,6 +1876,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     if keep {
         app.dialogs.open = Some(d);
     }
+    discard_unowned_fade_audition(app);
 }
 
 fn session_setup_form(app: &SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<DialogCommand> {
