@@ -1512,15 +1512,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     action = path_prompt_form(app, ui, "session.export_missing_plugins", path, "path", enter);
                 }
                 Dialog::RelinkAudio { source, location, substitute } => {
-                    if let Some(file) = app.engine.session().source(*source) {
-                        ui.label(&file.name);
-                    }
-                    let (command, field) =
-                        if *substitute { ("file.substitute_missing_audio", "path") } else { ("file.relink_audio_identity", "dir") };
-                    action = path_prompt_form(app, ui, command, location, field, enter).map(|(cmd, mut params)| {
-                        params["source"] = json!(source);
-                        (cmd, params)
-                    });
+                    action = relink_audio_form(app, ui, *source, location, *substitute, enter);
                 }
                 Dialog::SaveSessionTemplate { path, category, include_media } => {
                     if !cfg!(target_arch = "wasm32") {
@@ -1877,6 +1869,24 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         app.dialogs.open = Some(d);
     }
     discard_unowned_fade_audition(app);
+}
+
+fn relink_audio_form(
+    app: &mut SoundApp,
+    ui: &mut egui::Ui,
+    source: SourceId,
+    location: &mut String,
+    substitute: bool,
+    enter: bool,
+) -> Option<DialogCommand> {
+    if let Some(file) = app.engine.session().source(source) {
+        ui.label(&file.name);
+    }
+    let (command, field) = if substitute { ("file.substitute_missing_audio", "path") } else { ("file.relink_audio_identity", "dir") };
+    path_prompt_form(app, ui, command, location, field, enter).map(|(cmd, mut params)| {
+        params["source"] = json!(source);
+        (cmd, params)
+    })
 }
 
 fn session_setup_form(app: &SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<DialogCommand> {

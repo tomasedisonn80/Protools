@@ -1792,7 +1792,7 @@ mod tests {
             assert_eq!(h.state().engine.session().edit.zoom.scroll, edit_scroll);
             movements.push((during, after));
         }
-        let [(no_during, no_after), (stop_during, stop_after), (page_during, page_after)] = movements[..] else { unreachable!() };
+        let [(no_during, no_after), (stop_during, stop_after), (page_during, page_after)]: [(_, _); 3] = movements.try_into().unwrap();
         assert!([no_during, no_after, stop_during].iter().all(|offset| offset.abs() < 0.5));
         assert!((stop_after - 19200.0 * super::PX_PER_TICK).abs() < 0.5);
         assert!(page_during > 0.0 && page_during < stop_after);

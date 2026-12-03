@@ -28,7 +28,7 @@ impl Targets {
 
 pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
     type Snapshot = (Targets, Arc<RecordingTime>);
-    let id = egui::Id::new("disk-usage-estimate");
+    let id = egui::Id::unique("disk-usage-estimate");
     let mut open = app.ui.show_disk_usage;
     super::win(ctx, &mut open, "Disk Usage", egui::vec2(430.0, 215.0), |ui| {
         let session = app.engine.session();
