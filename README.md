@@ -284,20 +284,17 @@ test captured two independent input channels to separate configured folders and 
 
 ### Codex-Dex downloads
 
-| Platform | Artifact |
-| --- | --- |
-| Windows x86 (32-bit) | [MSI installer and portable ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47190751930/artifacts/15769641155) |
-| Intel macOS | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47190751930/artifacts/15770841932) |
-| Apple Silicon | [App disk image and CLI ZIP, cross-built on Intel](https://github.com/tomasedisonn80/Protools/actions/runs/47191849159/artifacts/15771370400) |
+| Platform | Source commit | Artifact |
+| --- | --- | --- |
+| Windows x86 (32-bit) | `49a2e778` | [MSI installer and portable ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47195806480/artifacts/15772125907) |
+| Intel macOS | `9f1d9459` | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47190751930/artifacts/15770841932) |
+| Apple Silicon | `a8c50193` | [App disk image and CLI ZIP, cross-built on Intel](https://github.com/tomasedisonn80/Protools/actions/runs/47191849159/artifacts/15771370400) |
 
-The Windows and Intel Mac bundles were built from `9f1d9459`. Both include `SOURCE-COMMIT` and
-`SHA256SUMS`. The Windows packages are unsigned. The installer platform and both portable
-executables were verified as 32-bit x86. The Intel Mac app disk image and CLI ZIP were independently
-verified as x86_64. The macOS package uses ad-hoc signing and is unnotarized.
-
-The Apple Silicon bundle was built from `a8c50193`, which contains the same application source, on an
-Intel Mac runner. Both packaged executables were independently verified as arm64 against the SHA-256
-manifest and source commit. GitHub reported a native Apple Silicon runner capacity limit for `9f1d9459`. [Native platform run](https://github.com/tomasedisonn80/Protools/actions/runs/47190751930) · [Apple Silicon packaging run](https://github.com/tomasedisonn80/Protools/actions/runs/47191849159)
+Each bundle includes `SOURCE-COMMIT` and `SHA256SUMS`. The Windows packages are unsigned. The
+installer platform and both portable executables were verified as 32-bit x86. The two macOS app and
+CLI bundles were independently verified as x86_64 and ARM64, respectively. The macOS apps use ad-hoc
+signing and are unnotarized. GitHub reported a capacity limit for native Apple Silicon runners.
+[Platform build](https://github.com/tomasedisonn80/Protools/actions/runs/47195806480) · [Apple Silicon packaging run](https://github.com/tomasedisonn80/Protools/actions/runs/47191849159)
 
 ## Status and roadmap
 
