@@ -451,7 +451,7 @@ fn run_inserts(t: &Track, strip: &mut Strip, blk: Block, transport: &Transport, 
 }
 
 /// Fader gain (volume, trim and VCA automation), read at every sample of the block.
-fn apply_fader(s: &Session, t: &Track, strip: &mut Strip, blk: Block) {
+fn apply_fader(t: &Track, vca: Option<&Track>, strip: &mut Strip, blk: Block) {
     let Block { pos, frames, .. } = blk;
     // Trim automation (an offset on top of the volume curve).
     let trim = t
@@ -461,15 +461,7 @@ fn apply_fader(s: &Session, t: &Track, strip: &mut Strip, blk: Block) {
         .filter(|l| !blk.automation_suspended && !l.points.is_empty())
         .map_or(Level::Fixed(0.0), |l| Level::Lane(l, 0.0));
     // VCA master: its fader offsets the member's, and its mute mutes the member.
-    let mut vca_level = Level::Fixed(0.0);
-    if let Some(vid) = t.mixer.vca
-        && let Some(vca) = s.tracks.iter().find(|x| x.id.0 == vid && x.kind == TrackKind::Vca)
-    {
-        vca_level = volume_level(vca, blk.automation_suspended);
-        if vca.mixer.mute {
-            strip.muted = true;
-        }
-    }
+    let vca_level = vca.map_or(Level::Fixed(0.0), |master| volume_level(master, blk.automation_suspended));
     let levels = if strip.muted {
         [Level::Fixed(-144.0), Level::Fixed(0.0), Level::Fixed(0.0)]
     } else {
@@ -479,25 +471,31 @@ fn apply_fader(s: &Session, t: &Track, strip: &mut Strip, blk: Block) {
 }
 
 /// Track mute gates the audio and its pre-fader tap without splitting processor blocks.
-/// Keep the existing curve interpolation, first-lane and mode policy, and render-position
-/// clock. Processor/bus age and Master/VCA automation policy are separate concerns.
-fn gate_mute_automation(t: &Track, strip: &mut Strip, blk: Block) {
+/// A VCA's mute lane is combined with the member's mute at the same render position.
+fn gate_mute_automation(t: &Track, vca: Option<&Track>, strip: &mut Strip, blk: Block) {
     let Block { pos, frames, .. } = blk;
-    if !blk.automation_suspended
-        && t.mixer.automation_mode.reads()
-        && let Some(lane) = t.lane(&AutoParam::Mute).filter(|lane| !lane.points.is_empty())
-    {
-        for i in 0..frames {
-            let at = pos.saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
-            if lane.value_at(at, 0.0) >= 0.5 {
-                for channel in strip.buf.iter_mut().chain(strip.pre.iter_mut()) {
-                    if let Some(sample) = channel.get_mut(i) {
-                        *sample = 0.0;
-                    }
+    if blk.automation_suspended {
+        return;
+    }
+    let member_muting = mute_lane(t);
+    let vca_muting = vca.and_then(mute_lane);
+    if member_muting.is_none() && vca_muting.is_none() {
+        return;
+    }
+    for i in 0..frames {
+        let at = pos.saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
+        if member_muting.is_some_and(|lane| lane.value_at(at, 0.0) >= 0.5) || vca_muting.is_some_and(|lane| lane.value_at(at, 0.0) >= 0.5) {
+            for channel in strip.buf.iter_mut().chain(strip.pre.iter_mut()) {
+                if let Some(sample) = channel.get_mut(i) {
+                    *sample = 0.0;
                 }
             }
         }
     }
+}
+
+fn mute_lane(t: &Track) -> Option<&soundcraft_model::AutomationLane> {
+    t.mixer.automation_mode.reads().then(|| t.lane(&AutoParam::Mute).filter(|lane| !lane.points.is_empty())).flatten()
 }
 
 pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &HashMap<BusId, BusBuf>, live: &LiveInput<'_>, blk: Block) {
@@ -528,7 +526,8 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
     }
     run_inserts(t, strip, blk, &transport, input_age);
     let soloed_out = solo_muted(s, t, any_solo);
-    strip.muted = t.mixer.mute || soloed_out;
+    let vca = t.mixer.vca.and_then(|id| s.track(TrackId(id))).filter(|track| track.kind == TrackKind::Vca);
+    strip.muted = t.mixer.mute || soloed_out || vca.is_some_and(|track| track.mixer.mute);
     if t.mixer.sends.iter().flatten().any(|x| x.pre_fader) {
         strip.pre.resize_with(strip.buf.len(), Vec::new);
         for (d, src) in strip.pre.iter_mut().zip(strip.buf.iter()) {
@@ -536,8 +535,8 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
             d.extend_from_slice(src.get(..frames).unwrap_or(&[]));
         }
     }
-    apply_fader(s, t, strip, blk);
-    gate_mute_automation(t, strip, blk);
+    apply_fader(t, vca, strip, blk);
+    gate_mute_automation(t, vca, strip, blk);
 }
 
 /// Silences a block the plugin filled with NaN or infinity and takes the plugin out until the

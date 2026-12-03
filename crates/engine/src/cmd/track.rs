@@ -7,6 +7,8 @@ use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{ChannelFormat, ClipContent, Group, GroupId, Playlist, Route, Session, Track, TrackHeight, TrackId, TrackKind};
 
+mod duplicate_vca;
+
 /// Returns the track command specifications exposed to UI and automation clients.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -28,7 +30,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Duplicate...",
             ["Track"],
             Some("Alt+Shift+D"),
-            "{tracks?, count?: 1 (copies per track, 1–128), playlists?: true (legacy clip-copy default), active_playlist?: bool, alternate_playlists?: bool, automation?: true, inserts?: true, sends?: true}",
+            "{tracks?, count?: 1 (copies per track, 1–128), playlists?: true (legacy clip-copy default), active_playlist?: bool, alternate_playlists?: bool, automation?: true, inserts?: true, sends?: true, independent_vca?: false (fold the VCA level and mute into the duplicate)}",
             has_selection,
             duplicate
         ),
@@ -438,6 +440,7 @@ fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
     let automation = bool_or(p, "automation", true);
     let inserts = bool_or(p, "inserts", true);
     let sends = bool_or(p, "sends", true);
+    let independent_vca = bool_or(p, "independent_vca", false);
     let s = e.session_mut();
     let mut out = Vec::new();
     for t in tracks {
@@ -455,6 +458,11 @@ fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
         }
         if !automation {
             template.automation.clear();
+        }
+        if independent_vca
+            && let Some(controller) = template.mixer.vca.take().and_then(|vca| s.track(TrackId(vca))).filter(|t| t.kind == TrackKind::Vca)
+        {
+            duplicate_vca::coalesce(&mut template, controller, automation);
         }
         if !inserts {
             template.mixer.inserts.fill(None);
@@ -1221,6 +1229,65 @@ mod tests {
         let source = e.session().track(source).unwrap();
         assert_eq!(source.playlists, original.playlists);
         assert_eq!(source.active_playlist, original.active_playlist);
+    }
+
+    #[test]
+    fn independent_vca_duplicate_keeps_rendered_volume_and_mute() {
+        use soundcraft_model::{AutoParam, Clip, FileFormat};
+
+        let mut e = Engine::default();
+        e.execute("track.new", &json!({"name": "Voice"})).unwrap();
+        e.execute("track.new", &json!({"name": "Controller", "kind": "vca"})).unwrap();
+        e.execute("track.vca", &json!({"track": "Voice", "vca": "Controller"})).unwrap();
+
+        let frames = 512;
+        let s = e.session_mut();
+        s.edit.click = false;
+        let rate = s.sample_rate.hz();
+        let tone = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.1; frames]] };
+        let source = crate::io::add_source(s, "Signal.wav", tone, None, FileFormat::Wav);
+        let clip = Clip::audio(s.new_clip_id(), "Signal", source, 0, 0, frames as i64);
+        let original = s.track_by_name("Voice").unwrap().id;
+        let controller = s.track_by_name("Controller").unwrap().id;
+        let voice = s.track_mut(original).unwrap();
+        voice.playlist_mut().unwrap().clips.push(clip);
+        voice.lane_mut(&AutoParam::Volume).set_point(0, 8.0);
+        voice.lane_mut(&AutoParam::Volume).set_point(350, 2.0);
+        voice.lane_mut(&super::super::track_more::trim_param()).set_point(0, -10.0);
+        voice.lane_mut(&AutoParam::Mute).set_point(0, 0.0);
+        voice.lane_mut(&AutoParam::Mute).set_point(250, 1.0);
+        voice.lane_mut(&AutoParam::Mute).set_point(300, 0.0);
+        let vca = s.track_mut(controller).unwrap();
+        vca.lane_mut(&AutoParam::Volume).set_point(0, 7.0);
+        vca.lane_mut(&AutoParam::Volume).set_point(500, -5.0);
+        vca.lane_mut(&AutoParam::Mute).set_point(0, 0.0);
+        vca.lane_mut(&AutoParam::Mute).set_point(100, 1.0);
+        vca.lane_mut(&AutoParam::Mute).set_point(200, 0.0);
+
+        let result = e.execute("track.duplicate", &json!({"track": original, "independent_vca": true})).unwrap();
+        let clone = serde_json::from_value(result["tracks"][0].clone()).unwrap();
+        assert_eq!(e.session().track(clone).unwrap().mixer.vca, None);
+        assert_eq!(e.session().track(original).unwrap().mixer.vca, Some(controller.0));
+        let render = |s: &Session, voice| {
+            let mut s = s.clone();
+            s.tracks.retain(|track| track.id == voice || track.id == controller);
+            let mut mix = soundcraft_mix::MixEngine::new(rate as f32, frames);
+            let mut out = vec![vec![0.0; frames]; 2];
+            mix.render(&s, 0, frames, &mut out);
+            out.remove(0)
+        };
+        let before = render(e.session(), original);
+        assert!(before[..100].iter().all(|sample| *sample > 0.0));
+        assert!(before[100..200].iter().all(|sample| *sample == 0.0));
+        assert!(before[200..250].iter().all(|sample| *sample > 0.0));
+        assert!(before[250..300].iter().all(|sample| *sample == 0.0));
+        assert!((before[15] - before[400]).abs() > 0.03);
+        let independent = render(e.session(), clone);
+        assert!(before.iter().zip(&independent).all(|(a, b)| (a - b).abs() < 1.0e-6));
+
+        e.session_mut().track_mut(controller).unwrap().mixer.mute = true;
+        assert!(render(e.session(), original).iter().all(|sample| *sample == 0.0));
+        assert_eq!(render(e.session(), clone), independent);
     }
 
     #[test]

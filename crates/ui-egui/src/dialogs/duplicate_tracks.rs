@@ -11,11 +11,21 @@ pub struct DuplicateTracks {
     automation: bool,
     inserts: bool,
     sends: bool,
+    independent_vca: bool,
 }
 
 impl DuplicateTracks {
     pub(super) fn new(tracks: Vec<TrackId>) -> Self {
-        Self { tracks, count: 1, active_playlist: true, alternate_playlists: true, automation: true, inserts: true, sends: true }
+        Self {
+            tracks,
+            count: 1,
+            active_playlist: true,
+            alternate_playlists: true,
+            automation: true,
+            inserts: true,
+            sends: true,
+            independent_vca: false,
+        }
     }
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui, enter: bool) -> Option<Value> {
@@ -29,6 +39,7 @@ impl DuplicateTracks {
             (&mut self.automation, "Automation"),
             (&mut self.inserts, "Inserts"),
             (&mut self.sends, "Sends"),
+            (&mut self.independent_vca, "Copy VCA level and mute into an independent track"),
         ] {
             ui.checkbox(checked, text(label));
         }
@@ -41,6 +52,7 @@ impl DuplicateTracks {
                 "automation": self.automation,
                 "inserts": self.inserts,
                 "sends": self.sends,
+                "independent_vca": self.independent_vca,
             })
         })
     }
