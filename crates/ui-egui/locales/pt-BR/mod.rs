@@ -689,6 +689,16 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Session file: {path}" => "Arquivo da sessão: {path}",
         "Start a new recording to recover its allocation." => "Inicie uma nova gravação para recuperar sua alocação.",
         "Unavailable for {}: {}" => "Indisponível para {}: {}",
+        "Audition" => "Pré-escutar",
+        "Bypass manual delay offset for {}" => "Ignorar o ajuste manual de atraso de {}",
+        "Delay (ms)" => "Atraso (ms)",
+        "Ignore" => "Ignorar",
+        "Ignore reported delay for {}" => "Ignorar o atraso informado de {}",
+        "Include {}" => "Incluir {}",
+        "Manual delay offset for {} in samples" => "Ajuste manual de atraso de {} em amostras",
+        "Millisecond delay" => "Atraso em milissegundos",
+        "Score playback scrolling" => "Rolagem da partitura durante a reprodução",
+        "Tick delay" => "Atraso em ticks",
         _ => return menu_translate(source),
     })
 }

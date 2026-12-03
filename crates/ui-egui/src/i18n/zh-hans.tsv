@@ -1744,3 +1744,13 @@ automation	trim	微调
 	Session Presets	会话预设
 	Start a new recording to recover its allocation.	开始新的录制以恢复其分配位置。
 	Unavailable for {}: {}	{} 不可用：{}
+	Audition	试听
+	Bypass manual delay offset for {}	旁路 {} 的手动延迟偏移
+	Delay (ms)	延迟（毫秒）
+	Ignore	忽略
+	Ignore reported delay for {}	忽略 {} 报告的延迟
+	Include {}	包括 {}
+	Manual delay offset for {} in samples	{} 的手动延迟偏移（采样）
+	Millisecond delay	毫秒延迟
+	Score playback scrolling	乐谱播放滚动
+	Tick delay	刻度延迟
