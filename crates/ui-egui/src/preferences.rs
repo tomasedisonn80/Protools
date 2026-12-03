@@ -238,6 +238,7 @@ struct PreferencesDraft {
     auto_name_separated_clips: bool,
     auto_name_memory_locations: bool,
     auto_marker_color: bool,
+    clip_gain_nudge_db: f64,
     auto_click_track: bool,
     clear_range_on_musical_editor_open: bool,
     keep_hidden_track_numbers: bool,
@@ -263,6 +264,7 @@ struct PreferencesDraft {
     auto_name_separated_clips_edited: bool,
     auto_name_memory_locations_edited: bool,
     auto_marker_color_edited: bool,
+    clip_gain_nudge_edited: bool,
     auto_click_track_edited: bool,
     clear_range_on_musical_editor_open_edited: bool,
     keep_hidden_track_numbers_edited: bool,
@@ -300,6 +302,7 @@ impl PreferencesDraft {
             auto_name_separated_clips: app.ui.auto_name_separated_clips,
             auto_name_memory_locations: app.ui.auto_name_memory_locations,
             auto_marker_color: app.ui.auto_marker_color,
+            clip_gain_nudge_db: app.ui.clip_gain_nudge_db,
             auto_click_track: app.ui.auto_click_track,
             clear_range_on_musical_editor_open: app.ui.clear_range_on_musical_editor_open,
             keep_hidden_track_numbers: app.ui.keep_hidden_track_numbers,
@@ -325,6 +328,7 @@ impl PreferencesDraft {
             auto_name_separated_clips_edited: false,
             auto_name_memory_locations_edited: false,
             auto_marker_color_edited: false,
+            clip_gain_nudge_edited: false,
             auto_click_track_edited: false,
             clear_range_on_musical_editor_open_edited: false,
             keep_hidden_track_numbers_edited: false,
@@ -370,6 +374,9 @@ impl PreferencesDraft {
         }
         if !self.auto_marker_color_edited {
             self.auto_marker_color = app.ui.auto_marker_color;
+        }
+        if !self.clip_gain_nudge_edited {
+            self.clip_gain_nudge_db = app.ui.clip_gain_nudge_db;
         }
         if !self.auto_click_track_edited {
             self.auto_click_track = app.ui.auto_click_track;
@@ -450,6 +457,7 @@ impl PreferencesDraft {
         self.auto_name_separated_clips_edited |= self.auto_name_separated_clips != before.auto_name_separated_clips;
         self.auto_name_memory_locations_edited |= self.auto_name_memory_locations != before.auto_name_memory_locations;
         self.auto_marker_color_edited |= self.auto_marker_color != before.auto_marker_color;
+        self.clip_gain_nudge_edited |= self.clip_gain_nudge_db != before.clip_gain_nudge_db;
         self.auto_click_track_edited |= self.auto_click_track != before.auto_click_track;
         self.clear_range_on_musical_editor_open_edited |= self.clear_range_on_musical_editor_open != before.clear_range_on_musical_editor_open;
         self.english_automatic_names_edited |= self.english_automatic_names != before.english_automatic_names;
@@ -484,6 +492,8 @@ pub struct PreferencesState {
     popup_open: bool,
 }
 
+const CLIP_GAIN_NUDGE_STEPS: [f64; 7] = [0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 6.0];
+
 impl PreferencesState {
     /// Drops unapplied values and search text when the window is closed by any route.
     pub(crate) fn discard_draft(&mut self) {
@@ -509,6 +519,7 @@ enum Control {
     EnglishAutomaticNames,
     AutoNameMemoryLocations,
     AutoMarkerColor,
+    ClipGainNudge,
     AutoClickTrack,
     ClearRangeOnMusicalEditorOpen,
     HiddenTrackNumbers,
@@ -554,6 +565,7 @@ impl Control {
             Self::EnglishAutomaticNames => "Default Automatic Naming to English",
             Self::AutoNameMemoryLocations => "Auto-Name Memory Locations when Playing",
             Self::AutoMarkerColor => "Randomize Marker Color Upon Creation",
+            Self::ClipGainNudge => "Clip Gain Nudge Value",
             Self::AutoClickTrack => "Create a click track in new sessions",
             Self::ClearRangeOnMusicalEditorOpen => "Remove Range Selection after Opening a MIDI or Score Editor",
             Self::HiddenTrackNumbers => HIDDEN_TRACK_NUMBERS_LABEL,
@@ -599,6 +611,10 @@ impl Control {
             Self::SendsDefault => {
                 let levels = SendsDefault::ALL.map(|level| both(level.label())).join(" ");
                 format!("{} {levels}", both(self.label()))
+            }
+            Self::ClipGainNudge => {
+                let steps = CLIP_GAIN_NUDGE_STEPS.map(|db| format!("{db} dB")).join(" ");
+                format!("{} {steps}", both(self.label()))
             }
             Self::ZoomHorizontal => format!("{} {} {}", both(self.label()), both("Selection"), both("Last Used")),
             Self::ZoomTrackView => format!("{} {} {}", both(self.label()), both("No Change"), both("Waveforms and Notes")),
@@ -759,7 +775,7 @@ const EDITING: &[Section] = &[
             Control::Check("Send Fully Overlapped Clips to a Playlist While Recording"),
             Control::Check("Tab Respects Breakpoints in Automation Lanes"),
             Control::Check("Double-Click Selects Automation Breakpoints"),
-            Control::Value("Clip Gain Nudge Value", "0.5 dB"),
+            Control::ClipGainNudge,
             Control::Choice("Number Keys 1–5 Control", "Zoom Presets"),
             Control::Choice("Double-Clicking an Audio Clip Opens", "Name Dialog"),
         ],
@@ -1207,6 +1223,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let _ = app.run("ui.auto_name_separated_clips", json!({"value": draft.auto_name_separated_clips}));
             let _ = app.run("ui.auto_name_memory_locations", json!({"value": draft.auto_name_memory_locations}));
             let _ = app.run("ui.auto_marker_color", json!({"value": draft.auto_marker_color}));
+            let _ = app.run("ui.clip_gain_nudge", json!({"step_db": draft.clip_gain_nudge_db}));
             let _ = app.run("ui.auto_click_track", json!({"value": draft.auto_click_track}));
             if draft.keep_hidden_track_numbers != app.ui.keep_hidden_track_numbers {
                 let _ = app.run("ui.set", json!({"keep_hidden_track_numbers": draft.keep_hidden_track_numbers}));
@@ -1403,6 +1420,13 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::AutoMarkerColor => {
             ui.checkbox(&mut draft.auto_marker_color, label(control.label()));
+        }
+        Control::ClipGainNudge => {
+            egui::ComboBox::new(id, label(control.label())).selected_text(format!("{} dB", draft.clip_gain_nudge_db)).show_ui(ui, |ui| {
+                for db in CLIP_GAIN_NUDGE_STEPS {
+                    ui.selectable_value(&mut draft.clip_gain_nudge_db, db, format!("{db} dB"));
+                }
+            });
         }
         Control::AutoClickTrack => {
             ui.checkbox(&mut draft.auto_click_track, label(control.label()));
@@ -2220,6 +2244,64 @@ mod tests {
         let before = app.engine.session_arc();
         assert!(app.run("markers.add", json!({"at": 10_000, "palette": []})).is_err());
         assert_eq!(app.engine.session(), before.as_ref());
+    }
+
+    #[test]
+    fn applied_half_db_clip_gain_nudge_accumulates_and_reverses_on_linux_and_mac() {
+        use egui::{Key, Modifiers, os::OperatingSystem};
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackKind};
+
+        for os in [OperatingSystem::Nix, OperatingSystem::Mac] {
+            let mut h = preferences_harness(egui::vec2(1280.0, 1000.0));
+            h.ctx.set_os(os);
+            h.state_mut().ui.preferences_page = PreferencesPage::Editing;
+            h.state_mut().preferences.search = "Clip Gain Nudge Value".into();
+            h.run_steps(4);
+            h.get_by_value("1 dB").click();
+            h.run_steps(2);
+            h.get_by_label("0.5 dB").click();
+            h.run_steps(2);
+            assert_eq!(h.state().ui.clip_gain_nudge_db, 1.0);
+            h.get_by_label("OK").click();
+            h.run_steps(2);
+            assert_eq!(h.state().ui.clip_gain_nudge_db, 0.5);
+
+            let app = h.state_mut();
+            let s = app.engine.session_mut();
+            let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Nudge target"));
+            let sample_rate = s.sample_rate.hz();
+            let src = soundcraft_engine::io::add_source(
+                s,
+                "Generated audio",
+                craft_audio::AudioBuffer { sample_rate, channels: vec![vec![0.25; 1_024]] },
+                None,
+                FileFormat::Wav,
+            );
+            let id = s.new_clip_id();
+            soundcraft_engine::edit::place_clip(s, track, Clip::audio(id, "Audio", src, 0, 0, 1_024));
+            app.run("edit.select", json!({"clips": [id.0]})).unwrap();
+            h.step();
+            let mods = Modifiers { ctrl: true, command: os != OperatingSystem::Mac, shift: true, ..Modifiers::NONE };
+            let gain = |h: &Harness<SoundApp>| h.state().engine.session().find_clip(id).unwrap().1.gain_db;
+            for _ in 0..3 {
+                h.key_press_modifiers(mods, Key::ArrowUp);
+                h.step();
+            }
+            assert_eq!(gain(&h), 1.5, "{os:?}");
+            h.key_press_modifiers(mods, Key::ArrowDown);
+            h.step();
+            assert_eq!(gain(&h), 1.0, "{os:?}");
+            if os == OperatingSystem::Mac {
+                h.key_press_modifiers(Modifiers { command: true, mac_cmd: true, shift: true, ..Modifiers::NONE }, Key::ArrowUp);
+                h.step();
+                assert_eq!(gain(&h), 1.0, "Cmd is distinct from Control on macOS");
+            }
+            for _ in 0..2 {
+                h.key_press_modifiers(mods, Key::ArrowDown);
+                h.step();
+            }
+            assert_eq!(gain(&h), 0.0, "{os:?}");
+        }
     }
 
     /// Escape closes an open choice popup before it can cancel the complete window.

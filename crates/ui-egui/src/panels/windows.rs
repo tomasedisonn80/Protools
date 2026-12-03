@@ -580,6 +580,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.auto_name_separated_clips = app.ui.auto_name_separated_clips;
     st.auto_name_memory_locations = app.ui.auto_name_memory_locations;
     st.auto_marker_color = app.ui.auto_marker_color;
+    st.clip_gain_nudge_db = app.ui.clip_gain_nudge_db;
     st.auto_click_track = app.ui.auto_click_track;
     st.enable_automation_in_record = app.ui.enable_automation_in_record;
     st.console_monitor_indicators = app.ui.console_monitor_indicators;

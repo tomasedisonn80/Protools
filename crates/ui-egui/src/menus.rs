@@ -95,6 +95,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.auto_name_separated_clips", "Auto-Name Separated Clips", "", None),
     ("ui.auto_name_memory_locations", "Auto-Name Memory Locations when Playing", "", None),
     ("ui.auto_marker_color", "Randomize Marker Color Upon Creation", "", None),
+    ("ui.clip_gain_nudge", "Clip Gain Nudge Value", "", None),
     ("ui.auto_click_track", "Create a click track in new sessions", "", None),
     ("ui.session_checkpoints", "Session Checkpoints", "", None),
     ("ui.score_entry", "Score Entry Defaults", "", None),
@@ -1028,6 +1029,18 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
                 }
             }
             json!({"value": app.ui.auto_marker_color})
+        }
+        "ui.clip_gain_nudge" => {
+            if let Some(value) = p.get("step_db") {
+                let Some(step) = value.as_f64().filter(|step| step.is_finite() && *step > 0.0) else {
+                    return Some(Err("`step_db` must be positive and finite".into()));
+                };
+                if app.ui.clip_gain_nudge_db != step {
+                    app.ui.clip_gain_nudge_db = step;
+                    app.recent_changed = true;
+                }
+            }
+            json!({"step_db": app.ui.clip_gain_nudge_db})
         }
         "ui.auto_click_track" => {
             if let Some(value) = p.get("value") {

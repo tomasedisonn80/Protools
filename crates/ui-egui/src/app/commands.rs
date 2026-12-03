@@ -95,6 +95,10 @@ impl SoundApp {
         if id == "markers.add" && self.ui.auto_marker_color && params.get("auto_color").is_none() && (params.is_null() || params.is_object()) {
             params["auto_color"] = Value::Bool(true);
         }
+        if matches!(id, "clip.gain_nudge_up" | "clip.gain_nudge_down") && params.get("step_db").is_none() && (params.is_null() || params.is_object())
+        {
+            params["step_db"] = Value::from(self.ui.clip_gain_nudge_db);
+        }
         match self.engine.execute(id, &params) {
             Ok(v) => {
                 if id == "session.new"
