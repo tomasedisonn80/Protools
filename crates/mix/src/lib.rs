@@ -402,10 +402,18 @@ impl MixEngine {
             if strip.instrument.as_ref().map(|p| (p.id.as_str(), p.ch)) != want.map(|i| (i.plugin.as_str(), ich))
                 || (want.is_some() && cx.waiting(t.id, INSTRUMENT_SLOT))
             {
-                let old = strip.instrument.take();
+                let mut old = strip.instrument.take();
+                if let Some(instrument) = &mut old {
+                    strip.live.release_audition(instrument.plugin.as_mut());
+                }
                 cx.retire(old);
                 strip.instrument = want.and_then(|i| cx.make(t.id, INSTRUMENT_SLOT, i, ich));
                 strip.sample = None;
+            }
+            if t.inactive
+                && let Some(instrument) = &mut strip.instrument
+            {
+                strip.live.release_audition(instrument.plugin.as_mut());
             }
             sync_sample(strip, want, s);
         }

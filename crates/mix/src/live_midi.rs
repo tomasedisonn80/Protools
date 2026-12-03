@@ -503,15 +503,19 @@ impl LiveNotes {
         if velocity == 0 && self.audition_pitch != Some(note) {
             return;
         }
-        if let Some(held) = self.audition_pitch.take() {
-            self.end_note(instrument, 0, held);
-        }
+        self.release_audition(instrument);
         if velocity != 0 {
             let already_sounding = self.sounding(note);
             self.audition_pitch = Some(note);
             if !already_sounding {
                 instrument.note_on(0, note, velocity);
             }
+        }
+    }
+
+    pub(crate) fn release_audition(&mut self, instrument: &mut dyn Plugin) {
+        if let Some(pitch) = self.audition_pitch.take() {
+            self.end_note(instrument, 0, pitch);
         }
     }
 

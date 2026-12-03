@@ -168,6 +168,26 @@ impl NoteAudition {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn callback_releases_audition_before_retargeting_and_after_timeout() {
+    let mut audition = NoteAudition::default();
+    let first = AuditionEvent { track: TrackId(4), pitch: 64, velocity: 91 };
+    let second = AuditionEvent { track: TrackId(4), pitch: 67, velocity: 91 };
+    audition.replace(Some(first), 48_000);
+    assert_eq!(audition.block(480, 48_000), [None, Some(first)]);
+    audition.replace(Some(second), 48_000);
+    assert_eq!(audition.block(480, 48_000), [Some(AuditionEvent { velocity: 0, ..first }), Some(second)]);
+    for _ in 0..12 {
+        assert_eq!(audition.block(480, 48_000), [None, None]);
+    }
+    assert_eq!(audition.block(480, 48_000), [Some(AuditionEvent { velocity: 0, ..second }), None]);
+    for _ in 0..25 {
+        audition.block(480, 48_000);
+    }
+    assert!(!audition.active());
+}
+
 /// State owned by the audio callback.
 pub(crate) struct AudioState {
     rx: Receiver<Cmd>,
