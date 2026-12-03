@@ -207,6 +207,49 @@ fn scrub_output_reverses_two_generated_transients_without_starting_transport() {
 }
 
 #[test]
+fn source_audition_isolates_channels_and_keeps_transport_still() {
+    use soundcraft_model::SourceAudio;
+
+    let mut session = soundcraft_model::Session::default();
+    let source = SourceId(5);
+    let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.2; 128], vec![-0.6; 128]] };
+    session.pool.insert(source, Arc::new(SourceAudio::new(audio)));
+    let shared = Arc::new(Shared {
+        position: AtomicI64::new(700),
+        playing: AtomicBool::new(false),
+        speed: AtomicU32::new(500),
+        meters: Mutex::new(MeterSnapshot::default()),
+    });
+    let (tx, rx) = channel();
+    let mut state = AudioState::new(rx, Arc::clone(&shared), Arc::new(session), 24_000.0, channel().0);
+    let mut out = [0.0f32; 64];
+    for (channel, tone) in [(0, 0.2), (1, -0.6)] {
+        tx.send(Cmd::Audition(Some((source, channel)))).unwrap();
+        state.fill(&mut out, 4);
+        for frame in out.chunks_exact(4) {
+            let expected = tone * std::f32::consts::FRAC_1_SQRT_2;
+            assert_eq!(frame, &[expected, expected, 0.0, 0.0]);
+        }
+        assert_eq!(shared.position.load(Ordering::Relaxed), 700);
+        assert!(!shared.playing.load(Ordering::Relaxed));
+        assert!(state.session.tracks.is_empty());
+    }
+
+    tx.send(Cmd::Audition(None)).unwrap();
+    state.fill(&mut out, 4);
+    assert_eq!(out, [0.0; 64]);
+
+    tx.send(Cmd::Audition(Some((source, 0)))).unwrap();
+    state.fill(&mut out, 4);
+    let mut replacement = soundcraft_model::Session::default();
+    let different_audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.9; 128]] };
+    replacement.pool.insert(source, Arc::new(SourceAudio::new(different_audio)));
+    tx.send(Cmd::Session(Arc::new(replacement), Vec::new())).unwrap();
+    state.fill(&mut out, 4);
+    assert_eq!(out, [0.0; 64]);
+}
+
+#[test]
 fn a_spike_in_one_block_among_quiet_ones_reaches_the_ui() {
     // Eight 512-frame blocks per callback, as between two UI polls; the spike is in the 3rd.
     let (shared, mut st, _tx, t) = spike_session(2 * 512 + 100);

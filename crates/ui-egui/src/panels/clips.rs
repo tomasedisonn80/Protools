@@ -230,6 +230,24 @@ fn source_items(app: &mut SoundApp, ui: &mut Ui, id: u64, whole: bool) {
         }
         ui.close();
     }
+    audition_items(app, ui, source);
+}
+
+fn audition_items(app: &SoundApp, ui: &mut Ui, source: SourceId) {
+    let Some(player) = app.player.as_ref().filter(|player| !player.silent) else { return };
+    let Some(audio) = app.engine.session().pool.get(source) else { return };
+    ui.menu_button(crate::localization::text("Audition Channel"), |ui| {
+        for channel in 0..audio.buffer.channels.len() {
+            if ui.button(crate::localized_format!("Channel {}", channel + 1)).clicked() {
+                player.audition_channel(source, channel);
+                ui.close();
+            }
+        }
+    });
+    if ui.button(crate::localization::text("Stop Audition")).clicked() {
+        player.stop_audition();
+        ui.close();
+    }
 }
 
 #[cfg(test)]

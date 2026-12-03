@@ -36,7 +36,7 @@ pub use devices::AudioConfig;
 
 use soundcraft_dsp::{Plugin, PluginEditor, PluginStateReader};
 use soundcraft_mix::{MAX_CHANNELS, MixEngine, PreparedInstance, StripMeter, itu_stereo_fold, main_channels};
-use soundcraft_model::{Session, TrackId};
+use soundcraft_model::{Session, SourceId, TrackId};
 use soundcraft_time::{Range, Samples};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
@@ -53,6 +53,7 @@ pub use callback::AudioHealth;
 /// marked thread itself; the cpal callbacks here set it.
 pub use soundcraft_mix::{mark_audio_thread, on_audio_thread};
 
+mod audition;
 mod callback;
 mod scrub;
 mod stream;
@@ -144,6 +145,7 @@ enum Cmd {
         looped: Option<Range>,
     },
     Stop,
+    Audition(Option<(SourceId, usize)>),
     Locate(Samples),
     /// Tracks the latest session no longer has (worked out on the UI thread): their meters go.
     Forget(Vec<TrackId>),
@@ -521,6 +523,16 @@ impl Player {
         self.shared.position.store(from, Ordering::Relaxed);
         self.shared.playing.store(true, Ordering::Relaxed);
         let _ = self.tx.send(Cmd::Play { from, end, looped });
+    }
+
+    /// Audition one source channel (zero-based) independently of the session transport.
+    pub fn audition_channel(&self, source: SourceId, channel: usize) {
+        let _ = self.tx.send(Cmd::Audition(Some((source, channel))));
+    }
+
+    /// Stop the current source audition without changing the transport.
+    pub fn stop_audition(&self) {
+        let _ = self.tx.send(Cmd::Audition(None));
     }
 
     /// Feed live input (from a `record::Recorder`) into the mix for input monitoring.

@@ -5,6 +5,8 @@ use super::{
 };
 use soundcraft_mix::{LiveMidi, midi_port_bit, midi_thru_for, midi_thru_target};
 
+use crate::audition::Audition;
+
 /// How the audio output is doing, for the UI.
 #[derive(Default)]
 pub(crate) struct Fault {
@@ -139,6 +141,7 @@ pub(crate) struct AudioState {
     playing: bool,
     end: Option<Samples>,
     looped: Option<Range>,
+    audition: Option<Audition>,
     /// Rendered frames waiting to be consumed (planar, main channels) and the fractional read index.
     pending: Vec<Vec<f32>>,
     /// Stereo fold-down gains per main channel (used when the device has fewer channels).
@@ -237,6 +240,7 @@ impl AudioState {
             playing: false,
             end: None,
             looped: None,
+            audition: None,
             pending: vec![vec![0.0; BLOCK]; nch],
             pending_len: 0,
             read: 0.0,
@@ -307,6 +311,9 @@ impl AudioState {
                 }
                 Cmd::Session(s, instances) => {
                     changed = true;
+                    if self.audition.as_ref().is_some_and(|audition| !audition.survives(&self.session, &s)) {
+                        self.audition = None;
+                    }
                     if (s.sample_rate.as_f64() - self.session.sample_rate.as_f64()).abs() > 0.5 {
                         let mut old = std::mem::replace(&mut self.mix, new_engine(s.sample_rate.as_f64() as f32));
                         let _ = self.garbage.send(old.drain_plugins());
@@ -343,8 +350,10 @@ impl AudioState {
                     self.playing = false;
                     self.end = None;
                     self.looped = None;
+                    self.audition = None;
                     self.mix.reset();
                 }
+                Cmd::Audition(target) => self.audition = target.map(|(source, channel)| Audition::new(source, channel)),
                 Cmd::Locate(at) => {
                     self.midi_stopped = None;
                     self.pos = at;
@@ -692,6 +701,13 @@ impl AudioState {
 
     /// Fill an interleaved device buffer.
     pub(crate) fn fill(&mut self, out: &mut [f32], channels: usize) {
+        self.fill_session(out, channels);
+        if self.audition.as_mut().is_some_and(|audition| !audition.mix(&self.session, self.device_rate, out, channels)) {
+            self.audition = None;
+        }
+    }
+
+    fn fill_session(&mut self, out: &mut [f32], channels: usize) {
         let channels = channels.max(1);
         let callback_frames = out.len() / channels;
         // The speed is read once: the callback renders at the speed it keeps for the ages of
