@@ -70,7 +70,11 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     egui::Panel::bottom("edit_status").exact_size(22.0).frame(egui::Frame::NONE.fill(t.toolbar_bg)).show(ui, |ui| status_bar(app, ui));
     egui::Panel::bottom("lower_dock_tabs").exact_size(22.0).frame(egui::Frame::NONE.fill(t.panel_bg2)).show(ui, |ui| dock_tabs(app, ui));
     if app.ui.show_universe {
-        egui::Panel::top("universe").exact_size(64.0).frame(egui::Frame::NONE.fill(Tokens::current().universe_bg)).show(ui, |ui| universe(app, ui));
+        let max_height = (ui.available_height() * 0.5).max(64.0);
+        egui::Panel::top("universe").default_size(64.0).size_range(32.0..=max_height).frame(egui::Frame::NONE.fill(t.universe_bg)).show(ui, |ui| {
+            ui.take_available_space();
+            universe(app, ui);
+        });
     }
     crate::docking::show(app, ui, crate::MainWindow::Edit);
 }

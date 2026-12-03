@@ -2798,6 +2798,51 @@ fn middle_dragging_a_timebase_ruler_pans_without_locating_or_changing_selections
 }
 
 #[test]
+fn resizing_the_session_overview_trades_vertical_space_with_the_lanes_at_the_same_zoom() {
+    let _palette = crate::theme::lock_test_palette();
+    let mut h = harness(36);
+    h.state_mut().ui.show_universe = true;
+    h.state_mut().engine.execute("view.scroll", &json!({"to": 48_000})).unwrap();
+    h.run_steps(3);
+    let fill = Tokens::current().universe_bg;
+    let overview = |h: &Harness<SoundApp>| {
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Rect(r) if r.fill == fill && r.rect.width() > 800.0 => Some(r.rect),
+                _ => None,
+            })
+            .expect("session overview")
+    };
+    let zoom = h.state().engine.session().edit.zoom;
+    let undo = h.state().engine.undo_history().len();
+    for dy in [72.0, -88.0] {
+        let before = overview(&h);
+        let lanes = timeline(&h);
+        let edge = pos2(before.center().x, before.max.y + 1.0);
+        h.hover_at(edge);
+        h.step();
+        assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::ResizeVertical);
+        h.drag_at(edge);
+        h.hover_at(edge + vec2(0.0, dy * 0.5));
+        h.step();
+        h.hover_at(edge + vec2(0.0, dy));
+        h.step();
+        h.drop_at(edge + vec2(0.0, dy));
+        h.run_steps(2);
+
+        let delta = overview(&h).height() - before.height();
+        let after = timeline(&h);
+        assert!((delta - dy).abs() <= 1.5, "overview height changed by {delta}, expected {dy}");
+        assert!((after.height() - lanes.height() + delta).abs() <= 1.0);
+        assert_eq!(after.x_range(), lanes.x_range());
+        assert_eq!(h.state().engine.session().edit.zoom, zoom);
+        assert_eq!(h.state().engine.undo_history().len(), undo);
+    }
+}
+
+#[test]
 fn zooming_from_a_timebase_ruler_anchors_the_click_and_fits_the_drag() {
     for ruler in ["samples", "timecode2"] {
         let mut engine = soundcraft_engine::demo::demo_engine();
