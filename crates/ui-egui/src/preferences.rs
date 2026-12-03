@@ -214,6 +214,7 @@ struct PreferencesDraft {
     undo_levels: usize,
     auto_name_separated_clips: bool,
     auto_click_track: bool,
+    clear_range_on_musical_editor_open: bool,
     sends_default: SendsDefault,
     zoom_toggle: ZoomToggleSettings,
     edit_length_seconds: u32,
@@ -229,6 +230,7 @@ struct PreferencesDraft {
     undo_levels_edited: bool,
     auto_name_separated_clips_edited: bool,
     auto_click_track_edited: bool,
+    clear_range_on_musical_editor_open_edited: bool,
     sends_default_edited: bool,
     last_zoom_scale_edited: bool,
     collapse_zoom_range_edited: bool,
@@ -254,6 +256,7 @@ impl PreferencesDraft {
             undo_levels: app.ui.undo_levels,
             auto_name_separated_clips: app.ui.auto_name_separated_clips,
             auto_click_track: app.ui.auto_click_track,
+            clear_range_on_musical_editor_open: app.ui.clear_range_on_musical_editor_open,
             sends_default: app.ui.sends_default,
             zoom_toggle: app.ui.zoom_toggle,
             edit_length_seconds: app.ui.edit_length_seconds,
@@ -269,6 +272,7 @@ impl PreferencesDraft {
             undo_levels_edited: false,
             auto_name_separated_clips_edited: false,
             auto_click_track_edited: false,
+            clear_range_on_musical_editor_open_edited: false,
             sends_default_edited: false,
             last_zoom_scale_edited: false,
             collapse_zoom_range_edited: false,
@@ -302,6 +306,9 @@ impl PreferencesDraft {
         }
         if !self.auto_click_track_edited {
             self.auto_click_track = app.ui.auto_click_track;
+        }
+        if !self.clear_range_on_musical_editor_open_edited {
+            self.clear_range_on_musical_editor_open = app.ui.clear_range_on_musical_editor_open;
         }
         if !self.sends_default_edited {
             self.sends_default = app.ui.sends_default;
@@ -354,6 +361,7 @@ impl PreferencesDraft {
         self.undo_levels_edited |= self.undo_levels != before.undo_levels;
         self.auto_name_separated_clips_edited |= self.auto_name_separated_clips != before.auto_name_separated_clips;
         self.auto_click_track_edited |= self.auto_click_track != before.auto_click_track;
+        self.clear_range_on_musical_editor_open_edited |= self.clear_range_on_musical_editor_open != before.clear_range_on_musical_editor_open;
         self.sends_default_edited |= self.sends_default != before.sends_default;
         self.last_zoom_scale_edited |= self.zoom_toggle.last_scale != before.zoom_toggle.last_scale;
         self.collapse_zoom_range_edited |= self.zoom_toggle.collapse_range != before.zoom_toggle.collapse_range;
@@ -402,6 +410,7 @@ enum Control {
     UndoLevels,
     AutoNameSeparatedClips,
     AutoClickTrack,
+    ClearRangeOnMusicalEditorOpen,
     SendsDefault,
     ZoomHorizontal,
     CollapseZoomRange,
@@ -433,6 +442,7 @@ impl Control {
             Self::UndoLevels => "Levels of Undo",
             Self::AutoNameSeparatedClips => "Auto-Name Separated Clips",
             Self::AutoClickTrack => "Create a click track in new sessions",
+            Self::ClearRangeOnMusicalEditorOpen => "Remove Range Selection after Opening a MIDI or Score Editor",
             Self::SendsDefault => "Sends Default to",
             Self::ZoomHorizontal => "Horizontal Zoom",
             Self::CollapseZoomRange => "Remove Range Selection after Zooming In",
@@ -865,7 +875,7 @@ const MIDI: &[Section] = &[
     Section {
         title: "Basics",
         controls: &[
-            Control::Check("Remove Range Selection after Opening a MIDI or Score Editor"),
+            Control::ClearRangeOnMusicalEditorOpen,
             Control::Check("Use MIDI to Tap Tempo"),
             Control::Check("Display Events as Modified by Real-Time Properties"),
             Control::Check("Use F11 for Wait for Note"),
@@ -1075,6 +1085,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 "ui.set",
                 json!({
                     "after_write": draft.after_write,
+                    "clear_range_on_musical_editor_open": draft.clear_range_on_musical_editor_open,
                     "automation_match_ms": draft.automation_match_ms,
                     "edit_length_seconds": draft.edit_length_seconds,
                     "release_input_on_disarm": draft.release_input_on_disarm,
@@ -1237,6 +1248,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::AutoClickTrack => {
             ui.checkbox(&mut draft.auto_click_track, label(control.label()));
+        }
+        Control::ClearRangeOnMusicalEditorOpen => {
+            ui.checkbox(&mut draft.clear_range_on_musical_editor_open, label(control.label()));
         }
         Control::SendsDefault => {
             egui::ComboBox::new(id, label("Sends Default to")).selected_text(crate::localization::text(draft.sends_default.label())).show_ui(

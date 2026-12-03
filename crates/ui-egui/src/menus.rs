@@ -739,10 +739,18 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             toggle(&mut app.ui.show_audio_health)
         }
         "window.about" => toggle(&mut app.ui.show_about),
-        "window.midi_editor" => toggle(&mut app.ui.show_midi_editor),
-        "window.midi_front" => {
-            app.ui.show_midi_editor = true;
-            json!({"value": true})
+        "window.midi_editor" | "window.midi_front" => {
+            let was_open = app.ui.show_midi_editor;
+            let result = if id == "window.midi_front" {
+                app.ui.show_midi_editor = true;
+                json!({"value": true})
+            } else {
+                toggle(&mut app.ui.show_midi_editor)
+            };
+            if !was_open && app.ui.show_midi_editor {
+                app.clear_musical_editor_range();
+            }
+            result
         }
         "window.midi_back" => {
             app.ui.show_midi_editor = false;
@@ -751,7 +759,14 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
         "window.automation" => toggle(&mut app.ui.show_automation),
         "window.clip_effects" | "window.clip_effects_dock" => toggle(&mut app.ui.show_clip_effects),
         "window.search" => toggle(&mut app.ui.show_search),
-        "window.score" => toggle(&mut app.ui.show_score),
+        "window.score" => {
+            let was_open = app.ui.show_score;
+            let result = toggle(&mut app.ui.show_score);
+            if !was_open && app.ui.show_score {
+                app.clear_musical_editor_range();
+            }
+            result
+        }
         "window.beat_detective" => toggle(&mut app.ui.show_beat_detective),
         "window.tempo_ops" => toggle(&mut app.ui.show_tempo_ops),
         "window.time_ops" => toggle(&mut app.ui.show_time_ops),
@@ -973,8 +988,13 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
                             return Some(Err(error));
                         }
                         let closed_preferences = app.ui.show_preferences && !ns.show_preferences;
+                        let opened_editor = (!app.ui.show_midi_editor && ns.show_midi_editor) || (!app.ui.show_score && ns.show_score);
+                        app.recent_changed |= app.ui.clear_range_on_musical_editor_open != ns.clear_range_on_musical_editor_open;
                         crate::docking::cancel_replaced_state(app, &ns);
                         app.ui = ns;
+                        if opened_editor {
+                            app.clear_musical_editor_range();
+                        }
                         if !app.ui.allow_latch_prime_in_stop {
                             app.clear_latch_primes();
                         }
@@ -1051,6 +1071,42 @@ mod tests {
         assert!(app.ui.show_preferences);
         invoke_menu(&mut app, "setup.preferences", "Setup > Preferences...");
         assert!(app.ui.show_preferences);
+    }
+
+    #[test]
+    fn opening_musical_editors_can_collapse_the_edit_range_without_changing_clips() {
+        use soundcraft_time::Range;
+
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+        let track = app.run("track.add", json!({"name": "Notes", "kind": "midi"})).unwrap()["id"].as_u64().unwrap();
+        let clip = app.run("midi.clip_add", json!({"track": track, "start": 1_000, "length": 12_000})).unwrap()["id"].as_u64().unwrap();
+        app.run("midi.note_add", json!({"clip": clip, "pitch": 60, "start_ticks": 20, "length_ticks": 80})).unwrap();
+        let id = soundcraft_model::ClipId(clip);
+        let notes_before = app.engine.session().find_clip(id).unwrap().1.content.clone();
+        let range = Range::new(5_000, 10_000);
+        for (open, close) in
+            [("window.midi_editor", "window.midi_editor"), ("window.midi_front", "window.midi_back"), ("window.score", "window.score")]
+        {
+            app.run(close, json!({"value": false})).unwrap();
+            for enabled in [false, true] {
+                app.run("ui.set", json!({"clear_range_on_musical_editor_open": enabled})).unwrap();
+                let edit = &mut app.engine.session_mut().edit;
+                edit.link_timeline_edit = false;
+                edit.timeline_selection = Range::new(30_000, 40_000);
+                edit.selection = range;
+                edit.selected_clips = vec![id];
+                app.run(open, json!({"value": true})).unwrap();
+                let edit = &app.engine.session().edit;
+                assert_eq!(edit.selection, if enabled { Range::point(range.start) } else { range });
+                assert_eq!(edit.timeline_selection, Range::new(30_000, 40_000));
+                assert_eq!(edit.selected_clips, [id]);
+                assert_eq!(app.engine.session().find_clip(id).unwrap().1.content, notes_before);
+                app.engine.session_mut().edit.selection = range;
+                app.run(open, json!({"value": true})).unwrap();
+                assert_eq!(app.engine.session().edit.selection, range, "refocusing an open editor keeps the new range");
+                app.run(close, json!({"value": false})).unwrap();
+            }
+        }
     }
 
     /// Generic UI-state updates clamp and immediately synchronize the engine history limit.

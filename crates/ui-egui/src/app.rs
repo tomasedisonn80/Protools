@@ -152,6 +152,18 @@ impl SoundApp {
         }
     }
 
+    pub(crate) fn clear_musical_editor_range(&mut self) {
+        let edit = &self.engine.session().edit;
+        if !self.ui.clear_range_on_musical_editor_open || edit.selection.is_empty() {
+            return;
+        }
+        let edit = &mut self.engine.session_mut().edit;
+        edit.selection = soundcraft_time::Range::point(edit.selection.start);
+        if edit.link_timeline_edit {
+            edit.timeline_selection = edit.selection;
+        }
+    }
+
     pub fn with_control(mut self, rx: Receiver<ControlRequest>) -> Self {
         self.control_rx = Some(rx);
         self

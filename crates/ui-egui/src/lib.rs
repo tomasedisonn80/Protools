@@ -159,6 +159,8 @@ pub struct UiState {
     pub auto_name_separated_clips: bool,
     /// Create a routed Click track when starting a session (Preferences › MIDI).
     pub auto_click_track: bool,
+    /// Collapse the Edit range to its start when a MIDI or Score editor opens.
+    pub clear_range_on_musical_editor_open: bool,
     /// The level a send made in the Mix window starts at (Preferences › Mixing).
     pub sends_default: preferences::SendsDefault,
     pub zoom_toggle: preferences::ZoomToggleSettings,
@@ -254,6 +256,7 @@ impl Default for UiState {
             undo_levels: 64,
             auto_name_separated_clips: false,
             auto_click_track: false,
+            clear_range_on_musical_editor_open: false,
             sends_default: preferences::SendsDefault::default(),
             zoom_toggle: preferences::ZoomToggleSettings::default(),
             edit_length_seconds: 30,
