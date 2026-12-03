@@ -92,14 +92,7 @@ impl SoundApp {
                     self.document_replaced();
                 }
                 if id == "session.open" {
-                    // An explicit open counts even when it reopens the current path.
-                    self.recent_seen = None;
-                    self.note_recent_session();
-                    if let Ok(plugins) = serde_json::from_value::<Vec<soundcraft_engine::io::MissingPlugin>>(v["missing_plugins"].clone())
-                        && !plugins.is_empty()
-                    {
-                        self.dialogs.open_missing_plugins(&self.engine, plugins);
-                    }
+                    self.after_open(&v);
                 }
                 if replacing || (id.starts_with("session.save") && !self.engine.is_dirty()) {
                     self.release_autosave(false);
@@ -133,6 +126,17 @@ impl SoundApp {
             }
         }
     }
+    fn after_open(&mut self, result: &Value) {
+        // An explicit open counts even when it reopens the current path.
+        self.recent_seen = None;
+        self.note_recent_session();
+        if let Ok(plugins) = serde_json::from_value::<Vec<soundcraft_engine::io::MissingPlugin>>(result["missing_plugins"].clone())
+            && !plugins.is_empty()
+        {
+            self.dialogs.open_missing_plugins(&self.engine, plugins);
+        }
+    }
+
     fn apply_marker_creation_defaults(&self, params: &mut Value) {
         if !(params.is_null() || params.is_object()) {
             return;
