@@ -277,6 +277,14 @@ pub fn tree() -> Vec<MenuNode> {
     insert_path(&mut roots, "Edit > Selection > Shrink Edit Start to Next Edit Point");
     insert_path(&mut roots, "Edit > Selection > Nudge Edit Range Left");
     insert_path(&mut roots, "Edit > Selection > Nudge Edit Range Right");
+    for path in [
+        "Edit > Selection > Nudge Edit Endpoint > Start Earlier",
+        "Edit > Selection > Nudge Edit Endpoint > Start Later",
+        "Edit > Selection > Nudge Edit Endpoint > End Earlier",
+        "Edit > Selection > Nudge Edit Endpoint > End Later",
+    ] {
+        insert_path(&mut roots, path);
+    }
     insert_path(&mut roots, "Edit > Selection > Mark Edit Start at Playhead");
     insert_path(&mut roots, "Edit > Selection > Mark Edit End at Playhead");
     insert_path(&mut roots, "Edit > Selection > Select Clips Inside Edit Range");

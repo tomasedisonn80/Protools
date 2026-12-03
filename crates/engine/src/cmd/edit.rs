@@ -204,6 +204,10 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("edit.nudge", "Nudge", [], Some("Plus/Minus"), "{direction: 1|-1, count?: n, next?: bool (next larger value)}", has_selection, nudge),
         cmd!(noundo "edit.nudge_selection_left", "Nudge Edit Range Left", ["Edit", "Selection"], Some("Alt+Shift+Left"), "{count?, next?}", has_selection, |e, p| nudge_selection(e, p, -1)),
         cmd!(noundo "edit.nudge_selection_right", "Nudge Edit Range Right", ["Edit", "Selection"], Some("Alt+Shift+Right"), "{count?, next?}", has_selection, |e, p| nudge_selection(e, p, 1)),
+        cmd!(noundo "edit.nudge_start_earlier", "Start Earlier", ["Edit", "Selection", "Nudge Edit Endpoint"], None, "{count?, next?}", has_selection, |e, p| nudge_endpoint(e, p, true, -1)),
+        cmd!(noundo "edit.nudge_start_later", "Start Later", ["Edit", "Selection", "Nudge Edit Endpoint"], None, "{count?, next?}", has_selection, |e, p| nudge_endpoint(e, p, true, 1)),
+        cmd!(noundo "edit.nudge_end_earlier", "End Earlier", ["Edit", "Selection", "Nudge Edit Endpoint"], None, "{count?, next?}", has_selection, |e, p| nudge_endpoint(e, p, false, -1)),
+        cmd!(noundo "edit.nudge_end_later", "End Later", ["Edit", "Selection", "Nudge Edit Endpoint"], None, "{count?, next?}", has_selection, |e, p| nudge_endpoint(e, p, false, 1)),
         cmd!("edit.nudge_content_left", "Nudge Clip Content Left", ["Edit"], None, "{clip?, clips?, count?, next?}", has_nudgeable_audio, |e, p| {
             nudge_content(e, p, -1)
         }),
@@ -1359,15 +1363,16 @@ fn fade_to(e: &mut Engine, p: &Value, to_start: bool) -> Result<Value> {
     Ok(json!({"fades": n}))
 }
 
-fn nudge_step(s: &Session, p: &Value, dir: Samples) -> Samples {
+fn nudge_step(s: &Session, p: &Value, dir: Samples, at: Samples) -> Samples {
     let count = i64_or(p, "count", 1).clamp(1, 1000);
     let value = if bool_or(p, "next", false) { s.edit.nudge.stepped(true) } else { s.edit.nudge };
-    value.step_samples(s.edit.selection.start, s.sample_rate, &s.tempo, s.frame_rate).saturating_mul(count).saturating_mul(dir)
+    value.step_samples(at, s.sample_rate, &s.tempo, s.frame_rate).saturating_mul(count).saturating_mul(dir)
 }
 
 fn nudge(e: &mut Engine, p: &Value) -> Result<Value> {
     let direction = if i64_or(p, "direction", 1) < 0 { -1 } else { 1 };
-    let step = nudge_step(e.session(), p, direction);
+    let s = e.session();
+    let step = nudge_step(s, p, direction, s.edit.selection.start);
     let ids = clip_ids_param(e, p);
     let s = e.session_mut();
     let n = if ids.is_empty() { 0 } else { ops::move_clips(s, &ids, step, &[]) };
@@ -1383,12 +1388,29 @@ fn nudge_selection(e: &mut Engine, p: &Value, direction: Samples) -> Result<Valu
     let range = s.edit.selection;
     let min = range.start.saturating_neg().min(0);
     let max = soundcraft_time::MAX_POSITION.saturating_sub(range.end).max(0);
-    let by = nudge_step(s, p, direction).clamp(min, max);
+    let by = nudge_step(s, p, direction, range.start).clamp(min, max);
     let selection = range.shifted(by);
     if by != 0 {
         super::tab::set_selection(e.session_mut(), selection);
     }
     Ok(json!({"selection": selection, "by": by}))
+}
+
+fn nudge_endpoint(e: &mut Engine, p: &Value, start: bool, direction: Samples) -> Result<Value> {
+    let s = e.session();
+    let range = s.edit.selection;
+    let at = if start { range.start } else { range.end };
+    let step = nudge_step(s, p, direction, at);
+    let to = at.saturating_add(step);
+    let selection = if start {
+        soundcraft_time::Range::new(to.max(0).min(range.end), range.end)
+    } else {
+        soundcraft_time::Range::new(range.start, to.min(soundcraft_time::MAX_POSITION).max(range.start))
+    };
+    if selection != range {
+        super::tab::set_selection(e.session_mut(), selection);
+    }
+    Ok(json!({"selection": selection}))
 }
 
 fn has_nudgeable_audio(e: &Engine) -> std::result::Result<(), String> {
@@ -1402,7 +1424,7 @@ fn has_nudgeable_audio(e: &Engine) -> std::result::Result<(), String> {
 
 fn nudge_content(e: &mut Engine, p: &Value, direction: Samples) -> Result<Value> {
     let s = e.session();
-    let step = nudge_step(s, p, direction);
+    let step = nudge_step(s, p, direction, s.edit.selection.start);
     let offsets: Vec<_> =
         clip_ids_param(e, p).into_iter().filter_map(|id| ops::nudged_source_offset(s, s.find_clip(id)?.1, step).map(|offset| (id, offset))).collect();
     if !offsets.is_empty() {
@@ -1775,6 +1797,44 @@ mod tests {
                 assert!(after.edit.selected_clips.is_empty());
                 assert_eq!(after.edit.selection, expected_range);
                 assert_eq!(after.edit.timeline_selection, if linked { expected_range } else { timeline });
+                assert_eq!(after.edit.selected_tracks, [track]);
+                assert_eq!(after.edit.playhead, before.edit.playhead);
+                assert_eq!(after.tracks, before.tracks);
+                assert_eq!(e.undo_history().len(), undo);
+            }
+        }
+    }
+
+    #[test]
+    fn nudging_an_edit_endpoint_moves_one_frame_and_stops_at_the_other_endpoint() {
+        use soundcraft_time::{FrameRate, GridValue, Range, TimecodeValue};
+
+        for linked in [false, true] {
+            let (mut e, track, _) = trim_session(&[(0, 30_000, 0)]);
+            let s = e.session_mut();
+            s.frame_rate = FrameRate::Fps25;
+            s.edit.nudge = GridValue::Timecode(TimecodeValue::Frame);
+            s.edit.link_timeline_edit = linked;
+            let timeline = Range::new(40_000, 42_000);
+            s.edit.timeline_selection = timeline;
+            let frame = s.frame_rate.samples_at_frame(1, s.sample_rate);
+            let before = e.session_arc();
+            let undo = e.undo_history().len();
+            let original = json!({"tracks": [track.0], "start": 2 * frame, "end": 5 * frame});
+            for (command, count, start, end) in [
+                ("edit.nudge_start_later", 1, 3, 5),
+                ("edit.nudge_start_earlier", 1, 1, 5),
+                ("edit.nudge_end_earlier", 1, 2, 4),
+                ("edit.nudge_end_later", 1, 2, 6),
+                ("edit.nudge_start_later", 10, 5, 5),
+                ("edit.nudge_end_earlier", 10, 2, 2),
+            ] {
+                e.execute("edit.select", &original).unwrap();
+                let expected = Range::new(start * frame, end * frame);
+                assert_eq!(e.execute(command, &json!({"count": count})).unwrap()["selection"], json!(expected));
+                let after = e.session();
+                assert_eq!(after.edit.selection, expected);
+                assert_eq!(after.edit.timeline_selection, if linked { expected } else { timeline });
                 assert_eq!(after.edit.selected_tracks, [track]);
                 assert_eq!(after.edit.playhead, before.edit.playhead);
                 assert_eq!(after.tracks, before.tracks);
