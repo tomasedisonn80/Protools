@@ -455,6 +455,16 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.zoom_toggle = app.ui.zoom_toggle;
     st.edit_length_seconds = app.ui.edit_length_seconds;
     st.release_input_on_disarm = app.ui.release_input_on_disarm;
+    st.auto_name_separated_clips = app.ui.auto_name_separated_clips;
+    st.auto_click_track = app.ui.auto_click_track;
+    st.after_write = app.ui.after_write;
+    st.automation_match_ms = app.ui.automation_match_ms;
+    st.thin_automation_after_pass = app.ui.thin_automation_after_pass;
+    st.auto_arm_plugin_automation = app.ui.auto_arm_plugin_automation;
+    st.automation_thin_tolerance = app.ui.automation_thin_tolerance;
+    st.recent_sessions = app.ui.recent_sessions.clone();
+    st.session_locations = app.ui.session_locations.clone();
+    st.session_templates = app.ui.session_templates.clone();
     st.show_configurations = true;
     crate::docking::cancel_replaced_state(app, &st);
     app.engine.set_history_limit(st.undo_levels);
