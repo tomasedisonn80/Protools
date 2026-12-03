@@ -1788,3 +1788,16 @@ automation	trim	微调
 	Bounce saved, but audio import failed: {error}	混音已保存，但导入音频失败：{error}
 	Bounced and imported {name}	已导出并导入 {name}
 	Link Same-Type Tracks	链接同类型轨道
+	Recall Sends from Track Preset…	从轨道预设调用发送…
+	Recall Inserts from Track Preset…	从轨道预设调用插入…
+	Batch Rename Markers…	批量重命名标记…
+	Analog Saturation	模拟饱和
+	Analog Saturation Drive	模拟饱和驱动
+	Shared drive for audio tracks	音频轨道的共享驱动量
+	Tone 	音色
+	Analog Saturation Tone	模拟饱和音色
+	Negative values darken the sound. Positive values brighten it.	负值让声音更暗，正值让声音更亮。
+	Character	特性
+	Track: {}	轨道：{}
+	Existing Name	原名称
+	New Name	新名称
