@@ -283,6 +283,7 @@ reopened its 11 tracks and rendered a two-second 48 kHz WAV. A separate desktop 
 session overview while keeping the horizontal timeline scale fixed. The latest desktop recording
 test captured two independent input channels to separate configured folders and reopened both takes.
 A native mixer playtest changed the pre-fader mode of Send B independently and verified Undo.
+The repaired Linux UI passed 565 unit tests and 416 integration tests.
 
 ### Codex-Dex downloads
 
@@ -297,6 +298,9 @@ installer platform and both portable executables were verified as 32-bit x86. Th
 CLI bundles were independently verified as x86_64 and ARM64, respectively. The macOS apps use ad-hoc
 signing and are unnotarized. GitHub reported a capacity limit for native Apple Silicon runners.
 [Windows x86 workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47222320004) · [Intel macOS workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47222320004) · [Apple Silicon packaging workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47222320028) · [Native Apple Silicon runner attempt](https://github.com/tomasedisonn80/Protools/actions/runs/47219129160)
+
+Packaging for the latest verified source uses commit `12af9656`.
+[Windows and native macOS jobs](https://github.com/tomasedisonn80/Protools/actions/runs/47227615131) · [Apple Silicon cross-build job](https://github.com/tomasedisonn80/Protools/actions/runs/47227615124)
 
 ## Status and roadmap
 
