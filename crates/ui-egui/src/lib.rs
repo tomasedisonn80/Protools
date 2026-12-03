@@ -123,8 +123,11 @@ pub struct UiState {
     pub mix_views: Vec<String>,
     /// Edit window track-header columns: io, inserts_ae, sends_ae, comments, color.
     pub edit_views: Vec<String>,
-    /// How strongly Edit window tracks take on their colour, 0..1 (0: only the colour strip).
+    /// How strongly Edit and Mix backgrounds take on track colors, 0..1.
     pub track_tint: f32,
+    /// Brightness and saturation of the background tint. A setting of 0.5 uses the assigned color.
+    pub track_tint_brightness: f32,
+    pub track_tint_saturation: f32,
     /// Open plugin windows (track, slot).
     pub plugin_windows: Vec<(TrackId, usize)>,
     /// The send in the Send window (track, slot).
@@ -225,6 +228,8 @@ impl Default for UiState {
             mix_views: vec!["inserts_ae".into(), "sends_ae".into(), "io".into(), "color".into()],
             edit_views: vec!["color".into()],
             track_tint: 0.5,
+            track_tint_brightness: 0.5,
+            track_tint_saturation: 0.5,
             plugin_windows: Vec::new(),
             send_window: None,
             output_window: None,

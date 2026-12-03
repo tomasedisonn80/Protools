@@ -38,7 +38,13 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
             held_actions(app, ui);
         }
         ui.separator();
-        ui.add(egui::Slider::new(&mut app.ui.track_tint, 0.0..=1.0).show_value(false).text(text("Track tint in the Edit window")));
+        for (value, label) in [
+            (&mut app.ui.track_tint, "Tint Amount"),
+            (&mut app.ui.track_tint_brightness, "Tint Brightness"),
+            (&mut app.ui.track_tint_saturation, "Tint Saturation"),
+        ] {
+            ui.add(egui::Slider::new(value, 0.0..=1.0).show_value(false).text(text(label)));
+        }
     });
     app.ui.show_color_palette = open;
 }
