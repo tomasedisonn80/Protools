@@ -10,6 +10,8 @@ use soundcraft_model::{AutoParam, AutomationLane, ChannelFormat, Clip, ClipConte
 use soundcraft_time::Samples;
 
 mod folder_preset;
+mod recall;
+pub use recall::PresetRecall;
 
 /// Trim automation lives in a lane addressed past the last insert slot, so the mixer ignores it
 /// until it is coalesced into the volume lane.
@@ -60,13 +62,13 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             extract_midi
         ),
-        cmd!(noundo "track.save_preset", "Save Track Preset...", ["Track"], None, "{path, track?, include_members?: bool} — pass `include_members` for a folder template, with or without its descendants", has_selection, save_preset),
+        cmd!(noundo "track.save_preset", "Save Track Preset...", ["Track"], None, "{path, track?, include_members?: bool, recall?: {mixer?, inserts?, sends?, instrument?, automation?, comments?}} — only enabled fields in `recall` apply by default", has_selection, save_preset),
         cmd!(
             "track.load_preset",
             "Load Track Preset...",
             ["Track"],
             None,
-            "{path, tracks?} — recalls a folder template as new tracks or applies a single-track preset to existing tracks",
+            "{path, tracks?, recall?: {mixer?, inserts?, sends?, instrument?, automation?, comments?}} — optionally override the preset's recall choices",
             always,
             load_preset
         ),
@@ -266,6 +268,7 @@ fn extract_midi(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn save_preset(e: &mut Engine, p: &Value) -> Result<Value> {
+    let choices = recall::choices(p, "track.save_preset")?;
     let path = str_param(p, "path").filter(|x| !x.trim().is_empty()).ok_or_else(|| bad("track.save_preset", "`path` required"))?.to_string();
     let t = tracks_required(e, "track.save_preset", p)?;
     let first = *t.first().ok_or_else(|| bad("track.save_preset", "no track"))?;
@@ -274,8 +277,8 @@ fn save_preset(e: &mut Engine, p: &Value) -> Result<Value> {
         .get("include_members")
         .map(|value| value.as_bool().ok_or_else(|| bad("track.save_preset", "`include_members` must be a boolean")))
         .transpose()?;
-    let preset = match include_members {
-        Some(include) if tr.is_folder() => folder_preset::capture(e.session(), tr, include)?,
+    let mut preset = match include_members {
+        Some(include) if tr.is_folder() => folder_preset::capture_with_choices(e.session(), tr, include, choices)?,
         Some(true) => return Err(bad("track.save_preset", "select a folder to include its members")),
         _ => json!({
             "format": PRESET_FORMAT,
@@ -290,6 +293,12 @@ fn save_preset(e: &mut Engine, p: &Value) -> Result<Value> {
             "comments": tr.comments,
         }),
     };
+    if let Some(choices) = choices {
+        preset["recall"] = json!(choices);
+        if preset["version"] == 1 {
+            preset["automation"] = json!(tr.automation);
+        }
+    }
     let text = serde_json::to_string_pretty(&preset).map_err(|err| EngineError::Io(err.to_string()))?;
     crate::io::write_file(&path, text.as_bytes())?;
     Ok(json!({"path": path, "track": first}))
@@ -304,32 +313,34 @@ fn load_preset(e: &mut Engine, p: &Value) -> Result<Value> {
     if v.get("format").and_then(Value::as_str) != Some(PRESET_FORMAT) {
         return Err(EngineError::Io(format!("{path}: not a SoundCraft track preset")));
     }
+    let saved = recall::choices(&v, id)?;
+    let choices = recall::choices(p, id)?.or(saved);
     match v.get("version").and_then(Value::as_u64) {
-        Some(folder_preset::VERSION) => return folder_preset::restore(e, v),
+        Some(folder_preset::VERSION) => return folder_preset::restore_with_choices(e, v, choices.unwrap_or(PresetRecall::FOLDER)),
         None | Some(1) => {}
         Some(version) => return Err(EngineError::Io(format!("{path}: unsupported track preset version {version}"))),
     }
     let tracks = tracks_required(e, id, p)?;
+    let choices = choices.unwrap_or(PresetRecall::LEGACY);
+    if choices == PresetRecall::default() {
+        return Ok(json!({"tracks": tracks}));
+    }
     let mut mixer: soundcraft_model::Mixer =
         serde_json::from_value(v.get("mixer").cloned().unwrap_or(Value::Null)).map_err(|err| EngineError::Io(format!("{path}: {err}")))?;
     mixer.sanitize();
     let instrument: Option<Insert> = v.get("instrument").cloned().and_then(|x| serde_json::from_value(x).ok());
+    let mut automation: Option<Vec<AutomationLane>> = if choices.automation {
+        v.get("automation").cloned().map(serde_json::from_value).transpose().map_err(|err| EngineError::Io(format!("{path}: {err}")))?
+    } else {
+        None
+    };
+    recall::sanitize_automation(automation.as_deref_mut());
+    let comments = v.get("comments").and_then(Value::as_str);
     let s = e.session_mut();
     for t in &tracks {
         if let Some(tr) = s.track_mut(*t) {
-            // Routing and live input state are track-specific: a preset must not replace them.
-            let keep =
-                (tr.mixer.input.clone(), tr.mixer.output.clone(), tr.mixer.vca, tr.mixer.record_arm, tr.mixer.input_monitor, tr.mixer.pan.clone());
-            tr.mixer = mixer.clone();
-            tr.mixer.input = keep.0;
-            tr.mixer.output = keep.1;
-            tr.mixer.vca = keep.2;
-            tr.mixer.record_arm = keep.3;
-            tr.mixer.input_monitor = keep.4;
-            if tr.mixer.pan.len() != keep.5.len() {
-                tr.mixer.pan = keep.5;
-            }
-            if tr.kind == TrackKind::Instrument && instrument.is_some() {
+            choices.apply(tr, &mixer, automation.as_deref(), comments);
+            if choices.instrument && tr.kind == TrackKind::Instrument && instrument.is_some() {
                 tr.instrument = instrument.clone();
             }
         }
@@ -657,6 +668,10 @@ mod tests {
         e.execute("edit.select", &json!({"tracks": ["Bass"]})).unwrap();
         e.execute("track.save_preset", &json!({"path": path})).unwrap();
         e.execute("edit.select", &json!({"tracks": ["Hats"]})).unwrap();
+        let hats = e.session().track_by_name("Hats").unwrap().id;
+        let original = e.session_mut().track_mut(hats).unwrap();
+        original.comments = "Keep these notes".into();
+        original.lane_mut(&AutoParam::Volume).set_point(100, -12.0);
         e.execute("mix.record_arm", &json!({"value": true})).unwrap();
         e.execute("mix.input_monitor", &json!({"value": true})).unwrap();
         e.execute("track.load_preset", &json!({"path": path})).unwrap();
@@ -664,7 +679,51 @@ mod tests {
         assert_eq!(hats.mixer.inserts[0].as_ref().map(|i| i.plugin.as_str()), Some("compressor"));
         assert_eq!(hats.mixer.volume_db, -5.0);
         assert!(hats.mixer.record_arm && hats.mixer.input_monitor, "loading a preset keeps live input state");
+        assert_eq!(hats.comments, "Keep these notes");
+        assert_eq!(hats.lane(&AutoParam::Volume).unwrap().points[0].value, -12.0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saved_recall_choices_apply_automation_and_comments_only() {
+        let dir = std::env::temp_dir().join(format!("sc-preset-recall-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("recall.json");
+        let mut e = crate::demo::demo_engine();
+        let source = e.session().track_by_name("Bass").unwrap().id;
+        let destination = e.session().track_by_name("Hats").unwrap().id;
+        let from = e.session_mut().track_mut(source).unwrap();
+        from.comments = "Recall these notes".into();
+        from.lane_mut(&AutoParam::Volume).set_point(64, -7.0);
+        from.lane_mut(&AutoParam::Volume).set_point(128, -1.0);
+        let lanes = from.automation.clone();
+        let to = e.session_mut().track_mut(destination).unwrap();
+        to.comments = "Replace these notes".into();
+        to.mixer.volume_db = -16.0;
+        to.mixer.inserts[0] = Some(Insert::new("eq_7band"));
+        let before = to.clone();
+
+        e.execute("track.save_preset", &json!({"track": source, "path": path, "recall": {"automation": true, "comments": true, "inserts": false}}))
+            .unwrap();
+        let undo = e.undo_history().len();
+        e.execute("track.load_preset", &json!({"track": destination, "path": path})).unwrap();
+        let to = e.session().track(destination).unwrap();
+        assert_eq!(to.comments, "Recall these notes");
+        assert_eq!(to.automation, lanes);
+        assert_eq!(to.mixer, before.mixer);
+        assert_eq!(to.playlists, before.playlists);
+        assert_eq!(e.undo_history().len(), undo + 1);
+        assert!(e.undo());
+        assert_eq!(e.session().track(destination).unwrap(), &before);
+
+        e.execute("track.load_preset", &json!({"track": destination, "path": path, "recall": {"inserts": true}})).unwrap();
+        let s = e.session();
+        let to = s.track(destination).unwrap();
+        assert_eq!(to.comments, before.comments);
+        assert_eq!(to.automation, before.automation);
+        assert_eq!(to.mixer.inserts, s.track(source).unwrap().mixer.inserts);
+        assert_eq!(to.playlists, before.playlists);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

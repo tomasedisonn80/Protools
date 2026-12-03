@@ -6,6 +6,7 @@ use craft_audio::EncodeFormat;
 use egui::{Align2, vec2};
 use serde_json::{Value, json};
 use soundcraft_engine::Engine;
+use soundcraft_engine::cmd::PresetRecall;
 use soundcraft_engine::io::StripNames;
 use soundcraft_model::recording::RecordingFormat;
 use soundcraft_model::{
@@ -171,10 +172,11 @@ pub enum Dialog {
         minor: bool,
         pitch_edit: KeyPitchEdit,
     },
-    FolderPreset {
+    TrackPreset {
         track: TrackId,
         path: String,
-        include_members: bool,
+        include_members: Option<bool>,
+        recall: PresetRecall,
     },
     Spot(crate::spot::Spot),
     Fades {
@@ -285,7 +287,8 @@ impl Dialogs {
             Dialog::RenameMarker { .. } => "rename_marker",
             Dialog::ClearClips { .. } => "clear_clips",
             Dialog::PathPrompt { .. } => "path",
-            Dialog::FolderPreset { .. } => "folder_preset",
+            Dialog::TrackPreset { include_members: Some(_), .. } => "folder_preset",
+            Dialog::TrackPreset { .. } => "track_preset",
             Dialog::Number { .. } => "number",
             Dialog::TempoChange { .. } => "tempo_change",
             Dialog::TempoStretch { .. } => "tempo_stretch",
@@ -406,12 +409,14 @@ impl Dialogs {
                 return true;
             }
             "track.save_preset" => {
-                if let Some(track) = e.target_tracks().first().and_then(|id| e.session().track(*id)).filter(|track| track.is_folder()) {
-                    Dialog::FolderPreset { track: track.id, path: format!("{home}/{name} Folder Preset.json"), include_members: true }
-                } else if let Some(dialog) = path_dialog(id, &home, &name) {
-                    dialog
-                } else {
-                    return false;
+                let Some(track) = e.target_tracks().first().and_then(|id| e.session().track(*id)) else { return false };
+                let folder = track.is_folder();
+                let recall = if folder { PresetRecall::FOLDER } else { PresetRecall::LEGACY };
+                Dialog::TrackPreset {
+                    track: track.id,
+                    path: format!("{home}/{name} Track Preset.json"),
+                    include_members: folder.then_some(true),
+                    recall,
                 }
             }
             "session.new" => Dialog::NewSession {
@@ -709,6 +714,38 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
     None
 }
 
+fn track_preset_form(
+    app: &mut SoundApp,
+    ui: &mut egui::Ui,
+    track: TrackId,
+    path: &mut String,
+    include_members: &mut Option<bool>,
+    recall: &mut PresetRecall,
+    enter: bool,
+) -> Option<(String, Value)> {
+    if let Some(include) = include_members {
+        ui.checkbox(include, crate::localization::text("Include Member Tracks"));
+    }
+    ui.label(crate::localization::text("Recall by Default"));
+    for (label, choice) in [
+        ("Mixer Controls", &mut recall.mixer),
+        ("Inserts", &mut recall.inserts),
+        ("Sends", &mut recall.sends),
+        ("Instrument", &mut recall.instrument),
+        ("Automation", &mut recall.automation),
+        ("Comments", &mut recall.comments),
+    ] {
+        ui.checkbox(choice, crate::localization::text(label));
+    }
+    let (cmd, mut params) = path_prompt_form(app, ui, "track.save_preset", path, "path", enter)?;
+    params["track"] = json!(track);
+    if let Some(include) = include_members {
+        params["include_members"] = json!(include);
+    }
+    params["recall"] = json!(recall);
+    Some((cmd, params))
+}
+
 /// The Strip Silence form: the Strip Silence command to run, or the values to carry into Rename.
 fn strip_silence_form(
     ui: &mut egui::Ui,
@@ -803,7 +840,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::RenameMarker { .. } => "Rename Marker",
         Dialog::ClearClips { .. } => "Clear",
         Dialog::PathPrompt { title, .. } | Dialog::Number { title, .. } => title.as_str(),
-        Dialog::FolderPreset { .. } => "Save Folder Preset",
+        Dialog::TrackPreset { include_members: Some(_), .. } => "Save Folder Preset",
+        Dialog::TrackPreset { .. } => "Save Track Preset",
         Dialog::TempoChange { .. } => "Tempo Change (BPM)",
         Dialog::TempoStretch { .. } => "Stretch Selected Tempos",
         Dialog::MeterChange { .. } => "Change Meter",
@@ -1016,13 +1054,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         action = Some(c);
                     }
                 }
-                Dialog::FolderPreset { track, path, include_members } => {
-                    ui.checkbox(include_members, crate::localization::text("Include Member Tracks"));
-                    if let Some((cmd, mut params)) = path_prompt_form(app, ui, "track.save_preset", path, "path", enter) {
-                        params["track"] = json!(track);
-                        params["include_members"] = json!(include_members);
-                        action = Some((cmd, params));
-                    }
+                Dialog::TrackPreset { track, path, include_members, recall } => {
+                    action = track_preset_form(app, ui, *track, path, include_members, recall, enter);
                 }
                 Dialog::Number { cmd, key, value, suffix, .. } => {
                     ui.horizontal(|ui| {

@@ -64,12 +64,19 @@ fn folder_preset_dialog_can_save_the_folder_alone_and_recall_it() {
     h.run_steps(4);
     h.get_by_label("Include Member Tracks").click();
     h.run_steps(2);
+    h.get_by_label("Inserts").click();
+    h.run_steps(2);
+    h.get_by_label("Automation").click();
+    h.run_steps(2);
     h.get_by_label("Browse…").click();
     h.run_steps(2);
     h.get_by_label("OK").click();
     h.run_steps(3);
     let preset: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(preset["tracks"].as_array().unwrap().len(), 1);
+    assert_eq!(preset["recall"]["inserts"], false);
+    assert_eq!(preset["recall"]["automation"], true);
+    assert_eq!(preset["recall"]["comments"], true);
 
     h.state_mut().run("session.new", json!({"name": "Receiver"})).unwrap();
     soundcraft_ui_egui::menus::invoke_menu(h.state_mut(), "track.load_preset", "Track > Load Track Preset...");

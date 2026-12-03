@@ -1,11 +1,12 @@
 //! Portable folder templates. Identifiers in the file are local to that template.
 
 use super::PRESET_FORMAT;
+use super::recall::{PresetRecall, sanitize_automation};
 use crate::cmd::{bad, track};
 use crate::{Engine, EngineError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use soundcraft_model::{Bus, BusId, ChannelFormat, Insert, Mixer, Route, Session, Track, TrackId, TrackKind};
+use soundcraft_model::{AutomationLane, Bus, BusId, ChannelFormat, Insert, Mixer, Route, Session, Track, TrackId, TrackKind};
 use std::collections::{HashMap, HashSet};
 
 pub(super) const VERSION: u64 = 2;
@@ -28,12 +29,14 @@ struct PresetTrack {
     instrument: Option<Insert>,
     elastic: Option<String>,
     comments: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    automation: Option<Vec<AutomationLane>>,
     ticks_timebase: bool,
     folder_open: bool,
 }
 
 impl PresetTrack {
-    fn capture(track: &Track, root: TrackId) -> Self {
+    fn capture(track: &Track, root: TrackId, recall: Option<PresetRecall>) -> Self {
         Self {
             id: track.id,
             folder: if track.id == root { None } else { track.folder },
@@ -45,18 +48,27 @@ impl PresetTrack {
             instrument: track.instrument.clone(),
             elastic: track.elastic.clone(),
             comments: track.comments.clone(),
+            automation: recall.map(|_| track.automation.clone()),
             ticks_timebase: track.ticks_timebase,
             folder_open: track.folder_open,
         }
     }
 
-    fn restore(mut self, id: TrackId, name: String, tracks: &HashMap<TrackId, TrackId>, busses: &HashMap<BusId, BusId>) -> Track {
+    fn restore(
+        mut self,
+        id: TrackId,
+        name: String,
+        tracks: &HashMap<TrackId, TrackId>,
+        busses: &HashMap<BusId, BusId>,
+        recall: PresetRecall,
+    ) -> Track {
         let mut track = Track::new(id, name, self.kind, self.width, self.color);
         track.folder = self.folder.and_then(|old| tracks.get(&old)).copied();
         track.folder_open = self.folder_open;
         track.ticks_timebase = self.ticks_timebase;
-        track.comments = self.comments;
-        track.instrument = self.instrument;
+        if recall.instrument {
+            track.instrument = self.instrument;
+        }
         track.elastic = self.elastic;
         self.mixer.sanitize();
         let mixer = &mut self.mixer;
@@ -68,7 +80,14 @@ impl PresetTrack {
                 *old = *new;
             }
         }
-        track.mixer = self.mixer;
+        track.mixer.input = self.mixer.input.clone();
+        track.mixer.output = self.mixer.output.clone();
+        track.mixer.vca = self.mixer.vca;
+        if recall.mixer {
+            track.mixer.pan.clone_from(&self.mixer.pan);
+        }
+        sanitize_automation(self.automation.as_deref_mut());
+        recall.apply(&mut track, &self.mixer, self.automation.as_deref(), Some(&self.comments));
         track
     }
 }
@@ -80,9 +99,9 @@ fn mixer_busses(mixer: &Mixer) -> impl Iterator<Item = BusId> + '_ {
     })
 }
 
-pub(super) fn capture(s: &Session, root: &Track, include_members: bool) -> Result<Value> {
+pub(super) fn capture_with_choices(s: &Session, root: &Track, include_members: bool, recall: Option<PresetRecall>) -> Result<Value> {
     let members = s.tracks.iter().filter(|member| include_members && member.id != root.id && track::in_folder(s, member.id, root.id));
-    let tracks: Vec<_> = std::iter::once(root).chain(members).map(|track| PresetTrack::capture(track, root.id)).collect();
+    let tracks: Vec<_> = std::iter::once(root).chain(members).map(|track| PresetTrack::capture(track, root.id, recall)).collect();
     let used: HashSet<_> = tracks.iter().flat_map(|track| mixer_busses(&track.mixer)).collect();
     let busses: Vec<_> = s.busses.iter().filter(|bus| used.contains(&bus.id)).collect();
     if busses.len() != used.len() {
@@ -126,7 +145,7 @@ fn belongs_to_root(track: &PresetTrack, tracks: &HashMap<TrackId, &PresetTrack>,
     false
 }
 
-pub(super) fn restore(e: &mut Engine, value: Value) -> Result<Value> {
+pub(super) fn restore_with_choices(e: &mut Engine, value: Value, recall: PresetRecall) -> Result<Value> {
     let preset: FolderPreset = serde_json::from_value(value).map_err(|err| invalid(&format!("invalid folder preset ({err})")))?;
     validate(&preset)?;
     let s = e.session_mut();
@@ -137,7 +156,7 @@ pub(super) fn restore(e: &mut Engine, value: Value) -> Result<Value> {
     for (offset, track) in preset.tracks.into_iter().enumerate() {
         let id = tracks[&track.id];
         let name = s.unique_track_name(&track.name);
-        s.tracks.insert(position + offset, track.restore(id, name, &tracks, &busses));
+        s.tracks.insert(position + offset, track.restore(id, name, &tracks, &busses, recall));
         inserted.push(id);
     }
     s.edit.selected_tracks = inserted.clone();
@@ -216,10 +235,10 @@ mod tests {
         e.execute("track.new", &json!({"name": "Nested", "kind": "folder"})).unwrap();
         e.execute("track.move_to_folder", &json!({"track": "Nested", "folder": "Root"})).unwrap();
         let s = e.session();
-        let mut preset = capture(s, s.track_by_name("Root").unwrap(), true).unwrap();
+        let mut preset = capture_with_choices(s, s.track_by_name("Root").unwrap(), true, None).unwrap();
         preset["tracks"][1]["folder"] = preset["tracks"][1]["id"].clone();
         let old = e.session_arc();
-        assert!(restore(&mut e, preset).is_err());
+        assert!(restore_with_choices(&mut e, preset, PresetRecall::FOLDER).is_err());
         assert!(std::sync::Arc::ptr_eq(&e.session_arc(), &old));
     }
 }
