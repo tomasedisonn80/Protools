@@ -533,12 +533,11 @@ impl Movie {
                         pixel_aspect = f64::from(header.par.0) / f64::from(header.par.1);
                     }
                     let detail = dnx::cid_name(header.cid);
-                    let (codec, name) = if dnx::Profile::from_cid(header.cid).is_some() {
-                        (Codec::Unsupported(format!("{detail} pictures are not supported")), "dnxhr")
-                    } else if let Err(error) = supported_dnx_picture(&header) {
-                        (Codec::Unsupported(error.to_string()), "dnxhd")
+                    let name = if dnx::Profile::from_cid(header.cid).is_some() { "dnxhr" } else { "dnxhd" };
+                    let codec = if let Err(error) = supported_dnx_picture(&header) {
+                        Codec::Unsupported(error.to_string())
                     } else {
-                        (Codec::Dnx { cid: header.cid }, "dnxhd")
+                        Codec::Dnx { cid: header.cid }
                     };
                     (codec, name, detail)
                 }

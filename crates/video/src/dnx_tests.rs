@@ -13,10 +13,16 @@ impl Drop for Fixture {
 
 #[test]
 fn dnxhd_mov_import_decodes_numbered_frames_and_reverse_seeks() {
-    exercise_dnx_movie(1920, 1080, "dnxhd", "yuv422p", &["-b:v", "36M"]);
+    exercise_dnx_movie(1920, 1080, "dnxhd", "DNxHD", "yuv422p", &["-b:v", "36M"]);
 }
 
-fn exercise_dnx_movie(width: usize, height: usize, codec: &str, pixel_format: &str, encoder_options: &[&str]) {
+#[test]
+fn dnxhr_mov_import_preserves_two_rasters_during_forward_and_backward_seeks() {
+    exercise_dnx_movie(320, 192, "dnxhr", "DNxHR LB", "yuv422p", &["-profile:v", "dnxhr_lb"]);
+    exercise_dnx_movie(640, 352, "dnxhr", "DNxHR HQX", "yuv422p10le", &["-profile:v", "dnxhr_hqx"]);
+}
+
+fn exercise_dnx_movie(width: usize, height: usize, codec: &str, profile: &str, pixel_format: &str, encoder_options: &[&str]) {
     let ffmpeg = || Command::new("ffmpeg");
     let ffprobe = || Command::new("ffprobe");
     if !ffmpeg().args(["-hide_banner", "-encoders"]).output().is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains("dnxhd"))
@@ -76,6 +82,7 @@ fn exercise_dnx_movie(width: usize, height: usize, codec: &str, pixel_format: &s
     ] {
         assert!(metadata.contains(&field), "{metadata}");
     }
+    assert!(metadata.to_ascii_lowercase().contains(&format!("profile={}", profile.to_ascii_lowercase())), "{metadata}");
     let times = ffprobe()
         .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "frame=best_effort_timestamp_time", "-of", "csv=p=0"])
         .arg(&path)
@@ -98,6 +105,7 @@ fn exercise_dnx_movie(width: usize, height: usize, codec: &str, pixel_format: &s
     let info = playback.info();
     assert!(info.decodable && info.quicktime);
     assert_eq!(info.codec, codec);
+    assert!(info.codec_detail.starts_with(profile), "{}", info.codec_detail);
     assert_eq!((info.width, info.height, info.frame_count), (width as u32, height as u32, COUNT));
     let inspect = |movie: &mut Movie, index: usize| {
         let frame = movie.frame_at(times[index] + 0.005).unwrap();
@@ -118,5 +126,5 @@ fn exercise_dnx_movie(width: usize, height: usize, codec: &str, pixel_format: &s
     for index in [3, 1, 2, 0] {
         inspect(&mut scrub, index);
     }
-    eprintln!("Verified {codec} {width}x{height}, {COUNT} numbered frames, FFprobe PTS {times:?}");
+    eprintln!("Verified {profile} {width}x{height} ({pixel_format}), {COUNT} numbered frames, FFprobe PTS {times:?}");
 }

@@ -11,7 +11,7 @@
 //!
 //! Picture codecs: H.264 / AVC (Baseline, Main, High; progressive 8-bit 4:2:0; CAVLC and CABAC),
 //! HEVC (Main, Main 10 and Main Still Picture with 4:2:0 chroma), Apple ProRes (422
-//! Proxy/LT/Standard/HQ, 4444/XQ), DNxHD (4:2:2 Y′CbCr in MOV) and Motion JPEG (`jpeg`/`mjpa`).
+//! Proxy/LT/Standard/HQ, 4444/XQ), DNxHD and DNxHR (4:2:2 Y′CbCr in MOV), and Motion JPEG (`jpeg`/`mjpa`).
 //!
 //! ## Origin
 //!
