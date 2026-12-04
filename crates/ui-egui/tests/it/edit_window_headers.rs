@@ -591,3 +591,39 @@ fn offline_delay_reverse_control_renders_a_leading_echo() {
     assert!(output[..impulse].iter().any(|sample| sample.abs() > 0.15));
     assert!(output[impulse + 1..].iter().all(|sample| sample.abs() < 1e-6));
 }
+
+#[test]
+fn whole_source_checkbox_prints_untrimmed_media_under_a_trimmed_edit() {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+
+    let mut session = Session::default();
+    let rate = session.sample_rate.hz();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Slice"));
+    let pcm = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.375; 4096]] };
+    let source = soundcraft_engine::io::add_source(&mut session, "Generated constant", pcm, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Middle", source, 1024, 4096, 512);
+    let id = clip.id;
+    let range = clip.range();
+    soundcraft_engine::edit::place_clip(&mut session, track, clip);
+    session.edit.selected_clips = vec![id];
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    soundcraft_ui_egui::menus::invoke_menu(&mut app, "audiosuite.process", "AudioSuite > Other > Invert");
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    h.get_by_label("Whole source").click();
+    h.run_steps(2);
+    h.get_by_label("Render").click();
+    h.run_steps(4);
+    let s = h.state().engine.session();
+    let printed = s.find_clip(id).unwrap().1;
+    assert_eq!(printed.range(), range);
+    assert_eq!(printed.source_offset(), 1024);
+    assert_eq!(s.pool.get(printed.source().unwrap()).unwrap().buffer.channels[0], vec![-0.375; 4096]);
+}

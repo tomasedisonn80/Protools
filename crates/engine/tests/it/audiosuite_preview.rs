@@ -98,3 +98,52 @@ fn reverse_offline_delay_places_the_echo_before_the_unchanged_source_impulse() {
     assert_eq!(engine.session(), before.as_ref());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn whole_source_effect_keeps_the_trim_and_both_edges_reveal_processed_media_after_reopen() {
+    let mut session = Session::default();
+    let rate = session.sample_rate.hz();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Source track"));
+    let length = 2700;
+    let signal: Vec<Vec<f32>> =
+        [0.5, -0.25].into_iter().map(|level| (0..length).map(|sample| level * (1 + (sample % 27)) as f32 / 27.0).collect()).collect();
+    let source =
+        io::add_source(&mut session, "Generated patterned media", AudioBuffer { sample_rate: rate, channels: signal.clone() }, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Middle edit", source, 700, 8_000, 600);
+    let id = clip.id;
+    edit::place_clip(&mut session, track, clip.clone());
+    let mut engine = Engine::new(session);
+    let before = engine.session_arc();
+    let conflicting = json!({"process": "invert", "clip": id, "whole_source": true, "handle_seconds": 0.01});
+    assert!(engine.execute("audiosuite.process", &conflicting).unwrap_err().to_string().contains("whole-source"));
+    assert_eq!(engine.session(), before.as_ref());
+    let options = json!({"process": "invert", "clip": id, "whole_source": true});
+    engine.execute("audiosuite.process", &options).unwrap();
+    let rendered = engine.session().find_clip(id).unwrap().1;
+    let printed = rendered.source().unwrap();
+    assert_eq!(rendered.range(), clip.range());
+    assert_eq!(rendered.source_offset(), 700);
+    assert_ne!(printed, source);
+    assert_eq!(engine.undo_history().len(), 1);
+    assert!(engine.undo());
+    assert_eq!(engine.session(), before.as_ref());
+    assert!(engine.redo());
+
+    let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-whole-source").unwrap();
+    let doc = dir.join("Processed.scraft");
+    io::save_session(&mut engine, doc.to_str().unwrap()).unwrap();
+    let mut reopened = Engine::default();
+    assert!(io::open_session(&mut reopened, doc.to_str().unwrap()).unwrap().is_empty());
+    let printed_file = io::stored_path(&reopened.session().source(printed).unwrap().path, &doc).unwrap();
+    let (_, rendered_file) = craft_audio::decode(&std::fs::read(printed_file).unwrap(), Some("wav")).unwrap();
+    assert_eq!(rendered_file.frames(), length);
+    let expanded = reopened.execute("edit.trim_clip", &json!({"clip": id, "start": 1, "end": 20_000})).unwrap();
+    assert_eq!((expanded["start"].as_i64(), expanded["end"].as_i64()), (Some(7_300), Some(7_300 + length as i64)));
+    let range = reopened.session().find_clip(id).unwrap().1.range();
+    let expanded = soundcraft_mix::render_clips(reopened.session(), track, range);
+    let expected: Vec<Vec<f32>> = signal.iter().map(|channel| channel.iter().map(|sample| -*sample).collect()).collect();
+    assert_eq!(expanded, expected);
+    assert_eq!(rendered_file.channels, expected);
+    assert_eq!(reopened.session().pool.get(source).unwrap().buffer.channels, signal);
+    std::fs::remove_dir_all(dir).unwrap();
+}

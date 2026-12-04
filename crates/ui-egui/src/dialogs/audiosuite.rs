@@ -22,6 +22,34 @@ fn reverse_effect_checkbox(ui: &mut egui::Ui, key: egui::Id, process: &str) -> b
     reverse
 }
 
+fn processing_scope(ui: &mut egui::Ui, process: &str) -> (bool, bool, f64) {
+    if !soundcraft_engine::cmd::audio_process_supports_handles(process) {
+        return (false, false, 0.0);
+    }
+    let continuous_key = egui::Id::unique("audiosuite_continuous_selection");
+    let mut continuous = ui.data(|data| data.get_temp::<bool>(continuous_key)).unwrap_or(false);
+    ui.checkbox(&mut continuous, crate::localization::text("Continuous selection"));
+    ui.data_mut(|data| data.insert_temp(continuous_key, continuous));
+    if continuous {
+        return (true, false, 0.0);
+    }
+    let key = egui::Id::unique("audiosuite_whole_source");
+    let mut whole_source = ui.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
+    ui.checkbox(&mut whole_source, crate::localization::text("Whole source"));
+    ui.data_mut(|data| data.insert_temp(key, whole_source));
+    if whole_source {
+        return (false, true, 0.0);
+    }
+    let handle_key = egui::Id::unique("audiosuite_handle_seconds");
+    let mut handle_seconds = ui.data(|data| data.get_temp::<f64>(handle_key)).unwrap_or_default();
+    ui.horizontal(|ui| {
+        let label = ui.label(crate::localization::text("Handle length (seconds)"));
+        ui.add(egui::DragValue::new(&mut handle_seconds).range(0.0..=60.0).speed(0.01).fixed_decimals(3)).labelled_by(label.id);
+    });
+    ui.data_mut(|data| data.insert_temp(handle_key, handle_seconds));
+    (false, false, handle_seconds)
+}
+
 /// Process-parameter window for the chosen AudioSuite process, with its controls and Render action.
 pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
     let Some(process) = app.ui.audiosuite.clone() else { return };
@@ -82,23 +110,7 @@ pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
             }
         }
         ui.ctx().memory_mut(|m| m.data.insert_temp(key, params.clone()));
-        let mut handle_seconds = 0.0;
-        let mut continuous = false;
-        if soundcraft_engine::cmd::audio_process_supports_handles(&process) {
-            let continuous_key = egui::Id::unique("audiosuite_continuous_selection");
-            continuous = ui.ctx().data(|data| data.get_temp::<bool>(continuous_key)).unwrap_or(false);
-            ui.checkbox(&mut continuous, crate::localization::text("Continuous selection"));
-            ui.ctx().data_mut(|data| data.insert_temp(continuous_key, continuous));
-            if !continuous {
-                let handle_key = egui::Id::unique("audiosuite_handle_seconds");
-                handle_seconds = ui.ctx().data(|data| data.get_temp::<f64>(handle_key)).unwrap_or_default();
-                ui.horizontal(|ui| {
-                    let label = ui.label(crate::localization::text("Handle length (seconds)"));
-                    ui.add(egui::DragValue::new(&mut handle_seconds).range(0.0..=60.0).speed(0.01).fixed_decimals(3)).labelled_by(label.id);
-                });
-                ui.ctx().data_mut(|data| data.insert_temp(handle_key, handle_seconds));
-            }
-        }
+        let (continuous, whole_source, handle_seconds) = processing_scope(ui, &process);
         let reverse_effect = reverse_effect_checkbox(ui, key, &process);
         let playlist_key = egui::Id::unique("audiosuite_use_in_playlist");
         let mut use_in_playlist = ui.ctx().data(|data| data.get_temp::<bool>(playlist_key)).unwrap_or(true);
@@ -120,7 +132,7 @@ pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
             let p: serde_json::Map<String, Value> = params.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
             json!({
                 "process": process, "params": p, "handle_seconds": handle_seconds, "reverse_effect": reverse_effect,
-                "use_in_playlist": use_in_playlist, "continuous": continuous,
+                "use_in_playlist": use_in_playlist, "continuous": continuous, "whole_source": whole_source,
             })
         };
         let available = app.player.as_ref().is_some_and(|player| !player.silent);

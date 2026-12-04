@@ -18,7 +18,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "AudioSuite Process",
             [],
             None,
-            "{process: <effect id from engine.plugins, engine.clap_plugins or engine.vst3_plugins> | normalize | reverse | invert | gain | duplicate | time_stretch | pitch_shift | varispeed | speed_ramp | signal_generator, params?: {..}, clips?, tracks?, start?, end?, handle_seconds?: 0..60, reverse_effect?: bool, use_in_playlist?: bool, continuous?: bool} — continuous=true renders the exact edit range on each selected audio track; use_in_playlist=false returns processed source IDs without placing clips; handles retain processed audio beyond the selected clips for length-preserving effects; signal_generator fills start..end (default: the selection) on each selected audio track; speed_ramp takes change (0 slow down, 1 speed up), selection (0 fit to, 1 extend) and fades (1 on, 0 off)",
+            "{process: <effect id from engine.plugins, engine.clap_plugins or engine.vst3_plugins> | normalize | reverse | invert | gain | duplicate | time_stretch | pitch_shift | varispeed | speed_ramp | signal_generator, params?: {..}, clips?, tracks?, start?, end?, handle_seconds?: 0..60, whole_source?: bool, reverse_effect?: bool, use_in_playlist?: bool, continuous?: bool} — continuous=true renders the exact edit range on each selected audio track; use_in_playlist=false returns processed source IDs without placing clips; handles retain processed audio beyond the selected clips for length-preserving effects; signal_generator fills start..end (default: the selection) on each selected audio track; speed_ramp takes change (0 slow down, 1 speed up), selection (0 fit to, 1 extend) and fades (1 on, 0 off)",
             has_selection,
             process
         ),
@@ -27,7 +27,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Audition Offline Effect",
             [],
             None,
-            "{process, params?, clips?, tracks?, start?, end?, handle_seconds?, continuous?, reverse_effect?, bypass?: bool} previews the effect through desktop audio",
+            "{process, params?, clips?, tracks?, start?, end?, handle_seconds?, whole_source?, continuous?, reverse_effect?, bypass?: bool} previews the effect through desktop audio",
             has_selection,
             preview::start
         ),
@@ -64,6 +64,30 @@ fn requested_handles(e: &Engine, p: &Value, name: &str) -> Result<Samples> {
     Ok(e.session().sample_rate.samples(seconds))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClipScope {
+    Handles(Samples),
+    WholeSource,
+}
+
+impl ClipScope {
+    fn from_options(e: &Engine, p: &Value, name: &str) -> Result<Self> {
+        let handles = requested_handles(e, p, name)?;
+        match p.get("whole_source").map(Value::as_bool) {
+            None | Some(Some(false)) => Ok(Self::Handles(handles)),
+            Some(Some(true)) if handles == 0 && audio_process_supports_handles(name) => Ok(Self::WholeSource),
+            Some(Some(true)) => {
+                Err(bad("audiosuite.process", "whole-source processing requires a length-preserving effect with no separate handle length"))
+            }
+            Some(None) => Err(bad("audiosuite.process", "whole_source must be a boolean")),
+        }
+    }
+
+    fn keeps_trim(self) -> bool {
+        self != Self::Handles(0)
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Handles {
     before: Samples,
@@ -71,7 +95,11 @@ struct Handles {
 }
 
 impl Handles {
-    fn for_clip(s: &Session, clip: &Clip, want: Samples) -> Self {
+    fn for_clip(s: &Session, clip: &Clip, scope: ClipScope) -> Self {
+        let want = match scope {
+            ClipScope::Handles(samples) => samples,
+            ClipScope::WholeSource => MAX_POSITION,
+        };
         let Some(audio) = clip.source().and_then(|src| s.pool.get(src)).filter(|_| want > 0) else { return Self::default() };
         let (file_start, file_end) = super::edit::file_span(clip, audio.frames() as Samples);
         let before = clip.start.saturating_sub(file_start.max(-MAX_POSITION)).clamp(0, want);
@@ -178,13 +206,13 @@ fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Resul
         Some(value) => value.as_bool().ok_or_else(|| bad("audiosuite.process", "use_in_playlist must be boolean"))?,
         None => true,
     };
-    let wanted_handles = requested_handles(e, p, &name)?;
+    let scope = ClipScope::from_options(e, p, &name)?;
     let continuous = match p.get("continuous") {
         Some(value) => value.as_bool().ok_or_else(|| bad("audiosuite.process", "continuous must be boolean"))?,
         None => false,
     };
     if continuous {
-        validate_continuous(p, &name, wanted_handles)?;
+        validate_continuous(p, &name, scope)?;
     }
     if soundcraft_dsp::is_generator(&name) && p.get("clips").is_none() && p.get("clip").is_none() {
         let r = range_param(e, "audiosuite.process", p)?;
@@ -254,14 +282,14 @@ fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Resul
     // the command (and undo holds it), so cap the total output across clips, not just each one.
     // (pitch_shift resamples its stretched result back to the input length)
     let grows = if name == "pitch_shift" { 1.0 } else { growth(&name, ratio, semitones, sr.as_f64(), to, selection).max(1.0) };
-    validate_budget(e.session(), &ids, wanted_handles, most, grows, sample_budget)?;
+    validate_budget(e.session(), &ids, scope, most, grows, sample_budget)?;
     let mut sources = Vec::new();
     for id in ids {
         let Some((track, clip)) = e.session().find_clip(id).map(|(t, c)| (t, c.clone())) else { continue };
         if !clip.is_audio() {
             continue;
         }
-        let handles = Handles::for_clip(e.session(), &clip, wanted_handles);
+        let handles = Handles::for_clip(e.session(), &clip, scope);
         let out = render(render_input(e.session(), track, &clip, handles))?;
         let frames = out.first().map_or(0, Vec::len);
         if frames == 0 {
@@ -278,10 +306,9 @@ fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Resul
         let mut nc: Clip = clip.clone();
         nc.name = new_name;
         nc.content = ClipContent::Audio { source: src, offset: handles.rendered_start(&name) };
-        nc.length = match wanted_handles {
-            0 => i64::try_from(frames).unwrap_or(nc.length),
-            _ => clip.length,
-        };
+        if !scope.keeps_trim() {
+            nc.length = i64::try_from(frames).unwrap_or(nc.length);
+        }
         nc.clamp_fades();
         // The render already has the clip's stretch applied; keeping it would stretch the new file again.
         nc.stretch = 1.0;
@@ -300,11 +327,12 @@ fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Resul
     }
 }
 
-fn validate_budget(s: &Session, ids: &[ClipId], wanted_handles: Samples, limit: usize, growth: f64, mut budget: usize) -> Result<()> {
+fn validate_budget(s: &Session, ids: &[ClipId], scope: ClipScope, limit: usize, growth: f64, mut budget: usize) -> Result<()> {
     for &id in ids {
         let Some((track, clip)) = s.find_clip(id).filter(|(_, clip)| clip.is_audio()) else { continue };
+        check_source_scope(s, clip, scope)?;
         let channels = s.track(track).map_or(1, |t| t.channels()).max(1);
-        let frames = Handles::for_clip(s, clip, wanted_handles).span(clip).len();
+        let frames = Handles::for_clip(s, clip, scope).span(clip).len();
         crate::io::refuse_longer(s, "audiosuite.process", &clip.name, "process", frames, limit.min(crate::io::render_limit(channels)))?;
         let samples = ((frames.max(0) as f64 * growth).ceil() as usize).saturating_mul(channels);
         budget = budget.checked_sub(samples).ok_or_else(|| bad("audiosuite.process", "too much audio to process in one command"))?;
@@ -312,13 +340,29 @@ fn validate_budget(s: &Session, ids: &[ClipId], wanted_handles: Samples, limit: 
     Ok(())
 }
 
-fn validate_continuous(p: &Value, name: &str, handles: Samples) -> Result<()> {
+fn check_source_scope(s: &Session, clip: &Clip, scope: ClipScope) -> Result<()> {
+    if scope != ClipScope::WholeSource {
+        return Ok(());
+    }
+    let audio = clip
+        .source()
+        .and_then(|source| s.pool.get(source))
+        .filter(|audio| audio.frames() > 0)
+        .ok_or_else(|| bad("audiosuite.process", format!("the source for `{}` must be online", clip.name)))?;
+    let (start, end) = super::edit::file_span(clip, audio.frames() as Samples);
+    if start < -MAX_POSITION || end > MAX_POSITION || start > clip.start || end < clip.end() {
+        return Err(bad("audiosuite.process", format!("the whole source for `{}` is outside the renderable range", clip.name)));
+    }
+    Ok(())
+}
+
+fn validate_continuous(p: &Value, name: &str, scope: ClipScope) -> Result<()> {
     let cmd = "audiosuite.process";
     if !audio_process_supports_handles(name) {
         return Err(bad(cmd, "this process does not support a continuous selection"));
     }
-    if handles > 0 {
-        return Err(bad(cmd, "handles are available when processing individual clips"));
+    if scope.keeps_trim() {
+        return Err(bad(cmd, "handles and whole-source processing are available when processing individual clips"));
     }
     if p.get("clips").is_some() || p.get("clip").is_some() {
         return Err(bad(cmd, "a continuous render takes an edit range and audio tracks"));
