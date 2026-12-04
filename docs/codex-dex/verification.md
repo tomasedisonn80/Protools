@@ -1,19 +1,9 @@
 # Codex-Dex Linux verification
 
-Candidate `cb95704b` has Linux regression evidence for **802** of the [1,000 inventoried workflows](parity.md).
-**198** inventory entries remain open.
+Candidate `065e9de7` has Linux regression evidence for **817** of the [1,000 inventoried workflows](parity.md).
+**183** inventory entries remain open.
 
-All **62 selected Linux tests** passed on this candidate. The tests include
-numbered-frame DNxHD and DNxHR seeks, edited-picture export, HEVC and ProRes
-MXF playback with embedded audio, and independent linear timecode input,
-output, and picture alignment.
-
-The desktop and native callback tests cover an independently routed hardware
-cue, AFL and PFL solo monitoring, delay compensation on armed tracks, linked
-send panning, real plug-in object automation, and aligned PCM delivery for a
-named set of objects. Session tests reopened saved I/O profiles, local shared
-copies, restored cache media, and resumed deferred imports. The scoped
-filesystem guard and the two locale catalog tests also passed.
+This batch passed 27 native Linux tests covering 15 additional workflows. Tests exercised half-speed recording and separate rolling takes, session recovery with plug-ins disabled, MIDI editing and instrument controls, saved I/O maps and project cache settings, and audio effects. Stereo headphone rendering passed an independent decode and energy check for both channels. An independent ADM parser also verified the authored object metadata in the exported file.
 
 The full native Linux desktop and CLI build at `219238c2` passed an Xvfb playtest. It reopened an
 11-track project, exercised automation and range selection in the MIDI and Score editors, and tiled
@@ -71,6 +61,8 @@ timing and input tests use simulated devices.
 | DX-052 | Edit a recorded note's expression together with that note | `moving_and_deleting_an_expressive_note_keeps_other_members_and_restores_the_take_on_undo` · `piano_roll_moves_and_deletes_only_one_expressive_notes_member_events` |
 | DX-053 | Automatically distinguish alternate audio takes by color | `color_loop_takes_is_a_keyboard_operable_options_checkbox` · `recorded_loop_colors_are_drawn_in_their_own_playlist_lanes` · `colored_loop_passes_keep_distinct_playlist_colors_after_reopen` |
 | DX-054 | Start playback from an independent point while preserving a loop and edit selection | `independent_dynamic_start_enters_the_native_loop_without_moving_either_selection` |
+| DX-055 | Record at half speed | `half_speed_recording_saves_continuous_device_samples_and_plays_an_octave_higher` |
+| DX-056 | Punch recording in and out per track while the transport rolls | `two_rolling_track_punches_write_only_their_own_callback_intervals` · `overlapping_unfinished_track_punches_recover_at_independent_starts` |
 | DX-057 | Start playback in sync with incoming MIDI Timecode | `quarter_frames_require_order_and_compensate_across_the_drop_frame_boundary` · `online_transport_waits_for_its_midi_timecode_and_starts_at_the_decoded_position` |
 | DX-058 | Generate MIDI Timecode tied to the session position | `native_timecode_output_advances_from_session_origin_and_reanchors_after_locate` |
 | DX-059 | Follow MIDI Machine Control from a selected controller | `machine_control_accepts_only_complete_universal_commands_on_open_connections` · `machine_control_plays_and_stops_only_from_the_selected_source_and_device` |
@@ -87,6 +79,11 @@ timing and input tests use simulated devices.
 | DX-070 | Use a compatible third-party insert for an offline render | `audiosuite_renders_hosted_clap_gain_and_compensates_its_changed_latency` · `audiosuite_host_refusal_and_a_late_processing_error_leave_the_session_untouched` |
 | DX-071 | Delay a track by an exact number of samples with an insert | `time_shift_uses_the_configured_sample_delay_from_the_first_stereo_block` |
 | DX-072 | Load an impulse response into a convolution reverb | `convolution_reverb_routes_and_restores_a_stereo_impulse_response` · `realtime_prepares_a_new_convolution_only_when_the_response_changes` · `impulse_response_editor_announces_loaded_and_missing_media` |
+| DX-073 | Compress selected frequency ranges independently | `registered_multiband_compresses_each_selected_band_and_preserves_other_tones` · `neutral_crossovers_sum_at_unity_including_both_split_points` · `multiband_insert_editor_exposes_independent_settings_and_the_mix_uses_them` |
+| DX-074 | Route frequency bands independently to downstream tracks | `band_splitter_routes_in_the_native_editor_and_meters_independent_aux_returns` |
+| DX-075 | Apply a configurable guitar amplifier stage to direct input | `guitar_amplifier_changes_harmonics_and_recalls_all_controls` |
+| DX-076 | Process an already amplified signal through a standalone cabinet stage | `cabinet_filters_a_standalone_signal_and_bypass_preserves_the_rest_of_the_chain` |
+| DX-078 | Learn an instrument parameter from a hardware MIDI controller | `instrument_cutoff_learns_one_device_channel_and_cc_and_recalls_after_reopen` |
 | DX-079 | Save and recall named clip effect presets | `named_clip_effects_preset_recalls_eq_and_dynamics_in_a_different_reopened_session` |
 | DX-080 | Save an independent session copy at a different sample rate | `save_session_copy_dialog_resamples_audio_and_reopens_at_the_selected_rate` |
 | DX-081 | Save a session copy containing only its active playlists | `active_playlists_copy_opens_without_the_source_project_or_alternate_audio` · `an_active_playlists_copy_can_restore_a_pitch_corrected_take` · `a_keyboard_selected_copy_option_saves_the_active_playlist` |
@@ -101,6 +98,8 @@ timing and input tests use simulated devices.
 | DX-091 | Assign a track output directly to multiple paths | `direct_output_chooser_fans_out_compensated_pcm_and_removes_only_the_clicked_path` |
 | DX-092 | Route a source as an individually addressable audio object | `two_addressed_objects_render_separate_dry_pcm_and_reopen_on_the_same_inputs` · `renderer_object_output_selector_routes_two_tracks_to_distinct_inputs` |
 | DX-094 | Organize immersive beds and objects into delivery groups | `a_named_delivery_group_keeps_its_bed_object_and_adm_identity_through_save_and_rename` |
+| DX-095 | Monitor a spatial mix binaurally on headphones | `binaural_headphones_render_distinct_directions_without_altering_the_authored_mix` · `renderer_headphone_downmix_is_available_in_the_monitor_and_persists_on_reopen` |
+| DX-096 | Store a per-object binaural render setting for delivery | `adm_round_trips_independent_headphone_metadata_for_two_object_channels` · `the_panner_sets_and_clears_headphone_delivery_modes_independently` |
 | DX-097 | Render a selected set of objects to a separate delivery mix | `the_renderer_writes_the_chosen_delivery_group_and_leaves_other_object_pcm_out` |
 | DX-099 | Keep reference tracks visible when scrolling the edit window | `pinning_from_the_track_header_keeps_reference_visible_on_the_shared_timeline` |
 | DX-100 | Move keyboard focus between pinned and scrolling tracks | `keyboard_switch_focuses_operable_headers_in_both_edit_track_regions` |
@@ -136,6 +135,7 @@ timing and input tests use simulated devices.
 | DX-131 | Spell written accidentals according to key changes | `spelling_preserves_register_across_enharmonic_octave_boundaries` · `the_score_spells_one_pitch_differently_across_key_changes` |
 | DX-133 | Give piano-roll keys custom names per track | `piano_roll_key_names_are_independent_per_track_and_survive_session_reopen` |
 | DX-134 | Edit notes from multiple tracks in one piano roll | `moving_notes_in_one_or_more_parts_uses_each_notes_clip_identity` |
+| DX-135 | Mute an individual MIDI note without deleting it | `piano_roll_mutes_one_note_and_unmute_restores_the_original_audio` |
 | DX-136 | Draw and reshape MIDI CC events in a controller lane | `piano_roll_draws_then_moves_cc1_points_without_touching_notes_or_other_controllers` |
 | DX-137 | Filter the event list by MIDI event type | `midi_event_list_shows_only_cc_then_restores_notes_without_changing_playback` |
 | DX-138 | Edit typed onset, pitch and duration from an event list row | `event_list_types_three_note_values_in_one_edit_and_keeps_row_identity_when_sorted` |
@@ -384,6 +384,7 @@ timing and input tests use simulated devices.
 | DX-448 | Load named banks and patches from a permitted device definition | `a_reopened_midi_definition_keeps_two_distinct_named_banks_with_the_same_program` |
 | DX-449 | Set the default external bank and program for a MIDI track | `saved_track_program_sends_bank_bytes_before_default_and_later_clip_program` |
 | DX-450 | Monitor incoming MIDI through a fixed external target independently of track selection | `fixed_external_midi_monitor_forwards_once_without_armed_tracks_and_stops_when_disabled` |
+| DX-465 | Restore session-specific I/O configuration without replacing all application settings | `saved_session_output_map_restores_compatible_channels_and_reports_unavailable_ports` |
 | DX-482 | Correct a recorded channel name without changing the channel index | `workspace_renames_one_recorded_bwf_channel_without_changing_indices_metadata_or_pcm` |
 | DX-483 | Search selected source roots for production-channel candidates without importing them | `workspace_finds_production_channels_only_in_selected_folders_without_importing_media` |
 | DX-484 | Choose production metadata criteria used to match audio against a guide | `selected_guide_criteria_filter_overlapping_takes_and_guard_channel_replacement` |
@@ -514,6 +515,7 @@ timing and input tests use simulated devices.
 | DX-642 | Inspect total mix delay in session settings | `total_mix_delay_reports_track_and_return_inserts_and_refreshes_after_removal` · `session_setup_displays_the_latest_reported_total_mix_delay` |
 | DX-643 | Inspect reported insert delay and applied compensation per track | `strip_delay_snapshot_distinguishes_reported_insert_delay_from_compensation` · `mix_strip_shows_processor_delay_and_compensation_for_each_track` |
 | DX-644 | Display and enter delay compensation values in samples or milliseconds | `delay_units_convert_readouts_and_enter_equivalent_offsets_without_changing_storage` |
+| DX-645 | Match bus and hardware input meter timing to audio presentation independently | `bus_and_hardware_input_meter_timing_follow_the_output_independently` · `session_setup_toggles_bus_and_raw_input_meter_timing_independently` |
 | DX-646 | Add or bypass a signed manual compensation offset for one track | `signed_manual_delay_offsets_shift_one_track_and_bypass_preserves_the_offset` |
 | DX-647 | Disregard one track's reported plugin delay while keeping compensation enabled | `disregarding_one_reported_delay_keeps_its_effect_running_and_other_tracks_aligned` |
 | DX-648 | Identify tracks whose delay exceeds available compensation | `a_plugins_bogus_latency_is_capped` · `strip_delay_snapshot_distinguishes_reported_insert_delay_from_compensation` · `mix_strip_shows_processor_delay_and_compensation_for_each_track` |
@@ -789,9 +791,11 @@ timing and input tests use simulated devices.
 | DX-942 | Adjust note quantization from the piano-roll toolbar | `toolbar_strength_scales_the_note_onset_correction` |
 | DX-946 | Remove one entry from the recent session list | `removing_one_recent_survives_loading_saved_preferences` |
 | DX-947 | Add supported same-rate media in its native container to a mixed-format session | `native_import_keeps_mixed_pcm_file_bytes_and_clip_playback_after_save` · `native_import_refuses_resampling_and_does_not_save_replaced_audio` |
+| DX-948 | Reuse a managed session's waveform peaks across reopen | `managed_session_reuses_peaks_and_rebuilds_missing_or_stale_cache` |
 | DX-950 | Omit regenerable elastic renders from a portable session copy | `portable_copy_regenerates_omitted_elastic_audio_from_its_saved_warp` |
 | DX-953 | Keep version-specific checkpoints while aging out older autosaves | `automatic_retention_is_per_version_and_keeps_restorable_milestones_offline` |
 | DX-954 | Rename a saved project version while retaining its revision history | `renaming_a_closed_version_preserves_its_identity_and_another_open_version` |
+| DX-955 | Remove a single saved checkpoint from a version's history | `removing_the_middle_checkpoint_keeps_both_neighbors_restorable_offline` |
 | DX-957 | Magnify time directly from a timebase ruler | `zooming_from_a_timebase_ruler_anchors_the_click_and_fits_the_drag` |
 | DX-958 | Recall the last used horizontal scale when reentering Zoom Toggle | `last_scale_reuses_a_zoomed_view_at_a_different_range` |
 | DX-959 | Switch selected tracks to specified data views during Zoom Toggle | `zoom_toggle_distinguishes_notes_view_and_restores_the_midi_clip_thumbnail` · `zoom_toggle_restores_only_the_changed_track_views_after_reopening` |
@@ -827,4 +831,5 @@ timing and input tests use simulated devices.
 | DX-993 | Automatically create a click track in a new session | `automatic_click_preference_applies_to_new_sessions_only` · `routed_click_obeys_its_output_bus_and_mute` |
 | DX-996 | Optionally clear the selection range when opening a MIDI or Score Editor | `opening_musical_editors_can_collapse_the_edit_range_without_changing_clips` |
 | DX-997 | Route live MIDI monitoring to the selected Instrument track without arming it | `stopped_midi_monitoring_can_follow_unarmed_instrument_selection` |
+| DX-999 | Show a coarse waveform while full detail loads | `a_session_waveform_refines_in_place_while_the_edit_tools_stay_available` |
 | DX-1000 | Optionally mute severe overrange bursts during playback | `playback_mutes_only_overrange_frames_when_peak_protection_is_enabled` |
