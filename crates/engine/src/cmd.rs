@@ -42,6 +42,7 @@ mod query;
 mod room_tone;
 pub(crate) mod sampler;
 mod setup_more;
+pub use setup_more::midi_machine_control;
 mod strip_silence;
 mod surround;
 mod tab;

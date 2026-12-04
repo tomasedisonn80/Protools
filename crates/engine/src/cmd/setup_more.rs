@@ -132,6 +132,7 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({"enabled": s.edit.flag("midi.beat_clock"), "offset": s.edit.value("midi.beat_clock.offset", 0.0), "destination": text(&s.edit, "midi.beat_clock.destination")}))
         }),
+        cmd!(noundo "setup.midi_machine_control", "MIDI Machine Control...", ["Setup", "MIDI"], None, "{source?: port name or null, device_id?: 0..127} — receive transport commands from a MIDI port", always, configure_machine_control),
         cmd!(noundo "setup.midi_input_filter", "MIDI Input Filter...", ["Setup", "MIDI"], None, "{filter?: [notes|pitch_bend|mono_aftertouch|poly_aftertouch|program|cc|sysex|realtime], allow?: [...]} — filtered kinds are not recorded", always, midi_filter),
         cmd!(noundo "setup.midi_input_devices", "MIDI Input Devices...", ["Setup", "MIDI"], None, "{enable?: [names], disable?: [names]}", always, midi_inputs),
         cmd!(noundo "setup.transcription_settings", "Transcription Settings...", ["Setup"], None, "{enabled?: bool, language?: 'en'}", always, |e, p| {
@@ -302,6 +303,49 @@ fn recording_time(e: &mut Engine, p: &Value) -> Result<Value> {
     let fallback = if cfg!(target_arch = "wasm32") { std::path::PathBuf::new() } else { std::env::temp_dir() };
     let report = crate::io::recording_time(e, &fallback, rate);
     serde_json::to_value(report).map_err(|error| EngineError::Io(error.to_string()))
+}
+
+const MACHINE_SOURCE: &str = "midi.machine_control.source";
+const MACHINE_DEVICE: &str = "midi.machine_control.device";
+
+/// Configured MIDI Machine Control source and exact device ID. ID 127 selects all-call messages.
+pub fn midi_machine_control(session: &Session) -> (Option<&str>, u8) {
+    let prefix = "midi.machine_control.source=";
+    let edit = &session.edit;
+    let source = edit
+        .flags
+        .range::<str, _>((std::ops::Bound::Included(prefix), std::ops::Bound::Unbounded))
+        .next()
+        .and_then(|setting| setting.strip_prefix(prefix))
+        .filter(|source| !source.is_empty());
+    let device = edit.value(MACHINE_DEVICE, 127.0).clamp(0.0, 127.0) as u8;
+    (source, device)
+}
+
+fn configure_machine_control(e: &mut Engine, p: &Value) -> Result<Value> {
+    let command = "setup.midi_machine_control";
+    let source = match p.get("source") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(value) => Some(Some(
+            value.as_str().map(str::trim).filter(|name| !name.is_empty()).ok_or_else(|| bad(command, "source must be a MIDI port name or null"))?,
+        )),
+    };
+    let device = p
+        .get("device_id")
+        .map(|value| value.as_u64().filter(|id| *id <= 127).ok_or_else(|| bad(command, "device_id must be an integer from 0 to 127")))
+        .transpose()?;
+    if source.is_some() || device.is_some() {
+        let edit = &mut e.session_mut().edit;
+        if let Some(source) = source {
+            set_text(edit, MACHINE_SOURCE, source);
+        }
+        if let Some(device) = device {
+            edit.values.insert(MACHINE_DEVICE.into(), device as f64);
+        }
+    }
+    let (source, device) = midi_machine_control(e.session());
+    Ok(json!({"source": source, "device_id": device}))
 }
 
 fn peripherals(e: &mut Engine, p: &Value) -> Result<Value> {

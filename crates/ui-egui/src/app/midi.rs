@@ -145,13 +145,48 @@ impl SoundApp {
         (take.clips.len(), midi_take_problem(take.gaps, uncollected, confirmed))
     }
 
+    /// Translate MIDI Machine Control from the selected port and device ID into regular
+    /// transport requests before the desktop consumes them.
+    pub(crate) fn receive_midi_machine_control(&mut self) {
+        use soundcraft_playback::midi::MachineCommand;
+
+        let Some(inputs) = &self.midi_inputs else { return };
+        let messages = inputs.feed().take_machine_control();
+        if messages.is_empty() {
+            return;
+        }
+        let (source, device_id) = soundcraft_engine::cmd::midi_machine_control(self.engine.session());
+        let Some(source) = source.filter(|name| inputs.ports().iter().any(|port| port.open && port.name == *name)) else { return };
+        let source = inputs.feed().ports().assign(source);
+        let mut playing = self.is_playing();
+        for message in messages {
+            if source == u8::MAX || message.port != source || message.device != device_id {
+                continue;
+            }
+            let request = match message.command {
+                MachineCommand::Play if playing => continue,
+                MachineCommand::Play => {
+                    playing = true;
+                    soundcraft_engine::TransportRequest::Play
+                }
+                MachineCommand::Stop => {
+                    playing = false;
+                    soundcraft_engine::TransportRequest::Stop
+                }
+            };
+            self.engine.transport_requests.push(request);
+        }
+    }
+
     /// Open the MIDI inputs once, hand them to the audio engine, and keep following devices that
     /// are plugged in or removed. Collects what is played while recording.
-    pub(crate) fn service_midi(&mut self, now: f64) {
+    pub(crate) fn service_midi(&mut self, now: f64, ctx: &egui::Context) {
         let Some(p) = &self.player else { return };
         match &mut self.midi_inputs {
             None => {
                 let m = MidiInputs::open(self.ui.midi_inputs_off.clone());
+                let ctx = ctx.clone();
+                m.feed().set_machine_control_wakeup(std::sync::Arc::new(move || ctx.request_repaint()));
                 p.set_midi(std::sync::Arc::clone(m.feed()));
                 self.midi_inputs = Some(m);
                 self.midi_scan_at = now;

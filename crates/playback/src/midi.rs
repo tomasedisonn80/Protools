@@ -145,11 +145,42 @@ fn lost_entry(port: u8) -> u32 {
     pack(&LiveMidi { offset: 0, port, status: RecordedMidi::LOST, data1: 0, data2: 0 })
 }
 
+/// Transport commands from a MIDI Machine Control source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MachineCommand {
+    Stop,
+    Play,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MachineControl {
+    pub port: u8,
+    pub device: u8,
+    pub command: MachineCommand,
+}
+
+impl MachineControl {
+    fn decode(port: u8, data: &[u8]) -> Option<Self> {
+        // Universal real-time SysEx, MMC command sub-ID, single-byte transport command.
+        let &[0xF0, 0x7F, device @ 0..=127, 0x06, command, 0xF7] = data else { return None };
+        let command = match command {
+            0x01 => MachineCommand::Stop,
+            0x02 => MachineCommand::Play,
+            _ => return None,
+        };
+        Some(Self { port, device, command })
+    }
+}
+
+const MAX_MACHINE_COMMANDS: usize = 64;
+
 pub(crate) struct MidiWriters {
     /// Ports whose input queue overflow has yet to be written into the queue.
     owed: u64,
     /// Physically held notes, one pitch bitset per device and channel.
     held: [[u128; 16]; 64],
+    machine: std::collections::VecDeque<MachineControl>,
+    wake_machine: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl MidiWriters {
@@ -226,7 +257,12 @@ impl Default for MidiFeed {
         MidiFeed {
             ports: Arc::new(MidiPorts::default()),
             incoming: Ring::new(INCOMING),
-            writers: Mutex::new(MidiWriters { owed: 0, held: [[0; 16]; 64] }),
+            writers: Mutex::new(MidiWriters {
+                owed: 0,
+                held: [[0; 16]; 64],
+                machine: std::collections::VecDeque::with_capacity(MAX_MACHINE_COMMANDS),
+                wake_machine: None,
+            }),
             recorded: Ring::new(RECORDED),
             #[cfg(not(target_arch = "wasm32"))]
             epoch: Instant::now(),
@@ -289,7 +325,7 @@ impl MidiFeed {
     }
 
     /// A message arrived from `port` (called on a MIDI system thread). Channel messages go on to
-    /// the audio thread; system messages (clock, SysEx, active sensing) are dropped.
+    /// the audio thread. MIDI Machine Control goes to the desktop transport separately.
     ///
     /// The bytes come from a device, real or virtual, and are not trusted: a message that does
     /// not start with a channel status byte or is shorter than its kind needs is dropped, data
@@ -306,6 +342,10 @@ impl MidiFeed {
     }
 
     fn receive_from(&self, open: Option<&AtomicBool>, port: u8, bytes: &[u8]) {
+        if let Some(message) = MachineControl::decode(port, bytes) {
+            self.receive_machine_control(open, message);
+            return;
+        }
         let Some(&status) = bytes.first().filter(|s| (0x80..0xF0).contains(*s)) else { return };
         // Program change and channel pressure have one data byte, the rest two.
         let needs = if matches!(status & 0xF0, 0xC0 | 0xD0) { 2 } else { 3 };
@@ -360,6 +400,7 @@ impl MidiFeed {
     pub fn close_port(&self, open: &AtomicBool, port: u8) {
         let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
         open.store(false, Ordering::Release);
+        writers.machine.retain(|event| event.port != port);
         writers.clear_held(port);
         self.port_lost_at(port, self.now());
     }
@@ -368,8 +409,38 @@ impl MidiFeed {
     /// holds. Called when the queue is full and when a port closes.
     pub fn port_lost(&self, port: u8) {
         let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
+        writers.machine.retain(|event| event.port != port);
         writers.clear_held(port);
         self.port_lost_at(port, self.now());
+    }
+
+    fn receive_machine_control(&self, open: Option<&AtomicBool>, message: MachineControl) {
+        let wake = {
+            let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
+            if open.is_some_and(|gate| !gate.load(Ordering::Acquire)) {
+                return;
+            }
+            let wake = if writers.machine.is_empty() { writers.wake_machine.clone() } else { None };
+            if writers.machine.len() == MAX_MACHINE_COMMANDS {
+                writers.machine.pop_front();
+            }
+            writers.machine.push_back(message);
+            wake
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    /// Wake the transport owner when new Machine Control commands arrive.
+    pub fn set_machine_control_wakeup(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.writers.lock().unwrap_or_else(PoisonError::into_inner).wake_machine = Some(wake);
+    }
+
+    /// Drain pending Machine Control commands on the UI thread. They never reach the audio
+    /// callback or performance recorder.
+    pub fn take_machine_control(&self) -> Vec<MachineControl> {
+        self.writers.lock().unwrap_or_else(PoisonError::into_inner).machine.drain(..).collect()
     }
 
     /// UI thread: pitches physically held on the devices and channels routed to `input`.
@@ -975,8 +1046,8 @@ mod backend {
 
     fn connect(name: &str, port: &MidiInputPort, feed: &Arc<MidiFeed>) -> Result<(Gate, MidiInputConnection<()>), String> {
         let mut input = MidiInput::new(CLIENT).map_err(|e| e.to_string())?;
-        // Clock, SysEx and active sensing are not used; do not wake up for them.
-        input.ignore(Ignore::All);
+        // Receive MMC SysEx. Clock and active sensing do not need to wake the device thread.
+        input.ignore(Ignore::TimeAndActiveSense);
         let index = feed.ports().assign(name);
         let feed = Arc::clone(feed);
         let gate: Gate = Arc::new(AtomicBool::new(true));
@@ -1067,6 +1138,43 @@ mod tests {
         assert_eq!(assign_names(&mut known, &[c, pad, b]), ["Keys", "Pad", "Keys (2)"]);
         assert_eq!(known.len(), 3);
         assert!(assign_names(&mut known, &[]).is_empty() && known.is_empty(), "ports that went away are forgotten");
+    }
+
+    #[test]
+    fn machine_control_accepts_only_complete_universal_commands_on_open_connections() {
+        let feed = MidiFeed::default();
+        let port = feed.ports().assign("Fixture transport");
+        let gate = AtomicBool::new(true);
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wakes_from_receiver = Arc::clone(&wakes);
+        feed.set_machine_control_wakeup(Arc::new(move || {
+            wakes_from_receiver.fetch_add(1, Ordering::Relaxed);
+        }));
+        for message in [
+            &[0xF0, 0x7F, 19, 0x06, 0x02][..],
+            &[0xF0, 0x7E, 19, 0x06, 0x02, 0xF7],
+            &[0xF0, 0x7F, 255, 0x06, 0x02, 0xF7],
+            &[0xF0, 0x7F, 19, 0x07, 0x02, 0xF7],
+            &[0xF0, 0x7F, 19, 0x06, 0x09, 0xF7],
+        ] {
+            feed.receive_while_open(&gate, port, message);
+        }
+        assert!(feed.take_machine_control().is_empty());
+        let play = [0xF0, 0x7F, 19, 0x06, 0x02, 0xF7];
+        let stop = [0xF0, 0x7F, 19, 0x06, 0x01, 0xF7];
+        feed.receive_while_open(&gate, port, &play);
+        feed.receive_while_open(&gate, port, &stop);
+        assert_eq!(
+            feed.take_machine_control(),
+            [MachineControl { port, device: 19, command: MachineCommand::Play }, MachineControl { port, device: 19, command: MachineCommand::Stop },]
+        );
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+        assert_eq!(feed.activity(), (0, None));
+        assert!(feed.next().is_none());
+        feed.receive_while_open(&gate, port, &play);
+        feed.close_port(&gate, port);
+        feed.receive_while_open(&gate, port, &stop);
+        assert!(feed.take_machine_control().is_empty());
     }
 
     #[test]

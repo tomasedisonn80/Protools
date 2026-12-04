@@ -2114,3 +2114,9 @@ automation	trim	微调
 	Commit and Keep Source	提交并保留源轨道
 	Commit and Deactivate Source	提交并停用源轨道
 	Commit Tracks Together	集中提交轨道
+	MIDI Polyphonic Expression	MIDI 复音表情
+	Playback uses a compatible instrument and preserves expression on each MIDI channel.	播放时使用兼容乐器，并保留各 MIDI 通道的表情。
+	MIDI Machine Control	MIDI 机器控制
+	MIDI Machine Control...	MIDI 机器控制...
+	Machine Control Source	机器控制源
+	Machine Control Device ID	机器控制设备 ID

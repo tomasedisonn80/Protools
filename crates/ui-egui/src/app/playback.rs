@@ -2249,6 +2249,62 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn machine_control_plays_and_stops_only_from_the_selected_source_and_device() {
+        use soundcraft_midi::{Note, Sequence};
+        use soundcraft_model::{ChannelFormat, Clip, Insert, Session, TrackKind};
+        use soundcraft_playback::midi::MidiInputs;
+
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("MMC sound fixture"));
+        let clip = session.new_clip_id();
+        let instrument = session.track_mut(track).unwrap();
+        instrument.instrument = Some(Insert::new("subtractive_synth"));
+        let sequence = Sequence {
+            notes: vec![Note { pitch: 59, velocity: 114, release_velocity: 60, channel: 0, start: 0, length: 1920 }],
+            ..Sequence::default()
+        };
+        instrument.playlist_mut().unwrap().clips.push(Clip::midi(clip, "Generated tone", 0, 48_000, sequence));
+        let engine = crate::Engine::new(session);
+        let (player, mut callback) = crate::Player::callback_fixture(engine.session_arc());
+        let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+        let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Fixture deck".into(), "Second fixture deck".into()]);
+        let feed = inputs.feed().clone();
+        let chosen = feed.ports().assign("Fixture deck");
+        let other = feed.ports().assign("Second fixture deck");
+        app.midi_inputs = Some(inputs);
+        app.attach_midi(app.player.as_ref().unwrap());
+        let mut audio = vec![0.0; 1024];
+        let send = |app: &mut SoundApp, port, id, command| {
+            feed.receive(port, &[0xF0, 0x7F, id, 0x06, command, 0xF7]);
+            app.receive_midi_machine_control();
+            app.handle_transport(0.0);
+        };
+
+        send(&mut app, chosen, 23, 0x02);
+        assert!(!app.is_playing(), "an unconfigured transport ignores the controller");
+        app.run("setup.midi_machine_control", json!({"source": "Fixture deck", "device_id": 23})).unwrap();
+        send(&mut app, other, 23, 0x02);
+        send(&mut app, chosen, 24, 0x02);
+        assert!(!app.is_playing());
+        send(&mut app, chosen, 23, 0x02);
+        callback(&mut audio);
+        callback(&mut audio);
+        assert!(app.is_playing());
+        assert!(audio.iter().any(|sample| sample.abs() > 0.003));
+
+        send(&mut app, chosen, 24, 0x01);
+        send(&mut app, other, 23, 0x01);
+        callback(&mut audio);
+        assert!(app.is_playing());
+        assert!(audio.iter().any(|sample| sample.abs() > 0.003));
+        send(&mut app, chosen, 23, 0x01);
+        callback(&mut audio);
+        assert!(!app.is_playing());
+        assert!(audio.iter().all(|sample| sample.abs() < 0.003));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn a_desktop_midi_take_waits_and_places_the_triggering_note_on_the_insertion() {
         use soundcraft_engine::{Engine, io::MidiPass};
         use soundcraft_model::{ChannelFormat, ClipContent, Session, TrackKind};

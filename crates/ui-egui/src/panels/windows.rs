@@ -1151,6 +1151,26 @@ fn midi_event_text(e: &soundcraft_mix::LiveMidi) -> String {
     }
 }
 
+fn midi_machine_control(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let (source, mut device_id) = soundcraft_engine::cmd::midi_machine_control(app.engine.session());
+    let mut selected = source.map(str::to_owned);
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        let label = crate::localization::text("Machine Control Source");
+        egui::ComboBox::from_label(label).selected_text(source.unwrap_or(crate::localization::text("None"))).show_ui(ui, |ui| {
+            changed |= ui.selectable_value(&mut selected, None, crate::localization::text("None")).changed();
+            for port in app.midi_inputs.iter().flat_map(|inputs| inputs.ports()).filter(|port| port.open) {
+                changed |= ui.selectable_value(&mut selected, Some(port.name.clone()), &port.name).changed();
+            }
+        });
+        let device = ui.label(crate::localization::text("Machine Control Device ID"));
+        changed |= ui.add(egui::DragValue::new(&mut device_id).range(0..=127)).labelled_by(device.id).changed();
+    });
+    if changed {
+        let _ = app.run("setup.midi_machine_control", json!({"source": selected, "device_id": device_id}));
+    }
+}
+
 /// The MIDI inputs of Setup › Playback Engine: every input port with a switch, and on request what
 /// arrives from it, to see that a keyboard gets through.
 fn midi_inputs(app: &mut SoundApp, ui: &mut egui::Ui) {
@@ -1377,6 +1397,9 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
         }
         ui.separator();
         midi_inputs(app, ui);
+        ui.separator();
+        ui.strong(crate::localization::text("MIDI Machine Control"));
+        midi_machine_control(app, ui);
     });
     if refresh {
         audio_systems(ctx, true);

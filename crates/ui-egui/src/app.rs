@@ -264,6 +264,7 @@ impl SoundApp {
             player.protect_against_noise_bursts(self.ui.noise_burst_protection);
         }
         // Stop the old playback before sending a replacement session to the audio thread.
+        self.receive_midi_machine_control();
         self.handle_transport(dt);
         if self.engine.revision != self.last_rev {
             self.last_rev = self.engine.revision;
@@ -276,7 +277,7 @@ impl SoundApp {
         self.write_automation();
         self.autosave();
         self.session_checkpoints();
-        self.service_midi(self.uptime);
+        self.service_midi(self.uptime, ctx);
         if self.recorder.is_none() && !self.recorder_failed && audio::wants_audio_input(self.engine.session()) {
             self.ensure_input();
         }
