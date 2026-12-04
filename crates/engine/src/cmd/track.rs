@@ -750,6 +750,9 @@ fn modify_group(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     };
     let s = e.session_mut();
+    if members.as_ref().is_some_and(|members| s.group(g).is_some_and(|group| group.members != *members)) {
+        playlist_groups::initialize_group(s, g);
+    }
     let Some(gr) = s.groups.iter_mut().find(|x| x.id == g) else { return Err(bad(CMD, "unknown `group`")) };
     if let Some(n) = name {
         gr.name = n;
@@ -1818,29 +1821,56 @@ pub(super) fn create_routed_click(s: &mut Session) {
 }
 
 fn new_playlist(e: &mut Engine, p: &Value, dup: bool) -> Result<Value> {
+    use soundcraft_model::playlist_generation::{self, TakeGeneration};
     let tracks = tracks_required(e, "track.playlist_new", p)?;
-    let name = str_param(p, "name").map(str::to_string);
+    let name = str_param(p, "name");
     let at_top = bool_or(p, "at_top", false);
     let s = e.session_mut();
-    for t in &tracks {
-        let mut clips = Vec::new();
-        if dup && let Some(tr) = s.track(*t) {
-            clips = tr.clips().to_vec();
+    let mut written = HashSet::new();
+    let mut created = Vec::new();
+    for driver in tracks {
+        if written.contains(&driver) {
+            continue;
         }
-        for c in &mut clips {
-            c.id = s.new_clip_id();
+        let groups: Vec<_> = playlist_groups::linked_groups(s, driver).map(|group| (group.id, group.members.clone())).collect();
+        let mut members = vec![driver];
+        for (id, peers) in &groups {
+            playlist_groups::initialize_group(s, *id);
+            members.extend(peers.iter().copied().filter(|&peer| s.track(peer).is_some_and(|track| track.kind.has_playlist())));
         }
-        if let Some(tr) = s.track_mut(*t) {
-            let n = name.clone().unwrap_or_else(|| format!("{}.{:02}", tr.name, tr.playlists.len() + 1));
-            let index = if at_top { 0 } else { tr.playlists.len() };
-            tr.playlists.insert(index, Playlist { name: n, clips });
-            tr.active_playlist = index;
-            if at_top {
-                shift_playlist_designations(s, *t);
+        let generation = if groups.is_empty() {
+            None
+        } else {
+            let number = members
+                .iter()
+                .flat_map(|&track| playlist_generation::generations(&s.edit, track))
+                .map(|(_, generation)| generation.number)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1);
+            Some(TakeGeneration { id: s.alloc(), number })
+        };
+        for track in members.into_iter().filter(|track| written.insert(*track)) {
+            let mut clips = if dup { s.track(track).map_or_else(Vec::new, |track| track.clips().to_vec()) } else { Vec::new() };
+            for clip in &mut clips {
+                clip.id = s.new_clip_id();
             }
+            let Some(owner) = s.track_mut(track) else { continue };
+            let number = generation.map_or(owner.playlists.len() as u64 + 1, |generation| generation.number);
+            let name = name.map(str::to_owned).unwrap_or_else(|| format!("{}.{number:02}", owner.name));
+            let index = if at_top { 0 } else { owner.playlists.len() };
+            owner.playlists.insert(index, Playlist { name, clips });
+            owner.active_playlist = index;
+            if at_top {
+                shift_playlist_designations(s, track);
+            }
+            if let Some(generation) = generation {
+                playlist_generation::set(&mut s.edit, track, index, generation);
+            }
+            created.push(track);
         }
     }
-    Ok(json!({"tracks": tracks}))
+    Ok(json!({"tracks": created}))
 }
 
 // Indexed designations still refer to the same playlists after inserting at the top.
@@ -1874,12 +1904,21 @@ fn select_playlist(e: &mut Engine, p: &Value) -> Result<Value> {
         .collect::<Result<Vec<_>>>()?;
     let choices = playlist_groups::expand(s, &explicit);
     let s = e.session_mut();
-    for (id, index) in choices {
-        if let Some(track) = s.track_mut(id) {
-            track.active_playlist = index;
+    let mut empty_tracks = Vec::new();
+    for (id, choice) in choices {
+        let Some(track) = s.track_mut(id) else { continue };
+        match choice {
+            playlist_groups::TakeSelection::Index(index) => track.active_playlist = index,
+            playlist_groups::TakeSelection::Missing(generation) => {
+                let index = track.playlists.len();
+                track.playlists.push(Playlist::new(&format!("{}.{:02}", track.name, generation.number)));
+                track.active_playlist = index;
+                soundcraft_model::playlist_generation::set(&mut s.edit, id, index, generation);
+                empty_tracks.push(id);
+            }
         }
     }
-    Ok(json!({}))
+    Ok(if empty_tracks.is_empty() { json!({}) } else { json!({"empty_tracks": empty_tracks}) })
 }
 
 pub(crate) fn parse_route(s: &soundcraft_model::Session, v: &str) -> Route {

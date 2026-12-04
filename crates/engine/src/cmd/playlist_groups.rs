@@ -1,5 +1,8 @@
 use crate::group_keys::GroupKey;
-use soundcraft_model::{GROUP_PLAYLIST_ATTRIBUTE, Group, GroupId, Session, TrackId};
+use soundcraft_model::{
+    GROUP_PLAYLIST_ATTRIBUTE, Group, GroupId, Session, TrackId,
+    playlist_generation::{self, TakeGeneration},
+};
 use std::collections::{BTreeMap, HashSet};
 
 fn links_selection(group: &Group) -> bool {
@@ -13,18 +16,56 @@ pub(super) fn set_link(group: &mut Group, enabled: bool) {
     }
 }
 
-/// Expand explicit selections to active group siblings. A direct choice wins when a track is
-/// selected explicitly, and tracks without a corresponding playlist keep their currently active one.
-pub(super) fn expand(session: &Session, explicit: &[(TrackId, usize)]) -> BTreeMap<TrackId, usize> {
-    let mut choices: BTreeMap<_, _> = explicit.iter().copied().collect();
-    if session.edit.flag(soundcraft_model::GROUPS_SUSPENDED) {
-        return choices;
+pub(super) fn linked_groups(session: &Session, track: TrackId) -> impl Iterator<Item = &Group> {
+    let enabled = !session.edit.flag(soundcraft_model::GROUPS_SUSPENDED);
+    session.groups.iter().filter(move |group| enabled && group.active && links_selection(group) && group.members.contains(&track))
+}
+
+pub(super) fn initialize_group(session: &mut Session, id: GroupId) {
+    let flag = format!("playlist.generation.group.{}", id.0);
+    if session.edit.flag(&flag) {
+        return;
     }
+    let Some(group) = session.group(id).filter(|group| links_selection(group)) else { return };
+    let members = group.members.clone();
+    let width = members.iter().filter_map(|&track| session.track(track)).map(|track| track.playlists.len()).max().unwrap_or_default();
+    for index in 0..width {
+        let known = members.iter().find_map(|&track| playlist_generation::get(&session.edit, track, index));
+        let generation = known.unwrap_or_else(|| TakeGeneration { id: session.alloc(), number: index as u64 + 1 });
+        for &track in &members {
+            if session.track(track).is_some_and(|track| track.kind.has_playlist() && index < track.playlists.len())
+                && playlist_generation::get(&session.edit, track, index).is_none()
+            {
+                playlist_generation::set(&mut session.edit, track, index, generation);
+            }
+        }
+    }
+    session.edit.set_flag(&flag, true);
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum TakeSelection {
+    Index(usize),
+    Missing(TakeGeneration),
+}
+
+/// Linked takes follow their shared generation even when insertion and removal change local indices.
+/// Legacy, untracked takes retain ordinal selection until a shared generation is established.
+pub(super) fn expand(session: &Session, explicit: &[(TrackId, usize)]) -> BTreeMap<TrackId, TakeSelection> {
+    let mut choices: BTreeMap<_, _> = explicit.iter().map(|&(track, index)| (track, TakeSelection::Index(index))).collect();
     for &(track, index) in explicit {
-        for group in session.groups.iter().filter(|group| group.active && links_selection(group) && group.members.contains(&track)) {
+        let generation = playlist_generation::get(&session.edit, track, index);
+        for group in linked_groups(session, track) {
             for &id in &group.members {
-                if session.track(id).is_some_and(|track| track.kind.has_playlist() && index < track.playlists.len()) {
-                    choices.entry(id).or_insert(index);
+                let Some(peer) = session.track(id).filter(|track| track.kind.has_playlist()) else { continue };
+                if let Some(generation) = generation {
+                    let matching =
+                        playlist_generation::generations(&session.edit, id).find(|&(index, take)| index < peer.playlists.len() && take == generation);
+                    choices
+                        .entry(id)
+                        .or_insert_with(|| matching.map_or(TakeSelection::Missing(generation), |(index, _)| TakeSelection::Index(index)));
+                } else if index < peer.playlists.len() && playlist_generation::get(&session.edit, id, index).is_none() {
+                    choices.entry(id).or_insert(TakeSelection::Index(index));
                 }
             }
         }

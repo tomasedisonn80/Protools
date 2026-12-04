@@ -4963,3 +4963,77 @@ fn pinned_area_preference_fits_or_holds_size_without_moving_ordinary_scroll() {
     assert!(!saved.pinned_area_auto_fit);
     assert_eq!(saved.pinned_area_fixed_height, short_height);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn grouped_playlist_takes_keep_their_generation_when_a_track_joins_late() {
+    use soundcraft_model::{ChannelFormat, FileFormat, Route, playlist_generation};
+    let mut session = Session::default();
+    let buses = ["Lead take", "Room take", "Late take"].map(|name| session.add_bus(name, ChannelFormat::Stereo));
+    let [lead, room] = ["Lead", "Room"].map(|name| session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some(name)));
+    for (id, bus) in [lead, room].into_iter().zip(buses) {
+        session.track_mut(id).unwrap().mixer.output = Route::Bus(bus);
+    }
+    let mut engine = soundcraft_engine::Engine::new(session);
+    let result = engine.execute("track.group", &json!({"tracks": [lead, room], "name": "Linked takes", "playlists": true})).unwrap();
+    let group = result["group"].clone();
+    let add_audio = |engine: &mut soundcraft_engine::Engine, id, amplitude| {
+        let session = engine.session_mut();
+        let data = craft_audio::AudioBuffer { sample_rate: session.sample_rate.hz(), channels: vec![vec![amplitude; 1024]; 2] };
+        let source = soundcraft_engine::io::add_source(session, "Original authored take", data, None, FileFormat::Wav);
+        let clip = Clip::audio(session.new_clip_id(), "Audio take", source, 0, 0, 1024);
+        ops::place_clip(session, id, clip);
+    };
+    engine.execute("track.playlist_new", &json!({"track": lead})).unwrap();
+    add_audio(&mut engine, lead, 0.25);
+    add_audio(&mut engine, room, -0.375);
+    engine.execute("track.playlist_new", &json!({"track": room, "at_top": true})).unwrap();
+    add_audio(&mut engine, lead, -0.5);
+    add_audio(&mut engine, room, 0.5);
+
+    let late = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Late"));
+    engine.session_mut().track_mut(late).unwrap().mixer.output = Route::Bus(buses[2]);
+    engine.execute("track.playlist_new", &json!({"track": late, "at_top": true})).unwrap();
+    add_audio(&mut engine, late, 0.75);
+    engine.execute("track.group_modify", &json!({"group": group, "tracks": [lead, room, late]})).unwrap();
+    let mut h = harness_with(engine);
+    h.get_by_role_and_label(Role::ComboBox, "Playlists for Lead").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "New...").click();
+    h.run_steps(3);
+    let engine = &mut h.state_mut().engine;
+    for (track, expected) in [(lead, "Lead.04"), (room, "Room.04"), (late, "Late.04")] {
+        assert_eq!(engine.session().track(track).unwrap().playlist().unwrap().name, expected);
+    }
+    add_audio(engine, late, 0.625);
+    let render = |session: &Session| buses.map(|bus| soundcraft_mix::render_bus(session, bus, Range::new(32, 64), 32)[0][0]);
+    assert!((render(engine.session())[2] - 0.625).abs() < 1e-6);
+
+    if h.query_by_label("Lead.02").is_none() {
+        h.get_by_role_and_label(Role::ComboBox, "Playlists for Lead").click();
+        h.run_steps(2);
+    }
+    h.get_by_label("Lead.02").click();
+    h.run_steps(3);
+    let session = h.state().engine.session();
+    assert_eq!(render(session), [0.25, -0.375, 0.0]);
+    let [a, b, missing] = [lead, room, late].map(|id| session.track(id).unwrap());
+    let generation = playlist_generation::get(&session.edit, lead, a.active_playlist).unwrap();
+    assert_eq!(generation.number, 2);
+    assert_eq!(playlist_generation::get(&session.edit, room, b.active_playlist), Some(generation));
+    assert_eq!(playlist_generation::get(&session.edit, late, missing.active_playlist), Some(generation));
+    assert!(missing.clips().is_empty());
+    assert_eq!(missing.playlists.len(), 4);
+
+    let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-group-takes").unwrap();
+    let path = dir.join("Shared takes.scraft");
+    h.state_mut().run("session.save_as", json!({"path": path})).unwrap();
+    let mut reopened = soundcraft_engine::Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    assert_eq!(render(reopened.session()), [0.25, -0.375, 0.0]);
+    assert!(h.state_mut().engine.undo());
+    let session = h.state().engine.session();
+    assert_eq!(session.track(late).unwrap().playlists.len(), 3);
+    assert!((render(session)[2] - 0.625).abs() < 1e-6);
+    std::fs::remove_dir_all(dir).unwrap();
+}
