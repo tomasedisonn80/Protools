@@ -1,6 +1,14 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Bounced movie {name}" => "Vídeo exportado {name}",
+        "Fit Picture to Edit" => "Ajustar vídeo à janela de edição",
+        "Include timecode track" => "Incluir faixa de código de tempo",
+        "Movie audio codec" => "Codec de áudio do vídeo",
+        "Picture fitted to the Edit timeline" => "Vídeo ajustado à linha do tempo de edição",
+        "Timecode {value}" => "Código de tempo {value}",
+        "Workspace {number}" => "Área de trabalho {number}",
+        "PCM (16-bit)" => "PCM (16 bits)",
         "Capture Clip" => "Capturar clipe",
         "Capture" => "Capturar",
         "Captured clip {name}" => "Clipe capturado {name}",

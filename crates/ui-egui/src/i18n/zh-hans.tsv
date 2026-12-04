@@ -2162,3 +2162,11 @@ automation	trim	微调
 	Read Lane Automation	读取此自动化通道
 	Write Lane Automation	写入此自动化通道
 	Release Latched Automation	释放锁存的自动化
+	Bounced movie {name}	已导出影片 {name}
+	Fit Picture to Edit	将画面适配到编辑窗口
+	Include timecode track	包含时间码轨道
+	Movie audio codec	影片音频编解码器
+	Picture fitted to the Edit timeline	画面已适配编辑时间轴
+	Timecode {value}	时间码 {value}
+	Workspace {number}	工作区 {number}
+	PCM (16-bit)	PCM（16 位）

@@ -6,7 +6,10 @@ use crate::import::{BounceImport, start_bounced, with_launch_access};
 use crate::theme::{Tokens, bold};
 use serde_json::Value;
 use soundcraft_engine::cmd::{BounceBatch, BounceFileOutcome, BounceFileReport, NamedBounceSource, bounce_batch_job, delivery_reports};
-use soundcraft_engine::{Result, file_access, io::{Bounce, BounceDelivery, MovieBounce}};
+use soundcraft_engine::{
+    Result, file_access,
+    io::{Bounce, BounceDelivery, MovieBounce},
+};
 
 enum Delivery {
     Single(Box<Bounce>),
@@ -152,7 +155,9 @@ pub fn step(app: &mut SoundApp, ctx: &egui::Context) {
 }
 
 fn report_audio(app: &mut SoundApp, bounce: RunningBounce, delivery: BounceDelivery) {
-    if delivery.companion.is_some() && let Delivery::Single(job) = &bounce.job {
+    if delivery.companion.is_some()
+        && let Delivery::Single(job) = &bounce.job
+    {
         let source = NamedBounceSource { name: job.source_name().into(), source: job.source_bus() };
         report_files(app, delivery_reports(source, delivery), bounce.range().start, bounce.launch, bounce.import_back);
         return;
