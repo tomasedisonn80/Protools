@@ -3,6 +3,37 @@ use std::ops::Bound::{Included, Unbounded};
 
 const ZONE_KEY: &str = "mix.object.zone.";
 const EXTENT_KEY: &str = "mix.object.extent.";
+const HEADPHONE_DRR: &str = "mix.object.headphone_drr.";
+const HEADPHONE_BYPASS: &str = "mix.object.headphone_bypass.";
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeadphoneRender {
+    pub bypass: bool,
+    pub direct_to_reverberant_db: f32,
+}
+
+impl HeadphoneRender {
+    pub const DRR: std::ops::RangeInclusive<f32> = -130.0..=130.0;
+    pub const DEFAULT_DRR: f32 = 130.0;
+
+    pub fn read(edit: &EditState, track: TrackId) -> Option<Self> {
+        let ratio = *edit.values.get(&format!("{HEADPHONE_DRR}{track}"))? as f32;
+        Self::DRR.contains(&ratio).then_some(Self { bypass: edit.flag(&format!("{HEADPHONE_BYPASS}{track}")), direct_to_reverberant_db: ratio })
+    }
+
+    pub fn store(edit: &mut EditState, track: TrackId, settings: Option<Self>) {
+        let ratio = format!("{HEADPHONE_DRR}{track}");
+        let bypass = format!("{HEADPHONE_BYPASS}{track}");
+        if let Some(settings) = settings.filter(|settings| Self::DRR.contains(&settings.direct_to_reverberant_db)) {
+            edit.values.insert(ratio, f64::from(settings.direct_to_reverberant_db));
+            edit.set_flag(&bypass, settings.bypass);
+        } else {
+            edit.values.remove(&ratio);
+            edit.set_flag(&bypass, false);
+        }
+    }
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SpeakerZone {

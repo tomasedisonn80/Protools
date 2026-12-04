@@ -6,7 +6,8 @@ use document::MotionBlock;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use soundcraft_model::{
-    AutoParam, ChannelFormat, Clip, FileFormat, Session, SurroundPan, Track, TrackId, TrackKind, surround_automation::SurroundLane,
+    AutoParam, ChannelFormat, Clip, FileFormat, Session, SurroundPan, Track, TrackId, TrackKind, object_presentation::HeadphoneRender,
+    surround_automation::SurroundLane,
 };
 use soundcraft_time::{MAX_POSITION, Samples, to_samples};
 use std::{
@@ -53,6 +54,18 @@ struct ScenePart {
     start: f64,
     duration: Option<f64>,
     motion: Option<Vec<MotionBlock>>,
+}
+
+impl ScenePart {
+    fn headphone(&self) -> Option<HeadphoneRender> {
+        let blocks = self.motion.as_deref()?;
+        let setting = blocks.first()?.headphone?;
+        blocks.iter().all(|block| block.headphone == Some(setting)).then_some(setting)
+    }
+
+    fn has_varying_headphone(&self) -> bool {
+        self.motion.as_ref().is_some_and(|blocks| blocks.windows(2).any(|pair| pair[0].headphone != pair[1].headphone))
+    }
 }
 
 pub(crate) struct Master {
@@ -124,7 +137,8 @@ pub(crate) fn preview(path: &Path) -> Result<Value> {
         .map(|(index, part)| {
             json!({"part":index,"id":part.id,"name":part.name,"kind":if part.motion.is_some() {"object"} else {"bed"},
             "channels":part.channels.iter().map(|channel| channel + 1).collect::<Vec<_>>(),
-            "format":part.format.label(),"start_seconds":part.start,"duration_seconds":part.duration})
+            "format":part.format.label(),"start_seconds":part.start,"duration_seconds":part.duration,
+            "headphone":part.headphone(),"headphone_varies":part.has_varying_headphone()})
         })
         .collect();
     let objects = master.parts.iter().filter(|part| part.motion.is_some()).map(|part| &part.id).collect::<HashSet<_>>().len();
@@ -172,6 +186,8 @@ pub(crate) fn import(session: &Session, path: &Path, at: Samples, use_timestamp:
         }
         let track = output.add_track(TrackKind::Audio, part.format, Some(&part.name));
         output.edit.set_flag(&format!("adm.track.{track}={}", part.id), true);
+        HeadphoneRender::store(&mut output.edit, track, part.headphone());
+        let headphone_varies = part.has_varying_headphone();
         if let Some(motion) = part.motion {
             output.edit.set_flag(&format!("object.{track}"), true);
             if let Some(target) = output.track_mut(track) {
@@ -182,7 +198,7 @@ pub(crate) fn import(session: &Session, path: &Path, at: Samples, use_timestamp:
         }
         let clip = output.new_clip_id();
         crate::edit::place_clip(&mut output, track, Clip::audio(clip, part.name, source, offset, base + offset, end - offset));
-        tracks.push(json!({"track":track,"source":source,"clip":clip,"id":part.id}));
+        tracks.push(json!({"track":track,"source":source,"clip":clip,"id":part.id,"headphone_varies":headphone_varies}));
     }
     Ok((output, json!({"tracks":tracks,"at":base})))
 }

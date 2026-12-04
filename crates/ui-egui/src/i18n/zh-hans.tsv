@@ -3055,3 +3055,8 @@ mix	{} +{}	{} +{}
 	The input rate is too high for half-speed recording.	输入采样率过高，无法进行半速录音。
 	Stop the half-speed recording before moving the transport.	移动走带位置前，请先停止半速录音。
 	Stop recording before changing the transport speed.	改变走带速度前，请先停止录音。
+	Renderer Default	渲染器默认设置
+	Virtualize	启用虚拟化
+	Bypass Virtualization	旁通虚拟化
+	Headphone Render	耳机渲染
+	Direct-to-Reverberant Ratio	直达声与混响声比

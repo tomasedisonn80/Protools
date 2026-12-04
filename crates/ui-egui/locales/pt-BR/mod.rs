@@ -1,6 +1,11 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Direct-to-Reverberant Ratio" => "Relação direto/reverberado",
+        "Headphone Render" => "Renderização para fones",
+        "Bypass Virtualization" => "Ignorar virtualização",
+        "Virtualize" => "Virtualizar",
+        "Renderer Default" => "Padrão do renderizador",
         "Stop the transport before starting a recording at a different speed." => "Pare o transporte antes de iniciar uma gravação em outra velocidade.",
         "Half-speed recording needs the local audio transport." => "A gravação em meia velocidade exige o transporte de áudio local.",
         "Enable recording on an audio input track for half-speed recording." => "Arme uma faixa de entrada de áudio para gravar em meia velocidade.",
