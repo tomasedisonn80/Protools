@@ -1,6 +1,8 @@
 /// Returns the Spanish translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Import Volume Automation" => "Importar automatización de volumen",
+        "New tracks, editable clips, and optional timeline markers and volume automation." => "Nuevas pistas, clips editables y marcadores de línea de tiempo y automatización de volumen opcionales.",
         "AAF Effect Media" => "Medios de efecto AAF",
         "Use supported clip effects" => "Usar efectos de clip compatibles",
         "Use original source media" => "Usar el medio original",

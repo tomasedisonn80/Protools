@@ -36,6 +36,11 @@ for an audio operation with a separate rendering. Each choice retains the operat
 edit position and duration. The original source choice requires one input SourceClip.
 **Use supported clip effects** keeps the existing editable clip-gain workflow.
 
+Select **Import Volume Automation** after analyzing a track with a supported AAF
+linear amplitude envelope. The imported volume lane keeps the authored positions
+and adds editable dB points where needed to follow the original gain curve.
+The option starts off.
+
 The AAF export dialog can align edits to picture frames. It rounds each exported boundary to the nearest frame at the session timecode rate, choosing the later frame at a tie. Adjacent edits share a boundary and retain their source in-points. Frame alignment requires enough audio after each in-point and leaves the source session's sample positions intact.
 
 Native `.scgrp` files can be imported into the Clip List as reusable groups. Open the group's context menu to place it at the Edit cursor on new tracks or starting with a selected track. The saved group retains its relative timing, trims and fades, and every placement creates its own group of timeline clips.

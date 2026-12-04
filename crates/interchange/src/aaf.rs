@@ -33,6 +33,7 @@
 //!   is reported and its edits skipped; it does not abort the import.
 mod embedded;
 mod split;
+mod volume;
 mod write_gain;
 mod write_linked;
 pub use embedded::{Essence, embedded_key};
@@ -567,40 +568,53 @@ impl<F: Read + Seek> Store<F> {
         entries.into_iter().map(|(_, path)| self.object(&path)).collect()
     }
 
-    fn clip_gain_input(&mut self, group: &Obj, len: i64) -> Result<(Obj, f32, u16)> {
+    fn gain_operation_channels(&self, group: &Obj) -> Result<Option<u16>> {
         let (_, reference) =
             group.props.get(&PID_OPERATION).filter(|(form, _)| *form == SF_WEAK_REF).ok_or_else(|| fail("missing gain operation reference"))?;
         let index = usize::from(read_u16(reference, 0)?);
         if self.weakrefs.get(index).and_then(|path| path.last()) != Some(&PID_OPERATION_DEFINITIONS) {
             return Err(fail("invalid gain operation reference"));
         }
-        let channels = match reference.as_slice() {
-            [_, _, 0x01, 0x1b, 16, id @ ..] if id == MONO_GAIN => 1,
-            [_, _, 0x01, 0x1b, 16, id @ ..] if id == STEREO_GAIN => 2,
-            _ => return Err(fail("Unsupported audio operation; expected mono or stereo clip gain")),
-        };
-        let params = if Self::reference(group, PID_OPERATION_PARAMETERS, SF_STRONG_SET).is_some() {
-            self.set(group, PID_OPERATION_PARAMETERS, "gain parameters")?
+        Ok(match reference.as_slice() {
+            [_, _, 0x01, 0x1b, 16, id @ ..] if id == MONO_GAIN => Some(1),
+            [_, _, 0x01, 0x1b, 16, id @ ..] if id == STEREO_GAIN => Some(2),
+            _ => None,
+        })
+    }
+
+    fn gain_parameters(&mut self, group: &Obj) -> Result<Vec<Obj>> {
+        if Self::reference(group, PID_OPERATION_PARAMETERS, SF_STRONG_SET).is_some() {
+            self.set(group, PID_OPERATION_PARAMETERS, "gain parameters")
         } else {
-            self.vector(group, PID_OPERATION_PARAMETERS, "gain parameters", true)?
+            self.vector(group, PID_OPERATION_PARAMETERS, "gain parameters", true)
+        }
+    }
+
+    fn gain_amplitude(point: &Obj, property: u16) -> Result<f64> {
+        let value = point.data(property).ok_or_else(|| fail("missing gain amplitude"))?;
+        let [0x4c, kind @ .., n0, n1, n2, n3, d0, d1, d2, d3] = value else {
+            return Err(fail("invalid gain amplitude"));
         };
+        if kind != RATIONAL {
+            return Err(fail("gain amplitude must be a little-endian rational"));
+        }
+        let numerator = i32::from_le_bytes([*n0, *n1, *n2, *n3]);
+        let denominator = i32::from_le_bytes([*d0, *d1, *d2, *d3]);
+        if numerator < 0 || denominator <= 0 {
+            return Err(fail("gain amplitude must be nonnegative"));
+        }
+        Ok(f64::from(numerator) / f64::from(denominator))
+    }
+
+    fn clip_gain_input(&mut self, group: &Obj, len: i64) -> Result<(Obj, f32, u16)> {
+        let channels = self.gain_operation_channels(group)?.ok_or_else(|| fail("Unsupported audio operation; expected mono or stereo clip gain"))?;
+        let params = self.gain_parameters(group)?;
         let [parameter] = params.as_slice() else { return Err(fail("clip gain requires one Amplitude parameter")) };
         if !parameter.is(CLASS_CONSTANT_VALUE) || parameter.data(PID_PARAMETER_DEFINITION) != Some(AMPLITUDE.as_slice()) {
             return Err(fail("only constant Amplitude clip gain is supported"));
         }
-        let value = parameter.data(PID_CONSTANT_VALUE).ok_or_else(|| fail("missing constant clip gain"))?;
-        let [0x4c, kind @ .., n0, n1, n2, n3, d0, d1, d2, d3] = value else {
-            return Err(fail("invalid constant clip gain"));
-        };
-        if kind != RATIONAL {
-            return Err(fail("constant clip gain must be a little-endian rational"));
-        }
-        let numerator = i32::from_le_bytes([*n0, *n1, *n2, *n3]);
-        let denominator = i32::from_le_bytes([*d0, *d1, *d2, *d3]);
-        if numerator <= 0 || denominator <= 0 {
-            return Err(fail("clip gain amplitude must be positive"));
-        }
-        let gain = 20.0 * (f64::from(numerator) / f64::from(denominator)).log10();
+        let amplitude = Self::gain_amplitude(parameter, PID_CONSTANT_VALUE)?;
+        let gain = 20.0 * amplitude.log10();
         if !(-144.0..=36.0).contains(&gain) {
             return Err(fail("clip gain is outside the supported range"));
         }
@@ -1046,7 +1060,7 @@ pub fn read_aaf_embedded<F: Read + Seek>(
         skipped_edits: Vec::new(),
         skipped_edit_text_bytes: 0,
         warnings: vec![
-            "AAF subset: plugins, routing, automation and metadata are not transferred.".into(),
+            "AAF subset: audio edits, supported clip gain and volume automation, and timeline markers.".into(),
             "Fades, transitions, selectors and nested sequences are unsupported; encountered editorial structures fail.".into(),
         ],
     };
@@ -1055,6 +1069,7 @@ pub fn read_aaf_embedded<F: Read + Seek>(
     let mut frame_rate = None;
     let mut timecode_start = Rational(0, 1);
     let mut count = 0usize;
+    let mut volume_count = 0usize;
     let slots = b.store.vector(&comp, PID_MOB_SLOTS, "composition slots", true)?;
     for slot in slots {
         if plan_tracks.len() >= MAX_ITEMS {
@@ -1094,6 +1109,8 @@ pub fn read_aaf_embedded<F: Read + Seek>(
                 fallback
             }
         };
+        let automation = b.store.track_volume(&seg, rr)?;
+        let seg = automation.as_ref().map_or(seg, |track| track.sequence.clone());
         let items =
             if seg.is(CLASS_SEQUENCE) { b.store.vector(&seg, PID_SEQUENCE_COMPONENTS, "sequence components", true)? } else { vec![seg.clone()] };
         let mut cursor = 0i64;
@@ -1150,7 +1167,19 @@ pub fn read_aaf_embedded<F: Read + Seek>(
                 1
             }
         };
-        plan_tracks.push(ImportTrack { name, channels, clips });
+        let volume = if let Some(track) = automation {
+            if track.channels != channels && !clips.is_empty() {
+                return Err(fail("volume operation channel layout differs from its source"));
+            }
+            volume_count += track.points.len();
+            if volume_count > crate::volume::MAX_SOURCE_VOLUME_POINTS {
+                return Err(fail("too many track volume points"));
+            }
+            track.points
+        } else {
+            Vec::new()
+        };
+        plan_tracks.push(ImportTrack { name, channels, clips, volume });
     }
     let used: HashSet<_> = plan_tracks.iter().flat_map(|track| track.clips.iter().map(|clip| clip.source.as_str())).collect();
     b.sources.retain(|source| used.contains(source.key.as_str()));

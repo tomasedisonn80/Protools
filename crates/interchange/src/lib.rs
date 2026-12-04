@@ -3,6 +3,7 @@
 //! from zero), so adjacent edits share exactly the same boundary without cumulative drift.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 pub mod aaf;
+mod volume;
 
 use serde::{Deserialize, Serialize};
 use soundcraft_model::{ChannelFormat, Clip, ClipId, Session, Source, SourceId, Track, TrackId, TrackKind};
@@ -110,7 +111,16 @@ pub struct ImportTrack {
     pub name: String,
     pub channels: u16,
     pub clips: Vec<ImportClip>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volume: Vec<ImportVolumePoint>,
 }
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportVolumePoint {
+    pub time: Rational,
+    pub gain: f64,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportClip {
@@ -173,6 +183,9 @@ pub fn build_session(plan: Plan) -> Result<Imported> {
     if plan.sources.len() > 100_000 || plan.tracks.len() > 100_000 || plan.tracks.iter().map(|t| t.clips.len()).sum::<usize>() > 100_000 {
         return Err(invalid("too many sources/tracks/clips"));
     }
+    if plan.tracks.iter().map(|track| track.volume.len()).sum::<usize>() > volume::MAX_SOURCE_VOLUME_POINTS {
+        return Err(invalid("too many volume automation points"));
+    }
     name(&plan.name)?;
     let sr = SampleRate::new(plan.sample_rate).map_err(|e| ImportError(e.to_string()))?;
     let mut s = Session::new(&plan.name, sr);
@@ -207,6 +220,7 @@ pub fn build_session(plan: Plan) -> Result<Imported> {
             unsaved: false,
         });
     }
+    let mut volume_points = 0;
     let mut report = Report { warnings: plan.warnings.clone(), handles: Vec::new() };
     for t in &plan.tracks {
         name(&t.name)?;
@@ -242,6 +256,14 @@ pub fn build_session(plan: Plan) -> Result<Imported> {
             report.handles.push(HandleReport { clip: c.name.clone(), before: offset, after: *frames as i64 - source_end });
             previous_end = end;
         }
+        if !t.volume.is_empty() {
+            let lane = volume::lane(&t.volume, sr.hz())?;
+            volume_points += lane.points.len();
+            if volume_points > volume::MAX_EDITABLE_POINTS {
+                return Err(invalid("volume automation needs too many editable points"));
+            }
+            track.automation.push(lane);
+        }
         s.tracks.push(track);
     }
     s.comments = "Imported by soundcraft-interchange schema v1; see accompanying import report for limitations.".into();
@@ -274,6 +296,7 @@ mod tests {
             tracks: vec![ImportTrack {
                 name: "DX".into(),
                 channels: 1,
+                volume: Vec::new(),
                 clips: vec![ImportClip {
                     name: "cut".into(),
                     source: "s".into(),
@@ -345,7 +368,7 @@ mod tests {
         let mut p = plan();
         p.sources[0].channels = 2;
         p.tracks[0].channels = 2;
-        p.tracks.push(ImportTrack { name: "DX".into(), channels: 1, clips: vec![] });
+        p.tracks.push(ImportTrack { name: "DX".into(), channels: 1, clips: vec![], volume: Vec::new() });
         let s = build_session(p).unwrap().session;
         assert_eq!(s.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), vec!["DX", "DX"]);
         assert_eq!(s.tracks[0].channels(), 2);

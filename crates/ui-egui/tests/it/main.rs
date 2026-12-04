@@ -7,6 +7,7 @@ mod aaf_effect_media;
 mod aaf_export;
 mod aaf_markers;
 mod aaf_split_import;
+mod aaf_volume;
 mod appearance;
 mod audio_device;
 mod auto_rename;

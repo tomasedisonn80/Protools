@@ -47,6 +47,7 @@ pub fn preview(path: &str, media_dir: Option<&str>, composition: Option<&str>) -
 pub(crate) fn preview_with_effect_media(path: &str, media_dir: Option<&str>, composition: Option<&str>, effect_media: EffectMedia) -> Result<Value> {
     let parsed = crate::io::read_aaf_plan(path, media_dir, composition, effect_media, &HashSet::new(), |_, _| Ok(()))?;
     let marker_count = parsed.markers.len();
+    let volume_tracks = parsed.tracks.iter().filter(|track| !track.volume.is_empty()).count();
     let embedded_sources = parsed.sources.iter().filter(|source| embedded_key(&source.path).is_some()).count();
     let translation_report = TranslationReport::new(&parsed.name, parsed.sample_rate, &parsed.warnings, &parsed.skipped_edits, 0)?;
     let plan = serde_json::to_value(&parsed).map_err(|error| bad(error.to_string()))?;
@@ -60,7 +61,7 @@ pub(crate) fn preview_with_effect_media(path: &str, media_dir: Option<&str>, com
         .collect();
     Ok(json!({"plan": plan, "name": s.name, "sample_rate": s.sample_rate.hz(), "frame_rate": s.frame_rate.label(),
         "timecode_start": s.timecode_start, "start_timecode": s.format_position(0, soundcraft_time::TimeFormat::Timecode),
-        "sources": s.sources.len(), "embedded_sources": embedded_sources, "markers": marker_count, "tracks": tracks, "warnings": built.report.warnings, "translation_report": translation_report}))
+        "sources": s.sources.len(), "embedded_sources": embedded_sources, "markers": marker_count, "volume_tracks": volume_tracks, "tracks": tracks, "warnings": built.report.warnings, "translation_report": translation_report}))
 }
 
 /// No destination mutation until all options, times and decoded source files have been checked.
@@ -71,6 +72,14 @@ pub fn import_into(destination: &Session, params: &Value) -> Result<(Session, Va
     let import_markers =
         params.get("import_markers").map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad("import_markers must be a boolean")))?;
     effect_media(params)?;
+    let volume = params
+        .get("import_volume_automation")
+        .map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad("`import_volume_automation` must be a boolean")))?;
+    if !volume {
+        for track in &mut plan.tracks {
+            track.volume.clear();
+        }
+    }
     let markers = if import_markers { std::mem::take(&mut plan.markers) } else { Vec::new() };
     // The plan comes from the caller, so its media is confined again here, not only at analysis.
     let indices = params.get("selected").and_then(Value::as_array).ok_or_else(|| bad("`selected` track indices required"))?;
@@ -129,6 +138,13 @@ pub fn import_into(destination: &Session, params: &Value) -> Result<(Session, Va
                 return Err(bad("mapped end exceeds time limit"));
             }
         }
+    }
+    for point in incoming.tracks.iter_mut().flat_map(|track| &mut track.automation).flat_map(|lane| &mut lane.points) {
+        point.at = point
+            .at
+            .checked_add(shift)
+            .filter(|at| (0..=MAX_POSITION).contains(at))
+            .ok_or_else(|| bad("mapped volume automation is outside the session timeline"))?;
     }
     let translation_report = TranslationReport::new(&incoming.name, incoming.sample_rate.hz(), &built.report.warnings, &skipped_edits, shift)?;
     load_media(&mut incoming, params, original_media)?;

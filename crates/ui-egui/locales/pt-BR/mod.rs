@@ -7,6 +7,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "{name} · {rating}" => "{name} · {rating}",
         "{} stars" => "{} estrelas",
         "Stable timecode before play (frames)" => "Código de tempo estável antes de reproduzir (quadros)",
+        "Import Volume Automation" => "Importar automação de volume",
+        "New tracks, editable clips, and optional timeline markers and volume automation." => "Novas faixas, clipes editáveis e marcadores da linha do tempo e automação de volume opcionais.",
         "AAF Effect Media" => "Mídia de efeito AAF",
         "Use supported clip effects" => "Usar efeitos de clipe compatíveis",
         "Use original source media" => "Usar a mídia de origem original",

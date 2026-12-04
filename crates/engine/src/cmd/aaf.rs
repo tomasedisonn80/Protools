@@ -46,7 +46,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Session Data (AAF)...",
             ["File", "Import"],
             None,
-            "{plan, path? (required for embedded PCM), composition?, media_dir?, effect_media?: supported|original|rendered (same as analysis), selected:[track indices], import_markers?: false, media?: copy, mapping?: absolute|relative, offset_samples?: 0} — new tracks, full source handles, undoable",
+            "{plan, path? (required for embedded PCM), composition?, media_dir?, effect_media?: supported|original|rendered (same as analysis), selected:[track indices], import_markers?: false, import_volume_automation?: false, media?: copy, mapping?: absolute|relative, offset_samples?: 0} — new tracks, full source handles, undoable",
             stopped,
             |e, p| {
                 stopped(e).map_err(|why| bad("file.import_aaf", why))?;
