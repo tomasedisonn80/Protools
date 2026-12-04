@@ -72,6 +72,8 @@ Scripted input (`ui.click`, `ui.drag`, `ui.scroll`, `ui.zoom`, `ui.key`, `ui.tex
 
 Use **Main picture track** in the Video window or run `video.main_track` with a track ID or name. Choose **Automatic** or pass `{"track":null}` to follow the topmost active video track with a clip at the playhead. On a video lane, choose **Frames** or **Blocks** in the track view selector. Automation can switch these with `track.view` using `"waveform"` or `"blocks"`.
 
+**Keep Video on top** places the Video window above ordinary editor panels in the same application window. The matching `ui.set` field is `video_always_on_top`. In **Video Universe**, drag across scenes to select their timeline range or enter exact sample positions in the range fields. Automation uses `edit.select_timeline` with `start` and `end`. The range follows the session's Link Timeline and Edit Selection setting.
+
 ## Examples
 
 ```sh

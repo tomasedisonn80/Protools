@@ -252,6 +252,8 @@ pub struct UiState {
     pub show_video: bool,
     pub show_video_universe: bool,
     pub video_burn_in: bool,
+    /// Keep the floating Video window above other editing panels.
+    pub video_always_on_top: bool,
     pub workspace_dir: String,
     /// Saved paths for the Workspace’s Favorite Folders menu on this machine.
     pub workspace_favorite_folders: Vec<String>,
@@ -379,6 +381,7 @@ impl Default for UiState {
             show_video: false,
             show_video_universe: false,
             video_burn_in: false,
+            video_always_on_top: false,
             workspace_dir: String::new(),
             workspace_favorite_folders: Vec::new(),
             configurations: Vec::new(),

@@ -7,7 +7,7 @@ use crate::video_track::{MovieKey, Picture, movie_secs, online, picture_at};
 use egui::{Align2, Color32, Rect, Sense, pos2, vec2};
 use serde_json::json;
 use soundcraft_model::{ClipContent, Session, TrackKind};
-use soundcraft_time::{FrameRate, TimeFormat};
+use soundcraft_time::{FrameRate, Range, TimeFormat};
 
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     if app.ui.show_video {
@@ -104,10 +104,14 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
         .clamp(0.2, 5.0);
     let mut open = true;
     let mut burn = app.ui.video_burn_in;
+    let mut always_on_top = app.ui.video_always_on_top;
+    let modal_open = app.ui.show_preferences || app.dialogs.open_name().is_some();
+    let order = if always_on_top && !modal_open { egui::Order::Foreground } else { egui::Order::Middle };
     let playing = app.is_playing();
     let window = egui::Window::new(crate::localization::text("Video"))
         .id(egui::Id::unique("Video"))
         .open(&mut open)
+        .order(order)
         .default_size(vec2(480.0, 480.0 / aspect + 28.0))
         .resizable(true)
         .show(ctx, |ui| {
@@ -124,6 +128,7 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
             main_picture_selector(app, ui, &s);
             ui.horizontal_wrapped(|ui| {
                 crate::widgets::checkbox(ui, &mut burn, crate::localization::text("Timecode burn-in"));
+                ui.checkbox(&mut always_on_top, crate::localization::text("Keep Video on top"));
                 let text = video_status_text(app, pic.as_ref());
                 ui.label(egui::RichText::new(text).font(regular(10.5)).color(Color32::from_gray(150)));
                 if rate_mismatch {
@@ -172,6 +177,7 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
         app.video.break_presentation_span();
     }
     app.ui.video_burn_in = burn;
+    app.ui.video_always_on_top = always_on_top;
     if !open {
         app.ui.show_video = false;
     }
@@ -209,6 +215,7 @@ fn universe(app: &mut SoundApp, ctx: &egui::Context) {
     let pos = app.position();
     let mut open = true;
     let mut locate = None;
+    let mut set_range = None;
     egui::Window::new(crate::localization::text("Video Universe"))
         .id(egui::Id::unique("Video Universe"))
         .open(&mut open)
@@ -217,10 +224,12 @@ fn universe(app: &mut SoundApp, ctx: &egui::Context) {
         .show(ctx, |ui| {
             let avail = ui.available_rect_before_wrap();
             let (r, resp) = ui.allocate_exact_size(vec2(avail.width().max(120.0), 64.0), Sense::click_and_drag());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, crate::localization::text("Video overview")));
             let painter = ui.painter_at(r);
             painter.rect_filled(r, 0.0, Color32::from_rgb(14, 14, 15));
             let end = s.content_end().max(s.sample_rate.samples(10.0)).max(1);
             let x_at = |at: i64| r.min.x + r.width() * (at as f32 / end as f32);
+            let at_x = |x: f32| strip_position(x.clamp(r.min.x, r.max.x), r.min.x, r.width(), end, 0);
             let on = online(&s);
             let track = soundcraft_engine::cmd::main_video_track(&s)
                 .and_then(|id| s.track(id))
@@ -235,6 +244,34 @@ fn universe(app: &mut SoundApp, ctx: &egui::Context) {
                 );
                 return;
             };
+            let anchor_id = resp.id.with("range_anchor");
+            if resp.drag_started_by(egui::PointerButton::Primary)
+                && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+            {
+                ui.data_mut(|data| data.insert_temp(anchor_id, at_x(origin.x)));
+            }
+            let mut selected = if s.edit.link_timeline_edit { s.edit.selection } else { s.edit.timeline_selection };
+            if (resp.dragged_by(egui::PointerButton::Primary) || resp.drag_stopped_by(egui::PointerButton::Primary))
+                && let Some(anchor) = ui.data(|data| data.get_temp::<i64>(anchor_id))
+                && let Some(pointer) = resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos()))
+            {
+                let at = at_x(pointer.x);
+                let start = anchor.min(at);
+                let end = anchor.max(at);
+                let scene = |at| track.clips().iter().find(|clip| clip.is_video() && clip.range().contains(at));
+                selected = Range::new(scene(start).map_or(start, |clip| clip.start.max(0)), scene(end).map_or(end, |clip| clip.end()));
+                if resp.drag_stopped_by(egui::PointerButton::Primary) {
+                    set_range = Some(selected);
+                }
+            }
+            if resp.drag_stopped() {
+                ui.data_mut(|data| data.remove::<i64>(anchor_id));
+            }
+            if resp.clicked()
+                && let Some(pointer) = resp.interact_pointer_pos()
+            {
+                locate = Some(at_x(pointer.x));
+            }
             let ppp = ctx.pixels_per_point();
             for c in track.clips() {
                 let ClipContent::Video { source, offset } = c.content else { continue };
@@ -266,14 +303,30 @@ fn universe(app: &mut SoundApp, ctx: &egui::Context) {
             let ve = vs.saturating_add((spp * f64::from(ui.ctx().content_rect().width())) as i64);
             let view = Rect::from_min_max(pos2(x_at(vs), r.min.y + 1.0), pos2(x_at(ve).min(r.max.x), r.max.y - 1.0));
             painter.rect_stroke(view, 0.0, egui::Stroke::new(1.0, Color32::from_rgb(230, 200, 80)), egui::StrokeKind::Inside);
+            if !selected.is_empty() {
+                let t = Tokens::current();
+                let area = Rect::from_min_max(pos2(x_at(selected.start), r.min.y), pos2(x_at(selected.end), r.max.y)).intersect(r);
+                if area.is_positive() {
+                    painter.rect_filled(area, 0.0, t.accent.gamma_multiply(0.25));
+                    painter.rect_stroke(area, 0.0, egui::Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
+                }
+            }
             let px = x_at(pos);
             painter.line_segment([pos2(px, r.min.y), pos2(px, r.max.y)], egui::Stroke::new(1.5, Color32::from_rgb(240, 240, 240)));
-            if (resp.clicked() || resp.dragged())
-                && let Some(p) = resp.interact_pointer_pos()
-            {
-                locate = Some((((p.x - r.min.x) / r.width()).clamp(0.0, 1.0) * end as f32) as i64);
-            }
+            ui.horizontal_wrapped(|ui| {
+                let mut start = selected.start;
+                let mut end = selected.end;
+                let label = ui.label(crate::localization::text("Range start (samples)"));
+                let changed = ui.add(egui::DragValue::new(&mut start).range(0..=end)).labelled_by(label.id).changed();
+                let label = ui.label(crate::localization::text("Range end (samples)"));
+                if ui.add(egui::DragValue::new(&mut end).range(start..=soundcraft_time::MAX_POSITION)).labelled_by(label.id).changed() || changed {
+                    set_range = Some(Range::new(start, end));
+                }
+            });
         });
+    if let Some(range) = set_range {
+        let _ = app.run("edit.select_timeline", json!({"start": range.start, "end": range.end}));
+    }
     if let Some(at) = locate {
         let _ = app.run("transport.locate", json!({"at": at}));
         let _ = app.run("edit.select", json!({"start": at, "end": at}));
@@ -287,6 +340,136 @@ fn universe(app: &mut SoundApp, ctx: &egui::Context) {
 mod tests {
     use super::{frame_rate_mismatch, strip_position, thumb_xs};
     use soundcraft_time::FrameRate;
+
+    #[test]
+    fn keeping_video_on_top_preserves_its_layer_when_the_big_counter_gains_focus() {
+        use egui::{Event, Id, Key, LayerId, Modifiers, Order, PointerButton, pos2, vec2};
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let mut app = crate::SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        app.ui.show_video = true;
+        app.ui.show_big_counter = true;
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1600.0, 900.0))
+            .build_ui_state(
+                |ui, app| {
+                    crate::panels::floating(app, ui.ctx());
+                    super::show(app, ui.ctx());
+                },
+                app,
+            );
+        h.run_steps(3);
+
+        let video = Id::unique("Video");
+        let counter = Id::unique("Big Counter");
+        let counter_layer = LayerId::new(Order::Middle, counter);
+        h.ctx.move_to_top(counter_layer);
+        h.run_steps(2);
+        let area = |h: &Harness<'_, crate::SoundApp>, id| h.ctx.memory(|m| m.area_rect(id).unwrap());
+        let video_rect = area(&h, video);
+        let counter_rect = area(&h, counter);
+        let grab = counter_rect.min + vec2(25.0, 12.0);
+        let to = pos2(video_rect.right() - 140.0, video_rect.top() + 88.0);
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        h.event(Event::PointerMoved(grab));
+        h.run_steps(1);
+        h.event(button(grab, true));
+        h.run_steps(1);
+        h.event(Event::PointerMoved(to));
+        h.run_steps(1);
+        h.event(button(to, false));
+        h.run_steps(2);
+
+        let counter_rect = area(&h, counter);
+        let overlap = video_rect.intersect(counter_rect);
+        assert!(overlap.is_positive());
+        let above_picture = overlap.center();
+        let focus = pos2(counter_rect.right() - 36.0, counter_rect.top() + 12.0);
+        assert!(counter_rect.contains(focus) && !video_rect.contains(focus));
+        let focus_counter = |h: &mut Harness<'_, crate::SoundApp>| {
+            h.event(Event::PointerMoved(focus));
+            h.run_steps(1);
+            h.event(button(focus, true));
+            h.run_steps(1);
+            h.event(button(focus, false));
+            h.run_steps(2);
+            assert_eq!(h.ctx.layer_id_at(focus), Some(counter_layer));
+        };
+        let toggle = |h: &mut Harness<'_, crate::SoundApp>| {
+            h.get_by_role_and_label(egui::Role::CheckBox, "Keep Video on top").focus();
+            h.run_steps(2);
+            h.key_press(Key::Space);
+            h.run_steps(2);
+        };
+
+        toggle(&mut h);
+        focus_counter(&mut h);
+        assert_eq!(h.ctx.layer_id_at(above_picture), Some(LayerId::new(Order::Foreground, video)));
+        toggle(&mut h);
+        focus_counter(&mut h);
+        assert_eq!(h.ctx.layer_id_at(above_picture), Some(counter_layer));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn dragging_across_two_video_scenes_sets_the_timeline_range_on_the_same_picture_track() {
+        use egui::{Event, Modifiers, PointerButton, pos2, vec2};
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::json;
+
+        struct Scenes(std::path::PathBuf);
+        impl Drop for Scenes {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let directory = Scenes(std::env::temp_dir().join(format!("sc-video-overview-{}", std::process::id())));
+        std::fs::create_dir_all(&directory.0).unwrap();
+        let mut engine = soundcraft_engine::Engine::default();
+        for (name, at, frames) in [("Scene A", 96_000, 4), ("Scene B", 192_000, 6)] {
+            let path = directory.0.join(format!("{name}.mov"));
+            std::fs::write(&path, soundcraft_video::synth::mjpeg_mov(frames).unwrap()).unwrap();
+            engine.execute("file.import_video", &json!({"path": path, "at": at})).unwrap();
+        }
+        let track = engine.session().tracks[0].id;
+        let clips = engine.session().tracks[0].clips().to_vec();
+        let [left, right] = clips.as_slice() else { panic!("expected two scenes on one track") };
+        let end = engine.session().sample_rate.samples(10.0);
+        engine.execute("video.main_track", &json!({"track":track})).unwrap();
+        engine.session_mut().edit.link_timeline_edit = false;
+        let unchanged_edit = engine.session().edit.selection;
+
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        app.ui.show_video_universe = true;
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(960.0, 720.0))
+            .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
+        h.run_steps(3);
+        let strip = h.get_by_role_and_label(egui::Role::Group, "Video overview").rect();
+        let pos = |at| pos2(strip.left() + strip.width() * (at as f32 / end as f32), strip.center().y);
+        let from = pos(right.start + right.length / 2);
+        let to = pos(left.start + left.length / 2);
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        h.event(Event::PointerMoved(from));
+        h.run_steps(1);
+        h.event(button(from, true));
+        h.run_steps(1);
+        h.event(Event::PointerMoved(to));
+        h.run_steps(1);
+        h.event(button(to, false));
+        h.run_steps(2);
+
+        let s = h.state().engine.session();
+        assert_eq!(s.edit.timeline_selection, super::Range::new(left.start, right.end()));
+        assert_eq!(s.edit.selection, unchanged_edit);
+        assert_eq!(s.track(track).unwrap().clips(), clips);
+        assert_eq!(soundcraft_engine::cmd::main_video_track(s), Some(track));
+    }
 
     #[test]
     fn frame_rate_mismatch_compares_fractional_rates_and_ignores_drop_frame_numbering() {
