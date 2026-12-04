@@ -2,12 +2,15 @@
 //! burn-in) and Window › Video Universe (the whole Video track as a strip; click to locate).
 
 use crate::SoundApp;
-use crate::theme::{Tokens, mono, regular};
+use crate::theme::{Tokens, regular};
 use crate::video_track::{MovieKey, Picture, movie_secs, online, picture_at};
 use egui::{Align2, Color32, Rect, Sense, pos2, vec2};
 use serde_json::json;
 use soundcraft_model::{ClipContent, Session, TimelineAxis, Track, TrackKind};
 use soundcraft_time::{FrameRate, Range, TimeFormat};
+
+mod timecode_overlay;
+pub use timecode_overlay::VideoTimecodeStyle;
 
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     if app.ui.show_video {
@@ -104,6 +107,7 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
         .clamp(0.2, 5.0);
     let mut open = true;
     let mut burn = app.ui.video_burn_in;
+    let mut timecode_style = app.ui.video_timecode_style;
     let mut always_on_top = app.ui.video_always_on_top;
     let mut stretch = app.ui.video_stretch_picture;
     let modal_open = app.ui.show_preferences || app.dialogs.open_name().is_some();
@@ -137,6 +141,9 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
                     ui.label(egui::RichText::new(warning).font(regular(10.5)).color(Tokens::current().meter_yellow));
                 }
             });
+            if burn {
+                timecode_style.controls(ui);
+            }
             ui.horizontal_wrapped(|ui| {
                 let count = app.video.missed_frames();
                 let status = crate::localized_format!("Missed video frames: {count}", count = count);
@@ -171,17 +178,14 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
             }
             if burn {
                 let tc = s.format_position(pos, TimeFormat::Timecode);
-                let size = (img.height() / 12.0).clamp(10.0, 36.0);
-                let galley = painter.layout_no_wrap(tc, mono(size), Color32::WHITE);
-                let at = pos2(img.center().x - galley.size().x / 2.0, img.max.y - galley.size().y - size * 0.6);
-                painter.rect_filled(Rect::from_min_size(at, galley.size()).expand2(vec2(6.0, 2.0)), 2.0, Color32::from_black_alpha(200));
-                painter.galley(at, galley, Color32::WHITE);
+                timecode_style.draw(ui, &painter, img, tc);
             }
         });
     if !open || window.is_none_or(|window| window.inner.is_none()) {
         app.video.break_presentation_span();
     }
     app.ui.video_burn_in = burn;
+    app.ui.video_timecode_style = timecode_style;
     app.ui.video_always_on_top = always_on_top;
     app.ui.video_stretch_picture = stretch;
     if !open {
@@ -677,6 +681,117 @@ mod tests {
         assert_eq!(geometry(&h), (viewport, viewport));
         choose(&mut h, "Fit");
         assert_eq!(geometry(&h), (wide, viewport));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn timecode_appearance_controls_keep_the_position_value_and_restore_the_rendered_style() {
+        use egui::{Key, Rect, Shape, vec2};
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::json;
+        use soundcraft_time::TimeFormat;
+
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-timecode-appearance").unwrap());
+        let path = dir.0.join("Picture.mov");
+        std::fs::write(&path, soundcraft_video::synth::mjpeg_mov(8).unwrap()).unwrap();
+        let mut engine = soundcraft_engine::Engine::default();
+        let timeline_at = 4_000;
+        let s = engine.session_mut();
+        s.frame_rate = FrameRate::Fps24;
+        s.timecode_start = s.sample_rate.samples(3600.0);
+        engine.execute("file.import_video", &json!({"path":path,"import_audio":false})).unwrap();
+        engine.execute("edit.select", &json!({"start":timeline_at})).unwrap();
+        let expected = engine.session().format_position(timeline_at, TimeFormat::Timecode);
+        assert_eq!(expected, "01:00:00:02");
+        let start_viewer = |app| {
+            Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1200.0, 800.0)).build_ui_state(
+                |ui, app: &mut crate::SoundApp| {
+                    let s = app.engine.session_arc();
+                    let pos = app.position();
+                    if let Some(picture) = super::picture_at(&s, pos)
+                        && app.video.current(picture.key).is_none()
+                        && let Ok(path) = picture.path
+                    {
+                        app.video.deliver_test_frame(ui.ctx(), picture.key, path, picture.target.secs_at(pos));
+                    }
+                    super::show(app, ui.ctx());
+                },
+                app,
+            )
+        };
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        app.ui.show_video = true;
+        let mut h = start_viewer(app);
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::CheckBox, "Timecode burn-in").click();
+        h.run_steps(2);
+
+        let rendered = |h: &Harness<'_, crate::SoundApp>| {
+            let app = h.state();
+            let picture = super::picture_at(app.engine.session(), app.position()).unwrap();
+            let texture = app.video.current(picture.key).unwrap().id();
+            let picture_rect = h.output().shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                _ => None,
+            });
+            let overlay = h.output().shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.job.text == expected => {
+                    let format = &text.galley.job.sections[0].format;
+                    Some((Rect::from_min_size(text.pos, text.galley.size()), format.font_id.size, format.color))
+                }
+                _ => None,
+            });
+            (picture_rect.unwrap(), overlay.unwrap())
+        };
+        let (picture, (before, _, old_color)) = rendered(&h);
+        assert!(before.center().y > picture.center().y);
+        h.get_by_label("Timecode appearance").click();
+        h.run_steps(2);
+
+        let choose = |h: &mut Harness<'_, crate::SoundApp>, title, choice| {
+            h.get_by_role_and_label(egui::Role::ComboBox, title).focus();
+            h.run_steps(1);
+            h.key_press(Key::Enter);
+            h.run_steps(2);
+            h.get_by_label(choice).click();
+            h.run_steps(2);
+        };
+        choose(&mut h, "Timecode position", "Top left");
+        choose(&mut h, "Timecode size", "Large");
+        let (_, (_, large_size, _)) = rendered(&h);
+        choose(&mut h, "Timecode size", "Small");
+        choose(&mut h, "Timecode foreground", "Amber");
+        h.get_by_role_and_label(egui::Role::SpinButton, "Timecode opacity (%)").set_value_accesskit(65.0);
+        h.run_steps(2);
+        let saved = serde_json::to_value(&h.state().ui).unwrap();
+        let style = &saved["video_timecode_style"];
+        assert_eq!(style["position"], "top_left");
+        assert_eq!(style["size"], "small");
+        assert_eq!(style["foreground"], "amber");
+        assert_eq!(style["opacity_percent"], 65);
+
+        let (picture, (overlay, size, color)) = rendered(&h);
+        assert!(overlay.right() < picture.center().x && overlay.center().y < picture.center().y);
+        assert!(size < large_size);
+        assert_ne!(color, old_color);
+        assert!(color.r() > color.g() && color.g() > color.b());
+        assert!(color.a() < old_color.a());
+        h.get_by_role_and_label(egui::Role::Label, &format!("Timecode {expected}"));
+
+        let engine = soundcraft_engine::Engine::new(h.state().engine.session().clone());
+        let mut reopened = crate::SoundApp::new(engine, None, crate::Services::default());
+        reopened.ui = serde_json::from_value(saved).unwrap();
+        let mut second = start_viewer(reopened);
+        second.run_steps(3);
+        let (picture, (overlay, restored_size, restored_color)) = rendered(&second);
+        assert!(overlay.right() < picture.center().x && overlay.center().y < picture.center().y);
+        assert_eq!((restored_size, restored_color), (size, color));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

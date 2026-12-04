@@ -86,6 +86,8 @@ Double-click a picture clip in **Video Universe** to fit it to the Edit timeline
 
 In the Video window, **Picture scaling** offers **Fit** to keep the picture's aspect ratio and **Stretch** to fill the viewport. Automation can set `video_stretch_picture` through `ui.set`.
 
+Enable **Timecode burn-in** in the Video window, then open **Timecode appearance** to choose its position, size, foreground and opacity. The app saves these settings with its other window preferences. To set them from automation, pass `video_burn_in` and `video_timecode_style` to `ui.set`, for example `{"video_burn_in":true,"video_timecode_style":{"position":"top_left","size":"small","foreground":"amber","opacity_percent":65}}`.
+
 Picture-only Edit selections, cut, copy, and regular paste align to movie frames when the picture is available. Within a clip, these edits use the source presentation timestamps. In gaps, they use the movie's nominal rate. Audio-only selections and pastes retain sample precision. To paste audio and picture together, select a matching destination for each copied lane. Paste moves the entire edit by the same correction and reports the audio shift in samples. The `edit.paste` result includes `frame_alignment` with `requested_at`, `at`, `shift_samples`, and `audio_shift_samples`.
 
 ## Examples
