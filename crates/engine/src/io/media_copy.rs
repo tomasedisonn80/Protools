@@ -1,7 +1,6 @@
 //! Stage a cancellable media copy before publishing its complete destination.
-use super::{WorkspaceFileVersion, canonical_path, move_file_new, open_checked_file, sync_dir};
+use super::{StagedCopy, WorkspaceFileVersion, canonical_path, move_file_new, open_checked_file, sync_dir};
 use crate::{EngineError, Result, file_access};
-use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -52,7 +51,12 @@ pub fn copy_media_file(source: &Path, folder: &Path, mut keep_copying: impl FnMu
     Ok(Some(destination))
 }
 
-fn write_copy(source: &mut File, output: &mut File, total: u64, keep_copying: &mut impl FnMut(MediaCopyProgress) -> bool) -> io::Result<bool> {
+fn write_copy(
+    source: &mut impl Read,
+    output: &mut impl Write,
+    total: u64,
+    keep_copying: &mut impl FnMut(MediaCopyProgress) -> bool,
+) -> io::Result<bool> {
     let mut source = source.take(total);
     let mut buffer = vec![0; COPY_BLOCK];
     let mut bytes = 0;
@@ -69,36 +73,6 @@ fn write_copy(source: &mut File, output: &mut File, total: u64, keep_copying: &m
         if !keep_copying(MediaCopyProgress { bytes, total }) {
             return Ok(false);
         }
-    }
-}
-
-struct StagedCopy {
-    folder: PathBuf,
-    path: PathBuf,
-    owns_part: bool,
-}
-
-impl StagedCopy {
-    fn new(destination: &Path) -> Result<Self> {
-        let folder = crate::autosave::create_unique_folder(destination, ".soundcraft-media-copy").map_err(|error| at_path(destination, error))?;
-        let path = folder.join("media.part");
-        Ok(Self { folder, path, owns_part: false })
-    }
-
-    fn open(&mut self) -> Result<File> {
-        file_access::check_write(&self.path).map_err(EngineError::Io)?;
-        let file = OpenOptions::new().create_new(true).write(true).open(&self.path).map_err(|error| at_path(&self.path, error))?;
-        self.owns_part = true;
-        Ok(file)
-    }
-}
-
-impl Drop for StagedCopy {
-    fn drop(&mut self) {
-        if self.owns_part {
-            let _ = std::fs::remove_file(&self.path);
-        }
-        let _ = std::fs::remove_dir(&self.folder);
     }
 }
 
