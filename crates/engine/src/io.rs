@@ -67,7 +67,8 @@ pub use midi_take::{
 pub(crate) use missing_plugins::export_missing_plugins;
 pub use missing_plugins::{MissingPlugin, missing_plugins};
 pub use movie_delivery::{
-    DeliveredMovie, MAX_MOVIE_AUDIO_STREAMS, MOVIE_BITRATE_RANGE, MovieAudioCodec, MovieBounce, MovieBounceOptions, MoviePictureCodec,
+    DeliveredMovie, MAX_MOVIE_AUDIO_STREAMS, MOVIE_BITRATE_RANGE, MovieAudioCodec, MovieBounce, MovieBounceOptions, MovieColorSpace,
+    MoviePictureCodec,
 };
 pub(crate) use range_copy::{exported_range, splice_automation};
 pub use record::{Recording, Take, add_recording, live_span, place_recording, take_file_samples, take_part};

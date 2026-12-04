@@ -130,6 +130,8 @@ Enable **Burn timecode into picture** (`burn_timecode:true`) to draw the session
 
 For rendered picture, **Picture codec** selects Motion JPEG or H.264 (`picture_codec:"mjpeg"` or `"h264"`). H.264 supports **Constant quality** and **Target bitrate**. Omit `picture_bitrate` for constant quality or pass a target from 64 to 100,000 kbit/s, for example `picture_bitrate:8000`.
 
+For H.264, **Video color space** sets the Rec.709 SDR encoding and sample range. Choose **Rec.709 limited range** for standard video levels or **Rec.709 full range** for 0–255 luma. The matching `color_space` values are `rec709_limited` and `rec709_full`. SoundCraft converts the rendered RGB to the selected range and writes that range into both picture and container metadata. Other color spaces, including HDR delivery, produce an error.
+
 Offscreen (no window): `cargo run -p soundcraft-ui-egui --example ui_shot -- out.png script.jsonl`,
 where each script line is a request (`{"method": …, "params": …}`), `{"shot": "path.png"}` or
 `{"steps": n}`. Use `--system-theme light|dark|none` to supply the initial OS appearance, and

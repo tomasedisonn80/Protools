@@ -220,7 +220,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), preset?: name (defaults overridden by explicit settings), format?: wav|aiff|flac|mp3, bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, sources?: [{name, source}] (individually named output files, replaces source), normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames), companion_mp3?: false (also encode the lossless mix as MP3)}", always, bounce),
         cmd!(noundo "file.bounce_movie", "Bounce Movie...", ["File"], None,
-            "{path: .mov file, start?, end?, picture?: true, source_picture?: false, burn_timecode?: false, picture_codec?: mjpeg|h264, picture_bitrate?: kbit/s (H.264 target), sources?: [main|bus name|bus ID, ...] in stream order, source?: single mix, timecode?: true, audio?: pcm|aac (default pcm), replace?: false}", always, bounce_movie),
+            "{path: .mov file, start?, end?, picture?: true, source_picture?: false, burn_timecode?: false, picture_codec?: mjpeg|h264, picture_bitrate?: kbit/s (H.264 target), color_space?: rec709_limited|rec709_full, sources?: [main|bus name|bus ID, ...] in stream order, source?: single mix, timecode?: true, audio?: pcm|aac (default pcm), replace?: false}", always, bounce_movie),
         cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
             let dir = str_param(p, "dir").ok_or_else(|| bad("file.bounce_stems", "`dir` required"))?.to_string();
             let r = range_param(e, "file.bounce_stems", p)?;
@@ -805,8 +805,25 @@ pub fn movie_bounce_job(e: &Engine, p: &Value) -> Result<crate::io::MovieBounce>
             value.as_u64().and_then(|rate| u32::try_from(rate).ok()).ok_or_else(|| bad(CMD, "`picture_bitrate` must be a bitrate in kbit/s"))
         })
         .transpose()?;
-    let options =
-        crate::io::MovieBounceOptions { picture, source_picture, burn_timecode, picture_codec, picture_bitrate, timecode, replace, codec, sources };
+    use crate::io::MovieColorSpace;
+    let color_space = match p.get("color_space") {
+        None => None,
+        Some(value) if value == "rec709_limited" => Some(MovieColorSpace::Rec709Limited),
+        Some(value) if value == "rec709_full" => Some(MovieColorSpace::Rec709Full),
+        _ => return Err(bad(CMD, "video color space is unavailable. Choose rec709_limited or rec709_full")),
+    };
+    let options = crate::io::MovieBounceOptions {
+        picture,
+        source_picture,
+        burn_timecode,
+        picture_codec,
+        picture_bitrate,
+        color_space,
+        timecode,
+        replace,
+        codec,
+        sources,
+    };
     crate::io::MovieBounce::new(e.session_arc(), std::path::Path::new(path), range, options)
 }
 

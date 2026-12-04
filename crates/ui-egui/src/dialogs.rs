@@ -194,6 +194,7 @@ pub enum Dialog {
         burn_timecode: bool,
         picture_codec: soundcraft_engine::io::MoviePictureCodec,
         picture_bitrate: Option<u32>,
+        color_space: soundcraft_engine::io::MovieColorSpace,
         timecode: bool,
         audio: soundcraft_engine::io::MovieAudioCodec,
         sources: Vec<Option<BusId>>,
@@ -907,6 +908,7 @@ impl Dialogs {
                 burn_timecode: false,
                 picture_codec: Default::default(),
                 picture_bitrate: None,
+                color_space: Default::default(),
                 timecode: true,
                 audio: Default::default(),
                 sources: vec![None],
@@ -2992,7 +2994,8 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
 }
 
 fn movie_bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<DialogCommand> {
-    let Dialog::BounceMovie { path, picture, source_picture, burn_timecode, picture_codec, picture_bitrate, timecode, audio, sources } = dialog
+    let Dialog::BounceMovie { path, picture, source_picture, burn_timecode, picture_codec, picture_bitrate, color_space, timecode, audio, sources } =
+        dialog
     else {
         return None;
     };
@@ -3014,6 +3017,9 @@ fn movie_bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog,
     let render_picture = *picture && !*source_picture;
     if render_picture {
         movie_picture_codec_form(ui, picture_codec, picture_bitrate);
+        if *picture_codec == soundcraft_engine::io::MoviePictureCodec::H264 {
+            movie_color_space_form(ui, color_space);
+        }
     }
     movie_audio_sources(ui, app.engine.session(), sources);
     path_prompt_form(app, ui, "file.bounce_movie", path, "path", enter).map(|(cmd, mut params)| {
@@ -3025,12 +3031,29 @@ fn movie_bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog,
             params["picture_codec"] = json!(picture_codec.id());
             if *picture_codec == soundcraft_engine::io::MoviePictureCodec::H264 {
                 params["picture_bitrate"] = json!(picture_bitrate);
+                params["color_space"] = json!(color_space.id());
             }
         }
         params["timecode"] = json!(timecode);
         params["audio"] = json!(audio.id());
         (cmd, params)
     })
+}
+
+fn movie_color_space_form(ui: &mut egui::Ui, color_space: &mut soundcraft_engine::io::MovieColorSpace) {
+    use soundcraft_engine::io::MovieColorSpace;
+    let text = crate::localization::text;
+    let name = |space| {
+        text(match space {
+            MovieColorSpace::Rec709Limited => "Rec.709 limited range",
+            MovieColorSpace::Rec709Full => "Rec.709 full range",
+        })
+    };
+    egui::ComboBox::from_label(text("Video color space")).selected_text(name(*color_space)).show_ui(ui, |ui| {
+        for space in [MovieColorSpace::Rec709Limited, MovieColorSpace::Rec709Full] {
+            ui.selectable_value(color_space, space, name(space));
+        }
+    });
 }
 
 fn movie_picture_codec_form(ui: &mut egui::Ui, codec: &mut soundcraft_engine::io::MoviePictureCodec, bitrate: &mut Option<u32>) {
@@ -4163,6 +4186,66 @@ mod tests {
         let bytes = std::fs::read(output).unwrap();
         let movie = soundcraft_video::isobmff::open(&bytes).unwrap();
         assert!(movie.tracks.iter().any(|track| matches!(track.codec(), Some(CodecConfig::Avc(_))) && track.samples.len() == 8));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn bounce_movie_dialog_signals_the_chosen_rec709_range() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_video::isobmff::ColorInfo;
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-movie-color-dialog").unwrap());
+        let input = dir.0.join("Source.mp4");
+        let output = dir.0.join("Rec709-full.mov");
+        std::fs::write(&input, soundcraft_video::synth::h264_mp4(8, 2).unwrap()).unwrap();
+        let picked = output.clone();
+        let mut engine = Engine::default();
+        engine.session_mut().frame_rate = soundcraft_time::FrameRate::Fps24;
+        engine.execute("file.import_video", &json!({"path":input,"import_audio":false})).unwrap();
+        let services = crate::Services { pick_save: Some(Box::new(move |_, _| Some(picked.clone()))), ..Default::default() };
+        let mut app = SoundApp::new(engine, None, services);
+        crate::menus::invoke_menu(&mut app, "file.bounce_movie", "File > Bounce Movie...");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(
+                |ui, app| {
+                    crate::bounce::step(app, ui.ctx());
+                    show(app, ui.ctx());
+                },
+                app,
+            );
+        h.run_steps(3);
+        for (label, choice) in [("Picture codec", "H.264"), ("Video color space", "Rec.709 full range")] {
+            h.get_by_role_and_label(egui::Role::ComboBox, label).focus();
+            h.run_steps(1);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(2);
+            h.get_by_label(choice).click();
+            h.run_steps(2);
+        }
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "Bounce").click();
+        h.run_steps(60);
+        assert!(output.is_file(), "{}", h.state().ui.status);
+        let bytes = std::fs::read(output).unwrap();
+        let movie = soundcraft_video::isobmff::open(&bytes).unwrap();
+        assert!(movie.tracks.iter().any(|track| {
+            track
+                .entries
+                .first()
+                .and_then(|entry| entry.video.as_ref())
+                .is_some_and(|video| video.color == Some(ColorInfo::Nclx { primaries: 1, transfer: 1, matrix: 1, full_range: true }))
+        }));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

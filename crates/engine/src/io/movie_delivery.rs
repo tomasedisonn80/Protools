@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 mod burn_timecode;
 mod picture_encoder;
 use picture_encoder::PictureEncoder;
-pub use picture_encoder::{MOVIE_BITRATE_RANGE, MoviePictureCodec};
+pub use picture_encoder::{MOVIE_BITRATE_RANGE, MovieColorSpace, MoviePictureCodec};
 mod source_picture;
 use source_picture::SourcePicture;
 
@@ -58,6 +58,7 @@ pub struct MovieBounceOptions {
     pub burn_timecode: bool,
     pub picture_codec: MoviePictureCodec,
     pub picture_bitrate: Option<u32>,
+    pub color_space: Option<MovieColorSpace>,
     pub timecode: bool,
     pub replace: bool,
     pub codec: MovieAudioCodec,
@@ -117,6 +118,9 @@ impl MovieBounce {
         }
         if (!opts.picture || opts.source_picture) && (opts.picture_codec != MoviePictureCodec::Mjpeg || opts.picture_bitrate.is_some()) {
             return Err(bad("picture codec and bitrate require rendered picture"));
+        }
+        if opts.color_space.is_some() && (!opts.picture || opts.source_picture || opts.picture_codec != MoviePictureCodec::H264) {
+            return Err(bad("select rendered H.264 picture to set a video color space"));
         }
         if !(1..=MAX_MOVIE_AUDIO_STREAMS).contains(&opts.sources.len()) {
             return Err(bad("choose between one and sixteen audio mixes"));
@@ -365,7 +369,7 @@ impl PictureDelivery {
             }
             movie = Some((source_id, decoder));
             let (picture_encoder, entry) =
-                PictureEncoder::new(opts.picture_codec, opts.picture_bitrate, raster, (timescale, picture_duration), path)?;
+                PictureEncoder::new(opts.picture_codec, opts.picture_bitrate, opts.color_space, raster, (timescale, picture_duration), path)?;
             encoder = Some(picture_encoder);
             entry
         };
@@ -503,6 +507,59 @@ mod tests {
     use serde_json::json;
     use soundcraft_time::FrameRate;
     use soundcraft_video::isobmff::{CodecConfig, open};
+
+    #[test]
+    fn rec709_delivery_signals_and_converts_black_and_white_to_the_selected_range() {
+        use soundcraft_video::isobmff::ColorInfo;
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(crate::autosave::create_unique_folder(&std::env::temp_dir(), "sc-movie-color").unwrap());
+        let input = dir.0.join("Color target.mp4");
+        let original = soundcraft_video::synth::h264_mp4_with(4, 1, 10, 6, 24, &|_, x, _| match x {
+            0..=2 => [16, 128, 128],
+            3..=5 => [235, 128, 128],
+            6..=7 => [81, 90, 240],
+            _ => [41, 240, 110],
+        })
+        .unwrap();
+        std::fs::write(&input, original).unwrap();
+        let mut e = crate::Engine::default();
+        e.session_mut().frame_rate = FrameRate::Fps24;
+        e.execute("file.import_video", &json!({"path":input,"import_audio":false})).unwrap();
+        for (space, full, black, white) in [("rec709_limited", false, 16_i16, 235_i16), ("rec709_full", true, 0, 255)] {
+            let output = dir.0.join(format!("{space}.mov"));
+            e.execute(COMMAND, &json!({"path":output,"picture_codec":"h264","color_space":space})).unwrap();
+            let bytes = std::fs::read(output).unwrap();
+            let index = open(&bytes).unwrap();
+            let (track, picture) = index.tracks.iter().enumerate().find(|(_, t)| matches!(t.codec(), Some(CodecConfig::Avc(_)))).unwrap();
+            assert_eq!(
+                picture.entries[0].video.as_ref().unwrap().color,
+                Some(ColorInfo::Nclx { primaries: 1, transfer: 1, matrix: 1, full_range: full })
+            );
+            let mut decoder = soundcraft_video::h264::Decoder::from_avcc(&picture.codec_params().extradata).unwrap();
+            let first = index.read_sample(&bytes, track, 0).unwrap();
+            let mut decoded = decoder.decode(&first, 0).unwrap();
+            decoded.extend(decoder.flush());
+            let frame = &decoded[0];
+            assert_eq!((frame.color.primaries, frame.color.transfer, frame.color.matrix, frame.color.full_range), (1, 1, 1, full));
+            let y = |x| i16::from(frame.y[30 * frame.y_stride + x]);
+            assert!((y(20) - black).abs() <= 3);
+            assert!((y(70) - white).abs() <= 3);
+            assert!(y(115) > y(140));
+        }
+        let denied = dir.0.join("Unavailable.mov");
+        let error = e.execute(COMMAND, &json!({"path":denied,"picture_codec":"h264","color_space":"rec2020_pq"})).unwrap_err();
+        assert!(error.to_string().contains("video color space is unavailable"));
+        assert!(!denied.exists());
+        let error = e.execute(COMMAND, &json!({"path":denied,"color_space":"rec709_full"})).unwrap_err();
+        assert!(error.to_string().contains("select rendered H.264"));
+        assert!(!denied.exists());
+    }
 
     #[test]
     fn h264_quality_and_bitrate_targets_preserve_frame_order_and_audio_sync() {

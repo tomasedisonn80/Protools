@@ -3,7 +3,7 @@
 use super::{bad, io_error};
 use crate::Result;
 use serde::Serialize;
-use soundcraft_video::isobmff::{AvcConfig, SampleEntry};
+use soundcraft_video::isobmff::{AvcConfig, ColorInfo, SampleEntry};
 use soundcraft_video::{h264_encoder as avc, mjpeg};
 use std::path::Path;
 
@@ -25,6 +25,23 @@ impl MoviePictureCodec {
     }
 }
 
+/// SDR video color encodings available for rendered H.264 picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MovieColorSpace {
+    #[default]
+    Rec709Limited,
+    Rec709Full,
+}
+
+impl MovieColorSpace {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Rec709Limited => "rec709_limited",
+            Self::Rec709Full => "rec709_full",
+        }
+    }
+}
+
 /// Supported H.264 video bitrate targets (kbit/s).
 pub const MOVIE_BITRATE_RANGE: std::ops::RangeInclusive<u32> = 64..=100_000;
 
@@ -42,6 +59,7 @@ impl PictureEncoder {
     pub(super) fn new(
         codec: MoviePictureCodec,
         rate: Option<u32>,
+        color_space: Option<MovieColorSpace>,
         (width, height): (u32, u32),
         fps: (u32, u32),
         path: &Path,
@@ -56,14 +74,24 @@ impl PictureEncoder {
             return Err(bad("picture bitrate must be 64 to 100,000 kbit/s"));
         }
         let mut config = avc::EncoderConfig::new(width, height, fps.0, fps.1);
+        config.color.full_range = color_space == Some(MovieColorSpace::Rec709Full);
         config.bframes = 0;
         config.threads = 1;
         config.format = avc::PacketFormat::LengthPrefixed;
         config.rate = rate.map_or(avc::RateControl::Crf(23.0), |kbps| avc::RateControl::Cbr { kbps });
+        let color = config.color;
         let encoder = avc::Encoder::new(config).map_err(|err| io_error(path, err))?;
         let entry = AvcConfig::parse(&encoder.avcc()).map_err(|err| io_error(path, err))?;
-        let entry = SampleEntry::avc(entry, width as u16, height as u16);
-        let planes = Yuv420::new(width as usize, height as usize);
+        let mut entry = SampleEntry::avc(entry, width as u16, height as u16);
+        if let Some(video) = entry.video.as_mut() {
+            video.color = Some(ColorInfo::Nclx {
+                primaries: u16::from(color.primaries),
+                transfer: u16::from(color.transfer),
+                matrix: u16::from(color.matrix),
+                full_range: color.full_range,
+            });
+        }
+        let planes = Yuv420::new(width as usize, height as usize, color.full_range);
         Ok((Self::H264(Box::new(AvcEncoder { encoder, planes })), entry))
     }
 
@@ -86,19 +114,21 @@ impl PictureEncoder {
 struct Yuv420 {
     width: usize,
     height: usize,
+    full_range: bool,
     y: Vec<u8>,
     cb: Vec<u8>,
     cr: Vec<u8>,
 }
 
 impl Yuv420 {
-    fn new(width: usize, height: usize) -> Self {
-        Self { width, height, y: vec![0; width * height], cb: vec![0; width * height / 4], cr: vec![0; width * height / 4] }
+    fn new(width: usize, height: usize, full_range: bool) -> Self {
+        Self { width, height, full_range, y: vec![0; width * height], cb: vec![0; width * height / 4], cr: vec![0; width * height / 4] }
     }
 
-    // Rec.709 nonlinear RGB to video-range Y'CbCr (ITU-R BT.709). Average each 2×2 group for 4:2:0.
+    // Rec.709 nonlinear RGB to Y'CbCr (ITU-R BT.709). Average each 2×2 group for 4:2:0.
     fn convert(&mut self, rgba: &[u8]) -> avc::YuvFrame<'_> {
         let cw = self.width / 2;
+        let (luma_offset, luma_scale, chroma_scale) = if self.full_range { (0.0, 255.0, 255.0) } else { (16.0, 219.0, 224.0) };
         for row in (0..self.height).step_by(2) {
             for column in (0..self.width).step_by(2) {
                 let mut cb = 0.0_f32;
@@ -111,14 +141,14 @@ impl Yuv420 {
                         let g = f32::from(rgba[offset + 1]) / 255.0;
                         let b = f32::from(rgba[offset + 2]) / 255.0;
                         let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                        self.y[at] = (16.0 + 219.0 * y).round() as u8;
+                        self.y[at] = (luma_offset + luma_scale * y).round() as u8;
                         cb += (b - y) / 1.8556;
                         cr += (r - y) / 1.5748;
                     }
                 }
                 let at = row / 2 * cw + column / 2;
-                self.cb[at] = (128.0 + 56.0 * cb).round() as u8;
-                self.cr[at] = (128.0 + 56.0 * cr).round() as u8;
+                self.cb[at] = (128.0 + chroma_scale * 0.25 * cb).round() as u8;
+                self.cr[at] = (128.0 + chroma_scale * 0.25 * cr).round() as u8;
             }
         }
         avc::YuvFrame { y: &self.y, u: &self.cb, v: &self.cr, y_stride: self.width, uv_stride: cw }
