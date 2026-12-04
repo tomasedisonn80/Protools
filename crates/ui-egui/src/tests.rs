@@ -3193,7 +3193,7 @@ fn auditioning_either_selection_margin_plays_only_its_configured_pcm_and_preserv
         h.run_steps(2);
         h.get_by_label("Selection").click();
         h.run_steps(2);
-        h.get_by_label(label).click();
+        h.get_by_label_contains(label).click();
         h.run_steps(2);
         let app = h.state_mut();
         app.handle_transport(0.0);
@@ -3267,7 +3267,7 @@ fn auditioning_inside_either_selection_edge_skips_the_interior_and_keeps_the_edi
         h.run_steps(2);
         h.get_by_label("Selection").click();
         h.run_steps(2);
-        h.get_by_label(label).click();
+        h.get_by_label_contains(label).click();
         h.run_steps(2);
         let app = h.state_mut();
         app.handle_transport(0.0);
