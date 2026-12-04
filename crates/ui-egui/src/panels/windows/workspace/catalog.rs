@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use soundcraft_engine::{Engine, file_access, io::WorkspaceCatalog};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 #[derive(Default)]
 pub(super) struct CatalogPane {
@@ -16,6 +17,14 @@ pub(super) struct CatalogPane {
     folder: Option<u64>,
     new_folder: Option<String>,
     notice: Option<Result<&'static str, String>>,
+    comment: Option<(u64, String)>,
+    relink: Option<(u64, PathBuf)>,
+    job: Option<CatalogJob>,
+}
+
+struct CatalogJob {
+    result: Receiver<Result<WorkspaceCatalog, String>>,
+    success: &'static str,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -31,7 +40,12 @@ pub(super) struct CatalogSelection {
 
 impl CatalogPane {
     pub(super) fn menu(&mut self, ui: &mut egui::Ui, services: &Services, folder: &Path, files: &BTreeSet<PathBuf>) {
+        self.finish();
         ui.menu_button(text("Catalog"), |ui| {
+            if self.job.is_some() {
+                ui.label(text("Updating catalog…"));
+                return;
+            }
             if let Some(pick) = &services.pick_save
                 && ui.button(text("New Catalog…")).clicked()
             {
@@ -58,7 +72,11 @@ impl CatalogPane {
                 if !self.showing && ui.add_enabled(!files.is_empty(), egui::Button::new(text("Add Selected Files to Catalog"))).clicked() {
                     match serde_json::to_value(files) {
                         Ok(files) => {
-                            self.edit(json!({"operation": "add", "files": files, "folder": self.folder}), "Selected files added to catalog.");
+                            self.begin_edit(
+                                ui.ctx(),
+                                json!({"operation": "add", "files": files, "folder": self.folder}),
+                                "Selected files added to catalog.",
+                            );
                         }
                         Err(error) => self.notice = Some(Err(error.to_string())),
                     }
@@ -73,6 +91,10 @@ impl CatalogPane {
     }
 
     pub(super) fn status(&self, ui: &mut egui::Ui) {
+        if self.job.is_some() {
+            let response = ui.label(text("Updating catalog…"));
+            ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        }
         if let Some(notice) = &self.notice {
             let response = ui.label(match notice {
                 Ok(label) => text(label).into(),
@@ -82,10 +104,13 @@ impl CatalogPane {
         }
     }
 
-    pub(super) fn show(&mut self, ui: &mut egui::Ui) -> Option<CatalogSelection> {
+    pub(super) fn show(&mut self, ui: &mut egui::Ui, services: &Services) -> Option<CatalogSelection> {
         let name = &self.document.as_ref()?.1.name;
         ui.heading(name);
-        self.folder_controls(ui);
+        ui.add_enabled_ui(self.job.is_none(), |ui| {
+            self.folder_controls(ui);
+            self.asset_controls(ui, services);
+        });
         let (_, catalog) = self.document.as_ref()?;
         let folder = self.folder;
         let mut children: Vec<_> = catalog.folders.iter().filter(|entry| entry.parent == folder).collect();
@@ -109,6 +134,9 @@ impl CatalogPane {
                         break;
                     }
                     if row.clicked() {
+                        if self.selected != Some(selected) {
+                            self.relink = None;
+                        }
                         self.selected = Some(selected);
                     }
                 } else {
@@ -126,6 +154,9 @@ impl CatalogPane {
                         .on_hover_text(path.to_string_lossy());
                     let open = row_opened(ui, &row);
                     if row.clicked() || open {
+                        if self.selected != Some(item) {
+                            self.relink = None;
+                        }
                         self.selected = Some(item);
                         if available {
                             result = Some(CatalogSelection { path: path.to_owned(), open });
@@ -205,6 +236,52 @@ impl CatalogPane {
         }
     }
 
+    fn asset_controls(&mut self, ui: &mut egui::Ui, services: &Services) {
+        let Some(Item::Asset(id)) = self.selected else { return };
+        let Some(asset) = self.document.as_ref().and_then(|(_, catalog)| catalog.assets.iter().find(|asset| asset.id == id)) else { return };
+        let offline = !asset.path.metadata().is_ok_and(|info| info.is_file());
+        if self.comment.as_ref().is_none_or(|(owner, _)| *owner != id) {
+            self.comment = Some((id, asset.comment.clone()));
+        }
+        let Some((_, comment)) = self.comment.as_mut() else { return };
+        let original = &asset.comment;
+        let save = ui
+            .horizontal_wrapped(|ui| {
+                let label = ui.label(text("Catalog Comment"));
+                ui.add(egui::TextEdit::singleline(comment).desired_width(130.0).char_limit(2_048)).labelled_by(label.id);
+                ui.add_enabled(comment != original, egui::Button::new(text("Save Comment"))).clicked()
+            })
+            .inner;
+        if save {
+            let edit = json!({"operation": "comment", "asset": id, "comment": comment});
+            self.edit(edit, "Catalog comment saved.");
+        }
+
+        if offline
+            && let Some(pick) = &services.pick_open
+            && ui.button(text("Relink Catalog Entry…")).clicked()
+            && let Some(path) = pick("workspace.catalog_relink", craft_audio::DECODE_EXTENSIONS)
+        {
+            self.relink = Some((id, path));
+        }
+        let Some((asset, candidate)) = &self.relink else { return };
+        let confirm = ui.label(crate::localized_format!("Relink to {}?", candidate.display()));
+        ui.ctx().accesskit_node_builder(confirm.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        let (accept, cancel) = ui.horizontal(|ui| (ui.button(text("Confirm Relink")).clicked(), ui.button(text("Cancel Relink")).clicked())).inner;
+        if cancel {
+            self.relink = None;
+        } else if accept {
+            match crate::dialogs::unicode(candidate) {
+                Ok(file) => {
+                    let edit = json!({"operation": "relink", "asset": asset, "file": file});
+                    self.begin_edit(ui.ctx(), edit, "Catalog entry relinked.");
+                    self.relink = None;
+                }
+                Err(error) => self.notice = Some(Err(error.to_string())),
+            }
+        }
+    }
+
     fn move_menu(&mut self, ui: &mut egui::Ui) {
         let mut destination = None;
         ui.add_enabled_ui(self.selected.is_some(), |ui| {
@@ -246,6 +323,8 @@ impl CatalogPane {
         self.folder = folder;
         self.selected = None;
         self.new_folder = None;
+        self.comment = None;
+        self.relink = None;
     }
 
     fn load(&mut self, command: &str, path: PathBuf, params: Value, showing: bool) {
@@ -255,6 +334,50 @@ impl CatalogPane {
                 self.showing = showing;
                 self.navigate(None);
                 self.notice = Some(Ok(if showing { "Catalog opened." } else { "Catalog created." }));
+            }
+            Err(error) => self.notice = Some(Err(error)),
+        }
+    }
+
+    fn begin_edit(&mut self, ctx: &egui::Context, edit: Value, success: &'static str) {
+        let Some((path, _)) = &self.document else { return };
+        if self.job.is_some() {
+            return;
+        }
+        let path = path.clone();
+        let ctx = ctx.clone();
+        let roots = file_access::current();
+        let (send, result) = channel();
+        self.notice = None;
+        match std::thread::Builder::new().name("workspace-catalog".into()).spawn(move || {
+            let run = || execute("workspace.catalog_edit", &path, json!({"edit": edit}));
+            let result = match roots.as_ref() {
+                Some(roots) => file_access::confine(Some(roots), run),
+                None => file_access::unconfined(run),
+            };
+            let _ = send.send(result);
+            ctx.request_repaint();
+        }) {
+            Ok(_) => self.job = Some(CatalogJob { result, success }),
+            Err(error) => self.notice = Some(Err(error.to_string())),
+        }
+    }
+
+    fn finish(&mut self) {
+        let Some(job) = &self.job else { return };
+        let success = job.success;
+        let result = match job.result.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(text("Catalog operation stopped unexpectedly.").into()),
+        };
+        self.job = None;
+        match result {
+            Ok(updated) => {
+                if let Some((_, catalog)) = &mut self.document {
+                    *catalog = updated;
+                }
+                self.notice = Some(Ok(success));
             }
             Err(error) => self.notice = Some(Err(error)),
         }

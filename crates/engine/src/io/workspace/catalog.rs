@@ -1,9 +1,12 @@
 //! Standalone JSON collections of references to media on disk.
 
 use super::WorkspaceFileVersion;
-use crate::io::{is_workspace_media, open_checked_file, replace_with_owned_temp, write_new_session_file};
+use crate::io::{
+    audio_hash, is_workspace_media, native_source, open_checked_file, probe_audio_file, replace_with_owned_temp, write_new_session_file,
+};
 use crate::{EngineError, Result, file_access};
 use serde::{Deserialize, Serialize};
+use soundcraft_model::FileFormat;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -14,6 +17,7 @@ const MAX_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_ASSETS: usize = 8_192;
 const MAX_FOLDERS: usize = 1_024;
 const MAX_NAME: usize = 255;
+const MAX_COMMENT: usize = 2_048;
 
 #[derive(Deserialize, Serialize)]
 pub struct WorkspaceCatalog {
@@ -32,6 +36,19 @@ pub struct CatalogAsset {
     pub path: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<u64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<CatalogAudio>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct CatalogAudio {
+    pub frames: u64,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub format: FileFormat,
+    pub fingerprint: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -68,6 +85,14 @@ pub enum CatalogEdit {
         #[serde(default)]
         parent: Option<u64>,
     },
+    Comment {
+        asset: u64,
+        comment: String,
+    },
+    Relink {
+        asset: u64,
+        file: PathBuf,
+    },
 }
 
 pub fn create_workspace_catalog(path: &Path, name: &str) -> Result<WorkspaceCatalog> {
@@ -92,11 +117,12 @@ pub fn edit_workspace_catalog(path: &Path, edit: CatalogEdit) -> Result<Workspac
     file.try_lock().map_err(|error| catalog_error(error.to_string()))?;
     let version = WorkspaceFileVersion::from_metadata(&file.metadata().map_err(|error| catalog_error(error.to_string()))?);
     let mut catalog = read(&file)?;
+    catalog.apply(edit)?;
+    let encoded = catalog.encode()?;
     if WorkspaceFileVersion::read(&path)? != version {
         return Err(catalog_error("The catalog changed. Open it again before editing."));
     }
-    catalog.apply(edit)?;
-    replace_with_owned_temp(&path, &catalog.encode()?)?;
+    replace_with_owned_temp(&path, &encoded)?;
     Ok(catalog.visible())
 }
 
@@ -138,6 +164,12 @@ impl WorkspaceCatalog {
                 entry.parent = parent;
                 Ok(())
             }
+            CatalogEdit::Comment { asset, comment } => {
+                let index = self.asset_index(asset)?;
+                self.assets[index].comment = comment;
+                Ok(())
+            }
+            CatalogEdit::Relink { asset, file } => self.relink(asset, &file),
         }
     }
 
@@ -167,15 +199,29 @@ impl WorkspaceCatalog {
         }
         let mut paths: BTreeSet<PathBuf> = self.assets.iter().map(|entry| entry.path.clone()).collect();
         for file in files {
-            let (_, path) = open_checked_file(&file)?;
-            if !is_workspace_media(&path) || path.to_str().is_none() {
-                return Err(catalog_error("Choose a supported Workspace file with a Unicode path."));
-            }
+            let path = checked_asset_path(&file)?;
             if paths.insert(path.clone()) {
                 let id = self.next_id()?;
-                self.assets.push(CatalogAsset { id, path, folder });
+                let audio = catalog_audio(&path)?;
+                self.assets.push(CatalogAsset { id, path, folder, comment: String::new(), audio });
             }
         }
+        Ok(())
+    }
+
+    fn relink(&mut self, asset: u64, file: &Path) -> Result<()> {
+        let index = self.asset_index(asset)?;
+        let path = checked_asset_path(file)?;
+        if self.assets.iter().any(|entry| entry.id != asset && entry.path == path) {
+            return Err(catalog_error("The file is already represented by another entry in this catalog."));
+        }
+        let saved = &self.assets[index].audio;
+        let audio = catalog_audio(&path)?;
+        if saved.as_ref().is_some_and(|original| audio.as_ref().is_none_or(|candidate| candidate.fingerprint != original.fingerprint)) {
+            return Err(catalog_error("The replacement does not match the catalog's saved audio identity."));
+        }
+        self.assets[index].path = path;
+        self.assets[index].audio = audio;
         Ok(())
     }
 
@@ -198,6 +244,8 @@ impl WorkspaceCatalog {
                     || !entry.path.is_absolute()
                     || !ids.insert(entry.id)
                     || entry.folder.is_some_and(|folder| !folders.contains_key(&folder))
+                    || entry.comment.len() > MAX_COMMENT
+                    || entry.audio.as_ref().is_some_and(|audio| !audio.valid())
             })
         {
             return Err(catalog_error("The catalog contains invalid media references."));
@@ -241,6 +289,55 @@ impl WorkspaceCatalog {
         }
         Ok(data)
     }
+}
+
+impl CatalogAudio {
+    fn valid(&self) -> bool {
+        self.frames > 0
+            && self.sample_rate > 0
+            && self.channels > 0
+            && native_source::extension(self.format).is_some()
+            && self.fingerprint.split_once(':').is_some_and(|(size, hash)| {
+                size.parse::<u64>().is_ok_and(|size| size > 0 && size <= native_source::MAX_NATIVE_BYTES)
+                    && hash.len() == 64
+                    && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+    }
+}
+
+fn checked_asset_path(file: &Path) -> Result<PathBuf> {
+    let (_, path) = open_checked_file(file)?;
+    if !is_workspace_media(&path) || path.to_str().is_none() {
+        return Err(catalog_error("Choose a supported Workspace file with a Unicode path."));
+    }
+    Ok(path)
+}
+
+fn catalog_audio(path: &Path) -> Result<Option<CatalogAudio>> {
+    let pcm_file = path
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|extension| ["wav", "wave", "aif", "aiff", "aifc"].iter().any(|kind| extension.eq_ignore_ascii_case(kind)));
+    if !pcm_file {
+        return Ok(None);
+    }
+    let (file, _) = open_checked_file(path)?;
+    let info = file.metadata().map_err(|error| catalog_error(error.to_string()))?;
+    let size = info.len();
+    if size == 0 || size > native_source::MAX_NATIVE_BYTES {
+        return Ok(None);
+    }
+    let before = WorkspaceFileVersion::from_metadata(&info);
+    let Ok((info, length_known)) = probe_audio_file(path) else { return Ok(None) };
+    let format = FileFormat::of(&info);
+    if !length_known || info.frames == 0 || info.codec != craft_audio::CodecId::Pcm || native_source::extension(format).is_none() {
+        return Ok(None);
+    }
+    let fingerprint = format!("{size}:{}", audio_hash(path, size, &|| false)?);
+    if WorkspaceFileVersion::read(path)? != before {
+        return Err(catalog_error("The audio file changed while the catalog was reading it."));
+    }
+    Ok(Some(CatalogAudio { frames: info.frames, sample_rate: info.sample_rate, channels: info.channels, format, fingerprint }))
 }
 
 fn validate_name(name: &str) -> Result<()> {

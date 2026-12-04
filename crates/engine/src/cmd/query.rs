@@ -44,7 +44,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let catalog = crate::io::open_workspace_catalog(std::path::Path::new(path))?;
             serde_json::to_value(catalog).map_err(|error| crate::EngineError::Io(error.to_string()))
         }),
-        cmd!(noundo "workspace.catalog_edit", "Edit Media Catalog", [], None, "{path, edit: {operation: add|remove|add_folder|move_asset|move_folder, files?, asset?, name?, folder?, parent?}}", always, |_, p| {
+        cmd!(noundo "workspace.catalog_edit", "Edit Media Catalog", [], None, "{path, edit: {operation: add|remove|add_folder|move_asset|move_folder|comment|relink, files?, asset?, name?, folder?, parent?, comment?, file?}}", always, |_, p| {
             let id = "workspace.catalog_edit";
             let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`path` required"))?;
             let edit = p.get("edit").ok_or_else(|| bad(id, "`edit` required"))?;

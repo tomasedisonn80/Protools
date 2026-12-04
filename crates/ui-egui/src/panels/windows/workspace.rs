@@ -240,7 +240,7 @@ fn show_browser(ui: &mut egui::Ui, browser: &mut Browser, host: &mut Host<'_>) -
             browser.preview.folder_changed("media-catalog", host.player);
             let audition = browser.preview.inspection_panel(ui, host.services.workspace_waveform_cache.as_deref(), host.player);
             action.preview = browser.preview.controls(ui, host.player) || audition;
-            if let Some(selection) = catalog.show(ui) {
+            if let Some(selection) = catalog.show(ui, host.services) {
                 browser.preview.select(&selection.path);
                 if selection.open {
                     action.open = Some(Open::Media(selection.path));
