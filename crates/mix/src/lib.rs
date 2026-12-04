@@ -1220,10 +1220,11 @@ fn process_master_path(
     block: Block,
 ) {
     let Block { pos, frames, .. } = block;
-    for (dst, src) in strip.buf.iter_mut().zip(path.iter()) {
-        if let (Some(d), Some(sr)) = (dst.get_mut(..frames), src.get(..frames)) {
-            d.copy_from_slice(sr);
-        }
+    // Master inserts process the signal after the path fader, on both main and bus paths.
+    let fader = FaderAutomation::new(track, &session.edit);
+    copy_with_gain(&fader.levels, pos, frames, fader.max_db, path, &mut strip.buf);
+    for channel in strip.buf.iter_mut().skip(path.len()) {
+        channel.iter_mut().take(frames).for_each(|sample| *sample = 0.0);
     }
     let mut reported = 0_usize;
     for (i, (insert, slot)) in track.mixer.inserts.iter().zip(&mut strip.plugins).enumerate() {
@@ -1242,8 +1243,11 @@ fn process_master_path(
             }
         }
     }
-    let fader = FaderAutomation::new(track, &session.edit);
-    copy_with_gain(&fader.levels, pos, frames, fader.max_db, &strip.buf, path);
+    for (destination, processed) in path.iter_mut().zip(&strip.buf) {
+        if let (Some(destination), Some(processed)) = (destination.get_mut(..frames), processed.get(..frames)) {
+            destination.copy_from_slice(processed);
+        }
+    }
     meter.measure(path, frames, 0.0);
     meter.plugin_failures = strip.failures;
     meter.delay = Some(StripDelay { reported, compensation: 0 });
