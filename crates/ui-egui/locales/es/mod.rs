@@ -1,6 +1,17 @@
 /// Returns the Spanish translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Renderer Presets" => "Preajustes del renderizador",
+        "Saved Presets" => "Preajustes guardados",
+        "Choose a Preset" => "Elegir un preajuste",
+        "Preset Name" => "Nombre del preajuste",
+        "Replace Preset" => "Reemplazar preajuste",
+        "Save Preset" => "Guardar preajuste",
+        "Recall Preset" => "Recuperar preajuste",
+        "Export Preset…" => "Exportar preajuste…",
+        "Import Preset…" => "Importar preajuste…",
+        "Invalid renderer preset" => "Preajuste del renderizador no válido",
+        "A different renderer preset already has that name" => "Otro preajuste del renderizador ya tiene ese nombre",
         "Monitor Trim and Downmix" => "Ajuste y reducción de canales del monitor",
         "This Session" => "Esta sesión",
         "New Sessions" => "Sesiones nuevas",

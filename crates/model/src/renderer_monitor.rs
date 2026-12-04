@@ -62,3 +62,24 @@ impl Profile {
         }
     }
 }
+
+/// Portable preset exchanged independently of either project's session document.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Preset {
+    pub version: u8,
+    pub name: String,
+    pub profile: Profile,
+}
+
+impl Preset {
+    pub const VERSION: u8 = 1;
+
+    pub fn valid_name(name: &str) -> bool {
+        !name.is_empty() && name == name.trim() && name.chars().count() <= 80 && !name.chars().any(char::is_control)
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.version == Self::VERSION && Self::valid_name(&self.name) && self.profile.is_valid()
+    }
+}

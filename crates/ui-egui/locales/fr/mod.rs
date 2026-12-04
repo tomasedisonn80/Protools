@@ -1,6 +1,17 @@
 /// Returns the French translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Renderer Presets" => "Préréglages du moteur de rendu",
+        "Saved Presets" => "Préréglages enregistrés",
+        "Choose a Preset" => "Choisir un préréglage",
+        "Preset Name" => "Nom du préréglage",
+        "Replace Preset" => "Remplacer le préréglage",
+        "Save Preset" => "Enregistrer le préréglage",
+        "Recall Preset" => "Rappeler le préréglage",
+        "Export Preset…" => "Exporter le préréglage…",
+        "Import Preset…" => "Importer le préréglage…",
+        "Invalid renderer preset" => "Préréglage de rendu invalide",
+        "A different renderer preset already has that name" => "Ce nom est déjà utilisé par un autre préréglage de rendu",
         "Monitor Trim and Downmix" => "Niveaux et réduction des canaux du moniteur",
         "This Session" => "Cette session",
         "New Sessions" => "Nouvelles sessions",

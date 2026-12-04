@@ -1406,6 +1406,9 @@ fn set_ui_state(app: &mut SoundApp, patch: &Value) -> Result<Value, String> {
     if !next.renderer_monitor_default.is_valid() {
         return Err("monitor trim values must be between -24 and 12 dB".into());
     }
+    if !next.renderer_monitor_presets.iter().all(|(name, profile)| soundcraft_model::renderer_monitor::Preset::valid_name(name) && profile.is_valid()) {
+        return Err("renderer presets require a name and valid monitor trim".into());
+    }
     crate::docking::validate(&next.docking).and_then(|()| crate::docking::validate_mix(&next.mix_docking))?;
 
     let closed_preferences = app.ui.show_preferences && !next.show_preferences;
@@ -1416,6 +1419,7 @@ fn set_ui_state(app: &mut SoundApp, patch: &Value) -> Result<Value, String> {
         || app.ui.insert_default_presets != next.insert_default_presets
         || app.ui.plugin_menu_organization != next.plugin_menu_organization
         || app.ui.renderer_monitor_default != next.renderer_monitor_default
+        || app.ui.renderer_monitor_presets != next.renderer_monitor_presets
         || app.ui.default_eq != next.default_eq
         || app.ui.default_dynamics != next.default_dynamics
         || app.ui.group_link_presets != next.group_link_presets

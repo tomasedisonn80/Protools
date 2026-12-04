@@ -3,6 +3,8 @@ use egui::{ComboBox, DragValue, Grid, RichText, Ui};
 use serde_json::json;
 use soundcraft_model::renderer_monitor::{Downmix, Profile};
 
+mod presets;
+
 fn mode_label(mode: Downmix) -> &'static str {
     text(match mode {
         Downmix::Itu => "ITU Stereo",
@@ -51,6 +53,7 @@ pub(super) fn controls(app: &mut SoundApp, ui: &mut Ui) {
         if proposed != current {
             let _ = app.run("setup.renderer_monitor", json!({"profile":proposed}));
         }
+        presets::controls(app, ui);
     });
 }
 
@@ -75,6 +78,7 @@ mod tests {
             .with_context_setup(crate::framework::install_headless)
             .with_size(egui::vec2(1_000.0, 750.0))
             .build_ui_state(|ui, app| controls(app, ui), app);
+        h.run_steps(2);
         h.get_by_label("Monitor Trim and Downmix").click();
         h.run_steps(4);
         assert!(h.query_by_label("ITU Stereo").is_some());

@@ -2664,3 +2664,14 @@ automation	trim	微调
 	Height Trim	高度声道微调
 	Use New Session Defaults	使用新建会话默认设置
 	Set as New Session Defaults	设为新建会话默认设置
+	Renderer Presets	渲染器预设
+	Saved Presets	已保存预设
+	Choose a Preset	选择预设
+	Preset Name	预设名称
+	Replace Preset	替换预设
+	Save Preset	保存预设
+	Recall Preset	调用预设
+	Export Preset…	导出预设…
+	Import Preset…	导入预设…
+	Invalid renderer preset	渲染器预设无效
+	A different renderer preset already has that name	另一渲染器预设已使用该名称

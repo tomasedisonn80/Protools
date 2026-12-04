@@ -1,6 +1,17 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Renderer Presets" => "Predefinições do renderizador",
+        "Saved Presets" => "Predefinições salvas",
+        "Choose a Preset" => "Escolher uma predefinição",
+        "Preset Name" => "Nome da predefinição",
+        "Replace Preset" => "Substituir predefinição",
+        "Save Preset" => "Salvar predefinição",
+        "Recall Preset" => "Recuperar predefinição",
+        "Export Preset…" => "Exportar predefinição…",
+        "Import Preset…" => "Importar predefinição…",
+        "Invalid renderer preset" => "Predefinição do renderizador inválida",
+        "A different renderer preset already has that name" => "Outra predefinição do renderizador já usa esse nome",
         "Monitor Trim and Downmix" => "Ajuste e redução de canais do monitor",
         "This Session" => "Esta sessão",
         "New Sessions" => "Novas sessões",
