@@ -153,7 +153,8 @@ impl SoundApp {
                         .and_then(|file| Path::new(file).parent())
                         .map_or_else(|| autosave_root.join("Checkpoints"), |parent| parent.join("Backups").join("Checkpoints"));
                     let writer = self.autosaver.get_or_insert_with(|| soundcraft_engine::autosave::Autosaver::new(autosave_root));
-                    schedule.pending = Some(writer.checkpoint(root, self.engine.session_arc(), self.engine.path.clone()));
+                    schedule.pending =
+                        Some(writer.checkpoint_with_retention(root, self.engine.session_arc(), self.engine.path.clone(), prefs.keep_backups));
                     schedule.revision = Some(self.engine.revision);
                 }
             }

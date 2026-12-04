@@ -221,6 +221,14 @@ Save writes imported media into the working session's own audio folder.
 **Rename** in Shared Project Versions updates the selected version's display
 name. Its version ID, creation time, note, session file and media stay intact.
 
+Scheduled checkpoints for an open named version live in that shared project's
+local cache under the version's stable ID. The backup count in Preferences
+limits automatic checkpoints for each version. **File › Shared Project
+Checkpoints** can apply that count immediately, save a manual milestone, or
+restore a retained snapshot into a separate working copy. Manual milestones
+retain their content and media independently of the automatic limit. The
+shared directory can stay disconnected while you use cached checkpoints.
+
 ## Revision history
 
 | Date | Change | Summary |

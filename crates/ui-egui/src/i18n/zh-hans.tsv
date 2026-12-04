@@ -2953,3 +2953,19 @@ mix	{} +{}	{} +{}
 	Rename Shared Project Version	重命名共享项目版本
 	Snap to {speaker}	吸附到 {speaker}
 	Drag to pan · Shift-drag: one axis · Alt-drag: divergence · Double-click: front centre	拖动声像 · Shift 拖动：限制至单轴 · Alt 拖动：发散 · 双击：前方中央
+	Shared Project Checkpoints...	共享项目检查点...
+	Shared Project Checkpoints	共享项目检查点
+	Open a shared project to manage its checkpoints.	打开共享项目以管理其检查点。
+	Show All Versions	显示所有版本
+	Milestone Name	里程碑名称
+	Save Version Milestone	保存版本里程碑
+	Saved milestone {}	已保存里程碑 {}
+	Keep {} automatic checkpoints for this version.	此版本保留 {} 个自动检查点。
+	Apply Automatic Retention	应用自动保留规则
+	Expired {} automatic checkpoint(s)	已清理 {} 个自动检查点
+	Restore Milestone {}	恢复里程碑 {}
+	Restore Automatic Checkpoint {}	恢复自动检查点 {}
+	Restored milestone {}	已恢复里程碑 {}
+	Restored automatic checkpoint.	已恢复自动检查点。
+	Restore Version Checkpoint	恢复版本检查点
+	Apply Version Checkpoint Retention	应用版本检查点保留规则

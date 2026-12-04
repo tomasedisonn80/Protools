@@ -1,11 +1,13 @@
 //! Explicit SoundCraft shared-directory projects. A synchronized snapshot is separate from
 //! the local working document, so local edits and an offline open cannot change the shared file.
+pub(crate) mod checkpoints;
 mod files;
 mod recovery;
 mod revisions;
 mod transfer;
 use crate::cmd::{CommandSpec, bad, str_param};
 use crate::{Engine, EngineError, Result, cmd, file_access, io};
+pub use checkpoints::{Checkpoint, list_checkpoints};
 use files::{OwnedDirectory, child_dir, digest, directory_id, error, existing_dir, leaf_path, parent, stamp, valid_id};
 pub use recovery::recoverable_cache_entries;
 pub use revisions::{Revision, list_revisions, update_revision};
@@ -70,7 +72,7 @@ struct CacheOwner {
 }
 
 pub fn replaces_session(id: &str) -> bool {
-    matches!(id, OPEN | recovery::RECOVER | revisions::RESTORE | transfer::CREATE)
+    matches!(id, OPEN | recovery::RECOVER | revisions::RESTORE | transfer::CREATE | checkpoints::RESTORE)
 }
 
 pub(crate) fn specs() -> Vec<CommandSpec> {
@@ -89,6 +91,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(query "shared_project.status", "Shared Project Status...", ["File"], None, "{cache_root?, id?}", available, status),
     ];
+    commands.extend(checkpoints::specs());
     commands.extend(recovery::specs());
     commands.extend(transfer::specs());
     commands.extend(revisions::specs());

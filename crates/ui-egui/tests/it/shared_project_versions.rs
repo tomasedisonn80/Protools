@@ -403,3 +403,138 @@ fn renaming_a_closed_version_preserves_its_identity_and_another_open_version() {
     assert_eq!(app.run("shared_project.status", json!({})).unwrap()["revision_id"], first["id"]);
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn automatic_retention_is_per_version_and_keeps_restorable_milestones_offline() {
+    use soundcraft_engine::shared_project::{Checkpoint, list_checkpoints};
+    use std::time::{Duration, Instant};
+
+    let folder = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Version-Checkpoints").unwrap();
+    let share = folder.join("Authorized share");
+    let cache = folder.join("Project cache");
+    for directory in [&share, &cache] {
+        std::fs::create_dir(directory).unwrap();
+    }
+    let local = share.join("Checkpoint project.scraft");
+    let mut donor = Engine::default();
+    let session = donor.session_mut();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Starting edit"));
+    let samples: Vec<f32> = (0..1400).map(|frame| (frame % 29 - 14) as f32 / 64.0).collect();
+    let source = add_source(session, "Checkpoint tone", AudioBuffer { sample_rate: 48_000, channels: vec![samples.clone()] }, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Main material", source, 120, 190, 960);
+    place_clip(session, track, clip);
+    donor.execute("session.save_as", &json!({"path":local})).unwrap();
+    let original = std::fs::read(&local).unwrap();
+
+    let mut app = SoundApp::new(Engine::default(), None, Services::default());
+    app.autosave_dir = Some(folder.join("Autosaves"));
+    let opened = app.run("shared_project.open", json!({"cache_root":cache,"source":local})).unwrap();
+    let project = opened["entry"]["id"].as_str().unwrap();
+    let a = app.run("shared_project.save_revision", json!({"name":"Assembly"})).unwrap()["revision_id"].as_str().unwrap().to_owned();
+    app.run("track.rename", json!({"track":track,"name":"Mix edit"})).unwrap();
+    let b = app.run("shared_project.save_revision", json!({"name":"Mix"})).unwrap()["revision_id"].as_str().unwrap().to_owned();
+    app.run("shared_project.restore_revision", json!({"revision":a})).unwrap();
+    app.run("ui.session_checkpoints", json!({"enabled":true,"minutes":1,"keep_backups":3})).unwrap();
+    app.advance_test_clock(Duration::ZERO);
+
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1440.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    let show = |h: &mut Harness<'_, SoundApp>| {
+        invoke_menu(h.state_mut(), "shared_project.checkpoints", "File > Shared Project Checkpoints...");
+        h.run_steps(4);
+    };
+    let milestone = |h: &mut Harness<'_, SoundApp>, name: &str| {
+        show(h);
+        h.get_by_role_and_label(Role::TextInput, "Milestone Name").focus();
+        h.run_steps(2);
+        h.event(Event::Text(name.into()));
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Button, "Save Version Milestone").click();
+        h.run_steps(2);
+        assert_eq!(h.state().ui.status, format!("Saved milestone {name}"));
+        h.get_by_role_and_label(Role::Button, "Close").click();
+        h.run_steps(2);
+    };
+    let automatic = |h: &mut Harness<'_, SoundApp>, version: &str, label: &str, count: usize| {
+        h.state_mut().run("track.rename", json!({"track":track,"name":label})).unwrap();
+        h.state_mut().advance_test_clock(Duration::from_secs(60));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut next_interval = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < deadline {
+            h.run_steps(1);
+            if list_checkpoints(&cache, project).unwrap().iter().filter(|item| item.name.is_none() && item.revision_id == version).count() == count {
+                return;
+            }
+            if Instant::now() >= next_interval {
+                h.state_mut().advance_test_clock(Duration::from_secs(60));
+                next_interval += Duration::from_millis(200);
+            }
+            std::thread::yield_now();
+        }
+        panic!("scheduled checkpoint for {label} did not publish");
+    };
+    milestone(&mut h, "Assembly approved");
+    automatic(&mut h, &a, "Assembly one", 1);
+    automatic(&mut h, &a, "Assembly two", 2);
+    automatic(&mut h, &a, "Assembly three", 3);
+    h.state_mut().run("shared_project.restore_revision", json!({"revision":b})).unwrap();
+    h.run_steps(4);
+    milestone(&mut h, "Mix approved");
+    automatic(&mut h, &b, "Mix one", 1);
+    automatic(&mut h, &b, "Mix two", 2);
+    automatic(&mut h, &b, "Mix three", 3);
+    h.state_mut().run("session.save", json!({})).unwrap();
+
+    let before = list_checkpoints(&cache, project).unwrap();
+    h.state_mut().run("ui.session_checkpoints", json!({"keep_backups":1})).unwrap();
+    show(&mut h);
+    h.get_by_role_and_label(Role::Button, "Apply Automatic Retention").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.status, "Expired 2 automatic checkpoint(s)");
+    let after = list_checkpoints(&cache, project).unwrap();
+    let group = |items: Vec<Checkpoint>, id: &str| items.into_iter().filter(|item| item.revision_id == id).collect::<Vec<_>>();
+    assert_eq!(group(before.clone(), &a), group(after.clone(), &a));
+    let recent = group(after, &b);
+    assert_eq!(recent.len(), 2);
+    assert_eq!(recent.iter().filter(|item| item.name.is_none()).count(), 1);
+    assert!(recent.iter().any(|item| item.name.as_deref() == Some("Mix approved")));
+    let b_auto = recent.iter().find(|item| item.name.is_none()).unwrap();
+    let b_stamp = chrono::DateTime::from_timestamp_micros(b_auto.created_at.try_into().unwrap()).unwrap().format("%Y-%m-%d %H:%M:%S%.3f UTC");
+    let a_latest = group(before, &a).into_iter().find(|item| item.name.is_none()).unwrap().id;
+    h.state_mut().run("shared_project.apply_checkpoint_retention", json!({"revision":a,"keep":1})).unwrap();
+    assert_eq!(group(list_checkpoints(&cache, project).unwrap(), &a).len(), 2);
+
+    assert_eq!(std::fs::read(&local).unwrap(), original);
+    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.run_steps(2);
+    std::fs::rename(share, folder.join("Offline share")).unwrap();
+    show(&mut h);
+    h.get_by_role_and_label(Role::CheckBox, "Show All Versions").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Restore Milestone Assembly approved").click();
+    h.run_steps(3);
+    let app = h.state_mut();
+    assert_eq!(app.ui.status, "Restored milestone Assembly approved");
+    assert_eq!(app.engine.session().track(track).unwrap().name, "Starting edit");
+    assert_eq!(app.engine.session().pool.get(source).unwrap().buffer.channels[0], samples);
+    assert_eq!(app.run("shared_project.status", json!({})).unwrap()["revision_id"], a);
+    app.run("shared_project.restore_checkpoint", json!({"checkpoint":a_latest})).unwrap();
+    assert_eq!(app.engine.session().track(track).unwrap().name, "Assembly three");
+    show(&mut h);
+    h.get_by_role_and_label(Role::CheckBox, "Show All Versions").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, &format!("Restore Automatic Checkpoint {b_stamp}")).click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.status, "Restored automatic checkpoint.");
+    assert_eq!(h.state().engine.session().track(track).unwrap().name, "Mix three");
+    assert_eq!(h.state().engine.session().pool.get(source).unwrap().buffer.channels[0], samples);
+    drop(h);
+    std::fs::remove_dir_all(folder).unwrap();
+}

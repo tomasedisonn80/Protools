@@ -59,7 +59,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-fn context(engine: &Engine, params: &Value, command: &str) -> Result<(PathBuf, CacheEntry)> {
+pub(super) fn context(engine: &Engine, params: &Value, command: &str) -> Result<(PathBuf, CacheEntry)> {
     let (root, id) = if params.get("cache_root").is_some() || params.get("id").is_some() {
         let root = parameter_path(params, "cache_root", command)?;
         let id = str_param(params, "id").ok_or_else(|| bad(command, "`id` is required"))?;
@@ -77,7 +77,7 @@ fn valid_name(name: &str) -> bool {
     !name.is_empty() && name == name.trim() && name.chars().count() <= 96 && !name.chars().any(char::is_control)
 }
 
-fn version_name<'a>(params: &'a Value, command: &str) -> Result<&'a str> {
+pub(super) fn version_name<'a>(params: &'a Value, command: &str) -> Result<&'a str> {
     str_param(params, "name")
         .map(str::trim)
         .filter(|name| valid_name(name))

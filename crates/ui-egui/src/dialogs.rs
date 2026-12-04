@@ -51,6 +51,7 @@ mod session_import_matches;
 pub(crate) mod session_import_profiles;
 pub(crate) mod session_templates;
 mod session_text;
+mod shared_project_checkpoints;
 mod shared_project_transfer;
 mod shared_project_versions;
 pub(crate) mod shared_projects;
@@ -122,6 +123,7 @@ pub enum Dialog {
     ScoreHandoff(score_handoff::ScoreHandoff),
     ExternalMidiMonitor(external_midi_monitor::ExternalMidiMonitorForm),
     SharedProjects(shared_projects::SharedProjects),
+    SharedProjectCheckpoints(shared_project_checkpoints::SharedProjectCheckpoints),
     SharedProjectTransfer(shared_project_transfer::SharedProjectTransfer),
     SharedProjectVersions(shared_project_versions::SharedProjectVersions),
     DuplicateTracks(duplicate_tracks::DuplicateTracks),
@@ -647,6 +649,7 @@ impl Dialogs {
             Dialog::ScoreHandoff(_) => "score_handoff",
             Dialog::ExternalMidiMonitor(_) => "external_midi_monitor",
             Dialog::SharedProjects(_) => "shared_projects",
+            Dialog::SharedProjectCheckpoints(_) => "shared_project_checkpoints",
             Dialog::SharedProjectTransfer(transfer) => transfer.dialog_name(),
             Dialog::SharedProjectVersions(_) => "shared_project_versions",
             Dialog::DuplicateTracks(_) => "duplicate_tracks",
@@ -982,6 +985,7 @@ impl Dialogs {
             "shared_project.create" | "shared_project.export_local" => {
                 Dialog::SharedProjectTransfer(shared_project_transfer::SharedProjectTransfer::new(e, id == "shared_project.create"))
             }
+            "shared_project.checkpoints" => Dialog::SharedProjectCheckpoints(shared_project_checkpoints::SharedProjectCheckpoints::new(e)),
             "shared_project.revisions" => Dialog::SharedProjectVersions(shared_project_versions::SharedProjectVersions::new(e)),
             "session.new" => Dialog::NewSession {
                 name: "Untitled".into(),
@@ -1964,6 +1968,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::ScoreHandoff(_) => "Open Score in Notation App",
         Dialog::ExternalMidiMonitor(_) => "External MIDI Monitor",
         Dialog::SharedProjects(_) => "Shared Projects",
+        Dialog::SharedProjectCheckpoints(_) => "Shared Project Checkpoints",
         Dialog::SharedProjectTransfer(transfer) => transfer.title(),
         Dialog::SharedProjectVersions(_) => "Shared Project Versions",
         Dialog::Loop { .. } => "Clip Looping",
@@ -1998,6 +2003,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::ScoreHandoff(form) => keep = form.form(app, ui, enter),
                 Dialog::ExternalMidiMonitor(monitor) => (keep, action) = monitor.form(app, ui, enter),
                 Dialog::SharedProjects(projects) => (keep, action) = projects.form(app, ui),
+                Dialog::SharedProjectCheckpoints(checkpoints) => (keep, action) = checkpoints.form(app, ui),
                 Dialog::SharedProjectTransfer(transfer) => (keep, action) = transfer.form(app, ui),
                 Dialog::SharedProjectVersions(versions) => (keep, action) = versions.form(app, ui),
                 Dialog::DuplicateTracks(tracks) => {
@@ -2929,6 +2935,7 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
         let recovering = cmd == "session.open" && params.get("recover_to").is_some();
         let result = if cmd == "session.open" { run_or_ask(app, cmd, params) } else { run_then(app, cmd, params) };
         match result {
+            Ok(v) if cmd == "shared_project.restore_checkpoint" => shared_project_checkpoints::report(app, &v),
             Ok(v) if cmd == "shared_project.export_local" => {
                 app.ui.status = crate::localized_format!("Exported standalone copy to {}", v["path"].as_str().unwrap_or_default());
             }
@@ -2970,6 +2977,7 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
                         Dialog::NewSession { .. }
                             | Dialog::SharedProjects(_)
                             | Dialog::SharedProjectVersions(_)
+                            | Dialog::SharedProjectCheckpoints(_)
                             | Dialog::SharedProjectTransfer(_)
                             | Dialog::SessionCredits(_)
                             | Dialog::SaveSessionTemplate { .. }
