@@ -115,7 +115,74 @@ impl SoundApp {
         }
     }
 
+    fn start_local_play(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
+        let session = self.engine.session();
+        if !self.is_playing()
+            && self.ui.show_video
+            && crate::video_track::online(session)
+            && soundcraft_engine::cmd::picture_start_buffer(session) > 0
+            && self.online_timecode_source().is_none()
+            && !matches!(self.engine.deck_remote_status(), soundcraft_engine::deck::RemoteStatus::Following)
+            && crate::video_track::picture_at(session, from).is_some_and(|picture| picture.path.is_ok())
+        {
+            self.cancel_picture_start();
+            self.pending_picture_start = Some(crate::state::PendingPictureStart { from, end, looped, deadline: self.uptime + 2.0 });
+            self.ui.status = crate::localization::text("Preparing picture playback").into();
+        } else {
+            self.start_play(from, end, looped);
+        }
+    }
+
+    fn cancel_picture_start(&mut self) {
+        if self.pending_picture_start.take().is_some() {
+            self.video.cancel_prime();
+            if self.ui.status == crate::localization::text("Preparing picture playback") {
+                self.ui.status = crate::localization::text("Picture preparation canceled").into();
+            }
+        }
+    }
+
+    pub(super) fn advance_picture_start(&mut self, ctx: &egui::Context) {
+        let Some(pending) = &self.pending_picture_start else { return };
+        self.video.poll(ctx);
+        let session = self.engine.session_arc();
+        let frames = soundcraft_engine::cmd::picture_start_buffer(&session);
+        let result = if let Some(result) = self.video.take_prime() {
+            Some(result)
+        } else if self.uptime >= pending.deadline || !self.ui.show_video || !crate::video_track::online(&session) || frames == 0 {
+            Some(Err("picture preparation unavailable".to_owned()))
+        } else if self.video.is_priming() {
+            None
+        } else {
+            let preview = crate::video_track::PreviewOptions {
+                raster: soundcraft_engine::cmd::picture_raster(&session),
+                space: soundcraft_engine::cmd::picture_viewing_space(&session),
+                quality: soundcraft_engine::cmd::picture_preview_quality(&session),
+            };
+            if crate::video_track::picture_at(&session, pending.from)
+                .is_some_and(|picture| self.video.begin_prime(ctx, &picture, picture.target.secs_at(pending.from), frames, preview))
+            {
+                None
+            } else {
+                Some(Err("picture could not be prepared".to_owned()))
+            }
+        };
+        if let Some(result) = result
+            && let Some(pending) = self.pending_picture_start.take()
+        {
+            self.video.cancel_prime();
+            self.start_play(pending.from, pending.end, pending.looped);
+            self.ui.status = match result {
+                Ok(count) => crate::localized_format!("Prepared picture frames: {count}", count = count),
+                Err(_) => crate::localization::text("Playback started without a picture buffer").into(),
+            };
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(10));
+        }
+    }
+
     fn start_play(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
+        self.cancel_picture_start();
         self.cancel_scrub();
         self.video.reset_presentation();
         if let Some(p) = &self.player {
@@ -145,6 +212,7 @@ impl SoundApp {
     }
 
     pub(crate) fn stop_play(&mut self) {
+        self.cancel_picture_start();
         self.midi_chase_clock = None;
         self.midi_freewheeling = false;
         if self.is_playing() {
@@ -255,6 +323,7 @@ impl SoundApp {
     }
 
     fn start_recording_in(&mut self, fallback: Option<RecordingFallback<'_>>, remote: Option<Range>) -> bool {
+        self.cancel_picture_start();
         if fallback.is_none() && matches!(self.dialogs.open, Some(crate::dialogs::Dialog::RecoverRecording(_))) {
             return false;
         }
@@ -2065,18 +2134,18 @@ impl SoundApp {
         if s.edit.flag("options.dynamic_transport") {
             let from = soundcraft_engine::cmd::dynamic_playback_start(s);
             let (end, looped) = self.dynamic_playback_span(from);
-            self.start_play(from, end, looped);
+            self.start_local_play(from, end, looped);
             return;
         }
         let sel = s.edit.selection;
         let preroll = if s.edit.pre_post_roll { s.edit.pre_roll } else { 0 };
         let postroll = if s.edit.pre_post_roll { s.edit.post_roll } else { 0 };
         if s.edit.loop_playback && !sel.is_empty() {
-            self.start_play(sel.start, None, Some(sel));
+            self.start_local_play(sel.start, None, Some(sel));
         } else if !sel.is_empty() {
-            self.start_play((sel.start - preroll).max(0), Some(sel.end + postroll), None);
+            self.start_local_play((sel.start - preroll).max(0), Some(sel.end + postroll), None);
         } else {
-            self.start_play((sel.start - preroll).max(0), None, None);
+            self.start_local_play((sel.start - preroll).max(0), None, None);
         }
     }
 
@@ -2283,6 +2352,7 @@ impl SoundApp {
             }
             match r {
                 TransportRequest::ResetSession => {
+                    self.cancel_picture_start();
                     self.video.reset_presentation();
                     self.waiting_for_midi_note = false;
                     self.deck_rehearsal = false;
@@ -2312,7 +2382,7 @@ impl SoundApp {
                     self.main_meter = MeterDisplay::default();
                 }
                 TransportRequest::Play => {
-                    if !self.is_playing() && !self.waiting_for_midi_note {
+                    if !self.is_playing() && !self.waiting_for_midi_note && self.pending_picture_start.is_none() {
                         self.play_with_record_lock();
                     }
                 }
@@ -2332,7 +2402,7 @@ impl SoundApp {
                         self.clamp_latch_punch_to_playhead(at);
                         self.engine.transport.position = at;
                     } else {
-                        self.start_play(at, end, looped);
+                        self.start_local_play(at, end, looped);
                     }
                 }
                 TransportRequest::Stop | TransportRequest::Pause => {
@@ -2340,7 +2410,7 @@ impl SoundApp {
                     self.stop_play();
                 }
                 TransportRequest::TogglePlay => {
-                    if self.is_playing() || self.waiting_for_midi_note {
+                    if self.is_playing() || self.waiting_for_midi_note || self.pending_picture_start.is_some() {
                         self.stop_play();
                     } else {
                         self.play_with_record_lock();
@@ -2351,6 +2421,7 @@ impl SoundApp {
                 }
                 TransportRequest::Record => self.toggle_recording(),
                 TransportRequest::Locate(at) => {
+                    self.cancel_picture_start();
                     self.video.break_presentation_span();
                     let playing = self.is_playing();
                     if let Some(p) = &self.player
@@ -2382,7 +2453,7 @@ impl SoundApp {
                 TransportRequest::RemoteAutoEdit { range, policy } => self.perform_remote_auto_edit(range, policy),
                 TransportRequest::PlaySelection => {
                     let sel = self.engine.session().edit.selection;
-                    self.start_play(sel.start, Some(sel.end.max(sel.start + 1)), None);
+                    self.start_local_play(sel.start, Some(sel.end.max(sel.start + 1)), None);
                 }
                 TransportRequest::HalfSpeed => {
                     if let Some(p) = &self.player {
@@ -3001,6 +3072,64 @@ mod tests {
         assert!(app.is_playing());
         assert!(audio.iter().any(|sample| sample.abs() > 0.003));
         assert_eq!(feed.activity(), (0, None));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_delayed_picture_buffer_prepares_frames_before_aligned_audio_starts() {
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackKind};
+
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let file = Fixture(std::env::temp_dir().join(format!("sc-picture-prime-{}.mp4", std::process::id())));
+        // Original individually identifiable frames from the in-tree generator.
+        std::fs::write(&file.0, soundcraft_video::synth::h264_mp4(12, 1).unwrap()).unwrap();
+        let cue = 24_000;
+        for frames in [1, 7] {
+            let mut engine = crate::Engine::default();
+            engine.execute("file.import_video", &json!({"path":file.0,"at":20_000,"import_audio":false})).unwrap();
+            let session = engine.session_mut();
+            let audio = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Audio cue"));
+            let source = soundcraft_engine::io::add_source(
+                session,
+                "Cue",
+                craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.3; 64]] },
+                None,
+                FileFormat::Wav,
+            );
+            let clip = session.new_clip_id();
+            soundcraft_engine::edit::place_clip(session, audio, Clip::audio(clip, "Cue", source, 0, cue, 64));
+            engine.execute("edit.select", &json!({"start":cue})).unwrap();
+            engine.execute("video.start_buffer", &json!({"frames":frames})).unwrap();
+
+            let (player, mut callback) = crate::Player::callback_fixture(engine.session_arc());
+            let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+            app.ui.show_video = true;
+            app.video.hold_prime_for_test();
+            let ctx = egui::Context::default();
+            app.run("transport.play", json!({})).unwrap();
+            app.handle_transport(0.0);
+            app.advance_picture_start(&ctx);
+            app.uptime = 0.1;
+            app.advance_picture_start(&ctx);
+            let mut sound = vec![0.0; 1024];
+            callback(&mut sound);
+            assert!(!app.is_playing());
+            assert!(sound.iter().all(|v| v.abs() < 0.001));
+            let (prepared, index, secs) = app.video.deliver_prime_for_test(&ctx);
+            assert_eq!((prepared, index), (frames, 2));
+            assert!((secs - 2.0 / 24.0).abs() < 1e-9);
+            app.advance_picture_start(&ctx);
+            assert!(app.is_playing());
+            assert_eq!(app.engine.transport.position, cue);
+            assert_eq!(app.engine.session().track(audio).unwrap().clips()[0].start, cue);
+            callback(&mut sound);
+            assert!(sound.iter().any(|v| v.abs() > 0.01));
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]

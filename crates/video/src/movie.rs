@@ -471,7 +471,7 @@ impl Movie {
     /// Show the presentation frame at this source time, converting only the needed preview pixels.
     pub fn preview_frame_at(&mut self, secs: f64, quality: PreviewQuality) -> Result<Arc<Frame>> {
         let i = self.frame_index_at(secs).ok_or(VideoError::OutOfRange)?;
-        self.frame_with_quality(i, quality)
+        self.preview_frame(i, quality)
     }
 
     /// True if frame `index` is in the cache (no decoding needed).
@@ -482,10 +482,11 @@ impl Movie {
     /// Decode frame `index` (presentation order), using the cache and decoding forward from the
     /// previous keyframe when needed.
     pub fn frame(&mut self, index: usize) -> Result<Arc<Frame>> {
-        self.frame_with_quality(index, PreviewQuality::Full)
+        self.preview_frame(index, PreviewQuality::Full)
     }
 
-    fn frame_with_quality(&mut self, index: usize, quality: PreviewQuality) -> Result<Arc<Frame>> {
+    /// Prepare a known presentation frame at the requested preview quality.
+    pub fn preview_frame(&mut self, index: usize, quality: PreviewQuality) -> Result<Arc<Frame>> {
         if index >= self.order.len() {
             return Err(VideoError::OutOfRange);
         }

@@ -690,6 +690,7 @@ pub struct SoundApp {
     pub(crate) midi_step: app::LiveStepInput,
     midi_chase_lock_frames: Option<u16>,
     midi_chase_clock: Option<(f64, soundcraft_time::FrameRate)>,
+    pending_picture_start: Option<crate::state::PendingPictureStart>,
     midi_freewheeling: bool,
     /// MIDI played during the current record pass.
     midi_take: Vec<soundcraft_playback::midi::RecordedMidi>,

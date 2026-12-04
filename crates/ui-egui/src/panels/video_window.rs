@@ -267,6 +267,16 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
             picture_pull_control(app, ui, &s);
             viewing_color_space_control(app, ui, space);
             preview_quality_control(app, ui, quality);
+            ui.horizontal(|ui| {
+                let mut frames = soundcraft_engine::cmd::picture_start_buffer(&s);
+                let label = ui.label(text("Picture start buffer (frames)"));
+                let response =
+                    ui.add(egui::DragValue::new(&mut frames).range(0..=soundcraft_engine::cmd::MAX_PICTURE_START_BUFFER)).labelled_by(label.id);
+                if response.changed() {
+                    let _ = app.run("video.start_buffer", serde_json::json!({"frames":frames}));
+                }
+            });
+
             let avail = ui.available_rect_before_wrap();
             let (r, _) = ui.allocate_exact_size(avail.size().max(vec2(64.0, 36.0)), Sense::hover());
             let painter = ui.painter_at(r);

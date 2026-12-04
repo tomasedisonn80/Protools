@@ -178,6 +178,12 @@ Set **Picture quality** to **Draft** in the Video window to convert fewer pixels
 soundcraft-cli app --port $P video.preview_quality '{"quality":"draft"}'
 ```
 
+With the Video window open, set **Picture start buffer (frames)** to prepare the requested number of pictures at the local Play position before audio begins. A value of zero starts playback immediately. This setting uses the normal picture preview quality and the existing timeline and audio start position.
+
+```sh
+soundcraft-cli app --port $P video.start_buffer '{"frames":6}'
+```
+
 To reuse an imported movie, drag its **(picture)** file row from the Clip List to a Video track. With a Video track selected, the row also offers **Place Picture at Edit Selection**. Either action creates a clip that refers to the original picture source.
 
 ```sh

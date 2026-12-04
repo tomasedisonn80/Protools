@@ -60,6 +60,7 @@ impl SoundApp {
             midi_step: Default::default(),
             midi_chase_lock_frames: None,
             midi_chase_clock: None,
+            pending_picture_start: None,
             midi_freewheeling: false,
             midi_take: Vec::new(),
             midi_take_lost: 0,
@@ -300,6 +301,7 @@ impl SoundApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(10));
         }
         self.handle_transport(dt);
+        self.advance_picture_start(ctx);
         if ctx.current_pass_index() == 0 {
             let defer_media = self.ui.defer_media_during_playback && (self.engine.transport.playing || self.engine.transport.recording);
             self.media_tasks.update(ctx, defer_media);
