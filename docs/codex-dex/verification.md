@@ -1,12 +1,9 @@
 # Codex-Dex Linux verification
 
-Candidate `7eb51d20` has Linux regression evidence for **670** of the [1,000 inventoried workflows](parity.md).
-**330** inventory entries remain open.
+Candidate `832ae3e5` has Linux regression evidence for **680** of the [1,000 inventoried workflows](parity.md).
+**320** inventory entries remain open.
 
-All 17 selected Linux tests passed in the latest checkpoint. Eight new workflows cover renderer
-object motion capture from a live TCP peer, shared object audio with one metadata controller,
-picture pull and Display P3 preview, drum step pan and MIDI pattern export, saved Workspace catalogs,
-and media tasks that defer during playback. The scoped file-access guard passed.
+All 18 selected Linux tests passed in the latest checkpoint. Ten new workflows cover Workspace catalog tags and batch comments, plugin grouping by format, category or manufacturer, independent input activation, temporary group fader override, editable surround positions and record-safe, and portable session copies that change sample rate or rebuild reproducible elastic audio. The scoped file-access guard passed.
 
 The full native Linux desktop and CLI build at `33333272` passed an Xvfb playtest. It reopened an
 11-track project, exercised automation and range selection in the MIDI and Score editors, and tiled
@@ -70,6 +67,7 @@ simulated devices.
 | DX-070 | Use a compatible third-party insert for an offline render | `audiosuite_renders_hosted_clap_gain_and_compensates_its_changed_latency` · `audiosuite_host_refusal_and_a_late_processing_error_leave_the_session_untouched` |
 | DX-071 | Delay a track by an exact number of samples with an insert | `time_shift_uses_the_configured_sample_delay_from_the_first_stereo_block` |
 | DX-072 | Load an impulse response into a convolution reverb | `convolution_reverb_routes_and_restores_a_stereo_impulse_response` · `realtime_prepares_a_new_convolution_only_when_the_response_changes` · `impulse_response_editor_announces_loaded_and_missing_media` |
+| DX-080 | Save an independent session copy at a different sample rate | `save_session_copy_dialog_resamples_audio_and_reopens_at_the_selected_rate` |
 | DX-081 | Save a session copy containing only its active playlists | `active_playlists_copy_opens_without_the_source_project_or_alternate_audio` · `an_active_playlists_copy_can_restore_a_pitch_corrected_take` · `a_keyboard_selected_copy_option_saves_the_active_playlist` |
 | DX-082 | Import a donor track into an explicitly chosen existing track | `session_data_replaces_selected_track_playlists_as_one_undo` |
 | DX-083 | Choose which track attributes to bring in from another session | `session_data_import_can_replace_only_the_insert_chain` |
@@ -83,6 +81,8 @@ simulated devices.
 | DX-102 | Build a media catalog combining files from multiple roots | `workspace_catalog_round_trips_references_from_two_roots_and_removes_only_the_entry` |
 | DX-103 | Save a media search result as a catalog | `workspace_saves_search_results_as_a_named_catalog_and_reopens_the_original_membership` |
 | DX-104 | Filter media by technical properties | `workspace_combines_audio_properties_and_reports_unknown_metadata_separately` · `the_workspace_combines_stereo_and_sample_rate_and_labels_unavailable_metadata` |
+| DX-105 | Tag audio assets and query by tags | `workspace_persists_catalog_tags_and_finds_only_assets_matching_inclusions_and_exclusions` |
+| DX-106 | Apply a metadata change to multiple media assets | `workspace_applies_one_catalog_comment_to_three_selected_assets_and_preserves_other_metadata` |
 | DX-107 | Inspect a waveform in the browser before opening the asset | `workspace_draws_different_waveforms_and_reloads_a_replaced_file` |
 | DX-109 | Search selected roots for missing session audio | `missing_audio_search_finds_nested_candidates_only_in_chosen_roots_and_reports_unresolved` |
 | DX-110 | Resolve an ambiguous relink with explicit candidate selection | `audio_relink_requires_a_selected_approval_and_reopens_with_the_verified_audio` |
@@ -109,6 +109,7 @@ simulated devices.
 | DX-141 | Link pan across a mix group | `grouped_panners_link_matching_channels_then_become_independent` |
 | DX-142 | Recall a saved mix-group attribute preset | `saved_mix_link_preset_restarts_and_applies_to_different_members` |
 | DX-143 | Duplicate a track group without rebuilding its membership | `duplicate_group_preserves_inactive_state_and_custom_attributes_independently` · `duplicate_group_menu_makes_a_distinct_inactive_group` |
+| DX-144 | Adjust one group member temporarily without disabling its group | `shift_drag_moves_one_grouped_fader_and_the_next_gesture_relinks_it` |
 | DX-145 | Choose whether grouped pan preserves member offsets | `grouped_pan_can_preserve_offsets_or_align_values` · `absolute_pan_linking_preference_applies_to_merged_panner_gestures` |
 | DX-146 | Prevent automation writing on one track while it continues reading | `automation_safe_write_track_reads_its_volume_until_global_suspension` · `automation_safe_track_keeps_playing_its_lane_while_another_track_writes` · `releasing_automation_safe_does_not_bridge_across_the_protected_interval` · `automation_track_safe_persists_independently_of_mode_and_explicit_lane_edits` |
 | DX-147 | Keep a relative volume trim pass separate from existing fader automation | `trim_fader_records_a_separate_relative_curve_over_playing_volume` |
@@ -165,6 +166,7 @@ simulated devices.
 | DX-254 | Delete selected inactive playlists without removing every alternate | `managing_alternate_playlists_preserves_the_active_take_and_designations_after_reopen` |
 | DX-255 | Reorder alternate take lanes while keeping active content intact | `managing_alternate_playlists_preserves_the_active_take_and_designations_after_reopen` |
 | DX-256 | Resize one alternate playlist lane | `resizing_one_alternate_lane_preserves_main_clip_hit_targets_and_neighbor_height` |
+| DX-267 | Protect an individual track from accidental record arming | `record_safe_protects_direct_and_group_arming_while_the_other_track_records_pcm` |
 | DX-274 | Write played MIDI notes into step input from a connected keyboard | `stopped_hardware_step_input_commits_a_chord_once_then_advances_for_the_next_note` |
 | DX-275 | Follow selection for live monitoring on an instrument track | `the_instrument_monitoring_menu_saves_the_follow_selection_choice` · `stopped_midi_monitoring_can_follow_unarmed_instrument_selection` |
 | DX-278 | Select a center attenuation law for stereo panning | `session_pan_depth_changes_center_gain_and_preserves_hard_panned_level` · `session_setup_can_change_the_stereo_pan_depth` |
@@ -423,6 +425,7 @@ simulated devices.
 | DX-658 | Choose the contribution of discrete side speakers in a 7.1 layout | `side_contribution_replaces_the_discrete_side_channel_with_a_power_matched_phantom` · `the_output_side_contribution_control_moves_signal_into_neighboring_speakers` |
 | DX-659 | Edit independent channel-based surround position and divergence curves | `independent_surround_curves_render_identically_in_playback_and_bounce` · `edit_view_draws_separate_surround_depth_and_divergence_breakpoints` |
 | DX-660 | Write a timed surround pan glide by choosing its destination during playback | `writes_a_one_second_glide_from_the_playhead_and_replays_the_same_motion_after_reopen` · `output_window_writes_a_timed_glide_with_the_transport_running` |
+| DX-661 | Choose how the insert menu groups plugins | `plugin_menu_grouping_is_committed_as_a_desktop_preference` · `regrouping_insert_menus_keeps_a_built_in_and_hosted_plugin_identity` |
 | DX-662 | Make chosen default EQ and dynamics processors directly available in insert menus | `preferred_effects_reopen_from_the_insert_menu_after_restart` |
 | DX-663 | Move or duplicate an insert across tracks with state and automation intact | `an_automated_insert_copies_independently_and_moves_with_identical_playback_and_one_undo` |
 | DX-664 | Retarget an open plugin editor to a different track or insert | `a_plugin_editor_retargets_in_place_and_edits_only_its_new_slot` |
@@ -511,11 +514,14 @@ simulated devices.
 | DX-758 | Move a loop as a unit from any of its repetitions | `moving_from_a_middle_repetition_shifts_the_whole_loop_and_preserves_pcm` · `grabbing_a_middle_loop_repetition_moves_every_repeat_as_one_edit` |
 | DX-759 | Resize a loop from its outer edge by adding or removing repetitions | `resizing_a_loop_preserves_its_period_and_partial_pcm_across_undo_and_reopen` · `trimming_the_outer_loop_edge_adds_and_removes_partial_repetitions_in_one_undo` |
 | DX-760 | Change the length of one loop unit while keeping the loop's outer span | `trimming_the_first_loop_unit_refills_four_seconds_and_keeps_the_last_partial_repeat` · `trimming_the_first_repetition_repeats_the_shorter_unit_inside_the_original_loop_span` |
+| DX-761 | Make a clip group from a range containing partial clips and silence | `range_group_moves_partial_audio_and_trailing_silence_after_reopen` · `grabbing_a_partial_range_group_moves_its_audio_and_trailing_gap_together` |
+| DX-762 | Nest groups and ungroup only the outer layer | `nested_groups_move_together_and_ungroup_one_level_at_a_time_after_reopen` |
 | DX-766 | Switch each selected track to its next or previous playlist | `shift_arrow_cycles_each_edit_track_from_its_own_playlist` |
 | DX-767 | Transfer a clip between compatible alternate playlist lanes on different tracks | `alternate_transfer_preserves_clip_identity_and_rejects_incompatible_or_active_lanes` · `dragging_an_alternate_clip_between_tracks_preserves_the_main_playlists_and_undoes_once` |
 | DX-768 | Hide and reveal individual alternate lanes from the Track List | `track_list_can_hide_and_reveal_one_alternate_playlist_lane` |
 | DX-769 | Cycle a selected audio range through its adjacent takes without switching the main playlist | `range_audition_cycles_three_takes_and_restores_exact_original_boundaries` · `the_playlist_selector_auditions_the_selection_without_switching_the_main_playlist` |
 | DX-770 | Create a pre-splice or post-splice crossfade from a range abutting the edit | `a_selection_abutting_the_splice_crossfades_only_on_its_side` · `the_fades_shortcut_previews_and_applies_a_crossfade_abutting_the_splice` |
+| DX-772 | Refit a connected crossfade when nudging one contributing clip | `nudging_one_crossfade_clip_refits_the_measured_overlap_then_removes_its_transition` |
 | DX-775 | Set a picture engine raster independent of imported media dimensions | `rendered_movie_keeps_a_fixed_canvas_for_two_original_picture_sizes` · `video_window_presents_two_source_sizes_at_the_chosen_picture_raster` |
 | DX-776 | Match new picture imports to the session's established video rate | `importing_with_a_picture_rate_match_rejects_mismatches_before_editing` · `video_window_enables_picture_rate_matching_and_reports_the_reference` |
 | DX-777 | Warn when the video rate and session timecode rate differ | `frame_rate_mismatch_compares_fractional_rates_and_ignores_drop_frame_numbering` · `matching_the_timecode_rate_clears_the_warning_and_keeps_the_picture` |
@@ -651,6 +657,7 @@ simulated devices.
 | DX-942 | Adjust note quantization from the piano-roll toolbar | `toolbar_strength_scales_the_note_onset_correction` |
 | DX-946 | Remove one entry from the recent session list | `removing_one_recent_survives_loading_saved_preferences` |
 | DX-947 | Add supported same-rate media in its native container to a mixed-format session | `native_import_keeps_mixed_pcm_file_bytes_and_clip_playback_after_save` · `native_import_refuses_resampling_and_does_not_save_replaced_audio` |
+| DX-950 | Omit regenerable elastic renders from a portable session copy | `portable_copy_regenerates_omitted_elastic_audio_from_its_saved_warp` |
 | DX-957 | Magnify time directly from a timebase ruler | `zooming_from_a_timebase_ruler_anchors_the_click_and_fits_the_drag` |
 | DX-958 | Recall the last used horizontal scale when reentering Zoom Toggle | `last_scale_reuses_a_zoomed_view_at_a_different_range` |
 | DX-959 | Switch selected tracks to specified data views during Zoom Toggle | `zoom_toggle_distinguishes_notes_view_and_restores_the_midi_clip_thumbnail` · `zoom_toggle_restores_only_the_changed_track_views_after_reopening` |

@@ -273,8 +273,8 @@ and layering checks and the WebAssembly build.
 
 Codex-Dex tracks SoundCraft workflow parity against Avid's public documentation through Pro Tools 2026.11.
 The [1,000-workflow inventory](docs/codex-dex/parity.md) records each gap, baseline evidence, and
-acceptance check. Linux regression evidence covers **670 workflows**, including live renderer motion, shared object audio, picture pull, Display P3 preview, drum MIDI export, and Workspace catalogs.
-**330 inventory entries remain open.**
+acceptance check. Linux regression evidence covers **680 workflows**, including plugin menu grouping, edit and mix controls, Workspace catalog metadata, and portable session copies.
+**320 inventory entries remain open.**
 [Linux verification](docs/codex-dex/verification.md)
 
 The full native Linux desktop and CLI build at `33333272` reopened an edited 11-track project,
