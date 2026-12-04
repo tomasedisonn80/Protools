@@ -81,6 +81,12 @@ The preserve-original choice continues to copy intact compatible files byte for 
 | MusicXML (to Sibelius) | export | — | ✅ | `file.export_sibelius`, `score.rs` |
 | Printable score | print | — | ✅ (SVG) | |
 
+**Edit > MIDI Clipboard** exchanges an edit selection or selected MIDI clips with the
+desktop system clipboard as an RFC 2397 `data:audio/midi;base64,` URL containing a
+Standard MIDI File. Select one MIDI or instrument track and an insertion point before
+pasting. The destination tempo controls playback and the original notes retain their
+durations, velocities and MIDI channels.
+
 ## Video
 
 | Format | Pro Tools | Read | Write | Tests / notes |

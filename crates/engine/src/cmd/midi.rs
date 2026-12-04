@@ -41,6 +41,15 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(query "midi.notes", "List MIDI Notes", [], None, "{clip}", always, notes),
         cmd!(
+            "midi.paste_passage",
+            "Paste MIDI Passage",
+            [],
+            None,
+            "{track, at, bytes: [Standard MIDI File octets]} — insert the passage on an existing MIDI or instrument track",
+            has_tracks,
+            paste_passage
+        ),
+        cmd!(
             "midi.new_clip",
             "New MIDI Clip",
             ["Clip"],
@@ -222,6 +231,55 @@ fn notes(e: &mut Engine, p: &Value) -> Result<Value> {
         Some(ClipContent::Midi { sequence }) => Ok(json!({"notes": sequence.notes})),
         _ => Err(bad("midi.notes", "not a MIDI clip")),
     }
+}
+
+fn paste_passage(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "midi.paste_passage";
+    const MAX_BYTES: usize = 1024 * 1024;
+    let session = e.session();
+    let ids = tracks_required(e, ID, p)?;
+    let [track] = ids.as_slice() else { return Err(bad(ID, "Select one MIDI or instrument track")) };
+    if !session.track(*track).is_some_and(|track| track.kind.is_midi()) {
+        return Err(bad(ID, "Select one MIDI or instrument track"));
+    }
+    let at = super::position_param(e, ID, p, "at")?.unwrap_or(session.edit.selection.start);
+    let values = p
+        .get("bytes")
+        .and_then(Value::as_array)
+        .filter(|bytes| bytes.len() <= MAX_BYTES)
+        .ok_or_else(|| bad(ID, "MIDI clipboard contents exceed the size limit or are missing"))?;
+    let bytes: Option<Vec<u8>> = values.iter().map(|value| value.as_u64().and_then(|value| u8::try_from(value).ok())).collect();
+    let bytes = bytes.ok_or_else(|| bad(ID, "Invalid MIDI data"))?;
+    let file = soundcraft_midi::read_smf(&bytes).map_err(|error| bad(ID, error.to_string()))?;
+    if file.format > 1 {
+        return Err(bad(ID, "MIDI clipboard requires a type 0 or type 1 file"));
+    }
+    let mut sequence = Sequence::default();
+    let mut name = None;
+    for track in file.tracks {
+        if !track.sequence.notes.is_empty() || !track.sequence.ctrls.is_empty() {
+            name = name.or_else(|| (!track.name.is_empty()).then_some(track.name));
+            sequence.notes.extend(track.sequence.notes);
+            sequence.ctrls.extend(track.sequence.ctrls);
+        }
+    }
+    if sequence.notes.is_empty() && sequence.ctrls.is_empty() {
+        return Err(bad(ID, "No MIDI notes or controllers in the clipboard"));
+    }
+    sequence.sort();
+    let tempo = &session.tempo;
+    let rate = session.sample_rate;
+    let tick_at = tempo.samples_to_ticks(at, rate);
+    let length = tempo.tick_to_samples(tick_at.saturating_add(sequence.end_tick()), rate).saturating_sub(tempo.tick_to_samples(tick_at, rate)).max(1);
+    crate::io::refuse_longer(session, ID, "MIDI passage", "paste", length, crate::io::MAX_IMPORT_SAMPLES)?;
+    if at < 0 || at.checked_add(length).is_none_or(|end| end > soundcraft_time::MAX_POSITION) {
+        return Err(bad(ID, "MIDI passage is outside the session timeline"));
+    }
+
+    let session = e.session_mut();
+    let clip = session.new_clip_id();
+    crate::edit::place_clip(session, *track, Clip::midi(clip, name.unwrap_or_else(|| "MIDI Passage".into()), at, length, sequence));
+    Ok(json!({"clip": clip, "start": at, "end": at + length}))
 }
 
 fn new_clip(e: &mut Engine, p: &Value) -> Result<Value> {

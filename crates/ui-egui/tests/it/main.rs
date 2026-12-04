@@ -44,6 +44,7 @@ mod midi_editor_keys;
 mod midi_export;
 mod midi_front_visibility;
 mod midi_inputs;
+mod midi_clipboard;
 mod midi_panel;
 mod midi_quantize;
 mod missing_audio;

@@ -31,6 +31,7 @@ pub mod icons;
 pub mod import;
 pub mod localization;
 pub mod menus;
+mod midi_clipboard;
 pub mod mix_window;
 pub mod os_window;
 pub mod palette;
@@ -589,6 +590,7 @@ pub struct SoundApp {
     /// Temporary Mix view filter for bus users, independent of saved visibility.
     bus_users_filter: Option<soundcraft_model::BusId>,
     pub audio_health_report: Option<Result<Value, String>>,
+    midi_clipboard: Option<midi_clipboard::Paste>,
     pub(crate) midi_event_filter: panels::windows::MidiEventFilter,
     pub(crate) midi_event_note: Option<panels::windows::EventListNoteDraft>,
     pub services: Services,

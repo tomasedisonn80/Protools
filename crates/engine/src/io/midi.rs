@@ -274,6 +274,49 @@ pub fn export_midi(e: &Engine, only: Option<&[TrackId]>) -> Result<Vec<u8>> {
     export_midi_with_format(e, only, 1)
 }
 
+/// Encode the selected MIDI clips or edit range as a standalone, zero-origin passage.
+pub fn copy_midi_passage(e: &Engine) -> Result<Vec<u8>> {
+    use soundcraft_midi::Smf;
+    use soundcraft_time::Range;
+
+    let session = e.session();
+    let edit = &session.edit;
+    let range = if edit.selected_clips.is_empty() {
+        edit.selection
+    } else {
+        let mut clips = edit
+            .selected_clips
+            .iter()
+            .filter_map(|id| session.find_clip(*id))
+            .filter(|(track, _)| session.track(*track).is_some_and(|track| track.kind.is_midi()));
+        let (_, first) = clips.next().ok_or_else(|| EngineError::Io("Select a MIDI passage to copy".into()))?;
+        clips.fold(first.range(), |range, (_, clip)| Range::new(range.start.min(clip.start), range.end.max(clip.end())))
+    };
+    if range.is_empty() {
+        return Err(EngineError::Io("Select a MIDI passage to copy".into()));
+    }
+    let origin = session.tempo.samples_to_ticks(range.start, session.sample_rate);
+    let mut smf = Smf { format: 1, tracks: Vec::new(), tempos: Vec::new(), meters: Vec::new(), markers: Vec::new(), key_sigs: Vec::new() };
+    for track in session.tracks.iter().filter(|track| track.kind.is_midi()) {
+        let mut sequence = Sequence::default();
+        for clip in track.clips() {
+            let selected =
+                if edit.selected_clips.is_empty() { edit.selected_tracks.contains(&track.id) } else { edit.selected_clips.contains(&clip.id) };
+            if selected && let Some(part) = crate::edit::clip_intersection(clip, range, crate::edit::TimeCtx::of(session)) {
+                append_midi_clip(session, &mut sequence, &part, origin);
+            }
+        }
+        if !sequence.notes.is_empty() || !sequence.ctrls.is_empty() {
+            sequence.sort();
+            smf.tracks.push(SmfTrack { name: track.name.clone(), sequence });
+        }
+    }
+    if smf.tracks.is_empty() {
+        return Err(EngineError::Io("Select a MIDI passage to copy".into()));
+    }
+    soundcraft_midi::write_smf(&smf).map_err(|error| EngineError::Io(error.to_string()))
+}
+
 /// The shared writer puts tempo and channel events in one track when requested.
 pub(crate) fn export_midi_with_format(e: &Engine, only: Option<&[TrackId]>, format: u16) -> Result<Vec<u8>> {
     let s = e.session();
@@ -292,44 +335,48 @@ pub(crate) fn export_midi_with_format(e: &Engine, only: Option<&[TrackId]>, form
     for t in chosen {
         let mut seq = soundcraft_midi::Sequence::default();
         for c in t.clips() {
-            if let ClipContent::Midi { sequence } = &c.content {
-                let base = s.tempo.samples_to_ticks(c.start, s.sample_rate);
-                // Only what plays: notes starting inside the clip, cut at its end.
-                let clip_end = s.tempo.samples_to_ticks(c.end(), s.sample_rate);
-                for n in sequence.notes.iter().filter(|n| n.start.saturating_add(base) < clip_end) {
-                    let mut n = *n;
-                    n.start = n.start.saturating_add(base);
-                    n.length = n.length.min(clip_end - n.start).max(1);
-                    seq.notes.push(n);
-                }
-                let mut kept: Vec<soundcraft_midi::CtrlEvent> = Vec::new();
-                for ev in sequence.ctrls.iter().filter(|ev| ev.tick.saturating_add(base) < clip_end) {
-                    let mut ev = *ev;
-                    ev.tick = ev.tick.saturating_add(base);
-                    kept.push(ev);
-                }
-                // A sustain still held at the clip end is released there.
-                let mut release: Vec<soundcraft_midi::CtrlEvent> = Vec::new();
-                for ev in &kept {
-                    if ev.kind != soundcraft_midi::CtrlKind::Cc(64) {
-                        continue;
-                    }
-                    match release.iter_mut().find(|r| r.channel == ev.channel) {
-                        Some(r) if ev.tick >= r.tick => *r = *ev,
-                        Some(_) => {}
-                        None => release.push(*ev),
-                    }
-                }
-                seq.ctrls.append(&mut kept);
-                for mut r in release.into_iter().filter(|r| r.value >= 64) {
-                    r.tick = clip_end;
-                    r.value = 0;
-                    seq.ctrls.push(r);
-                }
-            }
+            append_midi_clip(s, &mut seq, c, 0);
         }
         seq.sort();
         smf.tracks.push(soundcraft_midi::SmfTrack { name: t.name.clone(), sequence: seq });
     }
     soundcraft_midi::write_smf(&smf).map_err(|err| EngineError::Io(err.to_string()))
+}
+
+fn append_midi_clip(s: &soundcraft_model::Session, seq: &mut Sequence, clip: &Clip, origin: i64) {
+    if let ClipContent::Midi { sequence } = &clip.content {
+        let base = s.tempo.samples_to_ticks(clip.start, s.sample_rate).saturating_sub(origin);
+        // Only what plays: notes starting inside the clip, cut at its end.
+        let clip_end = s.tempo.samples_to_ticks(clip.end(), s.sample_rate).saturating_sub(origin);
+        for n in sequence.notes.iter().filter(|n| n.start.saturating_add(base) < clip_end) {
+            let mut n = *n;
+            n.start = n.start.saturating_add(base);
+            n.length = n.length.min(clip_end - n.start).max(1);
+            seq.notes.push(n);
+        }
+        let mut kept: Vec<soundcraft_midi::CtrlEvent> = Vec::new();
+        for ev in sequence.ctrls.iter().filter(|ev| ev.tick.saturating_add(base) < clip_end) {
+            let mut ev = *ev;
+            ev.tick = ev.tick.saturating_add(base);
+            kept.push(ev);
+        }
+        // A sustain still held at the clip end is released there.
+        let mut release: Vec<soundcraft_midi::CtrlEvent> = Vec::new();
+        for ev in &kept {
+            if ev.kind != soundcraft_midi::CtrlKind::Cc(64) {
+                continue;
+            }
+            match release.iter_mut().find(|r| r.channel == ev.channel) {
+                Some(r) if ev.tick >= r.tick => *r = *ev,
+                Some(_) => {}
+                None => release.push(*ev),
+            }
+        }
+        seq.ctrls.append(&mut kept);
+        for mut r in release.into_iter().filter(|r| r.value >= 64) {
+            r.tick = clip_end;
+            r.value = 0;
+            seq.ctrls.push(r);
+        }
+    }
 }
