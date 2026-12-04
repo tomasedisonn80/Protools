@@ -854,6 +854,7 @@ fn side_creates_each_missing_instance_once() {
 #[test]
 fn realtime_prepares_a_new_convolution_only_when_the_response_changes() {
     use craft_audio::AudioBuffer;
+    use soundcraft_model::{ChannelFormat, Insert, TrackKind};
     use soundcraft_model::{SourceAudio, SourceId};
 
     let mut side = Side::new(48_000.0, channel().1);
