@@ -160,6 +160,21 @@ fn lane_menu_and_drops(app: &mut SoundApp, ui: &mut Ui, track: &Track, lane: Rec
             ui.close();
         }
     });
+    if track.kind == soundcraft_model::TrackKind::Video
+        && track.playlist().is_some()
+        && !soundcraft_engine::cmd::video_edit_locked(app.engine.session(), track.id)
+    {
+        if resp.dnd_hover_payload::<crate::state::DragPicture>().is_some() {
+            ui.painter().rect_stroke(lane, 0.0, Stroke::new(2.0, Tokens::current().accent), StrokeKind::Inside);
+        }
+        if let Some(source) = resp.dnd_release_payload::<crate::state::DragPicture>()
+            && let Some(pointer) = ui.ctx().pointer_latest_pos()
+        {
+            let s = app.engine.session();
+            let at = drag_snap(s, sample_at(s, tl, pointer.x).max(0), ui.input(|i| i.modifiers.command));
+            let _ = app.run("video.place_source", json!({"source": source.0, "track": track.id, "at": at}));
+        }
+    }
     // Audio files dropped from the Clip List.
     if let Some(src) = resp.dnd_release_payload::<crate::DragSource>()
         && let Some(p) = ui.ctx().pointer_latest_pos()

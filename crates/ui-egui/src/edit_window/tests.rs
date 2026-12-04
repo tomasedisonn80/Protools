@@ -366,6 +366,44 @@ fn harness_with(engine: soundcraft_engine::Engine) -> Harness<'static, SoundApp>
     h
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn dragging_a_picture_file_from_the_clip_list_places_the_same_movie_on_a_video_track() {
+    struct Fixture(std::path::PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let file = Fixture(std::env::temp_dir().join(format!("sc-reusable-picture-drop-{}.mov", std::process::id())));
+    std::fs::write(&file.0, soundcraft_video::synth::mjpeg_pcm_mov(5).unwrap()).unwrap();
+    let mut engine = soundcraft_engine::Engine::default();
+    let imported = engine.execute("file.import_video", &json!({"path":file.0})).unwrap();
+    let source = soundcraft_model::SourceId(imported["video"]["source"].as_u64().unwrap());
+    let track = engine.session_mut().add_track(TrackKind::Video, soundcraft_model::ChannelFormat::Mono, Some("Destination picture"));
+    engine.execute("edit.mode", &json!({"mode":"slip"})).unwrap();
+    let source_name = engine.session().videos[0].name.clone();
+    let sources = engine.session().sources.len();
+    let mut h = harness_with(engine);
+    h.state_mut().ui.show_clip_list = true;
+    h.run_steps(3);
+    let from = h.get_by_role_and_label(egui::Role::Button, &format!("{source_name} (picture)")).rect().center();
+    let index = row_ids(&h).iter().position(|&id| id == track).unwrap();
+    let tl = timeline(&h);
+    let session = h.state().engine.session();
+    let lane = lane_rect(session.track(track).unwrap(), row(&h, index), tl);
+    let destination = pos2(tl.min.x + 230.0, lane.center().y);
+    let at = super::layout::sample_at(session, tl, destination.x);
+    drag(&mut h, from, destination);
+    h.run_steps(3);
+    let s = h.state().engine.session();
+    let [placed] = s.track(track).unwrap().clips() else { panic!("expected the dropped picture file in the destination lane") };
+    assert_eq!(placed.start, at);
+    assert_eq!(placed.video_source(), Some(source));
+    assert_eq!(s.sources.len(), sources);
+    assert_eq!(s.videos.len(), 1);
+}
+
 #[test]
 fn a_file_time_stamp_at_the_end_of_the_range_draws() {
     let mut engine = soundcraft_engine::demo::demo_engine();
