@@ -36,8 +36,10 @@ fn notation_handoff_cancels_cleanly_and_launches_once_with_only_the_checked_part
     for (name, pitch) in [("Brass Opening", 60), ("Clarinet Answer", 67)] {
         let id = app.run("track.new", json!({"name":name,"kind":"midi"})).unwrap()["tracks"][0].as_u64().unwrap();
         let session = app.engine.session_mut();
-        let sequence =
-            Sequence { notes: vec![Note { pitch, length: 960, velocity: 100, release_velocity: 64, channel: 0, start: 0 }], ..Sequence::default() };
+        let sequence = Sequence {
+            notes: vec![Note { pitch, length: 960, velocity: 100, release_velocity: 64, channel: 0, start: 0, muted: false }],
+            ..Sequence::default()
+        };
         let clip = Clip::midi(session.new_clip_id(), name, 0, 48_000, sequence);
         place_clip(session, TrackId(id), clip);
     }
