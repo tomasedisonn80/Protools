@@ -1,8 +1,7 @@
 use super::WorkspaceFileVersion;
-use crate::io::{open_checked_file_with, replace_with_owned_temp_using};
+use crate::io::{has_multiple_file_links, open_checked_file_with, replace_with_owned_temp_using};
 use crate::{EngineError, Result, file_access};
 use serde::Serialize;
-use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
@@ -46,12 +45,8 @@ pub(crate) fn edit_workspace_file_comment(path: &Path, comment: &str, expected: 
     if properties.readonly() {
         return Err(at_file(&path, "The audio file is read-only."));
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if info.nlink() > 1 {
-            return Err(at_file(&path, "The audio file has hard links. Edit a standalone copy."));
-        }
+    if has_multiple_file_links(&info) {
+        return Err(at_file(&path, "The audio file has hard links. Edit a standalone copy."));
     }
     let (offset, old) = description_field(&mut source, info.len()).map_err(|error| at_file(&path, error))?;
     let mut replacement = [0; DESCRIPTION_BYTES];
@@ -75,7 +70,7 @@ pub(crate) fn edit_workspace_file_comment(path: &Path, comment: &str, expected: 
     )
 }
 
-fn copy_audio_bytes(source: &mut File, target: &mut File, len: u64) -> io::Result<()> {
+fn copy_audio_bytes(source: &mut impl Read, target: &mut impl Write, len: u64) -> io::Result<()> {
     if io::copy(&mut source.take(len), target)? != len {
         return Err(changed());
     }
@@ -84,7 +79,7 @@ fn copy_audio_bytes(source: &mut File, target: &mut File, len: u64) -> io::Resul
 
 // Only the fixed-width description can be changed. Walk the RIFF chunk envelope to
 // validate all offsets and keep the original headers, padding and payloads as opaque bytes.
-fn description_field(source: &mut File, len: u64) -> io::Result<(u64, [u8; DESCRIPTION_BYTES])> {
+fn description_field(source: &mut (impl Read + Seek), len: u64) -> io::Result<(u64, [u8; DESCRIPTION_BYTES])> {
     let mut header = [0; 12];
     source.read_exact(&mut header)?;
     if &header[..4] != b"RIFF" || &header[8..] != b"WAVE" {
