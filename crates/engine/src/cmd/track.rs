@@ -1521,14 +1521,19 @@ fn height_step(e: &mut Engine, p: &Value, taller: bool) -> Result<Value> {
 fn view(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "track.view", p)?;
     let v = str_param(p, "view").ok_or_else(|| bad("track.view", "`view` required"))?.to_string();
+    use super::clip_analysis::ELASTIC_ANALYSIS_VIEW;
     use soundcraft_model::{VOLUME_COMPOSITE_VIEW, track_has_volume_trim};
-    let ok = matches!(v.as_str(), "waveform" | "blocks" | "notes" | "regions" | "clip_gain" | "playlists" | VOLUME_COMPOSITE_VIEW)
-        || soundcraft_model::AutoParam::parse(&v).is_some();
+    let ok =
+        matches!(v.as_str(), "waveform" | "blocks" | "notes" | "regions" | "clip_gain" | "playlists" | VOLUME_COMPOSITE_VIEW | ELASTIC_ANALYSIS_VIEW)
+            || soundcraft_model::AutoParam::parse(&v).is_some();
     if !ok {
         return Err(bad("track.view", format!("unknown view `{v}`")));
     }
     if v == VOLUME_COMPOSITE_VIEW && tracks.iter().any(|&id| !e.session().track(id).is_some_and(track_has_volume_trim)) {
         return Err(bad("track.view", "choose tracks with volume trim"));
+    }
+    if v == ELASTIC_ANALYSIS_VIEW && tracks.iter().any(|&id| !e.session().track(id).is_some_and(|track| track.kind == TrackKind::Audio)) {
+        return Err(bad("track.view", "the Elastic Analysis view is available on audio tracks"));
     }
     let s = e.session_mut();
     for t in &tracks {

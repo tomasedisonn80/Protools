@@ -9,6 +9,7 @@ use super::{
     Ui, json, ops, pos2, regular, rgb, vec2,
 };
 
+use soundcraft_engine::cmd::ELASTIC_ANALYSIS_VIEW;
 use soundcraft_model::{TrackPitch, VOLUME_COMPOSITE_VIEW, header_selection, playlist_lane, track_has_volume_trim};
 
 pub(super) fn in_edit_window(s: &Session, t: &Track) -> bool {
@@ -154,6 +155,11 @@ pub(super) fn track_row(app: &mut SoundApp, ui: &mut Ui, id: TrackId, row: Rect,
         let x1 = x_of(&s, tl, sel.end).min(lane.max.x);
         if x1 > x0 {
             painter.rect_filled(Rect::from_min_max(pos2(x0, lane.min.y), pos2(x1, lane.max.y)), 0.0, t.selection);
+        }
+    }
+    if track.view == ELASTIC_ANALYSIS_VIEW {
+        for clip in track.clips().iter().filter(|clip| clip.range().overlaps(&view)) {
+            super::elastic_analysis::draw(&painter, &s, tl, lane, clip);
         }
     }
     let strip = crate::dialogs::strip_silence_rectangles(app, ui.ctx());
@@ -322,7 +328,9 @@ pub(super) fn view_label(track: &Track, view: &str, label: Option<&str>, compact
     if view == VOLUME_COMPOSITE_VIEW {
         return crate::localization::text("Volume Composite").to_owned();
     }
-    let label = if track.kind == TrackKind::Video {
+    let label = if view == ELASTIC_ANALYSIS_VIEW {
+        Some("Elastic Analysis")
+    } else if track.kind == TrackKind::Video {
         label.or(match view {
             "waveform" => Some("Frames"),
             "blocks" => Some("Blocks"),
@@ -351,6 +359,9 @@ pub(super) fn view_menu(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
         opts.extend(["notes", "regions", "blocks"]);
     } else if track.kind.has_playlist() {
         opts.extend(["waveform", "blocks", "clip_gain", "playlists"]);
+    }
+    if track.kind == TrackKind::Audio {
+        opts.push(ELASTIC_ANALYSIS_VIEW);
     }
     opts.extend(["volume", "pan"]);
     if track.mixer.pan.len() > 1 {

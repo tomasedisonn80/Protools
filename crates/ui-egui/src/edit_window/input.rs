@@ -159,6 +159,12 @@ fn lane_menu_and_drops(app: &mut SoundApp, ui: &mut Ui, track: &Track, lane: Rec
     // The clip may have been removed or moved since the right-click; only use it if it still exists.
     let menu_clip = ui.ctx().data(|d| d.get_temp::<Option<ClipId>>(menu_clip_id)).flatten().filter(|c| track.clips().iter().any(|x| x.id == *c));
     resp.context_menu(|ui| {
+        if track.view == soundcraft_engine::cmd::ELASTIC_ANALYSIS_VIEW
+            && let (Some(clip), Some(at)) = (menu_clip, ui.ctx().data(|d| d.get_temp::<Option<Samples>>(menu_position_id)).flatten())
+        {
+            super::elastic_analysis::menu(app, ui, clip, tl, at);
+            ui.separator();
+        }
         clip_context_menu(app, ui, menu_clip);
         ui.separator();
         if ui.button(crate::localization::text("Add Track Marker")).clicked() {

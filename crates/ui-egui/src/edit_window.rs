@@ -16,6 +16,7 @@ use std::sync::Arc;
 mod automation;
 mod clips;
 mod drag;
+mod elastic_analysis;
 mod header;
 mod input;
 mod layout;

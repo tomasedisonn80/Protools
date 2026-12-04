@@ -191,6 +191,20 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             elastic
         ),
+        cmd!("clip.analyze_elastic_events", "Analyze Elastic Events", ["Clip"], None, "{clip?}", has_selection, super::clip_analysis::analyze),
+        cmd!(
+            "clip.edit_elastic_event",
+            "Edit Elastic Event",
+            [],
+            None,
+            "{clip?, source?: source sample to remove, at?: timeline position to add}",
+            always,
+            super::clip_analysis::edit
+        ),
+        cmd!(
+            query "clip.elastic_events", "Read Elastic Events", [], None, "{clip?}", always,
+            super::clip_analysis::query
+        ),
         cmd!(
             query "clip.source_tempo", "Estimate Source Tempo", [], None,
             "{clip?} — estimate quarter-note BPM and group source pulses using the declared source meter",
