@@ -926,7 +926,13 @@ pub(crate) fn import_video_with_options(e: &mut Engine, path: &str, bytes: Vec<u
             return Err(crate::cmd::bad("file.import_video", format!("`{}` already has video at this position", track.name)));
         }
     }
-    let audio = import_audio.then(|| import_movie_audio(e, at));
+    let audio = import_audio.then(|| {
+        if craft_media::mxf::sniff(&bytes[..bytes.len().min(65_536 + 16)]) {
+            import::import_mxf_movie_audio(e, &audio_name, &bytes, at)
+        } else {
+            import_movie_audio(e, at)
+        }
+    });
     let abs = std::fs::canonicalize(path).map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned());
     let s = e.session_mut();
     crate::cmd::establish_picture_import_rate(s, info.frame_rate);

@@ -21,6 +21,47 @@ pub(super) fn decode(source: &(impl ByteSource + ?Sized), name: &str) -> Result<
     let [(index, track)] = sound.as_slice() else {
         return Err(invalid("MXF audio import requires exactly one sound track"));
     };
+    decode_track(source, name, &file, *index, track, super::import::MAX_IMPORT_SAMPLES as u64)
+}
+
+/// PCM tracks in OP1a share the material package origin. Keep them in source order.
+pub(super) fn decode_movie_audio(source: &(impl ByteSource + ?Sized), name: &str) -> Result<AudioBuffer> {
+    let invalid = |error: &str| message(name, error);
+    let file = mxf::open(source).map_err(|error| message(name, error))?;
+    if file.operational_pattern != (mxf::OperationalPattern::Generalized { item: 1, package: 1 }) {
+        return Err(invalid("Embedded movie PCM requires OP1a MXF"));
+    }
+    let mut channels = Vec::new();
+    let mut format = None;
+    let mut remaining = super::import::MAX_IMPORT_SAMPLES as u64;
+    for (index, track) in file.tracks.iter().enumerate().filter(|(_, track)| track.kind == mxf::TrackKind::Sound) {
+        let count = track.sound.as_ref().map_or(0, |sound| sound.channels as usize);
+        if channels.len().saturating_add(count) > 8 {
+            return Err(invalid("OP1a movie audio supports up to eight PCM channels"));
+        }
+        let audio = decode_track(source, name, &file, index, track, remaining)?;
+        let frames = audio.frames();
+        let current = (audio.sample_rate, frames);
+        if format.is_some_and(|format| format != current) {
+            return Err(invalid("OP1a sound tracks must have the same presented duration and sample rate"));
+        }
+        format = Some(current);
+        remaining -= (frames * audio.channels.len()) as u64;
+        channels.extend(audio.channels);
+    }
+    let (sample_rate, _) = format.ok_or_else(|| invalid("The OP1a movie has no sound tracks"))?;
+    Ok(AudioBuffer { sample_rate, channels })
+}
+
+fn decode_track(
+    source: &(impl ByteSource + ?Sized),
+    name: &str,
+    file: &mxf::MxfFile,
+    index: usize,
+    track: &mxf::EssenceTrack,
+    max_samples: u64,
+) -> Result<AudioBuffer> {
+    let invalid = |error: &str| message(name, error);
     let info = track.sound.as_ref().ok_or_else(|| invalid("MXF sound metadata is missing"))?;
     if track.codec != mxf::Codec::Pcm
         || track.sound_format != mxf::SoundFormat::Pcm
@@ -61,7 +102,7 @@ pub(super) fn decode(source: &(impl ByteSource + ?Sized), name: &str) -> Result<
     if info.frame_bytes() as u64 != pcm_size || frames.saturating_mul(pcm_size) > source.len() {
         return Err(invalid("Invalid or truncated MXF PCM essence"));
     }
-    if frames.saturating_mul(u64::from(info.channels)) > super::import::MAX_IMPORT_SAMPLES as u64 {
+    if frames.saturating_mul(u64::from(info.channels)) > max_samples {
         return Err(invalid("MXF audio is too large to import"));
     }
     const BLOCK: usize = 8192;
@@ -69,7 +110,7 @@ pub(super) fn decode(source: &(impl ByteSource + ?Sized), name: &str) -> Result<
     let end = start + frames;
     for offset in (start..end).step_by(BLOCK) {
         let count = (end - offset).min(BLOCK as u64) as usize;
-        let block = file.read_pcm(source, *index, offset, count).map_err(|error| message(name, error))?;
+        let block = file.read_pcm(source, index, offset, count).map_err(|error| message(name, error))?;
         for (channel, pcm) in channels.iter_mut().zip(block) {
             channel.extend(pcm);
         }
@@ -80,3 +121,6 @@ pub(super) fn decode(source: &(impl ByteSource + ?Sized), name: &str) -> Result<
 fn message(name: &str, error: impl std::fmt::Display) -> EngineError {
     EngineError::Io(format!("{name}: {error}"))
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod movie_tests;

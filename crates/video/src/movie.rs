@@ -1,8 +1,9 @@
-//! [`Movie`]: open an MP4/MOV, report its picture format, and decode frames at times to RGBA.
+//! [`Movie`]: index a movie and decode frames at times to RGBA.
 
 use crate::convert::{Matrix, Planes, planar_to_rgba_at_step, scale_rgba};
 use crate::isobmff::{self, ByteSource, CodecConfig, Mp4File, TrackKind};
 use crate::{Result, VideoError};
+use craft_media::mxf;
 use craft_video::hevc::decode as hevc;
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -280,7 +281,7 @@ impl<K: PartialEq + Copy> Lru<K> {
 /// An opened movie: container index plus decoder state and frame caches.
 pub struct Movie {
     src: SharedSource,
-    mp4: Mp4File,
+    container: Container,
     track: usize,
     info: MovieInfo,
     nominal_frame_rate: Option<(u32, u32)>,
@@ -297,6 +298,34 @@ pub struct Movie {
     pub decoded: u64,
 }
 
+enum Container {
+    Iso(Mp4File),
+    Op1a(mxf::MxfFile),
+}
+
+impl Container {
+    fn size(&self, track: usize, sample: usize) -> u32 {
+        match self {
+            Self::Iso(file) => file.tracks.get(track).and_then(|track| track.samples.get(sample)).map_or(0, |sample| sample.size),
+            Self::Op1a(file) => file.tracks.get(track).and_then(|track| track.samples.get(sample)).map_or(0, |sample| sample.size),
+        }
+    }
+
+    fn sync_before(&self, track: usize, sample: usize) -> usize {
+        match self {
+            Self::Iso(file) => file.tracks.get(track).map_or(0, |track| track.sync_sample_before(sample)),
+            Self::Op1a(file) => file.tracks.get(track).map_or(0, |track| track.sync_before(sample)),
+        }
+    }
+
+    fn read(&self, source: &dyn ByteSource, track: usize, sample: usize) -> Result<Vec<u8>> {
+        match self {
+            Self::Iso(file) => file.read_sample(source, track, sample).map_err(|error| VideoError::Container(error.to_string())),
+            Self::Op1a(file) => file.read_sample(source, track, sample).map_err(|error| VideoError::Container(error.to_string())),
+        }
+    }
+}
+
 impl std::fmt::Debug for Movie {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Movie").field("info", &self.info).finish_non_exhaustive()
@@ -307,11 +336,13 @@ impl Movie {
     /// Absolute source timecode at movie position zero. The frame number is continuous even
     /// for drop-frame numbering. The ratio gives the real duration of one frame in seconds.
     pub fn start_timecode(&self) -> Result<(i64, isobmff::TimecodeConfig)> {
-        let video = &self.mp4.tracks[self.track];
+        let Container::Iso(mp4) = &self.container else {
+            return Err(VideoError::Unsupported("placement by embedded MXF timecode is unavailable".into()));
+        };
+        let video = &mp4.tracks[self.track];
         let linked = video.references.iter().filter(|(kind, _)| kind == b"tmcd").flat_map(|(_, ids)| ids);
         let linked: Vec<_> = linked.collect();
-        let mut candidates = self
-            .mp4
+        let mut candidates = mp4
             .tracks
             .iter()
             .enumerate()
@@ -344,7 +375,7 @@ impl Movie {
         if config.flags & 8 != 0 || config.timescale == 0 || config.frame_duration == 0 || config.frames_per_second == 0 {
             return Err(unsupported());
         }
-        let bytes = self.mp4.read_sample(&*self.src, index, sample_index).map_err(|error| VideoError::Container(error.to_string()))?;
+        let bytes = mp4.read_sample(&*self.src, index, sample_index).map_err(|error| VideoError::Container(error.to_string()))?;
         let bytes: [u8; 4] = bytes.try_into().map_err(|_| unsupported())?;
         let frame = i32::from_be_bytes(bytes);
         if frame < 0 && config.flags & 4 == 0 {
@@ -364,7 +395,17 @@ impl Movie {
     /// Open a movie from any random-access source (e.g. a `std::fs::File` on native targets, so
     /// large movies are not read into memory).
     pub fn open_source(src: SharedSource) -> Result<Movie> {
-        let mp4 = isobmff::open(&*src).map_err(|e| VideoError::Container(e.to_string()))?;
+        let mp4 = match isobmff::open(&*src) {
+            Ok(file) => file,
+            Err(error) => {
+                // SMPTE ST 377-1 permits an MXF run-in of up to 64 KiB.
+                let mut header = vec![0; src.len().min(65_536 + 16) as usize];
+                if src.read_at(0, &mut header).is_ok() && mxf::sniff(&header) {
+                    return Self::open_op1a(src);
+                }
+                return Err(VideoError::Container(error.to_string()));
+            }
+        };
         let track = mp4
             .tracks
             .iter()
@@ -494,13 +535,81 @@ impl Movie {
         };
         Ok(Movie {
             src,
-            mp4,
+            container: Container::Iso(mp4),
             track,
             info,
             nominal_frame_rate,
             codec,
             order,
             rank,
+            schedule: FrameSchedule { times: times.into(), duration },
+            inter: None,
+            cache: Lru::new(12),
+            thumbs: Lru::new(256),
+            decoded: 0,
+        })
+    }
+
+    fn open_op1a(src: SharedSource) -> Result<Movie> {
+        let file = mxf::open(&*src).map_err(|error| VideoError::Container(error.to_string()))?;
+        if file.operational_pattern != (mxf::OperationalPattern::Generalized { item: 1, package: 1 }) {
+            return Err(VideoError::Unsupported(format!("{} MXF picture import requires OP1a", file.operational_pattern.name())));
+        }
+        let mut pictures = file.tracks.iter().enumerate().filter(|(_, track)| track.kind == mxf::TrackKind::Picture);
+        let (track, picture) = pictures.next().ok_or(VideoError::NoVideoTrack)?;
+        if pictures.next().is_some() {
+            return Err(VideoError::Unsupported("MXF picture import requires one picture track".into()));
+        }
+        if !matches!(picture.codec, mxf::Codec::ProRes { .. }) {
+            return Err(VideoError::Unsupported(format!("OP1a MXF {} picture is unsupported (use ProRes)", picture.codec.name())));
+        }
+        let descriptor = picture.picture.as_ref().ok_or_else(|| VideoError::Container("MXF picture descriptor is missing".into()))?;
+        let (width, height) = (descriptor.frame_width(), descriptor.frame_height());
+        if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_PIXELS {
+            return Err(VideoError::Unsupported(format!("MXF picture size {width}x{height} cannot be shown")));
+        }
+        let invalid_rate = || VideoError::Container("invalid MXF picture edit rate".into());
+        if !picture.edit_rate.is_valid() {
+            return Err(invalid_rate());
+        }
+        let num = u32::try_from(picture.edit_rate.num).map_err(|_| invalid_rate())?;
+        let den = u32::try_from(picture.edit_rate.den).map_err(|_| invalid_rate())?;
+        let frame_rate = f64::from(num) / f64::from(den);
+        let invalid_range = || VideoError::Container("MXF picture presentation range exceeds its stored essence".into());
+        let first = usize::try_from(picture.first_edit_unit()).map_err(|_| invalid_range())?;
+        let end = match picture.duration {
+            Some(duration) => first.checked_add(usize::try_from(duration).map_err(|_| invalid_range())?).ok_or_else(invalid_range)?,
+            None => picture.display_order.len(),
+        };
+        let order = picture.display_order.get(first..end).filter(|order| !order.is_empty()).ok_or_else(invalid_range)?.to_vec();
+        let frame_count = order.len();
+        let times = (0..frame_count).map(|index| index as f64 * f64::from(den) / f64::from(num)).collect::<Vec<_>>();
+        let duration = frame_count as f64 * f64::from(den) / f64::from(num);
+        let pixel_aspect =
+            if descriptor.aspect_ratio.is_valid() { descriptor.aspect_ratio.as_f64() * f64::from(height) / f64::from(width) } else { 1.0 };
+        let has_audio = file.tracks.iter().any(|track| track.kind == mxf::TrackKind::Sound && !track.chunks.is_empty());
+        let info = MovieInfo {
+            width,
+            height,
+            pixel_aspect,
+            duration,
+            frame_rate,
+            frame_count,
+            codec: "prores".into(),
+            codec_detail: "ProRes in OP1a MXF".into(),
+            decodable: true,
+            has_audio,
+            quicktime: false,
+        };
+        Ok(Self {
+            src,
+            container: Container::Op1a(file),
+            track,
+            info,
+            nominal_frame_rate: Some((num, den)),
+            codec: Codec::ProRes,
+            order,
+            rank: Vec::new(),
             schedule: FrameSchedule { times: times.into(), duration },
             inter: None,
             cache: Lru::new(12),
@@ -590,7 +699,7 @@ impl Movie {
         let key = match self.codec {
             Codec::H264 { .. } | Codec::Hevc { .. } => {
                 let s = self.order.get(i).copied().ok_or(VideoError::OutOfRange)?;
-                let k = self.mp4.tracks.get(self.track).map_or(0, |t| t.sync_sample_before(s));
+                let k = self.container.sync_before(self.track, s);
                 self.rank.get(k).copied().unwrap_or(i)
             }
             _ => i,
@@ -635,16 +744,15 @@ impl Movie {
 
     /// Size the sample table declares for `sample` (0 when there is none).
     fn declared_size(&self, sample: usize) -> usize {
-        self.mp4.tracks.get(self.track).and_then(|t| t.samples.get(sample)).map_or(0, |s| s.size as usize)
+        self.container.size(self.track, sample) as usize
     }
 
     fn read(&self, sample: usize) -> Result<Vec<u8>> {
-        let t = self.mp4.tracks.get(self.track).ok_or(VideoError::NoVideoTrack)?;
-        let size = t.samples.get(sample).map_or(0, |s| s.size);
+        let size = self.container.size(self.track, sample);
         if size > 256 << 20 {
             return Err(VideoError::Decode("sample larger than 256 MiB".into()));
         }
-        self.mp4.read_sample(&*self.src, self.track, sample).map_err(|e| VideoError::Container(e.to_string()))
+        self.container.read(&*self.src, self.track, sample)
     }
 
     fn decode_intra(&mut self, sample: usize, index: usize, quality: PreviewQuality) -> Result<Frame> {
@@ -769,16 +877,16 @@ impl Movie {
 
     fn decode_inter(&mut self, index: usize, quality: PreviewQuality) -> Result<Arc<Frame>> {
         let target = self.order.get(index).copied().ok_or(VideoError::OutOfRange)?;
-        let key = self.mp4.tracks.get(self.track).map_or(0, |track| {
-            let key = track.sync_sample_before(target);
+        let key = {
+            let key = self.container.sync_before(self.track, target);
             // An HEVC open GOP may put leading pictures before its random-access picture
             // in presentation order. Seek from the previous group to decode those pictures.
             if matches!(&self.codec, Codec::Hevc { .. }) && key > 0 && self.rank.get(key).is_some_and(|&rank| index < rank) {
-                track.sync_sample_before(key - 1)
+                self.container.sync_before(self.track, key - 1)
             } else {
                 key
             }
-        });
+        };
         let resume = self
             .inter
             .as_ref()

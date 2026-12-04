@@ -1,4 +1,4 @@
-//! SoundCraft video: open a movie (MP4 / QuickTime MOV) from bytes, report its picture format, and
+//! SoundCraft video: open an MP4, QuickTime MOV or ProRes OP1a MXF movie, report its picture format, and
 //! decode the frame at a time to RGBA for the Video window and the Video track's thumbnails.
 //!
 //! - [`Movie::open`] (bytes) / [`Movie::open_source`] (any random-access [`ByteSource`]).

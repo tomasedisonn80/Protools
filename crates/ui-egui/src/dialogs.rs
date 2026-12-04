@@ -2612,7 +2612,7 @@ fn import_video_form(app: &mut SoundApp, ui: &mut egui::Ui, form: &mut ImportVid
             }
         } else if let Some(pick) = &app.services.pick_open
             && ui.button(text("Browse…")).clicked()
-            && let Some(file) = pick("file.import_video", &["mov", "mp4", "m4v"])
+            && let Some(file) = pick("file.import_video", &["mov", "mp4", "m4v", "mxf"])
         {
             match unicode(&file) {
                 Ok(file) => *path = file.to_owned(),
