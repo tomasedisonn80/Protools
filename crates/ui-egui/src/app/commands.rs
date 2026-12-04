@@ -91,11 +91,8 @@ impl SoundApp {
         match self.engine.execute(id, &params) {
             Ok(v) => {
                 self.update_after_command(id, &v);
-                if id == "session.new"
-                    && let Some(location) = self.engine.path.as_deref().and_then(|p| std::path::Path::new(p).parent()?.parent()?.to_str())
-                    && crate::recent::note(&mut self.ui.session_locations, location)
-                {
-                    self.recent_changed = true;
+                if id == "session.new" {
+                    self.note_new_session_location();
                 }
                 if replacing {
                     // Note indices and gestures belong to the old session's clips (#443).
@@ -197,6 +194,11 @@ impl SoundApp {
         if matches!(command, "session.save" | "session.save_as") && (params.is_null() || params.is_object()) {
             params["window_configurations"] = json!(crate::windows::portable_configurations(&self.ui));
         }
+    }
+
+    fn note_new_session_location(&mut self) {
+        let Some(location) = self.engine.path.as_deref().and_then(|path| std::path::Path::new(path).parent()?.parent()?.to_str()) else { return };
+        self.recent_changed |= crate::recent::note(&mut self.ui.session_locations, location);
     }
 
     fn after_open(&mut self, result: &Value) {
