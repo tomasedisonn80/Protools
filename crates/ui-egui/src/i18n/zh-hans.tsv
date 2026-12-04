@@ -2038,3 +2038,5 @@ automation	trim	微调
 	Undo Layout Recall	撤销布局调出
 	Redo Layout Recall	重做布局调出
 	Commit and Merge Overlapping Tails	提交并合并重叠尾音
+	Latch Until Next Event	锁存至下一个事件
+	MIDI Merge Release Mode	MIDI 合并释放模式
