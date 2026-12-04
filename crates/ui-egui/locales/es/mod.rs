@@ -1775,6 +1775,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Pre-fader" => "Pre-fader",
         "Pre-Fader Metering" => "Medición pre-fader",
         "Pre-roll" => "Pre-roll",
+        "Transport Start Fade" => "Fundido al iniciar el transporte",
         "Pre-Roll Amount" => "Duración de pre-roll",
         "Pre/Post" => "Pre/Post",
         "Pre/Post-Roll" => "Pre/Post-roll",

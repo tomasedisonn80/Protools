@@ -120,6 +120,39 @@ impl SelectionPreview {
     }
 }
 
+const MONITOR_START_FADE_KEY: &str = "transport.monitor_start_fade_ms";
+pub const MAX_MONITOR_START_FADE_MS: u32 = 10_000;
+
+pub fn monitor_start_fade_ms(session: &Session) -> u32 {
+    session
+        .edit
+        .values
+        .get(MONITOR_START_FADE_KEY)
+        .copied()
+        .filter(|value| value.is_finite())
+        .unwrap_or_default()
+        .clamp(0.0, f64::from(MAX_MONITOR_START_FADE_MS)) as u32
+}
+
+fn monitor_start_fade(engine: &mut Engine, params: &Value) -> Result<Value> {
+    const COMMAND: &str = "transport.monitor_start_fade";
+    if let Some(value) = params.get("milliseconds") {
+        let milliseconds = value
+            .as_u64()
+            .filter(|&value| value <= u64::from(MAX_MONITOR_START_FADE_MS))
+            .ok_or_else(|| bad(COMMAND, "enter a whole number of milliseconds from 0 to 10,000"))? as u32;
+        if milliseconds != monitor_start_fade_ms(engine.session()) {
+            let values = &mut engine.session_mut().edit.values;
+            if milliseconds == 0 {
+                values.remove(MONITOR_START_FADE_KEY);
+            } else {
+                values.insert(MONITOR_START_FADE_KEY.into(), f64::from(milliseconds));
+            }
+        }
+    }
+    Ok(json!({"milliseconds": monitor_start_fade_ms(engine.session())}))
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "setup.external_machine_endpoints", "External Machine Endpoints", [], None,
@@ -155,6 +188,8 @@ pub fn specs() -> Vec<CommandSpec> {
             |e| SelectionPreview::End.span(e).map(drop), |e, _| SelectionPreview::End.queue(e, "transport.audition_selection_end")),
         cmd!(noundo "transport.rtz", "Return to Zero", [], Some("Home"), "{}", always, |e, _| locate(e, 0)),
         cmd!(noundo "transport.go_to_end", "Go to End", [], Some("End"), "{}", always, |e, _| { let end = e.session().content_end(); locate(e, end) }),
+        cmd!(noundo "transport.monitor_start_fade", "Transport Start Fade", [], None, "{milliseconds?: int} — set the monitor ramp or 0 to disable",
+            always, monitor_start_fade),
         cmd!(noundo "transport.step", "Back/Forward Amount", [], None, "{seconds? | bars? | quarter_notes?} — get or set the saved transport step", always, transport_step),
         cmd!(noundo "transport.rewind", "Rewind", [], None, "{seconds? | bars? | quarter_notes?} — defaults to the saved transport step", always, |e, p| {
             jump(e, p, "transport.rewind", -1)

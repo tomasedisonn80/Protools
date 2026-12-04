@@ -279,6 +279,8 @@ pub(crate) struct AudioState {
     /// their peaks reach it with the next block instead of being lost.
     pub(crate) unsent: MeterSnapshot,
     loudness: super::loudness::Measurement,
+    /// Session playback monitor ramp as remaining and total device frames.
+    monitor_start_fade: (u32, u32),
     /// Deleted tracks still to drop from the shared snapshot (it was locked when they went).
     forget_shared: Vec<TrackId>,
 }
@@ -360,6 +362,7 @@ impl AudioState {
             #[cfg(test)]
             before_capture: None,
             unsent: MeterSnapshot::default(),
+            monitor_start_fade: (0, 0),
             forget_shared: Vec::new(),
         }
     }
@@ -454,11 +457,15 @@ impl AudioState {
                 }
                 Cmd::OldSessions(tx) => self.old_sessions = Some(tx),
                 Cmd::Play { from, end, looped } => {
-                    self.start_play(PlaySpan { from, end, looped });
+                    self.start_play(PlaySpan { from, end, looped }, 0);
                     self.cancel_midi_wait();
                 }
-                Cmd::PlayLocal(span, pull) => {
-                    self.start_play(span);
+                Cmd::PlayWithMonitorFade(span, frames) => {
+                    self.start_play(span, frames);
+                    self.cancel_midi_wait();
+                }
+                Cmd::PlayLocal(span, pull, frames) => {
+                    self.start_play(span, frames);
                     self.local_playback = Some(pull);
                     self.cancel_midi_wait();
                 }
@@ -479,6 +486,7 @@ impl AudioState {
                     self.cancel_midi_wait();
                     self.midi_stopped = (self.playing && self.recording).then(|| self.midi.as_ref().map_or(i64::MAX, |f| f.clock()));
                     self.playing = false;
+                    self.monitor_start_fade = (0, 0);
                     self.end = None;
                     self.looped = None;
                     self.audition = None;
@@ -527,9 +535,10 @@ impl AudioState {
         }
     }
 
-    fn start_play(&mut self, span: PlaySpan) {
+    fn start_play(&mut self, span: PlaySpan, monitor_fade_frames: u32) {
         self.programs.cancel();
         self.initial_programs = true;
+        self.monitor_start_fade = (monitor_fade_frames, monitor_fade_frames);
         self.timecode_output = Default::default();
         self.pos = span.from;
         self.picture_pos = span.from as f64;
@@ -802,7 +811,7 @@ impl AudioState {
         }
         self.midi_lost(unplayed);
         if let Some(span) = trigger {
-            self.start_play(span);
+            self.start_play(span, 0);
             self.shared.playing.store(true, Ordering::Relaxed);
             self.cancel_midi_wait();
         }
@@ -1113,6 +1122,14 @@ impl AudioState {
             let i0 = self.read.floor() as usize;
             let fr = (self.read - i0 as f64) as f32;
             let sounding = self.playing || monitoring;
+            let (remaining, total) = &mut self.monitor_start_fade;
+            let fade_gain = if self.playing && *remaining > 0 {
+                let gain = (*total - *remaining) as f32 / *total as f32;
+                *remaining -= 1;
+                gain
+            } else {
+                1.0
+            };
             let monitor_output = self.monitor.bus.and_then(|bus| self.mix.bus_audio(bus)).unwrap_or(&self.pending);
             let nch = monitor_output.len();
             let sample = |c: usize| {
@@ -1120,7 +1137,7 @@ impl AudioState {
                 let a = ch.and_then(|v| v.get(i0)).copied().unwrap_or(0.0);
                 // `pending` is BLOCK long; only `pending_len` frames are valid. Hold the last one at the edge.
                 let b = if i0 + 1 < self.pending_len { ch.and_then(|v| v.get(i0 + 1)).copied().unwrap_or(a) } else { a };
-                a * (1.0 - fr) + b * fr
+                (a * (1.0 - fr) + b * fr) * fade_gain
             };
             write_frame(frame, channels, nch, sounding, protect, &self.monitor, sample);
             self.read += step;

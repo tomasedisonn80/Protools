@@ -92,6 +92,20 @@ pub(super) fn transport_window(app: &mut SoundApp, ctx: &egui::Context) {
                     }
                 }
             }
+            if expanded {
+                let mut fade = soundcraft_engine::cmd::monitor_start_fade_ms(app.engine.session());
+                let changed = ui
+                    .horizontal(|ui| {
+                        let label = ui.label(crate::localization::text("Transport Start Fade"));
+                        ui.add(egui::DragValue::new(&mut fade).range(0..=soundcraft_engine::cmd::MAX_MONITOR_START_FADE_MS).suffix(" ms"))
+                            .labelled_by(label.id)
+                            .changed()
+                    })
+                    .inner;
+                if changed {
+                    let _ = app.run("transport.monitor_start_fade", json!({"milliseconds": fade}));
+                }
+            }
             if flags.contains("view.transport.midi_controls") || expanded {
                 let (click, countoff, merge, loop_rec, prepost) = {
                     let e = &app.engine.session().edit;

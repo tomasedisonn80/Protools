@@ -221,10 +221,11 @@ impl SoundApp {
         self.last_pulled_picture_position = None;
         if let Some(p) = &self.player {
             p.update_session(self.playback_session());
+            let fade = soundcraft_engine::cmd::monitor_start_fade_ms(self.engine.session());
             if let Some(pull) = pull {
-                p.play_with_audio_pull(from, end, looped, pull);
+                p.play_local_with_monitor_fade(from, end, looped, pull, fade);
             } else {
-                p.play(from, end, looped);
+                p.play_with_monitor_fade(from, end, looped, fade);
             }
         } else {
             self.sim = Some((from, end, looped));

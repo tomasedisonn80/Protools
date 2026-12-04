@@ -2469,6 +2469,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Transport Online" => "走带联机",
         "Transport Ready to Record" => "走带已准备录制",
         "Transport Record Lock" => "走带录制锁定",
+        "Transport Start Fade" => "走带启动淡入",
         "Transport Status" => "走带状态",
         "Transpose" => "移调",
         "Transpose..." => "移调...",

@@ -1087,6 +1087,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Post-roll" => "Pós-roll",
         "Pre-fader" => "Pré-fader",
         "Pre-roll" => "Pré-roll",
+        "Transport Start Fade" => "Fade ao iniciar o transporte",
         "Presets v" => "Predefinições v",
         "Processes selected clips offline" => "Processa os clipes selecionados offline",
         "Quantize" => "Quantizar",

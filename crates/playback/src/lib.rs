@@ -167,7 +167,8 @@ enum Cmd {
         end: Option<Samples>,
         looped: Option<Range>,
     },
-    PlayLocal(PlaySpan, AudioPull),
+    PlayLocal(PlaySpan, AudioPull, u32),
+    PlayWithMonitorFade(PlaySpan, u32),
     PlayOnMidi(PlaySpan),
     Stop,
     Audition(Option<(SourceId, usize)>),
@@ -672,22 +673,35 @@ impl Player {
 
     /// Start playback at `from`, stopping at `end`, or looping `looped`.
     pub fn play(&self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
-        self.start_play(from, end, looped, None);
+        self.start_play(from, end, looped, None, 0);
     }
 
     /// Start a local monitoring pass with the session clock override and supplied audio-only pull.
     pub fn play_with_audio_pull(&self, from: Samples, end: Option<Samples>, looped: Option<Range>, pull: AudioPull) {
-        self.start_play(from, end, looped, Some(pull));
+        self.play_local_with_monitor_fade(from, end, looped, pull, 0);
     }
 
-    fn start_play(&self, from: Samples, end: Option<Samples>, looped: Option<Range>, local: Option<AudioPull>) {
+    /// Start the local clock and optionally ramp up the device monitor output.
+    pub fn play_local_with_monitor_fade(&self, from: Samples, end: Option<Samples>, looped: Option<Range>, pull: AudioPull, milliseconds: u32) {
+        self.start_play(from, end, looped, Some(pull), milliseconds);
+    }
+
+    /// Start playback at its nominal clock rate with a device monitor fade.
+    pub fn play_with_monitor_fade(&self, from: Samples, end: Option<Samples>, looped: Option<Range>, milliseconds: u32) {
+        self.start_play(from, end, looped, None, milliseconds);
+    }
+
+    fn start_play(&self, from: Samples, end: Option<Samples>, looped: Option<Range>, local: Option<AudioPull>, milliseconds: u32) {
+        let frames = u32::try_from(u64::from(self.device_rate) * u64::from(milliseconds) / 1_000).unwrap_or(u32::MAX);
         self.stop_scrub();
         self.shared.position.store(from, Ordering::Relaxed);
         let picture_position = if local.is_some_and(|pull| pull != AudioPull::Nominal) { from } else { i64::MIN };
         self.shared.picture_position.store(picture_position, Ordering::Relaxed);
         self.shared.playing.store(true, Ordering::Relaxed);
+        let span = PlaySpan { from, end, looped };
         let command = match local {
-            Some(pull) => Cmd::PlayLocal(PlaySpan { from, end, looped }, pull),
+            Some(pull) => Cmd::PlayLocal(span, pull, frames),
+            None if frames > 0 => Cmd::PlayWithMonitorFade(span, frames),
             None => Cmd::Play { from, end, looped },
         };
         let _ = self.tx.send(command);

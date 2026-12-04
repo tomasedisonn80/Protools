@@ -3286,3 +3286,54 @@ fn auditioning_inside_either_selection_edge_skips_the_interior_and_keeps_the_edi
         assert!(!app.engine.can_undo());
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn transport_start_fade_ramps_the_monitor_and_leaves_the_offline_bounce_unchanged() {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Original monitor test"));
+    let source = soundcraft_engine::io::add_source(
+        &mut session,
+        "Monitor signal",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.5; 4096], vec![-0.25; 4096]] },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = Clip::audio(session.new_clip_id(), "Monitor signal", source, 0, 0, 4096);
+    soundcraft_engine::edit::place_clip(&mut session, track, clip.clone());
+    let mut engine = soundcraft_engine::Engine::new(session);
+    let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-monitor-ramp").unwrap();
+    let bounce = |engine: &mut soundcraft_engine::Engine, name: &str| {
+        let path = dir.join(name);
+        engine.execute("file.bounce_mix", &json!({"path": path, "start": 512, "end": 1792, "bit_depth": "32f"})).unwrap();
+        craft_audio::decode(&std::fs::read(path).unwrap(), Some("wav")).unwrap().1.channels
+    };
+    let before = bounce(&mut engine, "Before.wav");
+    let sources = engine.session().sources.clone();
+    let (player, mut callback) = soundcraft_playback::Player::callback_fixture(engine.session_arc());
+    let mut app = SoundApp::new(engine, Some(player), Services::default());
+    for (milliseconds, frames) in [(10, 480_usize), (20, 960), (0, 0)] {
+        app.run("transport.monitor_start_fade", json!({"milliseconds": milliseconds})).unwrap();
+        app.run("transport.play", json!({"from": 512})).unwrap();
+        app.handle_transport(0.0);
+        let mut audio = [0.0; 2400];
+        callback(&mut audio[..274]);
+        callback(&mut audio[274..]);
+        for (frame, channels) in audio.chunks_exact(2).enumerate() {
+            let gain = if frame < frames { frame as f32 / frames as f32 } else { 1.0 };
+            assert!((channels[0] - 0.5 * gain).abs() < 1e-6, "{milliseconds} ms left frame {frame}");
+            assert!((channels[1] + 0.25 * gain).abs() < 1e-6, "{milliseconds} ms right frame {frame}");
+        }
+        app.run("transport.stop", json!({})).unwrap();
+        app.handle_transport(0.0);
+        if milliseconds == 20 {
+            assert_eq!(bounce(&mut app.engine, "Faded monitoring.wav"), before);
+        }
+    }
+    assert!(before[0].iter().all(|&sample| sample == 0.5));
+    assert!(before[1].iter().all(|&sample| sample == -0.25));
+    assert_eq!(app.engine.session().sources, sources);
+    assert_eq!(app.engine.session().track(track).unwrap().clips(), &[clip]);
+    std::fs::remove_dir_all(dir).unwrap();
+}

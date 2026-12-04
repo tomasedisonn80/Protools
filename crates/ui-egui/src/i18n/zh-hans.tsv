@@ -796,6 +796,7 @@ transport	Set a selection and a positive preview length	请设置选区和大于
 	Plug it back in, then use Reconnect audio device in Setup › Playback Engine.	请重新连接，然后使用“设置 › 播放引擎”中的“重新连接音频设备”。
 	Post-roll	后卷
 	Pre-roll	预卷
+transport	Transport Start Fade	走带启动淡入
 	Preset name	预置名称
 	Presets ▾	预设 ▾
 	Processes selected clips offline	离线处理所选片段

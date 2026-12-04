@@ -184,7 +184,7 @@ fn internal_clock_override_scales_pcm_and_emitted_midi_pulses_until_bypassed() {
         ClockOverride { enabled, ratio }.apply(&mut session.edit);
         commands.send(Cmd::Session(Arc::new(session.clone()), Vec::new())).unwrap();
         if enabled {
-            commands.send(Cmd::PlayLocal(PlaySpan { from: 0, end: None, looped: None }, AudioPull::Nominal)).unwrap();
+            commands.send(Cmd::PlayLocal(PlaySpan { from: 0, end: None, looped: None }, AudioPull::Nominal, 0)).unwrap();
         } else {
             // Apply bypass through the session update during the same local pass.
             commands.send(Cmd::Locate(0)).unwrap();
