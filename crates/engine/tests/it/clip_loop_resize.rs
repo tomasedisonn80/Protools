@@ -75,3 +75,51 @@ fn resizing_a_loop_preserves_its_period_and_partial_pcm_across_undo_and_reopen()
     let expected: Vec<_> = unit.iter().copied().cycle().skip((period / 2) as usize).take(span.len() as usize).collect();
     assert!(after[0] == expected, "left trim changed the phase of the remaining repetitions");
 }
+
+#[test]
+fn moving_from_a_middle_repetition_shifts_the_whole_loop_and_preserves_pcm() {
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Loops"));
+    let period = 2560;
+    let pcm = craft_audio::AudioBuffer {
+        sample_rate: s.sample_rate.hz(),
+        channels: vec![(0..period).map(|frame| (frame as f32 * 0.079).sin() * 0.6).collect()],
+    };
+    let src = io::add_source(&mut s, "Generated loop unit", pcm, None, FileFormat::Wav);
+    let [first, other] = [6400, 40_000].map(|at| {
+        let clip = Clip::audio(s.new_clip_id(), "Loop unit", src, 0, at, period);
+        soundcraft_engine::edit::place_clip(&mut s, track, clip.clone());
+        clip
+    });
+    let mut engine = Engine::new(s);
+    for clip in [&first, &other] {
+        engine.execute("clip.loop", &json!({"clip": clip.id, "length": 3 * period + period / 2})).unwrap();
+    }
+    let before = engine.session_arc();
+    let group = before.find_clip(first.id).unwrap().1.loop_id;
+    let original: Vec<_> = before.track(track).unwrap().clips().iter().filter(|clip| clip.loop_id == group).collect();
+    let extent = Range::new(first.start, original.last().unwrap().end());
+    let raw_pcm = soundcraft_mix::render_clips(&before, track, extent);
+    let by = 9600;
+    let grabbed = original[1];
+    let result = engine.execute("edit.move_clips", &json!({"clip": grabbed.id, "to": grabbed.start + by})).unwrap();
+    assert_eq!(result["moved"], 4);
+    let after = engine.session();
+    for old in original {
+        let moved = after.find_clip(old.id).unwrap().1;
+        assert_eq!(moved.start, old.start + by);
+        assert_eq!(moved.length, old.length);
+        assert_eq!(moved.source(), old.source());
+    }
+    assert_eq!(after.find_clip(other.id).unwrap().1, before.find_clip(other.id).unwrap().1);
+    let untouched = Range::new(other.start, other.start + 4 * period);
+    assert!(soundcraft_mix::render_clips(after, track, untouched) == soundcraft_mix::render_clips(&before, track, untouched));
+    assert!(soundcraft_mix::render_clips(after, track, Range::new(extent.start + by, extent.end + by)) == raw_pcm);
+    assert!(engine.undo());
+    assert_eq!(engine.session(), before.as_ref());
+
+    engine.session_mut().find_clip_mut(first.id).unwrap().edit_locked = true;
+    let locked = engine.session_arc();
+    assert!(engine.execute("edit.move_clips", &json!({"clip": grabbed.id, "by": by})).unwrap_err().to_string().contains("unlock the loop"));
+    assert_eq!(engine.session(), locked.as_ref());
+}

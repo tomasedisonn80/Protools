@@ -78,16 +78,41 @@ struct Loop<'a> {
     definition: Definition,
 }
 
+/// The active playlist can contain separated pieces with a shared historical loop ID.
+fn connected_loop(s: &Session, id: ClipId) -> Option<(TrackId, Vec<&Clip>)> {
+    let (track, selected) = s.find_clip(id)?;
+    let group_id = selected.loop_id?;
+    let mut group: Vec<_> = s.track(track)?.clips().iter().filter(|clip| clip.loop_id == Some(group_id)).collect();
+    group.sort_by_key(|member| (member.start, member.id));
+    let index = group.iter().position(|member| member.id == id)?;
+    let first = group[..=index].windows(2).rposition(|pair| pair[0].end() != pair[1].start).map_or(0, |at| at + 1);
+    let end = group[index..].windows(2).position(|pair| pair[0].end() != pair[1].start).map_or(group.len(), |at| index + at + 1);
+    Some((track, group[first..end].to_vec()))
+}
+
+/// Expand a grab to the connected loop, keeping the original grab first for track offsets.
+pub fn loop_move_clips(s: &Session, ids: &[ClipId]) -> Result<Vec<ClipId>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut clips = Vec::with_capacity(ids.len());
+    for &id in ids {
+        if !seen.insert(id) {
+            continue;
+        }
+        clips.push(id);
+        if let Some((_, members)) = connected_loop(s, id).filter(|(_, members)| members.len() > 1) {
+            if members.iter().any(|member| edit::locked(member)) {
+                return Err(cmd::bad("edit.move_clips", "unlock the loop repetitions before moving the loop"));
+            }
+            clips.extend(members.into_iter().map(|member| member.id).filter(|id| seen.insert(*id)));
+        }
+    }
+    Ok(clips)
+}
+
 impl<'a> Loop<'a> {
     fn view(s: &'a Session, id: ClipId, side: Edge) -> Result<Self> {
-        let (track, _) = edge(s, id, side).ok_or_else(|| cmd::bad(COMMAND, "choose an unlocked outer loop edge"))?;
-        let (_, clip) = s.find_clip(id).ok_or_else(|| cmd::bad(COMMAND, "the loop clip is unavailable"))?;
-        let mut group: Vec<_> = s.track(track).into_iter().flat_map(|track| track.clips()).filter(|c| c.loop_id == clip.loop_id).collect();
-        group.sort_by_key(|member| (member.start, member.id));
-        let index = group.iter().position(|member| member.id == id).ok_or_else(|| cmd::bad(COMMAND, "the loop clip is unavailable"))?;
-        let a = group[..=index].windows(2).rposition(|pair| pair[0].end() != pair[1].start).map_or(0, |at| at + 1);
-        let b = group[index..].windows(2).position(|pair| pair[0].end() != pair[1].start).map_or(group.len(), |at| index + at + 1);
-        let members = group[a..b].to_vec();
+        edge(s, id, side).ok_or_else(|| cmd::bad(COMMAND, "choose an unlocked outer loop edge"))?;
+        let (track, members) = connected_loop(s, id).ok_or_else(|| cmd::bad(COMMAND, "the loop clip is unavailable"))?;
         let first = members[0];
         let last = members[members.len() - 1];
         let definition = saved(s, first.id).unwrap_or_else(|| Definition { unit: first.clone(), head_skip: 0, fade: None });

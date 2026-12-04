@@ -280,6 +280,20 @@ fn fade_corner_at(inp: &LaneInput<'_>, hits: &LaneHits<'_>) -> Option<bool> {
     }
 }
 
+fn grab_clip(app: &mut SoundApp, s: &Session, clip: &Clip, track: TrackId, grab_at: Samples, alt: bool) -> Option<Gesture> {
+    if alt && soundcraft_engine::cmd::midi_render_format(s, clip, track).is_some() {
+        return Some(Gesture::RenderMidiClip { clip: clip.id, offset: grab_at - clip.start, landing: None });
+    }
+    let ids = if s.edit.selected_clips.contains(&clip.id) { s.edit.selected_clips.as_slice() } else { std::slice::from_ref(&clip.id) };
+    match soundcraft_engine::cmd::loop_move_clips(s, ids) {
+        Ok(clips) => Some(Gesture::MoveClips { clips, grab_at, delta: 0, from_track: track, to_track: track, midi_drop: None }),
+        Err(error) => {
+            app.engine.message(error.to_string());
+            None
+        }
+    }
+}
+
 /// Start the gesture a press begins: a breakpoint, clip gain, a fade or the tool's own.
 fn start_gesture(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::Response, gain_drag: Option<Clip>) {
     let LaneCtx { inp, hits, mods, p, at, eff, fade_corner, .. } = c;
@@ -323,13 +337,7 @@ fn start_gesture(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::
     } else if resp.drag_started() {
         app.gesture = match eff {
             Tool::Selector | Tool::Smart => Some(Gesture::Select { track: track.id, anchor: snap(s, at_origin), tracks: vec![track.id] }),
-            Tool::Grabber => hit.as_ref().map(|c| {
-                if mods.alt && soundcraft_engine::cmd::midi_render_format(s, c, track.id).is_some() {
-                    return Gesture::RenderMidiClip { clip: c.id, offset: at_origin - c.start, landing: None };
-                }
-                let clips = if s.edit.selected_clips.contains(&c.id) { s.edit.selected_clips.clone() } else { vec![c.id] };
-                Gesture::MoveClips { clips, grab_at: at_origin, delta: 0, from_track: track.id, to_track: track.id, midi_drop: None }
-            }),
+            Tool::Grabber => hit.as_ref().and_then(|clip| grab_clip(app, s, clip, track.id, at_origin, mods.alt)),
             Tool::Trim => hit.as_ref().map(|c| {
                 let start = near_edge(inp, c) != Some(false) && at_origin - c.start < c.end() - at_origin;
                 let to = if start { c.start } else { c.end() };
