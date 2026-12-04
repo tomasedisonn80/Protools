@@ -13,6 +13,7 @@ mod files;
 mod folder_creation;
 mod indexing;
 mod inspection;
+mod metadata_filters;
 mod preview;
 mod search;
 use preview::WorkspacePreview;
@@ -340,9 +341,11 @@ fn search_field(search: &mut WorkspaceSearch, services: &Services, ui: &mut egui
                 let label = ui.label(text("Sample rate (Hz)"));
                 let rate =
                     ui.add(egui::TextEdit::singleline(&mut search.sample_rate).hint_text(text("Any")).desired_width(80.0)).labelled_by(label.id);
+                search.metadata.toggle(ui);
                 stereo || rate.changed()
             })
             .inner;
+    let metadata_changed = !search.presets && search.metadata.controls(ui);
     let text_match_changed = !search.presets
         && ui
             .horizontal_wrapped(|ui| {
@@ -356,7 +359,12 @@ fn search_field(search: &mut WorkspaceSearch, services: &Services, ui: &mut egui
     ui.horizontal(|ui| {
         let label = ui.label(text(if search.presets { "Search preset tags" } else { "Search filenames" }));
         let field = ui.add(egui::TextEdit::singleline(&mut search.query).desired_width(210.0)).labelled_by(label.id);
-        search.update(root, field.changed() || filter_changed || text_match_changed || index_changed || files_changed, cache, ui.ctx());
+        search.update(
+            root,
+            field.changed() || filter_changed || text_match_changed || metadata_changed || index_changed || files_changed,
+            cache,
+            ui.ctx(),
+        );
         if search.busy() && ui.button(text("Cancel Search")).clicked() {
             search.cancel();
         }

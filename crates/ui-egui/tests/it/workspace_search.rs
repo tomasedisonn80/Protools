@@ -487,6 +487,80 @@ fn workspace_drop_through_folder_picker_copies_to_another_volume_without_source_
 }
 
 #[test]
+fn workspace_applies_author_prefix_and_comment_exclusion_independently_of_filenames() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+
+    let library = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Metadata-Text").unwrap();
+    let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 96]] };
+    for (name, author, comment) in [
+        ("Nocturne Draft.wav", "Ada North", "Approved external recording"),
+        ("Ada Approved.wav", "Ada West", "Project draft"),
+        ("Ada Draft External.wav", "Mira South", "Approved external recording"),
+        ("Final.wav", "Ada", "Confirmed take"),
+    ] {
+        let bwf = craft_audio::BwfInfo::default().with_originator(author).with_description(comment);
+        let bytes = craft_audio::encode(&audio, &craft_audio::EncodeOptions::default().with_bwf(bwf)).unwrap();
+        std::fs::write(library.join(name), bytes).unwrap();
+    }
+    write_workspace_audio(&library.join("Ada Untagged.wav"), vec![0.125; 96]);
+
+    let roots = AutomationRoots::new(&[&library], &[]).unwrap().unwrap();
+    confine(Some(&roots), || {
+        let mut h = browse_workspace(&library);
+        let project = h.state().engine.session_arc();
+        h.get_by_label("Metadata Filters").click();
+        h.run_steps(3);
+        let choose = |h: &mut Harness<'_, SoundApp>, name, option| {
+            h.get_by_role_and_label(Role::ComboBox, name).click();
+            h.run_steps(3);
+            h.get_by_label(option).click();
+            h.run_steps(3);
+        };
+        choose(&mut h, "Contains, metadata operator 1", "Starts with");
+        h.get_by_role_and_label(Role::TextInput, "Metadata value 1").focus();
+        h.run_steps(2);
+        h.event(egui::Event::Text(" aDa ".into()));
+        wait_for_workspace(&mut h, |h| h.query_by_label("Ada Approved.wav").is_some());
+        h.get_by_label("Nocturne Draft.wav");
+        assert!(h.query_by_label("Ada Draft External.wav").is_none());
+
+        h.get_by_role_and_label(Role::Button, "Add Metadata Rule").click();
+        h.run_steps(3);
+        choose(&mut h, "Author, metadata field 2", "File comment");
+        choose(&mut h, "Contains, metadata operator 2", "Does not contain");
+        h.get_by_role_and_label(Role::TextInput, "Metadata value 2").focus();
+        h.run_steps(2);
+        h.event(egui::Event::Text("DRAFT".into()));
+        h.run_steps(3);
+        wait_for_workspace(&mut h, |h| {
+            h.query_by_label("Nocturne Draft.wav").is_some()
+                && h.query_by_label("Final.wav").is_some()
+                && h.query_by_label("Ada Approved.wav").is_none()
+        });
+        assert!(h.query_by_label("Ada Draft External.wav").is_none());
+        h.get_by_label("Ada Untagged.wav · Metadata unavailable");
+        assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+
+        let mut engine = soundcraft_engine::Engine::default();
+        let result = engine
+            .execute(
+                "workspace.search",
+                &json!({
+                    "root": library,
+                    "metadata": [
+                        {"field": "author", "op": "starts_with", "value": "ADA"},
+                        {"field": "comment", "op": "does_not_contain", "value": "draft"},
+                    ],
+                }),
+            )
+            .unwrap();
+        assert_eq!(result["paths"], json!([library.join("Final.wav"), library.join("Nocturne Draft.wav")]));
+        assert_eq!(result["metadata_unavailable"], json!([library.join("Ada Untagged.wav")]));
+    });
+    std::fs::remove_dir_all(library).unwrap();
+}
+
+#[test]
 fn workspace_combines_filename_terms_using_any_or_all_within_the_selected_folder() {
     use soundcraft_engine::file_access::{AutomationRoots, confine};
 

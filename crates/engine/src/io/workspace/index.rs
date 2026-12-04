@@ -1,7 +1,8 @@
 //! A bounded profile index of audio metadata keyed by relative path and file revision.
 use super::cache::write_profile_slot;
+use super::metadata::{self, FileText, Header};
 use super::{AudioFileProperties, EntryMatch, WorkspaceFileVersion, extension, walk, workspace_children};
-use crate::io::{canonical_path, open_checked_file, probe_audio_file_properties};
+use crate::io::{canonical_path, open_checked_file};
 use crate::{EngineError, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -17,6 +18,10 @@ const MAX_INDEX_BYTES: u64 = 4 * 1024 * 1024;
 struct IndexedFile {
     version: WorkspaceFileVersion,
     properties: AudioFileProperties,
+    #[serde(default)]
+    text: Option<FileText>,
+    #[serde(default)]
+    text_checked: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -125,16 +130,16 @@ impl Refresh<'_> {
         let old = self.previous.remove(key);
         let version = WorkspaceFileVersion::read(path)?;
         if !self.force
-            && let Some(old) = old.filter(|record| current_record(record, &version))
+            && let Some(old) = old.filter(|record| record.text_checked && current_record(record, &version))
         {
             self.next.insert(key.to_owned(), old);
             self.reused += 1;
             return Ok(EntryMatch::Excluded);
         }
         self.probed += 1;
-        match probe_audio_file_properties(path) {
-            Ok(properties) if WorkspaceFileVersion::read(path).is_ok_and(|after| after == version) => {
-                self.next.insert(key.to_owned(), IndexedFile { version, properties });
+        match metadata::probe(path) {
+            Ok(header) if WorkspaceFileVersion::read(path).is_ok_and(|after| after == version) => {
+                self.next.insert(key.to_owned(), IndexedFile { version, properties: header.properties, text: header.text, text_checked: true });
             }
             _ => self.unavailable += 1,
         }
@@ -149,10 +154,11 @@ impl MetadataIndex {
         Self(cache.and_then(|cache| Slot::for_root(root, cache).ok()).and_then(|slot| slot.load()))
     }
 
-    pub(super) fn properties(&self, root: &Path, path: &Path) -> Option<AudioFileProperties> {
+    pub(super) fn header(&self, root: &Path, path: &Path, text_needed: bool) -> Option<Header> {
         let found = self.0.as_ref()?.files.get(relative_key(root, path)?)?;
         let version = WorkspaceFileVersion::read(path).ok()?;
-        current_record(found, &version).then_some(found.properties)
+        (current_record(found, &version) && (!text_needed || found.text_checked))
+            .then(|| Header { properties: found.properties, text: found.text.clone() })
     }
 }
 

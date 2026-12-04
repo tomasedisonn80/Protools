@@ -74,9 +74,10 @@ pub(crate) use session::{
 pub use session::{open_session, save_copy, save_session, save_session_copy};
 pub use strip::{StripMode, StripNames, StripScan, bounded_to_track, name_stripped_clips, strip_silence, strip_silence_ranges, transients_in};
 pub use workspace::{
-    WorkspaceAudioFilter, WorkspaceAudioInspection, WorkspaceFileVersion, WorkspaceIndexReport, WorkspaceMatches, WorkspaceTextMatch,
-    decode_workspace_preview, inspect_cached_workspace_waveform, inspect_workspace_audio, is_workspace_media, refresh_workspace_index,
-    search_track_presets, search_workspace, search_workspace_audio, search_workspace_filtered, search_workspace_indexed,
+    WorkspaceAudioFilter, WorkspaceAudioInspection, WorkspaceFileVersion, WorkspaceIndexReport, WorkspaceMatches, WorkspaceMetadataCriterion,
+    WorkspaceMetadataField, WorkspaceMetadataOperator, WorkspaceSearchFilters, WorkspaceTextMatch, decode_workspace_preview,
+    inspect_cached_workspace_waveform, inspect_workspace_audio, is_workspace_media, refresh_workspace_index, search_track_presets, search_workspace,
+    search_workspace_audio, search_workspace_filtered, search_workspace_indexed, search_workspace_media,
 };
 pub(crate) use workspace_files::{create_workspace_folder, duplicate_workspace_files, transfer_workspace_file};
 
@@ -353,7 +354,13 @@ pub struct AudioFileProperties {
 /// Inspect a checked regular audio file, without decoding samples to determine its length.
 pub fn probe_audio_file_properties(path: &Path) -> Result<AudioFileProperties> {
     let (info, length_known) = probe_audio_file(path)?;
-    Ok(AudioFileProperties { sample_rate: info.sample_rate, channels: info.channels, frames: length_known.then_some(info.frames) })
+    Ok(AudioFileProperties::from_probe(&info, length_known))
+}
+
+impl AudioFileProperties {
+    fn from_probe(info: &craft_audio::AudioInfo, length_known: bool) -> Self {
+        Self { sample_rate: info.sample_rate, channels: info.channels, frames: length_known.then_some(info.frames) }
+    }
 }
 
 fn probe_audio_file(path: &Path) -> Result<(craft_audio::AudioInfo, bool)> {
