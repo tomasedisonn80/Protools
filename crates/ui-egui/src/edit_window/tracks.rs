@@ -420,7 +420,7 @@ pub(crate) fn playlist_selection_filter_item(app: &mut SoundApp, ui: &mut Ui, tr
 
 pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
     let tid = id.0;
-    let items: [(&str, &str); 10] = [
+    let items = [
         ("Rename...", "ui.rename_track"),
         ("Duplicate...", "track.duplicate"),
         ("Make Inactive", "track.make_inactive"),

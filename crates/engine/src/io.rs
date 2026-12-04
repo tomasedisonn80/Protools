@@ -2800,7 +2800,7 @@ mod clip_tests {
         let dir = std::env::temp_dir().join(format!("sc-clip-names-{}", std::process::id()));
         let mut names = super::ClipNames::default();
         for want in ["Take.wav", "Take-2.wav", "Take-3.wav"] {
-            let path = super::clip_file(&dir.to_string_lossy(), "Take", &mut names, std::path::Path::exists).unwrap();
+            let path = super::clip_file(&dir.to_string_lossy(), "Take", "wav", &mut names, std::path::Path::exists).unwrap();
             assert_eq!(path, dir.join(want));
         }
         assert!(!dir.exists());
@@ -2820,12 +2820,12 @@ mod clip_tests {
         };
         let mut names = super::ClipNames::default();
         for want in ["Take.wav", "Take-3.wav", "Take-4.wav"] {
-            let path = super::clip_file(&dir.to_string_lossy(), "Take", &mut names, on_disk).unwrap();
+            let path = super::clip_file(&dir.to_string_lossy(), "Take", "wav", &mut names, on_disk).unwrap();
             assert_eq!(path, dir.join(want));
         }
         let before = looked.get();
         for _ in 0..1_000 {
-            super::clip_file(&dir.to_string_lossy(), "Take", &mut names, on_disk).unwrap();
+            super::clip_file(&dir.to_string_lossy(), "Take", "wav", &mut names, on_disk).unwrap();
         }
         assert_eq!(looked.get() - before, 1_000);
         let _ = std::fs::remove_dir_all(&dir);

@@ -2149,7 +2149,7 @@ mod tests {
         let mut e = Engine::new(session);
         e.execute("edit.select", &json!({"tracks": [main, routed]})).unwrap();
         let before = e.session().clone();
-        let render = |session| soundcraft_mix::render_range(session, Range::new(0, 1536), 128);
+        let render = |session: &Session| soundcraft_mix::render_range(session, Range::new(0, 1536), 128);
         let expected = render(&before);
         assert!(expected[0][100] > 0.0 && expected[0][1300] > 0.0);
         let result = e.execute("track.move_to_new_basic_folder", &json!({"name": "Music"})).unwrap();

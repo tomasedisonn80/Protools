@@ -3,8 +3,8 @@ use super::input::snap;
 use super::layout::{COLUMN_TITLES_H, COLUMNS, Column, HEADER_W, RULER_H, edit_columns, header_width, pixel_span, sample_at, x_of};
 use super::tempo_editor;
 use super::{
-    Align2, Color32, Gesture, GridValue, NoteValue, Range, Rect, Samples, Sense, Session, Shape, SoundApp, Stroke, StrokeKind, TimeFormat, Tokens,
-    Tool, Ui, bold, format_position, json, pos2, regular, rgb, vec2,
+    Align2, Color32, Gesture, GridValue, NoteValue, Range, Rect, Samples, Sense, Session, Shape, SoundApp, Stroke, TimeFormat, Tokens, Tool, Ui,
+    bold, format_position, json, pos2, regular, rgb, vec2,
 };
 use soundcraft_model::{BeatAnchors, BeatUnit, SessionPosition, TempoNotation, TimelineScale};
 
