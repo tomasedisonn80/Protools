@@ -1,17 +1,19 @@
 # Codex-Dex Linux verification
 
-Candidate `6aa10e83` has Linux regression evidence for **586** of the [1,000 inventoried workflows](parity.md).
-**414** inventory entries remain open.
+Candidate `29db9a96` has Linux regression evidence for **627** of the [1,000 inventoried workflows](parity.md).
+**373** inventory entries remain open.
 
-This checkpoint adds 28 workflows. Linux tests on `6aa10e83` passed 41 acceptance cases and six
-regression checks. The scoped file-access test also passed. New cases cover Elastic Audio bounds
-and attenuation, clip-group import, sampler playback, drum pad controls, serial and MIDI machine control,
-real CLAP side outputs and sample loading, Workspace audition, and spatial Renderer views.
+Linux tests passed 33 cases on `b049dd16` and all 37 selected cases on `9d6d20da`, adding 41 verified
+workflows. The scoped file-access tests passed, and a focused retest on `29db9a96` verified
+cancellation, complete copies, overwrite protection, and checked Broadcast Wave editing. New coverage includes surround
+speaker clusters and divergence, Workspace copy tasks, independent drum lanes, portable picture and
+audio clip groups, audio-to-MIDI extraction, and serial and MIDI machine control. The two remaining
+checks from the earlier snapshot are rerunning with corrected CLAP and route-picker test fixtures.
 
-The previous full native Linux desktop and CLI build at `02eaab32` passed a playtest under Xvfb. It reopened 11 tracks, verified
-both arrangements of the native Edit and Mix windows with Transport visible, and exported 48 kHz WAV
-and MP3. FFmpeg independently checked the exports. Tests use generated audio, video, and MIDI. Selected
-timing and input tests use simulated devices.
+The previous full native Linux desktop and CLI build at `02eaab32` passed an Xvfb playtest. It reopened
+11 tracks, verified both arrangements of the native Edit and Mix windows with Transport visible,
+and exported 48 kHz WAV and MP3. FFmpeg independently checked the exports. Tests use generated audio,
+video, and MIDI. Selected timing and input tests use simulated devices.
 
 | Inventory ID | Workflow | Passing Linux regression |
 | --- | --- | --- |
@@ -83,6 +85,7 @@ timing and input tests use simulated devices.
 | DX-109 | Search selected roots for missing session audio | `missing_audio_search_finds_nested_candidates_only_in_chosen_roots_and_reports_unresolved` |
 | DX-110 | Resolve an ambiguous relink with explicit candidate selection | `audio_relink_requires_a_selected_approval_and_reopens_with_the_verified_audio` |
 | DX-111 | Copy an external media source into the open session and switch its link | `collecting_a_shared_external_source_preserves_playback_after_save_and_reopen` |
+| DX-112 | Inspect and cancel a pending media task from one window | `task_manager_shows_real_media_copy_progress_and_cancels_without_publishing_partial_output` |
 | DX-120 | Spot to a saved user timestamp instead of the source time | `spot_uses_a_reopened_user_time_stamp_without_changing_the_original_stamp` |
 | DX-125 | Display selected tracks together as aligned staves | `two_selected_score_parts_share_bar_positions_and_hide_without_muting` |
 | DX-126 | Choose a written clef per track | `score_exports_independent_written_clefs_after_reopening` · `score_paints_each_parts_chosen_clef_without_transposing_notes` |
@@ -250,8 +253,12 @@ timing and input tests use simulated devices.
 | DX-369 | Fill beat-edit gaps using source handles and optionally add pre-transition fades | `beat_gap_fill_extends_verified_handles_retains_the_attack_and_reports_an_unavailable_gap` |
 | DX-370 | Assign different user samples to separate drum pads in one instrument | `separate_drum_pad_assignments_render_only_their_own_samples_after_reopen` |
 | DX-371 | Select among several samples on a pad by input velocity | `pad_velocity_layer_switches_on_the_exact_boundary_after_reopen` |
+| DX-372 | Layer multiple samples on one pad hit | `one_drum_hit_sums_both_sample_slots_with_their_own_gains_after_reopen` |
+| DX-373 | Cycle pad samples across repeated hits | `round_robin_repeats_slot_order_and_restarts_after_mixer_reset` |
 | DX-374 | Trim a pad sample's playback end independently of its loop endpoint | `one_shot_end_matches_a_physically_shorter_sample_without_changing_the_loop_markers` · `sampler_end_control_omits_the_one_shot_tail_and_keeps_its_loop_points` |
 | DX-376 | Solo or mute a single pad inside a kit | `a_pad_solo_filters_other_notes_and_clearing_it_restores_the_previous_mutes` · `drum_pad_solo_in_the_instrument_window_preserves_existing_mute_settings` · `pad_mute_and_solo_gate_assigned_pcm_without_restarting_the_voice` |
+| DX-377 | Write beat patterns in an instrument's host-synchronized step sequencer | `drum_step_pattern_uses_host_positions_across_block_sizes_stop_and_locate` |
+| DX-378 | Give two drum lanes different cycle lengths | `coprime_drum_lane_cycles_realign_without_restarting_at_bars_or_tempo_changes` |
 | DX-395 | Balance early reflections independently of the reverb tail | `early_reflection_level_changes_only_early_reverb_and_tail_can_be_muted_independently` |
 | DX-399 | Read momentary, short-term and integrated loudness while mixing | `live_main_output_tracks_loudness_windows_across_a_level_change_and_reset` · `desktop_loudness_window_exposes_playing_pcm_and_reset_to_accessibility` |
 | DX-400 | Inspect a rolling graph of loudness and true peak | `loudness_history_retains_only_its_latest_minute_in_sample_order` · `desktop_loudness_window_exposes_playing_pcm_and_reset_to_accessibility` |
@@ -330,6 +337,7 @@ timing and input tests use simulated devices.
 | DX-568 | Select only members showing automation during a grouped automation edit | `grouped_automation_range_expands_only_to_automation_views` · `selector_drag_groups_matching_automation_views_from_its_origin_track` |
 | DX-570 | Link compatible plugin controls across a mix group | `mix_groups_link_matching_plugin_controls_in_the_configured_slot` |
 | DX-571 | Link send level gestures by slot across a mix group | `mix_groups_link_send_level_changes_by_slot_and_preserve_offsets` |
+| DX-573 | Inherit a color from a related route until explicitly overridden | `a_bus_inherits_its_aux_outputs_color_until_an_explicit_bus_color_overrides_it` |
 | DX-579 | Quantize MIDI input during an ordinary recording pass | `ordinary_midi_recording_quantizes_only_when_input_quantize_is_enabled` · `input_quantize_dialog_controls_the_ordinary_midi_recording_path` |
 | DX-580 | Set how MIDI controllers release during merge recording | `a_latched_desktop_controller_take_keeps_the_physical_pedal_up_and_stops_overwriting_at_stop` · `midi_controller_overdub_preserves_the_performed_release_and_schedules_the_selected_policy` |
 | DX-581 | Fit newly recorded MIDI clips to bar boundaries without shifting notes | `bar_fitted_midi_takes_preserve_the_performance_across_a_meter_change` · `fitting_does_not_overwrite_material_before_the_recording_pass` · `fit_midi_recordings_to_bars_is_a_checked_session_option` |
@@ -364,6 +372,7 @@ timing and input tests use simulated devices.
 | DX-615 | Trim velocity directly on a note when velocity stalks overlap | `dragging_a_chord_tones_body_with_alt_changes_only_its_velocity` |
 | DX-616 | Add a controlled overlap with Change Duration Legato | `legato_settings_apply_both_overlap_and_gap_at_the_next_attack` |
 | DX-617 | Repeat clip labels across waveform channels | `display_on_all_channels_repeats_only_names_with_room_in_the_waveform` |
+| DX-618 | Keep track-header selection separate from edit targets when unlinked | `unlinked_header_selection_controls_track_height_while_the_edit_range_cuts_another_track` |
 | DX-619 | Select all visible track material directly from a timebase ruler | `double_clicking_a_linked_timebase_ruler_selects_visible_audio_and_midi_material` |
 | DX-620 | Convert a time range to explicit clip objects and back | `converting_edit_ranges_and_clip_objects_respects_overlap_policy_and_keeps_material` |
 | DX-621 | Capture edit selection boundaries from the moving playhead | `up_and_down_capture_exact_edit_boundaries_while_playback_keeps_advancing` |
@@ -390,6 +399,10 @@ timing and input tests use simulated devices.
 | DX-651 | Edit a surround track's panner from a floating output control | `floating_surround_position_changes_the_target_pcm_and_mixer_strip` |
 | DX-652 | Directly adjust center-channel contribution from the surround panner | `surround_center_control_switches_to_phantom_center_and_survives_reopen` |
 | DX-653 | Adjust a track's LFE send level from the surround controls | `surround_lfe_control_only_changes_its_channel_and_is_hidden_without_lfe` |
+| DX-656 | Pan between independent front and rear positions along a defined trajectory | `the_surround_path_interpolates_independent_endpoints_and_can_pick_only_two_speakers` · `the_output_window_sets_both_path_endpoints_and_discrete_routing` |
+| DX-657 | Set independent front, rear and front-to-back divergence | `front_rear_and_depth_divergence_change_distinct_speaker_powers` · `output_window_exposes_independent_front_rear_and_depth_divergence` |
+| DX-658 | Choose the contribution of discrete side speakers in a 7.1 layout | `side_contribution_replaces_the_discrete_side_channel_with_a_power_matched_phantom` · `the_output_side_contribution_control_moves_signal_into_neighboring_speakers` |
+| DX-662 | Make chosen default EQ and dynamics processors directly available in insert menus | `preferred_effects_reopen_from_the_insert_menu_after_restart` |
 | DX-663 | Move or duplicate an insert across tracks with state and automation intact | `an_automated_insert_copies_independently_and_moves_with_identical_playback_and_one_undo` |
 | DX-664 | Retarget an open plugin editor to a different track or insert | `a_plugin_editor_retargets_in_place_and_edits_only_its_new_slot` |
 | DX-665 | Compare current plugin settings with the last recalled settings | `recalled_and_working_presets_alternate_native_pcm_without_changing_undo_history` |
@@ -422,12 +435,20 @@ timing and input tests use simulated devices.
 | DX-696 | Repeat a selected file continuously in loop preview | `workspace_loop_preview_repeats_exact_passes_then_normal_preview_ends_after_one` |
 | DX-697 | Start preview automatically when moving between browser results | `workspace_auto_preview_follows_keyboard_and_pointer_results_and_leaves_the_project_playing` |
 | DX-698 | Audition a one-shot against a playing project | `workspace_preview_gain_and_channel_meters_leave_the_playing_project_mix_unchanged` |
+| DX-699 | Control session playback and browser preview separately from the keyboard | `workspace_keyboard_routes_preview_and_project_playback_independently_from_text_input` |
+| DX-701 | Explain why a background media job failed from Task Manager | `task_manager_retains_the_missing_source_reason_while_an_unrelated_media_copy_completes` |
 | DX-706 | Retrieve results beyond the Workspace display limit | `workspace_announces_the_full_count_and_pages_to_media_beyond_two_thousand_entries` |
+| DX-707 | Rate external media assets before importing them | `workspace_ratings_persist_on_external_files_and_distinguish_them_before_import` |
+| DX-708 | Edit a supported audio file's embedded comment from Workspace | `workspace_edits_the_embedded_broadcast_wave_comment_without_rewriting_other_chunks` |
+| DX-709 | Add an external directory to the sound library without copying its media | `workspace_registers_two_sound_library_folders_and_removes_one_without_copying_media` |
 | DX-710 | Convert imported media to the session bit depth | `import_audio_converts_to_session_depth_preserving_alignment_bwf_and_native_copy` |
 | DX-712 | Choose bit depth and reduction dither when exporting individual clips | `clip_export_selects_pcm_precision_and_dithers_only_integer_reductions` |
+| DX-713 | Exchange a MIDI passage with another application over the system clipboard | `midi_clipboard_commands_copy_an_smf_and_paste_notes_at_the_selected_insertion_point` |
 | DX-714 | Preserve playlist group relationships when importing donor tracks | `session_data_preserves_imported_playlist_groups_without_linking_unrelated_tracks` |
 | DX-715 | Match several donor tracks to existing destinations by name | `session_data_previews_name_matches_and_imports_only_the_approved_destinations` |
 | DX-716 | Overlay a donor playlist on an existing edit while retaining material outside overlaps | `session_data_overlays_only_covered_material_on_the_active_playlist` |
+| DX-717 | Choose rendered or original audio for an AAF effect operation | `aaf_import_resolves_original_or_rendered_effect_audio_at_the_same_edit` |
+| DX-718 | Bring an AAF track's continuous volume automation in as editable points | `aaf_import_option_preserves_editable_track_volume_and_its_rendered_ramp` |
 | DX-719 | Bring timeline markers into a session from an AAF | `aaf_import_dialog_can_select_timeline_markers_independently_of_audio_tracks` |
 | DX-720 | Align outgoing AAF edits to whole picture frames | `aaf_export_aligns_adjacent_cuts_to_picture_frames_and_keeps_the_session_samples` |
 | DX-721 | Include subframes and user timestamps in a track edit-list report | `export_session_text_round_trips_subframes_and_the_independent_user_timestamp` |
@@ -435,6 +456,8 @@ timing and input tests use simulated devices.
 | DX-723 | Open a session with incompatible media names using safe copies and a rename report | `open_session_can_recover_portable_names_and_report_colliding_sources` |
 | DX-724 | Convert ordinary WAV imports to Broadcast Wave on request | `wav_import_preference_changes_the_managed_broadcast_header_without_changing_audio` |
 | DX-725 | Apply an offline process to every occurrence of a chosen clip | `offline_all_occurrences_shares_one_render_across_playlists_and_keeps_other_offsets` · `clip_list_choice_renders_every_matching_occurrence_without_editing_a_different_offset` |
+| DX-726 | Normalize several clips using one analysis result while keeping separate files | `normalize_together_uses_one_peak_for_separate_exported_clips` |
+| DX-727 | Save and recall presets for an offline processor | `offline_preset_reopens_in_a_fresh_app_and_reproduces_the_render` |
 | DX-728 | Render a reverse delay or reverb with one offline action | `reverse_offline_delay_places_the_echo_before_the_unchanged_source_impulse` · `offline_delay_reverse_control_renders_a_leading_echo` |
 | DX-729 | Render the entire source while retaining the trimmed timeline range | `whole_source_effect_keeps_the_trim_and_both_edges_reveal_processed_media_after_reopen` · `whole_source_checkbox_prints_untrimmed_media_under_a_trimmed_edit` |
 | DX-730 | Retain offline reverb or delay tails in selected blank time | `selected_blank_time_keeps_a_real_delay_tail_without_replacing_the_next_clip` · `retain_tails_checkbox_prints_a_delay_into_selected_blank_time` |
@@ -454,16 +477,25 @@ timing and input tests use simulated devices.
 | DX-744 | Identify a stretch segment outside the selected processor's supported range | `preview_flags_only_the_out_of_range_segment_and_correction_keeps_the_other_side` · `exterior_check_uses_the_selected_processor_limits` · `elastic_properties_identifies_the_unsupported_segment_and_allows_correction` |
 | DX-745 | Reset a clip's timing while retaining its warp anchor locations | `reset_retains_original_source_anchors_across_undo_reopen_and_a_new_warp` · `reset_legacy_uniform_timing_preserves_source_offset_and_undo` |
 | DX-746 | Attenuate an elastic clip before the stretch processor | `elastic_input_attenuates_the_actual_processor_input_and_keeps_gain_controls_editable` · `elastic_input_before_varispeed_keeps_timing_and_can_be_cleared` · `exterior_attenuation_is_applied_before_resampling_and_leaves_fixed_audio_intact` · `elastic_properties_applies_input_attenuation_without_moving_the_clip_or_track_gain` |
+| DX-747 | Adapt elastic audio when moving it between tracks with different processing modes | `moving_live_elastic_audio_adapts_to_rendered_mode_then_keeps_standalone_pcm` · `processor_adaptation_keeps_modern_exterior_timing_and_undo` · `dragging_elastic_audio_between_modes_preserves_the_clip_footprint_and_prints_playback` |
+| DX-748 | Extract a MIDI or instrument track directly from source audio | `extraction_creates_an_audible_instrument_at_source_time_and_mutes_only_the_source_clips` · `audio_extraction_dialog_mutes_the_source_and_creates_an_audible_instrument_in_place` |
+| DX-749 | Convert audio to MIDI by dropping it onto an instrument track | `audio_drop_sounds_on_the_existing_instrument_at_the_drop_time_and_keeps_the_source` · `dragging_audio_onto_an_instrument_converts_in_place_and_audio_onto_audio_still_moves` |
+| DX-750 | Extract percussive MIDI hits using onset and level rather than pitched tracking | `percussive_extraction_copies_broadband_hits_with_timing_velocity_and_no_stereo_cancellation` · `edit_copy_special_percussion_as_midi_is_reachable_and_pastes_velocity_ordered_hits` |
+| DX-751 | Choose whether audio-to-MIDI extraction preserves clip boundaries | `individual_and_consolidated_extraction_preserve_note_timing_and_the_gap_across_a_tempo_change` · `audio_extraction_dialog_preserves_two_editable_clip_boundaries_and_the_gap` |
 | DX-756 | Identify clips that peak beyond full scale during elastic rendering | `elastic_render_overs_warn_only_on_the_affected_clip_and_clear_after_rerender` |
+| DX-759 | Resize a loop from its outer edge by adding or removing repetitions | `resizing_a_loop_preserves_its_period_and_partial_pcm_across_undo_and_reopen` · `trimming_the_outer_loop_edge_adds_and_removes_partial_repetitions_in_one_undo` |
 | DX-766 | Switch each selected track to its next or previous playlist | `shift_arrow_cycles_each_edit_track_from_its_own_playlist` |
 | DX-767 | Transfer a clip between compatible alternate playlist lanes on different tracks | `alternate_transfer_preserves_clip_identity_and_rejects_incompatible_or_active_lanes` · `dragging_an_alternate_clip_between_tracks_preserves_the_main_playlists_and_undoes_once` |
 | DX-768 | Hide and reveal individual alternate lanes from the Track List | `track_list_can_hide_and_reveal_one_alternate_playlist_lane` |
 | DX-769 | Cycle a selected audio range through its adjacent takes without switching the main playlist | `range_audition_cycles_three_takes_and_restores_exact_original_boundaries` · `the_playlist_selector_auditions_the_selection_without_switching_the_main_playlist` |
 | DX-770 | Create a pre-splice or post-splice crossfade from a range abutting the edit | `a_selection_abutting_the_splice_crossfades_only_on_its_side` · `the_fades_shortcut_previews_and_applies_a_crossfade_abutting_the_splice` |
 | DX-777 | Warn when the video rate and session timecode rate differ | `frame_rate_mismatch_compares_fractional_rates_and_ignores_drop_frame_numbering` · `matching_the_timecode_rate_clears_the_warning_and_keeps_the_picture` |
+| DX-780 | Import several picture clips with a chosen gap between them | `batch_picture_import_preserves_order_and_exact_gaps_in_one_undo` · `video_import_dialog_accepts_multiple_files_and_a_keyboard_entered_gap` |
+| DX-781 | Place picture at its embedded movie timecode during import | `embedded_movie_timecode_maps_source_frames_to_an_exact_project_sample` · `video_import_dialog_switches_between_embedded_timecode_and_an_explicit_position` |
 | DX-784 | Hide video entries from the clip list while keeping audio and MIDI visible | `hiding_video_clip_list_rows_keeps_audio_midi_and_timeline_content` |
 | DX-785 | Align picture range selections and pasted video edits to complete frames | `a_picture_lane_drag_and_the_regular_paste_menu_align_to_frames` · `picture_selection_and_paste_use_frames_while_audio_remains_sample_precise` |
 | DX-786 | Keep synchronized audio and video aligned when a paste snaps to a picture frame | `mixed_picture_and_audio_drag_selection_pastes_with_an_accessible_shift_notice` · `mixed_paste_reports_one_shift_for_picture_and_reference_audio_and_refuses_incomplete_edits` |
+| DX-787 | Preserve video source references when exporting and importing a clip group | `portable_clip_group_restores_picture_and_audio_as_one_editable_group` |
 | DX-788 | Choose stretch or letterbox behavior for mixed picture aspect ratios | `video_fit_preserves_differing_picture_aspects_and_stretch_fills_the_same_viewport` |
 | DX-789 | Zoom the edit timeline to picture clips directly from the video overview | `overview_fits_an_offscreen_clip_then_several_adjacent_clips_to_edit_width` |
 | DX-792 | Control timecode overlay style and placement | `timecode_appearance_controls_keep_the_position_value_and_restore_the_rendered_style` |
@@ -477,13 +509,24 @@ timing and input tests use simulated devices.
 | DX-801 | Limit which timecode positions an external transport may address | `an_invalid_drop_frame_label_keeps_the_saved_bounds_and_clear_restores_unrestricted_input` · `external_timecode_span_admits_only_in_range_locates_across_midnight` |
 | DX-802 | Choose a Feet+Frames rate independently of the SMPTE counter | `feet_frames_rate_changes_spot_and_the_film_counter_without_changing_smpte` |
 | DX-805 | Send addressed MIDI Machine Control transport commands | `addressed_mmc_play_and_stop_reach_one_virtual_device_without_moving_the_local_transport` |
+| DX-806 | Take one external machine offline while keeping another connected | `taking_either_external_machine_offline_leaves_the_other_available` · `an_offline_mmc_endpoint_does_not_dispatch_queued_messages` |
+| DX-807 | Require stable external timecode for a configured interval before starting | `online_transport_requires_the_configured_stable_frames_at_two_reference_rates` |
 | DX-808 | Display and enter hundredth-frame offsets in the Spot dialog | `spot_preserves_a_quarter_frame_when_reopened_and_switched_to_whole_frames` |
 | DX-809 | Auto-spot a clip to a stopped external deck's position | `a_spot_gesture_uses_the_selected_stopped_deck_and_falls_back_when_it_moves` |
 | DX-810 | Add deck-specific servo preroll to a local preroll interval | `deck_servo_preroll_adds_to_local_preroll_without_moving_edit_boundaries` |
 | DX-811 | Start synchronized deck playback from the deck or the DAW cursor | `deck_playback_honors_both_leaders_and_waits_for_both_acknowledgments` |
 | DX-812 | Rehearse a bounded external layback without recording on the deck | `deck_rehearsal_monitors_only_selected_channels_for_the_bounded_range_without_recording` · `a_bounded_deck_rehearsal_preserves_the_edit_and_blocks_recording` |
+| DX-813 | Record an exact remote Auto Edit range announced by an external controller | `remote_auto_edit_records_exact_armed_audio_and_rejects_incomplete_ranges` |
+| DX-814 | Ignore remote record-arm commands without disabling local arming | `protected_remote_deck_arm_requests_leave_local_record_enables_available` |
+| DX-815 | Move a multichannel object cluster from a common anchor while preserving channel offsets | `moving_a_cluster_translates_linked_channels_and_an_unlinked_channel_moves_independently` · `output_window_edits_anchor_rotation_scale_and_independent_channel_coordinates` |
+| DX-816 | Rotate a spatial channel cluster around its anchor | `rotating_a_cluster_changes_speaker_levels_without_rewriting_local_coordinates` · `output_window_edits_anchor_rotation_scale_and_independent_channel_coordinates` |
+| DX-817 | Scale width, depth and height of a spatial cluster independently | `width_scaling_preserves_depth_and_height_and_all_scale_values_survive_reopen` · `output_window_edits_anchor_rotation_scale_and_independent_channel_coordinates` |
+| DX-818 | Rotate or orbit a spatial cluster at a musical subdivision | `a_cluster_turns_once_per_bar_through_a_tempo_change_and_seeks_consistently` |
 | DX-819 | View object positions from several independent room perspectives | `renderer_projects_the_same_objects_from_top_side_and_tilted_views` |
 | DX-820 | Retain a speaker-placement guide while inspecting a spatial scene | `renderer_switches_speaker_grid_and_blank_guides_without_changing_pcm` |
+| DX-821 | Derive object height from movement using a selectable height mode | `automatic_height_follows_a_horizontal_path_and_retains_manual_elevation` · `output_window_switches_between_manual_and_position_derived_height` |
+| DX-822 | Restrict an object's presentation to a selected speaker zone | `an_object_stays_in_the_selected_front_speaker_zone_after_moving_to_the_rear` · `output_controls_expand_the_object_marker_without_moving_its_center` · `changing_a_playing_objects_zone_updates_the_existing_mixer_on_the_next_block` |
+| DX-823 | Set object extent independently of its position | `object_extent_spreads_signal_without_moving_the_center_and_survives_reopen` · `output_controls_expand_the_object_marker_without_moving_its_center` |
 | DX-845 | Keep track timebase, input and solo-safe state after Commit | `commit_retains_track_timebase_input_and_solo_safe_without_running_rendered_inserts_twice` · `commit_menu_retains_tick_timebase_input_and_solo_safe` |
 | DX-846 | Extend or merge committed clips based on actual insert tails | `commit_merges_bridging_tails_and_captures_the_full_reported_insert_chain` |
 | DX-847 | Choose whether Commit renders volume, mute and pan or carries them as editable automation | `commit_can_bake_or_retain_volume_pan_and_mute_automation_with_equivalent_pcm` |
