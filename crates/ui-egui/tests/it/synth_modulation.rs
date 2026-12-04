@@ -116,3 +116,62 @@ fn synth_matrix_recalls_independent_envelope_pitch_and_lfo_cutoff_routes() {
     assert!((0.9..1.1).contains(&settled_ratio));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn synth_lfo_pitch_follows_host_subdivision_and_restarts_at_authored_note_phase() {
+    let (mut harness, track) = synth();
+    harness.state_mut().engine.execute("mix.instrument_param", &json!({"track":track,"param":"cutoff","value":16000})).unwrap();
+    harness.state_mut().engine.execute("mix.instrument_param", &json!({"track":track,"param":"amp_release","value":2})).unwrap();
+    choose(&mut harness, "Source 1", "LFO");
+    choose(&mut harness, "LFO Mode", "Tempo Sync");
+    choose(&mut harness, "LFO Subdivision", "1/8");
+    harness.get_by_role_and_label(Role::SpinButton, "LFO Start Phase (°)").set_value_accesskit(90.0);
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::SpinButton, "Amount (%) for Route 1").set_value_accesskit(50.0);
+    harness.run_steps(2);
+
+    let render = |session: &Session, events: &[(usize, u8)], block: usize| {
+        let mut mix = MixEngine::new(session.sample_rate.hz() as f32, block);
+        let mut pcm = Vec::with_capacity(20_000);
+        let mut output = vec![vec![0.0; block]; 2];
+        let mut position = 0;
+        while position < 20_000 {
+            let count = block.min(20_000 - position);
+            for &(frame, status) in events {
+                if (position..position + count).contains(&frame) {
+                    mix.midi.push(LiveMidi { offset: (frame - position) as u32, port: 0, status, data1: 60, data2: 127 });
+                }
+            }
+            mix.render(session, position as i64, count, &mut output);
+            mix.midi.clear();
+            pcm.extend_from_slice(&output[0][..count]);
+            position += count;
+        }
+        pcm
+    };
+
+    let set_tempo = |harness: &mut Harness<'_, SoundApp>, bpm| {
+        harness.state_mut().engine.execute("event.tempo", &json!({"at":0,"bpm":bpm})).unwrap();
+    };
+    set_tempo(&mut harness, 120);
+    let fast = render(harness.state().engine.session(), &[(0, 0x90)], 127);
+    set_tempo(&mut harness, 90);
+    let slow = render(harness.state().engine.session(), &[(0, 0x90)], 997);
+    // An eighth-note LFO repeats after 12,000 frames at 120 BPM and 16,000 frames at 90 BPM.
+    // At 90 degrees and 50% depth, the highest pitch is half an octave above the note.
+    assert!(frequency(&fast[11_600..12_400]) > 350.0 && frequency(&fast[5_600..6_400]) < 205.0);
+    assert!(frequency(&slow[15_600..16_400]) > 350.0 && frequency(&slow[7_600..8_400]) < 205.0);
+    assert!((245.0..280.0).contains(&frequency(&slow[11_600..12_400])));
+
+    set_tempo(&mut harness, 120);
+    let repeated = [(0, 0x90), (3_000, 0x80), (7_000, 0x90)];
+    let free = render(harness.state().engine.session(), &repeated, 127);
+    choose(&mut harness, "LFO Restart", "Per Note");
+    for block in [127, 997] {
+        let restarted = render(harness.state().engine.session(), &repeated, block);
+        let first_pitch = frequency(&restarted[150..950]);
+        let second_pitch = frequency(&restarted[7_150..7_950]);
+        assert!(first_pitch > 350.0 && (second_pitch - first_pitch).abs() < 1.5);
+        assert!(frequency(&free[7_150..7_950]) < 245.0);
+    }
+}

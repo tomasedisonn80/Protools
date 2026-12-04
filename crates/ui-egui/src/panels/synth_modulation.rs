@@ -1,7 +1,7 @@
 use crate::{SoundApp, localization::text};
 use egui::{Role, Ui, WidgetInfo};
 use serde_json::json;
-use soundcraft_dsp::plugins::synth::{MOD_DESTINATIONS, MOD_SLOTS, MOD_SOURCES};
+use soundcraft_dsp::plugins::synth::{LFO_DIVISIONS, LFO_MODES, LFO_RESTART, MOD_DESTINATIONS, MOD_SLOTS, MOD_SOURCES, SYNTH_INFO};
 use soundcraft_model::{Insert, TrackId};
 
 pub(super) const INSTRUMENT: &str = "subtractive_synth";
@@ -13,13 +13,7 @@ pub(super) fn owns(parameter: &str) -> bool {
 
 pub(super) fn draw(app: &mut SoundApp, ui: &mut Ui, track: TrackId, insert: &Insert) {
     egui::CollapsingHeader::new(text("Modulation Matrix")).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            let label = ui.label(text("LFO Rate (Hz)"));
-            let mut rate = insert.params.get("lfo_rate").copied().unwrap_or(1.0);
-            if ui.add(egui::DragValue::new(&mut rate).range(0.05..=20.0).speed(0.05)).labelled_by(label.id).changed() {
-                let _ = app.run(COMMAND, json!({"track":track,"param":"lfo_rate","value":rate}));
-            }
-        });
+        draw_lfo(app, ui, track, insert);
         for (index, [source, destination, depth]) in MOD_SLOTS.into_iter().enumerate() {
             let route = index + 1;
             ui.horizontal_wrapped(|ui| {
@@ -42,8 +36,42 @@ pub(super) fn draw(app: &mut SoundApp, ui: &mut Ui, track: TrackId, insert: &Ins
     });
 }
 
+fn draw_lfo(app: &mut SoundApp, ui: &mut Ui, track: TrackId, insert: &Insert) {
+    ui.horizontal_wrapped(|ui| {
+        let sync = parameter(insert, "lfo_mode") >= 0.5;
+        if let Some(value) = choice(ui, insert, "lfo_mode", text("LFO Mode"), LFO_MODES) {
+            let _ = app.run(COMMAND, json!({"track":track,"param":"lfo_mode","value":value}));
+        }
+        if sync {
+            if let Some(value) = choice(ui, insert, "lfo_division", text("LFO Subdivision"), LFO_DIVISIONS) {
+                let _ = app.run(COMMAND, json!({"track":track,"param":"lfo_division","value":value}));
+            }
+        } else {
+            let label = ui.label(text("LFO Rate (Hz)"));
+            let mut rate = parameter(insert, "lfo_rate");
+            if ui.add(egui::DragValue::new(&mut rate).range(0.05..=20.0).speed(0.05)).labelled_by(label.id).changed() {
+                let _ = app.run(COMMAND, json!({"track":track,"param":"lfo_rate","value":rate}));
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        if let Some(value) = choice(ui, insert, "lfo_restart", text("LFO Restart"), LFO_RESTART) {
+            let _ = app.run(COMMAND, json!({"track":track,"param":"lfo_restart","value":value}));
+        }
+        let label = ui.label(text("LFO Start Phase (°)"));
+        let mut phase = parameter(insert, "lfo_phase");
+        if ui.add(egui::DragValue::new(&mut phase).range(0.0..=360.0)).labelled_by(label.id).changed() {
+            let _ = app.run(COMMAND, json!({"track":track,"param":"lfo_phase","value":phase}));
+        }
+    });
+}
+
+fn parameter(insert: &Insert, id: &str) -> f32 {
+    insert.params.get(id).copied().unwrap_or_else(|| SYNTH_INFO.param(id).map_or(0.0, |parameter| parameter.default))
+}
+
 fn choice(ui: &mut Ui, insert: &Insert, id: &str, name: &str, choices: &[&str]) -> Option<usize> {
-    let current = (insert.params.get(id).copied().unwrap_or(0.0) as usize).min(choices.len() - 1);
+    let current = (parameter(insert, id) as usize).min(choices.len() - 1);
     let mut selected = current;
     let label = ui.label(name);
     egui::ComboBox::from_id_salt(id)

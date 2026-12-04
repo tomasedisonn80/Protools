@@ -4,9 +4,11 @@
 use crate::osc::{Osc, Waveform};
 use crate::params::{Params, choice, lin, log, param_plumbing};
 use crate::util::{Lfo, Smoother, frames_in, ms_to_samples, note_hz, sane_channels, sane_sr, sort_events};
-use crate::{Category, ParamInfo, Plugin, PluginInfo, Unit, db_to_gain};
+use crate::{Category, ParamInfo, Plugin, PluginInfo, Transport, Unit, db_to_gain};
 
+mod mod_lfo;
 mod mod_matrix;
+pub use mod_lfo::{LFO_DIVISIONS, LFO_MODES, LFO_RESTART};
 pub use mod_matrix::{MOD_DESTINATIONS, MOD_SLOTS, MOD_SOURCES};
 
 pub(crate) const MAX_EVENTS: usize = 512;
@@ -121,8 +123,12 @@ impl FilterType {
 
 const MOD_FIRST: usize = 20;
 const LFO_RATE: usize = MOD_FIRST + MOD_SLOTS.len() * 3;
+const LFO_MODE: usize = LFO_RATE + 1;
+const LFO_DIVISION: usize = LFO_RATE + 2;
+const LFO_RESTART_MODE: usize = LFO_RATE + 3;
+const LFO_PHASE: usize = LFO_RATE + 4;
 
-static SYNTH_PARAMS: [ParamInfo; LFO_RATE + 1] = [
+static SYNTH_PARAMS: [ParamInfo; LFO_PHASE + 1] = [
     choice("osc1_wave", "Osc 1", WAVES, 0),
     choice("osc2_wave", "Osc 2", WAVES, 0),
     lin("osc2_semitones", "Osc 2 Pitch", -24.0, 24.0, 0.0, Unit::Semitones),
@@ -156,6 +162,10 @@ static SYNTH_PARAMS: [ParamInfo; LFO_RATE + 1] = [
     choice(MOD_SLOTS[3][1], "Modulation 4 Destination", MOD_DESTINATIONS, 0),
     lin(MOD_SLOTS[3][2], "Modulation 4 Amount", -100.0, 100.0, 0.0, Unit::Percent),
     log("lfo_rate", "LFO Rate", 0.05, 20.0, 1.0, Unit::Hz),
+    choice("lfo_mode", "LFO Mode", LFO_MODES, 0),
+    choice("lfo_division", "LFO Subdivision", LFO_DIVISIONS, 2),
+    choice("lfo_restart", "LFO Restart", LFO_RESTART, 0),
+    lin("lfo_phase", "LFO Start Phase", 0.0, 360.0, 0.0, Unit::None),
 ];
 
 pub static SYNTH_INFO: PluginInfo = PluginInfo {
@@ -289,6 +299,7 @@ struct Voice {
     target: f32,
     osc1: Osc,
     osc2: Osc,
+    mod_lfo: Lfo,
     amp: Adsr,
     filt: Adsr,
     svf: Svf,
@@ -309,6 +320,7 @@ impl Voice {
             target: 440.0,
             osc1: Osc::new(seed),
             osc2: Osc::new(seed.wrapping_mul(7919)),
+            mod_lfo: Lfo::new(),
             amp: Adsr::new(),
             filt: Adsr::new(),
             svf: Svf::default(),
@@ -356,8 +368,7 @@ pub struct SubtractiveSynth {
     bend: f32,
     expression: [Expression; 16],
     matrix: mod_matrix::Matrix,
-    mod_lfo: Lfo,
-    lfo_increment: f32,
+    mod_lfo: mod_lfo::ModLfo,
 }
 
 impl Default for SubtractiveSynth {
@@ -389,8 +400,7 @@ impl SubtractiveSynth {
             bend: 1.0,
             expression: Default::default(),
             matrix: mod_matrix::Matrix::default(),
-            mod_lfo: Lfo::new(),
-            lfo_increment: 0.0,
+            mod_lfo: mod_lfo::ModLfo::new(),
         };
         s.update();
         s
@@ -406,7 +416,8 @@ impl SubtractiveSynth {
         self.level.set(db_to_gain(v(19)));
         self.cutoff.set(v(5));
         self.matrix.update(&self.p, MOD_FIRST);
-        self.lfo_increment = v(LFO_RATE) / sr;
+        let division = (self.p.choice(LFO_MODE) == 1).then(|| self.p.choice(LFO_DIVISION));
+        self.mod_lfo.configure(v(LFO_RATE), division, self.p.choice(LFO_RESTART_MODE) == 1, v(LFO_PHASE), sr);
     }
 
     fn start_note(&mut self, channel: u8, note: u8, vel: u8) {
@@ -451,6 +462,7 @@ impl SubtractiveSynth {
                 v.osc2.phase = 0.37;
                 v.svf = Svf::default();
             }
+            v.mod_lfo.reset();
             v.amp.gate_on();
             v.filt.gate_on();
             v.age = counter;
@@ -563,8 +575,8 @@ impl SubtractiveSynth {
         let cutoff = self.cutoff.next();
         let nyq = sr * 0.45;
         let master = self.expression[0];
-        let phase = self.mod_lfo.tick(self.lfo_increment);
-        let lfo = if self.matrix.uses_lfo() { Lfo::sin_at(phase) } else { 0.0 };
+        let audible = self.matrix.uses_lfo();
+        let free_lfo = self.mod_lfo.free_sample(audible);
         let mut out = 0.0;
         for v in &mut self.voices {
             if !v.active() {
@@ -578,6 +590,7 @@ impl SubtractiveSynth {
             let a = v.amp.next(&self.amp_rates);
             let fe = v.filt.next(&self.filt_rates);
             let member = if v.channel == 0 { Expression::default() } else { self.expression[usize::from(v.channel)] };
+            let lfo = self.mod_lfo.voice_sample(&mut v.mod_lfo, free_lfo, audible);
             let [pitch, filter, oscillator_mix, amplitude] = self.matrix.amounts(a, fe, lfo, v.velocity);
             let bend = self.bend * master.bend * member.bend;
             // Full-scale modulation is one octave of pitch or four octaves of cutoff.
@@ -619,6 +632,10 @@ impl Plugin for SubtractiveSynth {
         self.bend = 1.0;
         self.expression = Default::default();
         self.mod_lfo.reset();
+    }
+
+    fn set_transport(&mut self, transport: &Transport) {
+        self.mod_lfo.transport(transport, self.sr);
     }
 
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {

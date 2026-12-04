@@ -2740,3 +2740,11 @@ groups	Follow Shared Group Links	使用共享编组联动设置
 	Oscillator Pitch	振荡器音高
 	Filter Cutoff	滤波器截止频率
 	Oscillator Mix	振荡器混合量
+	Free Rate	自由频率
+	Tempo Sync	速度同步
+	Free Running	自由运行
+	Per Note	每音符重启
+	LFO Mode	低频振荡器模式
+	LFO Subdivision	低频振荡器节拍细分
+	LFO Restart	低频振荡器重启
+	LFO Start Phase (°)	低频振荡器起始相位 (°)

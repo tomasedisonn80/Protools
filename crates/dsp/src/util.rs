@@ -239,6 +239,10 @@ impl Lfo {
         self.phase = 0.0;
     }
 
+    pub(crate) fn set_phase(&mut self, phase: f32) {
+        self.phase = if phase.is_finite() { phase.rem_euclid(1.0) } else { 0.0 };
+    }
+
     /// Advances by `inc` cycles and returns sin at `offset` cycles ahead (for stereo spread).
     #[inline]
     pub(crate) fn tick(&mut self, inc: f32) -> f32 {
