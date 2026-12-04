@@ -524,6 +524,7 @@ pub struct Dialogs {
     pub open: Option<Dialog>,
     preserve_native_audio: bool,
     adopt_loop_tempo: bool,
+    conform_loop_tempo: bool,
     /// Runs once the session has been saved from `SaveChanges`.
     after_save: Option<(String, Value)>,
     /// A session the browser read while the open one had changes, waiting for `SaveChanges`.
@@ -827,6 +828,7 @@ impl Dialogs {
         if id == "file.import_audio" {
             self.preserve_native_audio = false;
             self.adopt_loop_tempo = false;
+            self.conform_loop_tempo = false;
         }
         let home = default_dir();
         let name = e.session().name.clone();
@@ -2619,6 +2621,9 @@ fn native_import_path_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, pat
             ui.label(crate::localization::text("Use files at the session sample rate and keep them available until you save the session."));
         }
     }
+    if importing {
+        crate::widgets::checkbox(ui, &mut app.dialogs.conform_loop_tempo, crate::localization::text("Conform tagged loops to session tempo"));
+    }
     let offer_tempo = importing && app.engine.session().content_end() == 0;
     if offer_tempo {
         crate::widgets::checkbox(ui, &mut app.dialogs.adopt_loop_tempo, crate::localization::text("Use tagged loop tempo in an empty session"));
@@ -2629,6 +2634,9 @@ fn native_import_path_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, pat
         }
         if offer_tempo && app.dialogs.adopt_loop_tempo {
             params["adopt_loop_tempo"] = json!(true);
+        }
+        if importing && app.dialogs.conform_loop_tempo {
+            params["conform_loop_tempo"] = json!(true);
         }
         (cmd, params)
     })
@@ -3750,6 +3758,56 @@ mod tests {
             assert_eq!(session.tempo.tempo_at_tick(0), if adopt { 96.0 } else { 120.0 });
         }
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn audio_import_conforms_a_tagged_two_bar_loop_and_leaves_the_one_shot_unchanged() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-conform-loop").unwrap();
+        let loop_file = dir.join("Two Bars.wav");
+        let one_shot = dir.join("One Shot.wav");
+        write_tagged_loop(&loop_file, 120.0, 8, 0);
+        write_tagged_loop(&one_shot, 120.0, 1, 1);
+        let services = crate::Services { pick_open: Some(Box::new(move |_, _| Some(loop_file.clone()))), ..Default::default() };
+        let mut engine = Engine::default();
+        engine.session_mut().tempo.set_tempo(0, 90.0).unwrap();
+        let mut app = SoundApp::new(engine, None, services);
+        crate::menus::invoke_menu(&mut app, "file.import_audio", "File > Import > Audio...");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+        h.run_steps(3);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::CheckBox, "Conform tagged loops to session tempo").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "OK").click();
+        h.run_steps(3);
+
+        let session = h.state().engine.session();
+        assert_eq!(session.tracks.len(), 1, "{:?}", h.state().ui.status);
+        let clip = &session.tracks[0].clips()[0];
+        assert_eq!(clip.length, 256_000);
+        assert!((soundcraft_engine::cmd::elastic_ratio(session, clip.id).unwrap() - 4.0 / 3.0).abs() < 1e-9);
+        assert_eq!(session.tempo.tempo_at_tick(0), 90.0);
+        let samples = &session.pool.get(clip.source().unwrap()).unwrap().buffer.channels[0];
+        let tone = &samples[96_000..120_000];
+        let crossings = tone.windows(2).filter(|pair| pair[0] <= 0.0 && pair[1] > 0.0).count();
+        assert!((205..=235).contains(&crossings), "two-bar 440 Hz loop, zero crossings in half a second: {crossings}");
+
+        h.state_mut().engine.execute("file.import_audio", &json!({"path": one_shot, "conform_loop_tempo": true})).unwrap();
+        let session = h.state().engine.session();
+        assert_eq!(session.tracks[1].clips()[0].length, 24_000);
+        assert_eq!(soundcraft_engine::cmd::elastic_ratio(session, session.tracks[1].clips()[0].id), Some(1.0));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

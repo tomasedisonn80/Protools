@@ -424,6 +424,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Configurations" => "配置",
         "Configured EQ Response (Bypassed)" => "设定的均衡器响应（已旁路）",
         "Confirm Selected Audio Link" => "确认所选音频链接",
+        "Conform tagged loops to session tempo" => "将标注的循环适配到会话速度",
         "Conform to Tempo" => "匹配速度",
         "Console-Style Input Monitoring Indicators" => "调音台式输入监听指示",
         "Consolidate" => "合并",

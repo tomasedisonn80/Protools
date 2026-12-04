@@ -2232,3 +2232,4 @@ automation	trim	微调
 	Import key signatures	导入调号
 	Clip List only	仅片段列表
 	Use tagged loop tempo in an empty session	在空会话中使用循环标注的速度
+	Conform tagged loops to session tempo	将标注的循环适配到会话速度

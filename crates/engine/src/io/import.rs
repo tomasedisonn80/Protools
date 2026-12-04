@@ -127,7 +127,7 @@ pub struct DecodedImport {
     native_digest: Option<String>,
     native_depth: Option<super::pcm_depth::Depth>,
     production: Option<super::FieldRecorderMetadata>,
-    pub(crate) loop_tempo: Option<f64>,
+    pub(crate) loop_timing: Option<LoopTiming>,
 }
 
 impl DecodedImport {
@@ -160,20 +160,32 @@ pub fn decode_import_with_format(path: &str, rate: u32, preserve_native: bool) -
     let native_digest = preserve_native.then(|| super::native_source::fingerprint(&bytes));
     let native_depth = native_digest.as_ref().and_then(|_| super::pcm_depth::read(&bytes, FileFormat::of(&info)));
     let production = super::field_recorder::parse_wave(&bytes, audio.buffer.num_channels());
-    let loop_tempo = declared_wave_loop_tempo(&bytes);
-    Ok(DecodedImport { key: file_key(Path::new(path)), rate, info, audio, native_digest, native_depth, production, loop_tempo })
+    let loop_timing = declared_wave_loop_timing(&bytes);
+    Ok(DecodedImport { key: file_key(Path::new(path)), rate, info, audio, native_digest, native_depth, production, loop_timing })
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LoopTiming {
+    pub bpm: f64,
+    ticks: i64,
 }
 
 // The documented ACID metadata chunk describes a WAV loop and its original tempo.
-fn declared_wave_loop_tempo(bytes: &[u8]) -> Option<f64> {
+fn declared_wave_loop_timing(bytes: &[u8]) -> Option<LoopTiming> {
     if !matches!(bytes.get(..4), Some(b"RIFF" | b"RF64")) || bytes.get(8..12)? != b"WAVE" {
         return None;
     }
     let data = super::pcm_depth::descriptor(bytes, b"acid", u32::from_le_bytes)?;
     let flags = u32::from_le_bytes(data.get(..4)?.try_into().ok()?);
     let beats = u32::from_le_bytes(data.get(12..16)?.try_into().ok()?);
+    let denominator = u16::from_le_bytes(data.get(16..18)?.try_into().ok()?);
     let bpm = f64::from(f32::from_le_bytes(data.get(20..24)?.try_into().ok()?));
-    (flags & 1 == 0 && beats != 0 && crate::cmd::valid_declared_tempo(bpm)).then_some(bpm)
+    if flags & 1 != 0 || beats == 0 || !crate::cmd::valid_declared_tempo(bpm) {
+        return None;
+    }
+    let denominator = if denominator.is_power_of_two() && denominator <= 64 { i64::from(denominator) } else { 4 };
+    let ticks = i64::from(beats) * soundcraft_time::PPQ * 4 / denominator;
+    Some(LoopTiming { bpm, ticks })
 }
 
 pub(super) fn decode_import_bytes(name: &str, bytes: &[u8], rate: u32, preserve_native: bool) -> Result<(craft_audio::AudioInfo, Arc<SourceAudio>)> {
@@ -202,7 +214,7 @@ pub fn import_audio_bytes(e: &mut Engine, name: &str, bytes: &[u8], path: Option
     let (info, audio) = decode_import_bytes(name, bytes, e.session().sample_rate.hz(), false)?;
     let production = super::field_recorder::parse_wave(bytes, audio.buffer.num_channels());
     let details = ImportSourceDetails { path, production, ..ImportSourceDetails::default() };
-    place_import(e, name, &info, audio, details, AudioImportPlacement { target, at, source_offset: 0 })
+    place_import(e, name, &info, audio, details, AudioImportPlacement { target, at, source_offset: 0, conform_loop_tempo: false })
 }
 
 #[derive(Clone, Copy)]
@@ -211,6 +223,7 @@ pub(crate) struct AudioImportPlacement {
     pub at: Samples,
     /// Samples at the session rate, after any import resampling.
     pub source_offset: Samples,
+    pub conform_loop_tempo: bool,
 }
 
 /// Place audio from [`decode_import`] (made for this session's rate) as `import_audio_bytes` does.
@@ -230,6 +243,7 @@ pub(crate) fn place_decoded(e: &mut Engine, name: &str, d: DecodedImport, path: 
         native_digest: d.native_digest.as_deref(),
         depth: d.native_depth,
         production: d.production,
+        loop_timing: d.loop_timing.filter(|_| placement.conform_loop_tempo),
     };
     place_import(e, name, &d.info, d.audio, details, placement)
 }
@@ -240,6 +254,7 @@ struct ImportSourceDetails<'a> {
     native_digest: Option<&'a str>,
     depth: Option<super::pcm_depth::Depth>,
     production: Option<super::FieldRecorderMetadata>,
+    loop_timing: Option<LoopTiming>,
 }
 
 fn place_import(
@@ -250,10 +265,11 @@ fn place_import(
     details: ImportSourceDetails<'_>,
     placement: AudioImportPlacement,
 ) -> Result<Value> {
-    let AudioImportPlacement { target, at, source_offset } = placement;
+    let AudioImportPlacement { target, at, source_offset, .. } = placement;
     let channels = audio.buffer.channels.len();
     let file_rate = info.sample_rate;
-    let frames = i64::try_from(audio.frames()).unwrap_or(0).saturating_sub(source_offset);
+    let source_frames = i64::try_from(audio.frames()).unwrap_or(0);
+    let frames = source_frames.saturating_sub(source_offset);
     if frames <= 0 || source_offset < 0 {
         return Err(EngineError::BadParams("file.import_audio".into(), "source offset must lie inside the audio file".into()));
     }
@@ -288,8 +304,21 @@ fn place_import(
     };
     let cid = s.new_clip_id();
     let stem = s.source(src).map(|x| x.name.clone()).unwrap_or_default();
-    crate::edit::place_clip(s, track, Clip::audio(cid, stem, src, source_offset, at, frames));
-    Ok(json!({"track": track, "clip": cid, "source": src, "frames": frames, "channels": channels}))
+    let mut clip = Clip::audio(cid, stem, src, source_offset, at, frames);
+    if let Some(timing) = details.loop_timing {
+        let kept_ticks = soundcraft_time::to_samples(timing.ticks as f64 * frames as f64 / source_frames as f64).max(1);
+        let start_tick = s.tempo.samples_to_ticks(at, s.sample_rate);
+        let start = s.tempo.tick_to_samples(start_tick, s.sample_rate);
+        let end = s.tempo.tick_to_samples(start_tick.saturating_add(kept_ticks), s.sample_rate);
+        let length = end.saturating_sub(start).max(1);
+        if length != frames {
+            clip = crate::cmd::prepare_elastic_clip(s, track, clip, length, length as f64 / frames as f64, "file.import_audio")?
+                .ok_or_else(|| EngineError::Io("Could not render the imported WAV loop".into()))?;
+        }
+    }
+    let placed_frames = clip.length;
+    crate::edit::place_clip(s, track, clip);
+    Ok(json!({"track": track, "clip": cid, "source": src, "frames": placed_frames, "channels": channels}))
 }
 
 /// Loads an audio file's bytes into an instrument track's Sampler as one undo step ("Load

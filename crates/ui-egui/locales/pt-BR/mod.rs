@@ -1,6 +1,7 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Conform tagged loops to session tempo" => "Ajustar loops marcados ao andamento da sessão",
         "Use tagged loop tempo in an empty session" => "Usar o andamento indicado no loop em uma sessão vazia",
         "{} · Offline" => "{} · Offline",
         "{operator}, metadata operator {number}" => "{operator}, operador de metadados {number}",

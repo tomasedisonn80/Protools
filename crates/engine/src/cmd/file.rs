@@ -155,7 +155,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Audio...",
             ["File", "Import"],
             Some("Cmd+Shift+I"),
-            "{path | paths: [..], track?: target track, at?: position, source_offset?: nonnegative samples after resampling, new_tracks?: true (false uses `track` or the selected audio track), preserve_native?: false (same-rate PCM WAV/AIFF), adopt_loop_tempo?: false (first tagged loop in an empty session)}",
+            "{path | paths: [..], track?: target track, at?: position, source_offset?: nonnegative samples after resampling, new_tracks?: true (false uses `track` or the selected audio track), preserve_native?: false (same-rate PCM WAV/AIFF), adopt_loop_tempo?: false (first tagged loop in an empty session), conform_loop_tempo?: false (stretch tagged loops to the session tempo)}",
             always,
             import_audio
         ),
@@ -631,7 +631,8 @@ fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {
     let source_offset = p.get("source_offset").map_or(Ok(0), |value| {
         value.as_i64().filter(|offset| *offset >= 0).ok_or_else(|| bad("file.import_audio", "`source_offset` must be nonnegative samples"))
     })?;
-    let placement = crate::io::AudioImportPlacement { target, at, source_offset };
+    let conform_loop_tempo = bool_or(p, "conform_loop_tempo", false);
+    let placement = crate::io::AudioImportPlacement { target, at, source_offset, conform_loop_tempo };
     let preserve_native = p
         .get("preserve_native")
         .map(|value| value.as_bool().ok_or_else(|| bad("file.import_audio", "`preserve_native` must be a boolean")))
@@ -649,8 +650,8 @@ fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {
             Some(decoded) => decoded,
             None => crate::io::decode_import_with_format(path, rate, preserve_native)?,
         };
-        if adopt_loop_tempo && let Some(bpm) = decoded.loop_tempo {
-            let _ = e.session_mut().tempo.set_tempo(0, bpm);
+        if adopt_loop_tempo && let Some(timing) = decoded.loop_timing {
+            let _ = e.session_mut().tempo.set_tempo(0, timing.bpm);
             adopt_loop_tempo = false;
         }
         out.push(crate::io::place_decoded(e, &name, decoded, Some(path.as_str()), placement)?);
