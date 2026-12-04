@@ -2289,3 +2289,7 @@ automation	trim	微调
 	Source meter denominator	源拍号分母
 	Source Bars	源小节数
 	{} bars of {}/{} · {} BPM	{} 个小节（{}/{}） · {} BPM
+	Timeline Trigger Detail	时间线触发点精度
+	Beats Only	仅显示拍点
+	Beats and Subdivisions	显示拍点及细分
+	Timeline triggers: {}	时间线触发点：{}

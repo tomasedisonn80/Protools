@@ -112,3 +112,35 @@ fn beat_analysis_labels_two_bars_of_five_four_without_changing_project_meter() {
     assert_eq!((meter.numerator, meter.denominator), (4, 4));
     assert!(std::sync::Arc::ptr_eq(&after, &project));
 }
+
+#[test]
+fn beat_analysis_shows_the_beat_or_subdivision_trigger_set_on_the_timeline_without_creating_markers() {
+    let hits = [12_000, 24_000, 36_000, 48_000, 60_000, 72_000];
+    let mut audio = vec![0.0; 84_000];
+    for at in hits {
+        sine_burst(&mut audio, at, 500.0);
+    }
+    let mut harness = audio_analysis_harness(audio);
+    let project = harness.state().engine.session_arc();
+    let analyzed = analyze(&mut harness);
+    let detected = analyzed["beats"].as_array().unwrap();
+    assert_eq!(detected.len(), hits.len(), "{analyzed}");
+    for (trigger, source) in detected.iter().zip(hits) {
+        assert!(trigger.as_i64().unwrap().abs_diff(source as i64) <= 480);
+    }
+    harness.get_by_label("Timeline triggers: 6");
+    harness.get_by_role_and_label(Role::ComboBox, "Timeline Trigger Detail").click();
+    harness.run_steps(2);
+    harness.get_by_label("Beats Only").click();
+    harness.run_steps(2);
+    harness.get_by_label("Timeline triggers: 3");
+    assert_eq!(analyzed, serde_json::from_str::<Value>(&harness.state().ops.beat_result).unwrap());
+    assert!(std::sync::Arc::ptr_eq(&harness.state().engine.session_arc(), &project));
+    assert!(harness.state().engine.session().markers.is_empty());
+
+    harness.get_by_role_and_label(Role::ComboBox, "Timeline Trigger Detail").click();
+    harness.run_steps(2);
+    harness.get_by_label("Beats and Subdivisions").click();
+    harness.run_steps(2);
+    harness.get_by_label("Timeline triggers: 6");
+}

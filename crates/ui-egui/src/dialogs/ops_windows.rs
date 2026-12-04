@@ -8,6 +8,11 @@ use serde_json::{Value, json};
 use soundcraft_engine::cmd::{GrooveSettings, MAX_GROOVE_COMMENT, MidiChordTrigger, groove_infos};
 use soundcraft_engine::io::TransientBand;
 
+mod beat_preview;
+
+pub(crate) use beat_preview::timeline_triggers;
+use beat_preview::{BeatPreview, TriggerDetail};
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct OpsState {
@@ -21,6 +26,9 @@ pub struct OpsState {
     pub beat_separate: bool,
     pub beat_set_tempo: bool,
     pub beat_result: String,
+    beat_trigger_detail: TriggerDetail,
+    #[serde(skip)]
+    beat_preview: Option<BeatPreview>,
     pub tempo_curve: String,
     pub tempo_start: f64,
     pub tempo_end: f64,
@@ -101,6 +109,8 @@ impl Default for OpsState {
             beat_separate: true,
             beat_set_tempo: false,
             beat_result: String::new(),
+            beat_trigger_detail: TriggerDetail::default(),
+            beat_preview: None,
             tempo_curve: "linear".into(),
             tempo_start: 100.0,
             tempo_end: 120.0,
@@ -217,6 +227,7 @@ fn beat_detective(app: &mut SoundApp, ctx: &egui::Context) {
                     analyze_beats(app, app.ops.beat_separate, app.ops.beat_set_tempo);
                 }
             });
+            beat_preview::show(app, ui);
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label(crate::localization::text("Identify Beat: selection is"));
@@ -287,6 +298,7 @@ fn analyze_beats(app: &mut SoundApp, separate: bool, set_tempo: bool) {
             "set_tempo": set_tempo,
         }),
     );
+    app.ops.beat_preview = result.as_ref().ok().and_then(|report| BeatPreview::new(app.doc_epoch, app.engine.session(), report));
     app.ops.beat_result = result.map_or_else(|error| error, |value| value.to_string());
 }
 
