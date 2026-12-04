@@ -1,4 +1,4 @@
-use super::automation::{Level, apply_gain, transport_at, volume_level};
+use super::automation::{Level, apply_gain, transport_at, trim_level, volume_level};
 use super::clips::{ClipFx, clip_fx_params, render_clip};
 use super::instances::{INSTRUMENT_SLOT, PluginFailures, PreparedInstance, create_instance_for, is_third_party};
 use super::live_midi::{LiveMidi, LiveNotes, MidiPorts, MidiThru};
@@ -576,13 +576,7 @@ fn run_inserts(t: &Track, strip: &mut Strip, blk: Block, transport: &Transport, 
 /// Fader gain (volume, trim and VCA automation), read at every sample of the block.
 fn apply_fader(t: &Track, vca: Option<&Track>, strip: &mut Strip, blk: Block, edit: &soundcraft_model::EditState) {
     let Block { pos, frames, .. } = blk;
-    // Trim automation (an offset on top of the volume curve).
-    let trim = t
-        .automation
-        .iter()
-        .find(|l| matches!(&l.param, AutoParam::Plugin { slot: u8::MAX, param } if param == "trim"))
-        .filter(|l| !blk.automation_suspended && !l.points.is_empty())
-        .map_or(Level::Fixed(0.0), |l| Level::Lane(l, 0.0));
+    let trim = trim_level(t, blk.automation_suspended);
     // VCA master: its fader offsets the member's, and its mute mutes the member.
     let vca_level = vca.map_or(Level::Fixed(0.0), |master| volume_level(master, edit));
     let levels = if strip.muted { [Level::Fixed(-144.0), Level::Fixed(0.0), Level::Fixed(0.0)] } else { [volume_level(t, edit), trim, vca_level] };

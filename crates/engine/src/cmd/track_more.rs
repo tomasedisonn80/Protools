@@ -18,11 +18,7 @@ mod recall;
 pub use playlist_assignment::playlist_assignment_compatible;
 pub use recall::PresetRecall;
 
-/// Trim automation lives in a lane addressed past the last insert slot, so the mixer ignores it
-/// until it is coalesced into the volume lane.
-pub fn trim_param() -> AutoParam {
-    AutoParam::Plugin { slot: u8::MAX, param: "trim".into() }
-}
+pub use soundcraft_model::volume_trim_param as trim_param;
 
 const PRESET_FORMAT: &str = crate::io::TRACK_PRESET_FORMAT;
 

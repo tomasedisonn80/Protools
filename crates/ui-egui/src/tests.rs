@@ -2685,3 +2685,67 @@ fn automation_write_back_to_punch_holds_the_current_value_from_first_write_to_in
     assert_eq!(lane(&app).value_at(invoked, 0.0), -3.0);
     assert_eq!(app.engine.undo_history().len(), 1);
 }
+
+#[test]
+fn trim_fader_records_a_separate_relative_curve_over_playing_volume() {
+    use soundcraft_model::{AutoParam, volume_trim_lane};
+    use soundcraft_time::Range;
+
+    let (mut session, track, duration) = touch_mute_playback_fixture(&[]);
+    let base = session.track_mut(track).unwrap().lane_mut(&AutoParam::Volume);
+    base.set_point(0, -18.0);
+    base.set_point(duration as i64, -6.0);
+    let base = base.clone();
+
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    app.run("mix.automation_mode", json!({"track": track, "mode": "trim"})).unwrap();
+    app.ui.automation_match_ms = 1;
+    app.ui.thin_automation_after_pass = false;
+    let render = |session: &soundcraft_model::Session| soundcraft_mix::render_range(session, Range::new(0, duration as i64), 64);
+    let original = render(app.engine.session());
+    let history = app.engine.undo_history().len();
+
+    app.run("edit.select", json!({"track": track, "start": 240, "end": 240})).unwrap();
+    app.run("transport.play", json!({})).unwrap();
+    app.handle_transport(0.0);
+    assert_eq!(app.displayed_volume(app.engine.session().track(track).unwrap()), 0.0);
+    app.pointer_down = true;
+    app.move_track_fader(track, 6.0, true);
+    let first = app.position();
+    let monitored = render(&app.playback_session());
+    assert!(monitored[0][500] > original[0][500] * 1.9);
+
+    app.handle_transport(0.01);
+    app.move_track_fader(track, -6.0, true);
+    let second = app.position();
+    app.handle_transport(0.01);
+    app.pointer_down = false;
+    app.write_automation();
+    app.run("transport.stop", json!({})).unwrap();
+    app.handle_transport(0.0);
+
+    let session = app.engine.session();
+    let recorded = session.track(track).unwrap();
+    assert_eq!(recorded.lane(&AutoParam::Volume), Some(&base));
+    let trim = volume_trim_lane(recorded).unwrap();
+    assert!(trim.value_at(first, 0.0) > 0.0);
+    assert!(trim.value_at(second, 0.0) < 0.0);
+    let output = render(session);
+    for (at, expected) in [(first, 6.0), ((first + second) / 2, 0.0), (second, -6.0)] {
+        let ratio = output[0][at as usize] / original[0][at as usize];
+        assert!((ratio - 10.0f32.powf(expected / 20.0)).abs() < 0.01, "sample {at}: {ratio}");
+    }
+    assert!((output[0][first as usize - 1] - original[0][first as usize - 1]).abs() < 1e-6);
+    assert!((output[0][duration - 1] - original[0][duration - 1]).abs() < 1e-6);
+    assert_eq!(app.engine.undo_history().len(), history + 1);
+
+    // The normal volume lane remains editable while the independent trim curve still plays.
+    let trim = trim.clone();
+    app.run("automation.set_point", json!({"track": track, "param": "volume", "at": first, "value": -24.0})).unwrap();
+    let edited = app.engine.session();
+    assert_eq!(volume_trim_lane(edited.track(track).unwrap()), Some(&trim));
+    assert!(render(edited)[0][first as usize] < output[0][first as usize]);
+    assert!(app.engine.undo());
+    assert!(app.engine.undo());
+    assert_eq!(render(app.engine.session()), original);
+}

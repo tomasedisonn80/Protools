@@ -77,7 +77,7 @@ mod send_automation;
 mod strip;
 mod threads;
 
-use automation::{copy_with_gain, pan_at, pan_segment, send_level, transport_at, volume_level};
+use automation::{copy_with_gain, pan_at, pan_segment, send_level, transport_at, trim_level, volume_level};
 pub use clip_filters::{CLIP_CUT_MAX_HZ, CLIP_CUT_MIN_HZ, CLIP_EQ_BYPASS, ClipInputCut};
 pub use clips::{
     CLIP_DYNAMICS_MODE, CLIP_FX_INPUT_INVERT, CLIP_FX_INPUT_TRIM, ClipDynamics, ClipEffectsStatus, clip_effects_status, render_clip_scrub_span,
@@ -815,7 +815,8 @@ impl MixEngine {
                     }
                 }
                 // Read at every sample, like track faders: a breakpoint acts on its own sample.
-                copy_with_gain(&[volume_level(t, &s.edit)], pos, frames, f32::INFINITY, &strip.buf, &mut self.main);
+                let levels = [volume_level(t, &s.edit), trim_level(t, blk.automation_suspended)];
+                copy_with_gain(&levels, pos, frames, f32::INFINITY, &strip.buf, &mut self.main);
                 let m = self.meters.entry(t.id).or_default();
                 m.measure(&self.main, frames, 0.0);
                 m.plugin_failures = strip.failures;

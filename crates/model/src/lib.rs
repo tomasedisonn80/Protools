@@ -118,6 +118,29 @@ pub fn automation_volume_reads(edit: &EditState, track: &Track) -> bool {
         && !edit.flag(AUTOMATION_SUSPENDED)
 }
 
+/// Volume trim uses the session format's reserved automation address.
+pub const VOLUME_TRIM_PARAM_ID: &str = "plugin:255:trim";
+
+pub fn volume_trim_param() -> AutoParam {
+    AutoParam::Plugin { slot: u8::MAX, param: "trim".into() }
+}
+
+pub fn volume_trim_lane(track: &Track) -> Option<&AutomationLane> {
+    track.automation.iter().find(|lane| matches!(&lane.param, AutoParam::Plugin { slot: u8::MAX, param } if param == "trim"))
+}
+
+pub fn volume_trim_fader(track: &Track) -> bool {
+    track.mixer.automation_mode == AutomationMode::Trim && !matches!(track.kind, TrackKind::Video | TrackKind::Folder | TrackKind::Vca)
+}
+
+pub fn volume_trim_writes(edit: &EditState, track: &Track) -> bool {
+    volume_trim_fader(track)
+        && !track.inactive
+        && !automation_write_safe(edit, track.id)
+        && !edit.flag(AUTOMATION_SUSPENDED)
+        && !edit.flag(AutomationWriteType::Volume.disarmed_flag())
+}
+
 /// Prefix shared by the saved arms for one insert slot on a track.
 pub fn plugin_automation_arm_prefix(track: TrackId, slot: usize) -> String {
     format!("automation.plugin_arm.{}.{slot}.", track.0)

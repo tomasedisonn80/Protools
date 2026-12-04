@@ -2,7 +2,9 @@ use super::audio::{age_meters, feed_meter};
 use super::plugins::failed_plugin_status;
 use super::{Gesture, MainWindow, MeterDisplay, Range, Samples, SoundApp, TrackId, TransportRequest, json};
 use soundcraft_engine::io::{RecordingFallback, TakePlanError};
-use soundcraft_model::{automation_volume_reads, automation_write_safe};
+use soundcraft_model::{
+    VOLUME_TRIM_PARAM_ID, automation_volume_reads, automation_write_safe, volume_trim_fader, volume_trim_lane, volume_trim_writes,
+};
 use std::path::{Path, PathBuf};
 
 const AUTOMATION_PASS: &str = "automation_pass";
@@ -462,6 +464,8 @@ impl SoundApp {
             if let Err(error) = self.preview_volume_command(&args) {
                 self.ui.status = crate::localization::error_text(&error);
             }
+        } else if self.engine.session().track(track).is_some_and(volume_trim_fader) {
+            self.move_trim_fader(track, db, dragging);
         } else {
             if dragging {
                 let start_db = self.engine.session().track(track).map_or(db, |track| track.mixer.volume_db);
@@ -471,6 +475,88 @@ impl SoundApp {
             if dragging {
                 self.remember_stopped_latch_gesture();
             }
+        }
+    }
+
+    fn move_trim_fader(&mut self, track: TrackId, db: f32, dragging: bool) {
+        let session = self.engine.session();
+        if !self.is_playing()
+            || !self.live_automation_writes_allowed()
+            || !session.track(track).is_some_and(|track| volume_trim_writes(&session.edit, track))
+        {
+            self.ui.status = crate::localization::text("Play an active Trim track with volume writing enabled to ride the trim fader.").into();
+            return;
+        }
+        let at = self.engine.transport.position;
+        let db = db.clamp(-144.0, 12.0);
+        if self.trim_volume.as_ref().is_some_and(|trim| trim.track != track || at < trim.last_at) {
+            self.write_trim_automation(at, true, None);
+        }
+        if dragging && self.trim_volume.as_ref().is_some_and(|trim| (trim.db - db).abs() <= f32::EPSILON) {
+            return;
+        }
+        let (mut trim, from) = self.trim_volume.take().map_or_else(
+            || (crate::TrimVolume { track, previous: self.engine.session().track(track).and_then(volume_trim_lane).cloned(), last_at: at, db }, None),
+            |trim| {
+                let from = trim.last_at;
+                (trim, Some(from))
+            },
+        );
+        trim.db = db;
+        self.write_trim_sample(&mut trim, at, from, db);
+        self.trim_volume = Some(trim);
+        if dragging {
+            self.gesture = Some(Gesture::Fader { track, start_db: db });
+            self.refresh_playback_monitor();
+        } else {
+            self.write_trim_automation(at, true, None);
+        }
+    }
+
+    fn write_trim_sample(&mut self, trim: &mut crate::TrimVolume, at: Samples, from: Option<Samples>, db: f32) {
+        let restore_db = trim.previous.as_ref().map_or(0.0, |lane| lane.value_at(at.saturating_add(1), 0.0));
+        let mut args = json!({"track": trim.track.0, "at": at, "db": db, "restore_db": restore_db});
+        if let Some(from) = from {
+            args["from"] = from.into();
+        }
+        if self.engine.execute_merged("automation.write_volume_trim_point", &args, AUTOMATION_PASS).is_ok() {
+            trim.last_at = at;
+            self.record_written_span(trim.track, VOLUME_TRIM_PARAM_ID.into(), from, at);
+        }
+    }
+
+    fn write_trim_automation(&mut self, at: Samples, playing: bool, fader_track: Option<TrackId>) {
+        let Some(mut trim) = self.trim_volume.take() else { return };
+        let session = self.engine.session();
+        let Some(track) = session.track(trim.track).filter(|track| volume_trim_writes(&session.edit, track)) else {
+            self.refresh_playback_monitor();
+            return;
+        };
+        let held = fader_track == Some(trim.track);
+        let db = trim.db;
+        if at < trim.last_at {
+            // A loop starts a fresh writing span, with its own underlying curve and anchors.
+            if playing && held {
+                trim.previous = volume_trim_lane(track).cloned();
+                self.write_trim_sample(&mut trim, at, None, db);
+            } else {
+                self.refresh_playback_monitor();
+                return;
+            }
+        } else if at > trim.last_at && (!playing || !held || automation_step_due(at, trim.last_at, session.sample_rate.samples(0.02))) {
+            let from = trim.last_at;
+            self.write_trim_sample(&mut trim, at, Some(from), db);
+        }
+        if playing && held {
+            self.trim_volume = Some(trim);
+        } else {
+            if playing && at < soundcraft_time::MAX_POSITION {
+                let duration = self.engine.session().sample_rate.samples(f64::from(self.ui.automation_match_ms) / 1000.0).max(1);
+                let end = at.saturating_add(duration).min(soundcraft_time::MAX_POSITION);
+                let destination = trim.previous.as_ref().map_or(0.0, |lane| lane.value_at(end, 0.0));
+                self.write_trim_sample(&mut trim, end, Some(at), destination);
+            }
+            self.refresh_playback_monitor();
         }
     }
 
@@ -500,7 +586,7 @@ impl SoundApp {
         Ok(json!({"tracks": reported.len(), "volumes": reported, "clamped": clamped}))
     }
 
-    /// Position of a Touch fader during playback, including its written return to the curve.
+    /// Position of the volume control, including a relative offset while the track is in Trim.
     pub(crate) fn displayed_volume(&self, track: &soundcraft_model::Track) -> f32 {
         let value = track.mixer.volume_db;
         let edit = &self.engine.session().edit;
@@ -516,6 +602,14 @@ impl SoundApp {
             {
                 return lane.value_at(self.position(), value);
             }
+        }
+        if volume_trim_fader(track) && self.volume_preview.is_none() {
+            if let Some(trim) = &self.trim_volume
+                && trim.track == track.id
+            {
+                return trim.db;
+            }
+            return volume_trim_lane(track).map_or(0.0, |lane| lane.value_at(self.position(), 0.0));
         }
         let touch_is_reading = volume_uses_touch(track.mixer.automation_mode)
             && !(self.pointer_down && matches!(self.gesture, Some(Gesture::Fader { track: id, .. }) if id == track.id));
@@ -802,8 +896,18 @@ impl SoundApp {
             .as_ref()
             .filter(|preview| !preview.audition_stored && !preview.proposals.is_empty())
             .map(|preview| &preview.proposals);
-        if !self.held_mutes.is_empty() || proposals.is_some() {
+        let trim = self.trim_volume.as_ref().filter(|trim| {
+            proposals.is_none() && self.is_playing() && session.track(trim.track).is_some_and(|track| volume_trim_writes(&session.edit, track))
+        });
+        if !self.held_mutes.is_empty() || proposals.is_some() || trim.is_some() {
             let session = std::sync::Arc::make_mut(&mut session);
+            if let Some(trim) = trim
+                && let Some(track) = session.track_mut(trim.track)
+            {
+                let lane = track.lane_mut(&soundcraft_model::volume_trim_param());
+                lane.points.clear();
+                lane.set_point(0, trim.db);
+            }
             if let Some(proposals) = proposals {
                 for (track, db) in proposals {
                     if let Some(track) = session.track_mut(*track) {
@@ -853,6 +957,10 @@ impl SoundApp {
         if self.touch_volume.as_ref().is_some_and(|touch| !writable(touch.track)) {
             self.touch_volume = None;
         }
+        if self.trim_volume.as_ref().is_some_and(|trim| !writable(trim.track)) {
+            self.trim_volume = None;
+            self.refresh_playback_monitor();
+        }
         if self.plugin_param_drag.as_ref().is_some_and(|drag| !writable(drag.track)) {
             self.plugin_param_drag = None;
         }
@@ -887,7 +995,12 @@ impl SoundApp {
                 self.clear_latch_primes();
             }
             self.plugin_param_drag = None;
-            if self.last_write_at != i64::MIN || !self.touched.is_empty() || !self.touched_sends.is_empty() || !self.touched_send_pans.is_empty() {
+            if self.last_write_at != i64::MIN
+                || !self.touched.is_empty()
+                || !self.touched_sends.is_empty()
+                || !self.touched_send_pans.is_empty()
+                || self.trim_volume.is_some()
+            {
                 self.clear_automation_pass();
             }
             return;
@@ -912,12 +1025,10 @@ impl SoundApp {
         }
         let may_write = playing
             && (volume_armed || send_armed || send_pan_armed)
-            && self
-                .engine
-                .session()
-                .tracks
-                .iter()
-                .any(|t| !automation_write_safe(edit, t.id) && matches!(t.mixer.automation_mode, M::Write | M::Touch | M::Latch | M::TouchLatch));
+            && self.engine.session().tracks.iter().any(|t| {
+                volume_trim_writes(edit, t)
+                    || (!automation_write_safe(edit, t.id) && matches!(t.mixer.automation_mode, M::Write | M::Touch | M::Latch | M::TouchLatch))
+            });
         self.engine.hold_merge(may_write.then_some(AUTOMATION_PASS));
         if !playing
             && self.touched.is_empty()
@@ -941,6 +1052,7 @@ impl SoundApp {
         if playing {
             self.match_touch_release(fader_track, pos);
         }
+        self.write_trim_automation(pos, playing, fader_track);
         let step = self.engine.session().sample_rate.samples(0.02);
         if playing && !automation_step_due(pos, self.last_write_at, step) {
             return;
@@ -1383,6 +1495,9 @@ impl SoundApp {
 
     fn break_automation_write_span(&mut self) {
         self.touch_volume = None;
+        if self.trim_volume.take().is_some() {
+            self.refresh_playback_monitor();
+        }
         self.plugin_param_drag = None;
         self.last_write_at = i64::MIN;
         self.volume_write_at = None;

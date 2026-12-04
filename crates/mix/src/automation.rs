@@ -58,6 +58,13 @@ pub(crate) fn volume_level<'a>(t: &'a Track, edit: &soundcraft_model::EditState)
     Level::Fixed(t.mixer.volume_db)
 }
 
+/// A stored relative fader offset in dB.
+pub(crate) fn trim_level(t: &Track, suspended: bool) -> Level<'_> {
+    soundcraft_model::volume_trim_lane(t)
+        .filter(|lane| !suspended && !lane.points.is_empty())
+        .map_or(Level::Fixed(0.0), |lane| Level::Lane(lane, 0.0))
+}
+
 /// Calls `f(i, j, d0, d1)` for each stretch `i..=j` of the block at `pos` over which the sum of
 /// `levels` is linear in dB, with its values at `i` and `j`. Lanes are linear between breakpoints,
 /// so a stretch ends at the next breakpoint or at the block's last frame.

@@ -105,7 +105,11 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, 
                 let (fr, _) = ui.allocate_exact_size(vec2(56.0, 220.0), egui::Sense::hover());
                 // Distinct from the strip's "<track> level", so a label query while the Mix window
                 // is open still picks one node.
-                let volume = if app.volume_preview_controls().is_some() { app.displayed_volume(&track) } else { track.mixer.volume_db };
+                let volume = if soundcraft_model::volume_trim_fader(&track) || app.volume_preview_controls().is_some() {
+                    app.displayed_volume(&track)
+                } else {
+                    track.mixer.volume_db
+                };
                 if let Some(db) = fader(ui, fr, volume, ui.scope_id().with("output_fader"), &format!("{name} output level")) {
                     app.move_track_fader(id, db, true);
                 }

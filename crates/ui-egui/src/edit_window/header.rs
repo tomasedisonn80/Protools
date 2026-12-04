@@ -709,7 +709,11 @@ fn io_column(app: &mut SoundApp, ui: &mut Ui, track: &Track, r: Rect) {
         let pannable = !m.pan.is_empty() && track.kind != TrackKind::Vca && !crate::mix_window::surround_panned(app, track);
         let vol_row = Rect::from_x_y_ranges(vr.x_range(), vr.min.y + 1.5..=vr.min.y + 14.0).shrink2(vec2(1.5, 0.0));
         let pan_row = Rect::from_x_y_ranges(vr.x_range(), vr.min.y + 15.0..=vr.max.y - 1.5).shrink2(vec2(1.5, 0.0));
-        let current_volume = if app.volume_preview_controls().is_some() { app.displayed_volume(track) } else { m.volume_db };
+        let current_volume = if soundcraft_model::volume_trim_fader(track) || app.volume_preview_controls().is_some() {
+            app.displayed_volume(track)
+        } else {
+            m.volume_db
+        };
         let vol_text = crate::widgets::db_text(current_volume);
         let vol = readout_button(
             &ui,

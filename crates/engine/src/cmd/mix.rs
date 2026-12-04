@@ -326,6 +326,15 @@ pub fn specs() -> Vec<CommandSpec> {
             |e, p| insert_adjacent_point(e, p, "automation.insert_next_value", true)
         ),
         cmd!(
+            "automation.write_volume_trim_point",
+            "Write Volume Trim Point",
+            [],
+            None,
+            "{tracks?, at, from?, db, restore_db?} — writes a relative offset on active Trim tracks and preserves the surrounding curve",
+            has_selection,
+            write_volume_trim_point
+        ),
+        cmd!(
             "automation.write_mute_run",
             "Write Mute Interval",
             [],
@@ -1362,6 +1371,45 @@ fn insert_adjacent_point(e: &mut Engine, p: &Value, id: &str, next: bool) -> Res
         }
     }
     Ok(json!({"at": at, "points": points.len()}))
+}
+
+/// Join one trim gesture sample to its predecessor. Anchors keep the untouched timeline on the
+/// old curve, even when the new lane starts empty or the write ends between its old breakpoints.
+fn write_volume_trim_point(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::{volume_trim_param, volume_trim_writes};
+    let id = "automation.write_volume_trim_point";
+    let tracks = tracks_required(e, id, p)?;
+    let at = position_param(e, id, p, "at")?.ok_or_else(|| bad(id, "`at` required"))?.max(0);
+    let from = position_param(e, id, p, "from")?;
+    if from.is_some_and(|from| !(0..=at).contains(&from)) {
+        return Err(bad(id, "`from` must be between zero and `at`"));
+    }
+    let db = p.get("db").and_then(Value::as_f64).filter(|v| v.is_finite()).ok_or_else(|| bad(id, "`db` required"))?.clamp(-144.0, 24.0) as f32;
+    let restore = p
+        .get("restore_db")
+        .map(|value| value.as_f64().map(|value| value as f32).filter(|value| value.is_finite()).ok_or_else(|| bad(id, "`restore_db` must be finite")))
+        .transpose()?;
+    let session = e.session();
+    if tracks.iter().any(|&id| !session.track(id).is_some_and(|track| volume_trim_writes(&session.edit, track))) {
+        return Err(bad(id, "enable volume writing on active Trim tracks"));
+    }
+    let session = e.session_mut();
+    let param = volume_trim_param();
+    for t in tracks {
+        let Some(track) = session.track_mut(t) else { continue };
+        let lane = track.lane_mut(&param);
+        let after = (at < soundcraft_time::MAX_POSITION).then(|| restore.unwrap_or_else(|| lane.value_at(at + 1, 0.0)));
+        if let Some(from) = from {
+            lane.clear_range(from.saturating_add(1), at);
+        } else if at > 0 {
+            lane.set_point(at - 1, lane.value_at(at - 1, 0.0));
+        }
+        if let Some(after) = after {
+            lane.set_point(at + 1, after);
+        }
+        lane.set_point(at, db);
+    }
+    Ok(json!({"at": at, "db": db}))
 }
 
 fn write_mute_run(e: &mut Engine, p: &Value) -> Result<Value> {

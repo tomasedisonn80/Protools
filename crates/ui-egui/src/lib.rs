@@ -459,6 +459,13 @@ struct TouchVolume {
     last_at: Samples,
 }
 
+struct TrimVolume {
+    track: TrackId,
+    previous: Option<soundcraft_model::AutomationLane>,
+    last_at: Samples,
+    db: f32,
+}
+
 struct PluginParamDrag {
     track: TrackId,
     slot: usize,
@@ -666,6 +673,7 @@ pub struct SoundApp {
     /// Tracks that wrote at least one point in Write mode during the current pass.
     wrote_tracks: std::collections::HashSet<TrackId>,
     touch_volume: Option<TouchVolume>,
+    trim_volume: Option<TrimVolume>,
     plugin_param_drag: Option<PluginParamDrag>,
     /// Timeline spans written per track and lane, including returns to the old curve.
     written_automation: std::collections::BTreeMap<(u64, String), Vec<Range>>,
