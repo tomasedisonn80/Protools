@@ -658,7 +658,9 @@ fn event_list_row(app: &mut SoundApp, ui: &mut egui::Ui, cid: ClipId, row: MidiE
 
 fn midi_keyboard(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_midi_keyboard;
-    win(ctx, &mut open, "MIDI Keyboard", vec2(640.0, 150.0), |ui| {
+    win(ctx, &mut open, "MIDI Keyboard", vec2(640.0, 190.0), |ui| {
+        crate::midi_keyboard::controls(app, ui);
+        ui.separator();
         ui.horizontal_wrapped(|ui| {
             for (name, field) in [
                 ("Step length (ticks)", egui::DragValue::new(&mut app.ops.step_duration_ticks).range(1..=soundcraft_time::TICKS_PER_QUARTER * 64)),

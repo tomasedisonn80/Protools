@@ -622,6 +622,8 @@ pub struct MidiPort {
     pub open: bool,
 }
 
+const COMPUTER_KEYBOARD: &str = "SoundCraft Computer Keyboard";
+
 /// The MIDI input ports of this machine and the connections to the enabled ones.
 pub struct MidiInputs {
     feed: Arc<MidiFeed>,
@@ -630,6 +632,7 @@ pub struct MidiInputs {
     ports: Vec<MidiPort>,
     error: Option<String>,
     backend: backend::Backend,
+    computer_keyboard: Option<u8>,
     /// A given list of port names stands in for the system's (see [`MidiInputs::with_port_names`]).
     stand_in: Option<Vec<String>>,
 }
@@ -643,6 +646,7 @@ impl MidiInputs {
             ports: Vec::new(),
             error: None,
             backend: backend::Backend::default(),
+            computer_keyboard: None,
             stand_in: None,
         };
         m.rescan();
@@ -660,6 +664,7 @@ impl MidiInputs {
             ports: Vec::new(),
             error: None,
             backend: backend::Backend::default(),
+            computer_keyboard: None,
             stand_in: Some(names),
         };
         m.rescan();
@@ -702,6 +707,34 @@ impl MidiInputs {
         self.rescan();
     }
 
+    /// Register the app's virtual input once it is used, so it is routable without any hardware.
+    /// Keep it connected across window focus changes and device rescans.
+    pub fn open_computer_keyboard(&mut self) {
+        if self.computer_keyboard.is_none() {
+            let index = self.feed.ports().assign(COMPUTER_KEYBOARD);
+            self.computer_keyboard = Some(index);
+            if let Some(port) = self.computer_keyboard_port() {
+                self.feed.set_connected(self.feed.connected() + usize::from(port.open));
+                self.ports.push(port);
+            }
+        }
+    }
+
+    fn computer_keyboard_port(&self) -> Option<MidiPort> {
+        let enabled = !self.disabled.iter().any(|name| name == COMPUTER_KEYBOARD);
+        self.computer_keyboard.map(|index| MidiPort { name: COMPUTER_KEYBOARD.into(), enabled, open: enabled && index != u8::MAX })
+    }
+
+    /// Send channel 1 note-on or note-off (zero velocity) from the app's keyboard.
+    pub fn computer_key(&self, pitch: u8, velocity: u8) -> bool {
+        let Some(index) = self.computer_keyboard.filter(|index| *index != u8::MAX) else { return false };
+        if self.disabled.iter().any(|name| name == COMPUTER_KEYBOARD) {
+            return false;
+        }
+        self.feed.receive(index, &[if velocity == 0 { 0x80 } else { 0x90 }, pitch, velocity]);
+        true
+    }
+
     /// Look for ports again: open the new ones, close the ones that went away or were switched
     /// off. True when the list changed.
     pub fn rescan(&mut self) -> bool {
@@ -730,6 +763,7 @@ impl MidiInputs {
                 self.error = Some(e);
             }
         }
+        self.ports.extend(self.computer_keyboard_port());
         // A port that is no longer open sends no releases: let go of what it holds.
         for gone in closed_ports(&before, &self.ports) {
             self.feed.port_lost(self.feed.ports().assign(gone));
@@ -745,7 +779,7 @@ impl MidiInputs {
         // release it stands for; then open them again.
         self.backend.close_all(&self.feed);
         self.backend = backend::Backend::default();
-        for p in self.ports.iter().filter(|p| p.open) {
+        for p in self.ports.iter().filter(|p| p.open && p.name != COMPUTER_KEYBOARD) {
             self.feed.port_lost(self.feed.ports().assign(&p.name));
         }
         self.rescan();
@@ -838,7 +872,7 @@ fn assign_names(known: &mut Vec<(String, String)>, found: &[(String, String)]) -
         };
         let mut name = base.clone();
         let mut n = 2;
-        while known.iter().any(|(_, used)| *used == name) {
+        while name == COMPUTER_KEYBOARD || known.iter().any(|(_, used)| *used == name) {
             name = format!("{base} ({n})");
             n += 1;
         }
@@ -992,6 +1026,28 @@ mod tests {
             unique_names(["Midi Through:Midi Through Port-0 14:0".to_string(), "Midi Through:Midi Through Port-1 14:1".into()]),
             ["Midi Through 0", "Midi Through 1"]
         );
+    }
+
+    #[test]
+    fn computer_keyboard_keeps_its_route_across_device_rescans() {
+        let mut inputs = MidiInputs::with_port_names(Vec::new(), vec!["Fixture pad".into()]);
+        inputs.open_computer_keyboard();
+        inputs.open_computer_keyboard();
+        let port = inputs.feed().ports().assign(COMPUTER_KEYBOARD);
+        assert_eq!(inputs.feed().connected(), 2);
+        assert!(inputs.computer_key(63, 91));
+        inputs.set_port_names(vec!["Fixture faders".into()]);
+        assert!(inputs.rescan());
+        assert_eq!(inputs.feed().connected(), 2);
+        assert_eq!(inputs.feed().activity().1.unwrap().port, port);
+        assert!(inputs.computer_key(63, 0));
+        let (_, release) = inputs.feed().activity();
+        assert!(matches!(release, Some(LiveMidi { port: from, status: 0x80, data1: 63, .. }) if from == port));
+        inputs.set_enabled(COMPUTER_KEYBOARD, false);
+        assert_eq!(inputs.feed().connected(), 1);
+        assert!(!inputs.computer_key(63, 91));
+
+        assert_eq!(unique_names([COMPUTER_KEYBOARD.to_string()]), [format!("{COMPUTER_KEYBOARD} (2)")]);
     }
 
     #[test]

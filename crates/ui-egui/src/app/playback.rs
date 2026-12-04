@@ -1904,6 +1904,98 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn computer_keys_monitor_and_record_until_key_up_or_window_blur() {
+        use egui::{Event, Key, Modifiers};
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_model::{ChannelFormat, ClipContent, Insert, Session, TrackKind};
+        use soundcraft_playback::midi::MidiInputs;
+
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Computer keys fixture"));
+        let instrument = session.track_mut(track).unwrap();
+        instrument.mixer.record_arm = true;
+        let mut synth = Insert::new("subtractive_synth");
+        synth.params.insert("amp_release".into(), 5.0);
+        instrument.instrument = Some(synth);
+        let engine = crate::Engine::new(session);
+        let (player, mut callback) = crate::Player::callback_fixture(engine.session_arc());
+        let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+        app.midi_inputs = Some(MidiInputs::with_port_names(Vec::new(), Vec::new()));
+        app.attach_midi(app.player.as_ref().unwrap());
+        let feed = app.midi_inputs.as_ref().unwrap().feed().clone();
+        assert_eq!(feed.connected(), 0);
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1024.0, 768.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        let key = |key, pressed, repeat, modifiers| Event::Key { key, physical_key: Some(key), pressed, repeat, modifiers };
+        h.run_steps(4);
+        h.event(key(Key::K, true, false, Modifiers::SHIFT));
+        h.event(key(Key::K, false, false, Modifiers::SHIFT));
+        h.run_steps(2);
+        assert_eq!(feed.connected(), 1);
+        h.get_by_label("Keyboard velocity").set_value_accesskit(83.0);
+        h.get_by_label("Keyboard octave").set_value_accesskit(4.0);
+        h.run_steps(2);
+        h.get_by_label("Play Computer Keys").click();
+        h.run_steps(2);
+
+        // The transport record shortcut works with the play surface focused.
+        h.event(key(Key::F12, true, false, Modifiers::NONE));
+        h.event(key(Key::F12, false, false, Modifiers::NONE));
+        h.run_steps(2);
+        assert!(h.state().engine.transport.recording);
+        let mut output = vec![0.0; 1024];
+        callback(&mut output);
+
+        // Original performance: hold C4 and F4 together, release one earlier, then lose window focus.
+        h.event(key(Key::A, true, false, Modifiers::NONE));
+        h.event(key(Key::F, true, false, Modifiers::NONE));
+        h.run_steps(2);
+        for _ in 0..12 {
+            callback(&mut output);
+        }
+        assert!(output.iter().any(|sample| sample.abs() > 0.003));
+        h.event(key(Key::A, true, true, Modifiers::NONE));
+        h.event(key(Key::A, false, false, Modifiers::CTRL));
+        h.run_steps(2);
+        for _ in 0..36 {
+            callback(&mut output);
+        }
+        assert!(output.iter().any(|sample| sample.abs() > 0.003));
+
+        h.input_mut().focused = false;
+        h.event(Event::WindowFocused(false));
+        h.run_steps(2);
+        for _ in 0..12 {
+            callback(&mut output);
+        }
+        assert!(output.iter().all(|sample| sample.abs() < 0.003));
+        finish_fixture_midi_recording(h.state_mut(), &feed, callback, output);
+
+        let clips = h.state().engine.session().track(track).unwrap().clips();
+        assert_eq!(clips.len(), 1);
+        let ClipContent::Midi { sequence } = &clips[0].content else { panic!("expected a MIDI clip") };
+        assert_eq!(sequence.notes.len(), 2, "host auto-repeat never lengthens the take with retriggered notes");
+        let short = sequence.notes.iter().find(|note| note.pitch == 72).unwrap();
+        let long = sequence.notes.iter().find(|note| note.pitch == 77).unwrap();
+        assert_eq!((short.velocity, long.velocity), (83, 83));
+        assert!(short.length > 0 && long.length > short.length * 2, "note lengths follow the time the keys were held");
+
+        // A repeat after returning to the host window must not restart a key released on blur.
+        let activity = feed.activity();
+        h.input_mut().focused = true;
+        h.event(Event::WindowFocused(true));
+        h.event(key(Key::F, true, true, Modifiers::NONE));
+        h.run_steps(2);
+        assert_eq!(feed.activity(), activity);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn a_latched_desktop_controller_take_keeps_the_physical_pedal_up_and_stops_overwriting_at_stop() {
         use soundcraft_engine::Engine;
         use soundcraft_midi::{CtrlEvent, CtrlKind, Sequence};

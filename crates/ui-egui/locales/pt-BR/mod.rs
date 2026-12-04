@@ -932,6 +932,12 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Send {} level value for {}" => "Valor de nível do envio {} de {}",
         "Send {} pan for {} (drag; double-click centres)" => "Panorama do envio {} de {} (arraste; clique duas vezes para centralizar)",
         "Show Only Group Tracks" => "Mostrar apenas faixas do grupo",
+        "Play Computer Keys" => "Tocar com o teclado do computador",
+        "Keyboard velocity" => "Velocidade do teclado",
+        "Keyboard octave" => "Oitava do teclado",
+        "Play the white keys with A S D F G H J K L ; and the black keys with W E T Y U O P." => {
+            "Toque as teclas brancas com A S D F G H J K L ; e as pretas com W E T Y U O P."
+        }
         "Step input keys" => "Teclas de entrada por passos",
         "Total mix delay" => "Atraso total da mixagem",
         "Unavailable" => "Indisponível",

@@ -64,6 +64,7 @@ pub use panels::windows;
 
 mod app;
 mod capture;
+mod midi_keyboard;
 mod services;
 mod state;
 
@@ -516,6 +517,7 @@ pub struct SoundApp {
     recorder_failed: bool,
     /// MIDI device input, opened on the first frame of an app that has an audio engine.
     pub midi_inputs: Option<soundcraft_playback::midi::MidiInputs>,
+    computer_keyboard: midi_keyboard::ComputerKeyboard,
     /// When the MIDI ports were last looked for (app uptime, seconds).
     midi_scan_at: f64,
     /// MIDI played during the current record pass.

@@ -1591,6 +1591,11 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Start to Insertion" => "开头到插入点",
         "Starting Number" => "起始编号",
         "Step Input..." => "步进输入...",
+        "Play Computer Keys" => "用电脑键盘演奏",
+        "Keyboard velocity" => "键盘力度",
+        "Keyboard octave" => "键盘八度",
+        "Play the white keys with A S D F G H J K L ; and the black keys with W E T Y U O P." =>
+            "用 A S D F G H J K L ; 演奏白键，用 W E T Y U O P 演奏黑键。",
         "Step input keys" => "步进输入按键",
         "Stereo" => "立体声",
         "Stereo only" => "仅立体声",

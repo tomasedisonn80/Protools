@@ -75,7 +75,8 @@ pub fn handle(app: &mut SoundApp, ctx: &egui::Context) {
     // Cmd+= and Cmd+0 are Mix/Edit and Quantize to Grid, not egui's built-in interface zoom.
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
     let tempo_focus = app.edit_layout.tempo_editor.focused(ctx);
-    if dialog_open(app) || (crate::framework::widget_has_keyboard(ctx) && !tempo_focus) {
+    let computer_keyboard = crate::midi_keyboard::focused(app, ctx);
+    if dialog_open(app) || (crate::framework::widget_has_keyboard(ctx) && !tempo_focus && !computer_keyboard) {
         return;
     }
     // A scripted press is identified by its exact position in this pass's events, not by matching
@@ -89,7 +90,9 @@ pub fn handle(app: &mut SoundApp, ctx: &egui::Context) {
             .iter()
             .enumerate()
             .filter_map(|(index, e)| match e {
-                egui::Event::Key { key, physical_key, pressed: true, repeat, modifiers } => {
+                egui::Event::Key { key, physical_key, pressed: true, repeat, modifiers }
+                    if !computer_keyboard || !crate::midi_keyboard::plays(physical_key.unwrap_or(*key), *modifiers) =>
+                {
                     Some((*key, *physical_key, *modifiers, *repeat && !scripted.contains(&index)))
                 }
                 _ => None,

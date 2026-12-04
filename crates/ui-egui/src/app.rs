@@ -44,6 +44,7 @@ impl SoundApp {
             punch: None,
             recorder_failed: false,
             midi_inputs: None,
+            computer_keyboard: Default::default(),
             midi_scan_at: 0.0,
             midi_take: Vec::new(),
             midi_take_lost: 0,
@@ -229,6 +230,7 @@ impl SoundApp {
             self.pointer_down = false;
             self.release_pointer_mutes();
             self.wants_keyboard = false;
+            self.computer_keyboard.release(self.midi_inputs.as_ref());
             self.release_mixer_gesture();
         }
         // UI input time is stale on logic-only ticks and identical across passes of one frame.
@@ -401,6 +403,8 @@ impl SoundApp {
         // `DragValue` and text completion), so checking afterwards would see them missing, leave
         // the batch pending, and inject the same edit/navigation/cut again next frame.
         let received_synthetic = self.pass_received_synthetic(&ctx);
+        crate::midi_keyboard::release_unfocused(self, &ctx);
+        crate::midi_keyboard::handle(self, &ctx);
         shortcuts::handle(self, &ctx);
         self.sample_drop_targets.clear();
         if !self.native_menu_bar {
@@ -427,6 +431,7 @@ impl SoundApp {
         aaf_import::show(self, &ctx);
         updates_ui::show(self, &ctx);
         self.run_framework_dialogs(ui);
+        crate::midi_keyboard::release_unfocused(self, &ctx);
         // The button consumes its own release first; also finish if it disappeared while held.
         if !ctx.input(|input| input.pointer.primary_down()) {
             self.release_pointer_mutes();
