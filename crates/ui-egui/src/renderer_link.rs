@@ -1,6 +1,9 @@
 //! A native client for the SoundCraft renderer status protocol.
 use egui::Ui;
+use serde::Deserialize;
 use serde_json::{Value, json};
+use soundcraft_model::Session;
+use soundcraft_time::FrameRate;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -13,7 +16,7 @@ const MAX_RESPONSE: u64 = 8192;
 enum State {
     Idle,
     Connecting,
-    Connected,
+    Connected(RateLimits),
     Lost(String),
 }
 
@@ -64,14 +67,14 @@ impl Client {
         }
     }
 
-    pub(crate) fn show(&mut self, ui: &mut Ui) {
+    pub(crate) fn show(&mut self, ui: &mut Ui, session: &Session) {
         let text = crate::localization::text;
         if let Some(events) = &self.events {
             for state in events.try_iter() {
                 self.state = state;
             }
         }
-        let active = matches!(self.state, State::Connecting | State::Connected);
+        let active = matches!(self.state, State::Connecting | State::Connected(_));
         ui.horizontal_wrapped(|ui| {
             let label = ui.label(text("Renderer Endpoint"));
             ui.add_enabled(!active, egui::TextEdit::singleline(&mut self.endpoint).desired_width(150.0)).labelled_by(label.id);
@@ -84,17 +87,75 @@ impl Client {
             }
         });
         match &self.state {
-            State::Idle => ui.label(text("Renderer Offline")),
-            State::Connecting => ui.label(text("Connecting to Renderer")),
-            State::Connected => ui.label(text("Renderer Connected")),
-            State::Lost(reason) => ui.label(text("Renderer Connection Lost")).on_hover_text(reason.as_str()),
-        };
+            State::Idle => {
+                ui.label(text("Renderer Offline"));
+            }
+            State::Connecting => {
+                ui.label(text("Connecting to Renderer"));
+            }
+            State::Connected(limits) => {
+                ui.label(text("Renderer Connected"));
+                limits.show(ui, session);
+            }
+            State::Lost(reason) => {
+                ui.label(text("Renderer Connection Lost")).on_hover_text(reason.as_str());
+            }
+        }
     }
 }
 
 impl Drop for Client {
     fn drop(&mut self) {
         self.disconnect();
+    }
+}
+
+#[derive(Deserialize)]
+struct RateLimits {
+    #[serde(default)]
+    sample_rates: Vec<u32>,
+    #[serde(default)]
+    timecode_rates: Vec<TimecodeRate>,
+}
+
+#[derive(Deserialize)]
+struct TimecodeRate {
+    numerator: u32,
+    denominator: u32,
+    #[serde(default)]
+    drop_frame: bool,
+}
+
+impl TimecodeRate {
+    fn allows(&self, frame_rate: FrameRate) -> bool {
+        let (num, den) = frame_rate.rational();
+        self.numerator > 0
+            && self.denominator > 0
+            && i64::from(self.numerator) * den == i64::from(self.denominator) * num
+            && self.drop_frame == frame_rate.is_drop()
+    }
+}
+
+impl RateLimits {
+    fn show(&self, ui: &mut Ui, session: &Session) {
+        if self.sample_rates.is_empty() && self.timecode_rates.is_empty() {
+            return;
+        }
+        let rate = session.sample_rate.hz();
+        let valid_sample_rate = self.sample_rates.is_empty() || self.sample_rates.contains(&rate);
+        let valid_timecode = self.timecode_rates.is_empty() || self.timecode_rates.iter().any(|capability| capability.allows(session.frame_rate));
+        if !valid_sample_rate {
+            ui.label(crate::localized_format!("Renderer does not support the session sample rate of {rate} Hz", rate = rate));
+        }
+        if !valid_timecode {
+            ui.label(crate::localized_format!(
+                "Renderer does not support the session timecode rate of {rate} fps",
+                rate = session.frame_rate.label()
+            ));
+        }
+        if valid_sample_rate && valid_timecode {
+            ui.label(crate::localization::text("Renderer accepts the session rates"));
+        }
     }
 }
 
@@ -111,7 +172,7 @@ fn serve(endpoint: &str, stop: &Receiver<()>, send: &impl Fn(State)) -> io::Resu
     if reply["type"] != "renderer" || reply["version"] != 1 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "The renderer did not negotiate protocol version 1"));
     }
-    send(State::Connected);
+    send(State::Connected(serde_json::from_value(reply)?));
     while matches!(stop.recv_timeout(PING_INTERVAL), Err(RecvTimeoutError::Timeout)) {
         let reply = exchange(&mut stream, &json!({"type":"ping"}))?;
         if reply["type"] != "pong" {
@@ -140,13 +201,13 @@ mod tests {
     use soundcraft_engine::Engine;
     use std::net::TcpListener;
 
-    fn read_request(stream: &mut BufReader<TcpStream>) -> Value {
+    pub(super) fn read_request(stream: &mut BufReader<TcpStream>) -> Value {
         let mut line = String::new();
         stream.read_line(&mut line).unwrap();
         if line.is_empty() { Value::Null } else { serde_json::from_str(&line).unwrap() }
     }
 
-    fn send_reply(stream: &mut BufReader<TcpStream>, value: Value) {
+    pub(super) fn send_reply(stream: &mut BufReader<TcpStream>, value: Value) {
         serde_json::to_writer(stream.get_mut(), &value).unwrap();
         stream.get_mut().write_all(b"\n").unwrap();
     }
@@ -160,7 +221,7 @@ mod tests {
         stream
     }
 
-    fn wait_for(harness: &mut Harness<'_, SoundApp>, label: &str) {
+    pub(super) fn wait_for(harness: &mut Harness<'_, SoundApp>, label: &str) {
         for _ in 0..150 {
             harness.run_steps(1);
             if harness.query_by_label(label).is_some() {
@@ -207,6 +268,68 @@ mod tests {
         harness.get_by_label("Connect Renderer").click();
         wait_for(&mut harness, "Renderer Connected");
         assert_eq!(harness.state_mut().run("setup.renderer_inputs", json!({})).unwrap(), inputs);
+        harness.get_by_label("Disconnect Renderer").click();
+        wait_for(&mut harness, "Renderer Offline");
+        server.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use super::tests::{read_request, send_reply, wait_for};
+    use super::*;
+    use crate::{Services, SoundApp};
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_engine::Engine;
+    use std::net::TcpListener;
+
+    #[test]
+    fn renderer_reports_audio_rate_and_drop_frame_mismatches_and_accepts_a_compatible_session() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut stream = BufReader::new(stream);
+            assert_eq!(read_request(&mut stream), json!({"type":"hello","version":1}));
+            send_reply(
+                &mut stream,
+                json!({
+                    "type":"renderer","version":1,"sample_rates":[48000],
+                    "timecode_rates":[{"numerator":60000,"denominator":2002,"drop_frame":true}],
+                }),
+            );
+            while read_request(&mut stream)["type"] == "ping" {
+                send_reply(&mut stream, json!({"type":"pong"}));
+            }
+        });
+        let mut engine = Engine::default();
+        engine.execute("session.new", &json!({"name":"High sample rate","sample_rate":96000})).unwrap();
+        engine.execute("setup.session", &json!({"frame_rate":"29.97"})).unwrap();
+        let mut app = SoundApp::new(engine, None, Services::default());
+        app.renderer_link.endpoint = endpoint.to_string();
+        app.run("window.renderer", json!({"value":true})).unwrap();
+        let mut harness =
+            Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1280.0, 900.0)).build_ui_state(
+                |ui, app| {
+                    app.logic(&ui.ctx().clone());
+                    app.ui(ui);
+                },
+                app,
+            );
+        harness.run_steps(3);
+        harness.get_by_label("Connect Renderer").click();
+        wait_for(&mut harness, "Renderer does not support the session sample rate of 96000 Hz");
+        harness.get_by_label("Renderer does not support the session timecode rate of 29.97 fps");
+        harness.state_mut().run("track.new", json!({"name":"Editable while incompatible","format":"mono"})).unwrap();
+
+        harness.state_mut().run("setup.session", json!({"frame_rate":"29.97 Drop"})).unwrap();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Renderer does not support the session timecode rate of 29.97 fps").is_none());
+        harness.get_by_label("Renderer does not support the session sample rate of 96000 Hz");
+        harness.state_mut().engine.execute("session.new", &json!({"name":"Renderer session","sample_rate":48000})).unwrap();
+        harness.state_mut().run("setup.session", json!({"frame_rate":"29.97 Drop"})).unwrap();
+        wait_for(&mut harness, "Renderer accepts the session rates");
         harness.get_by_label("Disconnect Renderer").click();
         wait_for(&mut harness, "Renderer Offline");
         server.join().unwrap();

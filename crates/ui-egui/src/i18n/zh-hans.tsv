@@ -2606,3 +2606,6 @@ automation	trim	微调
 	Connecting to Renderer	正在连接渲染器
 	Renderer Connected	渲染器已连接
 	Renderer Connection Lost	渲染器连接已丢失
+	Renderer does not support the session sample rate of {rate} Hz	渲染器不支持此会话的 {rate} Hz 采样率
+	Renderer does not support the session timecode rate of {rate} fps	渲染器不支持此会话的 {rate} fps 时间码速率
+	Renderer accepts the session rates	渲染器支持会话速率

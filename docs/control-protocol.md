@@ -273,3 +273,9 @@ The desktop sends `{"type":"hello","version":1}`. A compatible renderer responds
 `{"type":"ping"}` and expects `{"type":"pong"}`. If a response times out or the connection ends,
 the Renderer shows the loss and offers to reconnect. Input addresses belong to the session
 and remain available after reconnecting.
+
+A renderer may include a `sample_rates` array of supported sample rates in Hz and a
+`timecode_rates` array of objects containing `numerator`, `denominator`, and
+`drop_frame`. The desktop compares the exact fractional timecode rate and its drop-frame
+numbering. An omitted or empty array leaves that rate unspecified. An incompatibility is
+shown in the Renderer and has no effect on editing the session.
