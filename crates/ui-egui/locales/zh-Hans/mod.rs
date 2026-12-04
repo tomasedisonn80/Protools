@@ -1584,6 +1584,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Record (Cmd+Space)" => "录音（Cmd+Space）",
         "Record (F12 or Cmd+Space)" => "录音（F12 或 Cmd+Space）",
         "Record Enable" => "启用录音",
+        "Record Safe" => "录音保护",
         "Record Locks" => "录制锁定",
         "Record Renderer Motion" => "录制渲染器运动",
         "Record enable for {}" => "{} 的录音启用",

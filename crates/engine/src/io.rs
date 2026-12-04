@@ -2658,6 +2658,7 @@ pub struct RecordingFallback<'a> {
 fn recording_tracks(s: &Session) -> impl Iterator<Item = &soundcraft_model::Track> {
     s.tracks.iter().filter(|track| {
         track.mixer.record_arm
+            && !crate::record_safe(&s.edit, track.id)
             && track.kind == TrackKind::Audio
             && !track.inactive
             && !soundcraft_model::inactive_inputs(&s.edit).any(|id| id == track.id)

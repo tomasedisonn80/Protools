@@ -115,11 +115,11 @@ pub struct MidiTake {
 
 /// Whether a record pass would record MIDI: a record-enabled MIDI or instrument track exists.
 pub fn records_midi(e: &Engine) -> bool {
-    e.session().tracks.iter().any(records_midi_on)
+    e.session().tracks.iter().any(|track| records_midi_on(e.session(), track))
 }
 
-fn records_midi_on(t: &soundcraft_model::Track) -> bool {
-    t.mixer.record_arm && !t.inactive && matches!(t.kind, TrackKind::Instrument | TrackKind::Midi)
+fn records_midi_on(s: &Session, t: &soundcraft_model::Track) -> bool {
+    t.mixer.record_arm && !t.inactive && matches!(t.kind, TrackKind::Instrument | TrackKind::Midi) && !crate::record_safe(&s.edit, t.id)
 }
 
 /// The MIDI kinds Setup › MIDI › Input Filter keeps out of recordings.
@@ -384,7 +384,8 @@ pub fn add_midi_recording(e: &mut Engine, range: Range, events: &[MidiTakeEvent]
 /// The MIDI inputs of the record-enabled MIDI and instrument tracks, to keep from the start of a
 /// record pass and hand to [`add_midi_recording_from`] at its end.
 pub fn midi_record_inputs(e: &Engine) -> Vec<(TrackId, Route)> {
-    e.session().tracks.iter().filter(|t| records_midi_on(t)).map(|t| (t.id, t.mixer.input.clone())).collect()
+    let s = e.session();
+    s.tracks.iter().filter(|t| records_midi_on(s, t)).map(|t| (t.id, t.mixer.input.clone())).collect()
 }
 
 /// Fit to surrounding barlines without extending a take over neighboring material.

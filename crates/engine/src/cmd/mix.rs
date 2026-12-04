@@ -125,6 +125,7 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({}))
         }),
         cmd!(noundo "mix.record_arm", "Record Enable", [], Some("Shift+R"), "{tracks?, value?: bool, release_input_on_disarm?: false}", has_selection, record_arm),
+        cmd!("mix.record_safe", "Record Safe", [], None, "{tracks?, value?: bool} (omit value to read protection)", has_selection, track_record_safe),
         cmd!(noundo "mix.input_monitor", "Input Monitoring", [], Some("Shift+I"), "{tracks?, value?: bool}", has_selection, |e, p| toggle_runtime(
             e,
             p,
@@ -565,22 +566,45 @@ fn links_mix_control(group: &soundcraft_model::Group, track: TrackId, attribute:
 /// Apply a change to `t` and its active mix-group siblings.
 fn record_arm(e: &mut Engine, p: &Value) -> Result<Value> {
     let release = bool_or(p, "release_input_on_disarm", false) && !e.transport.playing && !e.transport.recording;
-    toggle_runtime(
-        e,
-        p,
-        "mix.record_arm",
-        |s, id, armed| {
-            set_grouped(s, id, "record", |track| {
-                if track.kind.has_playlist() {
-                    if release && track.mixer.record_arm && !armed {
-                        track.mixer.input_monitor = false;
-                    }
-                    track.mixer.record_arm = armed;
-                }
-            });
-        },
-        |track| track.mixer.record_arm,
-    )
+    let tracks = tracks_required(e, "mix.record_arm", p)?;
+    let s = e.runtime_session_mut();
+    let armable = |id| s.track(id).is_some_and(|track| track.kind.has_playlist() && !crate::record_safe(&s.edit, id));
+    let sources: Vec<_> = tracks.into_iter().filter(|&id| armable(id)).collect();
+    let armed =
+        p.get("value").and_then(Value::as_bool).unwrap_or_else(|| sources.iter().any(|&id| s.track(id).is_some_and(|track| !track.mixer.record_arm)));
+    let members: std::collections::BTreeSet<_> = sources.into_iter().flat_map(|id| grouped_ids(s, id, "record")).filter(|&id| armable(id)).collect();
+    for id in members {
+        if let Some(track) = s.track_mut(id) {
+            if release && track.mixer.record_arm && !armed {
+                track.mixer.input_monitor = false;
+            }
+            track.mixer.record_arm = armed;
+        }
+    }
+    Ok(json!({"value": armed}))
+}
+
+fn track_record_safe(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "mix.record_safe";
+    let tracks = tracks_required(e, CMD, p)?;
+    let desired = p.get("value").map(|value| value.as_bool().ok_or_else(|| bad(CMD, "`value` must be a boolean"))).transpose()?;
+    let mut states = Vec::new();
+    for id in tracks {
+        if !e.session().track(id).is_some_and(|track| track.kind.has_playlist()) {
+            continue;
+        }
+        let current = crate::record_safe(&e.session().edit, id);
+        let safe = desired.unwrap_or(current);
+        if current != safe {
+            let s = e.session_mut();
+            s.edit.set_flag(&crate::record_safe_flag(id), safe);
+            if safe && let Some(track) = s.track_mut(id) {
+                track.mixer.record_arm = false;
+            }
+        }
+        states.push(json!({"track": id, "safe": safe}));
+    }
+    Ok(json!({"tracks": states}))
 }
 
 fn set_grouped(s: &mut Session, t: TrackId, attr: &str, f: impl Fn(&mut soundcraft_model::Track)) {

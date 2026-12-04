@@ -2360,6 +2360,7 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Recall Memory Location" => "Reativar localização de memória",
         "Record" => "Gravar",
         "Record Enable" => "Ativar gravação",
+        "Record Safe" => "Proteção contra gravação",
         "Redo" => "Refazer",
         "Remove Insert" => "Remover insert",
         "Remove Send" => "Remover envio",

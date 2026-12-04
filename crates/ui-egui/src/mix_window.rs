@@ -14,12 +14,14 @@ use soundcraft_playback::MeterSnapshot;
 
 mod output;
 mod plugin_menu;
+mod record_safe;
 mod routing;
 mod sends;
 mod slots;
 
 pub(crate) use output::{output_window_id, toggle_output_window};
 pub use plugin_menu::{instrument_menu, plugin_info, plugin_menu};
+pub(crate) use record_safe::menu as record_safe_menu;
 pub(crate) use routing::{input_name, output_name, paint_route_color, route_popup};
 #[cfg(test)]
 use sends::dragged_send_db;
@@ -827,7 +829,9 @@ fn toggle_rows(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) -
             let _ = app.run("mix.input_monitor", json!({"track": id.0}));
         }
         let record_label = crate::localized_format!("Record enable for {}", track.name);
-        if rec_toggle(&mut row, vec2(bw, 18.0), track.mixer.record_arm, &record_label).clicked() {
+        let record = rec_toggle(&mut row, vec2(bw, 18.0), track.mixer.record_arm, &record_label);
+        record_safe_menu(app, &row, id, &record);
+        if record.clicked() {
             let _ = app.run("mix.record_arm", json!({"track": id.0}));
         }
     }

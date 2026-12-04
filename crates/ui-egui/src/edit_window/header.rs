@@ -335,6 +335,9 @@ fn toggle_keys(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect) {
         for (i, (key, lit, implied, cmd, shown)) in keys.into_iter().enumerate() {
             if shown {
                 let response = header_toggle(ui, at(23.0 + i as f32 * 26.0, 20.0, 16.0, 16.0), id, &track.name, key, lit, implied);
+                if key == HeaderKey::Rec {
+                    crate::mix_window::record_safe_menu(app, ui, id, &response);
+                }
                 if key == HeaderKey::Mute {
                     app.hold_mute_button(id, &response);
                 } else if response.clicked() {

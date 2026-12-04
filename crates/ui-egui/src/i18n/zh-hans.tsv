@@ -1198,6 +1198,7 @@ automation	trim	微调
 	Recall Memory Location	调取记忆位置
 	Record	录音
 	Record Enable	启用录音
+	Record Safe	录音保护
 	Redo	重做
 	Remove Insert	移除插入
 	Remove Send	移除发送

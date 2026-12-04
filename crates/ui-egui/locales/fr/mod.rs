@@ -1022,6 +1022,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Record" => "Enregistrement",
         "Record (F12 or Cmd+Space)" => "Enregistrement (F12 ou Cmd+Espace)",
         "Record Enable" => "Armement",
+        "Record Safe" => "Protection contre l’enregistrement",
         "Record enable" => "Armement",
         "Recorded {} clip(s)" => "{} clip(s) enregistré(s)",
         "Recording at 24-bit uses {per_min:.1} MB per mono track-minute" => {

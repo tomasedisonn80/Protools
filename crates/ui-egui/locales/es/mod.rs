@@ -1648,6 +1648,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Record" => "Grabar",
         "Record (F12 or Cmd+Space)" => "Grabar (F12 o Cmd+Espacio)",
         "Record Enable" => "Habilitar grabación",
+        "Record Safe" => "Protección contra grabación",
         "Record enable" => "Habilitar grabación",
         "Recorded {} clip(s)" => "{} clip(s) grabado(s)",
         "Recording at 24-bit uses {per_min:.1} MB per mono track-minute" => "Grabar a 24 bits ocupa {per_min:.1} MB por minuto de pista mono",
