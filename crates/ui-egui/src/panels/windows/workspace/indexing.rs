@@ -1,6 +1,6 @@
 use crate::{
     localization::{error_text, text},
-    media_tasks::IndexPriority,
+    media_tasks::{IndexPriority, IndexWait},
 };
 use soundcraft_engine::{
     file_access,
@@ -30,7 +30,11 @@ impl Worker {
         if self.canceled.load(Ordering::Relaxed) {
             text("Stopping media indexing…")
         } else if self.waiting.load(Ordering::Relaxed) {
-            text("Index paused for priority copy")
+            match self.priority.reason() {
+                Some(IndexWait::Playback) => text("Index deferred during playback"),
+                Some(IndexWait::PriorityCopy) => text("Index paused for priority copy"),
+                None => text("Resuming audio indexing…"),
+            }
         } else {
             text("Indexing audio metadata…")
         }
