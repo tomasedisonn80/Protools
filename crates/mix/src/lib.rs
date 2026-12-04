@@ -993,10 +993,12 @@ impl MixEngine {
         let inactive_sends = self.route_settings.sends(t.id);
         let lfe_only = self.route_settings.surround_lfe_only(t.id);
         let side = self.route_settings.side_contribution(t.id);
-        let track_surround = t.mixer.surround.map(|mut pan| {
-            pan.z = self.route_settings.height_mode(t.id).elevation(pan);
-            pan
-        });
+        let trajectory = self.route_settings.surround_path(t.id);
+        let track_surround =
+            t.mixer.surround.or_else(|| trajectory.map(|_| SurroundPan::from_stereo(t.mixer.pan.first().copied().unwrap_or(0.0)))).map(|mut pan| {
+                pan.z = self.route_settings.height_mode(t.id).elevation(pan);
+                pan
+            });
         for (i, snd) in t.mixer.sends.iter().enumerate() {
             let Some(snd) = snd else { continue };
             if strip.muted || inactive_sends.get(i).copied().unwrap_or_default() {
@@ -1028,7 +1030,9 @@ impl MixEngine {
             // Mono sends use the send's own pan; stereo sends go straight to L/R.
             let stereo = if src.len() == 1 { [snd.pan, 0.0] } else { [-1.0, 1.0] };
             let surround = snd.surround.as_ref().or(if snd.follow_main_pan && !lfe_only { track_surround.as_ref() } else { None });
-            let mut m = build_matrix(src_fmt, src.len(), dst.fmt, dst.buf.len(), &PanSpec { stereo, surround, spatial: None, object: None }, law);
+            let path = if snd.follow_main_pan && snd.surround.is_none() { trajectory } else { None };
+            let mut m =
+                build_matrix(src_fmt, src.len(), dst.fmt, dst.buf.len(), &PanSpec { stereo, surround, spatial: None, object: None, path }, law);
             if let Some(side) = side.filter(|_| snd.follow_main_pan && snd.surround.is_none() && surround.is_some()) {
                 pan::side_mix(&mut m, dst.fmt, side, None);
             }
@@ -1087,7 +1091,8 @@ impl MixEngine {
             } else {
                 [pan, pan_at(t, 1, at, automation_suspended, edit)]
             };
-            let spec = PanSpec { stereo, surround: output_pan.as_ref(), spatial: self.route_settings.spatial_cluster(t.id), object };
+            let spec =
+                PanSpec { stereo, surround: output_pan.as_ref(), spatial: self.route_settings.spatial_cluster(t.id), object, path: trajectory };
             let destinations = dst.len();
             let matrix = |panner: &PanSpec<'_>| {
                 let mut matrix = build_matrix(src_fmt, src.len(), dst_fmt, destinations, panner, law);

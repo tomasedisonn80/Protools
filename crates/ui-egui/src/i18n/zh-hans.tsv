@@ -2539,3 +2539,9 @@ automation	trim	微调
 	New tracks, editable clips, and optional timeline markers and volume automation.	新建轨道和可编辑片段，并可选择导入时间线标记和音量自动化。
 	Cycle Length	循环长度
 	Cycle Length for Pad {note}	鼓垫 {note} 的循环长度
+	Surround Path	环绕声路径
+	Free Position	自由位置
+	Interpolate Endpoints	在端点间插值
+	Discrete Speakers	独立扬声器
+	Front Endpoint	前方端点
+	Rear Endpoint	后方端点

@@ -257,9 +257,14 @@ fn surround_pan_controls(app: &mut SoundApp, ui: &mut Ui, track: &Track, fmt: Ch
     let label = crate::localized_format!("Surround position for {name}, {location}", name = name, location = location);
     let mode = soundcraft_model::surround_height::HeightMode::read(&app.engine.session().edit, id);
     let z = (fmt.has_height() && mode == soundcraft_model::surround_height::HeightMode::Manual).then_some(pan.z);
+    use soundcraft_model::surround_path::{Mode, SurroundPath};
+    let path = SurroundPath::read(&app.engine.session().edit, id);
+    let on_path = path.mode != Mode::Free && SurroundPath::supports(fmt);
+    let x = if on_path { path.horizontal(pan.y) } else { pan.x };
     let speakers = panner_speakers(fmt);
-    if let Some(edit) = surround_panner(ui, size, &speakers, (pan.x, pan.y), pan.divergence, z, &label) {
+    if let Some(edit) = surround_panner(ui, size, &speakers, (x, pan.y), pan.divergence, z, &label) {
         let params = match edit {
+            PannerEdit::Position(_, y) if on_path => json!({"track": id, "y": y}),
             PannerEdit::Position(x, y) => json!({"track": id, "x": x, "y": y}),
             PannerEdit::Divergence(d) => json!({"track": id, "divergence": d}),
             PannerEdit::Height(h) => json!({"track": id, "z": h}),

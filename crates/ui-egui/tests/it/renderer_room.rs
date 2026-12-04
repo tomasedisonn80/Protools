@@ -240,3 +240,30 @@ fn the_output_side_contribution_control_moves_signal_into_neighboring_speakers()
     assert!(after[front][200] > 0.035 && after[back][200] > 0.035);
     assert_eq!(harness.state().engine.session().track(track).unwrap().mixer.surround.unwrap().x, -1.0);
 }
+
+#[test]
+fn the_output_window_sets_both_path_endpoints_and_discrete_routing() {
+    use egui::accesskit::Role;
+    use soundcraft_model::Speaker;
+    let mut harness = open_room();
+    harness.state_mut().run("window.renderer", json!({"value":false})).unwrap();
+    let track = harness.state().engine.session().track_by_name("Low fixture").unwrap().id;
+    let mute = harness.state().engine.session().track_by_name("High fixture").unwrap().id;
+    harness.state_mut().run("mix.mute", json!({"track":mute,"value":true})).unwrap();
+    harness.state_mut().run("mix.surround_pan", json!({"track":track,"x":0.5,"y":0.0,"z":0.0})).unwrap();
+    harness.state_mut().ui.output_windows.push(track);
+    harness.run_steps(4);
+    harness.get_by_role_and_label(Role::ComboBox, "Surround Path").click();
+    harness.run_steps(3);
+    harness.get_by_label("Discrete Speakers").click();
+    harness.run_steps(3);
+    harness.get_by_role_and_label(Role::Slider, "Front Endpoint").set_value_accesskit(0.0);
+    harness.run_steps(3);
+    let pcm = mix(&harness);
+    let room = harness.state().engine.session().main_format().speakers();
+    let heard: Vec<_> = room.iter().copied().zip(pcm.iter()).filter(|(_, channel)| channel[200].abs() > 1e-5).map(|(speaker, _)| speaker).collect();
+    assert_eq!(heard, [Speaker::C, Speaker::Rrs]);
+    use soundcraft_model::surround_path::{Mode, SurroundPath};
+    let path = SurroundPath::read(&harness.state().engine.session().edit, track);
+    assert_eq!(path, SurroundPath { mode: Mode::Discrete, front: 0.0, rear: 1.0 });
+}

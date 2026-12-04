@@ -12,6 +12,7 @@ use crate::widgets::{SelectorLabels, selector_box_named};
 mod cluster;
 mod height;
 mod presentation;
+mod trajectory;
 
 /// Open this track's Output controls, or close them when they are already open.
 pub(crate) fn toggle_output_window(app: &mut SoundApp, track: TrackId) {
@@ -78,6 +79,9 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, 
                 if surround_panned(app, &track) {
                     let format = output_format(app, &track);
                     surround_pan_controls(app, ui, &track, format, 100.0, crate::localization::text("Output window"));
+                    if soundcraft_model::surround_path::SurroundPath::supports(format) {
+                        trajectory::show(app, ui, id);
+                    }
                     if format.has_height() {
                         height::show(app, ui, &track);
                     }

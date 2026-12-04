@@ -2,6 +2,7 @@ use super::{ChannelFormat, MAX_CHANNELS, PanLaw, Session, Speaker, SpeakerPos, S
 
 use soundcraft_model::object_presentation::{ObjectPresentation, SpeakerZone};
 use soundcraft_model::spatial_cluster::{Orbit, SpatialCluster};
+use soundcraft_model::surround_path::{Mode as PathMode, SurroundPath};
 use soundcraft_time::{Samples, TICKS_PER_QUARTER};
 
 /// Per-block routing gains: `m[src][dst]`.
@@ -13,6 +14,7 @@ pub(crate) struct PanSpec<'a> {
     pub(crate) surround: Option<&'a SurroundPan>,
     pub(crate) spatial: Option<&'a SpatialCluster>,
     pub(crate) object: Option<ObjectPresentation>,
+    pub(crate) path: Option<SurroundPath>,
 }
 
 pub(crate) fn identity_matrix(n: usize) -> Matrix {
@@ -222,8 +224,19 @@ fn surround_into_layout(m: &mut Matrix, l: &Link<'_>, layout: &[SpeakerPos], sp:
     let (ns, nd) = (l.ns, l.nd);
     let mut g = [0.0f32; MAX_CHANNELS];
     let sp = spread_object(*sp, l.pan.object);
+    let path = l.pan.path.filter(|_| SurroundPath::supports(l.dst_fmt));
     for s in 0..ns {
-        soundcraft_dsp::pan::surround_gains(layout, &surround_params(&sp, spread_dx(ns, s)), &mut g);
+        let dx = spread_dx(ns, s);
+        let position = surround_params(&sp, dx);
+        g.fill(0.0);
+        match path {
+            Some(path) if path.mode == PathMode::Discrete && path_gains(layout, path, position, dx, &mut g) => {}
+            Some(path) if path.mode == PathMode::Interpolate => {
+                let x = (path.horizontal(position.y) + dx).clamp(-1.0, 1.0);
+                soundcraft_dsp::pan::surround_gains(layout, &SurroundParams { x, ..position }, &mut g);
+            }
+            _ => soundcraft_dsp::pan::surround_gains(layout, &position, &mut g),
+        }
         for (d, gd) in g.iter().enumerate().take(nd) {
             add_gain(m, s, d, *gd);
         }
@@ -231,6 +244,37 @@ fn surround_into_layout(m: &mut Matrix, l: &Link<'_>, layout: &[SpeakerPos], sp:
     if l.pan.object.is_none_or(|object| object.zone == SpeakerZone::All) {
         add_lfe(m, l.dst_fmt, nd, ns, sp.lfe_db);
     }
+}
+
+fn path_gains(layout: &[SpeakerPos], path: SurroundPath, position: SurroundParams, dx: f32, gains: &mut [f32; MAX_CHANNELS]) -> bool {
+    let closest = |front: bool, x: f32| {
+        let y = if front { 1.0 } else { -1.0 };
+        let azimuth = soundcraft_dsp::pan::puck_azimuth(layout, (x + dx).clamp(-1.0, 1.0), y);
+        let elevation = position.z * 90.0;
+        let distance = |speaker: &SpeakerPos| {
+            let az = (speaker.az - azimuth + 180.0).rem_euclid(360.0) - 180.0;
+            let el = speaker.el - elevation;
+            az * az + el * el
+        };
+        layout
+            .iter()
+            .enumerate()
+            .filter(|(_, speaker)| !speaker.lfe && if front { speaker.az.abs() < 90.0 } else { speaker.az.abs() > 90.0 })
+            .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))
+            .map(|(index, _)| index)
+    };
+    let front = closest(true, path.front);
+    let rear = closest(false, path.rear);
+    match (front, rear) {
+        (Some(front), Some(rear)) => {
+            let share = SurroundPath::front_share(position.y);
+            gains[front] = share.sqrt();
+            gains[rear] = (1.0 - share).sqrt();
+        }
+        (Some(index), None) | (None, Some(index)) => gains[index] = 1.0,
+        (None, None) => return false,
+    }
+    true
 }
 
 pub(crate) fn add_lfe(m: &mut Matrix, format: ChannelFormat, destinations: usize, sources: usize, db: f32) {
