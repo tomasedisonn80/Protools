@@ -56,7 +56,7 @@ pub use soundcraft_mix::{mark_audio_thread, on_audio_thread};
 mod audition;
 mod callback;
 mod loudness;
-pub use loudness::LoudnessReading;
+pub use loudness::{LoudnessHistory, LoudnessPoint, LoudnessReading};
 mod scrub;
 mod stream;
 
@@ -184,7 +184,7 @@ struct Shared {
     meters: Mutex<MeterSnapshot>,
     file_preview: scrub::ScrubOutput,
     offline_preview: scrub::OfflineAudition,
-    loudness: Mutex<(u64, LoudnessReading)>,
+    loudness: Mutex<loudness::Published>,
     loudness_reset: std::sync::atomic::AtomicU64,
 }
 
@@ -784,7 +784,13 @@ impl Player {
     /// Latest main-output loudness. Polling never clears the measurement.
     pub fn loudness(&self) -> LoudnessReading {
         let reading = self.shared.loudness.lock().unwrap_or_else(PoisonError::into_inner);
-        if reading.0 == self.shared.loudness_reset.load(Ordering::Relaxed) { reading.1 } else { LoudnessReading::default() }
+        if reading.generation == self.shared.loudness_reset.load(Ordering::Relaxed) { reading.reading } else { LoudnessReading::default() }
+    }
+
+    /// Rolling loudness and true-peak history, ordered from oldest to newest.
+    pub fn loudness_history(&self) -> LoudnessHistory {
+        let reading = self.shared.loudness.lock().unwrap_or_else(PoisonError::into_inner);
+        if reading.generation == self.shared.loudness_reset.load(Ordering::Relaxed) { reading.history.snapshot() } else { LoudnessHistory::default() }
     }
 
     /// Start a new measurement without moving the transport.

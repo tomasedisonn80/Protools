@@ -2014,3 +2014,8 @@ automation	trim	微调
 	Short-term	短时
 	Integrated	综合
 	True Peak	真峰值
+	Read Loudness History	读取响度历史
+	No loudness history yet.	尚无响度历史。
+	Loudness window	响度时间窗
+	Peak {db:.1} dBTP at {time:.2} s	真峰值 {db:.1} dBTP，位于 {time:.2} 秒
+	{time:.2} s · {value:.1} {unit}	{time:.2} 秒 · {value:.1} {unit}

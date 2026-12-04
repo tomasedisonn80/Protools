@@ -29,6 +29,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("window.audio_health", "Session Audio Health", "", None),
     ("window.loudness", "Loudness Meter", "", None),
     ("meter.loudness", "Read Loudness", "", None),
+    ("meter.loudness_history", "Read Loudness History", "", None),
     ("meter.loudness_reset", "Reset Loudness", "", None),
     ("window.about", "About SoundCraft", "", None),
     ("window.close", "Close Window", "Window > Close Window", Some("Cmd+W")),
@@ -865,14 +866,14 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             toggle(&mut app.ui.show_audio_health)
         }
         "window.loudness" => toggle(&mut app.ui.show_loudness),
-        "meter.loudness" | "meter.loudness_reset" => {
+        "meter.loudness" | "meter.loudness_reset" | "meter.loudness_history" => {
             let Some(player) = &app.player else {
                 return Some(Err(crate::localization::text("No live mix is available.").into()));
             };
             if id == "meter.loudness_reset" {
                 player.reset_loudness();
             }
-            json!(player.loudness())
+            if id == "meter.loudness_history" { json!(player.loudness_history()) } else { json!(player.loudness()) }
         }
         "window.about" => toggle(&mut app.ui.show_about),
         "window.midi_editor" | "window.midi_front" => {
