@@ -236,6 +236,7 @@ pub enum Dialog {
     ImportMidi {
         path: String,
         split_channels: bool,
+        plain_midi: bool,
     },
     ImportVideo {
         path: String,
@@ -882,7 +883,7 @@ impl Dialogs {
                 template_category: None,
             },
             "file.import_audio" => Dialog::PathPrompt { cmd: id.into(), title: "Import Audio".into(), path: home, key: "path".into() },
-            "file.import_midi" => Dialog::ImportMidi { path: home, split_channels: false },
+            "file.import_midi" => Dialog::ImportMidi { path: home, split_channels: false, plain_midi: false },
             "file.import_video" => Dialog::ImportVideo { path: String::new(), destination: None, import_audio: true },
             "file.bounce_movie" => Dialog::BounceMovie {
                 path: bounce_dialog_path(e, "mov"),
@@ -1889,8 +1890,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::PathPrompt { cmd, path, key, .. } => {
                     action = native_import_path_form(app, ui, cmd, path, key, enter);
                 }
-                Dialog::ImportMidi { path, split_channels } => {
-                    action = import_midi_form(app, ui, path, split_channels, enter);
+                dialog @ Dialog::ImportMidi { .. } => {
+                    action = import_midi_form(app, ui, dialog, enter);
                 }
                 Dialog::ImportVideo { path, destination, import_audio } => {
                     action = import_video_form(app, ui, path, destination, import_audio, enter);
@@ -2278,10 +2279,19 @@ fn relink_audio_form(
     })
 }
 
-fn import_midi_form(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String, split_channels: &mut bool, enter: bool) -> Option<DialogCommand> {
+fn import_midi_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<DialogCommand> {
+    let Dialog::ImportMidi { path, split_channels, plain_midi } = dialog else { return None };
+    let choices = [(false, crate::localization::text("Instrument tracks")), (true, crate::localization::text("MIDI tracks"))];
+    let current = choices[usize::from(*plain_midi)].1;
+    egui::ComboBox::from_label(crate::localization::text("Create tracks as")).selected_text(current).show_ui(ui, |ui| {
+        for (value, label) in choices {
+            ui.selectable_value(plain_midi, value, label);
+        }
+    });
     crate::widgets::checkbox(ui, split_channels, crate::localization::text("Split format 0 by MIDI channel"));
     path_prompt_form(app, ui, "file.import_midi", path, "path", enter).map(|(cmd, mut params)| {
         params["split_channels"] = json!(split_channels);
+        params["track_kind"] = json!(if *plain_midi { "midi" } else { "instrument" });
         (cmd, params)
     })
 }
@@ -3718,6 +3728,52 @@ mod tests {
                 assert_eq!(sequence.notes.iter().map(|note| (note.channel, note.start, note.length)).collect::<Vec<_>>(), [(channel, 0, 960)]);
             }
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn midi_import_dialog_creates_a_plain_midi_track_without_loading_an_instrument() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_model::{ClipContent, TrackKind};
+
+        let file = std::env::temp_dir().join(format!("sc-midi-import-plain-{}.mid", std::process::id()));
+        let bytes = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x0C\0\x92\x40\x60\x60\x82\x40\x40\0\xFF\x2F\0";
+        std::fs::write(&file, bytes).unwrap();
+        let picked = file.clone();
+        let services = crate::Services { pick_open: Some(Box::new(move |_, _| Some(picked.clone()))), ..Default::default() };
+        let mut app = SoundApp::new(Engine::default(), None, services);
+        crate::menus::invoke_menu(&mut app, "file.import_midi", "File > Import > MIDI...");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+        h.run_steps(3);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Create tracks as").click();
+        h.run_steps(2);
+        h.get_by_label("MIDI tracks").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "OK").click();
+        h.run_steps(2);
+
+        assert!(h.state().dialogs.open_name().is_none(), "{:?}", h.state().ui.status);
+        let [track] = h.state().engine.session().tracks.as_slice() else { panic!("expected one MIDI track") };
+        assert_eq!(track.kind, TrackKind::Midi);
+        assert!(track.instrument.is_none() && track.inserts.is_empty());
+        let ClipContent::Midi { sequence } = &track.clips()[0].content else { panic!("expected MIDI clip") };
+        let [note] = sequence.notes.as_slice() else { panic!("expected one MIDI note") };
+        assert_eq!((note.channel, note.pitch, note.velocity, note.length), (2, 64, 96, 960));
+
+        let legacy = h.state_mut().engine.execute("file.import_midi", &json!({"path": file}));
+        std::fs::remove_file(file).unwrap();
+        legacy.unwrap();
+        let old_track = &h.state().engine.session().tracks[1];
+        assert_eq!(old_track.kind, TrackKind::Instrument);
+        assert!(old_track.instrument.is_some());
     }
 
     #[cfg(not(target_arch = "wasm32"))]

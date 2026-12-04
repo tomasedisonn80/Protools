@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 pub(super) const MAX_MIDI_METERS: usize = 10_000;
 /// Most tempo changes a MIDI file may bring into the tempo map: conversions walk the tempo events.
 pub(super) const MAX_MIDI_TEMPOS: usize = 10_000;
-/// Most synth tracks a MIDI file may create in the session.
+/// Most MIDI tracks a MIDI file may create in the session.
 pub(super) const MAX_MIDI_TRACKS: usize = 512;
 
 /// Import a Standard MIDI File as MIDI tracks (one per SMF track).
@@ -23,10 +23,16 @@ pub(super) const MAX_MIDI_TRACKS: usize = 512;
 /// leniently it would lose the rest without saying so. Something that is not a Standard MIDI File
 /// is refused.
 pub fn import_midi_bytes(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: bool) -> Result<Vec<TrackId>> {
-    import_midi_with_channels(e, bytes, at, tempo_map, false)
+    import_midi(e, bytes, at, tempo_map, MidiImportOptions::default())
 }
 
-pub(crate) fn import_midi_with_channels(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: bool, split_channels: bool) -> Result<Vec<TrackId>> {
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct MidiImportOptions {
+    pub split_channels: bool,
+    pub plain_midi: bool,
+}
+
+pub(crate) fn import_midi(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: bool, options: MidiImportOptions) -> Result<Vec<TrackId>> {
     let mut smf = match soundcraft_midi::read_smf(bytes) {
         Ok(smf) => smf,
         Err(err @ (soundcraft_midi::MidiError::TooManyEvents(_) | soundcraft_midi::MidiError::TooManyTracks(_))) => {
@@ -57,7 +63,7 @@ pub(crate) fn import_midi_with_channels(e: &mut Engine, bytes: &[u8], at: Sample
             return Err(EngineError::Io(format!("MIDI file: more than {MAX_MIDI_TEMPOS} tempo changes")));
         }
     }
-    if split_channels && smf.format == 0 {
+    if options.split_channels && smf.format == 0 {
         smf.tracks = smf.tracks.into_iter().flat_map(split_midi_channels).collect();
     }
     let tracks_to_import = smf.tracks.iter().filter(|tr| !tr.sequence.notes.is_empty() || !tr.sequence.ctrls.is_empty()).count();
@@ -103,9 +109,12 @@ pub(crate) fn import_midi_with_channels(e: &mut Engine, bytes: &[u8], at: Sample
     for (i, tr, len) in clips {
         let mut name = if tr.name.trim().is_empty() { format!("MIDI {}", i + 1) } else { tr.name.clone() };
         soundcraft_model::truncate_chars(&mut name, soundcraft_model::MAX_NAME_CHARS);
-        let id = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some(&name));
-        let drums = !tr.sequence.notes.is_empty() && tr.sequence.notes.iter().all(|n| n.channel == 9);
-        if let Some(t) = s.track_mut(id) {
+        let (kind, format) = if options.plain_midi { (TrackKind::Midi, ChannelFormat::Mono) } else { (TrackKind::Instrument, ChannelFormat::Stereo) };
+        let id = s.add_track(kind, format, Some(&name));
+        if kind == TrackKind::Instrument
+            && let Some(t) = s.track_mut(id)
+        {
+            let drums = !tr.sequence.notes.is_empty() && tr.sequence.notes.iter().all(|n| n.channel == 9);
             t.instrument = Some(soundcraft_model::Insert::new(if drums { "drum_synth" } else { "subtractive_synth" }));
         }
         let cid = s.new_clip_id();

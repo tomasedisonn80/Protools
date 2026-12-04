@@ -2226,3 +2226,5 @@ automation	trim	微调
 	{operator}, metadata operator {number}	{operator}，元数据运算符 {number}
 	{} · Offline	{} · 离线
 	Split format 0 by MIDI channel	按 MIDI 通道拆分格式 0
+	Create tracks as	创建轨道为
+	Instrument tracks	乐器轨道

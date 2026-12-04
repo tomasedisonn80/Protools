@@ -57,7 +57,7 @@ pub(crate) use field_recorder::{expand_field_recorder, replace_field_recorder_ch
 pub(crate) use import::{AudioImportPlacement, MAX_IMPORT_SAMPLES, at_rate, place_decoded};
 pub use import::{DecodedImport, add_source, decode_import, decode_import_with_format, import_audio_bytes, load_sampler_bytes, relink_videos};
 pub(crate) use midi::export_midi_with_format;
-pub(crate) use midi::import_midi_with_channels;
+pub(crate) use midi::{MidiImportOptions, import_midi};
 pub use midi::{export_midi, import_midi_bytes};
 pub use midi_take::{
     MAX_MIDI_TAKE_EVENTS, MidiMergeRelease, MidiPass, MidiTake, MidiTakeEvent, add_midi_recording, add_midi_recording_from, midi_record_inputs,
