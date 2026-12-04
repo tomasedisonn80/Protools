@@ -761,3 +761,48 @@ fn stereo_pair_control_assigns_matching_mono_clips_and_prints_a_right_side_echo(
         assert!(pcm[0][..arrival].iter().all(|x| x.abs() < 1e-6));
     }
 }
+
+#[test]
+fn clip_list_choice_renders_every_matching_occurrence_without_editing_a_different_offset() {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Playlist, Session, TrackKind};
+
+    let mut session = Session::default();
+    let rate = session.sample_rate.hz();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Copies"));
+    let pcm = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.5; 4096]] };
+    let source = soundcraft_engine::io::add_source(&mut session, "Generated constant", pcm, None, FileFormat::Wav);
+    let active = Clip::audio(session.new_clip_id(), "Chosen passage", source, 512, 3000, 300);
+    let alternate = Clip::audio(session.new_clip_id(), "Alternate use", source, 512, 7000, 300);
+    let unrelated = Clip::audio(session.new_clip_id(), "Different offset", source, 1024, 8000, 300);
+    soundcraft_engine::edit::place_clip(&mut session, track, active.clone());
+    soundcraft_engine::edit::place_clip(&mut session, track, unrelated.clone());
+    session.track_mut(track).unwrap().playlists.push(Playlist { name: "Alternate".into(), clips: vec![alternate] });
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    app.ui.edit_selection_follows_clip_list = false;
+    app.ui.show_clip_list = true;
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    h.get_by_label("Clip Chosen passage").click();
+    h.run_steps(2);
+    assert!(h.state().engine.session().edit.selected_clips.is_empty());
+    soundcraft_ui_egui::menus::invoke_menu(h.state_mut(), "audiosuite.process", "AudioSuite > Other > Invert");
+    h.run_steps(4);
+    h.get_by_label("All matching occurrences").click();
+    h.run_steps(2);
+    h.get_by_label("Render").click();
+    h.run_steps(4);
+
+    let s = h.state().engine.session();
+    let shared = s.find_clip(active.id).unwrap().1.source().unwrap();
+    assert_ne!(shared, source);
+    assert_eq!(s.track(track).unwrap().playlists[1].clips[0].source(), Some(shared));
+    assert_eq!(s.find_clip(unrelated.id).unwrap().1, &unrelated);
+    assert_eq!(s.pool.get(shared).unwrap().buffer.channels[0], vec![-0.5; 300]);
+}

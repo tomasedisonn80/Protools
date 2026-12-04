@@ -1,6 +1,6 @@
 use super::{
-    AudioBuffer, Clip, ClipId, ClipScope, Engine, Range, Result, Session, TransportRequest, Value, bad, clip_scope_ids, json, process_with_budget,
-    range_param, reverse_effect, stereo_pair, str_param, tracks_param,
+    AudioBuffer, Clip, ClipId, ClipScope, Engine, Range, Result, Session, TransportRequest, Value, bad, clip_scope_ids, json, occurrences,
+    process_with_budget, range_param, reverse_effect, stereo_pair, str_param, tracks_param,
 };
 use crate::OfflinePreview;
 use soundcraft_model::{ChannelFormat, TrackId};
@@ -32,7 +32,9 @@ pub(super) fn start(e: &mut Engine, params: &Value) -> Result<Value> {
     let (input_clips, selection) = inputs(e, params)?;
     let mut preview = unlocked_preview(e.session());
     let rendered = process_with_budget(&mut preview, &Value::Object(preview_params), MAX_AUDITION_SAMPLES)?;
-    let output_clips = if let Some(new) = rendered["clips"].as_array() {
+    let output_clips = if occurrences::requested(params)? {
+        input_clips.clone()
+    } else if let Some(new) = rendered["clips"].as_array() {
         new.iter().filter_map(|id| id.as_u64().map(ClipId)).collect()
     } else {
         input_clips.iter().copied().filter(|id| source_id(preview.session(), *id) != source_id(e.session(), *id)).collect()
@@ -91,6 +93,9 @@ fn source_id(s: &Session, id: ClipId) -> Option<soundcraft_model::SourceId> {
 }
 
 fn inputs(e: &Engine, params: &Value) -> Result<(HashSet<ClipId>, Option<Range>)> {
+    if occurrences::requested(params)? {
+        return Ok((occurrences::audition_ids(e, params)?, None));
+    }
     let name = str_param(params, "process").or_else(|| str_param(params, "plugin")).unwrap_or_default();
     let generator = soundcraft_dsp::is_generator(name);
     let scope = ClipScope::from_options(e, params, name, reverse_effect(params, name)?)?;

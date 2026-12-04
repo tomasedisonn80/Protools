@@ -101,6 +101,33 @@ fn stereo_pair_tracks(app: &SoundApp, ui: &mut egui::Ui, process: &str, compatib
     Some([left.id, right.id])
 }
 
+fn all_occurrences_checkbox(ui: &mut egui::Ui, process: &str, compatible: bool) -> bool {
+    if !soundcraft_engine::cmd::audio_process_supports_handles(process) {
+        return false;
+    }
+    let key = egui::Id::unique("audiosuite_all_occurrences");
+    let mut all = compatible && ui.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
+    let checkbox = egui::Checkbox::new(&mut all, crate::localization::text("All matching occurrences"));
+    if ui.add_enabled(compatible, checkbox).changed() {
+        ui.data_mut(|data| data.insert_temp(key, all));
+    }
+    all
+}
+
+fn occurrence_targets(app: &SoundApp, options: &mut Value) {
+    options["all_occurrences"] = json!(true);
+    if let Some(list) = &app.clip_list_selection {
+        let (clips, source) = list.offline_targets();
+        options["clips"] = json!(clips);
+        options["sources"] = json!(source.into_iter().collect::<Vec<_>>());
+    } else {
+        let selected = &app.engine.session().edit.selected_sources;
+        if !selected.is_empty() {
+            options["sources"] = json!(selected);
+        }
+    }
+}
+
 /// Process-parameter window for the chosen AudioSuite process, with its controls and Render action.
 pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
     let Some(process) = app.ui.audiosuite.clone() else { return };
@@ -169,7 +196,12 @@ pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
         let mut use_in_playlist = ui.ctx().data(|data| data.get_temp::<bool>(playlist_key)).unwrap_or(true);
         ui.checkbox(&mut use_in_playlist, crate::localization::text("Use in playlist"));
         ui.ctx().data_mut(|data| data.insert_temp(playlist_key, use_in_playlist));
-        let preserve_clip_gain = editable_gain_checkbox(ui, &process, !continuous && stereo_pair.is_none() && use_in_playlist);
+        let all_occurrences = all_occurrences_checkbox(
+            ui,
+            &process,
+            use_in_playlist && !continuous && !whole_source && handle_seconds == 0.0 && !retain_tails && stereo_pair.is_none(),
+        );
+        let preserve_clip_gain = editable_gain_checkbox(ui, &process, !continuous && stereo_pair.is_none() && !all_occurrences && use_in_playlist);
         let hint = if continuous && !use_in_playlist {
             crate::localization::text("Adds one file per selected audio track to the Clip List.")
         } else if continuous {
@@ -182,13 +214,22 @@ pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
             crate::localization::text("Processes the selected clips and replaces them with rendered audio.")
         };
         ui.label(egui::RichText::new(hint).small());
+        let mut targets = json!({});
+        if all_occurrences {
+            occurrence_targets(app, &mut targets);
+        }
         let options = || {
             let p: serde_json::Map<String, Value> = params.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-            let mut options = json!({
-                "process": process, "params": p, "handle_seconds": handle_seconds, "reverse_effect": reverse_effect,
-                "use_in_playlist": use_in_playlist, "continuous": continuous, "whole_source": whole_source, "retain_tails": retain_tails,
-                "preserve_clip_gain": preserve_clip_gain,
-            });
+            let mut options = targets.clone();
+            options["process"] = json!(process);
+            options["params"] = Value::Object(p);
+            options["handle_seconds"] = json!(handle_seconds);
+            options["reverse_effect"] = json!(reverse_effect);
+            options["use_in_playlist"] = json!(use_in_playlist);
+            options["continuous"] = json!(continuous);
+            options["whole_source"] = json!(whole_source);
+            options["retain_tails"] = json!(retain_tails);
+            options["preserve_clip_gain"] = json!(preserve_clip_gain);
             if let Some(tracks) = stereo_pair {
                 options["stereo_pair"] = json!(true);
                 options["tracks"] = json!(tracks);

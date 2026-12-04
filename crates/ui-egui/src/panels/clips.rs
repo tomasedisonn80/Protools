@@ -11,6 +11,10 @@ pub(crate) struct ClipListSelection {
 }
 
 impl ClipListSelection {
+    pub(crate) fn offline_targets(&self) -> (&[ClipId], Option<SourceId>) {
+        (&self.clips, self.source)
+    }
+
     fn from_edit(edit: &soundcraft_model::EditState) -> Self {
         Self {
             edit_range: edit.selection,

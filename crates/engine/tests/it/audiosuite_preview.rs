@@ -336,3 +336,67 @@ fn stereo_pair_delay_routes_repeats_to_aligned_mono_files_and_reopens_portably()
     assert_eq!(reopened.session().find_clip(outside.id).unwrap().1, &outside);
     std::fs::remove_dir_all(temporary).unwrap();
 }
+
+#[test]
+fn offline_all_occurrences_shares_one_render_across_playlists_and_keeps_other_offsets() {
+    use soundcraft_model::Playlist;
+
+    let mut session = Session::default();
+    let rate = session.sample_rate.hz();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Repeated source"));
+    let signal: Vec<Vec<f32>> = [0.65, -0.25].into_iter().map(|level| (0..4096).map(|frame| level * (frame % 31) as f32 / 32.0).collect()).collect();
+    let source =
+        io::add_source(&mut session, "Generated pattern", AudioBuffer { sample_rate: rate, channels: signal.clone() }, None, FileFormat::Wav);
+    let first = Clip::audio(session.new_clip_id(), "Chosen range", source, 700, 1200, 300);
+    let mut alternate = Clip::audio(session.new_clip_id(), "Alternate take use", source, 700, 6200, 300);
+    alternate.gain_db = -8.0;
+    alternate.time_locked = true;
+    let distinct = Clip::audio(session.new_clip_id(), "Same file, different range", source, 1670, 3100, 300);
+    edit::place_clip(&mut session, track, first.clone());
+    edit::place_clip(&mut session, track, distinct.clone());
+    session.track_mut(track).unwrap().playlists.push(Playlist { name: "Alternate".into(), clips: vec![alternate.clone()] });
+    session.edit.selected_clips = vec![first.id];
+    let mut engine = Engine::new(session);
+    let before = engine.session_arc();
+    engine.execute("audiosuite.process", &json!({"process": "invert", "clip": first.id})).unwrap();
+    assert_ne!(engine.session().find_clip(first.id).unwrap().1.source(), Some(source));
+    assert_eq!(engine.session().track(track).unwrap().playlists[1].clips, [alternate.clone()]);
+    assert_eq!(engine.session().find_clip(distinct.id).unwrap().1, &distinct);
+    assert!(engine.undo());
+
+    let options = json!({"process": "invert", "clips": [first.id, alternate.id], "all_occurrences": true});
+    engine.execute("audiosuite.preview", &options).unwrap();
+    let [TransportRequest::OfflinePreview(preview)] = engine.transport_requests.as_slice() else { panic!("expected an audition") };
+    let audition = preview.processed.channels.clone();
+    let result = engine.execute("audiosuite.process", &options).unwrap();
+    assert_eq!(result["processed"], 2);
+    assert_eq!(result["sources"].as_array().unwrap().len(), 1);
+    assert_eq!(engine.session().sources.len(), before.sources.len() + 1);
+    let shared = engine.session().find_clip(first.id).unwrap().1.source().unwrap();
+    assert_ne!(shared, source);
+    let changed_alt = &engine.session().track(track).unwrap().playlists[1].clips[0];
+    assert_eq!(changed_alt.source(), Some(shared));
+    assert_eq!(changed_alt.range(), alternate.range());
+    assert_eq!(changed_alt.gain_db, alternate.gain_db);
+    assert!(changed_alt.time_locked);
+    assert_eq!(engine.session().find_clip(distinct.id).unwrap().1, &distinct);
+    let expected: Vec<Vec<f32>> = signal.iter().map(|channel| channel[700..1000].iter().map(|sample| -*sample).collect()).collect();
+    assert_eq!(engine.session().pool.get(shared).unwrap().buffer.channels, expected);
+    assert_eq!(audition, expected);
+    assert_eq!(engine.undo_history().len(), 1);
+    assert!(engine.undo());
+    assert_eq!(engine.session(), before.as_ref());
+    assert!(engine.redo());
+
+    let temp = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-every-occurrence").unwrap();
+    let doc = temp.join("Occurrences.scraft");
+    io::save_session(&mut engine, doc.to_str().unwrap()).unwrap();
+    let mut reopened = Engine::default();
+    assert!(io::open_session(&mut reopened, doc.to_str().unwrap()).unwrap().is_empty());
+    assert_eq!(reopened.session().track(track).unwrap().playlists[1].clips[0].source(), Some(shared));
+    let printed = io::stored_path(&reopened.session().source(shared).unwrap().path, &doc).unwrap();
+    let (_, pcm) = craft_audio::decode(&std::fs::read(printed).unwrap(), Some("wav")).unwrap();
+    assert_eq!(pcm.channels, expected);
+    assert_eq!(std::fs::read_dir(temp.join("Audio Files")).unwrap().count(), 2);
+    std::fs::remove_dir_all(temp).unwrap();
+}
