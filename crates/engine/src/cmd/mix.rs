@@ -14,6 +14,7 @@ use soundcraft_model::{
 mod convolution;
 mod insert_transfer;
 mod insert_settings;
+mod multi_mono;
 mod session_presets;
 
 /// Commands for mixer controls, with live input toggles kept outside document history.
@@ -252,6 +253,16 @@ pub fn specs() -> Vec<CommandSpec> {
             insert_key
         ),
         cmd!("mix.insert_active", "Set Insert Active", [], None, "{track?, slot, value?: bool}", has_selection, insert_active),
+        cmd!("mix.multi_mono", "Set Multi-Mono Insert", [], None, "{track?, slot, value?: bool}", has_selection, multi_mono::set_mode),
+        cmd!(
+            "mix.multi_mono_parameter",
+            "Set Mono Channel Parameter",
+            [],
+            None,
+            "{track?, slot, channel: one-based, param, value?: number|null}",
+            has_selection,
+            multi_mono::set_parameter
+        ),
         cmd!("mix.insert_bypass", "Bypass Insert", [], None, "{track?, slot, value?: bool}", has_selection, insert_bypass),
         cmd!(
             "automation.plugin_arm",
@@ -1028,6 +1039,7 @@ fn insert(e: &mut Engine, p: &Value) -> Result<Value> {
         *sl = Some(ins);
     }
     sidechain::set_insert_key(&mut s.edit, t, slot, None);
+    soundcraft_model::multi_mono::set_settings(&mut s.edit, t, slot, Default::default());
     let arm_prefix = plugin_automation_arm_prefix(t, slot);
     s.edit.flags.retain(|key| !key.starts_with(&arm_prefix));
     if auto_arm {
@@ -1090,6 +1102,7 @@ fn insert_remove(e: &mut Engine, p: &Value) -> Result<Value> {
     {
         *insert = None;
         sidechain::set_insert_key(&mut s.edit, t, slot, None);
+        soundcraft_model::multi_mono::set_settings(&mut s.edit, t, slot, Default::default());
         let prefix = plugin_automation_arm_prefix(t, slot);
         s.edit.flags.retain(|key| !key.starts_with(&prefix));
     }

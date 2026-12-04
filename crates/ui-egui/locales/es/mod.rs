@@ -1,6 +1,7 @@
 /// Returns the Spanish translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Channel {}" => "Canal {}",
         "Read Lane Automation" => "Leer la automatización del carril",
         "Write Lane Automation" => "Escribir la automatización del carril",
         "Release Latched Automation" => "Liberar la automatización retenida por Latch",
@@ -1350,6 +1351,11 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Editor Target" => "Destino del editor",
         "Editor Target for {}, slot {}" => "Destino del editor de {}, ranura {}",
         "Compare Preset" => "Comparar preajuste",
+        "Multi-Mono" => "Multimono",
+        "Independent Mono Channels" => "Canales mono independientes",
+        "Use Shared Value" => "Usar valor compartido",
+        "Set Multi-Mono Insert" => "Configurar inserto multimono",
+        "Set Mono Channel Parameter" => "Ajustar parámetro del canal mono",
         "Move Notes" => "Mover notas",
         "Move Selection to..." => "Mover la selección a...",
         "move song start" => "mover el inicio de la canción",

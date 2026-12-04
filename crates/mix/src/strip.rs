@@ -29,9 +29,10 @@ pub(crate) struct PluginSlot {
     /// Channel count the plugin was prepared for.
     pub(crate) ch: usize,
     pub(crate) plugin: Box<dyn Plugin>,
+    pub(crate) mono: Option<super::mono_effects::MonoBank>,
     pub(crate) media_key: Option<usize>,
     /// Last values pushed to the plugin, in the insert's parameter-map order.
-    applied: Vec<f32>,
+    pub(crate) applied: Vec<f32>,
     /// Scratch for `apply_params`: indexes of the track's automation lanes for this slot, kept
     /// so the audio thread reuses its allocation.
     lanes: Vec<usize>,
@@ -50,6 +51,7 @@ impl PluginSlot {
             id,
             ch,
             plugin,
+            mono: None,
             media_key: None,
             applied: Vec::new(),
             lanes: Vec::new(),
@@ -298,7 +300,7 @@ pub(crate) struct SlotCtx<'a> {
 impl SlotCtx<'_> {
     pub(crate) fn retire(&mut self, slot: Option<PluginSlot>) {
         if let Some(s) = slot {
-            self.retired.push(s.plugin);
+            s.retire_into(self.retired);
         }
     }
 
@@ -310,8 +312,17 @@ impl SlotCtx<'_> {
     }
 
     /// A new instance for `ins` on track `t`, slot `idx`, prepared for `ch` channels.
-    pub(crate) fn make(&mut self, t: TrackId, idx: usize, ins: &soundcraft_model::Insert, ch: usize, session: &Session) -> Option<PluginSlot> {
+    pub(crate) fn make(
+        &mut self,
+        t: TrackId,
+        idx: usize,
+        ins: &soundcraft_model::Insert,
+        ch: usize,
+        session: &Session,
+        mono: bool,
+    ) -> Option<PluginSlot> {
         let media = insert_media(session, ins);
+        let plugin_channels = if mono { 1 } else { ch };
         let plugin = if prepare_off_thread(&ins.plugin) && self.external {
             match self.adopt.remove(&(t, idx)) {
                 Some(p) if p.id == ins.plugin && p.ch == ch => Some(p.plugin),
@@ -325,12 +336,14 @@ impl SlotCtx<'_> {
             Some(create_convolution(media, self.sr, self.mb, ch, self.offline).plugin)
         } else {
             let state = is_third_party(&ins.plugin).then(|| ins.state_bytes()).flatten();
-            create_instance_for(&ins.plugin, state.as_deref(), self.sr, self.mb, ch, self.offline).map(|n| n.plugin)
+            create_instance_for(&ins.plugin, state.as_deref(), self.sr, self.mb, plugin_channels, self.offline).map(|n| n.plugin)
         }?;
+        let mono = if mono { Some(super::mono_effects::MonoBank::new(&ins.plugin, ch, self.sr, self.mb, self.offline)?) } else { None };
         Some(PluginSlot {
             id: ins.plugin.clone(),
             ch,
             plugin,
+            mono,
             media_key: media.map(|audio| Arc::as_ptr(audio) as usize),
             applied: Vec::new(),
             lanes: Vec::new(),
@@ -636,8 +649,8 @@ fn run_inserts(
             continue;
         }
         apply_params(slot, ins, t, i, pos.saturating_sub(program_delay as Samples), edit);
-        slot.plugin.set_transport(transport);
-        if let Some(id) = strip.key_inputs.get(i).copied().flatten() {
+        slot.set_audio_transport(transport);
+        if let Some(id) = strip.key_inputs.get(i).copied().flatten().filter(|_| slot.mono.is_none()) {
             let bus = busses.get(&id).filter(|bus| soundcraft_model::sidechain::supports_key_format(bus.fmt));
             let budget = strip.key_program_budget.map(|base| base.saturating_sub(program_delay));
             let (key, pad) = slot.key_alignment.align(id, bus, &mut strip.buf, frames, budget, send_age);
@@ -646,7 +659,7 @@ fn run_inserts(
             send_age = send_age.delayed(pad);
         } else {
             slot.key_alignment.clear();
-            slot.plugin.process(&mut strip.buf, frames);
+            slot.process_audio(&mut strip.buf, frames);
         }
         if contain_failure(slot, &mut strip.buf, frames) {
             strip.failures.record(i);
@@ -895,11 +908,11 @@ fn apply_values(slot: &mut PluginSlot, ins: &soundcraft_model::Insert, mut value
     if slot.applied.len() != ins.params.len() {
         slot.applied = vec![f32::NAN; ins.params.len()];
     }
-    for ((k, v), last) in ins.params.iter().zip(slot.applied.iter_mut()) {
-        let val = value(k, *v);
-        if val.to_bits() != last.to_bits() {
-            slot.plugin.set_param(k, val);
-            *last = val;
+    for (index, (parameter, v)) in ins.params.iter().enumerate() {
+        let val = value(parameter, *v);
+        if val.to_bits() != slot.applied[index].to_bits() {
+            slot.apply_channel_parameter(parameter, val);
+            slot.applied[index] = val;
         }
     }
 }
@@ -945,6 +958,7 @@ mod apply_params_tests {
             PluginSlot {
                 id: "gain".into(),
                 ch: 2,
+                mono: None,
                 media_key: None,
                 plugin,
                 applied: Vec::new(),

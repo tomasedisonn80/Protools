@@ -1148,6 +1148,11 @@ automation	trim	微调
 	Editor Target	编辑器目标
 	Editor Target for {}, slot {}	{} 的编辑器目标，插槽 {}
 	Compare Preset	比较预置
+	Multi-Mono	多单声道
+	Independent Mono Channels	各声道单独处理
+	Use Shared Value	使用共享值
+	Set Multi-Mono Insert	设置多单声道插入
+	Set Mono Channel Parameter	设置单声道参数
 	Move Notes	移动音符
 	Move Track	移动轨道
 	Movies	影片

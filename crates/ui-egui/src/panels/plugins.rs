@@ -4,6 +4,7 @@ use std::io::Write as _;
 mod editor_target;
 #[cfg(test)]
 mod preset_compare_test;
+mod multi_mono;
 
 pub(crate) fn plugin_window_id(track: soundcraft_model::TrackId, slot: usize) -> egui::Id {
     egui::Id::unique(("plugin", track.0, slot))
@@ -98,6 +99,7 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                     }
                 }
                 if !instrument {
+                    multi_mono::menu(app, ui, tid, slot, &ins, info);
                     compressor_key_input(app, ui, tid, slot, &ins.plugin);
                     if ins.plugin == soundcraft_dsp::plugins::convolution::ID {
                         impulse_response(app, ui, tid, slot, &ins);
