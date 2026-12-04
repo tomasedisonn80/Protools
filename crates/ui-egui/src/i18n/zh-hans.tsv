@@ -3013,3 +3013,5 @@ mix	{} +{}	{} +{}
 	Delivery Group	交付组
 	New Group	新建组
 	Group Name	组名称
+	Render Layout	渲染布局
+	Render Delivery Group	渲染交付组

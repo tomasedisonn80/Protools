@@ -1799,6 +1799,8 @@ macro_rules! error_templates {
         "Delivery Group" => "Groupe de livraison",
         "New Group" => "Nouveau groupe",
         "Group Name" => "Nom du groupe",
+        "Render Layout" => "Disposition du rendu",
+        "Render Delivery Group" => "Rendre le groupe de livraison",
         _ => None,
             }
         }

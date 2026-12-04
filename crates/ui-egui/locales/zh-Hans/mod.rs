@@ -1932,6 +1932,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Renamed version to {}" => "版本已重命名为 {}",
         "Rename…" => "重命名…",
         "Render" => "渲染",
+        "Render Delivery Group" => "渲染交付组",
+        "Render Layout" => "渲染布局",
         "Render Volume, Pan and Mute" => "渲染音量、声像和静音",
         "Render fades to embedded audio" => "将淡化渲染为嵌入音频",
         "Render fades to linked audio" => "将淡化渲染为链接音频",

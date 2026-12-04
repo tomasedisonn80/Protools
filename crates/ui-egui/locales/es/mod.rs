@@ -2440,6 +2440,8 @@ macro_rules! error_templates {
         "Delivery Group" => "Grupo de entrega",
         "New Group" => "Nuevo grupo",
         "Group Name" => "Nombre del grupo",
+        "Render Layout" => "Disposición del render",
+        "Render Delivery Group" => "Renderizar grupo de entrega",
         _ => None,
             }
         }

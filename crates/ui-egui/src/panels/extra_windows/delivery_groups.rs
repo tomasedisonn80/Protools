@@ -2,10 +2,17 @@ use crate::{SoundApp, localization::text, widgets::named_text_field};
 use serde_json::json;
 use soundcraft_model::delivery_groups;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Draft {
     group: Option<u16>,
     name: String,
+    layout: &'static str,
+}
+
+impl Default for Draft {
+    fn default() -> Self {
+        Self { group: None, name: String::new(), layout: "5.1" }
+    }
 }
 
 pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui) {
@@ -55,6 +62,7 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui) {
             }
         });
         if let Some(group) = draft.group {
+            let assigned = tracks.iter().any(|(_, _, member)| *member == Some(group));
             egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
                 for (track, name, assigned) in tracks {
                     let mut included = assigned == Some(group);
@@ -62,6 +70,25 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui) {
                         let target = included.then_some(group);
                         let _ = app.run("mix.delivery_group", json!({"action":"assign","track":track,"group":target}));
                     }
+                }
+            });
+            let ready = assigned && app.services.pick_save.is_some() && !app.engine.session().edit.selection.is_empty();
+            ui.horizontal(|ui| {
+                let label = ui.label(text("Render Layout"));
+                egui::ComboBox::from_id_salt(key.with("layout"))
+                    .selected_text(text(if draft.layout == "stereo" { "Stereo" } else { draft.layout }))
+                    .show_ui(ui, |ui| {
+                        for (format, label) in [("stereo", "Stereo"), ("5.1", "5.1"), ("7.1.4", "7.1.4")] {
+                            ui.selectable_value(&mut draft.layout, format, text(label));
+                        }
+                    })
+                    .response
+                    .labelled_by(label.id);
+                if ui.add_enabled(ready, egui::Button::new(text("Render Delivery Group"))).clicked()
+                    && let Some(path) =
+                        app.services.pick_save.as_ref().and_then(|save| save("Render Delivery Group", std::path::Path::new("Delivery Group.wav")))
+                {
+                    let _ = app.run("file.render_adm_group", json!({"path":path,"group":group,"format":draft.layout}));
                 }
             });
         }
