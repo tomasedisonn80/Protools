@@ -1123,6 +1123,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Link insert controls" => "联动插入效果控件",
         "Link playlist selection" => "联动播放列表选择",
         "Link send levels" => "联动发送电平",
+        "Link to Original ADM Master" => "链接到原始 ADM 母版",
         "Link to the donor’s audio files" => "链接到源会话的音频文件",
         "Link {name} to anchor" => "将 {name} 链接到锚点",
         "List CLAP Plugins" => "列出 CLAP 插件",

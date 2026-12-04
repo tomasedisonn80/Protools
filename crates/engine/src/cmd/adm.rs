@@ -19,7 +19,7 @@ pub(super) fn specs() -> [CommandSpec; 3] {
             "ADM Master…",
             ["File", "Import"],
             None,
-            "{path, at?: position, use_timestamp?: false} — copy managed PCM into editable bed and object tracks",
+            "{path, at?: position, use_timestamp?: false, link_media?: false} — import editable beds and objects",
             stopped,
             import
         ),
@@ -41,7 +41,9 @@ fn stopped(engine: &Engine) -> std::result::Result<(), String> {
 
 fn import(engine: &mut Engine, params: &Value) -> Result<Value> {
     let (path, at, use_timestamp) = args(engine, params, IMPORT)?;
-    let (updated, report) = crate::adm::import(engine.session(), Path::new(path), at, use_timestamp)?;
+    let link_media =
+        params.get("link_media").map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad(IMPORT, "`link_media` must be a boolean")))?;
+    let (updated, report) = crate::adm::import(engine.session(), Path::new(path), at, use_timestamp, link_media)?;
     *engine.session_mut() = updated;
     Ok(report)
 }

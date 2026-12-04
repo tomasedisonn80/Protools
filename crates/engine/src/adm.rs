@@ -1,6 +1,6 @@
 //! Import ADM Broadcast Wave PCM into managed session tracks and editable automation lanes.
 
-use crate::{EngineError, Result, io};
+use crate::{EngineError, Result, io, io::adm_link::Channels};
 use craft_audio::{AudioBuffer, CodecId, DecodeOptions, Decoder, ReadSeekSource};
 use document::MotionBlock;
 use serde::Deserialize;
@@ -61,6 +61,21 @@ pub(crate) struct Master {
     audio: Option<AudioBuffer>,
 }
 
+impl Master {
+    pub(crate) fn linked_buffer(&self, channels: &Channels, rate: u32, width: u16, frames: u64) -> Result<AudioBuffer> {
+        if self.rate != rate
+            || self.frames != frames
+            || channels.indices.len() != usize::from(width)
+            || !self.parts.iter().any(|part| part.id == channels.object && part.channels == channels.indices)
+        {
+            return Err(EngineError::Io("the ADM master differs from its saved rate, length or channel assignment".into()));
+        }
+        let audio = self.audio.as_ref().ok_or_else(|| EngineError::Io("the linked ADM master has no decoded audio".into()))?;
+        let channels = channels.indices.iter().map(|&index| audio.channels[index].clone()).collect();
+        Ok(AudioBuffer { sample_rate: rate, channels })
+    }
+}
+
 pub(crate) fn read(mut file: impl Read + Seek + Send + 'static, decode_audio: bool) -> ReadResult<Master> {
     let metadata = wave::read(&mut file)?;
     let mut decoder = Decoder::open(ReadSeekSource::new(file)?, Some("wav"), &DecodeOptions::default())?;
@@ -115,10 +130,20 @@ pub(crate) fn preview(path: &Path) -> Result<Value> {
         "timecode_rate":master.timecode_rate,"beds":beds,"objects":objects,"tracks":parts}))
 }
 
-pub(crate) fn import(session: &Session, path: &Path, at: Samples, use_timestamp: bool) -> Result<(Session, Value)> {
-    let mut master = io::read_adm_master(path, true)?;
-    let mut audio = master.audio.take().ok_or_else(|| EngineError::Io("ADM master contains no audio".into()))?;
+pub(crate) fn import(session: &Session, path: &Path, at: Samples, use_timestamp: bool, link_media: bool) -> Result<(Session, Value)> {
+    let linked_path = if link_media {
+        let absolute = io::canonical_path(path)?;
+        Some(absolute.into_os_string().into_string().map_err(|_| EngineError::Io("A linked ADM master needs a Unicode path".into()))?)
+    } else {
+        None
+    };
+    let input_path = linked_path.as_deref().map(Path::new).unwrap_or(path);
+    let mut master = io::read_adm_master(input_path, true)?;
     let rate = session.sample_rate.hz();
+    if link_media && rate != master.rate {
+        return Err(EngineError::Io("Linked ADM requires the session sample rate. Choose managed copies to resample the master.".into()));
+    }
+    let mut audio = master.audio.take().ok_or_else(|| EngineError::Io("ADM master contains no audio".into()))?;
     let (base, stamp) = placement(&master, rate, at, use_timestamp)?;
     let total = master.frames as f64 / f64::from(master.rate);
     let part_ranges = master.parts.iter().map(|part| part_span(part, total, master.rate, rate, base)).collect::<Result<Vec<_>>>()?;
@@ -134,9 +159,13 @@ pub(crate) fn import(session: &Session, path: &Path, at: Samples, use_timestamp:
         if offset >= end {
             return Err(EngineError::Io(format!("{stem}: the ADM track has no audio at the session sample rate")));
         }
-        let source = io::add_source(&mut output, &format!("{stem}.wav"), buffer, None, FileFormat::Wav);
+        let source = io::add_source(&mut output, &format!("{stem}.wav"), buffer, linked_path.as_deref(), FileFormat::Wav);
         if let Some(src) = output.sources.last_mut() {
             src.time_reference = stamp.unwrap_or(0) as u64;
+            src.unsaved = linked_path.is_none();
+        }
+        if link_media {
+            io::adm_link::store(&mut output, source, &Channels { object: part.id.clone(), indices: part.channels.clone() })?;
         }
         let track = output.add_track(TrackKind::Audio, part.format, Some(&part.name));
         output.edit.set_flag(&format!("adm.track.{track}={}", part.id), true);

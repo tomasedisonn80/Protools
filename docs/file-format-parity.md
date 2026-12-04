@@ -213,3 +213,9 @@ ambiguous channel references, nested timed objects and alternative mixes.
 Enable **Apply Object Motion Only** to select existing compatible audio tracks.
 The operation replaces surround automation over the imported time span and
 keeps the destination clips, media and automation outside that span.
+
+At the master’s native sample rate, **Link to Original ADM Master** keeps one
+shared file reference. The logical channels stay aligned after saving and
+reopening. If the master moves or changes, the project reports the original
+path for each unavailable source. A portable **Save Session Copy** collects
+the logical channels into managed files while the master is available.

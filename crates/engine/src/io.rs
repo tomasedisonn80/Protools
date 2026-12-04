@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub(crate) mod adm_link;
 mod audio_relink;
 mod bounce_output;
 mod bounce_stems;
@@ -1769,8 +1770,9 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         let folder = folders.get(&src.id).map(PathBuf::as_path).unwrap_or(Path::new(""));
         let recovery_stem = options.recovery_stems.get(&src.id).map(String::as_str);
         let stem = || recovery_stem.map_or_else(|| copy_stem(&src.name, options.preserve_folders), str::to_owned);
+        let adm = adm_link::stored(session, src.id).is_some();
         let external = native.contains_key(&src.id) && native_source::is_external_link(session, src.id);
-        if retain_links && external {
+        if retain_links && (external || adm) {
             stored_path(&src.path, &p).map_err(|why| EngineError::Io(format!("{}: {why}", src.path)))?;
             continue;
         }
@@ -1810,15 +1812,20 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         }
         let exists_rel = same_dir && !Path::new(&src.path).is_absolute() && file_found(dir.join(&src.path));
         let shared = shared_paths.get(i).copied().unwrap_or(false);
-        if !options.complete_audio && exists_rel && !src.unsaved && !shared {
+        if !adm && !options.complete_audio && exists_rel && !src.unsaved && !shared {
             continue;
         }
         let in_folder = Path::new(&src.path).strip_prefix(&audio_dir).ok().and_then(Path::to_str).map(str::to_string);
-        if let Some(f) = in_folder.filter(|_| !options.complete_audio && !src.unsaved && file_found(&src.path)) {
+        if let Some(f) = in_folder.filter(|_| !adm && !options.complete_audio && !src.unsaved && file_found(&src.path)) {
             src.path = format!("Audio Files/{f}");
             continue;
         }
-        let Some(audio) = s.pool.get(src.id) else { continue };
+        let Some(audio) = s.pool.get(src.id) else {
+            if adm {
+                return Err(EngineError::Io(format!("Restore the original ADM master before collecting {}", src.name)));
+            }
+            continue;
+        };
         let encode_format = source_encode_format(src, encoding.format, convert);
         let extension = encode_format.extension();
         let format = if encode_format == EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
@@ -1907,6 +1914,13 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         for &index in &item.sources {
             let source = s.sources[index].id;
             pcm_depth::set(&mut s, source, pcm_depth::for_encoding(depth));
+        }
+    }
+    if !retain_links {
+        for source in &session.sources {
+            if adm_link::stored(session, source.id).is_some() && s.pool.contains(source.id) {
+                adm_link::remove(&mut s, source.id);
+            }
         }
     }
     let picture_links = picture_copy::copy_pictures(&mut s, &dir, options.pictures, options.exclusive, &mut media)?;

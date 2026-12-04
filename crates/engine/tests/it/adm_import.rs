@@ -115,3 +115,44 @@ fn adm_motion_only_rebases_automation_without_replacing_trimmed_dialogue() {
     assert_eq!(engine.session().to_json().unwrap(), before.to_json().unwrap());
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn linked_adm_master_reopens_logical_channels_and_reports_a_missing_original() {
+    let folder = autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-ADM-Link").unwrap();
+    let master = folder.join("Delivery.bw64");
+    let fixture_bytes = fixture::mixed_master();
+    std::fs::write(&master, &fixture_bytes).unwrap();
+    let session = folder.join("Editing.scraft");
+    let portable = folder.join("Portable/Copy.scraft");
+    let mut engine = Engine::default();
+    let imported = engine.execute("file.import_adm", &json!({"path":master,"link_media":true})).unwrap();
+    assert_eq!(imported["tracks"].as_array().unwrap().len(), 2);
+    assert!(engine.session().sources.iter().all(|source| std::path::Path::new(&source.path) == master));
+    let written = engine.execute("session.save_as", &json!({"path":session})).unwrap();
+    assert_eq!(written["audio_files_written"], 0);
+    assert!(!folder.join("Audio Files").exists());
+    let mut fresh = Engine::default();
+    assert!(fresh.execute("session.open", &json!({"path":session})).unwrap()["missing"].as_array().unwrap().is_empty());
+    let bed = fresh.session().sources.iter().find(|source| source.name == "Music Bed").unwrap();
+    let bed_audio = fresh.session().pool.get(bed.id).unwrap();
+    assert_eq!((bed_audio.buffer.channels[0][4000], bed_audio.buffer.channels[1][4000]), (0.5, -0.25));
+    let object = fresh.session().sources.iter().find(|source| source.name == "Traveling Tone").unwrap();
+    let object_audio = fresh.session().pool.get(object.id).unwrap();
+    assert_eq!(object_audio.buffer.channels[0][4000], 0.125);
+    fresh.execute("session.save_copy", &json!({"path":portable})).unwrap();
+    assert_eq!(std::fs::read(&master).unwrap(), fixture_bytes);
+    let moved = folder.join("Disconnected.bw64");
+    std::fs::rename(&master, &moved).unwrap();
+    let mut offline = Engine::default();
+    let missing = offline.execute("session.open", &json!({"path":session})).unwrap();
+    let entries = missing["missing"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().all(|entry| entry.as_str().unwrap().contains("restore the original ADM master")));
+    assert!(offline.session().pool.get(bed.id).is_none());
+    assert!(offline.execute("session.open", &json!({"path":portable})).unwrap()["missing"].as_array().unwrap().is_empty());
+    let rendered_bed = offline.session().pool.get(bed.id).unwrap();
+    assert_eq!((rendered_bed.buffer.channels[0][4000], rendered_bed.buffer.channels[1][4000]), (0.5, -0.25));
+    let rendered_object = offline.session().pool.get(object.id).unwrap();
+    assert_eq!(rendered_object.buffer.channels[0][4000], 0.125);
+    std::fs::remove_dir_all(folder).unwrap();
+}

@@ -10,6 +10,7 @@ pub struct AdmImport {
     preview: Option<Value>,
     use_timestamp: bool,
     motion_only: bool,
+    link_media: bool,
     targets: BTreeMap<u64, Option<TrackId>>,
     error: String,
 }
@@ -53,6 +54,9 @@ impl AdmImport {
                 ui.label(localized_format!("Timecode rate {} fps", rate));
             }
             ui.checkbox(&mut self.motion_only, text("Apply Object Motion Only"));
+            if !self.motion_only {
+                ui.checkbox(&mut self.link_media, text("Link to Original ADM Master"));
+            }
             egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
                 if let Some(parts) = data["tracks"].as_array() {
                     for part in parts {
@@ -95,6 +99,7 @@ impl AdmImport {
                 );
                 "file.apply_adm_motion"
             } else {
+                params["link_media"] = json!(self.link_media);
                 "file.import_adm"
             };
             return Some((command.into(), params));
@@ -114,6 +119,7 @@ impl AdmImport {
         self.preview = None;
         self.use_timestamp = false;
         self.motion_only = false;
+        self.link_media = false;
         self.targets.clear();
         self.error.clear();
     }

@@ -41,6 +41,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Could not open score in notation app: {}" => "No se pudo abrir la partitura en la aplicación de notación: {}",
         "MusicXML saved to {}. {}" => "MusicXML guardado en {}. {}",
         "Opened score in notation app: {}" => "Partitura abierta en la aplicación de notación: {}",
+        "Link to Original ADM Master" => "Vincular al máster ADM original",
         "Apply Object Motion Only" => "Aplicar solo el movimiento de objetos",
         "Skip Object" => "Omitir objeto",
         "Apply Motion" => "Aplicar movimiento",

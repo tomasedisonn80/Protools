@@ -236,12 +236,15 @@ fn load_session_media(mut s: Session, path: &Path, links: &Path) -> (Session, Ve
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut missing = Vec::new();
     let mut files = DecodedFiles::new();
+    let mut adm = super::adm_link::DecodeCache::default();
     let deferred = super::elastic_copy::sources(&s);
     for src in &s.sources {
         if deferred.contains_key(&src.id) {
             continue;
         }
-        let decoded = if let Some(digest) = super::native_source::digest(&s, src.id) {
+        let decoded = if let Some(channels) = super::adm_link::stored(&s, src.id) {
+            adm.load(channels, src, links)
+        } else if let Some(digest) = super::native_source::digest(&s, src.id) {
             stored_path(&src.path, links).map_err(|why| format!("{}: {why}", src.path)).and_then(|path| {
                 let bytes = super::native_source::verified_bytes(&path, digest).map_err(|error| error.to_string())?;
                 decode_source(&bytes, path.extension().and_then(OsStr::to_str), s.sample_rate.hz())
