@@ -48,12 +48,12 @@ fn choose(harness: &mut Harness<'_, SoundApp>, name: &str, option: &str) {
     harness.run_steps(2);
 }
 
-fn render_note(session: &Session, frames: usize, block: usize) -> Vec<f32> {
+fn render_note(session: &Session, pitch: u8, frames: usize, block: usize) -> Vec<f32> {
     let mut mix = MixEngine::new(session.sample_rate.hz() as f32, block);
     mix.monitor_only = true;
     let mut pcm = Vec::with_capacity(frames);
     let mut output = vec![vec![0.0; block]; 2];
-    mix.midi.push(LiveMidi { offset: 0, port: 0, status: 0x90, data1: 60, data2: 127 });
+    mix.midi.push(LiveMidi { offset: 0, port: 0, status: 0x90, data1: pitch, data2: 127 });
     let mut position = 0;
     while position < frames {
         let count = block.min(frames - position);
@@ -98,7 +98,7 @@ fn synth_matrix_recalls_independent_envelope_pitch_and_lfo_cutoff_routes() {
     reopened.execute("session.open", &json!({"path":path})).unwrap();
     reopened.execute("mix.record_arm", &json!({"track":track,"value":true})).unwrap();
 
-    let render = |engine: &Engine| render_note(engine.session(), 63_000, 127);
+    let render = |engine: &Engine| render_note(engine.session(), 60, 63_000, 127);
     let both = render(&reopened);
     assert!((frequency(&both[54_000..59_000]) - 523.25).abs() < 2.0);
     assert!(rms(&both[9_000..13_000]) > 8.0 * rms(&both[33_000..37_000]));
@@ -267,7 +267,7 @@ fn synth_noise_level_raises_broadband_floor_and_keeps_the_pitched_oscillator() {
     harness.run_steps(2);
     harness.state_mut().engine.execute("mix.instrument_param", &json!({"track": track, "param":"cutoff", "value":12_000.0})).unwrap();
 
-    let render = |harness: &Harness<'_, SoundApp>, block| render_note(harness.state().engine.session(), 30_000, block).split_off(6000);
+    let render = |harness: &Harness<'_, SoundApp>, block| render_note(harness.state().engine.session(), 60, 30_000, block).split_off(6000);
     let clean = render(&harness, 127);
     synth_slider(&mut harness, "Noise Level", 30.0);
     let quiet_noise = render(&harness, 127);
@@ -285,4 +285,40 @@ fn synth_noise_level_raises_broadband_floor_and_keeps_the_pitched_oscillator() {
     }
     assert!(tone(&clean) > 0.05);
     assert!((0.95..1.05).contains(&(tone(&louder_noise) / tone(&clean))));
+}
+
+#[test]
+fn synth_sub_oscillator_tracks_an_octave_down_and_preserves_both_main_tones() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-synth-sub").unwrap();
+    let (mut harness, track) = synth();
+    harness.get_by_label("Modulation Matrix").click();
+    harness.run_steps(2);
+    for (param, value) in [("osc2_wave", 2.0), ("osc2_semitones", 7.0), ("osc2_detune", 0.0), ("osc_mix", 45.0), ("cutoff", 2_400.0)] {
+        harness.state_mut().engine.execute("mix.instrument_param", &json!({"track":track,"param":param,"value":value})).unwrap();
+    }
+    let notes = [(60, 127), (65, 997)];
+    let render = |session: &Session, note, block| render_note(session, note, 30_000, block).split_off(6000);
+    let clean = notes.map(|(note, block)| render(harness.state().engine.session(), note, block));
+
+    synth_slider(&mut harness, "Sub Oscillator Level", 50.0);
+    let path = root.join("Three oscillators.scraft");
+    harness.state_mut().engine.execute("session.save_as", &json!({"path":path})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path":path})).unwrap();
+    reopened.execute("mix.record_arm", &json!({"track":track,"value":true})).unwrap();
+
+    for ((note, block), baseline) in notes.into_iter().zip(clean) {
+        let fundamental = 440.0 * 2.0f64.powf((f64::from(note) - 69.0) / 12.0);
+        let second = fundamental * 2.0f64.powf(7.0 / 12.0);
+        let sub = fundamental / 2.0;
+        let shifted = render(reopened.session(), note, block);
+        for hz in [fundamental, second] {
+            let before = tone_amplitude(&baseline, hz);
+            assert!(before > 0.035, "{hz} Hz main oscillator");
+            assert!((0.99..1.01).contains(&(tone_amplitude(&shifted, hz) / before)), "{hz} Hz main oscillator level");
+        }
+        let new = tone_amplitude(&shifted, sub);
+        assert!(new > 0.05 && new > 40.0 * tone_amplitude(&baseline, sub), "{sub} Hz sub oscillator");
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }

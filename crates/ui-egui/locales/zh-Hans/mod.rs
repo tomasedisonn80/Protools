@@ -2327,6 +2327,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Strip Silence Rectangles" => "去除无声矩形",
         "Sub" => "副计数",
         "Sub Counter" => "副计数器",
+        "Sub Oscillator Level" => "次振荡器电平",
         "Subdivision for Pad {note} · {value}" => "鼓垫 {note} 的细分 · {value}",
         "Subdivision {value}" => "细分 {value}",
         "Substitute Missing Audio…" => "替换缺失音频…",
