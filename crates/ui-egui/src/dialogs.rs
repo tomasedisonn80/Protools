@@ -523,6 +523,7 @@ pub enum PresetComponent {
 pub struct Dialogs {
     pub open: Option<Dialog>,
     preserve_native_audio: bool,
+    adopt_loop_tempo: bool,
     /// Runs once the session has been saved from `SaveChanges`.
     after_save: Option<(String, Value)>,
     /// A session the browser read while the open one had changes, waiting for `SaveChanges`.
@@ -825,6 +826,7 @@ impl Dialogs {
         self.after_save = None;
         if id == "file.import_audio" {
             self.preserve_native_audio = false;
+            self.adopt_loop_tempo = false;
         }
         let home = default_dir();
         let name = e.session().name.clone();
@@ -2617,9 +2619,16 @@ fn native_import_path_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, pat
             ui.label(crate::localization::text("Use files at the session sample rate and keep them available until you save the session."));
         }
     }
+    let offer_tempo = importing && app.engine.session().content_end() == 0;
+    if offer_tempo {
+        crate::widgets::checkbox(ui, &mut app.dialogs.adopt_loop_tempo, crate::localization::text("Use tagged loop tempo in an empty session"));
+    }
     path_prompt_form(app, ui, cmd, path, key, enter).map(|(cmd, mut params)| {
         if importing && app.dialogs.preserve_native_audio {
             params["preserve_native"] = json!(true);
+        }
+        if offer_tempo && app.dialogs.adopt_loop_tempo {
+            params["adopt_loop_tempo"] = json!(true);
         }
         (cmd, params)
     })
@@ -3682,6 +3691,65 @@ mod tests {
                 assert!(matches!(codec, CodecConfig::Avc(_)));
             }
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write_tagged_loop(path: &std::path::Path, bpm: f32, beats: u32, flags: u32) {
+        let frames = (48_000.0 * 60.0 * beats as f64 / f64::from(bpm)).round() as usize;
+        let samples: Vec<f32> = (0..frames).map(|frame| (frame as f32 * std::f32::consts::TAU * 440.0 / 48_000.0).sin() * 0.2).collect();
+        let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![samples] };
+        let options = craft_audio::EncodeOptions::new(craft_audio::EncodeFormat::Wav);
+        let mut bytes = craft_audio::encode(&audio, &options).unwrap();
+        let mut chunk = [0u8; 24];
+        chunk[..4].copy_from_slice(&flags.to_le_bytes());
+        chunk[12..16].copy_from_slice(&beats.to_le_bytes());
+        chunk[16..18].copy_from_slice(&4u16.to_le_bytes());
+        chunk[18..20].copy_from_slice(&4u16.to_le_bytes());
+        chunk[20..24].copy_from_slice(&bpm.to_le_bytes());
+        bytes.extend_from_slice(b"acid");
+        bytes.extend_from_slice(&24u32.to_le_bytes());
+        bytes.extend_from_slice(&chunk);
+        let size = u32::try_from(bytes.len() - 8).unwrap();
+        bytes[4..8].copy_from_slice(&size.to_le_bytes());
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn audio_import_adopts_declared_loop_tempo_only_when_chosen_for_an_empty_session() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let file = std::env::temp_dir().join(format!("sc-loop-tempo-{}.wav", std::process::id()));
+        write_tagged_loop(&file, 96.0, 4, 0);
+        for adopt in [false, true] {
+            let picked = file.clone();
+            let services = crate::Services { pick_open: Some(Box::new(move |_, _| Some(picked.clone()))), ..Default::default() };
+            let mut app = SoundApp::new(Engine::default(), None, services);
+            crate::menus::invoke_menu(&mut app, "file.import_audio", "File > Import > Audio...");
+            let mut h = Harness::builder()
+                .with_context_setup(|ctx| {
+                    crate::framework::install_headless(ctx);
+                    crate::fonts::install(ctx, true);
+                })
+                .with_size(vec2(1000.0, 700.0))
+                .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+            h.run_steps(3);
+            h.get_by_label("Browse…").click();
+            h.run_steps(2);
+            if adopt {
+                h.get_by_role_and_label(egui::Role::CheckBox, "Use tagged loop tempo in an empty session").focus();
+                h.run_steps(2);
+                h.key_press(egui::Key::Space);
+                h.run_steps(2);
+            }
+            h.get_by_role_and_label(egui::Role::Button, "OK").click();
+            h.run_steps(3);
+            let session = h.state().engine.session();
+            assert_eq!(session.tracks.len(), 1, "{:?}", h.state().ui.status);
+            assert_eq!(session.tracks[0].clips()[0].length, 120_000);
+            assert_eq!(session.tempo.tempo_at_tick(0), if adopt { 96.0 } else { 120.0 });
+        }
+        std::fs::remove_file(file).unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

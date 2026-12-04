@@ -1928,6 +1928,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Use files at the session sample rate and keep them available until you save the session." => "请使用与会话采样率相同的文件，并在保存会话前保持文件可用。",
         "Use in playlist" => "在播放列表中使用",
         "Use source picture packets" => "使用源画面数据包",
+        "Use tagged loop tempo in an empty session" => "在空会话中使用循环标注的速度",
         "User Presets" => "用户预设",
         "User Time Stamp" => "用户时间戳",
         "User presets need the desktop app." => "用户预设需要桌面版。",

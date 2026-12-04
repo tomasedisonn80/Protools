@@ -155,7 +155,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Audio...",
             ["File", "Import"],
             Some("Cmd+Shift+I"),
-            "{path | paths: [..], track?: target track, at?: position, source_offset?: nonnegative samples after resampling, new_tracks?: true (false uses `track` or the selected audio track), preserve_native?: false (same-rate PCM WAV/AIFF)}",
+            "{path | paths: [..], track?: target track, at?: position, source_offset?: nonnegative samples after resampling, new_tracks?: true (false uses `track` or the selected audio track), preserve_native?: false (same-rate PCM WAV/AIFF), adopt_loop_tempo?: false (first tagged loop in an empty session)}",
             always,
             import_audio
         ),
@@ -638,6 +638,7 @@ fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {
         .transpose()?
         .unwrap_or(false);
     let rate = e.session().sample_rate.hz();
+    let mut adopt_loop_tempo = bool_or(p, "adopt_loop_tempo", false) && e.session().content_end() == 0;
     let mut out = Vec::new();
     for path in &paths {
         let name = std::path::Path::new(path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or("Audio").to_string();
@@ -648,6 +649,10 @@ fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {
             Some(decoded) => decoded,
             None => crate::io::decode_import_with_format(path, rate, preserve_native)?,
         };
+        if adopt_loop_tempo && let Some(bpm) = decoded.loop_tempo {
+            let _ = e.session_mut().tempo.set_tempo(0, bpm);
+            adopt_loop_tempo = false;
+        }
         out.push(crate::io::place_decoded(e, &name, decoded, Some(path.as_str()), placement)?);
     }
     Ok(json!({"imported": out}))

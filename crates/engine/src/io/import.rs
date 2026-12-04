@@ -127,6 +127,7 @@ pub struct DecodedImport {
     native_digest: Option<String>,
     native_depth: Option<super::pcm_depth::Depth>,
     production: Option<super::FieldRecorderMetadata>,
+    pub(crate) loop_tempo: Option<f64>,
 }
 
 impl DecodedImport {
@@ -159,7 +160,20 @@ pub fn decode_import_with_format(path: &str, rate: u32, preserve_native: bool) -
     let native_digest = preserve_native.then(|| super::native_source::fingerprint(&bytes));
     let native_depth = native_digest.as_ref().and_then(|_| super::pcm_depth::read(&bytes, FileFormat::of(&info)));
     let production = super::field_recorder::parse_wave(&bytes, audio.buffer.num_channels());
-    Ok(DecodedImport { key: file_key(Path::new(path)), rate, info, audio, native_digest, native_depth, production })
+    let loop_tempo = declared_wave_loop_tempo(&bytes);
+    Ok(DecodedImport { key: file_key(Path::new(path)), rate, info, audio, native_digest, native_depth, production, loop_tempo })
+}
+
+// The documented ACID metadata chunk describes a WAV loop and its original tempo.
+fn declared_wave_loop_tempo(bytes: &[u8]) -> Option<f64> {
+    if !matches!(bytes.get(..4), Some(b"RIFF" | b"RF64")) || bytes.get(8..12)? != b"WAVE" {
+        return None;
+    }
+    let data = super::pcm_depth::descriptor(bytes, b"acid", u32::from_le_bytes)?;
+    let flags = u32::from_le_bytes(data.get(..4)?.try_into().ok()?);
+    let beats = u32::from_le_bytes(data.get(12..16)?.try_into().ok()?);
+    let bpm = f64::from(f32::from_le_bytes(data.get(20..24)?.try_into().ok()?));
+    (flags & 1 == 0 && beats != 0 && crate::cmd::valid_declared_tempo(bpm)).then_some(bpm)
 }
 
 pub(super) fn decode_import_bytes(name: &str, bytes: &[u8], rate: u32, preserve_native: bool) -> Result<(craft_audio::AudioInfo, Arc<SourceAudio>)> {

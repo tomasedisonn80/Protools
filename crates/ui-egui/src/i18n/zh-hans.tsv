@@ -2231,3 +2231,4 @@ automation	trim	微调
 	Import tempo and meter	导入速度和拍号
 	Import key signatures	导入调号
 	Clip List only	仅片段列表
+	Use tagged loop tempo in an empty session	在空会话中使用循环标注的速度
