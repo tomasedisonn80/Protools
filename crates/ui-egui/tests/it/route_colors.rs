@@ -76,8 +76,8 @@ fn route_colors_follow_bus_identity_in_track_and_send_controls_after_rename_and_
     assert!(swatches(&harness, teal).iter().any(|rect| rect.width() == 2.0 && send.rect().contains(rect.center())));
     send.click();
     harness.run_steps(3);
-    harness.get_by_label("Rhythm Group");
-    harness.get_by_label("Echo Bus");
+    harness.get_by_role_and_label(Role::Button, "Rhythm Group");
+    harness.get_by_role_and_label(Role::Button, "Echo Bus");
     assert!(swatches(&harness, purple).iter().any(|rect| rect.size() == vec2(8.0, 8.0)));
     assert!(swatches(&harness, teal).iter().any(|rect| rect.size() == vec2(8.0, 8.0)));
 }
