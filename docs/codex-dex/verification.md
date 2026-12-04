@@ -5,11 +5,14 @@ Candidate `3f71dc6e` has Linux regression evidence for **699** of the [1,000 inv
 
 All 18 selected Linux tests passed in the latest checkpoint. Ten new workflows cover bus master routing, renderer monitor delivery, sampler macros and legato, MIDI Studio profile recall and transfer, banked group keys, shared group link settings, and editable group gain and crossfade curves. The renderer tests compared monitor and bounced PCM. The scoped file-access guard passed.
 
-The full native Linux desktop and CLI build at `33333272` passed an Xvfb playtest. It reopened an
+The full native Linux desktop and CLI build at `219238c2` passed an Xvfb playtest. It reopened an
 11-track project, exercised automation and range selection in the MIDI and Score editors, and tiled
 the native Edit and Mix windows on both axes. Independent FFmpeg probes checked the 48 kHz WAV and
-MP3 bounces. Tests use generated audio, video, and MIDI. Selected timing and input tests use
-simulated devices.
+MP3 bounces. All 471 regression checks passed at `9ed904aa`, which updates only desktop test
+fixtures from the native build source. Both revisions are included in merge `0a835a53`, which
+synchronized all 129 incoming `main` commits. Tests use generated audio, video, and MIDI. Selected
+timing and input tests use simulated devices.
+[Main branch synchronization](https://github.com/tomasedisonn80/Protools/pull/1)
 
 | Inventory ID | Workflow | Passing Linux regression |
 | --- | --- | --- |

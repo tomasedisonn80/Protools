@@ -279,9 +279,10 @@ acceptance check. Linux regression evidence covers **699 workflows**, including 
 **301 inventory entries remain open.**
 [Linux verification](docs/codex-dex/verification.md)
 
-The full native Linux desktop and CLI build at `33333272` reopened an edited 11-track project,
+The full native Linux desktop and CLI build at `219238c2` reopened an edited 11-track project,
 exercised MIDI and Score range selection, tiled the native Edit and Mix windows, and exported
-48 kHz WAV and MP3. The verification page lists exact tests and source revisions.
+48 kHz WAV and MP3. All 471 regression checks passed on the synchronized branch.
+[Main branch synchronization](https://github.com/tomasedisonn80/Protools/pull/1)
 
 ### Codex-Dex downloads
 
