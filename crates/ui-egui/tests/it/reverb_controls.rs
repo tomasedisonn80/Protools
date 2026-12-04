@@ -91,3 +91,62 @@ fn room_reverb_decay_dynamics_follows_threshold_and_ratio_of_original_bursts() {
     assert!(slope(&low_threshold, 24_000) < quiet * 0.4);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn reverb_wet_eq_shapes_reflections_and_tail_without_treating_the_dry_signal() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-reverb-wet-eq").unwrap();
+    let mut impulse = vec![0.0; 146_000];
+    impulse[24_000] = 0.8;
+    let (mut harness, track) = reverb(&root, impulse, json!({"mix":100,"pre_delay":0,"decay":1.45,"early_reflections":100,"late_tail":0}));
+    let tone = |pcm: &[f32], hz: f32| {
+        let (a, b) = pcm.iter().enumerate().fold((0.0f32, 0.0f32), |(a, b), (frame, &value)| {
+            let (s, c) = (std::f32::consts::TAU * hz * frame as f32 / 48_000.0).sin_cos();
+            (a + s * value, b + c * value)
+        });
+        a.hypot(b)
+    };
+    let read = |harness: &Harness<'_, SoundApp>| render(harness.state().engine.session(), 146_000, 997);
+    let eq_mode = |harness: &mut Harness<'_, SoundApp>, name: &str| {
+        harness.get_by_role_and_label(Role::ComboBox, "Wet EQ").scroll_to_me();
+        harness.run_steps(4);
+        harness.get_by_role_and_label(Role::ComboBox, "Wet EQ").click();
+        harness.run_steps(2);
+        harness.get_by_label(name).click();
+        harness.run_steps(2);
+    };
+    let set = |harness: &mut Harness<'_, SoundApp>, name, value| {
+        harness.state_mut().engine.execute("mix.insert_param", &json!({"track":track,"slot":0,"param":name,"value":value})).unwrap();
+    };
+    let assert_mid_band = |flat: &[f32], shaped: &[f32]| {
+        let flat_mid = tone(flat, 1000.0);
+        let flat_high = tone(flat, 9000.0);
+        assert!(flat_mid > 0.001 && flat_high > 0.001);
+        let mid_ratio = tone(shaped, 1000.0) / flat_mid;
+        let high_ratio = tone(shaped, 9000.0) / flat_high;
+        assert!((3.8..4.2).contains(&mid_ratio), "mid gain ratio {mid_ratio}");
+        assert!((0.9..1.15).contains(&high_ratio), "high gain ratio {high_ratio}");
+    };
+
+    let early_flat = read(&harness);
+    slider(&mut harness, "Wet Mid Gain", 12.0);
+    eq_mode(&mut harness, "EQ On");
+    let early_shaped = read(&harness);
+    assert_mid_band(&early_flat[24_000..32_000], &early_shaped[24_000..32_000]);
+
+    set(&mut harness, "early_reflections", 0);
+    set(&mut harness, "late_tail", 100);
+    harness.run_steps(2);
+    let late_shaped = read(&harness);
+    eq_mode(&mut harness, "EQ Bypass");
+    let late_flat = read(&harness);
+    assert_mid_band(&late_flat[24_000..145_000], &late_shaped[24_000..145_000]);
+
+    set(&mut harness, "mix", 0);
+    harness.run_steps(2);
+    let dry = read(&harness);
+    eq_mode(&mut harness, "EQ On");
+    let dry_with_eq = read(&harness);
+    assert!(dry[24_000] > 0.4);
+    assert_eq!(dry, dry_with_eq);
+    std::fs::remove_dir_all(root).unwrap();
+}

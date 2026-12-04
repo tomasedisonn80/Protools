@@ -3,7 +3,7 @@
 
 use super::dynamics::compress_gr;
 use crate::biquad::{Biquad, FilterType};
-use crate::params::{Params, lin, log};
+use crate::params::{Params, choice, lin, log};
 use crate::util::{DelayLine, Smoother, flush, frames_in, ms_to_samples, sane_channels, sane_sr, time_coef};
 use crate::{Category, ParamInfo, Plugin, PluginInfo, Unit, db_to_gain, gain_to_db};
 
@@ -15,6 +15,12 @@ const SIZE_MAX: f32 = 1.6;
 const LAST_REFLECTION_MS: f32 = 19.4;
 const DECAY_THRESHOLD: usize = 10;
 const DECAY_RATIO: usize = 11;
+const WET_EQ: usize = 12;
+const WET_LOW: usize = 13;
+const WET_MID: usize = 14;
+const WET_MID_FREQUENCY: usize = 15;
+const WET_HIGH: usize = 16;
+const WET_EQ_MODES: &[&str] = &["EQ Bypass", "EQ On"];
 // Left and right arrival times and relative amplitudes for four nearby surfaces.
 const REFLECTIONS: [(f32, f32, f32); 4] = [(5.9, 7.1, 0.30), (8.3, 11.3, 0.22), (12.9, 14.5, 0.17), (17.7, LAST_REFLECTION_MS, 0.12)];
 
@@ -50,12 +56,17 @@ macro_rules! reverb_params {
             lin("late_tail", "Late Tail", 0.0, 100.0, 100.0, Unit::Percent),
             lin("decay_threshold", "Decay Threshold", -60.0, 0.0, -24.0, Unit::Db),
             log("decay_ratio", "Decay Ratio", 1.0, 12.0, 1.0, Unit::Ratio),
+            choice("wet_eq", "Wet EQ", WET_EQ_MODES, 0),
+            lin("wet_low_gain", "Wet Low Gain", -18.0, 18.0, 0.0, Unit::Db),
+            lin("wet_mid_gain", "Wet Mid Gain", -18.0, 18.0, 0.0, Unit::Db),
+            log("wet_mid_frequency", "Wet Mid Frequency", 180.0, 6000.0, 1000.0, Unit::Hz),
+            lin("wet_high_gain", "Wet High Gain", -18.0, 18.0, 0.0, Unit::Db),
         ]
     };
 }
 
-static ROOM_PARAMS: [ParamInfo; 12] = reverb_params!(25.0, 10.0, 1.2, 6000.0, 70.0);
-static PLATE_PARAMS: [ParamInfo; 12] = reverb_params!(30.0, 20.0, 2.5, 10000.0, 85.0);
+static ROOM_PARAMS: [ParamInfo; WET_HIGH + 1] = reverb_params!(25.0, 10.0, 1.2, 6000.0, 70.0);
+static PLATE_PARAMS: [ParamInfo; WET_HIGH + 1] = reverb_params!(30.0, 20.0, 2.5, 10000.0, 85.0);
 
 pub static ROOM_INFO: PluginInfo = PluginInfo {
     id: "room_reverb",
@@ -177,6 +188,45 @@ impl DecayDynamics {
     }
 }
 
+#[derive(Default)]
+struct WetEq {
+    filters: [[Biquad; 3]; 2],
+    active: bool,
+}
+
+impl WetEq {
+    fn update(&mut self, p: &Params, sr: f32) {
+        let gains = [p.v(WET_LOW), p.v(WET_MID), p.v(WET_HIGH)];
+        let active = p.on(WET_EQ) && gains != [0.0; 3];
+        if self.active != active {
+            self.reset();
+            self.active = active;
+        }
+        if active {
+            let q = std::f32::consts::FRAC_1_SQRT_2;
+            for [low, mid, high] in &mut self.filters {
+                low.set(FilterType::LowShelf, 180.0, q, gains[0], sr);
+                mid.set(FilterType::Peak, p.v(WET_MID_FREQUENCY), 1.0, gains[1], sr);
+                high.set(FilterType::HighShelf, 6000.0, q, gains[2], sr);
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.filters.iter_mut().flatten().for_each(Biquad::reset);
+    }
+
+    #[inline]
+    fn process(&mut self, mut stereo: [f32; 2]) -> [f32; 3] {
+        for (sample, bank) in stereo.iter_mut().zip(&mut self.filters) {
+            for band in bank {
+                *sample = band.process_sample(*sample);
+            }
+        }
+        [0.5 * (stereo[0] + stereo[1]), stereo[0], stereo[1]]
+    }
+}
+
 /// FDN reverb shared by the room and plate models.
 pub struct Reverb {
     info: &'static PluginInfo,
@@ -198,6 +248,7 @@ pub struct Reverb {
     early: Smoother,
     late: Smoother,
     dynamics: DecayDynamics,
+    wet_eq: WetEq,
     lfo: f32,
 }
 
@@ -231,6 +282,7 @@ impl Reverb {
             early: Smoother::new(0.0),
             late: Smoother::new(1.0),
             dynamics: DecayDynamics::new(),
+            wet_eq: WetEq::default(),
             lfo: 0.0,
         };
         r.update();
@@ -259,6 +311,7 @@ impl Reverb {
         }
         self.damp = (-std::f32::consts::TAU * self.p.v(4) / sr).exp();
         self.dynamics.configure(self.p.v(DECAY_THRESHOLD), self.p.v(DECAY_RATIO), self.p.v(2), sr);
+        self.wet_eq.update(&self.p, sr);
         self.update_gains();
     }
 
@@ -370,6 +423,7 @@ impl Plugin for Reverb {
         self.early.snap();
         self.late.snap();
         self.dynamics.reset();
+        self.wet_eq.reset();
         self.update_gains();
         self.lfo = 0.0;
     }
@@ -442,8 +496,10 @@ impl Plugin for Reverb {
             let mid = 0.5 * (wl + wr);
             let side = 0.5 * (wl - wr) * w;
             let (wl, wr) = (mid + side, mid - side);
+            // EQ both the reflections and the tail, before either is blended with the dry input.
+            let wet = if self.wet_eq.active { self.wet_eq.process([wl, wr]) } else { [mid, wl, wr] };
             let m = self.mix.next();
-            mix_out(io, ch, n, [mid, wl, wr], m);
+            mix_out(io, ch, n, wet, m);
         }
     }
 
