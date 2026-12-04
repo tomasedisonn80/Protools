@@ -7,6 +7,8 @@ use soundcraft_model::FileFormat;
 use soundcraft_model::{BusId, ChannelFormat, Clip, ClipContent, Session, Source, SourceAudio, SourceId, TrackId, TrackKind};
 use soundcraft_time::{Range, SampleRate, Samples};
 use std::ffi::OsStr;
+use std::fs::{File, Metadata};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -442,6 +444,104 @@ pub(crate) fn make_dir(dir: impl AsRef<Path>) -> Result<()> {
     let checked = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
     crate::file_access::check_write(checked).map_err(EngineError::Io)?;
     std::fs::create_dir_all(dir).map_err(|err| EngineError::Io(format!("{}: {err}", dir.display())))
+}
+
+fn checked_read_metadata(path: &Path) -> Result<Metadata> {
+    crate::file_access::check_read(path).map_err(EngineError::Io)?;
+    std::fs::metadata(path).map_err(|error| EngineError::Io(format!("{}: {error}", path.display())))
+}
+
+fn read_directory_metadata(path: &Path) -> Result<Metadata> {
+    let info = checked_read_metadata(path)?;
+    if !info.is_dir() {
+        return Err(EngineError::Io(format!("{}: select a folder", path.display())));
+    }
+    Ok(info)
+}
+
+fn is_regular_read_entry(path: &Path) -> bool {
+    crate::file_access::check_read(path).is_ok() && std::fs::symlink_metadata(path).is_ok_and(|info| info.is_file())
+}
+
+fn write_entry_exists(path: &Path) -> Result<bool> {
+    let parent = path.parent().ok_or_else(|| EngineError::Io(format!("{}: no parent folder", path.display())))?;
+    crate::file_access::check_write(parent).map_err(EngineError::Io)?;
+    Ok(std::fs::symlink_metadata(path).is_ok())
+}
+
+fn create_dir_new(path: &Path) -> Result<io::Result<()>> {
+    crate::file_access::check_write(path).map_err(EngineError::Io)?;
+    Ok(std::fs::create_dir(path))
+}
+
+#[cfg(unix)]
+fn file_identity(info: &Metadata) -> (u64, u64, i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    (info.dev(), info.ino(), info.ctime(), info.ctime_nsec())
+}
+
+fn with_exclusive_file<T>(path: &Path, write: impl FnOnce() -> Result<T>) -> Result<T> {
+    crate::file_access::check_write(path).map_err(EngineError::Io)?;
+    let fail = |error: io::Error| EngineError::Io(format!("{}: {error}", path.display()));
+    let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).map_err(fail)?;
+    if !lock.metadata().map_err(fail)?.is_file() {
+        return Err(EngineError::Io(format!("{}: not a regular file", path.display())));
+    }
+    lock.try_lock().map_err(|error| EngineError::Io(format!("{}: {error}", path.display())))?;
+    write()
+}
+
+fn move_file_new(source: &Path, target: &Path) -> Result<io::Result<()>> {
+    crate::file_access::check_write(source).map_err(EngineError::Io)?;
+    crate::file_access::check_write(target).map_err(EngineError::Io)?;
+    Ok(move_new(source, target))
+}
+
+#[cfg(unix)]
+fn same_volume(file: &File, _source: &Path, _folder: &Path, destination: &Metadata) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(file.metadata()?.dev() == destination.dev())
+}
+
+#[cfg(windows)]
+fn same_volume(_file: &File, source: &Path, folder: &Path, _destination: &Metadata) -> io::Result<bool> {
+    fn mount(path: &Path) -> io::Result<String> {
+        let name = windows_path(path)?;
+        winsafe::GetVolumePathName(name).map_err(|error| io::Error::from_raw_os_error(error.raw() as i32))
+    }
+    Ok(mount(source)?.eq_ignore_ascii_case(&mount(folder)?))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn same_volume(_file: &File, _source: &Path, _folder: &Path, _destination: &Metadata) -> io::Result<bool> {
+    Ok(true)
+}
+
+#[cfg(windows)]
+fn windows_path(path: &Path) -> io::Result<&str> {
+    path.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "The filename must be valid Unicode"))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn move_new(source: &Path, target: &Path) -> io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    renameat_with(CWD, source, CWD, target, RenameFlags::NOREPLACE).map_err(|error| io::Error::from_raw_os_error(error.raw_os_error()))
+}
+
+#[cfg(windows)]
+fn move_new(source: &Path, target: &Path) -> io::Result<()> {
+    winsafe::MoveFileEx(windows_path(source)?, Some(windows_path(target)?), winsafe::co::MOVEFILE::WRITE_THROUGH)
+        .map_err(|error| io::Error::from_raw_os_error(error.raw() as i32))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn move_new(source: &Path, target: &Path) -> io::Result<()> {
+    std::fs::hard_link(source, target)?;
+    if let Err(error) = std::fs::remove_file(source) {
+        let _ = std::fs::remove_file(target);
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// `path` with its links followed, inside the automation read root when there is one. The root is

@@ -2,12 +2,11 @@
 use super::cache::with_profile_writer;
 use super::metadata::{self, FileText, Header};
 use super::{AudioFileProperties, EntryMatch, WorkspaceFileVersion, extension, walk, workspace_children};
-use crate::io::{canonical_path, open_checked_file};
+use crate::io::{Metadata, canonical_path, is_regular_read_entry, open_checked_file, read_directory_metadata};
 use crate::{EngineError, Result, file_access};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::fs::Metadata;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
@@ -54,13 +53,13 @@ struct DirectoryIdentity {
 impl DirectoryIdentity {
     fn new(info: &Metadata) -> Self {
         #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
+        let (device, inode, _, _) = crate::io::file_identity(info);
         Self {
             created: info.created().ok(),
             #[cfg(unix)]
-            device: info.dev(),
+            device,
             #[cfg(unix)]
-            inode: info.ino(),
+            inode,
         }
     }
 }
@@ -116,7 +115,7 @@ pub fn refresh_workspace_index(root: &Path, cache: &Path, force: bool, canceled:
     }
     let root = canonical_path(root)?;
     crate::file_access::check_write(cache).map_err(EngineError::Io)?;
-    let info = std::fs::metadata(&root).map_err(|error| EngineError::Io(format!("{}: {error}", root.display())))?;
+    let info = read_directory_metadata(&root)?;
     let key = root_key(&root);
     let (slot, old) = root_slot(cache, &key);
     if slot.is_none() {
@@ -271,8 +270,7 @@ pub(super) fn search_catalog(cache: &Path, query: &super::MediaQuery, canceled: 
 }
 
 fn online_match(path: &Path, file: IndexedFile, query: &super::MediaQuery, probes: &mut usize) -> Option<EntryMatch> {
-    let info = std::fs::symlink_metadata(path).ok()?.is_file();
-    if !info {
+    if !is_regular_read_entry(path) {
         return None;
     }
     if !query.uses_header() {
@@ -305,10 +303,7 @@ fn entry_path(root: &Path, key: &str) -> Option<PathBuf> {
 
 impl Library {
     fn online(&self, files: &BTreeMap<String, IndexedFile>) -> bool {
-        let Ok(info) = std::fs::metadata(&self.path) else { return false };
-        if !info.is_dir() {
-            return false;
-        }
+        let Ok(info) = read_directory_metadata(&self.path) else { return false };
         if DirectoryIdentity::new(&info) == self.identity {
             return true;
         }
