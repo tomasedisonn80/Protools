@@ -19,6 +19,7 @@ pub mod feature_names;
 pub mod file_access;
 pub mod inspect;
 pub mod io;
+mod midi_mirror;
 pub mod no_input;
 pub mod score;
 pub mod session_metadata;
@@ -26,6 +27,7 @@ pub mod tap_tempo;
 pub mod tempo_draw;
 pub mod track_names;
 pub mod transcript;
+pub mod window_layouts;
 
 use serde_json::{Value, json};
 use soundcraft_model::{BeatAnchors, ChannelFormat, Clip, Session, SourceId, TrackId, TrackKind, ZoomState};
@@ -555,7 +557,13 @@ impl Engine {
             self.last_selection.clone(),
             Arc::clone(&self.automation_capture),
         );
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(self, params)));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let result = (spec.run)(self, params)?;
+            if !Arc::ptr_eq(&before, &self.doc) {
+                midi_mirror::reconcile(self, &before, id)?;
+            }
+            Ok(result)
+        }));
         let result = match result {
             Ok(r) => r,
             Err(p) => {

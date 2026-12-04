@@ -121,7 +121,10 @@
 	Coalesce Clip Gain to Volume Automation	将片段增益合并到音量自动化
 	Coalesce Pan Guide Automation	合并声像引导自动化
 	Coalesce Trim Automation	合并微调自动化
+	Compensate VCA While Writing	写入自动化时补偿 VCA
+	Write VCA Member Level	写入 VCA 成员电平
 	Coalesce VCA Controller Automation	合并 VCA 控制器自动化
+	Coalesce VCA in Selection	合并选区内的 VCA 自动化
 	Coalesce Volume Automation to Clip Gain	将音量自动化合并到片段增益
 	Collaboration	协作
 	Color Palette	调色板
@@ -264,6 +267,10 @@
 	MIDI	MIDI
 	MIDI Beat Clock output: {error}	MIDI 节拍时钟输出：{error}
 	MIDI Beat Clock...	MIDI 节拍时钟...
+	MIDI Control Surface...	MIDI 控制台…
+	Control Surface Source	控制台输入源
+	Control Surface Channel	控制台 MIDI 通道
+	CC 16–23 control the first eight track faders. Notes 60 and 61 play and stop.	CC 16–23 控制前八个轨道推子。音符 60 和 61 分别用于播放和停止。
 	MIDI Controls	MIDI 控制
 	MIDI Editor	MIDI 编辑器
 	MIDI Editors	MIDI 编辑器
@@ -297,6 +304,7 @@
 	Monitor MIDI on Selected Instrument	在所选乐器轨道上监听 MIDI
 	MIDI Track Offsets	MIDI 轨道偏移
 	MIDI...	MIDI...
+	Single MIDI track (Format 0)	单条 MIDI 轨道（格式 0）
 	Machine Track Arming	机器轨道待录
 	Machine Track Arming Profiles...	机器轨道待录配置文件...
 	Main Counter	主计数器
@@ -322,6 +330,7 @@
 	Mic Preamps	麦克风前置放大器
 	Min:Secs	分:秒
 	Minimal	最简
+	Link MIDI Clips	链接 MIDI 片段
 	Mirrored MIDI Editing	镜像 MIDI 编辑
 	Mix	混音
 	Mix Window Views	混音窗口视图
@@ -768,6 +777,10 @@
 	Ticks	Tick
 	Time Scale	时间刻度
 	MIDI Timecode Input...	MIDI 时间码输入…
+	MIDI Timecode Output...	MIDI 时间码输出…
+	MIDI Timecode Destination	MIDI 时间码目标
+	MIDI Timecode output supports 24, 25, 29.97 Drop, and 30 fps.	MIDI 时间码输出支持 24、25、29.97 丢帧和 30 帧/秒。
+	MIDI Timecode output: {error}	MIDI 时间码输出：{error}
 	MIDI Timecode Source	MIDI 时间码源
 	MIDI Timecode synchronized	MIDI 时间码已同步
 	Waiting for MIDI Timecode	正在等待 MIDI 时间码
@@ -1118,6 +1131,7 @@ automation	trim	微调
 	MIDI Merge	MIDI 合并
 	Main Output Format	主输出格式
 	Move Clips	移动片段
+	Copy Insert	复制插入插件
 	Move Insert	移动插入
 	Move Notes	移动音符
 	Move Track	移动轨道
@@ -1574,6 +1588,8 @@ automation	trim	微调
 	Minutes	分钟
 	Pencil pattern	铅笔图案
 	Preserve audio source folders	保留音频源文件夹
+	Preserve track folders	保留轨道文件夹
+	Import mode	导入模式
 	Preserve original WAV or AIFF	保留原始 WAV 或 AIFF
 	Saved a copy with {frames} audio frames removed	已保存副本，移除了 {frames} 帧音频
 	Trim handles (ms)	裁剪预留（毫秒）
@@ -2170,3 +2186,48 @@ automation	trim	微调
 	Timecode {value}	时间码 {value}
 	Workspace {number}	工作区 {number}
 	PCM (16-bit)	PCM（16 位）
+	Commit Mix Automation	提交混音自动化
+	Keep Volume, Pan and Mute Editable	保留可编辑的音量、声像和静音
+	Render Volume, Pan and Mute	渲染音量、声像和静音
+	Commit Routing	提交路由设置
+	Copy Sends	复制发送
+	Copy Group Membership	复制组成员关系
+	Donor configuration	来源工程配置
+	Donor session path	来源工程路径
+	Import Configuration	导入配置
+	Import from Session…	从工程导入…
+	Read Configurations	读取配置
+	The donor configuration has no name.	来源配置没有名称。
+	The session has no window configurations.	该工程没有窗口配置。
+	Freeze Tracks by Type	按类型冻结轨道
+	Audio Tracks	音频轨道
+	Auxiliary Tracks	辅助轨道
+	Instrument Tracks	乐器轨道
+	Freeze Selected Types	冻结所选类型
+	Unfreeze Selected Types	解冻所选类型
+	Frozen tracks ({count})	已冻结轨道（{count}）
+	MIDI Polyphonic Expression	MIDI 复音表情
+	Playback uses a compatible instrument and preserves expression on each MIDI channel.	播放时使用兼容乐器，并保留各 MIDI 通道的表情。
+	Controlled by MIDI surface	由 MIDI 控制台控制
+	Assign MIDI Surface Parameter	分配 MIDI 控制台参数
+	Add audio mix	添加音频混音
+	Audio mix {number}	音频混音 {number}
+	Burn timecode into picture	将时间码烧录到画面
+	Commit	提交轨道
+	Include picture	包含画面
+	Metadata value {number}	元数据值 {number}
+	Move mix {number} earlier	向前移动混音 {number}
+	Move mix {number} later	向后移动混音 {number}
+	Remove metadata rule {number}	移除元数据规则 {number}
+	Remove mix {number}	移除混音 {number}
+	Use source picture packets	使用源画面数据包
+	{field}, metadata field {number}	{field}，元数据字段 {number}
+	{online} online · {offline} offline	{online} 在线 · {offline} 离线
+	{operator}, metadata operator {number}	{operator}，元数据运算符 {number}
+	{} · Offline	{} · 离线
+	Split format 0 by MIDI channel	按 MIDI 通道拆分格式 0
+	Create tracks as	创建轨道为
+	Instrument tracks	乐器轨道
+	Import tempo and meter	导入速度和拍号
+	Import key signatures	导入调号
+	Clip List only	仅片段列表

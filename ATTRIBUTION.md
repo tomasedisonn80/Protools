@@ -31,6 +31,9 @@ locations using the same Rust test module and license.
 The metadata index test uses the same original PCM generation to verify refreshes and
 uses an intentionally truncated fixture for a file whose header cannot be read.
 Workspace file operation tests also generate their disposable WAV fixtures from constant samples.
+Metadata search fixtures use the same generated samples and encode original author and description
+values in Broadcast Wave headers.
+Offline catalog fixtures use generated WAV files in disposable library folders.
 
 `crates/ui-egui/tests/it/missing_audio.rs` generates PCM takes from constant samples with
 `craft-audio` to test missing-media discovery, verification and playback. These test files are

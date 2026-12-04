@@ -1,7 +1,7 @@
 //! Inspect chosen folders without loading media into the session or editing its links.
 use super::{parse_fingerprint, pcm_depth};
 use crate::io::workspace::{EntryMatch, walk_roots};
-use crate::io::{audio_hash, canonical_path, native_source, open_checked_file, probe_audio_file, workspace_children};
+use crate::io::{audio_hash, canonical_path, checked_read_metadata, native_source, open_checked_file, probe_audio_file, workspace_children};
 use crate::{EngineError, Result};
 use serde::Serialize;
 use soundcraft_model::{FileFormat, Session, SourceId};
@@ -141,8 +141,7 @@ impl<'a> Scan<'a> {
 
     fn visit(&mut self, file: &Path, canceled: &impl Fn() -> bool) -> Result<EntryMatch> {
         let Some(path) = file.to_str() else { return Ok(EntryMatch::Excluded) };
-        crate::file_access::check_read(file).map_err(EngineError::Io)?;
-        let bytes = std::fs::metadata(file).map_err(|error| EngineError::Io(error.to_string()))?.len();
+        let bytes = checked_read_metadata(file)?.len();
         let name = file.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
         let mut sources: BTreeSet<usize> = self.names.get(&name).into_iter().flatten().copied().collect();
         let mut fingerprint = None;

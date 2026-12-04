@@ -15,6 +15,7 @@ mod playlist_transfer;
 mod preset_receiver;
 mod preset_sends;
 mod recall;
+mod vca_range;
 pub use playlist_assignment::playlist_assignment_compatible;
 pub use recall::PresetRecall;
 
@@ -198,6 +199,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{tracks?} — adds main and send trim offsets to their respective automation lanes",
             has_selection,
             coalesce_trim
+        ),
+        cmd!(
+            "track.coalesce_vca_range",
+            "Coalesce VCA in Selection",
+            ["Track"],
+            None,
+            "{tracks?, start?, end?} — commits VCA gain and mute in the selected time range",
+            has_selection,
+            vca_range::coalesce
         ),
         cmd!(
             "track.coalesce_vca",

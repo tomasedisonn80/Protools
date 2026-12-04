@@ -154,6 +154,7 @@ pub enum Dialog {
         path: String,
         mode: SessionImportMode,
         overlay_playlists: bool,
+        preserve_track_folders: bool,
         attributes: SessionImportAttributes,
         link_media: bool,
         placement: SessionImportPlacement,
@@ -188,8 +189,12 @@ pub enum Dialog {
     BounceResults(Vec<BounceFileReport>),
     BounceMovie {
         path: String,
+        picture: bool,
+        source_picture: bool,
+        burn_timecode: bool,
         timecode: bool,
         audio: soundcraft_engine::io::MovieAudioCodec,
+        sources: Vec<Option<BusId>>,
     },
     ExportClips {
         path: String,
@@ -228,10 +233,22 @@ pub enum Dialog {
         path: String,
         key: String,
     },
+    ImportMidi {
+        path: String,
+        split_channels: bool,
+        track_kind: &'static str,
+        tempo_map: bool,
+        key_signatures: bool,
+    },
     ImportVideo {
         path: String,
         destination: Option<TrackId>,
         import_audio: bool,
+    },
+    ExportMidi {
+        title: String,
+        path: String,
+        single_track: bool,
     },
     ExportAaf {
         title: String,
@@ -594,7 +611,7 @@ impl Dialogs {
             Dialog::SourceProperties(_) => "source_properties",
             Dialog::ElasticProperties(_) => "elastic_properties",
             Dialog::TrackBounce { .. } => "track_bounce",
-            Dialog::PathPrompt { .. } | Dialog::ExportAaf { .. } => "path",
+            Dialog::PathPrompt { .. } | Dialog::ImportMidi { .. } | Dialog::ExportAaf { .. } | Dialog::ExportMidi { .. } => "path",
             Dialog::ImportVideo { .. } => "import_video",
             Dialog::FieldRecorderMatch(_) => "field_recorder_match",
             Dialog::FieldRecorderExpansion(_) => "field_recorder_expand",
@@ -868,13 +885,24 @@ impl Dialogs {
                 template_category: None,
             },
             "file.import_audio" => Dialog::PathPrompt { cmd: id.into(), title: "Import Audio".into(), path: home, key: "path".into() },
-            "file.import_midi" => Dialog::PathPrompt { cmd: id.into(), title: "Import MIDI".into(), path: home, key: "path".into() },
+            "file.import_midi" => {
+                Dialog::ImportMidi { path: home, split_channels: false, track_kind: "instrument", tempo_map: true, key_signatures: false }
+            }
             "file.import_video" => Dialog::ImportVideo { path: String::new(), destination: None, import_audio: true },
-            "file.bounce_movie" => Dialog::BounceMovie { path: bounce_dialog_path(e, "mov"), timecode: true, audio: Default::default() },
+            "file.bounce_movie" => Dialog::BounceMovie {
+                path: bounce_dialog_path(e, "mov"),
+                picture: true,
+                source_picture: false,
+                burn_timecode: false,
+                timecode: true,
+                audio: Default::default(),
+                sources: vec![None],
+            },
             "file.import_session_data" => Dialog::ImportSessionData {
                 path: home,
                 mode: SessionImportMode::NewTracks,
                 overlay_playlists: false,
+                preserve_track_folders: false,
                 attributes: SessionImportAttributes::default(),
                 link_media: false,
                 placement: SessionImportPlacement::Relative,
@@ -1215,6 +1243,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
             | "track.bounce"
             | "session.export_missing_plugins"
             | "file.export_aaf"
+            | "file.export_midi"
             | "file.export_omf"
             | "file.export_session_text"
             | "file.bounce_movie"
@@ -1366,6 +1395,7 @@ fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialo
         path,
         mode,
         overlay_playlists,
+        preserve_track_folders,
         attributes,
         link_media,
         placement,
@@ -1379,7 +1409,7 @@ fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialo
     else {
         return None;
     };
-    egui::ComboBox::from_id_salt("import_session_mode").selected_text(crate::localization::text(mode.label())).show_ui(ui, |ui| {
+    egui::ComboBox::from_label(crate::localization::text("Import mode")).selected_text(crate::localization::text(mode.label())).show_ui(ui, |ui| {
         for choice in [NewTracks, ExistingTrack, MatchTracks, AutomationRange, MarkerRulers] {
             ui.selectable_value(mode, choice, crate::localization::text(choice.label()));
         }
@@ -1394,15 +1424,17 @@ fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialo
         let session = app.engine.session();
         ui.label(crate::localization::text("Source track name"));
         crate::widgets::named_text_field(ui.text_edit_singleline(source_track), crate::localization::text("Source track name"));
-        ui.label(crate::localization::text("Destination track"));
         let name = destination_track.and_then(|id| session.track(id)).map(|track| track.name.as_str());
-        egui::ComboBox::from_id_salt("import_session_destination")
+        egui::ComboBox::from_label(crate::localization::text("Destination track"))
             .selected_text(name.unwrap_or(crate::localization::text("Select a track")))
             .show_ui(ui, |ui| {
                 for track in &session.tracks {
                     ui.selectable_value(destination_track, Some(track.id), &track.name);
                 }
             });
+    }
+    if *mode == NewTracks {
+        crate::widgets::checkbox(ui, preserve_track_folders, crate::localization::text("Preserve track folders"));
     }
     if *mode != AutomationRange {
         attributes.show(app, ui);
@@ -1425,6 +1457,9 @@ fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialo
             params["automation_from"] = json!(source_track.trim());
             params["automation_to"] = json!(destination_track);
         } else {
+            if *mode == NewTracks && *preserve_track_folders {
+                params["preserve_track_folders"] = json!(true);
+            }
             if *mode == ExistingTrack {
                 params["tracks"] = json!([source_track.trim()]);
                 params["destination_track"] = json!(destination_track);
@@ -1484,12 +1519,14 @@ fn session_import_placement_params(params: &mut Value, placement: SessionImportP
 fn session_import_placement_form(ui: &mut egui::Ui, placement: &mut SessionImportPlacement, destination_timecode: &mut String) {
     use SessionImportPlacement::{Absolute, Relative, Specified};
 
-    ui.label(crate::localization::text("Donor session start"));
-    egui::ComboBox::from_id_salt("import_session_placement").selected_text(crate::localization::text(placement.label())).show_ui(ui, |ui| {
-        for choice in [Relative, Absolute, Specified] {
-            ui.selectable_value(placement, choice, crate::localization::text(choice.label()));
-        }
-    });
+    egui::ComboBox::from_label(crate::localization::text("Donor session start")).selected_text(crate::localization::text(placement.label())).show_ui(
+        ui,
+        |ui| {
+            for choice in [Relative, Absolute, Specified] {
+                ui.selectable_value(placement, choice, crate::localization::text(choice.label()));
+            }
+        },
+    );
     if *placement == Specified {
         let label = crate::localization::text("Destination timecode");
         ui.label(label);
@@ -1681,7 +1718,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::SourceProperties(_) => "Audio Source Properties",
         Dialog::ElasticProperties(_) => "Elastic Properties",
         Dialog::TrackBounce { .. } => "Bounce Track",
-        Dialog::PathPrompt { title, .. } | Dialog::ExportAaf { title, .. } | Dialog::Number { title, .. } => title.as_str(),
+        Dialog::PathPrompt { title, .. } | Dialog::ExportAaf { title, .. } | Dialog::ExportMidi { title, .. } | Dialog::Number { title, .. } => {
+            title.as_str()
+        }
+        Dialog::ImportMidi { .. } => "Import MIDI",
         Dialog::ImportVideo { .. } => "Import Video",
         Dialog::FieldRecorderMatch(_) => "Match Field Recorder Channel",
         Dialog::FieldRecorderExpansion(_) => "Expand Field Recorder Channels",
@@ -1779,8 +1819,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     bounce_params = bounce_form(app, ui, dialog, enter);
                 }
                 Dialog::BounceResults(files) => keep = !bounce_sources::show_results(ui, files, enter),
-                Dialog::BounceMovie { path, timecode, audio } => {
-                    action = movie_bounce_form(app, ui, path, timecode, audio, enter);
+                dialog @ Dialog::BounceMovie { .. } => {
+                    action = movie_bounce_form(app, ui, dialog, enter);
                 }
                 Dialog::ExportClips { path, format, sample_rate } => {
                     action = export_clips_form(app, ui, path, format, sample_rate, enter).map(|params| ("file.export_clips".into(), params));
@@ -1846,8 +1886,18 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::PathPrompt { cmd, path, key, .. } => {
                     action = native_import_path_form(app, ui, cmd, path, key, enter);
                 }
+                dialog @ Dialog::ImportMidi { .. } => {
+                    action = import_midi_form(app, ui, dialog, enter);
+                }
                 Dialog::ImportVideo { path, destination, import_audio } => {
                     action = import_video_form(app, ui, path, destination, import_audio, enter);
+                }
+                Dialog::ExportMidi { path, single_track, .. } => {
+                    crate::widgets::checkbox(ui, single_track, crate::localization::text("Single MIDI track (Format 0)"));
+                    action = path_prompt_form(app, ui, "file.export_midi", path, "path", enter).map(|(cmd, mut params)| {
+                        params["format"] = json!(u8::from(!*single_track));
+                        (cmd, params)
+                    });
                 }
                 Dialog::ExportAaf { path, render_fades, .. } => {
                     action = aaf_export_form(app, ui, path, render_fades, enter);
@@ -2221,6 +2271,31 @@ fn relink_audio_form(
     let (command, field) = if substitute { ("file.substitute_missing_audio", "path") } else { ("file.relink_audio_identity", "dir") };
     path_prompt_form(app, ui, command, location, field, enter).map(|(cmd, mut params)| {
         params["source"] = json!(source);
+        (cmd, params)
+    })
+}
+
+fn import_midi_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<DialogCommand> {
+    let Dialog::ImportMidi { path, split_channels, track_kind, tempo_map, key_signatures } = dialog else { return None };
+    let choices = [
+        ("instrument", crate::localization::text("Instrument tracks")),
+        ("midi", crate::localization::text("MIDI tracks")),
+        ("clip_list", crate::localization::text("Clip List only")),
+    ];
+    let current = choices.iter().find(|(value, _)| value == track_kind).map_or(choices[0].1, |(_, label)| *label);
+    egui::ComboBox::from_label(crate::localization::text("Create tracks as")).selected_text(current).show_ui(ui, |ui| {
+        for (value, label) in choices {
+            ui.selectable_value(track_kind, value, label);
+        }
+    });
+    crate::widgets::checkbox(ui, split_channels, crate::localization::text("Split format 0 by MIDI channel"));
+    crate::widgets::checkbox(ui, tempo_map, crate::localization::text("Import tempo and meter"));
+    crate::widgets::checkbox(ui, key_signatures, crate::localization::text("Import key signatures"));
+    path_prompt_form(app, ui, "file.import_midi", path, "path", enter).map(|(cmd, mut params)| {
+        params["split_channels"] = json!(split_channels);
+        params["tempo_map"] = json!(tempo_map);
+        params["key_signatures"] = json!(key_signatures);
+        params["track_kind"] = json!(track_kind);
         (cmd, params)
     })
 }
@@ -2866,14 +2941,8 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
     })
 }
 
-fn movie_bounce_form(
-    app: &mut SoundApp,
-    ui: &mut egui::Ui,
-    path: &mut String,
-    timecode: &mut bool,
-    audio: &mut soundcraft_engine::io::MovieAudioCodec,
-    enter: bool,
-) -> Option<(String, Value)> {
+fn movie_bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<DialogCommand> {
+    let Dialog::BounceMovie { path, picture, source_picture, burn_timecode, timecode, audio, sources } = dialog else { return None };
     use soundcraft_engine::io::MovieAudioCodec;
     let name = |codec| {
         crate::localization::text(match codec {
@@ -2885,8 +2954,16 @@ fn movie_bounce_form(
         ui.selectable_value(audio, MovieAudioCodec::Pcm, name(MovieAudioCodec::Pcm));
         ui.selectable_value(audio, MovieAudioCodec::Aac, name(MovieAudioCodec::Aac));
     });
-    ui.checkbox(timecode, crate::localization::text("Include timecode track"));
+    crate::widgets::checkbox(ui, picture, crate::localization::text("Include picture"));
+    ui.add_enabled(*picture && !*burn_timecode, egui::Checkbox::new(source_picture, crate::localization::text("Use source picture packets")));
+    ui.add_enabled(*picture && !*source_picture, egui::Checkbox::new(burn_timecode, crate::localization::text("Burn timecode into picture")));
+    ui.add_enabled(*picture, egui::Checkbox::new(timecode, crate::localization::text("Include timecode track")));
+    movie_audio_sources(ui, app.engine.session(), sources);
     path_prompt_form(app, ui, "file.bounce_movie", path, "path", enter).map(|(cmd, mut params)| {
+        params["picture"] = json!(picture);
+        params["source_picture"] = json!(*picture && *source_picture);
+        params["burn_timecode"] = json!(*picture && *burn_timecode);
+        params["sources"] = json!(sources);
         params["timecode"] = json!(timecode);
         params["audio"] = json!(audio.id());
         (cmd, params)
@@ -3024,6 +3101,51 @@ fn bounce_source_form(ui: &mut egui::Ui, session: &Session, source: &mut Option<
         }
     });
     source.is_none_or(|bus| session.bus(bus).is_some())
+}
+
+fn movie_audio_sources(ui: &mut egui::Ui, session: &Session, sources: &mut Vec<Option<BusId>>) {
+    enum Change {
+        Move(usize, usize),
+        Remove(usize),
+    }
+    let mut change = None;
+    let count = sources.len();
+    egui::ScrollArea::vertical().id_salt("movie_audio_mixes").max_height(220.0).show(ui, |ui| {
+        for (index, source) in sources.iter_mut().enumerate() {
+            ui.push_id(index, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let number = index + 1;
+                    let name = crate::localized_format!("Audio mix {number}", number = number);
+                    bounce_source_form(ui, session, source, &name);
+                    if count > 1 {
+                        let earlier = crate::localized_format!("Move mix {number} earlier", number = number);
+                        if ui.add_enabled(index > 0, egui::Button::new(earlier)).clicked() {
+                            change = Some(Change::Move(index, index - 1));
+                        }
+                        let later = crate::localized_format!("Move mix {number} later", number = number);
+                        if ui.add_enabled(index + 1 < count, egui::Button::new(later)).clicked() {
+                            change = Some(Change::Move(index, index + 1));
+                        }
+                        let remove = crate::localized_format!("Remove mix {number}", number = number);
+                        if ui.button(remove).clicked() {
+                            change = Some(Change::Remove(index));
+                        }
+                    }
+                });
+            });
+        }
+    });
+    match change {
+        Some(Change::Move(from, to)) => sources.swap(from, to),
+        Some(Change::Remove(index)) => {
+            sources.remove(index);
+        }
+        None => {}
+    }
+    if ui.add_enabled(count < soundcraft_engine::io::MAX_MOVIE_AUDIO_STREAMS, egui::Button::new(crate::localization::text("Add audio mix"))).clicked()
+    {
+        sources.push(session.busses.iter().find(|bus| !sources.contains(&Some(bus.id))).map(|bus| bus.id));
+    }
 }
 
 fn bounce_dialog_path(engine: &Engine, extension: &str) -> String {
@@ -3369,6 +3491,343 @@ mod tests {
         let bytes = std::fs::read(output).unwrap();
         let movie = soundcraft_video::isobmff::open(&bytes).unwrap();
         assert!(movie.tracks.iter().any(|track| matches!(track.codec(), Some(soundcraft_video::isobmff::CodecConfig::Aac(_)))));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn bounce_movie_dialog_can_exclude_existing_picture_and_keep_the_sample_range() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-audio-only-mov-dialog").unwrap());
+        let input = dir.0.join("Source.mov");
+        let output = dir.0.join("Audio Only.mov");
+        std::fs::write(&input, soundcraft_video::synth::mjpeg_pcm_mov(8).unwrap()).unwrap();
+        let picked = output.clone();
+        let mut engine = Engine::default();
+        engine.execute("file.import_video", &json!({"path":input})).unwrap();
+        engine.execute("edit.select", &json!({"start":4_037,"end":10_041})).unwrap();
+        let services = crate::Services { pick_save: Some(Box::new(move |_, _| Some(picked.clone()))), ..Default::default() };
+        let mut app = SoundApp::new(engine, None, services);
+        crate::menus::invoke_menu(&mut app, "file.bounce_movie", "File > Bounce Movie...");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(
+                |ui, app| {
+                    crate::bounce::step(app, ui.ctx());
+                    show(app, ui.ctx());
+                },
+                app,
+            );
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::CheckBox, "Include picture").focus();
+        h.run_steps(1);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "Bounce").click();
+        h.run_steps(15);
+        assert!(output.is_file(), "{}", h.state().ui.status);
+        let bytes = std::fs::read(output).unwrap();
+        let movie = soundcraft_video::isobmff::open(&bytes).unwrap();
+        assert_eq!(movie.tracks.len(), 1);
+        assert_eq!(movie.tracks[0].kind, soundcraft_video::isobmff::TrackKind::Audio);
+        let (_, audio) = craft_audio::decode(&bytes, Some("mov")).unwrap();
+        assert_eq!(audio.frames(), 6_004);
+        assert!(audio.peak() > 0.05);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn bounce_movie_dialog_keeps_the_user_order_of_audio_mixes() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_model::{ChannelFormat, Route, SendSlot, TrackKind};
+
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-movie-streams-dialog").unwrap());
+        let input = dir.0.join("Source.mov");
+        let output = dir.0.join("Delivery.mov");
+        std::fs::write(&input, soundcraft_video::synth::mjpeg_pcm_mov(8).unwrap()).unwrap();
+        let picked = output.clone();
+        let mut engine = Engine::default();
+        engine.session_mut().frame_rate = soundcraft_time::FrameRate::Fps24;
+        engine.execute("file.import_video", &json!({"path":input})).unwrap();
+        engine.execute("edit.select", &json!({"start":4_000,"end":16_000})).unwrap();
+        let s = engine.session_mut();
+        let program = s.add_bus("Program", ChannelFormat::Stereo);
+        let dialogue = s.add_bus("Dialogue", ChannelFormat::Mono);
+        let track = s.tracks.iter_mut().find(|track| track.kind == TrackKind::Audio).unwrap();
+        track.mixer.output = Route::Bus(program);
+        track.mixer.sends[0] = Some(SendSlot::new(Route::Bus(dialogue)));
+        let services = crate::Services { pick_save: Some(Box::new(move |_, _| Some(picked.clone()))), ..Default::default() };
+        let mut app = SoundApp::new(engine, None, services);
+        crate::menus::invoke_menu(&mut app, "file.bounce_movie", "File > Bounce Movie...");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1100.0, 750.0))
+            .build_ui_state(
+                |ui, app| {
+                    crate::bounce::step(app, ui.ctx());
+                    show(app, ui.ctx());
+                },
+                app,
+            );
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Audio mix 1").focus();
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        h.get_by_label("Program").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "Add audio mix").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "Move mix 2 earlier").focus();
+        h.run_steps(1);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "Bounce").click();
+        h.run_steps(35);
+        assert!(output.is_file(), "{}", h.state().ui.status);
+        let bytes = std::fs::read(output).unwrap();
+        let movie = soundcraft_video::isobmff::open(&bytes).unwrap();
+        use soundcraft_video::isobmff::TrackKind as StreamKind;
+        let audio = movie.tracks.iter().filter(|track| track.kind == StreamKind::Audio).map(|track| track.handler_name.as_str()).collect::<Vec<_>>();
+        assert_eq!(audio, ["Dialogue", "Program"]);
+        assert!(movie.tracks.iter().any(|track| track.kind == StreamKind::Video));
+        assert!(
+            movie
+                .tracks
+                .iter()
+                .any(|track| matches!(track.codec(), Some(soundcraft_video::isobmff::CodecConfig::Timecode(tc)) if tc.start_frame == Some(2)))
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn bounce_movie_dialog_offers_source_packets_and_visible_timecode_as_distinct_choices() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_video::isobmff::{CodecConfig, TrackKind};
+
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-movie-picture-dialog").unwrap());
+        let input = dir.0.join("Source.mp4");
+        let picture = soundcraft_video::synth::h264_mp4_with(8, 2, 8, 6, 24, &|_, _, _| [90, 128, 128]).unwrap();
+        std::fs::write(&input, picture).unwrap();
+        for (choice, rendered) in [("Use source picture packets", false), ("Burn timecode into picture", true)] {
+            let output = dir.0.join(format!("{rendered}.mov"));
+            let picked = output.clone();
+            let mut engine = Engine::default();
+            engine.session_mut().frame_rate = soundcraft_time::FrameRate::Fps24;
+            engine.execute("file.import_video", &json!({"path":input,"import_audio":false})).unwrap();
+            let services = crate::Services { pick_save: Some(Box::new(move |_, _| Some(picked.clone()))), ..Default::default() };
+            let mut app = SoundApp::new(engine, None, services);
+            crate::menus::invoke_menu(&mut app, "file.bounce_movie", "File > Bounce Movie...");
+            let mut h = Harness::builder()
+                .with_context_setup(|ctx| {
+                    crate::framework::install_headless(ctx);
+                    crate::fonts::install(ctx, true);
+                })
+                .with_size(vec2(1000.0, 700.0))
+                .build_ui_state(
+                    |ui, app| {
+                        crate::bounce::step(app, ui.ctx());
+                        show(app, ui.ctx());
+                    },
+                    app,
+                );
+            h.run_steps(3);
+            h.get_by_role_and_label(egui::Role::CheckBox, choice).focus();
+            h.run_steps(1);
+            h.key_press(egui::Key::Space);
+            h.run_steps(2);
+            h.get_by_label("Browse…").click();
+            h.run_steps(2);
+            h.get_by_role_and_label(egui::Role::Button, "Bounce").click();
+            h.run_steps(40);
+            assert!(output.is_file(), "{}", h.state().ui.status);
+            let bytes = std::fs::read(output).unwrap();
+            let movie = soundcraft_video::isobmff::open(&bytes).unwrap();
+            let stream = movie.tracks.iter().find(|track| track.kind == TrackKind::Video).unwrap();
+            let codec = stream.codec().unwrap();
+            if rendered {
+                assert!(matches!(codec, CodecConfig::Jpeg { .. }));
+                let frame = soundcraft_video::Movie::open(bytes).unwrap().frame_at(0.0).unwrap();
+                assert!(frame.rgba.chunks_exact(4).any(|p| p[0] >= 192 && p[1] >= 192 && p[2] >= 192));
+            } else {
+                assert!(matches!(codec, CodecConfig::Avc(_)));
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn midi_import_dialog_splits_format_zero_notes_and_controllers_by_channel() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_model::ClipContent;
+
+        let file = std::env::temp_dir().join(format!("sc-midi-import-channels-{}.mid", std::process::id()));
+        // Format 0, 96 PPQ. Notes on channels 2 and 10, and a controller-only channel 5.
+        let bytes =
+            b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x18\0\x91\x3C\x64\0\x99\x26\x64\x30\xB4\x07\x50\x30\x81\x3C\x40\0\x89\x26\x40\0\xFF\x2F\0";
+        std::fs::write(&file, bytes).unwrap();
+        let picked = file.clone();
+        let services = crate::Services { pick_open: Some(Box::new(move |_, _| Some(picked.clone()))), ..Default::default() };
+        let mut app = SoundApp::new(Engine::default(), None, services);
+        crate::menus::invoke_menu(&mut app, "file.import_midi", "File > Import > MIDI...");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+        h.run_steps(3);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::CheckBox, "Split format 0 by MIDI channel").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "OK").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        std::fs::remove_file(file).unwrap();
+
+        assert!(h.state().dialogs.open_name().is_none(), "{:?}", h.state().ui.status);
+        let tracks = &h.state().engine.session().tracks;
+        assert_eq!(tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["MIDI · Ch 2", "MIDI · Ch 5", "MIDI · Ch 10"]);
+        for (track, channel) in tracks.iter().zip([1, 4, 9]) {
+            let ClipContent::Midi { sequence } = &track.clips()[0].content else { panic!("expected MIDI clip") };
+            if channel == 4 {
+                assert!(sequence.notes.is_empty());
+                assert_eq!(sequence.ctrls.iter().map(|event| (event.channel, event.tick, event.value)).collect::<Vec<_>>(), [(4, 480, 80)]);
+            } else {
+                assert!(sequence.ctrls.is_empty());
+                assert_eq!(sequence.notes.iter().map(|note| (note.channel, note.start, note.length)).collect::<Vec<_>>(), [(channel, 0, 960)]);
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn midi_import_dialog_creates_a_plain_midi_track_without_loading_an_instrument() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_model::{ClipContent, TrackKind};
+
+        let file = std::env::temp_dir().join(format!("sc-midi-import-plain-{}.mid", std::process::id()));
+        let bytes = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x0C\0\x92\x40\x60\x60\x82\x40\x40\0\xFF\x2F\0";
+        std::fs::write(&file, bytes).unwrap();
+        let picked = file.clone();
+        let services = crate::Services { pick_open: Some(Box::new(move |_, _| Some(picked.clone()))), ..Default::default() };
+        let mut app = SoundApp::new(Engine::default(), None, services);
+        crate::menus::invoke_menu(&mut app, "file.import_midi", "File > Import > MIDI...");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+        h.run_steps(3);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Create tracks as").click();
+        h.run_steps(2);
+        h.get_by_label("MIDI tracks").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "OK").click();
+        h.run_steps(2);
+
+        assert!(h.state().dialogs.open_name().is_none(), "{:?}", h.state().ui.status);
+        let [track] = h.state().engine.session().tracks.as_slice() else { panic!("expected one MIDI track") };
+        assert_eq!(track.kind, TrackKind::Midi);
+        assert!(track.instrument.is_none() && track.mixer.inserts.iter().all(Option::is_none));
+        let ClipContent::Midi { sequence } = &track.clips()[0].content else { panic!("expected MIDI clip") };
+        let [note] = sequence.notes.as_slice() else { panic!("expected one MIDI note") };
+        assert_eq!((note.channel, note.pitch, note.velocity, note.length), (2, 64, 96, 960));
+
+        let legacy = h.state_mut().engine.execute("file.import_midi", &json!({"path": file}));
+        std::fs::remove_file(file).unwrap();
+        legacy.unwrap();
+        let old_track = &h.state().engine.session().tracks[1];
+        assert_eq!(old_track.kind, TrackKind::Instrument);
+        assert!(old_track.instrument.is_some());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn midi_import_dialog_maps_key_changes_at_project_tempo_when_tempo_import_is_disabled() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_midi::{PPQ, Smf, write_smf};
+
+        let file = std::env::temp_dir().join(format!("sc-midi-import-keys-{}.mid", std::process::id()));
+        let smf = Smf {
+            tempos: vec![(0, 192.0), (i64::from(PPQ), 170.0)],
+            meters: vec![(0, 5, 8)],
+            key_sigs: vec![(0, -7, false), (i64::from(PPQ), 3, true)],
+            ..Default::default()
+        };
+        std::fs::write(&file, write_smf(&smf).unwrap()).unwrap();
+        let picked = file.clone();
+        let services = crate::Services { pick_open: Some(Box::new(move |_, _| Some(picked.clone()))), ..Default::default() };
+        let mut engine = Engine::default();
+        let session = engine.session_mut();
+        session.tempo.set_tempo(0, 96.0).unwrap();
+        session.key_signatures = vec![(0, "C major".into()), (15_000, "E major".into())];
+        let original_tempo = session.tempo.clone();
+        let mut app = SoundApp::new(engine, None, services);
+        crate::menus::invoke_menu(&mut app, "file.import_midi", "File > Import > MIDI...");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+        h.run_steps(3);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        for label in ["Import tempo and meter", "Import key signatures"] {
+            h.get_by_role_and_label(egui::Role::CheckBox, label).focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Space);
+            h.run_steps(2);
+        }
+        h.get_by_role_and_label(egui::Role::Button, "OK").click();
+        h.run_steps(2);
+        std::fs::remove_file(file).unwrap();
+
+        assert!(h.state().dialogs.open_name().is_none(), "{:?}", h.state().ui.status);
+        let session = h.state().engine.session();
+        assert_eq!(session.tempo.tempos(), original_tempo.tempos());
+        assert_eq!(session.tempo.meters(), original_tempo.meters());
+        assert_eq!(session.key_signatures, [(0, "Cb major".into()), (15_000, "E major".into()), (30_000, "F# minor".into())]);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

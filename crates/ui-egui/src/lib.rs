@@ -477,6 +477,11 @@ struct TouchVolume {
     last_at: Samples,
 }
 
+struct VcaRide {
+    db: f32,
+    previous_fader: f32,
+}
+
 struct TrimFader {
     track: TrackId,
     slot: Option<usize>,
@@ -705,6 +710,7 @@ pub struct SoundApp {
     /// Tracks that wrote at least one point in Write mode during the current pass.
     wrote_tracks: std::collections::HashSet<TrackId>,
     touch_volume: Option<TouchVolume>,
+    vca_rides: std::collections::BTreeMap<TrackId, VcaRide>,
     trim_pass_tracks: std::collections::BTreeSet<TrackId>,
     trim_fader: Option<TrimFader>,
     plugin_param_drag: Option<PluginParamDrag>,

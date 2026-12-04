@@ -60,6 +60,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("window.config_new", "New Configuration", "Window > Configurations > New Configuration...", None),
     ("window.config_update", "Update Active Configuration", "Window > Configurations > Update Active Configuration", None),
     ("window.config_recall", "Recall Window Configuration", "", None),
+    ("window.config_import", "Import from Session…", "Window > Configurations > Import from Session…", None),
     ("window.layout_undo", "Undo Layout Recall", "", None),
     ("window.layout_redo", "Redo Layout Recall", "", None),
     ("window.config_auto_update", "Auto-Update Active Configuration", "Window > Configurations > Auto-Update Active Configuration", None),
@@ -308,6 +309,7 @@ pub fn tree() -> Vec<MenuNode> {
     insert_path(&mut roots, "File > Bounce Movie...");
     insert_path(&mut roots, "Window > Reset Panel Layout");
     insert_path(&mut roots, "Edit > Clear Front Layer");
+    insert_path(&mut roots, "Clip > Link MIDI Clips");
     insert_path(&mut roots, "Edit > Nudge Clip Content Left");
     insert_path(&mut roots, "Edit > Nudge Clip Content Right");
     insert_path(&mut roots, "Edit > Selection > Shrink Edit Start to Next Edit Point");
@@ -412,6 +414,8 @@ pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
                                         instrument_menu(app, ui);
                                     }
                                     if c.path == "Track > Commit..." {
+                                        commit_automation_menu(app, ui, None);
+                                        commit_routing_menu(app, ui, None);
                                         let multiple = app.engine.session().edit.selected_tracks.len() > 1;
                                         if ui.add_enabled(multiple, egui::Button::new(crate::localization::text("Commit Tracks Together"))).clicked()
                                         {
@@ -440,6 +444,9 @@ pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
                                             ui.close();
                                         }
                                     }
+                                }
+                                if root.path == "Track" {
+                                    freeze_tracks_menu(app, ui);
                                 }
                                 if root.path == "AudioSuite" {
                                     ui.separator();
@@ -480,6 +487,10 @@ pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(egui::RichText::new(title).color(t.text_dim));
+                    let frozen = soundcraft_engine::cmd::frozen_track_ids(app.engine.session()).count();
+                    if frozen > 0 {
+                        ui.label(crate::localized_format!("Frozen tracks ({count})", count = frozen));
+                    }
                 });
             });
         },
@@ -676,9 +687,11 @@ const MENU_WINDOWS: &[(&str, &str)] = &[
     ("Setup > MIDI > MIDI Beat Clock...", "window.playback_engine"),
     ("Setup > Hardware...", "window.playback_engine"),
     ("Setup > Playback Engine...", "window.playback_engine"),
+    ("Setup > MIDI > MIDI Control Surface...", "window.playback_engine"),
     ("Setup > MIDI > MIDI Input Devices...", "window.playback_engine"),
     ("Setup > MIDI > MIDI Machine Control...", "window.playback_engine"),
     ("Setup > MIDI > MIDI Timecode Input...", "window.playback_engine"),
+    ("Setup > MIDI > MIDI Timecode Output...", "window.playback_engine"),
     ("Setup > I/O...", "window.io_setup"),
     ("Setup > Keyboard Shortcuts...", "window.shortcuts"),
     ("Setup > Session", "setup.session"),
@@ -709,6 +722,65 @@ pub fn live_label(app: &SoundApp, id: Option<&str>) -> Option<String> {
         )),
         _ => None,
     }
+}
+
+fn options_submenu(ui: &mut egui::Ui, label: &str, contents: impl FnOnce(&mut egui::Ui)) {
+    use egui::containers::menu::{MenuConfig, SubMenuButton};
+    let config = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    SubMenuButton::new(crate::localization::text(label)).config(config).ui(ui, contents);
+}
+
+fn freeze_tracks_menu(app: &mut SoundApp, ui: &mut egui::Ui) {
+    use soundcraft_model::TrackKind;
+    let kinds = [(TrackKind::Audio, "Audio Tracks"), (TrackKind::Aux, "Auxiliary Tracks"), (TrackKind::Instrument, "Instrument Tracks")];
+    options_submenu(ui, "Freeze Tracks by Type", |ui| {
+        let key = ui.scope_id().with("freeze_types");
+        let mut chosen = ui.data(|data| data.get_temp::<[bool; 3]>(key)).unwrap_or([true; 3]);
+        for ((_, label), selected) in kinds.iter().zip(&mut chosen) {
+            ui.checkbox(selected, crate::localization::text(label));
+        }
+        ui.data_mut(|data| data.insert_temp(key, chosen));
+        let types: Vec<_> = kinds.iter().zip(chosen).filter_map(|((kind, _), selected)| selected.then_some(kind.id())).collect();
+        for (label, value) in [("Freeze Selected Types", true), ("Unfreeze Selected Types", false)] {
+            if ui.add_enabled(!types.is_empty(), egui::Button::new(crate::localization::text(label))).clicked() {
+                let _ = app.run("track.freeze_all", json!({"types": types, "value": value}));
+                ui.close();
+            }
+        }
+    });
+}
+
+pub(crate) fn commit_automation_menu(app: &mut SoundApp, ui: &mut egui::Ui, tracks: Option<&[u64]>) {
+    ui.menu_button(crate::localization::text("Commit Mix Automation"), |ui| {
+        for (label, mode) in [("Keep Volume, Pan and Mute Editable", "editable"), ("Render Volume, Pan and Mute", "bake")] {
+            if ui.button(crate::localization::text(label)).clicked() {
+                let mut params = json!({"mix_automation": mode});
+                if let Some(tracks) = tracks {
+                    params["tracks"] = json!(tracks);
+                }
+                let _ = app.run("track.commit", params);
+                ui.close();
+            }
+        }
+    });
+}
+
+pub(crate) fn commit_routing_menu(app: &mut SoundApp, ui: &mut egui::Ui, tracks: Option<&[u64]>) {
+    options_submenu(ui, "Commit Routing", |ui| {
+        let key = ui.scope_id().with("commit_routing");
+        let (mut copy_sends, mut copy_groups) = ui.data(|data| data.get_temp::<(bool, bool)>(key)).unwrap_or((true, false));
+        ui.checkbox(&mut copy_sends, crate::localization::text("Copy Sends"));
+        ui.checkbox(&mut copy_groups, crate::localization::text("Copy Group Membership"));
+        ui.data_mut(|data| data.insert_temp(key, (copy_sends, copy_groups)));
+        if ui.button(crate::localization::text("Commit")).clicked() {
+            let mut params = json!({"copy_sends": copy_sends, "copy_groups": copy_groups});
+            if let Some(tracks) = tracks {
+                params["tracks"] = json!(tracks);
+            }
+            let _ = app.run("track.commit", params);
+            ui.close();
+        }
+    });
 }
 
 /// Menu-style invocation: may open a dialog.
@@ -1006,7 +1078,12 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             json!({"value": false})
         }
         "window.configurations" => toggle(&mut app.ui.show_configurations),
-        "window.config_new" | "window.config_update" | "window.config_recall" | "window.layout_undo" | "window.layout_redo" => {
+        "window.config_new"
+        | "window.config_update"
+        | "window.config_recall"
+        | "window.config_import"
+        | "window.layout_undo"
+        | "window.layout_redo" => {
             return Some(crate::windows::configuration_command(app, id, p));
         }
         "window.arrange_tile_h" | "window.arrange_tile_v" => {

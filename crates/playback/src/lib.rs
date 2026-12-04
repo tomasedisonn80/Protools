@@ -31,7 +31,9 @@ pub fn loops(range: Range) -> bool {
 pub mod beat_clock;
 pub mod devices;
 pub mod midi;
+mod midi_output;
 pub mod record;
+pub mod timecode_output;
 
 pub use devices::AudioConfig;
 
@@ -187,7 +189,8 @@ struct Shared {
     offline_preview: scrub::OfflineAudition,
     loudness: Mutex<loudness::Published>,
     loudness_reset: std::sync::atomic::AtomicU64,
-    beat_clock: beat_clock::Output,
+    beat_clock: Arc<midi_output::Output>,
+    timecode_output: Arc<midi_output::Output>,
 }
 
 impl Default for Shared {
@@ -205,6 +208,7 @@ impl Default for Shared {
             loudness: Mutex::default(),
             loudness_reset: std::sync::atomic::AtomicU64::new(0),
             beat_clock: Default::default(),
+            timecode_output: Default::default(),
         }
     }
 }
@@ -508,8 +512,12 @@ impl Player {
             let mut side = self.side();
             let (enabled, destination, offset) = beat_clock::settings(&s);
             let destination = destination.filter(|_| enabled);
-            if let Err(error) = side.beat_clock.set(&self.shared, destination, offset) {
+            if let Err(error) = side.beat_clock.set(&self.shared.beat_clock, destination, offset, Some(0xFC)) {
                 log::warn!("MIDI Beat Clock output: {error}");
+            }
+            let output = timecode_output::destination(&s).filter(|_| timecode_output::supported(s.frame_rate));
+            if let Err(error) = side.timecode_output.set(&self.shared.timecode_output, output, 0, None) {
+                log::warn!("MIDI Timecode output: {error}");
             }
             (side.prepare(&s), side.gone_tracks(&s))
         };
@@ -597,6 +605,11 @@ impl Player {
     /// Report a failure to open the selected MIDI Beat Clock output.
     pub fn midi_beat_clock_error(&self) -> Option<String> {
         self.side().beat_clock.error.clone()
+    }
+
+    /// Report a failure to open the selected MIDI Timecode output.
+    pub fn midi_timecode_output_error(&self) -> Option<String> {
+        self.side().timecode_output.error.clone()
     }
 
     /// Start playback at `from`, stopping at `end`, or looping `looped`.

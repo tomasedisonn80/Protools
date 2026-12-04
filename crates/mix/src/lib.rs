@@ -75,7 +75,7 @@ mod send_automation;
 mod strip;
 mod threads;
 
-pub use automation::{FaderAutomation, FaderAutomationSample};
+pub use automation::{FaderAutomation, FaderAutomationSample, VcaMemberLevel};
 use automation::{copy_with_gain, pan_at, pan_segment, send_level, transport_at};
 pub use clip_filters::{CLIP_CUT_MAX_HZ, CLIP_CUT_MIN_HZ, CLIP_EQ_BYPASS, ClipInputCut};
 pub use clips::{
@@ -93,9 +93,9 @@ pub use midi::{
 };
 pub use mpe::{MIDI_EXPRESSION_PREFIX, midi_expression_enabled};
 pub use offline::{
-    MAX_RENDER_SAMPLES, RangeRender, fold_down_stereo, render_bus, render_clips, render_range, render_track_insert_prefix,
-    render_track_insert_prefix_with_tail, render_track_pre_fader, render_track_pre_fader_with_tail, render_track_selection, source_channels,
-    track_insert_tail_end,
+    MAX_RENDER_SAMPLES, RangeRender, fold_down_stereo, render_bus, render_clips, render_range, render_track_commit_controls,
+    render_track_insert_prefix, render_track_insert_prefix_with_tail, render_track_pre_fader, render_track_pre_fader_with_tail,
+    render_track_selection, source_channels, track_insert_tail_end,
 };
 pub use pan::itu_stereo_fold;
 use pan::{PanSpec, apply_matrix, apply_matrix_span, build_matrix};

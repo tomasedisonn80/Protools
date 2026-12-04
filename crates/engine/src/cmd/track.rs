@@ -182,12 +182,17 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             freeze
         ),
+        cmd!("track.freeze_all", "Freeze Tracks by Type", [], None, "{types?: [audio|aux|instrument], value?: bool}", super::always, freeze_all),
+        cmd!(query "track.freeze_status", "Frozen Tracks", [], None, "{}", super::always, |e, _| {
+            let tracks: Vec<_> = frozen_track_ids(e.session()).collect();
+            Ok(json!({"count": tracks.len(), "tracks": tracks}))
+        }),
         cmd!(
             "track.commit",
             "Commit...",
             ["Track"],
             Some("Alt+Shift+C"),
-            "{tracks?, selection?: bool, start?, end?, length?, preserve_clips?: bool, merge_tails?: bool, through_slot?: zero-based index, source_action?: keep|inactive|hide_inactive, placement?: adjacent|grouped}",
+            "{tracks?, selection?: bool, start?, end?, length?, preserve_clips?: bool, merge_tails?: bool, through_slot?: zero-based index, source_action?: keep|inactive|hide_inactive, placement?: adjacent|grouped, mix_automation?: editable|bake, copy_sends?: bool, copy_groups?: bool}",
             has_selection,
             commit
         ),
@@ -1459,8 +1464,58 @@ fn freeze(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"tracks": tracks, "value": value}))
 }
 
+const FREEZE_KINDS: [TrackKind; 3] = [TrackKind::Audio, TrackKind::Aux, TrackKind::Instrument];
+
+/// Tracks with available freeze audio, including tracks made inactive after freezing.
+pub fn frozen_track_ids(s: &soundcraft_model::Session) -> impl Iterator<Item = TrackId> + '_ {
+    soundcraft_model::freeze::caches(&s.edit)
+        .filter_map(|(id, cache)| (s.pool.contains(cache.source) && s.track(id).is_some_and(|track| track.frozen)).then_some(id))
+}
+
+fn freeze_all(e: &mut Engine, params: &Value) -> Result<Value> {
+    const CMD: &str = "track.freeze_all";
+    let kinds = match params.get("types") {
+        None => FREEZE_KINDS.to_vec(),
+        Some(value) => {
+            let kinds = value.as_array().filter(|values| !values.is_empty()).ok_or_else(|| bad(CMD, "Choose at least one track type"))?;
+            kinds
+                .iter()
+                .map(|kind| {
+                    kind.as_str()
+                        .and_then(TrackKind::from_id)
+                        .filter(|kind| FREEZE_KINDS.contains(kind))
+                        .ok_or_else(|| bad(CMD, "Choose `audio`, `aux`, or `instrument` track types"))
+                })
+                .collect::<Result<Vec<_>>>()?
+        }
+    };
+    let s = e.session();
+    let selected = s.tracks.iter().filter(|track| kinds.contains(&track.kind));
+    let freeze_next = |track: &&soundcraft_model::Track| {
+        !soundcraft_model::freeze::cache(s, track).is_some_and(|cache| s.pool.contains(cache.source))
+            && crate::io::freeze::eligible_for_global_freeze(s, track)
+    };
+    let value = match params.get("value") {
+        Some(value) => value.as_bool().ok_or_else(|| bad(CMD, "`value` must be a boolean"))?,
+        None => selected.clone().any(|track| freeze_next(&track)),
+    };
+    let tracks: Vec<_> = if value {
+        selected.filter(freeze_next).map(|track| track.id).collect()
+    } else {
+        selected.filter(|track| track.frozen).map(|track| track.id).collect()
+    };
+    for &id in &tracks {
+        if value {
+            crate::io::freeze::freeze_track(e, id, soundcraft_model::INSERT_SLOTS - 1)?;
+        } else {
+            crate::io::freeze::unfreeze_track(e.session_mut(), id);
+        }
+    }
+    Ok(json!({"tracks": tracks, "value": value}))
+}
+
 fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
-    use crate::io::{CommitLayout, CommitOptions, CommitSourceAction};
+    use crate::io::{CommitAutomation, CommitLayout, CommitOptions, CommitSourceAction};
     let flag = |key: &str| match p.get(key) {
         Some(value) => value.as_bool().ok_or_else(|| bad("track.commit", format!("`{key}` must be a boolean"))),
         None => Ok(false),
@@ -1498,7 +1553,31 @@ fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
         Some(Some("inactive")) => CommitSourceAction::Inactive,
         _ => return Err(bad("track.commit", "`source_action` must be `keep`, `inactive`, or `hide_inactive`")),
     };
-    let options = CommitOptions { layout, selection, through, source_action, grouped };
+    let mix_automation = match p.get("mix_automation").map(Value::as_str) {
+        None => CommitAutomation::Legacy,
+        Some(Some("editable")) => CommitAutomation::Editable,
+        Some(Some("bake")) => CommitAutomation::Bake,
+        _ => return Err(bad("track.commit", "`mix_automation` must be `editable` or `bake`")),
+    };
+    let through = if mix_automation == CommitAutomation::Bake {
+        if let Some(boundary) = through
+            && let Some(source) = tracks
+                .iter()
+                .filter_map(|track| e.session().track(*track))
+                .find(|track| track.mixer.inserts.iter().skip(boundary + 1).any(Option::is_some))
+        {
+            return Err(bad(
+                "track.commit",
+                format!("`{}` still has inserts after that slot. Render the full chain to bake its mix automation", source.name),
+            ));
+        }
+        None
+    } else {
+        through
+    };
+    let copy_sends = p.get("copy_sends").map(|_| flag("copy_sends")).transpose()?;
+    let copy_groups = flag("copy_groups")?;
+    let options = CommitOptions { layout, selection, through, source_action, grouped, mix_automation, copy_sends, copy_groups };
     for track in tracks {
         if let Some(id) = crate::io::commit_track_with_options(e, track, options)? {
             out.push(id);

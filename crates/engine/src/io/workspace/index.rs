@@ -1,15 +1,18 @@
 //! A bounded profile index of audio metadata keyed by relative path and file revision.
-use super::cache::write_profile_slot;
+use super::cache::with_profile_writer;
+use super::metadata::{self, FileText, Header};
 use super::{AudioFileProperties, EntryMatch, WorkspaceFileVersion, extension, walk, workspace_children};
-use crate::io::{canonical_path, open_checked_file, probe_audio_file_properties};
-use crate::{EngineError, Result};
+use crate::io::{Metadata, canonical_path, is_regular_read_entry, open_checked_file, read_directory_metadata};
+use crate::{EngineError, Result, file_access};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
 const FORMAT: u16 = 1;
+const SLOTS: u8 = 16;
 const MAX_RECORDS: usize = 8_192;
 const MAX_INDEX_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -17,38 +20,81 @@ const MAX_INDEX_BYTES: u64 = 4 * 1024 * 1024;
 struct IndexedFile {
     version: WorkspaceFileVersion,
     properties: AudioFileProperties,
+    #[serde(default)]
+    text: Option<FileText>,
+    #[serde(default)]
+    text_checked: bool,
 }
 
 #[derive(Deserialize, Serialize)]
 struct Index {
     format: u16,
     root: [u8; 32],
+    #[serde(default)]
+    library: Option<Library>,
     files: BTreeMap<String, IndexedFile>,
 }
 
-struct Slot {
-    root: [u8; 32],
-    file: PathBuf,
+#[derive(Deserialize, Serialize)]
+struct Library {
+    path: PathBuf,
+    identity: DirectoryIdentity,
 }
 
-impl Slot {
-    fn for_root(root: &Path, cache: &Path) -> Result<Self> {
-        let root: [u8; 32] = Sha256::digest(canonical_path(root)?.as_os_str().as_encoded_bytes()).into();
-        // A fixed set of 16 profile files keeps storage bounded across large library workflows.
-        let file = cache.join(format!("{:x}.json", root[0] & 0x0f));
-        Ok(Self { root, file })
-    }
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
+struct DirectoryIdentity {
+    created: Option<SystemTime>,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
 
-    fn load(&self) -> Option<Index> {
-        let (file, _) = open_checked_file(&self.file).ok()?;
-        let mut bytes = Vec::new();
-        file.take(MAX_INDEX_BYTES + 1).read_to_end(&mut bytes).ok()?;
-        if bytes.len() as u64 > MAX_INDEX_BYTES {
-            return None;
+impl DirectoryIdentity {
+    fn new(info: &Metadata) -> Self {
+        #[cfg(unix)]
+        let (device, inode, _, _) = crate::io::file_identity(info);
+        Self {
+            created: info.created().ok(),
+            #[cfg(unix)]
+            device,
+            #[cfg(unix)]
+            inode,
         }
-        let index: Index = serde_json::from_slice(&bytes).ok()?;
-        (index.format == FORMAT && index.root == self.root && index.files.len() <= MAX_RECORDS).then_some(index)
     }
+}
+
+fn root_key(root: &Path) -> [u8; 32] {
+    Sha256::digest(root.as_os_str().as_encoded_bytes()).into()
+}
+
+fn slot_path(cache: &Path, slot: u8) -> PathBuf {
+    cache.join(format!("{slot:x}.json"))
+}
+
+fn read_index(path: &Path) -> Option<Index> {
+    let (file, _) = open_checked_file(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_INDEX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_INDEX_BYTES {
+        return None;
+    }
+    let index: Index = serde_json::from_slice(&bytes).ok()?;
+    (index.format == FORMAT && index.files.len() <= MAX_RECORDS).then_some(index)
+}
+
+fn root_slot(cache: &Path, key: &[u8; 32]) -> (Option<PathBuf>, Option<Index>) {
+    let mut vacant = None;
+    for offset in 0..SLOTS {
+        let path = slot_path(cache, (key[0] % SLOTS + offset) % SLOTS);
+        match read_index(&path) {
+            Some(index) if index.root == *key => return (Some(path), Some(index)),
+            Some(_) => {}
+            None if vacant.is_none() => vacant = Some(path),
+            None => {}
+        }
+    }
+    (vacant, None)
 }
 
 #[derive(Debug, Serialize)]
@@ -69,8 +115,13 @@ pub fn refresh_workspace_index(root: &Path, cache: &Path, force: bool, canceled:
     }
     let root = canonical_path(root)?;
     crate::file_access::check_write(cache).map_err(EngineError::Io)?;
-    let slot = Slot::for_root(&root, cache)?;
-    let files = slot.load().map_or_else(BTreeMap::new, |index| index.files);
+    let info = read_directory_metadata(&root)?;
+    let key = root_key(&root);
+    let (slot, old) = root_slot(cache, &key);
+    if slot.is_none() {
+        return Err(EngineError::Io("The Workspace index already contains 16 libraries.".into()));
+    }
+    let files = old.map_or_else(BTreeMap::new, |index| index.files);
     let mut refresh = Refresh { root: &root, force, previous: files, next: BTreeMap::new(), reused: 0, probed: 0, unavailable: 0 };
     let Some(walked) = walk(&root, &canceled, workspace_children, |path| refresh.inspect(path))? else { return Ok(None) };
     // An incomplete listing cannot establish which unvisited files were removed. Keep their
@@ -81,15 +132,22 @@ pub fn refresh_workspace_index(root: &Path, cache: &Path, force: bool, canceled:
         refresh.next.extend(refresh.previous.into_iter().take(MAX_RECORDS.saturating_sub(refresh.next.len())));
     }
     let indexed = refresh.next.len();
-    let bytes =
-        serde_json::to_vec(&Index { format: FORMAT, root: slot.root, files: refresh.next }).map_err(|error| EngineError::Io(error.to_string()))?;
+    let library = Library { path: root.clone(), identity: DirectoryIdentity::new(&info) };
+    let bytes = serde_json::to_vec(&Index { format: FORMAT, root: key, library: Some(library), files: refresh.next })
+        .map_err(|error| EngineError::Io(error.to_string()))?;
     if bytes.len() as u64 > MAX_INDEX_BYTES {
         return Err(EngineError::Io("The Workspace index is too large. Choose a smaller folder.".into()));
     }
     if canceled() {
         return Ok(None);
     }
-    write_profile_slot(cache, &slot.file, "index.tmp", &bytes)?;
+    with_profile_writer(cache, || {
+        // Choose the slot again while holding the writer lock so simultaneous updates of
+        // different libraries cannot replace each other's records.
+        let (slot, _) = root_slot(cache, &key);
+        let slot = slot.ok_or_else(|| EngineError::Io("The Workspace index already contains 16 libraries.".into()))?;
+        crate::io::replace_file(&cache.join("index.tmp"), &slot, &bytes)
+    })?;
     Ok(Some(WorkspaceIndexReport {
         indexed,
         reused: refresh.reused,
@@ -125,16 +183,16 @@ impl Refresh<'_> {
         let old = self.previous.remove(key);
         let version = WorkspaceFileVersion::read(path)?;
         if !self.force
-            && let Some(old) = old.filter(|record| current_record(record, &version))
+            && let Some(old) = old.filter(|record| record.text_checked && current_record(record, &version))
         {
             self.next.insert(key.to_owned(), old);
             self.reused += 1;
             return Ok(EntryMatch::Excluded);
         }
         self.probed += 1;
-        match probe_audio_file_properties(path) {
-            Ok(properties) if WorkspaceFileVersion::read(path).is_ok_and(|after| after == version) => {
-                self.next.insert(key.to_owned(), IndexedFile { version, properties });
+        match metadata::probe(path) {
+            Ok(header) if WorkspaceFileVersion::read(path).is_ok_and(|after| after == version) => {
+                self.next.insert(key.to_owned(), IndexedFile { version, properties: header.properties, text: header.text, text_checked: true });
             }
             _ => self.unavailable += 1,
         }
@@ -146,13 +204,116 @@ pub(super) struct MetadataIndex(Option<Index>);
 
 impl MetadataIndex {
     pub(super) fn load(root: &Path, cache: Option<&Path>) -> Self {
-        Self(cache.and_then(|cache| Slot::for_root(root, cache).ok()).and_then(|slot| slot.load()))
+        Self(cache.and_then(|cache| canonical_path(root).ok().and_then(|root| root_slot(cache, &root_key(&root)).1)))
     }
 
-    pub(super) fn properties(&self, root: &Path, path: &Path) -> Option<AudioFileProperties> {
+    pub(super) fn header(&self, root: &Path, path: &Path, text_needed: bool) -> Option<Header> {
         let found = self.0.as_ref()?.files.get(relative_key(root, path)?)?;
         let version = WorkspaceFileVersion::read(path).ok()?;
-        current_record(found, &version).then_some(found.properties)
+        (current_record(found, &version) && (!text_needed || found.text_checked))
+            .then(|| Header { properties: found.properties, text: found.text.clone() })
+    }
+}
+
+pub(super) fn search_catalog(cache: &Path, query: &super::MediaQuery, canceled: impl Fn() -> bool) -> Result<Option<super::WorkspaceMatches>> {
+    file_access::check_read(cache).map_err(EngineError::Io)?;
+    let mut result = super::WorkspaceMatches::default();
+    let mut probes = 0;
+    for slot in 0..SLOTS {
+        if canceled() {
+            return Ok(None);
+        }
+        let Some(mut index) = read_index(&slot_path(cache, slot)) else { continue };
+        let Some(library) = index.library.take().filter(|library| authorized(library, &index.root)) else { continue };
+        let online = library.online(&index.files);
+        for (key, file) in index.files {
+            if canceled() {
+                return Ok(None);
+            }
+            if !query.filename.matches(Path::new(&key)) {
+                continue;
+            }
+            let Some(path) = entry_path(&library.path, &key) else { continue };
+            let matched = if online {
+                match online_match(&path, file, query, &mut probes) {
+                    Some(matched) => matched,
+                    None => continue,
+                }
+            } else {
+                query.header_matches(&Header { properties: file.properties, text: file.text })
+            };
+            match matched {
+                EntryMatch::Confirmed if online => result.paths.push(path),
+                EntryMatch::Confirmed => result.offline.push(path),
+                EntryMatch::MetadataUnavailable if online => result.metadata_unavailable.push(path),
+                EntryMatch::Limit => result.limited = true,
+                _ => {}
+            }
+            if result.paths.len() + result.offline.len() + result.metadata_unavailable.len() >= super::MAX_MATCHES {
+                result.limited = true;
+                break;
+            }
+        }
+        if result.limited {
+            break;
+        }
+    }
+    result.paths.sort();
+    result.paths.dedup();
+    result.offline.sort();
+    result.offline.dedup();
+    result.offline.retain(|path| result.paths.binary_search(path).is_err());
+    result.metadata_unavailable.sort();
+    result.metadata_unavailable.dedup();
+    result.metadata_unavailable.retain(|path| result.paths.binary_search(path).is_err() && result.offline.binary_search(path).is_err());
+    Ok(Some(result))
+}
+
+fn online_match(path: &Path, file: IndexedFile, query: &super::MediaQuery, probes: &mut usize) -> Option<EntryMatch> {
+    if !is_regular_read_entry(path) {
+        return None;
+    }
+    if !query.uses_header() {
+        return Some(EntryMatch::Confirmed);
+    }
+    let revision = WorkspaceFileVersion::read(path).ok()?;
+    if current_record(&file, &revision) && (query.metadata.is_empty() || file.text_checked) {
+        return Some(query.header_matches(&Header { properties: file.properties, text: file.text }));
+    }
+    if *probes == super::MAX_METADATA_PROBES {
+        return Some(EntryMatch::Limit);
+    }
+    *probes += 1;
+    Some(metadata::probe(path).map_or(EntryMatch::MetadataUnavailable, |header| query.header_matches(&header)))
+}
+
+fn authorized(library: &Library, key: &[u8; 32]) -> bool {
+    library.path.is_absolute() && root_key(&library.path) == *key && file_access::check_read(&library.path).is_ok()
+}
+
+fn entry_path(root: &Path, key: &str) -> Option<PathBuf> {
+    let relative = Path::new(key);
+    if key.is_empty() || !relative.components().all(|component| matches!(component, Component::Normal(_))) {
+        return None;
+    }
+    let path = root.join(relative);
+    file_access::check_read(&path).ok()?;
+    Some(path)
+}
+
+impl Library {
+    fn online(&self, files: &BTreeMap<String, IndexedFile>) -> bool {
+        let Ok(info) = read_directory_metadata(&self.path) else { return false };
+        if DirectoryIdentity::new(&info) == self.identity {
+            return true;
+        }
+        // Some systems assign a different device number on remount. Look for unchanged
+        // library files before treating a replacement mount point as the original volume.
+        files.iter().take(32).any(|(key, file)| {
+            entry_path(&self.path, key)
+                .and_then(|path| WorkspaceFileVersion::read(&path).ok())
+                .is_some_and(|revision| revision.same_content_revision(&file.version))
+        })
     }
 }
 

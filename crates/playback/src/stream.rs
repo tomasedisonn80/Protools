@@ -71,7 +71,7 @@ where
             mark_audio_thread();
             #[cfg(not(target_arch = "wasm32"))]
             let started = std::time::Instant::now();
-            let clock_enabled = guard.beat_clock.selected().is_some();
+            let clock_enabled = guard.beat_clock.selected().is_some() || guard.timecode_output.selected().is_some();
             let playback_delay = if clock_enabled {
                 let stamp = info.timestamp();
                 u64::try_from(stamp.playback.duration_since(stamp.callback).as_micros()).unwrap_or(u64::MAX)

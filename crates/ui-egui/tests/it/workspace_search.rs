@@ -487,6 +487,159 @@ fn workspace_drop_through_folder_picker_copies_to_another_volume_without_source_
 }
 
 #[test]
+fn workspace_searches_two_persisted_libraries_while_one_is_disconnected_and_recovers_its_rows() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+
+    let fixture = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Offline-Library").unwrap();
+    let local = fixture.join("Editing Library");
+    let removable = fixture.join("Field Library");
+    let detached = fixture.join("Disconnected");
+    let cache = fixture.join("Profile Media Index");
+    for folder in [&local, &removable, &cache] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let local_file = local.join("Room Close.wav");
+    let remote_file = removable.join("Room Far.wav");
+    write_workspace_audio(&local_file, vec![0.125; 96]);
+    write_workspace_audio(&remote_file, vec![0.25; 96]);
+    let pick = removable.clone();
+    let services =
+        Services { pick_folder: Some(Box::new(move |_| Some(pick.clone()))), workspace_metadata_index: Some(cache.clone()), ..Services::default() };
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, services);
+    app.ui.workspace_dir = local.to_str().unwrap().into();
+    app.run("window.workspace", json!({})).unwrap();
+
+    let scope = AutomationRoots::new(&[&local, &removable, &cache], &[&cache]).unwrap().unwrap();
+    confine(Some(&scope), || {
+        let mut h = workspace_harness(app);
+        h.run_steps(3);
+        let indexed = |h: &Harness<'_, SoundApp>| h.query_by_label("1 indexed · 1 read · 0 reused · 0 removed").is_some();
+        h.get_by_role_and_label(Role::Button, "Update Media Index").click();
+        wait_for_workspace(&mut h, indexed);
+        h.get_by_role_and_label(Role::Button, "Choose Folder…").click();
+        h.run_steps(3);
+        h.get_by_label(removable.to_str().unwrap());
+        h.get_by_role_and_label(Role::Button, "Update Media Index").click();
+        wait_for_workspace(&mut h, indexed);
+    });
+
+    // A disconnected mount may leave its empty mount point present with a different identity.
+    std::fs::rename(&removable, &detached).unwrap();
+    std::fs::create_dir(&removable).unwrap();
+    let scoped_local = AutomationRoots::new(&[&local, &cache], &[]).unwrap().unwrap();
+    confine(Some(&scoped_local), || {
+        let command = json!({"by": "catalog", "index_dir": cache, "query": "room"});
+        let value = soundcraft_engine::Engine::default().execute("workspace.search", &command).unwrap();
+        assert_eq!(value["paths"], json!([local_file]));
+        assert!(value.get("offline").is_none());
+    });
+
+    let services = Services { workspace_metadata_index: Some(cache), ..Services::default() };
+    let mut restarted = SoundApp::new(soundcraft_engine::Engine::default(), None, services);
+    restarted.ui.workspace_dir = local.to_str().unwrap().into();
+    restarted.run("window.workspace", json!({})).unwrap();
+    confine(Some(&scope), || {
+        let mut h = workspace_harness(restarted);
+        h.run_steps(3);
+        let project = h.state().engine.session_arc();
+        h.get_by_label("Search Indexed Libraries").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::TextInput, "Search filenames").focus();
+        h.run_steps(2);
+        h.event(egui::Event::Text("Room".into()));
+        let offline = format!("{} · Offline", remote_file.display());
+        wait_for_workspace(&mut h, |h| h.query_by_label(&offline).is_some());
+        h.get_by_role_and_label(Role::Button, local_file.to_str().unwrap());
+        h.get_by_role_and_label(Role::Label, &offline);
+        assert_eq!(h.get_by_label("1 online · 1 offline").accesskit_node().live(), egui::accesskit::Live::Polite);
+        assert!(h.query_by_role_and_label(Role::Button, remote_file.to_str().unwrap()).is_none());
+
+        std::fs::remove_dir(&removable).unwrap();
+        std::fs::rename(&detached, &removable).unwrap();
+        wait_for_workspace(&mut h, |h| h.query_by_role_and_label(Role::Button, remote_file.to_str().unwrap()).is_some());
+        assert!(h.query_by_label(&offline).is_none());
+        assert_eq!(h.get_by_label("2 online · 0 offline").accesskit_node().live(), egui::accesskit::Live::Polite);
+        h.get_by_role_and_label(Role::Button, local_file.to_str().unwrap());
+        assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+    });
+    std::fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
+fn workspace_applies_author_prefix_and_comment_exclusion_independently_of_filenames() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+
+    let library = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Metadata-Text").unwrap();
+    let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 96]] };
+    for (name, author, comment) in [
+        ("Nocturne Draft.wav", "Ada North", "Approved external recording"),
+        ("Ada Approved.wav", "Ada West", "Project draft"),
+        ("Ada Draft External.wav", "Mira South", "Approved external recording"),
+        ("Final.wav", "Ada", "Confirmed take"),
+    ] {
+        let bwf = craft_audio::BwfInfo::default().with_originator(author).with_description(comment);
+        let bytes = craft_audio::encode(&audio, &craft_audio::EncodeOptions::default().with_bwf(bwf)).unwrap();
+        std::fs::write(library.join(name), bytes).unwrap();
+    }
+    write_workspace_audio(&library.join("Ada Untagged.wav"), vec![0.125; 96]);
+
+    let roots = AutomationRoots::new(&[&library], &[]).unwrap().unwrap();
+    confine(Some(&roots), || {
+        let mut h = browse_workspace(&library);
+        let project = h.state().engine.session_arc();
+        h.get_by_label("Metadata Filters").click();
+        h.run_steps(3);
+        let choose = |h: &mut Harness<'_, SoundApp>, name, option| {
+            h.get_by_role_and_label(Role::ComboBox, name).click();
+            h.run_steps(3);
+            h.get_by_label(option).click();
+            h.run_steps(3);
+        };
+        choose(&mut h, "Contains, metadata operator 1", "Starts with");
+        h.get_by_role_and_label(Role::TextInput, "Metadata value 1").focus();
+        h.run_steps(2);
+        h.event(egui::Event::Text(" aDa ".into()));
+        wait_for_workspace(&mut h, |h| h.query_by_label("Ada Approved.wav").is_some());
+        h.get_by_label("Nocturne Draft.wav");
+        assert!(h.query_by_label("Ada Draft External.wav").is_none());
+
+        h.get_by_role_and_label(Role::Button, "Add Metadata Rule").click();
+        h.run_steps(3);
+        choose(&mut h, "Author, metadata field 2", "File comment");
+        choose(&mut h, "Contains, metadata operator 2", "Does not contain");
+        h.get_by_role_and_label(Role::TextInput, "Metadata value 2").focus();
+        h.run_steps(2);
+        h.event(egui::Event::Text("DRAFT".into()));
+        h.run_steps(3);
+        wait_for_workspace(&mut h, |h| {
+            h.query_by_label("Nocturne Draft.wav").is_some()
+                && h.query_by_label("Final.wav").is_some()
+                && h.query_by_label("Ada Approved.wav").is_none()
+        });
+        assert!(h.query_by_label("Ada Draft External.wav").is_none());
+        h.get_by_label("Ada Untagged.wav · Metadata unavailable");
+        assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+
+        let mut engine = soundcraft_engine::Engine::default();
+        let result = engine
+            .execute(
+                "workspace.search",
+                &json!({
+                    "root": library,
+                    "metadata": [
+                        {"field": "author", "op": "starts_with", "value": "ADA"},
+                        {"field": "comment", "op": "does_not_contain", "value": "draft"},
+                    ],
+                }),
+            )
+            .unwrap();
+        assert_eq!(result["paths"], json!([library.join("Final.wav"), library.join("Nocturne Draft.wav")]));
+        assert_eq!(result["metadata_unavailable"], json!([library.join("Ada Untagged.wav")]));
+    });
+    std::fs::remove_dir_all(library).unwrap();
+}
+
+#[test]
 fn workspace_combines_filename_terms_using_any_or_all_within_the_selected_folder() {
     use soundcraft_engine::file_access::{AutomationRoots, confine};
 

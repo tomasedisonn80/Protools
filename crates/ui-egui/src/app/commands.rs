@@ -42,9 +42,12 @@ impl SoundApp {
             self.apply_waveform_reference(&mut params);
         }
         if id.starts_with("session.save") {
-            self.engine.session_backup_limit = self.ui.historical_checkpoints.keep_backups;
+            self.prepare_session_save(id, &mut params);
         }
-        if id.starts_with("session.save") || id.starts_with("file.bounce") || id == "track.save_preset" {
+        if id.starts_with("session.save")
+            || id.starts_with("file.bounce")
+            || matches!(id, "track.save_preset" | "mix.insert_move" | "mix.insert_copy")
+        {
             // Third-party plugins keep state the session can't see: store it first.
             self.capture_plugin_states();
         }
@@ -88,11 +91,8 @@ impl SoundApp {
         match self.engine.execute(id, &params) {
             Ok(v) => {
                 self.update_after_command(id, &v);
-                if id == "session.new"
-                    && let Some(location) = self.engine.path.as_deref().and_then(|p| std::path::Path::new(p).parent()?.parent()?.to_str())
-                    && crate::recent::note(&mut self.ui.session_locations, location)
-                {
-                    self.recent_changed = true;
+                if id == "session.new" {
+                    self.note_new_session_location();
                 }
                 if replacing {
                     // Note indices and gestures belong to the old session's clips (#443).
@@ -106,24 +106,6 @@ impl SoundApp {
                 }
                 if (id == "edit.undo" && v["undone"] == true) || (id == "edit.redo" && v["redone"] == true) {
                     self.midi.clear_selection();
-                }
-                if id == "app.quit" {
-                    self.quit_requested = true;
-                }
-                if id == "options.scrolling" {
-                    // Re-selecting a scrolling mode resumes the playhead follow.
-                    self.edit_layout.follow_hold = false;
-                }
-                if id == "view.zoom_toggle_cancel" && v["canceled"] == true {
-                    self.edit_layout.forget_zoom_back();
-                }
-                if id == "view.zoom_fit_all" {
-                    self.edit_layout.tempo_editor.viewport = None;
-                    self.midi.fit_pitches();
-                }
-                if id == "track.clear_clip_indicators" {
-                    self.meters.values_mut().chain([&mut self.main_meter]).for_each(|m| m.clip = false);
-                    self.video.reset_presentation();
                 }
                 Ok(v)
             }
@@ -140,6 +122,20 @@ impl SoundApp {
             "track.playlist_cycle_range" | "track.playlist_audition" => self.refresh_playback_monitor(),
             "automation.track_safe" if result["changed"].as_u64().unwrap_or(0) > 0 => self.discard_safe_automation_gestures(),
             "automation.lane_state" => self.discard_safe_automation_gestures(),
+            "app.quit" => self.quit_requested = true,
+            "options.scrolling" => {
+                // Re-selecting a scrolling mode resumes playhead follow.
+                self.edit_layout.follow_hold = false;
+            }
+            "view.zoom_toggle_cancel" if result["canceled"] == true => self.edit_layout.forget_zoom_back(),
+            "view.zoom_fit_all" => {
+                self.edit_layout.tempo_editor.viewport = None;
+                self.midi.fit_pitches();
+            }
+            "track.clear_clip_indicators" => {
+                self.meters.values_mut().chain([&mut self.main_meter]).for_each(|meter| meter.clip = false);
+                self.video.reset_presentation();
+            }
             "edit.paste" => {
                 if let Some(shift) = result["frame_alignment"]["audio_shift_samples"].as_i64().filter(|&shift| shift != 0) {
                     let samples = shift.unsigned_abs();
@@ -187,6 +183,18 @@ impl SoundApp {
         if let Some((track, _)) = reference {
             params.insert("track".into(), Value::from(*track));
         }
+    }
+
+    fn prepare_session_save(&mut self, command: &str, params: &mut Value) {
+        self.engine.session_backup_limit = self.ui.historical_checkpoints.keep_backups;
+        if matches!(command, "session.save" | "session.save_as") && (params.is_null() || params.is_object()) {
+            params["window_configurations"] = json!(crate::windows::portable_configurations(&self.ui));
+        }
+    }
+
+    fn note_new_session_location(&mut self) {
+        let Some(location) = self.engine.path.as_deref().and_then(|path| std::path::Path::new(path).parent()?.parent()?.to_str()) else { return };
+        self.recent_changed |= crate::recent::note(&mut self.ui.session_locations, location);
     }
 
     fn after_open(&mut self, result: &Value) {

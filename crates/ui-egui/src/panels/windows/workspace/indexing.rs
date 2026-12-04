@@ -42,33 +42,38 @@ impl WorkspaceIndexing {
         }
     }
 
-    pub(super) fn controls(&mut self, ui: &mut egui::Ui, root: &str, cache: &Path) -> bool {
+    pub(super) fn controls(&mut self, ui: &mut egui::Ui, root: &str, cache: &Path, catalog: &mut bool) -> bool {
         if self.root != root {
             self.clear();
             root.clone_into(&mut self.root);
         }
         let refreshed = self.finish();
-        ui.horizontal_wrapped(|ui| {
-            let ready = self.active.is_none();
-            let update = ui.add_enabled(ready, egui::Button::new(text("Update Media Index"))).clicked();
-            let rebuild = ui.add_enabled(ready, egui::Button::new(text("Rebuild Media Index"))).clicked();
-            if update || rebuild {
-                self.report = None;
-                match start(PathBuf::from(root), cache.to_owned(), rebuild, ui.ctx().clone()) {
-                    Ok(worker) => self.active = Some(worker),
-                    Err(error) => self.report = Some(Err(error.to_string())),
+        let changed = ui
+            .horizontal_wrapped(|ui| {
+                let ready = self.active.is_none();
+                let update = ui.add_enabled(ready, egui::Button::new(text("Update Media Index"))).clicked();
+                let rebuild = ui.add_enabled(ready, egui::Button::new(text("Rebuild Media Index"))).clicked();
+                if update || rebuild {
+                    self.report = None;
+                    match start(PathBuf::from(root), cache.to_owned(), rebuild, ui.ctx().clone()) {
+                        Ok(worker) => self.active = Some(worker),
+                        Err(error) => self.report = Some(Err(error.to_string())),
+                    }
                 }
-            }
-            if let Some(worker) = &self.active {
-                let canceled = worker.canceled.load(Ordering::Relaxed);
-                ui.spinner();
-                let status = ui.label(text(if canceled { "Stopping media indexing…" } else { "Indexing audio metadata…" }));
-                announce(ui, status.id);
-                if ui.add_enabled(!canceled, egui::Button::new(text("Cancel Indexing"))).clicked() {
-                    self.cancel();
+                if let Some(worker) = &self.active {
+                    let canceled = worker.canceled.load(Ordering::Relaxed);
+                    ui.spinner();
+                    let status = ui.label(text(if canceled { "Stopping media indexing…" } else { "Indexing audio metadata…" }));
+                    announce(ui, status.id);
+                    if ui.add_enabled(!canceled, egui::Button::new(text("Cancel Indexing"))).clicked() {
+                        self.cancel();
+                    }
                 }
-            }
-        });
+                ui.checkbox(catalog, text("Search Indexed Libraries"))
+                    .on_hover_text(text("Search files from all indexed folders, including offline media."))
+                    .changed()
+            })
+            .inner;
         match &self.report {
             Some(Ok(report)) => show_report(ui, report),
             Some(Err(error)) => {
@@ -77,7 +82,7 @@ impl WorkspaceIndexing {
             }
             None => {}
         }
-        refreshed
+        refreshed || changed
     }
 
     fn finish(&mut self) -> bool {

@@ -133,6 +133,15 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({}))
         }),
         cmd!("clip.remove_sync_point", "Remove Sync Point", ["Clip"], None, "{clips?}", has_sync_point, remove_sync_point),
+        cmd!(
+            "clip.link_midi",
+            "Link MIDI Clips",
+            ["Clip"],
+            None,
+            "{clips?, linked?: bool} — link matching MIDI copies, or separate them with linked: false. An edit with Mirrored MIDI Editing off separates that copy",
+            has_selection,
+            crate::midi_mirror::link
+        ),
         cmd!("clip.quantize_to_grid", "Quantize to Grid", ["Clip"], Some("Cmd+0"), "{clips?}", has_selection, quantize_to_grid),
         cmd!("clip.color", "Clip Color", [], None, "{clips?, color: [r,g,b] | null}", has_selection, |e, p| {
             let ids = clip_ids_param(e, p);

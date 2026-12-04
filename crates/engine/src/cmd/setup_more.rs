@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 mod range_automation;
 mod session_attributes;
+mod session_folders;
 mod session_markers;
 mod session_matches;
 mod session_placement;
@@ -112,6 +113,16 @@ pub fn specs() -> Vec<CommandSpec> {
                 .collect();
             Ok(json!({"shortcuts": rows}))
         }),
+        cmd!(noundo "setup.midi_surface", "MIDI Control Surface...", ["Setup", "MIDI"], None, "{source?: port name or null, channel?: 1..16} — bind the open MIDI surface map", always, configure_midi_surface),
+        cmd!(
+            noundo "setup.midi_surface_parameter",
+            "Assign MIDI Surface Parameter",
+            [],
+            None,
+            "{cc: 24..31, binding?: {track, slot, param} or null} — set, clear or query a plug-in control",
+            always,
+            configure_midi_surface_parameter
+        ),
         cmd!(noundo "setup.midi_studio", "MIDI Studio...", ["Setup", "MIDI"], None, "{devices?: [names]} — the MIDI devices in the studio", always, |e, p| {
             let s = e.session_mut();
             if let Some(a) = p.get("devices").and_then(Value::as_array) {
@@ -140,6 +151,7 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"enabled": s.edit.flag("midi.beat_clock"), "offset": s.edit.value("midi.beat_clock.offset", 0.0), "destination": text(&s.edit, "midi.beat_clock.destination")}))
         }),
         cmd!(noundo "setup.midi_machine_control", "MIDI Machine Control...", ["Setup", "MIDI"], None, "{source?: port name or null, device_id?: 0..127} — receive transport commands from a MIDI port", always, configure_machine_control),
+        cmd!(noundo "setup.midi_timecode_output", "MIDI Timecode Output...", ["Setup", "MIDI"], None, "{destination?: port name or null} — send project timecode to the selected port", always, configure_timecode_output),
         cmd!(noundo "setup.midi_timecode_input", "MIDI Timecode Input...", ["Setup", "MIDI"], None, "{source?: port name or null} — source for online transport", always, configure_timecode_input),
         cmd!(noundo "setup.midi_input_filter", "MIDI Input Filter...", ["Setup", "MIDI"], None, "{filter?: [notes|pitch_bend|mono_aftertouch|poly_aftertouch|program|cc|sysex|realtime], allow?: [...]} — filtered kinds are not recorded", always, midi_filter),
         cmd!(noundo "setup.midi_input_devices", "MIDI Input Devices...", ["Setup", "MIDI"], None, "{enable?: [names], disable?: [names]}", always, midi_inputs),
@@ -159,7 +171,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Session Data...",
             ["File", "Import"],
             Some("Alt+Shift+I"),
-            "{path, tracks?: [names], destination_track?: id|name, track_map?: [{source: donor ID, destination: destination ID}], attributes?: [clips|comments|inserts], playlist_mode?: replace|overlay, media?: copy|link, timecode_mapping?: relative|absolute|specified, destination_timecode?: 'HH:MM:SS:FF'}. track_map imports only the explicitly paired destinations. Pass automation_from and automation_to for a saved automation range, or marker_rulers: [1..5] and marker_offset?: signed samples to import marker rulers only.",
+            "{path, tracks?: [names], destination_track?: id|name, track_map?: [{source: donor ID, destination: destination ID}], attributes?: [clips|comments|inserts], playlist_mode?: replace|overlay, media?: copy|link, preserve_track_folders?: false, timecode_mapping?: relative|absolute|specified, destination_timecode?: 'HH:MM:SS:FF'}. track_map imports only the explicitly paired destinations. Pass automation_from and automation_to for a saved automation range, or marker_rulers: [1..5] and marker_offset?: signed samples to import marker rulers only.",
             always,
             import_session_data
         ),
@@ -313,6 +325,25 @@ fn recording_time(e: &mut Engine, p: &Value) -> Result<Value> {
     serde_json::to_value(report).map_err(|error| EngineError::Io(error.to_string()))
 }
 
+fn configure_timecode_output(e: &mut Engine, p: &Value) -> Result<Value> {
+    let key = "midi.timecode.output";
+    if let Some(destination) = p.get("destination") {
+        let destination = if destination.is_null() {
+            None
+        } else {
+            Some(
+                destination
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .ok_or_else(|| bad("setup.midi_timecode_output", "destination must be a MIDI port name or null"))?,
+            )
+        };
+        set_text(&mut e.session_mut().edit, key, destination);
+    }
+    Ok(json!({"destination": text(&e.session().edit, key)}))
+}
+
 const TIMECODE_SOURCE: &str = "midi.timecode.source";
 
 pub fn midi_timecode_source(session: &Session) -> Option<&str> {
@@ -385,6 +416,118 @@ fn configure_machine_control(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let (source, device) = midi_machine_control(e.session());
     Ok(json!({"source": source, "device_id": device}))
+}
+
+const SURFACE_SOURCE: &str = "midi.surface.source";
+const SURFACE_CHANNEL: &str = "midi.surface.channel";
+
+pub fn midi_surface(session: &Session) -> (Option<&str>, u8) {
+    let prefix = "midi.surface.source=";
+    let edit = &session.edit;
+    let source = edit
+        .flags
+        .range::<str, _>((std::ops::Bound::Included(prefix), std::ops::Bound::Unbounded))
+        .next()
+        .and_then(|setting| setting.strip_prefix(prefix))
+        .filter(|source| !source.is_empty());
+    (source, edit.value(SURFACE_CHANNEL, 1.0).clamp(1.0, 16.0) as u8)
+}
+
+fn configure_midi_surface(e: &mut Engine, p: &Value) -> Result<Value> {
+    let command = "setup.midi_surface";
+    let source = p
+        .get("source")
+        .map(|source| {
+            if source.is_null() {
+                Ok(None)
+            } else {
+                source
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(Some)
+                    .ok_or_else(|| bad(command, "source must be a MIDI port name or null"))
+            }
+        })
+        .transpose()?;
+    let channel = p
+        .get("channel")
+        .map(|channel| {
+            channel.as_u64().filter(|value| (1..=16).contains(value)).ok_or_else(|| bad(command, "channel must be an integer from 1 to 16"))
+        })
+        .transpose()?;
+    if source.is_some() || channel.is_some() {
+        let edit = &mut e.session_mut().edit;
+        if let Some(source) = source {
+            set_text(edit, SURFACE_SOURCE, source);
+        }
+        if let Some(channel) = channel {
+            edit.values.insert(SURFACE_CHANNEL.into(), channel as f64);
+        }
+    }
+    let (source, channel) = midi_surface(e.session());
+    Ok(
+        json!({"source": source, "channel": channel, "mapping": {"fader_cc": [16, 17, 18, 19, 20, 21, 22, 23], "parameter_cc": [24, 25, 26, 27, 28, 29, 30, 31], "play_note": 60, "stop_note": 61}}),
+    )
+}
+
+pub struct MidiSurfaceParameter {
+    pub track: TrackId,
+    pub slot: usize,
+    pub parameter: &'static soundcraft_dsp::ParamInfo,
+}
+
+pub const MIDI_SURFACE_PARAMETER_CC: std::ops::RangeInclusive<u8> = 24..=31;
+
+pub fn midi_surface_parameter(session: &Session, cc: u8) -> Option<MidiSurfaceParameter> {
+    let saved = text(&session.edit, &format!("midi.surface.parameter.{cc}"))?;
+    let mut pieces = saved.splitn(4, ':');
+    let track = TrackId(pieces.next()?.parse().ok()?);
+    let slot: usize = pieces.next()?.parse().ok()?;
+    let plugin = pieces.next()?;
+    let param = pieces.next()?;
+    let insert = session.track(track)?.mixer.inserts.get(slot)?.as_ref()?;
+    if insert.plugin != plugin {
+        return None;
+    }
+    let parameter = soundcraft_dsp::plugin_info(plugin)?.param(param)?;
+    soundcraft_dsp::insert_automation_eligible(plugin, parameter).then_some(MidiSurfaceParameter { track, slot, parameter })
+}
+
+fn configure_midi_surface_parameter(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "setup.midi_surface_parameter";
+    let cc = p
+        .get("cc")
+        .and_then(Value::as_u64)
+        .and_then(|cc| u8::try_from(cc).ok())
+        .filter(|cc| MIDI_SURFACE_PARAMETER_CC.contains(cc))
+        .ok_or_else(|| bad(id, "choose a controller number from 24 to 31"))?;
+    if let Some(binding) = p.get("binding") {
+        let value = if binding.is_null() {
+            None
+        } else {
+            let track = track_param(e, id, binding, "track")?.ok_or_else(|| bad(id, "choose a track"))?;
+            let slot = binding
+                .get("slot")
+                .and_then(|value| super::mix::slot_value(value, soundcraft_model::INSERT_SLOTS))
+                .ok_or_else(|| bad(id, "choose an insert slot"))?;
+            let insert = e
+                .session()
+                .track(track)
+                .and_then(|t| t.mixer.inserts.get(slot))
+                .and_then(Option::as_ref)
+                .ok_or_else(|| bad(id, "choose a populated insert slot"))?;
+            let parameter = str_param(binding, "param")
+                .and_then(|param| soundcraft_dsp::plugin_info(&insert.plugin)?.param(param))
+                .filter(|parameter| soundcraft_dsp::insert_automation_eligible(&insert.plugin, parameter))
+                .ok_or_else(|| bad(id, "choose a continuous built-in plug-in parameter"))?;
+            Some(format!("{}:{slot}:{}:{}", track.0, insert.plugin, parameter.id))
+        };
+        set_text(&mut e.session_mut().edit, &format!("midi.surface.parameter.{cc}"), value.as_deref());
+    }
+    let binding =
+        midi_surface_parameter(e.session(), cc).map(|binding| json!({"track": binding.track, "slot": binding.slot, "param": binding.parameter.id}));
+    Ok(json!({"cc": cc, "binding": binding}))
 }
 
 fn peripherals(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -611,6 +754,7 @@ fn load_import_document<'a>(p: &'a Value, command: &str) -> Result<(&'a str, Ses
 
 fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "file.import_session_data";
+    let preserve_folders = session_folders::requested(p)?;
     let (path, mut other) = load_import_document(p, id)?;
     if p.get("marker_rulers").is_some() || p.get("marker_offset").is_some() {
         return session_markers::import(e, p, &other);
@@ -649,6 +793,12 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     if picked.is_empty() {
         return Err(bad(id, "nothing to import"));
     }
+    let folders = if preserve_folders {
+        picked.sort_by_key(|track| other.track_index(track.id));
+        session_folders::FolderImport::capture(&picked)?
+    } else {
+        session_folders::FolderImport::default()
+    };
     let target = track_param(e, id, p, "destination_track")?;
     let attributes = session_attributes::Selection::from_request(p, target)?;
     if let Some(attributes) = attributes {
@@ -666,9 +816,23 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     let (map, missing) = import_session_sources(s, &other, Path::new(path), &needed, link)?;
     if let Some(attributes) = attributes {
         session_playlists::require_audio(needed.len(), map.len(), &missing)?;
+        let donor_ids: Vec<_> = picked.iter().map(|track| track.id).collect();
         let ids = attributes.apply(s, &other, picked, target.as_slice(), &map)?;
+        folders.restore(s, &donor_ids.into_iter().zip(ids.iter().copied()).collect());
         return Ok(json!({"tracks": ids, "sources": map.len(), "missing": missing}));
     }
+    let out = import_new_tracks(s, &other, picked, &map, folders);
+    Ok(json!({"tracks": out, "sources": map.len(), "missing": missing}))
+}
+
+fn import_new_tracks(
+    s: &mut Session,
+    other: &Session,
+    picked: Vec<Track>,
+    sources: &BTreeMap<u64, SourceId>,
+    folders: session_folders::FolderImport,
+) -> Vec<TrackId> {
+    let folder_buses = folders.import_buses(s, other);
     let mut out = Vec::new();
     let mut imported_tracks = BTreeMap::new();
     // The donor's Auto Rename schemes come along under new keys, shared as they were.
@@ -680,15 +844,18 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
         tr.name = s.unique_track_name(&tr.name);
         tr.folder = None;
         tr.mixer.vca = None;
-        session_playlists::remap_clips(s, &other, &mut tr, &map, &mut names);
+        session_playlists::remap_clips(s, other, &mut tr, sources, &mut names);
         // The donor's source ids mean nothing here: remap the sample, or drop it when it didn't come along.
         if let Some(ins) = tr.instrument.as_mut() {
-            ins.sample = ins.sample.and_then(|sid| map.get(&sid.0).copied());
+            ins.sample = ins.sample.and_then(|sid| sources.get(&sid.0).copied());
         }
         // Busses are matched by name (created when missing).
         let remap = |s: &mut Session, r: &Route| -> Route {
             match r {
-                Route::Bus(b) => other.bus(*b).map_or(Route::None, |ob| Route::Bus(s.add_bus(&ob.name, ob.format))),
+                Route::Bus(b) => match folder_buses.get(b) {
+                    Some(mapped) => Route::Bus(*mapped),
+                    None => other.bus(*b).map_or(Route::None, |ob| Route::Bus(s.add_bus(&ob.name, ob.format))),
+                },
                 x => x.clone(),
             }
         };
@@ -701,9 +868,10 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
         out.push(tr.id);
         s.tracks.insert(pos, tr);
     }
-    super::playlist_groups::import(s, &other, &imported_tracks);
-    s.edit.selected_tracks = out.clone();
-    Ok(json!({"tracks": out, "sources": map.len(), "missing": missing}))
+    folders.restore(s, &imported_tracks);
+    super::playlist_groups::import(s, other, &imported_tracks);
+    s.edit.selected_tracks.clone_from(&out);
+    out
 }
 
 fn import_session_sources(

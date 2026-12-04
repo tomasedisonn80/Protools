@@ -77,6 +77,43 @@ fn roll_harness(pitches: &[u8]) -> (Harness<'static, SoundApp>, serde_json::Valu
 }
 
 #[test]
+fn mirrored_midi_edits_only_linked_copies_when_enabled() {
+    use soundcraft_ui_egui::menus;
+
+    let (mut h, original) = roll_harness(&[60]);
+    let app = h.state_mut();
+    for at in [0, 96_000] {
+        app.run("edit.duplicate", json!({"track":"Test MIDI","start":at,"end":at + 96_000})).unwrap();
+    }
+    let clips = app.engine.session().track_by_name("Test MIDI").unwrap().clips();
+    let (linked, independent) = (clips[1].id, clips[2].id);
+    app.run("edit.select", json!({"clips":[original,linked.0]})).unwrap();
+    let path = "Clip > Link MIDI Clips";
+    let command = menus::command_for_path(path, &menus::ui_aliases()).unwrap();
+    menus::invoke_menu(app, &command, path);
+    app.run("edit.select", json!({"clips":[original]})).unwrap();
+    app.run("options.mirrored_midi", json!({"value":true})).unwrap();
+    let notes = |app: &mut SoundApp, id| app.run("midi.notes", json!({"clip":id})).unwrap();
+    let before = notes(app, original.as_u64().unwrap());
+    h.run_steps(4);
+    let rect = drawn_note(&h, "C3").rect;
+    click_roll(&mut h, rect.center(), egui::Modifiers::NONE);
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    let moved = notes(h.state_mut(), original.as_u64().unwrap());
+    assert_ne!(moved, before);
+    assert_eq!(notes(h.state_mut(), linked.0), moved);
+    assert_eq!(notes(h.state_mut(), independent.0), before);
+
+    h.state_mut().run("options.mirrored_midi", json!({"value":false})).unwrap();
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    assert_ne!(notes(h.state_mut(), original.as_u64().unwrap()), moved);
+    assert_eq!(notes(h.state_mut(), linked.0), moved);
+    assert_eq!(notes(h.state_mut(), independent.0), before);
+}
+
+#[test]
 fn spelling_switch_renames_black_keys_without_editing_midi() {
     let (mut h, clip) = roll_harness(&[61]);
     let original_notes = h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
@@ -441,6 +478,50 @@ fn click_roll(h: &mut Harness<'_, SoundApp>, pos: Pos2, modifiers: egui::Modifie
     }
     h.event(Event::ModifiersChanged(egui::Modifiers::NONE));
     h.run_steps(1);
+}
+
+#[test]
+fn piano_roll_moves_and_deletes_only_one_expressive_notes_member_events() {
+    use soundcraft_midi::{CtrlEvent, CtrlKind};
+    use soundcraft_model::{ClipContent, ClipId};
+
+    let (mut h, clip) = roll_harness(&[60, 64]);
+    let id = ClipId(clip.as_u64().unwrap());
+    let read = |app: &SoundApp| {
+        let ClipContent::Midi { sequence } = &app.engine.session().find_clip(id).unwrap().1.content else { panic!("MIDI required") };
+        sequence.clone()
+    };
+    let app = h.state_mut();
+    app.run("track.midi_expression", json!({"track": "Test MIDI", "enabled": true})).unwrap();
+    let ClipContent::Midi { sequence } = &mut app.engine.session_mut().find_clip_mut(id).unwrap().content else { panic!("MIDI required") };
+    sequence.notes[0].channel = 1;
+    sequence.notes[0].length = 480;
+    sequence.notes[1].channel = 2;
+    sequence.ctrls = vec![
+        CtrlEvent { tick: 61, channel: 1, kind: CtrlKind::PitchBend, value: 2112 },
+        CtrlEvent { tick: 270, channel: 2, kind: CtrlKind::ChannelPressure, value: 93 },
+    ];
+    let original = read(h.state());
+    h.run_steps(3);
+    let note = drawn_note(&h, "C3").rect;
+    click_roll(&mut h, note.center(), egui::Modifiers::NONE);
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    let moved = read(h.state());
+    let first = moved.notes.iter().find(|note| note.channel == 1).unwrap();
+    assert!(first.start > 0);
+    assert!(moved.ctrls.contains(&CtrlEvent { tick: first.start + 61, ..original.ctrls[0] }));
+    assert!(moved.ctrls.contains(&original.ctrls[1]));
+
+    h.key_press(egui::Key::Delete);
+    h.run_steps(2);
+    let deleted = read(h.state());
+    assert_eq!(deleted.notes, [original.notes[1]]);
+    assert_eq!(deleted.ctrls, [original.ctrls[1]]);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(h.state()), moved);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(h.state()), original);
 }
 
 #[test]

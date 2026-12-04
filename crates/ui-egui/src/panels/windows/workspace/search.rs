@@ -1,11 +1,18 @@
-use super::indexing::WorkspaceIndexing;
+use super::{indexing::WorkspaceIndexing, metadata_filters::MetadataFilters};
 use crate::localization::text;
 use soundcraft_engine::file_access::{self, AutomationRoots};
-use soundcraft_engine::io::{WorkspaceAudioFilter, WorkspaceMatches, WorkspaceTextMatch, search_track_presets, search_workspace_indexed};
+use soundcraft_engine::io::{
+    WorkspaceAudioFilter, WorkspaceMatches, WorkspaceMetadataCriterion, WorkspaceSearchFilters, WorkspaceTextMatch, search_track_presets,
+    search_workspace_catalog, search_workspace_media,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+use web_time::{Duration, Instant};
+
+const CATALOG_REFRESH: Duration = Duration::from_secs(2);
 
 type Completion = Result<Option<WorkspaceMatches>, String>;
 
@@ -22,6 +29,9 @@ pub(crate) struct WorkspaceSearch {
     pub(super) stereo_only: bool,
     pub(super) sample_rate: String,
     pub(super) index: WorkspaceIndexing,
+    pub(super) catalog: bool,
+    refresh_catalog_at: Option<Instant>,
+    pub(super) metadata: MetadataFilters,
     generation: u64,
     pending: Option<Request>,
     active: Option<Worker>,
@@ -33,7 +43,9 @@ struct Request {
     query: String,
     text_match: WorkspaceTextMatch,
     presets: bool,
+    catalog: bool,
     audio: WorkspaceAudioFilter,
+    metadata: Vec<WorkspaceMetadataCriterion>,
     cache: Option<PathBuf>,
     roots: Option<Arc<AutomationRoots>>,
 }
@@ -52,7 +64,7 @@ impl Drop for Worker {
 
 impl WorkspaceSearch {
     pub(super) fn requested(&self) -> bool {
-        !self.query.trim().is_empty() || !self.presets && (self.stereo_only || !self.sample_rate.trim().is_empty())
+        !self.query.trim().is_empty() || !self.presets && (self.stereo_only || !self.sample_rate.trim().is_empty() || self.metadata.active())
     }
 
     pub(crate) fn set_preset_mode(&mut self, presets: bool) {
@@ -67,6 +79,15 @@ impl WorkspaceSearch {
             self.replace_request(root, cache);
         }
         self.finish();
+        if let Some(refresh_at) = self.refresh_catalog_at {
+            let now = Instant::now();
+            if refresh_at <= now && !self.busy() {
+                let retained = self.result.take();
+                self.replace_request(root, cache);
+                self.result = retained;
+            }
+            ctx.request_repaint_after(refresh_at.saturating_duration_since(now).max(Duration::from_millis(100)));
+        }
         if self.active.is_none()
             && let Some(request) = self.pending.take()
         {
@@ -94,13 +115,17 @@ impl WorkspaceSearch {
             self.result = Some(Err(text("Enter the sample rate as a positive whole number in Hz.").into()));
             return;
         };
+        let catalog = !self.presets && self.catalog && cache.is_some();
+        self.refresh_catalog_at = catalog.then(|| Instant::now() + CATALOG_REFRESH);
         self.pending = Some(Request {
             generation: self.generation,
             folder: PathBuf::from(root),
             query: self.query.trim().to_owned(),
             text_match: self.text_match,
             presets: self.presets,
+            catalog,
             audio: WorkspaceAudioFilter { channels: self.stereo_only.then_some(2), sample_rate },
+            metadata: self.metadata.criteria(),
             cache: cache.map(Path::to_owned),
             roots: file_access::current(),
         });
@@ -112,12 +137,15 @@ impl WorkspaceSearch {
             worker.canceled.store(true, Ordering::Relaxed);
         }
         self.pending = None;
+        self.refresh_catalog_at = None;
         self.result = None;
         self.selected_preset = None;
     }
 
     pub(super) fn clear(&mut self) {
         self.index.clear();
+        self.catalog = false;
+        self.metadata = MetadataFilters::default();
         if !self.query.is_empty() || !self.root.is_empty() || self.stereo_only || !self.sample_rate.is_empty() {
             self.cancel();
             self.query.clear();
@@ -146,17 +174,20 @@ impl WorkspaceSearch {
 }
 
 fn start_worker(request: Request, ctx: egui::Context) -> std::io::Result<Worker> {
-    let Request { generation, folder, query, text_match, presets, audio, cache, roots } = request;
+    let Request { generation, folder, query, text_match, presets, catalog, audio, metadata, cache, roots } = request;
     let canceled = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&canceled);
     let (tx, result) = channel();
     std::thread::Builder::new().name("workspace-search".into()).spawn(move || {
         let search = || {
             let canceled = || stop.load(Ordering::Relaxed);
+            let filters = WorkspaceSearchFilters { mode: text_match, audio, metadata: &metadata };
             let result = if presets {
                 search_track_presets(&folder, &query, canceled)
+            } else if let Some(cache) = cache.as_deref().filter(|_| catalog) {
+                search_workspace_catalog(cache, &query, filters, canceled)
             } else {
-                search_workspace_indexed(&folder, &query, text_match, audio, cache.as_deref(), canceled)
+                search_workspace_media(&folder, &query, filters, cache.as_deref(), canceled)
             };
             result.map_err(|error| error.to_string())
         };
@@ -184,7 +215,7 @@ mod tests {
     }
 
     fn completed(path: &str) -> Completion {
-        Ok(Some(WorkspaceMatches { paths: vec![PathBuf::from(path)], metadata_unavailable: Vec::new(), skipped: 0, limited: false }))
+        Ok(Some(WorkspaceMatches { paths: vec![PathBuf::from(path)], ..WorkspaceMatches::default() }))
     }
 
     #[test]

@@ -8,6 +8,8 @@ use soundcraft_model::{Clip, ClipContent, ClipId, Session, TrackId};
 use soundcraft_time::{BarBeat, TICKS_PER_QUARTER, TempoMap};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+mod expression;
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -202,6 +204,10 @@ fn set_expression(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"tracks": tracks, "enabled": enabled}))
 }
 
+fn expressive_clip(session: &Session, clip: ClipId) -> bool {
+    session.find_clip(clip).is_some_and(|(track, _)| soundcraft_mix::midi_expression_enabled(session, track))
+}
+
 fn seq_mut<'a>(e: &'a mut Engine, id: ClipId, cmd: &str) -> Result<&'a mut Sequence> {
     match e.session_mut().find_clip_mut(id).map(|c| &mut c.content) {
         Some(ClipContent::Midi { sequence }) => Ok(sequence),
@@ -376,8 +382,9 @@ fn cc_edit(e: &mut Engine, p: &Value) -> Result<Value> {
 fn note_edit(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = clip_id(p, "midi.note_edit")?;
     let idx = p.get("index").and_then(Value::as_u64).ok_or_else(|| bad("midi.note_edit", "`index` required"))? as usize;
+    let expressive = expressive_clip(e.session(), id);
     let seq = seq_mut(e, id, "midi.note_edit")?;
-    let n = seq.notes.get_mut(idx).ok_or_else(|| bad("midi.note_edit", "index out of range"))?;
+    let mut n = *seq.notes.get(idx).ok_or_else(|| bad("midi.note_edit", "index out of range"))?;
     if let Some(v) = p.get("pitch").and_then(Value::as_i64) {
         n.pitch = v.clamp(0, 127) as u8;
     }
@@ -390,7 +397,11 @@ fn note_edit(e: &mut Engine, p: &Value) -> Result<Value> {
     if let Some(v) = p.get("velocity").and_then(Value::as_i64) {
         n.velocity = v.clamp(1, 127) as u8;
     }
-    let edited = *n;
+    if expressive && (n.start != seq.notes[idx].start || n.pitch != seq.notes[idx].pitch) {
+        expression::edit(seq, |index, _| if index == idx { expression::Edit::Move(n) } else { expression::Edit::Unchanged });
+    }
+    seq.notes[idx] = n;
+    let edited = n;
     let index = sort_and_follow_notes(seq, &HashSet::from([idx])).into_iter().next();
     Ok(json!({"note": edited, "index": index}))
 }
@@ -515,11 +526,16 @@ fn note_delete(e: &mut Engine, p: &Value) -> Result<Value> {
     };
     let mut deleted = 0;
     for part in parts {
+        let expressive = expressive_clip(e.session(), part.clip);
         let seq = seq_mut(e, part.clip, command)?;
+        let selected: HashSet<_> = part.indices.into_iter().collect();
+        if expressive && !selected.is_empty() {
+            expression::edit(seq, |index, _| if selected.contains(&index) { expression::Edit::Delete } else { expression::Edit::Unchanged });
+        }
         let before = seq.notes.len();
         let mut i = 0;
         seq.notes.retain(|_| {
-            let keep = !part.indices.contains(&i);
+            let keep = !selected.contains(&i);
             i += 1;
             keep
         });
@@ -673,7 +689,12 @@ fn notes_set_start(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let mut moved = Vec::with_capacity(parts.len());
     for part in parts.into_iter().filter(|part| !part.indices.is_empty()) {
-        let indices = if ticks != 0 { move_notes(seq_mut(e, part.clip, command)?, &part.indices, ticks, 0) } else { part.indices };
+        let indices = if ticks != 0 {
+            let expressive = expressive_clip(e.session(), part.clip);
+            move_notes(seq_mut(e, part.clip, command)?, &part.indices, ticks, 0, expressive)
+        } else {
+            part.indices
+        };
         moved.push(json!({"clip": part.clip.0, "indices": indices}));
     }
     Ok(json!({"parts": moved, "start_ticks": start, "ticks": ticks}))
@@ -684,10 +705,12 @@ fn notes_move(e: &mut Engine, p: &Value) -> Result<Value> {
     let dt = i64_or(p, "ticks", 0);
     let ds = i64_or(p, "semitones", 0);
     let Some(parts) = note_parts(p, command)? else {
-        let seq = seq_mut(e, clip_id(p, command)?, command)?;
+        let clip = clip_id(p, command)?;
+        let expressive = expressive_clip(e.session(), clip);
+        let seq = seq_mut(e, clip, command)?;
         let idx = indices(p);
         let dt = clip_note_delta(seq, &idx, dt);
-        return Ok(json!({"moved": idx.len(), "indices": move_notes(seq, &idx, dt, ds)}));
+        return Ok(json!({"moved": idx.len(), "indices": move_notes(seq, &idx, dt, ds, expressive)}));
     };
     // Use one delta for the whole selection, so a note at the beginning of a part holds
     // the whole selection in place instead of shearing it against notes in other parts.
@@ -699,8 +722,9 @@ fn notes_move(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let mut moved = Vec::with_capacity(parts.len());
     for part in parts {
+        let expressive = expressive_clip(e.session(), part.clip);
         let seq = seq_mut(e, part.clip, command)?;
-        moved.push(json!({"clip": part.clip.0, "indices": move_notes(seq, &part.indices, dt, ds)}));
+        moved.push(json!({"clip": part.clip.0, "indices": move_notes(seq, &part.indices, dt, ds, expressive)}));
     }
     Ok(json!({"parts": moved}))
 }
@@ -710,14 +734,26 @@ fn clip_note_delta(seq: &Sequence, indices: &[usize], ticks: i64) -> i64 {
     earliest.map_or(ticks, |start| ticks.max(0i64.saturating_sub(start).min(0)))
 }
 
-fn move_notes(seq: &mut Sequence, idx: &[usize], dt: i64, ds: i64) -> Vec<usize> {
+fn move_notes(seq: &mut Sequence, idx: &[usize], dt: i64, ds: i64, expressive: bool) -> Vec<usize> {
     let selected: HashSet<_> = idx.iter().copied().collect();
+    let moved = |mut note: Note| {
+        note.start = note.start.saturating_add(dt).max(0);
+        if ds != 0 {
+            note.pitch = i64::from(note.pitch).saturating_add(ds).clamp(0, 127) as u8;
+        }
+        note
+    };
+    if expressive && !selected.is_empty() && (dt != 0 || ds != 0) {
+        expression::edit(
+            seq,
+            |index, note| {
+                if selected.contains(&index) { expression::Edit::Move(moved(note)) } else { expression::Edit::Unchanged }
+            },
+        );
+    }
     for (i, n) in seq.notes.iter_mut().enumerate() {
         if selected.contains(&i) {
-            n.start = n.start.saturating_add(dt).max(0);
-            if ds != 0 {
-                n.pitch = i64::from(n.pitch).saturating_add(ds).clamp(0, 127) as u8;
-            }
+            *n = moved(*n);
         }
     }
     sort_and_follow_notes(seq, &selected)
@@ -747,6 +783,66 @@ pub(super) fn sort_and_follow_notes(seq: &mut Sequence, selected: &HashSet<usize
 mod tests {
     use super::*;
     use soundcraft_model::{ChannelFormat, TrackKind};
+
+    #[test]
+    fn moving_and_deleting_an_expressive_note_keeps_other_members_and_restores_the_take_on_undo() {
+        use crate::io::{MidiTakeEvent, add_midi_recording};
+        use soundcraft_time::Range;
+
+        let mut e = Engine::default();
+        let track = e.session_mut().add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Expressive fixture"));
+        e.session_mut().track_mut(track).unwrap().mixer.record_arm = true;
+        e.execute("track.midi_expression", &json!({"track": track.0, "enabled": true})).unwrap();
+        let tick_at = |tick| e.session().tempo.tick_to_samples(tick, e.session().sample_rate);
+        // Original channel messages: two overlapping performances of the same pitch,
+        // with member expression, one ordinary channel controller, and master bend.
+        let events = [
+            (96, 0x91, 64, 101),
+            (144, 0x92, 64, 80),
+            (168, 0xE1, 0, 78),
+            (202, 0xD2, 92, 0),
+            (216, 0xB1, 74, 82),
+            (240, 0xA1, 64, 56),
+            (244, 0xE0, 0, 66),
+            (264, 0xB1, 7, 105),
+            (320, 0x81, 64, 31),
+            (410, 0x82, 64, 60),
+        ]
+        .map(|(tick, status, data1, data2)| MidiTakeEvent { at: tick_at(tick), device: 0, status, data1, data2 });
+        let end = tick_at(1500);
+        let take = add_midi_recording(&mut e, Range::new(0, end), &events, &["Generated keys".into()], false);
+        let clip = take.clips[0];
+        let sequence = |e: &Engine| {
+            let ClipContent::Midi { sequence } = &e.session().find_clip(clip).unwrap().1.content else { panic!("expected recorded MIDI") };
+            sequence.clone()
+        };
+        let original = sequence(&e);
+        assert_eq!(original.notes.len(), 2);
+        let moved = e.execute("midi.notes_move", &json!({"parts": [{"clip": clip.0, "indices": [0]}], "ticks": 96, "semitones": 3})).unwrap();
+        let edit_index = moved["parts"][0]["indices"][0].as_u64().unwrap();
+        let after_move = sequence(&e);
+        assert_eq!(after_move.notes[0], original.notes[1]);
+        assert_eq!((after_move.notes[1].pitch, after_move.notes[1].start), (67, 192));
+        let affected = |event: &CtrlEvent| event.channel == 1 && !matches!(event.kind, CtrlKind::Cc(7));
+        let mut want = original.ctrls.clone();
+        for event in want.iter_mut().filter(|event| affected(event)) {
+            event.tick += 96;
+            if matches!(event.kind, CtrlKind::PolyPressure(_)) {
+                event.kind = CtrlKind::PolyPressure(67);
+            }
+        }
+        want.sort_by_key(|event| event.tick);
+        assert_eq!(after_move.ctrls, want);
+
+        e.execute("midi.note_delete", &json!({"parts": [{"clip": clip.0, "indices": [edit_index]}]})).unwrap();
+        let after_delete = sequence(&e);
+        assert_eq!(after_delete.notes, [original.notes[1]]);
+        assert_eq!(after_delete.ctrls, original.ctrls.iter().copied().filter(|event| !affected(event)).collect::<Vec<_>>());
+        e.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(sequence(&e), after_move);
+        e.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(sequence(&e), original);
+    }
 
     #[test]
     fn velocity_ramp_uses_timeline_positions_across_selected_midi_parts() {
@@ -862,7 +958,7 @@ mod note_identity_tests {
     fn moving_into_an_identical_note_keeps_the_moved_occurrence_selected() {
         let note = Note { start: 0, length: 120, pitch: 60, channel: 0, velocity: 100, release_velocity: 64 };
         let mut seq = Sequence { notes: vec![note, Note { pitch: 61, ..note }], ..Default::default() };
-        let selected = move_notes(&mut seq, &[1], 0, -1);
+        let selected = move_notes(&mut seq, &[1], 0, -1, false);
         assert_eq!(selected, vec![1]);
         assert_eq!(seq.notes, vec![note, note]);
     }

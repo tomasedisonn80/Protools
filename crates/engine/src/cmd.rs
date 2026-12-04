@@ -42,7 +42,7 @@ mod query;
 mod room_tone;
 pub(crate) mod sampler;
 mod setup_more;
-pub use setup_more::{midi_machine_control, midi_timecode_source};
+pub use setup_more::{MIDI_SURFACE_PARAMETER_CC, midi_machine_control, midi_surface, midi_surface_parameter, midi_timecode_source};
 mod strip_silence;
 mod surround;
 mod tab;
@@ -106,6 +106,7 @@ pub use bounce_sources::{
     supports_companion_mp3, usable_bounce_source_names,
 };
 pub use file::{bounce_job, movie_bounce_job};
+pub use track::frozen_track_ids;
 pub use track_bounce::track_bounce_job;
 
 pub(crate) use edit::remember_selection;

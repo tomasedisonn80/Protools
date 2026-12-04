@@ -1,10 +1,15 @@
 use super::{ChannelFormat, Clip, ClipContent, Engine, EngineError, Result, Samples, TrackId, TrackKind};
 
+use soundcraft_midi::{Sequence, SmfTrack};
+use soundcraft_model::ClipId;
+use std::collections::BTreeMap;
+
 /// Most meter changes a MIDI file may bring into the tempo map; scores have a handful.
 pub(super) const MAX_MIDI_METERS: usize = 10_000;
 /// Most tempo changes a MIDI file may bring into the tempo map: conversions walk the tempo events.
 pub(super) const MAX_MIDI_TEMPOS: usize = 10_000;
-/// Most synth tracks a MIDI file may create in the session.
+const MAX_MIDI_KEYS: usize = 10_000;
+/// Most MIDI tracks a MIDI file may create in the session.
 pub(super) const MAX_MIDI_TRACKS: usize = 512;
 
 /// Import a Standard MIDI File as MIDI tracks (one per SMF track).
@@ -20,7 +25,32 @@ pub(super) const MAX_MIDI_TRACKS: usize = 512;
 /// leniently it would lose the rest without saying so. Something that is not a Standard MIDI File
 /// is refused.
 pub fn import_midi_bytes(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: bool) -> Result<Vec<TrackId>> {
-    let smf = match soundcraft_midi::read_smf(bytes) {
+    import_midi(e, bytes, at, tempo_map, MidiImportOptions::default()).map(|import| import.tracks)
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct MidiImportOptions {
+    pub split_channels: bool,
+    pub destination: MidiImportDestination,
+    pub key_signatures: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum MidiImportDestination {
+    #[default]
+    Instrument,
+    Midi,
+    ClipList,
+}
+
+#[derive(Default)]
+pub(crate) struct MidiImport {
+    pub tracks: Vec<TrackId>,
+    pub clips: Vec<ClipId>,
+}
+
+pub(crate) fn import_midi(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: bool, options: MidiImportOptions) -> Result<MidiImport> {
+    let mut smf = match soundcraft_midi::read_smf(bytes) {
         Ok(smf) => smf,
         Err(err @ (soundcraft_midi::MidiError::TooManyEvents(_) | soundcraft_midi::MidiError::TooManyTracks(_))) => {
             return Err(EngineError::Io(err.to_string()));
@@ -50,6 +80,9 @@ pub fn import_midi_bytes(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: b
             return Err(EngineError::Io(format!("MIDI file: more than {MAX_MIDI_TEMPOS} tempo changes")));
         }
     }
+    if options.split_channels && smf.format == 0 {
+        smf.tracks = smf.tracks.into_iter().flat_map(split_midi_channels).collect();
+    }
     let tracks_to_import = smf.tracks.iter().filter(|tr| !tr.sequence.notes.is_empty() || !tr.sequence.ctrls.is_empty()).count();
     if tracks_to_import > MAX_MIDI_TRACKS {
         return Err(EngineError::Io(format!("MIDI file: more than {MAX_MIDI_TRACKS} tracks")));
@@ -70,46 +103,142 @@ pub fn import_midi_bytes(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: b
         }
     }
     let base_tick = tempo.samples_to_ticks(at, s.sample_rate);
+    let keys =
+        options.key_signatures.then(|| prepare_midi_keys(&smf.key_sigs, &tempo, s.sample_rate, base_tick, at)).transpose()?.unwrap_or_default();
     let mut clips = Vec::new();
     for (i, tr) in smf.tracks.iter().enumerate() {
         if tr.sequence.notes.is_empty() && tr.sequence.ctrls.is_empty() {
             continue;
         }
-        // A controller on the clip's last tick would not play, so the clip runs one tick past the last one.
-        let past_ctrls = tr.sequence.ctrls.iter().map(|c| c.tick.saturating_add(1)).max().unwrap_or(0);
-        let end_tick = base_tick.saturating_add(tr.sequence.end_tick().max(past_ctrls).max(1));
-        let len = tempo.tick_to_samples(end_tick, s.sample_rate).saturating_sub(at);
+        let len = midi_clip_length(&tr.sequence, &tempo, s.sample_rate, at);
         if len > s.sample_rate.samples(86_400.0) {
             return Err(EngineError::Io(format!("MIDI track {}: longer than 24 hours", i + 1)));
         }
         clips.push((i, tr, len));
     }
-    // Phase 2: nothing can fail from here on.
+    // Phase 2: apply the checked import as one command.
     let s = e.session_mut();
     if tempo_map {
         s.tempo = tempo;
     }
-    let mut out = Vec::new();
+    if !keys.is_empty() {
+        s.key_signatures.retain(|(start, _)| !keys.contains_key(start));
+        s.key_signatures.extend(keys);
+        s.key_signatures.sort_by_key(|(start, _)| *start);
+    }
+    let mut out = MidiImport::default();
     for (i, tr, len) in clips {
         let mut name = if tr.name.trim().is_empty() { format!("MIDI {}", i + 1) } else { tr.name.clone() };
         soundcraft_model::truncate_chars(&mut name, soundcraft_model::MAX_NAME_CHARS);
-        let id = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some(&name));
-        let drums = !tr.sequence.notes.is_empty() && tr.sequence.notes.iter().all(|n| n.channel == 9);
-        if let Some(t) = s.track_mut(id) {
-            t.instrument = Some(soundcraft_model::Insert::new(if drums { "drum_synth" } else { "subtractive_synth" }));
+        if options.destination == MidiImportDestination::ClipList {
+            let clip = Clip::midi(s.new_clip_id(), name, 0, len, tr.sequence.clone());
+            crate::captured_clips::store(s, &clip, "file.import_midi")?;
+            out.clips.push(clip.id);
+        } else {
+            let kind = if options.destination == MidiImportDestination::Midi { TrackKind::Midi } else { TrackKind::Instrument };
+            let track = midi_import_track(s, kind, &name, &tr.sequence);
+            let clip = Clip::midi(s.new_clip_id(), name, at, len, tr.sequence.clone());
+            crate::edit::place_clip(s, track, clip);
+            out.tracks.push(track);
         }
-        let cid = s.new_clip_id();
-        crate::edit::place_clip(s, id, Clip::midi(cid, name, at, len.max(1), tr.sequence.clone()));
-        out.push(id);
     }
     Ok(out)
 }
 
+pub(crate) fn midi_clip_length(
+    sequence: &Sequence,
+    tempo: &soundcraft_time::TempoMap,
+    sample_rate: soundcraft_time::SampleRate,
+    at: Samples,
+) -> Samples {
+    // Controller and SysEx events at the clip's exclusive end need one more tick.
+    let after_events =
+        sequence.ctrls.iter().map(|event| event.tick).chain(sequence.sysex.iter().map(|event| event.tick)).max().unwrap_or(0).saturating_add(1);
+    let base_tick = tempo.samples_to_ticks(at, sample_rate);
+    let end_tick = base_tick.saturating_add(sequence.end_tick().max(after_events));
+    tempo.tick_to_samples(end_tick, sample_rate).saturating_sub(at).max(1)
+}
+
+fn midi_import_track(session: &mut soundcraft_model::Session, kind: TrackKind, name: &str, sequence: &Sequence) -> TrackId {
+    let format = if kind == TrackKind::Midi { ChannelFormat::Mono } else { ChannelFormat::Stereo };
+    let id = session.add_track(kind, format, Some(name));
+    if kind == TrackKind::Instrument
+        && let Some(track) = session.track_mut(id)
+    {
+        let drums = !sequence.notes.is_empty() && sequence.notes.iter().all(|note| note.channel == 9);
+        track.instrument = Some(soundcraft_model::Insert::new(if drums { "drum_synth" } else { "subtractive_synth" }));
+    }
+    id
+}
+
+fn prepare_midi_keys(
+    changes: &[(i64, i8, bool)],
+    tempo: &soundcraft_time::TempoMap,
+    sample_rate: soundcraft_time::SampleRate,
+    base_tick: i64,
+    at: Samples,
+) -> Result<BTreeMap<Samples, String>> {
+    if changes.len() > MAX_MIDI_KEYS {
+        return Err(EngineError::Io(format!("MIDI file: more than {MAX_MIDI_KEYS} key changes")));
+    }
+    Ok(changes
+        .iter()
+        .filter_map(|&(tick, fifths, minor)| {
+            let start = tempo.tick_to_samples(base_tick.saturating_add(tick), sample_rate).max(at);
+            midi_key_name(fifths, minor).map(|name| (start, name.to_owned()))
+        })
+        .collect())
+}
+
+fn midi_key_name(fifths: i8, minor: bool) -> Option<&'static str> {
+    const MAJOR: [&str; 15] = [
+        "Cb major", "Gb major", "Db major", "Ab major", "Eb major", "Bb major", "F major", "C major", "G major", "D major", "A major", "E major",
+        "B major", "F# major", "C# major",
+    ];
+    const MINOR: [&str; 15] = [
+        "Ab minor", "Eb minor", "Bb minor", "F minor", "C minor", "G minor", "D minor", "A minor", "E minor", "B minor", "F# minor", "C# minor",
+        "G# minor", "D# minor", "A# minor",
+    ];
+    let index = usize::try_from(i16::from(fifths) + 7).ok()?;
+    let keys = if minor { &MINOR } else { &MAJOR };
+    keys.get(index).copied()
+}
+
+/// Format 0 puts every channel in one track. Leave non-channel packets together on the first channel.
+fn split_midi_channels(track: SmfTrack) -> Vec<SmfTrack> {
+    let mut channels = BTreeMap::<u8, Sequence>::new();
+    for note in track.sequence.notes {
+        channels.entry(note.channel).or_default().notes.push(note);
+    }
+    for control in track.sequence.ctrls {
+        channels.entry(control.channel).or_default().ctrls.push(control);
+    }
+    if let Some(mut first) = channels.first_entry() {
+        first.get_mut().sysex = track.sequence.sysex;
+    }
+    let base = if track.name.trim().is_empty() { "MIDI" } else { track.name.trim() };
+    channels
+        .into_iter()
+        .map(|(channel, sequence)| {
+            let suffix = format!(" · Ch {}", channel + 1);
+            let mut name = base.to_owned();
+            soundcraft_model::truncate_chars(&mut name, soundcraft_model::MAX_NAME_CHARS - suffix.chars().count());
+            name.push_str(&suffix);
+            SmfTrack { name, sequence }
+        })
+        .collect()
+}
+
 /// Export MIDI clips as a format-1 SMF. `only` limits the file to those tracks.
 pub fn export_midi(e: &Engine, only: Option<&[TrackId]>) -> Result<Vec<u8>> {
+    export_midi_with_format(e, only, 1)
+}
+
+/// The shared writer puts tempo and channel events in one track when requested.
+pub(crate) fn export_midi_with_format(e: &Engine, only: Option<&[TrackId]>, format: u16) -> Result<Vec<u8>> {
     let s = e.session();
     let mut smf = soundcraft_midi::Smf {
-        format: 1,
+        format,
         tracks: Vec::new(),
         tempos: s.tempo.tempos().iter().map(|t| (t.tick, t.bpm)).collect(),
         meters: s.tempo.meters().iter().map(|m| (m.tick, u8::try_from(m.numerator).unwrap_or(4), u8::try_from(m.denominator).unwrap_or(4))).collect(),

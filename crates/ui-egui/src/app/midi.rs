@@ -178,6 +178,46 @@ impl SoundApp {
         }
     }
 
+    pub(crate) fn midi_surface_source(&self) -> Option<(&str, u8)> {
+        let inputs = self.midi_inputs.as_ref()?;
+        let (source, channel) = soundcraft_engine::cmd::midi_surface(self.engine.session());
+        let source = source.filter(|name| inputs.ports().iter().any(|port| port.open && port.name == *name))?;
+        Some((source, channel))
+    }
+
+    pub(crate) fn receive_midi_surface(&mut self) {
+        use soundcraft_playback::midi::SurfaceAction;
+
+        let Some(inputs) = &self.midi_inputs else { return };
+        let route = self.midi_surface_source().and_then(|(name, channel)| {
+            let port = inputs.feed().ports().assign(name);
+            (port != u8::MAX).then_some((port, channel - 1))
+        });
+        let actions = inputs.feed().take_surface_actions(route);
+        for action in actions {
+            match action {
+                SurfaceAction::Play => {
+                    let _ = self.run("transport.play", json!({}));
+                }
+                SurfaceAction::Stop => {
+                    let _ = self.run("transport.stop", json!({}));
+                }
+                SurfaceAction::Parameter { cc, value } => {
+                    if let Some(binding) = soundcraft_engine::cmd::midi_surface_parameter(self.engine.session(), cc) {
+                        let parameter = binding.parameter;
+                        let value = parameter.from_normalized(f32::from(value) / 127.0);
+                        self.move_insert_parameter(binding.track, binding.slot, parameter.id, value, false);
+                    }
+                }
+                SurfaceAction::Fader { strip, value } => {
+                    if let Some(track) = self.engine.session().tracks.get(usize::from(strip)).map(|track| track.id) {
+                        self.move_track_fader(track, soundcraft_model::fader_pos_to_db(f32::from(value) / 127.0), false);
+                    }
+                }
+            }
+        }
+    }
+
     /// Open the MIDI inputs once, hand them to the audio engine, and keep following devices that
     /// are plugged in or removed. Collects what is played while recording.
     pub(crate) fn service_midi(&mut self, now: f64, ctx: &egui::Context) {

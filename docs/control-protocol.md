@@ -78,6 +78,8 @@ Choose **View > Zoom Once** or press Shift+F5, then drag an Edit lane or ruler t
 
 Select an audio range and choose **Clip > Capture...** to name it. The range becomes an independent entry in the Clip List. Drag that entry to an audio track or use its **Place on Selected Track** and **Place on New Track** actions. In automation, `clip.capture` returns the saved IDs. `clip.place_captured` takes a `capture` ID and optional `track` and `at` arguments.
 
+Named window configurations are stored with a saved session. In **Window > Configurations**, choose **Import from Session…** and select a configuration from the donor project. The import adds the layout to your list without opening the donor project. Automation can run `window.config_import` with `path` and `name`, then pass the returned `index` to `window.config_recall`.
+
 Use **Main picture track** in the Video window or run `video.main_track` with a track ID or name. Choose **Automatic** or pass `{"track":null}` to follow the topmost active video track with a clip at the playhead. On a video lane, choose **Frames** or **Blocks** in the track view selector. Automation can switch these with `track.view` using `"waveform"` or `"blocks"`.
 
 **Keep Video on top** places the Video window above ordinary editor panels in the same application window. The matching `ui.set` field is `video_always_on_top`. In **Video Universe**, drag across scenes to select their timeline range or enter exact sample positions in the range fields. Automation uses `edit.select_timeline` with `start` and `end`. The range follows the session's Link Timeline and Edit Selection setting.
@@ -117,6 +119,14 @@ soundcraft-cli app --port $P file.bounce_movie '{"path":"/media/Delivery.mov","s
 ```
 
 The result includes the delivered range, picture frame count, audio codec and sample count, and first timecode frame. AAC uses the session sample rate and supports standard AAC rates through 96 kHz. Pass `replace:true` to replace an existing delivery.
+
+Clear **Include picture** to export an audio-only MOV. The requested endpoints stay sample-accurate when picture is disabled. With an insertion point, the audio-only bounce uses the full session range. The matching parameter is `picture:false`.
+
+Choose the main mix or a bus for each **Audio mix**. Use **Add audio mix** and the ordering buttons to write up to sixteen separately named streams in that order. All streams use the same interval and audio codec. Automation can pass `sources` as an ordered array of bus names, bus IDs or `"main"`. The `source` parameter still selects one mix. The result's `audio_samples` applies to each of its `audio_streams`.
+
+Enable **Use source picture packets** (`source_picture:true`) to keep eligible compressed H.264, ProRes or Motion JPEG from a MOV or MP4. Select the entire untrimmed clip on session frame boundaries. The source must use the session frame rate, present frames in decode order, and start on a keyframe. SoundCraft reports any incompatibility before publishing a file.
+
+Enable **Burn timecode into picture** (`burn_timecode:true`) to draw the session timecode on each rendered video frame. **Include timecode track** independently adds the separate movie track. Clear **Use source picture packets** to enable burn-in.
 
 Offscreen (no window): `cargo run -p soundcraft-ui-egui --example ui_shot -- out.png script.jsonl`,
 where each script line is a request (`{"method": …, "params": …}`), `{"shot": "path.png"}` or
@@ -185,3 +195,27 @@ Each entry in `skipped_edits` includes the donor track name and zero-based index
 Pass an offered recording ID as `source` and its channel index as `channel` to `clip.replace_field_recorder_channel`. The replacement leaves the guide's timeline boundaries and clip settings in place and uses the original recording clocks to align the audio. Multi-channel recordings contribute a managed mono source containing the whole selected channel, with handles available for later edits.
 
 To expand guide clips to new microphone tracks, call `clip.expand_field_recorder` with `clips` or select the guide edits first. A unique recording match is selected automatically. Pass `recordings: [{clip, source}]` to choose between eligible recordings for a guide clip. Named microphones stay on the same track across takes when the interleave order changes. Each microphone gets its own track per guide track, and an unavailable microphone leaves a gap at that edit. The original guide tracks stay intact and the expansion has one undo step.
+
+
+### MIDI control surface
+
+Use `setup.midi_surface` with a MIDI input port name in `source` and a MIDI `channel`
+from 1 to 16. Set `source` to `null` to detach it. Setup › MIDI › MIDI Control Surface
+offers the same settings.
+
+| Message on the selected port and channel | Action |
+| --- | --- |
+| Control Change 16–23 | Move the first eight faders in session track order. Values 0–127 follow the mixer fader scale. |
+| Control Change 24–31 | Move assigned built-in plug-in controls. Values 0–127 follow the parameter taper. |
+| Note On 60 with nonzero velocity | Play |
+| Note On 61 with nonzero velocity | Stop |
+
+Mapped messages are consumed by the control surface. The other messages still follow
+the session's regular MIDI input routing. Read levels with `session.inspect` and read
+transport state with `engine.execute` and `transport.status`.
+
+Use `setup.midi_surface_parameter` with a control number in `cc` and a `binding` object
+containing `track`, `slot` and `param`. Omit `binding` to read the assignment or pass
+`null` to clear it. The plug-in window identifies controls assigned to the connected
+surface alongside their read or write status. An armed control records received values
+through the ordinary automation writer during playback.

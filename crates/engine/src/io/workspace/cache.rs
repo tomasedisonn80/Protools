@@ -1,8 +1,8 @@
 use super::{WorkspaceAudioInspection, inspect_workspace_audio, open_checked_file};
-use crate::{EngineError, Result, file_access};
+use crate::Result;
+use crate::io::{Metadata, checked_read_metadata, with_exclusive_file};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fs::{Metadata, OpenOptions};
 use std::io::Read;
 use std::path::Path;
 use std::time::SystemTime;
@@ -25,22 +25,23 @@ impl WorkspaceFileVersion {
         self.modified.is_some()
     }
 
+    pub(super) fn same_content_revision(&self, other: &Self) -> bool {
+        self.modified.is_some() && self.modified == other.modified && self.bytes == other.bytes
+    }
+
     /// Check the read scope before probing the selected file's revision.
     pub fn read(path: &Path) -> Result<Self> {
-        file_access::check_read(path).map_err(EngineError::Io)?;
-        let info = std::fs::metadata(path).map_err(|error| EngineError::Io(format!("{}: {error}", path.display())))?;
+        let info = checked_read_metadata(path)?;
         Ok(Self::from_metadata(&info))
     }
 
     fn from_metadata(info: &Metadata) -> Self {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
         Self {
             bytes: info.len(),
             modified: info.modified().ok(),
             created: info.created().ok(),
             #[cfg(unix)]
-            identity: (info.dev(), info.ino(), info.ctime(), info.ctime_nsec()),
+            identity: crate::io::file_identity(info),
         }
     }
 }
@@ -109,21 +110,12 @@ fn store(cache: &Path, slot: &Path, entry: Entry) {
 }
 
 pub(super) fn write_profile_slot(cache: &Path, slot: &Path, temporary: &str, bytes: &[u8]) -> Result<()> {
+    with_profile_writer(cache, || crate::io::replace_file(&cache.join(temporary), slot, bytes))
+}
+
+pub(super) fn with_profile_writer<T>(cache: &Path, write: impl FnOnce() -> Result<T>) -> Result<T> {
     crate::io::make_dir(cache)?;
-    let lock_path = cache.join("writer.lock");
-    file_access::check_write(&lock_path).map_err(EngineError::Io)?;
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
-        .map_err(|error| EngineError::Io(format!("{}: {error}", lock_path.display())))?;
     // Readers see a whole entry through the atomic rename. Serialize writers across processes
     // so they can reuse a single bounded temporary filename and recover interrupted writes.
-    if !lock.metadata().is_ok_and(|info| info.is_file()) {
-        return Err(EngineError::Io(format!("{}: not a regular file", lock_path.display())));
-    }
-    lock.try_lock().map_err(|error| EngineError::Io(format!("{}: {error}", lock_path.display())))?;
-    crate::io::replace_file(&cache.join(temporary), slot, bytes)
+    with_exclusive_file(&cache.join("writer.lock"), write)
 }

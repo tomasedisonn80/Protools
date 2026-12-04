@@ -13,10 +13,12 @@ use std::sync::Arc;
 mod clip_eq;
 mod color_palette;
 mod disk_usage;
+mod layout_transfer;
 mod loudness;
 mod transcript;
 mod workspace;
 pub(crate) use color_palette::ColorPaletteState;
+pub(crate) use layout_transfer::portable_configurations;
 pub(crate) use transcript::TranscriptWindow;
 pub(crate) use workspace::{WorkspaceWindows, reveal_source_folder};
 
@@ -784,6 +786,7 @@ pub(crate) struct LayoutHistory {
     active: Option<usize>,
     undo: Vec<LayoutChange>,
     redo: Vec<LayoutChange>,
+    import: layout_transfer::Import,
 }
 
 impl LayoutHistory {
@@ -835,6 +838,7 @@ fn layout_snapshot(app: &SoundApp, scope: LayoutScope) -> Result<Value, String> 
 pub(crate) fn configuration_command(app: &mut SoundApp, command: &str, params: &Value) -> Result<Value, String> {
     match command {
         "window.config_new" | "window.config_update" => save_configuration(app, params, command == "window.config_update"),
+        "window.config_import" => layout_transfer::command(app, params),
         "window.config_recall" => {
             let index = params.get("index").and_then(Value::as_u64).and_then(|index| usize::try_from(index).ok()).unwrap_or(usize::MAX);
             let saved = app.ui.configurations.get(index).map(|(_, saved)| saved.clone()).ok_or("select a saved window configuration")?;
@@ -957,6 +961,7 @@ fn configurations(app: &mut SoundApp, ctx: &egui::Context) {
                 }
             }
         });
+        layout_transfer::show(app, ui);
     });
     app.ui.show_configurations = open;
 }
@@ -972,7 +977,7 @@ fn apply_configuration(app: &mut SoundApp, saved: &Value, scope: LayoutScope, sy
     if scope.fields().iter().any(|&field| saved.get(field).is_none()) {
         return Err("scoped configuration is incomplete".into());
     }
-    let mut saved = saved.clone();
+    let mut saved = layout_transfer::for_recall(&app.ui, saved, scope)?;
     crate::docking::reset_old_layouts(&mut saved);
     let mut st = serde_json::from_value::<crate::UiState>(saved).map_err(|error| error.to_string())?;
     if scope != LayoutScope::All {
@@ -1277,6 +1282,28 @@ fn midi_machine_control(app: &mut SoundApp, ui: &mut egui::Ui) {
     }
 }
 
+fn midi_surface(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let (source, mut channel) = soundcraft_engine::cmd::midi_surface(app.engine.session());
+    let mut selected = source.map(str::to_owned);
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        egui::ComboBox::from_label(crate::localization::text("Control Surface Source"))
+            .selected_text(source.unwrap_or(crate::localization::text("None")))
+            .show_ui(ui, |ui| {
+                changed |= ui.selectable_value(&mut selected, None, crate::localization::text("None")).changed();
+                for port in app.midi_inputs.iter().flat_map(|inputs| inputs.ports()).filter(|port| port.open) {
+                    changed |= ui.selectable_value(&mut selected, Some(port.name.clone()), &port.name).changed();
+                }
+            });
+        let label = ui.label(crate::localization::text("Control Surface Channel"));
+        changed |= ui.add(egui::DragValue::new(&mut channel).range(1..=16)).labelled_by(label.id).changed();
+    });
+    ui.label(crate::localization::text("CC 16–23 control the first eight track faders. Notes 60 and 61 play and stop."));
+    if changed {
+        let _ = app.run("setup.midi_surface", json!({"source": selected, "channel": channel}));
+    }
+}
+
 /// The MIDI inputs of Setup › Playback Engine: every input port with a switch, and on request what
 /// arrives from it, to see that a keyboard gets through.
 fn midi_inputs(app: &mut SoundApp, ui: &mut egui::Ui) {
@@ -1346,15 +1373,44 @@ fn midi_inputs(app: &mut SoundApp, ui: &mut egui::Ui) {
     ui.data_mut(|d| d.insert_temp(debug_id, debug));
 }
 
-fn midi_beat_clock(app: &mut SoundApp, ui: &mut egui::Ui) {
-    let (mut enabled, original, mut offset) = soundcraft_playback::beat_clock::settings(app.engine.session());
-    let mut selected = original.map(str::to_owned);
+fn midi_output_destinations(ui: &egui::Ui) -> Arc<Vec<String>> {
     let ports_id = egui::Id::unique("midi_beat_clock_destinations");
-    let ports = ui.ctx().data(|data| data.get_temp::<Arc<Vec<String>>>(ports_id)).unwrap_or_else(|| {
+    ui.ctx().data(|data| data.get_temp::<Arc<Vec<String>>>(ports_id)).unwrap_or_else(|| {
         let ports = Arc::new(soundcraft_playback::beat_clock::destinations());
         ui.ctx().data_mut(|data| data.insert_temp(ports_id, Arc::clone(&ports)));
         ports
-    });
+    })
+}
+
+fn midi_timecode_output(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let session = app.engine.session();
+    let original = soundcraft_playback::timecode_output::destination(session);
+    let mut selected = original.map(str::to_owned);
+    let ports = midi_output_destinations(ui);
+    let mut changed = false;
+    egui::ComboBox::from_label(crate::localization::text("MIDI Timecode Destination"))
+        .selected_text(original.unwrap_or(crate::localization::text("None")))
+        .show_ui(ui, |ui| {
+            changed |= ui.selectable_value(&mut selected, None, crate::localization::text("None")).changed();
+            for port in ports.iter() {
+                changed |= ui.selectable_value(&mut selected, Some(port.clone()), port).changed();
+            }
+        });
+    if selected.is_some() && !soundcraft_playback::timecode_output::supported(session.frame_rate) {
+        ui.colored_label(ui.visuals().warn_fg_color, crate::localization::text("MIDI Timecode output supports 24, 25, 29.97 Drop, and 30 fps."));
+    }
+    if let Some(error) = app.player.as_ref().and_then(|player| player.midi_timecode_output_error()) {
+        ui.colored_label(ui.visuals().warn_fg_color, crate::localized_format!("MIDI Timecode output: {error}", error = error));
+    }
+    if changed {
+        let _ = app.run("setup.midi_timecode_output", json!({"destination": selected}));
+    }
+}
+
+fn midi_beat_clock(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let (mut enabled, original, mut offset) = soundcraft_playback::beat_clock::settings(app.engine.session());
+    let mut selected = original.map(str::to_owned);
+    let ports = midi_output_destinations(ui);
     let mut changed = ui.checkbox(&mut enabled, crate::localization::text("Send MIDI Beat Clock")).changed();
     ui.horizontal_wrapped(|ui| {
         egui::ComboBox::from_label(crate::localization::text("Beat Clock Destination"))
@@ -1539,7 +1595,10 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
         ui.strong(crate::localization::text("MIDI Machine Control"));
         midi_machine_control(app, ui);
         ui.separator();
+        midi_surface(app, ui);
+        ui.separator();
         midi_timecode_input(app, ui);
+        midi_timecode_output(app, ui);
     });
     if refresh {
         audio_systems(ctx, true);

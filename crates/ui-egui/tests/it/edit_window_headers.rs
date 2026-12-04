@@ -396,3 +396,67 @@ fn a_track_on_a_surround_output_keeps_a_text_only_pan() {
     assert_eq!(kick(&h).mixer.pan, [0.5]);
     assert_eq!(undo_steps(&h), before);
 }
+
+fn commit_and_freeze_menu_fixture() -> (Harness<'static, SoundApp>, TrackId, TrackId) {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Route, Session, TrackKind};
+    use soundcraft_time::SampleRate;
+
+    let mut session = Session::new("Commit and freeze menus", SampleRate::new(8_000).unwrap());
+    let audio = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Generated audio"));
+    let aux = session.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Routed aux"));
+    let bus = session.add_bus("From audio", ChannelFormat::Stereo);
+    let media = craft_audio::AudioBuffer { sample_rate: 8_000, channels: vec![vec![0.3; 128], vec![-0.2; 128]] };
+    let file = soundcraft_engine::io::add_source(&mut session, "Original cue", media, None, FileFormat::Wav);
+    let clip = session.new_clip_id();
+    soundcraft_engine::edit::place_clip(&mut session, audio, Clip::audio(clip, "Cue", file, 0, 0, 128));
+    let track = session.track_mut(audio).unwrap();
+    track.ticks_timebase = true;
+    track.mixer.solo_safe = true;
+    track.mixer.input = Route::Hardware("In 3-4".into());
+    track.mixer.output = Route::Bus(bus);
+    session.track_mut(aux).unwrap().mixer.input = Route::Bus(bus);
+    session.edit.selected_tracks = vec![audio];
+    let app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1_600.0, 1_000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    (h, audio, aux)
+}
+
+#[test]
+fn commit_menu_retains_tick_timebase_input_and_solo_safe() {
+    let (mut h, audio, _) = commit_and_freeze_menu_fixture();
+    soundcraft_ui_egui::menus::invoke_menu(h.state_mut(), "track.commit", "Track > Commit...");
+    h.run_steps(3);
+    let s = h.state().engine.session();
+    let result = s.tracks.get(s.track_index(audio).unwrap() + 1).unwrap();
+    let source = s.track(audio).unwrap();
+    assert!(source.inactive && result.mixer.solo_safe && result.ticks_timebase);
+    assert_eq!(result.mixer.input, source.mixer.input);
+}
+
+#[test]
+fn track_menu_freezes_the_selected_type_and_shows_the_session_count() {
+    let (mut h, audio, aux) = commit_and_freeze_menu_fixture();
+    h.get_by_label("Track").click();
+    h.run_steps(4);
+    h.get_by_label("Freeze Tracks by Type").hover();
+    h.run_steps(6);
+    h.get_by_label("Auxiliary Tracks").click();
+    h.run_steps(4);
+    h.get_by_label("Freeze Selected Types").click();
+    h.run_steps(6);
+    let s = h.state().engine.session();
+    assert!(s.track(audio).unwrap().frozen);
+    assert!(!s.track(aux).unwrap().frozen);
+    assert!(h.query_by_label("Frozen tracks (1)").is_some());
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(h.query_by_label("Frozen tracks (1)").is_none());
+}

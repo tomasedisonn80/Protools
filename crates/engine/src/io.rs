@@ -7,6 +7,8 @@ use soundcraft_model::FileFormat;
 use soundcraft_model::{BusId, ChannelFormat, Clip, ClipContent, Session, Source, SourceAudio, SourceId, TrackId, TrackKind};
 use soundcraft_time::{Range, SampleRate, Samples};
 use std::ffi::OsStr;
+use std::fs::{File, Metadata};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,6 +56,8 @@ pub use field_recorder::{
 pub(crate) use field_recorder::{expand_field_recorder, replace_field_recorder_channel};
 pub(crate) use import::{AudioImportPlacement, MAX_IMPORT_SAMPLES, at_rate, place_decoded};
 pub use import::{DecodedImport, add_source, decode_import, decode_import_with_format, import_audio_bytes, load_sampler_bytes, relink_videos};
+pub(crate) use midi::export_midi_with_format;
+pub(crate) use midi::{MidiImportDestination, MidiImportOptions, import_midi, midi_clip_length};
 pub use midi::{export_midi, import_midi_bytes};
 pub use midi_take::{
     MAX_MIDI_TAKE_EVENTS, MidiMergeRelease, MidiPass, MidiTake, MidiTakeEvent, add_midi_recording, add_midi_recording_from, midi_record_inputs,
@@ -61,11 +65,11 @@ pub use midi_take::{
 };
 pub(crate) use missing_plugins::export_missing_plugins;
 pub use missing_plugins::{MissingPlugin, missing_plugins};
-pub use movie_delivery::{DeliveredMovie, MovieAudioCodec, MovieBounce};
+pub use movie_delivery::{DeliveredMovie, MAX_MOVIE_AUDIO_STREAMS, MovieAudioCodec, MovieBounce, MovieBounceOptions};
 pub(crate) use range_copy::{exported_range, splice_automation};
 pub use record::{Recording, Take, add_recording, live_span, place_recording, take_file_samples, take_part};
 pub use recording_time::{RecordingTime, RecordingVolume, UnavailableRecordingTarget, recording_time};
-pub(crate) use render::{CommitLayout, CommitOptions, CommitSourceAction, commit_track_with_options};
+pub(crate) use render::{CommitAutomation, CommitLayout, CommitOptions, CommitSourceAction, commit_track_with_options};
 pub use render::{commit_track, consolidate, refuse_longer, render_clip_gain, render_limit, sanitize_name};
 pub(crate) use session::{
     DecodedFiles, PortableSessionOptions, create_saved_session, decode_file, load_session_template, open_session_linked, save_portable_session,
@@ -73,9 +77,10 @@ pub(crate) use session::{
 pub use session::{open_session, save_copy, save_session, save_session_copy};
 pub use strip::{StripMode, StripNames, StripScan, bounded_to_track, name_stripped_clips, strip_silence, strip_silence_ranges, transients_in};
 pub use workspace::{
-    WorkspaceAudioFilter, WorkspaceAudioInspection, WorkspaceFileVersion, WorkspaceIndexReport, WorkspaceMatches, WorkspaceTextMatch,
-    decode_workspace_preview, inspect_cached_workspace_waveform, inspect_workspace_audio, is_workspace_media, refresh_workspace_index,
-    search_track_presets, search_workspace, search_workspace_audio, search_workspace_filtered, search_workspace_indexed,
+    WorkspaceAudioFilter, WorkspaceAudioInspection, WorkspaceFileVersion, WorkspaceIndexReport, WorkspaceMatches, WorkspaceMetadataCriterion,
+    WorkspaceMetadataField, WorkspaceMetadataOperator, WorkspaceSearchFilters, WorkspaceTextMatch, decode_workspace_preview,
+    inspect_cached_workspace_waveform, inspect_workspace_audio, is_workspace_media, refresh_workspace_index, search_track_presets, search_workspace,
+    search_workspace_audio, search_workspace_catalog, search_workspace_filtered, search_workspace_indexed, search_workspace_media,
 };
 pub(crate) use workspace_files::{create_workspace_folder, duplicate_workspace_files, transfer_workspace_file};
 
@@ -352,7 +357,13 @@ pub struct AudioFileProperties {
 /// Inspect a checked regular audio file, without decoding samples to determine its length.
 pub fn probe_audio_file_properties(path: &Path) -> Result<AudioFileProperties> {
     let (info, length_known) = probe_audio_file(path)?;
-    Ok(AudioFileProperties { sample_rate: info.sample_rate, channels: info.channels, frames: length_known.then_some(info.frames) })
+    Ok(AudioFileProperties::from_probe(&info, length_known))
+}
+
+impl AudioFileProperties {
+    fn from_probe(info: &craft_audio::AudioInfo, length_known: bool) -> Self {
+        Self { sample_rate: info.sample_rate, channels: info.channels, frames: length_known.then_some(info.frames) }
+    }
 }
 
 fn probe_audio_file(path: &Path) -> Result<(craft_audio::AudioInfo, bool)> {
@@ -434,6 +445,111 @@ pub(crate) fn make_dir(dir: impl AsRef<Path>) -> Result<()> {
     let checked = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
     crate::file_access::check_write(checked).map_err(EngineError::Io)?;
     std::fs::create_dir_all(dir).map_err(|err| EngineError::Io(format!("{}: {err}", dir.display())))
+}
+
+fn checked_read_metadata(path: &Path) -> Result<Metadata> {
+    crate::file_access::check_read(path).map_err(EngineError::Io)?;
+    std::fs::metadata(path).map_err(|error| EngineError::Io(format!("{}: {error}", path.display())))
+}
+
+fn read_directory_metadata(path: &Path) -> Result<Metadata> {
+    let info = checked_read_metadata(path)?;
+    if !info.is_dir() {
+        return Err(EngineError::Io(format!("{}: select a folder", path.display())));
+    }
+    Ok(info)
+}
+
+fn is_regular_read_entry(path: &Path) -> bool {
+    crate::file_access::check_read(path).is_ok() && std::fs::symlink_metadata(path).is_ok_and(|info| info.is_file())
+}
+
+fn write_entry_exists(path: &Path) -> Result<bool> {
+    let parent = path.parent().ok_or_else(|| EngineError::Io(format!("{}: no parent folder", path.display())))?;
+    let parent = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
+    crate::file_access::check_write(parent).map_err(EngineError::Io)?;
+    Ok(std::fs::symlink_metadata(path).is_ok())
+}
+
+fn discard_bounce_part(path: &Path) {
+    if crate::file_access::check_write(path).is_ok() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn create_dir_new(path: &Path) -> Result<io::Result<()>> {
+    crate::file_access::check_write(path).map_err(EngineError::Io)?;
+    Ok(std::fs::create_dir(path))
+}
+
+#[cfg(unix)]
+fn file_identity(info: &Metadata) -> (u64, u64, i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    (info.dev(), info.ino(), info.ctime(), info.ctime_nsec())
+}
+
+fn with_exclusive_file<T>(path: &Path, write: impl FnOnce() -> Result<T>) -> Result<T> {
+    crate::file_access::check_write(path).map_err(EngineError::Io)?;
+    let fail = |error: io::Error| EngineError::Io(format!("{}: {error}", path.display()));
+    let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).map_err(fail)?;
+    if !lock.metadata().map_err(fail)?.is_file() {
+        return Err(EngineError::Io(format!("{}: not a regular file", path.display())));
+    }
+    lock.try_lock().map_err(|error| EngineError::Io(format!("{}: {error}", path.display())))?;
+    write()
+}
+
+fn move_file_new(source: &Path, target: &Path) -> Result<io::Result<()>> {
+    crate::file_access::check_write(source).map_err(EngineError::Io)?;
+    crate::file_access::check_write(target).map_err(EngineError::Io)?;
+    Ok(move_new(source, target))
+}
+
+#[cfg(unix)]
+fn same_volume(file: &File, _source: &Path, _folder: &Path, destination: &Metadata) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(file.metadata()?.dev() == destination.dev())
+}
+
+#[cfg(windows)]
+fn same_volume(_file: &File, source: &Path, folder: &Path, _destination: &Metadata) -> io::Result<bool> {
+    fn mount(path: &Path) -> io::Result<String> {
+        let name = windows_path(path)?;
+        winsafe::GetVolumePathName(name).map_err(|error| io::Error::from_raw_os_error(error.raw() as i32))
+    }
+    Ok(mount(source)?.eq_ignore_ascii_case(&mount(folder)?))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn same_volume(_file: &File, _source: &Path, _folder: &Path, _destination: &Metadata) -> io::Result<bool> {
+    Ok(true)
+}
+
+#[cfg(windows)]
+fn windows_path(path: &Path) -> io::Result<&str> {
+    path.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "The filename must be valid Unicode"))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn move_new(source: &Path, target: &Path) -> io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    renameat_with(CWD, source, CWD, target, RenameFlags::NOREPLACE).map_err(|error| io::Error::from_raw_os_error(error.raw_os_error()))
+}
+
+#[cfg(windows)]
+fn move_new(source: &Path, target: &Path) -> io::Result<()> {
+    winsafe::MoveFileEx(windows_path(source)?, Some(windows_path(target)?), winsafe::co::MOVEFILE::WRITE_THROUGH)
+        .map_err(|error| io::Error::from_raw_os_error(error.raw() as i32))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn move_new(source: &Path, target: &Path) -> io::Result<()> {
+    std::fs::hard_link(source, target)?;
+    if let Err(error) = std::fs::remove_file(source) {
+        let _ = std::fs::remove_file(target);
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// `path` with its links followed, inside the automation read root when there is one. The root is

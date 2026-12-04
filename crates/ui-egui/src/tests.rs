@@ -3003,3 +3003,72 @@ fn pan_lane_read_and_write_suspend_independently_of_volume() {
     assert!(restored[0][0] > restored[1][0], "the stored pan curve resumes on restoration");
     assert!(app.is_playing());
 }
+
+#[test]
+fn a_vca_member_ride_holds_effective_pcm_while_the_other_member_follows_the_master() {
+    use soundcraft_model::{AutoParam, ChannelFormat, Clip, Route, SourceAudio, SourceId, TrackKind};
+    use soundcraft_time::Range;
+    use std::sync::Arc;
+
+    let frames = 12_000;
+    let mut session = soundcraft_model::Session::default();
+    let source = SourceId(70);
+    session.pool.insert(
+        source,
+        Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: session.sample_rate.hz(), channels: vec![vec![0.25; frames]] })),
+    );
+    let vca = session.add_track(TrackKind::Vca, ChannelFormat::Mono, Some("Controller"));
+    let held = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Ridden"));
+    let untouched = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Untouched"));
+    let held_bus = session.add_bus("Ridden meter", ChannelFormat::Mono);
+    let untouched_bus = session.add_bus("Untouched meter", ChannelFormat::Mono);
+    for (id, bus) in [(held, held_bus), (untouched, untouched_bus)] {
+        let clip = Clip::audio(session.new_clip_id(), "Tone", source, 0, 0, frames as i64);
+        let member = session.track_mut(id).unwrap();
+        member.playlist_mut().unwrap().clips.push(clip);
+        member.mixer.vca = Some(vca.0);
+        member.mixer.output = Route::Bus(bus);
+    }
+    let master = session.track_mut(vca).unwrap().lane_mut(&AutoParam::Volume);
+    for (at, db) in [(0, -6.0), (4_700, -4.0), (8_000, 0.0)] {
+        master.set_point(at, db);
+    }
+    let original = master.clone();
+
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    app.run("automation.vca_compensate", json!({"track": held, "value": true})).unwrap();
+    app.run("mix.automation_mode", json!({"track": held, "mode": "latch"})).unwrap();
+    app.run("edit.select", json!({"tracks": [held], "start": 0, "end": 0})).unwrap();
+    app.run("transport.play", json!({})).unwrap();
+    app.handle_transport(0.0);
+    app.pointer_down = true;
+    app.move_track_fader(held, -9.0, true);
+    app.write_automation();
+
+    let audible = |session: &soundcraft_model::Session, bus| soundcraft_mix::render_bus(session, bus, Range::new(0, 9_000), 127);
+    let monitor = audible(&app.playback_session(), held_bus);
+    assert!(monitor[0][0] > 0.0);
+    assert!((monitor[0][8_000] - monitor[0][0]).abs() < 1e-6);
+
+    app.pointer_down = false;
+    for _ in 0..8 {
+        app.handle_transport(0.025);
+        app.write_automation();
+    }
+    app.run("transport.stop", json!({})).unwrap();
+    app.handle_transport(0.0);
+
+    let session = app.engine.session();
+    let member = session.track(held).unwrap();
+    let fitted = member.lane(&AutoParam::Volume).unwrap();
+    assert_eq!(member.mixer.volume_db, 0.0, "the effective target belongs to the recorded curve");
+    assert!(fitted.value_at(0, 0.0) > fitted.value_at(8_000, 0.0));
+    assert!(fitted.points.iter().any(|point| point.at == 4_700), "the member follows the controller's bend between writer ticks");
+    assert!(session.track(untouched).unwrap().lane(&AutoParam::Volume).is_none());
+    assert_eq!(session.track(vca).unwrap().lane(&AutoParam::Volume), Some(&original));
+    let held = audible(session, held_bus);
+    let untouched = audible(session, untouched_bus);
+    assert!(held[0][0] > 0.0 && untouched[0][0] > 0.0);
+    assert!(held[0].iter().all(|&sample| (sample - held[0][0]).abs() < 1e-5));
+    assert!(untouched[0][8_000] > untouched[0][0] * 1.9);
+}

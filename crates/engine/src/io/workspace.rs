@@ -2,7 +2,7 @@
 
 use super::{
     AudioFileProperties, ChannelFormat, EngineError, Path, PathBuf, Result, TRACK_PRESET_FORMAT, WorkspaceEntry, open_checked_file,
-    open_workspace_preview, probe_audio_file_properties, workspace_children,
+    open_workspace_preview, workspace_children,
 };
 use craft_audio::{AudioBuffer, DecodeOptions, Decoder};
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,8 @@ mod cache;
 pub use cache::{WorkspaceFileVersion, inspect_cached_workspace_waveform};
 mod index;
 pub use index::{WorkspaceIndexReport, refresh_workspace_index};
+mod metadata;
+pub use metadata::{WorkspaceMetadataCriterion, WorkspaceMetadataField, WorkspaceMetadataOperator};
 
 const MAX_MATCHES: usize = 1_000;
 const MAX_ENTRIES: usize = 100_000;
@@ -34,9 +36,11 @@ impl WorkspaceAudioFilter {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub struct WorkspaceMatches {
     pub paths: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub offline: Vec<PathBuf>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub metadata_unavailable: Vec<PathBuf>,
     pub skipped: usize,
@@ -113,40 +117,92 @@ pub fn search_workspace_indexed(
     cache: Option<&Path>,
     canceled: impl Fn() -> bool,
 ) -> Result<Option<WorkspaceMatches>> {
-    let query = TextQuery::new(query, mode);
-    if query.text.is_empty() && !filter.active() {
-        return Err(EngineError::BadParams("workspace.search".into(), "enter a filename to search for".into()));
+    search_workspace_media(root, query, WorkspaceSearchFilters { mode, audio: filter, ..WorkspaceSearchFilters::default() }, cache, canceled)
+}
+
+/// Criteria that must all hold for a media search hit.
+#[derive(Default)]
+pub struct WorkspaceSearchFilters<'a> {
+    pub mode: WorkspaceTextMatch,
+    pub audio: WorkspaceAudioFilter,
+    pub metadata: &'a [WorkspaceMetadataCriterion],
+}
+
+struct MediaQuery {
+    filename: TextQuery,
+    audio: WorkspaceAudioFilter,
+    metadata: Vec<WorkspaceMetadataCriterion>,
+}
+
+impl MediaQuery {
+    fn new(query: &str, filters: WorkspaceSearchFilters<'_>) -> Result<Self> {
+        let query = Self { filename: TextQuery::new(query, filters.mode), audio: filters.audio, metadata: metadata::compile(filters.metadata)? };
+        if query.filename.text.is_empty() && !query.uses_header() {
+            return Err(EngineError::BadParams("workspace.search".into(), "enter a filename or media filter to search for".into()));
+        }
+        if query.audio.channels == Some(0) || query.audio.sample_rate == Some(0) {
+            return Err(EngineError::BadParams("workspace.search".into(), "audio properties must be positive integers".into()));
+        }
+        Ok(query)
     }
-    if filter.channels == Some(0) || filter.sample_rate == Some(0) {
-        return Err(EngineError::BadParams("workspace.search".into(), "audio properties must be positive integers".into()));
+
+    fn uses_header(&self) -> bool {
+        self.audio.active() || !self.metadata.is_empty()
     }
+
+    fn header_matches(&self, header: &metadata::Header) -> EntryMatch {
+        if self.audio.channels.is_some_and(|channels| channels != header.properties.channels)
+            || self.audio.sample_rate.is_some_and(|rate| rate != header.properties.sample_rate)
+        {
+            return EntryMatch::Excluded;
+        }
+        metadata::matches(header.text.as_ref(), &self.metadata)
+    }
+}
+
+/// Find media by filename, audio properties and supported embedded text fields.
+pub fn search_workspace_media(
+    root: &Path,
+    query: &str,
+    filters: WorkspaceSearchFilters<'_>,
+    cache: Option<&Path>,
+    canceled: impl Fn() -> bool,
+) -> Result<Option<WorkspaceMatches>> {
+    let query = MediaQuery::new(query, filters)?;
     let root = std::path::absolute(root).map_err(|error| EngineError::Io(error.to_string()))?;
-    let index = index::MetadataIndex::load(&root, cache.filter(|_| filter.active()));
+    let index = index::MetadataIndex::load(&root, cache.filter(|_| query.uses_header()));
     let mut probes = 0;
     walk(&root, canceled, workspace_children, |path| {
-        if !filter.active() {
-            return media_matches(path, &query).map(EntryMatch::from);
+        if !query.uses_header() {
+            return media_matches(path, &query.filename).map(EntryMatch::from);
         }
-        if !craft_audio::DECODE_EXTENSIONS.contains(&extension(path).as_str()) || !query.matches(path) {
+        if !craft_audio::DECODE_EXTENSIONS.contains(&extension(path).as_str()) || !query.filename.matches(path) {
             return Ok(EntryMatch::Excluded);
         }
         crate::file_access::check_read(path).map_err(EngineError::Io)?;
-        let properties = match index.properties(&root, path) {
-            Some(properties) => properties,
+        let header = match index.header(&root, path, !query.metadata.is_empty()) {
+            Some(header) => header,
             None => {
                 if probes == MAX_METADATA_PROBES {
                     return Ok(EntryMatch::Limit);
                 }
                 probes += 1;
-                let Ok(properties) = probe_audio_file_properties(path) else { return Ok(EntryMatch::MetadataUnavailable) };
-                properties
+                let Ok(header) = metadata::probe(path) else { return Ok(EntryMatch::MetadataUnavailable) };
+                header
             }
         };
-        Ok(EntryMatch::from(
-            filter.channels.is_none_or(|channels| channels == properties.channels)
-                && filter.sample_rate.is_none_or(|rate| rate == properties.sample_rate),
-        ))
+        Ok(query.header_matches(&header))
     })
+}
+
+/// Search the remembered assets from all indexed libraries, including disconnected roots.
+pub fn search_workspace_catalog(
+    cache: &Path,
+    query: &str,
+    filters: WorkspaceSearchFilters<'_>,
+    canceled: impl Fn() -> bool,
+) -> Result<Option<WorkspaceMatches>> {
+    index::search_catalog(cache, &MediaQuery::new(query, filters)?, canceled)
 }
 
 /// Find saved track presets bearing the exact tag, ignoring case and surrounding whitespace.
@@ -193,7 +249,7 @@ pub(super) fn walk_roots<'a, I>(
 where
     I: Iterator<Item = std::io::Result<WorkspaceEntry>>,
 {
-    let mut report = WorkspaceMatches { paths: Vec::new(), metadata_unavailable: Vec::new(), skipped: 0, limited: false };
+    let mut report = WorkspaceMatches::default();
     let mut stack: Vec<I> = Vec::new();
     let mut inspected = 0;
     loop {

@@ -103,12 +103,14 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "session.save", "Save Session", ["File"], Some("Cmd+S"), "{path?, replace?: false}", always, |e, p| {
             let path = str_param(p, "path").map(str::to_string).or_else(|| e.path.clone()).ok_or_else(|| bad("session.save", "no path yet: pass `path` (Save As)"))?;
             refuse_replacing(e, "session.save", &crate::io::session_file(&path), p)?;
+            crate::window_layouts::store(e, "session.save", p.get("window_configurations"))?;
             let written = crate::io::save_session(e, &path)?;
             Ok(json!({"path": path, "audio_files_written": written}))
         }),
         cmd!(noundo "session.save_as", "Save Session As...", ["File"], Some("Cmd+Shift+S"), "{path, replace?: false}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.save_as", "`path` required"))?.to_string();
             refuse_replacing(e, "session.save_as", &crate::io::session_file(&path), p)?;
+            crate::window_layouts::store(e, "session.save_as", p.get("window_configurations"))?;
             let written = crate::io::save_session(e, &path)?;
             Ok(json!({"path": path, "audio_files_written": written}))
         }),
@@ -157,13 +159,37 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             import_audio
         ),
-        cmd!("file.import_midi", "MIDI...", ["File", "Import"], Some("Cmd+Alt+I"), "{path, at?}", always, |e, p| {
-            let path = str_param(p, "path").ok_or_else(|| bad("file.import_midi", "`path` required"))?.to_string();
-            let at = position_param(e, "file.import_midi", p, "at")?.unwrap_or(0);
-            let bytes = crate::io::read_file(&path)?;
-            let tracks = crate::io::import_midi_bytes(e, &bytes, at, bool_or(p, "tempo_map", true))?;
-            Ok(json!({"tracks": tracks}))
-        }),
+        cmd!(
+            "file.import_midi",
+            "MIDI...",
+            ["File", "Import"],
+            Some("Cmd+Alt+I"),
+            "{path, at?, tempo_map?: true, split_channels?: false (format 0), track_kind?: instrument|midi|clip_list (default instrument), key_signatures?: false}",
+            always,
+            |e, p| {
+                let path = str_param(p, "path").ok_or_else(|| bad("file.import_midi", "`path` required"))?.to_string();
+                let at = position_param(e, "file.import_midi", p, "at")?.unwrap_or(0);
+                use crate::io::MidiImportDestination;
+                let destination = match p.get("track_kind").map(Value::as_str) {
+                    None | Some(Some("instrument")) => MidiImportDestination::Instrument,
+                    Some(Some("midi")) => MidiImportDestination::Midi,
+                    Some(Some("clip_list")) => MidiImportDestination::ClipList,
+                    _ => return Err(bad("file.import_midi", "`track_kind` must be instrument, midi or clip_list")),
+                };
+                let bytes = crate::io::read_file(&path)?;
+                let options = crate::io::MidiImportOptions {
+                    split_channels: bool_or(p, "split_channels", false),
+                    destination,
+                    key_signatures: bool_or(p, "key_signatures", false),
+                };
+                let imported = crate::io::import_midi(e, &bytes, at, bool_or(p, "tempo_map", true), options)?;
+                if destination == MidiImportDestination::ClipList {
+                    Ok(json!({"tracks": imported.tracks, "clips": imported.clips}))
+                } else {
+                    Ok(json!({"tracks": imported.tracks}))
+                }
+            }
+        ),
         cmd!(
             "file.import_video",
             "Video...",
@@ -194,7 +220,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), preset?: name (defaults overridden by explicit settings), format?: wav|aiff|flac|mp3, bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, sources?: [{name, source}] (individually named output files, replaces source), normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames), companion_mp3?: false (also encode the lossless mix as MP3)}", always, bounce),
         cmd!(noundo "file.bounce_movie", "Bounce Movie...", ["File"], None,
-            "{path: .mov file, start?, end?, timecode?: true, audio?: pcm|aac (default pcm), replace?: false} — renders picture and the main mix on the session frame grid", always, bounce_movie),
+            "{path: .mov file, start?, end?, picture?: true, source_picture?: false, burn_timecode?: false, sources?: [main|bus name|bus ID, ...] in stream order, source?: single mix, timecode?: true, audio?: pcm|aac (default pcm), replace?: false}", always, bounce_movie),
         cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
             let dir = str_param(p, "dir").ok_or_else(|| bad("file.bounce_stems", "`dir` required"))?.to_string();
             let r = range_param(e, "file.bounce_stems", p)?;
@@ -216,10 +242,15 @@ pub fn specs() -> Vec<CommandSpec> {
             let files = crate::io::bounce_stems_with(e, &dir, r, &craft_audio::EncodeOptions::new(format).with_bit_depth(bit_depth).with_dither(bool_or(p, "dither", true)), fold)?;
             Ok(json!({"files": files}))
         }),
-        cmd!(noundo "file.export_midi", "MIDI...", ["File", "Export"], None, "{path, tracks?}", always, |e, p| {
+        cmd!(noundo "file.export_midi", "MIDI...", ["File", "Export"], None, "{path, tracks?, format?: 0|1 (default 1)}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("file.export_midi", "`path` required"))?.to_string();
             let only = if p.get("tracks").is_some() || p.get("track").is_some() { Some(tracks_param(e, "file.export_midi", p)?) } else { None };
-            let bytes = crate::io::export_midi(e, only.as_deref())?;
+            let format = match p.get("format").map(Value::as_u64) {
+                Some(Some(0)) => 0,
+                Some(Some(1)) | None => 1,
+                _ => return Err(bad("file.export_midi", "`format` must be 0 or 1")),
+            };
+            let bytes = crate::io::export_midi_with_format(e, only.as_deref(), format)?;
             crate::io::write_file(&path, &bytes)?;
             Ok(json!({"path": path, "bytes": bytes.len()}))
         }),
@@ -639,17 +670,21 @@ fn import_audio_target(e: &Engine, p: &Value) -> Result<Option<TrackId>> {
 
 /// An absent source is the main mix. Bus IDs disambiguate a bus named "Main" and survive renames.
 pub(super) fn bounce_bus(session: &Session, source: Option<&Value>) -> Result<Option<BusId>> {
+    resolve_bounce_bus(session, "file.bounce_mix", source)
+}
+
+fn resolve_bounce_bus(session: &Session, cmd: &str, source: Option<&Value>) -> Result<Option<BusId>> {
     let Some(source) = source.filter(|value| !value.is_null()) else {
         return Ok(None);
     };
     if let Some(id) = source.as_u64() {
-        return session.bus(BusId(id)).map(|bus| Some(bus.id)).ok_or_else(|| bad("file.bounce_mix", format!("unknown bus ID {id}")));
+        return session.bus(BusId(id)).map(|bus| Some(bus.id)).ok_or_else(|| bad(cmd, format!("unknown bus ID {id}")));
     }
-    let name = source.as_str().ok_or_else(|| bad("file.bounce_mix", "`source` must be main, a bus name or a bus ID"))?.trim();
+    let name = source.as_str().ok_or_else(|| bad(cmd, "`source` must be main, a bus name or a bus ID"))?.trim();
     if name.is_empty() || name.eq_ignore_ascii_case("main") {
         return Ok(None);
     }
-    session.bus_by_name(name).map(|b| Some(b.id)).ok_or_else(|| bad("file.bounce_mix", format!("unknown bus `{name}`")))
+    session.bus_by_name(name).map(|b| Some(b.id)).ok_or_else(|| bad(cmd, format!("unknown bus `{name}`")))
 }
 
 /// Stereo folds a wider source to ITU stereo. Mono averages L/R after that fold when needed.
@@ -716,9 +751,17 @@ pub fn movie_bounce_job(e: &Engine, p: &Value) -> Result<crate::io::MovieBounce>
     const CMD: &str = "file.bounce_movie";
     let path = str_param(p, "path").filter(|path| !path.trim().is_empty()).ok_or_else(|| bad(CMD, "`path` required"))?;
     let range = range_param(e, CMD, p)?;
+    let picture = p.get("picture").map_or(Ok(true), |value| value.as_bool().ok_or_else(|| bad(CMD, "`picture` must be a boolean")))?;
+    let source_picture =
+        p.get("source_picture").map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad(CMD, "`source_picture` must be a boolean")))?;
+    if source_picture && !picture {
+        return Err(bad(CMD, "source picture requires picture output"));
+    }
+    let burn_timecode =
+        p.get("burn_timecode").map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad(CMD, "`burn_timecode` must be a boolean")))?;
     let timecode = p.get("timecode").map_or(Ok(true), |value| value.as_bool().ok_or_else(|| bad(CMD, "`timecode` must be a boolean")))?;
     let replace = p.get("replace").map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad(CMD, "`replace` must be a boolean")))?;
-    let audio = match p.get("audio") {
+    let codec = match p.get("audio") {
         None => crate::io::MovieAudioCodec::Pcm,
         Some(value) if value == "pcm" => crate::io::MovieAudioCodec::Pcm,
         Some(value) if value == "aac" => crate::io::MovieAudioCodec::Aac,
@@ -727,7 +770,19 @@ pub fn movie_bounce_job(e: &Engine, p: &Value) -> Result<crate::io::MovieBounce>
     if !replace && crate::file_access::check_write(path).is_ok() && crate::io::replaces(e, CMD, std::path::Path::new(path)) {
         return Err(bad(CMD, "the movie already exists; choose a new destination or confirm replacement"));
     }
-    crate::io::MovieBounce::new(e.session_arc(), std::path::Path::new(path), range, timecode, replace, audio)
+    let sources = match p.get("sources") {
+        Some(_) if p.get("source").is_some() => return Err(bad(CMD, "use `sources` or `source` alone")),
+        Some(value) => {
+            let values = value.as_array().ok_or_else(|| bad(CMD, "`sources` must be an ordered list of audio mixes"))?;
+            if !(1..=crate::io::MAX_MOVIE_AUDIO_STREAMS).contains(&values.len()) {
+                return Err(bad(CMD, "choose between one and sixteen audio mixes"));
+            }
+            values.iter().map(|value| resolve_bounce_bus(e.session(), CMD, Some(value))).collect::<Result<Vec<_>>>()?
+        }
+        None => vec![resolve_bounce_bus(e.session(), CMD, p.get("source"))?],
+    };
+    let options = crate::io::MovieBounceOptions { picture, source_picture, burn_timecode, timecode, replace, codec, sources };
+    crate::io::MovieBounce::new(e.session_arc(), std::path::Path::new(path), range, options)
 }
 
 /// The bounce `file.bounce_mix` runs for `p`, not rendered yet.
