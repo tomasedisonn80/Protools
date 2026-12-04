@@ -473,6 +473,11 @@
 	Pitch Shift	移调
 	Pitch Shift Legacy	旧版移调
 	Play Edit	播放编辑选区
+transport	Audition Selection Lead-In	试听选区前段
+transport	Audition Selection Tail	试听选区后段
+transport	Recording is unavailable during a selection preview	试听选区期间无法录音
+transport	Stop transport before auditioning a selection margin	试听选区边缘前请停止走带
+transport	Set a selection and a positive preview length	请设置选区和大于零的试听时长
 	Play Timeline	播放时间线
 	Playback Engine...	播放引擎...
 	Plugin Automation	插件自动化

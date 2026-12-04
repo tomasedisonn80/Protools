@@ -690,6 +690,7 @@ pub struct SoundApp {
     waiting_for_midi_note: bool,
     pending_online_record: Option<crate::state::PendingOnlineRecord>,
     deck_rehearsal: bool,
+    selection_margin_preview: bool,
     /// Punch range to trim the take to (pre/post-roll recordings).
     punch: Option<Range>,
     /// Timed renderer positions awaiting the placement of their bounded audio take.

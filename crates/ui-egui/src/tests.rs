@@ -3140,3 +3140,78 @@ fn a_vca_member_ride_holds_effective_pcm_while_the_other_member_follows_the_mast
     assert!(held[0].iter().all(|&sample| (sample - held[0][0]).abs() < 1e-5));
     assert!(untouched[0][8_000] > untouched[0][0] * 1.9);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn auditioning_either_selection_margin_plays_only_its_configured_pcm_and_preserves_ranges() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{AutomationMode, ChannelFormat, Clip, FileFormat, Session, TrackKind};
+    use soundcraft_time::Range;
+    let _palette = crate::theme::lock_test_palette();
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Audition fixture"));
+    session.track_mut(track).unwrap().mixer.automation_mode = AutomationMode::Write;
+    let samples: Vec<f32> = (0..2048)
+        .map(|at| match at {
+            367..700 => 0.2,
+            700..1024 => -0.7,
+            1024..1233 => 0.4,
+            _ => -0.85,
+        })
+        .collect();
+    let source = soundcraft_engine::io::add_source(
+        &mut session,
+        "Original segmented preview",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![samples.clone(), samples] },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = Clip::audio(session.new_clip_id(), "Segmented preview", source, 0, 0, 2048);
+    soundcraft_engine::edit::place_clip(&mut session, track, clip);
+    let selection = Range::new(700, 1024);
+    let timeline = Range::new(350, 1350);
+    session.edit.selection = selection;
+    session.edit.timeline_selection = timeline;
+    session.edit.link_timeline_edit = false;
+    session.edit.insertion_follows_playback = true;
+    session.edit.loop_playback = true;
+    let mut engine = soundcraft_engine::Engine::new(session);
+    engine.execute("options.pre_roll", &json!({"length": 333})).unwrap();
+    engine.execute("options.post_roll", &json!({"length": 209})).unwrap();
+    let (player, mut callback) = soundcraft_playback::Player::callback_fixture(engine.session_arc());
+    let app = SoundApp::new(engine, Some(player), Services::default());
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1200.0, 900.0))
+        .with_context_setup(|ctx| {
+            crate::framework::install_headless(ctx);
+            crate::fonts::install(ctx, false);
+        })
+        .build_ui_state(|ui, app: &mut SoundApp| crate::menus::menu_bar(app, ui), app);
+    h.run_steps(3);
+    for (label, start, end, amplitude) in [("Audition Selection Lead-In", 367, 700, 0.2), ("Audition Selection Tail", 1024, 1233, 0.4)] {
+        h.get_by_label("Edit").click();
+        h.run_steps(2);
+        h.get_by_label("Selection").click();
+        h.run_steps(2);
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        let app = h.state_mut();
+        app.handle_transport(0.0);
+        assert!(app.is_playing());
+        assert_eq!(app.engine.transport.position, start);
+        assert!(!app.live_automation_writes_allowed());
+        let mut audio = [0.0; 1024];
+        callback(&mut audio);
+        app.handle_transport(0.0);
+        assert!(!app.is_playing());
+        assert_eq!(app.engine.transport.position, end);
+        let wanted = usize::try_from(end - start).unwrap() * 2;
+        assert!(audio[..wanted].iter().all(|sample| (*sample - amplitude).abs() < 1e-6));
+        assert!(audio[wanted..].iter().all(|&sample| sample == 0.0));
+        let session = app.engine.session();
+        assert_eq!(session.edit.selection, selection);
+        assert_eq!(session.edit.timeline_selection, timeline);
+        assert!(session.track(track).unwrap().automation.is_empty());
+        assert!(!app.engine.can_undo());
+    }
+}

@@ -296,13 +296,14 @@ impl SoundApp {
         self.coalesce_completed_trim();
         let stop_at = self.engine.transport.position;
         let rehearsing = std::mem::take(&mut self.deck_rehearsal);
+        let selection_preview = std::mem::take(&mut self.selection_margin_preview);
         // Snapshot the session flags first: `session_mut` below needs a
         // mutable borrow, so no session borrow may span it.
         let (follow_insertion, after_playback) = {
             let s = self.engine.session();
             (s.edit.insertion_follows_playback, s.edit.scrolling == "after_playback")
         };
-        if follow_insertion && !rehearsing {
+        if follow_insertion && !rehearsing && !selection_preview {
             let pos = self.engine.transport.position;
             self.engine.session_mut().edit.selection = Range::point(pos);
         }
@@ -1517,7 +1518,7 @@ impl SoundApp {
     }
 
     pub(crate) fn automation_recording_allowed(&self) -> bool {
-        !self.deck_rehearsal && (self.ui.enable_automation_in_record || !self.engine.transport.recording)
+        !self.deck_rehearsal && !self.selection_margin_preview && (self.ui.enable_automation_in_record || !self.engine.transport.recording)
     }
 
     pub(crate) fn live_automation_writes_allowed(&self) -> bool {
@@ -2464,8 +2465,17 @@ impl SoundApp {
                     TransportRequest::Play
                         | TransportRequest::PlayFrom(_)
                         | TransportRequest::PlaySelection
+                        | TransportRequest::AuditionSelectionMargin(_)
                         | TransportRequest::HalfSpeed
                         | TransportRequest::Locate(_)
+                )
+            {
+                self.stop_play();
+            }
+            if self.selection_margin_preview
+                && matches!(
+                    r,
+                    TransportRequest::PlayFrom(_) | TransportRequest::PlaySelection | TransportRequest::HalfSpeed | TransportRequest::Locate(_)
                 )
             {
                 self.stop_play();
@@ -2478,6 +2488,7 @@ impl SoundApp {
                     self.last_pulled_picture_position = None;
                     self.waiting_for_midi_note = false;
                     self.deck_rehearsal = false;
+                    self.selection_margin_preview = false;
                     if let Some(p) = &self.player {
                         p.stop();
                         p.reset_loudness();
@@ -2551,6 +2562,9 @@ impl SoundApp {
                 TransportRequest::Record if self.deck_rehearsal => {
                     self.ui.status = crate::localization::text("Recording is unavailable during a deck rehearsal").into();
                 }
+                TransportRequest::Record if self.selection_margin_preview => {
+                    self.ui.status = crate::localization::text("Recording is unavailable during a selection preview").into();
+                }
                 TransportRequest::Record => self.toggle_recording(),
                 TransportRequest::Locate(at) => {
                     self.cancel_picture_start();
@@ -2587,6 +2601,12 @@ impl SoundApp {
                 TransportRequest::PlaySelection => {
                     let sel = self.engine.session().edit.selection;
                     self.start_local_play(sel.start, Some(sel.end.max(sel.start + 1)), None);
+                }
+                TransportRequest::AuditionSelectionMargin(span) => {
+                    if !self.is_playing() && !self.engine.transport.recording {
+                        self.selection_margin_preview = true;
+                        self.start_play(span.start, Some(span.end), None);
+                    }
                 }
                 TransportRequest::HalfSpeed => {
                     if let Some(p) = &self.player {
@@ -2715,7 +2735,7 @@ impl SoundApp {
             }
             self.engine.transport.position = *pos;
             if let Some(end) = end.filter(|&end| *pos >= end) {
-                if self.deck_rehearsal {
+                if self.deck_rehearsal || self.selection_margin_preview {
                     self.engine.transport.position = end;
                 }
                 self.video.finish_presentation_span(end);
