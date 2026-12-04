@@ -153,11 +153,13 @@ fn spawn(app: &mut SoundApp, request: Request, ctx: &egui::Context) {
     let name = std::path::Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
     let rate = app.engine.session().sample_rate.hz();
     let preserve_native = request.params.get("preserve_native").and_then(Value::as_bool).unwrap_or(false);
+    let quality =
+        request.params.get("resample_quality").and_then(Value::as_str).and_then(soundcraft_engine::io::ResampleQuality::parse).unwrap_or_default();
     let bounce = request.bounce.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     let ctx = ctx.clone();
     let work = move || {
-        let decode = || soundcraft_engine::io::decode_import_with_format(&path, rate, preserve_native).map_err(|e| e.to_string());
+        let decode = || soundcraft_engine::io::decode_import_with_quality(&path, rate, preserve_native, quality).map_err(|e| e.to_string());
         let r = match bounce {
             Some(bounce) => with_launch_access(bounce.roots.as_ref(), decode),
             None => decode(),

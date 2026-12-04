@@ -56,7 +56,10 @@ pub use field_recorder::{
 };
 pub(crate) use field_recorder::{expand_field_recorder, replace_field_recorder_channel};
 pub(crate) use import::{AudioImportPlacement, MAX_IMPORT_SAMPLES, at_rate, place_decoded};
-pub use import::{DecodedImport, add_source, decode_import, decode_import_with_format, import_audio_bytes, load_sampler_bytes, relink_videos};
+pub use import::{
+    DecodedImport, ResampleQuality, add_source, decode_import, decode_import_with_format, decode_import_with_quality, import_audio_bytes,
+    load_sampler_bytes, relink_videos,
+};
 pub(crate) use midi::export_midi_with_format;
 pub(crate) use midi::{MidiImportDestination, MidiImportOptions, import_midi, midi_clip_length};
 pub use midi::{export_midi, import_midi_bytes};

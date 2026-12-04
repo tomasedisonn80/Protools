@@ -528,6 +528,7 @@ pub enum PresetComponent {
 pub struct Dialogs {
     pub open: Option<Dialog>,
     preserve_native_audio: bool,
+    audio_resample_quality: soundcraft_engine::io::ResampleQuality,
     reference_clip_group_media: bool,
     adopt_loop_tempo: bool,
     conform_loop_tempo: bool,
@@ -833,6 +834,7 @@ impl Dialogs {
         self.after_save = None;
         if id == "file.import_audio" {
             self.preserve_native_audio = false;
+            self.audio_resample_quality = Default::default();
             self.adopt_loop_tempo = false;
             self.conform_loop_tempo = false;
         }
@@ -2639,6 +2641,9 @@ fn native_import_path_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, pat
     if importing {
         crate::widgets::checkbox(ui, &mut app.dialogs.conform_loop_tempo, crate::localization::text("Conform tagged loops to session tempo"));
     }
+    if importing {
+        audio_resample_quality_form(ui, &mut app.dialogs.audio_resample_quality, !app.dialogs.preserve_native_audio);
+    }
     let offer_tempo = importing && app.engine.session().content_end() == 0;
     if offer_tempo {
         crate::widgets::checkbox(ui, &mut app.dialogs.adopt_loop_tempo, crate::localization::text("Use tagged loop tempo in an empty session"));
@@ -2651,6 +2656,9 @@ fn native_import_path_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, pat
         if importing && app.dialogs.preserve_native_audio {
             params["preserve_native"] = json!(true);
         }
+        if importing {
+            params["resample_quality"] = json!(app.dialogs.audio_resample_quality.id());
+        }
         if offer_tempo && app.dialogs.adopt_loop_tempo {
             params["adopt_loop_tempo"] = json!(true);
         }
@@ -2662,6 +2670,23 @@ fn native_import_path_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, pat
         }
         (cmd, params)
     })
+}
+
+fn audio_resample_quality_form(ui: &mut egui::Ui, quality: &mut soundcraft_engine::io::ResampleQuality, enabled: bool) {
+    use soundcraft_engine::io::ResampleQuality;
+    let label = |value| {
+        crate::localization::text(match value {
+            ResampleQuality::High => "High quality",
+            ResampleQuality::Fast => "Fast conversion",
+        })
+    };
+    ui.add_enabled_ui(enabled, |ui| {
+        egui::ComboBox::from_label(crate::localization::text("Sample rate conversion")).selected_text(label(*quality)).show_ui(ui, |ui| {
+            for mode in [ResampleQuality::High, ResampleQuality::Fast] {
+                ui.selectable_value(quality, mode, label(mode));
+            }
+        });
+    });
 }
 
 fn conductor_form(app: &SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<(String, Value)> {
@@ -3878,6 +3903,73 @@ mod tests {
         assert_eq!(recovered, &samples);
         assert_eq!(std::fs::read(wave).unwrap(), bytes);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn audio_import_resampling_modes_preserve_duration_and_reject_out_of_band_audio() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_engine::io::ResampleQuality;
+
+        let file = std::env::temp_dir().join(format!("sc-sample-rate-modes-{}.wav", std::process::id()));
+        let wave = |frequency: f64, index: usize, rate: f64| (std::f64::consts::TAU * frequency * index as f64 / rate).sin();
+        let samples = (0..9_600).map(|index| (0.5 * wave(6_000.0, index, 96_000.0) + 0.4 * wave(34_000.0, index, 96_000.0)) as f32).collect();
+        let audio = craft_audio::AudioBuffer { sample_rate: 96_000, channels: vec![samples] };
+        let options = craft_audio::EncodeOptions::new(craft_audio::EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Float32);
+        std::fs::write(&file, craft_audio::encode(&audio, &options).unwrap()).unwrap();
+
+        let mut rendered = Vec::new();
+        for (label, quality, max_alias) in [("High quality", ResampleQuality::High, 0.001), ("Fast conversion", ResampleQuality::Fast, 0.006)] {
+            let picked = file.clone();
+            let services = crate::Services { pick_open: Some(Box::new(move |_, _| Some(picked.clone()))), ..Default::default() };
+            let mut app = SoundApp::new(Engine::default(), None, services);
+            crate::menus::invoke_menu(&mut app, "file.import_audio", "File > Import > Audio...");
+            let mut h = Harness::builder()
+                .with_context_setup(|ctx| {
+                    crate::framework::install_headless(ctx);
+                    crate::fonts::install(ctx, true);
+                })
+                .with_size(vec2(1000.0, 700.0))
+                .build_ui_state(
+                    |ui, app| {
+                        show(app, ui.ctx());
+                        crate::import::step(app, ui.ctx());
+                    },
+                    app,
+                );
+            h.run_steps(3);
+            h.get_by_label("Browse…").click();
+            h.run_steps(2);
+            h.get_by_role_and_label(egui::Role::ComboBox, "Sample rate conversion").click();
+            h.run_steps(2);
+            h.get_by_label(label).click();
+            h.run_steps(2);
+            h.get_by_role_and_label(egui::Role::Button, "OK").click();
+            for _ in 0..200 {
+                h.run_steps(1);
+                if !h.state().engine.session().tracks.is_empty() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let session = h.state().engine.session();
+            assert_eq!(session.tracks.len(), 1, "{:?}", h.state().ui.status);
+            assert_eq!(session.tracks[0].clips()[0].length, 4_800);
+            let data = &session.pool.get(session.sources[0].id).unwrap().buffer.channels[0];
+            let center = &data[480..4320];
+            let amplitude = |frequency| {
+                2.0 * center.iter().enumerate().map(|(index, &sample)| f64::from(sample) * wave(frequency, index, 48_000.0)).sum::<f64>()
+                    / center.len() as f64
+            };
+            assert!((amplitude(6_000.0) - 0.5).abs() < 0.005);
+            assert!(amplitude(14_000.0).abs() < max_alias);
+            rendered.push(data.clone());
+
+            let result = h.state_mut().engine.execute("file.import_audio", &json!({"path": file, "resample_quality": quality.id()})).unwrap();
+            assert_eq!(result["resample_quality"], quality.id());
+        }
+        assert_ne!(rendered[0], rendered[1]);
+        std::fs::remove_file(file).unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

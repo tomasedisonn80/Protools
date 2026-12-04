@@ -155,7 +155,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Audio...",
             ["File", "Import"],
             Some("Cmd+Shift+I"),
-            "{path | paths: [..], track?: target track, at?: position, source_offset?: nonnegative samples after resampling, new_tracks?: true (false uses `track` or the selected audio track), preserve_native?: false (same-rate PCM WAV/AIFF), adopt_loop_tempo?: false (first tagged loop in an empty session), conform_loop_tempo?: false (stretch tagged loops to the session tempo)}",
+            "{path | paths: [..], track?: target track, at?: position, source_offset?: nonnegative samples after resampling, new_tracks?: true (false uses `track` or the selected audio track), preserve_native?: false (same-rate PCM WAV/AIFF), adopt_loop_tempo?: false (first tagged loop in an empty session), conform_loop_tempo?: false (stretch tagged loops to the session tempo), resample_quality?: high|fast (default high)}",
             always,
             import_audio
         ),
@@ -646,6 +646,13 @@ fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {
         .map(|value| value.as_bool().ok_or_else(|| bad("file.import_audio", "`preserve_native` must be a boolean")))
         .transpose()?
         .unwrap_or(false);
+    let quality = match p.get("resample_quality") {
+        None => crate::io::ResampleQuality::default(),
+        Some(value) => value
+            .as_str()
+            .and_then(crate::io::ResampleQuality::parse)
+            .ok_or_else(|| bad("file.import_audio", "`resample_quality` must be high or fast"))?,
+    };
     let rate = e.session().sample_rate.hz();
     let mut adopt_loop_tempo = bool_or(p, "adopt_loop_tempo", false) && e.session().content_end() == 0;
     let mut out = Vec::new();
@@ -654,9 +661,9 @@ fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {
         // Audio the app decoded on a worker thread (`Engine::offer_import`) is only placed here;
         // the path is checked the same way either way.
         crate::file_access::check_read(std::path::Path::new(path)).map_err(crate::EngineError::Io)?;
-        let decoded = match e.take_import(std::path::Path::new(path)).filter(|d| d.preserves_native() == preserve_native) {
+        let decoded = match e.take_import(std::path::Path::new(path)).filter(|d| d.preserves_native() == preserve_native && d.quality == quality) {
             Some(decoded) => decoded,
-            None => crate::io::decode_import_with_format(path, rate, preserve_native)?,
+            None => crate::io::decode_import_with_quality(path, rate, preserve_native, quality)?,
         };
         if adopt_loop_tempo && let Some(timing) = decoded.loop_timing {
             let _ = e.session_mut().tempo.set_tempo(0, timing.bpm);
@@ -664,7 +671,11 @@ fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {
         }
         out.push(crate::io::place_decoded(e, &name, decoded, Some(path.as_str()), placement)?);
     }
-    Ok(json!({"imported": out}))
+    let mut result = json!({"imported": out});
+    if p.get("resample_quality").is_some() {
+        result["resample_quality"] = json!(quality.id());
+    }
+    Ok(result)
 }
 
 /// Destination for `file.import_audio`: an explicit `track` wins; otherwise `new_tracks`
