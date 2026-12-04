@@ -2159,3 +2159,6 @@ automation	trim	微调
 	Range start (samples)	范围起点（采样点）
 	Range end (samples)	范围终点（采样点）
 	Move to New Basic Folder	移至新建基本文件夹
+	Read Lane Automation	读取此自动化通道
+	Write Lane Automation	写入此自动化通道
+	Release Latched Automation	释放锁存的自动化
