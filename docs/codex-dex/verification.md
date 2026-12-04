@@ -1,14 +1,12 @@
 # Codex-Dex Linux verification
 
-Candidate `29db9a96` has Linux regression evidence for **627** of the [1,000 inventoried workflows](parity.md).
-**373** inventory entries remain open.
+Candidate `8c031051` has Linux regression evidence for **637** of the [1,000 inventoried workflows](parity.md).
+**363** inventory entries remain open.
 
-Linux tests passed 33 cases on `b049dd16` and all 37 selected cases on `9d6d20da`, adding 41 verified
-workflows. The scoped file-access tests passed, and a focused retest on `29db9a96` verified
-cancellation, complete copies, overwrite protection, and checked Broadcast Wave editing. New coverage includes surround
-speaker clusters and divergence, Workspace copy tasks, independent drum lanes, portable picture and
-audio clip groups, audio-to-MIDI extraction, and serial and MIDI machine control. The two remaining
-checks from the earlier snapshot are rerunning with corrected CLAP and route-picker test fixtures.
+All 18 selected Linux tests passed in the latest checkpoint. Ten new workflows cover editable
+surround curves and timed pan glides, independent drum timing, pull-rate audio import, AAC bounce,
+linked fader and group behavior, and Workspace task controls. The scoped file-access guard also passed.
+Two earlier route-color and CLAP return checks are rerunning with corrected test fixtures.
 
 The previous full native Linux desktop and CLI build at `02eaab32` passed an Xvfb playtest. It reopened
 11 tracks, verified both arrangements of the native Edit and Mix windows with Transport visible,
@@ -259,6 +257,8 @@ video, and MIDI. Selected timing and input tests use simulated devices.
 | DX-376 | Solo or mute a single pad inside a kit | `a_pad_solo_filters_other_notes_and_clearing_it_restores_the_previous_mutes` · `drum_pad_solo_in_the_instrument_window_preserves_existing_mute_settings` · `pad_mute_and_solo_gate_assigned_pcm_without_restarting_the_voice` |
 | DX-377 | Write beat patterns in an instrument's host-synchronized step sequencer | `drum_step_pattern_uses_host_positions_across_block_sizes_stop_and_locate` |
 | DX-378 | Give two drum lanes different cycle lengths | `coprime_drum_lane_cycles_realign_without_restarting_at_bars_or_tempo_changes` |
+| DX-379 | Swing one drum pattern lane independently | `lane_swing_moves_only_offbeats_and_preserves_pattern_cells_and_locate_phase` |
+| DX-380 | Advance or delay an entire drum lane relative to its grid | `signed_lane_offset_advances_and_delays_hits_without_reprogramming_steps` |
 | DX-395 | Balance early reflections independently of the reverb tail | `early_reflection_level_changes_only_early_reverb_and_tail_can_be_muted_independently` |
 | DX-399 | Read momentary, short-term and integrated loudness while mixing | `live_main_output_tracks_loudness_windows_across_a_level_change_and_reset` · `desktop_loudness_window_exposes_playing_pcm_and_reset_to_accessibility` |
 | DX-400 | Inspect a rolling graph of loudness and true peak | `loudness_history_retains_only_its_latest_minute_in_sample_order` · `desktop_loudness_window_exposes_playing_pcm_and_reset_to_accessibility` |
@@ -279,6 +279,7 @@ video, and MIDI. Selected timing and input tests use simulated devices.
 | DX-432 | Locate an external deck from the application transport | `serial_deck_cue_requires_ack_and_reports_the_returned_position_without_recording` |
 | DX-433 | Follow external deck play and stop in a remote machine role | `deck_follow_only_uses_remote_play_and_stop_while_connected` · `stale_deck_transport_actions_are_ignored_in_local_mode` |
 | DX-434 | Map remote record arming to a selected deck channel profile | `deck_channel_profile_arms_only_requested_mapped_channels_and_never_records` · `the_deck_arming_panel_selects_a_named_profile_by_keyboard` |
+| DX-486 | Import a pull-rate production source without resampling its frames | `import_reinterprets_pull_rate_audio_without_resampling_any_frames` |
 | DX-487 | Control whether a clip-list selection changes the timeline edit selection | `edit_selection_follows_clip_list_only_when_enabled_in_preferences` |
 | DX-491 | Set the gain increment used by clip volume nudge | `applied_half_db_clip_gain_nudge_accumulates_and_reverses_on_linux_and_mac` |
 | DX-492 | Choose the action for double-clicking an audio clip | `audio_clip_double_click_opens_the_applied_action_for_the_clicked_clip` |
@@ -330,10 +331,12 @@ video, and MIDI. Selected timing and input tests use simulated devices.
 | DX-546 | Export selected track edit lists and a plugin inventory in a configurable session report | `export_session_text_treats_an_empty_track_list_as_explicit_and_keeps_legacy_defaults` · `session_report_exports_two_checked_edit_lists_and_inserts_without_markers` |
 | DX-558 | See whether a group is fully, partly or additionally selected | `groups_panel_distinguishes_partial_full_and_extra_track_selection` |
 | DX-559 | Filter the group list to Edit or Mix groups | `filtering_groups_shows_combined_groups_in_each_type_without_editing_memberships` |
+| DX-560 | Suspend all group behavior and restore the previous enable states | `suspending_groups_keeps_faders_and_clip_edits_local_until_the_prior_groups_resume` |
 | DX-561 | Delete currently enabled groups in one operation | `delete_active_groups_preserves_disabled_groups_and_all_member_tracks` |
 | DX-562 | Reveal only the tracks in a chosen group | `showing_only_group_tracks_preserves_routing_selection_and_audio` · `show_only_group_tracks_reveals_members_from_the_groups_menu` |
 | DX-564 | Toggle a group by its letter with group keyboard focus | `group_letters_toggle_only_with_groups_keyboard_focus` |
 | DX-565 | Link tracks of a type through the built-in All group | `built_in_all_group_links_only_active_tracks_of_the_same_type` · `all_group_row_enables_same_type_fader_gestures` |
+| DX-566 | Preserve linked fader offsets after a member hits its limit | `linked_faders_recover_their_offset_and_pcm_after_hitting_the_ceiling` |
 | DX-568 | Select only members showing automation during a grouped automation edit | `grouped_automation_range_expands_only_to_automation_views` · `selector_drag_groups_matching_automation_views_from_its_origin_track` |
 | DX-570 | Link compatible plugin controls across a mix group | `mix_groups_link_matching_plugin_controls_in_the_configured_slot` |
 | DX-571 | Link send level gestures by slot across a mix group | `mix_groups_link_send_level_changes_by_slot_and_preserve_offsets` |
@@ -402,6 +405,8 @@ video, and MIDI. Selected timing and input tests use simulated devices.
 | DX-656 | Pan between independent front and rear positions along a defined trajectory | `the_surround_path_interpolates_independent_endpoints_and_can_pick_only_two_speakers` · `the_output_window_sets_both_path_endpoints_and_discrete_routing` |
 | DX-657 | Set independent front, rear and front-to-back divergence | `front_rear_and_depth_divergence_change_distinct_speaker_powers` · `output_window_exposes_independent_front_rear_and_depth_divergence` |
 | DX-658 | Choose the contribution of discrete side speakers in a 7.1 layout | `side_contribution_replaces_the_discrete_side_channel_with_a_power_matched_phantom` · `the_output_side_contribution_control_moves_signal_into_neighboring_speakers` |
+| DX-659 | Edit independent channel-based surround position and divergence curves | `independent_surround_curves_render_identically_in_playback_and_bounce` · `edit_view_draws_separate_surround_depth_and_divergence_breakpoints` |
+| DX-660 | Write a timed surround pan glide by choosing its destination during playback | `writes_a_one_second_glide_from_the_playhead_and_replays_the_same_motion_after_reopen` · `output_window_writes_a_timed_glide_with_the_transport_running` |
 | DX-662 | Make chosen default EQ and dynamics processors directly available in insert menus | `preferred_effects_reopen_from_the_insert_menu_after_restart` |
 | DX-663 | Move or duplicate an insert across tracks with state and automation intact | `an_automated_insert_copies_independently_and_moves_with_identical_playback_and_one_undo` |
 | DX-664 | Retarget an open plugin editor to a different track or insert | `a_plugin_editor_retargets_in_place_and_edits_only_its_new_slot` |
@@ -436,7 +441,9 @@ video, and MIDI. Selected timing and input tests use simulated devices.
 | DX-697 | Start preview automatically when moving between browser results | `workspace_auto_preview_follows_keyboard_and_pointer_results_and_leaves_the_project_playing` |
 | DX-698 | Audition a one-shot against a playing project | `workspace_preview_gain_and_channel_meters_leave_the_playing_project_mix_unchanged` |
 | DX-699 | Control session playback and browser preview separately from the keyboard | `workspace_keyboard_routes_preview_and_project_playback_independently_from_text_input` |
+| DX-700 | Pause and resume an individual background media job | `task_manager_pauses_one_copy_allows_another_to_finish_and_resumes_the_same_output` |
 | DX-701 | Explain why a background media job failed from Task Manager | `task_manager_retains_the_missing_source_reason_while_an_unrelated_media_copy_completes` |
+| DX-705 | Show task activity and failures from the edit toolbar | `edit_toolbar_reports_idle_active_and_failed_copies_and_opens_their_task_manager` |
 | DX-706 | Retrieve results beyond the Workspace display limit | `workspace_announces_the_full_count_and_pages_to_media_beyond_two_thousand_entries` |
 | DX-707 | Rate external media assets before importing them | `workspace_ratings_persist_on_external_files_and_distinguish_them_before_import` |
 | DX-708 | Edit a supported audio file's embedded comment from Workspace | `workspace_edits_the_embedded_broadcast_wave_comment_without_rewriting_other_chunks` |
@@ -538,6 +545,7 @@ video, and MIDI. Selected timing and input tests use simulated devices.
 | DX-855 | Record an internal submix on an audio track while riding its source faders | `mixer_bus_recording_captures_the_submix_and_a_live_source_fader_ride` |
 | DX-856 | Open Bounce Mix from a routing selector with its source already selected | `routing_selectors_bounce_their_assigned_buses` |
 | DX-857 | Deliver a single summed mono bounce from a multichannel source | `mono_bounce_sums_both_stereo_channels_into_one_file` |
+| DX-858 | Bounce standalone AAC audio with selectable encoding quality | `bounce_dialog_writes_standalone_aac_with_constant_bitrate_or_variable_quality` |
 | DX-860 | Default a bounce location to a named folder relative to the saved session | `saved_default_bounce_folder_follows_the_project_after_a_move` · `bounce_dialog_recalls_a_default_subfolder_from_the_moved_session` |
 | DX-862 | Choose session bit depth from the New Session dialog | `new_session_depth_survives_saving_and_reopening` |
 | DX-863 | Create a saved session in one of several remembered locations | `saved_projects_use_selected_roots_and_keep_managed_media_there` |
