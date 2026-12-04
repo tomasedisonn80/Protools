@@ -19,7 +19,7 @@ pub(super) fn start(app: &mut SoundApp, origin: Pos2, pointer: Pos2, timeline: R
         origin,
         anchor: super::sample_at(session, timeline, origin.x),
         horizontal: motion.x.abs() >= motion.y.abs(),
-        before: session.edit.zoom.clone(),
+        before: session.edit.zoom,
     };
     drag.apply(app, pointer, timeline.left());
     app.edit_layout.zoom_drag = Some(drag);
