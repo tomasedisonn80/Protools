@@ -94,8 +94,7 @@ pub(super) fn parse_ixml(xml: &[u8], channels: u16) -> Option<FieldRecorderMetad
         for track in track_list.children("TRACK") {
             // INTERLEAVE_INDEX describes the position in this file. CHANNEL_INDEX can instead
             // identify an input on a recorder with more inputs than the written file.
-            let position = track.child_text("INTERLEAVE_INDEX").or_else(|| track.child_text("CHANNEL_INDEX"));
-            if let Some(index) = position.and_then(|text| text.trim().parse::<u16>().ok()).filter(|index| (1..=channels).contains(index))
+            if let Some(index) = ixml_channel_index(track).filter(|index| (1..=channels).contains(index))
                 && let Some(name) = field(track, "NAME")
             {
                 names.entry(index).or_insert(name);
@@ -110,6 +109,10 @@ pub(super) fn parse_ixml(xml: &[u8], channels: u16) -> Option<FieldRecorderMetad
         has_sync_reference: false,
         extracted_channel: false,
     })
+}
+
+pub(super) fn ixml_channel_index(track: &El) -> Option<u16> {
+    track.child_text("INTERLEAVE_INDEX").or_else(|| track.child_text("CHANNEL_INDEX"))?.trim().parse().ok()
 }
 
 fn field(element: &El, name: &str) -> Option<String> {

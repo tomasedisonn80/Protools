@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 mod catalog;
+mod channel_names;
 mod column_views;
 pub use column_views::WorkspaceColumnViews;
 mod directory;

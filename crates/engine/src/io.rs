@@ -52,6 +52,7 @@ mod source_folders;
 pub(crate) mod split_source;
 mod strip;
 pub(crate) mod track_bounce;
+mod wav_recorded_channels;
 mod workspace;
 mod workspace_files;
 
@@ -105,6 +106,7 @@ pub(crate) use strip::transients_in_band;
 pub use strip::{
     StripMode, StripNames, StripScan, TransientBand, bounded_to_track, name_stripped_clips, strip_silence, strip_silence_ranges, transients_in,
 };
+pub(crate) use wav_recorded_channels::{recorded_channel_names, rename_recorded_channel};
 pub(crate) use workspace::create_workspace_catalog_snapshot;
 pub use workspace::parse_catalog_tags;
 pub use workspace::{
@@ -2297,6 +2299,49 @@ fn managed_audio_path(path: &Path, audio_dir: &Path) -> Option<String> {
 pub(crate) fn replace_with_owned_temp(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     replace_with_owned_temp_using(path, |file| file.write_all(bytes), || Ok(()))
+}
+
+/// Atomically edit a selected regular file while retaining its contents on a failed write.
+pub(crate) fn rewrite_checked_file<T>(
+    path: &Path,
+    expected: Option<&WorkspaceFileVersion>,
+    plan: impl FnOnce(&mut std::fs::File) -> Result<T>,
+    copy: impl FnOnce(&mut std::fs::File, &mut std::fs::File, &T) -> io::Result<()>,
+) -> Result<T> {
+    let fail = |why: io::Error| EngineError::Io(format!("{}: {why}", path.display()));
+    if !is_regular_read_entry(path) {
+        return Err(EngineError::Io(format!("{}: select a regular file", path.display())));
+    }
+    let (mut source, target) = open_checked_file_with(path, true)?;
+    source.try_lock().map_err(|why| EngineError::Io(format!("{}: {why}", path.display())))?;
+    let initial = source.metadata().map_err(fail)?;
+    let revision = WorkspaceFileVersion::from_metadata(&initial);
+    let changed = || io::Error::other("the original file changed before replacement");
+    if expected.is_some_and(|expected| expected != &revision) || WorkspaceFileVersion::read(&target)? != revision {
+        return Err(fail(changed()));
+    }
+    if initial.permissions().readonly() {
+        return Err(fail(io::Error::other("the selected file is read-only")));
+    }
+    if has_multiple_file_links(&initial) {
+        return Err(fail(io::Error::other("the selected file has hard links; edit a standalone copy")));
+    }
+    let planned = plan(&mut source)?;
+    replace_with_owned_temp_using(
+        &target,
+        |staged| {
+            copy(&mut source, staged, &planned)?;
+            staged.set_permissions(initial.permissions())
+        },
+        || {
+            if is_regular_read_entry(&target) && WorkspaceFileVersion::read(&target).is_ok_and(|current| current == revision) {
+                Ok(())
+            } else {
+                Err(changed())
+            }
+        },
+    )?;
+    Ok(planned)
 }
 
 fn replace_with_owned_temp_using(

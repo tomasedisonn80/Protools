@@ -8,7 +8,7 @@ use soundcraft_engine::{Engine, file_access, io::WorkspaceFileVersion};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-type Job = Receiver<Result<Value, String>>;
+pub(super) type Job = Receiver<Result<Value, String>>;
 
 #[derive(Default)]
 pub(super) struct CommentEditor {
@@ -80,7 +80,8 @@ impl CommentEditor {
 
 impl Editor {
     fn poll(&mut self) -> bool {
-        if let Some(result) = self.reading.as_ref().and_then(completed) {
+        if let Some(result) = self.reading.as_ref().and_then(|job| completed(job, text("The embedded file comment operation stopped unexpectedly.")))
+        {
             self.reading = None;
             match result.and_then(|value| serde_json::from_value(value).map_err(|error| error.to_string())) {
                 Ok(draft) => {
@@ -90,7 +91,8 @@ impl Editor {
                 Err(error) => self.error = Some(error),
             }
         }
-        if let Some(result) = self.writing.as_ref().and_then(completed) {
+        if let Some(result) = self.writing.as_ref().and_then(|job| completed(job, text("The embedded file comment operation stopped unexpectedly.")))
+        {
             self.writing = None;
             match result {
                 Ok(_) => return true,
@@ -145,17 +147,17 @@ impl Editor {
     }
 }
 
-fn live_label(ui: &mut egui::Ui, content: &str) {
+pub(super) fn live_label(ui: &mut egui::Ui, content: &str) {
     let label = ui.label(content);
     ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
 }
 
-fn start(ctx: &egui::Context, command: &'static str, params: Value) -> Result<Job, String> {
+pub(super) fn start(ctx: &egui::Context, command: &'static str, params: Value) -> Result<Job, String> {
     let ctx = ctx.clone();
     let roots = file_access::current();
     let (send, receive) = channel();
     std::thread::Builder::new()
-        .name("workspace-edit-comment".into())
+        .name("workspace-edit-file-metadata".into())
         .spawn(move || {
             let result = with_launch_access(roots.as_ref(), || Engine::default().execute(command, &params).map_err(|error| error.to_string()));
             let _ = send.send(result);
@@ -165,10 +167,10 @@ fn start(ctx: &egui::Context, command: &'static str, params: Value) -> Result<Jo
     Ok(receive)
 }
 
-fn completed(job: &Job) -> Option<Result<Value, String>> {
+pub(super) fn completed(job: &Job, stopped: &str) -> Option<Result<Value, String>> {
     match job.try_recv() {
         Ok(result) => Some(result),
         Err(TryRecvError::Empty) => None,
-        Err(TryRecvError::Disconnected) => Some(Err(text("The embedded file comment operation stopped unexpectedly.").into())),
+        Err(TryRecvError::Disconnected) => Some(Err(stopped.into())),
     }
 }

@@ -123,5 +123,6 @@ mod trackpad;
 mod tracks_scroll_bar;
 mod waveform;
 mod window_shortcuts;
+mod workspace_recorded_channel_names;
 mod workspace_search;
 mod zoom_toggle;

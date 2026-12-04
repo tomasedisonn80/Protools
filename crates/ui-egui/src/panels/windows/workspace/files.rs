@@ -58,6 +58,7 @@ struct Worker {
 #[derive(Default)]
 pub(super) struct WorkspaceFiles {
     comment: super::file_comment::CommentEditor,
+    channel_names: super::channel_names::ChannelNameEditor,
     pub(super) folder_creation: super::folder_creation::FolderCreation,
     selected: BTreeSet<PathBuf>,
     active: Option<Worker>,
@@ -129,7 +130,9 @@ impl WorkspaceFiles {
                     self.transfer(ui, source, destination);
                 }
             }
-            self.comment.control(ui, self.selected.first().filter(|_| self.selected.len() == 1 && self.active.is_none()).map(PathBuf::as_path));
+            let selected = self.selected.first().filter(|_| self.selected.len() == 1 && self.active.is_none()).map(PathBuf::as_path);
+            self.comment.control(ui, selected);
+            self.channel_names.control(ui, selected);
             if self.active.is_some() {
                 ui.spinner();
                 ui.label(text("Working on Workspace files…"));
@@ -160,7 +163,9 @@ impl WorkspaceFiles {
                 }
             });
         }
-        self.comment.dialog(ui) || changed
+        let comment_saved = self.comment.dialog(ui);
+        let channel_saved = self.channel_names.dialog(ui);
+        comment_saved || channel_saved || changed
     }
 
     fn can_start(&self) -> bool {
