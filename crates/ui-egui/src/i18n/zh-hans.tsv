@@ -2675,3 +2675,6 @@ automation	trim	微调
 	Import Preset…	导入预设…
 	Invalid renderer preset	渲染器预设无效
 	A different renderer preset already has that name	另一渲染器预设已使用该名称
+	Export Lane Audio…	导出鼓轨音频…
+	Export Drum Pattern Lane Audio	导出鼓型各轨音频
+	Pattern lane audio exported.	已导出鼓型各轨音频。

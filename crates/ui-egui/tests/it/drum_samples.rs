@@ -753,3 +753,52 @@ fn export_pattern_midi_keeps_rows_velocities_timing_and_selected_length() {
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn export_pattern_lane_audio_delivers_isolated_pads_with_common_start_and_length() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-drum-lane-audio").unwrap();
+    let (mut harness, track) = pattern_kit(&root);
+    let folder = root.join("Lane Audio");
+    std::fs::create_dir(&folder).unwrap();
+    let existing = folder.join("Kit - Pad 036.wav");
+    std::fs::write(&existing, b"Existing file").unwrap();
+    let time_reference = 48_000 * 3600;
+    harness.state_mut().engine.session_mut().timecode_start = time_reference;
+    let destination = folder.clone();
+    harness.state_mut().services.pick_folder = Some(Box::new(move |_| Some(destination.clone())));
+    for (note, step) in [(36, 1), (36, 5), (38, 3)] {
+        harness.get_by_role_and_label(Role::Button, &format!("Step {step} for Pad {note}")).click();
+        harness.run_steps(2);
+    }
+    let cells = pattern_cells(harness.state().engine.session(), track);
+    harness.get_by_role_and_label(Role::SpinButton, "Export Bars").set_value_accesskit(2.0);
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Export Lane Audio…").click();
+    harness.run_steps(2);
+
+    let files = std::fs::read_dir(&folder).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(files.len(), 3);
+    assert_eq!(std::fs::read(existing).unwrap(), b"Existing file");
+    for (name, channel, expected) in [("036-2", 0, vec![0, 24_000, 96_000, 120_000]), ("038", 1, vec![12_000, 108_000])] {
+        let path = folder.join(format!("Kit - Pad {name}.wav"));
+        let bytes = std::fs::read(path).unwrap();
+        let (info, audio) = craft_audio::decode(&bytes, Some("wav")).unwrap();
+        assert_eq!(info.bwf.unwrap().time_reference, time_reference as u64);
+        assert_eq!((audio.sample_rate, audio.channels.len(), audio.frames()), (48_000, 2, 192_000));
+        assert!(audio.channels[1 - channel].iter().all(|sample| sample.abs() < 0.000_01));
+        let mut was_active = false;
+        let onsets: Vec<_> = audio.channels[channel]
+            .iter()
+            .enumerate()
+            .filter_map(|(frame, sample)| {
+                let active = sample.abs() > 0.05;
+                let onset = active && !was_active;
+                was_active = active;
+                onset.then_some(frame)
+            })
+            .collect();
+        assert_eq!(onsets, expected);
+    }
+    assert_eq!(pattern_cells(harness.state().engine.session(), track), cells);
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -21,6 +21,7 @@ mod cd_image;
 mod collect_source;
 mod compact_copy;
 pub(crate) mod copy_rate;
+pub(crate) mod drum_pattern;
 mod elastic_copy;
 pub(crate) mod field_recorder;
 pub(crate) mod freeze;
