@@ -333,7 +333,7 @@ fn search_field(search: &mut WorkspaceSearch, services: &Services, ui: &mut egui
     use soundcraft_engine::io::WorkspaceTextMatch;
 
     let cache = services.workspace_metadata_index.as_deref();
-    let index_changed = !search.presets && cache.is_some_and(|cache| search.index.controls(ui, root, cache));
+    let index_changed = !search.presets && cache.is_some_and(|cache| search.index.controls(ui, root, cache, &mut search.catalog));
     let filter_changed = !search.presets
         && ui
             .horizontal(|ui| {
@@ -383,7 +383,7 @@ fn search_results(ui: &mut egui::Ui, search: &WorkspaceSearch, selected: impl Fn
             return None;
         }
     };
-    if report.paths.is_empty() {
+    if report.paths.is_empty() && report.offline.is_empty() {
         ui.label(text(if search.presets { "No matching track presets." } else { "No matching media files." }));
     }
     if report.skipped > 0 {
@@ -396,14 +396,26 @@ fn search_results(ui: &mut egui::Ui, search: &WorkspaceSearch, selected: impl Fn
             "Search limit reached. Narrow the filename or choose a smaller folder."
         }));
     }
-    let root = std::path::absolute(&search.root).ok();
+    if search.catalog {
+        let status =
+            ui.label(crate::localized_format!("{online} online · {offline} offline", online = report.paths.len(), offline = report.offline.len()));
+        ui.ctx().accesskit_node_builder(status.id, |node| node.set_live(egui::accesskit::Live::Polite));
+    }
+    let root = (!search.catalog).then(|| std::path::absolute(&search.root).ok()).flatten();
     let mut open = None;
     let row_height = ui.spacing().interact_size.y;
-    let count = report.paths.len() + report.metadata_unavailable.len();
+    let confirmed = report.paths.len();
+    let online = confirmed + report.metadata_unavailable.len();
+    let count = online + report.offline.len();
     egui::ScrollArea::vertical().id_salt("workspace-search-results").show_rows(ui, row_height, count, |ui, rows| {
         for index in rows {
-            let unavailable = index >= report.paths.len();
-            let path = if unavailable { &report.metadata_unavailable[index - report.paths.len()] } else { &report.paths[index] };
+            if index >= online {
+                let path = &report.offline[index - online];
+                ui.label(crate::localized_format!("{} · Offline", path.display())).on_hover_text(path.to_string_lossy());
+                continue;
+            }
+            let unavailable = index >= confirmed;
+            let path = if unavailable { &report.metadata_unavailable[index - confirmed] } else { &report.paths[index] };
             let relative = root.as_ref().and_then(|root| path.strip_prefix(root).ok()).unwrap_or(path);
             if unavailable {
                 ui.label(crate::localized_format!("{} · Metadata unavailable", relative.display())).on_hover_text(path.to_string_lossy());

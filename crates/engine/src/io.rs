@@ -77,7 +77,7 @@ pub use workspace::{
     WorkspaceAudioFilter, WorkspaceAudioInspection, WorkspaceFileVersion, WorkspaceIndexReport, WorkspaceMatches, WorkspaceMetadataCriterion,
     WorkspaceMetadataField, WorkspaceMetadataOperator, WorkspaceSearchFilters, WorkspaceTextMatch, decode_workspace_preview,
     inspect_cached_workspace_waveform, inspect_workspace_audio, is_workspace_media, refresh_workspace_index, search_track_presets, search_workspace,
-    search_workspace_audio, search_workspace_filtered, search_workspace_indexed, search_workspace_media,
+    search_workspace_audio, search_workspace_catalog, search_workspace_filtered, search_workspace_indexed, search_workspace_media,
 };
 pub(crate) use workspace_files::{create_workspace_folder, duplicate_workspace_files, transfer_workspace_file};
 

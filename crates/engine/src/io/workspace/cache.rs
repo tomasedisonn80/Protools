@@ -25,6 +25,10 @@ impl WorkspaceFileVersion {
         self.modified.is_some()
     }
 
+    pub(super) fn same_content_revision(&self, other: &Self) -> bool {
+        self.modified.is_some() && self.modified == other.modified && self.bytes == other.bytes
+    }
+
     /// Check the read scope before probing the selected file's revision.
     pub fn read(path: &Path) -> Result<Self> {
         file_access::check_read(path).map_err(EngineError::Io)?;
@@ -109,6 +113,10 @@ fn store(cache: &Path, slot: &Path, entry: Entry) {
 }
 
 pub(super) fn write_profile_slot(cache: &Path, slot: &Path, temporary: &str, bytes: &[u8]) -> Result<()> {
+    with_profile_writer(cache, || crate::io::replace_file(&cache.join(temporary), slot, bytes))
+}
+
+pub(super) fn with_profile_writer<T>(cache: &Path, write: impl FnOnce() -> Result<T>) -> Result<T> {
     crate::io::make_dir(cache)?;
     let lock_path = cache.join("writer.lock");
     file_access::check_write(&lock_path).map_err(EngineError::Io)?;
@@ -125,5 +133,5 @@ pub(super) fn write_profile_slot(cache: &Path, slot: &Path, temporary: &str, byt
         return Err(EngineError::Io(format!("{}: not a regular file", lock_path.display())));
     }
     lock.try_lock().map_err(|error| EngineError::Io(format!("{}: {error}", lock_path.display())))?;
-    crate::io::replace_file(&cache.join(temporary), slot, bytes)
+    write()
 }

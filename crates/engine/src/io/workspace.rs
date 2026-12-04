@@ -36,9 +36,11 @@ impl WorkspaceAudioFilter {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub struct WorkspaceMatches {
     pub paths: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub offline: Vec<PathBuf>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub metadata_unavailable: Vec<PathBuf>,
     pub skipped: usize,
@@ -193,6 +195,16 @@ pub fn search_workspace_media(
     })
 }
 
+/// Search the remembered assets from all indexed libraries, including disconnected roots.
+pub fn search_workspace_catalog(
+    cache: &Path,
+    query: &str,
+    filters: WorkspaceSearchFilters<'_>,
+    canceled: impl Fn() -> bool,
+) -> Result<Option<WorkspaceMatches>> {
+    index::search_catalog(cache, &MediaQuery::new(query, filters)?, canceled)
+}
+
 /// Find saved track presets bearing the exact tag, ignoring case and surrounding whitespace.
 pub fn search_track_presets(root: &Path, tag: &str, canceled: impl Fn() -> bool) -> Result<Option<WorkspaceMatches>> {
     let tag = tag.trim().to_lowercase();
@@ -237,7 +249,7 @@ pub(super) fn walk_roots<'a, I>(
 where
     I: Iterator<Item = std::io::Result<WorkspaceEntry>>,
 {
-    let mut report = WorkspaceMatches { paths: Vec::new(), metadata_unavailable: Vec::new(), skipped: 0, limited: false };
+    let mut report = WorkspaceMatches::default();
     let mut stack: Vec<I> = Vec::new();
     let mut inspected = 0;
     loop {
