@@ -756,6 +756,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Lane height for {}" => "{}的轨道高度",
         "Language" => "语言",
         "Latch" => "锁存",
+        "Latch Until Next Event" => "锁存至下一个事件",
+        "MIDI Merge Release Mode" => "MIDI 合并释放模式",
         "Latch punch at sample {}" => "锁存切入采样点 {}",
         "Late Tail" => "后期混响尾音",
         "Layered Editing" => "分层编辑",

@@ -2,8 +2,43 @@
 
 use super::{Clip, Engine, Range, Samples, Session, TrackId, TrackKind};
 use soundcraft_midi::{CtrlEvent, CtrlKind, Note, Sequence};
-use soundcraft_model::{ClipContent, ClipId, MidiInput, Route};
-use std::collections::HashMap;
+use soundcraft_model::{ClipContent, ClipId, EditState, MidiInput, Route};
+use std::collections::{HashMap, HashSet};
+
+/// How a MIDI overdub interacts with existing events on touched CC lanes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MidiMergeRelease {
+    Latch,
+    #[default]
+    UntilNextEvent,
+}
+
+impl MidiMergeRelease {
+    const LATCH: &str = "midi.merge_release.latch";
+    pub const ALL: [Self; 2] = [Self::Latch, Self::UntilNextEvent];
+
+    pub fn of(edit: &EditState) -> Self {
+        if edit.flag(Self::LATCH) { Self::Latch } else { Self::UntilNextEvent }
+    }
+
+    pub fn store(self, edit: &mut EditState) {
+        edit.set_flag(Self::LATCH, self == Self::Latch);
+    }
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Latch => "latch",
+            Self::UntilNextEvent => "until_next_event",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Latch => "Latch",
+            Self::UntilNextEvent => "Latch Until Next Event",
+        }
+    }
+}
 
 /// A MIDI message played during a record pass, at its timeline position; or, with the status
 /// [`MidiTakeEvent::LOST`], the point where the input queues dropped events; or, with
@@ -38,6 +73,8 @@ pub enum MidiPass {
     /// earlier than its key press (the audio callback ran late) ends the note at the press.
     #[default]
     Linear,
+    /// A linear pass with a known stop, which can precede the end of its planned punch range.
+    LinearStopped { stopped: Samples },
     /// Loop recording: over the range again and again. `stopped` is where inside the loop the
     /// pass stopped: the keys still down end there. When that is not known they count as held
     /// to the end of the range. `marked`: the take has a [`MidiTakeEvent::WRAP`] entry at every
@@ -46,6 +83,24 @@ pub enum MidiPass {
     /// A take without those entries is not `marked`: there a release earlier on the timeline
     /// than its key press is read as the loop having gone round.
     Loop { stopped: Option<Samples>, marked: bool },
+}
+
+impl MidiPass {
+    pub fn with_linear_stop(self, stopped: Samples) -> Self {
+        match self {
+            Self::Linear | Self::LinearStopped { .. } => Self::LinearStopped { stopped },
+            Self::Loop { .. } => self,
+        }
+    }
+
+    fn is_linear(self) -> bool {
+        !matches!(self, Self::Loop { .. })
+    }
+}
+
+struct TakeSequence {
+    sequence: Sequence,
+    controller_stop: Samples,
 }
 
 /// What a record pass made of the MIDI that was played.
@@ -95,7 +150,7 @@ fn lost_covers(lost: u8, device: u8) -> bool {
 /// did not loop ([`MidiPass::Linear`]) nothing is read as the loop going round.
 #[cfg(test)]
 fn midi_take_sequence(s: &Session, input: &MidiInput<'_>, range: Range, pass: MidiPass, events: &[MidiTakeEvent], devices: &[String]) -> Sequence {
-    midi_take_sequences(s, input, range, pass, events, devices, false).0.into_iter().next().unwrap_or_default()
+    midi_take_sequences(s, input, range, pass, events, devices, false).0.into_iter().next().map(|take| take.sequence).unwrap_or_default()
 }
 
 fn midi_take_sequences(
@@ -106,7 +161,7 @@ fn midi_take_sequences(
     events: &[MidiTakeEvent],
     devices: &[String],
     split: bool,
-) -> (Vec<Sequence>, bool) {
+) -> (Vec<TakeSequence>, bool) {
     let sr = s.sample_rate;
     let base = s.tempo.samples_to_ticks(range.start, sr);
     let tick = |at: Samples| s.tempo.samples_to_ticks(at, sr).saturating_sub(base).max(0);
@@ -168,7 +223,7 @@ fn midi_take_sequences(
         // The mark sits at the end of the loop, which is the end of the range.
         if e.status == MidiTakeEvent::WRAP {
             if split {
-                finish_loop_round(&mut seq, &mut takes, &mut down, end_tick, range.start);
+                finish_loop_round(&mut seq, &mut takes, &mut down, end_tick, range);
                 if takes.len() > MAX_MIDI_TAKES {
                     takes.pop();
                     return (takes, true);
@@ -239,7 +294,7 @@ fn midi_take_sequences(
     for (key, open) in down {
         close(&mut seq, key, open, stop_at.map_or(end_tick, tick), 64, round, stop_at.unwrap_or(range.end));
     }
-    if pass == MidiPass::Linear && s.edit.flag("midi.input_quantize") {
+    if pass.is_linear() && s.edit.flag("midi.input_quantize") {
         let mut options = crate::cmd::input_quantize_options(s);
         options.origin_ticks = base.saturating_neg();
         soundcraft_midi::ops::quantize(&mut seq.notes, &options);
@@ -248,7 +303,11 @@ fn midi_take_sequences(
             note.length = note.length.min(end_tick.saturating_sub(note.start)).max(1);
         }
     }
-    keep_sequence(&mut takes, seq);
+    let controller_stop = match pass {
+        MidiPass::LinearStopped { stopped } => stopped.clamp(range.start, range.end),
+        _ => stop_at.unwrap_or(range.end),
+    };
+    keep_sequence(&mut takes, seq, controller_stop);
     let truncated = takes.len() > MAX_MIDI_TAKES;
     takes.truncate(MAX_MIDI_TAKES);
     (takes, truncated)
@@ -257,23 +316,23 @@ fn midi_take_sequences(
 type DownKeys = HashMap<(u8, u8, u8), (i64, u8, u32, Samples)>;
 const MAX_MIDI_TAKES: usize = 1000;
 
-fn keep_sequence(takes: &mut Vec<Sequence>, mut sequence: Sequence) {
+fn keep_sequence(takes: &mut Vec<TakeSequence>, mut sequence: Sequence, controller_stop: Samples) {
     if !sequence.notes.is_empty() || !sequence.ctrls.is_empty() || !sequence.sysex.is_empty() {
         sequence.sort();
-        takes.push(sequence);
+        takes.push(TakeSequence { sequence, controller_stop });
     }
 }
 
-fn finish_loop_round(seq: &mut Sequence, takes: &mut Vec<Sequence>, down: &mut DownKeys, end: i64, loop_start: Samples) {
+fn finish_loop_round(seq: &mut Sequence, takes: &mut Vec<TakeSequence>, down: &mut DownKeys, end: i64, range: Range) {
     for (&(_, channel, pitch), (start, velocity, since, pressed)) in down {
         seq.notes.push(Note { pitch, velocity: *velocity, release_velocity: 64, channel, start: *start, length: end.saturating_sub(*start).max(1) });
         *start = 0;
         *since = since.saturating_add(1);
         // Unlike a new key played at the loop start, a carried key released there
         // should have no note in the new take.
-        *pressed = loop_start.saturating_sub(1);
+        *pressed = range.start.saturating_sub(1);
     }
-    keep_sequence(takes, std::mem::take(seq));
+    keep_sequence(takes, std::mem::take(seq), range.end);
 }
 
 /// Follow the keys pressed and released before a record range starts, in `down` (as the take
@@ -379,7 +438,8 @@ fn shift_midi_take(sequence: &mut Sequence, shift: i64) {
 /// Merge into complete overlapping clips so notes that cross the record boundaries keep
 /// their original starts and lengths. Locked and muted clips stay on the playlist with
 /// their own content and state.
-fn place_midi_overdub(s: &mut Session, track: TrackId, name: String, range: Range, mut input: Sequence) -> ClipId {
+fn place_midi_overdub(s: &mut Session, track: TrackId, name: String, range: Range, take: TakeSequence) -> ClipId {
+    let TakeSequence { sequence: mut input, controller_stop } = take;
     let clips = s.track(track).map_or(&[][..], |track| track.clips());
     let can_merge = |clip: &&Clip| !clip.muted && !crate::edit::locked(clip) && matches!(clip.content, ClipContent::Midi { .. });
     let extend = |bounds: Range, clip: &Clip| {
@@ -423,6 +483,7 @@ fn place_midi_overdub(s: &mut Session, track: TrackId, name: String, range: Rang
     }
     shift_midi_take(&mut input, tick(range.start).saturating_sub(base));
     merged.notes.append(&mut input.notes);
+    merge_controller_events(&mut merged.ctrls, &input.ctrls, MidiMergeRelease::of(&s.edit), tick(controller_stop).saturating_sub(base));
     merged.ctrls.append(&mut input.ctrls);
     merged.sysex.append(&mut input.sysex);
     merged.sort();
@@ -452,6 +513,37 @@ fn place_midi_overdub(s: &mut Session, track: TrackId, name: String, range: Rang
     id
 }
 
+fn cc_lane(event: &CtrlEvent) -> Option<(u8, u8)> {
+    match event.kind {
+        CtrlKind::Cc(number) => Some((event.channel, number)),
+        _ => None,
+    }
+}
+
+fn merge_controller_events(existing: &mut Vec<CtrlEvent>, incoming: &[CtrlEvent], mode: MidiMergeRelease, stop: i64) {
+    match mode {
+        MidiMergeRelease::Latch => {
+            let mut starts = HashMap::<_, i64>::new();
+            for event in incoming {
+                if let Some(lane) = cc_lane(event) {
+                    starts.entry(lane).and_modify(|first| *first = (*first).min(event.tick)).or_insert(event.tick);
+                }
+            }
+            existing.retain(|event| {
+                cc_lane(event)
+                    .and_then(|lane| starts.get(&lane))
+                    .is_none_or(|&first| event.tick < first || event.tick >= stop.max(first.saturating_add(1)))
+            });
+        }
+        MidiMergeRelease::UntilNextEvent => {
+            let writes: HashSet<_> = incoming.iter().filter_map(|event| Some((cc_lane(event)?, event.tick))).collect();
+            // An existing event ends the interval at its own position. Only coincident writes
+            // collide, and the incoming value wins there.
+            existing.retain(|event| cc_lane(event).is_none_or(|lane| !writes.contains(&(lane, event.tick))));
+        }
+    }
+}
+
 /// [`add_midi_recording`] for the tracks that were in record when the pass started, with the MIDI
 /// inputs they had then (`inputs`, from [`midi_record_inputs`]), and for a pass that went over
 /// `range` as `pass` says. What a pass records is settled when it starts: a track listed takes
@@ -479,7 +571,7 @@ pub fn add_midi_recording_from(
             + usize::from(events.len() > MAX_MIDI_TAKE_EVENTS);
     let takes: Vec<_> = {
         let s = e.session();
-        let fit_bars = pass == MidiPass::Linear && s.edit.flag("options.midi_record_bar_bounds");
+        let fit_bars = pass.is_linear() && s.edit.flag("options.midi_record_bar_bounds");
         s.tracks
             .iter()
             .filter_map(|t| {
@@ -491,9 +583,9 @@ pub fn add_midi_recording_from(
                 }
                 let sequences = sequences
                     .into_iter()
-                    .map(|mut sequence| {
-                        let clip_range = if fit_bars { fit_midi_take_to_bars(s, t.clips(), range, &mut sequence) } else { range };
-                        (clip_range, sequence)
+                    .map(|mut take| {
+                        let clip_range = if fit_bars { fit_midi_take_to_bars(s, t.clips(), range, &mut take.sequence) } else { range };
+                        (clip_range, take)
                     })
                     .collect::<Vec<_>>();
                 Some((t.id, t.name.clone(), sequences, truncated))
@@ -502,16 +594,16 @@ pub fn add_midi_recording_from(
     };
     for (tid, name, sequences, truncated) in takes {
         out.gaps += usize::from(truncated);
-        for (index, (range, seq)) in sequences.into_iter().enumerate() {
+        for (index, (range, take)) in sequences.into_iter().enumerate() {
             let s = e.session_mut();
             if index > 0 {
                 super::record::append_recording_playlist(s, tid);
             }
             let cid = if s.edit.midi_merge {
-                place_midi_overdub(s, tid, name.clone(), range, seq)
+                place_midi_overdub(s, tid, name.clone(), range, take)
             } else {
                 let id = s.new_clip_id();
-                crate::edit::place_clip(s, tid, Clip::midi(id, &name, range.start, range.len(), seq));
+                crate::edit::place_clip(s, tid, Clip::midi(id, &name, range.start, range.len(), take.sequence));
                 id
             };
             out.clips.push(cid);
@@ -545,6 +637,95 @@ mod tests {
         assert_eq!(clip.range(), range);
         let ClipContent::Midi { sequence } = clip.content else { panic!("not a MIDI clip") };
         sequence
+    }
+
+    struct ControllerTrace(std::sync::Arc<std::sync::Mutex<Vec<(usize, [u8; 3])>>>);
+
+    impl soundcraft_dsp::Plugin for ControllerTrace {
+        fn info(&self) -> &'static soundcraft_dsp::PluginInfo {
+            soundcraft_dsp::plugin_info("gain").unwrap()
+        }
+        fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+        fn reset(&mut self) {}
+        fn set_param(&mut self, _: &str, _: f32) -> bool {
+            false
+        }
+        fn param(&self, _: &str) -> Option<f32> {
+            None
+        }
+        fn process(&mut self, _: &mut [Vec<f32>], _: usize) {}
+        fn midi(&mut self, offset: usize, bytes: [u8; 3]) {
+            self.0.lock().unwrap().push((offset, bytes));
+        }
+    }
+
+    #[test]
+    fn midi_controller_overdub_preserves_the_performed_release_and_schedules_the_selected_policy() {
+        use soundcraft_mix::{INSTRUMENT_SLOT, MixEngine, PreparedInstance};
+        use std::sync::{Arc, Mutex};
+
+        let q = 24_000;
+        let tq = soundcraft_time::TICKS_PER_QUARTER;
+        for (mode, expected) in [
+            ("latch", vec![(q, 127), (4 * q, 0), (5 * q, 30), (6 * q, 45)]),
+            ("until_next_event", vec![(q, 127), (2 * q, 0), (3 * q, 12), (4 * q, 0), (5 * q, 30), (6 * q, 45)]),
+        ] {
+            let mut e = Engine::default();
+            let track = armed(&mut e, "Fixture instrument", "MIDI:*:*");
+            let range = Range::new(0, 7 * q);
+            let s = e.session_mut();
+            let id = s.new_clip_id();
+            let ctrl = |beat, channel, number, value| CtrlEvent { tick: beat * tq, channel, kind: CtrlKind::Cc(number), value };
+            // Original fixture: two pedal events before the stop and one after it.
+            let seq = Sequence {
+                ctrls: vec![
+                    ctrl(1, 0, 64, 99),
+                    ctrl(2, 0, 64, 0),
+                    ctrl(3, 0, 64, 12),
+                    ctrl(3, 0, 1, 40),
+                    ctrl(3, 1, 64, 77),
+                    ctrl(5, 0, 64, 30),
+                    ctrl(6, 0, 64, 45),
+                ],
+                ..Sequence::default()
+            };
+            crate::edit::place_clip(s, track, Clip::midi(id, "Controller fixture", 0, range.len(), seq));
+            e.execute("options.midi_merge", &json!({"value": true})).unwrap();
+            e.execute("options.midi_merge_release", &json!({"mode": mode})).unwrap();
+
+            let events = [ev(q, 0, 0xB0, 64, 127), ev(4 * q, 0, 0xB0, 64, 0)];
+            let inputs = midi_record_inputs(&e);
+            let take = add_midi_recording_from(&mut e, range, MidiPass::LinearStopped { stopped: 5 * q }, &events, &[], &inputs, false);
+            assert_eq!(take.clips.len(), 1);
+            let placed = sequence(&e, track, range);
+            assert!(placed.ctrls.contains(&ctrl(3, 1, 64, 77)), "another MIDI channel is a different lane");
+            assert!(placed.ctrls.contains(&ctrl(3, 0, 1, 40)), "another controller is a different lane");
+
+            let plugin_id = "clap:test.controller_trace";
+            e.session_mut().track_mut(track).unwrap().instrument = Some(soundcraft_model::Insert::new(plugin_id));
+            let heard = Arc::new(Mutex::new(Vec::new()));
+            let mut mix = MixEngine::new(48_000.0, 512);
+            mix.set_external_instances(true);
+            mix.adopt(vec![PreparedInstance {
+                track,
+                slot: INSTRUMENT_SLOT,
+                id: plugin_id.into(),
+                ch: 2,
+                plugin: Box::new(ControllerTrace(Arc::clone(&heard))),
+            }]);
+            let mut output = vec![vec![0.0; 512]; 2];
+            let mut scheduled = Vec::new();
+            for at in (0..range.end).step_by(512) {
+                mix.render(e.session(), at, 512, &mut output);
+                for (offset, message) in heard.lock().unwrap().drain(..) {
+                    let sample = at + offset as i64;
+                    if sample >= q && message[0] == 0xB0 && message[1] == 64 && message[2] != 77 {
+                        scheduled.push((sample, message[2]));
+                    }
+                }
+            }
+            assert_eq!(scheduled, expected, "the playback scheduler must deliver the actual pedal-up and untouched events after Stop");
+        }
     }
 
     #[test]

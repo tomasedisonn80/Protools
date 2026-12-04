@@ -6,6 +6,7 @@ use crate::SoundApp;
 use crate::theme::{ThemeMode, Tokens};
 use egui::{Key, Modifiers, RichText, Stroke, vec2};
 use serde_json::json;
+use soundcraft_engine::io::MidiMergeRelease;
 use soundcraft_model::TransportStep;
 
 const HIDDEN_TRACK_NUMBERS_LABEL: &str = "Track Position Numbers Stay with Hidden Tracks";
@@ -333,6 +334,7 @@ struct PreferencesDraft {
     audio_clip_double_click: AudioClipDoubleClick,
     midi_clip_double_click_separate: bool,
     midi_controller_pencil_ms: u16,
+    midi_merge_release: MidiMergeRelease,
     new_tracks_tick_timebase: bool,
     new_playlists_at_top: bool,
     show_target_playlists_after_send: bool,
@@ -374,6 +376,7 @@ struct PreferencesDraft {
     audio_clip_double_click_edited: bool,
     midi_clip_double_click_separate_edited: bool,
     midi_controller_pencil_ms_edited: bool,
+    midi_merge_release_edited: bool,
     new_tracks_tick_timebase_edited: bool,
     new_playlists_at_top_edited: bool,
     show_target_playlists_after_send_edited: bool,
@@ -426,6 +429,7 @@ impl PreferencesDraft {
             audio_clip_double_click: app.ui.audio_clip_double_click,
             midi_clip_double_click_separate: app.ui.midi_clip_double_click_separate,
             midi_controller_pencil_ms: app.ui.midi_controller_pencil_ms,
+            midi_merge_release: MidiMergeRelease::of(&app.engine.session().edit),
             new_tracks_tick_timebase: app.ui.new_tracks_tick_timebase,
             new_playlists_at_top: app.ui.new_playlists_at_top,
             show_target_playlists_after_send: app.ui.show_target_playlists_after_send,
@@ -467,6 +471,7 @@ impl PreferencesDraft {
             audio_clip_double_click_edited: false,
             midi_clip_double_click_separate_edited: false,
             midi_controller_pencil_ms_edited: false,
+            midi_merge_release_edited: false,
             new_tracks_tick_timebase_edited: false,
             new_playlists_at_top_edited: false,
             show_target_playlists_after_send_edited: false,
@@ -539,6 +544,9 @@ impl PreferencesDraft {
         }
         if !self.midi_controller_pencil_ms_edited {
             self.midi_controller_pencil_ms = app.ui.midi_controller_pencil_ms;
+        }
+        if !self.midi_merge_release_edited {
+            self.midi_merge_release = MidiMergeRelease::of(&app.engine.session().edit);
         }
         if !self.midi_clip_double_click_separate_edited {
             self.midi_clip_double_click_separate = app.ui.midi_clip_double_click_separate;
@@ -663,6 +671,7 @@ impl PreferencesDraft {
         self.clip_gain_nudge_edited |= self.clip_gain_nudge_db != before.clip_gain_nudge_db;
         self.audio_clip_double_click_edited |= self.audio_clip_double_click != before.audio_clip_double_click;
         self.midi_controller_pencil_ms_edited |= self.midi_controller_pencil_ms != before.midi_controller_pencil_ms;
+        self.midi_merge_release_edited |= self.midi_merge_release != before.midi_merge_release;
         self.midi_clip_double_click_separate_edited |= self.midi_clip_double_click_separate != before.midi_clip_double_click_separate;
         self.new_tracks_tick_timebase_edited |= self.new_tracks_tick_timebase != before.new_tracks_tick_timebase;
         self.new_playlists_at_top_edited |= self.new_playlists_at_top != before.new_playlists_at_top;
@@ -743,6 +752,7 @@ enum Control {
     AudioClipDoubleClick,
     MidiClipDoubleClick,
     ControllerPencilResolution,
+    MidiMergeRelease,
     NewTracksTickTimebase,
     NewPlaylistsAtTop,
     ShowTargetPlaylistsAfterSend,
@@ -804,6 +814,7 @@ impl Control {
             Self::AudioClipDoubleClick => "Double-Clicking an Audio Clip Opens",
             Self::MidiClipDoubleClick => "Double-Clicking a MIDI Clip Opens",
             Self::ControllerPencilResolution => "Pencil Resolution for Controller Data",
+            Self::MidiMergeRelease => "MIDI Merge Release Mode",
             Self::NewTracksTickTimebase => "New Tracks Default to Tick Timebase",
             Self::NewPlaylistsAtTop => "Add New Playlists",
             Self::ShowTargetPlaylistsAfterSend => "Show Target Playlists after Sending a Clip Selection",
@@ -867,6 +878,10 @@ impl Control {
             Self::AudioClipDoubleClick => {
                 let actions = AudioClipDoubleClick::ALL.map(|action| both(action.label())).join(" ");
                 format!("{} {actions}", both(self.label()))
+            }
+            Self::MidiMergeRelease => {
+                let modes = MidiMergeRelease::ALL.map(|mode| both(mode.label())).join(" ");
+                format!("{} {modes}", both(self.label()))
             }
             Self::MidiClipDoubleClick => format!("{} {} {}", both(self.label()), both("Docked MIDI Editor"), both("Separate MIDI Editor")),
             Self::NewPlaylistsAtTop => format!("{} {} {}", both(self.label()), both("At Top"), both("At Bottom")),
@@ -1278,7 +1293,7 @@ const MIDI: &[Section] = &[
             Control::ControllerPencilResolution,
             Control::Value("Global MIDI Playback Offset", "0 samples"),
             Control::MidiClipDoubleClick,
-            Control::Choice("MIDI Merge Release Mode", "Latch Until Next Event"),
+            Control::MidiMergeRelease,
         ],
     },
     Section { title: "Note Display", controls: &[Control::Radios("Middle C", &["C3", "C4", "MIDI Note 60"])] },
@@ -1550,6 +1565,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 };
                 let _ = app.run("transport.step", params);
             }
+            if draft.midi_merge_release_edited {
+                let _ = app.run("options.midi_merge_release", json!({"mode": draft.midi_merge_release.id()}));
+            }
             open = false;
             app.preferences.discard_draft();
         }
@@ -1744,6 +1762,13 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
             let title = ui.label(label(control.label()));
             ui.add(egui::DragValue::new(&mut draft.midi_controller_pencil_ms).range(1..=MAX_CONTROLLER_PENCIL_MS).suffix(" ms"))
                 .labelled_by(title.id);
+        }
+        Control::MidiMergeRelease => {
+            egui::ComboBox::new(id, label(control.label())).selected_text(label(draft.midi_merge_release.label())).show_ui(ui, |ui| {
+                for mode in MidiMergeRelease::ALL {
+                    ui.selectable_value(&mut draft.midi_merge_release, mode, label(mode.label()));
+                }
+            });
         }
         Control::NewTracksTickTimebase => {
             ui.checkbox(&mut draft.new_tracks_tick_timebase, label(control.label()));
@@ -2152,6 +2177,21 @@ mod tests {
             },
             app,
         )
+    }
+
+    #[test]
+    fn midi_merge_release_changes_only_when_the_preferences_are_applied() {
+        let mut h = preferences_harness(egui::vec2(1280.0, 1000.0));
+        h.state_mut().ui.preferences_page = PreferencesPage::Midi;
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::Role::ComboBox, "MIDI Merge Release Mode").click();
+        h.run_steps(3);
+        h.get_by_label("Latch").click();
+        h.run_steps(3);
+        assert_eq!(MidiMergeRelease::of(&h.state().engine.session().edit), MidiMergeRelease::UntilNextEvent);
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        assert_eq!(MidiMergeRelease::of(&h.state().engine.session().edit), MidiMergeRelease::Latch);
     }
 
     /// Search includes page, section, control, choice and value text.

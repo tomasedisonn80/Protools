@@ -33,6 +33,19 @@ pub fn specs() -> Vec<CommandSpec> {
         toggle!("options.click", "Click", ["Options"], None, click),
         toggle!("options.countoff", "Count Off", [], None, countoff),
         toggle!("options.midi_merge", "MIDI Merge", [], None, midi_merge),
+        cmd!(noundo "options.midi_merge_release", "MIDI Merge Release Mode", [], None,
+        "{mode?: latch|until_next_event}", always, |e, p| {
+            use crate::io::MidiMergeRelease;
+            let mut mode = MidiMergeRelease::of(&e.session().edit);
+            if let Some(request) = p.get("mode") {
+                mode = MidiMergeRelease::ALL.into_iter().find(|mode| request.as_str() == Some(mode.id()))
+                    .ok_or_else(|| bad("options.midi_merge_release", "choose latch or until_next_event"))?;
+                if mode != MidiMergeRelease::of(&e.session().edit) {
+                    mode.store(&mut e.session_mut().edit);
+                }
+            }
+            Ok(json!({"mode": mode.id()}))
+        }),
         toggle!("options.pre_fader_metering", "Pre-Fader Metering", ["Options"], None, pre_fader_metering),
         toggle!("options.delay_compensation", "Delay Compensation", ["Options"], None, delay_compensation),
         cmd!(noundo "options.destructive_record", "Destructive Record", ["Options"], None, "{value?: bool}", always, |e, p| record_mode(e, p, "destructive")),

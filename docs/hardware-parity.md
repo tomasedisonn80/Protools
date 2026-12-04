@@ -38,6 +38,7 @@ Legend: ✅ works · 🟡 partial · ❌ missing.
 | MIDI Merge and Replace | ✅ | ✅ MIDI Merge in the Transport window adds captured events to the existing MIDI. Turning it off replaces MIDI inside the recorded range. |
 | MIDI loop takes | ✅ | ✅ Loop recording puts each round containing MIDI on a selectable playlist, with note timing relative to the loop start. |
 | Live chord and note display | ✅ | ✅ The Edit toolbar shows the chord or individual keys held on MIDI inputs routed to armed or monitored tracks. |
+| MIDI Merge Release Mode | ✅ | ✅ The MIDI preference is saved with the session. Latch replaces existing changes on touched CC lanes through Stop. Latch Until Next Event lets the next original change play. |
 | MIDI Beat Clock out, MTC generate/chase | ✅ | ❌ |
 | MIDI learn / controller mapping | ✅ (via surfaces and plug-in maps) | ❌ |
 | Virtual MIDI keyboard | ✅ (MIDI Keyboard window) | 🟡 window exists, no live audition path |

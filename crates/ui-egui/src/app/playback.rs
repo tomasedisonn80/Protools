@@ -431,7 +431,7 @@ impl SoundApp {
         // keys still down are held to the end of the loop (the take is reported as incomplete).
         let (midi_range, midi_kind) =
             super::midi::midi_take_span(midi_loop, plan.punch, self.record_start, stopped_at, self.midi_pass_stopped_at(midi_pass));
-        let (midi_clips, midi_problem) = self.finish_midi_take(midi_range, !ids.is_empty(), midi_confirmed, midi_kind);
+        let (midi_clips, midi_problem) = self.finish_midi_take(midi_range, !ids.is_empty(), midi_confirmed, midi_kind.with_linear_stop(stopped_at));
         self.ui.status = if plan.pass.is_some() && midi_clips == 0 {
             crate::localized_format!("Loop-recorded {} take(s)", ids.len() / tracks)
         } else if ids.is_empty() && midi_clips == 0 {
@@ -1874,6 +1874,101 @@ mod tests {
     use super::*;
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn finish_fixture_midi_recording(
+        app: &mut SoundApp,
+        feed: &std::sync::Arc<soundcraft_playback::midi::MidiFeed>,
+        mut callback: impl FnMut(&mut [f32]) + Send,
+        mut output: Vec<f32>,
+    ) {
+        app.run("transport.stop", json!({})).unwrap();
+        std::thread::scope(|scope| {
+            let (done, completed) = std::sync::mpsc::channel();
+            let (ready, running) = std::sync::mpsc::sync_channel(0);
+            let input = std::sync::Arc::clone(feed);
+            scope.spawn(move || {
+                ready.send(()).unwrap();
+                while matches!(completed.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+                    if input.pass_owed() {
+                        callback(&mut output);
+                    }
+                    std::thread::yield_now();
+                }
+            });
+            running.recv().unwrap();
+            app.handle_transport(0.0);
+            let _ = done.send(());
+        });
+        assert!(!app.engine.transport.recording);
+        assert!(feed.captured(1));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_latched_desktop_controller_take_keeps_the_physical_pedal_up_and_stops_overwriting_at_stop() {
+        use soundcraft_engine::Engine;
+        use soundcraft_midi::{CtrlEvent, CtrlKind, Sequence};
+        use soundcraft_model::{ChannelFormat, Clip, ClipContent, Insert, Session, TrackKind};
+        use soundcraft_playback::{Player, midi::MidiInputs};
+
+        let mut session = Session::default();
+        let range = Range::new(0, 65_536);
+        session.edit.selection = range;
+        let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+        let id = session.new_clip_id();
+        let controller = |at, number, value| CtrlEvent {
+            tick: session.tempo.samples_to_ticks(at, session.sample_rate),
+            channel: 0,
+            kind: CtrlKind::Cc(number),
+            value,
+        };
+        // Original fixture: two pedal changes before the actual stop of the punch and one after.
+        let sequence = Sequence {
+            ctrls: vec![controller(8_192, 64, 12), controller(16_384, 64, 22), controller(16_384, 1, 79), controller(49_152, 64, 85)],
+            ..Sequence::default()
+        };
+        let instrument = session.track_mut(track).unwrap();
+        instrument.mixer.record_arm = true;
+        let mut synth = Insert::new("subtractive_synth");
+        synth.params.insert("amp_release".into(), 5.0);
+        instrument.instrument = Some(synth);
+        instrument.playlist_mut().unwrap().clips.push(Clip::midi(id, "Pedal fixture", 0, range.len(), sequence));
+        let engine = Engine::new(session);
+        let (player, mut callback) = Player::callback_fixture(engine.session_arc());
+        let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+        let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Fixture keys".into()]);
+        let feed = std::sync::Arc::clone(inputs.feed());
+        let port = feed.ports().assign("Fixture keys");
+        app.midi_inputs = Some(inputs);
+        app.attach_midi(app.player.as_ref().unwrap());
+        app.run("options.midi_merge", json!({"value": true})).unwrap();
+        app.run("options.midi_merge_release", json!({"mode": "latch"})).unwrap();
+        app.run("transport.record", json!({})).unwrap();
+        app.handle_transport(0.0);
+        let mut output = vec![0.0; 1024];
+        callback(&mut output);
+        feed.receive(port, &[0xB0, 64, 127]);
+        feed.receive(port, &[0x90, 69, 110]);
+        callback(&mut output);
+        feed.receive(port, &[0x80, 69, 64]);
+        for _ in 0..44 {
+            callback(&mut output);
+        }
+        assert!(output.iter().any(|sample| sample.abs() > 0.003), "the held pedal sustains a released live key");
+        feed.receive(port, &[0xB0, 64, 0]);
+        for _ in 0..8 {
+            callback(&mut output);
+        }
+        assert!(output.iter().all(|sample| sample.abs() < 0.003), "a physically released pedal ends the live note even when Latch is on");
+        finish_fixture_midi_recording(&mut app, &feed, callback, output);
+
+        let clip = &app.engine.session().track(track).unwrap().clips()[0];
+        let ClipContent::Midi { sequence } = &clip.content else { panic!("expected a MIDI clip") };
+        let pedals: Vec<_> = sequence.ctrls.iter().filter(|event| event.kind == CtrlKind::Cc(64)).map(|event| event.value).collect();
+        assert_eq!(pedals, [127, 0, 85], "the take removes covered automation and retains the played pedal-up and the event after Stop");
+        assert!(sequence.ctrls.iter().any(|event| event.kind == CtrlKind::Cc(1) && event.value == 79));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_desktop_midi_loop_take_keeps_each_round_on_its_own_playlist() {
         use soundcraft_engine::{Engine, io::MidiPass};
@@ -2039,28 +2134,7 @@ mod tests {
             callback(&mut output);
             feed.receive(port, &[0x80, 72, 0]);
             callback(&mut output);
-            app.run("transport.stop", json!({})).unwrap();
-            std::thread::scope(|scope| {
-                let (done, completed) = std::sync::mpsc::channel();
-                let (ready, running) = std::sync::mpsc::sync_channel(0);
-                let input = std::sync::Arc::clone(&feed);
-                scope.spawn(move || {
-                    // The host finishes the take on the UI thread while the callback
-                    // acknowledges its end, as it would with a real audio device.
-                    ready.send(()).unwrap();
-                    while matches!(completed.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
-                        if input.pass_owed() {
-                            callback(&mut output);
-                        }
-                        std::thread::yield_now();
-                    }
-                });
-                running.recv().unwrap();
-                app.handle_transport(0.0);
-                let _ = done.send(());
-            });
-            assert!(!app.engine.transport.recording);
-            assert!(feed.captured(1));
+            finish_fixture_midi_recording(&mut app, &feed, callback, output);
             let track = app.engine.session().track(track).unwrap();
             let pitches: Vec<_> = track
                 .clips()
