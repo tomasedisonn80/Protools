@@ -115,6 +115,7 @@ struct Host<'a> {
     asset_favorites: &'a mut WorkspaceAssetFavorites,
     asset_ratings: &'a mut WorkspaceAssetRatings,
     library_roots: &'a mut BTreeSet<PathBuf>,
+    index_priority: &'a crate::media_tasks::IndexPriority,
     status: &'a mut String,
 }
 
@@ -204,6 +205,7 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
         asset_favorites: &mut app.ui.workspace_asset_favorites,
         asset_ratings: &mut app.ui.workspace_asset_ratings,
         library_roots: &mut app.ui.workspace_library_roots,
+        index_priority: app.media_tasks.index_priority(),
         status: &mut app.ui.status,
     };
     let windows = &mut app.workspace_windows;
@@ -447,7 +449,8 @@ fn search_field(search: &mut WorkspaceSearch, host: &Host<'_>, ui: &mut egui::Ui
     use soundcraft_engine::io::WorkspaceTextMatch;
 
     let cache = host.services.workspace_metadata_index.as_deref();
-    let index_changed = !search.presets && cache.is_some_and(|cache| search.index.controls(ui, root, cache, &mut search.catalog));
+    let index_changed =
+        !search.presets && cache.is_some_and(|cache| search.index.controls(ui, root, cache, &mut search.catalog, host.index_priority));
     if index_changed && search.catalog {
         search.library = false;
     }

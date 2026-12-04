@@ -1,4 +1,7 @@
-use crate::localization::{error_text, text};
+use crate::{
+    localization::{error_text, text},
+    media_tasks::IndexPriority,
+};
 use soundcraft_engine::{
     file_access,
     io::{WorkspaceIndexReport, refresh_workspace_index},
@@ -12,12 +15,31 @@ use std::sync::{
 
 struct Worker {
     canceled: Arc<AtomicBool>,
+    waiting: Arc<AtomicBool>,
+    priority: IndexPriority,
     result: Receiver<Result<Option<WorkspaceIndexReport>, String>>,
+}
+
+impl Worker {
+    fn cancel(&self) {
+        self.canceled.store(true, Ordering::Relaxed);
+        self.priority.wake();
+    }
+
+    fn status(&self) -> &'static str {
+        if self.canceled.load(Ordering::Relaxed) {
+            text("Stopping media indexing…")
+        } else if self.waiting.load(Ordering::Relaxed) {
+            text("Index paused for priority copy")
+        } else {
+            text("Indexing audio metadata…")
+        }
+    }
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Relaxed);
+        self.cancel();
     }
 }
 
@@ -38,11 +60,11 @@ impl WorkspaceIndexing {
 
     fn cancel(&self) {
         if let Some(worker) = &self.active {
-            worker.canceled.store(true, Ordering::Relaxed);
+            worker.cancel();
         }
     }
 
-    pub(super) fn controls(&mut self, ui: &mut egui::Ui, root: &str, cache: &Path, catalog: &mut bool) -> bool {
+    pub(super) fn controls(&mut self, ui: &mut egui::Ui, root: &str, cache: &Path, catalog: &mut bool, priority: &IndexPriority) -> bool {
         if self.root != root {
             self.clear();
             root.clone_into(&mut self.root);
@@ -55,7 +77,7 @@ impl WorkspaceIndexing {
                 let rebuild = ui.add_enabled(ready, egui::Button::new(text("Rebuild Media Index"))).clicked();
                 if update || rebuild {
                     self.report = None;
-                    match start(PathBuf::from(root), cache.to_owned(), rebuild, ui.ctx().clone()) {
+                    match start(PathBuf::from(root), cache.to_owned(), rebuild, ui.ctx().clone(), priority.clone()) {
                         Ok(worker) => self.active = Some(worker),
                         Err(error) => self.report = Some(Err(error.to_string())),
                     }
@@ -63,7 +85,7 @@ impl WorkspaceIndexing {
                 if let Some(worker) = &self.active {
                     let canceled = worker.canceled.load(Ordering::Relaxed);
                     ui.spinner();
-                    let status = ui.label(text(if canceled { "Stopping media indexing…" } else { "Indexing audio metadata…" }));
+                    let status = ui.label(worker.status());
                     announce(ui, status.id);
                     if ui.add_enabled(!canceled, egui::Button::new(text("Cancel Indexing"))).clicked() {
                         self.cancel();
@@ -119,13 +141,16 @@ fn show_report(ui: &mut egui::Ui, report: &WorkspaceIndexReport) {
     }
 }
 
-fn start(root: PathBuf, cache: PathBuf, force: bool, ctx: egui::Context) -> std::io::Result<Worker> {
+fn start(root: PathBuf, cache: PathBuf, force: bool, ctx: egui::Context, priority: IndexPriority) -> std::io::Result<Worker> {
     let roots = file_access::current();
     let canceled = Arc::new(AtomicBool::new(false));
+    let waiting = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&canceled);
+    let paused = Arc::clone(&waiting);
+    let gate = priority.clone();
     let (send, result) = channel();
     std::thread::Builder::new().name("workspace-index".into()).spawn(move || {
-        let refresh = || refresh_workspace_index(&root, &cache, force, || stop.load(Ordering::Relaxed)).map_err(|error| error.to_string());
+        let refresh = || refresh_workspace_index(&root, &cache, force, || gate.checkpoint(&stop, &paused, &ctx)).map_err(|error| error.to_string());
         let completed = match roots.as_ref() {
             Some(roots) => file_access::confine(Some(roots), refresh),
             None => file_access::unconfined(refresh),
@@ -133,7 +158,7 @@ fn start(root: PathBuf, cache: PathBuf, force: bool, ctx: egui::Context) -> std:
         let _ = send.send(completed);
         ctx.request_repaint();
     })?;
-    Ok(Worker { canceled, result })
+    Ok(Worker { canceled, waiting, priority, result })
 }
 
 fn announce(ui: &egui::Ui, id: egui::Id) {

@@ -16,6 +16,9 @@ use std::sync::{
     mpsc::{Receiver, TryRecvError, channel},
 };
 
+mod priority;
+pub(crate) use priority::IndexPriority;
+
 const MAX_TASKS: usize = 32;
 
 #[derive(Default)]
@@ -23,6 +26,7 @@ pub(crate) struct MediaTasks {
     groups: VecDeque<CopyGroup>,
     next_id: u64,
     notice: Option<String>,
+    index_priority: IndexPriority,
     #[cfg(test)]
     progress_observer: Option<ProgressObserver>,
 }
@@ -30,9 +34,16 @@ pub(crate) struct MediaTasks {
 #[cfg(test)]
 type ProgressObserver = Arc<dyn Fn(MediaCopyProgress) + Send + Sync>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopyKind {
+    File,
+    Batch,
+    Priority,
+}
+
 struct CopyGroup {
     id: u64,
-    batch: bool,
+    kind: CopyKind,
     files: Vec<CopyTask>,
 }
 
@@ -126,10 +137,16 @@ impl MediaTasks {
         for task in self.groups.iter_mut().flat_map(|group| &mut group.files) {
             task.finish();
         }
+        self.update_index_priority();
         if self.files().any(CopyTask::occupies_worker_slot) {
             return;
         }
-        if let Some(task) = self.groups.iter_mut().flat_map(|group| &mut group.files).find(|task| task.ready()) {
+        let next = self
+            .groups
+            .iter()
+            .position(|group| group.kind == CopyKind::Priority && group.ready())
+            .or_else(|| self.groups.iter().position(CopyGroup::ready));
+        if let Some(task) = next.and_then(|index| self.groups.get_mut(index)).and_then(|group| group.files.iter_mut().find(|task| task.ready())) {
             if let State::Running(running) = &task.state {
                 running.progress.set_mode(CopyMode::Copying);
                 return;
@@ -146,6 +163,16 @@ impl MediaTasks {
             };
             task.start(ctx, observe);
         }
+    }
+
+    pub(crate) fn index_priority(&self) -> &IndexPriority {
+        &self.index_priority
+    }
+
+    fn update_index_priority(&self) {
+        let priority =
+            self.groups.iter().filter(|group| group.kind == CopyKind::Priority).flat_map(|group| &group.files).any(CopyTask::blocks_indexing);
+        self.index_priority.set_active(priority);
     }
 
     pub(crate) fn toolbar_status(&self, bouncing: bool) -> &'static str {
@@ -173,21 +200,25 @@ impl MediaTasks {
     fn add_controls(&mut self, ui: &mut egui::Ui, services: &Services) {
         let Some(pick_folder) = &services.pick_folder else { return };
         ui.horizontal_wrapped(|ui| {
-            if let Some(pick) = &services.pick_open
-                && ui.button(text("Queue Media Copy…")).clicked()
-                && let Some(source) = pick("file.import_audio", craft_audio::DECODE_EXTENSIONS)
-            {
-                self.choose_destination(ui.ctx(), vec![source], pick_folder.as_ref(), false);
+            if let Some(pick) = &services.pick_open {
+                let choices = [(CopyKind::File, "Queue Media Copy…"), (CopyKind::Priority, "Queue Priority Copy…")];
+                for (kind, label) in choices {
+                    if ui.button(text(label)).clicked()
+                        && let Some(source) = pick("file.import_audio", craft_audio::DECODE_EXTENSIONS)
+                    {
+                        self.choose_destination(ui.ctx(), vec![source], pick_folder.as_ref(), kind);
+                    }
+                }
             }
             if let Some(pick_many) = &services.pick_open_many
                 && ui.button(text("Queue Media Batch…")).clicked()
             {
-                self.choose_destination(ui.ctx(), pick_many("file.import_audio"), pick_folder.as_ref(), true);
+                self.choose_destination(ui.ctx(), pick_many("file.import_audio"), pick_folder.as_ref(), CopyKind::Batch);
             }
         });
     }
 
-    fn choose_destination(&mut self, ctx: &egui::Context, sources: Vec<PathBuf>, pick_folder: &dyn Fn(&Path) -> Option<PathBuf>, batch: bool) {
+    fn choose_destination(&mut self, ctx: &egui::Context, sources: Vec<PathBuf>, pick_folder: &dyn Fn(&Path) -> Option<PathBuf>, kind: CopyKind) {
         let Some(source) = sources.first() else { return };
         let occupied: usize = self.groups.iter().filter(|group| group.pending()).map(|group| group.files.len()).sum();
         if sources.len() > MAX_TASKS.saturating_sub(occupied) {
@@ -209,7 +240,8 @@ impl MediaTasks {
         self.next_id += 1;
         let roots = file_access::current();
         let files = sources.into_iter().map(|source| CopyTask { source, folder: folder.clone(), state: State::Queued(roots.clone()) }).collect();
-        self.groups.push_back(CopyGroup { id: self.next_id, batch, files });
+        self.groups.push_back(CopyGroup { id: self.next_id, kind, files });
+        self.update_index_priority();
         ctx.request_repaint();
     }
 }
@@ -219,8 +251,12 @@ impl CopyGroup {
         self.files.iter().any(CopyTask::pending)
     }
 
+    fn ready(&self) -> bool {
+        self.files.iter().any(CopyTask::ready)
+    }
+
     fn show(&mut self, ui: &mut egui::Ui) {
-        if self.batch {
+        if self.kind == CopyKind::Batch {
             ui.separator();
             let id = self.id;
             let progress = self.files.iter().map(CopyTask::fraction).sum::<f32>() / self.files.len() as f32;
@@ -239,11 +275,11 @@ impl CopyGroup {
             );
             ui.collapsing(crate::localized_format!("Copy batch {id}", id = id), |ui| {
                 for (index, task) in self.files.iter_mut().enumerate() {
-                    ui.push_id(index, |ui| task.show(ui));
+                    ui.push_id(index, |ui| task.show(ui, false));
                 }
             });
         } else if let Some(task) = self.files.first_mut() {
-            task.show(ui);
+            task.show(ui, self.kind == CopyKind::Priority);
         }
     }
 }
@@ -258,6 +294,14 @@ impl CopyTask {
             State::Queued(_) => 0.0,
             State::Running(run) => copy_fraction(&run.progress),
             State::Completed(_) | State::Canceled | State::Failed(_) => 1.0,
+        }
+    }
+
+    fn blocks_indexing(&self) -> bool {
+        match &self.state {
+            State::Queued(_) => true,
+            State::Running(running) => running.progress.mode() != CopyMode::Paused,
+            _ => false,
         }
     }
 
@@ -312,10 +356,15 @@ impl CopyTask {
         };
     }
 
-    fn show(&mut self, ui: &mut egui::Ui) {
+    fn show(&mut self, ui: &mut egui::Ui, priority: bool) {
         let source = self.source.file_name().unwrap_or_default().to_string_lossy();
+        let label = if priority {
+            crate::localized_format!("Priority copy {source}", source = source)
+        } else {
+            crate::localized_format!("Copy {source}", source = source)
+        };
         ui.separator();
-        ui.label(crate::localized_format!("Copy {source}", source = source)).on_hover_text(self.source.to_string_lossy());
+        ui.label(label).on_hover_text(self.source.to_string_lossy());
         ui.label(self.folder.to_string_lossy());
         match &self.state {
             State::Queued(_) => {
@@ -713,6 +762,86 @@ mod tests {
             }
             assert!(!target.join(missing.file_name().unwrap()).exists());
             assert_eq!(std::fs::read_dir(&target).unwrap().count(), 3);
+            assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn workspace_priority_copy_finishes_before_the_running_index_resumes_and_publishes() {
+        use std::sync::atomic::AtomicUsize;
+
+        let (folder, source, target) = fixture();
+        let original = std::fs::read(&source).unwrap();
+        let library = folder.join("Indexed Library");
+        let cache = folder.join("Index Cache");
+        for directory in [&library, &cache] {
+            std::fs::create_dir(directory).unwrap();
+        }
+        let count = 29;
+        let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 96]] };
+        let indexed_pcm = craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap();
+        for index in 0..count {
+            std::fs::write(library.join(format!("Index Take {index:02}.wav")), &indexed_pcm).unwrap();
+        }
+        let scope = AutomationRoots::new(&[&folder], &[&target, &cache]).unwrap().unwrap();
+        confine(Some(&scope), || {
+            let mut h = harness(vec![source.clone()], &target);
+            let project = h.state().engine.session_arc();
+            let checked = Arc::new(AtomicUsize::new(0));
+            let watched = Arc::clone(&checked);
+            let (release_index, index_checkpoint) = channel();
+            let index_checkpoint = Mutex::new(index_checkpoint);
+            h.state().media_tasks.index_priority().observe(move || {
+                if watched.fetch_add(1, Ordering::Relaxed) == 11 {
+                    index_checkpoint.lock().unwrap().recv_timeout(Duration::from_secs(8)).unwrap();
+                }
+            });
+            let first = AtomicBool::new(true);
+            let (release_copy, copy_checkpoint) = channel();
+            let copy_checkpoint = Mutex::new(copy_checkpoint);
+            h.state_mut().media_tasks.progress_observer = Some(Arc::new(move |progress| {
+                if progress.bytes > 0 && progress.bytes < progress.total && first.swap(false, Ordering::Relaxed) {
+                    copy_checkpoint.lock().unwrap().recv_timeout(Duration::from_secs(8)).unwrap();
+                }
+            }));
+
+            h.state_mut().run("window.task_manager", json!({})).unwrap();
+            h.state_mut().ui.workspace_dir = library.to_str().unwrap().into();
+            h.state_mut().services.workspace_metadata_index = Some(cache.clone());
+            h.state_mut().run("window.workspace", json!({})).unwrap();
+            h.run_steps(3);
+            h.get_by_label("Update Media Index").click_accesskit();
+            wait_for(&mut h, "Indexing audio metadata…");
+            let until = Instant::now() + Duration::from_secs(8);
+            while checked.load(Ordering::Relaxed) < 12 {
+                assert!(Instant::now() < until, "recursive indexing never reached its checkpoint");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+
+            h.state_mut().run("window.task_manager", json!({})).unwrap();
+            h.run_steps(3);
+            h.get_by_label("Queue Priority Copy…").click_accesskit();
+            wait_for(&mut h, "Priority copy Room Tone.wav");
+            wait_for(&mut h, "Copy progress");
+            release_index.send(()).unwrap();
+            wait_for(&mut h, "Index paused for priority copy");
+            let before_release = checked.load(Ordering::Relaxed);
+            assert_eq!(before_release, 12);
+            assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
+            let copied = target.join(source.file_name().unwrap());
+            assert!(!copied.exists());
+
+            release_copy.send(()).unwrap();
+            wait_for(&mut h, "Copy complete");
+            assert_eq!(std::fs::read(&copied).unwrap(), original);
+            wait_for(&mut h, &format!("{count} indexed · {count} read · 0 reused · 0 removed"));
+            assert!(checked.load(Ordering::Relaxed) > before_release);
+
+            h.get_by_label("Update Media Index").click_accesskit();
+            wait_for(&mut h, &format!("{count} indexed · 0 read · {count} reused · 0 removed"));
+            assert_eq!(std::fs::read(&source).unwrap(), original);
+            assert_eq!(std::fs::read_dir(&target).unwrap().count(), 1);
             assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
         });
         std::fs::remove_dir_all(folder).unwrap();
