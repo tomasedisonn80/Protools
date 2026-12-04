@@ -8,6 +8,7 @@
 #[rustfmt::skip]
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Shift-drag to move only this fader" => "按住 Shift 拖动，仅移动此推子",
         " \"{name}\" is used by {users}" => " “{name}”被{users}使用",
         " (alternate playlist)" => "（备用播放列表）",
         " (resampled to the device rate)" => "（已重采样至设备采样率）",

@@ -1895,6 +1895,7 @@ automation	trim	微调
 	Bounced and imported {name}	已导出并导入 {name}
 	Link Same-Type Tracks	链接同类型轨道
 	Suspend Groups	暂停编组联动
+	Shift-drag to move only this fader	按住 Shift 拖动，仅移动此推子
 	Make Highest Priority	设为最高优先级
 	Recall Sends from Track Preset…	从轨道预设调用发送…
 	Recall Inserts from Track Preset…	从轨道预设调用插入…

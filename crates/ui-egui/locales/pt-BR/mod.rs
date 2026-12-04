@@ -1,6 +1,7 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Shift-drag to move only this fader" => "Arraste com Shift para mover apenas este fader",
         "Pan (%) for Pad {note}" => "Panorama (%) do pad {note}",
         "Velocity for Pad {note}" => "Velocidade do pad {note}",
         "Defer media work during playback" => "Adiar tarefas de mídia durante a reprodução",

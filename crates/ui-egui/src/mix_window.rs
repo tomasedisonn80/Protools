@@ -4,8 +4,8 @@ use crate::SoundApp;
 use crate::preferences::DelayTimeMode;
 use crate::theme::{Tokens, bold, regular, rgb};
 use crate::widgets::{
-    PannerEdit, PannerSpeaker, SelectorLabels, db_text, fader, fader_slot, groove, inset, meter, meter_scale, multi_meter, pan_knob, pan_text,
-    raised_key, rec_toggle, selector_box_named, shade, surround_panner, text_toggle, vgradient,
+    PannerEdit, PannerSpeaker, SelectorLabels, db_text, fader_slot, groove, inset, meter, meter_scale, multi_meter, pan_knob, pan_text, raised_key,
+    rec_toggle, selector_box_named, shade, surround_panner, text_toggle, track_fader, vgradient,
 };
 use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
@@ -972,8 +972,10 @@ fn fader_and_meter(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32, s
     let fh = (r.max.y - STRIP_FOOT_H - y).max(120.0);
     let wide_meter = (if track.kind == TrackKind::Master { app.engine.session().main_format() } else { track.format }).channels() > 2;
     let fr = Rect::from_min_size(pos2(x0, y), vec2(inner_w * if wide_meter { 0.45 } else { 0.6 }, fh));
-    if let Some(db) = fader(ui, fr, app.displayed_volume(track), ui.scope_id().with(("fader", id.0)), &format!("{} level", track.name)) {
-        app.move_track_fader(id, db, true);
+    if let Some((db, ignore_groups)) =
+        track_fader(ui, fr, app.displayed_volume(track), ui.scope_id().with(("fader", id.0)), &format!("{} level", track.name))
+    {
+        app.drag_track_fader(id, db, ignore_groups);
     }
     let md = app.meters.get(&id).copied().unwrap_or_default();
     let slot = fader_slot(fr);

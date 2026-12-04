@@ -80,7 +80,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Volume",
             [],
             None,
-            "{tracks?, db: -144..12 | delta_db} — overlapping groups follow their list priority",
+            "{tracks?, db: -144..12 | delta_db, ignore_groups?: bool} — ignore group links for this move only",
             has_selection,
             volume
         ),
@@ -625,6 +625,10 @@ fn volume(e: &mut Engine, p: &Value) -> Result<Value> {
     if abs.is_none() && delta.is_none() {
         return Err(bad("mix.volume", "`db` or `delta_db` required"));
     }
+    let ignore_groups = match p.get("ignore_groups") {
+        None => false,
+        Some(value) => value.as_bool().ok_or_else(|| bad("mix.volume", "`ignore_groups` must be a boolean"))?,
+    };
     let s = e.session_mut();
     // The fader stops at -144 and +12 dB. The reply says when a value was held there: +15 dB used
     // to play at +12 with nothing to show it.
@@ -635,7 +639,7 @@ fn volume(e: &mut Engine, p: &Value) -> Result<Value> {
         }
         bounded_volume(db)
     };
-    let mut assignments = volume_assignments(s, &tracks);
+    let mut assignments = volume_assignments(s, &tracks, ignore_groups);
     for t in &tracks {
         let Some(linked) = assignments.remove(t) else { continue };
         let cur = s.track(*t).map_or(0.0, |tr| tr.mixer.volume_db);
@@ -655,9 +659,9 @@ fn volume(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"tracks": tracks.len(), "volumes": volumes, "clamped": clamped.get()}))
 }
 
-fn volume_assignments(s: &Session, explicit: &[TrackId]) -> std::collections::BTreeMap<TrackId, Vec<TrackId>> {
+fn volume_assignments(s: &Session, explicit: &[TrackId], ignore_groups: bool) -> std::collections::BTreeMap<TrackId, Vec<TrackId>> {
     let mut owners = std::collections::BTreeMap::new();
-    if !s.edit.flag(soundcraft_model::GROUPS_SUSPENDED) {
+    if !ignore_groups && !s.edit.flag(soundcraft_model::GROUPS_SUSPENDED) {
         // A group claims its members only when one of the requested faders can lead it.
         // A member claimed by an earlier group cannot be moved again by a lower group.
         for group in &s.groups {

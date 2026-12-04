@@ -858,8 +858,10 @@ fn volume_fader(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
     ui.add_space(4.0);
     // ponytail: the fader is drawn, not focusable, so the keyboard sets the volume in the readout above it. Upgrade: arrow keys in `widgets::fader`.
     let (slot, _) = ui.allocate_exact_size(vec2(56.0, 170.0), Sense::hover());
-    if let Some(moved) = crate::widgets::fader(ui, slot, db, ui.scope_id().with(("io-fader", id.0)), &format!("{} level", track.name)) {
-        app.move_track_fader(id, moved, true);
+    if let Some((moved, ignore_groups)) =
+        crate::widgets::track_fader(ui, slot, db, ui.scope_id().with(("io-fader", id.0)), &format!("{} level", track.name))
+    {
+        app.drag_track_fader(id, moved, ignore_groups);
     }
 }
 

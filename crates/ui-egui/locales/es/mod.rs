@@ -1,6 +1,7 @@
 /// Returns the Spanish translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Shift-drag to move only this fader" => "Arrastra con Mayús para mover solo este fader",
         "Resume Last Latch Pass" => "Reanudar la última pasada de Latch",
         "Make Highest Priority" => "Dar la máxima prioridad",
         "Pack stems into one Broadcast Wave" => "Agrupar stems en un Broadcast Wave",

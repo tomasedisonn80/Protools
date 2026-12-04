@@ -640,10 +640,18 @@ impl SoundApp {
 
     /// The strip, Edit and Output faders share the same preview and normal drag path.
     pub(crate) fn move_track_fader(&mut self, track: TrackId, db: f32, dragging: bool) {
+        self.move_track_fader_impl(track, db, dragging, false);
+    }
+
+    pub(crate) fn drag_track_fader(&mut self, track: TrackId, db: f32, ignore_groups: bool) {
+        self.move_track_fader_impl(track, db, true, ignore_groups);
+    }
+
+    fn move_track_fader_impl(&mut self, track: TrackId, db: f32, dragging: bool, ignore_groups: bool) {
         if dragging && self.latch_pointer_released(track) {
             return;
         }
-        let args = json!({"track": track.0, "db": db});
+        let args = json!({"track": track.0, "db": db, "ignore_groups": ignore_groups});
         if self.volume_preview.is_some() {
             if let Err(error) = self.preview_volume_command(&args) {
                 self.ui.status = crate::localization::error_text(&error);

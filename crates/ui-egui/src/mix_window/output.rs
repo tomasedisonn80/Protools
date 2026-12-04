@@ -4,8 +4,8 @@
 use super::routing::{destination_meter, output_name, paint_route_color, route_popup};
 use super::sends::{Readout, editable_readout, parse_db, parse_pan};
 use super::{
-    SoundApp, Tokens, TrackId, TrackKind, db_text, fader, json, output_format, pan_knob, pan_text, surround_pan_controls, surround_panned,
-    text_toggle, vec2,
+    SoundApp, Tokens, TrackId, TrackKind, db_text, json, output_format, pan_knob, pan_text, surround_pan_controls, surround_panned, text_toggle,
+    track_fader, vec2,
 };
 use crate::widgets::{SelectorLabels, selector_box_named};
 
@@ -151,8 +151,8 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, 
                 } else {
                     track.mixer.volume_db
                 };
-                if let Some(db) = fader(ui, fr, volume, ui.scope_id().with("output_fader"), &format!("{name} output level")) {
-                    app.move_track_fader(id, db, true);
+                if let Some((db, ignore_groups)) = track_fader(ui, fr, volume, ui.scope_id().with("output_fader"), &format!("{name} output level")) {
+                    app.drag_track_fader(id, db, ignore_groups);
                 }
                 let (rr, _) = ui.allocate_exact_size(vec2(64.0, 15.0), egui::Sense::hover());
                 ui.painter().rect_filled(rr, 1.0, t.counter_bg);
@@ -390,6 +390,52 @@ mod tests {
         h.run_steps(2);
         assert!(h.state().ui.output_windows.is_empty(), "a second click closes it");
         assert!(h.query_by_label("Kick output level").is_none());
+    }
+
+    #[test]
+    fn shift_drag_moves_one_grouped_fader_and_the_next_gesture_relinks_it() {
+        use egui::{Event, Modifiers, PointerButton};
+
+        let _palette = crate::theme::lock_test_palette();
+        let (mut h, kick) = edit_window_with_io();
+        let app = h.state_mut();
+        let snare = app.engine.session().track_by_name("Snare").unwrap().id;
+        app.run("mix.volume", json!({"track": kick, "db": -10.0})).unwrap();
+        app.run("mix.volume", json!({"track": snare, "db": -18.0})).unwrap();
+        app.run("track.group", json!({"tracks": [kick, snare], "mix_controls": ["volume"]})).unwrap();
+        let groups = app.engine.session().groups.clone();
+        let levels = |app: &SoundApp| [kick, snare].map(|id| app.engine.session().track(id).unwrap().mixer.volume_db);
+        h.get_by_label("Output window for Kick").click();
+        h.run_steps(2);
+
+        let from = h.get_by_label("Kick output level").rect().center();
+        h.input_mut().modifiers = Modifiers::SHIFT;
+        h.input_mut().events.extend([
+            Event::PointerMoved(from),
+            Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::SHIFT },
+        ]);
+        h.step();
+        h.input_mut().modifiers = Modifiers::SHIFT;
+        h.event(Event::PointerMoved(from - egui::vec2(0.0, 12.0)));
+        h.step();
+        let first = levels(h.state());
+        assert!(first[0] > -10.0 && first[1] == -18.0);
+        h.input_mut().modifiers = Modifiers::NONE;
+        let end = from - egui::vec2(0.0, 18.0);
+        h.event(Event::PointerMoved(end));
+        h.step();
+        h.event(Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        h.step();
+        let isolated = levels(h.state());
+        assert!(isolated[0] > first[0] && isolated[1] == -18.0);
+        assert_eq!(h.state().engine.session().groups, groups);
+
+        let from = h.get_by_label("Kick output level").rect().center();
+        drag(&mut h, from, 10.0);
+        let linked = levels(h.state());
+        assert!(linked[0] < isolated[0] - 0.1);
+        assert!(((linked[1] - isolated[1]) - (linked[0] - isolated[0])).abs() < 1e-5);
+        assert_eq!(h.state().engine.session().groups, groups);
     }
 
     #[test]

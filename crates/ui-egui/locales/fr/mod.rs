@@ -1,6 +1,7 @@
 /// Returns the French translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Shift-drag to move only this fader" => "Maintenez Maj et faites glisser ce fader pour le déplacer seul",
         "Resume Last Latch Pass" => "Reprendre la dernière passe en mode Latch",
         "Make Highest Priority" => "Attribuer la priorité maximale",
         "Pack stems into one Broadcast Wave" => "Regrouper les stems dans un Broadcast Wave",

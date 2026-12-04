@@ -545,6 +545,14 @@ pub fn fader_slot(r: Rect) -> Rect {
 /// A fader: returns the new dB value when dragged. `db` in -144..12. `name` is its accessible
 /// name; it must be unique enough that a label query picks one strip's control.
 pub fn fader(ui: &mut Ui, r: Rect, db: f32, id: egui::Id, name: &str) -> Option<f32> {
+    fader_move(ui, r, db, id, name, false).map(|(db, _)| db)
+}
+
+pub(crate) fn track_fader(ui: &mut Ui, r: Rect, db: f32, id: egui::Id, name: &str) -> Option<(f32, bool)> {
+    fader_move(ui, r, db, id, name, true)
+}
+
+fn fader_move(ui: &mut Ui, r: Rect, db: f32, id: egui::Id, name: &str, track_volume: bool) -> Option<(f32, bool)> {
     let t = Tokens::current();
     let resp = ui.interact(r, id, Sense::click_and_drag());
     resp.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(db), name));
@@ -578,16 +586,31 @@ pub fn fader(ui: &mut Ui, r: Rect, db: f32, id: egui::Id, name: &str) -> Option<
     for (x, dx) in [(cap.min.x, 2.5), (cap.max.x, -2.5)] {
         p.add(egui::Shape::convex_polygon(vec![pos2(x, y - 3.0), pos2(x + dx, y), pos2(x, y + 3.0)], g(34), Stroke::NONE));
     }
+    let ignore_groups = track_volume && fader_group_override(ui, id, &resp);
     if resp.double_clicked() || (resp.clicked() && ui.input(|i| i.modifiers.alt)) {
-        return Some(0.0);
+        return Some((0.0, ignore_groups));
     }
     if resp.dragged() {
         let fine = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
         let dy = resp.drag_delta().y / slot.height() * if fine { 0.1 } else { 1.0 };
         let np = (pos - dy).clamp(0.0, 1.0);
-        return Some(soundcraft_model::fader_pos_to_db(np).clamp(-144.0, 12.0));
+        return Some((soundcraft_model::fader_pos_to_db(np).clamp(-144.0, 12.0), ignore_groups));
     }
     None
+}
+
+fn fader_group_override(ui: &Ui, id: egui::Id, response: &Response) -> bool {
+    response.clone().function_tip(crate::localization::text("Shift-drag to move only this fader"));
+    let key = id.with("ignore_volume_groups");
+    let shift = ui.input(|input| input.modifiers.shift);
+    ui.data_mut(|data| {
+        if response.drag_started() {
+            data.insert_temp(key, shift);
+        } else if !response.dragged() {
+            data.remove_temp::<bool>(key);
+        }
+        data.get_temp::<bool>(key).unwrap_or(false)
+    })
 }
 
 pub fn db_text(db: f32) -> String {
