@@ -1,6 +1,25 @@
 /// Returns the French translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Copy Object Position Automation" => "Copier l’automation de position de l’objet",
+        "Left–Right" => "Gauche–droite",
+        "Front–Back" => "Avant–arrière",
+        "Height" => "Hauteur",
+        "Select Parameter" => "Choisir un paramètre",
+        "Copying replaces the destination curves." => "La copie remplace les courbes de destination.",
+        "Copy to Track" => "Copier vers la piste",
+        "Copy to Plug-in" => "Copier vers le plug-in",
+        "Snap to {speaker}" => "Aligner sur {speaker}",
+        "Drag to pan · Shift-drag: one axis · Alt-drag: divergence · Double-click: front centre" => {
+            "Glisser pour déplacer · Maj et glisser : un axe · Alt et glisser : divergence · Double-clic : centre avant"
+        }
+        "Ambisonic components for {path}" => "Composantes ambisoniques de {path}",
+        "Delivery Groups" => "Groupes de livraison",
+        "Delivery Group" => "Groupe de livraison",
+        "New Group" => "Nouveau groupe",
+        "Group Name" => "Nom du groupe",
+        "Render Layout" => "Disposition du rendu",
+        "Render Delivery Group" => "Rendre le groupe de livraison",
         "Hardware Outputs" => "Sorties physiques",
         "Output Path Name" => "Nom du chemin de sortie",
         "First Device Channel" => "Premier canal du périphérique",
@@ -28,7 +47,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Channels: {}" => "Canaux : {}",
         "{channel} — {name}" => "{channel} — {name}",
         "Online recording canceled" => "Enregistrement en ligne annulé",
-        "Choose a MIDI Timecode source before starting online recording" => "Choisissez une source de code temporel MIDI avant l’enregistrement en ligne",
+        "Choose a MIDI Timecode source before starting online recording" => {
+            "Choisissez une source de code temporel MIDI avant l’enregistrement en ligne"
+        }
         "Record-enable a track before starting online recording" => "Armez une piste avant l’enregistrement en ligne",
         "Select a non-empty timeline range for online recording" => "Sélectionnez une plage temporelle non vide avant l’enregistrement en ligne",
         "Waiting for moving MIDI Timecode to start recording" => "En attente d’un code temporel MIDI défilant pour enregistrer",
@@ -183,7 +204,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "MIDI Device Definition" => "Définition du périphérique MIDI",
         "MIDI Bank" => "Banque MIDI",
         "MIDI Program" => "Programme MIDI",
-        "Import a MIDI device definition from Setup to choose named patches." => "Importez une définition de périphérique MIDI depuis Configuration pour choisir les sons par leur nom.",
+        "Import a MIDI device definition from Setup to choose named patches." => {
+            "Importez une définition de périphérique MIDI depuis Configuration pour choisir les sons par leur nom."
+        }
         "Renderer Presets" => "Préréglages du moteur de rendu",
         "Saved Presets" => "Préréglages enregistrés",
         "Choose a Preset" => "Choisir un préréglage",
@@ -230,7 +253,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Follow Shared Group Links" => "Utiliser les liaisons partagées des groupes",
         "Suspend Groups" => "Suspendre les groupes",
         "Import Volume Automation" => "Importer l’automation du volume",
-        "New tracks, editable clips, and optional timeline markers and volume automation." => "Nouvelles pistes, clips modifiables et, en option, marqueurs de montage et automation du volume.",
+        "New tracks, editable clips, and optional timeline markers and volume automation." => {
+            "Nouvelles pistes, clips modifiables et, en option, marqueurs de montage et automation du volume."
+        }
         "AAC (M4A)" => "AAC (M4A)",
         "Encoder default" => "Valeur par défaut de l’encodeur",
         "Constant bitrate" => "Débit constant",
@@ -537,7 +562,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Continuous" => "Continu",
         "Contributors" => "Contributeurs",
         "Interpret at session sample rate" => "Interpréter à la fréquence de la session",
-        "Keep every decoded frame. Playback speed and pitch follow the session rate." => "Conserver toutes les trames décodées. La vitesse et la hauteur suivent la fréquence de la session.",
+        "Keep every decoded frame. Playback speed and pitch follow the session rate." => {
+            "Conserver toutes les trames décodées. La vitesse et la hauteur suivent la fréquence de la session."
+        }
         "Convert to session bit depth" => "Convertir à la résolution de la session",
         "Convert Aux to Routing Folder" => "Convertir l'aux en dossier de routage",
         "Convert Clip Gain to Volume Automation" => "Convertir le gain de clip en automation de volume",
@@ -1784,23 +1811,6 @@ macro_rules! error_templates {
         fn error_translation(source: &str) -> Option<&'static str> {
             match source {
                 $($source => Some($translation),)*
-                "Copy Object Position Automation" => "Copier l’automation de position de l’objet",
-        "Left–Right" => "Gauche–droite",
-        "Front–Back" => "Avant–arrière",
-        "Height" => "Hauteur",
-        "Select Parameter" => "Choisir un paramètre",
-        "Copying replaces the destination curves." => "La copie remplace les courbes de destination.",
-        "Copy to Track" => "Copier vers la piste",
-        "Copy to Plug-in" => "Copier vers le plug-in",
-        "Snap to {speaker}" => "Aligner sur {speaker}",
-        "Drag to pan · Shift-drag: one axis · Alt-drag: divergence · Double-click: front centre" => "Glisser pour déplacer · Maj et glisser : un axe · Alt et glisser : divergence · Double-clic : centre avant",
-        "Ambisonic components for {path}" => "Composantes ambisoniques de {path}",
-        "Delivery Groups" => "Groupes de livraison",
-        "Delivery Group" => "Groupe de livraison",
-        "New Group" => "Nouveau groupe",
-        "Group Name" => "Nom du groupe",
-        "Render Layout" => "Disposition du rendu",
-        "Render Delivery Group" => "Rendre le groupe de livraison",
         _ => None,
             }
         }

@@ -3015,3 +3015,7 @@ mix	{} +{}	{} +{}
 	Group Name	组名称
 	Render Layout	渲染布局
 	Render Delivery Group	渲染交付组
+	Elastic Audio for {}	{} 的弹性音频
+	Audio Imports	音频导入
+	Some saved audio imports could not resume. Reopen the session when the files are available.	部分已保存的音频导入无法恢复。文件可用后请重新打开会话。
+	The audio import needs a valid absolute path.	音频导入需要有效的绝对路径。
