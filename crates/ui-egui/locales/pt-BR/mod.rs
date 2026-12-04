@@ -2407,6 +2407,8 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Paste Clip Gain" => "Colar ganho do clipe",
         "Pause" => "Pausar",
         "Phase Invert" => "Inverter fase",
+        "Unpin Track" => "Desafixar faixa",
+        "Track options for {}" => "Opções de faixa para {}",
         "Pin Track" => "Fixar faixa",
         "Place Audio File" => "Posicionar arquivo de áudio",
         "Play" => "Reproduzir",

@@ -457,6 +457,11 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
     if let Some(track) = app.engine.session_arc().track(id) {
         playlist_selection_filter_item(app, ui, track);
         track_picture_lock(app, ui, track);
+        let label = if track.pinned { crate::localization::text("Unpin Track") } else { crate::localization::text("Pin Track") };
+        if ui.button(label).clicked() {
+            let _ = app.run("track.pin", json!({"track": id, "value": !track.pinned}));
+            ui.close();
+        }
     }
     for (label, cmd) in items {
         if ui.button(label).clicked() {

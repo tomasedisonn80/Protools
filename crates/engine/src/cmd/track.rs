@@ -190,7 +190,13 @@ pub fn specs() -> Vec<CommandSpec> {
             |e| if visibility_selection(e.session()).is_empty() { Err("make a timeline selection first".into()) } else { Ok(()) },
             show_in_selection
         ),
-        cmd!("track.pin", "Pin Track", [], None, "{tracks?}", has_selection, |e, p| flag(e, p, "track.pin", |t, v| t.pinned = v, |t| t.pinned)),
+        cmd!("track.pin", "Pin Track", [], None, "{tracks?, value?: bool}", has_selection, |e, p| flag(
+            e,
+            p,
+            "track.pin",
+            |t, v| t.pinned = v,
+            |t| t.pinned
+        )),
         cmd!("track.move", "Move Track", [], None, "{track, to: index}", has_tracks, move_track),
         cmd!("track.sort", "Sort Tracks", [], None, "{by: name|type} — sort tracks within each folder", has_tracks, sort_tracks),
         cmd!(

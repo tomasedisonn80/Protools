@@ -4754,3 +4754,59 @@ fn edit_view_draws_separate_surround_depth_and_divergence_breakpoints() {
     let depth = AutoParam::parse(SurroundLane::FrontBack.id()).unwrap();
     assert_eq!(h.state().engine.session().track(kick).unwrap().lane(&depth).unwrap().points, first);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pinning_from_the_track_header_keeps_reference_visible_on_the_shared_timeline() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let reference = engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Reference track"));
+    for index in 0..30 {
+        engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some(&format!("Scrolling track {index}")));
+    }
+    engine.execute("edit.mode", &json!({"mode": "slip"})).unwrap();
+    engine.execute("edit.tool", &json!({"tool": "selector"})).unwrap();
+    let mut h = harness_with(engine);
+    h.get_by_role_and_label(Role::Button, "Track options for Reference track").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Pin Track").click();
+    h.run_steps(3);
+    assert!(h.state().engine.session().track(reference).unwrap().pinned);
+
+    let fixed = row(&h, 0);
+    let first_ordinary = row(&h, 1);
+    let timeline_before = timeline(&h);
+    h.event(egui::Event::PointerMoved(timeline_before.center()));
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -420.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(12);
+    assert_eq!(row(&h, 0), fixed);
+    assert!(row(&h, 1).top() < first_ordinary.top() - 150.0);
+    assert_eq!(timeline(&h), timeline_before);
+    assert!(h.query_by_role_and_label(Role::Button, "Track options for Reference track").is_some());
+
+    let scrolling = h.state().edit_layout.scrolling_timeline();
+    let x = timeline_before.left() + 165.0;
+    click(&mut h, pos2(x, fixed.center().y));
+    let position = h.state().engine.session().edit.selection.start;
+    assert_eq!(h.state().engine.session().edit.selected_tracks, [reference]);
+    click(&mut h, pos2(x, scrolling.center().y));
+    assert_eq!(h.state().engine.session().edit.selection.start, position);
+    assert!(!h.state().engine.session().edit.selected_tracks.contains(&reference));
+
+    let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-pinned-edit").unwrap();
+    let path = dir.join("Pinned tracks.scraft");
+    h.state_mut().run("session.save_as", json!({"path": path})).unwrap();
+    let mut reopened = soundcraft_engine::Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    let h = harness_with(reopened);
+    assert_eq!(h.state().edit_layout.pinned_rows, 1);
+    assert_eq!(row_ids(&h)[0], reference);
+    assert_eq!(row(&h, 0).top(), timeline(&h).top());
+    std::fs::remove_dir_all(dir).unwrap();
+}

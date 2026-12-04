@@ -624,6 +624,7 @@ fn checked_state(app: &SoundApp, path: &str, id: Option<&str>) -> bool {
         Some("options.pre_fader_metering") => e.pre_fader_metering,
         Some("view.ruler") => path.rsplit(" > ").next().map(ruler_id).is_some_and(|r| e.rulers.iter().any(|x| x == r)),
         Some("view.main_counter") => path.rsplit(" > ").next().map(ruler_id).is_some_and(|r| e.main_counter.id() == r),
+        Some("view.edit_pinned_tracks") => soundcraft_engine::cmd::pinned_tracks_visible(app.engine.session()),
         Some("window.mix") => app.ui.window == MainWindow::Mix,
         Some("window.edit") => app.ui.window == MainWindow::Edit,
         Some("window.track_list") => app.ui.show_tracks_list,
@@ -1408,7 +1409,8 @@ fn set_ui_state(app: &mut SoundApp, patch: &Value) -> Result<Value, String> {
     if !next.renderer_monitor_default.is_valid() {
         return Err("monitor trim values must be between -24 and 12 dB".into());
     }
-    if !next.renderer_monitor_presets.iter().all(|(name, profile)| soundcraft_model::renderer_monitor::Preset::valid_name(name) && profile.is_valid()) {
+    if !next.renderer_monitor_presets.iter().all(|(name, profile)| soundcraft_model::renderer_monitor::Preset::valid_name(name) && profile.is_valid())
+    {
         return Err("renderer presets require a name and valid monitor trim".into());
     }
     crate::docking::validate(&next.docking).and_then(|()| crate::docking::validate_mix(&next.mix_docking))?;

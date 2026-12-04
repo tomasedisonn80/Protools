@@ -176,33 +176,48 @@ fn main_area_content(app: &mut SoundApp, ui: &mut Ui) {
     let tl = Rect::from_min_max(pos2(full.min.x + hw, full.min.y + rulers_h), pos2(full.max.x - 12.0, full.max.y - hscroll_h));
     let rulers_rect = Rect::from_min_max(pos2(full.min.x, full.min.y), pos2(full.max.x, full.min.y + rulers_h));
     app.edit_layout.timeline = [tl.min.x, tl.min.y, tl.max.x, tl.max.y];
-    follow_zoom_toggle(app);
     ui.painter().rect_filled(full, 0.0, t.window_bg);
     let tempo_top =
         rulers.iter().position(|r| r == "tempo_editor").map(|i| rulers_rect.min.y + 3.0 + rulers[..i].iter().map(|r| ruler_height(r)).sum::<f32>());
     let tempo_axis = tempo_top
         .is_some_and(|top| ui.rect_contains_pointer(Rect::from_min_max(pos2(tl.min.x, top), pos2(tl.max.x, top + ruler_height("tempo_editor")))));
+    let session = app.engine.session_arc();
+    let pinning = soundcraft_engine::cmd::pinned_tracks_visible(&session);
+    let (pinned, ordinary): (Vec<_>, Vec<_>) = session
+        .tracks
+        .iter()
+        .filter(|track| in_edit_window(&session, track))
+        .map(|track| (track, layout::displayed_track_height(track, &app.playlist_visibility, &session.edit) + 1.0))
+        .partition(|(track, _)| pinning && track.pinned);
+    let pinned_content: f32 = pinned.iter().map(|(_, height)| height).sum();
+    let max_pinned = if ordinary.is_empty() { tl.height() } else { tl.height() * 0.66 };
+    let pinned_height = pinned_content.min(max_pinned.max(0.0));
+    app.edit_layout.pinned_rows = pinned.len();
+    app.edit_layout.pinned_bottom = tl.top() + pinned_height;
+    app.edit_layout.content_h = ordinary.iter().map(|(_, height)| height).sum();
+    let scrolling = app.edit_layout.scrolling_timeline();
+    app.edit_layout.pinned_scroll_y = app.edit_layout.pinned_scroll_y.clamp(0.0, (pinned_content - pinned_height).max(0.0));
+    follow_zoom_toggle(app);
+    app.edit_layout.scroll_by(0.0, scrolling.height());
     if !tempo_axis {
-        scroll_and_zoom(app, ui, full, tl);
+        scroll_and_zoom(app, ui, full, tl, pinned_content);
     }
     draw_rulers(app, ui, rulers_rect, tl, &rulers);
     views_button(app, ui, rulers_rect);
     column_titles(ui, rulers_rect, &cols);
     if let Some(id) = app.edit_scroll_into_view.take() {
-        scroll_into_view(app, id, tl.height());
+        scroll_into_view(app, id, scrolling.height());
     }
-    // Tracks.
-    let mut y = tl.min.y - app.edit_layout.scroll_y;
+    let mut pinned_y = tl.top() - app.edit_layout.pinned_scroll_y;
+    let mut ordinary_y = scrolling.top() - app.edit_layout.scroll_y;
     app.edit_layout.rows.clear();
-    let mut content_h = 0.0;
-    let session = app.engine.session();
-    for t in session.tracks.iter().filter(|track| in_edit_window(session, track)) {
-        let h = layout::displayed_track_height(t, &app.playlist_visibility, &session.edit);
-        app.edit_layout.rows.push((t.id.0, [full.min.x, y, tl.max.x, y + h]));
-        y += h + 1.0;
-        content_h += h + 1.0;
+    for (group, y) in [(pinned, &mut pinned_y), (ordinary, &mut ordinary_y)] {
+        for (track, height) in group {
+            app.edit_layout.rows.push((track.id.0, [full.min.x, *y, tl.max.x, *y + height - 1.0]));
+            *y += height;
+        }
     }
-    app.edit_layout.content_h = content_h;
+    let content_h = app.edit_layout.content_h;
     let clip_rect = Rect::from_min_max(pos2(full.min.x, tl.min.y), pos2(full.max.x, tl.max.y));
     let grid = clips::GridLines::new(app.engine.session(), tl);
     let grid_revision = app.engine.revision;
@@ -223,11 +238,12 @@ fn main_area_content(app: &mut SoundApp, ui: &mut Ui) {
         .any(|track| track.view == soundcraft_model::VOLUME_COMPOSITE_VIEW && in_edit_window(&marker_session, track))
         .then(|| app.playback_session());
     let rows = tracks::TrackRows { tl, cols: &cols, grid: &grid, monitored: monitored.as_deref() };
-    for (id, r) in app.edit_layout.rows.clone() {
+    for (index, (id, r)) in app.edit_layout.rows.clone().into_iter().enumerate() {
         let row = rect(r);
-        if row.max.y >= clip_rect.min.y && row.min.y <= clip_rect.max.y {
+        let region = app.edit_layout.row_region(index, clip_rect).intersect(ui.clip_rect());
+        if row.intersect(region).is_positive() {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(row));
-            child.set_clip_rect(clip_rect);
+            child.set_clip_rect(region);
             let track = TrackId(id);
             track_row(app, &mut child, track, row, &rows);
             if let Some(markers) = track_markers.get(&track) {
@@ -240,7 +256,10 @@ fn main_area_content(app: &mut SoundApp, ui: &mut Ui) {
         ui.ctx().request_repaint();
     }
     // Below the tracks a click clears the selection and a double-click creates a track.
-    let empty = Rect::from_min_max(pos2(full.min.x, y.max(tl.min.y)), tl.max);
+    if pinned_height > 0.0 && scrolling.height() > 0.0 {
+        ui.painter().hline(full.x_range(), scrolling.top(), Stroke::new(2.0, t.border));
+    }
+    let empty = Rect::from_min_max(pos2(full.min.x, ordinary_y.max(scrolling.top()).min(tl.bottom())), tl.max);
     if empty.height() > 4.0 {
         let resp = ui.interact(empty, ui.scope_id().with("empty"), Sense::click());
         if resp.double_clicked() {
@@ -256,16 +275,16 @@ fn main_area_content(app: &mut SoundApp, ui: &mut Ui) {
     let sb = Rect::from_min_max(pos2(tl.min.x, full.max.y - hscroll_h), pos2(tl.max.x, full.max.y));
     hscrollbar(app, ui, sb, tl);
     // Vertical scrollbar gutter.
-    let vs = Rect::from_min_max(pos2(tl.max.x, tl.min.y), pos2(full.max.x, tl.max.y));
+    let vs = Rect::from_min_max(pos2(tl.max.x, scrolling.top()), pos2(full.max.x, tl.max.y));
     ui.painter().rect_filled(vs, 0.0, t.panel_bg);
-    if content_h > tl.height() {
-        let frac = tl.height() / content_h;
+    if scrolling.height() > 0.0 && content_h > scrolling.height() {
+        let frac = scrolling.height() / content_h;
         let off = app.edit_layout.scroll_y / content_h;
         let thumb = Rect::from_min_size(pos2(vs.min.x + 2.0, vs.min.y + vs.height() * off), vec2(vs.width() - 4.0, (vs.height() * frac).max(20.0)));
         ui.painter().rect_filled(thumb, 3.0, t.button_hi);
         let resp = ui.interact(vs, ui.scope_id().with("vscroll"), Sense::drag());
         if resp.dragged() {
-            app.edit_layout.scroll_by(resp.drag_delta().y / frac, tl.height());
+            app.edit_layout.scroll_by(resp.drag_delta().y / frac, scrolling.height());
         }
     }
 }

@@ -1624,6 +1624,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Peripherals..." => "Periféricos...",
         "PFL (Pre Fader Listen)" => "PFL (escucha pre-fader)",
         "Phase Invert" => "Inversión de fase",
+        "Unpin Track" => "Desfijar pista",
+        "Track options for {}" => "Opciones de pista para {}",
         "Pin Track" => "Fijar pista",
         "Pinned Tracks" => "Pistas fijadas",
         "Pitch II" => "Pitch II",

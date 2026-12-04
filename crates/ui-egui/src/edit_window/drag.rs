@@ -174,7 +174,7 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
     let at = sample_at(&s, tl, p.x).max(0);
     let inside = pos2(p.x.max(tl.min.x).min(tl.max.x), p.y.max(tl.min.y).min(tl.max.y));
     let rows = &app.edit_layout.rows;
-    let to_track = nearest_track(rows, inside.y);
+    let to_track = app.edit_layout.nearest_track(inside.y);
     let mut invalid_fade = false;
     match &mut app.gesture {
         Some(Gesture::Select { track, tracks, .. }) => {
@@ -290,14 +290,10 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
         if out.x != 0.0 {
             let _ = app.engine.execute("view.scroll", &json!({"by_px": out.x * k}));
         }
-        app.edit_layout.scroll_by(out.y * k, tl.height());
+        let height = app.edit_layout.scrolling_timeline().height();
+        app.edit_layout.scroll_by(out.y * k, height);
         ctx.request_repaint();
     }
-}
-
-fn nearest_track(rows: &[(u64, [f32; 4])], y: f32) -> Option<TrackId> {
-    let gap = |r: &[f32; 4]| (r[1] - y).max(y - r[3]).max(0.0);
-    rows.iter().min_by(|a, b| gap(&a.1).total_cmp(&gap(&b.1))).map(|(id, _)| TrackId(*id))
 }
 
 fn track_span(rows: &[(u64, [f32; 4])], start: TrackId, end: TrackId) -> Option<Vec<TrackId>> {
@@ -328,7 +324,7 @@ fn finish_drag(app: &mut SoundApp, ctx: &egui::Context, s: &Session, tl: Rect, p
             if let Some(p) = p {
                 let rows = &app.edit_layout.rows;
                 let y = p.y.max(tl.min.y).min(tl.max.y);
-                let tracks = nearest_track(rows, y).and_then(|end| track_span(rows, track, end)).unwrap_or(tracks);
+                let tracks = app.edit_layout.nearest_track(y).and_then(|end| track_span(rows, track, end)).unwrap_or(tracks);
                 let at = sample_at(s, tl, p.x).max(0);
                 if let Some(params) = drag_selection_params(s, track, anchor, at, &tracks) {
                     let _ = app.run("edit.select", params);
@@ -343,7 +339,7 @@ fn finish_drag(app: &mut SoundApp, ctx: &egui::Context, s: &Session, tl: Rect, p
                 return;
             }
             let landing = p.filter(|point| tl.contains(*point)).and_then(|point| {
-                let track = nearest_track(&app.edit_layout.rows, point.y);
+                let track = app.edit_layout.nearest_track(point.y);
                 audio_midi_landing(s, &clips, grab_at, track, sample_at(s, tl, point.x), flip)
             });
             if let ([clip], Some((track, span))) = (clips.as_slice(), landing) {
@@ -354,7 +350,7 @@ fn finish_drag(app: &mut SoundApp, ctx: &egui::Context, s: &Session, tl: Rect, p
         }
         Some(Gesture::RenderMidiClip { clip, offset, .. }) => {
             if let Some(p) = p.filter(|point| tl.contains(*point)) {
-                let track = nearest_track(&app.edit_layout.rows, p.y);
+                let track = app.edit_layout.nearest_track(p.y);
                 let at = sample_at(s, tl, p.x);
                 if let Some((track, at)) = midi_render_landing(s, clip, offset, track, at, flip) {
                     let _ = app.run("clip.render_midi", json!({"clip": clip, "track": track, "at": at}));

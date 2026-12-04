@@ -108,7 +108,7 @@ pub use video::{
     picture_viewing_space, video_edit_locked,
 };
 pub use view::{secondary_timecode_rate, timecode_at_rate};
-pub use view_more::{marker_ruler_name, track_marker_visibility};
+pub use view_more::{marker_ruler_name, pinned_tracks_visible, track_marker_visibility};
 
 #[cfg(test)]
 mod panic_probe {

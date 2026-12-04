@@ -1193,6 +1193,8 @@ automation	trim	微调
 	Paste Clip Gain	粘贴片段增益
 	Pause	暂停
 	Phase Invert	相位反转
+edit	Unpin Track	取消固定轨道
+edit	Track options for {}	{} 的轨道选项
 	Pin Track	固定轨道
 	Place Audio File	放置音频文件
 	Play/Stop	播放/停止

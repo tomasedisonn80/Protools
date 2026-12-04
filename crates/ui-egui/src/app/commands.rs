@@ -189,13 +189,11 @@ impl SoundApp {
     fn apply_waveform_reference(&self, params: &mut Value) {
         let Some(params) = params.as_object_mut().filter(|params| !params.contains_key("track")) else { return };
         let session = self.engine.session();
-        let [_, top, _, bottom] = self.edit_layout.timeline;
-        let reference = self.edit_layout.rows.iter().find(|(id, [_, from, _, to])| {
-            *from < bottom
-                && *to > top
+        let reference = self.edit_layout.rows.iter().enumerate().find(|(index, (id, row))| {
+            self.edit_layout.visible_row(*index, *row).is_some()
                 && session.track(TrackId(*id)).is_some_and(|track| track.kind == soundcraft_model::TrackKind::Audio && session.track_shown(track))
         });
-        if let Some((track, _)) = reference {
+        if let Some((_, (track, _))) = reference {
             params.insert("track".into(), Value::from(*track));
         }
     }

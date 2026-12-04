@@ -1000,6 +1000,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Peripherals..." => "Périphériques...",
         "PFL (Pre Fader Listen)" => "PFL (écoute pré-fader)",
         "Phase Invert" => "Inversion de phase",
+        "Unpin Track" => "Désépingler la piste",
+        "Track options for {}" => "Options de piste pour {}",
         "Pin Track" => "Épingler la piste",
         "Pinned Tracks" => "Pistes épinglées",
         "Pitch II" => "Pitch II",
