@@ -334,3 +334,44 @@ fn instrument_freeze_keeps_midi_and_insert_automation() {
     assert_eq!(e.session().track(track).unwrap(), &original);
     assert_audio_eq(&soundcraft_mix::render_range(e.session(), range, 1024), &before);
 }
+
+#[test]
+fn freeze_through_first_insert_keeps_later_insert_live_and_preserves_its_edits() {
+    let (mut e, track, _) = fixture(ChannelFormat::Stereo);
+    let t = e.session_mut().track_mut(track).unwrap();
+    let mut first = Insert::new("compressor");
+    first.params.insert("lookahead".into(), 10.0);
+    t.mixer.inserts[0] = Some(first);
+    t.mixer.inserts[1] = Some(Insert::new("invert"));
+    let range = Range::new(0, 1_024);
+    let before = e.session_arc();
+    let live_pcm = soundcraft_mix::render_range(&before, range, 1024);
+    let mut prefix = before.as_ref().clone();
+    prefix.track_mut(track).unwrap().mixer.inserts[1].as_mut().unwrap().bypass = true;
+    let prefix_pcm = soundcraft_mix::render_range(&prefix, range, 1024);
+    assert!(prefix_pcm.iter().flatten().zip(live_pcm.iter().flatten()).any(|(prefix, live)| (prefix - live).abs() > 0.005));
+    let mut mix = soundcraft_mix::MixEngine::new(8_000.0, 1024);
+    assert_eq!(mix.reported_path_latency(&before, 0), 80);
+
+    let invalid = e.execute("track.freeze", &json!({"track": track.0, "through_slot": 2}));
+    assert!(invalid.unwrap_err().to_string().contains("no insert in slot"));
+    assert_eq!(e.session(), before.as_ref());
+    e.execute("track.freeze", &json!({"track": track.0, "through_slot": 0})).unwrap();
+    let cache = soundcraft_model::freeze::cache(e.session(), e.session().track(track).unwrap()).unwrap();
+    assert_eq!(cache.through, 0);
+    assert_eq!(mix.reported_path_latency(e.session(), 0), 0);
+    assert_audio_eq(&soundcraft_mix::render_range(e.session(), range, 1024), &live_pcm);
+
+    e.execute("mix.insert_bypass", &json!({"track": track.0, "slot": 1, "value": true})).unwrap();
+    let cached = &e.session().pool.get(cache.source).unwrap().buffer;
+    let cache_head: Vec<_> = cached.channels.iter().map(|channel| channel[..range.len() as usize].to_vec()).collect();
+    assert_audio_eq(&cache_head, &prefix_pcm);
+    assert_audio_eq(&soundcraft_mix::render_range(e.session(), range, 1024), &prefix_pcm);
+    e.execute("track.freeze", &json!({"track": track.0})).unwrap();
+    assert_eq!(e.session().track(track), prefix.track(track));
+    assert_eq!(mix.reported_path_latency(e.session(), 0), 80);
+    assert_audio_eq(&soundcraft_mix::render_range(e.session(), range, 1024), &prefix_pcm);
+    e.execute("mix.insert_bypass", &json!({"track": track.0, "slot": 1, "value": false})).unwrap();
+    assert_eq!(e.session().track(track), before.track(track));
+    assert_audio_eq(&soundcraft_mix::render_range(e.session(), range, 1024), &live_pcm);
+}

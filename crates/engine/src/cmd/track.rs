@@ -175,7 +175,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Freeze",
             ["Track"],
             None,
-            "{tracks?, value?: bool} — cache the track or restore its live inserts",
+            "{tracks?, value?: bool, through_slot?: index} — cache through a zero-based insert slot or restore the live chain",
             has_selection,
             freeze
         ),
@@ -1406,14 +1406,40 @@ fn sort_tracks(e: &mut Engine, p: &Value) -> Result<Value> {
 fn freeze(e: &mut Engine, p: &Value) -> Result<Value> {
     const CMD: &str = "track.freeze";
     let tracks = tracks_required(e, CMD, p)?;
+    let boundary = p
+        .get("through_slot")
+        .map(|value| {
+            value
+                .as_u64()
+                .filter(|slot| *slot < soundcraft_model::INSERT_SLOTS as u64)
+                .map(|slot| slot as usize)
+                .ok_or_else(|| bad(CMD, "`through_slot` must be a zero-based insert slot"))
+        })
+        .transpose()?;
     let value = match p.get("value") {
         Some(value) => value.as_bool().ok_or_else(|| bad(CMD, "`value` must be a boolean"))?,
-        None => !tracks.iter().all(|track| e.session().track(*track).is_some_and(|track| track.frozen)),
+        None => boundary.is_some() || !tracks.iter().all(|track| e.session().track(*track).is_some_and(|track| track.frozen)),
     };
+    if let Some(slot) = boundary {
+        if !value {
+            return Err(bad(CMD, "`through_slot` applies when freezing a track"));
+        }
+        if let Some(track) =
+            tracks.iter().filter_map(|id| e.session().track(*id)).find(|track| track.mixer.inserts.get(slot).and_then(Option::as_ref).is_none())
+        {
+            return Err(bad(CMD, format!("{}: there is no insert in slot {}", track.name, slot + 1)));
+        }
+    }
+    let through = boundary.unwrap_or(soundcraft_model::INSERT_SLOTS - 1);
     for &id in &tracks {
         if value {
-            if !e.session().track(id).is_some_and(|track| soundcraft_model::freeze::cache(e.session(), track).is_some()) {
-                crate::io::freeze::freeze_track(e, id, soundcraft_model::INSERT_SLOTS - 1)?;
+            let s = e.session();
+            let same_cache = s
+                .track(id)
+                .and_then(|track| soundcraft_model::freeze::cache(s, track))
+                .is_some_and(|cache| cache.through == through && s.pool.contains(cache.source));
+            if !same_cache {
+                crate::io::freeze::freeze_track(e, id, through)?;
             }
         } else {
             crate::io::freeze::unfreeze_track(e.session_mut(), id);

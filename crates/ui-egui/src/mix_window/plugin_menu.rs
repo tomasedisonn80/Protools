@@ -3,11 +3,30 @@ use super::{Color32, Rect, SoundApp, TrackId, Ui, json, pos2, vec2};
 /// An insert's menu: a search field that takes typing at once, then (until something is typed)
 /// Bypass and removal and the plugins by category and format.
 pub fn plugin_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, occupied: bool) {
+    let session = app.engine.session();
+    let track = session.track(id);
+    let cache = track.and_then(|track| soundcraft_model::freeze::cache(session, track)).filter(|cache| session.pool.contains(cache.source));
+    if cache.is_some_and(|cache| cache.covers(slot)) {
+        if ui.button(crate::localization::text("Unfreeze")).clicked() {
+            run_pick(app, ui, "track.freeze", json!({"track": id.0, "value": false}));
+        }
+        return;
+    }
+    let can_freeze = track.is_some_and(|track| {
+        occupied
+            && !track.inactive
+            && !track.clips().is_empty()
+            && matches!(track.kind, soundcraft_model::TrackKind::Audio | soundcraft_model::TrackKind::Instrument)
+    });
     let search = MenuSearch::show(ui, egui::Id::unique(("plugin-search", id.0, slot)), crate::localization::text("Search plugins…"));
     if search.typing() {
         if let Some(plugin) = plugin_search(app, ui, &search, false) {
             pick_insert(app, ui, id, slot, &plugin);
         }
+        return;
+    }
+    if can_freeze && ui.button(crate::localization::text("Freeze Through This Insert")).clicked() {
+        run_pick(app, ui, "track.freeze", json!({"track": id.0, "through_slot": slot}));
         return;
     }
     if occupied {

@@ -36,6 +36,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Move Earlier" => "Mover para cima",
         "Move Later" => "Mover para baixo",
         "Remove the alternate playlist {name} from this track?" => "Remover a playlist alternativa {name} desta faixa?",
+        "Freeze Through This Insert" => "Congelar até este insert",
+        "Frozen Insert" => "Insert congelado",
         "Commit and Merge Overlapping Tails" => "Renderizar e unir caudas sobrepostas",
         "Commit as Separate Clips" => "Renderizar como clipes separados",
         "Hosted Effects" => "Efeitos de plugins",

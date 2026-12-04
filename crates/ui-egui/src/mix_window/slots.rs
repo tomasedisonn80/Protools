@@ -132,6 +132,8 @@ pub(crate) fn insert_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: 
     let t = Tokens::current();
     let id = track.id;
     let ins = track.mixer.inserts.get(slot).cloned().flatten();
+    let session = app.engine.session();
+    let cached_slot = soundcraft_model::freeze::cache(session, track).is_some_and(|cache| cache.covers(slot) && session.pool.contains(cache.source));
     let resp = ui.interact(r, ui.scope_id().with(("ins", id.0, slot)), Sense::click());
     resp.widget_info(|| {
         let label = crate::localized_format!("Insert {} for {}", (b'A' + slot as u8) as char, track.name);
@@ -144,12 +146,12 @@ pub(crate) fn insert_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: 
     match &ins {
         None => empty_slot(ui.painter(), r, resp.hovered(), Mark::Dot),
         Some(i) => {
-            let faces = if i.bypass { t.slot_bypassed } else { t.slot_face };
+            let faces = if i.bypass || cached_slot { t.slot_bypassed } else { t.slot_face };
             let color = if info.is_some() { t.text } else { t.text_dim };
             used_slot(ui.painter(), r, faces, Mark::Dot, name, color, None);
         }
     }
-    if resp.clicked() && ins.is_some() {
+    if resp.clicked() && ins.is_some() && !cached_slot {
         if ui.input(|i| i.modifiers.command) {
             let _ = app.run("mix.insert_bypass", json!({"track": id.0, "slot": slot}));
         } else if !app.ui.plugin_windows.contains(&(id, slot)) {
@@ -157,7 +159,11 @@ pub(crate) fn insert_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: 
         }
     }
     let cmd = if ui.ctx().os().is_mac() { "⌘" } else { "Ctrl+" };
-    let tip = format!("{name}: click to open · {cmd}click to bypass · right-click to change");
+    let tip = if cached_slot {
+        crate::localization::text("Frozen Insert").to_owned()
+    } else {
+        format!("{name}: click to open · {cmd}click to bypass · right-click to change")
+    };
     let menu_resp = if ins.is_none() { resp.clone() } else { resp.clone().on_hover_text(tip) };
     let popup = if ins.is_none() { egui::Popup::menu(&menu_resp) } else { egui::Popup::context_menu(&menu_resp) };
     let popup = popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);

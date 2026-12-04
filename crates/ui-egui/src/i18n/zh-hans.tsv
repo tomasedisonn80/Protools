@@ -2067,3 +2067,5 @@ automation	trim	微调
 	Commit and Merge Overlapping Tails	提交并合并重叠尾音
 	Latch Until Next Event	锁存至下一个事件
 	MIDI Merge Release Mode	MIDI 合并释放模式
+	Freeze Through This Insert	冻结到此插入效果
+	Frozen Insert	已冻结的插入效果
