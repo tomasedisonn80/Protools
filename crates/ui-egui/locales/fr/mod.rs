@@ -1,6 +1,23 @@
 /// Returns the French translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Copied and opened the session at {path}." => "La session a été copiée et ouverte à {path}.",
+        "Preparing picture playback" => "Préparation de la lecture vidéo",
+        "Picture preparation canceled" => "Préparation vidéo annulée",
+        "Prepared picture frames: {count}" => "Images préparées : {count}",
+        "Playback started without a picture buffer" => "La lecture a démarré sans tampon vidéo",
+        "MIDI Timecode lost. Playback stopped." => "Code temporel MIDI perdu. Lecture arrêtée.",
+        "MIDI Timecode lost. Playback continues locally." => "Code temporel MIDI perdu. La lecture locale continue.",
+        "MIDI Timecode freewheel" => "Maintien du code temporel MIDI",
+        "Source {route}" => "Source {route}",
+        "Destination {route}" => "Destination {route}",
+        "Amount (%) for Route {route}" => "Intensité (%) pour le routage {route}",
+        "Show {column} column" => "Afficher la colonne {column}",
+        "{column} width" => "Largeur de {column}",
+        "Move {column} left" => "Déplacer {column} vers la gauche",
+        "Move {column} right" => "Déplacer {column} vers la droite",
+        "Timecode freewheel" => "Maintien du code temporel",
+        "Presets" => "Préréglages",
         "MP3 Rate Control" => "Contrôle du débit MP3",
         "MP3 Bitrate" => "Débit MP3",
         "MP3 Quality" => "Qualité MP3",

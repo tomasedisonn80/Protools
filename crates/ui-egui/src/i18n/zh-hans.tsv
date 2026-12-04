@@ -2766,3 +2766,17 @@ groups	Follow Shared Group Links	使用共享编组联动设置
 	LFO Subdivision	低频振荡器节拍细分
 	LFO Restart	低频振荡器重启
 	LFO Start Phase (°)	低频振荡器起始相位 (°)
+	Copied and opened the session at {path}.	已将会话复制到 {path} 并打开。
+	Preparing picture playback	正在准备视频播放
+	Picture preparation canceled	已取消视频准备
+	Prepared picture frames: {count}	已准备 {count} 帧视频
+	Playback started without a picture buffer	已在无视频缓冲的情况下开始播放
+	MIDI Timecode lost. Playback stopped.	MIDI 时间码已丢失。播放已停止。
+	MIDI Timecode lost. Playback continues locally.	MIDI 时间码已丢失。继续本地播放。
+	MIDI Timecode freewheel	MIDI 时间码续行
+	Show {column} column	显示 {column} 列
+	{column} width	{column} 列宽
+	Move {column} left	向左移动 {column}
+	Move {column} right	向右移动 {column}
+	Timecode freewheel	时间码续行
+	Presets	预设

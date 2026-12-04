@@ -1,6 +1,23 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Copied and opened the session at {path}." => "A sessão foi copiada e aberta em {path}.",
+        "Preparing picture playback" => "Preparando a reprodução de vídeo",
+        "Picture preparation canceled" => "Preparação de vídeo cancelada",
+        "Prepared picture frames: {count}" => "Quadros de vídeo preparados: {count}",
+        "Playback started without a picture buffer" => "A reprodução começou sem buffer de vídeo",
+        "MIDI Timecode lost. Playback stopped." => "Código de tempo MIDI perdido. Reprodução interrompida.",
+        "MIDI Timecode lost. Playback continues locally." => "Código de tempo MIDI perdido. A reprodução local continua.",
+        "MIDI Timecode freewheel" => "Continuidade do código de tempo MIDI",
+        "Source {route}" => "Fonte {route}",
+        "Destination {route}" => "Destino {route}",
+        "Amount (%) for Route {route}" => "Intensidade (%) da rota {route}",
+        "Show {column} column" => "Mostrar a coluna {column}",
+        "{column} width" => "Largura de {column}",
+        "Move {column} left" => "Mover {column} para a esquerda",
+        "Move {column} right" => "Mover {column} para a direita",
+        "Timecode freewheel" => "Continuidade do código de tempo",
+        "Presets" => "Predefinições",
         "MP3 Rate Control" => "Controle de taxa MP3",
         "MP3 Bitrate" => "Taxa de bits MP3",
         "MP3 Quality" => "Qualidade MP3",
