@@ -111,7 +111,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Session",
             ["Setup"],
             Some("Cmd+2"),
-            "{frame_rate?: '29.97 Drop'…, feet_frames_rate?: 24|23.976|null, bit_depth?: 16|24|32f, recording_format?: wav|aiff, split_mono?: bool, stereo_pan_depth_db?: 0|-3|-4.5|-6, timecode_start?: position, name?}",
+            "{frame_rate?: '29.97 Drop'…, feet_frames_rate?: 24|23.976|null, bit_depth?: 16|24|32f, recording_format?: wav|aiff, split_mono?: bool, stereo_pan_depth_db?: 0|-3|-4.5|-6, timecode_start?: position, name?, align_bus_meters?: bool, align_input_meters?: bool}",
             always,
             session_setup
         ),
@@ -239,7 +239,14 @@ fn session_setup(e: &mut Engine, p: &Value) -> Result<Value> {
                 .ok_or_else(|| bad("setup.session", "stereo_pan_depth_db must be 0, -3, -4.5 or -6"))
         })
         .transpose()?;
+    let mut meter_timing = soundcraft_model::meter_timing::MeterTiming::of(&e.session().edit);
+    for (key, setting) in [("align_bus_meters", &mut meter_timing.busses), ("align_input_meters", &mut meter_timing.inputs)] {
+        if let Some(value) = p.get(key) {
+            *setting = value.as_bool().ok_or_else(|| bad("setup.session", format!("`{key}` must be a boolean")))?;
+        }
+    }
     let s = e.session_mut();
+    meter_timing.store(&mut s.edit);
     if let Some(depth) = pan_depth {
         s.edit.values.insert(soundcraft_model::STEREO_PAN_DEPTH.into(), depth);
     }
@@ -265,6 +272,6 @@ fn session_setup(e: &mut Engine, p: &Value) -> Result<Value> {
         s.name = n.to_string();
     }
     Ok(
-        json!({"frame_rate": s.frame_rate.label(), "feet_frames_rate": s.feet_frames_rate_override().map(FeetFramesRate::id), "bit_depth": s.bit_depth, "sample_rate": s.sample_rate.hz(), "recording_format": RecordingFormat::of(s).label(), "split_mono": soundcraft_model::recording::split_mono(s), "stereo_pan_depth_db": soundcraft_model::stereo_pan_depth(&s.edit).unwrap_or(-3.0)}),
+        json!({"frame_rate": s.frame_rate.label(), "feet_frames_rate": s.feet_frames_rate_override().map(FeetFramesRate::id), "bit_depth": s.bit_depth, "sample_rate": s.sample_rate.hz(), "recording_format": RecordingFormat::of(s).label(), "split_mono": soundcraft_model::recording::split_mono(s), "stereo_pan_depth_db": soundcraft_model::stereo_pan_depth(&s.edit).unwrap_or(-3.0), "align_bus_meters": meter_timing.busses, "align_input_meters": meter_timing.inputs}),
     )
 }

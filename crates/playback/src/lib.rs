@@ -88,6 +88,8 @@ pub struct MeterSnapshot {
     pub tracks: HashMap<TrackId, StripMeter>,
     pub main: StripMeter,
     pub busses: HashMap<BusId, StripMeter>,
+    /// Raw hardware input peaks in device channel order.
+    pub inputs: Vec<f32>,
     /// Total compensated output delay of the latest render or stopped-path report.
     pub output_delay_samples: Option<usize>,
     /// Something was written since the UI last took the values.
@@ -116,11 +118,19 @@ impl MeterSnapshot {
         }
     }
 
+    fn accumulate_inputs(&mut self, inputs: &[f32]) {
+        self.inputs.resize(inputs.len(), 0.0);
+        for (peak, &sample) in self.inputs.iter_mut().zip(inputs) {
+            *peak = peak.max(sample);
+        }
+    }
+
     /// Start a new accumulation period, keeping every entry and its storage.
     fn reset_levels(&mut self) {
         self.main.reset_levels();
         self.tracks.values_mut().for_each(StripMeter::reset_levels);
         self.busses.values_mut().for_each(StripMeter::reset_levels);
+        self.inputs.fill(0.0);
         self.fresh = false;
     }
 

@@ -437,6 +437,7 @@ pub enum Dialog {
         recording_format: RecordingFormat,
         split_mono: bool,
         pan_depth_db: Option<f64>,
+        meter_timing: soundcraft_model::meter_timing::MeterTiming,
     },
     // Clip › Loop…: `length` is typed in `format`, measured from `start` (the first selected clip's).
     // `filled` is the text the field opened with and the exact length it stands for.
@@ -1271,6 +1272,7 @@ impl Dialogs {
                 recording_format: RecordingFormat::of(e.session()),
                 split_mono: soundcraft_model::recording::split_mono(e.session()),
                 pan_depth_db: soundcraft_model::stereo_pan_depth(&e.session().edit),
+                meter_timing: soundcraft_model::meter_timing::MeterTiming::of(&e.session().edit),
             },
             "file.score_setup" => {
                 let s = soundcraft_engine::score::ScoreSetup::from_session(e.session());
@@ -2911,7 +2913,9 @@ fn score_staff_and_margin_controls(ui: &mut egui::Ui, paper: &mut ScorePaper) {
 }
 
 fn session_setup_form(app: &SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<DialogCommand> {
-    let Dialog::Session { frame_rate, feet_frames_rate, bit_depth, recording_format, split_mono, pan_depth_db } = dialog else { return None };
+    let Dialog::Session { frame_rate, feet_frames_rate, bit_depth, recording_format, split_mono, pan_depth_db, meter_timing } = dialog else {
+        return None;
+    };
     ui.horizontal(|ui| {
         ui.label(crate::localization::text("Total mix delay"));
         let delay = app.meter_snapshot.output_delay_samples;
@@ -2920,6 +2924,26 @@ fn session_setup_form(app: &SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, en
             delay.map_or_else(|| crate::localization::text("Unavailable").to_owned(), |samples| app.ui.delay_time_mode.format_samples(samples, rate));
         ui.label(value);
     });
+    crate::widgets::checkbox(ui, &mut meter_timing.busses, crate::localization::text("Align Bus Meters to Output"));
+    crate::widgets::checkbox(ui, &mut meter_timing.inputs, crate::localization::text("Align Input Meters to Output"));
+    if !app.meter_snapshot.inputs.is_empty() {
+        egui::ScrollArea::vertical().id_salt("input_meter_levels").max_height(128.0).show(ui, |ui| {
+            for (index, &peak) in app.meter_snapshot.inputs.iter().enumerate() {
+                let label = crate::localized_format!("Hardware input {} level", index + 1);
+                let peak = if app.meters_live() { peak } else { 0.0 };
+                let value = crate::localized_format!("{} dBFS", crate::widgets::db_text(soundcraft_dsp::gain_to_db(peak)));
+                ui.horizontal(|ui| {
+                    ui.label(&label);
+                    let meter = ui.add(egui::ProgressBar::new(crate::widgets::level_pos(peak)).text(&value));
+                    meter.widget_info(|| {
+                        let mut info = egui::WidgetInfo::labeled(egui::Role::Meter, true, &label);
+                        info.current_text_value = Some(value.clone());
+                        info
+                    });
+                });
+            }
+        });
+    }
     egui::ComboBox::from_label(crate::localization::text("Timecode Rate")).selected_text(crate::localization::text(frame_rate.as_str())).show_ui(
         ui,
         |ui| {
@@ -2964,6 +2988,7 @@ fn session_setup_form(app: &SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, en
     if buttons(ui, "OK", enter) {
         let mut params = json!({
             "frame_rate": frame_rate, "feet_frames_rate": feet_frames_rate.map(soundcraft_model::FeetFramesRate::id), "bit_depth": bit_depth, "recording_format": recording_format.label(), "split_mono": split_mono,
+            "align_bus_meters": meter_timing.busses, "align_input_meters": meter_timing.inputs,
         });
         if let Some(depth) = pan_depth_db {
             params["stereo_pan_depth_db"] = json!(depth);
@@ -5481,6 +5506,37 @@ mod tests {
             h.state_mut().meter_snapshot.output_delay_samples = Some(samples);
             h.run_steps(2);
             assert!(h.query_by_label(&format!("{samples} samples")).is_some());
+        }
+    }
+
+    #[test]
+    fn session_setup_toggles_bus_and_raw_input_meter_timing_independently() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_model::meter_timing::MeterTiming;
+        let _palette = crate::theme::lock_test_palette();
+        let app = SoundApp::new(Engine::default(), None, crate::Services::default());
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1000.0, 750.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        let timing = |app: &SoundApp| MeterTiming::of(&app.engine.session().edit);
+        assert_eq!(timing(h.state()), MeterTiming::default());
+        for (label, expected) in [
+            ("Align Bus Meters to Output", MeterTiming { busses: true, inputs: false }),
+            ("Align Input Meters to Output", MeterTiming { busses: true, inputs: true }),
+            ("Align Bus Meters to Output", MeterTiming { busses: false, inputs: true }),
+        ] {
+            let app = h.state_mut();
+            assert!(app.dialogs.open_for_command(&app.engine, "setup.session"));
+            h.run_steps(3);
+            h.get_by_role_and_label(egui::Role::CheckBox, label).click();
+            h.run_steps(2);
+            h.get_by_label("OK").click();
+            h.run_steps(2);
+            assert_eq!(timing(h.state()), expected);
         }
     }
 

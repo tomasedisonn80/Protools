@@ -3019,3 +3019,6 @@ mix	{} +{}	{} +{}
 	Audio Imports	音频导入
 	Some saved audio imports could not resume. Reopen the session when the files are available.	部分已保存的音频导入无法恢复。文件可用后请重新打开会话。
 	The audio import needs a valid absolute path.	音频导入需要有效的绝对路径。
+	Align Bus Meters to Output	将总线电平表与输出对齐
+	Align Input Meters to Output	将输入电平表与输出对齐
+	Hardware input {} level	硬件输入 {} 电平

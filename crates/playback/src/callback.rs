@@ -4,6 +4,7 @@ use super::{
     Shared, SyncSender, TrackId, devices, itu_stereo_fold, main_channels, midi, record, sync_channel,
 };
 use soundcraft_mix::{AuditionEvent, LiveMidi, has_midi_thru, midi_port_bit};
+use soundcraft_model::meter_timing::MeterTiming;
 use soundcraft_model::{
     MidiInput, Speaker,
     audio_pull::AudioPull,
@@ -280,6 +281,8 @@ pub(crate) struct AudioState {
     /// Meters of blocks rendered while the UI held the shared snapshot (`try_lock` failed), so
     /// their peaks reach it with the next block instead of being lost.
     pub(crate) unsent: MeterSnapshot,
+    meter_timing: MeterTiming,
+    reset_meter_timing: MeterTiming,
     loudness: super::loudness::Measurement,
     /// Session playback monitor ramp as remaining and total device frames.
     monitor_start_fade: (u32, u32),
@@ -366,6 +369,8 @@ impl AudioState {
             #[cfg(test)]
             before_capture: None,
             unsent: MeterSnapshot::default(),
+            meter_timing: MeterTiming::default(),
+            reset_meter_timing: MeterTiming::default(),
             monitor_start_fade: (0, 0),
             forget_shared: Vec::new(),
         }
@@ -958,13 +963,32 @@ impl AudioState {
     /// Hand this block's meters to the UI without blocking: they are folded (max) into what the
     /// UI has not taken yet. If the UI holds the snapshot right now, they wait in `unsent`.
     fn publish_meters(&mut self, frames: usize) {
+        let timing = MeterTiming::of(&self.session.edit);
+        if timing.busses != self.meter_timing.busses {
+            self.unsent.busses.clear();
+            self.reset_meter_timing.busses = true;
+        }
+        if timing.inputs != self.meter_timing.inputs {
+            self.unsent.inputs.fill(0.0);
+            self.reset_meter_timing.inputs = true;
+        }
+        self.meter_timing = timing;
         self.unsent.accumulate(&self.mix.main_meter, &self.mix.meters);
-        self.unsent.accumulate_busses(self.mix.measure_bus_peaks(frames));
+        self.unsent.accumulate_busses(self.mix.measure_bus_peaks_for_output(frames, timing.busses));
+        self.unsent.accumulate_inputs(self.mix.measure_input_peaks(frames, timing.inputs));
         self.unsent.output_delay_samples = Some(self.mix.latency);
         self.forget_meters();
         if let Ok(mut m) = self.shared.meters.try_lock() {
+            let reset = std::mem::take(&mut self.reset_meter_timing);
+            if reset.busses {
+                m.busses.clear();
+            }
+            if reset.inputs {
+                m.inputs.fill(0.0);
+            }
             m.accumulate(&self.unsent.main, &self.unsent.tracks);
             m.accumulate_busses(&self.unsent.busses);
+            m.accumulate_inputs(&self.unsent.inputs);
             m.output_delay_samples = self.unsent.output_delay_samples;
             self.unsent.reset_levels();
         }
@@ -1503,6 +1527,7 @@ pub(crate) fn take_meter_snapshot(source: &mut MeterSnapshot, out: &mut MeterSna
         // No block since the last take: keep readings for destinations still in the snapshot.
         out.tracks.retain(|id, _| source.tracks.contains_key(id));
         out.busses.retain(|id, _| source.busses.contains_key(id));
+        out.inputs.truncate(source.inputs.len());
         return false;
     }
     copy_meter_snapshot(source, out);
@@ -1515,6 +1540,7 @@ pub(crate) fn copy_meter_snapshot(source: &MeterSnapshot, out: &mut MeterSnapsho
     for (id, meter) in &source.tracks {
         out.tracks.entry(*id).or_default().copy_from(meter);
     }
+    out.inputs.clone_from(&source.inputs);
     out.main.copy_from(&source.main);
     out.output_delay_samples = source.output_delay_samples;
     out.busses.retain(|id, _| source.busses.contains_key(id));

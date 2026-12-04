@@ -386,6 +386,71 @@ fn strip_delay_snapshot_distinguishes_reported_insert_delay_from_compensation() 
 }
 
 #[test]
+fn bus_and_hardware_input_meter_timing_follow_the_output_independently() {
+    use soundcraft_model::{ChannelFormat, Clip, Insert, Route, SourceAudio, SourceId, TrackKind, meter_timing::MeterTiming};
+    let mut session = Session::default();
+    session.edit.click = false;
+    session.edit.delay_compensation = true;
+    let bus = session.add_bus("Metered return", ChannelFormat::Stereo);
+    let voice = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Monitored input"));
+    let clip_track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Bus source"));
+    let aux = session.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Bus return"));
+    let master = session.add_track(TrackKind::Master, ChannelFormat::Stereo, Some("Delayed main"));
+    let voice = session.track_mut(voice).unwrap();
+    voice.mixer.input = Route::Hardware("In 1".into());
+    voice.mixer.input_monitor = true;
+    voice.mixer.pan = vec![-1.0];
+    session.track_mut(aux).unwrap().mixer.input = Route::Bus(bus);
+    let mut comp = Insert::new("compressor");
+    comp.params.extend([("lookahead".into(), 5.0), ("ratio".into(), 1.0)]);
+    session.track_mut(master).unwrap().mixer.inserts[0] = Some(comp);
+    let mut samples = vec![0.0; 512];
+    samples[8] = 0.25;
+    let source = SourceId(900);
+    session.pool.insert(source, Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![samples] })));
+    let clip = Clip::audio(session.new_clip_id(), "One bus impulse", source, 0, 0, 512);
+    let source_track = session.track_mut(clip_track).unwrap();
+    source_track.mixer.pan = vec![1.0];
+    source_track.mixer.output = Route::Bus(bus);
+    source_track.playlist_mut().unwrap().clips.push(clip);
+
+    for block in [48, 64, 113] {
+        for (busses, inputs) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut config = session.clone();
+            MeterTiming { busses, inputs }.store(&mut config.edit);
+            let shared = Arc::new(Shared::default());
+            let (tx, rx) = channel();
+            let mut state = AudioState::new(rx, Arc::clone(&shared), Arc::new(config), 48_000.0, channel().0);
+            let input = record::InputRing::new(2, 48_000);
+            let mut input_pcm = vec![0.0; 2 * 1_024];
+            input_pcm[16] = 0.375;
+            input_pcm[17] = -0.625;
+            input.push(&input_pcm);
+            tx.send(Cmd::Input(input)).unwrap();
+            tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
+            let mut pcm = vec![0.0; block * 2];
+            let mut meters = MeterSnapshot::default();
+            let output_time = 248;
+            for start in (0..512).step_by(block) {
+                state.fill(&mut pcm, 2);
+                assert!(take_meter_snapshot(&mut shared.meters.lock().unwrap(), &mut meters));
+                let b = meters.busses[&bus].peak[1];
+                let input = &meters.inputs;
+                let expected_bus = if busses { output_time } else { 8 };
+                let expected_input = if inputs { output_time } else { 8 };
+                let contains = |at| (start..start + block).contains(&at);
+                assert_eq!(b, if contains(expected_bus) { 0.25 } else { 0.0 }, "bus {busses}/{inputs}, block {start}");
+                assert_eq!(input, if contains(expected_input) { &[0.375, 0.625] } else { &[0.0, 0.0] }, "input {busses}/{inputs}, block {start}");
+                for (index, frame) in pcm.chunks_exact(2).enumerate() {
+                    let expected = if start + index == output_time { [0.375, 0.25] } else { [0.0, 0.0] };
+                    assert_eq!(frame, expected, "audio sample {} at bus {busses}/input {inputs}", start + index);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn total_mix_delay_reports_track_and_return_inserts_and_refreshes_after_removal() {
     use soundcraft_model::{ChannelFormat, Insert, Route, TrackKind};
     let mut s = Session::default();
