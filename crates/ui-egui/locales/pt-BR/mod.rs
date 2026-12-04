@@ -1,6 +1,18 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Alt-drag to an audio track to render a copy" => "Arraste com Alt até uma faixa de áudio para renderizar uma cópia",
+        "Waiting for a stopped external timecode position" => "Aguardando uma posição de código de tempo externo com o transporte parado",
+        "{rate} fps" => "{rate} qps",
+        "Catalog audio available: {}" => "Áudio do catálogo disponível: {}",
+        "Incoming MIDI Timecode is outside the external span" => "O código de tempo MIDI recebido está fora do intervalo externo",
+        "Incoming MIDI Timecode is outside the session timeline" => "O código de tempo MIDI recebido está fora da linha do tempo da sessão",
+        "Located to incoming MIDI Timecode" => "Posição ajustada pelo código de tempo MIDI recebido",
+        "Reverse effect" => "Inverter efeito",
+        "Whole source" => "Fonte inteira",
+        "Retain tails in selection" => "Manter caudas na seleção",
+        "Show timecode subframes" => "Mostrar subquadros do código de tempo",
+        "External timecode span" => "Intervalo do código de tempo externo",
         "CD track number" => "Número da faixa do CD",
         "Audio CD Track..." => "Faixa de CD de áudio...",
         "Import Audio CD Track" => "Importar faixa de CD de áudio",
