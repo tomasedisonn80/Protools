@@ -16,5 +16,8 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui, track: &Track) {
     if current != HeightMode::Manual {
         let percent = (current.elevation(track.mixer.surround.unwrap_or_default()) * 100.0).round() as i32;
         ui.label(crate::localized_format!("Automatic Height {percent}%", percent = percent));
+        if ui.button(text("Commit Height Automation")).clicked() {
+            let _ = app.run("mix.commit_surround_height", json!({"track":track.id}));
+        }
     }
 }

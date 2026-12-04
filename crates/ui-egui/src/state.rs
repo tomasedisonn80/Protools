@@ -9,6 +9,10 @@ pub enum MainWindow {
 #[derive(Debug, Clone, Copy)]
 pub struct DragSource(pub u64);
 
+/// A registered movie dragged from the Clip List.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DragPicture(pub soundcraft_model::SourceId);
+
 /// Drag-and-drop payload for a Clip List entry without a timeline track.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DragCapture {

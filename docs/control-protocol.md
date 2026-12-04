@@ -130,6 +130,18 @@ For one movie, turn on **Use embedded movie timecode** to place its picture star
 soundcraft-cli app --port $P file.import_video '{"path":"/media/picture.mov","movie_timecode":true}'
 ```
 
+Choose a specific **Destination video track** and turn on **Replace active picture playlist** to load a new picture cut. This picture-only import keeps the destination's alternate playlists. Undo restores the previous active cut in one step.
+
+```sh
+soundcraft-cli app --port $P file.import_video '{"path":"/media/new-cut.mov","track":"Picture Alternate","replace_playlist":true}'
+```
+
+To reuse an imported movie, drag its **(picture)** file row from the Clip List to a Video track. With a Video track selected, the row also offers **Place Picture at Edit Selection**. Either action creates a clip that refers to the original picture source.
+
+```sh
+soundcraft-cli app --port $P video.place_source '{"source":14,"track":"Picture Alternate","at":96000}'
+```
+
 To extract audio later, use **Extract Movie Audio at Clip** in the picture clip's context menu or the Clip List. The new audio clip starts at the picture's current timeline position and uses its current source offset and duration. `video.extract_audio` accepts a `clip` ID and an optional destination audio `track`. The destination must have room for the extracted clip.
 
 **File › Bounce Movie** renders the main picture track and main mix to a MOV with Motion JPEG picture. Choose **PCM (16-bit)** or **AAC** under **Movie audio codec**. Both use the same picture and audio range. The bounce aligns the Edit selection to whole session frames. With an insertion point, it uses the full picture range. **Include timecode track** writes the session's timecode rate and first delivery frame to a separate movie track. The desktop dialog uses the same progress and cancellation controls as Bounce Mix.

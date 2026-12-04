@@ -44,7 +44,13 @@ fn source_is_selected(app: &SoundApp, source: SourceId) -> bool {
 #[derive(Clone, Copy)]
 enum ClipRow {
     Source(usize),
+    Picture(usize),
     Clip { track: usize, clip: usize },
+}
+
+enum VisibleClipRow {
+    Picture { source: SourceId, name: String },
+    Standard { id: u64, name: String, whole: bool, color: [u8; 3], selected: bool },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -91,6 +97,12 @@ fn clip_rows(s: &soundcraft_model::Session, needle: &str, options: ClipListOptio
         .enumerate()
         .filter(|(_, src)| options.category != ClipCategory::EditedClips && shown(&format!("{} ({}ch)", src.name, src.channels)))
         .map(|(i, _)| ClipRow::Source(i));
+    let pictures = s
+        .videos
+        .iter()
+        .enumerate()
+        .filter(|(_, video)| !options.hide_video && options.category != ClipCategory::EditedClips && shown(&video.name))
+        .map(|(index, _)| ClipRow::Picture(index));
     let clips = s.tracks.iter().enumerate().filter(|_| options.category != ClipCategory::Files).flat_map(|(track, tr)| {
         tr.clips()
             .iter()
@@ -98,15 +110,16 @@ fn clip_rows(s: &soundcraft_model::Session, needle: &str, options: ClipListOptio
             .filter(|(_, clip)| (!options.hide_video || !clip.is_video()) && shown(&clip.name))
             .map(move |(clip, _)| ClipRow::Clip { track, clip })
     });
-    let mut rows: Vec<_> = sources.chain(clips).collect();
+    let mut rows: Vec<_> = sources.chain(pictures).chain(clips).collect();
     match options.sort {
         ClipSort::TrackOrder => {}
         ClipSort::TimelineStart => rows.sort_by_key(|row| match *row {
-            ClipRow::Source(_) => None,
+            ClipRow::Source(_) | ClipRow::Picture(_) => None,
             ClipRow::Clip { track, clip } => Some(s.tracks[track].clips()[clip].start),
         }),
         ClipSort::Name => rows.sort_by_cached_key(|row| match *row {
             ClipRow::Source(i) => (false, s.sources[i].name.to_lowercase()),
+            ClipRow::Picture(i) => (false, s.videos[i].name.to_lowercase()),
             ClipRow::Clip { track, clip } => (true, s.tracks[track].clips()[clip].name.to_lowercase()),
         }),
     }
@@ -215,25 +228,42 @@ pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
         }
         let shown = shown.start.saturating_sub(captures.len())..shown.end.saturating_sub(captures.len());
         // Only the rows in view: what they show is read now, before any of them acts on the session.
-        let items: Vec<(u64, String, bool, [u8; 3], bool)> = {
+        let items: Vec<VisibleClipRow> = {
             let s = app.engine.session();
             rows.get(shown)
                 .unwrap_or_default()
                 .iter()
                 .filter_map(|row| match *row {
-                    ClipRow::Source(i) => s
-                        .sources
-                        .get(i)
-                        .map(|src| (src.id.0, format!("{} ({}ch)", src.name, src.channels), true, [150, 150, 150], source_is_selected(app, src.id))),
+                    ClipRow::Source(i) => s.sources.get(i).map(|src| VisibleClipRow::Standard {
+                        id: src.id.0,
+                        name: format!("{} ({}ch)", src.name, src.channels),
+                        whole: true,
+                        color: [150, 150, 150],
+                        selected: source_is_selected(app, src.id),
+                    }),
+                    ClipRow::Picture(i) => s.videos.get(i).map(|video| VisibleClipRow::Picture { source: video.id, name: video.name.clone() }),
                     ClipRow::Clip { track, clip } => {
                         let tr = s.tracks.get(track)?;
                         let c = tr.clips().get(clip)?;
-                        Some((c.id.0, c.name.clone(), false, c.color.unwrap_or(tr.color), selected_clips(app).contains(&c.id)))
+                        Some(VisibleClipRow::Standard {
+                            id: c.id.0,
+                            name: c.name.clone(),
+                            whole: false,
+                            color: c.color.unwrap_or(tr.color),
+                            selected: selected_clips(app).contains(&c.id),
+                        })
                     }
                 })
                 .collect()
         };
-        for (id, name, whole, color, selected) in items {
+        for item in items {
+            let (id, name, whole, color, selected) = match item {
+                VisibleClipRow::Picture { source, name } => {
+                    picture_file_row(app, ui, source, &name, row_h);
+                    continue;
+                }
+                VisibleClipRow::Standard { id, name, whole, color, selected } => (id, name, whole, color, selected),
+            };
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), if whole { Sense::click_and_drag() } else { Sense::click() });
             resp.widget_info(|| {
                 let label = if whole {
@@ -289,6 +319,30 @@ pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
             if resp.clicked() {
                 select_clip_list_row(app, id, whole, ui.input(|input| input.modifiers.command));
             }
+        }
+    });
+}
+
+fn picture_file_row(app: &mut SoundApp, ui: &mut Ui, source: SourceId, name: &str, height: f32) {
+    let label = crate::localized_format!("{name} (picture)", name = name);
+    let button = egui::Button::new(label).frame(false).sense(Sense::click_and_drag());
+    let response = ui.add_sized(vec2(ui.available_width(), height), button);
+    response.dnd_set_drag_payload(crate::state::DragPicture(source));
+    if response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
+    egui::Popup::menu(&response).show(|ui| {
+        let session = app.engine.session();
+        let target = session.edit.selected_tracks.iter().copied().find(|&track| {
+            session.track(track).is_some_and(|t| t.kind == soundcraft_model::TrackKind::Video && t.playlist().is_some())
+                && !soundcraft_engine::cmd::video_edit_locked(session, track)
+        });
+        let place = egui::Button::new(crate::localization::text("Place Picture at Edit Selection"));
+        if ui.add_enabled(target.is_some(), place).clicked()
+            && let Some(track) = target
+        {
+            let _ = app.run("video.place_source", json!({"source": source, "track": track}));
+            ui.close();
         }
     });
 }
@@ -650,7 +704,7 @@ mod tests {
             rows.into_iter()
                 .filter_map(|r| match r {
                     ClipRow::Clip { track, clip } => Some(s.tracks[track].clips()[clip].name.clone()),
-                    ClipRow::Source(_) => None,
+                    ClipRow::Source(_) | ClipRow::Picture(_) => None,
                 })
                 .collect()
         };

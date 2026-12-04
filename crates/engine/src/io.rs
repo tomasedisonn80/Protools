@@ -793,6 +793,11 @@ pub(crate) fn movie_audio_for_clip(path: &str, rate: soundcraft_time::SampleRate
     Ok(audio)
 }
 
+pub(crate) fn movie_clip_length(duration: f64, rate: SampleRate) -> Samples {
+    let length = (duration * rate.as_f64()).round();
+    if length.is_finite() { (length as Samples).clamp(1, Samples::from(rate.hz()) * 3600 * 48) } else { 1 }
+}
+
 pub(crate) struct VideoImportOptions {
     pub at: Samples,
     pub destination: Option<TrackId>,
@@ -833,9 +838,7 @@ pub(crate) fn import_video_with_options(e: &mut Engine, path: &str, bytes: Vec<u
         },
         Err(verr) => return Err(EngineError::Io(format!("{path}: {verr}"))),
     };
-    let sr = e.session().sample_rate.as_f64();
-    let len = (info.duration * sr).round();
-    let len = if len.is_finite() { (len as Samples).clamp(1, sr as Samples * 3600 * 48) } else { 1 };
+    let len = movie_clip_length(info.duration, e.session().sample_rate);
     let range = Range::new(at, at.saturating_add(len));
     if (require_picture || movie_timecode) && range.end > crate::cmd::MAX_POSITION {
         return Err(crate::cmd::bad("file.import_video", "the picture extends past the timeline limit"));

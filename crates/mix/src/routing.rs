@@ -25,6 +25,7 @@ pub(crate) struct RouteSettings {
     height_modes: HashMap<TrackId, HeightMode>,
     side_contributions: HashMap<TrackId, f32>,
     surround_divergence: HashMap<TrackId, SurroundDivergence>,
+    renderer_objects: HashSet<BusId>,
     surround_paths: HashMap<TrackId, SurroundPath>,
     object_presentations: HashMap<TrackId, ObjectPresentation>,
     keys: HashMap<TrackId, [Option<BusId>; INSERT_SLOTS]>,
@@ -57,6 +58,8 @@ impl RouteSettings {
         for track in SurroundDivergence::configured_tracks(&s.edit) {
             self.surround_divergence.entry(track).or_insert_with(|| SurroundDivergence::read(&s.edit, track));
         }
+        self.renderer_objects.clear();
+        self.renderer_objects.extend(soundcraft_model::renderer_inputs::inputs(s).filter(|(address, _)| *address > 0).map(|(_, bus)| bus.id));
         self.surround_paths.clear();
         for id in surround_path::active_tracks(&s.edit) {
             let path = SurroundPath::read(&s.edit, id);
@@ -122,6 +125,10 @@ impl RouteSettings {
 
     pub(crate) fn surround_path(&self, track: TrackId) -> Option<SurroundPath> {
         self.surround_paths.get(&track).copied()
+    }
+
+    pub(crate) fn is_renderer_object(&self, bus: BusId) -> bool {
+        self.renderer_objects.contains(&bus)
     }
 
     pub(crate) fn side_contribution(&self, track: TrackId) -> Option<f32> {
@@ -237,7 +244,7 @@ fn hash_spatial_settings(session: &Session, hash: &mut impl Hasher) {
             value.to_bits().hash(hash);
         }
     }
-    for prefix in ["mix.spatial_cluster.", "object."] {
+    for prefix in ["mix.spatial_cluster.", "object.", "renderer.local.input."] {
         for key in session.edit.flags.range::<str, _>((Included(prefix), Unbounded)).take_while(|key| key.starts_with(prefix)) {
             key.hash(hash);
         }

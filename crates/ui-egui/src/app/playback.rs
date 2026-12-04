@@ -1255,7 +1255,7 @@ impl SoundApp {
         }
     }
 
-    pub(super) fn refresh_playback_monitor(&self) {
+    pub(crate) fn refresh_playback_monitor(&self) {
         if let Some(player) = &self.player {
             player.update_session(self.playback_session());
         }
@@ -1310,6 +1310,7 @@ impl SoundApp {
             }
         }
         self.overlay_recalled_presets(&mut session);
+        self.extra.apply_renderer_monitor(&mut session);
         session
     }
 

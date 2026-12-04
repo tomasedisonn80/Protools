@@ -2578,3 +2578,24 @@ automation	trim	微调
 	Interpret at session sample rate	按会话采样率解释
 	Keep every decoded frame. Playback speed and pitch follow the session rate.	保留每个解码帧。播放速度和音高随会话采样率变化。
 	Open Task Manager	打开任务管理器
+	Commit Height Automation	提交高度自动化
+	Mute Beds	静音声床
+	Mute Objects	静音对象
+	Subdivision {value}	细分 {value}
+	Subdivision for Pad {note} · {value}	鼓垫 {note} 的细分 · {value}
+	1/4 triplet	四分三连音
+	1/8 triplet	八分三连音
+	1/16 triplet	十六分三连音
+	1/32 triplet	三十二分三连音
+	Direction {value}	方向 {value}
+	Direction for Pad {note} · {value}	鼓垫 {note} 的方向 · {value}
+	Forward	正向
+	Alternating	往返
+	Play forward and then backward without repeating the endpoints.	先正向再反向播放，首尾步不重复。
+	Copy batch {id} progress	复制批次 {id} 的进度
+	Copy batch {id}	复制批次 {id}
+	Priority copy {source}	优先复制 {source}
+	{name} (picture)	{name}（画面）
+	Place Picture at Edit Selection	将画面放置在编辑选区
+	Create Renderer Inputs	创建渲染器输入
+	Renderer Object Output	渲染器对象输出

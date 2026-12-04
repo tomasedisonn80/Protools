@@ -1675,11 +1675,13 @@ fn nudge_content(e: &mut Engine, p: &Value, direction: Samples) -> Result<Value>
 
 /// Same-track placement at the existing start is a no-op; quantization is a separate command.
 fn move_clips(e: &mut Engine, p: &Value) -> Result<Value> {
-    let ids = clip_ids_param(e, p);
-    if ids.is_empty() {
+    let requested = clip_ids_param(e, p);
+    if requested.is_empty() {
         return Err(bad("edit.move_clips", "no clips"));
     }
     let s = e.session();
+    let ids = super::loop_move_clips(s, &requested)?;
+    let anchor = ops::first_movable(s, &requested);
     let dest = match track_param(e, "edit.move_clips", p, "track")? {
         Some(to) => ids
             .iter()
@@ -1691,11 +1693,11 @@ fn move_clips(e: &mut Engine, p: &Value) -> Result<Value> {
     let first = ops::first_movable(s, &ids);
     let delta = match (position_param(e, "edit.move_clips", p, "by")?, position_param(e, "edit.move_clips", p, "to")?) {
         (Some(by), _) => by,
-        (None, Some(to)) => to.saturating_sub(first.map_or(0, |c| c.start)),
+        (None, Some(to)) => to.saturating_sub(anchor.map_or(0, |c| c.start)),
         _ => 0,
     };
     let mode = s.edit.edit_mode;
-    let delta = match first {
+    let delta = match anchor {
         Some(_) if mode.is_grid() && p.get("to").is_some() && delta == 0 && dest.iter().all(|(from, to)| from == to) => 0,
         Some(c) if mode.is_grid() && p.get("to").is_some() => ops::grid_delta(s, c, delta, mode == EditMode::GridRelative, &ids),
         _ => delta,

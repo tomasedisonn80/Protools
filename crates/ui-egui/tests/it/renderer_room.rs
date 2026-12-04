@@ -328,3 +328,63 @@ fn output_window_writes_a_timed_glide_with_the_transport_running() {
     assert_eq!(x.last().unwrap().value, 0.75);
     assert_eq!(y.last().unwrap().value, -1.0);
 }
+
+#[test]
+fn output_window_commits_automatic_height_to_the_editable_height_lane() {
+    use soundcraft_model::{AutoParam, surround_automation::SurroundLane, surround_height::HeightMode};
+
+    let mut harness = open_room();
+    harness.state_mut().run("window.renderer", json!({"value":false})).unwrap();
+    let track = harness.state().engine.session().track_by_name("Low fixture").unwrap().id;
+    for (at, value) in [(0, -1.0), (768, 1.0)] {
+        harness.state_mut().run("automation.set_point", json!({"track":track,"param":SurroundLane::FrontBack.id(),"at":at,"value":value})).unwrap();
+    }
+    harness.state_mut().run("mix.surround_pan", json!({"track":track,"height_mode":"front_rises"})).unwrap();
+    harness.state_mut().ui.output_windows.push(track);
+    harness.run_steps(4);
+    harness.get_by_label("Commit Height Automation").click();
+    harness.run_steps(3);
+    let session = harness.state().engine.session();
+    assert_eq!(HeightMode::read(&session.edit,track), HeightMode::Manual);
+    let lane = session.track(track).unwrap().lane(&AutoParam::parse(SurroundLane::Height.id()).unwrap()).unwrap();
+    assert_eq!(lane.points.iter().map(|point| (point.at, point.value)).collect::<Vec<_>>(), [(0,0.0),(768,1.0)]);
+}
+
+#[test]
+fn renderer_creates_repeatable_bed_and_object_input_paths_from_the_window() {
+    let mut harness = open_room();
+    harness.get_by_label("Create Renderer Inputs").click();
+    harness.run_steps(2);
+    let inputs = |harness: &Harness<'_, SoundApp>| {
+        soundcraft_model::renderer_inputs::inputs(harness.state().engine.session())
+            .map(|(address, bus)| (address, bus.id, bus.format.channels()))
+            .collect::<Vec<_>>()
+    };
+    let before = inputs(&harness);
+    assert_eq!(before.iter().map(|&(address, _, n)| (address,n)).collect::<Vec<_>>(),[(0,10),(1,1),(2,1),(3,2),(4,2)]);
+    harness.get_by_label("Create Renderer Inputs").click();
+    harness.run_steps(2);
+    assert_eq!(inputs(&harness), before);
+}
+
+#[test]
+fn renderer_object_output_selector_routes_two_tracks_to_distinct_inputs() {
+    use egui::accesskit::Role;
+    use soundcraft_model::Route;
+
+    let mut harness = open_room();
+    harness.get_by_label("Create Renderer Inputs").click();
+    harness.run_steps(2);
+    for (name,address) in [("Low fixture",1),("High fixture",2)] {
+        let track = harness.state().engine.session().track_by_name(name).unwrap().id;
+        harness.state_mut().run("edit.select", json!({"track":track,"start":0,"end":0})).unwrap();
+        harness.run_steps(2);
+        harness.get_by_role_and_label(Role::ComboBox, "Renderer Object Output").click();
+        harness.run_steps(2);
+        harness.get_by_label(&format!("{address} · Renderer Object {address}")).click();
+        harness.run_steps(2);
+        let session = harness.state().engine.session();
+        let (_,bus) = soundcraft_model::renderer_inputs::inputs(session).find(|(number,_)| *number==address).unwrap();
+        assert_eq!(session.track(track).unwrap().mixer.output, Route::Bus(bus.id));
+    }
+}

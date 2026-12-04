@@ -1061,6 +1061,7 @@ impl MixEngine {
         if self.route_settings.output(t.id) {
             return;
         }
+        let dry_object_output = matches!(t.mixer.output, Route::Bus(bus) if self.route_settings.is_renderer_object(bus));
         let (dst, dst_fmt) = match &t.mixer.output {
             Route::Main => (&mut self.main, self.main_fmt),
             Route::Bus(b) => match self.busses.get_mut(b) {
@@ -1107,6 +1108,9 @@ impl MixEngine {
             let spec = PanSpec { stereo, surround: position.as_ref(), spatial: self.route_settings.spatial_cluster(t.id), object, path: trajectory, divergence };
             let destinations = dst.len();
             let matrix = |panner: &PanSpec<'_>| {
+                if dry_object_output && src.len() == destinations {
+                    return pan::identity_matrix(destinations);
+                }
                 let mut matrix = build_matrix(src_fmt, src.len(), dst_fmt, destinations, panner, law);
                 if let Some(side) = side.filter(|_| panner.surround.is_some() || panner.spatial.is_some()) {
                     pan::side_mix(&mut matrix, dst_fmt, side, panner.object.map(|object| object.zone));
