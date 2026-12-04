@@ -222,6 +222,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             super::clip_warp::move_exterior
         ),
+        cmd!(
+            "clip.reset_warp",
+            "Reset Warp Timing",
+            [],
+            None,
+            "{clip?} — restore the original source timing and retain the Warp anchors",
+            has_selection,
+            super::clip_warp::reset
+        ),
         cmd!("clip.remove_warp", "Remove Warp", ["Clip"], None, "{clips?}", has_selection, remove_warp),
         cmd!(
             "clip.place_source",

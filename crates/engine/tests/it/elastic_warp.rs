@@ -90,3 +90,78 @@ fn exterior_collision_and_source_event_crossing_leave_arrangement_intact() {
         assert_eq!(engine.session().find_clip(neighbor.id).unwrap().1.range(), neighbor.range());
     }
 }
+
+#[test]
+fn reset_retains_original_source_anchors_across_undo_reopen_and_a_new_warp() {
+    let (mut engine, track, original) = fixture();
+    let dry = pcm(&engine, track, 0, 10_000);
+    let params = json!({"clip": original.id});
+    // Start with an existing saved uniform pitch-preserving stretch, then edit both exteriors.
+    engine.execute("track.elastic", &json!({"track": track, "algorithm": "polyphonic"})).unwrap();
+    engine.execute("clip.elastic_properties", &json!({"clip": original.id, "ratio": 1.25})).unwrap();
+    let baked_source = engine.session().find_clip(original.id).unwrap().1.source();
+    let legacy_pcm = pcm(&engine, track, 0, 10_000);
+    assert_ne!(legacy_pcm, dry);
+    assert_ne!(baked_source, original.source());
+    engine.execute("clip.warp_anchors", &json!({"clip": original.id, "anchors": [600, 1900, 2900]})).unwrap();
+    let stretched_pins = anchors(&mut engine, &original);
+    assert_eq!(
+        stretched_pins,
+        json!([
+            {"source": 600, "target": 4750}, {"source": 1900, "target": 6375}, {"source": 2900, "target": 7625}
+        ])
+    );
+    let right = move_to(&mut engine, &original, 3560, 8500);
+    let both = move_to(&mut engine, &original, 150, 4010);
+    assert!(both["start"].as_i64().unwrap() < original.start);
+    assert_eq!(both["end"], right["end"]);
+    assert_eq!(both["anchors"], stretched_pins);
+    let warped_pcm = pcm(&engine, track, 0, 10_000);
+    assert_ne!(warped_pcm, dry);
+
+    let pin_positions = json!([{"source": 600, "target": 4600}, {"source": 1900, "target": 5900}, {"source": 2900, "target": 6900}]);
+    let reset = engine.execute("clip.reset_warp", &params).unwrap();
+    assert_eq!(reset["anchors"], pin_positions);
+    assert_eq!(reset["timing_edited"], false);
+    assert_eq!(engine.session().find_clip(original.id).unwrap().1, &original);
+    assert_eq!(pcm(&engine, track, 0, 10_000), dry);
+    engine.execute("edit.undo", &Value::Null).unwrap();
+    assert_eq!(anchors(&mut engine, &original), stretched_pins);
+    assert_eq!(pcm(&engine, track, 0, 10_000), warped_pcm);
+    engine.execute("edit.redo", &Value::Null).unwrap();
+    assert_eq!(anchors(&mut engine, &original), pin_positions);
+
+    let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-warp-anchors").unwrap();
+    let path = dir.join("Warp anchors.scraft");
+    let path = path.to_str().unwrap();
+    io::save_session(&mut engine, path).unwrap();
+    let mut reopened = Engine::default();
+    assert!(io::open_session(&mut reopened, path).unwrap().is_empty());
+    assert_eq!(anchors(&mut reopened, &original), pin_positions);
+    assert_eq!(pcm(&reopened, track, 0, 10_000), dry);
+
+    let edited = move_to(&mut reopened, &original, 3560, 7890);
+    assert_eq!(edited["anchors"], pin_positions);
+    let final_pcm = pcm(&reopened, track, 0, 10_000);
+    for (dry, final_channel) in dry.iter().zip(final_pcm) {
+        assert_eq!(&final_channel[..=6900], &dry[..=6900]);
+        assert_eq!(final_channel[7890], dry[7560]);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn reset_legacy_uniform_timing_preserves_source_offset_and_undo() {
+    let (mut engine, track, original) = fixture();
+    let dry = pcm(&engine, track, 0, 10_000);
+    engine.execute("track.elastic", &json!({"track": track, "algorithm": "rhythmic"})).unwrap();
+    engine.execute("clip.elastic_properties", &json!({"clip": original.id, "ratio": 1.25})).unwrap();
+    let stretched = engine.session().find_clip(original.id).unwrap().1.clone();
+    assert_ne!(stretched, original);
+    let reset = engine.execute("clip.reset_warp", &json!({"clip": original.id})).unwrap();
+    assert_eq!(reset["anchors"], json!([]));
+    assert_eq!(engine.session().find_clip(original.id).unwrap().1, &original);
+    assert_eq!(pcm(&engine, track, 0, 10_000), dry);
+    assert!(engine.undo());
+    assert_eq!(engine.session().find_clip(original.id).unwrap().1, &stretched);
+}

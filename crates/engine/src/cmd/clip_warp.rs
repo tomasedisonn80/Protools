@@ -11,6 +11,7 @@ use soundcraft_time::{MAX_POSITION, Range, Samples, to_samples};
 const SET: &str = "clip.warp_anchors";
 const QUERY: &str = "clip.warp_map";
 const MOVE: &str = "clip.warp_exterior";
+const RESET: &str = "clip.reset_warp";
 const MAX_ANCHORS: usize = 4096;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -149,6 +150,7 @@ pub struct WarpMap {
     pub start: Samples,
     pub end: Samples,
     pub exterior_rendered: bool,
+    pub timing_edited: bool,
 }
 
 pub fn warp_map(s: &Session, clip: &Clip) -> Result<WarpMap> {
@@ -162,7 +164,14 @@ pub fn warp_map(s: &Session, clip: &Clip) -> Result<WarpMap> {
         .flat_map(|warp| &warp.anchors)
         .map(|pin| WarpAnchor { source: pin.source, target: clip.start.saturating_add(pin.target) })
         .collect();
-    Ok(WarpMap { anchors, source_length, start: clip.start, end: clip.end(), exterior_rendered: warp.is_some_and(|warp| warp.rendered.is_some()) })
+    Ok(WarpMap {
+        anchors,
+        source_length,
+        start: clip.start,
+        end: clip.end(),
+        exterior_rendered: warp.is_some_and(|warp| warp.rendered.is_some()),
+        timing_edited: crate::edit::clip_needs_elastic_resolution(s, clip),
+    })
 }
 
 pub(super) fn query(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -422,6 +431,10 @@ pub(super) fn replace(s: &mut Session, track: TrackId, next: Clip) {
 
 pub(super) fn restored(s: &Session, clip: &Clip, command: &str) -> Result<Option<Clip>> {
     let Some(warp) = current_warp(s, clip, command)? else { return Ok(None) };
+    restore_source(s, clip, &warp, command).map(Some)
+}
+
+fn restore_source(s: &Session, clip: &Clip, warp: &Warp, command: &str) -> Result<Clip> {
     ensure_unlocked(clip, command)?;
     if s.pool.get(warp.source.id).is_none() {
         return Err(bad(command, "the original clip audio is unavailable"));
@@ -435,5 +448,58 @@ pub(super) fn restored(s: &Session, clip: &Clip, command: &str) -> Result<Option
     set_range(&mut restored, Range { start, end });
     restored.content = ClipContent::Audio { source: warp.source.id, offset: warp.source.offset };
     restored.stretch = 1.0;
-    Ok(Some(restored))
+    Ok(restored)
+}
+
+pub(super) fn reset(e: &mut Engine, p: &Value) -> Result<Value> {
+    let (track, clip) = selected(e, p, RESET)?;
+    let s = e.session();
+    if !crate::edit::clip_needs_elastic_resolution(s, clip) {
+        return query(e, p);
+    }
+
+    let (next, retained) = match current_warp(s, clip, RESET)? {
+        Some(mut warp) => {
+            let next = restore_source(s, clip, &warp, RESET)?;
+            for pin in &mut warp.anchors {
+                pin.target = pin.source;
+            }
+            warp.original_start_delta = 0;
+            warp.target_length = warp.source.length;
+            warp.rendered = None;
+            (next, Some(encode(&warp, RESET)?))
+        }
+        None => (reset_legacy(s, clip)?, None),
+    };
+    ensure_space(s, track, clip, next.range(), RESET)?;
+
+    let id = clip.id;
+    let s = e.session_mut();
+    super::clip::clear_legacy_warp(s, id);
+    s.edit.values.remove(&format!("clip.len0.{}", id.0));
+    if let Some(encoded) = retained {
+        store(s, id, encoded);
+    }
+    replace(s, track, next);
+    query(e, p)
+}
+
+fn reset_legacy(s: &Session, clip: &Clip) -> Result<Clip> {
+    ensure_unlocked(clip, RESET)?;
+    let mut next = clip.clone();
+    if s.edit.values.contains_key(&crate::edit::elastic_key(clip.id, "src")) {
+        let (source, offset, length) = super::clip::legacy_warp_original(s, clip.id)
+            .filter(|(source, _, _)| s.pool.get(*source).is_some())
+            .ok_or_else(|| bad(RESET, "the original clip audio is unavailable"))?;
+        next.content = ClipContent::Audio { source, offset };
+        next.length = length.max(1);
+    } else if let Some(&length) = s.edit.values.get(&format!("clip.len0.{}", clip.id.0)) {
+        next.length = to_samples(length).max(1);
+    }
+    if next.end() > MAX_POSITION {
+        return Err(bad(RESET, "move the clip so the original Warp range fits on the timeline"));
+    }
+    next.stretch = 1.0;
+    next.clamp_fades();
+    Ok(next)
 }

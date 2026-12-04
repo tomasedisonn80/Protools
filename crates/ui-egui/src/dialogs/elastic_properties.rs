@@ -53,10 +53,14 @@ impl WarpControls {
         if let Some(action) = self.anchor_controls(ui, clip) {
             return Some(action);
         }
-        if self.map.anchors.is_empty() {
-            return None;
+        if !self.map.anchors.is_empty()
+            && let Some(action) = self.exterior_controls(ui, clip)
+        {
+            return Some(action);
         }
-        self.exterior_controls(ui, clip)
+        ui.add_enabled(self.map.timing_edited, egui::Button::new(text("Reset Warp Timing")))
+            .clicked()
+            .then(|| ("clip.reset_warp".into(), json!({"clip": clip})))
     }
 
     fn anchor_controls(&mut self, ui: &mut Ui, clip: ClipId) -> Option<DialogCommand> {

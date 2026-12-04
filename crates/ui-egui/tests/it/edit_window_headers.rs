@@ -914,4 +914,18 @@ fn elastic_properties_moves_an_exterior_transient() {
     assert_eq!(pcm[0][2900], 0.5);
     assert_eq!(pcm[0][3560], 0.0);
     assert_eq!(pcm[0][3890], 0.8);
+
+    open(&mut h);
+    h.get_by_label("Reset Warp Timing").click();
+    h.run_steps(6);
+    let session = h.state().engine.session();
+    let active = session.find_clip(id).unwrap().1;
+    assert_eq!(active.source(), Some(source));
+    assert_eq!(active.range(), Range::new(4000, 8000));
+    let pcm = soundcraft_mix::render_clips(session, track, Range::new(4000, 8550));
+    assert_eq!(pcm[0][3560], 0.8);
+    assert_eq!(pcm[0][3890], 0.0);
+    open(&mut h);
+    h.get_by_label("600 → 4600");
+    h.get_by_label("2900 → 6900");
 }
