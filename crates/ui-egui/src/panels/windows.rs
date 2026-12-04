@@ -306,12 +306,13 @@ fn system_usage(app: &mut SoundApp, ctx: &egui::Context) {
 fn task_manager(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_task_manager;
     win(ctx, &mut open, "Task Manager", vec2(360.0, 320.0), |ui| {
+        let importing = app.imports.show_tasks(ui, app.doc_epoch);
         match &app.bounce {
             Some(b) => {
                 ui.label(crate::localized_format!("Bouncing {} ({:.0}%)", b.path().display(), b.progress() * 100.0));
                 ui.add(egui::ProgressBar::new(b.progress()));
             }
-            None if app.media_tasks.is_empty() => {
+            None if app.media_tasks.is_empty() && !importing => {
                 ui.label(crate::localization::text("No background tasks are running."));
             }
             None => {}

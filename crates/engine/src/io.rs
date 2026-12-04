@@ -104,6 +104,7 @@ pub(crate) use session::{
     DecodedFiles, PortableSessionOptions, create_saved_session, decode_file, load_session_template, open_session_linked, open_transfer_session,
     save_portable_session,
 };
+pub(crate) use session::save_session_with_import_jobs;
 pub use session::{open_session, save_copy, save_session, save_session_copy};
 pub(crate) use strip::transients_in_band;
 pub use strip::{

@@ -120,14 +120,14 @@ pub fn specs() -> Vec<CommandSpec> {
             let path = str_param(p, "path").map(str::to_string).or_else(|| e.path.clone()).ok_or_else(|| bad("session.save", "no path yet: pass `path` (Save As)"))?;
             refuse_replacing(e, "session.save", &crate::io::session_file(&path), p)?;
             crate::window_layouts::store(e, "session.save", p.get("window_configurations"))?;
-            let written = crate::io::save_session(e, &path)?;
+            let written = crate::io::save_session_with_import_jobs(e, &path, p.get("pending_audio_imports"))?;
             Ok(json!({"path": path, "audio_files_written": written}))
         }),
         cmd!(noundo "session.save_as", "Save Session As...", ["File"], Some("Cmd+Shift+S"), "{path, replace?: false}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.save_as", "`path` required"))?.to_string();
             refuse_replacing(e, "session.save_as", &crate::io::session_file(&path), p)?;
             crate::window_layouts::store(e, "session.save_as", p.get("window_configurations"))?;
-            let written = crate::io::save_session(e, &path)?;
+            let written = crate::io::save_session_with_import_jobs(e, &path, p.get("pending_audio_imports"))?;
             Ok(json!({"path": path, "audio_files_written": written}))
         }),
         cmd!(noundo "session.save_copy", "Save Session Copy In...", ["File"], None, "{path, replace?: false, start?, end? or length? (copies only that range at original positions), active_playlists_only?: false (omit inactive playlists and unused media), compact_handles_ms?: number (copy used audio with this much trim padding on each side), omit_elastic_renders?: false (rebuild reproducible Warp audio on open), include_picture?: false, preserve_folders?: false, sample_rate?: integer Hz (defaults to session rate), format?: wav|aiff (enables conversion), bit_depth?: 16|24|32f (default: session depth), dither?: true (integer audio only)}", always, save_session_copy),

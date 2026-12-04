@@ -210,6 +210,7 @@ impl SoundApp {
         self.engine.session_backup_limit = self.ui.historical_checkpoints.keep_backups;
         if matches!(command, "session.save" | "session.save_as") && (params.is_null() || params.is_object()) {
             params["window_configurations"] = json!(crate::windows::portable_configurations(&self.ui));
+            params["pending_audio_imports"] = json!(self.imports.pending(self.doc_epoch));
         }
     }
 

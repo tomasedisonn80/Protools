@@ -14,12 +14,32 @@ use super::{
 /// In the browser there are no folders: the session and all its audio go out as one bundle file
 /// (`<name>.scraftz`, see [`session_bundle`]) through the host's delivery hook ([`set_deliver`]).
 pub fn save_session(e: &mut Engine, path: &str) -> Result<usize> {
+    save_session_with_import_jobs(e, path, None)
+}
+
+pub(crate) fn save_session_with_import_jobs(e: &mut Engine, path: &str, pending_param: Option<&serde_json::Value>) -> Result<usize> {
     if cfg!(target_arch = "wasm32") {
         return save_session_bundle(e, path);
     }
-    let (fresh, written, p) = write_session(e.session(), path, false, e.session_backup_limit)?;
+    let explicit = pending_param
+        .map(|value| serde_json::from_value::<Vec<crate::PendingAudioImport>>(value.clone()))
+        .transpose()
+        .map_err(|error| EngineError::Io(format!("invalid pending audio imports: {error}")))?;
+    let pending = explicit.as_deref().unwrap_or(&e.pending_audio_imports);
+    let mut document = std::borrow::Cow::Borrowed(e.session());
+    if !pending.is_empty() {
+        crate::pending_audio_imports::put(document.to_mut(), pending)?;
+    }
+    let (mut fresh, written, p) = write_session(&document, path, false, e.session_backup_limit)?;
+    // Persistent queue state lives beside the saved edit, outside its undoable document.
+    if !pending.is_empty() {
+        crate::pending_audio_imports::take(&mut fresh);
+    }
     // Keep the in-memory document in sync (paths, unsaved flags) without an undo step.
     *e.session_mut() = fresh;
+    if explicit.is_some() {
+        e.pending_audio_imports.clear();
+    }
     e.path = Some(p.to_string_lossy().into_owned());
     e.mark_clean();
     Ok(written)

@@ -83,6 +83,7 @@ mod pro_tools_keys;
 mod record_hint;
 mod recording_allocation;
 mod recover_media_names;
+mod resume_audio_imports;
 mod rename_dialog;
 mod renderer_room;
 mod reusable_clip_group;

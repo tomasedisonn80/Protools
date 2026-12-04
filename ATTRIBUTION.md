@@ -121,3 +121,4 @@ here. The subset uses default_fonts; the parent face uses monochrome_emoji_fonts
 - `crates/ui-egui/tests/it/field_recorder_alternate_takes.rs` — SoundCraft contributors, original BWF signals and a midnight time-reference fixture for alternate guide takes, MIT/Apache-2.0.
 - `crates/ui-egui/tests/it/shared_project_recovery.rs` — SoundCraft contributors, original shared-session PCM and file fixtures for local cache removal and recovery, MIT/Apache-2.0.
 - `crates/ui-egui/tests/it/workspace_recorded_channel_names.rs` — SoundCraft contributors, original two-channel BWF samples, recorder tags and private chunk for channel-name editing, MIT/Apache-2.0.
+- `crates/ui-egui/tests/it/resume_audio_imports.rs` — SoundCraft contributors, original PCM fixtures for saving and resuming transfer-only audio imports, MIT/Apache-2.0.
