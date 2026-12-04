@@ -127,6 +127,45 @@ fn basis(s: &Session, clip: &Clip) -> Result<SourceSpan> {
     Ok(SourceSpan { id: source, offset, length: to_samples(clip.length as f64 / ratio).max(1) })
 }
 
+/// Retain both time axes of the saved Warp recipe on a copied session's new sample grid.
+pub(crate) fn convert_copy_rate(s: &mut Session, scale: crate::io::copy_rate::CopyRate) -> Result<()> {
+    const COMMAND: &str = "session.save_copy";
+    let records: Vec<_> = s
+        .edit
+        .flags
+        .iter()
+        .filter_map(|flag| {
+            let (id, _) = flag.strip_prefix("elastic.warp.")?.split_once('=')?;
+            Some(ClipId(id.parse().ok()?))
+        })
+        .collect();
+    for id in records {
+        let mut warp = read(s, id).ok_or_else(|| bad(COMMAND, "a saved Warp map cannot be converted"))?;
+        let old_offset = warp.source.offset;
+        let target_length = scale.at(warp.target_length)?;
+        warp.source.offset = scale.at(old_offset)?;
+        warp.source.length = scale.at(old_offset.saturating_add(warp.source.length))? - warp.source.offset;
+        warp.target_length =
+            s.all_clips().find(|clip| clip.id == id).map(|clip| clip.length).filter(|len| len.abs_diff(target_length) <= 1).unwrap_or(target_length);
+        warp.original_start_delta = scale.at(warp.original_start_delta)?;
+        for point in warp.anchors.iter_mut().chain(warp.exterior_events.iter_mut().flatten()) {
+            point.source = scale.at(old_offset.saturating_add(point.source))? - warp.source.offset;
+            point.target = scale.at(point.target)?;
+        }
+        if !valid_positions(warp.anchors.iter().map(|point| point.source), warp.source.length)
+            || !valid_positions(warp.anchors.iter().map(|point| point.target), warp.target_length)
+        {
+            return Err(bad(COMMAND, "the new sample rate cannot represent all saved Warp anchors"));
+        }
+        let rendered = warp.rendered.is_some();
+        store(s, id, encode(&warp, COMMAND)?);
+        if rendered {
+            s.edit.flags.insert(rendered_key(id));
+        }
+    }
+    Ok(())
+}
+
 fn current_warp(s: &Session, clip: &Clip, command: &str) -> Result<Option<Warp>> {
     let Some(warp) = read(s, clip.id) else {
         return if record(s, clip.id).is_some() { Err(bad(command, "the saved Warp anchors are invalid")) } else { Ok(None) };
@@ -391,6 +430,24 @@ fn processor_limits(algorithm: Option<&str>) -> (&'static str, f64, f64) {
 /// Rerender an already-authored map with another Elastic mode, keeping every timing coordinate.
 pub(super) fn reprocess(s: &mut Session, clip: &mut Clip, algorithm: &str, command: &str) -> Result<()> {
     let mut warp = current_warp(s, clip, command)?.ok_or_else(|| bad(command, "the saved Warp anchors are unavailable"))?;
+    let audio = render_saved_warp(s, clip, &warp, algorithm, command)?;
+    let source = io::add_source(s, &format!("{}-Warp", clip.name), audio, None, FileFormat::Wav);
+    clip.content = ClipContent::Audio { source, offset: 0 };
+    warp.rendered = Some(source);
+    store(s, clip.id, encode(&warp, command)?);
+    s.edit.flags.insert(rendered_key(clip.id));
+    Ok(())
+}
+
+pub(crate) fn regenerate_media(s: &Session, clip: &Clip, output: SourceId, algorithm: Option<&str>) -> Result<AudioBuffer> {
+    const COMMAND: &str = "session.save_copy";
+    let warp = current_warp(s, clip, COMMAND)?
+        .filter(|warp| warp.rendered == Some(output) && warp.source.id != output)
+        .ok_or_else(|| bad(COMMAND, "the saved Warp recipe does not describe this audio source"))?;
+    render_saved_warp(s, clip, &warp, algorithm.unwrap_or("varispeed"), COMMAND)
+}
+
+fn render_saved_warp(s: &Session, clip: &Clip, warp: &Warp, algorithm: &str, command: &str) -> Result<AudioBuffer> {
     let audio = s.pool.get(warp.source.id).ok_or_else(|| bad(command, "the original clip audio is unavailable"))?;
     let width = audio.buffer.channels.len();
     io::refuse_longer(
@@ -401,7 +458,7 @@ pub(super) fn reprocess(s: &mut Session, clip: &mut Clip, algorithm: &str, comma
         warp.source.length.max(clip.length),
         io::render_limit(width).min(soundcraft_dsp::offline::MAX_OFFLINE_SAMPLES),
     )?;
-    let segments = transfer_segments(&warp, clip.start, algorithm, command)?;
+    let segments = transfer_segments(warp, clip.start, algorithm, command)?;
     let stretch = (algorithm != "varispeed").then(|| more_util::time_stretcher(Some(algorithm)));
     let input_gain = super::clip_stretch_input::gain(s, clip.id);
     let sr = s.sample_rate.hz();
@@ -412,12 +469,7 @@ pub(super) fn reprocess(s: &mut Session, clip: &mut Clip, algorithm: &str, comma
             dst.extend(segment);
         }
     }
-    let source = io::add_source(s, &format!("{}-Warp", clip.name), AudioBuffer { sample_rate: sr, channels }, None, FileFormat::Wav);
-    clip.content = ClipContent::Audio { source, offset: 0 };
-    warp.rendered = Some(source);
-    store(s, clip.id, encode(&warp, command)?);
-    s.edit.flags.insert(rendered_key(clip.id));
-    Ok(())
+    Ok(AudioBuffer { sample_rate: sr, channels })
 }
 
 fn transfer_segments(warp: &Warp, start: Samples, algorithm: &str, command: &str) -> Result<Vec<Segment>> {

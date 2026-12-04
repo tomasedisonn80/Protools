@@ -1345,6 +1345,50 @@ fn grabbing_a_middle_loop_repetition_moves_every_repeat_as_one_edit() {
 }
 
 #[test]
+fn grabbing_a_partial_range_group_moves_its_audio_and_trailing_gap_together() {
+    use soundcraft_model::Clip;
+    use soundcraft_time::Range;
+
+    let pcm: Vec<_> = (0..5120).map(|frame| (frame as f32 * 0.125).sin() * 0.5).collect();
+    let (mut h, track, first, source) = elastic_harness(pcm.clone(), 4000, None);
+    let session = h.state_mut().engine.session_mut();
+    let destination = Clip::audio(session.new_clip_id(), "Audio at destination", source, 0, 13_500, 5_120);
+    soundcraft_engine::edit::place_clip(session, track, destination);
+    let range = Range::new(7_072, 11_552);
+    h.state_mut().run("edit.select", json!({"track": track, "start": range.start, "end": range.end})).unwrap();
+    h.state_mut().run("clip.group", json!({})).unwrap();
+    let grouped = h.state().engine.session().edit.selected_clips[0];
+    h.state_mut().run("edit.tool", json!({"tool":"grabber"})).unwrap();
+    h.state_mut().engine.session_mut().edit.zoom.samples_per_px = 64.0;
+    h.run_steps(5);
+    let before = h.state().engine.session_arc();
+    let layout = &h.state().edit_layout;
+    let row = layout.rows.iter().find(|(id, _)| *id == track.0).unwrap().1;
+    let zoom = before.edit.zoom;
+    let x = layout.timeline[0] + ((range.start + 1_024 - zoom.scroll) as f64 / zoom.samples_per_px) as f32;
+    let from = pos2(x, (row[1] + row[3]) * 0.5);
+    let to = from + vec2(100.0, 0.0);
+    h.hover_at(from);
+    h.drag_at(from);
+    h.hover_at(from + (to - from) * 0.75);
+    h.hover_at(to);
+    h.drop_at(to);
+    h.run_steps(5);
+
+    let after = h.state().engine.session();
+    let shifted = Range::new(range.start + 6_400, range.end + 6_400);
+    assert_eq!(after.find_clip(first).unwrap().1.range(), Range::new(4_000, range.start));
+    let clip = after.find_clip(grouped).unwrap().1;
+    assert_eq!((clip.start, clip.length, clip.source()), (shifted.start, 2_048, Some(source)));
+    assert_eq!(after.edit.selection, shifted);
+    let mut expected = pcm[3072..].to_vec();
+    expected.resize(shifted.len() as usize, 0.0);
+    assert_eq!(soundcraft_mix::render_clips(after, track, shifted)[0], expected);
+    assert!(h.state_mut().engine.undo());
+    assert_eq!(h.state().engine.session(), before.as_ref());
+}
+
+#[test]
 fn trimming_the_first_repetition_repeats_the_shorter_unit_inside_the_original_loop_span() {
     use soundcraft_time::Range;
 

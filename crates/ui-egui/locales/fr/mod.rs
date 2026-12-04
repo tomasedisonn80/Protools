@@ -1,12 +1,14 @@
 /// Returns the French translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Shift-drag to move only this fader" => "Maintenez Maj et faites glisser ce fader pour le déplacer seul",
         "Resume Last Latch Pass" => "Reprendre la dernière passe en mode Latch",
         "Make Highest Priority" => "Attribuer la priorité maximale",
         "Pack stems into one Broadcast Wave" => "Regrouper les stems dans un Broadcast Wave",
         "Sources become consecutive channel groups in this order." => "Les sources deviennent des groupes de canaux consécutifs dans cet ordre.",
         "Enter a distinct name for each stem." => "Saisissez un nom distinct pour chaque stem.",
         "Stem label {row}" => "Libellé du stem {row}",
+        "Omit regenerable Elastic audio" => "Omettre l’audio élastique régénérable",
         "Suspend Groups" => "Suspendre les groupes",
         "Import Volume Automation" => "Importer l’automation du volume",
         "New tracks, editable clips, and optional timeline markers and volume automation." => "Nouvelles pistes, clips modifiables et, en option, marqueurs de montage et automation du volume.",
@@ -1020,6 +1022,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Record" => "Enregistrement",
         "Record (F12 or Cmd+Space)" => "Enregistrement (F12 ou Cmd+Espace)",
         "Record Enable" => "Armement",
+        "Record Safe" => "Protection contre l’enregistrement",
         "Record enable" => "Armement",
         "Recorded {} clip(s)" => "{} clip(s) enregistré(s)",
         "Recording at 24-bit uses {per_min:.1} MB per mono track-minute" => {
@@ -1428,6 +1431,12 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Ungroup" => "Dissocier",
         "Ungroup All" => "Tout dissocier",
         "Universe" => "Univers",
+        "Category" => "Catégorie",
+        "Manufacturer" => "Éditeur",
+        "By Category" => "Par catégorie",
+        "By Manufacturer" => "Par éditeur",
+        "Organize Plugin Menus By" => "Organiser les menus de plug-ins par",
+        "Category & Manufacturer" => "Catégorie et éditeur",
         "Unknown vendor" => "Éditeur inconnu",
         "Unloop..." => "Défaire la boucle...",
         "Unsaved Changes" => "Modifications non enregistrées",

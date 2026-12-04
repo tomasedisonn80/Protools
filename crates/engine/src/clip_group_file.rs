@@ -286,6 +286,19 @@ fn reusable(session: &Session) -> impl Iterator<Item = ReusableGroup> + '_ {
         .filter_map(|flag| reusable_group(flag))
 }
 
+pub(crate) fn convert_copy_rate(session: &mut Session, scale: crate::io::copy_rate::CopyRate) -> Result<()> {
+    let records: Vec<_> = session.edit.flags.iter().filter_map(|flag| reusable_group(flag).map(|group| (flag.clone(), group))).collect();
+    for (original, mut group) in records {
+        for clip in group.lanes.iter_mut().flat_map(|lane| &mut lane.clips) {
+            scale.clip(clip)?;
+        }
+        let data = serde_json::to_string(&group).map_err(|error| crate::cmd::bad("session.save_copy", error.to_string()))?;
+        session.edit.flags.remove(&original);
+        session.edit.flags.insert(format!("{REUSABLE_PREFIX}{data}"));
+    }
+    Ok(())
+}
+
 pub fn reusable_groups(session: &Session) -> impl Iterator<Item = (u64, String)> + '_ {
     reusable(session).map(|group| (group.id, group.name))
 }

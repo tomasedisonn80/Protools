@@ -46,6 +46,28 @@ pub(super) fn remember(s: &mut Session, clip: &Clip, fade: Option<loop_fades::Se
     store(s, clip.id, Definition { unit: clip.clone(), head_skip: 0, fade })
 }
 
+pub(crate) fn convert_copy_rate(session: &mut Session, scale: crate::io::copy_rate::CopyRate) -> Result<()> {
+    let ids: Vec<_> = session
+        .edit
+        .flags
+        .iter()
+        .filter_map(|flag| {
+            let (id, _) = flag.strip_prefix("clip.loop_definition.")?.split_once('=')?;
+            Some(ClipId(id.parse().ok()?))
+        })
+        .collect();
+    for id in ids {
+        let mut definition = saved(session, id).ok_or_else(|| cmd::bad("session.save_copy", "a saved loop definition cannot be converted"))?;
+        scale.clip(&mut definition.unit)?;
+        definition.head_skip = scale.at(definition.head_skip)?.min(definition.unit.length - 1);
+        if let Some(fade) = &mut definition.fade {
+            fade.convert_copy_rate(scale)?;
+        }
+        store(session, id, definition)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn original(s: &Session, id: ClipId) -> Option<SourceId> {
     saved(s, id)?.unit.source()
 }

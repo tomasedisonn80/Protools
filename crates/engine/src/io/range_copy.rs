@@ -15,6 +15,15 @@ pub(crate) fn exported_range(session: &Session) -> Option<Range> {
     (start >= -MAX_POSITION && end <= MAX_POSITION && start < end).then(|| Range::new(start, end))
 }
 
+pub(super) fn convert_copy_rate(session: &mut Session, scale: super::copy_rate::CopyRate) -> super::Result<()> {
+    if let Some(range) = exported_range(session) {
+        let range = scale.times(range)?;
+        session.edit.flags.retain(|flag| !flag.starts_with(EXPORTED_RANGE));
+        session.edit.flags.insert(format!("{EXPORTED_RANGE}{},{}", range.start, range.end));
+    }
+    Ok(())
+}
+
 fn anchor_lane(lane: &mut AutomationLane, range: Range) {
     if lane.points.is_empty() {
         return;

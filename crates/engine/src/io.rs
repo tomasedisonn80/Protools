@@ -20,6 +20,8 @@ mod bundle;
 mod cd_image;
 mod collect_source;
 mod compact_copy;
+pub(crate) mod copy_rate;
+mod elastic_copy;
 pub(crate) mod field_recorder;
 pub(crate) mod freeze;
 mod import;
@@ -99,14 +101,15 @@ pub use strip::{
     StripMode, StripNames, StripScan, TransientBand, bounded_to_track, name_stripped_clips, strip_silence, strip_silence_ranges, transients_in,
 };
 pub(crate) use workspace::create_workspace_catalog_snapshot;
+pub use workspace::parse_catalog_tags;
 pub use workspace::{
-    CatalogAsset, CatalogAudio, CatalogEdit, CatalogFolder, CatalogPlaceholder, WorkspaceAudioFilter, WorkspaceAudioInspection, WorkspaceCatalog,
-    WorkspaceFileVersion, WorkspaceIndexReport, WorkspaceMatches, WorkspaceMetadataCriterion, WorkspaceMetadataField, WorkspaceMetadataOperator,
-    WorkspaceSearchFilters, WorkspaceTextMatch, can_preview_split_stereo, create_workspace_catalog, decode_workspace_preview,
-    decode_workspace_preview_loop, decode_workspace_split_preview, edit_workspace_catalog, inspect_cached_workspace_waveform,
-    inspect_workspace_audio, is_workspace_media, open_workspace_catalog, place_catalog_placeholder, refresh_workspace_index, search_track_presets,
-    search_workspace, search_workspace_audio, search_workspace_catalog, search_workspace_filtered, search_workspace_indexed,
-    search_workspace_library, search_workspace_media,
+    CatalogAsset, CatalogAudio, CatalogEdit, CatalogFolder, CatalogPlaceholder, CatalogTagQuery, WorkspaceAudioFilter, WorkspaceAudioInspection,
+    WorkspaceCatalog, WorkspaceFileVersion, WorkspaceIndexReport, WorkspaceMatches, WorkspaceMetadataCriterion, WorkspaceMetadataField,
+    WorkspaceMetadataOperator, WorkspaceSearchFilters, WorkspaceTextMatch, can_preview_split_stereo, create_workspace_catalog,
+    decode_workspace_preview, decode_workspace_preview_loop, decode_workspace_split_preview, edit_workspace_catalog,
+    inspect_cached_workspace_waveform, inspect_workspace_audio, is_workspace_media, open_workspace_catalog, place_catalog_placeholder,
+    refresh_workspace_index, search_track_presets, search_workspace, search_workspace_audio, search_workspace_catalog, search_workspace_filtered,
+    search_workspace_indexed, search_workspace_library, search_workspace_media,
 };
 pub(crate) use workspace::{edit_workspace_file_comment, read_workspace_file_comment, workspace_file_comment_edit};
 pub(crate) use workspace_files::{create_workspace_folder, duplicate_workspace_files, transfer_workspace_file};
@@ -1751,7 +1754,8 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     let mut pending_native = Vec::new();
     let mut split_links = Vec::new();
     let retain_links = !convert && !options.complete_audio && !options.preserve_compatible;
-    for (i, src) in s.sources.iter_mut().enumerate() {
+    let deferred = elastic_copy::sources(session);
+    for (i, src) in s.sources.iter_mut().enumerate().filter(|(_, source)| !deferred.contains_key(&source.id)) {
         let folder = folders.get(&src.id).map(PathBuf::as_path).unwrap_or(Path::new(""));
         let recovery_stem = options.recovery_stems.get(&src.id).map(String::as_str);
         let stem = || recovery_stem.map_or_else(|| copy_stem(&src.name, options.preserve_folders), str::to_owned);
@@ -2654,6 +2658,7 @@ pub struct RecordingFallback<'a> {
 fn recording_tracks(s: &Session) -> impl Iterator<Item = &soundcraft_model::Track> {
     s.tracks.iter().filter(|track| {
         track.mixer.record_arm
+            && !crate::record_safe(&s.edit, track.id)
             && track.kind == TrackKind::Audio
             && !track.inactive
             && !soundcraft_model::inactive_inputs(&s.edit).any(|id| id == track.id)

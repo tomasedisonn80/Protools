@@ -18,6 +18,8 @@ const MAX_ASSETS: usize = 8_192;
 const MAX_FOLDERS: usize = 1_024;
 const MAX_NAME: usize = 255;
 const MAX_COMMENT: usize = 2_048;
+const MAX_TAGS: usize = 32;
+const MAX_TAG_BYTES: usize = 64;
 
 #[derive(Deserialize, Serialize)]
 pub struct WorkspaceCatalog {
@@ -38,6 +40,8 @@ pub struct CatalogAsset {
     pub folder: Option<u64>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub comment: String,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub tags: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<CatalogAudio>,
 }
@@ -89,10 +93,64 @@ pub enum CatalogEdit {
         asset: u64,
         comment: String,
     },
+    Comments {
+        assets: Vec<u64>,
+        comment: String,
+    },
+    Tags {
+        asset: u64,
+        tags: Vec<String>,
+    },
     Relink {
         asset: u64,
         file: PathBuf,
     },
+}
+
+/// Match all included tags and omit assets with any excluded tag.
+pub struct CatalogTagQuery {
+    include: BTreeSet<String>,
+    exclude: BTreeSet<String>,
+}
+
+impl CatalogTagQuery {
+    pub fn parse(include: &str, exclude: &str) -> Result<Self> {
+        Ok(Self { include: parse_catalog_tags(include)?, exclude: parse_catalog_tags(exclude)? })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.include.is_empty() && self.exclude.is_empty()
+    }
+
+    pub fn matches(&self, asset: &CatalogAsset) -> bool {
+        self.include.is_subset(&asset.tags) && self.exclude.is_disjoint(&asset.tags)
+    }
+}
+
+pub fn parse_catalog_tags(input: &str) -> Result<BTreeSet<String>> {
+    normalize_tags(input.split(','))
+}
+
+fn normalize_tags<'a>(input: impl IntoIterator<Item = &'a str>) -> Result<BTreeSet<String>> {
+    let mut tags = BTreeSet::new();
+    for value in input {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        if value.len() > MAX_TAG_BYTES || value.contains(',') || value.chars().any(char::is_control) {
+            return Err(catalog_error("Use tags of up to 64 bytes separated by commas."));
+        }
+        let canonical = value.to_lowercase();
+        if canonical.len() > MAX_TAG_BYTES {
+            return Err(catalog_error("Use tags of up to 64 bytes separated by commas."));
+        }
+        tags.insert(canonical);
+        if tags.len() > MAX_TAGS {
+            return Err(catalog_error("Use up to 32 distinct tags."));
+        }
+    }
+    Ok(tags)
 }
 
 pub fn create_workspace_catalog(path: &Path, name: &str) -> Result<WorkspaceCatalog> {
@@ -120,7 +178,7 @@ pub(crate) fn create_workspace_catalog_snapshot(path: &Path, name: &str, files: 
             }
             if paths.insert(path.clone()) {
                 let id = catalog.next_id()?;
-                catalog.assets.push(CatalogAsset { id, path, folder: None, comment: String::new(), audio: None });
+                catalog.assets.push(CatalogAsset { id, path, folder: None, comment: String::new(), tags: BTreeSet::new(), audio: None });
             }
         }
     }
@@ -193,8 +251,28 @@ impl WorkspaceCatalog {
                 self.assets[index].comment = comment;
                 Ok(())
             }
+            CatalogEdit::Comments { assets, comment } => self.set_comments(assets, &comment),
+            CatalogEdit::Tags { asset, tags } => {
+                let index = self.asset_index(asset)?;
+                self.assets[index].tags = normalize_tags(tags.iter().map(String::as_str))?;
+                Ok(())
+            }
             CatalogEdit::Relink { asset, file } => self.relink(asset, &file),
         }
+    }
+
+    fn set_comments(&mut self, assets: Vec<u64>, comment: &str) -> Result<()> {
+        if assets.is_empty() || assets.len() > MAX_ASSETS {
+            return Err(catalog_error("Select catalog entries to update."));
+        }
+        if comment.len() > MAX_COMMENT {
+            return Err(catalog_error("Enter a catalog comment of up to 2,048 bytes."));
+        }
+        let positions = assets.into_iter().map(|id| self.asset_index(id)).collect::<Result<BTreeSet<_>>>()?;
+        for index in positions {
+            comment.clone_into(&mut self.assets[index].comment);
+        }
+        Ok(())
     }
 
     fn next_id(&mut self) -> Result<u64> {
@@ -227,7 +305,7 @@ impl WorkspaceCatalog {
             if paths.insert(path.clone()) {
                 let id = self.next_id()?;
                 let audio = catalog_audio(&path)?;
-                self.assets.push(CatalogAsset { id, path, folder, comment: String::new(), audio });
+                self.assets.push(CatalogAsset { id, path, folder, comment: String::new(), tags: BTreeSet::new(), audio });
             }
         }
         Ok(())
@@ -269,6 +347,7 @@ impl WorkspaceCatalog {
                     || !ids.insert(entry.id)
                     || entry.folder.is_some_and(|folder| !folders.contains_key(&folder))
                     || entry.comment.len() > MAX_COMMENT
+                    || !normalize_tags(entry.tags.iter().map(String::as_str)).is_ok_and(|tags| tags == entry.tags)
                     || entry.audio.as_ref().is_some_and(|audio| !audio.valid())
             })
         {

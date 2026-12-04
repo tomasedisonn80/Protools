@@ -335,6 +335,9 @@ fn toggle_keys(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect) {
         for (i, (key, lit, implied, cmd, shown)) in keys.into_iter().enumerate() {
             if shown {
                 let response = header_toggle(ui, at(23.0 + i as f32 * 26.0, 20.0, 16.0, 16.0), id, &track.name, key, lit, implied);
+                if key == HeaderKey::Rec {
+                    crate::mix_window::record_safe_menu(app, ui, id, &response);
+                }
                 if key == HeaderKey::Mute {
                     app.hold_mute_button(id, &response);
                 } else if response.clicked() {
@@ -858,8 +861,10 @@ fn volume_fader(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
     ui.add_space(4.0);
     // ponytail: the fader is drawn, not focusable, so the keyboard sets the volume in the readout above it. Upgrade: arrow keys in `widgets::fader`.
     let (slot, _) = ui.allocate_exact_size(vec2(56.0, 170.0), Sense::hover());
-    if let Some(moved) = crate::widgets::fader(ui, slot, db, ui.scope_id().with(("io-fader", id.0)), &format!("{} level", track.name)) {
-        app.move_track_fader(id, moved, true);
+    if let Some((moved, ignore_groups)) =
+        crate::widgets::track_fader(ui, slot, db, ui.scope_id().with(("io-fader", id.0)), &format!("{} level", track.name))
+    {
+        app.drag_track_fader(id, moved, ignore_groups);
     }
 }
 

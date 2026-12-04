@@ -213,7 +213,7 @@ pub(super) fn wants_audio_input(s: &soundcraft_model::Session) -> bool {
     s.tracks.iter().any(|t| {
         !t.kind.is_midi()
             && !matches!(t.mixer.input, soundcraft_model::Route::Bus(_))
-            && (t.mixer.input_monitor || t.mixer.record_arm)
+            && (t.mixer.input_monitor || (t.mixer.record_arm && !soundcraft_engine::record_safe(&s.edit, t.id)))
             && !soundcraft_model::inactive_inputs(&s.edit).any(|id| id == t.id)
     })
 }

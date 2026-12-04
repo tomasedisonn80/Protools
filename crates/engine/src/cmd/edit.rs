@@ -1586,12 +1586,22 @@ fn nudge(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let ids = clip_ids_param(e, p);
     let s = e.session_mut();
+    if let [clip] = ids.as_slice()
+        && let Some(by) = ops::nudge_crossfaded_clip(s, *clip, step).map_err(|why| bad("edit.nudge", why))?
+    {
+        shift_nudge_selection(s, by);
+        return Ok(json!({"moved": usize::from(by != 0), "by": by, "crossfade": true}));
+    }
     let n = if ids.is_empty() { 0 } else { ops::move_clips(s, &ids, step, &[]) };
-    s.edit.selection = s.edit.selection.shifted(step);
+    shift_nudge_selection(s, step);
+    Ok(json!({"moved": n, "by": step}))
+}
+
+fn shift_nudge_selection(s: &mut Session, by: Samples) {
+    s.edit.selection = s.edit.selection.shifted(by);
     if s.edit.selection.start < 0 {
         s.edit.selection = s.edit.selection.shifted(-s.edit.selection.start);
     }
-    Ok(json!({"moved": n, "by": step}))
 }
 
 fn nudge_selection(e: &mut Engine, p: &Value, direction: Samples) -> Result<Value> {
@@ -1680,7 +1690,9 @@ fn move_clips(e: &mut Engine, p: &Value) -> Result<Value> {
         return Err(bad("edit.move_clips", "no clips"));
     }
     let s = e.session();
-    let ids = super::loop_move_clips(s, &requested)?;
+    let grouped = super::clip_groups::move_members(s, &requested)?;
+    let ids = super::loop_move_clips(s, &grouped)?;
+    let spans = super::clip_groups::move_spans(s, &ids);
     let anchor = ops::first_movable(s, &requested);
     let dest = match track_param(e, "edit.move_clips", p, "track")? {
         Some(to) => ids
@@ -1703,6 +1715,8 @@ fn move_clips(e: &mut Engine, p: &Value) -> Result<Value> {
         _ => delta,
     };
     let effective_delta = first.map_or(delta, |clip| delta.max(clip.start.saturating_neg()));
+    let moved_range = group_move_range(s, &spans, effective_delta, &dest)?;
+    let effective_delta = moved_range.map_or(effective_delta, |(_, by)| by);
     let s = e.session_mut();
     super::elastic_transfer::prepare(s, &ids, &dest)?;
     let n = if mode == EditMode::Shuffle {
@@ -1710,10 +1724,43 @@ fn move_clips(e: &mut Engine, p: &Value) -> Result<Value> {
     } else if effective_delta == 0 && dest.iter().all(|(from, to)| from == to) {
         0
     } else {
-        ops::move_clips(s, &ids, effective_delta, &dest)
+        ops::move_clips_in_spans(s, &ids, effective_delta, &dest, &spans)
     };
     s.edit.selected_clips = ids;
+    if let Some((span, _)) = moved_range
+        && n > 0
+    {
+        s.edit.selected_tracks =
+            spans.iter().map(|(track, _)| ops::lands(&dest, *track)).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        s.edit.selection = span;
+        if s.edit.link_timeline_edit {
+            s.edit.timeline_selection = span;
+        }
+    }
     Ok(json!({"moved": n, "by": if mode == EditMode::Shuffle { delta } else { effective_delta }}))
+}
+
+fn group_move_range(
+    s: &Session,
+    spans: &[(TrackId, soundcraft_time::Range)],
+    by: Samples,
+    dest: &[(TrackId, TrackId)],
+) -> Result<Option<(soundcraft_time::Range, Samples)>> {
+    let Some(start) = spans.iter().map(|(_, r)| r.start).min() else { return Ok(None) };
+    let end = spans.iter().map(|(_, r)| r.end).max().unwrap_or(start);
+    if s.edit.edit_mode == EditMode::Shuffle {
+        return Err(bad("edit.move_clips", "use Slip, Grid, or Spot mode to move a range-based clip group with silence"));
+    }
+    let by = by.clamp(-start, cmd::MAX_POSITION.saturating_sub(end).max(-start));
+    if by != 0 || dest.iter().any(|(from, to)| from != to) {
+        for &(track, r) in spans {
+            let landing = soundcraft_time::Range::new(r.start + by, r.end + by);
+            if s.track(ops::lands(dest, track)).is_some_and(|t| t.clips().iter().any(|c| ops::locked(c) && c.range().overlaps(&landing))) {
+                return Err(bad("edit.move_clips", "a locked clip occupies the destination of the clip group"));
+            }
+        }
+    }
+    Ok(Some((soundcraft_time::Range::new(start + by, end + by), by)))
 }
 
 fn trim_clip(e: &mut Engine, p: &Value) -> Result<Value> {

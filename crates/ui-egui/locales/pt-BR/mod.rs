@@ -1,6 +1,7 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Shift-drag to move only this fader" => "Arraste com Shift para mover apenas este fader",
         "Pan (%) for Pad {note}" => "Panorama (%) do pad {note}",
         "Velocity for Pad {note}" => "Velocidade do pad {note}",
         "Defer media work during playback" => "Adiar tarefas de mídia durante a reprodução",
@@ -28,6 +29,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Connecting to Renderer" => "Conectando ao renderizador",
         "Renderer Connected" => "Renderizador conectado",
         "Renderer Connection Lost" => "Conexão com o renderizador perdida",
+        "Omit regenerable Elastic audio" => "Omitir áudio elástico regenerável",
         "Renderer Object Output" => "Saída de objeto do renderizador",
         "Create Renderer Inputs" => "Criar entradas do renderizador",
         "Copy batch {id} progress" => "Progresso do lote de cópias {id}",
@@ -2358,6 +2360,7 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Recall Memory Location" => "Reativar localização de memória",
         "Record" => "Gravar",
         "Record Enable" => "Ativar gravação",
+        "Record Safe" => "Proteção contra gravação",
         "Redo" => "Refazer",
         "Remove Insert" => "Remover insert",
         "Remove Send" => "Remover envio",
@@ -2433,6 +2436,10 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Send {which} · Choose destination" => "Envio {which} · Escolher destino",
         "Show volume automation" => "Mostrar automação de volume",
         "Unfreeze" => "Descongelar",
+        "Category" => "Categoria",
+        "Manufacturer" => "Fabricante",
+        "By Category" => "Por categoria",
+        "By Manufacturer" => "Por fabricante",
         "Unknown vendor" => "Fabricante desconhecido",
         "samples" => "amostras",
         "{v} {unit}" => "{v} {unit}",

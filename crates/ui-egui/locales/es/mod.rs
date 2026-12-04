@@ -1,12 +1,14 @@
 /// Returns the Spanish translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Shift-drag to move only this fader" => "Arrastra con Mayús para mover solo este fader",
         "Resume Last Latch Pass" => "Reanudar la última pasada de Latch",
         "Make Highest Priority" => "Dar la máxima prioridad",
         "Pack stems into one Broadcast Wave" => "Agrupar stems en un Broadcast Wave",
         "Sources become consecutive channel groups in this order." => "Las fuentes se convierten en grupos de canales consecutivos en este orden.",
         "Enter a distinct name for each stem." => "Introduce un nombre distinto para cada stem.",
         "Stem label {row}" => "Etiqueta del stem {row}",
+        "Omit regenerable Elastic audio" => "Omitir el audio elástico regenerable",
         "Suspend Groups" => "Suspender grupos",
         "Import Volume Automation" => "Importar automatización de volumen",
         "New tracks, editable clips, and optional timeline markers and volume automation." => "Nuevas pistas, clips editables y marcadores de línea de tiempo y automatización de volumen opcionales.",
@@ -1646,6 +1648,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Record" => "Grabar",
         "Record (F12 or Cmd+Space)" => "Grabar (F12 o Cmd+Espacio)",
         "Record Enable" => "Habilitar grabación",
+        "Record Safe" => "Protección contra grabación",
         "Record enable" => "Habilitar grabación",
         "Recorded {} clip(s)" => "{} clip(s) grabado(s)",
         "Recording at 24-bit uses {per_min:.1} MB per mono track-minute" => "Grabar a 24 bits ocupa {per_min:.1} MB por minuto de pista mono",
@@ -2052,6 +2055,10 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Ungroup" => "Desagrupar",
         "Ungroup All" => "Desagrupar todo",
         "Universe" => "Universo",
+        "Category" => "Categoría",
+        "Manufacturer" => "Fabricante",
+        "By Category" => "Por categoría",
+        "By Manufacturer" => "Por fabricante",
         "Unknown vendor" => "Fabricante desconocido",
         "Unloop..." => "Quitar bucle...",
         "Unsaved Changes" => "Cambios sin guardar",

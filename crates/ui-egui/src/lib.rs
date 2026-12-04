@@ -137,6 +137,8 @@ pub struct UiState {
     /// Catalog IDs offered as quick choices in an audio insert menu.
     pub default_eq: Option<String>,
     pub default_dynamics: Option<String>,
+    /// Grouping for the plugin browser in an audio insert menu.
+    pub plugin_menu_organization: preferences::PluginMenuOrganization,
     /// Saved mix link patterns shared by the new and existing group dialogs.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub group_link_presets: std::collections::BTreeMap<String, dialogs::GroupLinkPreset>,
@@ -322,6 +324,7 @@ impl Default for UiState {
             insert_default_presets: Default::default(),
             default_eq: None,
             default_dynamics: None,
+            plugin_menu_organization: preferences::PluginMenuOrganization::default(),
             group_link_presets: Default::default(),
             session_locations: Vec::new(),
             session_templates: Default::default(),

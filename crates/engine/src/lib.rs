@@ -91,6 +91,15 @@ pub enum EngineError {
 
 pub type Result<T> = std::result::Result<T, EngineError>;
 
+fn record_safe_flag(track: TrackId) -> String {
+    format!("mix.record_safe.{}", track.0)
+}
+
+/// Whether this track is protected from record enable.
+pub fn record_safe(edit: &soundcraft_model::EditState, track: TrackId) -> bool {
+    !edit.flags.is_empty() && edit.flag(&record_safe_flag(track))
+}
+
 /// Requests for the transport/audio engine, drained by the host app each frame.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub enum TransportRequest {
@@ -413,6 +422,7 @@ impl Engine {
             .filter_map(|(&id, &channel)| {
                 let track = self.session().track(id)?;
                 let armed = arms.iter().rev().find(|arm| arm.targets(channel))?.armed;
+                let armed = armed && !crate::record_safe(&self.session().edit, id);
                 (track.mixer.record_arm != armed).then_some((id, armed))
             })
             .collect();
@@ -624,13 +634,17 @@ impl Engine {
             .filter(|track| track.mixer.record_arm || track.mixer.input_monitor)
             .map(|track| (track.id, (track.mixer.record_arm, track.mixer.input_monitor)))
             .collect();
-        let state = |id| states.get(&id).copied().unwrap_or((false, false));
+        let state = |edit: &soundcraft_model::EditState, id| {
+            let (armed, monitor) = states.get(&id).copied().unwrap_or((false, false));
+            (armed && !crate::record_safe(edit, id), monitor)
+        };
         // Keep shared snapshots untouched when the restored flags already match.
-        if self.doc.tracks.iter().all(|track| (track.mixer.record_arm, track.mixer.input_monitor) == state(track.id)) {
+        if self.doc.tracks.iter().all(|track| (track.mixer.record_arm, track.mixer.input_monitor) == state(&self.doc.edit, track.id)) {
             return;
         }
-        for track in &mut Arc::make_mut(&mut self.doc).tracks {
-            (track.mixer.record_arm, track.mixer.input_monitor) = state(track.id);
+        let session = Arc::make_mut(&mut self.doc);
+        for track in &mut session.tracks {
+            (track.mixer.record_arm, track.mixer.input_monitor) = state(&session.edit, track.id);
         }
     }
 

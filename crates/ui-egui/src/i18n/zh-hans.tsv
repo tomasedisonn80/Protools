@@ -1198,6 +1198,7 @@ automation	trim	微调
 	Recall Memory Location	调取记忆位置
 	Record	录音
 	Record Enable	启用录音
+	Record Safe	录音保护
 	Redo	重做
 	Remove Insert	移除插入
 	Remove Send	移除发送
@@ -1895,6 +1896,7 @@ automation	trim	微调
 	Bounced and imported {name}	已导出并导入 {name}
 	Link Same-Type Tracks	链接同类型轨道
 	Suspend Groups	暂停编组联动
+	Shift-drag to move only this fader	按住 Shift 拖动，仅移动此推子
 	Make Highest Priority	设为最高优先级
 	Recall Sends from Track Preset…	从轨道预设调用发送…
 	Recall Inserts from Track Preset…	从轨道预设调用插入…
@@ -2642,3 +2644,11 @@ automation	trim	微调
 	Object Metadata Controller	对象元数据控制器
 	Defer media work during playback	播放时推迟媒体任务
 	Pause media copies and Workspace indexing while the session plays or records.	会话播放或录制时暂停媒体复制和工作区索引。
+	Category	类别
+	Manufacturer	厂商
+	By Category	按类别
+	By Manufacturer	按厂商
+	Organize Plugin Menus By	插件菜单分组依据
+	Category & Manufacturer	类别和厂商
+	Dither	抖动
+	Omit regenerable Elastic audio	省略可重新生成的弹性音频
