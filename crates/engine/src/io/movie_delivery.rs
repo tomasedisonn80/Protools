@@ -20,7 +20,7 @@ use source_picture::SourcePicture;
 const COMMAND: &str = "file.bounce_movie";
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod edited_picture_tests;
+mod tests_edited_picture;
 static NEXT_PART: AtomicU64 = AtomicU64::new(0);
 
 /// Limit the number of independent offline mixes rendered at once.

@@ -123,4 +123,4 @@ fn message(name: &str, error: impl std::fmt::Display) -> EngineError {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod movie_tests;
+mod tests_movie;
