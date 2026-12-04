@@ -54,7 +54,7 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     return;
                 }
                 app.workspace_preview.folder_changed(&dir, app.player.as_ref());
-                app.workspace_preview.inspection_panel(ui);
+                app.workspace_preview.inspection_panel(ui, app.services.workspace_waveform_cache.as_deref());
                 app.workspace_preview.controls(ui, app.player.as_ref());
                 search_field(app, ui, &dir);
                 if app.workspace_search.requested() {

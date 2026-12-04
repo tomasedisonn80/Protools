@@ -8,11 +8,16 @@ use craft_audio::{AudioBuffer, DecodeOptions, Decoder};
 use serde::{Deserialize, Serialize};
 use std::io::{BufReader, Read};
 
+mod cache;
+pub use cache::{WorkspaceFileVersion, inspect_cached_workspace_waveform};
+
 const MAX_MATCHES: usize = 1_000;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_DEPTH: usize = 32;
 const MAX_PRESET_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_METADATA_PROBES: usize = 2_000;
+const MAX_PREVIEW_FRAMES: usize = 2_880_000;
+const WAVEFORM_COLUMNS: usize = 256;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -226,7 +231,7 @@ pub fn decode_workspace_preview(path: &Path, canceled: impl Fn() -> bool) -> Res
     decode_workspace_audio(path, &canceled).map(|decoded| decoded.map(|(audio, _)| audio))
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct WorkspaceAudioInspection {
     pub waveform: Vec<(f32, f32)>,
     pub sample_rate: u32,
@@ -250,7 +255,7 @@ impl WorkspaceAudioInspection {
 pub fn inspect_workspace_audio(path: &Path, analyze_tempo: bool, canceled: impl Fn() -> bool) -> Result<Option<WorkspaceAudioInspection>> {
     let Some((audio, source_frames)) = decode_workspace_audio(path, &canceled)? else { return Ok(None) };
     let preview_frames = audio.frames();
-    let columns = preview_frames.min(256);
+    let columns = preview_frames.min(WAVEFORM_COLUMNS);
     let mut waveform = vec![(0.0_f32, 0.0_f32); columns];
     for channel in &audio.channels {
         let peaks = craft_audio::peaks::Peaks::build(channel);
@@ -295,7 +300,7 @@ fn decode_workspace_audio(path: &Path, canceled: &impl Fn() -> bool) -> Result<O
             return Err(EngineError::Io(format!("{}: audio format changes during the preview", path.display())));
         }
         // Avoid a large preview allocation even at high source sample rates.
-        let limit = (audio.sample_rate as usize).saturating_mul(30).min(2_880_000);
+        let limit = (audio.sample_rate as usize).saturating_mul(30).min(MAX_PREVIEW_FRAMES);
         let left = limit.saturating_sub(audio.frames());
         for (dst, src) in audio.channels.iter_mut().zip(channels) {
             dst.extend(src.into_iter().take(left));

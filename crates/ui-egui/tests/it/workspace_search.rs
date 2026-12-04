@@ -214,6 +214,75 @@ fn workspace_draws_different_waveforms_and_reloads_a_replaced_file() {
 }
 
 #[test]
+fn workspace_reuses_read_only_file_peaks_after_restart_and_invalidates_them_on_edit() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Peak-Cache").unwrap();
+    let library = root.join("Library");
+    let cache = root.join("Profile").join("Waveform Cache");
+    std::fs::create_dir(&library).unwrap();
+    let source = library.join("Cached.wav");
+    let tone: Vec<f32> = (0..4_800).map(|frame| (frame as f32 * 0.47).sin() * 0.6).collect();
+    write_workspace_audio(&source, tone.clone());
+    let original = std::fs::read(&source).unwrap();
+    let file_permissions = std::fs::metadata(&source).unwrap().permissions();
+    let mut read_only = file_permissions.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&source, read_only).unwrap();
+    #[cfg(unix)]
+    let library_permissions = {
+        use std::os::unix::fs::PermissionsExt;
+        let original = std::fs::metadata(&library).unwrap().permissions();
+        std::fs::set_permissions(&library, std::fs::Permissions::from_mode(0o555)).unwrap();
+        original
+    };
+
+    let launch = || {
+        let services = Services { workspace_waveform_cache: Some(cache.clone()), ..Services::default() };
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, services);
+        app.ui.workspace_dir = library.to_str().unwrap().into();
+        app.run("window.workspace", json!({})).unwrap();
+        let mut h = workspace_harness(app);
+        h.run_steps(3);
+        h.get_by_label("🔊 Cached.wav").click_accesskit();
+        h
+    };
+    let active = |h: &Harness<'_, SoundApp>| waveform_activity(h).map(|columns| columns.into_iter().filter(|height| *height > 1.0).count());
+    let mut first = launch();
+    wait_for_workspace(&mut first, |h| active(h).is_some_and(|count| count >= 100));
+    drop(first);
+
+    let entry_path = std::fs::read_dir(&cache)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|extension| extension == "json"))
+        .unwrap();
+    // Distinct valid peaks in the persisted cache let the restarted view prove a disk hit.
+    let mut entry: serde_json::Value = serde_json::from_slice(&std::fs::read(&entry_path).unwrap()).unwrap();
+    let peaks = entry["report"]["waveform"].as_array_mut().unwrap();
+    peaks.fill(json!([0.0, 0.0]));
+    std::fs::write(&entry_path, serde_json::to_vec(&entry).unwrap()).unwrap();
+
+    let mut restarted = launch();
+    wait_for_workspace(&mut restarted, |h| {
+        waveform_activity(h).is_some_and(|columns| !columns.is_empty() && columns.into_iter().all(|height| height <= 1.0))
+    });
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    assert!(std::fs::metadata(&source).unwrap().permissions().readonly());
+    assert_eq!(std::fs::read_dir(&library).unwrap().count(), 1);
+
+    #[cfg(unix)]
+    std::fs::set_permissions(&library, library_permissions).unwrap();
+    std::fs::set_permissions(&source, file_permissions).unwrap();
+    write_workspace_audio(&source, tone.into_iter().rev().collect());
+    let changed_at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_001);
+    std::fs::OpenOptions::new().write(true).open(&source).unwrap().set_modified(changed_at).unwrap();
+    wait_for_workspace(&mut restarted, |h| active(h).is_some_and(|count| count >= 100));
+    assert_ne!(std::fs::read(&source).unwrap(), original);
+    let updated: serde_json::Value = serde_json::from_slice(&std::fs::read(entry_path).unwrap()).unwrap();
+    assert_ne!(updated["report"]["waveform"], entry["report"]["waveform"]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn workspace_estimates_loop_tempo_keeps_one_shots_in_seconds_and_clears_analysis() {
     let library = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Tempo").unwrap();
     let rate = 48_000;

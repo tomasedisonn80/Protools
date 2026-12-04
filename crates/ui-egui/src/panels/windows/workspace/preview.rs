@@ -115,9 +115,9 @@ impl WorkspacePreview {
         }
     }
 
-    pub(super) fn inspection_panel(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn inspection_panel(&mut self, ui: &mut egui::Ui, cache: Option<&Path>) {
         if let Some(path) = self.selected.as_deref().filter(|path| is_audio(path)) {
-            egui::Panel::bottom("workspace-audio-inspection").show(ui, |ui| self.inspection.show(ui, path));
+            egui::Panel::bottom("workspace-audio-inspection").show(ui, |ui| self.inspection.show(ui, path, cache));
         } else {
             self.inspection.clear();
         }

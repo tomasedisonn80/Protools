@@ -1,41 +1,13 @@
 use crate::localization::{error_text, text};
 use egui::{Pos2, Sense, Stroke, vec2};
 use soundcraft_engine::file_access;
-use soundcraft_engine::io::{WorkspaceAudioInspection, inspect_workspace_audio};
+use soundcraft_engine::io::{WorkspaceAudioInspection, WorkspaceFileVersion, inspect_cached_workspace_waveform, inspect_workspace_audio};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::time::SystemTime;
 
 type Completion = Result<Option<WorkspaceAudioInspection>, String>;
-
-#[derive(PartialEq, Eq)]
-struct FileVersion {
-    path: PathBuf,
-    bytes: u64,
-    modified: Option<SystemTime>,
-    created: Option<SystemTime>,
-    #[cfg(unix)]
-    identity: (u64, u64),
-}
-
-impl FileVersion {
-    fn read(path: &Path) -> Result<Self, String> {
-        file_access::check_read(path)?;
-        let info = std::fs::metadata(path).map_err(|error| error.to_string())?;
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        Ok(Self {
-            path: path.to_owned(),
-            bytes: info.len(),
-            modified: info.modified().ok(),
-            created: info.created().ok(),
-            #[cfg(unix)]
-            identity: (info.dev(), info.ino()),
-        })
-    }
-}
 
 struct Worker {
     analyze_tempo: bool,
@@ -52,7 +24,7 @@ impl Drop for Worker {
 /// One decoded inspection for the selected file, with a single worker and a replaceable request.
 #[derive(Default)]
 pub(super) struct Inspector {
-    selected: Option<FileVersion>,
+    selected: Option<(PathBuf, WorkspaceFileVersion)>,
     report: Option<WorkspaceAudioInspection>,
     error: Option<String>,
     analyzed_tempo: bool,
@@ -72,22 +44,22 @@ impl Inspector {
         self.queued = None;
     }
 
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, path: &Path) {
-        let version = match FileVersion::read(path) {
+    pub(super) fn show(&mut self, ui: &mut egui::Ui, path: &Path, cache: Option<&Path>) {
+        let version = match WorkspaceFileVersion::read(path) {
             Ok(version) => version,
             Err(error) => {
                 self.clear();
                 self.finish();
-                ui.label(error_text(&error));
+                ui.label(error_text(&error.to_string()));
                 return;
             }
         };
-        if self.selected.as_ref() != Some(&version) {
+        if !self.selected.as_ref().is_some_and(|(selected, current)| selected == path && *current == version) {
             self.clear();
-            self.selected = Some(version);
+            self.selected = Some((path.to_owned(), version));
             self.queued = Some(false);
         }
-        self.poll(ui.ctx());
+        self.poll(ui.ctx(), cache);
         if let Some(report) = &self.report {
             draw_waveform(ui, report);
         }
@@ -124,12 +96,12 @@ impl Inspector {
         }
     }
 
-    fn poll(&mut self, ctx: &egui::Context) {
+    fn poll(&mut self, ctx: &egui::Context, cache: Option<&Path>) {
         self.finish();
         if self.worker.is_none()
-            && let Some((analyze_tempo, file)) = self.queued.take().zip(self.selected.as_ref())
+            && let Some((analyze_tempo, (path, _))) = self.queued.take().zip(self.selected.as_ref())
         {
-            match spawn(&file.path, analyze_tempo, ctx.clone()) {
+            match spawn(path, cache, analyze_tempo, ctx.clone()) {
                 Ok(worker) => self.worker = Some(worker),
                 Err(error) => self.error = Some(error.to_string()),
             }
@@ -157,14 +129,23 @@ impl Inspector {
     }
 }
 
-fn spawn(path: &Path, analyze_tempo: bool, ctx: egui::Context) -> std::io::Result<Worker> {
+fn spawn(path: &Path, cache: Option<&Path>, analyze_tempo: bool, ctx: egui::Context) -> std::io::Result<Worker> {
     let path = path.to_owned();
+    let cache = cache.map(Path::to_owned);
     let roots = file_access::current();
     let canceled = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&canceled);
     let (send, result) = channel();
     std::thread::Builder::new().name("workspace-inspect".into()).spawn(move || {
-        let read = || inspect_workspace_audio(&path, analyze_tempo, || stop.load(Ordering::Relaxed)).map_err(|error| error.to_string());
+        let read = || {
+            let canceled = || stop.load(Ordering::Relaxed);
+            if let Some(cache) = cache.as_deref().filter(|_| !analyze_tempo) {
+                inspect_cached_workspace_waveform(&path, cache, canceled)
+            } else {
+                inspect_workspace_audio(&path, analyze_tempo, canceled)
+            }
+            .map_err(|error| error.to_string())
+        };
         let completion = match roots.as_ref() {
             Some(roots) => file_access::confine(Some(roots), read),
             None => file_access::unconfined(read),

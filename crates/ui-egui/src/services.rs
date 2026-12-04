@@ -13,6 +13,8 @@ pub struct Services {
     pub pick_folder: Option<Box<dyn Fn(&Path) -> Option<PathBuf>>>,
     /// Write a fresh archive of the desktop application's own diagnostic logs.
     pub save_logs: Option<SaveLogsFn>,
+    /// Desktop profile storage for browser waveform data. Source files are only read.
+    pub workspace_waveform_cache: Option<PathBuf>,
     /// The app binary's last step as the app leaves, run once at the end of its `on_exit`. On
     /// macOS every quit ends the process inside AppKit's terminate, after eframe's `on_exit`, so
     /// code after `eframe::run_native` never runs there.
