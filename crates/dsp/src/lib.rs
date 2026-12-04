@@ -264,8 +264,8 @@ pub trait Plugin: Send {
     fn set_transport(&mut self, _transport: &Transport) {}
     /// Instruments: note events at sample offsets within the next block.
     fn note_on(&mut self, _offset: usize, _note: u8, _velocity: u8) {}
-    /// Enqueue a drum strike with an independent semitone offset. Standard MIDI keeps its pitch.
-    fn drum_hit(&mut self, offset: usize, note: u8, velocity: u8, _semitones: i8) {
+    /// Enqueue a drum strike with independent semitone offset and stereo balance.
+    fn drum_hit(&mut self, offset: usize, note: u8, velocity: u8, _semitones: i8, _pan: i8) {
         self.note_on(offset, note, velocity);
     }
     fn note_off(&mut self, _offset: usize, _note: u8) {}

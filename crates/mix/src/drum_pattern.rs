@@ -32,10 +32,11 @@ pub(crate) fn schedule(session: &Session, insert: &Insert, plugin: &mut dyn Plug
             let at = session.tempo.tick_to_samples(tick, rate);
             if (start..end).contains(&at) && plays(drum_pattern::step_probability(insert, lane.note, cell), seed, lane.note, step) {
                 let pitch = drum_pattern::step_pitch(insert, lane.note, cell);
-                if pitch == 0 {
+                let pan = drum_pattern::step_pan(insert, lane.note, cell);
+                if pitch == 0 && pan == 0 {
                     plugin.note_on((at - start) as usize, lane.note, STRIKE_VELOCITY);
                 } else {
-                    plugin.drum_hit((at - start) as usize, lane.note, STRIKE_VELOCITY, pitch);
+                    plugin.drum_hit((at - start) as usize, lane.note, STRIKE_VELOCITY, pitch, pan);
                 }
             }
         }

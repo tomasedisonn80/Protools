@@ -2631,3 +2631,5 @@ automation	trim	微调
 	Import rate: {rate} fps	导入帧率：{rate} fps
 	{width} × {height}	{width} × {height}
 	Record Renderer Motion	录制渲染器运动
+	Pan (%)	声像 (%)
+	Pan (%) for Pad {note}	鼓垫 {note} 的声像 (%)

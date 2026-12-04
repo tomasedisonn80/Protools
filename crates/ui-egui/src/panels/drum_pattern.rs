@@ -172,6 +172,14 @@ fn draw_step_settings(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, ins
                 let _ = app.run("mix.drum_pattern_step", json!({"track":track,"note":note,"step":step,"semitones":pitch}));
             }
         });
+        ui.horizontal(|ui| {
+            let label = ui.label(text("Pan (%)"));
+            label.widget_info(|| WidgetInfo::labeled(Role::Label, true, crate::localized_format!("Pan (%) for Pad {note}", note = note)));
+            let mut pan = drum_pattern::step_pan(insert, note, step);
+            if ui.add(egui::DragValue::new(&mut pan).range(-100..=100)).labelled_by(label.id).changed() {
+                let _ = app.run("mix.drum_pattern_step", json!({"track":track,"note":note,"step":step,"pan":pan}));
+            }
+        });
         ui.data_mut(|data| data.insert_temp(state, step));
     });
     let open = header.body_returned.is_some();

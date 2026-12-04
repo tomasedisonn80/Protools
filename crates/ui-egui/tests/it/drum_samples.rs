@@ -656,3 +656,47 @@ fn sequencer_step_pitch_transposes_only_that_hit_and_keeps_the_assigned_pad() {
     check_pitch(&hit(session, 36, 100)[0], 440.0, 880.0);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn sequencer_step_pan_places_individual_hits_left_center_and_right() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-drum-step-pan").unwrap();
+    let (mut harness, track) = pattern_kit(&root);
+    let original = root.join("Centered pulse.wav");
+    let mut pulse = vec![0.0; 32];
+    pulse[..8].fill(0.75);
+    let pcm = AudioBuffer { sample_rate: 48_000, channels: vec![pulse] };
+    std::fs::write(&original, craft_audio::encode(&pcm, &EncodeOptions::new(EncodeFormat::Wav)).unwrap()).unwrap();
+    harness.state_mut().engine.execute("mix.drum_pad_load", &json!({"track":track, "note":36, "path":original})).unwrap();
+    std::fs::remove_file(original).unwrap();
+    harness.run_steps(2);
+    for step in [1, 3, 5] {
+        harness.get_by_role_and_label(Role::Button, &format!("Step {step} for Pad 36")).click();
+        harness.run_steps(2);
+    }
+    let cells = pattern_cells(harness.state().engine.session(), track);
+    harness.get_by_role_and_label(Role::Button, "Step Settings for Pad 36").click();
+    harness.run_steps(2);
+    for (step, pan) in [(1, -100), (5, 100)] {
+        harness.get_by_role_and_label(Role::SpinButton, "Step Number for Pad 36").set_value_accesskit(f64::from(step));
+        harness.run_steps(2);
+        harness.get_by_role_and_label(Role::SpinButton, "Pan (%) for Pad 36").set_value_accesskit(f64::from(pan));
+        harness.run_steps(2);
+    }
+    harness.get_by_role_and_label(Role::CheckBox, "Play Step Pattern").click();
+    harness.run_steps(2);
+    let path = root.join("Panned hits.scraft");
+    harness.state_mut().engine.execute("session.save_as", &json!({"path": path})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    reopened.execute("mix.record_arm", &json!({"track": track, "value": true})).unwrap();
+    let session = reopened.session();
+    assert_eq!(pattern_cells(session, track), cells);
+    for block in [127, 997] {
+        let mut mix = MixEngine::new(48_000.0, block);
+        assert_eq!(pattern_onsets(&mut mix, session, 0, 25_000, block), [vec![0, 12_000], vec![12_000, 24_000]]);
+    }
+    let live = hit(session, 36, 100);
+    assert_eq!(live[0], live[1]);
+    assert!(live[0].iter().any(|sample| sample.abs() > 0.05));
+    std::fs::remove_dir_all(root).unwrap();
+}

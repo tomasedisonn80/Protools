@@ -9,6 +9,7 @@ struct SampleVoice {
     frame: f64,
     step: f64,
     gain: f32,
+    pan: [f32; 2],
     frames: usize,
     age: u64,
 }
@@ -77,7 +78,7 @@ impl Samples {
 
     /// Use the highest eligible velocity band and trigger all slots or the next slot in its cycle.
     /// Offline samples and velocities below the first band stay silent.
-    pub(super) fn trigger(&mut self, note: u8, velocity: u8, sample_rate: f32, pitch: f64) -> bool {
+    pub(super) fn trigger(&mut self, note: u8, velocity: u8, sample_rate: f32, pitch: f64, pan: [f32; 2]) -> bool {
         let Some(pad) = self.pads.get_mut(usize::from(note)).filter(|pad| !pad.is_empty()) else { return false };
         let Some(band) = pad.partition_point(|band| band.minimum <= velocity).checked_sub(1) else { return true };
         let strike = f32::from(velocity.min(127)) / 127.0;
@@ -115,6 +116,7 @@ impl Samples {
                 step: f64::from(source.sample_rate()) / f64::from(sample_rate) * pitch,
                 frames,
                 gain: strike * gain,
+                pan,
                 age: self.age,
             });
         }
@@ -160,7 +162,7 @@ impl Samples {
                             && let Some(&current) = pcm.get(index)
                         {
                             let next = pcm.get(index + 1).copied().unwrap_or(0.0);
-                            *dest += (current + (next - current) * voice.frame.fract() as f32) * voice.gain;
+                            *dest += (current + (next - current) * voice.frame.fract() as f32) * voice.gain * voice.pan[index_out];
                         }
                     }
                 }

@@ -11,7 +11,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Edit Drum Step Settings",
         [],
         None,
-        "{track?, note, step, probability?, semitones?}: edit hit probability (0–100%) or pitch (±24 semitones)",
+        "{track?, note, step, probability?, semitones?, pan?}: edit step probability (0–100%), pitch (±24 semitones), or stereo balance (±100%)",
         has_selection,
         run
     )]
@@ -26,29 +26,13 @@ fn run(e: &mut Engine, p: &Value) -> Result<Value> {
         .and_then(Value::as_u64)
         .filter(|step| *step > 0 && *step <= u64::from(drum_pattern::STEPS))
         .ok_or_else(|| bad(ID, "Step must be between 1 and 16."))? as u8;
-    let probability = p
-        .get("probability")
-        .map(|value| {
-            value
-                .as_u64()
-                .filter(|percent| *percent <= 100)
-                .map(|percent| percent as u8)
-                .ok_or_else(|| bad(ID, "Probability must be between 0 and 100 percent."))
-        })
-        .transpose()?;
-    let semitones = p
-        .get("semitones")
-        .map(|value| {
-            let limit = i64::from(drum_pattern::MAX_STEP_PITCH);
-            value
-                .as_i64()
-                .filter(|semitones| (-limit..=limit).contains(semitones))
-                .map(|semitones| semitones as i8)
-                .ok_or_else(|| bad(ID, "Pitch must be between -24 and 24 semitones."))
-        })
-        .transpose()?;
-    if probability.is_none() && semitones.is_none() {
-        return Err(bad(ID, "Choose probability or semitones."));
+    let probability = optional_value(p, "probability", 0..=100, "Probability must be between 0 and 100 percent.")?.map(|value| value as u8);
+    let pitch_limit = i64::from(drum_pattern::MAX_STEP_PITCH);
+    let semitones =
+        optional_value(p, "semitones", -pitch_limit..=pitch_limit, "Pitch must be between -24 and 24 semitones.")?.map(|value| value as i8);
+    let pan = optional_value(p, "pan", -100..=100, "Pan must be between -100 and 100 percent.")?.map(|value| value as i8);
+    if probability.is_none() && semitones.is_none() && pan.is_none() {
+        return Err(bad(ID, "Choose probability, semitones, or pan."));
     }
     let instrument = e
         .session()
@@ -56,15 +40,22 @@ fn run(e: &mut Engine, p: &Value) -> Result<Value> {
         .and_then(|track| track.instrument.as_ref())
         .filter(|instrument| drum_pattern::lanes(instrument).any(|lane| lane.note == note))
         .ok_or_else(|| bad(ID, "Add this note as a pattern lane first."))?;
-    let previous_probability = drum_pattern::step_probability(instrument, note, step);
-    let previous_pitch = drum_pattern::step_pitch(instrument, note, step);
-    let probability = probability.unwrap_or(previous_probability);
-    let semitones = semitones.unwrap_or(previous_pitch);
-    if (probability != previous_probability || semitones != previous_pitch)
+    let previous = (
+        drum_pattern::step_probability(instrument, note, step),
+        drum_pattern::step_pitch(instrument, note, step),
+        drum_pattern::step_pan(instrument, note, step),
+    );
+    let wanted = (probability.unwrap_or(previous.0), semitones.unwrap_or(previous.1), pan.unwrap_or(previous.2));
+    if wanted != previous
         && let Some(instrument) = e.session_mut().track_mut(track).and_then(|track| track.instrument.as_mut())
     {
-        drum_pattern::set_step_probability(instrument, note, step, probability);
-        drum_pattern::set_step_pitch(instrument, note, step, semitones);
+        drum_pattern::set_step_probability(instrument, note, step, wanted.0);
+        drum_pattern::set_step_pitch(instrument, note, step, wanted.1);
+        drum_pattern::set_step_pan(instrument, note, step, wanted.2);
     }
-    Ok(json!({"track":track,"note":note,"step":step,"probability":probability,"semitones":semitones}))
+    Ok(json!({"track":track,"note":note,"step":step,"probability":wanted.0,"semitones":wanted.1,"pan":wanted.2}))
+}
+
+fn optional_value(p: &Value, field: &str, range: std::ops::RangeInclusive<i64>, error: &str) -> Result<Option<i64>> {
+    p.get(field).map(|value| value.as_i64().filter(|value| range.contains(value)).ok_or_else(|| bad(ID, error))).transpose()
 }

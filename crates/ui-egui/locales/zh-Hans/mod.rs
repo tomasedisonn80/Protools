@@ -1397,6 +1397,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Pad to picture frames" => "填充到画面帧边界",
         "Page" => "翻页",
         "Pan" => "声像",
+        "Pan (%)" => "声像 (%)",
+        "Pan (%) for Pad {note}" => "鼓垫 {note} 的声像 (%)",
         "Pan Automation" => "声像自动化",
         "Pan Glide" => "声像滑动",
         "Pan {n}" => "声像 {n}",
