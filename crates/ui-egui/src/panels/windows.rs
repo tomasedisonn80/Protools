@@ -1294,6 +1294,15 @@ fn midi_timecode_input(app: &mut SoundApp, ui: &mut egui::Ui) {
             let _ = app.run("setup.midi_timecode_stability", json!({"frames": frames}));
         }
     });
+    ui.horizontal_wrapped(|ui| {
+        let session = app.engine.session();
+        let mut samples = soundcraft_engine::cmd::external_timecode_offset(session);
+        let limit = session.sample_rate.samples(3600.0);
+        let label = ui.label(crate::localization::text("External timecode offset (samples)"));
+        if ui.add(egui::DragValue::new(&mut samples).range(-limit..=limit)).labelled_by(label.id).changed() {
+            let _ = app.run("setup.external_timecode_offset", json!({"samples": samples}));
+        }
+    });
     ui.collapsing(crate::localization::text("External timecode span"), |ui| external_timecode_span_controls(app, ui));
     ui.collapsing(crate::localization::text("Timecode freewheel"), |ui| midi_timecode_freewheel_controls(app, ui));
 }

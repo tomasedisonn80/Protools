@@ -543,6 +543,11 @@ pub fn midi_timecode_source(session: &Session) -> Option<&str> {
         .filter(|source| !source.is_empty())
 }
 
+/// Signed project-sample correction applied after resolving the incoming address.
+pub fn external_timecode_offset(session: &Session) -> soundcraft_time::Samples {
+    session.edit.value("sync.external_offset", 0.0) as soundcraft_time::Samples
+}
+
 fn configure_timecode_input(e: &mut Engine, p: &Value) -> Result<Value> {
     if let Some(source) = p.get("source") {
         let source = if source.is_null() {

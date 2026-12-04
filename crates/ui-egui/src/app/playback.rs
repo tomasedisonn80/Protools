@@ -2187,7 +2187,7 @@ impl SoundApp {
         } else {
             position.rate.samples_at_frame(position.frame, session.sample_rate).saturating_sub(session.timecode_start)
         };
-        let offset = session.edit.value("sync.external_offset", 0.0) as i64;
+        let offset = soundcraft_engine::cmd::external_timecode_offset(session);
         Some(at.saturating_add(offset))
     }
 
@@ -3072,6 +3072,42 @@ mod tests {
         assert!(app.is_playing());
         assert!(audio.iter().any(|sample| sample.abs() > 0.003));
         assert_eq!(feed.activity(), (0, None));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn external_timecode_offset_rebases_the_same_incoming_frame_in_both_directions() {
+        use soundcraft_model::Session;
+        use soundcraft_playback::midi::MidiInputs;
+        use soundcraft_time::FrameRate;
+
+        // Original MTC full-frame message for 00:00:03:10 at 25 fps.
+        let full_frame = [0xF0, 0x7E, 0x7F, 0x01, 0x01, 0x20, 0, 3, 10, 0xF7];
+        for (setting, correction) in [(json!({}), 0), (json!({"samples":960}), 960), (json!({"frames":-2}), -3840)] {
+            let session = Session { timecode_start: 48_000, frame_rate: FrameRate::Fps25, ..Session::default() };
+            let engine = crate::Engine::new(session);
+            let (player, mut callback) = crate::Player::callback_fixture(engine.session_arc());
+            let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+            let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Generated timecode".into()]);
+            let feed = inputs.feed().clone();
+            let port = feed.ports().assign("Generated timecode");
+            app.midi_inputs = Some(inputs);
+            let result = app.run("setup.external_timecode_offset", setting).unwrap();
+            assert_eq!(result["samples"].as_f64(), Some(correction as f64));
+            app.run("setup.midi_timecode_input", json!({"source":"Generated timecode"})).unwrap();
+            app.run("options.transport_online", json!({"value":true})).unwrap();
+            app.receive_midi_timecode();
+            feed.receive(port, &full_frame);
+            app.receive_midi_timecode();
+            app.handle_transport(0.0);
+            let expected = 85 * 1920 - 48_000 + correction;
+            assert_eq!(app.engine.transport.position, expected);
+            assert_eq!(app.external_spot_position(), Some(expected));
+            let source = feed.stationary_timecode(port).unwrap();
+            assert_eq!((source.frame, source.rate), (85, FrameRate::Fps25));
+            callback(&mut [0.0; 128]);
+            assert!(app.is_playing());
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
