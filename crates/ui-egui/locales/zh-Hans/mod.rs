@@ -615,6 +615,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Elastic Properties" => "弹性属性",
         "Eleven Lite" => "Eleven Lite",
         "Embed audio in the AAF" => "将音频嵌入 AAF",
+        "Import Timeline Markers" => "导入时间线标记",
+        "AAF timeline markers imported." => "已导入 AAF 时间线标记。",
         "Embedded audio sources: {count}" => "嵌入的音频源：{count}",
         "Enable" => "启用",
         "Enable Automation in Record" => "录制时启用自动化",

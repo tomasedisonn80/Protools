@@ -38,7 +38,7 @@ mod write_linked;
 pub use embedded::{Essence, embedded_key};
 pub use write_linked::write_audio_aaf;
 
-use crate::{ImportClip, ImportError, ImportTrack, Media, Plan, Rational, SkipReason, SkippedEdit, TimecodeRate};
+use crate::{ImportClip, ImportError, ImportMarker, ImportTrack, Media, Plan, Rational, SkipReason, SkippedEdit, TimecodeRate};
 use craft_aaf::aaf::linked_audio::{AudioFileDescriptor, DescriptorFieldError, DescriptorKind, DescriptorProperty};
 use craft_aaf::aaf::properties::{Properties, Property, PropertyError};
 use std::{
@@ -66,6 +66,9 @@ const MAX_SKIPPED_EDIT_TEXT_BYTES: usize = 16 * 1024 * 1024;
 const CLASS_COMPOSITION_MOB: &str = "0d010101-0101-3500-060e-2b3402060101";
 const CLASS_MASTER_MOB: &str = "0d010101-0101-3600-060e-2b3402060101";
 const CLASS_SOURCE_MOB: &str = "0d010101-0101-3700-060e-2b3402060101";
+const CLASS_EVENT_SLOT: &str = "0d010101-0101-3900-060e-2b3402060101";
+const CLASS_COMMENT_MARKER: &str = "0d010101-0101-0800-060e-2b3402060101";
+const CLASS_DESCRIPTIVE_MARKER: &str = "0d010101-0101-4100-060e-2b3402060101";
 const CLASS_TIMELINE_SLOT: &str = "0d010101-0101-3b00-060e-2b3402060101";
 const CLASS_SEQUENCE: &str = "0d010101-0101-0f00-060e-2b3402060101";
 const CLASS_SOURCE_CLIP: &str = "0d010101-0101-1100-060e-2b3402060101";
@@ -79,6 +82,9 @@ const CLASS_WAVE_DESCRIPTOR: &str = "0d010101-0101-2c00-060e-2b3402060101";
 const PID_HEADER: u16 = 0x0002;
 const PID_COMPONENT_DATADEF: u16 = 0x0201;
 const PID_COMPONENT_LENGTH: u16 = 0x0202;
+const PID_COMPONENT_USER_COMMENTS: u16 = 0x0204;
+const PID_EVENT_POSITION: u16 = 0x0601;
+const PID_EVENT_COMMENT: u16 = 0x0602;
 const PID_OPERATION: u16 = 0x0B01;
 const PID_OPERATION_INPUTS: u16 = 0x0B02;
 const PID_OPERATION_PARAMETERS: u16 = 0x0B03;
@@ -105,6 +111,10 @@ const PID_SLOT_ID: u16 = 0x4801;
 const PID_SLOT_NAME: u16 = 0x4802;
 const PID_SLOT_SEGMENT: u16 = 0x4803;
 const PID_SLOT_PHYSICAL: u16 = 0x4804;
+const PID_EVENT_EDIT_RATE: u16 = 0x4901;
+const PID_EVENT_SLOT_ORIGIN: u16 = 0x4902;
+const PID_TAG_NAME: u16 = 0x5001;
+const PID_TAG_VALUE: u16 = 0x5003;
 const PID_SLOT_EDIT_RATE: u16 = 0x4B01;
 const PID_SLOT_ORIGIN: u16 = 0x4B02;
 const PID_PARAMETER_DEFINITION: u16 = 0x4C01;
@@ -115,6 +125,8 @@ const MONO_GAIN: [u8; 16] = [0x94, 0xa8, 0x2e, 0x9d, 0x68, 0x09, 0xd3, 0x11, 0x8
 const STEREO_GAIN: [u8; 16] = [0x95, 0xa8, 0x2e, 0x9d, 0x68, 0x09, 0xd3, 0x11, 0x8a, 0x38, 0, 0x50, 0x04, 0x0e, 0xf7, 0xd2];
 const AMPLITUDE: [u8; 16] = [0x21, 0x23, 0x96, 0xe4, 0x67, 0x22, 0xd3, 0x11, 0x8a, 0x4c, 0, 0x50, 0x04, 0x0e, 0xf7, 0xd2];
 const RATIONAL: [u8; 16] = [0, 0x01, 0x01, 0x03, 0, 0, 0, 0, 0x06, 0x0e, 0x2b, 0x34, 0x01, 0x04, 0x01, 0x01];
+
+const INDIRECT_STRING: [u8; 16] = [0, 0x02, 0x10, 0x01, 0, 0, 0, 0, 0x06, 0x0e, 0x2b, 0x34, 0x01, 0x04, 0x01, 0x01];
 
 const SF_DATA: u16 = 0x82;
 const SF_STRONG_REF: u16 = 0x22;
@@ -988,6 +1000,7 @@ pub fn read_aaf_embedded<F: Read + Seek>(
         ],
     };
     let mut plan_tracks = Vec::new();
+    let mut markers = Vec::new();
     let mut frame_rate = None;
     let mut timecode_start = Rational(0, 1);
     let mut count = 0usize;
@@ -995,6 +1008,10 @@ pub fn read_aaf_embedded<F: Read + Seek>(
     for slot in slots {
         if plan_tracks.len() >= MAX_ITEMS {
             return Err(fail("Too many tracks"));
+        }
+        if slot.is(CLASS_EVENT_SLOT) {
+            comp_markers(&mut b, &slot, &mut markers)?;
+            continue;
         }
         let rr = rate(&slot)?;
         let seg = b.store.strong(&slot, PID_SLOT_SEGMENT, "slot Segment")?;
@@ -1089,7 +1106,7 @@ pub fn read_aaf_embedded<F: Read + Seek>(
     for m in &b.missing {
         b.warnings.push(format!("Missing media: {}; locator={}; {} edit(s) skipped", m.path, m.url, m.edits));
     }
-    if b.sources.is_empty() && !b.missing.is_empty() {
+    if b.sources.is_empty() && markers.is_empty() && !b.missing.is_empty() {
         let names: Vec<&str> = b.missing.iter().map(|m| m.path.as_str()).collect();
         return Err(fail(format!("Missing media: none of the referenced files were found: {}", names.join(", "))));
     }
@@ -1097,6 +1114,7 @@ pub fn read_aaf_embedded<F: Read + Seek>(
     rates.sort_unstable();
     rates.dedup();
     let sample_rate = match rates.as_slice() {
+        [] if !markers.is_empty() => 48_000,
         [] => return Err(fail("Require at least one audio source")),
         [rate] => *rate,
         _ => {
@@ -1117,8 +1135,62 @@ pub fn read_aaf_embedded<F: Read + Seek>(
         sources: b.sources,
         tracks: plan_tracks,
         warnings: b.warnings,
+        markers,
         skipped_edits: b.skipped_edits,
     })
+}
+
+fn comp_markers<F: Read + Seek>(b: &mut Builder<'_, F>, slot: &Obj, markers: &mut Vec<ImportMarker>) -> Result<()> {
+    if slot.has(PID_EVENT_SLOT_ORIGIN) && slot.i64(PID_EVENT_SLOT_ORIGIN, "EventSlotOrigin")? != 0 {
+        b.warnings.push("Markers on an AAF event slot with nonzero origin were skipped".into());
+        return Ok(());
+    }
+    let rate = slot.rational(PID_EVENT_EDIT_RATE, "event slot edit rate")?;
+    if rate.n <= 0 {
+        return Err(fail("Event edit rate must be positive"));
+    }
+    let segment = b.store.strong(slot, PID_SLOT_SEGMENT, "event slot Segment")?;
+    let events = if segment.is(CLASS_SEQUENCE) {
+        b.store.vector(&segment, PID_SEQUENCE_COMPONENTS, "marker sequence components", true)?
+    } else {
+        vec![segment]
+    };
+    for event in events {
+        if !event.is(CLASS_COMMENT_MARKER) && !event.is(CLASS_DESCRIPTIVE_MARKER) {
+            continue;
+        }
+        if markers.len() >= MAX_ITEMS {
+            return Err(fail("Too many AAF markers"));
+        }
+        let start = event.i64(PID_EVENT_POSITION, "marker position")?;
+        let length = if event.has(PID_COMPONENT_LENGTH) { event.length()? } else { 0 };
+        if start < 0 || length < 0 {
+            b.warnings.push("An AAF marker with negative position or duration was skipped".into());
+            continue;
+        }
+        let end = start.checked_add(length).ok_or_else(|| fail("Marker end overflows"))?;
+        let standard = event.string(PID_EVENT_COMMENT).unwrap_or_default();
+        let mut name = None;
+        let mut comment = None;
+        for tag in b.store.vector(&event, PID_COMPONENT_USER_COMMENTS, "marker user comments", false)? {
+            let key = tag.string(PID_TAG_NAME);
+            let Some(value) = tag.data(PID_TAG_VALUE).and_then(|data| data.strip_prefix(&[0x4c])) else { continue };
+            let Some(value) = value.strip_prefix(&INDIRECT_STRING) else { continue };
+            match key.as_deref() {
+                Some("Name") => name = Some(utf16(value)),
+                Some("Comment") => comment = Some(utf16(value)),
+                _ => (),
+            }
+        }
+        let name = name.or_else(|| (!standard.is_empty()).then(|| standard.clone())).unwrap_or_else(|| "Unnamed Marker".into());
+        markers.push(ImportMarker {
+            name: name.chars().take(soundcraft_model::MAX_NAME_CHARS).collect(),
+            start: Q::int(start).div(rate)?.plan()?,
+            end: Q::int(end).div(rate)?.plan()?,
+            comment: comment.unwrap_or(standard).chars().take(4096).collect(),
+        });
+    }
+    Ok(())
 }
 
 /// PCM WAV header properties. Reads chunk headers only; sample data is not loaded.

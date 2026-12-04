@@ -29,6 +29,8 @@ Legend: ✅ supported and tested · 🟡 partial · ❌ missing · — not appli
 | Clip groups `.rgrp` / ours `.scgrp` | read/write | 🟡 | 🟡 | Our own `.scgrp` format; Pro Tools' clip-group files not read |
 | Track presets, fade presets, I/O settings, workspace, sync settings | read/write | ❌ | ❌ | Their equivalents don't exist yet (G-16) |
 
+AAF composition event slots can supply point and range markers independently of audio tracks. In the AAF import dialog, select **Import Timeline Markers** to bring marker names, comments, and positions into the destination ruler using the chosen timecode mapping. The supported marker slots use a zero event origin.
+
 ## Audio
 
 | Format | Pro Tools | Read | Write | Tests / notes |

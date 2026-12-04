@@ -15,6 +15,7 @@ pub struct ImportState {
     compositions: Vec<(String, String)>,
     preview: Option<Value>,
     selected: Vec<bool>,
+    import_markers: bool,
     filter: String,
     absolute: bool,
     offset: String,
@@ -35,6 +36,7 @@ impl Default for ImportState {
             compositions: Vec::new(),
             preview: None,
             selected: Vec::new(),
+            import_markers: false,
             filter: String::new(),
             absolute: true,
             offset: "0".into(),
@@ -129,6 +131,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         match result {
             Ok(Ok(preview)) => {
                 state.selected = vec![true; preview.get("tracks").and_then(Value::as_array).map_or(0, Vec::len)];
+                state.import_markers = false;
                 state.preview = Some(preview);
                 state.busy = None;
             }
@@ -152,12 +155,16 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     if state.pending {
         state.pending = false;
         let indices: Vec<_> = state.selected.iter().enumerate().filter_map(|(i, on)| on.then_some(i)).collect();
-        let params = json!({"plan":state.preview.as_ref().and_then(|v|v.get("plan")),"path":state.path,"composition":(!state.composition.is_empty()).then_some(&state.composition),"media_dir":state.media_dir,"selected":indices,"media":"copy","mapping":if state.absolute{"absolute"}else{"relative"},"offset_samples":state.offset.parse::<i64>().ok()});
+        let params = json!({"plan":state.preview.as_ref().and_then(|v|v.get("plan")),"path":state.path,"composition":(!state.composition.is_empty()).then_some(&state.composition),"media_dir":state.media_dir,"selected":indices,"import_markers":state.import_markers,"media":"copy","mapping":if state.absolute{"absolute"}else{"relative"},"offset_samples":state.offset.parse::<i64>().ok()});
         match app.run("file.import_aaf", params) {
             Ok(v) => {
                 state.report = Some(v);
                 state.open = false;
-                app.ui.status = "AAF imported as new editable tracks. Save the session to collect copied media.".into();
+                app.ui.status = if state.selected.iter().any(|selected| *selected) {
+                    "AAF imported as new editable tracks. Save the session to collect copied media.".into()
+                } else {
+                    text("AAF timeline markers imported.").into()
+                };
             }
             Err(e) => state.error = Some(e),
         }
@@ -264,6 +271,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                             }
                         });
                     });
+                    if preview.as_ref().and_then(|p| p["markers"].as_u64()).is_some_and(|count| count > 0) {
+                        ui.checkbox(&mut state.import_markers, text("Import Timeline Markers"));
+                    }
                     ui.separator();
                     let warnings=preview.as_ref().and_then(|p|p["warnings"].as_array());
                     ui.collapsing(format!("Compatibility and media report ({} notices)",warnings.map_or(0,Vec::len)),|ui|{
@@ -277,7 +287,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             ui.separator();
             ui.horizontal(|ui| {
                 if ui.button("Cancel").clicked(){state.open=false;}
-                let ready=state.preview.is_some() && state.busy.is_none() && state.selected.iter().any(|x|*x) && state.offset.parse::<i64>().is_ok() && !app.engine.transport.playing && !app.engine.transport.recording;
+                let ready=state.preview.is_some() && state.busy.is_none() && (state.selected.iter().any(|x|*x) || state.import_markers) && state.offset.parse::<i64>().is_ok() && !app.engine.transport.playing && !app.engine.transport.recording;
                 if ui.add_enabled(ready,egui::Button::new("Import")).clicked(){state.pending=true;ctx.request_repaint();}
                 if app.engine.transport.playing || app.engine.transport.recording {ui.label("Stop transport before importing.");}
                 if state.pending {ui.spinner();ui.label("Preparing media and new tracks…");}

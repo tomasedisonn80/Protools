@@ -4,6 +4,7 @@
 //! leak into child processes other tests start), are separate binaries in `tests/`.
 
 mod aaf_export;
+mod aaf_markers;
 mod aaf_split_import;
 mod appearance;
 mod audio_device;

@@ -350,6 +350,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Source tempo could not be determined." => "Não foi possível estimar o andamento da fonte.",
         "Analyzing source audio…" => "Analisando o áudio da fonte…",
         "Save Translation Report…" => "Salvar relatório de conversão…",
+        "Import Timeline Markers" => "Importar marcadores da linha do tempo",
+        "AAF timeline markers imported." => "Marcadores da linha do tempo AAF importados.",
         "Embedded audio sources: {count}" => "Fontes de áudio incorporadas: {count}",
         "Default score display grid" => "Grade padrão de exibição da partitura",
         "Separate tags with commas" => "Separe as tags com vírgulas",

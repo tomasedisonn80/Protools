@@ -46,7 +46,19 @@ pub struct Plan {
     pub tracks: Vec<ImportTrack>,
     pub warnings: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<ImportMarker>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped_edits: Vec<SkippedEdit>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportMarker {
+    pub name: String,
+    pub start: Rational,
+    pub end: Rational,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -247,6 +259,7 @@ mod tests {
             sample_rate: 48000,
             timecode_start: Rational(3600, 1),
             frame_rate: Some(TimecodeRate { rate: Rational(25, 1), drop: false }),
+            markers: Vec::new(),
             skipped_edits: Vec::new(),
             warnings: vec![],
             sources: vec![Media {

@@ -15,11 +15,11 @@ pub(crate) use omf::import_omf;
 use crate::{EngineError, Result};
 use serde_json::{Value, json};
 use soundcraft_interchange::{
-    ImportError, LinkedChannel, Media, Plan,
+    ImportError, ImportMarker, LinkedChannel, Media, Plan,
     aaf::{Essence, embedded_key},
     build_session,
 };
-use soundcraft_model::{ClipContent, ClipId, Session, SourceAudio, SourceId, TrackId};
+use soundcraft_model::{ClipContent, ClipId, MarkerId, MarkerKind, MemoryLocation, Session, SourceAudio, SourceId, TrackId};
 use soundcraft_time::MAX_POSITION;
 use std::{
     collections::{HashMap, HashSet},
@@ -35,6 +35,7 @@ fn bad(message: impl Into<String>) -> EngineError {
 
 pub fn preview(path: &str, media_dir: Option<&str>, composition: Option<&str>) -> Result<Value> {
     let parsed = crate::io::read_aaf_plan(path, media_dir, composition, &HashSet::new(), |_, _| Ok(()))?;
+    let marker_count = parsed.markers.len();
     let embedded_sources = parsed.sources.iter().filter(|source| embedded_key(&source.path).is_some()).count();
     let translation_report = TranslationReport::new(&parsed.name, parsed.sample_rate, &parsed.warnings, &parsed.skipped_edits, 0)?;
     let plan = serde_json::to_value(&parsed).map_err(|error| bad(error.to_string()))?;
@@ -48,7 +49,7 @@ pub fn preview(path: &str, media_dir: Option<&str>, composition: Option<&str>) -
         .collect();
     Ok(json!({"plan": plan, "name": s.name, "sample_rate": s.sample_rate.hz(), "frame_rate": s.frame_rate.label(),
         "timecode_start": s.timecode_start, "start_timecode": s.format_position(0, soundcraft_time::TimeFormat::Timecode),
-        "sources": s.sources.len(), "embedded_sources": embedded_sources, "tracks": tracks, "warnings": built.report.warnings, "translation_report": translation_report}))
+        "sources": s.sources.len(), "embedded_sources": embedded_sources, "markers": marker_count, "tracks": tracks, "warnings": built.report.warnings, "translation_report": translation_report}))
 }
 
 /// No destination mutation until all options, times and decoded source files have been checked.
@@ -56,6 +57,9 @@ pub fn preview(path: &str, media_dir: Option<&str>, composition: Option<&str>) -
 pub fn import_into(destination: &Session, params: &Value) -> Result<(Session, Value)> {
     let plan_value = params.get("plan").ok_or_else(|| bad("`plan` from file.preview_aaf is required"))?;
     let mut plan: Plan = serde_json::from_value(plan_value.clone()).map_err(|e| bad(e.to_string()))?;
+    let import_markers =
+        params.get("import_markers").map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad("import_markers must be a boolean")))?;
+    let markers = if import_markers { std::mem::take(&mut plan.markers) } else { Vec::new() };
     // The plan comes from the caller, so its media is confined again here, not only at analysis.
     let indices = params.get("selected").and_then(Value::as_array).ok_or_else(|| bad("`selected` track indices required"))?;
     let mut selected = HashSet::new();
@@ -66,8 +70,8 @@ pub fn import_into(destination: &Session, params: &Value) -> Result<(Session, Va
             return Err(bad("duplicate source track selection"));
         }
     }
-    if selected.is_empty() {
-        return Err(bad("select at least one source track"));
+    if selected.is_empty() && markers.is_empty() {
+        return Err(bad("select at least one source track or choose timeline markers"));
     }
     let mut i = 0;
     plan.tracks.retain(|_| {
@@ -79,7 +83,7 @@ pub fn import_into(destination: &Session, params: &Value) -> Result<(Session, Va
     plan.sources.retain(|s| used.contains(&s.key));
     let mut skipped_edits = std::mem::take(&mut plan.skipped_edits);
     skipped_edits.retain(|edit| selected.contains(&edit.track_index));
-    let empty = destination.tracks.is_empty() && destination.sources.is_empty();
+    let empty = empty_destination(destination);
     if !empty {
         plan.sample_rate = destination.sample_rate.hz();
     }
@@ -116,15 +120,65 @@ pub fn import_into(destination: &Session, params: &Value) -> Result<(Session, Va
     }
     let translation_report = TranslationReport::new(&incoming.name, incoming.sample_rate.hz(), &built.report.warnings, &skipped_edits, shift)?;
     load_media(&mut incoming, params, original_media)?;
-    let (target, track_ids, sources) = append_audio_tracks(destination, incoming)?;
+    let (mut target, track_ids, sources) = append_audio_tracks(destination, incoming)?;
+    let markers = append_markers(&mut target, markers, shift)?;
     let first_clip = target.tracks.iter().filter(|t| track_ids.contains(&t.id)).flat_map(|t| t.clips()).map(|c| c.start).min();
-    let report = json!({"first_clip_sample":first_clip,"tracks":track_ids,"sources":sources,"warnings":built.report.warnings,"handles":built.report.handles,"mapping":mapping,"shift_samples":shift,"media":media,"translation_report":translation_report});
+    let report = json!({"first_clip_sample":first_clip,"tracks":track_ids,"sources":sources,"markers":markers,"warnings":built.report.warnings,"handles":built.report.handles,"mapping":mapping,"shift_samples":shift,"media":media,"translation_report":translation_report});
     Ok((target, report))
+}
+
+fn empty_destination(destination: &Session) -> bool {
+    destination.tracks.is_empty() && destination.sources.is_empty() && destination.markers.is_empty()
+}
+
+fn append_markers(target: &mut Session, markers: Vec<ImportMarker>, shift: i64) -> Result<Vec<MarkerId>> {
+    if markers.len() > soundcraft_interchange::aaf::MAX_ITEMS {
+        return Err(bad("Too many AAF markers"));
+    }
+    let rate = target.sample_rate.hz();
+    let position = |time: soundcraft_interchange::Rational| {
+        time.samples(rate)
+            .map_err(|error| bad(error.to_string()))?
+            .checked_add(shift)
+            .filter(|sample| (0..=MAX_POSITION).contains(sample))
+            .ok_or_else(|| bad("Mapped AAF marker lies outside the session"))
+    };
+    let mut number = target.markers.iter().map(|marker| marker.number).max().unwrap_or(0);
+    let mut inserted = Vec::with_capacity(markers.len());
+    for marker in markers {
+        if marker.name.is_empty() || marker.name.chars().count() > soundcraft_model::MAX_NAME_CHARS || marker.comment.chars().count() > 4096 {
+            return Err(bad("Invalid AAF marker name or comment"));
+        }
+        let start = position(marker.start)?;
+        let end = position(marker.end)?;
+        if end < start {
+            return Err(bad("An AAF marker ends before its start"));
+        }
+        number = number.checked_add(1).ok_or_else(|| bad("No marker numbers remain"))?;
+        let id = MarkerId(target.alloc());
+        target.markers.push(MemoryLocation {
+            id,
+            number,
+            name: marker.name,
+            kind: if end == start { MarkerKind::Marker } else { MarkerKind::Selection },
+            start,
+            end,
+            comments: marker.comment,
+            color: None,
+            ruler: 1,
+            track: None,
+        });
+        inserted.push(id);
+    }
+    if !inserted.is_empty() {
+        target.markers.sort_by_key(|marker| marker.start);
+    }
+    Ok(inserted)
 }
 
 fn append_audio_tracks(destination: &Session, incoming: Session) -> Result<(Session, Vec<TrackId>, usize)> {
     let mut target = destination.clone();
-    if destination.tracks.is_empty() && destination.sources.is_empty() {
+    if empty_destination(destination) {
         target.sample_rate = incoming.sample_rate;
         target.frame_rate = incoming.frame_rate;
         target.timecode_start = incoming.timecode_start;
