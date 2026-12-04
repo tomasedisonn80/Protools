@@ -93,8 +93,10 @@ mod tests {
             .build_ui_state(move |ui, app| show(app, ui, path), app);
         h.run_steps(2);
         for (mode, value) in [("Bypass Virtualization", Some(true)), ("Virtualize", Some(false)), ("Renderer Default", None)] {
-            h.get_by_role_and_label(egui::Role::ComboBox, "Headphone Render").click_accesskit();
-            h.run_steps(3);
+            if h.query_by_role_and_label(egui::Role::Button, mode).is_none() {
+                h.get_by_role_and_label(egui::Role::ComboBox, "Headphone Render").click();
+                h.run_steps(3);
+            }
             h.get_by_role_and_label(egui::Role::Button, mode).click_accesskit();
             h.run_steps(3);
             let edit = &h.state().engine.session().edit;
