@@ -2947,3 +2947,7 @@ mix	{} +{}	{} +{}
 	Linear Timecode discontinuity. Waiting for a stable signal.	线性时间码不连续。正在等待稳定信号。
 	Incoming Linear Timecode is outside the session timeline.	传入的线性时间码超出会话时间线。
 	Linear Timecode synchronized at {address}	线性时间码已同步至 {address}
+	Rename {}	重命名 {}
+	Save Version Name	保存版本名称
+	Renamed version to {}	版本已重命名为 {}
+	Rename Shared Project Version	重命名共享项目版本

@@ -218,6 +218,9 @@ sample rate. Audio, MIDI, instrument, and other non-video editable tracks are
 available. The master and video tracks stay with the named version. The next
 Save writes imported media into the working session's own audio folder.
 
+**Rename** in Shared Project Versions updates the selected version's display
+name. Its version ID, creation time, note, session file and media stay intact.
+
 ## Revision history
 
 | Date | Change | Summary |

@@ -324,3 +324,82 @@ fn shared_version_import_copies_only_checked_tracks_without_restoring_the_donor(
     assert_eq!(reopened.session().pool.get(imported).unwrap().buffer.channels[0], original);
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn renaming_a_closed_version_preserves_its_identity_and_another_open_version() {
+    let folder = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Version-Rename").unwrap();
+    let share = folder.join("Authorized share");
+    let cache = folder.join("Project cache");
+    for directory in [&share, &cache] {
+        std::fs::create_dir(directory).unwrap();
+    }
+    let local = share.join("Dialogue.scraft");
+    let mut donor = Engine::default();
+    let session = donor.session_mut();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("First dialogue edit"));
+    let samples: Vec<f32> = (0..1200).map(|frame| (frame % 23 - 11) as f32 / 32.0).collect();
+    let source = add_source(session, "Original line", AudioBuffer { sample_rate: 48_000, channels: vec![samples.clone()] }, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Dialogue edit", source, 100, 80, 600);
+    place_clip(session, track, clip);
+    donor.execute("session.save_as", &json!({"path":local})).unwrap();
+
+    let mut app = SoundApp::new(Engine::default(), None, Services::default());
+    app.run("shared_project.open", json!({"cache_root":cache,"source":local})).unwrap();
+    let first = app.run("shared_project.save_revision", json!({"name":"Assembly","note":"Initial microphone position"})).unwrap()["revision"].clone();
+    app.run("track.rename", json!({"track":track,"name":"Approval edit"})).unwrap();
+    let second = app.run("shared_project.save_revision", json!({"name":"Approved"})).unwrap()["revision"].clone();
+    app.run("shared_project.restore_revision", json!({"revision":second["id"]})).unwrap();
+    let working_path = app.engine.path.clone();
+    let project_name = app.engine.session().name.clone();
+    let before = app.engine.session_arc();
+    let history = std::fs::read_dir(share.join(".soundcraft-revisions")).unwrap().next().unwrap().unwrap().path();
+    let original_folder = history.join(first["id"].as_str().unwrap());
+    let original_file = original_folder.join("Dialogue.scraft");
+    let original_audio = original_folder.join(&app.engine.session().source(source).unwrap().path);
+    let document_bytes = std::fs::read(&original_file).unwrap();
+    let audio_bytes = std::fs::read(&original_audio).unwrap();
+    assert!(app.run("shared_project.rename_revision", json!({"revision":first["id"],"name":"approved"})).is_err());
+
+    invoke_menu(&mut app, "shared_project.revisions", "File > Shared Project Versions...");
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1440.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "Rename Assembly").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Version Name").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(Event::Text("Review Assembly".into()));
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Save Version Name").click();
+    h.run_steps(4);
+    assert_eq!(h.state().ui.status, "Renamed version to Review Assembly");
+
+    let app = h.state_mut();
+    assert_eq!(app.engine.path, working_path);
+    assert_eq!(app.engine.session().name, project_name);
+    assert!(std::sync::Arc::ptr_eq(&before, &app.engine.session_arc()));
+    let history = app.run("shared_project.revisions", json!({})).unwrap();
+    assert_eq!(history["revision_id"], second["id"]);
+    let versions = history["revisions"].as_array().unwrap();
+    assert!(versions.contains(&second));
+    let mut expected = first.clone();
+    expected["name"] = json!("Review Assembly");
+    assert!(versions.contains(&expected));
+    assert_eq!(std::fs::read(&original_file).unwrap(), document_bytes);
+    assert_eq!(std::fs::read(&original_audio).unwrap(), audio_bytes);
+    h.get_by_role_and_label(Role::Button, "Restore Review Assembly").click();
+    h.run_steps(3);
+    let app = h.state_mut();
+    assert_eq!(app.engine.session().track(track).unwrap().name, "First dialogue edit");
+    assert_eq!(app.engine.session().pool.get(source).unwrap().buffer.channels[0], samples);
+    assert_eq!(app.run("shared_project.status", json!({})).unwrap()["revision_id"], first["id"]);
+    std::fs::remove_dir_all(folder).unwrap();
+}

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 pub(super) const RESTORE: &str = "shared_project.restore_revision";
 const SAVE: &str = "shared_project.save_revision";
 const LIST: &str = "shared_project.revisions";
+const RENAME: &str = "shared_project.rename_revision";
 const NOTE: &str = "shared_project.set_revision_note";
 const MAX_NOTE_BYTES: usize = 2048;
 const INSPECT: &str = "shared_project.inspect_revision";
@@ -42,6 +43,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "shared_project.revisions", "Shared Project Versions...", ["File"], None, "{cache_root?, id?}", available, query),
         cmd!(noundo "shared_project.save_revision", "Save Named Version", [], None, "{cache_root?, id?, name, note?: text}", available, save),
+        cmd!(noundo "shared_project.rename_revision", "Rename Shared Project Version", [], None, "{cache_root?, id?, revision, name}", available, rename),
         cmd!(noundo "shared_project.set_revision_note", "Set Shared Project Version Note", [], None, "{cache_root?, id?, revision, note}", available, set_note),
         cmd!(noundo "shared_project.restore_revision", "Restore Named Version", [], None, "{cache_root?, id?, revision}", available, restore),
         cmd!(query "shared_project.inspect_revision", "Inspect Named Version", [], None, "{cache_root?, id?, revision}", available, inspect),
@@ -73,6 +75,24 @@ fn context(engine: &Engine, params: &Value, command: &str) -> Result<(PathBuf, C
 
 fn valid_name(name: &str) -> bool {
     !name.is_empty() && name == name.trim() && name.chars().count() <= 96 && !name.chars().any(char::is_control)
+}
+
+fn version_name<'a>(params: &'a Value, command: &str) -> Result<&'a str> {
+    str_param(params, "name")
+        .map(str::trim)
+        .filter(|name| valid_name(name))
+        .ok_or_else(|| bad(command, "choose a version name of up to 96 characters"))
+}
+
+fn rename(engine: &mut Engine, params: &Value) -> Result<Value> {
+    let id = str_param(params, "revision").ok_or_else(|| bad(RENAME, "choose a named version"))?;
+    let name = version_name(params, RENAME)?;
+    let (root, entry) = context(engine, params, RENAME)?;
+    let revision = update_revision(&root, &entry.id, id, |revision| {
+        revision.name = name.to_owned();
+        Ok(())
+    })?;
+    Ok(json!({"revision_id":revision.id,"revision":revision}))
 }
 
 fn valid_note(note: &str) -> bool {
@@ -226,10 +246,7 @@ fn save(engine: &mut Engine, params: &Value) -> Result<Value> {
     if engine.transport.recording {
         return Err(bad(SAVE, "stop recording before saving a named version"));
     }
-    let name = str_param(params, "name")
-        .map(str::trim)
-        .filter(|name| valid_name(name))
-        .ok_or_else(|| bad(SAVE, "choose a version name of up to 96 characters"))?;
+    let name = version_name(params, SAVE)?;
     let note = if params.get("note").is_some() { note_param(params, SAVE)? } else { String::new() };
     let (root, entry) = context(engine, params, SAVE)?;
     let (active_root, active_id, _) =
