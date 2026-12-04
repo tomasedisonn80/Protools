@@ -127,8 +127,8 @@ pub enum TransportRequest {
         policy: u64,
     },
     PlaySelection,
-    /// Bounded local playback before or after the edit without moving its selection.
-    AuditionSelectionMargin(soundcraft_time::Range),
+    /// Bounded local playback around an edit boundary without moving its selection.
+    AuditionSelectionRange(soundcraft_time::Range),
     /// Send an addressed transport command to a MIDI output without moving the local transport.
     MidiMachineControl {
         destination: String,

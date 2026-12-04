@@ -84,28 +84,40 @@ fn send_machine_control(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"destination": destination,"device_id":device,"action":p["action"],"queued":true}))
 }
 
-fn selection_margin(engine: &Engine, lead_in: bool) -> std::result::Result<Range, String> {
-    if engine.transport.playing || engine.transport.recording {
-        return Err("Stop transport before auditioning a selection margin".into());
-    }
-    let edit = &engine.session().edit;
-    let selected = edit.selection;
-    let span = if lead_in {
-        Range::new(selected.start.saturating_sub(edit.pre_roll.max(0)).max(0), selected.start)
-    } else {
-        Range::new(selected.end, selected.end.saturating_add(edit.post_roll.max(0)).min(MAX_POSITION))
-    };
-    if selected.is_empty() || span.is_empty() {
-        return Err("Set a selection and a positive preview length".into());
-    }
-    Ok(span)
+#[derive(Clone, Copy)]
+enum SelectionPreview {
+    LeadIn,
+    Tail,
+    Start,
+    End,
 }
 
-fn audition_margin(engine: &mut Engine, lead_in: bool) -> Result<Value> {
-    let command = if lead_in { "transport.audition_lead_in" } else { "transport.audition_tail" };
-    let span = selection_margin(engine, lead_in).map_err(|reason| bad(command, reason))?;
-    engine.transport_requests.push(TransportRequest::AuditionSelectionMargin(span));
-    Ok(json!({"start": span.start, "end": span.end}))
+impl SelectionPreview {
+    fn span(self, engine: &Engine) -> std::result::Result<Range, String> {
+        if engine.transport.playing || engine.transport.recording {
+            return Err("Stop transport before auditioning a selection margin".into());
+        }
+        let edit = &engine.session().edit;
+        let selected = edit.selection;
+        let before = edit.pre_roll.max(0);
+        let after = edit.post_roll.max(0);
+        let span = match self {
+            Self::LeadIn => Range::new(selected.start.saturating_sub(before).max(0), selected.start),
+            Self::Tail => Range::new(selected.end, selected.end.saturating_add(after).min(MAX_POSITION)),
+            Self::Start => Range::new(selected.start, selected.start.saturating_add(after).min(selected.end)),
+            Self::End => Range::new(selected.end.saturating_sub(before).max(selected.start), selected.end),
+        };
+        if selected.is_empty() || span.is_empty() {
+            return Err("Set a selection and a positive preview length".into());
+        }
+        Ok(span)
+    }
+
+    fn queue(self, engine: &mut Engine, command: &str) -> Result<Value> {
+        let span = self.span(engine).map_err(|reason| bad(command, reason))?;
+        engine.transport_requests.push(TransportRequest::AuditionSelectionRange(span));
+        Ok(json!({"start": span.start, "end": span.end}))
+    }
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -134,9 +146,13 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "transport.half_speed", "Half-Speed Playback", [], Some("Shift+Space"), "{}", always, |e, _| { e.transport_requests.push(TransportRequest::HalfSpeed); Ok(json!({})) }),
         cmd!(noundo "transport.play_selection", "Play Edit", ["Edit", "Selection"], Some("Alt+["), "{}", always, |e, _| { e.transport_requests.push(TransportRequest::PlaySelection); Ok(json!({})) }),
         cmd!(noundo "transport.audition_lead_in", "Audition Selection Lead-In", ["Edit", "Selection"], None, "{}",
-            |e| selection_margin(e, true).map(drop), |e, _| audition_margin(e, true)),
+            |e| SelectionPreview::LeadIn.span(e).map(drop), |e, _| SelectionPreview::LeadIn.queue(e, "transport.audition_lead_in")),
         cmd!(noundo "transport.audition_tail", "Audition Selection Tail", ["Edit", "Selection"], None, "{}",
-            |e| selection_margin(e, false).map(drop), |e, _| audition_margin(e, false)),
+            |e| SelectionPreview::Tail.span(e).map(drop), |e, _| SelectionPreview::Tail.queue(e, "transport.audition_tail")),
+        cmd!(noundo "transport.audition_selection_start", "Audition Selection Start", ["Edit", "Selection"], None, "{}",
+            |e| SelectionPreview::Start.span(e).map(drop), |e, _| SelectionPreview::Start.queue(e, "transport.audition_selection_start")),
+        cmd!(noundo "transport.audition_selection_end", "Audition Selection End", ["Edit", "Selection"], None, "{}",
+            |e| SelectionPreview::End.span(e).map(drop), |e, _| SelectionPreview::End.queue(e, "transport.audition_selection_end")),
         cmd!(noundo "transport.rtz", "Return to Zero", [], Some("Home"), "{}", always, |e, _| locate(e, 0)),
         cmd!(noundo "transport.go_to_end", "Go to End", [], Some("End"), "{}", always, |e, _| { let end = e.session().content_end(); locate(e, end) }),
         cmd!(noundo "transport.step", "Back/Forward Amount", [], None, "{seconds? | bars? | quarter_notes?} — get or set the saved transport step", always, transport_step),

@@ -50,7 +50,7 @@ impl SoundApp {
             waiting_for_midi_note: false,
             pending_online_record: None,
             deck_rehearsal: false,
-            selection_margin_preview: false,
+            selection_preview: false,
             punch: None,
             renderer_punch: Vec::new(),
             recorder_failed: false,

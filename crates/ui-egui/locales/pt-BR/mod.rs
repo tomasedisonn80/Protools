@@ -2035,6 +2035,8 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Play Edit" => "Reproduzir edição",
         "Audition Selection Lead-In" => "Ouvir antes da seleção",
         "Audition Selection Tail" => "Ouvir depois da seleção",
+        "Audition Selection Start" => "Ouvir o início da seleção",
+        "Audition Selection End" => "Ouvir o fim da seleção",
         "Recording is unavailable during a selection preview" => "A gravação está indisponível durante a prévia de uma seleção",
         "Stop transport before auditioning a selection margin" => "Pare o transporte antes de ouvir uma margem da seleção",
         "Set a selection and a positive preview length" => "Defina uma seleção e uma duração de prévia maior que zero",

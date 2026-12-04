@@ -1756,6 +1756,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Play Edit" => "Reproducir la edición",
         "Audition Selection Lead-In" => "Escuchar antes de la selección",
         "Audition Selection Tail" => "Escuchar después de la selección",
+        "Audition Selection Start" => "Escuchar el inicio de la selección",
+        "Audition Selection End" => "Escuchar el final de la selección",
         "Recording is unavailable during a selection preview" => "No se puede grabar durante la escucha previa de una selección",
         "Stop transport before auditioning a selection margin" => "Detén el transporte antes de escuchar un margen de la selección",
         "Set a selection and a positive preview length" => "Define una selección y una duración de escucha mayor que cero",

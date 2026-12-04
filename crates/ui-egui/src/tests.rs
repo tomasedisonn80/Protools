@@ -3215,3 +3215,74 @@ fn auditioning_either_selection_margin_plays_only_its_configured_pcm_and_preserv
         assert!(!app.engine.can_undo());
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn auditioning_inside_either_selection_edge_skips_the_interior_and_keeps_the_edit_range() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+    use soundcraft_time::Range;
+    let _palette = crate::theme::lock_test_palette();
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Selection edges"));
+    let samples: Vec<f32> = (0..2500)
+        .map(|at| match at {
+            400..650 => 0.2,
+            650..1700 => -0.75,
+            1700..2000 => 0.4,
+            _ => -0.85,
+        })
+        .collect();
+    let source = soundcraft_engine::io::add_source(
+        &mut session,
+        "Original edit boundaries",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![samples.clone(), samples] },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = Clip::audio(session.new_clip_id(), "Edit boundaries", source, 0, 0, 2500);
+    soundcraft_engine::edit::place_clip(&mut session, track, clip);
+    let selection = Range::new(400, 2000);
+    let timeline = Range::new(200, 2200);
+    session.edit.selection = selection;
+    session.edit.timeline_selection = timeline;
+    session.edit.link_timeline_edit = false;
+    session.edit.insertion_follows_playback = true;
+    let mut engine = soundcraft_engine::Engine::new(session);
+    engine.execute("options.pre_roll", &json!({"length": 300})).unwrap();
+    engine.execute("options.post_roll", &json!({"length": 250})).unwrap();
+
+    let (player, mut callback) = soundcraft_playback::Player::callback_fixture(engine.session_arc());
+    let app = SoundApp::new(engine, Some(player), Services::default());
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1200.0, 900.0))
+        .with_context_setup(|ctx| {
+            crate::framework::install_headless(ctx);
+            crate::fonts::install(ctx, false);
+        })
+        .build_ui_state(|ui, app: &mut SoundApp| crate::menus::menu_bar(app, ui), app);
+    h.run_steps(3);
+    for (label, start, end, amplitude) in [("Audition Selection End", 1700, 2000, 0.4), ("Audition Selection Start", 400, 650, 0.2)] {
+        h.get_by_label("Edit").click();
+        h.run_steps(2);
+        h.get_by_label("Selection").click();
+        h.run_steps(2);
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        let app = h.state_mut();
+        app.handle_transport(0.0);
+        assert_eq!(app.engine.transport.position, start);
+        assert!(app.is_playing());
+        let mut audio = [0.0; 1024];
+        callback(&mut audio);
+        app.handle_transport(0.0);
+        let count = usize::try_from(end - start).unwrap() * 2;
+        assert!(audio[..count].iter().all(|sample| (*sample - amplitude).abs() < 1e-6));
+        assert!(audio[count..].iter().all(|&sample| sample == 0.0));
+        assert_eq!(app.engine.transport.position, end);
+        assert!(!app.is_playing());
+        assert_eq!(app.engine.session().edit.selection, selection);
+        assert_eq!(app.engine.session().edit.timeline_selection, timeline);
+        assert!(!app.engine.can_undo());
+    }
+}

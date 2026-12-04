@@ -356,6 +356,8 @@ pub fn tree() -> Vec<MenuNode> {
     insert_path(&mut roots, "Edit > Selection > Convert Selected Clips to Edit Range");
     insert_path(&mut roots, "Edit > Selection > Audition Selection Lead-In");
     insert_path(&mut roots, "Edit > Selection > Audition Selection Tail");
+    insert_path(&mut roots, "Edit > Selection > Audition Selection Start");
+    insert_path(&mut roots, "Edit > Selection > Audition Selection End");
     insert_path(&mut roots, "Options > Monitor MIDI on Selected Instrument");
     insert_path(&mut roots, "Options > Fit MIDI Recordings to Bars");
     insert_path(&mut roots, "View > Waveforms > Increase Selected Track Scale");
