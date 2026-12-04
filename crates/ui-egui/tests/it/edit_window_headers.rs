@@ -1110,3 +1110,33 @@ fn edit_copy_special_percussion_as_midi_is_reachable_and_pastes_velocity_ordered
     assert!(sequence.notes[0].velocity < sequence.notes[1].velocity);
     assert!(sequence.notes.iter().all(|note| note.channel == 9 && note.pitch == 36));
 }
+
+#[test]
+fn audio_extraction_dialog_mutes_the_source_and_creates_an_audible_instrument_in_place() {
+    use egui::accesskit::Role;
+    use soundcraft_model::{ClipContent, TrackKind};
+    use soundcraft_time::Range;
+
+    let frames = 14_000;
+    let pcm = (0..frames).map(|frame| (std::f32::consts::TAU * 220.0 * frame as f32 / 48_000.0).sin() * 0.5).collect();
+    let (mut h, source, clip, _) = elastic_harness(pcm, 4000, None);
+    let range = Range::new(4000, 4000 + frames);
+    h.state_mut().run("edit.select", json!({"tracks": [source], "start": range.start, "end": range.end})).unwrap();
+    soundcraft_ui_egui::menus::invoke_menu(h.state_mut(), "edit.extract_audio_as_midi", "Edit > Extract MIDI from Audio...");
+    h.run_steps(5);
+    h.get_by_role_and_label(Role::ComboBox, "Original audio").click();
+    h.run_steps(3);
+    h.get_by_label("Mute source clips").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Extract MIDI").click();
+    h.run_steps(8);
+
+    let session = h.state().engine.session();
+    assert!(session.find_clip(clip).unwrap().1.muted);
+    let instrument = session.tracks.iter().find(|track| track.kind == TrackKind::Instrument).unwrap();
+    let converted = &instrument.clips()[0];
+    assert_eq!(converted.range(), range);
+    let ClipContent::Midi { ref sequence } = converted.content else { panic!("MIDI output expected") };
+    assert_eq!(sequence.notes[0].pitch, 57);
+    assert!(soundcraft_mix::render_range(session, range, 256)[0].iter().any(|sample| sample.abs() > 0.01));
+}

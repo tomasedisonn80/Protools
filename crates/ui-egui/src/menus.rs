@@ -240,6 +240,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "clip.rename_batch",
     "clip.loop",
     "clip.elastic_properties",
+    "edit.extract_audio_as_midi",
 ];
 
 /// Shared menu hierarchy for egui and native desktop hosts.
@@ -344,6 +345,7 @@ pub fn tree() -> Vec<MenuNode> {
     insert_path(&mut roots, "View > Waveforms > Match to Top Audio Track");
     insert_path(&mut roots, "Edit > Paste Special > Merge Automation");
     insert_path(&mut roots, "Edit > Copy Special > Percussion as MIDI");
+    insert_path(&mut roots, "Edit > Extract MIDI from Audio...");
     insert_path(&mut roots, "Edit > Automation > Glide and Hold to Next Breakpoint");
     insert_path(&mut roots, "Edit > Automation > Add Breakpoint at Previous Value");
     insert_path(&mut roots, "Edit > Automation > Add Breakpoint at Next Value");

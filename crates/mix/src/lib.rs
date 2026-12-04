@@ -99,7 +99,7 @@ pub use midi::{
 pub use midi_transposer::{MIDI_TRANSPOSER_BYPASS_PREFIX, MIDI_TRANSPOSER_PREFIX, MidiTransposer, midi_transposer};
 pub use mpe::{MIDI_EXPRESSION_PREFIX, midi_expression_enabled};
 pub use offline::{
-    MAX_RENDER_SAMPLES, RangeRender, fold_down_stereo, render_aligned_commit_stems, render_bus, render_clips, render_range,
+    MAX_RENDER_SAMPLES, RangeRender, fold_down_stereo, render_aligned_commit_stems, render_bus, render_clips, render_one_clip, render_range,
     render_track_commit_controls, render_track_insert_prefix, render_track_insert_prefix_with_tail, render_track_pre_fader,
     render_track_pre_fader_with_tail, render_track_selection, source_channels, track_insert_tail_end,
 };

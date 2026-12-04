@@ -16,6 +16,7 @@ use soundcraft_model::{
 use soundcraft_time::Samples;
 use std::sync::Arc;
 
+mod audio_midi_extract;
 mod audiosuite;
 mod batch_rename;
 mod batch_track_rename;
@@ -323,6 +324,7 @@ pub enum Dialog {
     },
     SourceProperties(source_properties::SourceProperties),
     ElasticProperties(elastic_properties::ElasticProperties),
+    AudioMidiExtraction(audio_midi_extract::AudioMidiExtraction),
     FieldRecorderMatch(field_recorder::FieldRecorderMatch),
     FieldRecorderExpansion(field_recorder_expand::FieldRecorderExpansion),
     DisableElastic(TrackId),
@@ -636,6 +638,7 @@ impl Dialogs {
             Dialog::ClearClips { .. } => "clear_clips",
             Dialog::SourceProperties(_) => "source_properties",
             Dialog::ElasticProperties(_) => "elastic_properties",
+            Dialog::AudioMidiExtraction(_) => "audio_midi_extract",
             Dialog::TrackBounce { .. } => "track_bounce",
             Dialog::PathPrompt { .. } | Dialog::ImportMidi { .. } | Dialog::ExportAaf { .. } | Dialog::ExportMidi { .. } => "path",
             Dialog::ImportCdTrack { .. } => "import_cd_track",
@@ -1038,6 +1041,7 @@ impl Dialogs {
                 let bar = s.tempo.bar_beat_at(at, s.sample_rate).bar.saturating_add(s.bar_number_offset());
                 Dialog::RenumberBars { at, bar }
             }
+            "edit.extract_audio_as_midi" => Dialog::AudioMidiExtraction(audio_midi_extract::AudioMidiExtraction::default()),
             "clip.elastic_properties" => {
                 let Some(properties) = elastic_properties::ElasticProperties::new(e) else { return false };
                 Dialog::ElasticProperties(properties)
@@ -1809,6 +1813,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::ClearClips { .. } => "Clear",
         Dialog::SourceProperties(_) => "Audio Source Properties",
         Dialog::ElasticProperties(_) => "Elastic Properties",
+        Dialog::AudioMidiExtraction(_) => "Extract MIDI from Audio",
         Dialog::TrackBounce { .. } => "Bounce Track",
         Dialog::PathPrompt { title, .. } | Dialog::ExportAaf { title, .. } | Dialog::ExportMidi { title, .. } | Dialog::Number { title, .. } => {
             title.as_str()
@@ -1965,6 +1970,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::SourceProperties(properties) => keep = !properties.show(app, ui, enter),
                 Dialog::ElasticProperties(properties) => action = properties.show(app, ui, enter),
+                Dialog::AudioMidiExtraction(extraction) => action = extraction.show(ui, enter),
                 Dialog::FieldRecorderExpansion(expansion) => {
                     action = expansion.show(ui, enter).map(|params| ("clip.expand_field_recorder".into(), params));
                     keep = !ui.button(crate::localization::text("Cancel")).clicked();
@@ -2710,6 +2716,7 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
                             | Dialog::FieldRecorderExpansion(_)
                             | Dialog::ScoreSetup { .. }
                             | Dialog::ElasticProperties(_)
+                            | Dialog::AudioMidiExtraction(_)
                             | Dialog::DisableElastic(_)
                     );
             }

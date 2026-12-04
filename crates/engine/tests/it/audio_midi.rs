@@ -67,3 +67,80 @@ fn percussive_extraction_copies_broadband_hits_with_timing_velocity_and_no_stere
     assert_eq!(session.find_clip(clip.id).unwrap().1, &clip);
     assert_eq!(session.pool.get(source).unwrap().buffer.channels, stereo);
 }
+
+#[test]
+fn extraction_creates_an_audible_instrument_at_source_time_and_mutes_only_the_source_clips() {
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Original melody"));
+    let rate = s.sample_rate.hz();
+    let offset = 300;
+    let frames = 16_000;
+    let input: Vec<_> = (0..offset + frames + 200)
+        .map(|i| {
+            let time = i as f32 / rate as f32;
+            (std::f32::consts::TAU * 220.0 * time).sin() * 0.43
+        })
+        .collect();
+    let source = io::add_source(
+        &mut s,
+        "Original synthesized melody",
+        craft_audio::AudioBuffer { sample_rate: rate, channels: vec![input.clone()] },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = Clip::audio(s.new_clip_id(), "Original melody", source, offset, 7300, frames);
+    let untouched = Clip::audio(s.new_clip_id(), "Another take", source, offset, 40_000, frames);
+    for clip in [&clip, &untouched] {
+        soundcraft_engine::edit::place_clip(&mut s, track, clip.clone());
+    }
+    let mut engine = Engine::new(s);
+    let original = engine.session_arc();
+    let silence = engine.execute("edit.extract_audio_as_midi", &json!({"track": track, "start": 0, "end": 4000, "source": "mute"})).unwrap_err();
+    assert!(silence.to_string().contains("audible passage"));
+    assert_eq!(engine.session(), original.as_ref());
+
+    let span = Range::new(clip.start + 2000, clip.end() - 1200);
+    let extracted = engine
+        .execute(
+            "edit.extract_audio_as_midi",
+            &json!({
+                "track": track, "start": span.start, "end": span.end, "kind": "instrument", "source": "mute"
+            }),
+        )
+        .unwrap();
+    let instrument = soundcraft_model::TrackId(extracted["track"].as_u64().unwrap());
+    let saved = engine.session_arc();
+    let target = saved.track(instrument).unwrap();
+    assert_eq!(target.kind, TrackKind::Instrument);
+    assert!(target.instrument.is_some());
+    let output = &target.clips()[0];
+    assert_eq!(output.range(), span);
+    let ClipContent::Midi { ref sequence } = output.content else { panic!("MIDI output expected") };
+    assert_eq!(sequence.notes.len(), 1);
+    assert_eq!(sequence.notes[0].pitch, 57);
+    assert_eq!(sequence.notes[0].start, 0);
+    assert!(saved.find_clip(clip.id).unwrap().1.muted);
+    assert_eq!(saved.find_clip(untouched.id).unwrap().1, &untouched);
+    assert_eq!(saved.pool.get(source).unwrap().buffer.channels[0], input);
+    let playing = soundcraft_mix::render_range(&saved, Range::new(span.start - 1000, span.end), 256);
+    assert!(playing[0][..1000].iter().all(|sample| *sample == 0.0));
+    assert!(playing[0][2000..].iter().any(|sample| sample.abs() > 0.01));
+    assert!(engine.undo());
+    assert_eq!(engine.session(), original.as_ref());
+    assert!(engine.redo());
+    assert_eq!(engine.session(), saved.as_ref());
+
+    let (bytes, _) = io::session_bundle(engine.session()).unwrap();
+    let mut opened = Engine::default();
+    io::open_session_bytes(&mut opened, "Instrument extraction", &bytes).unwrap();
+    assert_eq!(opened.session().track(instrument).unwrap().clips(), [output.clone()]);
+    let reopened = soundcraft_mix::render_range(opened.session(), Range::new(span.start - 1000, span.end), 256);
+    assert_eq!(reopened, playing);
+
+    let mut keep = Engine::new(original.as_ref().clone());
+    let result = keep.execute("edit.extract_audio_as_midi", &json!({"clip": clip.id, "kind": "midi"})).unwrap();
+    let target = keep.session().track(soundcraft_model::TrackId(result["track"].as_u64().unwrap())).unwrap();
+    assert_eq!(target.kind, TrackKind::Midi);
+    assert_eq!(target.clips()[0].range(), clip.range());
+    assert_eq!(keep.session().find_clip(clip.id).unwrap().1, &clip);
+}

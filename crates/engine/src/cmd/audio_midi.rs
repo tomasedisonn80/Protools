@@ -1,11 +1,11 @@
-//! Edit › Copy Special › Audio as MIDI: pitch-track the selected audio into MIDI notes on the
-//! clipboard (paste them onto a MIDI or instrument track).
-use super::{CommandSpec, bad, has_range, range_param, tracks_required};
+//! Detect MIDI notes from source audio for the clipboard or a new track at the source timing.
+use super::{CommandSpec, bad, clip_ids_param, has_range, range_param, track_param, tracks_required};
 
 use crate::{Clipboard, Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_midi::{Note, Sequence};
-use soundcraft_model::{Clip, ClipId};
+use soundcraft_model::{ChannelFormat, Clip, ClipId, Insert, Session, TrackId, TrackKind};
+use soundcraft_time::Range;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -19,11 +19,21 @@ pub fn specs() -> Vec<CommandSpec> {
             "{track?, start?, end?} — copy percussion attacks with velocities based on their level",
             has_range, percussion_as_midi
         ),
+        cmd!(
+            "edit.extract_audio_as_midi",
+            "Extract MIDI from Audio...",
+            ["Edit"],
+            None,
+            "{track?, clips?, start?, end?, mode?: pitched|percussive, kind?: instrument|midi, source?: keep|mute} — create a new track aligned to the source audio",
+            has_range,
+            extract
+        ),
     ]
 }
 
 const PITCHED: &str = "edit.copy_audio_as_midi";
 const PERCUSSION: &str = "edit.copy_percussion_as_midi";
+const EXTRACT: &str = "edit.extract_audio_as_midi";
 
 #[derive(Clone, Copy)]
 enum Detection {
@@ -32,13 +42,25 @@ enum Detection {
 }
 
 fn audio_as_midi(e: &mut Engine, p: &Value) -> Result<Value> {
-    let mode = match p.get("mode") {
-        None => Detection::Pitched,
-        Some(value) if value.as_str() == Some("pitched") => Detection::Pitched,
-        Some(value) if value.as_str() == Some("percussive") => Detection::Percussive,
-        Some(_) => return Err(bad(PITCHED, "choose pitched or percussive detection")),
-    };
-    copy_detected(e, p, PITCHED, mode)
+    copy_detected(e, p, PITCHED, detection(p, PITCHED)?)
+}
+
+fn detection(p: &Value, command: &str) -> Result<Detection> {
+    match p.get("mode") {
+        None => Ok(Detection::Pitched),
+        Some(value) if value.as_str() == Some("pitched") => Ok(Detection::Pitched),
+        Some(value) if value.as_str() == Some("percussive") => Ok(Detection::Percussive),
+        Some(_) => Err(bad(command, "choose pitched or percussive detection")),
+    }
+}
+
+impl Detection {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Pitched => "Audio as MIDI",
+            Self::Percussive => "Percussion as MIDI",
+        }
+    }
 }
 
 fn percussion_as_midi(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -57,9 +79,17 @@ fn copy_detected(e: &mut Engine, p: &Value, id: &str, mode: Detection) -> Result
     }
     let r = crate::io::bounded_to_track(s, t, r);
     let audio = soundcraft_mix::render_clips(s, t, r);
-    let (detected, channel, name) = match mode {
-        Detection::Pitched => (pitched(&audio, s.sample_rate.hz()), 0, "Audio as MIDI"),
-        Detection::Percussive => (percussive(audio, s.sample_rate.hz()), 9, "Percussion as MIDI"),
+    let seq = sequence(s, r, audio, mode);
+    let count = seq.notes.len();
+    let clip = Clip::midi(ClipId(0), mode.name(), 0, r.len(), seq);
+    e.clipboard = Clipboard { tracks: vec![vec![clip]], automation: vec![Vec::new()], ..Clipboard::of_range(e.session(), r) };
+    Ok(json!({"notes": count, "length": r.len()}))
+}
+
+fn sequence(s: &Session, r: Range, audio: Vec<Vec<f32>>, mode: Detection) -> Sequence {
+    let (detected, channel) = match mode {
+        Detection::Pitched => (pitched(&audio, s.sample_rate.hz()), 0),
+        Detection::Percussive => (percussive(audio, s.sample_rate.hz()), 9),
     };
     let base = s.tempo.samples_to_ticks(r.start, s.sample_rate);
     let mut seq = Sequence::default();
@@ -69,10 +99,149 @@ fn copy_detected(e: &mut Engine, p: &Value, id: &str, mode: Detection) -> Result
         seq.notes.push(Note { pitch: d.pitch, velocity: d.velocity, release_velocity: 64, channel, start: a.max(0), length: (b - a).max(1) });
     }
     seq.sort();
-    let count = seq.notes.len();
-    let clip = Clip::midi(ClipId(0), name, 0, r.len(), seq);
-    e.clipboard = Clipboard { tracks: vec![vec![clip]], automation: vec![Vec::new()], ..Clipboard::of_range(e.session(), r) };
-    Ok(json!({"notes": count, "length": r.len()}))
+    seq
+}
+
+struct SourceRegion<'a> {
+    clip: &'a Clip,
+    range: Range,
+}
+
+impl SourceRegion<'_> {
+    fn sequence(&self, s: &Session, track: TrackId, mode: Detection) -> Result<Sequence> {
+        let clip = self.clip;
+        let media =
+            clip.source().and_then(|source| s.pool.get(source)).ok_or_else(|| bad(EXTRACT, format!("audio for `{}` is unavailable", clip.name)))?;
+        let width = s.track(track).map_or(1, |track| track.channels()).max(media.buffer.channels.len());
+        crate::io::refuse_longer(s, EXTRACT, &clip.name, "extract MIDI from", self.range.len(), crate::io::render_limit(width))?;
+        let audio = soundcraft_mix::render_one_clip(s, track, clip.id, self.range);
+        let mut sequence = sequence(s, self.range, audio, mode);
+        let tempo = &s.tempo;
+        let base = tempo.samples_to_ticks(self.range.start, s.sample_rate);
+        let end = tempo.samples_to_ticks(self.range.end, s.sample_rate);
+        // The nearest tick can round outside the source edge. Use the last tick within the
+        // region for the note-off so merging the regions keeps the same audible duration.
+        let rounded_outside = tempo.tick_to_samples(end, s.sample_rate) > self.range.end;
+        let end = end.saturating_sub(i64::from(rounded_outside)).saturating_sub(base);
+        for note in &mut sequence.notes {
+            note.length = note.length.min(end.saturating_sub(note.start).max(1));
+        }
+        Ok(sequence)
+    }
+}
+
+fn extract(e: &mut Engine, p: &Value) -> Result<Value> {
+    let mode = detection(p, EXTRACT)?;
+    let kind = match p.get("kind") {
+        None => TrackKind::Instrument,
+        Some(value) if value.as_str() == Some("instrument") => TrackKind::Instrument,
+        Some(value) if value.as_str() == Some("midi") => TrackKind::Midi,
+        Some(_) => return Err(bad(EXTRACT, "choose an Instrument or MIDI destination")),
+    };
+    let mute = match p.get("source") {
+        None => false,
+        Some(value) if value.as_str() == Some("keep") => false,
+        Some(value) if value.as_str() == Some("mute") => true,
+        Some(_) => return Err(bad(EXTRACT, "choose whether to keep or mute the source clips")),
+    };
+    let s = e.session();
+    let (source, range, regions) = extraction_selection(e, p)?;
+    if mute && regions.iter().any(|region| crate::edit::locked(region.clip)) {
+        return Err(bad(EXTRACT, "unlock the source clips before muting them, or choose Keep source clips"));
+    }
+    let base = s.tempo.samples_to_ticks(range.start, s.sample_rate);
+    let mut merged = Sequence::default();
+    for region in &regions {
+        let offset = s.tempo.samples_to_ticks(region.range.start, s.sample_rate) - base;
+        let notes = region.sequence(s, source, mode)?.notes;
+        merged.notes.extend(notes.into_iter().map(|mut note| {
+            note.start += offset;
+            note
+        }));
+    }
+    merged.sort();
+    let count = merged.notes.len();
+    if count == 0 {
+        return Err(bad(EXTRACT, "no notes detected in the source audio"));
+    }
+    let muted: Vec<_> = regions.iter().filter(|_| mute).map(|region| region.clip.id).collect();
+    let name = format!("{} MIDI", s.track(source).map_or("Extracted", |source| source.name.as_str()));
+
+    let s = e.session_mut();
+    let format = if kind == TrackKind::Instrument { ChannelFormat::Stereo } else { ChannelFormat::Mono };
+    let track = s.add_track(kind, format, Some(&name));
+    let clip = s.new_clip_id();
+    if kind == TrackKind::Instrument
+        && let Some(destination) = s.track_mut(track)
+    {
+        destination.instrument = Some(Insert::new("subtractive_synth"));
+    }
+    crate::edit::place_clip(s, track, Clip::midi(clip, mode.name(), range.start, range.len(), merged));
+    for id in &muted {
+        if let Some(clip) = s.find_clip_mut(*id) {
+            clip.muted = true;
+        }
+    }
+    s.edit.selected_tracks = vec![track];
+    s.edit.selected_clips = vec![clip];
+    super::tab::set_selection(s, range);
+    Ok(json!({"track": track, "clips": [clip], "notes": count, "muted": muted}))
+}
+
+fn extraction_selection<'a>(e: &'a Engine, p: &Value) -> Result<(TrackId, Range, Vec<SourceRegion<'a>>)> {
+    let s = e.session();
+    let explicit_span = ["start", "end", "length"].iter().any(|key| p.get(key).is_some());
+    let explicit_clips = p.get("clip").is_some() || p.get("clips").is_some();
+    let selected = p.get("track").is_none() && !explicit_span;
+    let clips = if explicit_clips {
+        Some(clip_ids_param(e, p))
+    } else if selected && !s.edit.selected_clips.is_empty() {
+        Some(s.edit.selected_clips.clone())
+    } else {
+        None
+    };
+    let track = extraction_track(e, p, clips.as_deref())?;
+    let mut range = range_param(e, EXTRACT, p)?;
+    let candidates: Vec<_> = s
+        .track(track)
+        .into_iter()
+        .flat_map(|track| track.clips())
+        .filter(|c| c.is_audio() && !c.muted && clips.as_ref().is_none_or(|ids| ids.contains(&c.id)))
+        .collect();
+    if !explicit_span && (explicit_clips || range.is_empty() && clips.is_some()) {
+        range = candidates.iter().map(|clip| clip.range()).reduce(|a, b| Range::new(a.start.min(b.start), a.end.max(b.end))).unwrap_or(range);
+    }
+    let range = crate::io::bounded_to_track(s, track, range);
+    let regions: Vec<_> =
+        candidates.into_iter().filter_map(|clip| clip.range().intersect(&range).map(|range| SourceRegion { clip, range })).collect();
+    if regions.is_empty() {
+        return Err(bad(EXTRACT, "select an audible passage on an audio track"));
+    }
+    Ok((track, range, regions))
+}
+
+fn extraction_track(e: &Engine, p: &Value, clips: Option<&[ClipId]>) -> Result<TrackId> {
+    let s = e.session();
+    let selected = track_param(e, EXTRACT, p, "track")?;
+    let source = match clips {
+        Some(ids) => {
+            let mut resolved = ids.iter().map(|id| s.find_clip(*id).filter(|(_, clip)| clip.is_audio()).map(|(track, _)| track));
+            let candidate = resolved.next().flatten();
+            if candidate.is_none() || resolved.any(|track| track != candidate) || selected.is_some_and(|track| Some(track) != candidate) {
+                return Err(bad(EXTRACT, "select audio clips on one source track"));
+            }
+            candidate
+        }
+        None if selected.is_some() => selected,
+        None => {
+            let mut tracks = e.target_tracks().into_iter().filter(|id| s.track(*id).is_some_and(|track| track.kind == TrackKind::Audio));
+            match (tracks.next(), tracks.next()) {
+                (Some(track), None) => Some(track),
+                _ => None,
+            }
+        }
+    };
+    source.filter(|id| s.track(*id).is_some_and(|track| track.kind == TrackKind::Audio)).ok_or_else(|| bad(EXTRACT, "select one source audio track"))
 }
 
 fn pitched(audio: &[Vec<f32>], sample_rate: u32) -> Vec<soundcraft_dsp::pitch_detect::DetectedNote> {
