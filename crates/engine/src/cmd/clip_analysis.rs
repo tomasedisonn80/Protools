@@ -1,10 +1,10 @@
 //! Elastic analysis markers are source positions. Editing them does not stretch or replace audio.
-use super::{bad, clip_ids_param, position_param};
+use super::{bad, clip_ids_param, clip_warp::analysis::geometry, position_param};
 use crate::{Engine, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use soundcraft_model::{Clip, ClipContent, ClipId, Session, SourceId};
-use soundcraft_time::{Samples, to_samples};
+use soundcraft_model::{Clip, ClipId, Session, SourceId};
+use soundcraft_time::Samples;
 use std::collections::{BTreeMap, BTreeSet};
 
 const ANALYZE: &str = "clip.analyze_elastic_events";
@@ -65,13 +65,9 @@ fn save(s: &mut Session, id: ClipId, analysis: &Analysis, command: &str) -> Resu
     Ok(())
 }
 
-fn ratio(clip: &Clip) -> f64 {
-    if clip.stretch.is_finite() && clip.stretch > 0.0 { clip.stretch } else { 1.0 }
-}
-
 #[derive(Clone, Copy, Serialize)]
 pub struct ElasticEvent {
-    /// Sample address in the clip's audio source.
+    /// Sample address in the clip's original audio source.
     pub source: Samples,
     /// Position on the current edit timeline.
     pub at: Samples,
@@ -80,19 +76,18 @@ pub struct ElasticEvent {
 }
 
 pub fn elastic_events(s: &Session, clip: &Clip) -> Option<Vec<ElasticEvent>> {
-    let ClipContent::Audio { source, offset } = clip.content else { return None };
-    let analysis = read(s, clip.id, source)?;
+    let geometry = geometry(s, clip)?;
+    let analysis = read(s, clip.id, geometry.source)?;
     let Analysis { confidence, threshold, markers, .. } = analysis;
     Some(
         markers
             .into_iter()
-            .filter(|marker| *marker >= offset)
             .filter_map(|marker| {
                 let confidence = confidence.get(&marker).copied();
                 if confidence.is_some_and(|score| score < threshold) {
                     return None;
                 }
-                Some(ElasticEvent { source: marker, at: clip.start.saturating_add(to_samples((marker - offset) as f64 * ratio(clip))), confidence })
+                Some(ElasticEvent { source: marker, at: geometry.target_at(marker)?, confidence })
             })
             .filter(|event| clip.range().contains(event.at))
             .collect(),
@@ -100,12 +95,12 @@ pub fn elastic_events(s: &Session, clip: &Clip) -> Option<Vec<ElasticEvent>> {
 }
 
 pub fn elastic_event_threshold(s: &Session, clip: &Clip) -> Option<f32> {
-    read(s, clip.id, clip.source()?).map(|analysis| analysis.threshold)
+    read(s, clip.id, geometry(s, clip)?.source).map(|analysis| analysis.threshold)
 }
 
 pub(super) fn threshold(e: &mut Engine, p: &Value) -> Result<Value> {
     let clip = selected(e, p, THRESHOLD)?;
-    let source = clip.source().ok_or_else(|| bad(THRESHOLD, "select one audio clip"))?;
+    let source = geometry(e.session(), clip).ok_or_else(|| bad(THRESHOLD, "the clip's analysis source is unavailable"))?.source;
     let id = clip.id;
     let mut analysis = read(e.session(), id, source).ok_or_else(|| bad(THRESHOLD, "analyze the clip before filtering events"))?;
     let threshold = p
@@ -131,14 +126,15 @@ pub(super) fn query(e: &mut Engine, p: &Value) -> Result<Value> {
 
 pub(super) fn analyze(e: &mut Engine, p: &Value) -> Result<Value> {
     let clip = selected(e, p, ANALYZE)?;
-    let ClipContent::Audio { source, offset } = clip.content else { return Err(bad(ANALYZE, "select one audio clip to analyze")) };
+    let geometry = geometry(e.session(), clip).ok_or_else(|| bad(ANALYZE, "the clip's analysis source is unavailable"))?;
+    let source = geometry.source;
     let id = clip.id;
     let audio = e.session().pool.get(source).ok_or_else(|| bad(ANALYZE, "the clip's audio is unavailable"))?;
     let rate = e.session().sample_rate.hz() as usize;
     let factor = rate.div_ceil(ANALYSIS_RATE).max(1);
     let analysis_rate = rate as f32 / factor as f32;
-    let start = usize::try_from(offset).map_err(|_| bad(ANALYZE, "the clip's source offset is invalid"))?;
-    let length = (clip.length as f64 / ratio(clip)).ceil() as usize;
+    let start = usize::try_from(geometry.offset).map_err(|_| bad(ANALYZE, "the clip's source offset is invalid"))?;
+    let length = geometry.length as usize;
     let end = start.saturating_add(length).min(audio.frames());
     if end <= start || end - start > MAX_ANALYSIS_SECONDS * rate {
         return Err(bad(ANALYZE, "select an audio clip with up to five minutes of online audio"));
@@ -189,7 +185,8 @@ pub(super) fn edit(e: &mut Engine, p: &Value) -> Result<Value> {
     if clip.edit_locked || clip.time_locked {
         return Err(bad(EDIT, format!("unlock `{}` to edit its analysis markers", clip.name)));
     }
-    let ClipContent::Audio { source, offset } = clip.content else { return Err(bad(EDIT, "select one audio clip to analyze")) };
+    let geometry = geometry(e.session(), clip).ok_or_else(|| bad(EDIT, "the clip's analysis source is unavailable"))?;
+    let source = geometry.source;
     let id = clip.id;
     let mut analysis = read(e.session(), id, source).ok_or_else(|| bad(EDIT, "analyze the clip before editing its events"))?;
     let mut confidence = None;
@@ -205,7 +202,7 @@ pub(super) fn edit(e: &mut Engine, p: &Value) -> Result<Value> {
         if !clip.range().contains(at) {
             return Err(bad(EDIT, "place the analysis event inside the clip"));
         }
-        let marker = offset.saturating_add(to_samples((at - clip.start) as f64 / ratio(clip)));
+        let marker = geometry.source_at(at).ok_or_else(|| bad(EDIT, "place the event inside the source audio"))?;
         analysis.suppressed.remove(&marker);
         match analysis.markers.binary_search(&marker) {
             Ok(_) if p.get("source").is_some() => return Err(bad(EDIT, "another analysis event already occupies that sample")),

@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use soundcraft_model::{Clip, ClipContent, ClipId, FileFormat, Session, SourceId, TrackId};
 use soundcraft_time::{MAX_POSITION, Range, Samples, to_samples};
 
+pub(super) mod analysis;
 pub(super) mod interior;
 
 const SET: &str = "clip.warp_anchors";
@@ -206,6 +207,7 @@ pub struct WarpAnchor {
 pub struct WarpMap {
     pub anchors: Vec<WarpAnchor>,
     pub source_length: Samples,
+    pub source_offset: Samples,
     pub start: Samples,
     pub end: Samples,
     pub exterior_rendered: bool,
@@ -214,9 +216,9 @@ pub struct WarpMap {
 
 pub fn warp_map(s: &Session, clip: &Clip) -> Result<WarpMap> {
     let warp = current_warp(s, clip, QUERY)?;
-    let source_length = match &warp {
-        Some(warp) => warp.source.length,
-        None => basis(s, clip)?.length,
+    let source = match &warp {
+        Some(warp) => warp.source,
+        None => basis(s, clip)?,
     };
     let anchors = warp
         .iter()
@@ -225,7 +227,8 @@ pub fn warp_map(s: &Session, clip: &Clip) -> Result<WarpMap> {
         .collect();
     Ok(WarpMap {
         anchors,
-        source_length,
+        source_length: source.length,
+        source_offset: source.offset,
         start: clip.start,
         end: clip.end(),
         exterior_rendered: warp.is_some_and(|warp| warp.rendered.is_some()),

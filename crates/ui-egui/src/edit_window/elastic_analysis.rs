@@ -1,13 +1,14 @@
 use super::{Clip, ClipId, Rect, Samples, Session, SoundApp, Stroke, Tokens, Tool, Track, Ui, json, pos2, sample_at, x_of};
-use soundcraft_engine::cmd::{ElasticEvent, elastic_event_threshold, elastic_events, warp_map};
+use soundcraft_engine::cmd::{ElasticEvent, WarpMap, elastic_event_threshold, elastic_events, warp_map};
 
 pub(super) fn draw(painter: &egui::Painter, s: &Session, timeline: Rect, lane: Rect, clip: &Clip) {
+    let map = warp_map(s, clip).ok();
     if let Some(events) = elastic_events(s, clip) {
-        for event in events {
+        for event in events.into_iter().filter(|event| !is_anchor(map.as_ref(), event.source)) {
             draw_marker(painter, lane, x_of(s, timeline, event.at), Stroke::new(1.0, Tokens::current().accent), EditKind::Analysis);
         }
     }
-    if let Ok(map) = warp_map(s, clip) {
+    if let Some(map) = map {
         for pin in map.anchors {
             draw_marker(painter, lane, x_of(s, timeline, pin.target), Stroke::new(1.4, Tokens::current().meter_yellow), EditKind::Warp);
         }
@@ -28,6 +29,12 @@ fn draw_marker(painter: &egui::Painter, lane: Rect, x: f32, stroke: Stroke, kind
             }
         }
     }
+}
+
+fn is_anchor(map: Option<&WarpMap>, address: Samples) -> bool {
+    let Some(map) = map else { return false };
+    let source = address.saturating_sub(map.source_offset);
+    map.anchors.binary_search_by_key(&source, |pin| pin.source).is_ok()
 }
 
 fn nearby(events: &[ElasticEvent], s: &Session, timeline: Rect, at: Samples) -> Option<ElasticEvent> {
@@ -55,6 +62,14 @@ pub(super) fn menu(app: &mut SoundApp, ui: &mut Ui, id: soundcraft_model::ClipId
     }
     let editable = !clip.edit_locked && !clip.time_locked;
     if let Some(event) = nearby(&events, &s, timeline, at) {
+        let map = warp_map(&s, clip).ok();
+        if is_anchor(map.as_ref(), event.source) {
+            return;
+        }
+        if ui.add_enabled(editable && event.at > clip.start, egui::Button::new(crate::localization::text("Promote to Warp Anchor"))).clicked() {
+            let _ = app.run("clip.promote_elastic_event", json!({"clip": id, "source": event.source}));
+            ui.close();
+        }
         if ui.add_enabled(editable, egui::Button::new(crate::localization::text("Remove Analysis Event"))).clicked() {
             let _ = app.run("clip.edit_elastic_event", json!({"clip": id, "source": event.source}));
             ui.close();
@@ -137,12 +152,24 @@ pub(super) fn handle_drag(app: &mut SoundApp, ui: &Ui, response: &egui::Response
 fn drag_target(s: &Session, track: &Track, timeline: Rect, x: f32) -> Option<EventDrag> {
     let at = sample_at(s, timeline, x);
     let clip = super::input::clip_at(track, at).filter(|clip| !clip.edit_locked && !clip.time_locked)?;
-    if let Ok(map) = warp_map(s, clip)
-        && let Some(pin) = map.anchors.into_iter().min_by_key(|pin| pin.target.abs_diff(at))
-        && (x_of(s, timeline, pin.target) - x).abs() <= 6.0
-    {
-        return Some(EventDrag { clip: clip.id, source: pin.source, at: pin.target, offset: pin.target - at, kind: EditKind::Warp });
-    }
-    let event = nearby(&elastic_events(s, clip)?, s, timeline, at)?;
-    Some(EventDrag { clip: clip.id, source: event.source, at: event.at, offset: event.at - at, kind: EditKind::Analysis })
+    let map = warp_map(s, clip).ok();
+    let analysis = elastic_events(s, clip).and_then(|events| {
+        let mut events = events;
+        events.retain(|event| !is_anchor(map.as_ref(), event.source));
+        nearby(&events, s, timeline, at).map(|event| EventDrag {
+            clip: clip.id,
+            source: event.source,
+            at: event.at,
+            offset: event.at - at,
+            kind: EditKind::Analysis,
+        })
+    });
+    let warp = map.and_then(|map| {
+        map.anchors
+            .into_iter()
+            .min_by_key(|pin| pin.target.abs_diff(at))
+            .filter(|pin| (x_of(s, timeline, pin.target) - x).abs() <= 6.0)
+            .map(|pin| EventDrag { clip: clip.id, source: pin.source, at: pin.target, offset: pin.target - at, kind: EditKind::Warp })
+    });
+    [warp, analysis].into_iter().flatten().min_by_key(|item| item.at.abs_diff(at))
 }

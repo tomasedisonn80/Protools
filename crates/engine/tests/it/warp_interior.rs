@@ -47,3 +47,67 @@ fn interior_warp_moves_the_selected_transient_between_fixed_pcm_boundaries() {
     assert!(e.undo());
     assert_eq!(e.session(), before.as_ref());
 }
+
+#[test]
+fn promoting_one_source_event_keeps_analysis_markers_separate_when_the_anchor_is_warped() {
+    use soundcraft_engine::cmd::elastic_events;
+
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Promote one event"));
+    let mut pcm = vec![0.0; 26_000];
+    for at in [4200, 12_500, 20_000] {
+        for i in 0..400 {
+            pcm[at + i] = (i as f32 * 0.73).sin() * 0.7 * (1.0 - i as f32 / 400.0);
+        }
+    }
+    let audio = craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![pcm] };
+    let source = io::add_source(&mut s, "Generated attacks", audio, None, FileFormat::Wav);
+    let clip = Clip::audio(s.new_clip_id(), "Original attacks", source, 500, 4000, 24_000);
+    let id = clip.id;
+    place_clip(&mut s, track, clip.clone());
+    let mut e = Engine::new(s);
+    e.execute("track.elastic", &json!({"track":track,"algorithm":"varispeed"})).unwrap();
+    e.execute("clip.analyze_elastic_events", &json!({"clip":id})).unwrap();
+    e.execute("clip.edit_elastic_event", &json!({"clip":id,"at":9000})).unwrap();
+    let markers = elastic_events(e.session(), &clip).unwrap();
+    assert_eq!(markers.len(), 4);
+    assert!(markers[1].confidence.is_none());
+    let chosen = markers[2];
+    assert!(chosen.source.abs_diff(12_500) < 96);
+    assert!(warp_map(e.session(), &clip).unwrap().anchors.is_empty());
+    e.execute("clip.warp_anchors", &json!({"clip":id,"anchors":[6000,15_000]})).unwrap();
+    let before = e.session_arc();
+    let read = |s: &Session| soundcraft_mix::render_clips(s, track, clip.range()).remove(0);
+    let pcm = read(&before);
+    e.execute("clip.promote_elastic_event", &json!({"clip":id,"source":chosen.source})).unwrap();
+    let promoted = e.session_arc();
+    let map = warp_map(&promoted, &clip).unwrap();
+    assert_eq!(map.anchors.iter().map(|pin| pin.source).collect::<Vec<_>>(), [6000, chosen.source - 500, 15_000]);
+    assert_eq!(map.anchors[1].target, chosen.at);
+    assert_eq!(read(&promoted), pcm);
+    assert_eq!(promoted.find_clip(id), before.find_clip(id));
+
+    let target = chosen.at + 1800;
+    e.execute("clip.warp_interior", &json!({"clip":id,"source":chosen.source-500,"target":target})).unwrap();
+    let current = e.session().find_clip(id).unwrap().1;
+    let moved = elastic_events(e.session(), current).unwrap();
+    for index in [0, 1, 3] {
+        assert_eq!((moved[index].source, moved[index].at), (markers[index].source, markers[index].at));
+    }
+    assert_eq!((moved[2].source, moved[2].at), (chosen.source, target));
+    let changed = read(e.session());
+    let moved_at = (target - clip.start) as usize;
+    assert!(changed[moved_at..moved_at + 100].iter().any(|sample| sample.abs() > 0.5));
+    let prior_at = (chosen.at - clip.start) as usize;
+    assert!(changed[prior_at..prior_at + 100].iter().all(|sample| sample.abs() < 0.000001));
+    let (bytes, _) = io::session_bundle(e.session()).unwrap();
+    let mut reopened = Engine::default();
+    io::open_session_bytes(&mut reopened, "Reopened promoted anchor", &bytes).unwrap();
+    let reopened_clip = reopened.session().find_clip(id).unwrap().1;
+    assert_eq!(elastic_events(reopened.session(), reopened_clip).unwrap()[2].at, target);
+    assert_eq!(read(reopened.session()), changed);
+    assert!(e.undo());
+    assert_eq!(e.session(), promoted.as_ref());
+    assert!(e.undo());
+    assert_eq!(e.session(), before.as_ref());
+}

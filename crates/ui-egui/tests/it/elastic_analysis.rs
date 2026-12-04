@@ -159,3 +159,31 @@ fn dragging_an_interior_warp_anchor_keeps_the_surrounding_anchors_fixed() {
     assert!(h.state_mut().engine.undo());
     assert_eq!(h.state().engine.session(), before.as_ref());
 }
+
+#[test]
+fn an_analysis_event_can_be_promoted_and_dragged_as_a_warp_anchor() {
+    let (mut h, clip) = harness();
+    menu(&mut h, 7500, "Analyze Elastic Events");
+    h.state_mut().run("edit.tool", json!({"tool":"grabber"})).unwrap();
+    h.state_mut().run("clip.warp_anchors", json!({"clip":clip.id,"anchors":[12_000]})).unwrap();
+    let before = h.state().engine.session_arc();
+    let detected = elastic_events(&before, &clip).unwrap();
+    menu(&mut h, detected[0].at, "Promote to Warp Anchor");
+    let promoted = h.state().engine.session_arc();
+    let map = soundcraft_engine::cmd::warp_map(&promoted, &clip).unwrap();
+    assert_eq!(map.anchors.iter().map(|pin| pin.source).collect::<Vec<_>>(), [detected[0].source, 12_000]);
+
+    drag_event(&mut h, detected[0].at, 7500);
+    let s = h.state().engine.session();
+    let current = s.find_clip(clip.id).unwrap().1;
+    let map = soundcraft_engine::cmd::warp_map(s, current).unwrap();
+    assert_eq!(map.anchors[0].target, 7500);
+    assert!(map.timing_edited);
+    let after = elastic_events(s, current).unwrap();
+    assert_eq!(after[0].source, detected[0].source);
+    assert_eq!((after[1].source, after[1].at), (detected[1].source, detected[1].at));
+    assert!(h.state_mut().engine.undo());
+    assert_eq!(h.state().engine.session(), promoted.as_ref());
+    assert!(h.state_mut().engine.undo());
+    assert_eq!(h.state().engine.session(), before.as_ref());
+}

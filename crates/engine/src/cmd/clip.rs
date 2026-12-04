@@ -257,6 +257,15 @@ pub fn specs() -> Vec<CommandSpec> {
             always, super::clip_warp::preview
         ),
         cmd!(
+            "clip.promote_elastic_event",
+            "Promote Analysis Event to Warp Anchor",
+            [],
+            None,
+            "{clip?, source: absolute sample address in the original audio}",
+            has_selection,
+            super::clip_warp::analysis::promote
+        ),
+        cmd!(
             "clip.warp_interior",
             "Move Warp Anchor",
             [],
