@@ -341,6 +341,7 @@ pub fn tree() -> Vec<MenuNode> {
     insert_path(&mut roots, "View > Waveforms > Decrease Selected Track Scale");
     insert_path(&mut roots, "View > Waveforms > Match to Top Audio Track");
     insert_path(&mut roots, "Edit > Paste Special > Merge Automation");
+    insert_path(&mut roots, "Edit > Copy Special > Percussion as MIDI");
     insert_path(&mut roots, "Edit > Automation > Glide and Hold to Next Breakpoint");
     insert_path(&mut roots, "Edit > Automation > Add Breakpoint at Previous Value");
     insert_path(&mut roots, "Edit > Automation > Add Breakpoint at Next Value");

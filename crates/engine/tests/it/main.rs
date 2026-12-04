@@ -1,5 +1,6 @@
 //! Integration tests, built as one test binary: each file is a module.
 
+mod audio_midi;
 mod audiosuite_preview;
 mod bounce;
 mod clap_e2e;

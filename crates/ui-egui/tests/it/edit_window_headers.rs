@@ -1076,3 +1076,37 @@ fn dragging_elastic_audio_between_modes_preserves_the_clip_footprint_and_prints_
     assert_eq!(soundcraft_mix::render_clips(s, plain, span), adapted);
     assert!(!soundcraft_engine::edit::clip_has_elastic_processing(s, clip));
 }
+
+#[test]
+fn edit_copy_special_percussion_as_midi_is_reachable_and_pastes_velocity_ordered_hits() {
+    use soundcraft_model::{ChannelFormat, Clip, ClipContent, TrackKind};
+
+    let mut samples = vec![0.0; 18_000];
+    for (at, level) in [(3600, 0.22), (10_200, 0.85)] {
+        for i in 0..120 {
+            samples[at + i] = if i % 3 == 0 { level } else { -level * 0.75 } * (1.0 - i as f32 / 120.0);
+        }
+    }
+    let (mut h, source_track, source_clip, _) = elastic_harness(samples, 4000, None);
+    let midi = h.state_mut().engine.session_mut().add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Copied hits"));
+    h.state_mut().run("edit.select", json!({"tracks": [source_track], "start": 4000, "end": 22_000})).unwrap();
+    h.run_steps(5);
+    h.get_by_label("Edit").click();
+    h.run_steps(3);
+    let copy_special = h.get_by_label("Copy Special").rect().center();
+    h.hover_at(copy_special);
+    h.run_steps(16);
+    h.get_by_label_contains("Percussion as MIDI").click();
+    h.run_steps(5);
+    h.state_mut().run("edit.select", json!({"tracks": [midi], "start": 28_800, "end": 28_800})).unwrap();
+    soundcraft_ui_egui::menus::invoke_menu(h.state_mut(), "edit.paste", "Edit > Paste");
+    h.run_steps(5);
+    let session = h.state().engine.session();
+    assert!(session.find_clip(source_clip).is_some_and(|(_, clip)| clip.is_audio()));
+    let pasted: &Clip = &session.track(midi).unwrap().clips()[0];
+    let ClipContent::Midi { ref sequence } = pasted.content else { panic!("MIDI output expected") };
+    assert_eq!(sequence.notes.len(), 2);
+    assert!(sequence.notes[0].start < sequence.notes[1].start);
+    assert!(sequence.notes[0].velocity < sequence.notes[1].velocity);
+    assert!(sequence.notes.iter().all(|note| note.channel == 9 && note.pitch == 36));
+}
