@@ -821,6 +821,7 @@ mod apply_params_tests {
             PluginSlot {
                 id: "gain".into(),
                 ch: 2,
+                media_key: None,
                 plugin,
                 applied: Vec::new(),
                 lanes: Vec::new(),
