@@ -35,7 +35,7 @@ impl Path<'_> {
         if outputs.any(|other| other != output) {
             return None;
         }
-        Self::Output(output).color(&session.edit)
+        Path::Output(output).color(&session.edit)
     }
 
     pub fn set(self, edit: &mut EditState, color: Option<[u8; 3]>) {
