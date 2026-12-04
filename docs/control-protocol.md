@@ -82,6 +82,8 @@ Use **Main picture track** in the Video window or run `video.main_track` with a 
 
 **Keep Video on top** places the Video window above ordinary editor panels in the same application window. The matching `ui.set` field is `video_always_on_top`. In **Video Universe**, drag across scenes to select their timeline range or enter exact sample positions in the range fields. Automation uses `edit.select_timeline` with `start` and `end`. The range follows the session's Link Timeline and Edit Selection setting.
 
+Double-click a picture clip in **Video Universe** to fit it to the Edit timeline. To fit several picture clips, select their range and choose **Fit Picture to Edit**. Automation can fit known bounds with `view.zoom_to_range` using `start`, `end` and the Edit timeline's `width_px`.
+
 In the Video window, **Picture scaling** offers **Fit** to keep the picture's aspect ratio and **Stretch** to fill the viewport. Automation can set `video_stretch_picture` through `ui.set`.
 
 Picture-only Edit selections, cut, copy, and regular paste align to movie frames when the picture is available. Within a clip, these edits use the source presentation timestamps. In gaps, they use the movie's nominal rate. Audio-only selections and pastes retain sample precision. To paste audio and picture together, select a matching destination for each copied lane. Paste moves the entire edit by the same correction and reports the audio shift in samples. The `edit.paste` result includes `frame_alignment` with `requested_at`, `at`, `shift_samples`, and `audio_shift_samples`.

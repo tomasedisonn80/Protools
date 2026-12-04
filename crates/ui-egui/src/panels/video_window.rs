@@ -6,7 +6,7 @@ use crate::theme::{Tokens, mono, regular};
 use crate::video_track::{MovieKey, Picture, movie_secs, online, picture_at};
 use egui::{Align2, Color32, Rect, Sense, pos2, vec2};
 use serde_json::json;
-use soundcraft_model::{ClipContent, Session, TrackKind};
+use soundcraft_model::{ClipContent, Session, TimelineAxis, Track, TrackKind};
 use soundcraft_time::{FrameRate, Range, TimeFormat};
 
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
@@ -215,6 +215,16 @@ fn thumb_xs(clip_x: f32, shown_min: f32, shown_max: f32, tw: f32) -> impl Iterat
     (0..count.min(MAX_UNIVERSE_THUMBS)).map(move |i| (origin + (first + i as f64) * tw) as f32)
 }
 
+fn picture_bounds(track: &Track, selected: Range) -> Option<Range> {
+    track
+        .clips()
+        .iter()
+        .filter(|clip| clip.is_video())
+        .map(|clip| clip.range())
+        .filter(|clip| if selected.is_empty() { clip.contains(selected.start) } else { clip.overlaps(&selected) })
+        .reduce(|span, clip| Range::new(span.start.min(clip.start), span.end.max(clip.end)))
+}
+
 fn universe(app: &mut SoundApp, ctx: &egui::Context) {
     app.video.poll(ctx);
     let s = app.engine.session_arc();
@@ -222,6 +232,10 @@ fn universe(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = true;
     let mut locate = None;
     let mut set_range = None;
+    let mut fit = None;
+    let [left, _, right, _] = app.edit_layout.timeline;
+    let width = right - left;
+    let width = if width.is_finite() && width > 0.0 { width } else { ctx.content_rect().width() };
     egui::Window::new(crate::localization::text("Video Universe"))
         .id(egui::Id::unique("Video Universe"))
         .open(&mut open)
@@ -276,7 +290,13 @@ fn universe(app: &mut SoundApp, ctx: &egui::Context) {
             if resp.clicked()
                 && let Some(pointer) = resp.interact_pointer_pos()
             {
-                locate = Some(at_x(pointer.x));
+                let at = at_x(pointer.x);
+                if resp.double_clicked() {
+                    fit = picture_bounds(track, Range::new(at, at));
+                }
+                if fit.is_none() {
+                    locate = Some(at);
+                }
             }
             let ppp = ctx.pixels_per_point();
             for c in track.clips() {
@@ -306,9 +326,12 @@ fn universe(app: &mut SoundApp, ctx: &egui::Context) {
             // The Edit window's visible range and the playhead.
             let spp = s.edit.zoom.samples_per_px.max(1e-6);
             let vs = s.edit.zoom.scroll.max(0);
-            let ve = vs.saturating_add((spp * f64::from(ui.ctx().content_rect().width())) as i64);
-            let view = Rect::from_min_max(pos2(x_at(vs), r.min.y + 1.0), pos2(x_at(ve).min(r.max.x), r.max.y - 1.0));
-            painter.rect_stroke(view, 0.0, egui::Stroke::new(1.0, Color32::from_rgb(230, 200, 80)), egui::StrokeKind::Inside);
+            let axis = TimelineAxis::new(&s);
+            let ve = axis.unproject(axis.project(vs) + spp * f64::from(width));
+            let view = Rect::from_min_max(pos2(x_at(vs), r.min.y + 1.0), pos2(x_at(ve), r.max.y - 1.0)).intersect(r);
+            if view.is_positive() {
+                painter.rect_stroke(view, 0.0, egui::Stroke::new(1.0, Color32::from_rgb(230, 200, 80)), egui::StrokeKind::Inside);
+            }
             if !selected.is_empty() {
                 let t = Tokens::current();
                 let area = Rect::from_min_max(pos2(x_at(selected.start), r.min.y), pos2(x_at(selected.end), r.max.y)).intersect(r);
@@ -328,6 +351,10 @@ fn universe(app: &mut SoundApp, ctx: &egui::Context) {
                 if ui.add(egui::DragValue::new(&mut end).range(start..=soundcraft_time::MAX_POSITION)).labelled_by(label.id).changed() || changed {
                     set_range = Some(Range::new(start, end));
                 }
+                let bounds = picture_bounds(track, Range::new(start, end));
+                if ui.add_enabled(bounds.is_some(), egui::Button::new(crate::localization::text("Fit Picture to Edit"))).clicked() {
+                    fit = bounds;
+                }
             });
         });
     if let Some(range) = set_range {
@@ -336,6 +363,11 @@ fn universe(app: &mut SoundApp, ctx: &egui::Context) {
     if let Some(at) = locate {
         let _ = app.run("transport.locate", json!({"at": at}));
         let _ = app.run("edit.select", json!({"start": at, "end": at}));
+    }
+    if let Some(range) = fit
+        && app.run("view.zoom_to_range", json!({"start": range.start, "end": range.end, "width_px": width})).is_ok()
+    {
+        app.ui.status = crate::localization::text("Picture fitted to the Edit timeline").to_owned();
     }
     if !open {
         app.ui.show_video_universe = false;
@@ -475,6 +507,82 @@ mod tests {
         assert_eq!(s.edit.selection, unchanged_edit);
         assert_eq!(s.track(track).unwrap().clips(), clips);
         assert_eq!(soundcraft_engine::cmd::main_video_track(s), Some(track));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn overview_fits_an_offscreen_clip_then_several_adjacent_clips_to_edit_width() {
+        use super::{Range, TimelineAxis};
+        use egui::{Event, Key, Modifiers, PointerButton, pos2, vec2};
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::json;
+
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-picture-fit-edit").unwrap());
+        let path = dir.0.join("Scene.mov");
+        std::fs::write(&path, soundcraft_video::synth::mjpeg_mov(8).unwrap()).unwrap();
+        let mut engine = soundcraft_engine::Engine::default();
+        let start = 192_000;
+        engine.execute("file.import_video", &json!({"path":path,"at":start,"import_audio":false})).unwrap();
+        let track = engine.session().tracks[0].id;
+        let length = engine.session().tracks[0].clips()[0].length;
+        for index in 1..3 {
+            engine.execute("file.import_video", &json!({"path":path,"at":start + index * length,"track":track.0,"import_audio":false})).unwrap();
+        }
+        let clips = engine.session().track(track).unwrap().clips().to_vec();
+        let end = engine.session().sample_rate.samples(10.0);
+        engine.execute("view.zoom_set", &json!({"samples_per_px":2})).unwrap();
+        engine.session_mut().edit.link_timeline_edit = false;
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        app.ui.show_video_universe = true;
+        const EDIT_WIDTH: f32 = 515.0;
+        app.edit_layout.timeline = [213.0, 80.0, 213.0 + EDIT_WIDTH, 655.0];
+        let mut h = Harness::builder()
+            .with_step_dt(1.0 / 60.0)
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(960.0, 720.0))
+            .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
+        h.run_steps(3);
+
+        let strip = h.get_by_role_and_label(egui::Role::Group, "Video overview").rect();
+        let pos = |at| pos2(strip.left() + strip.width() * (at as f32 / end as f32), strip.center().y);
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let first = pos(start + length / 2);
+        h.event(Event::PointerMoved(first));
+        h.run_steps(1);
+        for _ in 0..2 {
+            h.event(button(first, true));
+            h.run_steps(1);
+            h.event(button(first, false));
+            h.run_steps(1);
+        }
+        let visible = |h: &Harness<'_, crate::SoundApp>| {
+            let s = h.state().engine.session();
+            let zoom = s.edit.zoom;
+            let axis = TimelineAxis::new(s);
+            Range::new(zoom.scroll, axis.unproject(axis.project(zoom.scroll) + zoom.samples_per_px * f64::from(EDIT_WIDTH)))
+        };
+        assert_eq!(visible(&h), Range::new(start, start + length));
+
+        let last = pos(start + length * 2 + length / 2);
+        h.event(button(first, true));
+        h.run_steps(1);
+        h.event(Event::PointerMoved(last));
+        h.run_steps(1);
+        h.event(button(last, false));
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "Fit Picture to Edit").focus();
+        h.run_steps(1);
+        h.key_press(Key::Space);
+        h.run_steps(2);
+        assert_eq!(visible(&h), Range::new(start, start + 3 * length));
+        assert_eq!(h.state().engine.session().track(track).unwrap().clips(), clips);
+        assert_eq!(h.state().ui.status, "Picture fitted to the Edit timeline");
     }
 
     #[test]
