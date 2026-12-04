@@ -138,7 +138,7 @@ impl RangeRender {
                 let returns = if s.track(id).is_some_and(super::is_aux) { self.eng.aux_latency } else { 0 };
                 self.eng.track_latency + returns
             } else {
-                self.bus.map_or(self.eng.latency, |bus| self.eng.bus_latency(bus))
+                self.bus.map_or(self.eng.latency, |bus| self.eng.bus_latency(bus, s.edit.delay_compensation))
             };
             self.total = self.total.saturating_add(self.latency);
         }

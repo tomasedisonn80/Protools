@@ -605,7 +605,7 @@ impl MixEngine {
             console: Default::default(),
             console_tone: None,
         };
-        let (mut tracks, mut returns, mut masters) = (0, 0, 0_usize);
+        let (mut tracks, mut masters) = (0, 0_usize);
         let pdc = s.edit.delay_compensation;
         let bus_monitor = self.bus_monitor();
         for track in s.tracks.iter().filter(|track| !track.inactive && track.kind != TrackKind::Vca) {
@@ -615,21 +615,21 @@ impl MixEngine {
                 if !matches!(track.mixer.output, Route::Bus(_)) {
                     masters = masters.saturating_add(strip.compensation_latency());
                 }
-            } else if reads_bus(track, bus_monitor) {
-                returns = returns.max(strip.alignment_floor());
-            } else {
+            } else if !reads_bus(track, bus_monitor) {
                 strip.set_reported_latency(strip.reported_latency.saturating_add(strip.instrument_latency()));
                 tracks = tracks.max(strip.alignment_floor());
             }
         }
+        let returns = self.aux_latency_floor(s, bus_monitor);
         self.note_aux_bus_outputs(s);
         self.meters.values_mut().for_each(|meter| meter.delay = None);
         for track in s.tracks.iter().filter(|track| !track.inactive && track.kind != TrackKind::Vca) {
+            let master_delay = self.input_master_delay(track);
             let Some(strip) = self.strips.get(&track.id) else { continue };
             let compensation = if !pdc || track.kind == TrackKind::Master {
                 0
             } else if reads_bus(track, bus_monitor) {
-                strip.alignment_delay(returns)
+                strip.alignment_delay(returns.saturating_sub(master_delay))
             } else {
                 strip.alignment_delay(tracks) + if self.waits_for_aux_output(track) { returns } else { 0 }
             };
@@ -837,16 +837,7 @@ impl MixEngine {
             }
         }
         let lmax_t = if pdc { work.iter().map(|(_, st)| st.alignment_floor()).max().unwrap_or(0) } else { 0 };
-        let lmax_a = if pdc {
-            self.strips
-                .iter()
-                .filter(|(id, _)| s.track(**id).is_some_and(|t| reads_bus(t, bus_monitor)))
-                .map(|(_, st)| st.alignment_floor())
-                .max()
-                .unwrap_or(0)
-        } else {
-            0
-        };
+        let lmax_a = if pdc { self.aux_latency_floor(s, bus_monitor) } else { 0 };
         self.track_latency = lmax_t;
         self.latency = lmax_t + lmax_a + lmax_m;
         // An aux that returns onto a bus delays it by the slowest aux return, so the tracks routed
@@ -894,12 +885,13 @@ impl MixEngine {
             if st.scratch.len() < self.max_block {
                 st.scratch.resize(self.max_block, 0.0);
             }
+            let compensated = lmax_a.saturating_sub(self.input_master_delay(t));
             let live_in = self.live_input(midi_thru);
-            st.key_program_budget = pdc.then(|| st.alignment_delay(lmax_a));
+            st.key_program_budget = pdc.then(|| st.alignment_delay(compensated));
             st.frozen_input_delay = self.track_latency;
             process_strip(s, t, &mut st, &self.busses, &live_in, blk);
             let ch = st.buf.len();
-            let tail_alignment = if pdc { st.alignment_delay(lmax_a).saturating_sub(st.key_program_delay) } else { 0 };
+            let tail_alignment = if pdc { st.alignment_delay(compensated).saturating_sub(st.key_program_delay) } else { 0 };
             st.align.set(tail_alignment, ch);
             st.align.process(&mut st.buf, frames);
             st.send_post_age = st.send_post_age.delayed(st.align.len);
@@ -962,8 +954,36 @@ impl MixEngine {
 
     /// The delay-compensation latency written onto `bus`: the slowest track insert, plus the
     /// slowest aux return when an aux returns onto this bus.
-    fn bus_latency(&self, bus: BusId) -> usize {
-        self.track_latency + if self.aux_fed.contains(&bus) { self.aux_latency } else { 0 }
+    fn bus_latency(&self, bus: BusId, pdc: bool) -> usize {
+        let returns = if self.aux_fed.contains(&bus) { self.aux_latency } else { 0 };
+        let masters = if pdc { self.bus_master_latency(bus) } else { 0 };
+        self.track_latency.saturating_add(returns).saturating_add(masters)
+    }
+
+    fn input_master_delay(&self, track: &Track) -> usize {
+        match track.mixer.input {
+            Route::Bus(bus) if !self.route_settings.input(track.id) => self.bus_master_latency(bus),
+            _ => 0,
+        }
+    }
+
+    fn bus_master_latency(&self, bus: BusId) -> usize {
+        self.busses
+            .get(&bus)
+            .into_iter()
+            .flat_map(|path| &path.masters)
+            .filter_map(|id| self.strips.get(id))
+            .fold(0usize, |delay, strip| delay.saturating_add(strip.compensation_latency()))
+    }
+
+    fn aux_latency_floor(&self, session: &Session, bus_monitor: Option<bool>) -> usize {
+        session
+            .tracks
+            .iter()
+            .filter(|track| !track.inactive && reads_bus(track, bus_monitor))
+            .filter_map(|track| self.strips.get(&track.id).map(|strip| strip.alignment_floor().saturating_add(self.input_master_delay(track))))
+            .max()
+            .unwrap_or(0)
     }
 
     /// The current block on a mixer bus, after all source faders, sends and auxiliary returns.
