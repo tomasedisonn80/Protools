@@ -2038,6 +2038,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Suspend Automation" => "暂停自动化",
         "Swatch {} RGB {}, {}, {}" => "色样 {} RGB {}, {}, {}",
         "Swing %" => "摇摆 %",
+        "Swing (%)" => "摇摆 (%)",
+        "Swing (%) for Pad {note}" => "鼓垫 {note} 的摇摆 (%)",
         "Sync Point" => "同步点",
         "Synchronization" => "同步",
         "System" => "跟随系统",

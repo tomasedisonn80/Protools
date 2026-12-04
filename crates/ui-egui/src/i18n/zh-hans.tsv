@@ -2562,3 +2562,5 @@ automation	trim	微调
 	Glide Left–Right	滑动左右位置
 	Glide Front–Back	滑动前后位置
 	Write Glide	写入滑动
+	Swing (%)	摇摆 (%)
+	Swing (%) for Pad {note}	鼓垫 {note} 的摇摆 (%)
