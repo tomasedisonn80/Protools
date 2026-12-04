@@ -14,6 +14,10 @@
 # extracted. Licensed MIT OR Apache-2.0, as the code. Product and technology names keep their
 # spelling. See docs/localization.md and docs/localization-zh-hans.md.
 
+	Pack stems into one Broadcast Wave	将分轨打包为一个 Broadcast Wave 文件
+	Sources become consecutive channel groups in this order.	各来源按此顺序成为连续的声道组。
+	Enter a distinct name for each stem.	为每个分轨输入不同的名称。
+	Stem label {row}	分轨标签 {row}
 	AAC (M4A)	AAC（M4A）
 	Encoder default	编码器默认
 	Constant bitrate	恒定比特率

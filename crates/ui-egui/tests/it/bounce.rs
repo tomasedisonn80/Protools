@@ -723,3 +723,55 @@ fn bounce_dialog_writes_standalone_aac_with_constant_bitrate_or_variable_quality
     assert!(sizes[1] > sizes[0], "expected the higher constant-rate target to carry more bits: {sizes:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn bounce_dialog_packs_stereo_and_surround_stems_in_the_named_channel_order() {
+    let dir = scratch("packed-stems");
+    let target = dir.join("Packed.wav");
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("session.new", json!({})).unwrap();
+    let session = app.engine.session_mut();
+    session.timecode_start = 48_000;
+    let sources = [("Stereo score", ChannelFormat::Stereo, 0.125), ("Surround effects", ChannelFormat::Surround51, -0.0625)];
+    let mut expected = Vec::new();
+    for (name, format, scale) in sources {
+        let route = if format == ChannelFormat::Stereo { Route::Main } else { Route::Bus(session.add_bus(name, format)) };
+        let track = session.add_track(TrackKind::Audio, format, Some(&format!("Generated {name}")));
+        let channels: Vec<Vec<f32>> = (1..=format.channels()).map(|ch| vec![scale * ch as f32; 4096]).collect();
+        let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: channels.clone() };
+        let source = soundcraft_engine::io::add_source(session, name, audio, None, FileFormat::Wav);
+        let clip = Clip::audio(session.new_clip_id(), name, source, 0, 0, 4096);
+        let track = session.track_mut(track).unwrap();
+        track.mixer.output = route;
+        track.playlists[0].clips.push(clip);
+        expected.extend(channels.into_iter().map(|channel| channel[256..3840].to_vec()));
+    }
+    session.edit.selection = soundcraft_time::Range::new(256, 3840);
+    open_bounce_dialog(&mut h, &target);
+    h.get_by_label("Add Bounce Source").click();
+    h.run_steps(3);
+    h.get_by_label("Pack stems into one Broadcast Wave").click();
+    h.run_steps(3);
+    let labels = ["Stereo music", "Surround effects"];
+    for (index, label) in labels.into_iter().enumerate() {
+        h.get_by_label(&format!("Stem label {}", index + 1)).focus();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(label.into()));
+        h.run_steps(2);
+    }
+    h.get_by_label("Bounce").click();
+    h.run_steps(3);
+    finish_bounce(&mut h);
+    let data = std::fs::read(&target).unwrap_or_else(|err| panic!("{err}: {}", h.state().ui.status));
+    let (meta, pcm) = craft_audio::decode(&data, Some("wav")).unwrap();
+    assert_eq!((meta.sample_rate, meta.channels, pcm.frames()), (48_000, 8, 3584));
+    assert_eq!(pcm.channels, expected);
+    let bwf = meta.bwf.unwrap();
+    assert_eq!(bwf.time_reference, 48_256);
+    let labels: serde_json::Value = serde_json::from_str(bwf.description.strip_prefix("SoundCraft stems v1 ").unwrap()).unwrap();
+    assert_eq!(labels, json!([{"name":"Stereo music","first":1,"channels":2}, {"name":"Surround effects","first":3,"channels":6}]));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}

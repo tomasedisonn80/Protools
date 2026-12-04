@@ -2,12 +2,16 @@ use egui::Ui;
 use soundcraft_engine::cmd::{BounceFileOutcome, BounceFileReport, MAX_BOUNCE_SOURCES, NamedBounceSource, usable_bounce_source_names};
 use soundcraft_model::{BusId, Session};
 
-pub(super) fn source_controls(ui: &mut Ui, session: &Session, source: &mut Option<BusId>, named: &mut Vec<NamedBounceSource>) -> bool {
+pub(super) fn source_controls(ui: &mut Ui, session: &Session, source: &mut Option<BusId>, named: &mut Vec<NamedBounceSource>, packed: bool) -> bool {
     let valid = if named.is_empty() {
         super::bounce_source_form(ui, session, source, crate::localization::text("Source"))
     } else {
-        ui.label(crate::localization::text("Each source adds its suffix to the file name."));
-        named_controls(ui, session, source, named)
+        ui.label(if packed {
+            crate::localization::text("Sources become consecutive channel groups in this order.")
+        } else {
+            crate::localization::text("Each source adds its suffix to the file name.")
+        });
+        named_controls(ui, session, source, named, packed)
     };
     if ui.add_enabled(named.len() < MAX_BOUNCE_SOURCES, egui::Button::new(crate::localization::text("Add Bounce Source"))).clicked() {
         if named.is_empty() {
@@ -21,7 +25,11 @@ pub(super) fn source_controls(ui: &mut Ui, session: &Session, source: &mut Optio
     }
     let names_valid = usable_bounce_source_names(named);
     if !names_valid {
-        ui.label(crate::localization::text("Enter a distinct name for each bounce file."));
+        ui.label(if packed {
+            crate::localization::text("Enter a distinct name for each stem.")
+        } else {
+            crate::localization::text("Enter a distinct name for each bounce file.")
+        });
     }
     valid && names_valid
 }
@@ -32,7 +40,7 @@ fn push_source(named: &mut Vec<NamedBounceSource>, session: &Session, source: Op
     named.push(NamedBounceSource { source, name });
 }
 
-fn named_controls(ui: &mut Ui, session: &Session, primary: &mut Option<BusId>, named: &mut Vec<NamedBounceSource>) -> bool {
+fn named_controls(ui: &mut Ui, session: &Session, primary: &mut Option<BusId>, named: &mut Vec<NamedBounceSource>, packed: bool) -> bool {
     let mut valid = true;
     let mut remove = None;
     egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
@@ -42,7 +50,11 @@ fn named_controls(ui: &mut Ui, session: &Session, primary: &mut Option<BusId>, n
                 ui.horizontal(|ui| {
                     let label = crate::localized_format!("Bounce Source {row}", row = row);
                     valid &= super::bounce_source_form(ui, session, &mut item.source, &label);
-                    let name = crate::localized_format!("File suffix {row}", row = row);
+                    let name = if packed {
+                        crate::localized_format!("Stem label {row}", row = row)
+                    } else {
+                        crate::localized_format!("File suffix {row}", row = row)
+                    };
                     let response = ui.add(
                         egui::TextEdit::singleline(&mut item.name).hint_text(&name).desired_width(105.0).char_limit(soundcraft_model::MAX_NAME_CHARS),
                     );

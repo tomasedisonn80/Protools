@@ -3,6 +3,10 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
         "Resume Last Latch Pass" => "Reprendre la dernière passe en mode Latch",
         "Make Highest Priority" => "Attribuer la priorité maximale",
+        "Pack stems into one Broadcast Wave" => "Regrouper les stems dans un Broadcast Wave",
+        "Sources become consecutive channel groups in this order." => "Les sources deviennent des groupes de canaux consécutifs dans cet ordre.",
+        "Enter a distinct name for each stem." => "Saisissez un nom distinct pour chaque stem.",
+        "Stem label {row}" => "Libellé du stem {row}",
         "Suspend Groups" => "Suspendre les groupes",
         "Import Volume Automation" => "Importer l’automation du volume",
         "New tracks, editable clips, and optional timeline markers and volume automation." => "Nouvelles pistes, clips modifiables et, en option, marqueurs de montage et automation du volume.",

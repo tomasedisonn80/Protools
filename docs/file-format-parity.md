@@ -58,6 +58,14 @@ The desktop Open Session dialog can open a safe-named copy in a new recovery fol
 a constant bitrate in kbit/s, or a quality setting for variable bitrate.
 Bounce presets preserve the chosen rate control.
 
+Choose **Pack stems into one Broadcast Wave** with at least two named Bounce Mix
+sources to place each source's native channels in consecutive groups in the listed
+order. The WAV speaker mask is zero because the combined channels describe
+multiple stems. The BWF `bext` description starts with `SoundCraft stems v1 `,
+followed by an ASCII JSON array listing each `name`, one-based `first` channel and
+`channels` count. The `bext` timestamp identifies the delivery start. Pack supports
+up to 32 channels and names whose map fits in the 256-byte description.
+
 **Export Clips as Files** can write 16-bit or 24-bit integer WAV, AIFF and FLAC, or 32-bit float WAV and AIFF. The default is 24-bit WAV with dither off. Enable **Dither (TPDF)** for integer outputs when reducing precision.
 
 | Format | Pro Tools | Read | Write | Tests / notes |

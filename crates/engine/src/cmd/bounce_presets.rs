@@ -62,6 +62,8 @@ pub struct BouncePreset {
     pub source: Option<BusId>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<NamedBounceSource>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub interleave_stems: bool,
     pub bit_depth: String,
     pub sample_rate: Option<u32>,
     pub sum_mono: bool,
@@ -80,6 +82,7 @@ impl Default for BouncePreset {
             aac_rate: AacBounceRate::default(),
             source: None,
             sources: Vec::new(),
+            interleave_stems: false,
             bit_depth: "24".into(),
             sample_rate: None,
             sum_mono: false,
@@ -97,6 +100,9 @@ impl BouncePreset {
         let mut params = json!({"format": self.format, "bit_depth": self.bit_depth, "normalize": self.normalize, "dither": self.dither && self.bit_depth != "32f", "pad_to_frame": self.pad_to_frame, "import_back": self.import_back});
         if !self.aac_rate.is_default() {
             params["aac_rate"] = json!(self.aac_rate);
+        }
+        if self.interleave_stems {
+            params["interleave_stems"] = json!(true);
         }
         if !self.sources.is_empty() {
             params["sources"] = json!(self.sources);
@@ -129,7 +135,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Save Bounce Preset",
             [],
             None,
-            "{name, settings: {format?, aac_rate?: {mode: default|constant|quality, kbps? | percent?}, source?: bus ID, sources?: [{name, source: bus ID|null for main}], bit_depth?: 16|24|32f (string), sample_rate?, sum_mono?, pad_to_frame?, import_back?, normalize?, dither?, companion_mp3?}, replace?: false}",
+            "{name, settings: {format?, aac_rate?: {mode: default|constant|quality, kbps? | percent?}, source?: bus ID, sources?: [{name, source: bus ID|null for main}], interleave_stems?: false, bit_depth?: 16|24|32f (string), sample_rate?, sum_mono?, pad_to_frame?, import_back?, normalize?, dither?, companion_mp3?}, replace?: false}",
             always,
             save
         ),
@@ -190,6 +196,12 @@ fn save(engine: &mut Engine, params: &Value) -> Result<Value> {
     {
         return Err(bad(SAVE, "the bounce source is unavailable"));
     }
+    if settings.interleave_stems {
+        if format != craft_audio::EncodeFormat::Wav || settings.sum_mono || settings.companion_mp3 {
+            return Err(bad(SAVE, "packed stems require WAV, original channel widths, and no companion MP3"));
+        }
+        crate::io::PackedLayout::new(session, settings.sources.iter().map(|source| (source.source, source.name.clone())))?;
+    }
     let previous = stored(session).find_map(|(flag, preset)| (preset.name == name).then(|| flag.clone()));
     if previous.is_some() && !bool_or(params, "replace", false) {
         return Err(bad(SAVE, "this preset already exists: pass `replace: true` to update it"));
@@ -224,6 +236,7 @@ pub(super) fn bounce_params(session: &Session, overrides: &Value) -> Result<Opti
     if let Some(overrides) = overrides.as_object() {
         if overrides.contains_key("source") && !overrides.contains_key("sources") {
             output.remove("sources");
+            output.remove("interleave_stems");
         }
         if overrides
             .get("format")

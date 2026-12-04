@@ -181,6 +181,7 @@ pub enum Dialog {
         default_folder: String,
         source: Option<BusId>,
         named_sources: Vec<NamedBounceSource>,
+        interleave_stems: bool,
         format: EncodeFormat,
         aac_rate: AacBounceRate,
         bit_depth: String,
@@ -831,6 +832,7 @@ impl Dialogs {
             default_folder: soundcraft_engine::cmd::bounce_folder(e.session()).unwrap_or_default(),
             source,
             named_sources: Vec::new(),
+            interleave_stems: false,
             format: EncodeFormat::Wav,
             aac_rate: AacBounceRate::default(),
             bit_depth: "24".into(),
@@ -3405,6 +3407,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
         default_folder,
         source,
         named_sources,
+        interleave_stems,
         format,
         aac_rate,
         bit_depth,
@@ -3424,7 +3427,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
     if !cfg!(target_arch = "wasm32") && app.engine.path.is_some() {
         bounce_default_folder_form(app, ui, path, default_folder, *format);
     }
-    let have_source = bounce_sources::source_controls(ui, app.engine.session(), source, named_sources);
+    let have_source = bounce_sources::source_controls(ui, app.engine.session(), source, named_sources, *interleave_stems);
     ui.horizontal(|ui| {
         encode_format_form(ui, format);
         ui.add_enabled_ui(!format.is_lossy(), |ui| {
@@ -3435,12 +3438,21 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
             });
         });
     });
+    let offer_pack = *format == EncodeFormat::Wav && named_sources.len() >= 2;
+    let mut packed = offer_pack && *interleave_stems;
+    if !named_sources.is_empty() {
+        ui.add_enabled_ui(offer_pack, |ui| {
+            crate::widgets::checkbox(ui, &mut packed, crate::localization::text("Pack stems into one Broadcast Wave"));
+        });
+    }
     let valid_rate = output_rate_form(ui, app.engine.session().sample_rate, *format, sample_rate);
     if *format == EncodeFormat::Aac {
         aac_bounce_rate_form(ui, aac_rate);
     }
-    crate::widgets::checkbox(ui, sum_mono, crate::localization::text("Sum to mono"))
-        .on_hover_text(crate::localization::text("Averages left and right into one channel. Surround sources are folded to stereo first."));
+    ui.add_enabled_ui(!packed, |ui| {
+        crate::widgets::checkbox(ui, sum_mono, crate::localization::text("Sum to mono"))
+            .on_hover_text(crate::localization::text("Averages left and right into one channel. Surround sources are folded to stereo first."));
+    });
     crate::widgets::checkbox(ui, pad_to_frame, crate::localization::text("Pad to picture frames"))
         .on_hover_text(crate::localization::text("Adds silence from the surrounding session timecode frame edges to the bounce range."));
     crate::widgets::checkbox(ui, normalize, crate::localization::text("Normalize to -0.1 dBFS"));
@@ -3454,7 +3466,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
             "Adds ±1 LSB triangular dither when writing 16- or 24-bit files. Leave it off when the master chain already dithers.",
         ));
     });
-    let can_make_mp3 = supports_companion_mp3(*format);
+    let can_make_mp3 = !packed && supports_companion_mp3(*format);
     let mut deliver_mp3 = can_make_mp3 && *companion_mp3;
     ui.add_enabled_ui(can_make_mp3, |ui| {
         crate::widgets::checkbox(ui, &mut deliver_mp3, crate::localization::text("Create companion MP3"));
@@ -3469,9 +3481,10 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
         aac_rate: if *format == EncodeFormat::Aac { *aac_rate } else { AacBounceRate::default() },
         source: *source,
         sources: named_sources.clone(),
+        interleave_stems: packed,
         bit_depth: bit_depth.clone(),
         sample_rate: *sample_rate,
-        sum_mono: *sum_mono,
+        sum_mono: !packed && *sum_mono,
         pad_to_frame: *pad_to_frame,
         import_back: *import_back,
         normalize: *normalize,
@@ -3481,6 +3494,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
     let preset_enter = bounce_presets::controls(ui, app, &mut draft, preset_name, have_source && valid_rate, enter);
     *source = draft.source;
     named_sources.clone_from(&draft.sources);
+    *interleave_stems = draft.interleave_stems;
     *format = craft_audio::encode_format_for(&draft.format).unwrap_or(*format);
     *aac_rate = draft.aac_rate;
     bit_depth.clone_from(&draft.bit_depth);
