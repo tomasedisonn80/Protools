@@ -51,6 +51,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("track.delete_active_groups", "Delete Active Groups", [], None, "{}", always, delete_active_groups),
         cmd!("track.group_toggle", "Toggle Group Active", [], None, "{group: id|name}", always, toggle_group),
         cmd!("track.group_all", "Link Same-Type Tracks", [], None, "{active?: bool — toggle by default}", always, toggle_all_group),
+        cmd!("track.group_suspend", "Suspend Groups", [], None, "{suspended?: bool — toggle by default}", always, suspend_groups),
         cmd!(
             "track.group_modify",
             "Modify Group",
@@ -583,6 +584,19 @@ fn toggle_group(e: &mut Engine, p: &Value) -> Result<Value> {
         active = gr.active;
     }
     Ok(json!({"active": active}))
+}
+
+fn suspend_groups(e: &mut Engine, p: &Value) -> Result<Value> {
+    const FLAG: &str = soundcraft_model::GROUPS_SUSPENDED;
+    let current = e.session().edit.flag(FLAG);
+    let suspended = match p.get("suspended") {
+        None => !current,
+        Some(value) => value.as_bool().ok_or_else(|| bad("track.group_suspend", "`suspended` must be a boolean"))?,
+    };
+    if suspended != current {
+        e.session_mut().edit.set_flag(FLAG, suspended);
+    }
+    Ok(json!({"suspended": suspended}))
 }
 
 /// Change an existing group's name, membership and Edit/Mix linking. Omitted fields keep their value.

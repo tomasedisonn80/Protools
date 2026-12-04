@@ -332,6 +332,7 @@ pub(super) fn view_label(track: &Track, view: &str, label: Option<&str>, compact
         label
     };
     let param = AutoParam::parse(view);
+    let label = label.or_else(|| param.as_ref().and_then(soundcraft_model::surround_automation::SurroundLane::from_param).map(|lane| lane.label()));
     let label = label.map_or_else(|| param.as_ref().map_or_else(|| view.to_string(), AutoParam::label), str::to_string);
     let label = crate::localization::text(&label);
     if param.as_ref().and_then(|p| track.lane(p)).is_some_and(|lane| !lane.points.is_empty()) {
@@ -356,6 +357,9 @@ pub(super) fn view_menu(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
         opts.push("pan2");
     }
     opts.push("mute");
+    if track.kind.is_audio_path() && crate::mix_window::surround_panned(app, track) {
+        opts.extend(soundcraft_model::surround_automation::SurroundLane::ALL.map(|lane| lane.id()));
+    }
     if track_has_volume_trim(track) {
         opts.push(VOLUME_COMPOSITE_VIEW);
     }

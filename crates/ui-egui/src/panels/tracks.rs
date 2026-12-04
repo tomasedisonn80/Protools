@@ -273,6 +273,13 @@ fn draw_all_group_row(app: &mut SoundApp, ui: &mut Ui) -> bool {
     all.has_focus() || toggle.has_focus()
 }
 
+fn group_suspension(app: &mut SoundApp, ui: &mut Ui) {
+    let mut suspended = app.engine.session().edit.flag(soundcraft_model::GROUPS_SUSPENDED);
+    if ui.checkbox(&mut suspended, crate::localization::text("Suspend Groups")).changed() {
+        let _ = app.run("track.group_suspend", json!({"suspended": suspended}));
+    }
+}
+
 /// The strip down the Tracks panel's right edge: the lists' scroll bars, and a clear line between
 /// the panel and the window beside it.
 const GUTTER_W: f32 = 10.0;
@@ -352,6 +359,7 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
     panel_header(ui, "GROUPS");
     let filter = group_filter_menu(ui, group_header);
     let focus_button = group_keyboard_button(ui, group_header);
+    group_suspension(app, ui);
     let s = app.engine.session();
     let selected = soundcraft_model::header_selection::tracks(s).into_iter().collect();
     let groups: Vec<_> = s
@@ -424,7 +432,7 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
-    use super::draw_all_group_row;
+    use super::{draw_all_group_row, group_suspension};
     use crate::{Services, SoundApp};
     use egui::accesskit::{Role, Toggled};
     use egui_kittest::{
@@ -432,6 +440,54 @@ mod tests {
         kittest::{NodeT, Queryable},
     };
     use serde_json::json;
+
+    #[test]
+    fn suspending_groups_keeps_faders_and_clip_edits_local_until_the_prior_groups_resume() {
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+
+        let mut s = Session::default();
+        let audio = craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![vec![0.1; 1_024]] };
+        let source = soundcraft_engine::io::add_source(&mut s, "Generated edit fixture", audio, None, FileFormat::Wav);
+        let tracks = ["Lead", "Double", "Room", "Far room"].map(|name| {
+            let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
+            let clip = Clip::audio(s.new_clip_id(), name, source, 0, 0, 1_024);
+            soundcraft_engine::edit::place_clip(&mut s, track, clip);
+            track
+        });
+        let [lead, double, room, far] = tracks;
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+        app.run("track.group", json!({"tracks": [lead, double], "name": "Voices"})).unwrap();
+        let disabled = app.run("track.group", json!({"tracks": [room, far], "name": "Rooms"})).unwrap()["group"].clone();
+        app.run("track.group_toggle", json!({"group": disabled})).unwrap();
+        let groups = app.engine.session().groups.clone();
+        let mut h =
+            Harness::builder().with_context_setup(crate::framework::install_headless).build_ui_state(|ui, app| group_suspension(app, ui), app);
+        h.run_steps(3);
+        let label = "Suspend Groups";
+        h.get_by_role_and_label(Role::CheckBox, label).click();
+        h.run_steps(2);
+        assert_eq!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::True));
+        let move_and_split = |app: &mut SoundApp, track, db, at| {
+            app.move_track_fader(track, db, true);
+            app.run("edit.select", json!({"track": track, "start": at, "end": at})).unwrap();
+            app.run("edit.separate", json!({})).unwrap();
+        };
+        let levels = |app: &SoundApp| tracks.map(|id| app.engine.session().track(id).unwrap().mixer.volume_db);
+        let counts = |app: &SoundApp| tracks.map(|id| app.engine.session().track(id).unwrap().clips().len());
+        move_and_split(h.state_mut(), lead, -6.0, 200);
+        assert_eq!(levels(h.state()), [-6.0, 0.0, 0.0, 0.0]);
+        assert_eq!(counts(h.state()), [2, 1, 1, 1]);
+        assert_eq!(h.state().engine.session().groups, groups);
+
+        h.get_by_role_and_label(Role::CheckBox, label).click();
+        h.run_steps(2);
+        assert_eq!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::False));
+        move_and_split(h.state_mut(), lead, -12.0, 400);
+        move_and_split(h.state_mut(), room, -3.0, 300);
+        assert_eq!(levels(h.state()), [-12.0, -6.0, -3.0, 0.0]);
+        assert_eq!(counts(h.state()), [3, 2, 2, 1]);
+        assert_eq!(h.state().engine.session().groups, groups);
+    }
 
     #[test]
     fn all_group_row_enables_same_type_fader_gestures() {

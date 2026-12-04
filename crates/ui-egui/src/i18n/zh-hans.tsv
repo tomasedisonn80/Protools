@@ -14,6 +14,14 @@
 # extracted. Licensed MIT OR Apache-2.0, as the code. Product and technology names keep their
 # spelling. See docs/localization.md and docs/localization-zh-hans.md.
 
+	AAC (M4A)	AAC（M4A）
+	Encoder default	编码器默认
+	Constant bitrate	恒定比特率
+	Quality-based VBR	按质量使用可变比特率
+	AAC Rate Control	AAC 比特率控制
+	AAC Bitrate	AAC 比特率
+	AAC Quality	AAC 质量
+	{rate} kbit/s	{rate} kbit/s
 	1	1
 	1st Order Ambisonics	一阶环绕声
 	2	2
@@ -1881,6 +1889,7 @@ automation	trim	微调
 	Bounce saved, but audio import failed: {error}	混音已保存，但导入音频失败：{error}
 	Bounced and imported {name}	已导出并导入 {name}
 	Link Same-Type Tracks	链接同类型轨道
+	Suspend Groups	暂停编组联动
 	Recall Sends from Track Preset…	从轨道预设调用发送…
 	Recall Inserts from Track Preset…	从轨道预设调用插入…
 	Batch Rename Markers…	批量重命名标记…
@@ -2553,3 +2562,19 @@ automation	trim	微调
 	Front Divergence	前方扩散
 	Rear Divergence	后方扩散
 	Front-to-Back Divergence	前后扩散
+	Surround Left–Right	环绕声左右
+	Surround Front–Back	环绕声前后
+	Surround Height	环绕声高度
+	Surround Divergence	环绕声扩散
+	Pan Glide	声像滑动
+	Glide Duration	滑动时长
+	Glide Left–Right	滑动左右位置
+	Glide Front–Back	滑动前后位置
+	Write Glide	写入滑动
+	Swing (%)	摇摆 (%)
+	Swing (%) for Pad {note}	鼓垫 {note} 的摇摆 (%)
+	Timing Offset (ticks)	时序偏移（滴答）
+	Timing Offset (ticks) for Pad {note}	鼓垫 {note} 的时序偏移（滴答）
+	Interpret at session sample rate	按会话采样率解释
+	Keep every decoded frame. Playback speed and pitch follow the session rate.	保留每个解码帧。播放速度和音高随会话采样率变化。
+	Open Task Manager	打开任务管理器

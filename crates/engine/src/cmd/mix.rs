@@ -525,6 +525,9 @@ pub fn specs() -> Vec<CommandSpec> {
 /// `t` plus eligible same-type tracks in the built-in group and members of named groups that link `attr`.
 fn grouped_ids(s: &Session, t: TrackId, attr: &str) -> Vec<TrackId> {
     let mut ids = vec![t];
+    if s.edit.flag(soundcraft_model::GROUPS_SUSPENDED) {
+        return ids;
+    }
     if s.edit.flag(soundcraft_model::ALL_MIX_GROUP_ACTIVE)
         && let Some(source) = s.track(t).filter(|track| !track.inactive && track.kind != soundcraft_model::TrackKind::Video)
     {
@@ -610,10 +613,10 @@ fn volume(e: &mut Engine, p: &Value) -> Result<Value> {
     // to play at +12 with nothing to show it.
     let clamped = std::cell::Cell::new(false);
     let fader = |db: f32| {
-        if !(-144.0..=12.0).contains(&db) {
+        if !VOLUME_FADER_RANGE.contains(&db) {
             clamped.set(true);
         }
-        db.clamp(-144.0, 12.0)
+        bounded_volume(db)
     };
     // Tracks already moved as a group sibling of an earlier target must not move again.
     let mut done: Vec<TrackId> = Vec::new();
@@ -621,7 +624,8 @@ fn volume(e: &mut Engine, p: &Value) -> Result<Value> {
         if done.contains(t) {
             continue;
         }
-        done.extend(grouped_ids(s, *t, "volume"));
+        let linked = grouped_ids(s, *t, "volume");
+        done.extend(linked.iter().copied());
         let cur = s.track(*t).map_or(0.0, |tr| tr.mixer.volume_db);
         let new = match (abs, delta) {
             (Some(a), _) => a as f32,
@@ -629,13 +633,44 @@ fn volume(e: &mut Engine, p: &Value) -> Result<Value> {
             _ => cur,
         };
         let new = if new.is_finite() { fader(new) } else { cur };
-        let d = new - cur;
-        set_grouped(s, *t, "volume", |tr| tr.mixer.volume_db = if tr.id == *t { new } else { fader(tr.mixer.volume_db + d) });
+        if new != cur {
+            move_linked_volume(s, *t, new, new - cur, &linked, &fader);
+        }
     }
     // Every requested track at its final volume, also one that moved as a group sibling of an
     // earlier target and was skipped above.
     let volumes: Vec<Value> = tracks.iter().filter_map(|t| s.track(*t)).map(|tr| json!({"track": tr.id.0, "db": tr.mixer.volume_db})).collect();
     Ok(json!({"tracks": tracks.len(), "volumes": volumes, "clamped": clamped.get()}))
+}
+
+const VOLUME_FADER_RANGE: std::ops::RangeInclusive<f32> = -144.0..=12.0;
+
+fn bounded_volume(db: f32) -> f32 {
+    db.clamp(*VOLUME_FADER_RANGE.start(), *VOLUME_FADER_RANGE.end())
+}
+
+fn move_linked_volume(s: &mut Session, driver: TrackId, new: f32, delta: f32, members: &[TrackId], fader: &impl Fn(f32) -> f32) {
+    for &id in members {
+        let Some(visible) = s.track(id).map(|track| track.mixer.volume_db) else { continue };
+        let key = format!("mix.volume.unclamped.{}", id.0);
+        // Only the knob stops. Retain a linked follower's unconstrained level in the same
+        // undoable edit so moving back from a stop can restore the original offset.
+        let ideal = if id == driver {
+            new
+        } else {
+            let previous = s.edit.values.get(&key).copied().map(|db| db as f32);
+            previous.filter(|db| db.is_finite() && bounded_volume(*db) == visible).unwrap_or(visible) + delta
+        };
+        let level = fader(ideal);
+        if ideal == level {
+            s.edit.values.remove(&key);
+        } else {
+            s.edit.values.insert(key, f64::from(ideal));
+        }
+        if let Some(track) = s.track_mut(id) {
+            track.mixer.volume_db = level;
+        }
+    }
 }
 
 fn pan(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -1706,6 +1741,10 @@ fn write_range(e: &mut Engine, p: &Value) -> Result<Value> {
 
 /// The static (non-automated) value of a parameter on a track.
 pub(crate) fn current_value(tr: &soundcraft_model::Track, param: &AutoParam) -> f32 {
+    use soundcraft_model::surround_automation::SurroundLane;
+    if let Some(lane) = SurroundLane::from_param(param) {
+        return *lane.field(&mut SurroundLane::static_pan(tr));
+    }
     match param {
         AutoParam::Volume => tr.mixer.volume_db,
         AutoParam::Pan(i) => tr.mixer.pan.get(usize::from(*i)).copied().unwrap_or(0.0),

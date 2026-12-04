@@ -1,8 +1,17 @@
 /// Returns the Spanish translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Suspend Groups" => "Suspender grupos",
         "Import Volume Automation" => "Importar automatización de volumen",
         "New tracks, editable clips, and optional timeline markers and volume automation." => "Nuevas pistas, clips editables y marcadores de línea de tiempo y automatización de volumen opcionales.",
+        "AAC (M4A)" => "AAC (M4A)",
+        "Encoder default" => "Valor predeterminado del codificador",
+        "Constant bitrate" => "Tasa de bits constante",
+        "Quality-based VBR" => "Tasa variable basada en calidad",
+        "AAC Rate Control" => "Control de tasa AAC",
+        "AAC Bitrate" => "Tasa de bits AAC",
+        "AAC Quality" => "Calidad AAC",
+        "{rate} kbit/s" => "{rate} kbit/s",
         "AAF Effect Media" => "Medios de efecto AAF",
         "Use supported clip effects" => "Usar efectos de clip compatibles",
         "Use original source media" => "Usar el medio original",
@@ -202,6 +211,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Console-Style Input Monitoring Indicators" => "Indicadores de monitorización de entrada estilo consola",
         "Controlled Device Type" => "Tipo de dispositivo controlado",
         "Controllers" => "Controladores",
+        "Interpret at session sample rate" => "Interpretar a la frecuencia de la sesión",
+        "Keep every decoded frame. Playback speed and pitch follow the session rate." => "Conserva todas las tramas decodificadas. La velocidad y el tono siguen la frecuencia de la sesión.",
         "Convert to session bit depth" => "Convertir a la profundidad de bits de la sesión",
         "Convert Copied Files to Session Format" => "Convertir los archivos copiados al formato de la sesión",
         "Convert Imported WAV Files to Broadcast Wave" => "Convertir los archivos WAV importados a Broadcast Wave",

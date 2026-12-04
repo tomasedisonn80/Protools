@@ -3835,3 +3835,36 @@ fn changing_a_playing_objects_zone_updates_the_existing_mixer_on_the_next_block(
     assert!(audio[surround][90] > 0.1);
     assert_eq!(audio[left][90], 0.0);
 }
+
+#[test]
+fn independent_surround_curves_render_identically_in_playback_and_bounce() {
+    use soundcraft_model::{AutomationLaneAccess::Read, automation_lane_flag, surround_automation::SurroundLane};
+
+    let (mut session, track) = session_with_dc(0.25, 2048);
+    session.outputs[0].format = ChannelFormat::Surround51;
+    let tr = session.track_mut(track).unwrap();
+    tr.mixer.surround = Some(SurroundPan { x: -1.0, ..SurroundPan::default() });
+    let depth = AutoParam::parse(SurroundLane::FrontBack.id()).unwrap();
+    let width = AutoParam::parse(SurroundLane::Divergence.id()).unwrap();
+    for (param, points) in [(&depth, [(0, 1.0), (768, -1.0)]), (&width, [(768, 0.0), (1536, 1.0)])] {
+        for (at, value) in points {
+            tr.lane_mut(param).set_point(at, value);
+        }
+    }
+    let speakers = session.main_format().speakers();
+    let at = |speaker| speakers.iter().position(|item| *item == speaker).unwrap();
+    let (left, rear, other_front) = (at(Speaker::L), at(Speaker::Ls), at(Speaker::R));
+    let range = soundcraft_time::Range::new(0, 2048);
+    let pcm = render_range(&session, range, 127);
+    assert_eq!(pcm, render_range(&session, range, 1024));
+    assert!(pcm[left][64] > 0.1 && pcm[rear][64] < 0.1);
+    assert!(pcm[rear][800] > 0.2 && pcm[left][800] < 0.02);
+    assert!(pcm[other_front][1630] > 0.05);
+
+    let original_depth = session.track(track).unwrap().lane(&depth).unwrap().clone();
+    session.edit.set_flag(&automation_lane_flag(Read, track, &width), true);
+    let without_width = render_range(&session, range, 127);
+    assert_eq!(pcm[rear][800], without_width[rear][800]);
+    assert_eq!(without_width[other_front][1630], 0.0);
+    assert_eq!(session.track(track).unwrap().lane(&depth), Some(&original_depth));
+}

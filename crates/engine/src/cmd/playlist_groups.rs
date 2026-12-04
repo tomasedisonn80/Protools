@@ -16,6 +16,9 @@ pub(super) fn set_link(group: &mut Group, enabled: bool) {
 /// selected explicitly, and tracks without a corresponding playlist keep their currently active one.
 pub(super) fn expand(session: &Session, explicit: &[(TrackId, usize)]) -> BTreeMap<TrackId, usize> {
     let mut choices: BTreeMap<_, _> = explicit.iter().copied().collect();
+    if session.edit.flag(soundcraft_model::GROUPS_SUSPENDED) {
+        return choices;
+    }
     for &(track, index) in explicit {
         for group in session.groups.iter().filter(|group| group.active && links_selection(group) && group.members.contains(&track)) {
             for &id in &group.members {

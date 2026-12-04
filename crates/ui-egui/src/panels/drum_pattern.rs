@@ -37,7 +37,7 @@ fn add_lane(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, insert: &Inse
 }
 
 fn draw_lane(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, lane: drum_pattern::DrumPatternLane) {
-    let drum_pattern::DrumPatternLane { note, steps, mut length } = lane;
+    let drum_pattern::DrumPatternLane { note, steps, mut length, .. } = lane;
     ui.horizontal(|ui| {
         ui.label(format!("{} ({note})", soundcraft_midi::note_name(note)));
         let label = ui.label(text("Cycle Length"));
@@ -51,6 +51,7 @@ fn draw_lane(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, lane: drum_p
             let _ = app.run(COMMAND, json!({"track": track, "action": "remove_lane", "note": note}));
         }
     });
+    draw_timing(app, ui, track, lane);
     egui::Grid::new("step_cells").spacing([3.0, 3.0]).show(ui, |ui| {
         for step in 1..=drum_pattern::STEPS {
             let active = step <= length;
@@ -66,6 +67,23 @@ fn draw_lane(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, lane: drum_p
             if step.is_multiple_of(8) {
                 ui.end_row();
             }
+        }
+    });
+}
+
+fn draw_timing(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, lane: drum_pattern::DrumPatternLane) {
+    let drum_pattern::DrumPatternLane { note, mut swing, mut offset_ticks, .. } = lane;
+    ui.horizontal(|ui| {
+        let label = ui.label(text("Swing (%)"));
+        label.widget_info(|| WidgetInfo::labeled(Role::Label, true, crate::localized_format!("Swing (%) for Pad {note}", note = note)));
+        if ui.add(egui::DragValue::new(&mut swing).range(0..=drum_pattern::MAX_SWING)).labelled_by(label.id).changed() {
+            let _ = app.run(COMMAND, json!({"track": track, "action": "set_swing", "note": note, "swing": swing}));
+        }
+        let label = ui.label(text("Timing Offset (ticks)"));
+        label.widget_info(|| WidgetInfo::labeled(Role::Label, true, crate::localized_format!("Timing Offset (ticks) for Pad {note}", note = note)));
+        let limit = drum_pattern::MAX_OFFSET_TICKS;
+        if ui.add(egui::DragValue::new(&mut offset_ticks).range(-limit..=limit)).labelled_by(label.id).changed() {
+            let _ = app.run(COMMAND, json!({"track": track, "action": "set_offset", "note": note, "offset_ticks": offset_ticks}));
         }
     });
 }

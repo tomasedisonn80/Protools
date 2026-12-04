@@ -659,3 +659,67 @@ fn the_bounce_dialog_dithers_only_when_dither_is_ticked() {
     assert!(dithered > 0.6, "{dithered}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn bounce_dialog_writes_standalone_aac_with_constant_bitrate_or_variable_quality() {
+    use egui::accesskit::Role;
+    use soundcraft_engine::cmd::AacBounceRate;
+    let dir = scratch("aac-rate-control");
+    let mut h = harness();
+    h.state_mut().engine = soundcraft_engine::Engine::default();
+    let session = h.state_mut().engine.session_mut();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Generated stereo test"));
+    let frames = 96_000;
+    let band = |hz: f32| {
+        (0..frames)
+            .map(|frame| {
+                let phase = std::f32::consts::TAU * frame as f32 / 48_000.0;
+                (phase * hz).sin() * 0.25 + (phase * hz * 3.73).sin() * 0.125 * (frame / 12_000 % 2) as f32
+            })
+            .collect()
+    };
+    let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![band(411.0), band(691.0)] };
+    let source = soundcraft_engine::io::add_source(session, "Generated stereo test", audio, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Generated stereo test", source, 0, 0, frames as i64);
+    soundcraft_engine::edit::place_clip(session, track, clip);
+    session.edit.selection = soundcraft_time::Range::new(0, frames as i64);
+    let mut sizes = Vec::new();
+
+    for (name, bitrate) in [("Constant 96", Some(96)), ("Constant 192", Some(192)), ("Variable", None)] {
+        let path = dir.join(format!("{name}.m4a"));
+        let picked = path.clone();
+        h.state_mut().services.pick_save = Some(Box::new(move |_, _| Some(picked.clone())));
+        let app = h.state_mut();
+        assert!(app.dialogs.open_for_command(&app.engine, "file.bounce_mix"));
+        h.run_steps(3);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        assert!(matches!(h.state().dialogs.open, Some(Dialog::Bounce { format: craft_audio::EncodeFormat::Aac, .. })));
+        h.get_by_label("AAC Rate Control").click();
+        h.run();
+        h.get_by_label(if bitrate.is_some() { "Constant bitrate" } else { "Quality-based VBR" }).click();
+        h.run();
+        if let Some(rate) = bitrate {
+            h.get_by_label("AAC Bitrate").click();
+            h.run_steps(3);
+            h.get_by_label(&format!("{rate} kbit/s")).click_accesskit();
+            h.run_steps(3);
+        } else {
+            h.get_by_role_and_label(Role::Slider, "AAC Quality").set_value_accesskit(80.0);
+            h.run_steps(3);
+        }
+        let Some(Dialog::Bounce { aac_rate, .. }) = &h.state().dialogs.open else { panic!("Bounce Mix should be open") };
+        assert_eq!(*aac_rate, bitrate.map_or(AacBounceRate::Quality { percent: 80 }, |kbps| AacBounceRate::Constant { kbps }));
+        h.get_by_label("Bounce").click();
+        h.run_steps(3);
+        finish_bounce(&mut h);
+        let bytes = std::fs::read(&path).unwrap_or_else(|err| panic!("{err}: {}", h.state().ui.status));
+        let (info, played) = craft_audio::decode(&bytes, Some("m4a")).unwrap();
+        assert_eq!((info.codec, info.sample_rate, info.channels), (craft_audio::CodecId::Aac, 48_000, 2));
+        assert!(played.frames().abs_diff(frames) <= 1024, "{} decoded frames", played.frames());
+        assert!(played.peak() > 0.1);
+        sizes.push(bytes.len());
+    }
+    assert!(sizes[1] > sizes[0], "expected the higher constant-rate target to carry more bits: {sizes:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

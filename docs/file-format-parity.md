@@ -54,6 +54,10 @@ The desktop Open Session dialog can open a safe-named copy in a new recovery fol
 
 ## Audio
 
+**Bounce Mix** can write standalone AAC-LC as M4A. Choose the encoder default,
+a constant bitrate in kbit/s, or a quality setting for variable bitrate.
+Bounce presets preserve the chosen rate control.
+
 **Export Clips as Files** can write 16-bit or 24-bit integer WAV, AIFF and FLAC, or 32-bit float WAV and AIFF. The default is 24-bit WAV with dither off. Enable **Dither (TPDF)** for integer outputs when reducing precision.
 
 | Format | Pro Tools | Read | Write | Tests / notes |
@@ -64,7 +68,7 @@ The desktop Open Session dialog can open a safe-named copy in a new recovery fol
 | AIFF / AIFF-C | native | ✅ | ✅ (`fl32`) | Native; `fl32` retains finite headroom (#791) |
 | FLAC | import | ✅ (symphonia) | ✅ | craft-audio's encoder |
 | MP3 | import, bounce | ✅ (symphonia) | ❌ | G-21 |
-| AAC / M4A / MP4 audio | import, bounce | ✅ | ❌ | craft-audio's AAC-LC decoder; HE-AAC decodes its AAC-LC core only. MP4 and Matroska tracks import at their presentation length (edit list applied). G-21 |
+| AAC / M4A / MP4 audio | import, bounce | ✅ | ✅ | Standalone AAC-LC bounce writes M4A. craft-audio's AAC-LC decoder; HE-AAC decodes its AAC-LC core only. MP4 and Matroska tracks import at their presentation length (edit list applied). G-21 |
 | ALAC | import | ✅ | ❌ | |
 | Ogg Vorbis | — | ✅ (symphonia) | ❌ | Beyond Pro Tools |
 | Opus (Ogg, WebM, MP4), AC-3 / E-AC-3, MP1 / MP2 | — | ✅ | ❌ | craft-audio's decoders; E-AC-3 7.1 imports as its 5.1 downmix |
@@ -82,6 +86,11 @@ sample rate, widening integer PCM preserves its sample values. Reducing precisio
 to integer PCM applies TPDF dither once before placement. The saved managed audio
 uses that selected depth and keeps the supported Broadcast Wave metadata fields.
 The preserve-original choice continues to copy intact compatible files byte for byte.
+
+**Interpret at session sample rate** keeps every decoded frame and plays it at
+the session rate. This changes playback speed and pitch. A 48,048-frame production
+take interpreted at 48 kHz lasts 1.001 seconds. Broadcast Wave time references
+retain their absolute time when written at the session rate.
 
 ## MIDI and notation
 

@@ -11,8 +11,8 @@ use soundcraft_engine::{
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc, Condvar, Mutex, MutexGuard, PoisonError,
+    atomic::{AtomicU64, Ordering},
     mpsc::{Receiver, TryRecvError, channel},
 };
 
@@ -51,15 +51,60 @@ struct Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.progress.cancel.store(true, Ordering::Relaxed);
+        self.progress.set_mode(CopyMode::Canceling);
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum CopyMode {
+    #[default]
+    Copying,
+    Pausing,
+    Paused,
+    ResumeQueued,
+    Canceling,
+}
+
+impl CopyMode {
+    fn occupies_worker_slot(self) -> bool {
+        matches!(self, Self::Copying | Self::Pausing | Self::Canceling)
     }
 }
 
 #[derive(Default)]
 struct Progress {
-    cancel: AtomicBool,
+    mode: Mutex<CopyMode>,
+    wake: Condvar,
     bytes: AtomicU64,
     total: AtomicU64,
+}
+
+impl Progress {
+    fn lock(&self) -> MutexGuard<'_, CopyMode> {
+        self.mode.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn mode(&self) -> CopyMode {
+        *self.lock()
+    }
+
+    fn set_mode(&self, mode: CopyMode) {
+        *self.lock() = mode;
+        self.wake.notify_one();
+    }
+
+    fn checkpoint(&self, ctx: &egui::Context) -> bool {
+        let mut mode = self.lock();
+        if *mode == CopyMode::Pausing {
+            *mode = CopyMode::Paused;
+            drop(mode);
+            ctx.request_repaint();
+            mode = self.lock();
+        }
+        let mode =
+            self.wake.wait_while(mode, |mode| matches!(mode, CopyMode::Paused | CopyMode::ResumeQueued)).unwrap_or_else(PoisonError::into_inner);
+        *mode != CopyMode::Canceling
+    }
 }
 
 impl MediaTasks {
@@ -68,12 +113,17 @@ impl MediaTasks {
     }
 
     pub(crate) fn update(&mut self, ctx: &egui::Context) {
-        if let Some(task) = self.tasks.iter_mut().find(|task| matches!(task.state, State::Running(_)))
-            && !task.finish()
-        {
+        for task in &mut self.tasks {
+            task.finish();
+        }
+        if self.tasks.iter().any(CopyTask::occupies_worker_slot) {
             return;
         }
-        if let Some(task) = self.tasks.iter_mut().find(|task| matches!(task.state, State::Queued(_))) {
+        if let Some(task) = self.tasks.iter_mut().find(|task| task.ready()) {
+            if let State::Running(running) = &task.state {
+                running.progress.set_mode(CopyMode::Copying);
+                return;
+            }
             #[cfg(test)]
             let observe = self.progress_observer.clone();
             let observe = move |value: MediaCopyProgress| {
@@ -85,6 +135,16 @@ impl MediaTasks {
                 let _ = value;
             };
             task.start(ctx, observe);
+        }
+    }
+
+    pub(crate) fn toolbar_status(&self, bouncing: bool) -> &'static str {
+        if self.tasks.iter().any(|task| matches!(task.state, State::Failed(_))) {
+            text("Task failed")
+        } else if bouncing || self.tasks.iter().any(CopyTask::pending) {
+            text("Tasks active")
+        } else {
+            text("Tasks idle")
         }
     }
 
@@ -121,6 +181,18 @@ impl CopyTask {
         matches!(self.state, State::Queued(_) | State::Running(_))
     }
 
+    fn occupies_worker_slot(&self) -> bool {
+        matches!(&self.state, State::Running(running) if running.progress.mode().occupies_worker_slot())
+    }
+
+    fn ready(&self) -> bool {
+        match &self.state {
+            State::Queued(_) => true,
+            State::Running(running) => running.progress.mode() == CopyMode::ResumeQueued,
+            _ => false,
+        }
+    }
+
     fn start(&mut self, ctx: &egui::Context, observe: impl Fn(MediaCopyProgress) + Send + 'static) {
         let State::Queued(roots) = &mut self.state else { return };
         let roots = roots.take();
@@ -136,7 +208,7 @@ impl CopyTask {
                     background.total.store(progress.total, Ordering::Relaxed);
                     background.bytes.store(progress.bytes, Ordering::Relaxed);
                     observe(progress);
-                    !background.cancel.load(Ordering::Relaxed)
+                    background.checkpoint(&ctx)
                 })
                 .map_err(|error| error.to_string())
             });
@@ -149,16 +221,15 @@ impl CopyTask {
         };
     }
 
-    fn finish(&mut self) -> bool {
-        let State::Running(running) = &self.state else { return true };
+    fn finish(&mut self) {
+        let State::Running(running) = &self.state else { return };
         self.state = match running.done.try_recv() {
             Ok(Ok(Some(path))) => State::Completed(path),
             Ok(Ok(None)) => State::Canceled,
             Ok(Err(error)) => State::Failed(error),
             Err(TryRecvError::Disconnected) => State::Failed(text("The media copy stopped before it reported a result.").into()),
-            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Empty) => return,
         };
-        true
     }
 
     fn show(&mut self, ui: &mut egui::Ui) {
@@ -192,18 +263,38 @@ impl CopyTask {
 
 fn show_running(ui: &mut egui::Ui, running: &Running) {
     let progress = &running.progress;
-    let canceled = progress.cancel.load(Ordering::Relaxed);
-    live(ui, if canceled { text("Canceling copy…") } else { text("Copying media…") });
+    let mode = progress.mode();
+    show_copy_progress(ui, progress, mode);
+    ui.horizontal(|ui| {
+        if mode == CopyMode::Copying && ui.button(text("Pause Copy")).clicked() {
+            progress.set_mode(CopyMode::Pausing);
+        }
+        if mode == CopyMode::Paused && ui.button(text("Resume Copy")).clicked() {
+            progress.set_mode(CopyMode::ResumeQueued);
+            ui.ctx().request_repaint();
+        }
+        if ui.add_enabled(mode != CopyMode::Canceling, egui::Button::new(text("Cancel Copy"))).clicked() {
+            progress.set_mode(CopyMode::Canceling);
+        }
+    });
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+}
+
+fn show_copy_progress(ui: &mut egui::Ui, progress: &Progress, mode: CopyMode) {
+    let status = match mode {
+        CopyMode::Copying => "Copying media…",
+        CopyMode::Pausing => "Pausing copy…",
+        CopyMode::Paused => "Copy paused",
+        CopyMode::ResumeQueued => "Copy waiting to resume",
+        CopyMode::Canceling => "Canceling copy…",
+    };
+    live(ui, text(status));
     let total = progress.total.load(Ordering::Relaxed);
     let bytes = progress.bytes.load(Ordering::Relaxed).min(total);
     if total > 0 {
         let status = crate::localized_format!("{bytes} of {total} bytes", bytes = bytes, total = total);
         ui.add(egui::ProgressBar::new(bytes as f32 / total as f32).text(status)).accessible_name(text("Copy progress"));
     }
-    if ui.add_enabled(!canceled, egui::Button::new(text("Cancel Copy"))).clicked() {
-        progress.cancel.store(true, Ordering::Relaxed);
-    }
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
 }
 
 fn live(ui: &mut egui::Ui, label: &str) {
@@ -354,6 +445,113 @@ mod tests {
             assert_eq!(std::fs::read(&copied).unwrap(), expected);
             assert_eq!(std::fs::read(&unrelated).unwrap(), expected);
             assert_eq!(std::fs::read_dir(&target).unwrap().count(), 2);
+            assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn task_manager_pauses_one_copy_allows_another_to_finish_and_resumes_the_same_output() {
+        use super::State;
+        use std::sync::atomic::AtomicU64;
+
+        let (folder, source, target) = fixture();
+        let original = std::fs::read(&source).unwrap();
+        let independent = folder.join("Independent Take.wav");
+        let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![-0.5; 96]] };
+        let other = craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap();
+        std::fs::write(&independent, &other).unwrap();
+        let scope = AutomationRoots::new(&[&folder], &[&target]).unwrap().unwrap();
+        confine(Some(&scope), || {
+            let mut h = harness(vec![source.clone(), independent.clone()], &target);
+            let project = h.state().engine.session_arc();
+            let recorded = Arc::new(AtomicU64::new(0));
+            let observed = Arc::clone(&recorded);
+            let (release, checkpoint) = channel();
+            let checkpoint = Mutex::new(checkpoint);
+            h.state_mut().media_tasks.progress_observer = Some(Arc::new(move |progress| {
+                if progress.bytes > 0
+                    && progress.bytes < progress.total
+                    && observed.compare_exchange(0, progress.bytes, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+                {
+                    checkpoint.lock().unwrap().recv_timeout(Duration::from_secs(8)).unwrap();
+                }
+            }));
+            h.run_steps(3);
+            h.get_by_label("Queue Media Copy…").click_accesskit();
+            wait_for(&mut h, "Copy progress");
+            h.get_by_label("Queue Media Copy…").click_accesskit();
+            wait_for(&mut h, "Copy Independent Take.wav");
+            h.get_by_label("Copy queued");
+            h.get_by_label("Pause Copy").click_accesskit();
+            wait_for(&mut h, "Pausing copy…");
+            release.send(()).unwrap();
+
+            wait_for(&mut h, "Copy paused");
+            let finished_other = target.join(independent.file_name().unwrap());
+            wait_for(&mut h, finished_other.to_str().unwrap());
+            let first = target.join(source.file_name().unwrap());
+            assert!(!first.exists());
+            let offset = recorded.load(Ordering::Relaxed);
+            assert!(offset > 0 && offset < original.len() as u64);
+            let State::Running(paused) = &h.state().media_tasks.tasks.front().unwrap().state else { panic!("first copy should still be paused") };
+            assert_eq!(paused.progress.bytes.load(Ordering::Relaxed), offset);
+
+            h.get_by_label("Resume Copy").click_accesskit();
+            wait_for(&mut h, first.to_str().unwrap());
+            assert_eq!(std::fs::read(&first).unwrap(), original);
+            assert_eq!(std::fs::read(&finished_other).unwrap(), other);
+            assert_eq!(std::fs::read(&source).unwrap(), original);
+            assert_eq!(std::fs::read(&independent).unwrap(), other);
+            assert_eq!(std::fs::read_dir(&target).unwrap().count(), 2);
+            assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn edit_toolbar_reports_idle_active_and_failed_copies_and_opens_their_task_manager() {
+        let (folder, source, target) = fixture();
+        let original = std::fs::read(&source).unwrap();
+        let scope = AutomationRoots::new(&[&folder], &[&target]).unwrap().unwrap();
+        confine(Some(&scope), || {
+            let mut h = harness(vec![source.clone()], &target);
+            let project = h.state().engine.session_arc();
+            h.state_mut().run("window.task_manager", json!({})).unwrap();
+            h.run_steps(3);
+            h.get_by_label("Tasks idle").click_accesskit();
+            wait_for(&mut h, "Queue Media Copy…");
+            let first = AtomicBool::new(true);
+            let (release, checkpoint) = channel();
+            let checkpoint = Mutex::new(checkpoint);
+            h.state_mut().media_tasks.progress_observer = Some(Arc::new(move |progress| {
+                if progress.bytes > 0 && first.swap(false, Ordering::Relaxed) {
+                    checkpoint.lock().unwrap().recv_timeout(Duration::from_secs(8)).unwrap();
+                }
+            }));
+            h.get_by_label("Queue Media Copy…").click_accesskit();
+            wait_for(&mut h, "Copy progress");
+            h.state_mut().run("window.task_manager", json!({})).unwrap();
+            h.run_steps(3);
+            h.get_by_label("Tasks active");
+            assert!(!h.state().ui.show_task_manager && h.query_by_label("Copy progress").is_none());
+
+            let moved = folder.join("Moved Room Tone.wav");
+            std::fs::rename(&source, &moved).unwrap();
+            release.send(()).unwrap();
+            wait_for(&mut h, "Task failed");
+            assert!(!h.state().ui.show_task_manager && h.query_by_label("Copy failed").is_none());
+
+            h.get_by_label("Task failed").focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            wait_for(&mut h, "Copy failed");
+            h.get_by_label("Copy Room Tone.wav");
+            h.get_by_label("Copy Failure Details").click_accesskit();
+            let error = format!("{}: {}", source.display(), std::fs::metadata(&source).unwrap_err());
+            wait_for(&mut h, &error);
+            assert_eq!(std::fs::read(&moved).unwrap(), original);
+            assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
             assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
         });
         std::fs::remove_dir_all(folder).unwrap();

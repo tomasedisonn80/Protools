@@ -89,6 +89,7 @@ pub mod side_contribution;
 pub mod sidechain;
 pub mod source_timestamp;
 pub mod spatial_cluster;
+pub mod surround_automation;
 pub mod surround_divergence;
 pub mod surround_height;
 pub mod surround_path;
@@ -258,6 +259,8 @@ pub fn plugin_automation_write_enabled(edit: &EditState, track: &Track, insert: 
 
 /// Session flag for the built-in group's same-type Mix links.
 pub const ALL_MIX_GROUP_ACTIVE: &str = "track.groups.all_mix";
+/// Suppress linked mix, edit and playlist gestures while retaining individual group enables.
+pub const GROUPS_SUSPENDED: &str = "track.groups.suspended";
 
 /// Basic Mix controls a group can link independently.
 pub const CORE_MIX_GROUP_ATTRIBUTES: [&str; 4] = ["volume", "mute", "solo", "record"];

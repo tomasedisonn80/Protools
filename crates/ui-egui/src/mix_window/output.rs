@@ -11,6 +11,7 @@ use crate::widgets::{SelectorLabels, selector_box_named};
 
 mod cluster;
 mod divergence;
+mod glide;
 mod height;
 mod presentation;
 mod trajectory;
@@ -84,6 +85,7 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, 
                         trajectory::show(app, ui, id);
                         divergence::show(app, ui, id);
                     }
+                    glide::show(app, ui, id);
                     if format.has_height() {
                         height::show(app, ui, &track);
                     }

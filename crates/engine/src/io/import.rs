@@ -134,6 +134,7 @@ pub struct DecodedImport {
     production: Option<super::FieldRecorderMetadata>,
     pub(crate) loop_timing: Option<LoopTiming>,
     pub(crate) quality: ResampleQuality,
+    pub(crate) reinterpreted: bool,
     pub(crate) depth_conversion: Option<(soundcraft_model::BitDepthSetting, bool)>,
     input_bits: u16,
     bwf: Option<craft_audio::BwfInfo>,
@@ -186,7 +187,7 @@ impl DecodedImport {
             Some(audio) => std::mem::take(&mut audio.buffer.channels),
             None => self.audio.buffer.channels.clone(),
         };
-        if dither && (self.input_bits > precision.bits() || self.info.native_rate != self.rate) {
+        if dither && (self.input_bits > precision.bits() || !self.reinterpreted && self.info.native_rate != self.rate) {
             let mut plugin = soundcraft_dsp::plugins::utility::Dither::new();
             let frames = buffer[0].len();
             plugin.prepare(self.rate as f32, frames, buffer.len());
@@ -216,13 +217,22 @@ pub fn decode_import_with_format(path: &str, rate: u32, preserve_native: bool) -
 }
 
 pub fn decode_import_with_quality(path: &str, rate: u32, preserve_native: bool, quality: ResampleQuality) -> Result<DecodedImport> {
+    decode_file_at_rate(path, rate, preserve_native, quality, false)
+}
+
+/// Play all decoded frames at the session rate without interpolating the source samples.
+pub fn decode_import_reinterpreted(path: &str, rate: u32, quality: ResampleQuality) -> Result<DecodedImport> {
+    decode_file_at_rate(path, rate, false, quality, true)
+}
+
+fn decode_file_at_rate(path: &str, rate: u32, preserve_native: bool, quality: ResampleQuality, reinterpret: bool) -> Result<DecodedImport> {
     if preserve_native && cfg!(target_arch = "wasm32") {
         return Err(EngineError::Io("Preserving native audio files requires the desktop filesystem".into()));
     }
     let converted = decode_managed_import(Path::new(path), preserve_native)?;
     if let Some(buf) = converted {
         let info = ImportInfo::managed_wav(buf.sample_rate);
-        let audio = import_audio_at_rate(path, buf, rate, quality)?;
+        let audio = finish_import_audio(path, buf, rate, quality, reinterpret)?;
         return Ok(DecodedImport {
             key: file_key(Path::new(path)),
             rate,
@@ -233,6 +243,7 @@ pub fn decode_import_with_quality(path: &str, rate: u32, preserve_native: bool, 
             production: None,
             loop_timing: None,
             quality,
+            reinterpreted: reinterpret,
             depth_conversion: None,
             input_bits: 32,
             bwf: None,
@@ -241,7 +252,7 @@ pub fn decode_import_with_quality(path: &str, rate: u32, preserve_native: bool, 
     let bytes =
         if preserve_native { super::read_interchange_file(Path::new(path), super::native_source::MAX_NATIVE_BYTES)? } else { read_file(path)? };
     let name = Path::new(path).file_name().and_then(OsStr::to_str).unwrap_or("Audio");
-    let (info, audio) = decode_import_bytes_with_quality(name, &bytes, rate, preserve_native, quality)?;
+    let (info, audio) = decode_import_bytes_with_quality(name, &bytes, rate, preserve_native, quality, reinterpret)?;
     let native_digest = preserve_native.then(|| super::native_source::fingerprint(&bytes));
     let pcm_depth = super::pcm_depth::read(&bytes, FileFormat::of(&info));
     let input_bits = pcm_depth.map_or_else(
@@ -255,7 +266,12 @@ pub fn decode_import_with_quality(path: &str, rate: u32, preserve_native: bool, 
     );
     let native_depth = pcm_depth.filter(|_| preserve_native);
     let production = super::field_recorder::parse_wave(&bytes, audio.buffer.num_channels());
-    let loop_timing = declared_wave_loop_timing(&bytes);
+    let loop_timing = declared_wave_loop_timing(&bytes).map(|mut timing| {
+        if reinterpret {
+            timing.bpm *= f64::from(rate) / f64::from(info.sample_rate);
+        }
+        timing
+    });
     Ok(DecodedImport {
         key: file_key(Path::new(path)),
         rate,
@@ -266,6 +282,7 @@ pub fn decode_import_with_quality(path: &str, rate: u32, preserve_native: bool, 
         production,
         loop_timing,
         quality,
+        reinterpreted: reinterpret,
         depth_conversion: None,
         input_bits,
         bwf: info.bwf,
@@ -313,7 +330,7 @@ fn declared_wave_loop_timing(bytes: &[u8]) -> Option<LoopTiming> {
 }
 
 pub(super) fn decode_import_bytes(name: &str, bytes: &[u8], rate: u32, preserve_native: bool) -> Result<(craft_audio::AudioInfo, Arc<SourceAudio>)> {
-    decode_import_bytes_with_quality(name, bytes, rate, preserve_native, ResampleQuality::High)
+    decode_import_bytes_with_quality(name, bytes, rate, preserve_native, ResampleQuality::High, false)
 }
 
 fn decode_import_bytes_with_quality(
@@ -322,6 +339,7 @@ fn decode_import_bytes_with_quality(
     rate: u32,
     preserve_native: bool,
     quality: ResampleQuality,
+    reinterpret: bool,
 ) -> Result<(craft_audio::AudioInfo, Arc<SourceAudio>)> {
     let ext = Path::new(name).extension().and_then(OsStr::to_str).map(str::to_ascii_lowercase);
     let (info, buf) = craft_audio::decode(bytes, ext.as_deref()).map_err(|err| EngineError::Io(format!("{name}: {err}")))?;
@@ -336,7 +354,14 @@ fn decode_import_bytes_with_quality(
             return Err(EngineError::Io(format!("{name}: native import requires intact PCM WAV or AIFF. Use standard import to decode this file.")));
         }
     }
-    Ok((info, import_audio_at_rate(name, buf, rate, quality)?))
+    Ok((info, finish_import_audio(name, buf, rate, quality, reinterpret)?))
+}
+
+fn finish_import_audio(name: &str, mut buf: AudioBuffer, rate: u32, quality: ResampleQuality, reinterpret: bool) -> Result<Arc<SourceAudio>> {
+    if reinterpret {
+        buf.sample_rate = rate;
+    }
+    import_audio_at_rate(name, buf, rate, quality)
 }
 
 fn import_audio_at_rate(name: &str, buf: AudioBuffer, rate: u32, quality: ResampleQuality) -> Result<Arc<SourceAudio>> {
@@ -391,7 +416,11 @@ pub(crate) fn place_decoded(e: &mut Engine, name: &str, d: DecodedImport, path: 
         None
     };
     let details = ImportSourceDetails {
-        conversion: d.depth_conversion.map(|(depth, _)| super::import_depth::Storage { depth: super::import_depth::precision(depth), bwf: d.bwf }),
+        conversion: d
+            .depth_conversion
+            .map(|(depth, _)| super::import_depth::precision(depth))
+            .or_else(|| (d.reinterpreted && d.bwf.is_some()).then_some(super::pcm_depth::CommitPrecision::Float32))
+            .map(|depth| super::import_depth::Storage { depth, bwf: d.bwf }),
         path: source_path.as_deref().or(path),
         native_digest: d.native_digest.as_deref(),
         depth: d.native_depth,

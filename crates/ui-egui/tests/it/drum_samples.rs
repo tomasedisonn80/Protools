@@ -376,3 +376,92 @@ fn coprime_drum_lane_cycles_realign_without_restarting_at_bars_or_tempo_changes(
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+fn pattern_cells(session: &Session, track: TrackId) -> Vec<(u8, u16, u8)> {
+    soundcraft_model::drum_pattern::lanes(session.track(track).unwrap().instrument.as_ref().unwrap())
+        .map(|lane| (lane.note, lane.steps, lane.length))
+        .collect()
+}
+
+#[test]
+fn lane_swing_moves_only_offbeats_and_preserves_pattern_cells_and_locate_phase() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-drum-lane-swing").unwrap();
+    let (mut harness, track) = pattern_kit(&root);
+    for note in [36, 38] {
+        for step in [1, 2, 3, 4, 16] {
+            harness.get_by_role_and_label(Role::Button, &format!("Step {step} for Pad {note}")).click();
+            harness.run_steps(2);
+        }
+    }
+    let cells = pattern_cells(harness.state().engine.session(), track);
+    harness.get_by_role_and_label(Role::SpinButton, "Swing (%) for Pad 36").set_value_accesskit(75.0);
+    harness.run_steps(2);
+    assert_eq!(pattern_cells(harness.state().engine.session(), track), cells);
+    harness.get_by_role_and_label(Role::CheckBox, "Play Step Pattern").click();
+    harness.run_steps(2);
+
+    let path = root.join("Swung kit.scraft");
+    harness.state_mut().engine.execute("session.save_as", &json!({"path": path})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    let session = reopened.session();
+    assert_eq!(pattern_cells(session, track), cells);
+
+    // At 120 BPM a sixteenth is 6,000 samples. 75% swing delays offbeats by 1,500.
+    let expected = [vec![0, 7_500, 12_000, 19_500, 91_500, 96_000, 103_500], vec![0, 6_000, 12_000, 18_000, 90_000, 96_000, 102_000]];
+    for block in [127, 1_025] {
+        let mut mix = MixEngine::new(48_000.0, block);
+        assert_eq!(pattern_onsets(&mut mix, session, 0, 108_000, block), expected);
+        mix.reset();
+        assert_eq!(pattern_onsets(&mut mix, session, 6_305, 8_500, block), [vec![7_500], Vec::<i64>::new()]);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn signed_lane_offset_advances_and_delays_hits_without_reprogramming_steps() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-drum-lane-offset").unwrap();
+    let (mut harness, track) = pattern_kit(&root);
+    for note in [36, 38] {
+        for step in [2, 3, 16] {
+            harness.get_by_role_and_label(Role::Button, &format!("Step {step} for Pad {note}")).click();
+            harness.run_steps(2);
+        }
+    }
+    let cells = pattern_cells(harness.state().engine.session(), track);
+    harness.get_by_role_and_label(Role::SpinButton, "Timing Offset (ticks) for Pad 36").set_value_accesskit(-72.0);
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::CheckBox, "Play Step Pattern").click();
+    harness.run_steps(2);
+    assert_eq!(pattern_cells(harness.state().engine.session(), track), cells);
+    let path = root.join("Nudged kit.scraft");
+    harness.state_mut().engine.execute("session.save_as", &json!({"path": path})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    let early = reopened.session();
+    assert_eq!(pattern_cells(early, track), cells);
+
+    harness.get_by_role_and_label(Role::SpinButton, "Timing Offset (ticks) for Pad 36").set_value_accesskit(48.0);
+    harness.run_steps(2);
+    let late = harness.state().engine.session();
+    assert_eq!(pattern_cells(late, track), cells);
+
+    // 120 BPM and 960 ticks per quarter note give 25 samples per tick.
+    // The step on the render end is excluded on the grid, but can advance into the window.
+    let end = 108_000;
+    let nominal: [i64; 5] = [6_000, 12_000, 90_000, 102_000, 108_000];
+    let within = |offset: i64| nominal.iter().map(|at| at + offset).filter(|&at| at < end).collect::<Vec<_>>();
+    for block in [127, 997] {
+        let mut mix = MixEngine::new(48_000.0, block);
+        for (session, difference) in [(early, -1_800), (late, 1_200)] {
+            assert_eq!(pattern_onsets(&mut mix, session, 0, end, block), [within(difference), within(0)]);
+            mix.reset();
+        }
+        assert_eq!(pattern_onsets(&mut mix, early, 3_950, 6_150, block), [vec![4_200], vec![6_000]]);
+        mix.reset();
+        assert_eq!(pattern_onsets(&mut mix, early, 4_300, 6_150, block), [Vec::<i64>::new(), vec![6_000]]);
+        mix.reset();
+        assert_eq!(pattern_onsets(&mut mix, late, 6_300, 8_200, block), [vec![7_200], Vec::<i64>::new()]);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

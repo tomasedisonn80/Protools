@@ -4682,3 +4682,37 @@ fn unlinked_header_selection_controls_track_height_while_the_edit_range_cuts_ano
     reopened.execute("options.link_track_edit", &json!({"value":true})).unwrap();
     assert_eq!(reopened.header_tracks(), ids[1..]);
 }
+
+#[test]
+fn edit_view_draws_separate_surround_depth_and_divergence_breakpoints() {
+    use soundcraft_model::surround_automation::SurroundLane;
+
+    let mut engine = soundcraft_engine::demo::demo_engine();
+    engine.execute("setup.main_format", &json!({"format":"5.1"})).unwrap();
+    engine.execute("edit.tool", &json!({"tool":"pencil"})).unwrap();
+    let mut h = harness_with(engine);
+    let kick = h.state().engine.session().track_by_name("Kick").unwrap().id;
+    let edit = |h: &mut Harness<'_, SoundApp>, kind: SurroundLane, label: &str, x: f32| {
+        h.get_by_role_and_label(Role::ComboBox, "Track view for Kick").click();
+        h.run_steps(2);
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        let session = h.state().engine.session_arc();
+        let track = session.track(kick).unwrap();
+        assert_eq!(track.view, kind.id());
+        let index = h.state().edit_layout.rows.iter().position(|(id, _)| *id == kick.0).unwrap();
+        let lane = lane_rect(track, row(h, index), timeline(h));
+        click(h, pos2(lane.min.x + x, lane.max.y - 4.0 - (lane.height() - 8.0) * 0.25));
+        h.run_steps(2);
+        let param = AutoParam::parse(kind.id()).unwrap();
+        h.state().engine.session().track(kick).unwrap().lane(&param).unwrap().points.clone()
+    };
+    let first = edit(&mut h, SurroundLane::FrontBack, "Surround Front–Back", 100.0);
+    let other = edit(&mut h, SurroundLane::Divergence, "Surround Divergence", 150.0);
+    assert_eq!(first.len(), 1);
+    assert_eq!(other.len(), 1);
+    assert!((first[0].value + 0.5).abs() < 0.01);
+    assert!((other[0].value - 0.25).abs() < 0.01);
+    let depth = AutoParam::parse(SurroundLane::FrontBack.id()).unwrap();
+    assert_eq!(h.state().engine.session().track(kick).unwrap().lane(&depth).unwrap().points, first);
+}
