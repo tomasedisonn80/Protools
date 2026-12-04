@@ -354,6 +354,56 @@ fn deck_channel_profile_arms_only_requested_mapped_channels_and_never_records() 
     drop(emulator.join().unwrap());
 }
 
+#[test]
+fn protected_remote_deck_arm_requests_leave_local_record_enables_available() {
+    use crate::deck::RemoteAction;
+    use soundcraft_model::{ChannelFormat, TrackKind};
+    let (device, master, _slave) = terminals();
+    let mut deck = BufReader::new(master);
+    let mut engine = Engine::default();
+    let a = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Voice"));
+    let b = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Tone"));
+    let c = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Local only"));
+    for (track, channel) in [(a, 2), (b, 9)] {
+        engine.execute("setup.deck_channel_profile", &json!({"name":"Input profile","track":track,"channel":channel})).unwrap();
+    }
+    engine.execute("setup.deck_channel_profile", &json!({"select":"Input profile"})).unwrap();
+    engine.execute("setup.deck_transport_role", &json!({"role":"remote","device":device})).unwrap();
+    assert_eq!(read_wire(&mut deck), "FOLLOW\n");
+    assert_eq!(engine.execute("setup.deck_remote_arm", &json!({})).unwrap(), json!({"ignore":true}));
+    deck.get_mut().write_all(b"ACK\n").unwrap();
+    for track in [b, c] {
+        engine.execute("mix.record_arm", &json!({"track":track,"value":true})).unwrap();
+    }
+    let original = engine.transport;
+    let states = |e: &Engine| [a, b, c].map(|track| e.session().track(track).unwrap().mixer.record_arm);
+    // STOP is an explicit wire barrier. It is drained by the fixture's stopped host.
+    // Every ARM request must produce no independently queued transport action.
+    let mut request = |engine: &mut Engine, command: &[u8]| {
+        deck.get_mut().write_all(command).unwrap();
+        deck.get_mut().write_all(b"STOP\n").unwrap();
+        wait_for_host_request(engine, TransportRequest::RemoteDeck(RemoteAction::Stop));
+        assert_eq!(engine.transport, original);
+    };
+    request(&mut engine, b"ARM 1 8000000000000002\n");
+    assert_eq!(states(&engine), [false, true, true]);
+
+    engine.execute("setup.deck_remote_arm", &json!({"ignore":false})).unwrap();
+    request(&mut engine, b"ARM 1 8000000000000002\n");
+    assert_eq!(states(&engine), [true, true, true]);
+    request(&mut engine, b"ARM 0 0000000000000100\n");
+    assert_eq!(states(&engine), [true, false, true]);
+    engine.execute("mix.record_arm", &json!({"track":a,"value":false})).unwrap();
+    assert_eq!(states(&engine), [false, false, true]);
+
+    engine.execute("setup.deck_remote_arm", &json!({"ignore":true})).unwrap();
+    request(&mut engine, b"ARM 1 0000000000000100\n");
+    assert_eq!(states(&engine), [false, false, true]);
+    assert!(!engine.transport.recording);
+    engine.use_local_deck_transport();
+    assert_eq!(read_wire(&mut deck), "UNFOLLOW\n");
+}
+
 fn read_wire(deck: &mut BufReader<File>) -> String {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     if deck.buffer().is_empty() {

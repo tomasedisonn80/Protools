@@ -1,12 +1,15 @@
 use super::{DeckFailure, DeckStatus, Rehearsal, playback::WorkerEvent};
-use super::{RemoteAction, remote::RemoteEvent};
+use super::{
+    RemoteAction,
+    remote::{RemoteArm, RemoteEvent},
+};
 use crate::io::{SerialDevice, open_deck_serial};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::termios::{self, ControlModes, OptionalActions, QueueSelector, Termios};
 use soundcraft_time::{FrameRate, Timecode};
 use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::time::{Duration, Instant};
 
@@ -61,7 +64,7 @@ pub(super) fn start(path: &Path, target: Option<&str>, rate: FrameRate, rehearsa
     let _ = events.send(event);
 }
 
-pub(super) fn listen(path: &Path, listening: &AtomicBool, events: &SyncSender<RemoteEvent>) {
+pub(super) fn listen(path: &Path, listening: &AtomicBool, arm_policy: &AtomicU64, events: &SyncSender<RemoteEvent>) {
     let exchange = || -> Result<(), DeckFailure> {
         let mut port = Connection::open(path)?;
         if !listening.load(Ordering::Acquire) {
@@ -76,12 +79,19 @@ pub(super) fn listen(path: &Path, listening: &AtomicBool, events: &SyncSender<Re
                 _ => return Err(DeckFailure::InvalidReply),
             }
             while let Some(command) = port.remote_line(listening, None)? {
-                let action = match command.as_str() {
-                    "PLAY" => RemoteAction::Play,
-                    "STOP" => RemoteAction::Stop,
-                    _ => continue,
+                let event = match command.as_str() {
+                    "PLAY" => RemoteEvent::Action(RemoteAction::Play),
+                    "STOP" => RemoteEvent::Action(RemoteAction::Stop),
+                    _ => {
+                        let policy = arm_policy.load(Ordering::Acquire);
+                        if policy & 1 == 0 {
+                            continue;
+                        }
+                        let Some(request) = RemoteArm::parse(&command) else { continue };
+                        RemoteEvent::Arm { policy, request }
+                    }
                 };
-                events.try_send(RemoteEvent::Action(action)).map_err(|_| DeckFailure::Link)?;
+                events.try_send(event).map_err(|_| DeckFailure::Link)?;
             }
         }
         port.0.get_mut().deadline = Instant::now() + Duration::from_millis(100);

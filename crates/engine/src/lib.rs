@@ -360,7 +360,10 @@ impl Engine {
         use deck::Advance;
         let clock = deck::DeckClock::from(self.session());
         let available = available && !self.online_midi_clock_configured();
-        self.deck.forward_remote(available && !self.transport.recording, &mut self.transport_requests);
+        let arms = self.deck.forward_remote(available && !self.transport.recording, &mut self.transport_requests);
+        if !arms.is_empty() {
+            self.apply_deck_record_enables(&arms);
+        }
         match self.deck.drive(clock, self.transport, available) {
             Some(Advance::Locate { at, .. }) => {
                 self.session_mut().edit.playhead = at;
@@ -386,6 +389,31 @@ impl Engine {
 
     pub fn deck_remote_connected(&self) -> bool {
         self.deck.remote_connected()
+    }
+
+    pub fn deck_ignores_remote_arm(&self) -> bool {
+        !self.deck.allow_remote_arm()
+    }
+
+    fn apply_deck_record_enables(&mut self, arms: &[deck::RemoteArm]) {
+        let profiles = deck::DeckChannelProfiles::from_session(self.session());
+        let Some(map) = profiles.selected.as_ref().and_then(|name| profiles.profiles.get(name)) else { return };
+        let changes: Vec<_> = map
+            .iter()
+            .filter_map(|(&id, &channel)| {
+                let track = self.session().track(id)?;
+                let armed = arms.iter().rev().find(|arm| arm.targets(channel))?.armed;
+                (track.mixer.record_arm != armed).then_some((id, armed))
+            })
+            .collect();
+        if !changes.is_empty() {
+            let session = self.runtime_session_mut();
+            for (id, armed) in changes {
+                if let Some(track) = session.track_mut(id) {
+                    track.mixer.record_arm = armed;
+                }
+            }
+        }
     }
 
     pub fn use_local_deck_transport(&mut self) {

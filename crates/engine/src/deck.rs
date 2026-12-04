@@ -16,6 +16,7 @@ pub(crate) use arm_profile::SELECTED;
 pub use playback::Leader;
 use playback::{ActivePlayback, WorkerEvent};
 pub(crate) use playback::{Advance, DeckClock, Rehearsal};
+pub(crate) use remote::RemoteArm;
 use remote::RemoteFollow;
 pub use remote::{RemoteAction, RemoteStatus};
 
@@ -208,8 +209,16 @@ impl DeckControl {
         self.follow.status()
     }
 
-    pub(crate) fn forward_remote(&mut self, accept: bool, requests: &mut Vec<crate::TransportRequest>) {
-        self.follow.advance(accept, requests);
+    pub(crate) fn forward_remote(&mut self, accept: bool, requests: &mut Vec<crate::TransportRequest>) -> Vec<RemoteArm> {
+        self.follow.advance(accept, requests)
+    }
+
+    pub(crate) fn allow_remote_arm(&self) -> bool {
+        self.follow.allow_arm()
+    }
+
+    pub(crate) fn set_allow_remote_arm(&mut self, allow: bool) {
+        self.follow.set_allow_arm(allow);
     }
 
     fn poll_retiring(&mut self) {

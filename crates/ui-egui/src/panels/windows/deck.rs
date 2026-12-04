@@ -81,6 +81,14 @@ fn remote_role_controls(app: &mut SoundApp, ui: &mut egui::Ui, device: &str, pen
         let role = if follow { "remote" } else { "local" };
         let _ = app.run("setup.deck_transport_role", json!({"role":role,"device":device}));
     }
+    let mut ignore_arm = app.engine.deck_ignores_remote_arm();
+    if ui
+        .add_enabled(follow, egui::Checkbox::new(&mut ignore_arm, text("Ignore remote record-arm")))
+        .on_hover_text(text("Applies to deck arming requests. Local record enables stay available."))
+        .changed()
+    {
+        let _ = app.run("setup.deck_remote_arm", json!({"ignore":ignore_arm}));
+    }
     let status = match app.engine.deck_remote_status() {
         RemoteStatus::Local => return,
         RemoteStatus::Connecting => text("Connecting to deck transport"),
