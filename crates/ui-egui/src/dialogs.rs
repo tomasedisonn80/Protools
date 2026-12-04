@@ -3902,6 +3902,18 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn wait_for_imported_audio(harness: &mut egui_kittest::Harness<'_, SoundApp>) {
+        for _ in 0..400 {
+            harness.run_steps(1);
+            if !harness.state().engine.session().tracks.is_empty() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("audio import did not finish: {:?}", harness.state().ui.status);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn audio_import_adopts_declared_loop_tempo_only_when_chosen_for_an_empty_session() {
         use egui_kittest::{Harness, kittest::Queryable};
@@ -3919,7 +3931,13 @@ mod tests {
                     crate::fonts::install(ctx, true);
                 })
                 .with_size(vec2(1000.0, 700.0))
-                .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+                .build_ui_state(
+                    |ui, app| {
+                        show(app, ui.ctx());
+                        crate::import::step(app, ui.ctx());
+                    },
+                    app,
+                );
             h.run_steps(3);
             h.get_by_label("Browse…").click();
             h.run_steps(2);
@@ -3930,7 +3948,7 @@ mod tests {
                 h.run_steps(2);
             }
             h.get_by_role_and_label(egui::Role::Button, "OK").click();
-            h.run_steps(3);
+            wait_for_imported_audio(&mut h);
             let session = h.state().engine.session();
             assert_eq!(session.tracks.len(), 1, "{:?}", h.state().ui.status);
             assert_eq!(session.tracks[0].clips()[0].length, 120_000);
@@ -3960,7 +3978,13 @@ mod tests {
                 crate::fonts::install(ctx, true);
             })
             .with_size(vec2(1000.0, 700.0))
-            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+            .build_ui_state(
+                |ui, app| {
+                    show(app, ui.ctx());
+                    crate::import::step(app, ui.ctx());
+                },
+                app,
+            );
         h.run_steps(3);
         h.get_by_label("Browse…").click();
         h.run_steps(2);
@@ -3969,7 +3993,7 @@ mod tests {
         h.key_press(egui::Key::Space);
         h.run_steps(2);
         h.get_by_role_and_label(egui::Role::Button, "OK").click();
-        h.run_steps(3);
+        wait_for_imported_audio(&mut h);
 
         let session = h.state().engine.session();
         assert_eq!(session.tracks.len(), 1, "{:?}", h.state().ui.status);

@@ -1,6 +1,9 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "📁 {}" => "📁 {}",
+        "no audio output engine" => "nenhum mecanismo de saída de áudio",
+        "Commit File Precision" => "Precisão do arquivo de consolidação",
         "Reference existing media" => "Referenciar mídia existente",
         "Conform tagged loops to session tempo" => "Ajustar loops marcados ao andamento da sessão",
         "Use tagged loop tempo in an empty session" => "Usar o andamento indicado no loop em uma sessão vazia",

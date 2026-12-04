@@ -2231,6 +2231,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "−∞" => "−∞",
         "♩ = {bpm:.2}   {n}/{d}" => "♩ = {bpm:.2}   {n}/{d}",
         "⬆" => "⬆",
+        "📁 {}" => "📁 {}",
         "🔍 Find clips" => "🔍 搜索片段",
         _ => return None,
     })
