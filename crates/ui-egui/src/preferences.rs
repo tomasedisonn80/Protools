@@ -177,6 +177,28 @@ pub enum AfterWrite {
     NoChange,
 }
 
+/// When a volume trim pass joins the main fader automation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrimCoalesce {
+    AfterPass,
+    ExitTrim,
+    #[default]
+    Manual,
+}
+
+impl TrimCoalesce {
+    const ALL: [Self; 3] = [Self::AfterPass, Self::ExitTrim, Self::Manual];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::AfterPass => "After Every Pass",
+            Self::ExitTrim => "On Exiting Trim Mode",
+            Self::Manual => "Manually",
+        }
+    }
+}
+
 /// The action taken when double-clicking an audio clip with an ordinary editing tool.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -326,6 +348,7 @@ struct PreferencesDraft {
     edit_length_seconds: u32,
     release_input_on_disarm: bool,
     after_write: AfterWrite,
+    trim_coalesce: TrimCoalesce,
     automation_match_ms: u32,
     allow_latch_prime_in_stop: bool,
     enable_automation_in_record: bool,
@@ -369,6 +392,7 @@ struct PreferencesDraft {
     edit_length_edited: bool,
     release_input_edited: bool,
     after_write_edited: bool,
+    trim_coalesce_edited: bool,
     automation_match_edited: bool,
     allow_latch_prime_edited: bool,
     automation_in_record_edited: bool,
@@ -415,6 +439,7 @@ impl PreferencesDraft {
             edit_length_seconds: app.ui.edit_length_seconds,
             release_input_on_disarm: app.ui.release_input_on_disarm,
             after_write: app.ui.after_write,
+            trim_coalesce: app.ui.trim_coalesce,
             automation_match_ms: app.ui.automation_match_ms,
             allow_latch_prime_in_stop: app.ui.allow_latch_prime_in_stop,
             enable_automation_in_record: app.ui.enable_automation_in_record,
@@ -458,6 +483,7 @@ impl PreferencesDraft {
             edit_length_edited: false,
             release_input_edited: false,
             after_write_edited: false,
+            trim_coalesce_edited: false,
             automation_match_edited: false,
             allow_latch_prime_edited: false,
             automation_in_record_edited: false,
@@ -593,6 +619,9 @@ impl PreferencesDraft {
         if !self.after_write_edited {
             self.after_write = live.after_write;
         }
+        if !self.trim_coalesce_edited {
+            self.trim_coalesce = live.trim_coalesce;
+        }
         if !self.automation_match_edited {
             self.automation_match_ms = live.automation_match_ms;
         }
@@ -650,6 +679,7 @@ impl PreferencesDraft {
         self.console_monitor_indicators_edited |= self.console_monitor_indicators != before.console_monitor_indicators;
         self.release_input_edited |= self.release_input_on_disarm != before.release_input_on_disarm;
         self.after_write_edited |= self.after_write != before.after_write;
+        self.trim_coalesce_edited |= self.trim_coalesce != before.trim_coalesce;
         self.automation_match_edited |= self.automation_match_ms != before.automation_match_ms;
         self.allow_latch_prime_edited |= self.allow_latch_prime_in_stop != before.allow_latch_prime_in_stop;
         self.automation_in_record_edited |= self.enable_automation_in_record != before.enable_automation_in_record;
@@ -723,6 +753,7 @@ enum Control {
     EditLength,
     ReleaseInputOnDisarm,
     AfterWrite,
+    TrimCoalesce,
     AutomationMatchTime,
     AllowLatchPrimeInStop,
     EnableAutomationInRecord,
@@ -782,6 +813,7 @@ impl Control {
             Self::EditLength => "Edit Window Default Length",
             Self::ReleaseInputOnDisarm => "Disable Input Monitoring when Disarming a Stopped Track",
             Self::AfterWrite => "After Write Pass, Switch To",
+            Self::TrimCoalesce => "Coalesce Trim Automation",
             Self::AutomationMatchTime => "Automation Match Time",
             Self::AllowLatchPrimeInStop => "Allow Latch Prime in Stop",
             Self::EnableAutomationInRecord => "Enable Automation in Record",
@@ -832,6 +864,10 @@ impl Control {
             Self::ZoomTrackView => format!("{} {} {}", both(self.label()), both("No Change"), both("Waveforms and Notes")),
             Self::AfterWrite => {
                 let modes = AfterWrite::ALL.map(|mode| both(mode.label())).join(" ");
+                format!("{} {modes}", both(self.label()))
+            }
+            Self::TrimCoalesce => {
+                let modes = TrimCoalesce::ALL.map(|mode| both(mode.label())).join(" ");
                 format!("{} {modes}", both(self.label()))
             }
             Self::BackForwardTimeScale => {
@@ -1083,7 +1119,7 @@ const MIXING: &[Section] = &[
             Control::Check("Include Control Changes in Undo Queue"),
             Control::Check("Link Object and Audio Recording"),
             Control::AfterWrite,
-            Control::Radios("Coalesce Trim Automation", &["After Every Pass", "On Exiting Trim Mode", "Manually"]),
+            Control::TrimCoalesce,
             Control::Value("Steep Breakpoint Smoothing Time", "0 ms"),
             Control::AutomationMatchTime,
             Control::Value("Automation Glide Time", "1000 ms"),
@@ -1471,6 +1507,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 "ui.set",
                 json!({
                     "after_write": draft.after_write,
+                    "trim_coalesce": draft.trim_coalesce,
                     "absolute_group_pan": draft.absolute_group_pan,
                     "delay_time_mode": draft.delay_time_mode,
                     "clear_range_on_musical_editor_open": draft.clear_range_on_musical_editor_open,
@@ -1773,6 +1810,13 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
             egui::ComboBox::new(id, label(control.label())).selected_text(crate::localization::text(draft.after_write.label())).show_ui(ui, |ui| {
                 for mode in AfterWrite::ALL {
                     ui.selectable_value(&mut draft.after_write, mode, crate::localization::text(mode.label()));
+                }
+            });
+        }
+        Control::TrimCoalesce => {
+            egui::ComboBox::new(id, label(control.label())).selected_text(label(draft.trim_coalesce.label())).show_ui(ui, |ui| {
+                for mode in TrimCoalesce::ALL {
+                    ui.selectable_value(&mut draft.trim_coalesce, mode, label(mode.label()));
                 }
             });
         }

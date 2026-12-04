@@ -210,6 +210,7 @@ pub struct UiState {
     pub edit_length_seconds: u32,
     pub release_input_on_disarm: bool,
     pub after_write: preferences::AfterWrite,
+    pub trim_coalesce: preferences::TrimCoalesce,
     pub pencil_pattern: Option<soundcraft_engine::cmd::AutomationPattern>,
     pub automation_match_ms: u32,
     pub allow_latch_prime_in_stop: bool,
@@ -347,6 +348,7 @@ impl Default for UiState {
             edit_length_seconds: 30,
             release_input_on_disarm: false,
             after_write: preferences::AfterWrite::default(),
+            trim_coalesce: preferences::TrimCoalesce::default(),
             pencil_pattern: None,
             automation_match_ms: 250,
             allow_latch_prime_in_stop: false,
@@ -676,6 +678,7 @@ pub struct SoundApp {
     /// Tracks that wrote at least one point in Write mode during the current pass.
     wrote_tracks: std::collections::HashSet<TrackId>,
     touch_volume: Option<TouchVolume>,
+    trim_pass_tracks: std::collections::BTreeSet<TrackId>,
     trim_volume: Option<TrimVolume>,
     plugin_param_drag: Option<PluginParamDrag>,
     /// Timeline spans written per track and lane, including returns to the old curve.

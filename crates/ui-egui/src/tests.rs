@@ -2749,3 +2749,65 @@ fn trim_fader_records_a_separate_relative_curve_over_playing_volume() {
     assert!(app.engine.undo());
     assert_eq!(render(app.engine.session()), original);
 }
+
+#[test]
+fn trim_coalesces_only_at_the_selected_trigger_with_equivalent_playback() {
+    use soundcraft_model::{AutoParam, ChannelFormat, TrackKind, volume_trim_lane, volume_trim_param};
+    use soundcraft_time::Range;
+
+    for policy in ["after_pass", "exit_trim", "manual"] {
+        let (mut session, track, frames) = touch_mute_playback_fixture(&[]);
+        let base = session.track_mut(track).unwrap().lane_mut(&AutoParam::Volume);
+        base.set_point(0, -4.0);
+        base.set_point(frames as i64, 12.0);
+        let original_base = base.clone();
+
+        let untouched = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Untouched"));
+        session.track_mut(untouched).unwrap().lane_mut(&volume_trim_param()).set_point(0, -2.0);
+        let untouched_trim = volume_trim_lane(session.track(untouched).unwrap()).unwrap().clone();
+
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+        app.run("ui.set", json!({"trim_coalesce": policy, "automation_match_ms": 1})).unwrap();
+        app.run("mix.automation_mode", json!({"track": track, "mode": "trim"})).unwrap();
+        app.run("edit.select", json!({"track": track, "start": 240, "end": 240})).unwrap();
+        let render = |session: &soundcraft_model::Session| soundcraft_mix::render_range(session, Range::new(0, frames as i64), 64);
+        let history = app.engine.undo_history().len();
+
+        app.run("transport.play", json!({})).unwrap();
+        app.handle_transport(0.0);
+        app.pointer_down = true;
+        app.move_track_fader(track, 4.0, true);
+        app.handle_transport(0.01);
+        app.move_track_fader(track, 9.0, true);
+        app.handle_transport(0.01);
+        app.pointer_down = false;
+        app.write_automation();
+
+        let before = app.engine.session().track(track).unwrap();
+        let trim = volume_trim_lane(before).unwrap().clone();
+        assert_eq!(before.lane(&AutoParam::Volume), Some(&original_base));
+        let mix_before = render(app.engine.session());
+        assert!((0..frames as i64).any(|at| original_base.value_at(at, 0.0) + trim.value_at(at, 0.0) > 12.0), "the two curves cross the fader limit");
+
+        app.run("transport.stop", json!({})).unwrap();
+        app.handle_transport(0.0);
+        assert_eq!(volume_trim_lane(app.engine.session().track(track).unwrap()).is_none(), policy == "after_pass");
+        assert_eq!(app.engine.undo_history().len(), history + 1, "recording and after-pass coalescing are one edit");
+
+        app.run("mix.automation_mode", json!({"track": track, "mode": "read"})).unwrap();
+        assert_eq!(volume_trim_lane(app.engine.session().track(track).unwrap()).is_none(), policy != "manual");
+        if policy == "manual" {
+            app.run("track.coalesce_trim", json!({"track": track})).unwrap();
+        }
+
+        let session = app.engine.session();
+        let merged = session.track(track).unwrap();
+        assert!(volume_trim_lane(merged).is_none());
+        assert_ne!(merged.lane(&AutoParam::Volume), Some(&original_base));
+        assert_eq!(volume_trim_lane(session.track(untouched).unwrap()), Some(&untouched_trim));
+        let mix_after = render(session);
+        for (before, after) in mix_before.iter().flatten().zip(mix_after.iter().flatten()) {
+            assert!((before - after).abs() < 1e-5, "{policy}: {before} before, {after} after");
+        }
+    }
+}

@@ -140,6 +140,7 @@ impl SoundApp {
             touched_send_pans: std::collections::HashMap::new(),
             wrote_tracks: std::collections::HashSet::new(),
             touch_volume: None,
+            trim_pass_tracks: std::collections::BTreeSet::new(),
             trim_volume: None,
             plugin_param_drag: None,
             written_automation: std::collections::BTreeMap::new(),

@@ -725,41 +725,61 @@ fn trim_write(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"db": db}))
 }
 
-/// Add an offset curve (dB) to a track's volume automation (creating it from the fader level).
-fn add_to_volume(tr: &mut Track, offset: &AutomationLane, offset_default: f32) {
+fn summed_volume_points(tr: &Track, offset: &AutomationLane, offset_default: f32) -> Vec<soundcraft_model::AutomationPoint> {
     let fader = tr.mixer.volume_db;
-    let vol = tr.lane(&AutoParam::Volume).filter(|l| !l.points.is_empty()).cloned();
-    let mut times: Vec<Samples> = offset.points.iter().map(|p| p.at).collect();
-    if let Some(v) = &vol {
-        times.extend(v.points.iter().map(|p| p.at));
-    }
-    if times.is_empty() {
-        tr.mixer.volume_db = (fader + offset_default).clamp(-144.0, 12.0);
-        return;
+    let vol = tr.lane(&AutoParam::Volume);
+    let mut times: Vec<_> = offset.points.iter().map(|point| point.at).collect();
+    if let Some(vol) = vol {
+        times.extend(vol.points.iter().map(|point| point.at));
     }
     times.sort_unstable();
     times.dedup();
-    let base = |at: Samples| vol.as_ref().map_or(fader, |l| l.value_at(at, fader));
-    let pts: Vec<(Samples, f32)> = times.iter().map(|&at| (at, base(at) + offset.value_at(at, offset_default))).collect();
+    times
+        .into_iter()
+        .map(|at| {
+            let base = vol.map_or(fader, |lane| lane.value_at(at, fader));
+            let value = (base + offset.value_at(at, offset_default)).clamp(f32::MIN, f32::MAX);
+            soundcraft_model::AutomationPoint { at, value }
+        })
+        .collect()
+}
+
+/// Add a VCA offset to its member's volume automation using the ordinary fader range.
+fn add_to_volume(tr: &mut Track, offset: &AutomationLane, offset_default: f32) {
+    let points = summed_volume_points(tr, offset, offset_default);
+    if points.is_empty() {
+        tr.mixer.volume_db = (tr.mixer.volume_db + offset_default).clamp(-144.0, 12.0);
+        return;
+    }
     let lane = tr.lane_mut(&AutoParam::Volume);
     lane.points.clear();
-    for (at, v) in pts {
-        lane.set_point(at, v);
+    for point in points {
+        lane.set_point(point.at, point.value);
     }
+}
+
+pub(super) fn merge_volume_trim(track: &mut Track) -> bool {
+    let param = trim_param();
+    let Some(trim) = track.lane(&param) else { return false };
+    let merged = !trim.points.is_empty();
+    if merged {
+        // Keep the exact sum in the lane. Clamping the individual vertices to the fader's input
+        // range distorts ramps that cross a limit and changes how they combine with a VCA.
+        let points = summed_volume_points(track, trim, 0.0);
+        track.lane_mut(&AutoParam::Volume).points = points;
+    }
+    track.automation.retain(|lane| lane.param != param);
+    merged
 }
 
 fn coalesce_trim(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "track.coalesce_trim", p)?;
     let s = e.session_mut();
     let mut n = 0;
-    for t in &tracks {
-        let Some(tr) = s.track_mut(*t) else { continue };
-        let Some(trim) = tr.lane(&trim_param()).cloned() else { continue };
-        if !trim.points.is_empty() {
-            add_to_volume(tr, &trim, 0.0);
-            n += 1;
+    for t in tracks {
+        if let Some(track) = s.track_mut(t) {
+            n += usize::from(merge_volume_trim(track));
         }
-        tr.automation.retain(|l| l.param != trim_param());
     }
     Ok(json!({"tracks": n}))
 }

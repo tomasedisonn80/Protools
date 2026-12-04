@@ -122,6 +122,8 @@ impl SoundApp {
             self.finish_automation_pass();
         }
         self.automation_write_end = None;
+        // A pass interrupted by Preview, Suspend, or record policy may bypass the usual writer exit.
+        self.coalesce_completed_trim();
         let stop_at = self.engine.transport.position;
         // Snapshot the session flags first: `session_mut` below needs a
         // mutable borrow, so no session borrow may span it.
@@ -560,6 +562,7 @@ impl SoundApp {
         }
         if self.engine.execute_merged("automation.write_volume_trim_point", &args, AUTOMATION_PASS).is_ok() {
             trim.last_at = at;
+            self.trim_pass_tracks.insert(trim.track);
             self.record_written_span(trim.track, VOLUME_TRIM_PARAM_ID.into(), from, at);
         }
     }
@@ -1199,10 +1202,41 @@ impl SoundApp {
         }
     }
 
+    pub(super) fn finish_trim_before_mode_change(&mut self, params: &serde_json::Value) {
+        use soundcraft_model::AutomationMode;
+        let Some(trim) = &self.trim_volume else { return };
+        let exits_trim =
+            params.get("mode").and_then(serde_json::Value::as_str).and_then(AutomationMode::from_id).is_some_and(|mode| mode != AutomationMode::Trim);
+        if exits_trim
+            && soundcraft_engine::cmd::tracks_required(&self.engine, "mix.automation_mode", params).is_ok_and(|tracks| tracks.contains(&trim.track))
+        {
+            self.write_trim_automation(self.engine.transport.position, false, None);
+        }
+    }
+
+    fn coalesce_completed_trim(&mut self) {
+        let tracks = std::mem::take(&mut self.trim_pass_tracks);
+        if self.ui.trim_coalesce != crate::preferences::TrimCoalesce::AfterPass {
+            return;
+        }
+        let session = self.engine.session();
+        let tracks: Vec<_> = tracks
+            .into_iter()
+            .filter(|&track| {
+                !automation_write_safe(&session.edit, track)
+                    && session.track(track).and_then(volume_trim_lane).is_some_and(|lane| !lane.points.is_empty())
+            })
+            .collect();
+        if !tracks.is_empty() {
+            let _ = self.engine.execute_merged("track.coalesce_trim", &json!({"tracks": tracks}), AUTOMATION_PASS);
+        }
+    }
+
     fn finish_automation_pass(&mut self) {
         use soundcraft_model::AutomationMode as M;
         self.extend_automation_to_stop_endpoint();
         self.thin_completed_pass();
+        self.coalesce_completed_trim();
         if let Some(mode) = self.ui.after_write.mode() {
             let tracks = self
                 .engine
@@ -1604,6 +1638,7 @@ impl SoundApp {
                     self.held_mutes.clear();
                     self.volume_preview = None;
                     self.automation_write_end = None;
+                    self.trim_pass_tracks.clear();
                     self.clear_automation_pass();
                     self.edit_layout.follow_hold = false;
                     self.meters.clear();

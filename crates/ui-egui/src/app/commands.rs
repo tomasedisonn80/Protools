@@ -66,6 +66,16 @@ impl SoundApp {
         if id == "mix.insert_param" && !self.live_automation_writes_allowed() && params.get("gesture").and_then(Value::as_bool) == Some(true) {
             params["gesture"] = Value::Bool(false);
         }
+        if id == "mix.automation_mode" {
+            if self.ui.trim_coalesce == crate::preferences::TrimCoalesce::ExitTrim
+                && let Some(params) = params.as_object_mut()
+            {
+                params.entry("coalesce_trim_on_exit").or_insert(Value::Bool(true));
+            }
+            if params["coalesce_trim_on_exit"] == true {
+                self.finish_trim_before_mode_change(&params);
+            }
+        }
         let replacing = matches!(id, "session.new" | "session.open" | "session.close" | "session.revert");
         // Capture the preference in the command so recovery uses the naming policy from the edit.
         if id == "edit.separate"

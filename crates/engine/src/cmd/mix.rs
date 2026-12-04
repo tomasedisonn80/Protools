@@ -152,7 +152,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Automation Mode",
             [],
             None,
-            "{tracks?, mode: off|read|touch|latch|touch/latch|write|trim}",
+            "{tracks?, mode: off|read|touch|latch|touch/latch|write|trim, coalesce_trim_on_exit?: bool}",
             has_selection,
             automation_mode
         ),
@@ -688,15 +688,24 @@ fn track_automation_safe(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn automation_mode(e: &mut Engine, p: &Value) -> Result<Value> {
-    let tracks = tracks_required(e, "mix.automation_mode", p)?;
-    let m = str_param(p, "mode").and_then(AutomationMode::from_id).ok_or_else(|| bad("mix.automation_mode", "unknown mode"))?;
-    let s = e.session_mut();
-    for t in &tracks {
-        if let Some(tr) = s.track_mut(*t) {
-            tr.mixer.automation_mode = m;
+    let id = "mix.automation_mode";
+    let tracks = tracks_required(e, id, p)?;
+    let mode = str_param(p, "mode").and_then(AutomationMode::from_id).ok_or_else(|| bad(id, "unknown mode"))?;
+    let coalesce = p
+        .get("coalesce_trim_on_exit")
+        .map(|value| value.as_bool().ok_or_else(|| bad(id, "`coalesce_trim_on_exit` must be a boolean")))
+        .transpose()?
+        .unwrap_or(false);
+    let session = e.session_mut();
+    for id in tracks {
+        if let Some(track) = session.track_mut(id) {
+            if coalesce && track.mixer.automation_mode == AutomationMode::Trim && mode != AutomationMode::Trim {
+                super::track_more::merge_volume_trim(track);
+            }
+            track.mixer.automation_mode = mode;
         }
     }
-    Ok(json!({"mode": m}))
+    Ok(json!({"mode": mode}))
 }
 
 fn slot_of(p: &Value, key: &str, max: usize) -> Option<usize> {
