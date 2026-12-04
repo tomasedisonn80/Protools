@@ -2719,6 +2719,39 @@ fn the_rating_stars_follow_the_rating_switch_whatever_the_name_switch_says() {
 }
 
 #[test]
+fn recorded_loop_colors_are_drawn_in_their_own_playlist_lanes() {
+    use soundcraft_engine::io::{Recording, Take, place_recording};
+
+    let mut engine = soundcraft_engine::Engine::default();
+    engine.execute("options.color_loop_takes", &json!({"value": true})).unwrap();
+    let session = engine.session_mut();
+    session.edit.zoom.samples_per_px = 100.0;
+    let track = session.add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Vox"));
+    let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-colored-lanes").unwrap();
+    let path = dir.join("Generated loop.wav");
+    let mut bytes = craft_audio::wav_float_header(48_000, 1, 36_000).unwrap();
+    bytes.extend((0..36_000).flat_map(|sample| (0.125 * (sample as f32 * 0.01).sin()).to_le_bytes()));
+    std::fs::write(&path, bytes).unwrap();
+    let take = Take { track, path: path.clone(), channels: 1, split_mono: false };
+    let plan = Recording { start: 4_000, pass: Some(12_000), punch: None, rate: 48_000, takes: vec![take] };
+    assert_eq!(place_recording(&mut engine, &plan, vec![(track, path)]).len(), 3);
+    std::fs::remove_dir_all(dir).unwrap();
+    engine.session_mut().track_mut(track).unwrap().view = "playlists".into();
+
+    let h = harness_with(engine);
+    let t = h.state().engine.session().track(track).unwrap();
+    let alternates: Vec<_> = t.playlists.iter().take(2).collect();
+    assert_ne!(alternates[0].clips[0].color, alternates[1].clips[0].color);
+    for lane in alternates {
+        let header = h.get_by_role_and_label(Role::Group, &format!("Playlist lane {}", lane.name)).rect();
+        let body = crate::theme::clip_colors(lane.clips[0].color.unwrap(), false).0;
+        assert!(h.output().shapes.iter().any(|shape| {
+            matches!(&shape.shape, Shape::Rect(rect) if rect.fill == body && (header.min.y..=header.max.y).contains(&rect.rect.center().y))
+        }));
+    }
+}
+
+#[test]
 fn track_list_can_hide_and_reveal_one_alternate_playlist_lane() {
     let mut engine = soundcraft_engine::Engine::default();
     let s = engine.session_mut();

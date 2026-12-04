@@ -255,9 +255,10 @@ fn place_take(
     punch: Option<Range>,
 ) -> (Vec<soundcraft_model::ClipId>, Vec<String>) {
     let mut problems = Vec::new();
-    if s.track(tid).is_none() {
+    let Some(track) = s.track(tid) else {
         return (Vec::new(), problems);
-    }
+    };
+    let color_start = track.active_playlist;
     let hz = s.sample_rate.hz();
     // The span of the take each file holds.
     let mut len: i64 = 0;
@@ -269,6 +270,7 @@ fn place_take(
             (f, Range::new(from, len))
         })
         .collect();
+    let color_passes = pass.is_some_and(|length| length > 0) && s.edit.flag("options.color_loop_takes");
     let pass = pass.unwrap_or(len).max(1);
     // Work out what each pass keeps first, so a file nothing is placed from isn't read or registered.
     let mut kept_passes = Vec::new();
@@ -326,11 +328,19 @@ fn place_take(
         if offset > 0 {
             append_recording_playlist(s, tid);
         }
+        let color = color_passes.then(|| {
+            let palette = &soundcraft_model::TRACK_COLORS;
+            let pass_index = (offset / pass) as usize;
+            // Skip neighboring hues in the 16-color palette so adjacent takes are easy to tell apart.
+            palette[(color_start + pass_index * 7) % palette.len()]
+        });
         for (src, name, span) in &sources {
             let Some(piece) = kept.intersect(span) else { continue };
             let cid = s.new_clip_id();
             let at = clip_start.saturating_add(piece.start - kept.start);
-            crate::edit::place_clip(s, tid, Clip::audio(cid, name.as_str(), *src, piece.start - span.start, at, piece.len()));
+            let mut clip = Clip::audio(cid, name.as_str(), *src, piece.start - span.start, at, piece.len());
+            clip.color = color;
+            crate::edit::place_clip(s, tid, clip);
             out.push(cid);
         }
     }
@@ -547,9 +557,58 @@ mod record_tests {
         let t = e.session().track(vox).unwrap();
         let passes: Vec<_> = t.playlists.iter().flat_map(|p| p.clips.iter().map(|c| (c.source_offset(), c.start, c.length))).collect();
         assert_eq!(passes, vec![(0, 1_000, 400), (400, 1_000, 400), (800, 1_000, 250)]);
+        assert!(t.playlists.iter().flat_map(|playlist| &playlist.clips).all(|clip| clip.color.is_none()));
         assert_eq!((t.active_playlist, t.playlists[2].name.as_str()), (2, "Vox.03"));
         e.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(e.session().track(vox).unwrap().playlists.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn colored_loop_passes_keep_distinct_playlist_colors_after_reopen() {
+        let dir = std::env::temp_dir().join(format!("soundcraft-colored-loop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut e = Engine::default();
+        let track = armed(&mut e, "Vox", "mono", "In 1");
+        let original_track_color = e.session().track(track).unwrap().color;
+        let first = dir.join("Audio Files/Vox_01.wav");
+        let second = take_part(&first, 2);
+        write_take(&first, 600);
+        write_take(&second, 600);
+        assert_eq!(e.execute("options.color_loop_takes", &json!({"value": true})).unwrap()["value"], true);
+        let take = Take { track, path: first.clone(), channels: 1, split_mono: false };
+        let plan = Recording { start: 1_000, pass: Some(400), punch: None, rate: 48_000, takes: vec![take] };
+        let clips = place_recording(&mut e, &plan, vec![(track, first), (track, second)]);
+        assert_eq!(clips.len(), 4);
+        let colors = |session: &Session| {
+            let t = session.track(track).unwrap();
+            assert_eq!((t.color, t.active_playlist), (original_track_color, 2));
+            assert_eq!(t.playlists.iter().map(|p| p.clips.len()).collect::<Vec<_>>(), [1, 2, 1]);
+            t.playlists
+                .iter()
+                .map(|playlist| {
+                    let color = playlist.clips[0].color.expect("an opt-in take has a color");
+                    assert!(playlist.clips.iter().all(|clip| clip.color == Some(color)));
+                    color
+                })
+                .collect::<Vec<_>>()
+        };
+        let initial = colors(e.session());
+        assert_eq!(initial.iter().collect::<std::collections::HashSet<_>>().len(), 3);
+        for pair in initial.windows(2) {
+            assert!(pair[0].iter().zip(pair[1]).map(|(&a, b)| u32::from(a.abs_diff(b))).sum::<u32>() > 100);
+        }
+        let path = dir.join("Loop Takes.scraft");
+        e.execute("session.save_as", &json!({"path": path})).unwrap();
+        assert!(super::super::open_session(&mut e, &path).unwrap().is_empty());
+        assert_eq!(colors(e.session()), initial);
+        assert!(e.session().edit.flag("options.color_loop_takes"));
+
+        let single = dir.join("Audio Files/Vox_Single.wav");
+        write_take(&single, 100);
+        let clips = add_recording(&mut e, 2_000, vec![(track, single)], None);
+        assert_eq!(clips.len(), 1);
+        assert_eq!(e.session().find_clip(clips[0]).unwrap().1.color, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

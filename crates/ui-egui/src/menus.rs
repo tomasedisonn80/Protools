@@ -331,6 +331,9 @@ pub fn tree() -> Vec<MenuNode> {
             }
         }
         insert_path(&mut roots, line);
+        if line == "Options > Loop Record" {
+            insert_path(&mut roots, "Options > Color Loop Takes");
+        }
     }
     insert_path(&mut roots, "File > Bounce Movie...");
     insert_path(&mut roots, "Window > Reset Panel Layout");
@@ -571,6 +574,14 @@ fn menu_node(app: &mut SoundApp, ui: &mut egui::Ui, n: &MenuNode, extra: &[(&str
     let id = command_for_path(&n.path, extra);
     let (enabled, checked) = item_state(app, &n.path, id.as_deref());
     let label = live_label(app, id.as_deref()).unwrap_or_else(|| crate::localization::text(&n.label).to_string());
+    if let Some(id @ "options.color_loop_takes") = id.as_deref() {
+        let mut checked = checked;
+        if ui.add_enabled(enabled, egui::Checkbox::new(&mut checked, label)).changed() {
+            invoke_menu(app, id, &n.path);
+            ui.close();
+        }
+        return;
+    }
     let label = if checked { format!("✔ {label}") } else { label };
     let shortcut = id.as_deref().and_then(shortcut_for).unwrap_or("");
     let btn = egui::Button::new(label).shortcut_text(crate::shortcuts::display_shortcut(shortcut, ui.ctx().os().is_mac()));
@@ -642,6 +653,7 @@ fn checked_state(app: &SoundApp, path: &str, id: Option<&str>) -> bool {
         Some("options.midi_thru") => soundcraft_model::midi_thru_enabled(e),
         Some("options.midi_follow_selection") => e.flag("options.midi_follow_selection"),
         Some("options.midi_record_bar_bounds") => e.flag("options.midi_record_bar_bounds"),
+        Some("options.color_loop_takes") => e.flag("options.color_loop_takes"),
         Some("options.delay_compensation") => e.delay_compensation,
         Some("clip.gain_bypass") => {
             let session = app.engine.session();
@@ -1553,6 +1565,37 @@ fn save_logs(app: &mut SoundApp, params: &Value) -> Result<Value, String> {
 mod tests {
     use super::*;
     use crate::{Services, SoundApp};
+
+    #[test]
+    fn color_loop_takes_is_a_keyboard_operable_options_checkbox() {
+        use egui::accesskit::Toggled;
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+
+        let app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+        let mut harness = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(egui::vec2(1_100.0, 800.0))
+            .build_ui_state(|ui, app: &mut SoundApp| menu_bar(app, ui), app);
+        let label = "Color Loop Takes";
+        harness.get_by_label("Options").click();
+        harness.run_steps(3);
+        let option = harness.get_by_role_and_label(egui::Role::CheckBox, label);
+        assert_eq!(option.accesskit_node().toggled(), Some(Toggled::False));
+        option.focus();
+        harness.run_steps(2);
+        harness.key_press(egui::Key::Space);
+        harness.run_steps(3);
+        assert!(harness.state().engine.session().edit.flag("options.color_loop_takes"));
+        harness.get_by_label("Options").click();
+        harness.run_steps(3);
+        assert_eq!(harness.get_by_role_and_label(egui::Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::True));
+    }
 
     /// Preferences menu entries follow transport safety and the modal window locks every menu.
     #[test]
