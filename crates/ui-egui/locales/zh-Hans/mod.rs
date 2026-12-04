@@ -2154,6 +2154,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Suspend Automation" => "暂停自动化",
         "Group Key" => "编组键",
         "Use an unused letter or a bank number followed by a letter" => "请使用未分配的字母，或使用库编号加字母",
+        "Shared Group Link Settings" => "共享编组联动设置",
+        "Follow Shared Group Links" => "使用共享编组联动设置",
         "Suspend Groups" => "暂停编组联动",
         "Swatch {} RGB {}, {}, {}" => "色样 {} RGB {}, {}, {}",
         "Swing %" => "摇摆 %",

@@ -37,6 +37,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Omit regenerable Elastic audio" => "Omitir el audio elástico regenerable",
         "Group Key" => "Tecla de grupo",
         "Use an unused letter or a bank number followed by a letter" => "Usa una letra sin asignar o un número de banco seguido de una letra",
+        "Shared Group Link Settings" => "Ajustes de enlace compartidos de grupos",
+        "Follow Shared Group Links" => "Usar enlaces compartidos de grupos",
         "Suspend Groups" => "Suspender grupos",
         "Import Volume Automation" => "Importar automatización de volumen",
         "New tracks, editable clips, and optional timeline markers and volume automation." => "Nuevas pistas, clips editables y marcadores de línea de tiempo y automatización de volumen opcionales.",

@@ -1315,6 +1315,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Delete Active Groups" => "Excluir grupos ativos",
         "Group Key" => "Tecla de grupo",
         "Use an unused letter or a bank number followed by a letter" => "Use uma letra livre ou um número de banco seguido de uma letra",
+        "Shared Group Link Settings" => "Configurações de vínculo compartilhadas dos grupos",
+        "Follow Shared Group Links" => "Usar vínculos compartilhados dos grupos",
         "Suspend Groups" => "Suspender grupos",
         "Make Highest Priority" => "Dar a prioridade mais alta",
         "Destination timecode" => "Código de tempo de destino",

@@ -271,6 +271,10 @@ fn draw_all_group_row(app: &mut SoundApp, ui: &mut Ui) -> bool {
             let _ = app.dialogs.open_for_command(&app.engine, "track.group");
             ui.close();
         }
+        if ui.button(crate::localization::text("Shared Group Link Settings")).clicked() {
+            let _ = app.dialogs.open_for_command(&app.engine, "track.group_shared_links");
+            ui.close();
+        }
         let has_active = app.engine.session().groups.iter().any(|group| group.active);
         if ui.add_enabled(has_active, egui::Button::new(crate::localization::text("Delete Active Groups"))).clicked() {
             let _ = app.run("track.delete_active_groups", json!({}));
@@ -537,3 +541,6 @@ mod tests {
         assert_eq!(session.track_by_name("Keys").unwrap().mixer.volume_db, 0.0);
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod shared_link_tests;

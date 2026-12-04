@@ -390,10 +390,12 @@ pub enum Dialog {
         edit: bool,
         mix: bool,
         playlists: bool,
+        follow_shared: bool,
         preset_name: String,
         links: GroupLinkPreset,
         members: Vec<(u64, String, bool)>,
     },
+    SharedGroupLinks(GroupLinkPreset),
     Session {
         frame_rate: String,
         feet_frames_rate: Option<soundcraft_model::FeetFramesRate>,
@@ -677,6 +679,7 @@ impl Dialogs {
             Dialog::AutoRename { .. } => "auto_rename",
             Dialog::Group { id: None, .. } => "group",
             Dialog::Group { id: Some(_), .. } => "modify_group",
+            Dialog::SharedGroupLinks(_) => "shared_group_links",
             Dialog::Session { .. } => "session",
             Dialog::Loop { .. } => "clip_looping",
             Dialog::ScoreSetup { .. } => "score_setup",
@@ -769,6 +772,7 @@ impl Dialogs {
             edit: g.edit,
             mix: g.mix,
             playlists,
+            follow_shared: soundcraft_engine::group_links::follows_shared(g),
             preset_name: String::new(),
             links: GroupLinkPreset::from_attributes(&g.attributes),
             members,
@@ -1132,10 +1136,15 @@ impl Dialogs {
                     edit: true,
                     mix: true,
                     playlists: false,
+                    follow_shared: false,
                     preset_name: String::new(),
                     links: GroupLinkPreset::default(),
                     members,
                 }
+            }
+            "track.group_shared_links" => {
+                let attributes = soundcraft_engine::group_links::shared_attributes(&e.session().edit);
+                Dialog::SharedGroupLinks(GroupLinkPreset::from_attributes(&attributes))
             }
             "setup.session" => Dialog::Session {
                 frame_rate: e.session().frame_rate.label().into(),
@@ -1870,6 +1879,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::StripSilenceRename { .. } | Dialog::AutoRename { .. } => "Rename Selected Clips",
         Dialog::Group { id: None, .. } => "Create Group",
         Dialog::Group { id: Some(_), .. } => "Modify Group",
+        Dialog::SharedGroupLinks(_) => "Shared Group Link Settings",
         Dialog::Session { .. } => "Session Setup",
         Dialog::Loop { .. } => "Clip Looping",
         Dialog::ScoreSetup { .. } => "Score Setup",
@@ -2193,7 +2203,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::CopyToSends(copy) => {
                     action = copy_to_sends_form(ui, copy, enter);
                 }
-                Dialog::Group { id, name, key, edit, mix, playlists, preset_name, links, members } => {
+                Dialog::Group { id, name, key, edit, mix, playlists, follow_shared, preset_name, links, members } => {
                     ui.horizontal(|ui| {
                         ui.label(crate::localization::text("Name"));
                         crate::widgets::named_text_field(ui.text_edit_singleline(name), crate::localization::text("Name"));
@@ -2223,7 +2233,11 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         crate::widgets::checkbox(ui, mix, crate::localization::text("Mix group"));
                     });
                     crate::widgets::checkbox(ui, playlists, crate::localization::text("Link playlist selection"));
-                    let preset_name_focused = ui.add_enabled_ui(*mix, |ui| group_link_presets::show(app, ui, preset_name, links)).inner;
+                    ui.add_enabled_ui(*mix, |ui| {
+                        crate::widgets::checkbox(ui, follow_shared, crate::localization::text("Follow Shared Group Links"));
+                    });
+                    let preset_name_focused =
+                        ui.add_enabled_ui(*mix && !*follow_shared, |ui| group_link_presets::show(app, ui, preset_name, links)).inner;
                     ui.label(crate::localization::text("Tracks"));
                     egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
                         for (_, n, on) in members.iter_mut() {
@@ -2233,13 +2247,13 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     let ids: Vec<u64> = members.iter().filter(|m| m.2).map(|m| m.0).collect();
                     // Both commands reject an empty group, so don't offer an OK that can only fail.
                     if buttons_enabled(ui, "OK", enter && !preset_name_focused && !key_focus, !ids.is_empty() && key_valid) {
-                        let controls: Vec<_> = links.enabled_mix_controls().collect();
-                        let levels: Vec<_> = links.send_levels.iter().enumerate().filter_map(|(slot, on)| on.then_some(slot)).collect();
-                        let inserts: Vec<_> = links.insert_params.iter().enumerate().filter_map(|(slot, on)| on.then_some(slot)).collect();
-                        let mut params = json!({
-                            "name": name, "edit": edit, "mix": mix, "playlists": playlists, "tracks": ids,
-                            "mix_controls": controls, "send_levels": levels, "insert_params": inserts,
-                        });
+                        let mut params = links.command_params();
+                        params["name"] = json!(name);
+                        params["edit"] = json!(edit);
+                        params["mix"] = json!(mix);
+                        params["playlists"] = json!(playlists);
+                        params["tracks"] = json!(ids);
+                        params["follow_shared"] = json!(follow_shared);
                         if !key_text.is_empty() {
                             params["key"] = json!(key_text);
                         }
@@ -2251,6 +2265,12 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                             None => "track.group",
                         };
                         action = Some((cmd.into(), params));
+                    }
+                }
+                Dialog::SharedGroupLinks(links) => {
+                    group_link_presets::show_links(ui, links);
+                    if buttons(ui, "OK", enter) {
+                        action = Some(("track.group_shared_links".into(), links.command_params()));
                     }
                 }
                 dialog @ Dialog::Session { .. } => {
