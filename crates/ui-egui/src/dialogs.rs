@@ -905,9 +905,14 @@ impl Dialogs {
                 template_category: None,
             },
             "file.import_audio" => Dialog::PathPrompt { cmd: id.into(), title: "Import Audio".into(), path: home, key: "path".into() },
-            "file.import_midi" => {
-                Dialog::ImportMidi { path: home, split_channels: false, track_kind: "instrument", tempo_map: true, key_signatures: false }
-            }
+            "file.import_midi" => Dialog::ImportMidi {
+                path: home,
+                split_channels: false,
+                track_kind: "instrument",
+                tempo_map: true,
+                key_signatures: false,
+                markers: false,
+            },
             "file.import_video" => Dialog::ImportVideo { path: String::new(), destination: None, import_audio: true },
             "file.bounce_movie" => Dialog::BounceMovie {
                 path: bounce_dialog_path(e, "mov"),
