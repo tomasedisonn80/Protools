@@ -4,6 +4,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Read Lane Automation" => "Lire l’automation de la ligne",
         "Write Lane Automation" => "Écrire l’automation de la ligne",
         "Release Latched Automation" => "Relâcher l’automation maintenue en mode Latch",
+        "Controlled by MIDI surface" => "Contrôlé par la surface MIDI",
+        "Assign MIDI Surface Parameter" => "Affecter un paramètre à la surface MIDI",
         " \"{name}\" is used by {users}" => " « {name} » est utilisé par {users}",
         " (alternate playlist)" => " (playlist alternative)",
         " (resampled to the device rate)" => " (rééchantillonné à la fréquence du périphérique)",

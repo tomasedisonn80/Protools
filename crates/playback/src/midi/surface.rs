@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SurfaceAction {
     Fader { strip: u8, value: u8 },
+    Parameter { cc: u8, value: u8 },
     Play,
     Stop,
 }
@@ -12,6 +13,7 @@ impl SurfaceAction {
     fn decode(status: u8, key: u8, value: u8) -> Option<Self> {
         match (status & 0xF0, key, value) {
             (0xB0, 16..=23, value) => Some(Self::Fader { strip: key - 16, value }),
+            (0xB0, 24..=31, value) => Some(Self::Parameter { cc: key, value }),
             (0x90, 60, 1..=127) => Some(Self::Play),
             (0x90, 61, 1..=127) => Some(Self::Stop),
             _ => None,

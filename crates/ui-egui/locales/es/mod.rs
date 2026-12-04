@@ -4,6 +4,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Read Lane Automation" => "Leer la automatización del carril",
         "Write Lane Automation" => "Escribir la automatización del carril",
         "Release Latched Automation" => "Liberar la automatización retenida por Latch",
+        "Controlled by MIDI surface" => "Controlado por la superficie MIDI",
+        "Assign MIDI Surface Parameter" => "Asignar parámetro a la superficie MIDI",
         "+" => "+",
         "/" => "/",
         "0 dB" => "0 dB",

@@ -2207,3 +2207,5 @@ automation	trim	微调
 	Frozen tracks ({count})	已冻结轨道（{count}）
 	MIDI Polyphonic Expression	MIDI 复音表情
 	Playback uses a compatible instrument and preserves expression on each MIDI channel.	播放时使用兼容乐器，并保留各 MIDI 通道的表情。
+	Controlled by MIDI surface	由 MIDI 控制台控制
+	Assign MIDI Surface Parameter	分配 MIDI 控制台参数

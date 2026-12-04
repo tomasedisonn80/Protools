@@ -122,6 +122,80 @@ fn midi_surface_dispatches_fader_and_transport_to_the_control_channel_from_its_p
     assert_eq!(transport(&mut app)["playing"], false);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_midi_surface_parameter_reports_its_own_state_and_replays_recorded_gain() {
+    use soundcraft_model::{AutoParam, ChannelFormat, Clip, Session, SourceAudio, SourceId, TrackKind};
+    use soundcraft_playback::{Player, midi::MidiInputs};
+    use soundcraft_time::Range;
+    use std::sync::Arc;
+
+    let mut session = Session::default();
+    let range = Range::new(0, 12_000);
+    let source = SourceId(4);
+    session.pool.insert(
+        source,
+        Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: session.sample_rate.hz(), channels: vec![vec![0.2; 12_000]] })),
+    );
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Surface gain"));
+    let clip = Clip::audio(session.new_clip_id(), "Generated input", source, 0, 0, range.end);
+    session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+    let engine = soundcraft_engine::Engine::new(session);
+    let (player, _audio_callback) = Player::callback_fixture(engine.session_arc());
+    let mut app = SoundApp::new(engine, Some(player), Services::default());
+    let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Fixture surface".into(), "Other MIDI port".into()]);
+    let feed = inputs.feed().clone();
+    let surface = feed.ports().assign("Fixture surface");
+    let other = feed.ports().assign("Other MIDI port");
+    app.midi_inputs = Some(inputs);
+    app.attach_midi(app.player.as_ref().unwrap());
+    app.run("mix.insert", json!({"track": track, "slot": 0, "plugin": "gain"})).unwrap();
+    app.ui.plugin_windows.push((track, 0));
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let check_status = |app: &mut SoundApp, expected| {
+        ctx.enable_accesskit();
+        let output = frame(app, &ctx, raw_input(1024.0, 768.0, 8192));
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        assert!(nodes.iter().any(|(_, node)| node.description() == Some(expected)), "expected {expected:?} in {nodes:?}");
+    };
+    warm(&mut app, &ctx);
+    check_status(&mut app, "Automation off");
+
+    let param = AutoParam::Plugin { slot: 0, param: "gain".into() };
+    let lane = app.engine.session_mut().track_mut(track).unwrap().lane_mut(&param);
+    lane.set_point(0, -12.0);
+    lane.set_point(9_500, -12.0);
+    check_status(&mut app, "Automation read");
+    let before = soundcraft_mix::render_range(app.engine.session(), range, 128);
+    app.run("mix.automation_mode", json!({"track": track, "mode": "latch"})).unwrap();
+    app.run("automation.plugin_arm", json!({"track": track, "slot": 0, "param": "gain", "value": true})).unwrap();
+    check_status(&mut app, "Automation write enabled");
+
+    app.run("setup.midi_surface_parameter", json!({"cc": 24, "binding": {"track": track, "slot": 0, "param": "gain"}})).unwrap();
+    check_status(&mut app, "Automation write enabled");
+    app.run("setup.midi_surface", json!({"source": "Fixture surface", "channel": 3})).unwrap();
+    check_status(&mut app, "Automation write enabled\nControlled by MIDI surface");
+    let lane_before = app.engine.session().track(track).unwrap().lane(&param).unwrap().clone();
+
+    app.run("transport.play", json!({})).unwrap();
+    app.handle_transport(0.0);
+    app.engine.transport.position = 4_200;
+    feed.receive(other, &[0xB2, 24, 127]);
+    feed.receive(surface, &[0xB1, 24, 127]);
+    app.receive_midi_surface();
+    assert_eq!(app.engine.session().track(track).unwrap().lane(&param), Some(&lane_before));
+    feed.receive(surface, &[0xB2, 24, 102]);
+    app.receive_midi_surface();
+    let lane = app.engine.session().track(track).unwrap().lane(&param).unwrap();
+    let expected = soundcraft_dsp::plugin_info("gain").unwrap().param("gain").unwrap().from_normalized(102.0 / 127.0);
+    assert!(lane.points.iter().any(|point| point.at == 4_200 && (point.value - expected).abs() < 1e-6));
+    let after = soundcraft_mix::render_range(app.engine.session(), range, 128);
+    assert!(after[0][5_600] > before[0][5_600] * 2.0);
+    app.run("setup.midi_surface", json!({"source": null})).unwrap();
+    check_status(&mut app, "Automation write enabled");
+}
+
 /// Queue one screenshot request and install its receiver for [`drain`].
 fn request(app: &mut SoundApp, path: Option<&PathBuf>) -> std::sync::mpsc::Receiver<Value> {
     let (tx, rx) = channel();

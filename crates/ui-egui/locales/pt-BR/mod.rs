@@ -67,6 +67,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Undo Layout Recall" => "Desfazer restauração do layout",
         "Redo Layout Recall" => "Refazer restauração do layout",
         "Tiling requires separate Edit and Mix windows." => "Para organizar lado a lado, abra as janelas de edição e mixagem separadamente.",
+        "Controlled by MIDI surface" => "Controlado pela superfície MIDI",
+        "Assign MIDI Surface Parameter" => "Atribuir parâmetro à superfície MIDI",
         "Resize Alternate Playlist Lane" => "Redimensionar faixa da playlist alternativa",
         "Lane height for {}" => "Altura da faixa para {}",
         "Activate Input Assignment" => "Ativar atribuição de entrada",

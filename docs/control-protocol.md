@@ -202,9 +202,16 @@ offers the same settings.
 | Message on the selected port and channel | Action |
 | --- | --- |
 | Control Change 16–23 | Move the first eight faders in session track order. Values 0–127 follow the mixer fader scale. |
+| Control Change 24–31 | Move assigned built-in plug-in controls. Values 0–127 follow the parameter taper. |
 | Note On 60 with nonzero velocity | Play |
 | Note On 61 with nonzero velocity | Stop |
 
 Mapped messages are consumed by the control surface. The other messages still follow
 the session's regular MIDI input routing. Read levels with `session.inspect` and read
 transport state with `engine.execute` and `transport.status`.
+
+Use `setup.midi_surface_parameter` with a control number in `cc` and a `binding` object
+containing `track`, `slot` and `param`. Omit `binding` to read the assignment or pass
+`null` to clear it. The plug-in window identifies controls assigned to the connected
+surface alongside their read or write status. An armed control records received values
+through the ordinary automation writer during playback.

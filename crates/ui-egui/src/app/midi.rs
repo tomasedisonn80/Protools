@@ -178,16 +178,21 @@ impl SoundApp {
         }
     }
 
+    pub(crate) fn midi_surface_source(&self) -> Option<(&str, u8)> {
+        let inputs = self.midi_inputs.as_ref()?;
+        let (source, channel) = soundcraft_engine::cmd::midi_surface(self.engine.session());
+        let source = source.filter(|name| inputs.ports().iter().any(|port| port.open && port.name == *name))?;
+        Some((source, channel))
+    }
+
     pub(crate) fn receive_midi_surface(&mut self) {
         use soundcraft_playback::midi::SurfaceAction;
 
         let Some(inputs) = &self.midi_inputs else { return };
-        let (source, channel) = soundcraft_engine::cmd::midi_surface(self.engine.session());
-        let route = source
-            .filter(|name| inputs.ports().iter().any(|port| port.open && port.name == *name))
-            .map(|name| inputs.feed().ports().assign(name))
-            .filter(|&port| port != u8::MAX)
-            .map(|port| (port, channel - 1));
+        let route = self.midi_surface_source().and_then(|(name, channel)| {
+            let port = inputs.feed().ports().assign(name);
+            (port != u8::MAX).then_some((port, channel - 1))
+        });
         let actions = inputs.feed().take_surface_actions(route);
         for action in actions {
             match action {
@@ -196,6 +201,13 @@ impl SoundApp {
                 }
                 SurfaceAction::Stop => {
                     let _ = self.run("transport.stop", json!({}));
+                }
+                SurfaceAction::Parameter { cc, value } => {
+                    if let Some(binding) = soundcraft_engine::cmd::midi_surface_parameter(self.engine.session(), cc) {
+                        let parameter = binding.parameter;
+                        let value = parameter.from_normalized(f32::from(value) / 127.0);
+                        self.move_insert_parameter(binding.track, binding.slot, parameter.id, value, false);
+                    }
                 }
                 SurfaceAction::Fader { strip, value } => {
                     if let Some(track) = self.engine.session().tracks.get(usize::from(strip)).map(|track| track.id) {

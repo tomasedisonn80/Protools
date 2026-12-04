@@ -19,6 +19,15 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
             continue;
         };
         let Some(info) = crate::mix_window::plugin_info(&ins.plugin) else { continue };
+        let surface_parameters: Vec<_> = if !instrument && app.midi_surface_source().is_some() {
+            soundcraft_engine::cmd::MIDI_SURFACE_PARAMETER_CC
+                .filter_map(|cc| soundcraft_engine::cmd::midi_surface_parameter(app.engine.session(), cc))
+                .filter(|binding| binding.track == tid && binding.slot == slot)
+                .map(|binding| binding.parameter.id)
+                .collect()
+        } else {
+            Vec::new()
+        };
         let place = if instrument { "instrument".to_string() } else { char::from(b'a'.saturating_add(slot as u8)).to_string() };
         let mut open = true;
         let shown = egui::Window::new(format!("{tname} · {place} · {}", info.name))
@@ -159,8 +168,17 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                                 let eligible = soundcraft_dsp::insert_automation_eligible(&ins.plugin, p);
                                 let status = parameter_automation_status(app.engine.session(), tid, &ins, slot, p.id, eligible);
                                 let status = crate::localization::text(status);
-                                ui.label(status);
-                                resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(status));
+                                if surface_parameters.contains(&p.id) {
+                                    let surface = crate::localization::text("Controlled by MIDI surface");
+                                    ui.vertical(|ui| {
+                                        ui.label(status);
+                                        ui.label(surface);
+                                    });
+                                    resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(format!("{status}\n{surface}")));
+                                } else {
+                                    ui.label(status);
+                                    resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(status));
+                                }
                                 if eligible {
                                     let flag = soundcraft_model::plugin_automation_arm_flag(tid, slot, p.id);
                                     let mut armed = app.engine.session().edit.flag(&flag);

@@ -114,6 +114,15 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"shortcuts": rows}))
         }),
         cmd!(noundo "setup.midi_surface", "MIDI Control Surface...", ["Setup", "MIDI"], None, "{source?: port name or null, channel?: 1..16} — bind the open MIDI surface map", always, configure_midi_surface),
+        cmd!(
+            noundo "setup.midi_surface_parameter",
+            "Assign MIDI Surface Parameter",
+            [],
+            None,
+            "{cc: 24..31, binding?: {track, slot, param} or null} — set, clear or query a plug-in control",
+            always,
+            configure_midi_surface_parameter
+        ),
         cmd!(noundo "setup.midi_studio", "MIDI Studio...", ["Setup", "MIDI"], None, "{devices?: [names]} — the MIDI devices in the studio", always, |e, p| {
             let s = e.session_mut();
             if let Some(a) = p.get("devices").and_then(Value::as_array) {
@@ -457,7 +466,68 @@ fn configure_midi_surface(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     let (source, channel) = midi_surface(e.session());
-    Ok(json!({"source": source, "channel": channel, "mapping": {"fader_cc": [16, 17, 18, 19, 20, 21, 22, 23], "play_note": 60, "stop_note": 61}}))
+    Ok(
+        json!({"source": source, "channel": channel, "mapping": {"fader_cc": [16, 17, 18, 19, 20, 21, 22, 23], "parameter_cc": [24, 25, 26, 27, 28, 29, 30, 31], "play_note": 60, "stop_note": 61}}),
+    )
+}
+
+pub struct MidiSurfaceParameter {
+    pub track: TrackId,
+    pub slot: usize,
+    pub parameter: &'static soundcraft_dsp::ParamInfo,
+}
+
+pub const MIDI_SURFACE_PARAMETER_CC: std::ops::RangeInclusive<u8> = 24..=31;
+
+pub fn midi_surface_parameter(session: &Session, cc: u8) -> Option<MidiSurfaceParameter> {
+    let saved = text(&session.edit, &format!("midi.surface.parameter.{cc}"))?;
+    let mut pieces = saved.splitn(4, ':');
+    let track = TrackId(pieces.next()?.parse().ok()?);
+    let slot: usize = pieces.next()?.parse().ok()?;
+    let plugin = pieces.next()?;
+    let param = pieces.next()?;
+    let insert = session.track(track)?.mixer.inserts.get(slot)?.as_ref()?;
+    if insert.plugin != plugin {
+        return None;
+    }
+    let parameter = soundcraft_dsp::plugin_info(plugin)?.param(param)?;
+    soundcraft_dsp::insert_automation_eligible(plugin, parameter).then_some(MidiSurfaceParameter { track, slot, parameter })
+}
+
+fn configure_midi_surface_parameter(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "setup.midi_surface_parameter";
+    let cc = p
+        .get("cc")
+        .and_then(Value::as_u64)
+        .and_then(|cc| u8::try_from(cc).ok())
+        .filter(|cc| MIDI_SURFACE_PARAMETER_CC.contains(cc))
+        .ok_or_else(|| bad(id, "choose a controller number from 24 to 31"))?;
+    if let Some(binding) = p.get("binding") {
+        let value = if binding.is_null() {
+            None
+        } else {
+            let track = track_param(e, id, binding, "track")?.ok_or_else(|| bad(id, "choose a track"))?;
+            let slot = binding
+                .get("slot")
+                .and_then(|value| super::mix::slot_value(value, soundcraft_model::INSERT_SLOTS))
+                .ok_or_else(|| bad(id, "choose an insert slot"))?;
+            let insert = e
+                .session()
+                .track(track)
+                .and_then(|t| t.mixer.inserts.get(slot))
+                .and_then(Option::as_ref)
+                .ok_or_else(|| bad(id, "choose a populated insert slot"))?;
+            let parameter = str_param(binding, "param")
+                .and_then(|param| soundcraft_dsp::plugin_info(&insert.plugin)?.param(param))
+                .filter(|parameter| soundcraft_dsp::insert_automation_eligible(&insert.plugin, parameter))
+                .ok_or_else(|| bad(id, "choose a continuous built-in plug-in parameter"))?;
+            Some(format!("{}:{slot}:{}:{}", track.0, insert.plugin, parameter.id))
+        };
+        set_text(&mut e.session_mut().edit, &format!("midi.surface.parameter.{cc}"), value.as_deref());
+    }
+    let binding =
+        midi_surface_parameter(e.session(), cc).map(|binding| json!({"track": binding.track, "slot": binding.slot, "param": binding.parameter.id}));
+    Ok(json!({"cc": cc, "binding": binding}))
 }
 
 fn peripherals(e: &mut Engine, p: &Value) -> Result<Value> {
