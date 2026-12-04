@@ -218,3 +218,123 @@ fn exterior_check_uses_the_selected_processor_limits() {
     engine.execute("clip.warp_exterior", &proposal).unwrap();
     assert_eq!(pcm(&engine, track, 6950, 6951)[0][0], 0.8);
 }
+
+#[test]
+fn elastic_input_attenuates_the_actual_processor_input_and_keeps_gain_controls_editable() {
+    let mut session = Session { bit_depth: BitDepthSetting::Float32, ..Default::default() };
+    let sr = session.sample_rate.hz();
+    let duration = 6400;
+    let offset = 137;
+    // Original near-clipping stereo fixture with unequal channels and audible input transients.
+    let left = (0..offset + duration + 175)
+        .map(|frame| {
+            let gain = if frame % 1280 < 840 { 1.2 } else { 0.18 };
+            (frame as f32 * 0.095).sin() * gain
+        })
+        .collect::<Vec<_>>();
+    let raw = vec![left.clone(), left.iter().map(|sample| -0.72 * sample).collect()];
+    let source = io::add_source(
+        &mut session,
+        "Generated near-clipping stretch input",
+        craft_audio::AudioBuffer { sample_rate: sr, channels: raw.clone() },
+        None,
+        FileFormat::Wav,
+    );
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Elastic input"));
+    session.track_mut(track).unwrap().mixer.volume_db = -9.25;
+    let mut original = Clip::audio(session.new_clip_id(), "Near clipping", source, offset as i64, 10_000, duration as i64);
+    original.gain_db = -1.75;
+    original.gain_env = vec![(0, -3.0), (3200, 1.0), (6399, -2.0)];
+    soundcraft_engine::edit::place_clip(&mut session, track, original.clone());
+    let mut engine = Engine::new(session);
+    engine.execute("track.elastic", &json!({"track": track, "algorithm": "rhythmic"})).unwrap();
+    engine.execute("clip.elastic_properties", &json!({"clip": original.id, "ratio": 1.25})).unwrap();
+    let before = engine.session_arc();
+    let loud = before.find_clip(original.id).unwrap().1;
+    assert!(soundcraft_engine::edit::clip_has_elastic_render_over(&before, loud));
+
+    engine.execute("clip.elastic_properties", &json!({"clip": original.id, "input_db": -8})).unwrap();
+    let after = engine.session_arc();
+    let clip = after.find_clip(original.id).unwrap().1;
+    assert_eq!(clip.range(), loud.range());
+    assert_eq!(clip.gain_db, original.gain_db);
+    assert_eq!(clip.gain_env, original.gain_env);
+    assert_eq!(after.track(track).unwrap().mixer.volume_db, -9.25);
+    assert!(!soundcraft_engine::edit::clip_has_elastic_render_over(&after, clip));
+    assert_eq!(soundcraft_engine::cmd::elastic_input_db(&after, original.id), -8.0);
+    let attenuated = soundcraft_dsp::db_to_gain(-8.0);
+    let input: Vec<Vec<f32>> =
+        raw.iter().map(|channel| channel[offset..offset + duration].iter().map(|sample| sample * attenuated).collect()).collect();
+    let expected = soundcraft_dsp::offline::stretch_rhythmic(&input, 1.25, sr as f32);
+    let rendered = clip.source().unwrap();
+    assert_ne!(rendered, loud.source().unwrap());
+    assert_eq!(after.pool.get(rendered).unwrap().buffer.channels, expected);
+    assert_eq!(after.pool.get(source).unwrap().buffer.channels, raw);
+    let invalid = engine.execute("clip.elastic_properties", &json!({"clip": original.id, "input_db": 3})).unwrap_err();
+    assert!(invalid.to_string().contains("between -60 and 0 dB"));
+    assert_eq!(engine.session(), after.as_ref());
+    assert!(engine.undo());
+    assert_eq!(engine.session(), before.as_ref());
+    assert!(engine.redo());
+    assert_eq!(engine.session(), after.as_ref());
+
+    let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-elastic-input").unwrap();
+    let path = dir.join("Elastic input.scraft");
+    io::save_session(&mut engine, path.to_str().unwrap()).unwrap();
+    let mut reopened = Engine::default();
+    assert!(io::open_session(&mut reopened, path.to_str().unwrap()).unwrap().is_empty());
+    let saved = reopened.session();
+    let clip = saved.find_clip(original.id).unwrap().1;
+    assert_eq!(soundcraft_engine::cmd::elastic_input_db(saved, original.id), -8.0);
+    assert_eq!(saved.pool.get(rendered).unwrap().buffer.channels, expected);
+    assert_eq!(clip.gain_env, original.gain_env);
+    assert_eq!(saved.track(track).unwrap().mixer.volume_db, -9.25);
+    assert!(!soundcraft_engine::edit::clip_has_elastic_render_over(saved, clip));
+    reopened.execute("clip.reset_warp", &json!({"clip": original.id})).unwrap();
+    assert_eq!(reopened.session().find_clip(original.id).unwrap().1, &original);
+    assert_eq!(soundcraft_engine::cmd::elastic_input_db(reopened.session(), original.id), -8.0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn elastic_input_before_varispeed_keeps_timing_and_can_be_cleared() {
+    let (mut engine, track, clip) = fixture();
+    engine.execute("clip.elastic_properties", &json!({"clip": clip.id, "ratio": 1.25})).unwrap();
+    let unattenuated = pcm(&engine, track, clip.start, clip.end());
+    let baseline_peak = unattenuated[0][750];
+    assert_eq!(baseline_peak, 0.3);
+    engine.execute("clip.elastic_properties", &json!({"clip": clip.id, "input_db": -6})).unwrap();
+    let altered = engine.session().find_clip(clip.id).unwrap().1;
+    assert_eq!(altered.range(), clip.range());
+    assert_ne!(altered.source(), clip.source());
+    let attenuated = pcm(&engine, track, clip.start, clip.end());
+    assert_eq!(attenuated[0][750], baseline_peak * soundcraft_dsp::db_to_gain(-6.0));
+    assert!(
+        unattenuated
+            .iter()
+            .zip(attenuated)
+            .all(|(dry, wet)| { dry.iter().zip(wet).all(|(dry, wet)| (wet - dry * soundcraft_dsp::db_to_gain(-6.0)).abs() < 1e-7) })
+    );
+    engine.execute("clip.elastic_properties", &json!({"clip": clip.id, "input_db": 0})).unwrap();
+    let restored = engine.session().find_clip(clip.id).unwrap().1;
+    assert_eq!(restored.source(), clip.source());
+    assert_eq!(restored.stretch, 1.25);
+    assert_eq!(pcm(&engine, track, clip.start, clip.end()), unattenuated);
+}
+
+#[test]
+fn exterior_attenuation_is_applied_before_resampling_and_leaves_fixed_audio_intact() {
+    let (mut engine, track, clip) = fixture();
+    let dry = pcm(&engine, track, 4000, 8550);
+    engine.execute("clip.warp_anchors", &json!({"clip": clip.id, "anchors": [600, 2900]})).unwrap();
+    let before = engine.session_arc();
+    engine.execute("clip.warp_exterior", &json!({"clip": clip.id, "source": 3560, "target": 7890, "input_db": -6})).unwrap();
+    let wet = pcm(&engine, track, 4000, 8550);
+    for (dry, wet) in dry.iter().zip(&wet) {
+        assert_eq!(&dry[..=2900], &wet[..=2900]);
+        assert_eq!(wet[3890], dry[3560] * soundcraft_dsp::db_to_gain(-6.0));
+    }
+    assert_eq!(soundcraft_engine::cmd::elastic_input_db(engine.session(), clip.id), -6.0);
+    assert!(engine.undo());
+    assert_eq!(engine.session(), before.as_ref());
+}

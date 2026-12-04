@@ -172,7 +172,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Elastic Properties",
             ["Clip"],
             Some("Alt+5"),
-            "{clips?, ratio?: 1.0} — on Elastic Audio tracks (polyphonic/rhythmic/monophonic/x-form) the stretch is rendered pitch-preserving; elsewhere it is varispeed",
+            "{clips?, ratio?: 1.0, input_db?: -60..0} — set input attenuation, apply a pitch-preserving stretch on Elastic tracks, or apply varispeed elsewhere",
             has_selection,
             elastic
         ),
@@ -223,7 +223,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Move Exterior Transient",
             [],
             None,
-            "{clip?, source: sample offset within original clip, target: timeline position}",
+            "{clip?, source: sample offset within original clip, target: timeline position, input_db?: -60..0}",
             has_selection,
             super::clip_warp::move_exterior
         ),
@@ -303,24 +303,60 @@ pub fn specs() -> Vec<CommandSpec> {
 /// Warp clips. On Elastic tracks the material is rendered with a pitch-preserving time stretch
 /// (the original source is remembered in `edit.values` so Remove Warp restores it).
 fn elastic(e: &mut Engine, p: &Value) -> Result<Value> {
+    use super::clip_stretch_input as input;
+
+    const COMMAND: &str = "clip.elastic_properties";
     let ids = clip_ids_param(e, p);
-    let ratio = f64_or(p, "ratio", 1.0).clamp(0.05, 20.0);
-    let s = e.session_mut();
+    let requested_ratio = f64_or(p, "ratio", 1.0).clamp(0.05, 20.0);
+    let input_db = input::param(p, COMMAND)?;
+    let input_only = input_db.is_some() && p.get("ratio").is_none();
+    let mut ratio = requested_ratio;
     let mut rendered = 0;
-    for id in &ids {
-        let Some((t, c)) = s.find_clip(*id).map(|(t, c)| (t, c.clone())) else { continue };
-        if super::clip_warp::has_rendered_warp(s, *id) {
-            return Err(bad("clip.elastic_properties", "reset Warp timing before applying a uniform stretch"));
+    for id in ids {
+        let s = e.session();
+        let Some((track, clip)) = s.find_clip(id).map(|(track, clip)| (track, clip.clone())) else { continue };
+        let exterior = super::clip_warp::has_rendered_warp(s, id);
+        let timing_edited = crate::edit::clip_needs_elastic_resolution(s, &clip);
+        if exterior && !input_only {
+            return Err(bad(COMMAND, "reset Warp timing before applying a uniform stretch"));
         }
-        super::clip_warp::forget(s, *id);
-        if pitch_preserving_elastic(s, t) && c.is_audio() {
-            let base = unwarped_clip(s, c);
-            rendered += usize::from(render_elastic(s, t, base, ratio, "clip.elastic_properties")?);
-        } else if let Some(clip) = s.find_clip_mut(*id) {
-            clip.stretch = ratio;
+        if input_db.is_some() && (clip.edit_locked || clip.time_locked) {
+            return Err(bad(COMMAND, format!("unlock `{}` to change its Elastic input", clip.name)));
+        }
+        if input_only {
+            ratio = elastic_ratio(s, id).unwrap_or(1.0);
+        }
+        let changed_input = input_db.filter(|db| *db != input::elastic_input_db(s, id));
+        let apply_stretch = !input_only || (!exterior && timing_edited && changed_input.is_some());
+        if apply_stretch || changed_input.is_some() {
+            let s = e.session_mut();
+            if let Some(db) = changed_input {
+                input::store(s, id, db);
+            }
+            if apply_stretch {
+                rendered += usize::from(apply_elastic(s, track, clip, ratio, COMMAND)?);
+            }
         }
     }
     Ok(json!({"ratio": ratio, "rendered": rendered}))
+}
+
+fn apply_elastic(s: &mut Session, track: TrackId, clip: Clip, ratio: f64, command: &str) -> Result<bool> {
+    use super::clip_stretch_input as input;
+
+    let id = clip.id;
+    super::clip_warp::forget(s, id);
+    if pitch_preserving_elastic(s, track) && clip.is_audio() {
+        let base = unwarped_clip(s, clip);
+        return render_elastic(s, track, base, ratio, command);
+    }
+    if clip.is_audio() && (input::elastic_input_db(s, id) != 0.0 || input::is_attenuated_varispeed(s, id)) {
+        return input::render_varispeed(s, track, clip, ratio, command);
+    }
+    if let Some(clip) = s.find_clip_mut(id) {
+        clip.stretch = ratio;
+    }
+    Ok(false)
 }
 
 pub(super) fn pitch_preserving_elastic(s: &Session, track: TrackId) -> bool {
@@ -358,21 +394,27 @@ pub(crate) fn prepare_elastic_clip(
     command: &str,
 ) -> Result<Option<Clip>> {
     let id = base.id;
-    let Some(source) = super::more_util::render_stretched_on_track(s, track, command, &base, out_len)? else { return Ok(None) };
-    let key = |field| crate::edit::elastic_key(id, field);
-    if warp_original(s, id).is_none()
-        && let ClipContent::Audio { source, offset } = base.content
-    {
-        s.edit.values.insert(key("src"), source.0 as f64);
-        s.edit.values.insert(key("off"), offset as f64);
-        s.edit.values.insert(key("len"), base.length as f64);
+    let input_gain = super::clip_stretch_input::gain(s, id);
+    let Some(source) = super::more_util::render_stretched_on_track(s, track, command, &base, out_len, input_gain)? else { return Ok(None) };
+    if let ClipContent::Audio { source, offset } = base.content {
+        remember_warp_original(s, id, source, offset, base.length);
     }
-    s.edit.values.insert(key("ratio"), ratio);
+    s.edit.values.remove(&crate::edit::elastic_key(id, "input_varispeed"));
+    s.edit.values.insert(crate::edit::elastic_key(id, "ratio"), ratio);
     base.content = ClipContent::Audio { source, offset: 0 };
     base.length = out_len;
     base.stretch = 1.0;
     base.clamp_fades();
     Ok(Some(base))
+}
+
+pub(super) fn remember_warp_original(s: &mut Session, id: ClipId, source: soundcraft_model::SourceId, offset: Samples, len: Samples) {
+    if legacy_warp_original(s, id).is_none() {
+        let key = |field| crate::edit::elastic_key(id, field);
+        s.edit.values.insert(key("src"), source.0 as f64);
+        s.edit.values.insert(key("off"), offset as f64);
+        s.edit.values.insert(key("len"), len as f64);
+    }
 }
 
 pub(super) fn forget_rendered_warp(s: &mut Session, clip: ClipId) {
@@ -381,7 +423,7 @@ pub(super) fn forget_rendered_warp(s: &mut Session, clip: ClipId) {
 }
 
 pub(super) fn clear_legacy_warp(s: &mut Session, clip: ClipId) {
-    for field in ["src", "off", "len", "ratio"] {
+    for field in ["src", "off", "len", "ratio", "input_varispeed"] {
         s.edit.values.remove(&crate::edit::elastic_key(clip, field));
     }
 }

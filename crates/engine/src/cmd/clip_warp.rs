@@ -391,7 +391,7 @@ pub(super) fn ensure_space(s: &Session, track: TrackId, clip: &Clip, range: Rang
     Ok(())
 }
 
-fn render(s: &Session, track: TrackId, clip: &Clip, warp: &Warp, exterior: &Exterior) -> Result<AudioBuffer> {
+fn render(s: &Session, track: TrackId, clip: &Clip, warp: &Warp, exterior: &Exterior, input_gain: f32) -> Result<AudioBuffer> {
     let ClipContent::Audio { source, offset } = clip.content else { return Err(bad(MOVE, "select one audio clip")) };
     let fixed = s.pool.get(source).ok_or_else(|| bad(MOVE, "the current clip audio is unavailable"))?;
     let original = s.pool.get(warp.source.id).ok_or_else(|| bad(MOVE, "the original clip audio is unavailable"))?;
@@ -409,7 +409,7 @@ fn render(s: &Session, track: TrackId, clip: &Clip, warp: &Warp, exterior: &Exte
     let algorithm = s.track(track).and_then(|track| track.elastic.as_deref());
     let stretch = algorithm.filter(|mode| *mode != "varispeed").map(|_| more_util::time_stretcher(algorithm));
     let sr = s.sample_rate;
-    let [first, second] = segments.map(|segment| segment.render(&original.buffer.channels, clip, warp.source.offset, stretch, sr.hz()));
+    let [first, second] = segments.map(|segment| segment.render(&original.buffer.channels, clip, warp.source.offset, stretch, sr.hz(), input_gain));
     let channels = first
         .into_iter()
         .zip(second)
@@ -445,6 +445,7 @@ impl Segment {
         original_offset: Samples,
         stretch: Option<more_util::TimeStretcher>,
         sr: u32,
+        input_gain: f32,
     ) -> Vec<Vec<f32>> {
         let ratio = self.target_len as f64 / self.source_len as f64;
         let mut span = clip.clone();
@@ -452,7 +453,12 @@ impl Segment {
         if let Some(stretch) = stretch.filter(|_| self.target_len != self.source_len) {
             span.stretch = 1.0;
             span.length = self.source_len;
-            let input: Vec<_> = channels.iter().map(|pcm| soundcraft_mix::render_clip_source_channel(pcm, &span, offset)).collect();
+            let input: Vec<_> = channels
+                .iter()
+                .map(|pcm| {
+                    soundcraft_mix::render_clip_source_span(pcm, &span, offset, 0..self.source_len).map(|sample| sample * input_gain).collect()
+                })
+                .collect();
             let mut output = stretch(&input, ratio, sr as f32);
             for (output, input) in output.iter_mut().zip(&input) {
                 output.resize(self.target_len as usize, 0.0);
@@ -463,6 +469,9 @@ impl Segment {
         }
         span.stretch = ratio;
         span.length = self.target_len;
+        if input_gain != 1.0 {
+            return super::clip_stretch_input::varispeed(channels, &span, offset, self.source_len + 1, input_gain, ratio);
+        }
         channels.iter().map(|pcm| soundcraft_mix::render_clip_source_channel(pcm, &span, offset)).collect()
     }
 }
@@ -487,7 +496,9 @@ pub(super) fn move_exterior(e: &mut Engine, p: &Value) -> Result<Value> {
     exterior.preview(s, track, clip, &warp).ensure_supported()?;
     exterior.check_timeline()?;
     ensure_space(s, track, clip, exterior.range, MOVE)?;
-    let audio = render(s, track, clip, &warp, &exterior)?;
+    let input_db = super::clip_stretch_input::param(p, MOVE)?;
+    let gain = input_db.map_or_else(|| super::clip_stretch_input::gain(s, clip.id), |db| soundcraft_dsp::db_to_gain(db as f32));
+    let audio = render(s, track, clip, &warp, &exterior, gain)?;
 
     let mut next = clip.clone();
     set_range(&mut next, exterior.range);
@@ -505,6 +516,9 @@ pub(super) fn move_exterior(e: &mut Engine, p: &Value) -> Result<Value> {
     next.content = ClipContent::Audio { source, offset: 0 };
     next.stretch = 1.0;
     let id = next.id;
+    if let Some(db) = input_db {
+        super::clip_stretch_input::store(s, id, db);
+    }
     super::clip::clear_legacy_warp(s, id);
     s.edit.values.remove(&format!("clip.len0.{}", id.0));
     store(s, id, encoded);

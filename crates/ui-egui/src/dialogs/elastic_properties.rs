@@ -4,8 +4,8 @@ use egui::{Context, Ui};
 use serde_json::json;
 use soundcraft_engine::Engine;
 use soundcraft_engine::cmd::{
-    ClipSourceMeter, ClipTempoEstimate, ClipTempoInput, WarpMap, clip_ids_param, declared_clip_meter, declared_clip_tempo, elastic_ratio,
-    preview_exterior_warp, valid_declared_tempo, warp_map,
+    ClipSourceMeter, ClipTempoEstimate, ClipTempoInput, MIN_ELASTIC_INPUT_DB, WarpMap, clip_ids_param, declared_clip_meter, declared_clip_tempo,
+    elastic_input_db, elastic_ratio, preview_exterior_warp, valid_declared_tempo, warp_map,
 };
 use soundcraft_model::ClipId;
 use std::sync::{Arc, OnceLock};
@@ -26,6 +26,8 @@ pub struct ElasticProperties {
     name: String,
     initial_ratio: f64,
     ratio: f64,
+    initial_input_db: f64,
+    input_db: f64,
     initial_source_bpm: Option<f64>,
     source_bpm: String,
     initial_meter: Option<ClipSourceMeter>,
@@ -49,12 +51,12 @@ impl WarpControls {
         Self { map, anchors, source: String::new(), target: target.to_string() }
     }
 
-    fn show(&mut self, app: &SoundApp, ui: &mut Ui, clip: ClipId) -> Option<DialogCommand> {
+    fn show(&mut self, app: &SoundApp, ui: &mut Ui, clip: ClipId, input_db: f64) -> Option<DialogCommand> {
         if let Some(action) = self.anchor_controls(ui, clip) {
             return Some(action);
         }
         if !self.map.anchors.is_empty()
-            && let Some(action) = self.exterior_controls(app, ui, clip)
+            && let Some(action) = self.exterior_controls(app, ui, clip, input_db)
         {
             return Some(action);
         }
@@ -75,7 +77,7 @@ impl WarpControls {
         None
     }
 
-    fn exterior_controls(&mut self, app: &SoundApp, ui: &mut Ui, clip: ClipId) -> Option<DialogCommand> {
+    fn exterior_controls(&mut self, app: &SoundApp, ui: &mut Ui, clip: ClipId, input_db: f64) -> Option<DialogCommand> {
         ui.label(text("Pinned source offset → timeline sample"));
         egui::ScrollArea::vertical().id_salt("warp_anchor_positions").max_height(66.0).show(ui, |ui| {
             for pin in &self.map.anchors {
@@ -91,7 +93,7 @@ impl WarpControls {
         if ui.add_enabled(positions.is_some(), egui::Button::new(text("Move Exterior Transient"))).clicked()
             && let Some((source, target)) = positions
         {
-            return Some(("clip.warp_exterior".into(), json!({"clip": clip, "source": source, "target": target})));
+            return Some(("clip.warp_exterior".into(), json!({"clip": clip, "source": source, "target": target, "input_db": input_db})));
         }
         None
     }
@@ -138,6 +140,7 @@ impl ElasticProperties {
         let first = *clips.first()?;
         let (_, clip) = s.find_clip(first)?;
         let ratio = elastic_ratio(s, first)?;
+        let input_db = elastic_input_db(s, first);
         let initial_source_bpm = declared_clip_tempo(s, first);
         let source_bpm = initial_source_bpm.map(|bpm| bpm.to_string()).unwrap_or_default();
         let initial_meter = declared_clip_meter(s, first);
@@ -149,6 +152,8 @@ impl ElasticProperties {
             name: clip.name.clone(),
             initial_ratio: ratio,
             ratio,
+            initial_input_db: input_db,
+            input_db,
             initial_source_bpm,
             source_bpm,
             initial_meter,
@@ -170,20 +175,48 @@ impl ElasticProperties {
             return Some(action);
         }
 
+        self.input_control(ui);
         if let Some(warp) = &mut self.warp
-            && let Some(action) = ui.collapsing(text("Warp Anchors"), |ui| warp.show(app, ui, self.first)).body_returned.flatten()
+            && let Some(action) = ui.collapsing(text("Warp Anchors"), |ui| warp.show(app, ui, self.first, self.input_db)).body_returned.flatten()
         {
             return Some(action);
         }
 
+        self.stretch_controls(ui, enter)
+    }
+
+    fn input_control(&mut self, ui: &mut Ui) {
+        let label = text("Elastic input attenuation (dB)");
+        ui.horizontal(|ui| {
+            ui.label(label);
+            ui.add(egui::DragValue::new(&mut self.input_db).range(MIN_ELASTIC_INPUT_DB..=0.0).speed(0.25).max_decimals(2)).accessible_name(label);
+        });
+        if self.warp.as_ref().is_some_and(|warp| warp.map.exterior_rendered) && self.input_db != self.initial_input_db {
+            ui.label(text("Elastic input applies to the next exterior edit."));
+        }
+    }
+
+    fn stretch_controls(&mut self, ui: &mut Ui, enter: bool) -> Option<DialogCommand> {
         let label = text("Stretch ratio");
         ui.horizontal(|ui| {
             ui.label(label);
             ui.add(egui::DragValue::new(&mut self.ratio).range(0.05..=20.0).speed(0.01).fixed_decimals(2)).accessible_name(label);
         });
-        let changed = self.warp.as_ref().is_none_or(|warp| !warp.map.exterior_rendered) && (self.ratio != self.initial_ratio || self.clips.len() > 1);
-        buttons_enabled(ui, "Apply Stretch", enter, changed)
-            .then(|| ("clip.elastic_properties".into(), json!({"clips": self.clips, "ratio": self.ratio})))
+        let input_changed = self.input_db != self.initial_input_db;
+        let ratio_changed =
+            self.warp.as_ref().is_none_or(|warp| !warp.map.exterior_rendered) && (self.ratio != self.initial_ratio || self.clips.len() > 1);
+        let button = if input_changed && !ratio_changed { "Apply Elastic Input" } else { "Apply Stretch" };
+        if buttons_enabled(ui, button, enter, input_changed || ratio_changed) {
+            let mut params = json!({"clips": self.clips});
+            if ratio_changed {
+                params["ratio"] = json!(self.ratio);
+            }
+            if input_changed {
+                params["input_db"] = json!(self.input_db);
+            }
+            return Some(("clip.elastic_properties".into(), params));
+        }
+        None
     }
 
     fn source_meter_controls(&mut self, ui: &mut Ui) -> Option<DialogCommand> {

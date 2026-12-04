@@ -982,3 +982,30 @@ fn elastic_properties_identifies_the_unsupported_segment_and_allows_correction()
     assert_eq!(pcm[0][2900], 0.5);
     assert_eq!(pcm[0][3037], 0.8);
 }
+
+#[test]
+fn elastic_properties_applies_input_attenuation_without_moving_the_clip_or_track_gain() {
+    use egui::accesskit::Role;
+
+    let samples = (0..6400).map(|frame| (frame as f32 * 0.125).sin() * 1.2).collect();
+    let (mut h, track, id, _) = elastic_harness(samples, 4000, Some("polyphonic"));
+    h.state_mut().engine.session_mut().find_clip_mut(id).unwrap().gain_env = vec![(0, -2.0), (4800, 0.5)];
+    h.state_mut().engine.session_mut().track_mut(track).unwrap().mixer.volume_db = -7.0;
+    h.state_mut().engine.execute("clip.elastic_properties", &json!({"clip": id, "ratio": 1.25})).unwrap();
+    let before = h.state().engine.session_arc();
+    let original = before.find_clip(id).unwrap().1;
+    assert!(soundcraft_engine::edit::clip_has_elastic_render_over(&before, original));
+    open_elastic_properties(&mut h);
+    h.get_by_role_and_label(Role::SpinButton, "Elastic input attenuation (dB)").set_value_accesskit(-8.0);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Apply Elastic Input").click();
+    h.run_steps(6);
+    let s = h.state().engine.session();
+    let processed = s.find_clip(id).unwrap().1;
+    assert_eq!(processed.range(), original.range());
+    assert_eq!(processed.gain_env, original.gain_env);
+    assert_eq!(s.track(track).unwrap().mixer.volume_db, -7.0);
+    assert!(!soundcraft_engine::edit::clip_has_elastic_render_over(s, processed));
+    let peak = s.pool.get(processed.source().unwrap()).unwrap().buffer.channels[0].iter().fold(0.0_f32, |p, sample| p.max(sample.abs()));
+    assert!((0.25..0.8).contains(&peak), "attenuated stretch has peak {peak}");
+}

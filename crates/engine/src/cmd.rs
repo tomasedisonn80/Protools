@@ -21,6 +21,7 @@ mod clip;
 mod clip_list;
 mod clip_more;
 mod clip_pitch;
+mod clip_stretch_input;
 mod clip_tempo;
 pub(crate) mod clip_warp;
 mod edit;
@@ -68,6 +69,7 @@ pub(crate) use clip::loop_fades::loop_fade_original;
 pub(crate) use clip::{prepare_elastic_clip, warp_original};
 pub(crate) use clip_pitch::pitch_correction_original;
 pub use clip_pitch::selected_pitch_shift;
+pub use clip_stretch_input::{MIN_ELASTIC_INPUT_DB, elastic_input_db};
 pub(crate) use clip_tempo::workspace_source_tempo;
 pub use clip_tempo::{
     ClipSourceBar, ClipSourceMeter, ClipTempoEstimate, ClipTempoInput, declared_clip_meter, declared_clip_tempo, valid_declared_tempo,
