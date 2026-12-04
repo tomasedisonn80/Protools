@@ -1,8 +1,8 @@
-//! Reusable audio ranges independent of the clips on the timeline.
+//! Reusable audio ranges and imported MIDI clips independent of the timeline.
 
 use crate::{Engine, Result, cmd, edit};
 use serde_json::{Value, json};
-use soundcraft_model::{ChannelFormat, Clip, ClipId, EditMode, Session, SourceId, TrackKind};
+use soundcraft_model::{ChannelFormat, Clip, ClipContent, ClipId, EditMode, Session, SourceId, TrackKind};
 use soundcraft_time::MAX_POSITION;
 
 const PREFIX: &str = "session.captured_clip=";
@@ -11,7 +11,7 @@ const PLACE: &str = "clip.place_captured";
 
 fn decode(flag: &str) -> Option<Clip> {
     let encoded = flag.strip_prefix(PREFIX)?;
-    serde_json::from_str::<Clip>(encoded).ok().filter(|clip| clip.is_audio() && clip.length > 0)
+    serde_json::from_str::<Clip>(encoded).ok().filter(|clip| !clip.is_video() && clip.length > 0)
 }
 
 /// Project-owned Clip List entries. The namespaced records travel in older session readers too.
@@ -25,6 +25,12 @@ pub(crate) fn sources(session: &Session) -> impl Iterator<Item = SourceId> + '_ 
 
 pub(crate) fn remove(session: &mut Session, ids: &std::collections::BTreeSet<ClipId>) {
     session.edit.flags.retain(|flag| decode(flag).is_none_or(|clip| !ids.contains(&clip.id)));
+}
+
+pub(crate) fn store(session: &mut Session, clip: &Clip, command: &str) -> Result<()> {
+    let encoded = serde_json::to_string(clip).map_err(|error| cmd::bad(command, error.to_string()))?;
+    session.edit.flags.insert(format!("{PREFIX}{encoded}"));
+    Ok(())
 }
 
 pub(crate) fn capture(engine: &mut Engine, params: &Value) -> Result<Value> {
@@ -52,8 +58,7 @@ pub(crate) fn capture(engine: &mut Engine, params: &Value) -> Result<Value> {
         clip.edit_locked = false;
         clip.time_locked = false;
         clip.auto_name = None;
-        let encoded = serde_json::to_string(clip).map_err(|error| cmd::bad(CAPTURE, error.to_string()))?;
-        session.edit.flags.insert(format!("{PREFIX}{encoded}"));
+        store(session, clip, CAPTURE)?;
     }
     let ids: Vec<_> = clips.into_iter().map(|clip| clip.id).collect();
     Ok(json!({"clips": ids.len(), "ids": ids}))
@@ -63,21 +68,31 @@ pub(crate) fn place(engine: &mut Engine, params: &Value) -> Result<Value> {
     let id = params.get("capture").and_then(Value::as_u64).map(ClipId).ok_or_else(|| cmd::bad(PLACE, "`capture` id is required"))?;
     let session = engine.session();
     let mut clip = list(session).find(|clip| clip.id == id).ok_or_else(|| cmd::bad(PLACE, "no captured clip with that id"))?;
-    let source = clip.source().and_then(|id| session.source(id)).ok_or_else(|| cmd::bad(PLACE, "the captured clip's audio source is missing"))?;
-    let format = ChannelFormat::for_channels(usize::from(source.channels));
+    let (kind, format) = if clip.is_audio() {
+        let source = clip.source().and_then(|id| session.source(id)).ok_or_else(|| cmd::bad(PLACE, "the captured clip's audio source is missing"))?;
+        (TrackKind::Audio, ChannelFormat::for_channels(usize::from(source.channels)))
+    } else {
+        (TrackKind::Midi, ChannelFormat::Mono)
+    };
     let destination = cmd::track_param(engine, PLACE, params, "track")?;
+    if let Some(track) = destination
+        && !session.track(track).is_some_and(|track| if kind == TrackKind::Midi { track.kind.is_midi() } else { track.kind == kind })
+    {
+        let message =
+            if kind == TrackKind::Midi { "captured MIDI belongs on a MIDI or Instrument track" } else { "captured audio belongs on an audio track" };
+        return Err(cmd::bad(PLACE, message));
+    }
     let at = cmd::position_param(engine, PLACE, params, "at")?.unwrap_or(session.edit.selection.start).clamp(0, MAX_POSITION);
     let session = engine.session_mut();
-    let track = match destination {
-        Some(track) if session.track(track).is_some_and(|track| track.kind == TrackKind::Audio) => track,
-        Some(_) => return Err(cmd::bad(PLACE, "captured audio belongs on an audio track")),
-        None => {
-            let track = session.add_track(TrackKind::Audio, format, Some(&clip.name));
-            crate::no_input::assign_first_input(session, track)
-        }
-    };
+    let track = destination.unwrap_or_else(|| {
+        let track = session.add_track(kind, format, Some(&clip.name));
+        if kind == TrackKind::Audio { crate::no_input::assign_first_input(session, track) } else { track }
+    });
     let shuffle = session.edit.edit_mode == EditMode::Shuffle;
     let at = if shuffle { edit::shuffle_slot(session, track, at, &[]) } else { at };
+    if let ClipContent::Midi { sequence } = &clip.content {
+        clip.length = crate::io::midi_clip_length(sequence, &session.tempo, session.sample_rate, at);
+    }
     if at > MAX_POSITION.saturating_sub(clip.length) {
         return Err(cmd::bad(PLACE, "the captured clip does not fit at that timeline position"));
     }

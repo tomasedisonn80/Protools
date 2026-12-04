@@ -1262,6 +1262,7 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Clip Gain Line" => "Linha de ganho do clipe",
         "Clip Groups..." => "Grupos de clipes...",
         "Clip List" => "Lista de clipes",
+        "Clip List only" => "Somente lista de clipes",
         "Close All Workspaces" => "Fechar todas as áreas de trabalho",
         "Close Session" => "Fechar sessão",
         "Close Window" => "Fechar janela",

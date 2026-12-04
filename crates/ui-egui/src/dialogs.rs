@@ -236,7 +236,7 @@ pub enum Dialog {
     ImportMidi {
         path: String,
         split_channels: bool,
-        plain_midi: bool,
+        track_kind: &'static str,
         tempo_map: bool,
         key_signatures: bool,
     },
@@ -885,7 +885,9 @@ impl Dialogs {
                 template_category: None,
             },
             "file.import_audio" => Dialog::PathPrompt { cmd: id.into(), title: "Import Audio".into(), path: home, key: "path".into() },
-            "file.import_midi" => Dialog::ImportMidi { path: home, split_channels: false, plain_midi: false, tempo_map: true, key_signatures: false },
+            "file.import_midi" => {
+                Dialog::ImportMidi { path: home, split_channels: false, track_kind: "instrument", tempo_map: true, key_signatures: false }
+            }
             "file.import_video" => Dialog::ImportVideo { path: String::new(), destination: None, import_audio: true },
             "file.bounce_movie" => Dialog::BounceMovie {
                 path: bounce_dialog_path(e, "mov"),
@@ -2282,12 +2284,16 @@ fn relink_audio_form(
 }
 
 fn import_midi_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<DialogCommand> {
-    let Dialog::ImportMidi { path, split_channels, plain_midi, tempo_map, key_signatures } = dialog else { return None };
-    let choices = [(false, crate::localization::text("Instrument tracks")), (true, crate::localization::text("MIDI tracks"))];
-    let current = choices[usize::from(*plain_midi)].1;
+    let Dialog::ImportMidi { path, split_channels, track_kind, tempo_map, key_signatures } = dialog else { return None };
+    let choices = [
+        ("instrument", crate::localization::text("Instrument tracks")),
+        ("midi", crate::localization::text("MIDI tracks")),
+        ("clip_list", crate::localization::text("Clip List only")),
+    ];
+    let current = choices.iter().find(|(value, _)| value == track_kind).map_or(choices[0].1, |(_, label)| *label);
     egui::ComboBox::from_label(crate::localization::text("Create tracks as")).selected_text(current).show_ui(ui, |ui| {
         for (value, label) in choices {
-            ui.selectable_value(plain_midi, value, label);
+            ui.selectable_value(track_kind, value, label);
         }
     });
     crate::widgets::checkbox(ui, split_channels, crate::localization::text("Split format 0 by MIDI channel"));
@@ -2297,7 +2303,7 @@ fn import_midi_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, 
         params["split_channels"] = json!(split_channels);
         params["tempo_map"] = json!(tempo_map);
         params["key_signatures"] = json!(key_signatures);
-        params["track_kind"] = json!(if *plain_midi { "midi" } else { "instrument" });
+        params["track_kind"] = json!(track_kind);
         (cmd, params)
     })
 }

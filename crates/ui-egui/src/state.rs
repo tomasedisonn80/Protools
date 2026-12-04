@@ -9,6 +9,15 @@ pub enum MainWindow {
 #[derive(Debug, Clone, Copy)]
 pub struct DragSource(pub u64);
 
-/// Drag-and-drop payload for an independent captured audio range.
+/// Drag-and-drop payload for a Clip List entry without a timeline track.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct DragCapture(pub soundcraft_model::ClipId);
+pub(crate) struct DragCapture {
+    pub id: soundcraft_model::ClipId,
+    pub midi: bool,
+}
+
+impl DragCapture {
+    pub fn accepts(self, kind: soundcraft_model::TrackKind) -> bool {
+        if self.midi { kind.is_midi() } else { kind == soundcraft_model::TrackKind::Audio }
+    }
+}

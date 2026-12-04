@@ -276,7 +276,8 @@ fn captured_row(app: &mut SoundApp, ui: &mut Ui, clip: &soundcraft_model::Clip, 
         let name = &clip.name;
         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), crate::localized_format!("Captured clip {name}", name = name))
     });
-    response.dnd_set_drag_payload(crate::DragCapture(clip.id));
+    let payload = crate::DragCapture { id: clip.id, midi: !clip.is_audio() };
+    response.dnd_set_drag_payload(payload);
     response.context_menu(|ui| {
         let capture = clip.id.0;
         if ui.button(crate::localization::text("Place on New Track")).clicked() {
@@ -284,8 +285,7 @@ fn captured_row(app: &mut SoundApp, ui: &mut Ui, clip: &soundcraft_model::Clip, 
             ui.close();
         }
         let session = app.engine.session();
-        let selected =
-            session.edit.selected_tracks.iter().find(|id| session.track(**id).is_some_and(|t| t.kind == soundcraft_model::TrackKind::Audio));
+        let selected = session.edit.selected_tracks.iter().find(|id| session.track(**id).is_some_and(|track| payload.accepts(track.kind)));
         if let Some(track) = selected.map(|id| id.0)
             && ui.button(crate::localization::text("Place on Selected Track")).clicked()
         {
@@ -528,6 +528,64 @@ mod tests {
         let saved = soundcraft_engine::captured_clips::list(reopened.session()).next().unwrap();
         assert_eq!((&*saved.name, saved.length, saved.source_offset()), ("Line pickup", 300, 300));
         assert_eq!(soundcraft_mix::render_clips(reopened.session(), track, soundcraft_time::Range::new(2_000, 2_300)), expected,);
+    }
+
+    #[test]
+    fn midi_import_can_reopen_a_clip_list_phrase_and_place_it_at_the_destination_tempo() {
+        use soundcraft_midi::{CtrlEvent, CtrlKind, Note, Sequence, Smf, SmfTrack, write_smf};
+        use soundcraft_model::ClipContent;
+
+        let folder = TestFolder::new("soundcraft-midi-clip-list");
+        let file = folder.0.join("Phrase.mid");
+        let sequence = Sequence {
+            notes: vec![Note { channel: 3, pitch: 61, velocity: 98, release_velocity: 70, start: 120, length: 480 }],
+            ctrls: vec![CtrlEvent { channel: 3, kind: CtrlKind::Cc(11), tick: 200, value: 101 }],
+            ..Default::default()
+        };
+        let smf = Smf { tracks: vec![SmfTrack { name: "Pickup phrase".into(), sequence: sequence.clone() }], ..Default::default() };
+        std::fs::write(&file, write_smf(&smf).unwrap()).unwrap();
+        let mut engine = soundcraft_engine::Engine::default();
+        let track = engine.session_mut().add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Existing MIDI"));
+        let services = crate::Services { pick_open: Some(Box::new(move |_, _| Some(file.clone()))), ..Default::default() };
+        let mut app = SoundApp::new(engine, None, services);
+        crate::menus::invoke_menu(&mut app, "file.import_midi", "File > Import > MIDI...");
+        let mut h = Harness::builder().with_context_setup(install_clip_list_test_context).with_size(vec2(900.0, 700.0)).build_ui_state(
+            |ui, app| {
+                clip_list(app, ui);
+                crate::dialogs::show(app, &ui.ctx().clone());
+            },
+            app,
+        );
+        h.run_steps(3);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::ComboBox, "Create tracks as").click();
+        h.run_steps(2);
+        h.get_by_label("Clip List only").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(2);
+        assert!(h.state().dialogs.open_name().is_none(), "{:?}", h.state().ui.status);
+        let session = h.state().engine.session();
+        assert_eq!(session.tracks.len(), 1);
+        assert!(session.track(track).unwrap().clips().is_empty());
+        assert_eq!(soundcraft_engine::captured_clips::list(session).count(), 1);
+
+        let path = folder.0.join("Reusable.scraft");
+        soundcraft_engine::io::save_session(&mut h.state_mut().engine, path.to_str().unwrap()).unwrap();
+        soundcraft_engine::io::open_session(&mut h.state_mut().engine, path).unwrap();
+        h.state_mut().engine.session_mut().tempo.set_tempo(0, 60.0).unwrap();
+        h.state_mut().run("edit.select", json!({"tracks": [track], "start": 48_000})).unwrap();
+        h.run_steps(3);
+        open_clip_context_menu(&mut h, "Captured clip Pickup phrase");
+        h.get_by_label("Place on Selected Track").click();
+        h.run_steps(3);
+        let session = h.state().engine.session();
+        let [placed] = session.track(track).unwrap().clips() else { panic!("expected one placed MIDI clip") };
+        assert_eq!((&*placed.name, placed.start, placed.length), ("Pickup phrase", 48_000, 30_000));
+        let ClipContent::Midi { sequence: placed_sequence } = &placed.content else { panic!("expected MIDI content") };
+        assert_eq!(*placed_sequence, sequence);
+        assert_eq!(soundcraft_engine::captured_clips::list(session).count(), 1);
     }
 
     #[test]

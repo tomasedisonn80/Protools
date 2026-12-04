@@ -164,24 +164,30 @@ pub fn specs() -> Vec<CommandSpec> {
             "MIDI...",
             ["File", "Import"],
             Some("Cmd+Alt+I"),
-            "{path, at?, tempo_map?: true, split_channels?: false (format 0), track_kind?: instrument|midi (default instrument), key_signatures?: false}",
+            "{path, at?, tempo_map?: true, split_channels?: false (format 0), track_kind?: instrument|midi|clip_list (default instrument), key_signatures?: false}",
             always,
             |e, p| {
                 let path = str_param(p, "path").ok_or_else(|| bad("file.import_midi", "`path` required"))?.to_string();
                 let at = position_param(e, "file.import_midi", p, "at")?.unwrap_or(0);
-                let plain_midi = match p.get("track_kind").map(Value::as_str) {
-                    None | Some(Some("instrument")) => false,
-                    Some(Some("midi")) => true,
-                    _ => return Err(bad("file.import_midi", "`track_kind` must be instrument or midi")),
+                use crate::io::MidiImportDestination;
+                let destination = match p.get("track_kind").map(Value::as_str) {
+                    None | Some(Some("instrument")) => MidiImportDestination::Instrument,
+                    Some(Some("midi")) => MidiImportDestination::Midi,
+                    Some(Some("clip_list")) => MidiImportDestination::ClipList,
+                    _ => return Err(bad("file.import_midi", "`track_kind` must be instrument, midi or clip_list")),
                 };
                 let bytes = crate::io::read_file(&path)?;
                 let options = crate::io::MidiImportOptions {
                     split_channels: bool_or(p, "split_channels", false),
-                    plain_midi,
+                    destination,
                     key_signatures: bool_or(p, "key_signatures", false),
                 };
-                let tracks = crate::io::import_midi(e, &bytes, at, bool_or(p, "tempo_map", true), options)?;
-                Ok(json!({"tracks": tracks}))
+                let imported = crate::io::import_midi(e, &bytes, at, bool_or(p, "tempo_map", true), options)?;
+                if destination == MidiImportDestination::ClipList {
+                    Ok(json!({"tracks": imported.tracks, "clips": imported.clips}))
+                } else {
+                    Ok(json!({"tracks": imported.tracks}))
+                }
             }
         ),
         cmd!(

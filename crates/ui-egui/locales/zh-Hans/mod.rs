@@ -368,6 +368,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Clip Gain Line" => "片段增益线",
         "Clip Groups..." => "片段组...",
         "Clip List" => "片段列表",
+        "Clip List only" => "仅片段列表",
         "Clip Transpose" => "片段移调",
         "Clip Velocity +" => "片段力度偏移",
         "Clip adjustments apply after the track’s playback settings." => "应用轨道播放设置后，再应用片段调整。",
