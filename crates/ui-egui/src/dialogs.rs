@@ -1802,9 +1802,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::CaptureClip { name } => {
                     name_field(ui, name);
-                    if buttons(ui, "Capture", enter) {
-                        action = Some(("clip.capture".into(), json!({"name": name})));
-                    }
+                    action = buttons(ui, "Capture", enter).then(|| ("clip.capture".into(), json!({"name": name})));
                 }
                 Dialog::BatchTrackRename(rename) => {
                     action = rename.show(app.engine.session(), ui, enter).map(|params| ("track.rename_batch".into(), params));
