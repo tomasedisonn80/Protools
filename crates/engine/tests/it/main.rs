@@ -27,6 +27,7 @@ mod elastic_warp;
 mod warp_interior;
 mod fader_merge_full_history;
 mod field_recorder;
+mod guitar_amplifier;
 mod hostile_params;
 mod hostile_sessions;
 mod instrument_filters;

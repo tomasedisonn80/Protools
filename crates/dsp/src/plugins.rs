@@ -8,6 +8,7 @@ pub mod dynamics;
 pub mod eq;
 pub mod formant;
 pub mod freq_shifter;
+pub mod guitar_amp;
 pub mod harmonic;
 pub mod modulation;
 pub mod multiband;
@@ -43,6 +44,7 @@ pub(crate) static REGISTRY: &[&PluginInfo] = &[
     &modulation::RING_INFO,
     &freq_shifter::FREQ_SHIFTER_INFO,
     &harmonic::SAT_INFO,
+    &guitar_amp::INFO,
     &harmonic::LOFI_INFO,
     &harmonic::RECT_INFO,
     &harmonic::SUB_INFO,
@@ -84,6 +86,7 @@ pub(crate) fn instantiate(id: &str) -> Option<Box<dyn Plugin>> {
         "ring_mod" => Box::new(modulation::RingMod::new()),
         "freq_shifter" => Box::new(freq_shifter::FreqShifter::new()),
         "saturator" => Box::new(harmonic::Saturator::new()),
+        "guitar_amp" => Box::new(guitar_amp::GuitarAmp::new()),
         "lofi" => Box::new(harmonic::LoFi::new()),
         "rectifier" => Box::new(harmonic::Rectifier::new()),
         "subharmonic" => Box::new(harmonic::SubHarmonic::new()),
