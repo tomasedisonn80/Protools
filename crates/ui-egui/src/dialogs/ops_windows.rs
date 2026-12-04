@@ -24,6 +24,7 @@ pub struct OpsState {
     pub beat_source_bars: u32,
     pub beat_midi_chord_trigger: MidiChordTrigger,
     pub beat_separate: bool,
+    pub beat_pre_hit_ms: f64,
     pub beat_set_tempo: bool,
     pub beat_result: String,
     beat_trigger_detail: TriggerDetail,
@@ -226,6 +227,13 @@ fn beat_detective(app: &mut SoundApp, ctx: &egui::Context) {
                 });
             beat_source_controls(ui, &mut app.ops);
             crate::widgets::checkbox(ui, &mut app.ops.beat_separate, crate::localization::text("Separate clips at detected beats"));
+            if app.ops.beat_separate {
+                ui.horizontal(|ui| {
+                    let label = crate::localization::text("Pre-hit Padding (ms)");
+                    ui.label(label);
+                    ui.add(egui::DragValue::new(&mut app.ops.beat_pre_hit_ms).range(0.0..=1000.0).max_decimals(2)).accessible_name(label);
+                });
+            }
             crate::widgets::checkbox(ui, &mut app.ops.beat_set_tempo, crate::localization::text("Set the session tempo from the beats"));
             ui.horizontal(|ui| {
                 if ui.button(crate::localization::text("Analyze")).clicked() {
@@ -303,6 +311,7 @@ fn analyze_beats(app: &mut SoundApp, separate: bool, set_tempo: bool) {
             "source_meter": source_meter,
             "midi_chord_trigger": app.ops.beat_midi_chord_trigger,
             "separate": separate,
+            "pre_hit_ms": app.ops.beat_pre_hit_ms,
             "set_tempo": set_tempo,
         }),
     );

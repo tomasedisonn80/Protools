@@ -2314,3 +2314,4 @@ automation	trim	微调
 	Tempo map generated from {} triggers	已根据 {} 个触发点生成速度图
 	Bar	小节
 	Beat	拍
+	Pre-hit Padding (ms)	触发点前预留（毫秒）

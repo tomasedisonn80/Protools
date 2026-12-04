@@ -29,6 +29,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Burn timecode into picture" => "Gravar código de tempo na imagem",
         "Audio mix {number}" => "Mixagem de áudio {number}",
         "Add audio mix" => "Adicionar mixagem de áudio",
+        "Pre-hit Padding (ms)" => "Margem antes do ataque (ms)",
         "Generate Tempo Map from Triggers" => "Gerar mapa de andamento a partir dos disparos",
         "Edit Trigger Assignments" => "Editar atribuições dos disparos",
         "Generate Tempo Map" => "Gerar mapa de andamento",

@@ -18,6 +18,7 @@ use soundcraft_time::{MAX_POSITION, Range, Samples, TICKS_PER_QUARTER, TempoMap}
 
 mod source_meter;
 mod trigger_map;
+mod trigger_separation;
 
 /// Most tempo events one curve may write.
 const MAX_TEMPO_EVENTS: i64 = 10_000;
@@ -144,7 +145,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Beat Analysis",
             ["Event"],
             None,
-            "{tracks?, start?, end?, sensitivity?: 0.5, midi_chord_trigger?: first_note|loudest_note, frequency_band?: full|low|high, source_meter?: {numerator, denominator, bars}, separate?: false, set_tempo?: false}",
+            "{tracks?, start?, end?, sensitivity?: 0.5, midi_chord_trigger?: first_note|loudest_note, frequency_band?: full|low|high, source_meter?: {numerator, denominator, bars}, separate?: false, pre_hit_ms?: 0..1000, set_tempo?: false}",
             has_range,
             beat_detective
         ),
@@ -943,6 +944,7 @@ fn beat_detective(e: &mut Engine, p: &Value) -> Result<Value> {
         Some(value) => serde_json::from_value(value.clone()).map_err(|_| bad(id, "midi_chord_trigger must be first_note or loudest_note"))?,
     };
     let source_meter = source_meter::SourceMeter::parse(p)?;
+    let padding = trigger_separation::padding(p, s)?;
     let band = match p.get("frequency_band") {
         None => crate::io::TransientBand::default(),
         Some(value) => serde_json::from_value(value.clone()).map_err(|_| bad(id, "frequency_band must be full, low or high"))?,
@@ -984,15 +986,7 @@ fn beat_detective(e: &mut Engine, p: &Value) -> Result<Value> {
     });
     let separate = bool_or(p, "separate", false);
     let set_tempo = bool_or(p, "set_tempo", false);
-    let mut separated = 0;
-    if separate {
-        let s = e.session_mut();
-        for t in &tracks {
-            for b in &beats {
-                separated += crate::edit::separate_at(s, *t, *b);
-            }
-        }
-    }
+    let separated = if separate && !beats.is_empty() { trigger_separation::separate(e.session_mut(), &tracks, r, &beats, padding) } else { 0 };
     if set_tempo && let Some(b) = bpm {
         let s = e.session_mut();
         let tick = s.tempo.samples_to_ticks(r.start, sr);

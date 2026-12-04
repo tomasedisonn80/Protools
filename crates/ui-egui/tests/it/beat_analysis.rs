@@ -187,3 +187,35 @@ fn corrected_beat_assignment_maps_the_original_hit_without_moving_the_audio_edit
     harness.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(harness.state().engine.session().tempo, before.tempo);
 }
+
+#[test]
+fn beat_separation_places_a_twenty_millisecond_lead_in_and_keeps_the_attack_as_a_sync_point() {
+    let mut audio = vec![0.0; 64_000];
+    for at in [10_000, 32_000, 52_000] {
+        sine_burst(&mut audio, at, 420.0);
+    }
+    let mut harness = audio_analysis_harness(audio);
+    let original = harness.state().engine.session_arc();
+    let result = analyze(&mut harness);
+    let hits: Vec<_> = result["beats"].as_array().unwrap().iter().map(|sample| sample.as_i64().unwrap()).collect();
+    assert_eq!(hits.len(), 3, "{result}");
+
+    harness.get_by_role_and_label(Role::CheckBox, "Separate clips at detected beats").click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::SpinButton, "Pre-hit Padding (ms)").set_value_accesskit(20.0);
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Apply").click();
+    harness.run_steps(2);
+    let session = harness.state().engine.session();
+    let clips = session.tracks[0].clips();
+    assert_eq!(clips.len(), 4);
+    assert_eq!(clips.last().unwrap().end(), 64_000);
+    for (clip, hit) in clips.iter().skip(1).zip(hits) {
+        assert_eq!(clip.start, hit - 960);
+        assert_eq!(clip.start + clip.sync_point, hit);
+    }
+    let source = original.sources[0].id;
+    assert!(std::sync::Arc::ptr_eq(original.pool.get(source).unwrap(), session.pool.get(source).unwrap()));
+    harness.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(harness.state().engine.session().tracks[0].clips().len(), 1);
+}
