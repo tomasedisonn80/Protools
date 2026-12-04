@@ -1,7 +1,8 @@
+use super::indexing::WorkspaceIndexing;
 use crate::localization::text;
 use soundcraft_engine::file_access::{self, AutomationRoots};
-use soundcraft_engine::io::{WorkspaceAudioFilter, WorkspaceMatches, WorkspaceTextMatch, search_track_presets, search_workspace_filtered};
-use std::path::PathBuf;
+use soundcraft_engine::io::{WorkspaceAudioFilter, WorkspaceMatches, WorkspaceTextMatch, search_track_presets, search_workspace_indexed};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -20,6 +21,7 @@ pub(crate) struct WorkspaceSearch {
     pub(super) selected_preset: Option<PathBuf>,
     pub(super) stereo_only: bool,
     pub(super) sample_rate: String,
+    pub(super) index: WorkspaceIndexing,
     generation: u64,
     pending: Option<Request>,
     active: Option<Worker>,
@@ -32,6 +34,7 @@ struct Request {
     text_match: WorkspaceTextMatch,
     presets: bool,
     audio: WorkspaceAudioFilter,
+    cache: Option<PathBuf>,
     roots: Option<Arc<AutomationRoots>>,
 }
 
@@ -59,9 +62,9 @@ impl WorkspaceSearch {
         }
     }
 
-    pub(super) fn update(&mut self, root: &str, query_changed: bool, ctx: &egui::Context) {
+    pub(super) fn update(&mut self, root: &str, query_changed: bool, cache: Option<&Path>, ctx: &egui::Context) {
         if query_changed || self.root != root {
-            self.replace_request(root);
+            self.replace_request(root, cache);
         }
         self.finish();
         if self.active.is_none()
@@ -74,7 +77,7 @@ impl WorkspaceSearch {
         }
     }
 
-    fn replace_request(&mut self, root: &str) {
+    fn replace_request(&mut self, root: &str, cache: Option<&Path>) {
         self.cancel();
         root.clone_into(&mut self.root);
         if !self.requested() {
@@ -98,6 +101,7 @@ impl WorkspaceSearch {
             text_match: self.text_match,
             presets: self.presets,
             audio: WorkspaceAudioFilter { channels: self.stereo_only.then_some(2), sample_rate },
+            cache: cache.map(Path::to_owned),
             roots: file_access::current(),
         });
     }
@@ -113,6 +117,7 @@ impl WorkspaceSearch {
     }
 
     pub(super) fn clear(&mut self) {
+        self.index.clear();
         if !self.query.is_empty() || !self.root.is_empty() || self.stereo_only || !self.sample_rate.is_empty() {
             self.cancel();
             self.query.clear();
@@ -141,7 +146,7 @@ impl WorkspaceSearch {
 }
 
 fn start_worker(request: Request, ctx: egui::Context) -> std::io::Result<Worker> {
-    let Request { generation, folder, query, text_match, presets, audio, roots } = request;
+    let Request { generation, folder, query, text_match, presets, audio, cache, roots } = request;
     let canceled = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&canceled);
     let (tx, result) = channel();
@@ -151,7 +156,7 @@ fn start_worker(request: Request, ctx: egui::Context) -> std::io::Result<Worker>
             let result = if presets {
                 search_track_presets(&folder, &query, canceled)
             } else {
-                search_workspace_filtered(&folder, &query, text_match, audio, canceled)
+                search_workspace_indexed(&folder, &query, text_match, audio, cache.as_deref(), canceled)
             };
             result.map_err(|error| error.to_string())
         };
@@ -185,10 +190,10 @@ mod tests {
     #[test]
     fn superseded_or_canceled_workspace_search_completions_never_publish() {
         let mut search = WorkspaceSearch { query: "old".into(), ..WorkspaceSearch::default() };
-        search.replace_request("Library");
+        search.replace_request("Library", None);
         let (old, old_canceled) = fake_worker(&mut search);
         search.query = "newest".into();
-        search.replace_request("Library");
+        search.replace_request("Library", None);
         assert!(old_canceled.load(Ordering::Relaxed));
         old.send(completed("old.wav")).unwrap();
         search.finish();
@@ -200,7 +205,7 @@ mod tests {
         assert_eq!(search.result.as_ref().unwrap().as_ref().unwrap().paths, [PathBuf::from("newest.wav")]);
 
         search.query = "abandoned".into();
-        search.replace_request("Library");
+        search.replace_request("Library", None);
         let (abandoned, canceled) = fake_worker(&mut search);
         search.cancel();
         assert!(!search.busy());

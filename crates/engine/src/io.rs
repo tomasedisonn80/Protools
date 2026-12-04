@@ -66,9 +66,9 @@ pub(crate) use session::{
 pub use session::{open_session, save_copy, save_session, save_session_copy};
 pub use strip::{StripMode, StripNames, StripScan, bounded_to_track, name_stripped_clips, strip_silence, strip_silence_ranges, transients_in};
 pub use workspace::{
-    WorkspaceAudioFilter, WorkspaceAudioInspection, WorkspaceFileVersion, WorkspaceMatches, WorkspaceTextMatch, decode_workspace_preview,
-    inspect_cached_workspace_waveform, inspect_workspace_audio, is_workspace_media, search_track_presets, search_workspace, search_workspace_audio,
-    search_workspace_filtered,
+    WorkspaceAudioFilter, WorkspaceAudioInspection, WorkspaceFileVersion, WorkspaceIndexReport, WorkspaceMatches, WorkspaceTextMatch,
+    decode_workspace_preview, inspect_cached_workspace_waveform, inspect_workspace_audio, is_workspace_media, refresh_workspace_index,
+    search_track_presets, search_workspace, search_workspace_audio, search_workspace_filtered, search_workspace_indexed,
 };
 
 pub(crate) const TRACK_PRESET_FORMAT: &str = "soundcraft-track-preset";
@@ -334,7 +334,7 @@ pub fn audio_source_file(e: &Engine, id: soundcraft_model::SourceId) -> std::res
 }
 
 /// Measurements from the disk file before any session sample-rate conversion or clip edits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct AudioFileProperties {
     pub sample_rate: u32,
     pub channels: u16,

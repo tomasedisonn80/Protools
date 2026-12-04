@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 mod directory;
 mod favorites;
+mod indexing;
 mod inspection;
 mod preview;
 mod search;
@@ -156,6 +157,8 @@ fn search_field(app: &mut SoundApp, ui: &mut egui::Ui, root: &str) {
     use soundcraft_engine::io::WorkspaceTextMatch;
 
     let search = &mut app.workspace_search;
+    let cache = app.services.workspace_metadata_index.as_deref();
+    let index_changed = !search.presets && cache.is_some_and(|cache| search.index.controls(ui, root, cache));
     let filter_changed = !search.presets
         && ui
             .horizontal(|ui| {
@@ -179,7 +182,7 @@ fn search_field(app: &mut SoundApp, ui: &mut egui::Ui, root: &str) {
     ui.horizontal(|ui| {
         let label = ui.label(text(if search.presets { "Search preset tags" } else { "Search filenames" }));
         let field = ui.add(egui::TextEdit::singleline(&mut search.query).desired_width(210.0)).labelled_by(label.id);
-        search.update(root, field.changed() || filter_changed || text_match_changed, ui.ctx());
+        search.update(root, field.changed() || filter_changed || text_match_changed || index_changed, cache, ui.ctx());
         if search.busy() && ui.button(text("Cancel Search")).clicked() {
             search.cancel();
         }

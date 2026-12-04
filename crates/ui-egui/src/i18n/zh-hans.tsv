@@ -1883,6 +1883,14 @@ automation	trim	微调
 	Phrase	短语
 	Any term	任一词语
 	All terms	所有词语
+	Update Media Index	更新媒体索引
+	Rebuild Media Index	重建媒体索引
+	Cancel Indexing	取消索引
+	Stopping media indexing…	正在停止媒体索引…
+	Indexing audio metadata…	正在索引音频元数据…
+	Workspace indexing stopped unexpectedly.	工作区索引意外停止。
+	{indexed} indexed · {probed} read · {reused} reused · {removed} removed	已索引 {indexed} · 已读取 {probed} · 已复用 {reused} · 已删除 {removed}
+	Index limit reached. Choose a smaller folder to index all its files.	已达到索引上限。请选择较小的文件夹以索引所有文件。
 	Find Missing Audio…	查找缺失的音频…
 	Find Missing Audio	查找缺失的音频
 	Search folder	搜索文件夹

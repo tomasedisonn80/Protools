@@ -1,8 +1,8 @@
 //! Bounded searches of user-selected media and track preset libraries.
 
 use super::{
-    ChannelFormat, EngineError, Path, PathBuf, Result, TRACK_PRESET_FORMAT, WorkspaceEntry, open_checked_file, open_workspace_preview,
-    probe_audio_file_properties, workspace_children,
+    AudioFileProperties, ChannelFormat, EngineError, Path, PathBuf, Result, TRACK_PRESET_FORMAT, WorkspaceEntry, open_checked_file,
+    open_workspace_preview, probe_audio_file_properties, workspace_children,
 };
 use craft_audio::{AudioBuffer, DecodeOptions, Decoder};
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,8 @@ use std::io::{BufReader, Read};
 
 mod cache;
 pub use cache::{WorkspaceFileVersion, inspect_cached_workspace_waveform};
+mod index;
+pub use index::{WorkspaceIndexReport, refresh_workspace_index};
 
 const MAX_MATCHES: usize = 1_000;
 const MAX_ENTRIES: usize = 100_000;
@@ -99,6 +101,18 @@ pub fn search_workspace_filtered(
     filter: WorkspaceAudioFilter,
     canceled: impl Fn() -> bool,
 ) -> Result<Option<WorkspaceMatches>> {
+    search_workspace_indexed(root, query, mode, filter, None, canceled)
+}
+
+/// Search a folder and reuse current metadata from its optional profile index.
+pub fn search_workspace_indexed(
+    root: &Path,
+    query: &str,
+    mode: WorkspaceTextMatch,
+    filter: WorkspaceAudioFilter,
+    cache: Option<&Path>,
+    canceled: impl Fn() -> bool,
+) -> Result<Option<WorkspaceMatches>> {
     let query = TextQuery::new(query, mode);
     if query.text.is_empty() && !filter.active() {
         return Err(EngineError::BadParams("workspace.search".into(), "enter a filename to search for".into()));
@@ -107,6 +121,7 @@ pub fn search_workspace_filtered(
         return Err(EngineError::BadParams("workspace.search".into(), "audio properties must be positive integers".into()));
     }
     let root = std::path::absolute(root).map_err(|error| EngineError::Io(error.to_string()))?;
+    let index = index::MetadataIndex::load(&root, cache.filter(|_| filter.active()));
     let mut probes = 0;
     walk(&root, canceled, workspace_children, |path| {
         if !filter.active() {
@@ -116,11 +131,17 @@ pub fn search_workspace_filtered(
             return Ok(EntryMatch::Excluded);
         }
         crate::file_access::check_read(path).map_err(EngineError::Io)?;
-        if probes == MAX_METADATA_PROBES {
-            return Ok(EntryMatch::Limit);
-        }
-        probes += 1;
-        let Ok(properties) = probe_audio_file_properties(path) else { return Ok(EntryMatch::MetadataUnavailable) };
+        let properties = match index.properties(&root, path) {
+            Some(properties) => properties,
+            None => {
+                if probes == MAX_METADATA_PROBES {
+                    return Ok(EntryMatch::Limit);
+                }
+                probes += 1;
+                let Ok(properties) = probe_audio_file_properties(path) else { return Ok(EntryMatch::MetadataUnavailable) };
+                properties
+            }
+        };
         Ok(EntryMatch::from(
             filter.channels.is_none_or(|channels| channels == properties.channels)
                 && filter.sample_rate.is_none_or(|rate| rate == properties.sample_rate),

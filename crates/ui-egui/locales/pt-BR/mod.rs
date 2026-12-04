@@ -169,6 +169,18 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Phrase" => "Frase",
         "Any term" => "Qualquer termo",
         "All terms" => "Todos os termos",
+        "Update Media Index" => "Atualizar índice de mídia",
+        "Rebuild Media Index" => "Reconstruir índice de mídia",
+        "Cancel Indexing" => "Cancelar indexação",
+        "Stopping media indexing…" => "Parando a indexação de mídia…",
+        "Indexing audio metadata…" => "Indexando metadados de áudio…",
+        "Workspace indexing stopped unexpectedly." => "A indexação do espaço de trabalho foi interrompida inesperadamente.",
+        "{indexed} indexed · {probed} read · {reused} reused · {removed} removed" => {
+            "{indexed} indexados · {probed} lidos · {reused} reutilizados · {removed} removidos"
+        }
+        "Index limit reached. Choose a smaller folder to index all its files." => {
+            "Limite do índice atingido. Escolha uma pasta menor para indexar todos os arquivos."
+        }
         "Find Missing Audio…" => "Localizar áudio ausente…",
         "Find Missing Audio" => "Localizar áudio ausente",
         "Search folder" => "Pasta de busca",

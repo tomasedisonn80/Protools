@@ -43,7 +43,15 @@ pub fn specs() -> Vec<CommandSpec> {
             output["duration_beats"] = json!(inspection.duration_beats());
             Ok(output)
         }),
-        cmd!(query "workspace.search", "Search Workspace", [], None, "{root, query?, by?: filename|preset_tag, text_match?: phrase|any|all, audio?: {channels?, sample_rate?}} — term and audio filters apply to filenames", always, |_, p| {
+        cmd!(noundo "workspace.refresh_index", "Refresh Workspace Metadata Index", [], None, "{root, index_dir, force?: bool} — recursively refresh audio headers in a writable local index", always, |_, p| {
+            let id = "workspace.refresh_index";
+            let root = str_param(p, "root").filter(|root| !root.is_empty()).ok_or_else(|| bad(id, "`root` required"))?;
+            let cache = str_param(p, "index_dir").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`index_dir` required"))?;
+            let force = p.get("force").map(|value| value.as_bool().ok_or_else(|| bad(id, "`force` must be true or false"))).transpose()?.unwrap_or(false);
+            let report = crate::io::refresh_workspace_index(std::path::Path::new(root), std::path::Path::new(cache), force, || false)?;
+            serde_json::to_value(report).map_err(|error| crate::EngineError::Io(error.to_string()))
+        }),
+        cmd!(query "workspace.search", "Search Workspace", [], None, "{root, query?, by?: filename|preset_tag, text_match?: phrase|any|all, audio?: {channels?, sample_rate?}, index_dir?} — term and audio filters apply to filenames", always, |_, p| {
             let root = str_param(p, "root").filter(|root| !root.is_empty()).ok_or_else(|| bad("workspace.search", "`root` required"))?;
             let root = std::path::Path::new(root);
             let query = p.get("query").map(|value| value.as_str().ok_or_else(|| bad("workspace.search", "`query` must be text"))).transpose()?.unwrap_or("");
@@ -54,9 +62,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 .unwrap_or_default();
             let mode = p.get("text_match").map(|value| serde_json::from_value(value.clone())
                 .map_err(|_| bad("workspace.search", "`text_match` must be phrase, any or all"))).transpose()?.unwrap_or_default();
+            let cache = p.get("index_dir").map(|value| value.as_str().filter(|path| !path.is_empty()).map(std::path::Path::new)
+                .ok_or_else(|| bad("workspace.search", "`index_dir` must be a folder path"))).transpose()?;
             let matches = match p.get("by").map(Value::as_str) {
-                None | Some(Some("filename")) => crate::io::search_workspace_filtered(root, query, mode, audio, || false),
-                Some(Some("preset_tag")) if !audio.active() && p.get("text_match").is_none() => crate::io::search_track_presets(root, query, || false),
+                None | Some(Some("filename")) => crate::io::search_workspace_indexed(root, query, mode, audio, cache, || false),
+                Some(Some("preset_tag")) if !audio.active() && cache.is_none() && p.get("text_match").is_none() => crate::io::search_track_presets(root, query, || false),
                 Some(Some("preset_tag")) => return Err(bad("workspace.search", "term and audio filters apply to filename searches")),
                 _ => return Err(bad("workspace.search", "`by` must be filename or preset_tag")),
             }?;

@@ -213,6 +213,90 @@ fn workspace_combines_filename_terms_using_any_or_all_within_the_selected_folder
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn workspace_index_reuses_unchanged_headers_after_restart_and_rebuilds_every_file() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Metadata-Index").unwrap();
+    let library = root.join("Library");
+    let cache = root.join("Profile").join("Workspace Index");
+    std::fs::create_dir_all(library.join("Nested")).unwrap();
+    let steady = Path::new("Nested").join("Steady.wav");
+    let changed = library.join("Changed.wav");
+    let repaired = library.join("Repair.wav");
+    let write_audio = |path: &Path, sample_rate| {
+        let audio = craft_audio::AudioBuffer { sample_rate, channels: vec![vec![0.125; 96]] };
+        let bytes = craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    };
+    for file in [library.join(&steady), changed.clone(), library.join("Removed.wav"), root.join("Outside.wav")] {
+        write_audio(&file, 48_000);
+    }
+    std::fs::write(&repaired, b"temporarily unreadable WAV data").unwrap();
+    let launch = || {
+        let services = Services { workspace_metadata_index: Some(cache.clone()), ..Services::default() };
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, services);
+        app.ui.workspace_dir = library.to_str().unwrap().into();
+        app.run("window.workspace", json!({})).unwrap();
+        let mut h = workspace_harness(app);
+        h.run_steps(3);
+        h
+    };
+    let mut first = launch();
+    first.get_by_role_and_label(Role::Button, "Update Media Index").click_accesskit();
+    wait_for_workspace(&mut first, |h| h.query_by_label("3 indexed · 4 read · 0 reused · 0 removed").is_some());
+    first.get_by_label("Some files or folders could not be read.");
+    drop(first);
+
+    write_audio(&changed, 44_100);
+    let changed_at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_002);
+    std::fs::OpenOptions::new().write(true).open(&changed).unwrap().set_modified(changed_at).unwrap();
+    write_audio(&repaired, 48_000);
+    std::fs::remove_file(library.join("Removed.wav")).unwrap();
+    let mut h = launch();
+    let update = "3 indexed · 2 read · 1 reused · 1 removed";
+    h.get_by_role_and_label(Role::Button, "Update Media Index").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    wait_for_workspace(&mut h, |h| h.query_by_label(update).is_some());
+    assert_eq!(h.get_by_label(update).accesskit_node().live(), egui::accesskit::Live::Polite);
+
+    let entry =
+        std::fs::read_dir(&cache).unwrap().map(|file| file.unwrap().path()).find(|path| path.extension().is_some_and(|ext| ext == "json")).unwrap();
+    // Distinguishable cached metadata proves that the search reads the index and the rebuild
+    // measures even an unchanged source again.
+    let mut cached: serde_json::Value = serde_json::from_slice(&std::fs::read(&entry).unwrap()).unwrap();
+    cached["files"][steady.to_str().unwrap()]["properties"]["sample_rate"] = json!(44_100);
+    std::fs::write(&entry, serde_json::to_vec(&cached).unwrap()).unwrap();
+
+    h.get_by_role_and_label(Role::TextInput, "Sample rate (Hz)").focus();
+    h.run_steps(2);
+    h.event(egui::Event::Text("44100".into()));
+    wait_for_workspace(&mut h, |h| h.query_by_label(steady.to_str().unwrap()).is_some());
+    h.get_by_label("Changed.wav");
+    assert!(h.query_by_label("Outside.wav").is_none());
+
+    let rebuilt = "3 indexed · 3 read · 0 reused · 0 removed";
+    h.get_by_role_and_label(Role::Button, "Rebuild Media Index").click_accesskit();
+    wait_for_workspace(&mut h, |h| h.query_by_label(rebuilt).is_some() && h.query_by_label("Changed.wav").is_some());
+    assert!(h.query_by_label(steady.to_str().unwrap()).is_none());
+
+    let bytes = std::fs::read(&entry).unwrap();
+    let readonly = AutomationRoots::new(&[&library, &cache], &[]).unwrap().unwrap();
+    assert!(
+        confine(Some(&readonly), || h.state_mut().engine.execute("workspace.refresh_index", &json!({"root": library, "index_dir": cache}))).is_err()
+    );
+    let scoped = AutomationRoots::new(&[&library, &cache], &[&cache]).unwrap().unwrap();
+    assert!(confine(Some(&scoped), || h.state_mut().engine.execute("workspace.refresh_index", &json!({"root": root, "index_dir": cache}))).is_err());
+    assert_eq!(std::fs::read(entry).unwrap(), bytes);
+    let scoped_refresh =
+        confine(Some(&scoped), || h.state_mut().engine.execute("workspace.refresh_index", &json!({"root": library, "index_dir": cache}))).unwrap();
+    assert_eq!(scoped_refresh["reused"], 3);
+    assert_eq!(scoped_refresh["probed"], 0);
+    assert!(h.state().engine.session().sources.is_empty());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn waveform_activity(h: &Harness<'_, SoundApp>) -> Option<Vec<f32>> {
     let rect = h.query_by_role_and_label(Role::Slider, "Waveform preview")?.rect();
     let columns = h.output().shapes.iter().filter_map(|shape| match &shape.shape {

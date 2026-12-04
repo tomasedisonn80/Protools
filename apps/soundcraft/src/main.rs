@@ -404,7 +404,9 @@ fn main() -> eframe::Result {
                 if no_audio { None } else { Some(soundcraft_playback::Player::with_config(Arc::new(engine.session().clone()), &prefs.audio)) };
             let log_dir = env.config_dir.as_ref().map(|dir| dir.join(logging::LOG_DIR));
             let mut app = SoundApp::new(engine, player, services(log_dir));
-            app.services.workspace_waveform_cache = env.config_dir.as_ref().filter(|_| env.prefs_enabled()).map(|dir| dir.join("Waveform Cache"));
+            let profile = env.config_dir.as_ref().filter(|_| env.prefs_enabled());
+            app.services.workspace_waveform_cache = profile.map(|dir| dir.join("Waveform Cache"));
+            app.services.workspace_metadata_index = profile.map(|dir| dir.join("Workspace Index"));
             // Nightly is updated by ArtCraft Launcher only, never from inside the app.
             app.set_startup_update_check(!launch_profile::current().is_nightly());
             app.set_system_fonts(env.system_fonts());

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{Metadata, OpenOptions};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::SystemTime;
 
 const CACHE_FORMAT: u16 = 1;
@@ -21,6 +21,10 @@ pub struct WorkspaceFileVersion {
 }
 
 impl WorkspaceFileVersion {
+    pub(super) fn has_modified_time(&self) -> bool {
+        self.modified.is_some()
+    }
+
     /// Check the read scope before probing the selected file's revision.
     pub fn read(path: &Path) -> Result<Self> {
         file_access::check_read(path).map_err(EngineError::Io)?;
@@ -99,17 +103,27 @@ fn valid(report: &WorkspaceAudioInspection) -> bool {
 
 fn store(cache: &Path, slot: &Path, entry: Entry) {
     let Ok(bytes) = serde_json::to_vec(&entry) else { return };
-    if bytes.len() as u64 > MAX_ENTRY_BYTES || crate::io::make_dir(cache).is_err() {
-        return;
+    if bytes.len() as u64 <= MAX_ENTRY_BYTES {
+        let _ = write_profile_slot(cache, slot, "peaks.tmp", &bytes);
     }
-    let lock_path: PathBuf = cache.join("writer.lock");
-    if file_access::check_write(&lock_path).is_err() {
-        return;
-    }
-    let Ok(lock) = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path) else { return };
+}
+
+pub(super) fn write_profile_slot(cache: &Path, slot: &Path, temporary: &str, bytes: &[u8]) -> Result<()> {
+    crate::io::make_dir(cache)?;
+    let lock_path = cache.join("writer.lock");
+    file_access::check_write(&lock_path).map_err(EngineError::Io)?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|error| EngineError::Io(format!("{}: {error}", lock_path.display())))?;
     // Readers see a whole entry through the atomic rename. Serialize writers across processes
     // so they can reuse a single bounded temporary filename and recover interrupted writes.
-    if lock.metadata().is_ok_and(|info| info.is_file()) && lock.try_lock().is_ok() {
-        let _ = crate::io::replace_file(&cache.join("peaks.tmp"), slot, &bytes);
+    if !lock.metadata().is_ok_and(|info| info.is_file()) {
+        return Err(EngineError::Io(format!("{}: not a regular file", lock_path.display())));
     }
+    lock.try_lock().map_err(|error| EngineError::Io(format!("{}: {error}", lock_path.display())))?;
+    crate::io::replace_file(&cache.join(temporary), slot, bytes)
 }
