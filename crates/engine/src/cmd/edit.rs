@@ -444,10 +444,11 @@ pub(super) fn clipboard_for_paste(e: &mut Engine) -> Clipboard {
 fn paste(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "edit.paste", p)?;
     let given = position_param(e, "edit.paste", p, "at")?;
+    let mixed = super::video_frames::validate_mixed_paste(e.session(), &tracks, &e.clipboard)?;
     let cb = clipboard_for_paste(e);
     let session = e.session_arc();
     let s = &session;
-    let at = match given {
+    let requested_at = match given {
         Some(at) => at,
         None if s.edit.edit_mode == EditMode::GridRelative && s.edit.selection.is_empty() && cb.cut_from == Some(s.edit.selection.start) => {
             s.edit.selection.start
@@ -455,7 +456,18 @@ fn paste(e: &mut Engine, p: &Value) -> Result<Value> {
         None if s.edit.edit_mode == EditMode::GridRelative => s.grid_line_at_or_before(s.edit.selection.start).saturating_add(cb.grid_offset),
         None => s.edit.selection.start,
     };
-    let at = super::video_frames::snap_picture_paste(e, s, &tracks, &cb, at);
+    let picture_only = tracks.iter().all(|id| s.track(*id).is_some_and(|track| track.kind == soundcraft_model::TrackKind::Video));
+    let aligned = if mixed || picture_only { super::video_frames::snap_picture_paste(e, s, &tracks, &cb, requested_at) } else { None };
+    let at = if mixed {
+        let at = aligned.ok_or_else(|| bad("edit.paste", "the picture frame timing is unavailable"))?;
+        let length = cb.tracks.iter().flatten().map(Clip::end).max().unwrap_or(0).max(cb.length);
+        if at < 0 || at.saturating_add(length) > soundcraft_time::MAX_POSITION {
+            return Err(bad("edit.paste", "aligning this edit to a picture frame would put it outside the timeline"));
+        }
+        at
+    } else {
+        aligned.map_or(requested_at, |at| at.max(0))
+    };
     let sh = shuffle(s) && !cb.automation_only;
     let follow = s.edit.automation_follows_edit;
     let replace = Some(s.edit.selection).filter(|r| sh && given.is_none() && !r.is_empty());
@@ -481,7 +493,14 @@ fn paste(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     s.edit.selection = soundcraft_time::Range::new(at, at + cb.length);
     e.clipboard = cb;
-    Ok(json!({"pasted": pasted}))
+    if mixed {
+        let shift = at.saturating_sub(requested_at);
+        Ok(
+            json!({"pasted": pasted, "frame_alignment": {"requested_at": requested_at, "at": at, "shift_samples": shift, "audio_shift_samples": shift}}),
+        )
+    } else {
+        Ok(json!({"pasted": pasted}))
+    }
 }
 
 fn clear(e: &mut Engine, p: &Value) -> Result<Value> {

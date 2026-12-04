@@ -17,7 +17,7 @@ fn timing(e: &mut Engine, s: &Session, source: SourceId) -> Option<crate::io::Vi
     Some(timing)
 }
 
-fn snap_frame(e: &mut Engine, s: &Session, track: &Track, at: Samples, fallback: Option<SourceId>) -> Samples {
+fn snap_frame(e: &mut Engine, s: &Session, track: &Track, at: Samples, fallback: Option<SourceId>) -> Option<Samples> {
     let picture = track.clips().iter().find(|clip| clip.is_video() && clip.start <= at && at <= clip.end());
     if let Some(clip) = picture
         && let ClipContent::Video { source, offset } = clip.content
@@ -25,7 +25,7 @@ fn snap_frame(e: &mut Engine, s: &Session, track: &Track, at: Samples, fallback:
     {
         let origin = clip.start.saturating_sub(offset);
         let secs = at.saturating_sub(origin) as f64 / s.sample_rate.as_f64();
-        return origin.saturating_add(s.sample_rate.samples(timing.schedule.nearest_boundary(secs))).clamp(0, MAX_POSITION);
+        return Some(origin.saturating_add(s.sample_rate.samples(timing.schedule.nearest_boundary(secs))).clamp(0, MAX_POSITION));
     }
     let source = fallback.or_else(|| {
         track
@@ -35,9 +35,9 @@ fn snap_frame(e: &mut Engine, s: &Session, track: &Track, at: Samples, fallback:
             .min_by_key(|clip| at.abs_diff(clip.start).min(at.abs_diff(clip.end())))
             .and_then(|clip| clip.video_source())
     });
-    let Some(rate) = source.and_then(|source| timing(e, s, source)).map(|timing| timing.nominal_rate).filter(|rate| *rate > 0.0) else { return at };
+    let rate = source.and_then(|source| timing(e, s, source)).map(|timing| timing.nominal_rate).filter(|rate| *rate > 0.0)?;
     let frame = (at as f64 / s.sample_rate.as_f64() * rate).round();
-    s.sample_rate.samples(frame / rate).clamp(0, MAX_POSITION)
+    Some(s.sample_rate.samples(frame / rate).clamp(0, MAX_POSITION))
 }
 
 /// Selections covering audio retain their original sample endpoints.
@@ -48,25 +48,49 @@ pub(super) fn snap_picture_range(e: &mut Engine, s: &Session, range: Range, trac
     let Some(track) = origin.filter(|id| tracks.contains(id)).or_else(|| tracks.first().copied()).and_then(|id| s.track(id)) else {
         return range;
     };
-    Range::new(snap_frame(e, s, track, range.start, None), snap_frame(e, s, track, range.end, None))
+    Range::new(snap_frame(e, s, track, range.start, None).unwrap_or(range.start), snap_frame(e, s, track, range.end, None).unwrap_or(range.end))
 }
 
-/// Align a regular picture paste at its first occupied frame. Mixed audio and picture pastes
-/// share their original insertion point until they can report a common alignment correction.
-pub(super) fn snap_picture_paste(e: &mut Engine, s: &Session, tracks: &[TrackId], clipboard: &crate::Clipboard, at: Samples) -> Samples {
-    if !tracks.iter().all(|id| s.track(*id).is_some_and(|track| track.kind == TrackKind::Video)) {
-        return at;
+/// For a mixed paste, check every clipboard lane before changing the timeline. The normal paste
+/// loop may otherwise discard or repeat lanes when the destination count differs.
+pub(super) fn validate_mixed_paste(s: &Session, tracks: &[TrackId], clipboard: &crate::Clipboard) -> crate::Result<bool> {
+    let mut clips = clipboard.tracks.iter().flatten();
+    if !clips.clone().any(|clip| clip.is_video()) || !clips.any(|clip| clip.is_audio()) {
+        return Ok(false);
     }
-    let first = (0..tracks.len())
-        .filter_map(|i| {
-            let track = s.track(tracks[i])?;
+    let bad = |message| super::bad("edit.paste", message);
+    if tracks.len() != clipboard.tracks.len() {
+        return Err(bad("select one matching destination track for each copied lane to keep audio and picture together"));
+    }
+    for (&id, clips) in tracks.iter().zip(&clipboard.tracks) {
+        let track = s.track(id).ok_or_else(|| bad("a destination track is unavailable"))?;
+        if !clips.is_empty()
+            && (track.playlist().is_none()
+                || clips.iter().any(|clip| match clip.content {
+                    ClipContent::Audio { .. } => track.kind != TrackKind::Audio,
+                    ClipContent::Midi { .. } => !track.kind.is_midi(),
+                    ClipContent::Video { .. } => track.kind != TrackKind::Video,
+                }))
+        {
+            return Err(bad("the destination tracks must match the copied audio, MIDI and picture lanes"));
+        }
+    }
+    Ok(true)
+}
+
+/// Align at the first occupied picture frame and keep the clipboard's leading space.
+pub(super) fn snap_picture_paste(e: &mut Engine, s: &Session, tracks: &[TrackId], clipboard: &crate::Clipboard, at: Samples) -> Option<Samples> {
+    let (track, clip) = tracks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &id)| {
+            let track = s.track(id).filter(|track| track.kind == TrackKind::Video)?;
             let clip =
                 clipboard.tracks.get(i % clipboard.tracks.len().max(1))?.iter().filter(|clip| clip.is_video()).min_by_key(|clip| clip.start)?;
             Some((track, clip))
         })
-        .min_by_key(|(_, clip)| clip.start);
-    let Some((track, clip)) = first else { return at };
-    snap_frame(e, s, track, at.saturating_add(clip.start), clip.video_source()).saturating_sub(clip.start).max(0)
+        .min_by_key(|(_, clip)| clip.start)?;
+    Some(snap_frame(e, s, track, at.saturating_add(clip.start), clip.video_source())?.saturating_sub(clip.start))
 }
 
 #[cfg(test)]
@@ -74,6 +98,69 @@ mod tests {
     use super::*;
     use serde_json::json;
     use soundcraft_model::{ChannelFormat, Clip};
+
+    #[test]
+    fn mixed_paste_reports_one_shift_for_picture_and_reference_audio_and_refuses_incomplete_edits() {
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let movie = Fixture(std::env::temp_dir().join(format!("sc-synced-picture-paste-{}.mov", std::process::id())));
+        std::fs::write(&movie.0, soundcraft_video::synth::mjpeg_mov(4).unwrap()).unwrap();
+        let mut e = Engine::default();
+        let result = e.execute("file.import_video", &json!({"path":movie.0,"at":9_600,"import_audio":false})).unwrap();
+        let picture = TrackId(result["video"]["track"].as_u64().unwrap());
+        let s = e.session_mut();
+        let audio = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Reference"));
+        let mut signal = vec![0.0; 3_200];
+        signal[321] = 0.9;
+        let source = crate::io::add_source(
+            s,
+            "Reference",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![signal] },
+            None,
+            soundcraft_model::FileFormat::Wav,
+        );
+        let id = s.new_clip_id();
+        crate::edit::place_clip(s, audio, Clip::audio(id, "Reference", source, 0, 11_013, 3_200));
+        e.execute("edit.copy", &json!({"tracks":[picture,audio],"start":8_000,"end":28_800})).unwrap();
+        let before = e.session().tracks.clone();
+        let clipboard = e.clipboard.clone();
+
+        for wrong in [json!([picture]), json!([audio, picture])] {
+            assert!(e.execute("edit.paste", &json!({"tracks":wrong,"at":48_300})).is_err());
+            assert_eq!(e.session().tracks, before);
+            assert_eq!(e.clipboard, clipboard);
+        }
+
+        let report = e.execute("edit.paste", &json!({"tracks":[picture,audio],"at":48_300})).unwrap();
+        let shift = &report["frame_alignment"];
+        assert_eq!(shift["requested_at"], 48_300);
+        assert_eq!(shift["at"], 46_400);
+        assert_eq!(shift["shift_samples"], -1_900);
+        assert_eq!(shift["audio_shift_samples"], shift["shift_samples"]);
+        let pasted_picture = &e.session().track(picture).unwrap().clips()[1];
+        let pasted_audio = &e.session().track(audio).unwrap().clips()[1];
+        assert_eq!(pasted_picture.start, 48_000);
+        assert_eq!(pasted_picture.length, 19_200);
+        assert_eq!(pasted_audio.start + 321 - pasted_picture.start, 11_013 + 321 - 9_600);
+        assert_eq!(pasted_audio.source(), Some(source));
+        e.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(e.session().tracks, before);
+
+        let s = e.session_mut();
+        let id = s.new_clip_id();
+        let mut locked = Clip::audio(id, "Locked", source, 0, 50_000, 800);
+        locked.edit_locked = true;
+        crate::edit::place_clip(s, audio, locked);
+        e.execute("edit.mode", &json!({"mode":"shuffle"})).unwrap();
+        let before = e.session().tracks.clone();
+        assert!(e.execute("edit.paste", &json!({"tracks":[picture,audio],"at":48_300})).is_err());
+        assert_eq!(e.session().tracks, before, "a refusal on the second lane restores the picture lane");
+        assert_eq!(e.clipboard, clipboard);
+    }
 
     #[test]
     fn picture_selection_and_paste_use_frames_while_audio_remains_sample_precise() {

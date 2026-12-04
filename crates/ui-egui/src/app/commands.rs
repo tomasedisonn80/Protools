@@ -133,6 +133,16 @@ impl SoundApp {
                     self.meters.values_mut().chain([&mut self.main_meter]).for_each(|m| m.clip = false);
                     self.video.reset_presentation();
                 }
+                if id == "edit.paste"
+                    && let Some(shift) = v["frame_alignment"]["audio_shift_samples"].as_i64().filter(|&shift| shift != 0)
+                {
+                    let samples = shift.unsigned_abs();
+                    self.ui.status = if shift < 0 {
+                        crate::localized_format!("Pasted audio and picture {samples} samples earlier to align to a video frame.", samples = samples)
+                    } else {
+                        crate::localized_format!("Pasted audio and picture {samples} samples later to align to a video frame.", samples = samples)
+                    };
+                }
                 Ok(v)
             }
             Err(e) => {

@@ -517,6 +517,52 @@ fn a_picture_lane_drag_and_the_regular_paste_menu_align_to_frames() {
     assert_eq!((pasted.start, pasted.source_offset(), pasted.length), (30_000, 2_000, 6_000));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn mixed_picture_and_audio_drag_selection_pastes_with_an_accessible_shift_notice() {
+    use egui_kittest::kittest::NodeT;
+
+    struct Fixture(std::path::PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let movie = Fixture(std::env::temp_dir().join(format!("sc-mixed-picture-paste-ui-{}.mov", std::process::id())));
+    std::fs::write(&movie.0, soundcraft_video::synth::mjpeg_pcm_mov(6).unwrap()).unwrap();
+    let mut engine = soundcraft_engine::Engine::default();
+    let imported = engine.execute("file.import_video", &json!({"path":movie.0,"at":4_800})).unwrap();
+    let picture = TrackId(imported["video"]["track"].as_u64().unwrap());
+    let audio = TrackId(imported["audio"]["track"].as_u64().unwrap());
+    let audio_clip = imported["audio"]["clip"].as_u64().unwrap();
+    engine.execute("edit.move_clips", &json!({"clip":audio_clip,"by":137})).unwrap();
+    engine.execute("edit.tool", &json!({"tool":"selector"})).unwrap();
+    engine.session_mut().edit.zoom.samples_per_px = 64.0;
+    let mut h = harness_with(engine);
+    let point = |h: &Harness<SoundApp>, lane, at| pos2(x_of(h.state().engine.session(), timeline(h), at), row(h, lane).center().y);
+    let from = point(&h, 0, 4_800);
+    let to = point(&h, 1, 24_000);
+    drag(&mut h, from, to);
+    assert_eq!(h.state().engine.session().edit.selected_tracks, [picture, audio]);
+    crate::menus::invoke_menu(h.state_mut(), "edit.copy", "Edit > Copy");
+
+    let from = point(&h, 0, 39_337);
+    let to = point(&h, 1, 39_337);
+    drag(&mut h, from, to);
+    let requested = h.state().engine.session().edit.selection;
+    assert!(requested.is_empty());
+    crate::menus::invoke_menu(h.state_mut(), "edit.paste", "Edit > Paste");
+    h.run_steps(2);
+    let s = h.state().engine.session();
+    let pasted_picture = &s.track(picture).unwrap().clips()[1];
+    let pasted_audio = &s.track(audio).unwrap().clips()[1];
+    assert_eq!(pasted_picture.start, 38_400);
+    assert_eq!(pasted_audio.start - pasted_picture.start, 137);
+    let notice = format!("Pasted audio and picture {} samples earlier to align to a video frame.", requested.start - 38_400);
+    let status = h.get_by_role_and_label(Role::Status, &notice);
+    assert_eq!(status.accesskit_node().live(), egui::accesskit::Live::Polite);
+}
+
 #[test]
 fn the_frame_a_drag_reaches_a_row_paints_it_selected() {
     let mut h = harness(4);
