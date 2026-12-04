@@ -76,7 +76,7 @@ pub(super) fn convert(session: &mut Session, rate: SampleRate) -> Result<()> {
     convert_positions(session, scale)?;
     convert_media(session, scale)?;
     session.sample_rate = rate;
-    Ok(())
+    crate::cmd::clip_warp::live::rebuild_for_rate(session)
 }
 
 fn convert_positions(session: &mut Session, scale: CopyRate) -> Result<()> {

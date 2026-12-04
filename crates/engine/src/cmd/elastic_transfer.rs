@@ -2,7 +2,7 @@
 
 use super::{bad, clip, clip_stretch_input, clip_warp, more_util, track::elastic::keep_timing};
 use crate::{Result, edit};
-use soundcraft_model::{Clip, ClipContent, ClipId, Session, TrackId};
+use soundcraft_model::{Clip, ClipContent, ClipId, Session, TrackId, elastic_playback};
 use soundcraft_time::to_samples;
 
 const MOVE: &str = "edit.move_clips";
@@ -16,14 +16,25 @@ pub(super) fn prepare(s: &mut Session, ids: &[ClipId], destinations: &[(TrackId,
             continue;
         };
         let to = edit::lands(destinations, from);
-        if from == to || mode(s, from) == mode(s, to) {
+        let live_from = elastic_playback::realtime(s, from);
+        let live_to = elastic_playback::realtime(s, to);
+        if from == to || (mode(s, from) == mode(s, to) && live_from == live_to) {
             continue;
         }
         let mut next = current.clone();
         match mode(s, to).map(str::to_owned).as_deref() {
+            Some("polyphonic") if live_to => clip_warp::live::prepare_existing(s, &mut next, MOVE)?,
+            Some("polyphonic") if live_from && elastic_playback::PlaybackPlan::for_clip(s, &next).is_some() => {
+                clip_warp::live::print(s, &mut next, MOVE)?;
+            }
             None => keep_timing(s, &mut next, MOVE)?,
             Some(algorithm) if clip_warp::has_anchors(s, next.id) => clip_warp::reprocess(s, &mut next, algorithm, MOVE)?,
-            Some("varispeed") => to_varispeed(s, from, &mut next)?,
+            Some("varispeed") => {
+                if elastic_playback::PlaybackPlan::for_clip(s, &next).is_some() {
+                    clip_warp::live::print(s, &mut next, MOVE)?;
+                }
+                to_varispeed(s, from, &mut next)?;
+            }
             Some(_) => to_pitch_preserving(s, to, &mut next)?,
         }
         clip_warp::replace(s, from, next);

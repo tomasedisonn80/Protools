@@ -563,6 +563,33 @@ fn normalise(out: &mut [Vec<f32>], wsum: &[f32], out_len: usize) {
     }
 }
 
+/// Prepare only WSOLA read positions. Realtime playback reads and crossfades the original
+/// media by those positions, using the same alignment search as the offline renderer.
+pub fn wsola_read_plan(channels: &[Vec<f32>], source: std::ops::Range<usize>, target: usize, sample_rate: f32) -> (u32, Vec<u32>) {
+    if target == source.len() || channels.is_empty() {
+        return (0, Vec::new());
+    }
+    let sr = f64::from(sane_sr(sample_rate));
+    let hop = ((((sr * 0.04) as usize) & !1).clamp(64, 8192)) / 2;
+    let tol = ((sr * 0.010) as usize).clamp(8, 2048) as i64;
+    let channel_count = channels.len() as f32;
+    let guide: Vec<f32> = source
+        .clone()
+        .map(|sample| channels.iter().map(|channel| channel.get(sample).copied().unwrap_or(0.0)).sum::<f32>() / channel_count)
+        .collect();
+    let g = |i: i64| if i < 0 { 0.0 } else { guide.get(i as usize).copied().unwrap_or(0.0) };
+    let mut starts = Vec::with_capacity(target.div_ceil(hop));
+    let input_per_output = source.len() as f64 / target as f64;
+    let mut previous = 0i64;
+    for at in (0..target).step_by(hop) {
+        if at > 0 {
+            previous = best_start(&g, (at as f64 * input_per_output).round() as i64, previous + hop as i64, tol, hop);
+        }
+        starts.push(previous as u32);
+    }
+    (hop as u32, starts)
+}
+
 /// Pitch-preserving time stretch by WSOLA (waveform-similarity overlap-add).
 /// `ratio` = output length / input length, clamped to 0.1 ..= 10. All channels share the same
 /// segment choices so the stereo image stays coherent.

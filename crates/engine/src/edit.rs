@@ -45,7 +45,9 @@ pub fn track_needs_elastic_resolution(s: &Session, track: &Track) -> bool {
 
 /// Whether the current span of a rendered elastic clip exceeds full scale on any channel.
 pub fn clip_has_elastic_render_over(s: &Session, clip: &Clip) -> bool {
-    if !s.edit.values.contains_key(&elastic_key(clip.id, "ratio")) && !crate::cmd::clip_warp::has_rendered_warp(s, clip.id) {
+    if soundcraft_model::elastic_playback::PlaybackPlan::for_clip(s, clip).is_some()
+        || !s.edit.values.contains_key(&elastic_key(clip.id, "ratio")) && !crate::cmd::clip_warp::has_rendered_warp(s, clip.id)
+    {
         return false;
     }
     let ClipContent::Audio { source, offset } = clip.content else { return false };

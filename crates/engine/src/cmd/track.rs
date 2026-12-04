@@ -393,6 +393,15 @@ pub fn specs() -> Vec<CommandSpec> {
             |t| t.ticks_timebase
         )),
         cmd!(
+            "track.elastic_render_mode",
+            "Elastic Processing Mode",
+            [],
+            None,
+            "{tracks?, mode: realtime|rendered}",
+            has_selection,
+            super::clip_warp::live::set
+        ),
+        cmd!(
             "track.elastic",
             "Elastic Audio",
             [],

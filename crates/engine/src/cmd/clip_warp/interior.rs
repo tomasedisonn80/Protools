@@ -61,8 +61,8 @@ struct Move<'a> {
 }
 
 impl Move<'_> {
-    fn prepare(&self, s: &Session, mut warp: Warp) -> Result<Option<(Clip, Warp, AudioBuffer)>> {
-        let Self { clip, source, target, command, .. } = *self;
+    fn prepare(&self, s: &Session, mut warp: Warp) -> Result<Option<(Clip, Warp, Option<AudioBuffer>)>> {
+        let Self { track, clip, source, target, command } = *self;
         let index = warp.anchors.binary_search_by_key(&source, |pin| pin.source).map_err(|_| bad(command, "choose an authored Warp anchor"))?;
         let old = warp.anchors[index];
         let target = target.saturating_sub(clip.start);
@@ -84,7 +84,8 @@ impl Move<'_> {
             Segment { source_start: left.source, source_len: source - left.source, target_len: target - left.target },
             Segment { source_start: source, source_len: right.source - source, target_len: right.target - target },
         ];
-        let audio = self.render(s, &warp, [left, right], segments)?;
+        let audio =
+            if soundcraft_model::elastic_playback::realtime(s, track) { None } else { Some(self.render(s, &warp, [left, right], segments)?) };
         warp.anchors[index].target = target;
         Ok(Some((clip.clone(), warp, audio)))
     }

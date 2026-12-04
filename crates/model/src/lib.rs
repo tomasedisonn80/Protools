@@ -34,6 +34,7 @@ mod conductor;
 pub mod console;
 pub mod drum_pattern;
 pub mod drum_samples;
+pub mod elastic_playback;
 pub mod fade_link;
 pub mod freeze;
 pub mod header_selection;

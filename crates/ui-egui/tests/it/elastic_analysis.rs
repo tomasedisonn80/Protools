@@ -249,3 +249,32 @@ fn elastic_properties_can_follow_a_tempo_change_entered_in_the_conductor_dialog(
     assert!(h.state_mut().engine.undo());
     assert_eq!(h.state().engine.session(), before.as_ref());
 }
+
+#[test]
+fn the_elastic_track_menu_switches_between_realtime_and_rendered_sources() {
+    let (mut h, clip) = harness_with_samples(vec![0.4; 32_000], 26_000);
+    let track = h.state().engine.session().find_clip(clip.id).unwrap().0;
+    let app = h.state_mut();
+    app.run("track.height", json!({"track":track,"height":112})).unwrap();
+    app.run("track.elastic", json!({"track":track,"algorithm":"polyphonic"})).unwrap();
+    h.run_steps(3);
+    let menu = |h: &mut Harness<SoundApp>, mode| {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Elastic Audio for Transients").click();
+        h.run_steps(2);
+        h.get_by_label(mode).click();
+        h.run_steps(2);
+    };
+    menu(&mut h, "Real-Time");
+    assert!(soundcraft_model::elastic_playback::realtime(h.state().engine.session(), track));
+    h.state_mut().run("clip.elastic_properties", json!({"clip":clip.id,"ratio":1.5})).unwrap();
+    let live = h.state().engine.session_arc();
+    assert_eq!(live.find_clip(clip.id).unwrap().1.source(), clip.source());
+    menu(&mut h, "Rendered");
+    let printed = h.state().engine.session();
+    let updated = printed.find_clip(clip.id).unwrap().1;
+    assert_eq!(updated.length, 39_000);
+    assert_ne!(updated.source(), clip.source());
+    assert!(!soundcraft_model::elastic_playback::realtime(printed, track));
+    assert!(h.state_mut().engine.undo());
+    assert_eq!(h.state().engine.session(), live.as_ref());
+}

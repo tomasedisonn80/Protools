@@ -34,6 +34,9 @@ pub(super) fn set(e: &mut Engine, p: &Value) -> Result<Value> {
         if let Some(timing) = timing {
             resolve_track(s, id, timing)?;
         }
+        if algorithm != Some("polyphonic") && soundcraft_model::elastic_playback::realtime(s, id) {
+            crate::cmd::clip_warp::live::switch(s, id, false, COMMAND)?;
+        }
         if let Some(track) = s.track_mut(id) {
             track.elastic = algorithm.map(str::to_owned);
         }
@@ -99,6 +102,9 @@ pub(in crate::cmd) fn keep_timing(s: &mut Session, clip: &mut Clip, command: &st
 }
 
 fn bake_live_timing(s: &mut Session, clip: &mut Clip, command: &str) -> Result<()> {
+    if soundcraft_model::elastic_playback::PlaybackPlan::for_clip(s, clip).is_some() {
+        return crate::cmd::clip_warp::live::print(s, clip, command);
+    }
     let ClipContent::Audio { source, offset } = clip.content else { return Ok(()) };
     let audio = s.pool.get(source).ok_or_else(|| bad(command, format!("audio for `{}` is unavailable", clip.name)))?;
     if clip.stretch == 1.0 {

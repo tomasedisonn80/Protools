@@ -21,6 +21,7 @@ mod crossfade_nudge;
 mod current_feet_frames_position;
 mod edit_modes;
 mod elastic_analysis;
+mod elastic_processing_mode;
 mod elastic_track_default;
 mod elastic_warp;
 mod warp_interior;

@@ -219,8 +219,12 @@ pub(crate) fn reconcile(e: &mut Engine, before: &Session, command: &str) -> Resu
         next.start = edit.range.start;
         set_range(&mut next, edit.range);
         let algorithm = s.tracks[edit.track].elastic.as_deref().unwrap_or("varispeed");
-        let audio = render_saved_warp(s, &next, &edit.warp, algorithm, command)?;
-        save_rendered(s, &mut next, edit.warp, audio, command)?;
+        if soundcraft_model::elastic_playback::realtime(s, s.tracks[edit.track].id) {
+            super::live::save_live(s, &mut next, edit.warp, command)?;
+        } else {
+            let audio = render_saved_warp(s, &next, &edit.warp, algorithm, command)?;
+            save_rendered(s, &mut next, edit.warp, audio, command)?;
+        }
         s.tracks[edit.track].playlists[edit.playlist].clips[edit.clip] = next;
         changed_playlists.insert((edit.track, edit.playlist));
     }

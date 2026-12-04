@@ -132,6 +132,8 @@ pub fn specs() -> Vec<CommandSpec> {
                     || key.starts_with(soundcraft_model::clip_gain::FADE_OFFSET_PREFIX)
                     || key.starts_with(soundcraft_model::fade_link::PREFIX)
                     || key.starts_with(super::clip_analysis::FLAG_PREFIX)
+                    || key.starts_with(soundcraft_model::elastic_playback::MODE)
+                    || key.starts_with(soundcraft_model::elastic_playback::PLAN)
                     || key.starts_with("adm.track.")
                     || key.starts_with(soundcraft_model::INACTIVE_INPUT_PREFIX)
                     || key.starts_with(soundcraft_model::SURROUND_LFE_ONLY_PREFIX)

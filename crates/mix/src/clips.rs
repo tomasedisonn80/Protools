@@ -452,6 +452,7 @@ fn render_scrub(s: &Session, track: TrackId, only: Option<&Clip>, from: Samples,
         let (first, last) = if forward { (hit.start - range.start, hit.end - range.start) } else { (range.end - hit.end, range.end - hit.start) };
         let first = index(first);
         let stretch = clip_stretch(clip);
+        let mut elastic = soundcraft_model::elastic_playback::PlaybackPlan::for_clip(s, clip).map(|plan| plan.reader());
         let bypassed = clip_gain::bypassed(&s.edit, clip.id);
         let (fade_in, fade_out) = automatic_fades(clip, t.clips(), fade_length);
         let offsets = (clip_gain::fade_offset(&s.edit, clip, true), clip_gain::fade_offset(&s.edit, clip, false));
@@ -470,6 +471,12 @@ fn render_scrub(s: &Session, track: TrackId, only: Option<&Clip>, from: Samples,
                 *gain = links.gain(clip, offset_at(i) - clip.start, (fade_in, fade_out), offsets, bypassed);
             }
             apply_group_gain(s, clip, gains, offset_at);
+            let mut frames = [None; GAIN_BLOCK];
+            if let Some(reader) = elastic.as_mut() {
+                for (i, frame) in frames.iter_mut().take(gains.len()).enumerate() {
+                    *frame = reader.frame(offset_at(i) - clip.start);
+                }
+            }
             for (c, source) in audio.buffer.channels.iter().cycle().take(channels).enumerate() {
                 let (left, right) = match channels {
                     1 => (1.0, 1.0),
@@ -481,7 +488,9 @@ fn render_scrub(s: &Session, track: TrackId, only: Option<&Clip>, from: Samples,
                     continue;
                 }
                 for (i, (frame, gain)) in target.iter_mut().zip(gains.iter()).enumerate() {
-                    let sample = source_sample(source, offset, offset_at(i) - clip.start, stretch) * gain;
+                    let sample = frames[i]
+                        .map_or_else(|| source_sample(source, offset, offset_at(i) - clip.start, stretch), |frame| frame.read(source))
+                        * gain;
                     if sample.is_finite() {
                         frame[0] += sample * left;
                         frame[1] += sample * right;
@@ -538,6 +547,7 @@ pub(crate) fn render_clip_with_fades(
         return;
     }
     let stretch = clip_stretch(clip);
+    let mut elastic = soundcraft_model::elastic_playback::PlaybackPlan::for_clip(s, clip).map(|plan| plan.reader());
     let i0 = usize::try_from(isect.start - pos).unwrap_or(0);
     let i1 = usize::try_from(isect.end - pos).unwrap_or(0).min(frames);
     let bypassed = clip_gain::bypassed(&s.edit, clip.id);
@@ -560,11 +570,17 @@ pub(crate) fn render_clip_with_fades(
             gains.fill(fixed);
         }
         apply_group_gain(s, clip, gains, |i| pos.saturating_add((start + i) as Samples));
+        let mut frames = [None; GAIN_BLOCK];
+        if let Some(reader) = elastic.as_mut() {
+            for (i, frame) in frames.iter_mut().take(gains.len()).enumerate() {
+                *frame = reader.frame(relative(start + i));
+            }
+        }
         for (ch, dst) in buf.iter_mut().enumerate() {
             let src = audio.buffer.channels.get(ch % nsrc).map(Vec::as_slice).unwrap_or(&[]);
             let Some(dst) = dst.get_mut(start..) else { continue };
             for (i, (sample, gain)) in dst.iter_mut().zip(gains.iter()).enumerate() {
-                *sample += source_sample(src, offset, relative(start + i), stretch) * gain;
+                *sample += frames[i].map_or_else(|| source_sample(src, offset, relative(start + i), stretch), |frame| frame.read(src)) * gain;
             }
         }
     }
