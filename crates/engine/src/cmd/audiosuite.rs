@@ -18,7 +18,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "AudioSuite Process",
             [],
             None,
-            "{process: <effect id from engine.plugins, engine.clap_plugins or engine.vst3_plugins> | normalize | reverse | invert | gain | duplicate | time_stretch | pitch_shift | varispeed | speed_ramp | signal_generator, params?: {..}, clips?, tracks?, start?, end?, handle_seconds?: 0..60, whole_source?: bool, retain_tails?: bool, reverse_effect?: bool, use_in_playlist?: bool, continuous?: bool} — continuous=true renders the exact edit range on each selected audio track; use_in_playlist=false returns processed source IDs without placing clips; handles retain processed audio beyond the selected clips for length-preserving effects; signal_generator fills start..end (default: the selection) on each selected audio track; speed_ramp takes change (0 slow down, 1 speed up), selection (0 fit to, 1 extend) and fades (1 on, 0 off)",
+            "{process: <effect id from engine.plugins, engine.clap_plugins or engine.vst3_plugins> | normalize | reverse | invert | gain | duplicate | time_stretch | pitch_shift | varispeed | speed_ramp | signal_generator, params?: {..}, clips?, tracks?, start?, end?, handle_seconds?: 0..60, whole_source?: bool, retain_tails?: bool, reverse_effect?: bool, preserve_clip_gain?: bool, use_in_playlist?: bool, continuous?: bool} — continuous=true renders the exact edit range on each selected audio track; use_in_playlist=false returns processed source IDs without placing clips; handles retain processed audio beyond the selected clips for length-preserving effects; signal_generator fills start..end (default: the selection) on each selected audio track; speed_ramp takes change (0 slow down, 1 speed up), selection (0 fit to, 1 extend) and fades (1 on, 0 off)",
             has_selection,
             process
         ),
@@ -27,7 +27,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Audition Offline Effect",
             [],
             None,
-            "{process, params?, clips?, tracks?, start?, end?, handle_seconds?, whole_source?, continuous?, retain_tails?, reverse_effect?, bypass?: bool} previews the effect through desktop audio",
+            "{process, params?, clips?, tracks?, start?, end?, handle_seconds?, whole_source?, continuous?, retain_tails?, reverse_effect?, preserve_clip_gain?, bypass?: bool} previews the effect through desktop audio",
             has_selection,
             preview::start
         ),
@@ -231,6 +231,15 @@ fn reverse_effect(p: &Value, name: &str) -> Result<bool> {
     }
 }
 
+fn editable_clip_gain(p: &Value, process: &str, per_clip: bool, use_in_playlist: bool) -> Result<bool> {
+    match p.get("preserve_clip_gain").map(Value::as_bool) {
+        None | Some(Some(false)) => Ok(matches!(process, "invert" | "duplicate")),
+        Some(Some(true)) if per_clip && use_in_playlist && audio_process_supports_handles(process) => Ok(true),
+        Some(Some(true)) => Err(bad("audiosuite.process", "editable gain requires a length-preserving clip-by-clip render to the playlist")),
+        Some(None) => Err(bad("audiosuite.process", "preserve_clip_gain must be a boolean")),
+    }
+}
+
 /// Process each target clip's audio into a new source, optionally using it in the playlist.
 fn process(e: &mut Engine, p: &Value) -> Result<Value> {
     process_with_budget(e, p, soundcraft_mix::MAX_RENDER_SAMPLES)
@@ -270,6 +279,7 @@ fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Resul
         Some(value) => value.as_bool().ok_or_else(|| bad("audiosuite.process", "continuous must be boolean"))?,
         None => false,
     };
+    let editable_gain = editable_clip_gain(p, &name, !continuous, use_in_playlist)?;
     if continuous {
         validate_continuous(p, &name, scope)?;
     }
@@ -373,9 +383,8 @@ fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Resul
         nc.clamp_fades();
         // The render already has the clip's stretch applied; keeping it would stretch the new file again.
         nc.stretch = 1.0;
-        // Invert and Duplicate are phase/copy operations. The clip's gain stays a clip gain,
-        // the same way its fades stay editable. Other processes bake a new file at unity gain.
-        if !matches!(name.as_str(), "invert" | "duplicate") {
+        // The processor received source audio at unity clip gain.
+        if !editable_gain {
             nc.gain_db = 0.0;
             nc.gain_env.clear();
         }

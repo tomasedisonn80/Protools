@@ -668,3 +668,42 @@ fn retain_tails_checkbox_prints_a_delay_into_selected_blank_time() {
     let printed = &s.pool.get(wet.source().unwrap()).unwrap().buffer.channels[0];
     assert!(printed[length..].iter().any(|sample| sample.abs() > 0.15));
 }
+
+#[test]
+fn keep_clip_gain_checkbox_prints_the_effect_with_gain_controls_left_editable() {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+
+    let mut session = Session::default();
+    let rate = session.sample_rate.hz();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Gain"));
+    let pcm = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.5; 4096]] };
+    let source = soundcraft_engine::io::add_source(&mut session, "Generated constant", pcm, None, FileFormat::Wav);
+    let mut clip = Clip::audio(session.new_clip_id(), "Selected", source, 0, 0, 4096);
+    clip.gain_db = -7.0;
+    clip.gain_env = vec![(0, 3.0), (2048, -9.0)];
+    let id = clip.id;
+    soundcraft_engine::edit::place_clip(&mut session, track, clip.clone());
+    session.edit.selected_clips = vec![id];
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    soundcraft_ui_egui::menus::invoke_menu(&mut app, "audiosuite.process", "AudioSuite > Other > Gain");
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    h.get_by_label("Keep clip gain editable").click();
+    h.run_steps(2);
+    h.get_by_label("Render").click();
+    h.run_steps(4);
+    let s = h.state().engine.session();
+    let wet = s.find_clip(id).unwrap().1;
+    assert_ne!(wet.source().unwrap(), source);
+    assert_eq!(wet.gain_db, clip.gain_db);
+    assert_eq!(wet.gain_env, clip.gain_env);
+    let pcm = soundcraft_mix::render_clips(s, track, clip.range());
+    assert!((pcm[0][0] - pcm[0][2048]).abs() > 0.05);
+}

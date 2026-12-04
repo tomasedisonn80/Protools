@@ -61,6 +61,17 @@ fn retain_tails_checkbox(ui: &mut egui::Ui, key: egui::Id, process: &str, compat
     compatible && retain
 }
 
+fn editable_gain_checkbox(ui: &mut egui::Ui, process: &str, compatible: bool) -> bool {
+    if !soundcraft_engine::cmd::audio_process_supports_handles(process) {
+        return false;
+    }
+    let key = egui::Id::unique("audiosuite_keep_clip_gain");
+    let mut preserve = ui.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
+    ui.add_enabled(compatible, egui::Checkbox::new(&mut preserve, crate::localization::text("Keep clip gain editable")));
+    ui.data_mut(|data| data.insert_temp(key, preserve));
+    compatible && preserve
+}
+
 /// Process-parameter window for the chosen AudioSuite process, with its controls and Render action.
 pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
     let Some(process) = app.ui.audiosuite.clone() else { return };
@@ -128,6 +139,7 @@ pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
         let mut use_in_playlist = ui.ctx().data(|data| data.get_temp::<bool>(playlist_key)).unwrap_or(true);
         ui.checkbox(&mut use_in_playlist, crate::localization::text("Use in playlist"));
         ui.ctx().data_mut(|data| data.insert_temp(playlist_key, use_in_playlist));
+        let preserve_clip_gain = editable_gain_checkbox(ui, &process, !continuous && use_in_playlist);
         let hint = if continuous && !use_in_playlist {
             crate::localization::text("Adds one file per selected audio track to the Clip List.")
         } else if continuous {
@@ -145,6 +157,7 @@ pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
             json!({
                 "process": process, "params": p, "handle_seconds": handle_seconds, "reverse_effect": reverse_effect,
                 "use_in_playlist": use_in_playlist, "continuous": continuous, "whole_source": whole_source, "retain_tails": retain_tails,
+                "preserve_clip_gain": preserve_clip_gain,
             })
         };
         let available = app.player.as_ref().is_some_and(|player| !player.silent);

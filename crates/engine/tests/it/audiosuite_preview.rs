@@ -202,3 +202,61 @@ fn selected_blank_time_keeps_a_real_delay_tail_without_replacing_the_next_clip()
     assert!(engine.undo());
     assert_eq!(engine.session(), before.as_ref());
 }
+
+#[test]
+fn offline_gain_retains_editable_clip_gain_and_applies_it_once_after_reopen() {
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Gain envelope"));
+    let rate = session.sample_rate.hz();
+    let pcm = AudioBuffer { sample_rate: rate, channels: vec![vec![0.5; 640], vec![-0.375; 640]] };
+    let source = io::add_source(&mut session, "Generated stereo constant", pcm.clone(), None, FileFormat::Wav);
+    let mut clip = Clip::audio(session.new_clip_id(), "Gain edit", source, 0, 8_000, 640);
+    clip.gain_db = -7.0;
+    clip.gain_env = vec![(0, 4.0), (192, -11.0), (448, -2.0)];
+    let id = clip.id;
+    edit::place_clip(&mut session, track, clip.clone());
+    let mut engine = Engine::new(session);
+    let before = engine.session_arc();
+    let mut options = json!({"process": "gain", "params": {"db": -6.0}, "clip": id});
+    engine.execute("audiosuite.process", &options).unwrap();
+    let default = engine.session().find_clip(id).unwrap().1;
+    assert_eq!(default.gain_db, 0.0);
+    assert!(default.gain_env.is_empty());
+    let bare_effect = engine.session().pool.get(default.source().unwrap()).unwrap().buffer.channels.clone();
+    assert!((bare_effect[0][250] - 0.5 * 10.0_f32.powf(-6.0 / 20.0)).abs() < 1e-6);
+    assert!(engine.undo());
+
+    options["preserve_clip_gain"] = json!(true);
+    engine.execute("audiosuite.preview", &options).unwrap();
+    let [TransportRequest::OfflinePreview(audition)] = engine.transport_requests.as_slice() else { panic!("expected an audition") };
+    let preview = audition.processed.channels.clone();
+    engine.execute("audiosuite.process", &options).unwrap();
+    let wet = engine.session().find_clip(id).unwrap().1;
+    assert_eq!(wet.gain_db, clip.gain_db);
+    assert_eq!(wet.gain_env, clip.gain_env);
+    assert_eq!(engine.session().pool.get(wet.source().unwrap()).unwrap().buffer.channels, bare_effect);
+    let rendered = soundcraft_mix::render_clips(engine.session(), track, clip.range());
+    let dry = soundcraft_mix::render_clips(&before, track, clip.range());
+    assert_eq!(rendered, preview);
+    assert!((rendered[0][32] - rendered[0][192]).abs() > 0.04);
+    let scale = 10.0_f32.powf(-6.0 / 20.0);
+    assert!(rendered.iter().flatten().zip(dry.iter().flatten()).all(|(wet, dry)| (wet - dry * scale).abs() < 1e-6));
+    assert_eq!(engine.undo_history().len(), 1);
+    assert!(engine.undo());
+    assert_eq!(engine.session(), before.as_ref());
+    assert!(engine.redo());
+
+    let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-editable-offline-gain").unwrap();
+    let document = dir.join("Gain.scraft");
+    io::save_session(&mut engine, document.to_str().unwrap()).unwrap();
+    let mut reopened = Engine::default();
+    assert!(io::open_session(&mut reopened, document.to_str().unwrap()).unwrap().is_empty());
+    let saved = reopened.session().find_clip(id).unwrap().1;
+    assert_eq!(saved.gain_db, clip.gain_db);
+    assert_eq!(saved.gain_env, clip.gain_env);
+    assert_eq!(soundcraft_mix::render_clips(reopened.session(), track, clip.range()), rendered);
+    let original = &reopened.session().pool.get(source).unwrap().buffer;
+    assert_eq!(original.channels, pcm.channels);
+    assert_eq!(original.sample_rate, pcm.sample_rate);
+    std::fs::remove_dir_all(dir).unwrap();
+}
