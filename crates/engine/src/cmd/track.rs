@@ -184,7 +184,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Commit...",
             ["Track"],
             Some("Alt+Shift+C"),
-            "{tracks?, selection?: bool, start?, end?, length?, preserve_clips?: bool, merge_tails?: bool, through_slot?: zero-based index}",
+            "{tracks?, selection?: bool, start?, end?, length?, preserve_clips?: bool, merge_tails?: bool, through_slot?: zero-based index, source_action?: keep|inactive|hide_inactive}",
             has_selection,
             commit
         ),
@@ -1448,7 +1448,7 @@ fn freeze(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
-    use crate::io::{CommitLayout, CommitOptions};
+    use crate::io::{CommitLayout, CommitOptions, CommitSourceAction};
     let flag = |key: &str| match p.get(key) {
         Some(value) => value.as_bool().ok_or_else(|| bad("track.commit", format!("`{key}` must be a boolean"))),
         None => Ok(false),
@@ -1471,7 +1471,13 @@ fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "track.commit", p)?;
     let mut out = Vec::new();
     let through = render_boundary(e, p, "track.commit", &tracks)?;
-    let options = CommitOptions { layout, selection, through };
+    let source_action = match p.get("source_action").map(Value::as_str) {
+        None | Some(Some("hide_inactive")) => CommitSourceAction::HideInactive,
+        Some(Some("keep")) => CommitSourceAction::Keep,
+        Some(Some("inactive")) => CommitSourceAction::Inactive,
+        _ => return Err(bad("track.commit", "`source_action` must be `keep`, `inactive`, or `hide_inactive`")),
+    };
+    let options = CommitOptions { layout, selection, through, source_action };
     for t in tracks {
         if let Some(id) = crate::io::commit_track_with_options(e, t, options)? {
             out.push(id);

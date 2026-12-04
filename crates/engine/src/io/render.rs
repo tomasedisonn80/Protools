@@ -91,11 +91,20 @@ pub(crate) enum CommitLayout {
     MergeTails,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum CommitSourceAction {
+    Keep,
+    Inactive,
+    #[default]
+    HideInactive,
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct CommitOptions {
     pub layout: CommitLayout,
     pub selection: Option<Range>,
     pub through: Option<usize>,
+    pub source_action: CommitSourceAction,
 }
 
 const COMMIT_TAIL_FLOOR: f32 = 0.000_031_623; // -90 dBFS
@@ -108,7 +117,7 @@ pub fn commit_track(e: &mut Engine, t: TrackId) -> Result<Option<TrackId>> {
 pub(crate) fn commit_track_with_options(
     e: &mut Engine,
     t: TrackId,
-    CommitOptions { layout, selection, through }: CommitOptions,
+    CommitOptions { layout, selection, through, source_action }: CommitOptions,
 ) -> Result<Option<TrackId>> {
     let s = e.session();
     let Some(tr) = s.track(t) else { return Ok(None) };
@@ -229,9 +238,13 @@ pub(crate) fn commit_track_with_options(
             pl.clips = clips;
         }
     }
-    if let Some(old) = s.track_mut(t) {
-        old.inactive = true;
-        old.hidden = true;
+    if source_action != CommitSourceAction::Keep
+        && let Some(source) = s.track_mut(t)
+    {
+        source.inactive = true;
+        if source_action == CommitSourceAction::HideInactive {
+            source.hidden = true;
+        }
     }
     Ok(Some(nt))
 }

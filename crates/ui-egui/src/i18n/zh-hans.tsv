@@ -2100,3 +2100,5 @@ automation	trim	微调
 	Shift-drag to scale time horizontally or waveforms vertically	按住 Shift 水平拖动以缩放时间轴，或垂直拖动以缩放波形
 	Commit Selection	提交所选时间范围
 	Commit Through This Insert	提交到此插入效果
+	Commit and Keep Source	提交并保留源轨道
+	Commit and Deactivate Source	提交并停用源轨道

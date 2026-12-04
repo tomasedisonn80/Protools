@@ -58,7 +58,7 @@ pub use missing_plugins::{MissingPlugin, missing_plugins};
 pub(crate) use range_copy::{exported_range, splice_automation};
 pub use record::{Recording, Take, add_recording, live_span, place_recording, take_file_samples, take_part};
 pub use recording_time::{RecordingTime, RecordingVolume, UnavailableRecordingTarget, recording_time};
-pub(crate) use render::{CommitLayout, CommitOptions, commit_track_with_options};
+pub(crate) use render::{CommitLayout, CommitOptions, CommitSourceAction, commit_track_with_options};
 pub use render::{commit_track, consolidate, refuse_longer, render_clip_gain, render_limit, sanitize_name};
 pub(crate) use session::{
     DecodedFiles, PortableSessionOptions, create_saved_session, decode_file, load_session_template, open_session_linked, save_portable_session,

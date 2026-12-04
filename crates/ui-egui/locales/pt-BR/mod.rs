@@ -59,6 +59,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Freeze Through This Insert" => "Congelar até este insert",
         "Frozen Insert" => "Insert congelado",
         "Commit and Merge Overlapping Tails" => "Renderizar e unir caudas sobrepostas",
+        "Commit and Keep Source" => "Renderizar e manter a faixa de origem",
+        "Commit and Deactivate Source" => "Renderizar e desativar a faixa de origem",
         "Commit Selection" => "Renderizar seleção",
         "Commit as Separate Clips" => "Renderizar como clipes separados",
         "Hosted Effects" => "Efeitos de plugins",

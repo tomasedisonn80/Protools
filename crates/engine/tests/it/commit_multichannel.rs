@@ -588,3 +588,31 @@ fn commit_through_insert_bakes_only_the_prefix_with_live_suffix_at_its_original_
     let expected: Vec<_> = expected.iter().map(|channel| channel[selected.start as usize..selected.end as usize].to_vec()).collect();
     assert_audio_eq(&committed_audio(&e, output).channels, &expected);
 }
+
+#[test]
+fn commit_source_disposition_preserves_requested_visibility_and_identical_generated_pcm() {
+    let (mut e, track, pcm) = fixture(ChannelFormat::Stereo);
+    let original = e.session_arc();
+    let input = original.track(track).unwrap();
+    let mut reference = None;
+    for (action, inactive, hidden) in [("keep", false, false), ("inactive", true, false), ("hide_inactive", true, true)] {
+        let result = e.execute("track.commit", &json!({"track": track, "source_action": action})).unwrap();
+        let output = TrackId(result["tracks"][0].as_u64().unwrap());
+        let mut expected_source = input.clone();
+        expected_source.inactive = inactive;
+        expected_source.hidden = hidden;
+        assert_eq!(e.session().track(track), Some(&expected_source));
+        let generated = &committed_audio(&e, output).channels;
+        for (rendered, input) in generated.iter().zip(&pcm) {
+            assert!(rendered.iter().zip(input).all(|(out, original)| (*out + *original).abs() < 0.000_001));
+            assert!(rendered[SIGNAL_FRAMES..].iter().all(|sample| *sample == 0.0));
+        }
+        let same = reference.get_or_insert_with(|| generated.clone());
+        assert_audio_eq(generated, same);
+        assert!(e.undo());
+        assert_eq!(e.session(), original.as_ref());
+    }
+    let invalid = e.execute("track.commit", &json!({"track": track, "source_action": "delete"}));
+    assert!(invalid.unwrap_err().to_string().contains("`source_action` must be"));
+    assert_eq!(e.session(), original.as_ref());
+}

@@ -408,6 +408,14 @@ pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
                                         instrument_menu(app, ui);
                                     }
                                     if c.path == "Track > Commit..." {
+                                        for (label, source_action) in
+                                            [("Commit and Keep Source", "keep"), ("Commit and Deactivate Source", "inactive")]
+                                        {
+                                            if ui.button(crate::localization::text(label)).clicked() {
+                                                let _ = app.run("track.commit", json!({"source_action": source_action}));
+                                                ui.close();
+                                            }
+                                        }
                                         let selected = !app.engine.session().edit.selection.is_empty();
                                         if ui.add_enabled(selected, egui::Button::new(crate::localization::text("Commit Selection"))).clicked() {
                                             let _ = app.run("track.commit", json!({"selection": true}));

@@ -383,6 +383,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Commit Preview" => "应用预览",
         "Commit Selection" => "提交所选时间范围",
         "Commit Through This Insert" => "提交到此插入效果",
+        "Commit and Deactivate Source" => "提交并停用源轨道",
+        "Commit and Keep Source" => "提交并保留源轨道",
         "Commit and Merge Overlapping Tails" => "提交并合并重叠尾音",
         "Commit as Separate Clips" => "提交为独立片段",
         "Commit..." => "提交...",
