@@ -1748,7 +1748,7 @@ fn armed_monitor_alignment_can_be_forced_without_shifting_playback() {
     assert_eq!(low_delay, StripDelay { reported: 48, compensation: 0 });
     assert_eq!(impulse_at(&low[0]), [112], "the live insert still has its real lookahead");
     assert_eq!(impulse_at(&low[1]), [400], "the ordinary playback and return remain aligned");
-    assert_eq!(low[1][400], 0.25);
+    assert_eq!(low[1][400], 0.125 + 0.0625, "the direct track and mono bus return both contribute");
     assert_eq!(low_cue, [112]);
 
     let flag = soundcraft_model::force_monitor_compensation_flag(live);
