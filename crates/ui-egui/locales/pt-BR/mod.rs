@@ -1,6 +1,14 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Stop the transport before starting a recording at a different speed." => "Pare o transporte antes de iniciar uma gravação em outra velocidade.",
+        "Half-speed recording needs the local audio transport." => "A gravação em meia velocidade exige o transporte de áudio local.",
+        "Enable recording on an audio input track for half-speed recording." => "Arme uma faixa de entrada de áudio para gravar em meia velocidade.",
+        "Half-speed recording requires audio device inputs." => "A gravação em meia velocidade exige entradas do dispositivo de áudio.",
+        "The input rate is too high for half-speed recording." => "A taxa de entrada é alta demais para gravar em meia velocidade.",
+        "Stop the half-speed recording before moving the transport." => "Pare a gravação em meia velocidade antes de mover o transporte.",
+        "Stop recording before changing the transport speed." => "Pare a gravação antes de alterar a velocidade do transporte.",
+        "Move a MIDI control" => "Mova um controle MIDI",
         "An instrument return kept its recorded timing because its delay changed or could not be measured." => "O retorno do instrumento manteve o tempo gravado porque seu atraso mudou ou não pôde ser medido.",
         "Elastic Audio for {}" => "Áudio elástico para {}",
         "Audio Imports" => "Importações de áudio",

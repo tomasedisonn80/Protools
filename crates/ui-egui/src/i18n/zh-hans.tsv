@@ -3048,3 +3048,10 @@ mix	{} +{}	{} +{}
 	Cancel MIDI Learn	取消 MIDI 学习
 	Clear MIDI Learn	清除 MIDI 学习绑定
 	Move a MIDI control	请移动 MIDI 控制器
+	Stop the transport before starting a recording at a different speed.	以其他速度录音前，请先停止走带。
+	Half-speed recording needs the local audio transport.	半速录音需要使用本地音频走带。
+	Enable recording on an audio input track for half-speed recording.	要进行半速录音，请先启用一条音频输入轨道的录音。
+	Half-speed recording requires audio device inputs.	半速录音需要音频设备的输入。
+	The input rate is too high for half-speed recording.	输入采样率过高，无法进行半速录音。
+	Stop the half-speed recording before moving the transport.	移动走带位置前，请先停止半速录音。
+	Stop recording before changing the transport speed.	改变走带速度前，请先停止录音。
