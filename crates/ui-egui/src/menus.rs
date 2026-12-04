@@ -412,6 +412,7 @@ pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
                                         instrument_menu(app, ui);
                                     }
                                     if c.path == "Track > Commit..." {
+                                        commit_automation_menu(app, ui, None);
                                         let multiple = app.engine.session().edit.selected_tracks.len() > 1;
                                         if ui.add_enabled(multiple, egui::Button::new(crate::localization::text("Commit Tracks Together"))).clicked()
                                         {
@@ -711,6 +712,21 @@ pub fn live_label(app: &SoundApp, id: Option<&str>) -> Option<String> {
         )),
         _ => None,
     }
+}
+
+pub(crate) fn commit_automation_menu(app: &mut SoundApp, ui: &mut egui::Ui, tracks: Option<&[u64]>) {
+    ui.menu_button(crate::localization::text("Commit Mix Automation"), |ui| {
+        for (label, mode) in [("Keep Volume, Pan and Mute Editable", "editable"), ("Render Volume, Pan and Mute", "bake")] {
+            if ui.button(crate::localization::text(label)).clicked() {
+                let mut params = json!({"mix_automation": mode});
+                if let Some(tracks) = tracks {
+                    params["tracks"] = json!(tracks);
+                }
+                let _ = app.run("track.commit", params);
+                ui.close();
+            }
+        }
+    });
 }
 
 /// Menu-style invocation: may open a dialog.

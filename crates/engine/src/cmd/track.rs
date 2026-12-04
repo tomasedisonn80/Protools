@@ -187,7 +187,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Commit...",
             ["Track"],
             Some("Alt+Shift+C"),
-            "{tracks?, selection?: bool, start?, end?, length?, preserve_clips?: bool, merge_tails?: bool, through_slot?: zero-based index, source_action?: keep|inactive|hide_inactive, placement?: adjacent|grouped}",
+            "{tracks?, selection?: bool, start?, end?, length?, preserve_clips?: bool, merge_tails?: bool, through_slot?: zero-based index, source_action?: keep|inactive|hide_inactive, placement?: adjacent|grouped, mix_automation?: editable|bake}",
             has_selection,
             commit
         ),
@@ -1460,7 +1460,7 @@ fn freeze(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
-    use crate::io::{CommitLayout, CommitOptions, CommitSourceAction};
+    use crate::io::{CommitAutomation, CommitLayout, CommitOptions, CommitSourceAction};
     let flag = |key: &str| match p.get(key) {
         Some(value) => value.as_bool().ok_or_else(|| bad("track.commit", format!("`{key}` must be a boolean"))),
         None => Ok(false),
@@ -1498,7 +1498,29 @@ fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
         Some(Some("inactive")) => CommitSourceAction::Inactive,
         _ => return Err(bad("track.commit", "`source_action` must be `keep`, `inactive`, or `hide_inactive`")),
     };
-    let options = CommitOptions { layout, selection, through, source_action, grouped };
+    let mix_automation = match p.get("mix_automation").map(Value::as_str) {
+        None => CommitAutomation::Legacy,
+        Some(Some("editable")) => CommitAutomation::Editable,
+        Some(Some("bake")) => CommitAutomation::Bake,
+        _ => return Err(bad("track.commit", "`mix_automation` must be `editable` or `bake`")),
+    };
+    let through = if mix_automation == CommitAutomation::Bake {
+        if let Some(boundary) = through
+            && let Some(source) = tracks
+                .iter()
+                .filter_map(|track| e.session().track(*track))
+                .find(|track| track.mixer.inserts.iter().skip(boundary + 1).any(Option::is_some))
+        {
+            return Err(bad(
+                "track.commit",
+                format!("`{}` still has inserts after that slot. Render the full chain to bake its mix automation", source.name),
+            ));
+        }
+        None
+    } else {
+        through
+    };
+    let options = CommitOptions { layout, selection, through, source_action, grouped, mix_automation };
     for track in tracks {
         if let Some(id) = crate::io::commit_track_with_options(e, track, options)? {
             out.push(id);

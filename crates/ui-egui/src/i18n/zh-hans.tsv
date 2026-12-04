@@ -2181,3 +2181,6 @@ automation	trim	微调
 	Timecode {value}	时间码 {value}
 	Workspace {number}	工作区 {number}
 	PCM (16-bit)	PCM（16 位）
+	Commit Mix Automation	提交混音自动化
+	Keep Volume, Pan and Mute Editable	保留可编辑的音量、声像和静音
+	Render Volume, Pan and Mute	渲染音量、声像和静音

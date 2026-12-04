@@ -747,3 +747,61 @@ fn track_bounce_can_include_or_omit_live_volume_and_pan_automation() {
     }
     std::fs::remove_dir_all(temp).unwrap();
 }
+
+#[test]
+fn commit_can_bake_or_retain_volume_pan_and_mute_automation_with_equivalent_pcm() {
+    use soundcraft_model::{AutoParam, AutomationMode};
+
+    let span = Range::new(0, 4_096);
+    let mut s = Session::new("Generated mix automation", SampleRate::new(8_000).unwrap());
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Moving track"));
+    let signal: Vec<_> = (0..span.len()).map(|frame| if frame % 2 == 0 { 0.4 } else { -0.4 }).collect();
+    let source =
+        io::add_source(&mut s, "Original bipolar signal", AudioBuffer { sample_rate: 8_000, channels: vec![signal.clone()] }, None, FileFormat::Wav);
+    let clip = s.new_clip_id();
+    soundcraft_engine::edit::place_clip(&mut s, track, Clip::audio(clip, "Original mono", source, 0, 0, span.len()));
+    s.edit.values.insert(soundcraft_model::STEREO_PAN_DEPTH.into(), -6.0);
+    let t = s.track_mut(track).unwrap();
+    t.mixer.inserts[0] = Some(Insert::new("invert"));
+    t.mixer.automation_mode = AutomationMode::Read;
+    for (param, points) in [
+        (AutoParam::Volume, [(0, -12.0), (1_024, -9.0), (2_048, -3.0), (3_072, 0.0)]),
+        (AutoParam::Pan(0), [(0, -1.0), (1_024, -0.3), (2_048, 0.3), (3_072, 1.0)]),
+        (AutoParam::Mute, [(0, 0.0), (1_024, 1.0), (2_048, 1.0), (3_072, 0.0)]),
+    ] {
+        let lane = t.lane_mut(&param);
+        for (at, value) in points {
+            lane.set_point(at, value);
+        }
+    }
+    let mut e = Engine::new(s);
+    e.execute("track.freeze", &json!({"track": track})).unwrap();
+    let before = e.session_arc();
+    let heard = soundcraft_mix::render_range(&before, span, 1024);
+    assert!(heard[0][0] < -0.09 && heard[1][0].abs() < 0.000_001);
+    assert!(heard.iter().all(|channel| channel[1_500] == 0.0));
+    assert!(heard[0][3_200].abs() < 0.000_001 && heard[1][3_200] < -0.39);
+
+    for mode in ["editable", "bake"] {
+        let result = e.execute("track.commit", &json!({"track": track, "mix_automation": mode, "start": span.start, "end": span.end})).unwrap();
+        let output = TrackId(result["tracks"][0].as_u64().unwrap());
+        let committed = e.session().track(output).unwrap();
+        let printed = &committed_audio(&e, output).channels;
+        if mode == "bake" {
+            assert_eq!(committed.format, ChannelFormat::Stereo);
+            assert_eq!(committed.mixer.volume_db, 0.0);
+            assert!(!committed.mixer.mute && committed.automation.is_empty());
+            assert_eq!(committed.mixer.pan, [-1.0, 1.0]);
+            assert_audio_eq(printed, &heard);
+        } else {
+            assert_eq!(committed.format, ChannelFormat::Mono);
+            assert_eq!(committed.automation, before.track(track).unwrap().automation);
+            let expected = vec![signal.iter().map(|sample| -*sample).collect()];
+            assert_audio_eq(printed, &expected);
+        }
+        assert_audio_eq(&soundcraft_mix::render_range(e.session(), span, 1024), &heard);
+        assert!(e.session().track(track).unwrap().frozen);
+        assert!(e.undo());
+        assert_eq!(e.session(), before.as_ref());
+    }
+}

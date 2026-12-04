@@ -99,6 +99,14 @@ pub(crate) enum CommitSourceAction {
     HideInactive,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum CommitAutomation {
+    #[default]
+    Legacy,
+    Editable,
+    Bake,
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct CommitOptions {
     pub layout: CommitLayout,
@@ -106,6 +114,7 @@ pub(crate) struct CommitOptions {
     pub through: Option<usize>,
     pub source_action: CommitSourceAction,
     pub grouped: bool,
+    pub mix_automation: CommitAutomation,
 }
 
 const COMMIT_TAIL_FLOOR: f32 = 0.000_031_623; // -90 dBFS
@@ -118,7 +127,7 @@ pub fn commit_track(e: &mut Engine, t: TrackId) -> Result<Option<TrackId>> {
 pub(crate) fn commit_track_with_options(
     e: &mut Engine,
     t: TrackId,
-    CommitOptions { layout, selection, through, source_action, grouped }: CommitOptions,
+    CommitOptions { layout, selection, through, source_action, grouped, mix_automation }: CommitOptions,
 ) -> Result<Option<TrackId>> {
     let s = e.session();
     let Some(tr) = s.track(t) else { return Ok(None) };
@@ -129,7 +138,21 @@ pub(crate) fn commit_track_with_options(
     if tr.clips().is_empty() || (selection.is_none() && end <= 0) {
         return Ok(None);
     }
-    let fmt = if through.is_some() && tr.kind == TrackKind::Instrument && tr.channels() == 1 { ChannelFormat::Stereo } else { tr.format };
+    let native = if (through.is_some() || mix_automation == CommitAutomation::Editable) && tr.kind == TrackKind::Instrument && tr.channels() == 1 {
+        ChannelFormat::Stereo
+    } else {
+        tr.format
+    };
+    let fmt = if mix_automation == CommitAutomation::Bake {
+        let layout = match tr.mixer.output {
+            soundcraft_model::Route::Main => s.main_format(),
+            soundcraft_model::Route::Bus(bus) => s.bus(bus).map_or(native, |bus| bus.format),
+            _ => native,
+        };
+        if layout == ChannelFormat::Mono { ChannelFormat::Stereo } else { layout }
+    } else {
+        native
+    };
     if fmt.channels() > soundcraft_mix::MAX_CHANNELS {
         return Err(EngineError::BadParams(
             "track.commit".into(),
@@ -168,6 +191,23 @@ pub(crate) fn commit_track_with_options(
             let audio = soundcraft_mix::render_track_insert_prefix_with_tail(s, t, &[], end, through).ok_or_else(render_error)?;
             (Range::new(0, audio.first().map_or(0, Vec::len) as Samples), audio)
         }
+    } else if mix_automation != CommitAutomation::Legacy {
+        let assess_tail = selection.is_none() && layout == CommitLayout::MergeTails;
+        let range = match selection {
+            Some(range) => range,
+            None if assess_tail => Range::new(0, regions.last().map_or(end, |(region, _)| region.end.max(end))),
+            None => Range::new(0, end.checked_add(minimum_tail).ok_or_else(too_long)?),
+        };
+        let output = (mix_automation == CommitAutomation::Bake).then_some(fmt);
+        let audio =
+            soundcraft_mix::render_track_commit_controls(s, t, range, output, assess_tail.then_some(minimum_tail as usize)).ok_or_else(|| {
+                EngineError::BadParams(
+                    "track.commit".into(),
+                    format!("Could not render `{}` within the offline limit; check its active inserts", tr.name),
+                )
+            })?;
+        let range = if assess_tail { Range::new(0, audio.first().map_or(0, Vec::len) as Samples) } else { range };
+        (range, audio)
     } else if let Some(range) = selection {
         let audio = soundcraft_mix::render_track_selection(s, t, range).ok_or_else(too_long)?;
         (range, audio)
@@ -196,7 +236,9 @@ pub(crate) fn commit_track_with_options(
     };
     let mut mixer = tr.mixer.clone();
     let mut automation = Vec::new();
-    if let Some(through) = through {
+    let editable = through.is_some() || mix_automation == CommitAutomation::Editable;
+    if editable {
+        let through = through.unwrap_or(soundcraft_model::INSERT_SLOTS - 1);
         mixer.inserts[..=through].fill(None);
         mixer.trim_db = 0.0;
         mixer.phase_invert = false;
@@ -222,16 +264,18 @@ pub(crate) fn commit_track_with_options(
         .into_iter()
         .map(|(region, name)| Clip::audio(s.new_clip_id(), name, src, region.start - range.start, region.start, region.len()))
         .collect();
-    if through.is_some() {
-        carry_unrendered_routing(s, t, nt, source_kind);
+    if editable || mix_automation == CommitAutomation::Bake {
+        carry_unrendered_routing(s, t, nt, source_kind, mix_automation == CommitAutomation::Bake);
     }
     if let Some(ntr) = s.track_mut(nt) {
-        if through.is_some() {
+        if editable {
             mixer.input = ntr.mixer.input.clone();
             ntr.mixer = mixer;
             ntr.automation = automation;
         } else {
-            ntr.mixer.volume_db = mixer.volume_db;
+            if mix_automation != CommitAutomation::Bake {
+                ntr.mixer.volume_db = mixer.volume_db;
+            }
             ntr.mixer.output = mixer.output;
             ntr.mixer.sends = mixer.sends;
         }
@@ -250,7 +294,7 @@ pub(crate) fn commit_track_with_options(
     Ok(Some(nt))
 }
 
-fn carry_unrendered_routing(s: &mut Session, source: TrackId, committed: TrackId, source_kind: TrackKind) {
+fn carry_unrendered_routing(s: &mut Session, source: TrackId, committed: TrackId, source_kind: TrackKind, baked: bool) {
     use console::ConsolePlacement;
     use soundcraft_model::{
         SEND_SLOTS, console, ignore_reported_delay_flag, inactive_output_flag, inactive_send_flag, manual_delay, set_manual_delay,
@@ -259,7 +303,7 @@ fn carry_unrendered_routing(s: &mut Session, source: TrackId, committed: TrackId
     let bypassed = console::track_bypassed(&s.edit, source);
     let placement = if post { ConsolePlacement::Post } else { ConsolePlacement::Pre };
     placement.store(&mut s.edit, committed);
-    console::set_track_bypass(&mut s.edit, committed, !post || bypassed);
+    console::set_track_bypass(&mut s.edit, committed, baked || !post || bypassed);
     let (delay, bypassed) = manual_delay(&s.edit, source);
     set_manual_delay(&mut s.edit, committed, delay, bypassed);
     let ignored = s.edit.flag(&ignore_reported_delay_flag(source));

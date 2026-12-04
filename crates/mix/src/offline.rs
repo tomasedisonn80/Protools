@@ -335,14 +335,14 @@ pub fn track_insert_tail_end(s: &Session, track: TrackId, range: Range, minimum_
 
 /// Render a selected time range through one insert, in the strip's native channel layout.
 pub fn render_track_insert_prefix(s: &Session, track: TrackId, range: Range, through: usize) -> Option<Vec<Vec<f32>>> {
-    let snapshot = strip_render_session(s, track, through)?;
+    let snapshot = strip_render_session(s, track, Some(through))?;
     let render = RangeRender::for_strip(&snapshot, track, Range::new(range.start.min(0), range.end))?;
     collect_selection(&snapshot, render, range)
 }
 
 /// Render the track input and insert prefix at native width, preserving the reported tail.
 pub fn render_track_insert_prefix_with_tail(s: &Session, track: TrackId, feeds: &[TrackId], end: Samples, through: usize) -> Option<Vec<Vec<f32>>> {
-    let snapshot = strip_render_session(s, track, through)?;
+    let snapshot = strip_render_session(s, track, Some(through))?;
     // Keep the usual offline automation block grid when extending into the insert tail.
     let block = 1024;
     let end = end.checked_add(block - 1)? / block * block;
@@ -357,9 +357,51 @@ pub fn render_track_insert_prefix_with_tail(s: &Session, track: TrackId, feeds: 
     Some(out)
 }
 
-fn strip_render_session(s: &Session, track: TrackId, through: usize) -> Option<Session> {
+/// Render a full insert chain. With an output layout, tap the panned post-fader signal;
+/// otherwise use the native pre-fader strip so its controls can stay editable.
+pub fn render_track_commit_controls(
+    s: &Session,
+    track: TrackId,
+    range: Range,
+    output: Option<ChannelFormat>,
+    tail: Option<usize>,
+) -> Option<Vec<Vec<f32>>> {
+    let context = Range::new(range.start.min(0), range.end);
+    let (snapshot, render) = if let Some(layout) = output {
+        let mut snapshot = s.clone();
+        let bus = snapshot.add_bus("Committed Output", layout);
+        let t = snapshot.track_mut(track)?;
+        t.mixer.output = Route::Bus(bus);
+        t.mixer.sends.fill(None);
+        t.mixer.solo_safe = true;
+        snapshot.edit.set_flag(&soundcraft_model::inactive_output_flag(track), false);
+        soundcraft_model::set_manual_delay(&mut snapshot.edit, track, 0, true);
+        let render = RangeRender::new(&snapshot, Some(bus), context, 1024);
+        (snapshot, render)
+    } else {
+        let snapshot = strip_render_session(s, track, None)?;
+        let render = RangeRender::for_strip(&snapshot, track, context)?;
+        (snapshot, render)
+    };
+    if let Some(tail) = tail {
+        let mut out = vec![Vec::new(); render.tmp.len()];
+        stream_track_and_tail(&snapshot, render, track, &[], tail, |audio, frames, _| {
+            for (target, channel) in out.iter_mut().zip(audio) {
+                target.extend_from_slice(&channel[..frames]);
+            }
+        })?;
+        Some(out)
+    } else {
+        collect_selection(&snapshot, render, range)
+    }
+}
+
+fn strip_render_session(s: &Session, track: TrackId, through: Option<usize>) -> Option<Session> {
     let mut snapshot = s.clone();
-    soundcraft_model::freeze::set_cache(&mut snapshot, track, None);
+    let last_insert = through.unwrap_or(soundcraft_model::INSERT_SLOTS - 1);
+    if through.is_some() {
+        soundcraft_model::freeze::set_cache(&mut snapshot, track, None);
+    }
     soundcraft_model::set_manual_delay(&mut snapshot.edit, track, 0, true);
     if soundcraft_model::console::post_insert_tracks(&snapshot.edit).any(|id| id == track) {
         soundcraft_model::console::set_track_bypass(&mut snapshot.edit, track, true);
@@ -369,10 +411,10 @@ fn strip_render_session(s: &Session, track: TrackId, through: usize) -> Option<S
     t.mixer.mute = false;
     t.mixer.solo_safe = true;
     t.mixer.vca = None;
-    for insert in t.mixer.inserts.iter_mut().skip(through.saturating_add(1)) {
+    for insert in t.mixer.inserts.iter_mut().skip(last_insert + 1) {
         *insert = None;
     }
-    t.automation.retain(|lane| matches!(lane.param, AutoParam::Plugin { slot, .. } if usize::from(slot) <= through));
+    t.automation.retain(|lane| matches!(lane.param, AutoParam::Plugin { slot, .. } if usize::from(slot) <= last_insert));
 
     Some(snapshot)
 }
@@ -416,14 +458,12 @@ fn stream_track_and_tail(
 fn successful_strip_capture(s: &Session, render: &RangeRender) -> bool {
     let Some(id) = render.strip else { return true };
     let (Some(strip), Some(track)) = (render.eng.strips.get(&id), s.track(id)) else { return false };
-    (track.instrument.is_none() || strip.instrument.is_some())
+    let cache = strip.frozen_audio.as_ref().and_then(|_| soundcraft_model::freeze::cache(s, track));
+    (cache.is_some() || track.instrument.is_none() || strip.instrument.is_some())
         && strip.failures.count == 0
-        && track
-            .mixer
-            .inserts
-            .iter()
-            .zip(&strip.plugins)
-            .all(|(insert, slot)| insert.as_ref().is_none_or(|insert| !insert.active || insert.bypass) || slot.is_some())
+        && track.mixer.inserts.iter().zip(&strip.plugins).enumerate().all(|(index, (insert, slot))| {
+            cache.is_some_and(|cache| cache.covers(index)) || insert.as_ref().is_none_or(|insert| !insert.active || insert.bypass) || slot.is_some()
+        })
 }
 
 fn active_track_tail(engine: &MixEngine, session: &Session, track: TrackId) -> usize {
