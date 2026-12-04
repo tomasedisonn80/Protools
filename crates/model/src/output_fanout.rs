@@ -67,3 +67,16 @@ pub fn remove_bus(edit: &mut EditState, bus: BusId) {
     let suffix = format!(".bus.{}", bus.0);
     edit.flags.retain(|flag| !(flag.starts_with(PREFIX) && flag.ends_with(&suffix)));
 }
+
+const PRINTED_MONO: &str = "mix.baked_mono_output.";
+
+pub fn set_printed_mono(edit: &mut EditState, track: TrackId) {
+    edit.set_flag(&format!("{PRINTED_MONO}{}", track.0), true);
+}
+
+pub fn printed_mono_tracks(edit: &EditState) -> impl Iterator<Item = TrackId> + '_ {
+    edit.flags
+        .range::<str, _>((Included(PRINTED_MONO), Unbounded))
+        .map_while(|flag| flag.strip_prefix(PRINTED_MONO))
+        .filter_map(|value| value.parse().ok().map(TrackId))
+}

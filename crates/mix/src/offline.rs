@@ -441,6 +441,7 @@ pub fn render_track_commit_controls(
     let (snapshot, render) = if let Some(layout) = output {
         let mut snapshot = s.clone();
         let bus = snapshot.add_bus("Committed Output", layout);
+        soundcraft_model::output_fanout::clear(&mut snapshot.edit, track);
         let t = snapshot.track_mut(track)?;
         t.mixer.output = Route::Bus(bus);
         t.mixer.sends.fill(None);

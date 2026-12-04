@@ -1428,3 +1428,85 @@ fn trimming_the_first_repetition_repeats_the_shorter_unit_inside_the_original_lo
     assert!(h.state_mut().engine.undo());
     assert_eq!(h.state().engine.session(), before.as_ref());
 }
+
+#[test]
+fn pan_render_commit_prints_each_destination_width_once_with_the_original_route_pcm() {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Route, Session, SurroundPan, TrackKind, output_fanout};
+    use soundcraft_time::Range;
+
+    let mut session = Session::default();
+    let source = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Mono panorama"));
+    let [first, second] = ["Surround left room", "Surround right room"].map(|name| session.add_bus(name, ChannelFormat::Surround51));
+    let data: Vec<_> = (0..2048).map(|frame| if frame < 203 { 0.0 } else { ((frame % 31) as f32 - 15.0) / 32.0 }).collect();
+    let file = soundcraft_engine::io::add_source(
+        &mut session,
+        "Original mono pattern",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![data] },
+        None,
+        FileFormat::Wav,
+    );
+    let original = Clip::audio(session.new_clip_id(), "Mono pattern", file, 0, 1024, 2048);
+    soundcraft_engine::edit::place_clip(&mut session, source, original.clone());
+    session.track_mut(source).unwrap().mixer.surround = Some(SurroundPan { x: -0.7, y: 0.3, ..SurroundPan::default() });
+    let mut engine = soundcraft_engine::Engine::new(session);
+    engine.execute("edit.select", &json!({"tracks": [source]})).unwrap();
+    engine.execute("track.output_assignments", &json!({"track": source, "outputs": ["main", first, second]})).unwrap();
+    engine.execute("mix.volume", &json!({"track": source, "db": -6.0206})).unwrap();
+    engine.execute("mix.pan", &json!({"track": source, "pan": 0.45})).unwrap();
+    let pcm = |session: &Session| {
+        let range = Range::new(1024, 3072);
+        [
+            soundcraft_mix::render_range(session, range, 128),
+            soundcraft_mix::render_bus(session, first, range, 128),
+            soundcraft_mix::render_bus(session, second, range, 128),
+        ]
+    };
+    let before = pcm(engine.session());
+    assert_eq!(before.each_ref().map(Vec::len), [2, 6, 6]);
+    assert_ne!(before[0][0], before[0][1]);
+    assert_eq!(before[1], before[2]);
+    assert!(before[1].iter().filter(|channel| channel.iter().any(|sample| sample.abs() > 0.01)).count() >= 2);
+
+    let mut app = SoundApp::new(engine, None, Services::default());
+    app.ui.window = MainWindow::Edit;
+    let mut h = Harness::builder().with_size(vec2(1500.0, 950.0)).with_context_setup(soundcraft_ui_egui::framework::install_headless).build_ui_state(
+        |ui, app: &mut SoundApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    for _ in 0..6 {
+        step(&mut h);
+    }
+    h.get_by_label("Track").click();
+    h.run_steps(4);
+    h.get_by_label("Commit Mix Automation").hover();
+    h.run_steps(6);
+    h.get_by_label("Render Volume, Pan and Mute").click();
+    h.run_steps(6);
+    let session = h.state().engine.session();
+    let [dry, stereo, surround] = session.tracks.as_slice() else { panic!("expected exactly one result per destination width") };
+    assert_eq!(dry.id, source);
+    assert!(dry.inactive);
+    assert_eq!(dry.clips(), &[original]);
+    assert_eq!(dry.format, ChannelFormat::Mono);
+    assert_eq!(stereo.format, ChannelFormat::Stereo);
+    assert_eq!(surround.format, ChannelFormat::Surround51);
+    assert_eq!(output_fanout::routes(session, stereo).collect::<Vec<_>>(), [Route::Main]);
+    assert_eq!(output_fanout::routes(session, surround).collect::<Vec<_>>(), [Route::Bus(first), Route::Bus(second)]);
+    for (track, width) in [(stereo, 2), (surround, 6)] {
+        let media = track.clips()[0].source().unwrap();
+        assert_ne!(media, file);
+        assert_eq!(session.pool.get(media).unwrap().buffer.channels.len(), width);
+    }
+    for (actual, expected) in pcm(session).into_iter().zip(&before) {
+        for (actual, expected) in actual.iter().flatten().zip(expected.iter().flatten()) {
+            assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
+        }
+    }
+    assert!(h.state_mut().engine.undo());
+    let restored = h.state().engine.session();
+    assert_eq!(restored.tracks.len(), 1);
+    assert_eq!(pcm(restored), before);
+}

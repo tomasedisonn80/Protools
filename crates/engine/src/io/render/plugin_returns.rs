@@ -100,7 +100,7 @@ pub(crate) fn commit_with_plugin_returns(e: &mut Engine, selected: &[TrackId], o
         .ok_or_else(|| EngineError::Io("Could not render aligned plug-in returns within the offline limit".into()))?;
     let mut committed = Vec::new();
     for (((source, _, _), policy), audio) in stems.into_iter().zip(policies).zip(audio) {
-        if let Some(created) = commit_render(e, source, policy, Some((range, audio)))? {
+        if let Some(created) = commit_render(e, source, policy, Some((range, audio)), None)? {
             committed.push((source, created));
         }
     }

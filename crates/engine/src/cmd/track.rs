@@ -1786,8 +1786,9 @@ fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
         out.extend(committed.into_iter().map(|(_, created)| created));
     } else {
         for track in tracks {
-            if let Some(id) = crate::io::commit_track_with_options(e, track, options)? {
-                out.push(id);
+            let committed = crate::io::commit_track_with_options(e, track, options)?;
+            if !committed.is_empty() {
+                out.extend(committed);
                 last_source = Some(track);
             }
         }

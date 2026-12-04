@@ -21,6 +21,7 @@ pub(crate) struct RouteSettings {
     inputs: HashSet<TrackId>,
     outputs: HashSet<TrackId>,
     additional_outputs: HashMap<TrackId, Vec<Route>>,
+    printed_mono: HashSet<TrackId>,
     surround_lfe_only: HashSet<TrackId>,
     spatial_clusters: HashMap<TrackId, SpatialCluster>,
     height_modes: HashMap<TrackId, HeightMode>,
@@ -43,6 +44,8 @@ impl RouteSettings {
         self.inputs.extend(soundcraft_model::inactive_inputs(&s.edit));
         self.outputs.clear();
         self.outputs.extend(soundcraft_model::inactive_outputs(&s.edit));
+        self.printed_mono.clear();
+        self.printed_mono.extend(output_fanout::printed_mono_tracks(&s.edit));
         self.additional_outputs.clear();
         for (id, route) in output_fanout::entries(&s.edit) {
             if s.track(id).is_some_and(|track| output_fanout::supports(track) && track.mixer.output != route)
@@ -122,6 +125,10 @@ impl RouteSettings {
 
     pub(crate) fn direct_outputs<'a>(&'a self, track: &'a Track) -> impl Iterator<Item = &'a Route> + 'a {
         std::iter::once(&track.mixer.output).chain(self.additional_outputs.get(&track.id).into_iter().flatten())
+    }
+
+    pub(crate) fn printed_mono(&self, track: TrackId) -> bool {
+        self.printed_mono.contains(&track)
     }
 
     pub(crate) fn input(&self, track: TrackId) -> bool {
@@ -210,6 +217,9 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
     }
     "inactive_inputs".hash(&mut h);
     for track in soundcraft_model::inactive_inputs(&s.edit) {
+        track.hash(&mut h);
+    }
+    for track in output_fanout::printed_mono_tracks(&s.edit) {
         track.hash(&mut h);
     }
     for entry in output_fanout::entries(&s.edit) {

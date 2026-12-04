@@ -1204,6 +1204,10 @@ fn pan_track_output(
 ) {
     let (dst, dst_fmt, dry_object_output) = destination;
     let Block { pos, frames, automation_suspended, .. } = block;
+    if src.len() == 1 && dst.len() == 1 && settings.printed_mono(t.id) {
+        apply_matrix_span(src, 0..frames, dst, &pan::identity_matrix(1), 1.0);
+        return;
+    }
     let edit = &session.edit;
     let src_fmt = strip_format(t, src.len());
     let lfe_only = settings.surround_lfe_only(t.id);
