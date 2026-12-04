@@ -3030,8 +3030,8 @@ fn dragging_a_clip_within_its_alternate_lane_keeps_the_comp_and_survives_reopen(
     let check = |session: &Session| {
         let take = session.track(track).unwrap();
         assert_eq!(take.active_playlist, 0);
-        assert_eq!(take.clips(), [main.clone()]);
-        assert_eq!(take.playlists[1].clips, [moved.clone()]);
+        assert_eq!(take.clips(), std::slice::from_ref(&main));
+        assert_eq!(take.playlists[1].clips, std::slice::from_ref(&moved));
     };
     check(engine.session());
     assert_eq!(engine.undo_history().len(), undo + 1);
