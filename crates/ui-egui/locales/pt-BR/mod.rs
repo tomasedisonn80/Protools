@@ -1,6 +1,20 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Keep clip gain editable" => "Manter o ganho do clipe editável",
+        "Process mono tracks as a stereo pair" => "Processar faixas mono como par estéreo",
+        "Select a range on exactly two mono audio tracks." => "Selecione um intervalo em exatamente duas faixas de áudio mono.",
+        "All matching occurrences" => "Todas as ocorrências correspondentes",
+        "Left channel {}" => "Canal esquerdo {}",
+        "Right channel {}" => "Canal direito {}",
+        "External deck" => "Deck externo",
+        "Effect order" => "Ordem dos efeitos",
+        "Waiting for deck cue to {requested}" => "Aguardando o deck localizar {requested}",
+        "Deck acknowledged {requested} · position {position}" => "O deck confirmou {requested} · posição {position}",
+        "{} Hz" => "{} Hz",
+        "{current}, {label}" => "{current}, {label}",
+        "Embedded file comment: {}" => "Comentário incorporado ao arquivo: {}",
+        "{label} {value}" => "{label} {value}",
         "Alt-drag to an audio track to render a copy" => "Arraste com Alt até uma faixa de áudio para renderizar uma cópia",
         "Waiting for a stopped external timecode position" => "Aguardando uma posição de código de tempo externo com o transporte parado",
         "{rate} fps" => "{rate} qps",

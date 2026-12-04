@@ -2348,3 +2348,18 @@ automation	trim	微调
 	Loaded {} saved triggers	已载入 {} 个保存的触发点
 	Saved Trigger Collections	已保存的触发点集合
 	Choose Collection	选择集合
+	Keep clip gain editable	保留可编辑的片段增益
+	Process mono tracks as a stereo pair	将单声道轨道作为立体声对处理
+	Select a range on exactly two mono audio tracks.	请在两条单声道音频轨道上选择一个范围。
+	All matching occurrences	所有匹配实例
+	Left channel {}	左声道 {}
+	Right channel {}	右声道 {}
+	External deck	外部走带机
+	Effect order	效果顺序
+	Waiting for deck cue to {requested}	正在等待走带机定位到 {requested}
+	Deck acknowledged {requested} · position {position}	走带机已确认 {requested} · 位置 {position}
+	{} Hz	{} 赫兹
+	{} ch	{} 声道
+	{current}, {label}	{current}，{label}
+	Embedded file comment: {}	文件内嵌备注：{}
+	{label} {value}	{label} {value}
