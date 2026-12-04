@@ -274,11 +274,28 @@ pub struct Player {
     pub silent: bool,
 }
 
+/// Physical stream width needed for the session's declared output paths.
+pub fn required_output_channels(session: &Session) -> u16 {
+    let main = u16::try_from(main_channels(session)).unwrap_or(2);
+    session
+        .outputs
+        .iter()
+        .fold(main, |width, output| width.max(output.first_channel.saturating_add(output.format.channels().clamp(1, MAX_CHANNELS) as u16)))
+}
+
 impl Player {
     /// A native test player whose callback is advanced by the caller without a sound device.
     #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
     #[doc(hidden)]
     pub fn callback_fixture(session: Arc<Session>) -> (Self, impl FnMut(&mut [f32])) {
+        Self::callback_fixture_with_channels(session, 2)
+    }
+
+    /// A manually stepped native callback using the given physical channel count.
+    #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+    #[doc(hidden)]
+    pub fn callback_fixture_with_channels(session: Arc<Session>, channels: u16) -> (Self, impl FnMut(&mut [f32])) {
+        let channels = channels.max(1);
         let rate = session.sample_rate.hz();
         let shared = Arc::new(Shared::default());
         let (tx, rx) = channel();
@@ -292,16 +309,16 @@ impl Player {
             side: Mutex::new(Side::new(rate as f32, garbage_rx)),
             scrub: Arc::default(),
             _stream: None,
-            device_name: "Fixture stereo output".into(),
+            device_name: "Fixture output".into(),
             device_rate: rate,
-            device_channels: 2,
+            device_channels: channels,
             device_buffer: None,
             device_buffer_range: None,
             device_buffer_running: None,
             silent: false,
         };
         let _ = player.tx.send(Cmd::ScrubOutput(Arc::clone(&player.scrub)));
-        (player, move |output| state.fill(output, 2))
+        (player, move |output| state.fill(output, usize::from(channels)))
     }
 
     /// Open the default output device. Never fails: without a device it runs a silent clock.
@@ -358,13 +375,14 @@ impl Player {
         let shared = Arc::new(Shared::default());
         let want = session.sample_rate.hz();
         let want_ch = u16::try_from(main_channels(&session)).unwrap_or(2);
+        let output_width = required_output_channels(&session);
         let side_rate = session.sample_rate.as_f64() as f32;
         let new_side = |garbage: Receiver<Vec<Box<dyn Plugin>>>| {
             let mut side = Side::new(side_rate, garbage);
             side.gone_tracks(&session);
             Mutex::new(side)
         };
-        match open_device(want, want_ch, cfg) {
+        match open_device(want, want_ch, output_width, cfg) {
             Ok((device, config, format, name, buffer_range)) => {
                 // The chosen buffer size first; if the device refuses it, its default.
                 let mut attempts = vec![config];

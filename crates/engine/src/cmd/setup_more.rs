@@ -991,8 +991,13 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
             let old = std::mem::replace(&mut o.name, to.clone());
             rename_output(&mut s.edit, &old, &to);
             for t in &mut s.tracks {
-                if t.mixer.output == Route::Hardware(old.clone()) {
+                if matches!(&t.mixer.output, Route::Hardware(name) if *name == old) {
                     t.mixer.output = Route::Hardware(to.clone());
+                }
+                for send in t.mixer.sends.iter_mut().flatten() {
+                    if matches!(&send.target, Route::Hardware(name) if *name == old) {
+                        send.target = Route::Hardware(to.clone());
+                    }
                 }
             }
         }
@@ -1000,6 +1005,15 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
             let index = s.outputs.iter().position(|o| o.name.eq_ignore_ascii_case(&name)).ok_or_else(|| bad(id, format!("no output `{name}`")))?;
             let removed = s.outputs.remove(index);
             Path::Output(&removed.name).set(&mut s.edit, None);
+            for track in &mut s.tracks {
+                for (slot, send) in track.mixer.sends.iter_mut().enumerate() {
+                    if send.as_ref().is_some_and(|send| matches!(&send.target, Route::Hardware(name) if *name == removed.name)) {
+                        *send = None;
+                        s.edit.set_flag(&soundcraft_model::stereo_send_pan_link_flag(track.id, slot), false);
+                        s.edit.set_flag(&soundcraft_model::inactive_send_flag(track.id, slot), false);
+                    }
+                }
+            }
         }
         "set_bus_color" | "set_output_color" => {
             let value = p.get("color").ok_or_else(|| bad(id, "provide one RGB color or null to clear it"))?;

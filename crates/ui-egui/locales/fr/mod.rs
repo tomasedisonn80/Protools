@@ -1,6 +1,10 @@
 /// Returns the French translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Hardware Outputs" => "Sorties physiques",
+        "Output Path Name" => "Nom du chemin de sortie",
+        "First Device Channel" => "Premier canal du périphérique",
+        "Add Stereo Output" => "Ajouter une sortie stéréo",
         "Follow Main Pan" => "Suivre le panoramique principal",
         "Edit note for {}" => "Modifier la note de {}",
         "Editing note for {name}" => "Modification de la note de {name}",

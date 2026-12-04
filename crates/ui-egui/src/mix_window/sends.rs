@@ -249,9 +249,12 @@ fn send_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, sl
 
 fn follow_main_pan_toggle(app: &mut SoundApp, ui: &mut Ui, track: TrackId, slot: usize, send: &soundcraft_model::SendSlot) -> bool {
     let session = app.engine.session();
-    if !matches!(send.target, Route::Bus(bus) if session.bus(bus).is_some_and(|bus| bus.format == ChannelFormat::Stereo))
-        || session.track(track).is_none_or(|track| track.channels() > 2)
-    {
+    let format = match &send.target {
+        Route::Bus(bus) => session.bus(*bus).map(|bus| bus.format),
+        Route::Hardware(name) => session.outputs.iter().find(|output| output.name == *name).map(|output| output.format),
+        _ => None,
+    };
+    if format != Some(ChannelFormat::Stereo) || session.track(track).is_none_or(|track| track.channels() > 2) {
         return false;
     }
     let mut linked = session.edit.flag(&soundcraft_model::stereo_send_pan_link_flag(track, slot));
@@ -519,6 +522,7 @@ enum SendFooter {
     NewAuxReturn,
     RecallPreset,
     ExistingAux(TrackId),
+    HardwareOutput(String),
     RemoveSend,
     SetPreFader(bool),
     SetActive(bool),
@@ -626,6 +630,22 @@ fn send_route_menu(
                 return Some(SendFooter::NewAuxReturn);
             }
             let session = app.engine.session();
+            if !session.outputs.is_empty() {
+                let mut picked = None;
+                ui.menu_button(crate::localization::text("Hardware Outputs"), |ui| {
+                    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                        for output in &session.outputs {
+                            if ui.button(&output.name).clicked() {
+                                picked = Some(SendFooter::HardwareOutput(output.name.clone()));
+                                egui::Popup::close_all(ui.ctx());
+                            }
+                        }
+                    });
+                });
+                if picked.is_some() {
+                    return picked;
+                }
+            }
             let mut returns = session.tracks.iter().filter(|track| soundcraft_model::send_aux_destination_available(session, id, track)).peekable();
             if returns.peek().is_some() {
                 let mut picked = None;
@@ -650,6 +670,8 @@ fn send_route_menu(
                     ui.close();
                     return Some(SendFooter::ShowBusUsers(bus.id));
                 }
+            }
+            if matches!(target, Some(Route::Bus(_) | Route::Hardware(_))) {
                 for (label, copy) in [("Move send to…", false), ("Copy send to…", true)] {
                     if let Some(action) = send_transfer_menu(ui, app, label, copy) {
                         return Some(action);
@@ -724,6 +746,15 @@ fn send_route_menu(
                 params["level_db"] = json!(app.ui.sends_default.level_db());
             }
             if app.run("mix.send_to_aux", params).is_ok() {
+                show_new_send(app);
+            }
+        }
+        Some(SendFooter::HardwareOutput(output)) => {
+            let mut params = json!({"track": id, "slot": slot, "output": output});
+            if !has_send {
+                params["level_db"] = json!(app.ui.sends_default.level_db());
+            }
+            if app.run("mix.send", params).is_ok() {
                 show_new_send(app);
             }
         }
@@ -1258,5 +1289,91 @@ mod stereo_follow_pan_tests {
         h.run_steps(3);
         h.state_mut().run("mix.pan", json!({"track": track, "pan": -1.0})).unwrap();
         assert_eq!(measure(h.state().engine.session()), [[0.0, 0.4], [0.4, 0.0]]);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod physical_cue_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{Clip, FileFormat, Session};
+    use soundcraft_time::Range;
+
+    #[test]
+    fn a_hardware_cue_send_controls_only_the_named_device_pair_after_reopen() {
+        let _palette = crate::theme::lock_test_palette();
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Guide"));
+        let buffer = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 4_096], vec![-0.125; 4_096]] };
+        let source = soundcraft_engine::io::add_source(&mut session, "Generated cue signal", buffer, None, FileFormat::Wav);
+        let clip = Clip::audio(session.new_clip_id(), "Cue signal", source, 0, 0, 4_096);
+        soundcraft_engine::edit::place_clip(&mut session, track, clip);
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, crate::Services::default());
+        app.run("edit.select", json!({"tracks": [track]})).unwrap();
+        app.run("window.io_setup", json!({})).unwrap();
+        app.ui.sends_default = crate::preferences::SendsDefault::Unity;
+        let mut h = Harness::builder()
+            .with_size(vec2(1000.0, 850.0))
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, false);
+            })
+            .build_ui_state(
+                move |ui, app: &mut SoundApp| {
+                    let session = app.engine.session_arc();
+                    let owner = session.track(track).unwrap();
+                    let (rect, _) = ui.allocate_exact_size(vec2(160.0, 24.0), Sense::hover());
+                    send_slot(app, ui, owner, 0, rect);
+                    crate::panels::windows::io_setup(app, ui.ctx());
+                },
+                app,
+            );
+        h.run_steps(3);
+        h.get_by_label("Output Path Name").click();
+        h.get_by_label("Output Path Name").type_text("Stage cue");
+        h.run_steps(2);
+        h.get_by_label("Add Stereo Output").click();
+        h.run_steps(2);
+        let session = h.state().engine.session();
+        let output = session.outputs.iter().find(|output| output.name == "Stage cue").unwrap();
+        assert_eq!((output.first_channel, output.format), (2, ChannelFormat::Stereo));
+        h.state_mut().run("window.io_setup", json!({})).unwrap();
+        h.run_steps(2);
+        h.get_by_label("Send A for Guide").click();
+        h.run();
+        h.get_by_label("Hardware Outputs").click();
+        h.run();
+        h.get_by_label("Stage cue").click();
+        h.run_steps(2);
+        let measure = |engine: &soundcraft_engine::Engine, channels: u16| {
+            let (player, mut pump) = soundcraft_playback::Player::callback_fixture_with_channels(engine.session_arc(), channels);
+            let mut pcm = vec![0.0; 128 * usize::from(channels)];
+            player.play(0, None, None);
+            pump(&mut pcm);
+            pcm.chunks_exact(usize::from(channels)).nth(64).unwrap().to_vec()
+        };
+        let app = h.state_mut();
+        let main = soundcraft_mix::render_range(app.engine.session(), Range::new(0, 128), 128);
+        assert_eq!(measure(&app.engine, 4), [0.25, -0.125, 0.25, -0.125]);
+        app.run("mix.send_level", json!({"track": track, "slot": 0, "db": -6.0206})).unwrap();
+        assert_eq!(measure(&app.engine, 4), [0.25, -0.125, 0.125, -0.0625]);
+        assert_eq!(measure(&app.engine, 3), [0.25, -0.125, 0.0], "the full pair must be available");
+        assert_eq!(soundcraft_mix::render_range(app.engine.session(), Range::new(0, 128), 128), main);
+        let folder = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-physical-send").unwrap();
+        let path = folder.join("Physical cue.scraft");
+        app.run("session.save_as", json!({"path": path})).unwrap();
+        let mut reopened = soundcraft_engine::Engine::default();
+        reopened.execute("session.open", &json!({"path": path})).unwrap();
+        let owner = reopened.session().track(track).unwrap();
+        assert_eq!(owner.mixer.sends[0].as_ref().unwrap().target, Route::Hardware("Stage cue".into()));
+        assert_eq!(measure(&reopened, 4), [0.25, -0.125, 0.125, -0.0625]);
+        reopened.execute("setup.io", &json!({"action": "rename_output", "name": "Stage cue", "new_name": "Headphones"})).unwrap();
+        assert_eq!(reopened.session().track(track).unwrap().mixer.sends[0].as_ref().unwrap().target, Route::Hardware("Headphones".into()));
+        assert_eq!(measure(&reopened, 4), [0.25, -0.125, 0.125, -0.0625]);
+        reopened.execute("setup.io", &json!({"action": "delete_output", "name": "Headphones"})).unwrap();
+        assert_eq!(measure(&reopened, 4), [0.25, -0.125, 0.0, 0.0]);
+        reopened.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(measure(&reopened, 4), [0.25, -0.125, 0.125, -0.0625]);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

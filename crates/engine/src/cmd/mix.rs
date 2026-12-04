@@ -345,7 +345,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Assign Send",
             [],
             None,
-            "{track?, slot?: 0..9|a..j, bus: name, level_db?: -144..12, default -144 (silent; kept when re-targeting), pre_fader?: false}",
+            "{track?, slot?: 0..9|a..j, bus: name | output: name, level_db?: -144..12, default -144 (silent; kept when re-targeting), pre_fader?: false}",
             has_selection,
             send
         ),
@@ -1433,22 +1433,38 @@ fn insert_params(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn send(e: &mut Engine, p: &Value) -> Result<Value> {
-    let bus = str_param(p, "bus").ok_or_else(|| bad("mix.send", "`bus` required"))?.to_string();
-    let t = tracks_required(e, "mix.send", p)?.first().copied().ok_or_else(|| bad("mix.send", "no track"))?;
-    let explicit = optional_slot(p, "mix.send", SEND_SLOTS)?;
-    let s = e.session_mut();
-    let bid = s.bus_by_name(&bus).map(|b| b.id).ok_or_else(|| bad("mix.send", format!("no bus named \"{bus}\"")))?;
-    let tr = s.track_mut(t).ok_or_else(|| bad("mix.send", "no track"))?;
-    let slot = explicit.or_else(|| tr.mixer.sends.iter().position(Option::is_none)).ok_or_else(|| bad("mix.send", "all send slots are in use"))?;
+    use soundcraft_model::Route;
+    let id = "mix.send";
+    let t = tracks_required(e, id, p)?.first().copied().ok_or_else(|| bad(id, "no track"))?;
+    let explicit = optional_slot(p, id, SEND_SLOTS)?;
+    let session = e.session();
+    let (route, result) = match (str_param(p, "bus"), str_param(p, "output")) {
+        (Some(name), None) => {
+            let bus = session.bus_by_name(name).ok_or_else(|| bad(id, format!("no bus named \"{name}\"")))?;
+            (Route::Bus(bus.id), json!({"bus": bus.id}))
+        }
+        (None, Some(name)) => {
+            let output = session
+                .outputs
+                .iter()
+                .find(|output| output.name.eq_ignore_ascii_case(name))
+                .ok_or_else(|| bad(id, format!("no output named \"{name}\"")))?;
+            (Route::Hardware(output.name.clone()), json!({"output": output.name}))
+        }
+        _ => return Err(bad(id, "specify a bus or a physical output")),
+    };
+    let tr = e.session_mut().track_mut(t).ok_or_else(|| bad(id, "no track"))?;
+    let slot = explicit.or_else(|| tr.mixer.sends.iter().position(Option::is_none)).ok_or_else(|| bad(id, "all send slots are in use"))?;
     if let Some(destination) = tr.mixer.sends.get_mut(slot) {
-        assign_send(destination, bid, p);
+        assign_send(destination, route, p);
     }
-    Ok(json!({"slot": slot, "bus": bid}))
+    let mut result = result;
+    result["slot"] = json!(slot);
+    Ok(result)
 }
 
-fn assign_send(destination: &mut Option<SendSlot>, bus: soundcraft_model::BusId, p: &Value) {
+fn assign_send(destination: &mut Option<SendSlot>, route: soundcraft_model::Route, p: &Value) {
     // Re-targeting an existing send keeps its level, pan, mute and pre/post setting.
-    let route = soundcraft_model::Route::Bus(bus);
     let send = destination.get_or_insert_with(|| SendSlot::new(route.clone()));
     send.target = route;
     send.level_db = f32_or(p, "level_db", send.level_db).clamp(-144.0, 12.0);
@@ -1489,7 +1505,7 @@ fn send_to_new_aux(e: &mut Engine, p: &Value) -> Result<Value> {
         aux.mixer.input = Route::Bus(bus);
     }
     if let Some(send) = s.track_mut(source).and_then(|track| track.mixer.sends.get_mut(slot)) {
-        assign_send(send, bus, p);
+        assign_send(send, Route::Bus(bus), p);
     }
     Ok(json!({"track": source, "slot": slot, "aux": auxiliary, "bus": bus, "new_send": new_send}))
 }
@@ -1528,7 +1544,7 @@ fn send_to_aux(e: &mut Engine, p: &Value) -> Result<Value> {
         bus
     };
     if let Some(send) = s.track_mut(source).and_then(|track| track.mixer.sends.get_mut(slot)) {
-        assign_send(send, bus, p);
+        assign_send(send, Route::Bus(bus), p);
     }
     Ok(json!({"track": source, "slot": slot, "aux": auxiliary, "bus": bus, "new_send": new_send}))
 }
@@ -1568,8 +1584,13 @@ fn transfer_send(e: &mut Engine, p: &Value, copy: bool) -> Result<Value> {
     let s = e.session();
     let source = s.track(from).ok_or_else(|| bad(id, "no source track"))?;
     let send = source.mixer.sends.get(slot).and_then(Option::as_ref).ok_or_else(|| bad(id, "empty source slot"))?;
-    if !matches!(&send.target, Route::Bus(bus) if s.bus(*bus).is_some()) {
-        return Err(bad(id, "source send must route to an existing bus"));
+    let route_exists = match &send.target {
+        Route::Bus(bus) => s.bus(*bus).is_some(),
+        Route::Hardware(name) => s.outputs.iter().any(|output| output.name == *name),
+        _ => false,
+    };
+    if !route_exists {
+        return Err(bad(id, "source send must route to an existing bus or physical output"));
     }
     let destination = s.track(to).ok_or_else(|| bad(id, "no destination track"))?;
     if !send_transfer_destination_available(destination, to_slot) {

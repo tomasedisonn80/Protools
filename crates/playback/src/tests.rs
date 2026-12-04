@@ -101,6 +101,22 @@ fn output_config_prefers_format_over_channels_and_needs_stereo_within_the_cap() 
 }
 
 #[test]
+fn configured_cue_pairs_get_the_smallest_device_layout_that_fits_them() {
+    use crate::stream::pick_output_with_paths;
+    let configs = [
+        range(2, 44_100, 96_000, cpal::SampleFormat::F32),
+        range(8, 44_100, 96_000, cpal::SampleFormat::F32),
+        range(4, 44_100, 48_000, cpal::SampleFormat::I16),
+        range(4, 44_100, 48_000, cpal::SampleFormat::F32),
+    ];
+    let (config, _, format) = pick_output_with_paths(&configs, &[48_000], 4).unwrap();
+    assert_eq!((config.channels, config.sample_rate, format), (4, 48_000, cpal::SampleFormat::F32));
+    let (config, _, _) = pick_output_with_paths(&configs, &[96_000, 48_000], 4).unwrap();
+    assert_eq!((config.channels, config.sample_rate), (8, 96_000));
+    assert!(pick_output_with_paths(&configs, &[48_000], 10).is_none());
+}
+
+#[test]
 fn no_config_that_starts_yields_none_so_the_caller_falls_back_to_a_silent_clock() {
     let mut tried = 0;
     let won = first_started(

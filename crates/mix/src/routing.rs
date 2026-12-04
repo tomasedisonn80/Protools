@@ -216,6 +216,9 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
         b.id.hash(&mut h);
         b.format.hash(&mut h);
     }
+    for output in &s.outputs {
+        (output.name.as_str(), output.first_channel, output.format).hash(&mut h);
+    }
     s.main_format().hash(&mut h);
     if let Some(mode) = solo_listen(s) {
         mode.hash(&mut h);

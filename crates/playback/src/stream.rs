@@ -116,6 +116,7 @@ where
 pub(crate) fn open_device(
     want_rate: u32,
     want_ch: u16,
+    output_width: u16,
     cfg: &AudioConfig,
 ) -> Result<(cpal::Device, cpal::StreamConfig, cpal::SampleFormat, String, Option<(u32, u32)>), String> {
     use cpal::traits::DeviceTrait;
@@ -126,7 +127,9 @@ pub(crate) fn open_device(
     let want_ch = want_ch.max(2);
     let rates: Vec<u32> = cfg.sample_rate.into_iter().chain(Some(want_rate)).collect();
     let configs: Vec<cpal::SupportedStreamConfigRange> = device.supported_output_configs().map(|configs| configs.collect()).unwrap_or_default();
-    let (config, format, range) = match pick_output_config(&configs, &rates, want_ch) {
+    // Try to fit every configured physical path if it extends beyond the main mix.
+    let with_paths = (output_width > want_ch).then(|| pick_output_with_paths(&configs, &rates, output_width)).flatten();
+    let (config, format, range) = match with_paths.or_else(|| pick_output_config(&configs, &rates, want_ch)) {
         Some((mut c, buffers, format)) => {
             c.buffer_size = devices::buffer_size(cfg.buffer_size, &buffers);
             (c, format, devices::buffer_range(&buffers))
@@ -153,6 +156,27 @@ pub(crate) fn open_device(
         }
     };
     Ok((device, config, format, name, range))
+}
+
+/// Prefer the first usable rate and the smallest physical layout which fits all paths.
+pub(crate) fn pick_output_with_paths(
+    configs: &[cpal::SupportedStreamConfigRange],
+    rates: &[u32],
+    width: u16,
+) -> Option<(cpal::StreamConfig, cpal::SupportedBufferSize, cpal::SampleFormat)> {
+    for &rate in rates {
+        let best = configs
+            .iter()
+            .filter(|config| config.channels() >= width && config.contains_rate(rate))
+            .filter_map(|config| Some((config.channels(), devices::format_rank(config.sample_format())?, config)))
+            .min_by_key(|&(channels, format, _)| (channels, format));
+        if let Some((_, _, best)) = best
+            && let Some(config) = best.try_with_sample_rate(rate)
+        {
+            return Some((config.config(), *config.buffer_size(), config.sample_format()));
+        }
+    }
+    None
 }
 
 /// Pick the output configuration for the first requested rate the device offers (the configured

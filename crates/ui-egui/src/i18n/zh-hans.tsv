@@ -2985,3 +2985,7 @@ mix	{} +{}	{} +{}
 	Restore {} from Share	从共享位置恢复 {}
 	Roll {roll}	卷号 {roll}
 	Source offset: {} samples	源偏移：{} 个采样
+	Hardware Outputs	硬件输出
+	Output Path Name	输出路径名称
+	First Device Channel	设备起始通道
+	Add Stereo Output	添加立体声输出

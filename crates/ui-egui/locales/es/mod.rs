@@ -1,6 +1,10 @@
 /// Returns the Spanish translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Hardware Outputs" => "Salidas físicas",
+        "Output Path Name" => "Nombre de la ruta de salida",
+        "First Device Channel" => "Primer canal del dispositivo",
+        "Add Stereo Output" => "Añadir salida estéreo",
         "Follow Main Pan" => "Seguir el panorama principal",
         "Edit note for {}" => "Editar nota de {}",
         "Editing note for {name}" => "Editando nota de {name}",

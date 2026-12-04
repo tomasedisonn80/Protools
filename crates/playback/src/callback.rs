@@ -208,6 +208,7 @@ pub(crate) struct AudioState {
     audition: Option<Audition>,
     /// Rendered frames waiting to be consumed (planar, main channels) and the fractional read index.
     pending: Vec<Vec<f32>>,
+    pending_hardware: bool,
     /// Trim and downmix of the project audio on this monitor.
     monitor: MonitorGains,
     pub(crate) pending_len: usize,
@@ -331,6 +332,7 @@ impl AudioState {
             looped: None,
             audition: None,
             pending: vec![vec![0.0; BLOCK]; nch],
+            pending_hardware: false,
             pending_len: 0,
             read: 0.0,
             device_rate,
@@ -899,6 +901,7 @@ impl AudioState {
                 self.timecode_output.parked(output, &self.session, self.pos, timecode.generation, timecode.due);
             }
         }
+        self.pending_hardware = n > 0;
         if n == 0 {
             for c in &mut self.pending {
                 c.iter_mut().for_each(|x| *x = 0.0);
@@ -1023,6 +1026,7 @@ impl AudioState {
             hook();
         }
         self.drain();
+        self.mix.set_hardware_output_channels(channels);
         if self.midi_before_wait.is_some() && self.waiting_for_midi_note.is_some() {
             self.capture_midi(callback, age_speed, pass);
         }
@@ -1148,14 +1152,24 @@ impl AudioState {
             let monitor_output =
                 self.mix.listen_audio().or_else(|| self.monitor.bus.and_then(|bus| self.mix.bus_audio(bus))).unwrap_or(&self.pending);
             let nch = monitor_output.len();
-            let sample = |c: usize| {
-                let ch = monitor_output.get(c);
+            let sample = |output: &[Vec<f32>], c: usize| {
+                let ch = output.get(c);
                 let a = ch.and_then(|v| v.get(i0)).copied().unwrap_or(0.0);
-                // `pending` is BLOCK long; only `pending_len` frames are valid. Hold the last one at the edge.
+                // Only pending_len frames are valid. Hold the last one at the edge.
                 let b = if i0 + 1 < self.pending_len { ch.and_then(|v| v.get(i0 + 1)).copied().unwrap_or(a) } else { a };
-                (a * (1.0 - fr) + b * fr) * fade_gain
+                a * (1.0 - fr) + b * fr
             };
-            write_frame(frame, channels, nch, sounding, protect, &self.monitor, sample);
+            let hardware = if self.pending_hardware { self.mix.hardware_send_audio() } else { &[] };
+            write_frame(
+                frame,
+                channels,
+                nch,
+                sounding,
+                protect,
+                &self.monitor,
+                |channel| sample(monitor_output, channel) * fade_gain,
+                |channel| sample(hardware, channel),
+            );
             if self.playing
                 && let Some(block) = linear_timecode
             {
@@ -1354,39 +1368,48 @@ impl TakeWriter<'_> {
 
 /// Write one device frame from `nch` rendered channels: fold surround to stereo (a mono device
 /// averages the two sides), or copy the channels straight through. `sample(c)` is channel `c`.
-fn write_frame(frame: &mut [f32], channels: usize, nch: usize, sounding: bool, protect: bool, monitor: &MonitorGains, sample: impl Fn(usize) -> f32) {
+fn write_frame(
+    frame: &mut [f32],
+    channels: usize,
+    nch: usize,
+    sounding: bool,
+    protect: bool,
+    monitor: &MonitorGains,
+    sample: impl Fn(usize) -> f32,
+    hardware: impl Fn(usize) -> f32,
+) {
     const BURST_THRESHOLD: f32 = 10.0; // +20 dBFS in floating-point audio.
-    if protect && sounding && (0..nch).any(|channel| sample(channel).abs() > BURST_THRESHOLD) {
+    if !sounding || (protect && (0..nch).any(|channel| sample(channel).abs() > BURST_THRESHOLD)) {
         frame.fill(0.0);
         return;
     }
     let sample = |channel: usize| sample(channel) * monitor.trim[channel];
-    if channels < nch {
+    let fold = if channels < nch {
         // Fold surround to stereo first; a mono device averages the two sides.
         let (mut l, mut r) = (0.0f32, 0.0f32);
-        if sounding {
-            if nch == 2 {
-                (l, r) = (sample(0), sample(1));
-            } else {
-                for (c, (gl, gr)) in monitor.stereo.iter().enumerate().take(nch) {
-                    let v = sample(c);
-                    l += v * gl;
-                    r += v * gr;
-                }
+        if nch == 2 {
+            (l, r) = (sample(0), sample(1));
+        } else {
+            for (c, (gl, gr)) in monitor.stereo.iter().enumerate().take(nch) {
+                let v = sample(c);
+                l += v * gl;
+                r += v * gr;
             }
         }
-        for (c, o) in frame.iter_mut().enumerate() {
-            *o = match c {
-                0 if channels == 1 => out_sample(0.5 * l + 0.5 * r),
-                0 => out_sample(l),
-                1 => out_sample(r),
-                _ => 0.0,
-            };
-        }
+        Some([l, r])
     } else {
-        for (c, o) in frame.iter_mut().enumerate() {
-            *o = if c < nch.max(1) && sounding { out_sample(sample(c)) } else { 0.0 };
-        }
+        None
+    };
+    for (c, out) in frame.iter_mut().enumerate() {
+        let main = match fold {
+            Some([l, r]) if channels == 1 => 0.5 * l + 0.5 * r,
+            Some(folded) => folded.get(c).copied().unwrap_or_default(),
+            None if c < nch.max(1) => sample(c),
+            None => 0.0,
+        };
+        let send = hardware(c);
+        let combined = main + if send.is_finite() { send } else { 0.0 };
+        *out = if protect && send != 0.0 && (send.abs() > BURST_THRESHOLD || combined.abs() > BURST_THRESHOLD) { 0.0 } else { out_sample(combined) };
     }
 }
 

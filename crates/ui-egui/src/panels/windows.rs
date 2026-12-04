@@ -2047,14 +2047,44 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
             ui.label(egui::RichText::new(crate::localized_format!("{n} ch", n = main.channels())).small());
         });
         ambisonic_components(ui, crate::localization::text("Main output"), main);
-        for o in app.engine.session().outputs.clone() {
+        for (index, output) in app.engine.session().outputs.clone().into_iter().enumerate() {
             ui.horizontal(|ui| {
+                let name = &output.name;
                 ui.vertical(|ui| {
-                    ui.label(crate::localized_format!("{} — {} from channel {}", o.name, o.format.label(), o.first_channel + 1));
-                    ambisonic_components(ui, &o.name, o.format);
+                    ui.label(crate::localized_format!("{} — {} from channel {}", name, output.format.label(), output.first_channel + 1));
+                    ambisonic_components(ui, name, output.format);
                 });
-                io_path_color::show(app, ui, soundcraft_model::route_color::Path::Output(&o.name), &o.name, "set_output_color");
+                io_path_color::show(app, ui, soundcraft_model::route_color::Path::Output(name), name, "set_output_color");
+                if index > 0 && ui.small_button(crate::localization::text("Delete")).clicked() {
+                    let _ = app.run("setup.io", json!({"action": "delete_output", "name": name}));
+                }
             });
+        }
+        let width = soundcraft_playback::required_output_channels(app.engine.session());
+        let key = ui.id().with("new_stereo_output");
+        let (mut name, mut first): (String, u16) =
+            ui.ctx().memory(|memory| memory.data.get_temp(key)).unwrap_or_else(|| (String::new(), width.saturating_add(1).clamp(1, 1024)));
+        ui.horizontal(|ui| {
+            let name_label = crate::localization::text("Output Path Name");
+            crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(&mut name).hint_text(name_label).desired_width(130.0)), name_label);
+            let channel = ui.label(crate::localization::text("First Device Channel"));
+            ui.add(egui::DragValue::new(&mut first).range(1..=1024)).labelled_by(channel.id);
+            if ui.add_enabled(!name.trim().is_empty(), egui::Button::new(crate::localization::text("Add Stereo Output"))).clicked()
+                && app
+                    .run("setup.io", json!({"action": "create_output", "name": name.trim(), "first_channel": first - 1, "format": "stereo"}))
+                    .is_ok()
+            {
+                ui.ctx().memory_mut(|memory| {
+                    memory.data.remove::<(String, u16)>(key);
+                });
+            } else {
+                ui.ctx().memory_mut(|memory| memory.data.insert_temp(key, (name, first)));
+            }
+        });
+        if app.player.as_ref().is_some_and(|player| width > player.device_channels)
+            && ui.button(crate::localization::text("Reconnect audio device")).clicked()
+        {
+            app.reconnect_audio();
         }
     });
     app.ui.show_io_setup = open;

@@ -64,6 +64,7 @@ mod clips;
 mod console;
 mod drum_pattern;
 mod drum_samples;
+mod hardware_sends;
 mod instances;
 mod key_alignment;
 mod live_midi;
@@ -171,6 +172,7 @@ pub struct MixEngine {
     max_block: usize,
     strips: HashMap<TrackId, Strip>,
     busses: HashMap<BusId, BusBuf>,
+    hardware_sends: hardware_sends::HardwareSends,
     main: Vec<Vec<f32>>,
     main_fmt: ChannelFormat,
     /// Separate control-room solo feed; it never changes the authored outputs.
@@ -241,6 +243,7 @@ impl MixEngine {
             max_block,
             strips: HashMap::new(),
             busses: HashMap::new(),
+            hardware_sends: Default::default(),
             main: vec![vec![0.0; max_block]; MAIN_CHANNELS],
             main_fmt: ChannelFormat::Stereo,
             listen: Vec::new(),
@@ -602,6 +605,7 @@ impl MixEngine {
             }
         }
         self.busses.retain(|id, _| s.bus(*id).is_some());
+        self.hardware_sends.sync(s, mb);
         self.bus_meters.retain(|id, _| self.busses.contains_key(id));
     }
 
@@ -737,6 +741,7 @@ impl MixEngine {
         if click_enabled && click_track.is_none() {
             click::render(s, pos, frames, &mut self.main);
         }
+        self.hardware_sends.sum(frames);
         self.write_output(frames, out);
     }
 
@@ -824,6 +829,7 @@ impl MixEngine {
             }
         }
         self.main_meter.console_activity = None;
+        self.hardware_sends.clear(frames);
         for b in self.busses.values_mut() {
             b.age = send_automation::SignalAge::Empty;
             b.mastered = false;
@@ -1038,6 +1044,18 @@ impl MixEngine {
             .unwrap_or(0)
     }
 
+    /// Enable physical sends for a device of this width. Offline renders leave this at zero.
+    pub fn set_hardware_output_channels(&mut self, channels: usize) {
+        if self.hardware_sends.set_channels(channels) {
+            self.synced = (0, 0, 0, None);
+        }
+    }
+
+    /// This render's independent sends in physical channel order, before device conversion.
+    pub fn hardware_send_audio(&self) -> &[Vec<f32>] {
+        self.hardware_sends.audio()
+    }
+
     /// The current block on a mixer bus, after all source faders, sends and auxiliary returns.
     pub fn bus_audio(&self, bus: BusId) -> Option<&[Vec<f32>]> {
         self.busses.get(&bus).map(|bus| bus.buf.as_slice())
@@ -1102,9 +1120,18 @@ impl MixEngine {
             let src = if snd.pre_fader { &strip.pre } else { &strip.buf };
             let age = if snd.pre_fader { strip.send_pre_age } else { strip.send_post_age };
             let clock = age.clock(pos);
-            let Route::Bus(b) = &snd.target else { continue };
-            let Some(dst) = self.busses.get_mut(b) else { continue };
-            let automate_send = !automation_suspended && !src_fmt.is_ambisonic() && !dst.fmt.is_ambisonic();
+            let (dst_fmt, dst, bus_age) = match &snd.target {
+                Route::Bus(bus) => match self.busses.get_mut(bus) {
+                    Some(bus) => (bus.fmt, bus.buf.as_mut_slice(), Some(&mut bus.age)),
+                    None => continue,
+                },
+                Route::Hardware(name) => match self.hardware_sends.target(name) {
+                    Some((format, output)) => (format, output, None),
+                    None => continue,
+                },
+                _ => continue,
+            };
+            let automate_send = !automation_suspended && !src_fmt.is_ambisonic() && !dst_fmt.is_ambisonic();
             let mute = automate_send.then(|| send_automation::Reader::for_send(t, AutoParam::SendMute, i, clock.at(0), edit)).flatten();
             if mute.is_none() && snd.mute {
                 continue;
@@ -1114,8 +1141,10 @@ impl MixEngine {
             if gain <= 0.0 {
                 continue;
             }
-            dst.age.include(age);
-            if dst.fmt == ChannelFormat::Stereo && src.len() <= 2 && stereo_send_pan_links.get(i).copied().unwrap_or_default() {
+            if let Some(bus_age) = bus_age {
+                bus_age.include(age);
+            }
+            if dst_fmt == ChannelFormat::Stereo && src.len() <= 2 && stereo_send_pan_links.get(i).copied().unwrap_or_default() {
                 let mut mute = mute;
                 let mut start = 0;
                 while start < frames {
@@ -1124,26 +1153,26 @@ impl MixEngine {
                     let matrix = build_matrix(
                         src_fmt,
                         src.len(),
-                        dst.fmt,
-                        dst.buf.len(),
+                        dst_fmt,
+                        dst.len(),
                         &PanSpec { stereo, surround: None, spatial: None, object: None, path: None, divergence: None },
                         law,
                     );
                     let span_peak = if let Some(mute) = &mut mute {
-                        send_automation::apply_gated_span(src, start..end, &mut dst.buf, &matrix, gain, clock, mute)
+                        send_automation::apply_gated_span(src, start..end, dst, &matrix, gain, clock, mute)
                     } else {
-                        pan::apply_send_matrix_span(src, start..end, &mut dst.buf, &matrix, gain)
+                        pan::apply_send_matrix_span(src, start..end, dst, &matrix, gain)
                     };
                     *peak = peak.max(span_peak);
                     start = end;
                 }
                 continue;
             }
-            let pan = (automate_send && src.len() == 1 && dst.fmt == ChannelFormat::Stereo)
+            let pan = (automate_send && src.len() == 1 && dst_fmt == ChannelFormat::Stereo)
                 .then(|| send_automation::Reader::for_send(t, AutoParam::SendPan, i, clock.at(0), edit))
                 .flatten();
             if let Some(pan) = pan {
-                *peak = send_automation::apply_mono_stereo(src, frames, &mut dst.buf, gain, law, clock, pan, mute);
+                *peak = send_automation::apply_mono_stereo(src, frames, dst, gain, law, clock, pan, mute);
                 continue;
             }
             // Mono sends use the send's own pan; stereo sends go straight to L/R.
@@ -1153,18 +1182,18 @@ impl MixEngine {
             let mut m = build_matrix(
                 src_fmt,
                 src.len(),
-                dst.fmt,
-                dst.buf.len(),
+                dst_fmt,
+                dst.len(),
                 &PanSpec { stereo, surround, spatial: None, object: None, path, divergence: None },
                 law,
             );
             if let Some(side) = side.filter(|_| snd.follow_main_pan && snd.surround.is_none() && surround.is_some()) {
-                pan::side_mix(&mut m, dst.fmt, side, None);
+                pan::side_mix(&mut m, dst_fmt, side, None);
             }
             if let Some(mute) = mute {
-                *peak = send_automation::apply_gated(src, frames, &mut dst.buf, &m, gain, clock, mute);
+                *peak = send_automation::apply_gated(src, frames, dst, &m, gain, clock, mute);
             } else {
-                *peak = pan::apply_send_matrix(src, frames, &mut dst.buf, &m, gain);
+                *peak = pan::apply_send_matrix(src, frames, dst, &m, gain);
             }
         }
         if let Some(mode) = self.listen_mode
