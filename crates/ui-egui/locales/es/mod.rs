@@ -850,6 +850,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Compensate VCA While Writing" => "Compensar el VCA al escribir automatización",
         "Write VCA Member Level" => "Escribir el nivel del miembro del VCA",
         "Coalesce VCA Controller Automation" => "Combinar la automatización del controlador VCA",
+        "Coalesce VCA in Selection" => "Combinar la automatización del VCA en la selección",
         "Coalesce Volume Automation to Clip Gain" => "Combinar la automatización de volumen en la ganancia de clip",
         "Collaboration" => "Colaboración",
         "Color Palette" => "Paleta de colores",

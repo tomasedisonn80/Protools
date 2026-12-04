@@ -124,6 +124,7 @@
 	Compensate VCA While Writing	写入自动化时补偿 VCA
 	Write VCA Member Level	写入 VCA 成员电平
 	Coalesce VCA Controller Automation	合并 VCA 控制器自动化
+	Coalesce VCA in Selection	合并选区内的 VCA 自动化
 	Coalesce Volume Automation to Clip Gain	将音量自动化合并到片段增益
 	Collaboration	协作
 	Color Palette	调色板

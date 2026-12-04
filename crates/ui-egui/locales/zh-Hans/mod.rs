@@ -385,6 +385,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Coalesce Pan Guide Automation" => "合并声像引导自动化",
         "Coalesce Trim Automation" => "合并微调自动化",
         "Coalesce VCA Controller Automation" => "合并 VCA 控制器自动化",
+        "Coalesce VCA in Selection" => "合并选区内的 VCA 自动化",
         "Coalesce Volume Automation to Clip Gain" => "将音量自动化合并到片段增益",
         "Collaboration" => "协作",
         "Collapse members of {}" => "折叠 {} 的成员",

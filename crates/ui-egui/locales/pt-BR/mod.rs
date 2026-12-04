@@ -1233,6 +1233,7 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Compensate VCA While Writing" => "Compensar VCA durante a gravação de automação",
         "Write VCA Member Level" => "Gravar nível do membro do VCA",
         "Coalesce VCA Controller Automation" => "Consolidar automação do controlador VCA",
+        "Coalesce VCA in Selection" => "Consolidar VCA na seleção",
         "Coalesce Volume Automation to Clip Gain" => "Converter automação de volume em ganho do clipe",
         "Collaboration" => "Colaboração",
         "Color Palette" => "Paleta de cores",
