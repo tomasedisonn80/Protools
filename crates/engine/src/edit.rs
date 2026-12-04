@@ -255,7 +255,7 @@ fn split_at(
             } else if auto_name(&r) {
                 take_auto_name(&mut schemes, &mut r);
             }
-            clip_gain::copy_flags(&mut s.edit, c.id, r.id);
+            clip_gain::copy_bypass(&mut s.edit, c.id, r.id);
             out.push(l);
             out.push(r);
             count += 1;
@@ -296,7 +296,7 @@ pub fn separate_at_points(s: &mut Session, track: TrackId, points: &[Samples]) -
             let Some(id) = ids.pop() else { break };
             match split_clip(&rest, *p, id, t) {
                 Some((l, r)) => {
-                    clip_gain::copy_flags(&mut s.edit, original, r.id);
+                    clip_gain::copy_bypass(&mut s.edit, original, r.id);
                     out.push(l);
                     rest = r;
                 }

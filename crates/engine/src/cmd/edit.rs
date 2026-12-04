@@ -9,7 +9,7 @@ use super::more_util::toggle_flag;
 use crate::edit as ops;
 use crate::{Clipboard, Engine, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_model::{AutomationPoint, Clip, ClipId, EditMode, Fade, FadeShape, Session, TrackId, clip_gain};
+use soundcraft_model::{AutomationPoint, Clip, ClipId, EditMode, Fade, FadeShape, Session, TrackId};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -575,10 +575,8 @@ fn reset_clip_gain(e: &mut Engine, p: &Value, command: &str) -> Result<Value> {
         let Some((gain, points)) = clear_clip_gain_span(clip, start, end) else { continue };
         let session = e.session_mut();
         let Some(clip) = session.find_clip_mut(id) else { continue };
-        let step_edges = !points.is_empty();
         clip.gain_db = gain;
         clip.gain_env = points;
-        clip_gain::set_step_edges(&mut session.edit, id, step_edges);
         changed += 1;
     }
     Ok(json!({"clips": changed}))
