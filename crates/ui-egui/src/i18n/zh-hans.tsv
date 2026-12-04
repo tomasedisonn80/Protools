@@ -2332,3 +2332,10 @@ automation	trim	微调
 	Add MIDI Transposer	添加 MIDI 移调器
 	Bypass MIDI Transposer	旁路 MIDI 移调器
 	Remove MIDI Transposer	移除 MIDI 移调器
+	Audition Presets	试听预置
+	Use Auditioned Preset	应用正在试听的预置
+	Cancel Preset Audition	取消预置试听
+	Auditioning {}	正在试听 {}
+	No preset audition is running	未在试听预置
+	Select a plug-in insert	选择一个插件插入槽
+	Save two compatible presets to audition them in sequence	保存两个兼容的预置以依次试听

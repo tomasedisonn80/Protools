@@ -57,7 +57,7 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                         let selected = app.preset_is_auditioning(tid, slot);
                         if ui
                             .add_enabled(
-                                app.can_compare_preset(tid, slot),
+                                app.can_compare_preset(tid, slot) && app.current_preset_cycle((tid, slot)).is_none(),
                                 egui::Button::selectable(selected, crate::localization::text("Compare Preset")),
                             )
                             .clicked()
@@ -86,6 +86,9 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                         }
                     }
                 });
+                if !instrument {
+                    preset_cycle_controls(app, ui, (tid, slot));
+                }
                 if !instrument && info.params.iter().any(|param| soundcraft_dsp::insert_automation_eligible(&ins.plugin, param)) {
                     surface_layouts::menu(app, ui, tid, slot);
                     let flag = soundcraft_model::plugin_automation_protected_flag(tid, slot);
@@ -444,6 +447,68 @@ pub(crate) fn recall_insert_preset_menu(
     });
 }
 
+pub(crate) fn preset_cycle_command(app: &mut SoundApp, id: &str, p: &serde_json::Value) -> Result<serde_json::Value, String> {
+    use soundcraft_engine::cmd;
+    let tracks = cmd::tracks_required(&app.engine, id, p).map_err(|error| error.to_string())?;
+    let (&track, slot) =
+        tracks.first().zip(cmd::insert_slot(&p["slot"])).ok_or_else(|| crate::localization::text("Select a plug-in insert").to_owned())?;
+    let target = (track, slot);
+    if id != "ui.preset_cycle_start" {
+        return app.finish_preset_cycle(target, id == "ui.preset_cycle_use");
+    }
+    let insert = app.engine.session().track(track).and_then(|track| track.mixer.inserts[slot].as_ref());
+    let (insert, info) = insert
+        .and_then(|insert| crate::mix_window::plugin_info(&insert.plugin).map(|info| (insert, info)))
+        .ok_or_else(|| crate::localization::text("Select a plug-in insert").to_owned())?;
+    let candidate = |name, params: std::collections::BTreeMap<String, f32>| {
+        let mut preset = insert.clone();
+        preset.preset = name;
+        preset.params.retain(|id, _| info.param(id).is_some());
+        for (id, value) in params {
+            if let Some(param) = info.param(&id) {
+                preset.params.insert(id, param.clamp(value));
+            }
+        }
+        preset
+    };
+    let mut presets: Vec<_> = app.engine.session_insert_presets(info.id).into_iter().map(|(name, params)| candidate(name, params)).collect();
+    if let Some(dir) = preset_dir(app, info.id) {
+        presets.extend(
+            preset_file_names(&dir).into_iter().filter_map(|name| read_preset(&dir, &name, info)).map(|preset| candidate(preset.name, preset.params)),
+        );
+    }
+    if presets.len() < 2 {
+        return Err(crate::localization::text("Save two compatible presets to audition them in sequence").into());
+    }
+    let count = presets.len();
+    if !app.ui.plugin_windows.contains(&target) {
+        app.ui.plugin_windows.push(target);
+    }
+    app.start_preset_cycle(target, presets);
+    Ok(json!({"presets": count}))
+}
+
+fn preset_cycle_action(app: &mut SoundApp, command: &str, (track, slot): (soundcraft_model::TrackId, usize)) {
+    if let Err(error) = app.run(command, json!({"track": track, "slot": slot})) {
+        app.ui.status = crate::localization::error_text(&error.to_string());
+    }
+}
+
+fn preset_cycle_controls(app: &mut SoundApp, ui: &mut Ui, target: (soundcraft_model::TrackId, usize)) {
+    let Some(name) = app.current_preset_cycle(target).map(str::to_owned) else { return };
+    ui.horizontal(|ui| {
+        let label = crate::localized_format!("Auditioning {}", name);
+        let announced = ui.label(&label);
+        ui.ctx().accesskit_node_builder(announced.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        if ui.button(crate::localization::text("Use Auditioned Preset")).clicked() {
+            preset_cycle_action(app, "ui.preset_cycle_use", target);
+        }
+        if ui.button(crate::localization::text("Cancel Preset Audition")).clicked() {
+            preset_cycle_action(app, "ui.preset_cycle_cancel", target);
+        }
+    });
+}
+
 /// Presets in the session and in the desktop user's preset library.
 fn compressor_key_input(app: &mut SoundApp, ui: &mut Ui, track: soundcraft_model::TrackId, slot: usize, plugin: &str) {
     use soundcraft_model::sidechain;
@@ -509,6 +574,10 @@ fn preset_menu(
     }
     let dir = preset_dir(app, info.id);
     let names = dir.as_deref().map_or_else(Vec::new, preset_file_names);
+    if session_presets.len() + names.len() >= 2 && ui.button(crate::localization::text("Audition Presets")).clicked() {
+        preset_cycle_action(app, "ui.preset_cycle_start", (tid, slot));
+        ui.close();
+    }
     let default = app.ui.insert_default_presets.get(info.id).map(|preset| preset.name.clone());
     if default.is_some() || !names.is_empty() {
         ui.menu_button(crate::localization::text("Default for New Inserts"), |ui| {

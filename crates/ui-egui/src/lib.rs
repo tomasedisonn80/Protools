@@ -694,6 +694,7 @@ pub struct SoundApp {
     pub(crate) pending_open: Option<(TrackId, usize)>,
     pub(crate) plugin_window_ids: std::collections::BTreeMap<(TrackId, usize), egui::Id>,
     pub(crate) preset_comparisons: std::collections::BTreeMap<(TrackId, usize), app::PresetComparison>,
+    pub(crate) preset_cycle: Option<app::PresetCycle>,
     last_rev: u64,
     fonts_ready: bool,
     fonts_installed: bool,

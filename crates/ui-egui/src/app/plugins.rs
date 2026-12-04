@@ -1,7 +1,7 @@
 use super::{SoundApp, TrackId, json, mix_window};
 
 mod preset_compare;
-pub(crate) use preset_compare::PresetComparison;
+pub(crate) use preset_compare::{PresetComparison, PresetCycle};
 
 /// The plugins whose state the session takes this frame, out of those changed in their editors
 /// (`pending`, kept across frames). A plugin editor doesn't say when a gesture ends: a plugin's
