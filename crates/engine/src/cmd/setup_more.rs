@@ -231,6 +231,8 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(noundo "setup.external_timecode_span", "External Timecode Span", [], None,
             "{start?: timecode|null, end?: timecode|null} — inclusive MIDI Timecode bounds, can cross midnight; both null clears", always, external_timecode::configure),
+        cmd!(noundo "setup.midi_timecode_stability", "MIDI Timecode Lock Delay", [], None,
+            "{frames?: 0..65535} — consecutive moving reference frames before online playback", always, configure_timecode_stability),
         cmd!(noundo "setup.midi_input_filter", "MIDI Input Filter...", ["Setup", "MIDI"], None, "{filter?: [notes|pitch_bend|mono_aftertouch|poly_aftertouch|program|cc|sysex|realtime], allow?: [...]} — filtered kinds are not recorded", always, midi_filter),
         cmd!(noundo "setup.midi_input_devices", "MIDI Input Devices...", ["Setup", "MIDI"], None, "{enable?: [names], disable?: [names]}", always, midi_inputs),
         cmd!(noundo "setup.transcription_settings", "Transcription Settings...", ["Setup"], None, "{enabled?: bool, language?: 'en'}", always, |e, p| {
@@ -423,6 +425,29 @@ fn configure_timecode_output(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 const TIMECODE_SOURCE: &str = "midi.timecode.source";
+const TIMECODE_LOCK_FRAMES: &str = "midi.timecode.lock_frames";
+
+pub fn midi_timecode_lock_frames(session: &Session) -> u16 {
+    session.edit.value(TIMECODE_LOCK_FRAMES, 0.0) as u16
+}
+
+fn configure_timecode_stability(e: &mut Engine, params: &Value) -> Result<Value> {
+    if let Some(frames) = params.get("frames") {
+        let frames = frames
+            .as_u64()
+            .and_then(|value| u16::try_from(value).ok())
+            .ok_or_else(|| bad("setup.midi_timecode_stability", "frames must be an integer from 0 to 65535"))?;
+        if frames != midi_timecode_lock_frames(e.session()) {
+            let values = &mut e.session_mut().edit.values;
+            if frames == 0 {
+                values.remove(TIMECODE_LOCK_FRAMES);
+            } else {
+                values.insert(TIMECODE_LOCK_FRAMES.into(), f64::from(frames));
+            }
+        }
+    }
+    Ok(json!({"frames":midi_timecode_lock_frames(e.session())}))
+}
 
 pub fn midi_timecode_source(session: &Session) -> Option<&str> {
     let prefix = "midi.timecode.source=";

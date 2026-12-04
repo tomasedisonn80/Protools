@@ -65,6 +65,8 @@ Scripted input (`ui.click`, `ui.drag`, `ui.scroll`, `ui.zoom`, `ui.key`, `ui.tex
 
 In Playback Engine, **External timecode span** sets the earliest and latest MIDI Timecode labels the online transport accepts. Bounds are inclusive. If the earliest label is later than the latest label, the allowed span crosses midnight. Outside the span, the incoming position leaves the playhead in place. Set `setup.external_timecode_span` with `start` and `end` timecode labels. Pass both as `null` to clear the span.
 
+Set **Stable timecode before play (frames)** in Playback Engine or use `setup.midi_timecode_stability` with `frames`. A value of zero starts online playback on the first valid reference. Any higher value waits for consecutive moving quarter-frame labels. A discontinuity, a rate or device change, a full-frame locate, or a gap longer than two reference frames restarts acquisition. Quarter-frame messages deliver a complete label every two frames.
+
 In **Session Setup**, choose **Feet+Frames rate** independently of **Timecode Rate**. The film counter, Feet+Frames ruler, and Spot fields use the selected film rate. Pass `feet_frames_rate:24` or `feet_frames_rate:23.976` to `setup.session`, or pass `null` to follow the session timecode rate. Positions can be addressed with `feet_frames:120+08`.
 
 With **Auto-Spot Clips** enabled, spotting a clip uses the last stopped position reported by the MIDI Timecode input, even with local transport offline. Choose the input with `setup.midi_timecode_input` and enable the option with `options.auto_spot_clips`. A moving timecode reference or unavailable stopped position opens the Spot dialog.

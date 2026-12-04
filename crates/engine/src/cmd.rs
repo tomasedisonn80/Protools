@@ -47,7 +47,7 @@ pub(crate) mod sampler;
 mod setup_more;
 pub use setup_more::{
     ExternalTimecodeSpan, MIDI_SURFACE_PARAMETER_CC, RecordLocks, external_timecode_span, midi_machine_control, midi_machine_control_output,
-    midi_surface, midi_surface_parameter, midi_timecode_source,
+    midi_surface, midi_surface_parameter, midi_timecode_lock_frames, midi_timecode_source,
 };
 mod strip_silence;
 mod surround;

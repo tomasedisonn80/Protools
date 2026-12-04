@@ -515,18 +515,7 @@ impl MidiFeed {
             if writers.timecode.source != Some(port) || open.is_some_and(|gate| !gate.load(Ordering::Acquire)) {
                 return;
             }
-            if matches!(bytes, [0xF1, _]) {
-                // A moving reference supersedes even a complete stopped label.
-                writers.timecode.stationary = None;
-            }
-            let Some(position) = writers.timecode.decoder.receive(bytes) else { return };
-            if position.locate {
-                writers.timecode.stationary = Some(position);
-            }
-            if !position.locate && writers.timecode.latest.is_some_and(|pending| pending.locate) {
-                return;
-            }
-            let new = writers.timecode.latest.replace(position).is_none();
+            let new = writers.timecode.receive(bytes, self.now());
             new.then(|| writers.wake_transport.clone()).flatten()
         };
         if let Some(wake) = wake {
@@ -536,12 +525,23 @@ impl MidiFeed {
 
     /// Read the latest complete timecode. A change of source clears partial and stale messages.
     pub fn timecode(&self, source: Option<u8>) -> (bool, Option<MidiTimecode>) {
+        let (changed, reading) = self.timecode_with_stability(source);
+        (changed, reading.map(|(position, _)| position))
+    }
+
+    /// Read the position and the count of contiguous moving frames leading up to it.
+    pub fn timecode_with_stability(&self, source: Option<u8>) -> (bool, Option<(MidiTimecode, u16)>) {
         let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
         let changed = writers.timecode.source != source;
         if changed {
-            writers.timecode = timecode::Input { source, ..Default::default() };
+            writers.timecode = timecode::Input::default();
+            writers.timecode.source = source;
         }
-        (changed, writers.timecode.latest.take())
+        (changed, writers.timecode.take(self.now()))
+    }
+
+    pub fn reset_timecode_stability(&self) {
+        self.writers.lock().unwrap_or_else(PoisonError::into_inner).timecode.reset_stability();
     }
 
     /// Select the surface's input port and zero-based channel, then take pending actions.

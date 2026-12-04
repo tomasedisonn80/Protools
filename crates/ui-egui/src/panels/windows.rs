@@ -1260,6 +1260,13 @@ fn midi_timecode_input(app: &mut SoundApp, ui: &mut egui::Ui) {
     if ui.checkbox(&mut online, crate::localization::text("Transport Online")).changed() {
         let _ = app.run("options.transport_online", json!({"value": online}));
     }
+    ui.horizontal(|ui| {
+        let label = ui.label(crate::localization::text("Stable timecode before play (frames)"));
+        let mut frames = soundcraft_engine::cmd::midi_timecode_lock_frames(app.engine.session());
+        if ui.add(egui::DragValue::new(&mut frames).range(0..=u16::MAX)).labelled_by(label.id).changed() {
+            let _ = app.run("setup.midi_timecode_stability", json!({"frames": frames}));
+        }
+    });
     ui.collapsing(crate::localization::text("External timecode span"), |ui| external_timecode_span_controls(app, ui));
 }
 

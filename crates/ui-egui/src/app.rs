@@ -57,6 +57,7 @@ impl SoundApp {
             midi_scan_at: 0.0,
             midi_chase_started: false,
             midi_step: Default::default(),
+            midi_chase_lock_frames: None,
             midi_take: Vec::new(),
             midi_take_lost: 0,
             midi_take_inputs: Vec::new(),

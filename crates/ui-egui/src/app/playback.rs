@@ -2050,17 +2050,27 @@ impl SoundApp {
         let online = self.online_timecode_source().is_some();
         let observe = online || self.engine.session().edit.flag("options.auto_spot_clips");
         let source = observe.then(|| self.connected_timecode_port(inputs)).flatten();
-        let (changed, position) = inputs.feed().timecode(source);
+        let lock = online.then(|| soundcraft_engine::cmd::midi_timecode_lock_frames(self.engine.session()));
+        if self.midi_chase_lock_frames != lock {
+            inputs.feed().reset_timecode_stability();
+            self.midi_chase_lock_frames = lock;
+        }
+        let (changed, position) = inputs.feed().timecode_with_stability(source);
         if changed || !online || source.is_none() {
             self.midi_chase_started = false;
         }
         if !online {
             return;
         }
-        let Some(position) = position else { return };
+        let Some((position, stable)) = position else { return };
         let session = self.engine.session();
         let span = soundcraft_engine::cmd::external_timecode_span(session);
         if self.engine.transport.recording || (self.midi_chase_started && (span.is_none() || !position.locate)) {
+            return;
+        }
+        if let Some(required) = lock.filter(|&required| !self.midi_chase_started && stable < required) {
+            self.ui.status =
+                crate::localized_format!("Waiting for stable MIDI Timecode ({stable}/{required} frames)", stable = stable, required = required);
             return;
         }
         let Some(at) = self.timecode_position(position) else {
@@ -2815,6 +2825,45 @@ mod tests {
         assert!(app.is_playing());
         assert!(audio.iter().any(|sample| sample.abs() > 0.003));
         assert_eq!(feed.activity(), (0, None));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn online_transport_requires_the_configured_stable_frames_at_two_reference_rates() {
+        use soundcraft_playback::midi::MidiInputs;
+        use soundcraft_time::{FrameRate, Timecode};
+        for (format_bits, rate) in [(0, FrameRate::Fps24), (0x20, FrameRate::Fps25)] {
+            let engine = crate::Engine::default();
+            let (player, _callback) = crate::Player::callback_fixture(engine.session_arc());
+            let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+            let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Generated clock".into()]);
+            let feed = inputs.feed().clone();
+            let port = feed.ports().assign("Generated clock");
+            app.midi_inputs = Some(inputs);
+            app.run("setup.midi_timecode_input", json!({"source":"Generated clock"})).unwrap();
+            app.run("setup.midi_timecode_stability", json!({"frames":4})).unwrap();
+            app.run("options.transport_online", json!({"value":true})).unwrap();
+            app.receive_midi_timecode();
+            let send = |app: &mut SoundApp, frame| {
+                let label = Timecode::from_frames(frame, rate);
+                let hour = label.hours as u8 | format_bits;
+                let components = [label.frames as u8, label.seconds as u8, label.minutes as u8, hour];
+                for (slot, component) in components.into_iter().enumerate() {
+                    feed.receive(port, &[0xF1, (slot as u8 * 2) << 4 | (component & 15)]);
+                    feed.receive(port, &[0xF1, (slot as u8 * 2 + 1) << 4 | (component >> 4)]);
+                }
+                app.receive_midi_timecode();
+            };
+            for frame in [20, 22, 27, 29] {
+                send(&mut app, frame);
+                assert!(!app.is_playing(), "the discontinuity must restart acquisition");
+                assert_eq!(app.engine.transport.position, 0);
+            }
+            assert!(app.ui.status.contains("2/4"));
+            send(&mut app, 31);
+            assert!(app.is_playing());
+            assert_eq!(app.engine.transport.position, rate.samples_at_frame(33, app.engine.session().sample_rate));
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
