@@ -285,3 +285,84 @@ fn one_mixed_quantize_aligns_audio_starts_and_selected_midi_attacks_with_one_und
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(*app.engine.session(), before);
 }
+
+#[test]
+fn a_saved_groove_moves_three_rendered_audio_attacks_without_rewriting_pcm() {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+    use soundcraft_time::Range;
+
+    let mut session = Session::default();
+    session.tempo.set_tempo(0, 120.0).unwrap();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Groove attacks"));
+    let hits = [(24_087, 96, 100, 0.5), (48_017, 167, 3_000, 0.625), (72_123, 223, 6_000, 0.75)];
+    let mut pcm = vec![0.0; 8192];
+    for (_, sync, source_start, level) in hits {
+        pcm[(source_start + sync) as usize] = level;
+    }
+    let source = soundcraft_engine::io::add_source(
+        &mut session,
+        "Generated accents",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![pcm.clone()] },
+        None,
+        FileFormat::Wav,
+    );
+    let mut clips = Vec::new();
+    for (attack, sync, source_start, _) in hits {
+        let mut clip = Clip::audio(session.new_clip_id(), "Sync-anchored attack", source, source_start, attack - sync, 1200);
+        clip.sync_point = sync;
+        clips.push(clip.clone());
+        soundcraft_engine::edit::place_clip(&mut session, track, clip);
+    }
+
+    let mut engine = soundcraft_engine::Engine::new(session);
+    engine.execute("track.new", &json!({"name": "Groove template", "kind": "midi"})).unwrap();
+    let template = engine.execute("midi.new_clip", &json!({"track": "Groove template", "start": 0, "end": 96_000})).unwrap()["clip"].clone();
+    for (pitch, start) in [(60, 997), (62, 1897), (64, 2971)] {
+        engine.execute("midi.note_add", &json!({"clip": template, "pitch": pitch, "start_ticks": start, "length_ticks": 100})).unwrap();
+    }
+    engine.execute("event.groove_extract", &json!({"clip": template, "grid": "1/4", "name": "Staggered attacks"})).unwrap();
+    let (document, _) = soundcraft_engine::io::session_bundle(engine.session()).unwrap();
+    soundcraft_engine::io::open_session_bytes(&mut engine, "Attacks.scraftz", &document).unwrap();
+
+    let render_attacks = |session: &Session| {
+        soundcraft_mix::render_clips(session, track, Range::new(0, 96_000))[0]
+            .iter()
+            .enumerate()
+            .filter_map(|(sample, &value)| (value.abs() > 0.2).then_some((sample as i64, value)))
+            .collect::<Vec<_>>()
+    };
+    let mut app = SoundApp::new(engine, None, Services::default());
+    app.run("edit.select", json!({"clips": clips.iter().map(|clip| clip.id.0).collect::<Vec<_>>()})).unwrap();
+    app.run("window.midi_ops", json!({"value": true})).unwrap();
+    let before = app.engine.session_arc();
+    assert_eq!(render_attacks(&before), [(24_087, 0.5), (48_017, 0.625), (72_123, 0.75)]);
+    assert_eq!(before.pool.get(source).unwrap().buffer.channels[0], pcm);
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::ComboBox, "Operation").click();
+    h.run_steps(3);
+    h.get_by_label("groove quantize").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, "Apply to audio clip attacks").click();
+    h.run_steps(2);
+    h.get_by_label("Apply Groove").click();
+    h.run_steps(4);
+
+    let after = h.state().engine.session();
+    let moved = [(24_925, 0.5), (47_425, 0.625), (74_275, 0.75)];
+    assert_eq!(render_attacks(after), moved);
+    for (mut clip, (attack, _)) in clips.into_iter().zip(moved) {
+        clip.start = attack - clip.sync_point;
+        assert_eq!(after.find_clip(clip.id).unwrap().1, &clip);
+    }
+    assert_eq!(after.pool.get(source).unwrap().buffer.channels[0], pcm);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(*h.state().engine.session(), *before);
+}

@@ -56,6 +56,7 @@ pub struct OpsState {
     groove_velocity_strength: f64,
     #[serde(skip)]
     groove_recall: bool,
+    groove_audio_attacks: bool,
     #[serde(skip)]
     groove_recalled: Option<(String, GrooveSettings)>,
     pub quant_origin_ticks: i64,
@@ -133,6 +134,7 @@ impl Default for OpsState {
             groove_duration_strength: 0.0,
             groove_velocity_strength: 0.0,
             groove_recall: false,
+            groove_audio_attacks: false,
             groove_recalled: None,
             quant_origin_ticks: 0,
             quantize_releases: false,
@@ -609,6 +611,7 @@ fn groove_quantize(app: &mut SoundApp, ui: &mut egui::Ui) {
         });
     });
     ui.checkbox(&mut app.ops.groove_recall, crate::localization::text("Recall saved groove settings"));
+    ui.checkbox(&mut app.ops.groove_audio_attacks, crate::localization::text("Apply to audio clip attacks"));
     let selected = grooves.get(&app.ops.groove_selected);
     if let Some(info) = selected.filter(|info| !info.comment.is_empty()) {
         ui.label(&info.comment);
@@ -633,7 +636,9 @@ fn groove_quantize(app: &mut SoundApp, ui: &mut egui::Ui) {
         "strength": app.ops.quant_strength, "duration_strength": app.ops.groove_duration_strength, "velocity_strength": app.ops.groove_velocity_strength,
     });
     let selected_notes = app.ui.show_midi_editor && !app.midi.selected.is_empty();
-    let target = if selected_notes {
+    let target = if app.ops.groove_audio_attacks {
+        "Applies to audio clip sync points or starts."
+    } else if selected_notes {
         "Applies to the selected piano roll notes."
     } else {
         "Applies to the selected MIDI clips (or those under the selection)."
@@ -642,7 +647,9 @@ fn groove_quantize(app: &mut SoundApp, ui: &mut egui::Ui) {
     if ui.add_enabled(selected.is_some(), egui::Button::new(crate::localization::text("Apply Groove"))).clicked() {
         let mut args = params.clone();
         args["name"] = json!(app.ops.groove_selected);
-        let result = if selected_notes {
+        let result = if app.ops.groove_audio_attacks {
+            app.run("clip.quantize_to_groove", args)
+        } else if selected_notes {
             crate::midi_editor::apply_selected_note_edit(app, "event.groove_quantize", args)
         } else {
             app.run("event.groove_quantize", args)

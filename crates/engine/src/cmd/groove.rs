@@ -4,9 +4,9 @@ use super::{CommandSpec, always, bad, clip_ids_param, event::grid_ticks, f64_or,
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_midi::Note;
-use soundcraft_model::{ClipContent, Session};
-use soundcraft_time::TICKS_PER_QUARTER;
-use std::collections::BTreeMap;
+use soundcraft_model::{Clip, ClipContent, Session};
+use soundcraft_time::{MAX_POSITION, Samples, TICKS_PER_QUARTER};
+use std::collections::{BTreeMap, BTreeSet};
 
 const GROOVES_KEY: &str = "midi.grooves=";
 const MAX_STEPS: usize = 4096;
@@ -107,6 +107,21 @@ impl Groove {
         }
     }
 
+    fn audio_position(&self, session: &Session, clip: &Clip, strength: f64) -> Option<Samples> {
+        // Separated beats can leave an attack anchor inside the clip for its source lead-in.
+        let sync = if (0..clip.length).contains(&clip.sync_point) { clip.sync_point } else { 0 };
+        let attack = clip.start.saturating_add(sync);
+        let tempo = &session.tempo;
+        let rate = session.sample_rate;
+        let tick = tempo.samples_to_ticks_f(attack, rate);
+        let step = (tick / self.step as f64).round() as i64;
+        let index = step.rem_euclid(self.offsets.len() as i64) as usize;
+        let target_tick = step.saturating_mul(self.step).saturating_add(self.offsets[index]?);
+        let target = tempo.tick_to_samples(target_tick, rate);
+        let at = blend(attack, target, strength).saturating_sub(sync);
+        (at != clip.start && (0..=MAX_POSITION.saturating_sub(clip.length)).contains(&at)).then_some(at)
+    }
+
     fn valid(&self) -> bool {
         (1..=16 * TICKS_PER_QUARTER).contains(&self.step)
             && (1..=MAX_STEPS).contains(&self.offsets.len())
@@ -166,6 +181,15 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             apply_groove
         ),
+        cmd!(
+            "clip.quantize_to_groove",
+            "Apply Groove to Audio Clips",
+            [],
+            None,
+            "{name, strength?: percent, recall_settings?: bool, clips?} — moves clip sync points or starts onto the chosen groove",
+            always,
+            apply_audio_groove
+        ),
     ]
 }
 
@@ -207,12 +231,48 @@ fn extract_groove(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"name": name, "steps": steps}))
 }
 
-fn apply_groove(e: &mut Engine, p: &Value) -> Result<Value> {
-    let command = "event.groove_quantize";
+fn requested_groove(e: &Engine, p: &Value, command: &str) -> Result<(Groove, GrooveSettings)> {
     let name = str_param(p, "name").ok_or_else(|| bad(command, "choose a saved groove"))?;
     let groove = saved_grooves(e.session()).remove(name).ok_or_else(|| bad(command, "saved groove not found"))?;
     let settings = if super::bool_or(p, "recall_settings", false) { groove.info.settings } else { GrooveSettings::from_params(p) };
+    Ok((groove, settings))
+}
+
+fn apply_groove(e: &mut Engine, p: &Value) -> Result<Value> {
+    let command = "event.groove_quantize";
+    let (groove, settings) = requested_groove(e, p, command)?;
     apply_to_selected_notes(e, p, command, false, |notes| groove.apply(notes, settings))
+}
+
+fn apply_audio_groove(e: &mut Engine, p: &Value) -> Result<Value> {
+    let (groove, settings) = requested_groove(e, p, "clip.quantize_to_groove")?;
+    let session = e.session();
+    let placements: Vec<_> = clip_ids_param(e, p)
+        .into_iter()
+        .filter_map(|id| {
+            let (track, clip) = session.find_clip(id)?;
+            if !clip.is_audio() || crate::edit::locked(clip) {
+                return None;
+            }
+            Some((track, id, groove.audio_position(session, clip, settings.strength)?))
+        })
+        .collect();
+    if !placements.is_empty() {
+        let session = e.session_mut();
+        let mut affected = BTreeSet::new();
+        for (track, id, at) in &placements {
+            if let Some(clip) = session.find_clip_mut(*id) {
+                clip.start = *at;
+                affected.insert(*track);
+            }
+        }
+        for track in affected {
+            if let Some(playlist) = session.track_mut(track).and_then(|track| track.playlist_mut()) {
+                playlist.sort();
+            }
+        }
+    }
+    Ok(json!({"clips": placements.len()}))
 }
 
 #[cfg(test)]
