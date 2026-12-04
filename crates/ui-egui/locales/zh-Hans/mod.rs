@@ -723,6 +723,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Double-click the ruler to select all visible track material" => "双击标尺可选择所有可见轨道的素材",
         "Double-click to import audio/MIDI at the insertion point or open a session." => "双击可在插入点导入音频/MIDI，或打开会话。",
         "Drag to change the tempo (Shift: fine steps), or click to type it" => "拖动可更改速度（Shift：微调步长），或单击输入数值",
+        "Drag to pan · Shift-drag: one axis · Alt-drag: divergence · Double-click: front centre" => "拖动声像 · Shift 拖动：限制至单轴 · Alt 拖动：发散 · 双击：前方中央",
         "Drop an Audio Clip Here" => "将音频片段拖到此处",
         "Drop an audio file here" => "将音频文件拖放到此处",
         "Drop an audio file on this window" => "将音频文件拖到此窗口",

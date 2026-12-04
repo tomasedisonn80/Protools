@@ -1757,6 +1757,7 @@ macro_rules! error_templates {
         "Copy to Track" => "Copier vers la piste",
         "Copy to Plug-in" => "Copier vers le plug-in",
         "Snap to {speaker}" => "Aligner sur {speaker}",
+        "Drag to pan · Shift-drag: one axis · Alt-drag: divergence · Double-click: front centre" => "Glisser pour déplacer · Maj et glisser : un axe · Alt et glisser : divergence · Double-clic : centre avant",
         _ => None,
             }
         }

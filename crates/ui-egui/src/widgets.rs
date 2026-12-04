@@ -858,18 +858,36 @@ pub fn surround_panner(
             painter.text(lp, Align2::CENTER_CENTER, s.label, regular(7.5), t.text_dim);
         }
     }
-    let alt = ui.input(|i| i.modifiers.alt);
+    let modifiers = ui.input(|i| i.modifiers);
+    let axis_id = resp.id.with("position axis");
+    let constraint = resp.total_drag_delta().filter(|_| modifiers.shift && !modifiers.alt).map(|travel| {
+        ui.data_mut(|data| {
+            let axis = data
+                .get_temp::<PanAxis>(axis_id)
+                .unwrap_or_else(|| if travel.x.abs() >= travel.y.abs() { PanAxis::Horizontal(puck.1) } else { PanAxis::Depth(puck.0) });
+            data.insert_temp(axis_id, axis);
+            axis
+        })
+    });
+    if constraint.is_none() {
+        ui.data_mut(|data| data.remove::<PanAxis>(axis_id));
+    }
     if resp.double_clicked() {
         edit = Some(PannerEdit::Position(0.0, 1.0));
-    } else if resp.dragged() && alt {
+    } else if resp.dragged() && modifiers.alt {
         let d = (divergence - resp.drag_delta().y * 0.01).clamp(0.0, 1.0);
         edit = Some(PannerEdit::Divergence(d));
     } else if (resp.dragged() || resp.clicked())
-        && !alt
+        && !modifiers.alt
         && let Some(p) = resp.interact_pointer_pos()
     {
         let x = ((p.x - c.x) / half).clamp(-1.0, 1.0);
         let y = ((c.y - p.y) / half).clamp(-1.0, 1.0);
+        let (x, y) = match constraint {
+            Some(PanAxis::Horizontal(depth)) => (x, depth),
+            Some(PanAxis::Depth(horizontal)) => (horizontal, y),
+            None => (x, y),
+        };
         edit = Some(PannerEdit::Position(x, y));
     }
     if access.snap_to_speakers {
@@ -896,7 +914,7 @@ pub fn surround_panner(
         painter.circle(pp, 5.0 + div * half, Color32::from_rgba_unmultiplied(80, 160, 230, 28), Stroke::new(1.0, Color32::from_rgb(70, 130, 190)));
     }
     painter.circle(pp, 5.0, t.counter_text, Stroke::new(1.0, Color32::BLACK));
-    let tip = crate::localization::text("Surround pan: drag the puck · double-click: front centre · Alt-drag: divergence");
+    let tip = crate::localization::text("Drag to pan · Shift-drag: one axis · Alt-drag: divergence · Double-click: front centre");
     let _ = resp.function_tip(tip);
     // Sliders below: divergence, then elevation for height formats.
     let mut sliders: Vec<(&str, f32, u8)> = vec![("div", div, 0)];
@@ -926,6 +944,12 @@ pub fn surround_panner(
             sresp.function_tip(crate::localization::text(if kind == 0 { "Divergence (0 = point source)" } else { "Elevation (height speakers)" }));
     }
     edit
+}
+
+#[derive(Clone, Copy)]
+enum PanAxis {
+    Horizontal(f32),
+    Depth(f32),
 }
 
 fn surround_puck_keys(ui: &Ui, response: &egui::Response, puck: (f32, f32)) -> Option<PannerEdit> {

@@ -2952,3 +2952,4 @@ mix	{} +{}	{} +{}
 	Renamed version to {}	版本已重命名为 {}
 	Rename Shared Project Version	重命名共享项目版本
 	Snap to {speaker}	吸附到 {speaker}
+	Drag to pan · Shift-drag: one axis · Alt-drag: divergence · Double-click: front centre	拖动声像 · Shift 拖动：限制至单轴 · Alt 拖动：发散 · 双击：前方中央
