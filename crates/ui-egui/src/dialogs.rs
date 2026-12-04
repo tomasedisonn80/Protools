@@ -3763,7 +3763,7 @@ mod tests {
         assert!(h.state().dialogs.open_name().is_none(), "{:?}", h.state().ui.status);
         let [track] = h.state().engine.session().tracks.as_slice() else { panic!("expected one MIDI track") };
         assert_eq!(track.kind, TrackKind::Midi);
-        assert!(track.instrument.is_none() && track.inserts.is_empty());
+        assert!(track.instrument.is_none() && track.mixer.inserts.iter().all(Option::is_none));
         let ClipContent::Midi { sequence } = &track.clips()[0].content else { panic!("expected MIDI clip") };
         let [note] = sequence.notes.as_slice() else { panic!("expected one MIDI note") };
         assert_eq!((note.channel, note.pitch, note.velocity, note.length), (2, 64, 96, 960));
