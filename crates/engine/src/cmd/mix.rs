@@ -1706,6 +1706,10 @@ fn write_range(e: &mut Engine, p: &Value) -> Result<Value> {
 
 /// The static (non-automated) value of a parameter on a track.
 pub(crate) fn current_value(tr: &soundcraft_model::Track, param: &AutoParam) -> f32 {
+    use soundcraft_model::surround_automation::SurroundLane;
+    if let Some(lane) = SurroundLane::from_param(param) {
+        return *lane.field(&mut SurroundLane::static_pan(tr));
+    }
     match param {
         AutoParam::Volume => tr.mixer.volume_db,
         AutoParam::Pan(i) => tr.mixer.pan.get(usize::from(*i)).copied().unwrap_or(0.0),

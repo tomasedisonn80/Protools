@@ -2,6 +2,8 @@ use super::{AutoParam, Samples, Session, TICKS_PER_QUARTER, Track, Transport, db
 use soundcraft_dsp::MIN_DB;
 use soundcraft_model::{AutomationLane, AutomationLaneAccess::Read, EditState, automation_lane_enabled};
 
+pub(crate) mod surround;
+
 pub(crate) fn transport_at(s: &Session, pos: Samples, playing: bool, recording: bool) -> Transport {
     let sr = s.sample_rate;
     let ticks = Some(s.tempo.samples_to_ticks_f(pos, sr)).filter(|t| t.is_finite()).unwrap_or(0.0);
@@ -259,10 +261,10 @@ const PAN_STEP: Samples = 64;
 
 /// The position to read the pan at for the frames from `start` of the block at `pos`, and the end
 /// of the frames that share it. Without pan automation the whole block shares one pan.
-pub(crate) fn pan_segment(t: &Track, pos: Samples, start: usize, frames: usize, suspended: bool) -> (Samples, usize) {
-    let automated =
+pub(crate) fn pan_segment(t: &Track, pos: Samples, start: usize, frames: usize, suspended: bool, surround: bool) -> (Samples, usize) {
+    let stereo =
         !suspended && t.mixer.automation_mode.reads() && t.automation.iter().any(|l| matches!(l.param, AutoParam::Pan(_)) && !l.points.is_empty());
-    if !automated {
+    if !stereo && !surround {
         return (pos, frames);
     }
     let here = pos.saturating_add(start as i64);

@@ -2553,3 +2553,7 @@ automation	trim	微调
 	Front Divergence	前方扩散
 	Rear Divergence	后方扩散
 	Front-to-Back Divergence	前后扩散
+	Surround Left–Right	环绕声左右
+	Surround Front–Back	环绕声前后
+	Surround Height	环绕声高度
+	Surround Divergence	环绕声扩散

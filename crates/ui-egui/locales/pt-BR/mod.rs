@@ -1,6 +1,10 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Surround Left–Right" => "Surround esquerda–direita",
+        "Surround Front–Back" => "Surround frente–trás",
+        "Surround Height" => "Altura surround",
+        "Surround Divergence" => "Divergência surround",
         "Could not start the copy: {}" => "Não foi possível iniciar a cópia: {}",
         "Copy {source}" => "Copiar {source}",
         "{bytes} of {total} bytes" => "{bytes} de {total} bytes",

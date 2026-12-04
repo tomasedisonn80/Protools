@@ -81,6 +81,7 @@ mod strip;
 mod threads;
 
 pub use automation::{FaderAutomation, FaderAutomationSample, VcaMemberLevel};
+use automation::surround::SurroundAutomation;
 use automation::{copy_with_gain, pan_at, pan_segment, send_level, transport_at};
 pub use clip_filters::{CLIP_CUT_MAX_HZ, CLIP_CUT_MIN_HZ, CLIP_EQ_BYPASS, ClipInputCut};
 pub use clips::{
@@ -1073,7 +1074,9 @@ impl MixEngine {
         };
         let object = self.route_settings.object_presentation(t.id);
         let divergence = self.route_settings.surround_divergence(t.id).filter(|_| soundcraft_model::surround_path::SurroundPath::supports(dst_fmt));
-        let output_pan = if object.is_some() || divergence.is_some() {
+        let surround_lanes = SurroundAutomation::new(t, edit, automation_suspended);
+        let automate_surround = dst_fmt.channels() > 2 && !dst_fmt.is_ambisonic() && surround_lanes.active();
+        let output_pan = if object.is_some() || divergence.is_some() || automate_surround {
             Some(track_surround.unwrap_or_else(|| SurroundPan::from_stereo(t.mixer.pan.first().copied().unwrap_or(0.0))))
         } else if lfe_only {
             None
@@ -1083,7 +1086,7 @@ impl MixEngine {
         let widened_mono = t.kind == TrackKind::Audio && t.channels() == 1 && src.len() == 2;
         let mut start = 0;
         while start < frames {
-            let (at, end) = pan_segment(t, pos, start, frames, automation_suspended);
+            let (at, end) = pan_segment(t, pos, start, frames, automation_suspended, automate_surround);
             let pan = pan_at(t, 0, at, automation_suspended, edit);
             let stereo = if widened_mono {
                 // Preserve the stereo effect at the mono panner's center and move both sides
@@ -1092,8 +1095,16 @@ impl MixEngine {
             } else {
                 [pan, pan_at(t, 1, at, automation_suspended, edit)]
             };
-            let spec =
-                PanSpec { stereo, surround: output_pan.as_ref(), spatial: self.route_settings.spatial_cluster(t.id), object, path: trajectory, divergence };
+            let position = output_pan.map(|base| {
+                if automate_surround {
+                    let mut pan = surround_lanes.at(at, base);
+                    pan.z = self.route_settings.height_mode(t.id).elevation(pan);
+                    pan
+                } else {
+                    base
+                }
+            });
+            let spec = PanSpec { stereo, surround: position.as_ref(), spatial: self.route_settings.spatial_cluster(t.id), object, path: trajectory, divergence };
             let destinations = dst.len();
             let matrix = |panner: &PanSpec<'_>| {
                 let mut matrix = build_matrix(src_fmt, src.len(), dst_fmt, destinations, panner, law);
