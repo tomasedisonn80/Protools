@@ -398,17 +398,17 @@ pub(crate) fn render_clip(s: &Session, clip: &Clip, pos: Samples, frames: usize,
     let i0 = usize::try_from(isect.start - pos).unwrap_or(0);
     let i1 = usize::try_from(isect.end - pos).unwrap_or(0).min(frames);
     let bypassed = clip_gain::bypassed(&s.edit, clip.id);
-    let envelope = if bypassed { &[][..] } else { &clip.gain_env };
-    // Gain is interpolated in short segments, ending before each stored envelope point.
+    let step_edges = !bypassed && !clip.gain_env.is_empty() && clip_gain::step_edges(&s.edit, clip.id);
+    // Keep the normal interpolation grid and split its blocks at explicit one-sample edits.
     const STEP: usize = 32;
     for (ch, dst) in buf.iter_mut().enumerate() {
         let src = audio.buffer.channels.get(ch % nsrc).map(Vec::as_slice).unwrap_or(&[]);
         let mut i = i0;
         while i < i1 {
             let rel0 = pos.saturating_add(i as i64).saturating_sub(clip.start);
-            let next = envelope.partition_point(|&(at, _)| at <= rel0);
-            let to_point = envelope.get(next).and_then(|&(at, _)| usize::try_from(at.saturating_sub(rel0)).ok());
-            let seg_end = (i + to_point.map_or(STEP, |distance| distance.min(STEP))).min(i1);
+            let count = (STEP - (i - i0) % STEP).min(i1 - i);
+            let count = if step_edges { step_limited_len(&clip.gain_env, rel0, count) } else { count };
+            let seg_end = i + count;
             // The last sample of this step, not the first sample of the next one, so a breakpoint
             // on the boundary does not ramp the audio before it.
             let rel1 = pos.saturating_add(seg_end.saturating_sub(1) as i64).saturating_sub(clip.start);
@@ -426,6 +426,16 @@ pub(crate) fn render_clip(s: &Session, clip: &Clip, pos: Samples, frames: usize,
             i = seg_end;
         }
     }
+}
+
+fn step_limited_len(envelope: &[(Samples, f32)], at: Samples, count: usize) -> usize {
+    let next = envelope.partition_point(|&(time, _)| time <= at);
+    let end = at.saturating_add(count as Samples);
+    envelope[next.saturating_sub(1)..]
+        .windows(2)
+        .take_while(|pair| pair[1].0 < end)
+        .find(|pair| pair[1].0 > at && pair[1].0 == pair[0].0.saturating_add(1) && pair[1].1 != pair[0].1)
+        .map_or(count, |pair| (pair[1].0 - at) as usize)
 }
 
 #[cfg(test)]

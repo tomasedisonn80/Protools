@@ -255,9 +255,7 @@ fn split_at(
             } else if auto_name(&r) {
                 take_auto_name(&mut schemes, &mut r);
             }
-            if clip_gain::bypassed(&s.edit, c.id) {
-                clip_gain::set_bypassed(&mut s.edit, r.id, true);
-            }
+            clip_gain::copy_flags(&mut s.edit, c.id, r.id);
             out.push(l);
             out.push(r);
             count += 1;
@@ -292,15 +290,13 @@ pub fn separate_at_points(s: &mut Session, track: TrackId, points: &[Samples]) -
     let Some(pl) = s.tracks.iter_mut().find(|t| t.id == track).and_then(|t| t.playlist_mut()) else { return 0 };
     let mut out = Vec::with_capacity(pl.clips.len() + n_split);
     for c in pl.clips.drain(..) {
-        let bypassed = clip_gain::bypassed(&s.edit, c.id);
+        let original = c.id;
         let mut rest = c;
         for p in &pts[within(&rest)] {
             let Some(id) = ids.pop() else { break };
             match split_clip(&rest, *p, id, t) {
                 Some((l, r)) => {
-                    if bypassed {
-                        clip_gain::set_bypassed(&mut s.edit, r.id, true);
-                    }
+                    clip_gain::copy_flags(&mut s.edit, original, r.id);
                     out.push(l);
                     rest = r;
                 }

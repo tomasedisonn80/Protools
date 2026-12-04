@@ -3,13 +3,22 @@
 use crate::{Clip, ClipId, EditState, Fade, soundcraft_time::Samples};
 
 pub const BYPASS_PREFIX: &str = "clip.gain.bypass.";
+pub const STEP_EDGES_PREFIX: &str = "clip.gain.step_edges.";
 
 pub fn bypassed(edit: &EditState, clip: ClipId) -> bool {
+    flag(edit, BYPASS_PREFIX, clip)
+}
+
+pub fn step_edges(edit: &EditState, clip: ClipId) -> bool {
+    flag(edit, STEP_EDGES_PREFIX, clip)
+}
+
+fn flag(edit: &EditState, prefix: &str, clip: ClipId) -> bool {
     use std::io::Write;
 
-    let mut bytes = [0; BYPASS_PREFIX.len() + 20];
+    let mut bytes = [0; STEP_EDGES_PREFIX.len() + 20];
     let mut remaining = bytes.as_mut_slice();
-    if write!(remaining, "{BYPASS_PREFIX}{}", clip.0).is_err() {
+    if write!(remaining, "{prefix}{}", clip.0).is_err() {
         return false;
     }
     let available = remaining.len();
@@ -18,6 +27,19 @@ pub fn bypassed(edit: &EditState, clip: ClipId) -> bool {
 
 pub fn set_bypassed(edit: &mut EditState, clip: ClipId, value: bool) {
     edit.set_flag(&format!("{BYPASS_PREFIX}{}", clip.0), value);
+}
+
+pub fn set_step_edges(edit: &mut EditState, clip: ClipId, value: bool) {
+    edit.set_flag(&format!("{STEP_EDGES_PREFIX}{}", clip.0), value);
+}
+
+pub fn copy_flags(edit: &mut EditState, source: ClipId, destination: ClipId) {
+    if bypassed(edit, source) {
+        set_bypassed(edit, destination, true);
+    }
+    if step_edges(edit, source) {
+        set_step_edges(edit, destination, true);
+    }
 }
 
 /// Evaluate the audible gain, retaining fades even during gain bypass.

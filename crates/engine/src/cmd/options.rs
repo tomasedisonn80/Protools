@@ -87,7 +87,9 @@ pub fn specs() -> Vec<CommandSpec> {
             let mut linked = crate::io::split_source::saved_flags(s);
             linked.extend(crate::io::native_source::saved_flags(s));
             linked.extend(s.edit.flags.iter().filter(|key| {
-                key.starts_with(soundcraft_model::AUTOMATION_WRITE_SAFE_PREFIX) || key.starts_with(soundcraft_model::clip_gain::BYPASS_PREFIX)
+                key.starts_with(soundcraft_model::AUTOMATION_WRITE_SAFE_PREFIX)
+                    || key.starts_with(soundcraft_model::clip_gain::BYPASS_PREFIX)
+                    || key.starts_with(soundcraft_model::clip_gain::STEP_EDGES_PREFIX)
             }).cloned());
             let source_timestamps: Vec<_> = s.edit.values.iter().filter(|(key, _)| key.starts_with(soundcraft_model::source_timestamp::USER_TIMESTAMP_PREFIX)).map(|(key, value)| (key.clone(), *value)).collect();
             let pan_depth = soundcraft_model::stereo_pan_depth(&s.edit);
