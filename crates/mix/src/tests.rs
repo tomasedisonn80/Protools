@@ -341,7 +341,7 @@ fn send_level_automation_is_capped_at_the_fader_top() {
     let (mut s, t) = session_with_dc(0.5, 4800);
     let tr = s.track_mut(t).unwrap();
     tr.lane_mut(&AutoParam::SendLevel(0)).points.push(soundcraft_model::AutomationPoint { at: 0, value: 500.0 });
-    assert_eq!(send_level(s.track(t).unwrap(), 0, 0.0, 100), SEND_LEVEL_MAX_DB);
+    assert_eq!(send_level(s.track(t).unwrap(), 0, 0.0, 100, &s.edit), SEND_LEVEL_MAX_DB);
 }
 
 #[test]

@@ -350,13 +350,34 @@ pub(super) fn view_menu(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
     } else if track.kind.has_playlist() {
         opts.extend(["waveform", "blocks", "clip_gain", "playlists"]);
     }
-    opts.extend(["volume", "pan", "mute"]);
+    opts.extend(["volume", "pan"]);
+    if track.mixer.pan.len() > 1 {
+        opts.push("pan2");
+    }
+    opts.push("mute");
     if track_has_volume_trim(track) {
         opts.push(VOLUME_COMPOSITE_VIEW);
     }
     for o in opts {
         if ui.selectable_label(track.view == o, view_label(track, o, None, false)).clicked() {
             let _ = app.run("track.view", json!({"track": id, "view": o}));
+        }
+    }
+    if let Some(param) = soundcraft_model::shown_automation(track) {
+        use soundcraft_model::{
+            AutomationLaneAccess::{Read, Write},
+            automation_lane_enabled,
+        };
+        let edit = &app.engine.session().edit;
+        let mut read = automation_lane_enabled(edit, Read, track.id, &param);
+        let mut write = automation_lane_enabled(edit, Write, track.id, &param);
+        let param_id = super::automation::automation_id(&param);
+        ui.separator();
+        if ui.checkbox(&mut read, crate::localization::text("Read Lane Automation")).changed() {
+            let _ = app.run("automation.lane_state", json!({"track": track.id, "param": param_id, "read": read}));
+        }
+        if ui.checkbox(&mut write, crate::localization::text("Write Lane Automation")).changed() {
+            let _ = app.run("automation.lane_state", json!({"track": track.id, "param": param_id, "write": write}));
         }
     }
     for (slot, ins) in track.mixer.inserts.iter().enumerate() {

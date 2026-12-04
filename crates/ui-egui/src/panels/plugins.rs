@@ -241,7 +241,10 @@ fn parameter_automation_status(
         && !insert.bypass
         && track.mixer.automation_mode.reads()
         && insert.params.contains_key(param)
-        && track.lane(&AutoParam::Plugin { slot: slot as u8, param: param.into() }).is_some_and(|lane| !lane.points.is_empty());
+        && track.lane(&AutoParam::Plugin { slot: slot as u8, param: param.into() }).is_some_and(|lane| {
+            !lane.points.is_empty()
+                && soundcraft_model::automation_lane_enabled(&session.edit, soundcraft_model::AutomationLaneAccess::Read, track.id, &lane.param)
+        });
     if reads { "Automation read" } else { "Automation off" }
 }
 

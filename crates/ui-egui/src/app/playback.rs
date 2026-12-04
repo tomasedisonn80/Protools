@@ -3,7 +3,8 @@ use super::plugins::failed_plugin_status;
 use super::{Gesture, MainWindow, MeterDisplay, Range, Samples, SoundApp, TrackId, TransportRequest, json};
 use soundcraft_engine::io::{RecordingFallback, TakePlanError};
 use soundcraft_model::{
-    VOLUME_TRIM_PARAM_ID, automation_volume_reads, automation_write_safe, volume_trim_fader, volume_trim_lane, volume_trim_writes,
+    AutomationLaneAccess::Write, VOLUME_TRIM_PARAM_ID, automation_lane_enabled, automation_volume_reads, automation_write_safe, volume_trim_fader,
+    volume_trim_lane, volume_trim_writes,
 };
 use std::path::{Path, PathBuf};
 
@@ -859,7 +860,7 @@ impl SoundApp {
             }
             _ => return None,
         };
-        (!session.edit.flag(kind.disarmed_flag())).then_some(value)
+        (!session.edit.flag(kind.disarmed_flag()) && automation_lane_enabled(&session.edit, Write, track, param)).then_some(value)
     }
 
     pub(crate) fn latch_pointer_released(&self, track: TrackId) -> bool {
@@ -1010,6 +1011,7 @@ impl SoundApp {
             && self.live_automation_writes_allowed()
             && !s.edit.flag(AUTOMATION_SUSPENDED)
             && !s.edit.flag(AutomationWriteType::Mute.disarmed_flag())
+            && automation_lane_enabled(&s.edit, Write, track, &soundcraft_model::AutoParam::Mute)
             && !automation_write_safe(&s.edit, track)
             && s.track(track).is_some_and(|t| {
                 !t.inactive
@@ -1063,7 +1065,11 @@ impl SoundApp {
     fn current_track_mute(&self, track: TrackId) -> bool {
         let Some(track) = self.engine.session().track(track) else { return false };
         let at = self.engine.transport.position;
-        track.mixer.mute || track.lane(&soundcraft_model::AutoParam::Mute).is_some_and(|lane| lane.value_at(at, 0.0) >= 0.5)
+        track.mixer.mute
+            || track.lane(&soundcraft_model::AutoParam::Mute).is_some_and(|lane| {
+                automation_lane_enabled(&self.engine.session().edit, soundcraft_model::AutomationLaneAccess::Read, track.id, &lane.param)
+                    && lane.value_at(at, 0.0) >= 0.5
+            })
     }
 
     fn begin_mute_hold(&mut self, track: TrackId, muted: bool, pointer: bool) {
@@ -1171,24 +1177,32 @@ impl SoundApp {
     /// across the interval during which it was protected.
     pub(super) fn discard_safe_automation_gestures(&mut self) {
         let edit = &self.engine.session().edit;
-        let writable = |track| !automation_write_safe(edit, track);
-        self.touched.retain(|&track| writable(track));
-        self.touched_sends.retain(|&(track, _)| writable(track));
-        self.touched_send_pans.retain(|&(track, _), _| writable(track));
-        self.latch_primes.retain(|(track, _)| writable(TrackId(*track)));
-        self.latched_curves.retain(|(track, _), _| writable(*track));
-        if self.touch_volume.as_ref().is_some_and(|touch| !writable(touch.track)) {
+        use soundcraft_model::AutoParam;
+        let writable = |track, param: &AutoParam| !automation_write_safe(edit, track) && automation_lane_enabled(edit, Write, track, param);
+        self.touched.retain(|&track| writable(track, &AutoParam::Volume));
+        self.touched_sends.retain(|&(track, slot)| writable(track, &AutoParam::SendLevel(slot as u8)));
+        self.touched_send_pans.retain(|&(track, slot), _| writable(track, &AutoParam::SendPan(slot as u8)));
+        self.latch_primes.retain(|(track, param)| writable(TrackId(*track), param));
+        self.latched_curves.retain(|(track, param), _| AutoParam::parse(param).is_some_and(|param| writable(*track, &param)));
+        if self.touch_volume.as_ref().is_some_and(|touch| !writable(touch.track, &AutoParam::Volume)) {
             self.touch_volume = None;
         }
-        if self.trim_fader.as_ref().is_some_and(|trim| !writable(trim.track)) {
+        if self.trim_fader.as_ref().is_some_and(|trim| {
+            let param = trim.slot.map_or_else(soundcraft_model::volume_trim_param, soundcraft_model::send_trim_param);
+            !writable(trim.track, &param)
+        }) {
             self.trim_fader = None;
             self.refresh_playback_monitor();
         }
-        if self.plugin_param_drag.as_ref().is_some_and(|drag| !writable(drag.track)) {
+        if self
+            .plugin_param_drag
+            .as_ref()
+            .is_some_and(|drag| !writable(drag.track, &AutoParam::Plugin { slot: drag.slot as u8, param: drag.param.into() }))
+        {
             self.plugin_param_drag = None;
         }
         let held_mutes = self.held_mutes.len();
-        self.held_mutes.retain(|track, _| writable(TrackId(*track)));
+        self.held_mutes.retain(|track, _| writable(TrackId(*track), &AutoParam::Mute));
         if self.held_mutes.len() != held_mutes {
             self.refresh_playback_monitor();
         }
@@ -1231,6 +1245,7 @@ impl SoundApp {
         let playing = self.is_playing();
         let edit = &self.engine.session().edit;
         let volume_armed = !edit.flag(W::Volume.disarmed_flag());
+        let pan_armed = !edit.flag(W::Pan.disarmed_flag());
         let send_armed = !edit.flag(W::SendLevel.disarmed_flag());
         let send_pan_armed = !edit.flag(W::SendPan.disarmed_flag());
         if edit.flag(W::Plugin.disarmed_flag()) {
@@ -1247,7 +1262,7 @@ impl SoundApp {
             self.touched_send_pans.values_mut().for_each(|at| *at = None);
         }
         let may_write = playing
-            && (volume_armed || send_armed || send_pan_armed)
+            && (volume_armed || pan_armed || send_armed || send_pan_armed)
             && self.engine.session().tracks.iter().any(|t| {
                 self.trim_fader.as_ref().is_some_and(|trim| trim.track == t.id)
                     || volume_trim_writes(edit, t)
@@ -1307,7 +1322,9 @@ impl SoundApp {
                 t.mixer.sends.iter().enumerate().filter_map(move |(slot, s)| s.as_ref().map(|s| (t.id, m, slot, s.level_db)))
             })
             .filter(|&(t, m, slot, _)| {
-                if edit.flag(&soundcraft_model::inactive_send_flag(t, slot)) {
+                if edit.flag(&soundcraft_model::inactive_send_flag(t, slot))
+                    || !automation_lane_enabled(edit, Write, t, &AutoParam::SendLevel(slot as u8))
+                {
                     return false;
                 }
                 let touched_now = dragging && send_fader == Some((t, slot));
@@ -1353,7 +1370,9 @@ impl SoundApp {
             .session()
             .tracks
             .iter()
-            .filter(|t| volume_armed && !t.inactive && !automation_write_safe(edit, t.id))
+            .filter(|t| {
+                volume_armed && !t.inactive && !automation_write_safe(edit, t.id) && automation_lane_enabled(edit, Write, t.id, &AutoParam::Volume)
+            })
             .filter_map(|t| {
                 let m = t.mixer.automation_mode;
                 let touched_now = fader_track == Some(t.id);
@@ -1518,7 +1537,7 @@ impl SoundApp {
                 }
                 _ => continue,
             };
-            if previous != Some(span.end) || s.edit.flag(kind.disarmed_flag()) {
+            if previous != Some(span.end) || s.edit.flag(kind.disarmed_flag()) || !automation_lane_enabled(&s.edit, Write, track.id, &param) {
                 continue;
             }
             let writing = match track.mixer.automation_mode {
@@ -1599,6 +1618,7 @@ impl SoundApp {
                 || automation_write_safe(&session.edit, track)
                 || !matches!(target.mixer.automation_mode, M::Write | M::Touch | M::Latch | M::TouchLatch)
                 || session.edit.flag(kind.disarmed_flag())
+                || !automation_lane_enabled(&session.edit, Write, track, &parameter)
             {
                 continue;
             }
@@ -1642,7 +1662,9 @@ impl SoundApp {
             }
             for (slot, send) in track.mixer.sends.iter().enumerate() {
                 let Some(send) = send else { continue };
-                if s.edit.flag(&soundcraft_model::inactive_send_flag(track.id, slot)) {
+                if s.edit.flag(&soundcraft_model::inactive_send_flag(track.id, slot))
+                    || !automation_lane_enabled(&s.edit, Write, track.id, &AutoParam::SendPan(slot as u8))
+                {
                     continue;
                 }
                 let Route::Bus(bus) = send.target else { continue };
@@ -1699,7 +1721,10 @@ impl SoundApp {
     }
 
     fn write_automation_point(&mut self, track: TrackId, param: String, at: Samples, from: Option<Samples>, value: f32) {
-        if automation_write_safe(&self.engine.session().edit, track) {
+        let edit = &self.engine.session().edit;
+        if automation_write_safe(edit, track)
+            || soundcraft_model::AutoParam::parse(&param).is_some_and(|param| !automation_lane_enabled(edit, Write, track, &param))
+        {
             return;
         }
         self.remember_latched_curve(track, &param);
@@ -1716,7 +1741,7 @@ impl SoundApp {
         self.record_written_span(track, param, from, at);
     }
 
-    fn record_written_span(&mut self, track: TrackId, param: String, from: Option<Samples>, at: Samples) {
+    pub(super) fn record_written_span(&mut self, track: TrackId, param: String, from: Option<Samples>, at: Samples) {
         let spans = self.written_automation.entry((track.0, param)).or_default();
         if let Some(span) = spans.last_mut()
             && from == Some(span.end)

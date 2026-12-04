@@ -529,7 +529,7 @@ impl MixEngine {
         let pdc = s.edit.delay_compensation;
         for track in s.tracks.iter().filter(|track| !track.inactive && track.kind != TrackKind::Vca) {
             let Some(strip) = self.strips.get_mut(&track.id) else { continue };
-            note_insert_latency(track, strip, blk);
+            note_insert_latency(track, strip, blk, &s.edit);
             if track.kind == TrackKind::Master {
                 masters = masters.saturating_add(strip.compensation_latency());
             } else if is_aux(track) {
@@ -723,7 +723,7 @@ impl MixEngine {
         if pdc {
             for t in s.tracks.iter().filter(|t| is_aux(t) && !t.inactive) {
                 if let Some(st) = self.strips.get_mut(&t.id) {
-                    note_insert_latency(t, st, blk);
+                    note_insert_latency(t, st, blk, &s.edit);
                 }
             }
         }
@@ -733,7 +733,7 @@ impl MixEngine {
         if pdc {
             for t in s.tracks.iter().filter(|t| t.kind == TrackKind::Master && !t.inactive) {
                 if let Some(st) = self.strips.get_mut(&t.id) {
-                    note_insert_latency(t, st, blk);
+                    note_insert_latency(t, st, blk, &s.edit);
                     lmax_m = lmax_m.saturating_add(st.compensation_latency());
                 }
             }
@@ -766,7 +766,7 @@ impl MixEngine {
         }
         for (i, st) in work.iter_mut() {
             if let Some(t) = s.tracks.get(*i) {
-                self.route_strip(t, st, blk, law);
+                self.route_strip(t, st, blk, law, &s.edit);
             }
         }
         for (i, st) in work.drain(..) {
@@ -796,7 +796,7 @@ impl MixEngine {
             st.align.process(&mut st.buf, frames);
             st.send_post_age = st.send_post_age.delayed(st.align.len);
             st.out_extra.set(0, ch);
-            self.route_strip(t, &mut st, blk, law);
+            self.route_strip(t, &mut st, blk, law, &s.edit);
             self.strips.insert(t.id, st);
         }
     }
@@ -820,7 +820,7 @@ impl MixEngine {
                         && !ins.bypass
                         && !slot.failed
                     {
-                        apply_params(slot, ins, t, i, pos, blk.automation_suspended);
+                        apply_params(slot, ins, t, i, pos, &s.edit);
                         slot.plugin.set_transport(&transport);
                         slot.plugin.process(&mut strip.buf, frames);
                         if contain_failure(slot, &mut strip.buf, frames) {
@@ -891,7 +891,7 @@ impl MixEngine {
     }
 
     /// Send, meter and pan a processed strip into the busses / main mix.
-    fn route_strip(&mut self, t: &Track, strip: &mut Strip, blk: Block, law: PanLaw) {
+    fn route_strip(&mut self, t: &Track, strip: &mut Strip, blk: Block, law: PanLaw, edit: &soundcraft_model::EditState) {
         let Block { pos, frames, automation_suspended, .. } = blk;
         let m = self.meters.entry(t.id).or_default();
         m.measure(&strip.buf, frames, strip.gr);
@@ -917,18 +917,18 @@ impl MixEngine {
             let Route::Bus(b) = &snd.target else { continue };
             let Some(dst) = self.busses.get_mut(b) else { continue };
             let automate_send = !automation_suspended && !src_fmt.is_ambisonic() && !dst.fmt.is_ambisonic();
-            let mute = automate_send.then(|| send_automation::Reader::for_send(t, AutoParam::SendMute, i, clock.at(0))).flatten();
+            let mute = automate_send.then(|| send_automation::Reader::for_send(t, AutoParam::SendMute, i, clock.at(0), edit)).flatten();
             if mute.is_none() && snd.mute {
                 continue;
             }
-            let lvl = if automation_suspended { snd.level_db } else { send_level(t, i, snd.level_db, pos) };
+            let lvl = if automation_suspended { snd.level_db } else { send_level(t, i, snd.level_db, pos, edit) };
             let gain = db_to_gain(lvl);
             if gain <= 0.0 {
                 continue;
             }
             dst.age.include(age);
             let pan = (automate_send && src.len() == 1 && dst.fmt == ChannelFormat::Stereo)
-                .then(|| send_automation::Reader::for_send(t, AutoParam::SendPan, i, clock.at(0)))
+                .then(|| send_automation::Reader::for_send(t, AutoParam::SendPan, i, clock.at(0), edit))
                 .flatten();
             if let Some(pan) = pan {
                 send_automation::apply_mono_stereo(src, frames, &mut dst.buf, gain, law, clock, pan, mute);
@@ -977,7 +977,7 @@ impl MixEngine {
         while start < frames {
             let (at, end) = pan_segment(t, pos, start, frames, automation_suspended);
             let spec = PanSpec {
-                stereo: [pan_at(t, 0, at, automation_suspended), pan_at(t, 1, at, automation_suspended)],
+                stereo: [pan_at(t, 0, at, automation_suspended, edit), pan_at(t, 1, at, automation_suspended, edit)],
                 surround: if lfe_only { None } else { t.mixer.surround.as_ref() },
             };
             let mut m = build_matrix(src_fmt, src.len(), dst_fmt, dst.len(), &spec, law);

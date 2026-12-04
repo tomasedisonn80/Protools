@@ -1,6 +1,6 @@
 use super::{AutoParam, Samples, Session, TICKS_PER_QUARTER, Track, Transport, db_to_gain};
 use soundcraft_dsp::MIN_DB;
-use soundcraft_model::AutomationLane;
+use soundcraft_model::{AutomationLane, AutomationLaneAccess::Read, EditState, automation_lane_enabled};
 
 pub(crate) fn transport_at(s: &Session, pos: Samples, playing: bool, recording: bool) -> Transport {
     let sr = s.sample_rate;
@@ -59,9 +59,11 @@ pub(crate) fn volume_level<'a>(t: &'a Track, edit: &soundcraft_model::EditState)
 }
 
 /// A stored relative fader offset in dB.
-fn trim_level(t: &Track, suspended: bool) -> Level<'_> {
+fn trim_level<'a>(t: &'a Track, edit: &EditState) -> Level<'a> {
     soundcraft_model::volume_trim_lane(t)
-        .filter(|lane| !suspended && !lane.points.is_empty())
+        .filter(|lane| {
+            !edit.flag(soundcraft_model::AUTOMATION_SUSPENDED) && !lane.points.is_empty() && automation_lane_enabled(edit, Read, t.id, &lane.param)
+        })
         .map_or(Level::Fixed(0.0), |lane| Level::Lane(lane, 0.0))
 }
 
@@ -83,7 +85,7 @@ pub struct FaderAutomationSample {
 
 impl<'a> FaderAutomation<'a> {
     pub fn new(track: &'a Track, edit: &soundcraft_model::EditState) -> Self {
-        let levels = [volume_level(track, edit), trim_level(track, edit.flag(soundcraft_model::AUTOMATION_SUSPENDED))];
+        let levels = [volume_level(track, edit), trim_level(track, edit)];
         let max_db = if track.kind == soundcraft_model::TrackKind::Master { 200.0 } else { 12.0 };
         Self { levels, max_db }
     }
@@ -210,12 +212,13 @@ pub(crate) fn copy_with_gain(levels: &[Level<'_>], pos: Samples, frames: usize, 
     });
 }
 
-pub(crate) fn pan_at(t: &Track, idx: usize, pos: Samples, suspended: bool) -> f32 {
+pub(crate) fn pan_at(t: &Track, idx: usize, pos: Samples, suspended: bool, edit: &EditState) -> f32 {
     let base = t.mixer.pan.get(idx).copied().unwrap_or(if idx == 0 { 0.0 } else { 1.0 });
     if !suspended
         && t.mixer.automation_mode.reads()
         && let Some(l) = t.lane(&AutoParam::Pan(u8::try_from(idx).unwrap_or(0)))
         && !l.points.is_empty()
+        && automation_lane_enabled(edit, Read, t.id, &l.param)
     {
         return l.value_at(pos, base);
     }
@@ -240,15 +243,16 @@ pub(crate) fn pan_segment(t: &Track, pos: Samples, start: usize, frames: usize, 
     (at, start.saturating_add(left).min(frames))
 }
 
-pub(crate) fn send_level(t: &Track, i: usize, base: f32, pos: Samples) -> f32 {
+pub(crate) fn send_level(t: &Track, i: usize, base: f32, pos: Samples, edit: &EditState) -> f32 {
     let lane = t
         .mixer
         .automation_mode
         .reads()
         .then(|| t.lane(&AutoParam::SendLevel(u8::try_from(i).unwrap_or(0))))
         .flatten()
-        .filter(|lane| !lane.points.is_empty());
-    let trim = soundcraft_model::send_trim_lane(t, i).filter(|lane| !lane.points.is_empty());
+        .filter(|lane| !lane.points.is_empty() && automation_lane_enabled(edit, Read, t.id, &lane.param));
+    let trim =
+        soundcraft_model::send_trim_lane(t, i).filter(|lane| !lane.points.is_empty() && automation_lane_enabled(edit, Read, t.id, &lane.param));
     if lane.is_none() && trim.is_none() {
         return base;
     }

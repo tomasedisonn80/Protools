@@ -2,8 +2,22 @@ use super::{SoundApp, TrackId, Value, bounce, json, menus};
 
 impl SoundApp {
     pub(crate) fn set_pan_merged(&mut self, track: TrackId, index: usize, pan: f32, key: &str) {
-        let params = json!({"track": track, "pan": pan, "index": index, "absolute_group_pan": self.ui.absolute_group_pan});
-        let _ = self.engine.execute_merged("mix.pan", &params, key);
+        let params = json!({
+            "track": track, "pan": pan, "index": index, "absolute_group_pan": self.ui.absolute_group_pan,
+            "gesture": self.is_playing() && self.live_automation_writes_allowed(),
+        });
+        if let Ok(result) = self.engine.execute_merged("mix.pan", &params, key)
+            && let (Some(at), Some(tracks)) = (result["automation_at"].as_i64(), result["written_tracks"].as_array())
+        {
+            let param = if index == 0 { "pan" } else { "pan2" };
+            for id in tracks.iter().filter_map(Value::as_u64) {
+                let track = TrackId(id);
+                self.record_written_span(track, param.into(), None, at);
+                if self.engine.session().track(track).is_some_and(|track| track.mixer.automation_mode == soundcraft_model::AutomationMode::Write) {
+                    self.wrote_tracks.insert(track);
+                }
+            }
+        }
     }
 
     /// Run a command; errors go to the status line. Returns the result.
@@ -63,7 +77,10 @@ impl SoundApp {
         if id == "mix.volume" && self.volume_preview_controls().is_some() {
             return self.preview_volume_command(&params);
         }
-        if id == "mix.insert_param" && !self.live_automation_writes_allowed() && params.get("gesture").and_then(Value::as_bool) == Some(true) {
+        if matches!(id, "mix.insert_param" | "mix.pan")
+            && !self.live_automation_writes_allowed()
+            && params.get("gesture").and_then(Value::as_bool) == Some(true)
+        {
             params["gesture"] = Value::Bool(false);
         }
         if id == "mix.automation_mode" {
@@ -140,6 +157,7 @@ impl SoundApp {
             "edit.tool" => self.cancel_zoom_once(),
             "track.playlist_cycle_range" | "track.playlist_audition" => self.refresh_playback_monitor(),
             "automation.track_safe" if result["changed"].as_u64().unwrap_or(0) > 0 => self.discard_safe_automation_gestures(),
+            "automation.lane_state" => self.discard_safe_automation_gestures(),
             "edit.paste" => {
                 if let Some(shift) = result["frame_alignment"]["audio_shift_samples"].as_i64().filter(|&shift| shift != 0) {
                     let samples = shift.unsigned_abs();

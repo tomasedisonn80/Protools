@@ -17,6 +17,7 @@ pub fn stereo_pan_depth(edit: &EditState) -> Option<f64> {
     edit.values.get(STEREO_PAN_DEPTH).copied().filter(|depth| STEREO_PAN_DEPTHS.contains(depth))
 }
 
+mod automation_lanes;
 mod bar_numbering;
 mod beat_anchors;
 pub mod clip_gain;
@@ -83,6 +84,7 @@ mod timeline_axis;
 mod transport_step;
 mod waveform;
 
+pub use automation_lanes::{AUTOMATION_LANE_PREFIX, AutomationLaneAccess, automation_lane_enabled, automation_lane_flag};
 pub use bar_numbering::{SessionPosition, parse_timeline_duration};
 pub use beat_anchors::{BeatAnchor, BeatAnchors};
 pub use conductor::{BeatRhythm, BeatUnit, MeterClick, TempoNotation, TrackPitch};
@@ -118,6 +120,7 @@ pub fn automation_volume_reads(edit: &EditState, track: &Track) -> bool {
     track.mixer.automation_mode.reads()
         && (track.mixer.automation_mode != AutomationMode::Write || automation_write_safe(edit, track.id))
         && !edit.flag(AUTOMATION_SUSPENDED)
+        && automation_lane_enabled(edit, AutomationLaneAccess::Read, track.id, &AutoParam::Volume)
 }
 
 /// Volume trim uses the session format's reserved automation address.
@@ -147,6 +150,7 @@ pub fn volume_trim_writes(edit: &EditState, track: &Track) -> bool {
         && !automation_write_safe(edit, track.id)
         && !edit.flag(AUTOMATION_SUSPENDED)
         && !edit.flag(AutomationWriteType::Volume.disarmed_flag())
+        && automation_lane_enabled(edit, AutomationLaneAccess::Write, track.id, &volume_trim_param())
 }
 
 /// Send trim uses reserved lane addresses immediately below the main trim address.
@@ -179,6 +183,7 @@ pub fn send_trim_writes(session: &Session, track: &Track, slot: usize) -> bool {
         && !automation_write_safe(&session.edit, track.id)
         && !session.edit.flag(AUTOMATION_SUSPENDED)
         && !session.edit.flag(SendLevel.disarmed_flag())
+        && automation_lane_enabled(&session.edit, AutomationLaneAccess::Write, track.id, &send_trim_param(slot))
         && !session.edit.flag(&inactive_send_flag(track.id, slot))
         && track
             .mixer
@@ -214,6 +219,7 @@ pub fn plugin_automation_write_enabled(edit: &EditState, track: &Track, insert: 
         && !edit.flag(AutomationWriteType::Plugin.disarmed_flag())
         && !edit.flag(&plugin_automation_protected_flag(track.id, slot))
         && edit.flag(&plugin_automation_arm_flag(track.id, slot, param))
+        && automation_lane_enabled(edit, AutomationLaneAccess::Write, track.id, &AutoParam::Plugin { slot: slot as u8, param: param.into() })
 }
 
 /// Session flag for the built-in group's same-type Mix links.

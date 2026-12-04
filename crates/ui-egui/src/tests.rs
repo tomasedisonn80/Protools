@@ -2946,3 +2946,50 @@ fn releasing_one_latch_matches_its_saved_curves_while_the_other_keeps_writing() 
     assert_eq!(other.points.last().unwrap().at, app.position());
     assert_eq!(other.value_at(app.position(), 0.0), -3.0);
 }
+
+#[test]
+fn pan_lane_read_and_write_suspend_independently_of_volume() {
+    use soundcraft_model::AutoParam;
+    use soundcraft_time::Range;
+
+    let (mut session, track, _) = touch_mute_playback_fixture(&[]);
+    let target = session.track_mut(track).unwrap();
+    target.lane_mut(&AutoParam::Volume).set_point(0, -6.0);
+    target.lane_mut(&AutoParam::Pan(0)).set_point(0, -1.0);
+    let original_volume = target.lane(&AutoParam::Volume).unwrap().clone();
+    let original_pan = target.lane(&AutoParam::Pan(0)).unwrap().clone();
+    let output = |session: &soundcraft_model::Session| soundcraft_mix::render_range(session, Range::new(0, 128), 64);
+    let original = output(&session);
+    assert!(original[0][0] > 0.0 && original[1][0].abs() < 1e-6);
+
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    app.run("automation.lane_state", json!({"track": track, "param": "pan", "read": false, "write": false})).unwrap();
+    app.run("transport.play", json!({})).unwrap();
+    app.handle_transport(0.0);
+    app.set_pan_merged(track, 0, 1.0, "pan-test");
+    let suspended = output(app.engine.session());
+    assert!(suspended[0][0].abs() < 1e-6);
+    assert!((suspended[1][0] - original[0][0]).abs() < 1e-6, "volume automation still applies");
+    assert_eq!(app.engine.session().track(track).unwrap().lane(&AutoParam::Pan(0)), Some(&original_pan));
+
+    let state = app.run("automation.lane_state", json!({"track": track, "param": "pan", "read": true})).unwrap();
+    assert!(state["tracks"][0]["read"] == true && state["tracks"][0]["write"] == false);
+    assert_eq!(output(app.engine.session()), original);
+
+    app.run("automation.lane_state", json!({"track": track, "param": "pan", "read": false, "write": true})).unwrap();
+    app.handle_transport(0.02);
+    app.set_pan_merged(track, 0, 0.0, "pan-test");
+    let position = app.position();
+    let session = app.engine.session();
+    let target = session.track(track).unwrap();
+    let level = target.lane(&AutoParam::Pan(0)).unwrap();
+    assert!(level.points.iter().any(|point| point.at == position && point.value.abs() < f32::EPSILON));
+    assert_eq!(target.lane(&AutoParam::Volume), Some(&original_volume));
+    let center = output(session);
+    assert!((center[0][0] - center[1][0]).abs() < 1e-6, "the static panner still plays with reading suspended");
+
+    app.run("automation.lane_state", json!({"track": track, "param": "pan", "read": true})).unwrap();
+    let restored = output(app.engine.session());
+    assert!(restored[0][0] > restored[1][0], "the stored pan curve resumes on restoration");
+    assert!(app.is_playing());
+}

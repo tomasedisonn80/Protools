@@ -468,7 +468,7 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
         // instance and the rendered audio matches the plugin's defaults — e.g. a saved
         // `level = -12 dB` sounds the same as `level = -6 dB`.
         if let Some(ins) = &t.instrument {
-            apply_params(&mut inst, ins, t, INSTRUMENT_SLOT, pos, blk.automation_suspended);
+            apply_params(&mut inst, ins, t, INSTRUMENT_SLOT, pos, &s.edit);
         }
         inst.plugin.set_transport(transport);
         update_expression_mode(s, t, strip, &mut inst);
@@ -611,7 +611,15 @@ fn render_standard_midi(s: &Session, t: &Track, strip: &mut Strip, live: &LiveIn
 }
 
 /// Run the active inserts in order; records their latency and the first gain reduction.
-fn run_inserts(t: &Track, strip: &mut Strip, blk: Block, transport: &Transport, input_age: SignalAge, busses: &HashMap<BusId, BusBuf>) {
+fn run_inserts(
+    t: &Track,
+    strip: &mut Strip,
+    blk: Block,
+    transport: &Transport,
+    input_age: SignalAge,
+    busses: &HashMap<BusId, BusBuf>,
+    edit: &soundcraft_model::EditState,
+) {
     let Block { pos, frames, .. } = blk;
     let mut gr = 0.0f32;
     let inst_latency = strip.instrument_latency();
@@ -624,7 +632,7 @@ fn run_inserts(t: &Track, strip: &mut Strip, blk: Block, transport: &Transport, 
             slot.key_alignment.clear();
             continue;
         }
-        apply_params(slot, ins, t, i, pos.saturating_sub(program_delay as Samples), blk.automation_suspended);
+        apply_params(slot, ins, t, i, pos.saturating_sub(program_delay as Samples), edit);
         slot.plugin.set_transport(transport);
         if let Some(id) = strip.key_inputs.get(i).copied().flatten() {
             let bus = busses.get(&id).filter(|bus| soundcraft_model::sidechain::supports_key_format(bus.fmt));
@@ -668,13 +676,13 @@ fn apply_fader(t: &Track, vca: Option<&Track>, strip: &mut Strip, blk: Block, ed
 
 /// Track mute gates the audio and its pre-fader tap without splitting processor blocks.
 /// A VCA's mute lane is combined with the member's mute at the same render position.
-fn gate_mute_automation(t: &Track, vca: Option<&Track>, strip: &mut Strip, blk: Block) {
+fn gate_mute_automation(t: &Track, vca: Option<&Track>, strip: &mut Strip, blk: Block, edit: &soundcraft_model::EditState) {
     let Block { pos, frames, .. } = blk;
     if blk.automation_suspended {
         return;
     }
-    let member_muting = mute_lane(t);
-    let vca_muting = vca.and_then(mute_lane);
+    let member_muting = mute_lane(t, edit);
+    let vca_muting = vca.and_then(|track| mute_lane(track, edit));
     if member_muting.is_none() && vca_muting.is_none() {
         return;
     }
@@ -690,8 +698,12 @@ fn gate_mute_automation(t: &Track, vca: Option<&Track>, strip: &mut Strip, blk: 
     }
 }
 
-fn mute_lane(t: &Track) -> Option<&soundcraft_model::AutomationLane> {
-    t.mixer.automation_mode.reads().then(|| t.lane(&AutoParam::Mute).filter(|lane| !lane.points.is_empty())).flatten()
+fn mute_lane<'a>(t: &'a Track, edit: &soundcraft_model::EditState) -> Option<&'a soundcraft_model::AutomationLane> {
+    let lane = t.lane(&AutoParam::Mute)?;
+    (t.mixer.automation_mode.reads()
+        && !lane.points.is_empty()
+        && soundcraft_model::automation_lane_enabled(edit, soundcraft_model::AutomationLaneAccess::Read, t.id, &lane.param))
+    .then_some(lane)
 }
 
 fn monitors_instrument(track: &Track, strip: &Strip, live: &LiveInput<'_>) -> bool {
@@ -744,7 +756,7 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
     if audio && !strip.console_post_insert && strip.frozen_audio.is_none() {
         strip.apply_console(blk);
     }
-    run_inserts(t, strip, blk, &transport, input_age, busses);
+    run_inserts(t, strip, blk, &transport, input_age, busses, &s.edit);
     if audio && strip.console_post_insert {
         strip.apply_console(blk);
     }
@@ -760,7 +772,7 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
     }
     let fader_block = Block { pos: pos.saturating_sub(strip.key_program_delay as Samples), ..blk };
     apply_fader(t, vca, strip, fader_block, &s.edit);
-    gate_mute_automation(t, vca, strip, fader_block);
+    gate_mute_automation(t, vca, strip, fader_block, &s.edit);
 }
 
 /// Frozen media starts at session zero. The strip was already cleared, including
@@ -800,23 +812,30 @@ pub(crate) fn strip_format(t: &Track, n: usize) -> ChannelFormat {
 }
 
 /// Record insert latency without processing audio, so this block can compensate for it.
-pub(crate) fn note_insert_latency(t: &Track, strip: &mut Strip, blk: Block) {
+pub(crate) fn note_insert_latency(t: &Track, strip: &mut Strip, blk: Block, edit: &soundcraft_model::EditState) {
     let mut latency = 0usize;
     for (i, ins) in t.mixer.inserts.iter().enumerate() {
         let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get_mut(i)) else { continue };
         if !ins.active || ins.bypass || slot.failed {
             continue;
         }
-        apply_params(slot, ins, t, i, blk.pos, blk.automation_suspended);
+        apply_params(slot, ins, t, i, blk.pos, edit);
         latency = latency.saturating_add(slot.plugin.latency());
     }
     strip.set_reported_latency(latency);
 }
 
-pub(crate) fn apply_params(slot: &mut PluginSlot, ins: &soundcraft_model::Insert, t: &Track, i: usize, pos: Samples, suspended: bool) {
+pub(crate) fn apply_params(
+    slot: &mut PluginSlot,
+    ins: &soundcraft_model::Insert,
+    t: &Track,
+    i: usize,
+    pos: Samples,
+    edit: &soundcraft_model::EditState,
+) {
     // Automation lanes address insert slots; the instrument (`INSTRUMENT_SLOT`) has none, so it
     // must not pick up slot A's lanes.
-    let Some(slot_u8) = u8::try_from(i).ok().filter(|_| !suspended) else {
+    let Some(slot_u8) = u8::try_from(i).ok().filter(|_| !edit.flag(soundcraft_model::AUTOMATION_SUSPENDED)) else {
         return apply_values(slot, ins, |_, v| v);
     };
     let lanes = &t.automation;
@@ -843,6 +862,7 @@ pub(crate) fn apply_params(slot: &mut PluginSlot, ins: &soundcraft_model::Insert
         while next.next_if(|&j| name(j) < k).is_some() {}
         if let Some(l) = next.peek().filter(|&&j| name(j) == k).and_then(|&j| lanes.get(j))
             && !l.points.is_empty()
+            && soundcraft_model::automation_lane_enabled(edit, soundcraft_model::AutomationLaneAccess::Read, t.id, &l.param)
         {
             return l.value_at(pos, val);
         }
@@ -944,12 +964,12 @@ mod apply_params_tests {
             ins.params.insert(k.into(), v);
         }
         let (mut slot, sets) = recorder();
-        apply_params(&mut slot, &ins, tr, 0, 0, false);
+        apply_params(&mut slot, &ins, tr, 0, 0, &soundcraft_model::EditState::default());
         let got = sets.lock().unwrap().clone();
         let want: Vec<(String, f32)> = [("a", 1.0), ("b", 9.0), ("c", 3.0), ("d", 4.0)].iter().map(|(k, v)| (k.to_string(), *v)).collect();
         assert_eq!(got, want);
         // Unchanged values are not sent again.
-        apply_params(&mut slot, &ins, tr, 0, 0, false);
+        apply_params(&mut slot, &ins, tr, 0, 0, &soundcraft_model::EditState::default());
         assert_eq!(sets.lock().unwrap().len(), 4);
     }
 
@@ -966,7 +986,7 @@ mod apply_params_tests {
         }
         let (mut slot, sets) = recorder();
         let start = std::time::Instant::now();
-        apply_params(&mut slot, &ins, tr, 0, 0, false);
+        apply_params(&mut slot, &ins, tr, 0, 0, &soundcraft_model::EditState::default());
         assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
         let got = sets.lock().unwrap();
         assert_eq!(got.len(), n);

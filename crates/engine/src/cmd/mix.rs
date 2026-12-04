@@ -77,7 +77,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Pan",
             [],
             None,
-            "{tracks?, pan: -1..1, index?: 0|1 (stereo: required, 0 = left, 1 = right), absolute_group_pan?: false}",
+            "{tracks?, pan: -1..1, index?: 0|1 (stereo: required, 0 = left, 1 = right), absolute_group_pan?: bool, gesture?: bool}",
             has_selection,
             pan
         ),
@@ -155,6 +155,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{tracks?, mode: off|read|touch|latch|touch/latch|write|trim, coalesce_trim_on_exit?: bool}",
             has_selection,
             automation_mode
+        ),
+        cmd!(
+            "automation.lane_state",
+            "Set Automation Lane State",
+            [],
+            None,
+            "{tracks?, param, read?: bool, write?: bool} — omit read and write to query",
+            has_selection,
+            automation_lane_state
         ),
         cmd!(
             "automation.track_safe",
@@ -590,15 +599,41 @@ fn pan(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let idx = idx.unwrap_or(0);
     let targets = group_pan_values(s, &tracks, idx, v, absolute);
+    let writes = (bool_or(p, "gesture", false)
+        && e.transport.playing
+        && !s.edit.flag(AUTOMATION_SUSPENDED)
+        && !s.edit.flag(AutomationWriteType::Pan.disarmed_flag()))
+    .then_some(e.transport.position.max(0));
+    let param = AutoParam::Pan(idx as u8);
+    let mut written_tracks = Vec::new();
     if !targets.is_empty() {
         let s = e.session_mut();
         for (id, value) in targets {
-            if let Some(slot) = s.track_mut(id).and_then(|track| track.mixer.pan.get_mut(idx)) {
+            let writing = soundcraft_model::automation_lane_enabled(&s.edit, soundcraft_model::AutomationLaneAccess::Write, id, &param)
+                && !soundcraft_model::automation_write_safe(&s.edit, id);
+            if let Some(track) = s.track_mut(id)
+                && let Some(slot) = track.mixer.pan.get_mut(idx)
+            {
                 *slot = value;
+                if let Some(at) = writes.filter(|_| {
+                    writing
+                        && !track.inactive
+                        && matches!(
+                            track.mixer.automation_mode,
+                            AutomationMode::Write | AutomationMode::Touch | AutomationMode::Latch | AutomationMode::TouchLatch
+                        )
+                }) {
+                    track.lane_mut(&param).set_point(at, value);
+                    written_tracks.push(id);
+                }
             }
         }
     }
-    Ok(json!({"pan": v}))
+    if written_tracks.is_empty() {
+        return Ok(json!({"pan": v}));
+    }
+    written_tracks.sort_unstable();
+    Ok(json!({"pan": v, "automation_at": writes, "written_tracks": written_tracks}))
 }
 
 fn group_pan_values(s: &Session, tracks: &[TrackId], index: usize, pan: f32, absolute: bool) -> std::collections::HashMap<TrackId, f32> {
@@ -665,6 +700,36 @@ fn write_enable(e: &mut Engine, p: &Value) -> Result<Value> {
         e.session_mut().edit.set_flag(flag, !value);
     }
     Ok(json!({"type": kind.id(), "value": value}))
+}
+
+fn automation_lane_state(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::{
+        AutomationLaneAccess::{Read, Write},
+        automation_lane_enabled, automation_lane_flag,
+    };
+    let id = "automation.lane_state";
+    let tracks = tracks_required(e, id, p)?;
+    let param = str_param(p, "param").and_then(AutoParam::parse).ok_or_else(|| bad(id, "specify a known automation lane"))?;
+    let setting = |key: &str| p.get(key).map(|value| value.as_bool().ok_or_else(|| bad(id, format!("`{key}` must be a boolean")))).transpose();
+    let read = setting("read")?;
+    let write = setting("write")?;
+    let mut states = Vec::with_capacity(tracks.len());
+    for track in tracks {
+        for (access, value) in [(Read, read), (Write, write)] {
+            if let Some(value) = value
+                && value != automation_lane_enabled(&e.session().edit, access, track, &param)
+            {
+                e.session_mut().edit.set_flag(&automation_lane_flag(access, track, &param), !value);
+            }
+        }
+        let edit = &e.session().edit;
+        states.push(json!({
+            "track": track,
+            "read": automation_lane_enabled(edit, Read, track, &param),
+            "write": automation_lane_enabled(edit, Write, track, &param),
+        }));
+    }
+    Ok(json!({"tracks": states}))
 }
 
 fn track_automation_safe(e: &mut Engine, p: &Value) -> Result<Value> {

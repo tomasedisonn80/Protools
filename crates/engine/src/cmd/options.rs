@@ -101,6 +101,7 @@ pub fn specs() -> Vec<CommandSpec> {
             linked.extend(crate::io::native_source::saved_flags(s));
             linked.extend(s.edit.flags.iter().filter(|key| {
                 key.starts_with(soundcraft_model::AUTOMATION_WRITE_SAFE_PREFIX)
+                    || key.starts_with(soundcraft_model::AUTOMATION_LANE_PREFIX)
                     || key.starts_with(soundcraft_model::clip_gain::BYPASS_PREFIX)
                     || key.starts_with(soundcraft_model::INACTIVE_INPUT_PREFIX)
                     || key.starts_with(soundcraft_model::SURROUND_LFE_ONLY_PREFIX)
