@@ -96,6 +96,24 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             rename_batch::rename
         ),
+        cmd!(
+            "clip.group_gain",
+            "Group Gain Envelope...",
+            ["Clip", "Clip Gain"],
+            None,
+            "{clip?, points: [[sample offset from group start, dB], ...]}",
+            super::clip_groups::gain::available,
+            super::clip_groups::gain::set
+        ),
+        cmd!(
+            "clip.clear_group_gain",
+            "Clear Group Gain Envelope",
+            ["Clip", "Clip Gain"],
+            None,
+            "{clip?}",
+            super::clip_groups::gain::available,
+            super::clip_groups::gain::clear
+        ),
         cmd!("clip.gain", "Clip Gain", [], None, "{clips?, db | delta_db}", has_selection, gain),
         cmd!("clip.gain_nudge_up", "Nudge Clip Gain Up", [], Some("Ctrl+Shift+Up"), "{clips?, step_db?: positive dB}", has_selection, |e, p| {
             nudge_gain(e, p, 1.0, "clip.gain_nudge_up")

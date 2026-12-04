@@ -83,3 +83,90 @@ pub fn fades(s: &Session, leaf: Option<u64>) -> impl Iterator<Item = FadeCurve> 
         .flatten()
     })
 }
+
+pub const GAIN_PREFIX: &str = "clip.group_gain.";
+const POINT_BYTES: usize = 28;
+
+/// Store signed relative origin followed by sorted, fixed-width points. The mixer can seek
+/// directly to either endpoint of an interpolation segment without allocating or decoding a list.
+pub fn set_gain(edit: &mut EditState, group: u64, offset: Samples, points: &[(Samples, f32)]) {
+    use std::fmt::Write as _;
+
+    let key = format!("{GAIN_PREFIX}{group}=");
+    if let Some(prior) = edit.flags.range(key.clone()..).next().filter(|flag| flag.starts_with(&key)).cloned() {
+        edit.flags.remove(&prior);
+    }
+    if !points.is_empty() {
+        let mut record = format!("{key}{offset},");
+        for &(at, db) in points {
+            let _ = write!(record, "{at:020}{:08x}", db.to_bits());
+        }
+        edit.flags.insert(record);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct GainEnvelope<'a> {
+    start: Samples,
+    samples: &'a [u8],
+}
+
+impl GainEnvelope<'_> {
+    fn len(self) -> usize {
+        self.samples.len() / POINT_BYTES
+    }
+
+    fn point(self, index: usize) -> Option<(Samples, f32)> {
+        let base = index.checked_mul(POINT_BYTES)?;
+        let bytes = self.samples.get(base..base.checked_add(POINT_BYTES)?)?;
+        let at = std::str::from_utf8(&bytes[..20]).ok()?.parse().ok()?;
+        let db = f32::from_bits(u32::from_str_radix(std::str::from_utf8(&bytes[20..]).ok()?, 16).ok()?);
+        (at >= 0 && db.is_finite()).then_some((at, db))
+    }
+
+    pub fn points(self) -> impl Iterator<Item = (Samples, f32)> {
+        (0..self.len()).filter_map(move |index| self.point(index))
+    }
+
+    fn db_at(self, at: Samples) -> Option<f32> {
+        let position = at.saturating_sub(self.start);
+        let mut first = 0;
+        let mut last = self.len();
+        while first < last {
+            let middle = first + (last - first) / 2;
+            if self.point(middle)?.0 < position {
+                first = middle + 1;
+            } else {
+                last = middle;
+            }
+        }
+        let next = self.point(first);
+        let last = first.checked_sub(1).and_then(|index| self.point(index));
+        match (last, next) {
+            (Some((start, from)), Some((end, to))) if start < end => Some(from + (to - from) * (position - start) as f32 / (end - start) as f32),
+            (_, Some((_, db))) | (Some((_, db)), _) => Some(db),
+            _ => None,
+        }
+    }
+
+    pub fn gain(self, at: Samples) -> f32 {
+        match self.db_at(at) {
+            Some(db) if db <= -144.0 => 0.0,
+            Some(db) => 10_f32.powf(db.min(36.0) / 20.0),
+            None => 1.0,
+        }
+    }
+}
+
+pub fn gain_envelope(s: &Session, group: u64) -> Option<GainEnvelope<'_>> {
+    let (offset, points) = entry(&s.edit, GAIN_PREFIX, group)?.split_once(',')?;
+    if points.is_empty() || !points.len().is_multiple_of(POINT_BYTES) {
+        return None;
+    }
+    let start = material_span(s, group)?.start.saturating_add(offset.parse::<Samples>().ok()?);
+    Some(GainEnvelope { start, samples: points.as_bytes() })
+}
+
+pub fn gains(s: &Session, leaf: Option<u64>) -> impl Iterator<Item = GainEnvelope<'_>> + '_ {
+    leaf.into_iter().flat_map(|leaf| lineage(&s.edit, leaf)).filter_map(|group| gain_envelope(s, group))
+}

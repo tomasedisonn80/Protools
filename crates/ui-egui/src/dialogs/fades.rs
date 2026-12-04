@@ -245,12 +245,22 @@ fn grouped_preview(
         }
     }
     let neighbor = source(&plan.neighbor).ok_or("Both audio sources must be online to preview the crossfade.")?;
-    let members: Vec<_> = plan.members.iter().filter_map(|clip| source(clip).map(|audio| (clip, audio))).collect();
+    let members: Vec<_> = plan
+        .members
+        .iter()
+        .filter_map(|clip| source(clip).map(|audio| (clip, audio, soundcraft_model::clip_group::gains(s, clip.group).collect::<Vec<_>>())))
+        .collect();
     if members.is_empty() {
         return Err("Both audio sources must be online to preview the crossfade.");
     }
     let columns = sampled_columns(plan.curve.range, channels, |at, channel| {
-        let group = members.iter().map(|(clip, audio)| faded_sample(clip, audio, at, channel)).sum::<f32>() * plan.curve.gain(at);
+        let group = members
+            .iter()
+            .map(|(clip, audio, envelopes)| {
+                envelopes.iter().fold(faded_sample(clip, audio, at, channel), |sample, envelope| sample * envelope.gain(at))
+            })
+            .sum::<f32>()
+            * plan.curve.gain(at);
         let other = faded_sample(&plan.neighbor, neighbor, at, channel);
         if plan.curve.incoming { (other, group) } else { (group, other) }
     });

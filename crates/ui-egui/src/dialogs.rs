@@ -22,6 +22,7 @@ mod batch_rename;
 mod batch_track_rename;
 mod bounce_presets;
 mod bounce_sources;
+mod clip_group_gain;
 mod disk_allocation;
 mod duplicate_tracks;
 mod elastic_properties;
@@ -106,6 +107,7 @@ pub enum Dialog {
     DuplicateTracks(duplicate_tracks::DuplicateTracks),
     DeleteFolderTracks(Vec<TrackId>),
     BatchRename(batch_rename::BatchRename),
+    ClipGroupGain(clip_group_gain::GroupGain),
     NumberMarkers(marker_numbering::NumberMarkers),
     BatchTrackRename(batch_track_rename::BatchTrackRename),
     NewSession {
@@ -633,6 +635,7 @@ impl Dialogs {
             Dialog::RenameClip { .. } => "rename_clip",
             Dialog::CaptureClip { .. } => "capture_clip",
             Dialog::BatchRename(_) => "batch_rename_clips",
+            Dialog::ClipGroupGain(_) => "clip_group_gain",
             Dialog::NumberMarkers(_) => "number_markers",
             Dialog::BatchTrackRename(_) => "batch_rename_tracks",
             Dialog::RenameMarker { .. } => "rename_marker",
@@ -1048,6 +1051,10 @@ impl Dialogs {
                 Dialog::RenumberBars { at, bar }
             }
             "edit.extract_audio_as_midi" => Dialog::AudioMidiExtraction(audio_midi_extract::AudioMidiExtraction::default()),
+            "clip.group_gain" => {
+                let Some(group) = soundcraft_engine::cmd::selected_clip_group_gain(e) else { return false };
+                Dialog::ClipGroupGain(clip_group_gain::GroupGain::new(group))
+            }
             "clip.elastic_properties" => {
                 let Some(properties) = elastic_properties::ElasticProperties::new(e) else { return false };
                 Dialog::ElasticProperties(properties)
@@ -1817,6 +1824,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::RenameClip { .. } => "Rename Clip",
         Dialog::CaptureClip { .. } => "Capture Clip",
         Dialog::BatchRename(_) => "Batch Rename Clips",
+        Dialog::ClipGroupGain(_) => "Group Gain Envelope",
         Dialog::NumberMarkers(_) => "Number Marker Names",
         Dialog::BatchTrackRename(_) => "Batch Rename Tracks",
         Dialog::RenameMarker { .. } => "Rename Marker",
@@ -1964,6 +1972,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::BatchRename(rename) => {
                     action = rename.show(ui, enter).map(|params| ("clip.rename_batch".into(), params));
                 }
+                Dialog::ClipGroupGain(group) => action = group.show(ui, enter),
                 Dialog::NumberMarkers(numbering) => {
                     action = numbering.show(ui, app.engine.session(), enter).map(|params| ("markers.rename_batch".into(), params));
                 }

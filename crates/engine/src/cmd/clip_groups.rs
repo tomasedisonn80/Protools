@@ -6,6 +6,7 @@ use soundcraft_model::{Clip, ClipId, Session, TrackId};
 use soundcraft_time::{Range, Samples};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+pub(super) mod gain;
 pub(super) mod trim;
 
 const GROUP: &str = "clip.group";
@@ -237,6 +238,7 @@ pub(super) fn ungroup(e: &mut Engine, p: &Value) -> Result<Value> {
     let s = e.session_mut();
     for &group in &dissolve {
         edit::group_fade::remove_group_fades(s, group);
+        soundcraft_model::clip_group::set_gain(&mut s.edit, group, 0, &[]);
         more_util::set_text(&mut s.edit, &key(group), None);
         trim::clear(s, group);
     }
@@ -259,6 +261,7 @@ pub(super) fn ungroup_all(e: &mut Engine, _: &Value) -> Result<Value> {
         s.all_clips().filter_map(|clip| clip.group).flat_map(|leaf| soundcraft_model::clip_group::lineage(&s.edit, leaf)).collect();
     for group in groups {
         edit::group_fade::remove_group_fades(s, group);
+        soundcraft_model::clip_group::set_gain(&mut s.edit, group, 0, &[]);
     }
     s.edit.flags.retain(|flag| !flag.starts_with(BOUNDS) && !flag.starts_with(PARENT) && !flag.starts_with(trim::PREFIX));
     for track in &mut s.tracks {
