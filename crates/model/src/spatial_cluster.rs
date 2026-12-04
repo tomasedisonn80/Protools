@@ -7,6 +7,34 @@ const PREFIX: &str = "mix.spatial_cluster.";
 const CHANNELS: usize = 16;
 const AXES: [&str; 3] = ["x", "y", "z"];
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Orbit {
+    #[default]
+    Stationary,
+    Quarter,
+    Bar,
+}
+
+impl Orbit {
+    pub const CHOICES: [Self; 3] = [Self::Stationary, Self::Quarter, Self::Bar];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Stationary => "stationary",
+            Self::Quarter => "quarter",
+            Self::Bar => "bar",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stationary => "Stationary",
+            Self::Quarter => "One Turn per Quarter Note",
+            Self::Bar => "One Turn per Bar",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpatialChannel {
     /// An offset in the cluster's coordinate system, or an absolute position when unlinked.
@@ -19,6 +47,7 @@ pub struct SpatialCluster {
     pub enabled: bool,
     pub anchor: [f32; 3],
     pub angle: f32,
+    pub orbit: Orbit,
     pub scale: [f32; 3],
     pub channels: [SpatialChannel; CHANNELS],
 }
@@ -34,7 +63,7 @@ impl SpatialCluster {
             let (x, y) = speaker.azimuth().to_radians().sin_cos();
             channel.position = [0.45 * x, 0.45 * y, speaker.elevation().to_radians().sin()];
         }
-        Self { enabled: false, anchor: [0.0, 0.0, 0.0], angle: 0.0, scale: [1.0; 3], channels }
+        Self { enabled: false, anchor: [0.0, 0.0, 0.0], angle: 0.0, orbit: Orbit::Stationary, scale: [1.0; 3], channels }
     }
 
     pub fn read(edit: &EditState, track: TrackId, format: ChannelFormat) -> Self {
@@ -45,6 +74,11 @@ impl SpatialCluster {
             edit.values.get(key).copied().filter(|value| value.is_finite()).map_or(fallback, |value| value.clamp(min, max) as f32)
         };
         cluster.angle = value(&format!("{root}.angle"), 0.0, -180.0, 180.0);
+        cluster.orbit = match edit.values.get(&format!("{root}.orbit")).copied() {
+            Some(1.0) => Orbit::Quarter,
+            Some(2.0) => Orbit::Bar,
+            _ => Orbit::Stationary,
+        };
         for (axis, name) in AXES.iter().enumerate() {
             let (lo, hi) = world_range(axis);
             cluster.anchor[axis] = value(&format!("{root}.anchor.{name}"), cluster.anchor[axis], f64::from(lo), f64::from(hi));
@@ -73,6 +107,12 @@ impl SpatialCluster {
             }
         };
         store(format!("{root}.angle"), self.angle, 0.0);
+        let orbit = match self.orbit {
+            Orbit::Stationary => 0.0,
+            Orbit::Quarter => 1.0,
+            Orbit::Bar => 2.0,
+        };
+        store(format!("{root}.orbit"), orbit, 0.0);
         for (axis, name) in AXES.iter().enumerate() {
             store(format!("{root}.anchor.{name}"), self.anchor[axis], initial.anchor[axis]);
             store(format!("{root}.scale.{name}"), self.scale[axis], 1.0);

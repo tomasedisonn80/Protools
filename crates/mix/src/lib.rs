@@ -835,7 +835,7 @@ impl MixEngine {
         }
         for (i, st) in work.iter_mut() {
             if let Some(t) = s.tracks.get(*i) {
-                self.route_strip(t, st, blk, law, &s.edit);
+                self.route_strip(t, st, blk, law, s);
             }
         }
         self.clip_midi_activity = false;
@@ -868,7 +868,7 @@ impl MixEngine {
             st.align.process(&mut st.buf, frames);
             st.send_post_age = st.send_post_age.delayed(st.align.len);
             st.out_extra.set(0, ch);
-            self.route_strip(t, &mut st, blk, law, &s.edit);
+            self.route_strip(t, &mut st, blk, law, s);
             self.strips.insert(t.id, st);
         }
     }
@@ -968,7 +968,8 @@ impl MixEngine {
     }
 
     /// Send, meter and pan a processed strip into the busses / main mix.
-    fn route_strip(&mut self, t: &Track, strip: &mut Strip, blk: Block, law: PanLaw, edit: &soundcraft_model::EditState) {
+    fn route_strip(&mut self, t: &Track, strip: &mut Strip, blk: Block, law: PanLaw, session: &Session) {
+        let edit = &session.edit;
         let Block { pos, frames, automation_suspended, .. } = blk;
         let m = self.meters.entry(t.id).or_default();
         m.measure(&strip.buf, frames, strip.gr);
@@ -1069,11 +1070,21 @@ impl MixEngine {
                 [pan, pan_at(t, 1, at, automation_suspended, edit)]
             };
             let spec = PanSpec { stereo, surround: if lfe_only { None } else { t.mixer.surround.as_ref() }, spatial: self.route_settings.spatial_cluster(t.id) };
-            let mut m = build_matrix(src_fmt, src.len(), dst_fmt, dst.len(), &spec, law);
-            if lfe_only && let Some(pan) = t.mixer.surround {
-                pan::add_lfe(&mut m, dst_fmt, dst.len(), src.len(), pan.lfe_db);
+            let destinations = dst.len();
+            let matrix = |panner: &PanSpec<'_>| {
+                let mut matrix = build_matrix(src_fmt, src.len(), dst_fmt, destinations, panner, law);
+                if lfe_only && let Some(pan) = t.mixer.surround {
+                    pan::add_lfe(&mut matrix, dst_fmt, destinations, src.len(), pan.lfe_db);
+                }
+                matrix
+            };
+            if let Some(cluster) = spec.spatial.filter(|cluster| {
+                cluster.orbit != soundcraft_model::spatial_cluster::Orbit::Stationary && destinations > 2 && !dst_fmt.is_ambisonic()
+            }) {
+                pan::apply_orbit(src, dst, session, (pos, start..end), cluster, |at| matrix(&PanSpec { spatial: Some(at), ..spec }));
+            } else {
+                apply_matrix_span(src, start..end, dst, &matrix(&spec), 1.0);
             }
-            apply_matrix_span(src, start..end, dst, &m, 1.0);
             start = end;
         }
     }

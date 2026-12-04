@@ -1,6 +1,7 @@
-use super::{ChannelFormat, MAX_CHANNELS, PanLaw, Speaker, SpeakerPos, SurroundPan, SurroundParams, db_to_gain, gains};
+use super::{ChannelFormat, MAX_CHANNELS, PanLaw, Session, Speaker, SpeakerPos, SurroundPan, SurroundParams, db_to_gain, gains};
 
-use soundcraft_model::spatial_cluster::SpatialCluster;
+use soundcraft_model::spatial_cluster::{Orbit, SpatialCluster};
+use soundcraft_time::{Samples, TICKS_PER_QUARTER};
 
 /// Per-block routing gains: `m[src][dst]`.
 pub(crate) type Matrix = [[f32; MAX_CHANNELS]; MAX_CHANNELS];
@@ -313,6 +314,65 @@ fn layout_dest(l: &Link<'_>, src_amb: bool) -> Matrix {
         _ => return identity_matrix(ns.min(nd)),
     }
     m
+}
+
+/// Smoothly interpolate gain matrices on a fixed timeline grid so host block size and seeks agree.
+pub(crate) fn apply_orbit(
+    source: &[Vec<f32>],
+    destination: &mut [Vec<f32>],
+    session: &Session,
+    (position, span): (Samples, std::ops::Range<usize>),
+    cluster: &SpatialCluster,
+    matrix_at: impl Fn(&SpatialCluster) -> Matrix,
+) {
+    const STRIDE: Samples = 128;
+    let mut start = span.start;
+    let mut cluster = *cluster;
+    let authored_angle = cluster.angle;
+    let first = position.saturating_add(start as Samples);
+    let mut left = first.saturating_sub(first.rem_euclid(STRIDE));
+    cluster.angle = authored_angle + orbit_phase(session, cluster.orbit, left) * 360.0;
+    let mut a = matrix_at(&cluster);
+    while start < span.end {
+        let right = left.saturating_add(STRIDE);
+        let at = position.saturating_add(start as Samples);
+        let offset = at.saturating_sub(left).clamp(0, STRIDE - 1);
+        let end = span.end.min(start + (STRIDE - offset) as usize);
+        cluster.angle = authored_angle + orbit_phase(session, cluster.orbit, right) * 360.0;
+        let b = matrix_at(&cluster);
+        for (d, output) in destination.iter_mut().enumerate().take(MAX_CHANNELS) {
+            let Some(out) = output.get_mut(start..end) else { continue };
+            for (s, input) in source.iter().enumerate().take(MAX_CHANNELS) {
+                let (gain, after) = (a[s][d], b[s][d]);
+                if (gain != 0.0 || after != 0.0)
+                    && let Some(input) = input.get(start..end)
+                {
+                    let slope = (after - gain) / STRIDE as f32;
+                    for (i, (out, sample)) in out.iter_mut().zip(input).enumerate() {
+                        *out += sample * (gain + slope * (offset as usize + i) as f32);
+                    }
+                }
+            }
+        }
+        a = b;
+        left = right;
+        start = end;
+    }
+}
+
+fn orbit_phase(session: &Session, orbit: Orbit, at: Samples) -> f32 {
+    let map = &session.tempo;
+    let ticks = map.samples_to_ticks_f(at, session.sample_rate);
+    match orbit {
+        Orbit::Stationary => 0.0,
+        Orbit::Quarter => (ticks.rem_euclid(TICKS_PER_QUARTER as f64) / TICKS_PER_QUARTER as f64) as f32,
+        Orbit::Bar => {
+            let bar = map.bar_beat_at_tick(ticks.floor() as i64).bar;
+            let start = map.bar_start_tick(bar);
+            let end = map.bar_start_tick(bar.saturating_add(1));
+            ((ticks - start as f64) / end.saturating_sub(start).max(1) as f64).clamp(0.0, 1.0) as f32
+        }
+    }
 }
 
 /// `dst[d] += Σ_s src[s] × gain × m[s][d]` for every destination channel (no allocation).

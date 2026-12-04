@@ -114,3 +114,46 @@ fn width_scaling_preserves_depth_and_height_and_all_scale_values_survive_reopen(
     assert_eq!(read(&reopened, track), scaled);
     assert_eq!(routed(reopened.session(), points), pcm);
 }
+
+#[test]
+fn a_cluster_turns_once_per_bar_through_a_tempo_change_and_seeks_consistently() {
+    use soundcraft_time::TICKS_PER_QUARTER;
+    let (mut engine, track) = fixture();
+    let first_beat = 25_600;
+    let second_beat = 51_200;
+    let second_bar = 4 * first_beat;
+    let third_bar = second_bar + 4 * second_beat;
+    let length = third_bar + 1024;
+    let session = engine.session_mut();
+    session.tempo.set_tempo(0, 112.5).unwrap();
+    session.tempo.set_tempo(4 * TICKS_PER_QUARTER, 56.25).unwrap();
+    let pulse = [vec![0.25; length as usize], vec![0.0; length as usize]].to_vec();
+    let source = crate::io::add_source(
+        session,
+        "Original orbit signal",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: pulse },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = Clip::audio(session.new_clip_id(), "Original orbit signal", source, 0, 0, length);
+    session.track_mut(track).unwrap().playlist_mut().unwrap().clips = vec![clip];
+    let stationary = read(&engine, track);
+    let slice = |engine: &Engine, at, block| soundcraft_mix::render_range(engine.session(), Range::new(at, at + 257), block);
+    let sample = |channels: &[Vec<f32>]| channels.iter().map(|channel| channel[0]).collect::<Vec<_>>();
+    let reference = sample(&slice(&engine, 0, 128));
+    assert!(reference.iter().any(|gain| gain.abs() > 0.02));
+    engine.execute(ID, &json!({"track":track,"orbit":"bar"})).unwrap();
+    for boundary in [0, second_bar, third_bar] {
+        assert_eq!(sample(&slice(&engine, boundary, 128)), reference);
+    }
+    let turned = sample(&slice(&engine, first_beat, 128));
+    assert_ne!(turned, reference);
+    assert_eq!(sample(&slice(&engine, second_bar + second_beat, 128)), turned);
+    let shifted = second_bar + second_beat + 3;
+    assert_eq!(slice(&engine, shifted, 257), slice(&engine, shifted, 47));
+    let active = read(&engine, track);
+    assert_eq!((active.anchor, active.angle, active.channels), (stationary.anchor, stationary.angle, stationary.channels));
+    engine.execute(ID, &json!({"track":track,"orbit":"stationary"})).unwrap();
+    assert_eq!(sample(&slice(&engine, first_beat, 128)), reference);
+    assert_eq!(read(&engine, track), stationary);
+}

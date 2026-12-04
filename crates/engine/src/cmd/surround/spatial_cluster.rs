@@ -1,6 +1,6 @@
 use super::{CommandSpec, Engine, Result, Value, bad, cmd, has_selection, json, tracks_required};
 use soundcraft_model::TrackKind;
-use soundcraft_model::spatial_cluster::{SpatialCluster, world_range};
+use soundcraft_model::spatial_cluster::{Orbit, SpatialCluster, world_range};
 
 const ID: &str = "mix.spatial_cluster";
 
@@ -10,7 +10,7 @@ pub(super) fn spec() -> CommandSpec {
         "Edit Spatial Cluster",
         [],
         None,
-        "{track?, enabled?, anchor?: {x?, y?, z?}, angle?: degrees, scale?: {x?, y?, z?}, channel?: zero-based, linked?, position?: {x?, y?, z?}}",
+        "{track?, enabled?, anchor?: {x?, y?, z?}, angle?: degrees, orbit?: stationary|quarter|bar, scale?: {x?, y?, z?}, channel?: zero-based, linked?, position?: {x?, y?, z?}}",
         has_selection,
         edit
     )
@@ -30,6 +30,12 @@ fn edit(engine: &mut Engine, params: &Value) -> Result<Value> {
     }
     if let Some(angle) = params.get("angle") {
         cluster.angle = finite(angle, "angle", -180.0, 180.0)?;
+    }
+    if let Some(orbit) = params.get("orbit") {
+        cluster.orbit = Orbit::CHOICES
+            .into_iter()
+            .find(|choice| Some(choice.id()) == orbit.as_str())
+            .ok_or_else(|| bad(ID, "orbit requires stationary, quarter, or bar"))?;
     }
     update_axes(params.get("anchor"), "anchor", &mut cluster.anchor, world_range)?;
     update_axes(params.get("scale"), "scale", &mut cluster.scale, |_| (0.125, 4.0))?;
@@ -51,7 +57,7 @@ fn edit(engine: &mut Engine, params: &Value) -> Result<Value> {
     cluster.store(&mut session.edit, track, format);
     let positions: Vec<_> = (0..format.channels()).map(|index| cluster.position(index)).collect();
     Ok(
-        json!({"track": track, "enabled": cluster.enabled, "anchor": cluster.anchor, "angle": cluster.angle, "scale": cluster.scale, "positions":positions}),
+        json!({"track": track, "enabled": cluster.enabled, "anchor": cluster.anchor, "angle": cluster.angle, "orbit":cluster.orbit.id(), "scale": cluster.scale, "positions":positions}),
     )
 }
 

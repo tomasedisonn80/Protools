@@ -3,7 +3,7 @@ use egui::Ui;
 use serde_json::{Value, json};
 use soundcraft_model::{
     ChannelFormat, Track, TrackKind,
-    spatial_cluster::{SpatialCluster, world_range},
+    spatial_cluster::{Orbit, SpatialCluster, world_range},
 };
 
 pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, track: &Track, destination: ChannelFormat) {
@@ -40,6 +40,15 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, track: &Track, destination: 
         let edit = field(ui, &mut cluster.angle, text("Rotation (degrees)"), -180.0..=180.0, 1.0);
         if edit.changed() {
             send(json!({"angle":cluster.angle}), "angle", edit.drag_stopped() || !edit.dragged());
+        }
+        let mut orbit = cluster.orbit;
+        egui::ComboBox::from_label(text("Musical Orbit")).selected_text(text(orbit.label())).show_ui(ui, |ui| {
+            for choice in Orbit::CHOICES {
+                ui.selectable_value(&mut orbit, choice, text(choice.label()));
+            }
+        });
+        if orbit != cluster.orbit {
+            send(json!({"orbit":orbit.id()}), "orbit", true);
         }
         for (axis, (key, label)) in [("x", "Width Scale"), ("y", "Depth Scale"), ("z", "Height Scale")].into_iter().enumerate() {
             let edit = field(ui, &mut cluster.scale[axis], text(label), 0.125..=4.0, 0.01);
