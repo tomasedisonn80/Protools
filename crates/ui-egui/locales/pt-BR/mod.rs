@@ -1,6 +1,7 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Lock Picture Edits" => "Bloquear edições de imagem",
         "Alt-drag to an audio track to render a copy" => "Arraste com Alt até uma faixa de áudio para renderizar uma cópia",
         "Waiting for a stopped external timecode position" => "Aguardando uma posição de código de tempo externo com o transporte parado",
         "{rate} fps" => "{rate} qps",

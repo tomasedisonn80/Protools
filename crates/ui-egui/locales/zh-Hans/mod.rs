@@ -941,6 +941,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Locate" => "定位",
         "Located to incoming MIDI Timecode" => "已定位到传入的 MIDI 时间码",
         "Location" => "位置",
+        "Lock Picture Edits" => "锁定画面编辑",
         "Logarithmic" => "对数",
         "Loop Length" => "循环长度",
         "Loop Playback" => "循环播放",

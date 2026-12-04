@@ -418,6 +418,17 @@ pub(crate) fn playlist_selection_filter_item(app: &mut SoundApp, ui: &mut Ui, tr
     }
 }
 
+fn track_picture_lock(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
+    if track.kind != TrackKind::Video {
+        return;
+    }
+    let mut locked = soundcraft_engine::cmd::video_edit_locked(app.engine.session(), track.id);
+    if crate::widgets::checkbox(ui, &mut locked, crate::localization::text("Lock Picture Edits")).changed() {
+        let _ = app.run("video.track_edit_lock", json!({"track": track.id, "value": locked}));
+        ui.close();
+    }
+}
+
 pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
     let tid = id.0;
     let items = [
@@ -440,6 +451,7 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
     batch_rename_track_item(app, ui, id);
     if let Some(track) = app.engine.session_arc().track(id) {
         playlist_selection_filter_item(app, ui, track);
+        track_picture_lock(app, ui, track);
     }
     for (label, cmd) in items {
         if ui.button(label).clicked() {

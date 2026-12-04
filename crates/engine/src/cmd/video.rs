@@ -12,6 +12,7 @@ use soundcraft_model::{ClipContent, Session, TrackId, TrackKind};
 /// `edit.flags` key set while the Video track is offline (online is the default).
 pub const OFFLINE_FLAG: &str = "video.offline";
 const MAIN_TRACK_PREFIX: &str = "video.main_track.";
+const EDIT_LOCK_PREFIX: &str = "video.track_edit_lock.";
 
 /// The explicitly selected picture track, if it still exists in this session.
 pub fn main_video_track(s: &Session) -> Option<TrackId> {
@@ -20,6 +21,41 @@ pub fn main_video_track(s: &Session) -> Option<TrackId> {
         .iter()
         .filter_map(|flag| flag.strip_prefix(MAIN_TRACK_PREFIX)?.parse().ok().map(TrackId))
         .find(|id| s.track(*id).is_some_and(|track| track.kind == TrackKind::Video))
+}
+
+/// Whether this Video track's pictures are protected from edits.
+pub fn video_edit_locked(session: &Session, track: TrackId) -> bool {
+    session.edit.flag(&format!("{EDIT_LOCK_PREFIX}{}", track.0))
+}
+
+pub(crate) fn locked_picture_edit(before: &Session, after: &Session) -> Option<String> {
+    before
+        .edit
+        .flags
+        .range(EDIT_LOCK_PREFIX.to_owned()..)
+        .take_while(|flag| flag.starts_with(EDIT_LOCK_PREFIX))
+        .filter_map(|flag| before.track(TrackId(flag.strip_prefix(EDIT_LOCK_PREFIX)?.parse().ok()?)))
+        .filter(|track| track.kind == TrackKind::Video)
+        .find(|old| {
+            after.track(old.id).is_none_or(|track| {
+                track.kind != TrackKind::Video || track.active_playlist != old.active_playlist || track.playlists != old.playlists
+            })
+        })
+        .map(|track| format!("Picture edits are locked on {}", track.name))
+}
+
+fn track_edit_lock(engine: &mut Engine, params: &Value) -> Result<Value> {
+    const CMD: &str = "video.track_edit_lock";
+    let id = track_param(engine, CMD, params, "track")?.ok_or_else(|| bad(CMD, "choose a Video track"))?;
+    if engine.session().track(id).is_none_or(|track| track.kind != TrackKind::Video) {
+        return Err(bad(CMD, "choose a Video track"));
+    }
+    let locked = video_edit_locked(engine.session(), id);
+    let next = params.get("value").map_or(Some(locked), Value::as_bool).ok_or_else(|| bad(CMD, "value must be true or false"))?;
+    if next != locked {
+        engine.session_mut().edit.set_flag(&format!("{EDIT_LOCK_PREFIX}{}", id.0), next);
+    }
+    Ok(json!({"track": id, "value": next}))
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -32,6 +68,15 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(noundo "video.main_track", "Main Picture Track", [], None,
             "{track?: video track name or ID; null restores automatic selection; omitted reads the current choice}", always, select_main_track),
+        cmd!(
+            "video.track_edit_lock",
+            "Lock Picture Edits",
+            [],
+            None,
+            "{track: Video track name or ID, value?: bool} — reads or sets picture edit protection",
+            always,
+            track_edit_lock
+        ),
         cmd!(
             "video.offset",
             "Set Video Start",
