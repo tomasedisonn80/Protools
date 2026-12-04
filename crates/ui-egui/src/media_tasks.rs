@@ -1,5 +1,9 @@
 //! Driver and controls for the desktop media copy queue.
-use crate::{Services, import::with_launch_access, localization::text};
+use crate::{
+    Services,
+    import::with_launch_access,
+    localization::{error_text, text},
+};
 use soundcraft_engine::{
     file_access::{self, AutomationRoots},
     io::{MediaCopyProgress, copy_media_file},
@@ -37,7 +41,7 @@ enum State {
     Running(Running),
     Completed(PathBuf),
     Canceled,
-    Failed,
+    Failed(String),
 }
 
 struct Running {
@@ -139,7 +143,10 @@ impl CopyTask {
             let _ = send.send(result);
             ctx.request_repaint();
         });
-        self.state = if worker.is_ok() { State::Running(Running { progress, done }) } else { State::Failed };
+        self.state = match worker {
+            Ok(_) => State::Running(Running { progress, done }),
+            Err(error) => State::Failed(crate::localized_format!("Could not start the copy: {}", error)),
+        };
     }
 
     fn finish(&mut self) -> bool {
@@ -147,7 +154,8 @@ impl CopyTask {
         self.state = match running.done.try_recv() {
             Ok(Ok(Some(path))) => State::Completed(path),
             Ok(Ok(None)) => State::Canceled,
-            Ok(Err(_)) | Err(TryRecvError::Disconnected) => State::Failed,
+            Ok(Err(error)) => State::Failed(error),
+            Err(TryRecvError::Disconnected) => State::Failed(text("The media copy stopped before it reported a result.").into()),
             Err(TryRecvError::Empty) => return false,
         };
         true
@@ -171,7 +179,13 @@ impl CopyTask {
                 ui.label(path.to_string_lossy());
             }
             State::Canceled => live(ui, text("Copy canceled")),
-            State::Failed => live(ui, text("Copy failed")),
+            State::Failed(reason) => {
+                live(ui, text("Copy failed"));
+                ui.collapsing(text("Copy Failure Details"), |ui| {
+                    ui.label(error_text(reason));
+                    ui.label(text("Reconnect missing storage or choose the new location before queuing another copy."));
+                });
+            }
         }
     }
 }
@@ -289,6 +303,60 @@ mod tests {
             wait_for(&mut h, "Copy canceled");
             assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
             assert_eq!(std::fs::read(&source).unwrap(), original);
+            assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn task_manager_retains_the_missing_source_reason_while_an_unrelated_media_copy_completes() {
+        let (folder, source, target) = fixture();
+        let missing = folder.join("Missing Take.wav");
+        let unrelated = folder.join("Unrelated Take.wav");
+        std::fs::copy(&source, &missing).unwrap();
+        let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![-0.375; 96]] };
+        let expected = craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap();
+        std::fs::write(&unrelated, &expected).unwrap();
+
+        let scope = AutomationRoots::new(&[&folder], &[&target]).unwrap().unwrap();
+        confine(Some(&scope), || {
+            let mut h = harness(vec![source.clone(), missing.clone(), unrelated.clone()], &target);
+            let project = h.state().engine.session_arc();
+            let (release, checkpoint) = channel();
+            let checkpoint = Mutex::new(checkpoint);
+            let first = AtomicBool::new(true);
+            h.state_mut().media_tasks.progress_observer = Some(Arc::new(move |progress| {
+                if progress.bytes > 0 && first.swap(false, Ordering::Relaxed) {
+                    checkpoint.lock().unwrap().recv_timeout(Duration::from_secs(8)).unwrap();
+                }
+            }));
+            h.run_steps(3);
+            h.get_by_label("Queue Media Copy…").click_accesskit();
+            wait_for(&mut h, "Copy progress");
+            for (index, name) in ["Copy Missing Take.wav", "Copy Unrelated Take.wav"].into_iter().enumerate() {
+                h.get_by_label("Queue Media Copy…").click_accesskit();
+                wait_for(&mut h, name);
+                assert_eq!(h.query_all_by_label("Copy queued").count(), index + 1);
+            }
+            std::fs::remove_file(&missing).unwrap();
+            let error = format!("{}: {}", missing.display(), std::fs::metadata(&missing).unwrap_err());
+            release.send(()).unwrap();
+            let copied = target.join(unrelated.file_name().unwrap());
+            wait_for(&mut h, copied.to_str().unwrap());
+            h.get_by_label("Copy failed");
+
+            h.state_mut().run("window.task_manager", json!({})).unwrap();
+            h.run_steps(3);
+            assert!(h.query_by_label("Copy failed").is_none());
+            h.state_mut().run("window.task_manager", json!({})).unwrap();
+            wait_for(&mut h, "Copy failed");
+            h.get_by_label("Copy Failure Details").click_accesskit();
+            wait_for(&mut h, &error);
+            h.get_by_label("Reconnect missing storage or choose the new location before queuing another copy.");
+            assert!(!target.join(missing.file_name().unwrap()).exists());
+            assert_eq!(std::fs::read(&copied).unwrap(), expected);
+            assert_eq!(std::fs::read(&unrelated).unwrap(), expected);
+            assert_eq!(std::fs::read_dir(&target).unwrap().count(), 2);
             assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
         });
         std::fs::remove_dir_all(folder).unwrap();
