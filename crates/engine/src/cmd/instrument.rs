@@ -116,6 +116,7 @@ fn set_instrument(e: &mut Engine, p: &Value) -> Result<Value> {
     for (k, v) in values {
         ins.params.insert(k, v);
     }
+    soundcraft_model::plugin_aux::clear_slot(&mut e.session_mut().edit, t, None);
     if let Some(tr) = e.session_mut().track_mut(t) {
         tr.instrument = Some(ins);
     }

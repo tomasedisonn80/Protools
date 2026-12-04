@@ -3,7 +3,7 @@
 use crate::ffi::{Bundle, Instance, RawParam};
 use crate::plugin::ClapPlugin;
 use crate::scan as paths;
-use crate::{ClapDescriptor, ClapError, parse_id};
+use crate::{AudioPort, ClapDescriptor, ClapError, parse_id};
 use clap_sys::ext::params::{CLAP_PARAM_IS_ENUM, CLAP_PARAM_IS_HIDDEN, CLAP_PARAM_IS_READONLY, CLAP_PARAM_IS_STEPPED};
 use soundcraft_dsp::{ParamInfo, Plugin, PluginInfo, Taper, Unit};
 use std::collections::{HashMap, HashSet};
@@ -20,6 +20,7 @@ struct Registry {
     /// One leaked `PluginInfo` per plugin type that was actually instantiated (bounded by the
     /// number of distinct installed plugins).
     infos: HashMap<String, &'static PluginInfo>,
+    auxiliary_outputs: HashMap<String, Vec<AudioPort>>,
     /// Ids that failed to instantiate (not retried every UI frame).
     failed: HashSet<String>,
 }
@@ -178,6 +179,14 @@ fn instantiate_raw(id: &str) -> Result<(Instance, &'static PluginInfo), ClapErro
                 None => {
                     let i = build_info(&desc, &inst);
                     r.infos.insert(id.to_string(), i);
+                    let ports = inst.audio_ports(false).unwrap_or_default();
+                    let main = crate::plugin::pick_main(&ports);
+                    let auxiliary = ports
+                        .into_iter()
+                        .enumerate()
+                        .filter_map(|(index, port)| (Some(index) != main && port.channels > 0 && port.id != u32::MAX).then_some(port))
+                        .collect();
+                    r.auxiliary_outputs.insert(id.to_string(), auxiliary);
                     i
                 }
             };
@@ -210,4 +219,12 @@ pub fn plugin_info(id: &str) -> Option<&'static PluginInfo> {
     }
     // Instantiate once to learn the parameters (CLAP exposes them only on an instance).
     instantiate_raw(id).ok().map(|(_, info)| info)
+}
+
+pub fn auxiliary_outputs(id: &str) -> Vec<AudioPort> {
+    if plugin_info(id).is_none() {
+        return Vec::new();
+    }
+    let registry = registry().lock().unwrap_or_else(PoisonError::into_inner);
+    registry.auxiliary_outputs.get(id).cloned().unwrap_or_default()
 }

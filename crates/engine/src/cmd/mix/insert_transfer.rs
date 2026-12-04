@@ -4,7 +4,7 @@ use crate::{Engine, Result};
 use serde_json::{Value, json};
 use soundcraft_model::{
     AutoParam, AutomationLane, AutomationLaneAccess, BusId, INSERT_SLOTS, Insert, Session, TrackId, automation_lane_flag,
-    plugin_automation_arm_prefix, sidechain,
+    plugin_automation_arm_prefix, plugin_aux, sidechain,
 };
 
 #[derive(Clone, Copy)]
@@ -35,6 +35,7 @@ struct Contents {
     lanes: Vec<AutomationLane>,
     flags: Vec<(usize, String)>,
     key: Option<BusId>,
+    auxiliary: Vec<(u32, BusId)>,
 }
 
 impl Contents {
@@ -47,13 +48,22 @@ impl Contents {
             flags.extend(session.edit.flags.iter().filter_map(|flag| flag.strip_prefix(prefix).map(|tail| (index, tail.to_owned()))));
         }
         let key = sidechain::insert_key(&session.edit, address.track, address.slot);
-        Some(Self { insert, lanes, flags, key, mono_settings: soundcraft_model::multi_mono::settings(&session.edit, address.track, address.slot) })
+        let auxiliary = plugin_aux::routes(&session.edit)
+            .filter(|route| {
+                route.track == address.track
+                    && route.slot == Some(address.slot)
+                    && insert.as_ref().is_some_and(|insert| insert.plugin == route.plugin)
+            })
+            .map(|route| (route.port, route.bus))
+            .collect();
+        Some(Self { insert, lanes, flags, key, auxiliary, mono_settings: soundcraft_model::multi_mono::settings(&session.edit, address.track, address.slot) })
     }
 
     fn write(self, session: &mut Session, address: Address) {
         if let Some(track) = session.track_mut(address.track)
             && let Some(insert) = track.mixer.inserts.get_mut(address.slot)
         {
+            let plugin = self.insert.as_ref().map(|insert| insert.plugin.clone());
             *insert = self.insert;
             track.automation.retain(|lane| !address.matches(lane));
             track.automation.extend(self.lanes.into_iter().map(|mut lane| {
@@ -67,6 +77,12 @@ impl Contents {
             session.edit.flags.extend(self.flags.into_iter().map(|(index, tail)| format!("{}{tail}", prefixes[index])));
             sidechain::set_insert_key(&mut session.edit, address.track, address.slot, self.key);
             soundcraft_model::multi_mono::set_settings(&mut session.edit, address.track, address.slot, self.mono_settings);
+            plugin_aux::clear_slot(&mut session.edit, address.track, Some(address.slot));
+            if let Some(plugin) = plugin {
+                for (port, bus) in self.auxiliary {
+                    plugin_aux::set(&mut session.edit, address.track, Some(address.slot), port, &plugin, Some(bus));
+                }
+            }
         }
     }
 }

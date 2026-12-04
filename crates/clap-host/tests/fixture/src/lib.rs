@@ -14,6 +14,7 @@
 //!   advertised layout (2.0 once the host set the offline render mode through `clap.render`), -1.0
 //!   when they do not.
 //!
+//! - `org.soundcraft.test.aux-output`: distinct stereo main and auxiliary signals for routing tests.
 //! - `org.soundcraft.test.offline-effect`: original stereo gain and sample delay for offline tests.
 //!   Mode B rejects a block that starts with a negative trigger. Mode C switches delay length.
 //! - `org.soundcraft.test.refuse-offline`: shares the gain controls and explicitly declines
@@ -70,6 +71,8 @@ const fn wide_desc(id: &'static CStr, name: &'static CStr) -> clap_plugin_descri
 static WIDE16_DESC: clap_plugin_descriptor = wide_desc(c"org.soundcraft.test.wide16", c"Fixture Wide 16x64");
 static WIDE17_DESC: clap_plugin_descriptor = wide_desc(c"org.soundcraft.test.wide17ports", c"Fixture Wide 17 ports");
 static WIDE65_DESC: clap_plugin_descriptor = wide_desc(c"org.soundcraft.test.wide65ch", c"Fixture Wide 65 channels");
+
+static AUX_DESC: clap_plugin_descriptor = wide_desc(c"org.soundcraft.test.aux-output", c"Fixture Auxiliary Output");
 
 static GAIN_DESC: clap_plugin_descriptor = clap_plugin_descriptor {
     clap_version: CLAP_VERSION,
@@ -286,6 +289,24 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
     let n = pr.frames_count as usize;
     let ev = unsafe { &*pr.in_events };
     let count = unsafe { (ev.size.unwrap())(pr.in_events) };
+    if std::ptr::eq(f.plugin.desc, &AUX_DESC) {
+        if pr.audio_outputs_count != 2 {
+            return CLAP_PROCESS_ERROR;
+        }
+        for (port, signal) in [[0.125, 0.25], [-0.375, -0.625]].iter().enumerate() {
+            // SAFETY: The two output ports and their stereo buffers were negotiated at prepare.
+            let output = unsafe { &*pr.audio_outputs.add(port) };
+            if output.channel_count != 2 {
+                return CLAP_PROCESS_ERROR;
+            }
+            for (channel, &value) in signal.iter().enumerate() {
+                // SAFETY: CLAP grants one writable host buffer per channel for these frames.
+                let samples = unsafe { std::slice::from_raw_parts_mut(*output.data32.add(channel), n) };
+                samples.fill(value);
+            }
+        }
+        return CLAP_PROCESS_CONTINUE;
+    }
     if let Some((ports, channels)) = f.wide {
         unsafe { fill_wide(pr, ports, channels, n, if f.offline { 2.0 } else { 1.0 }) };
         return CLAP_PROCESS_CONTINUE;
@@ -443,8 +464,9 @@ unsafe extern "C" fn ports_get(p: *const clap_plugin, index: u32, is_input: bool
             return false;
         }
         let info = unsafe { &mut *info };
-        info.id = index * 2 + u32::from(is_input);
-        write_name(&mut info.name, c"wide");
+        let auxiliary = std::ptr::eq(unsafe { fx(p) }.plugin.desc, &AUX_DESC) && !is_input && index == 1;
+        info.id = if auxiliary { 37 } else { index * 2 + u32::from(is_input) };
+        write_name(&mut info.name, if auxiliary { c"Isolated Return" } else { c"wide" });
         info.flags = if index == 0 { CLAP_AUDIO_PORT_IS_MAIN } else { 0 };
         info.channel_count = channels;
         info.port_type = std::ptr::null();
@@ -655,7 +677,7 @@ unsafe extern "C" fn on_main_thread(p: *const clap_plugin) {
 // ---- factory + entry ----
 
 unsafe extern "C" fn factory_count(_f: *const clap_plugin_factory) -> u32 {
-    7
+    8
 }
 
 unsafe extern "C" fn factory_desc(_f: *const clap_plugin_factory, i: u32) -> *const clap_plugin_descriptor {
@@ -667,6 +689,7 @@ unsafe extern "C" fn factory_desc(_f: *const clap_plugin_factory, i: u32) -> *co
         4 => &WIDE65_DESC,
         5 => &OFFLINE_DESC,
         6 => &REFUSE_DESC,
+        7 => &AUX_DESC,
         _ => std::ptr::null(),
     }
 }
@@ -677,6 +700,8 @@ unsafe extern "C" fn factory_create(_f: *const clap_plugin_factory, host: *const
         (&GAIN_DESC as *const _, false, None)
     } else if id == c"org.soundcraft.test.synth" {
         (&SYNTH_DESC as *const _, true, None)
+    } else if id == c"org.soundcraft.test.aux-output" {
+        (&AUX_DESC as *const _, false, Some((2, 2)))
     } else if id == c"org.soundcraft.test.wide16" {
         (&WIDE16_DESC as *const _, false, Some((16, 64)))
     } else if id == c"org.soundcraft.test.wide17ports" {

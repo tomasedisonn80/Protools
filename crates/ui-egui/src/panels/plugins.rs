@@ -4,6 +4,8 @@ use std::io::Write as _;
 mod drum_pads;
 
 mod editor_target;
+mod plugin_aux;
+pub(crate) use plugin_aux::menu as plugin_aux_menu;
 #[cfg(test)]
 mod preset_compare_test;
 mod multi_mono;
@@ -67,6 +69,7 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                             app.toggle_preset_audition(tid, slot);
                         }
                     }
+                    plugin_aux_menu(app, ui, tid, (!instrument).then_some(slot), &ins.plugin);
                     if soundcraft_mix::is_third_party(&ins.plugin) {
                         let open = app.player.as_ref().is_some_and(|p| p.editor_open(tid, slot));
                         let available = app.player.as_ref().is_some_and(|p| p.has_editor(tid, slot));

@@ -15,6 +15,7 @@ mod convolution;
 mod insert_settings;
 mod insert_transfer;
 mod multi_mono;
+mod plugin_aux;
 mod session_presets;
 
 /// Commands for mixer controls, with live input toggles kept outside document history.
@@ -271,6 +272,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{track?, slot, channel: one-based, param, value?: number|null}",
             has_selection,
             multi_mono::set_parameter
+        ),
+        cmd!(
+            "mix.plugin_aux_output",
+            "Route Plugin Auxiliary Output",
+            [],
+            None,
+            "{track?, slot: insert index or instrument, port: CLAP port ID, bus?: bus ID or null}; omit bus to read",
+            has_selection,
+            plugin_aux::assign
         ),
         cmd!("mix.insert_bypass", "Bypass Insert", [], None, "{track?, slot, value?: bool}", has_selection, insert_bypass),
         cmd!(
@@ -1049,6 +1059,7 @@ fn insert(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     sidechain::set_insert_key(&mut s.edit, t, slot, None);
     soundcraft_model::multi_mono::set_settings(&mut s.edit, t, slot, Default::default());
+    soundcraft_model::plugin_aux::clear_slot(&mut s.edit, t, Some(slot));
     let arm_prefix = plugin_automation_arm_prefix(t, slot);
     s.edit.flags.retain(|key| !key.starts_with(&arm_prefix));
     if auto_arm {
@@ -1112,6 +1123,7 @@ fn insert_remove(e: &mut Engine, p: &Value) -> Result<Value> {
         *insert = None;
         sidechain::set_insert_key(&mut s.edit, t, slot, None);
         soundcraft_model::multi_mono::set_settings(&mut s.edit, t, slot, Default::default());
+        soundcraft_model::plugin_aux::clear_slot(&mut s.edit, t, Some(slot));
         let prefix = plugin_automation_arm_prefix(t, slot);
         s.edit.flags.retain(|key| !key.starts_with(&prefix));
     }

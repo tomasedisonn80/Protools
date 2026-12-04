@@ -17,6 +17,9 @@ pub mod aaf_import;
 pub mod appearance;
 pub mod bounce;
 pub mod channel_titles;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../../clap-host/tests/common/mod.rs"]
+pub(crate) mod clap_test_fixture;
 pub mod control;
 pub mod credits;
 pub mod dialogs;
@@ -31,6 +34,7 @@ pub mod menus;
 pub mod mix_window;
 pub mod os_window;
 pub mod palette;
+
 pub mod panels;
 pub mod preferences;
 mod regular_windows;

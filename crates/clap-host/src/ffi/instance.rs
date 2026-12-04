@@ -66,13 +66,6 @@ impl PortBuffers {
 
 // ---- instances -----------------------------------------------------------------------------
 
-/// What one audio port looks like.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct PortInfo {
-    pub channels: u32,
-    pub main: bool,
-}
-
 /// One parameter as reported by `clap_plugin_params.get_info`.
 #[derive(Debug, Clone)]
 pub(crate) struct RawParam {
@@ -242,7 +235,7 @@ impl Instance {
     /// The plugin's audio ports in one direction. A layout beyond `MAX_PORTS` ports or
     /// `MAX_PORT_CHANNELS` channels per port is an error: we never hand a plugin fewer ports or
     /// channels than it advertised.
-    pub fn audio_ports(&self, is_input: bool) -> Result<Vec<PortInfo>, ClapError> {
+    pub fn audio_ports(&self, is_input: bool) -> Result<Vec<crate::AudioPort>, ClapError> {
         // SAFETY: see `params`.
         let Some(p) = (unsafe { self.ports.as_ref() }) else { return Ok(Vec::new()) };
         let (Some(count), Some(get)) = (p.count, p.get) else { return Ok(Vec::new()) };
@@ -264,10 +257,15 @@ impl Instance {
                         info.channel_count
                     )));
                 }
-                out.push(PortInfo { channels: info.channel_count, main: info.flags & CLAP_AUDIO_PORT_IS_MAIN != 0 });
+                out.push(crate::AudioPort {
+                    id: info.id,
+                    name: read_name(&info.name),
+                    channels: info.channel_count,
+                    main: info.flags & CLAP_AUDIO_PORT_IS_MAIN != 0,
+                });
             } else {
                 // Keep port indices aligned: an unreadable port still needs a (silent) buffer slot.
-                out.push(PortInfo { channels: 0, main: false });
+                out.push(crate::AudioPort { id: u32::MAX, name: String::new(), channels: 0, main: false });
             }
         }
         Ok(out)

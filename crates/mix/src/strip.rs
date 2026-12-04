@@ -30,6 +30,7 @@ pub(crate) struct PluginSlot {
     pub(crate) ch: usize,
     pub(crate) plugin: Box<dyn Plugin>,
     pub(crate) mono: Option<super::mono_effects::MonoBank>,
+    pub(crate) aux: super::plugin_aux::AuxOutputs,
     pub(crate) media_key: Option<usize>,
     /// Last values pushed to the plugin, in the insert's parameter-map order.
     pub(crate) applied: Vec<f32>,
@@ -52,6 +53,7 @@ impl PluginSlot {
             ch,
             plugin,
             mono: None,
+            aux: Default::default(),
             media_key: None,
             applied: Vec::new(),
             lanes: Vec::new(),
@@ -353,6 +355,7 @@ impl SlotCtx<'_> {
             ch,
             plugin,
             mono,
+            aux: Default::default(),
             media_key: media.map(|audio| Arc::as_ptr(audio) as usize),
             applied: Vec::new(),
             lanes: Vec::new(),
@@ -510,11 +513,11 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
             render_standard_midi(s, t, strip, live, blk, &mut inst);
         }
         if strip.buf.len() >= 2 {
-            inst.plugin.process(&mut strip.buf, frames);
+            inst.aux.process(inst.plugin.as_mut(), &mut strip.buf, frames);
         } else if let Some(c0) = strip.buf.first_mut() {
             // Mono MIDI track: render the instrument in stereo and fold.
             let mut st = [std::mem::take(c0), std::mem::take(&mut strip.scratch)];
-            inst.plugin.process(&mut st, frames);
+            inst.aux.process(inst.plugin.as_mut(), &mut st, frames);
             let [a, b] = st;
             *c0 = a;
             strip.scratch = b;
@@ -525,6 +528,9 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
         strip.live.advance_audition_tail(frames);
         if contain_failure(&mut inst, &mut strip.buf, frames) {
             strip.failures.record(INSTRUMENT_SLOT);
+        } else {
+            let latency = inst.plugin.latency();
+            inst.aux.produced = Some((SignalAge::Known(latency as u64), latency));
         }
         strip.instrument = Some(inst);
     }
@@ -687,7 +693,11 @@ fn run_inserts(
             send_age = send_age.delayed(pad);
         } else {
             slot.key_alignment.clear();
-            slot.process_audio(signal, frames);
+            if slot.mono.is_some() {
+                slot.process_audio(signal, frames);
+            } else {
+                slot.aux.process(slot.plugin.as_mut(), signal, frames);
+            }
         }
         if contain_failure(slot, signal, frames) {
             strip.failures.record(i);
@@ -696,6 +706,7 @@ fn run_inserts(
         let declared_latency = slot.plugin.latency();
         latency = latency.saturating_add(declared_latency);
         send_age = send_age.delayed(declared_latency);
+        slot.aux.produced = Some((send_age, latency.saturating_add(program_delay)));
         if gr == 0.0 {
             gr = slot.plugin.gain_reduction_db();
         }
@@ -768,6 +779,9 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
     let Block { pos, frames, any_solo, click_track, .. } = blk;
     strip.console_activity = None;
     strip.clip_midi_activity = false;
+    for slot in strip.plugins.iter_mut().flatten().chain(strip.instrument.as_mut()) {
+        slot.aux.produced = None;
+    }
     zero_buf(&mut strip.buf, frames);
     let channels = strip.input_channels();
     let mut input_age = SignalAge::Known(0);
@@ -1008,6 +1022,7 @@ mod apply_params_tests {
                 mono: None,
                 media_key: None,
                 plugin,
+                aux: Default::default(),
                 applied: Vec::new(),
                 lanes: Vec::new(),
                 key_alignment: Default::default(),

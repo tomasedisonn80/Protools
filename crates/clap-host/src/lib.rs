@@ -73,6 +73,28 @@ pub struct ClapDescriptor {
     pub path: PathBuf,
 }
 
+/// A CLAP audio port, addressed by its stable id rather than its list index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioPort {
+    pub id: u32,
+    pub name: String,
+    pub channels: u32,
+    pub main: bool,
+}
+
+/// Auxiliary outputs advertised by a CLAP plug-in, excluding the host's chosen main port.
+pub fn auxiliary_outputs(id: &str) -> Vec<AudioPort> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        registry::auxiliary_outputs(id)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = id;
+        Vec::new()
+    }
+}
+
 /// Why a CLAP operation failed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ClapError {

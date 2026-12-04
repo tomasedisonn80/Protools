@@ -78,6 +78,7 @@ impl AutomationWriteType {
 pub mod metronome;
 mod midi_input;
 pub mod playlist_lane;
+pub mod plugin_aux;
 pub mod recording;
 pub mod sidechain;
 pub mod source_timestamp;

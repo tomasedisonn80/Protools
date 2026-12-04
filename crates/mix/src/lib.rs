@@ -72,6 +72,7 @@ mod mono_effects;
 mod mpe;
 mod offline;
 mod pan;
+mod plugin_aux;
 mod routing;
 mod send_automation;
 mod strip;
@@ -315,6 +316,9 @@ impl MixEngine {
     pub fn reset(&mut self) {
         self.audition = [None; 2];
         for s in self.strips.values_mut() {
+            for slot in s.plugins.iter_mut().flatten().chain(s.instrument.as_mut()) {
+                slot.aux.reset();
+            }
             for p in s.plugins.iter_mut().flatten() {
                 p.reset_audio();
                 p.key_alignment.clear();
@@ -467,6 +471,11 @@ impl MixEngine {
                     slot.sync_mono_settings(i, soundcraft_model::multi_mono::settings(&s.edit, t.id, idx));
                 }
             }
+            for (index, slot) in strip.plugins.iter_mut().enumerate() {
+                if let Some(slot) = slot {
+                    slot.aux.configure(s, t.id, Some(index), &slot.id, mb);
+                }
+            }
             let want = t.instrument.as_ref().filter(|_| frozen.is_none());
             let ich = ch.max(2);
             if strip.instrument.as_ref().map(|p| (p.id.as_str(), p.ch)) != want.map(|i| (i.plugin.as_str(), ich))
@@ -484,6 +493,9 @@ impl MixEngine {
                 && let Some(instrument) = &mut strip.instrument
             {
                 strip.live.release_audition(instrument.plugin.as_mut());
+            }
+            if let Some(slot) = &mut strip.instrument {
+                slot.aux.configure(s, t.id, None, &slot.id, mb);
             }
             sync_sample(strip, want, s);
         }
@@ -961,6 +973,12 @@ impl MixEngine {
         m.plugin_failures = strip.failures;
         m.delay =
             Some(StripDelay { reported: strip.reported_latency, compensation: strip.key_program_delay + strip.align.len + strip.out_extra.len });
+        if !strip.muted {
+            let alignment = edit.delay_compensation.then_some((strip.reported_latency + strip.key_program_delay, strip.align.len));
+            for slot in strip.plugins.iter_mut().flatten().chain(strip.instrument.as_mut()) {
+                slot.aux.mix_to_busses(&mut self.busses, frames, alignment);
+            }
+        }
         let src_fmt = strip_format(t, strip.buf.len());
         let inactive_sends = self.route_settings.sends(t.id);
         let lfe_only = self.route_settings.surround_lfe_only(t.id);

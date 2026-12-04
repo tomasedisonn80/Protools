@@ -2407,3 +2407,7 @@ automation	trim	微调
 	Speakers	扬声器
 	Room Grid	房间网格
 	Blank Room	空白房间
+	Plugin Auxiliary Outputs	插件辅助输出
+	Route Plugin Auxiliary Output	路由插件辅助输出
+	Auxiliary Output {}	辅助输出 {}
+	No Output	无输出
