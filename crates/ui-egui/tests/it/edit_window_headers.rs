@@ -707,3 +707,57 @@ fn keep_clip_gain_checkbox_prints_the_effect_with_gain_controls_left_editable() 
     let pcm = soundcraft_mix::render_clips(s, track, clip.range());
     assert!((pcm[0][0] - pcm[0][2048]).abs() > 0.05);
 }
+
+#[test]
+fn stereo_pair_control_assigns_matching_mono_clips_and_prints_a_right_side_echo() {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+    use soundcraft_time::Range;
+    use std::collections::BTreeMap;
+
+    let mut session = Session::default();
+    let rate = session.sample_rate.hz();
+    let delay = rate as usize / 20;
+    let range = Range::new(4_000, 4_000 + (delay * 4) as i64);
+    let left = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Upper"));
+    let right = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Lower"));
+    let mut samples = vec![0.0; range.len() as usize];
+    let impulse = delay / 4;
+    samples[impulse] = 0.8;
+    let pcm = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![samples] };
+    let source = soundcraft_engine::io::add_source(&mut session, "Generated impulse", pcm, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Left input", source, 0, range.start, range.len());
+    soundcraft_engine::edit::place_clip(&mut session, left, clip);
+    session.edit.selected_tracks = vec![right, left];
+    session.edit.selection = range;
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    soundcraft_ui_egui::menus::invoke_menu(&mut app, "audiosuite.process", "AudioSuite > Delay > Mod Delay III");
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    let params = egui::Id::unique(("as_params", "mod_delay".to_owned()));
+    let configured: BTreeMap<String, f32> =
+        [("time", 50.0), ("feedback", 50.0), ("mix", 100.0), ("crossfeed", 100.0)].into_iter().map(|(id, value)| (id.to_owned(), value)).collect();
+    h.ctx.data_mut(|data| data.insert_temp(params, configured));
+    h.run_steps(4);
+    h.get_by_label("Process mono tracks as a stereo pair").click();
+    h.run_steps(2);
+    h.get_by_label("Left channel Upper");
+    h.get_by_label("Right channel Lower");
+    h.get_by_label("Render").click();
+    h.run_steps(4);
+
+    let s = h.state().engine.session();
+    for (track, arrival) in [(left, impulse + delay), (right, impulse + 2 * delay)] {
+        let [printed] = s.track(track).unwrap().clips() else { panic!("expected one aligned clip on each track") };
+        assert_eq!(printed.range(), range);
+        let pcm = &s.pool.get(printed.source().unwrap()).unwrap().buffer.channels;
+        assert_eq!(pcm.len(), 1);
+        assert!(pcm[0][arrival] > 0.2);
+        assert!(pcm[0][..arrival].iter().all(|x| x.abs() < 1e-6));
+    }
+}

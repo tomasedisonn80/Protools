@@ -10,6 +10,7 @@ use soundcraft_model::FileFormat;
 use soundcraft_model::{Clip, ClipContent, ClipId, Session, TrackId, TrackKind};
 
 mod preview;
+mod stereo_pair;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -18,7 +19,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "AudioSuite Process",
             [],
             None,
-            "{process: <effect id from engine.plugins, engine.clap_plugins or engine.vst3_plugins> | normalize | reverse | invert | gain | duplicate | time_stretch | pitch_shift | varispeed | speed_ramp | signal_generator, params?: {..}, clips?, tracks?, start?, end?, handle_seconds?: 0..60, whole_source?: bool, retain_tails?: bool, reverse_effect?: bool, preserve_clip_gain?: bool, use_in_playlist?: bool, continuous?: bool} — continuous=true renders the exact edit range on each selected audio track; use_in_playlist=false returns processed source IDs without placing clips; handles retain processed audio beyond the selected clips for length-preserving effects; signal_generator fills start..end (default: the selection) on each selected audio track; speed_ramp takes change (0 slow down, 1 speed up), selection (0 fit to, 1 extend) and fades (1 on, 0 off)",
+            "{process: <effect id from engine.plugins, engine.clap_plugins or engine.vst3_plugins> | normalize | reverse | invert | gain | duplicate | time_stretch | pitch_shift | varispeed | speed_ramp | signal_generator, params?: {..}, clips?, tracks?, start?, end?, handle_seconds?: 0..60, whole_source?: bool, retain_tails?: bool, reverse_effect?: bool, preserve_clip_gain?: bool, stereo_pair?: bool, use_in_playlist?: bool, continuous?: bool} — continuous=true renders the exact edit range on each selected audio track; use_in_playlist=false returns processed source IDs without placing clips; handles retain processed audio beyond the selected clips for length-preserving effects; signal_generator fills start..end (default: the selection) on each selected audio track; speed_ramp takes change (0 slow down, 1 speed up), selection (0 fit to, 1 extend) and fades (1 on, 0 off)",
             has_selection,
             process
         ),
@@ -27,7 +28,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Audition Offline Effect",
             [],
             None,
-            "{process, params?, clips?, tracks?, start?, end?, handle_seconds?, whole_source?, continuous?, retain_tails?, reverse_effect?, preserve_clip_gain?, bypass?: bool} previews the effect through desktop audio",
+            "{process, params?, clips?, tracks?, start?, end?, handle_seconds?, whole_source?, continuous?, retain_tails?, reverse_effect?, preserve_clip_gain?, stereo_pair?, bypass?: bool} previews the effect through desktop audio",
             has_selection,
             preview::start
         ),
@@ -240,6 +241,29 @@ fn editable_clip_gain(p: &Value, process: &str, per_clip: bool, use_in_playlist:
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RegionMode {
+    Clips,
+    Continuous,
+    StereoPair,
+}
+
+impl RegionMode {
+    fn from_options(p: &Value, process: &str, scope: ClipScope) -> Result<Self> {
+        let continuous =
+            p.get("continuous").map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad("audiosuite.process", "continuous must be boolean")))?;
+        if stereo_pair::requested(p)? {
+            stereo_pair::validate_options(p, process, scope, continuous)?;
+            return Ok(Self::StereoPair);
+        }
+        if continuous {
+            validate_continuous(p, process, scope)?;
+            return Ok(Self::Continuous);
+        }
+        Ok(Self::Clips)
+    }
+}
+
 /// Process each target clip's audio into a new source, optionally using it in the playlist.
 fn process(e: &mut Engine, p: &Value) -> Result<Value> {
     process_with_budget(e, p, soundcraft_mix::MAX_RENDER_SAMPLES)
@@ -275,14 +299,8 @@ fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Resul
         None => true,
     };
     let scope = ClipScope::from_options(e, p, &name, reverse_effect)?;
-    let continuous = match p.get("continuous") {
-        Some(value) => value.as_bool().ok_or_else(|| bad("audiosuite.process", "continuous must be boolean"))?,
-        None => false,
-    };
-    let editable_gain = editable_clip_gain(p, &name, !continuous, use_in_playlist)?;
-    if continuous {
-        validate_continuous(p, &name, scope)?;
-    }
+    let region = RegionMode::from_options(p, &name, scope)?;
+    let editable_gain = editable_clip_gain(p, &name, region == RegionMode::Clips, use_in_playlist)?;
     if soundcraft_dsp::is_generator(&name) && p.get("clips").is_none() && p.get("clip").is_none() {
         let r = range_param(e, "audiosuite.process", p)?;
         if !r.is_empty() {
@@ -336,8 +354,10 @@ fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Resul
         Ok(out)
     };
 
-    if continuous {
-        return render_continuous(e, p, &name, use_in_playlist, most, render, sample_budget);
+    match region {
+        RegionMode::StereoPair => return stereo_pair::Pair::selection(e, p)?.render(e, &name, use_in_playlist, most, sample_budget, render),
+        RegionMode::Continuous => return render_continuous(e, p, &name, use_in_playlist, most, render, sample_budget),
+        RegionMode::Clips => {}
     }
     let ids = clip_scope_ids(e, p, scope)?;
     if ids.is_empty() {

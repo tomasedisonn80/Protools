@@ -1,6 +1,6 @@
 use super::{
     AudioBuffer, Clip, ClipId, ClipScope, Engine, Range, Result, Session, TransportRequest, Value, bad, clip_scope_ids, json, process_with_budget,
-    range_param, reverse_effect, str_param, tracks_param,
+    range_param, reverse_effect, stereo_pair, str_param, tracks_param,
 };
 use crate::OfflinePreview;
 use soundcraft_model::{ChannelFormat, TrackId};
@@ -26,18 +26,11 @@ pub(super) fn start(e: &mut Engine, params: &Value) -> Result<Value> {
         None => false,
     };
     preview_params.insert("use_in_playlist".into(), Value::Bool(true));
-    let (input_clips, selection) = inputs(e, params)?;
-    let mut snapshot = e.session().clone();
-    // Place the result temporarily to preserve the same fades, gain and handles heard after Render.
-    for track in &mut snapshot.tracks {
-        if let Some(playlist) = track.playlist_mut() {
-            for clip in &mut playlist.clips {
-                clip.edit_locked = false;
-                clip.time_locked = false;
-            }
-        }
+    if stereo_pair::requested(params)? {
+        return audition_pair(e, &Value::Object(preview_params), bypass);
     }
-    let mut preview = Engine::new(snapshot);
+    let (input_clips, selection) = inputs(e, params)?;
+    let mut preview = unlocked_preview(e.session());
     let rendered = process_with_budget(&mut preview, &Value::Object(preview_params), MAX_AUDITION_SAMPLES)?;
     let output_clips = if let Some(new) = rendered["clips"].as_array() {
         new.iter().filter_map(|id| id.as_u64().map(ClipId)).collect()
@@ -59,6 +52,36 @@ pub(super) fn start(e: &mut Engine, params: &Value) -> Result<Value> {
     let range = Range::new(span.start, span.start.saturating_add(frames as i64));
     let dry = original.listen(&dry_snapshot, range, frames);
     let processed = processed.listen(preview.session(), range, frames);
+    queue_audio(e, dry, processed, bypass)
+}
+
+fn unlocked_preview(s: &Session) -> Engine {
+    let mut snapshot = s.clone();
+    // Place the result temporarily to preserve the same edits heard after Render.
+    for track in &mut snapshot.tracks {
+        if let Some(playlist) = track.playlist_mut() {
+            for clip in &mut playlist.clips {
+                clip.edit_locked = false;
+                clip.time_locked = false;
+            }
+        }
+    }
+    Engine::new(snapshot)
+}
+
+fn audition_pair(e: &mut Engine, params: &Value, bypass: bool) -> Result<Value> {
+    let pair = stereo_pair::Pair::selection(e, params)?;
+    let mut preview = unlocked_preview(e.session());
+    process_with_budget(&mut preview, params, MAX_AUDITION_SAMPLES)?;
+    let limit = e.session().sample_rate.hz().saturating_mul(AUDITION_SECONDS) as i64;
+    let range = Range::new(pair.range.start, pair.range.end.min(pair.range.start.saturating_add(limit)));
+    let dry = pair.capture(e.session(), range);
+    let processed = pair.capture(preview.session(), range);
+    queue_audio(e, dry, processed, bypass)
+}
+
+fn queue_audio(e: &mut Engine, dry: AudioBuffer, processed: AudioBuffer, bypass: bool) -> Result<Value> {
+    let frames = processed.frames();
     e.transport_requests.push(TransportRequest::OfflinePreview(Arc::new(OfflinePreview { dry, processed, bypass })));
     Ok(json!({"queued": true, "frames": frames, "bypass": bypass}))
 }

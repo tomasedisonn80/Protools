@@ -260,3 +260,79 @@ fn offline_gain_retains_editable_clip_gain_and_applies_it_once_after_reopen() {
     assert_eq!(original.sample_rate, pcm.sample_rate);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn stereo_pair_delay_routes_repeats_to_aligned_mono_files_and_reopens_portably() {
+    use soundcraft_time::Range;
+
+    let mut session = Session::default();
+    let rate = session.sample_rate.hz();
+    let period = rate as usize / 20;
+    let impulse = period / 8;
+    let range = Range::new(10_000, 10_000 + (period * 4) as i64);
+    let left = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Left mono"));
+    let right = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Right mono"));
+    let untouched = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Unselected stereo"));
+    let mut signal = vec![0.0; range.len() as usize];
+    signal[impulse] = 0.8;
+    let source = io::add_source(&mut session, "Generated impulse", AudioBuffer { sample_rate: rate, channels: vec![signal] }, None, FileFormat::Wav);
+    let left_input = Clip::audio(session.new_clip_id(), "Left input", source, 0, range.start, range.len());
+    edit::place_clip(&mut session, left, left_input);
+    let extra = AudioBuffer { sample_rate: rate, channels: vec![vec![0.125; 200], vec![-0.25; 200]] };
+    let extra = io::add_source(&mut session, "Generated unselected audio", extra, None, FileFormat::Wav);
+    let unrelated = Clip::audio(session.new_clip_id(), "Do not process", extra, 0, range.start, 200);
+    edit::place_clip(&mut session, untouched, unrelated);
+    let outside = Clip::audio(session.new_clip_id(), "After the selection", source, 0, range.end, 64);
+    edit::place_clip(&mut session, right, outside.clone());
+    let mut engine = Engine::new(session);
+    let before = engine.session_arc();
+    let mut options = json!({
+        "stereo_pair": true, "start": range.start, "end": range.end, "tracks": [left, untouched], "process": "mod_delay",
+        "params": {"time": 50.0, "feedback": 50.0, "mix": 100.0, "crossfeed": 100.0}
+    });
+    assert!(engine.execute("audiosuite.process", &options).unwrap_err().to_string().contains("two mono audio tracks"));
+    assert_eq!(engine.session(), before.as_ref());
+    assert!(engine.undo_history().is_empty());
+
+    options["tracks"] = json!([left, right]);
+    engine.execute("audiosuite.preview", &options).unwrap();
+    let [TransportRequest::OfflinePreview(preview)] = engine.transport_requests.as_slice() else { panic!("expected an audition") };
+    assert!(preview.dry.channels[0][impulse] > 0.75);
+    assert!(preview.dry.channels[1].iter().all(|&sample| sample == 0.0));
+    let audition = preview.processed.channels.clone();
+    let result = engine.execute("audiosuite.process", &options).unwrap();
+    assert_eq!(result["tracks"], json!([left, right]));
+    let [dry_first, crossfed] = audition.as_slice() else { panic!("expected stereo audition") };
+    assert!(dry_first[impulse + period] > 0.5);
+    assert!(crossfed[..impulse + 2 * period].iter().all(|x| x.abs() < 1e-6));
+    assert!(crossfed[impulse + 2 * period] > 0.20);
+    assert!(dry_first[impulse + 2 * period].abs() < 1e-6);
+    assert_eq!(engine.session().track(untouched), before.track(untouched));
+    assert_eq!(engine.session().find_clip(outside.id).unwrap().1, &outside);
+    assert_eq!(engine.undo_history().len(), 1);
+    assert!(engine.undo());
+    assert_eq!(engine.session(), before.as_ref());
+    assert!(engine.redo());
+
+    let temporary = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-paired-delay").unwrap();
+    let root = temporary.join("Studio");
+    let document = root.join("Paired.scraft");
+    io::save_session(&mut engine, document.to_str().unwrap()).unwrap();
+    let moved = temporary.join("Moved Studio");
+    std::fs::rename(root, &moved).unwrap();
+    let document = moved.join("Paired.scraft");
+    let mut reopened = Engine::default();
+    assert!(io::open_session(&mut reopened, document.to_str().unwrap()).unwrap().is_empty());
+    for (track, expected) in [left, right].into_iter().zip(audition) {
+        let s = reopened.session();
+        let clip = s.track(track).unwrap().clips().first().unwrap();
+        assert_eq!(clip.range(), range);
+        let source = s.source(clip.source().unwrap()).unwrap();
+        let path = io::stored_path(&source.path, &document).unwrap();
+        assert!(path.starts_with(&moved));
+        let (_, file) = craft_audio::decode(&std::fs::read(path).unwrap(), Some("wav")).unwrap();
+        assert_eq!(file.channels, [expected]);
+    }
+    assert_eq!(reopened.session().find_clip(outside.id).unwrap().1, &outside);
+    std::fs::remove_dir_all(temporary).unwrap();
+}
