@@ -19,7 +19,7 @@ pub(super) fn menu(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, slot: 
         return;
     }
     let state = ui.scope_id().with((track, slot, plugin.id, "object automation mapping"));
-    ui.menu_button(text("Copy Object Position Automation"), |ui| {
+    ui.collapsing(text("Copy Object Position Automation"), |ui| {
         let mut mapping = ui.data(|data| data.get_temp::<Mapping>(state)).unwrap_or_default();
         for (index, axis) in ["Left–Right", "Front–Back", "Height"].into_iter().enumerate() {
             ui.horizontal(|ui| {
@@ -43,16 +43,12 @@ pub(super) fn menu(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, slot: 
         let valid = x.is_some() && y.is_some() && z.is_some() && x != y && x != z && y != z;
         ui.horizontal(|ui| {
             for (direction, label) in [("to_track", "Copy to Track"), ("to_plugin", "Copy to Plug-in")] {
-                if ui.add_enabled(valid, egui::Button::new(text(label))).clicked()
-                    && app
-                        .run(
-                            "automation.transfer_object_pan",
-                            json!({"track": track.0, "slot": slot, "direction": direction,
+                if ui.add_enabled(valid, egui::Button::new(text(label))).clicked() {
+                    let _ = app.run(
+                        "automation.transfer_object_pan",
+                        json!({"track": track.0, "slot": slot, "direction": direction,
                         "parameters": mapping.parameters, "reverse_axes": mapping.reversed}),
-                        )
-                        .is_ok()
-                {
-                    ui.close();
+                    );
                 }
             }
         });
