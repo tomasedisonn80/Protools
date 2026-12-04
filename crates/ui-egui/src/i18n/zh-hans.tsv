@@ -2970,3 +2970,7 @@ mix	{} +{}	{} +{}
 	Restored automatic checkpoint.	已恢复自动检查点。
 	Restore Version Checkpoint	恢复版本检查点
 	Apply Version Checkpoint Retention	应用版本检查点保留规则
+	Reference Picture to Linear Timecode	使用线性时间码同步画面
+	Waiting for picture reference	正在等待画面参考信号
+	Picture reference locked	画面参考已锁定
+	Picture reference locked at {address}	画面参考已锁定至 {address}

@@ -2,6 +2,8 @@
 
 use crate::Session;
 
+pub const PICTURE_REFERENCE: &str = "video.picture_ltc_reference";
+
 pub const INPUT_CHANNEL_KEY: &str = "audio.linear_timecode.input";
 
 pub fn source(session: &Session) -> Option<u16> {

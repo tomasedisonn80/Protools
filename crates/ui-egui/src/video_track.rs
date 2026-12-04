@@ -701,6 +701,11 @@ impl VideoPool {
         self.current.as_ref().filter(|c| c.0 == key).map(|c| &c.2)
     }
 
+    /// Frame index of the decoded picture currently available to the Video window.
+    pub fn current_frame(&self, key: MovieKey) -> Option<usize> {
+        self.current.as_ref().filter(|c| c.0 == key).map(|c| c.1)
+    }
+
     pub fn current_error(&self, key: MovieKey) -> Option<&str> {
         self.current_err.as_ref().filter(|c| c.0 == key).map(|c| c.1.as_str())
     }

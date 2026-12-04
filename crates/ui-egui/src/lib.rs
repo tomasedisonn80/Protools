@@ -709,6 +709,7 @@ pub struct SoundApp {
     midi_scan_at: f64,
     ltc_source: Option<(u16, soundcraft_time::FrameRate)>,
     ltc_chase_clock: Option<f64>,
+    picture_ltc: Option<(Samples, Option<f64>)>,
     midi_chase_started: bool,
     pub(crate) midi_step: app::LiveStepInput,
     midi_chase_lock_frames: Option<u16>,

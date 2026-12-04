@@ -232,7 +232,8 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
     let mut stretch = app.ui.video_stretch_picture;
     let modal_open = app.ui.show_preferences || app.dialogs.open_name().is_some();
     let order = if always_on_top && !modal_open { egui::Order::Foreground } else { egui::Order::Middle };
-    let playing = app.is_playing();
+    let reference = app.picture_reference_status();
+    let playing = reference.map_or_else(|| app.is_playing(), |(_, locked)| locked.is_some());
     let window = egui::Window::new(crate::localization::text("Video"))
         .id(egui::Id::unique("Video"))
         .open(&mut open)
@@ -283,6 +284,17 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
                 ui.selectable_value(&mut stretch, false, text("Fit"));
                 ui.selectable_value(&mut stretch, true, text("Stretch"));
             });
+            let mut external = app.picture_reference_enabled();
+            if ui.checkbox(&mut external, text("Reference Picture to Linear Timecode")).changed() {
+                let _ = app.run("video.picture_ltc_reference", json!({"value":external}));
+            }
+            if let Some((status, locked)) = reference {
+                let label = locked.map_or_else(
+                    || text(status).to_owned(),
+                    |at| crate::localized_format!("Picture reference locked at {address}", address = s.format_position(at, TimeFormat::Timecode)),
+                );
+                ui.label(label);
+            }
             picture_raster_control(app, ui, raster);
             picture_pull_control(app, ui, &s);
             audio_pull_control(app, ui, &s);

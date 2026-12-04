@@ -263,6 +263,17 @@ fn track_edit_lock(engine: &mut Engine, params: &Value) -> Result<Value> {
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        cmd!(noundo "video.picture_ltc_reference", "Reference Picture to Linear Timecode", [], None,
+        "{value?: bool} — follow the selected LTC input for picture presentation", always, |e, p| {
+            let key = soundcraft_model::linear_timecode_input::PICTURE_REFERENCE;
+            if let Some(value) = p.get("value") {
+                let value = value.as_bool().ok_or_else(|| bad("video.picture_ltc_reference", "value must be a boolean"))?;
+                if value != e.session().edit.flag(key) {
+                    e.session_mut().edit.set_flag(key, value);
+                }
+            }
+            Ok(json!({"value": e.session().edit.flag(key)}))
+        }),
         cmd!(noundo "video.online", "Video Track Online", ["Options"], None, "{value?: bool} (toggles when omitted) — when offline the Video window and the Video track stop decoding pictures", always, |e, p| {
             let s = e.session_mut();
             let online = p.get("value").and_then(Value::as_bool).unwrap_or(s.edit.flag(OFFLINE_FLAG));

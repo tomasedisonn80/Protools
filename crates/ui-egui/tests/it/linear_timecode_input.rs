@@ -127,3 +127,70 @@ fn hardware_ltc_input_locks_to_adjacent_frames_and_surfaces_a_discontinuity() {
     assert!(pcm[0] < -0.25, "playback reacquires at the frame 22 cue");
     assert!(harness.state().ui.status.contains("01:00:00:21"));
 }
+
+#[test]
+fn picture_reference_presents_the_external_frame_and_holds_it_on_loss() {
+    use soundcraft_ui_egui::video_track::MovieKey;
+
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-picture-reference").unwrap();
+    let path = root.join("Original frame reference.mov");
+    let clock = soundcraft_video::isobmff::TimecodeConfig { timescale: 25, frame_duration: 1, frames_per_second: 25, ..Default::default() };
+    std::fs::write(&path, soundcraft_video::synth::mjpeg_timecode_mov(25, clock, 0).unwrap()).unwrap();
+    let mut engine = Engine::default();
+    engine.execute("file.import_video", &json!({"path":path,"at":0,"import_audio":false})).unwrap();
+    engine.session_mut().frame_rate = FrameRate::Fps25;
+    engine.session_mut().timecode_start = 3600 * 48_000;
+    engine.execute("setup.linear_timecode_input", &json!({"channel":2})).unwrap();
+    let key = MovieKey::new(engine.session().videos[0].id, path.to_str().unwrap());
+    let (player, _playback) = Player::callback_fixture(engine.session_arc());
+    let (recorder, mut input) = Recorder::callback_fixture(48_000, 2);
+    let mut app = SoundApp::new(engine, Some(player), Services::default());
+    app.recorder = Some(recorder);
+    app.ui.show_video = true;
+    let mut harness =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    harness.run_steps(3);
+    harness.get_by_role_and_label(Role::CheckBox, "Reference Picture to Linear Timecode").click();
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Waiting for picture reference").is_some());
+
+    let signal = biphase(&[6, 7, 8, 9], 1);
+    for chunk in signal[..(2 * FRAME + 1) * 2].chunks(2 * 257) {
+        input(chunk);
+    }
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Picture reference locked at 01:00:00:08").is_some());
+
+    let wait_frame = |harness: &mut Harness<'_, SoundApp>, expected| {
+        for _ in 0..100 {
+            if harness.state().video.current_frame(key) == Some(expected) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            harness.run_steps(1);
+        }
+        assert_eq!(harness.state().video.current_frame(key), Some(expected));
+    };
+    wait_frame(&mut harness, 8);
+    for chunk in signal[(2 * FRAME + 1) * 2..(3 * FRAME + 1) * 2].chunks(2 * 257) {
+        input(chunk);
+    }
+    wait_frame(&mut harness, 9);
+    input(&vec![0.0; 4 * FRAME]);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Waiting for picture reference").is_some());
+    assert_eq!(harness.state().video.current_frame(key), Some(9));
+    assert_eq!(harness.state().position(), 0);
+    assert!(!harness.state().player.as_ref().unwrap().is_playing());
+
+    harness.get_by_role_and_label(Role::CheckBox, "Reference Picture to Linear Timecode").click();
+    harness.run_steps(3);
+    wait_frame(&mut harness, 0);
+    std::fs::remove_dir_all(root).unwrap();
+}

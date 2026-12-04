@@ -124,6 +124,9 @@ impl SoundApp {
     }
 
     pub(crate) fn picture_position(&self) -> Samples {
+        if let Some((position, _)) = self.picture_ltc {
+            return position;
+        }
         if self.engine.transport.playing
             && let Some(at) = self.player.as_ref().and_then(crate::Player::picture_position)
         {
@@ -2487,6 +2490,7 @@ impl SoundApp {
                     self.cancel_online_recording();
                     self.ltc_source = None;
                     self.ltc_chase_clock = None;
+                    self.picture_ltc = None;
                     self.video.reset_presentation();
                     self.last_pulled_picture_position = None;
                     self.waiting_for_midi_note = false;

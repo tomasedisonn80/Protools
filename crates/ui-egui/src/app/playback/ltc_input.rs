@@ -20,27 +20,76 @@ impl SoundApp {
         }
     }
 
+    pub(crate) fn picture_reference_enabled(&self) -> bool {
+        self.engine.session().edit.flag(soundcraft_model::linear_timecode_input::PICTURE_REFERENCE)
+    }
+
+    pub(crate) fn picture_reference_status(&self) -> Option<(&'static str, Option<soundcraft_time::Samples>)> {
+        match self.picture_ltc {
+            Some((position, Some(_))) => Some(("Picture reference locked", Some(position))),
+            Some((_, None)) => Some(("Waiting for picture reference", None)),
+            None => None,
+        }
+    }
+
+    fn update_picture_reference(&mut self, report: Option<soundcraft_playback::linear_timecode_input::Report>, timeout: f64) {
+        let Some((position, seen)) = self.picture_ltc else { return };
+        let Some(report) = report else {
+            if seen.is_some_and(|seen| self.uptime - seen > timeout) {
+                self.picture_ltc = Some((position, None));
+            }
+            return;
+        };
+        let valid = !report.discontinuity && report.consecutive >= 2;
+        let next = report.frame.filter(|_| valid).and_then(|frame| self.timecode_position(frame + 1, report.rate));
+        if let Some(at) = next.filter(|at| (0..=soundcraft_time::MAX_POSITION).contains(at)) {
+            self.picture_ltc = Some((at, Some(self.uptime)));
+        } else {
+            self.picture_ltc = Some((position, None));
+        }
+    }
+
     pub(crate) fn receive_linear_timecode(&mut self) {
         let rate = self.engine.session().frame_rate;
-        let source = self.online_ltc_channel().map(|channel| (channel, rate));
+        let chase = self.online_ltc_channel();
+        if self.picture_reference_enabled() {
+            if self.picture_ltc.is_none() {
+                self.picture_ltc = Some((self.picture_position(), None));
+            }
+        } else {
+            self.picture_ltc = None;
+        }
+        let picture = self.picture_ltc.and_then(|_| soundcraft_model::linear_timecode_input::source(self.engine.session()));
+        let source = chase.or(picture).map(|channel| (channel, rate));
         if self.ltc_source != source {
             self.ltc_source = source;
             self.ltc_chase_clock = None;
+            if let Some((at, _)) = self.picture_ltc {
+                self.picture_ltc = Some((at, None));
+            }
         }
         if source.is_some() {
             self.ensure_input();
         }
-        let Some(recorder) = self.recorder.as_ref() else { return };
-        recorder.configure_linear_timecode(source.map(|(channel, _)| channel), rate);
-        if source.is_none() || self.engine.transport.recording {
+        let report = self.recorder.as_ref().and_then(|recorder| {
+            recorder.configure_linear_timecode(source.map(|(channel, _)| channel), rate);
+            recorder.take_linear_timecode()
+        });
+        let (numerator, denominator) = rate.rational();
+        let timeout = 3.0 * denominator as f64 / numerator as f64;
+        self.update_picture_reference(report, timeout);
+        if chase.is_none() {
+            self.ltc_chase_clock = None;
+        }
+        if chase.is_none() || self.engine.transport.recording {
             return;
         }
 
-        let Some(report) = recorder.take_linear_timecode() else {
-            let (numerator, denominator) = rate.rational();
-            let timeout = 3.0 * denominator as f64 / numerator as f64;
+        let Some(report) = report else {
             if self.ltc_chase_clock.is_some_and(|seen| self.uptime - seen > timeout) {
-                recorder.configure_linear_timecode(None, rate);
+                if let Some(recorder) = &self.recorder {
+                    recorder.configure_linear_timecode(None, rate);
+                }
                 self.ltc_chase_clock = None;
                 self.stop_play();
                 self.ui.status = text("Linear Timecode signal lost. Waiting for a stable signal.").into();
