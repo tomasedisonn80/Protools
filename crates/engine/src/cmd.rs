@@ -162,6 +162,7 @@ pub(crate) use edit::remember_selection;
 pub use strip_silence::strip_silence_scan;
 pub use tab::{MidiTabLane, tab_stop_ahead};
 pub use track_more::PresetRecall;
+pub use track_more::matching_playlist_takes;
 pub use track_more::playlist_assignment_compatible;
 
 pub type Run = fn(&mut Engine, &Value) -> Result<Value>;

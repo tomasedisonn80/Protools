@@ -11,12 +11,14 @@ use soundcraft_time::{SampleRate, Samples, TempoMap};
 
 mod folder_preset;
 mod playlist_assignment;
+mod playlist_match;
 mod playlist_transfer;
 mod preset_receiver;
 mod preset_sends;
 mod recall;
 mod vca_range;
 pub use playlist_assignment::playlist_assignment_compatible;
+pub use playlist_match::matching_playlist_takes;
 pub use recall::PresetRecall;
 
 pub use soundcraft_model::volume_trim_param as trim_param;
@@ -25,6 +27,15 @@ const PRESET_FORMAT: &str = crate::io::TRACK_PRESET_FORMAT;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        cmd!(
+            "track.playlist_replace_with_match",
+            "Replace with Matching Alternate Take",
+            [],
+            None,
+            "{clip: active clip ID, take: matching alternate clip ID}",
+            has_tracks,
+            playlist_match::replace
+        ),
         cmd!(
             "track.object",
             "Object / Bed",

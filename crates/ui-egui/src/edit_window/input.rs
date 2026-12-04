@@ -763,6 +763,7 @@ fn clip_context_menu(app: &mut SoundApp, ui: &mut Ui, clip: Option<ClipId>) {
         }
     }
     ui.separator();
+    matching_playlist_menu(app, ui, c);
     if ui.button(crate::localization::text("Rename...")).clicked() {
         let name = app.engine.session().find_clip(c).map(|(_, x)| x.name.clone()).unwrap_or_default();
         app.dialogs.open_rename_clip(c, &name);
@@ -793,6 +794,23 @@ fn clip_context_menu(app: &mut SoundApp, ui: &mut Ui, clip: Option<ClipId>) {
             let _ = app.run("edit.clear", json!({}));
         }
     }
+}
+
+fn matching_playlist_menu(app: &mut SoundApp, ui: &mut Ui, clip: ClipId) {
+    let session = app.engine.session_arc();
+    let candidates = soundcraft_engine::cmd::matching_playlist_takes(&session, clip);
+    if candidates.is_empty() {
+        return;
+    }
+    ui.menu_button(crate::localization::text("Matching Alternate Takes"), |ui| {
+        for (playlist, take) in candidates {
+            let label = crate::localized_format!("{} — {} (rating {}/5)", playlist, take.name, take.rating.min(5));
+            if ui.button(label).clicked() {
+                let _ = app.run("track.playlist_replace_with_match", json!({"clip": clip, "take": take.id}));
+                ui.close();
+            }
+        }
+    });
 }
 
 /// Whether `c` is part of the edit selection: one of the selected clips or, when no clip is selected, a clip on a

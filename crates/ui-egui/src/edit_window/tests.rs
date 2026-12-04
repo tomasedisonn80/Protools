@@ -5037,3 +5037,75 @@ fn grouped_playlist_takes_keep_their_generation_when_a_track_joins_late() {
     assert!((render(session)[2] - 0.625).abs() < 1e-6);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn matching_alternate_takes_rank_eligible_clips_and_replace_only_the_nominated_edit() {
+    use soundcraft_model::{ChannelFormat, FileFormat, Playlist, Route};
+    let mut session = Session::default();
+    session.edit.zoom.samples_per_px = 200.0;
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Vocal"));
+    let bus = session.add_bus("Isolated vocal", ChannelFormat::Stereo);
+    session.track_mut(track).unwrap().mixer.output = Route::Bus(bus);
+    let original = soundcraft_engine::io::add_source(
+        &mut session,
+        "Original vocal",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![-0.2; 48_000]; 2] },
+        None,
+        FileFormat::Wav,
+    );
+    let alternate = soundcraft_engine::io::add_source(
+        &mut session,
+        "Alternate vocal",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![(0..48_000).map(|sample| 0.3 + sample as f32 / 48_000.0).collect::<Vec<_>>(); 2] },
+        None,
+        FileFormat::Wav,
+    );
+    let target = Clip::audio(session.new_clip_id(), "Edited word", original, 0, 36_000, 12_000);
+    let target_id = target.id;
+    ops::place_clip(&mut session, track, target.clone());
+    let alternates: Vec<_> = [
+        ("First take", "Low-rated take", 36_000, 12_000, 2),
+        ("Second take", "Best matching take", 30_000, 25_000, 4),
+        ("Third take", "Outside the edit", 50_000, 20_000, 5),
+        ("Fourth take", "Partial overlap only", 38_000, 12_000, 5),
+    ]
+    .into_iter()
+    .map(|(name, clip_name, start, length, rating)| {
+        let mut clip = Clip::audio(session.new_clip_id(), clip_name, alternate, 128, start, length);
+        clip.rating = rating;
+        Playlist { name: name.into(), clips: vec![clip] }
+    })
+    .collect();
+    session.track_mut(track).unwrap().playlists.extend(alternates.clone());
+    let mut h = harness_with(soundcraft_engine::Engine::new(session));
+    let render = |session: &Session| soundcraft_mix::render_bus(session, bus, Range::new(36_000, 36_128), 128)[0][64];
+    assert!((render(h.state().engine.session()) + 0.2).abs() < 1e-6);
+    let pos = pos2(x_of(h.state().engine.session(), timeline(&h), 42_000), row(&h, 0).center().y);
+    h.hover_at(pos);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+        h.step();
+    }
+    h.run_steps(2);
+    h.get_by_label("Matching Alternate Takes").click();
+    h.run_steps(3);
+    let best = h.get_by_label("Second take — Best matching take (rating 4/5)");
+    let lower = h.get_by_label("First take — Low-rated take (rating 2/5)");
+    assert!(best.rect().top() < lower.rect().top());
+    assert!(h.query_all_by_label_contains("Outside the edit").count() == 0);
+    assert!(h.query_all_by_label_contains("Partial overlap only").count() == 0);
+    best.click();
+    h.run_steps(3);
+    let engine = &mut h.state_mut().engine;
+    let session = engine.session();
+    let owner = session.track(track).unwrap();
+    assert_eq!(&owner.playlists[1..], &alternates);
+    let replacement = &owner.clips()[0];
+    assert_ne!(replacement.id, target_id);
+    assert_eq!(replacement.range(), target.range());
+    assert_eq!(replacement.source_offset(), 6_128);
+    assert!((render(session) - (0.3 + 6_192.0 / 48_000.0)).abs() < 1e-6);
+    assert!(engine.undo());
+    assert_eq!(engine.session().track(track).unwrap().clips(), &[target]);
+    assert!((render(engine.session()) + 0.2).abs() < 1e-6);
+}
