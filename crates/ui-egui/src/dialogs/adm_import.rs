@@ -91,7 +91,7 @@ impl AdmImport {
         }
         let can_submit = self.preview.is_some() && (!self.motion_only || self.targets.values().any(Option::is_some));
         let action = if self.motion_only { "Apply Motion" } else { "Import" };
-        if ui.add_enabled(can_submit, egui::Button::new(text(action))).clicked() || (enter && ready && can_submit) {
+        if super::buttons_enabled(ui, action, enter && ready, can_submit) {
             let mut params = json!({"path":self.path.trim(),"use_timestamp":self.use_timestamp});
             let command = if self.motion_only {
                 params["targets"] = json!(
