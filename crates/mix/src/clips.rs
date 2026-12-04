@@ -396,14 +396,16 @@ pub(crate) fn render_clip(s: &Session, clip: &Clip, pos: Samples, frames: usize,
     let stretch = clip_stretch(clip);
     let i0 = usize::try_from(isect.start - pos).unwrap_or(0);
     let i1 = usize::try_from(isect.end - pos).unwrap_or(0).min(frames);
-    // Gain is evaluated every 32 samples and interpolated (fades and envelopes stay smooth).
+    // Gain is interpolated in short segments, ending before each stored envelope point.
     const STEP: usize = 32;
     for (ch, dst) in buf.iter_mut().enumerate() {
         let src = audio.buffer.channels.get(ch % nsrc).map(Vec::as_slice).unwrap_or(&[]);
         let mut i = i0;
         while i < i1 {
-            let seg_end = (i + STEP).min(i1);
             let rel0 = pos.saturating_add(i as i64).saturating_sub(clip.start);
+            let next = clip.gain_env.partition_point(|&(at, _)| at <= rel0);
+            let to_point = clip.gain_env.get(next).and_then(|&(at, _)| usize::try_from(at.saturating_sub(rel0)).ok());
+            let seg_end = (i + to_point.map_or(STEP, |distance| distance.min(STEP))).min(i1);
             // The last sample of this step, not the first sample of the next one, so a breakpoint
             // on the boundary does not ramp the audio before it.
             let rel1 = pos.saturating_add(seg_end.saturating_sub(1) as i64).saturating_sub(clip.start);

@@ -1423,6 +1423,45 @@ mod tests {
     }
 
     #[test]
+    fn clear_clip_gain_only_flattens_the_intersecting_audio_samples() {
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let spare = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let source = crate::io::add_source(
+            &mut session,
+            "Generated solid sample",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.5; 256]] },
+            None,
+            soundcraft_model::FileFormat::Wav,
+        );
+        let id = session.new_clip_id();
+        let start = 513;
+        let length = 192;
+        let clip = Clip::audio(id, "Edited", source, 9, start, length);
+        let original = Clip { gain_db: -6.0, gain_env: vec![(0, -3.0), (43, -3.0), (63, 4.0), (103, 5.0), (129, 2.0), (180, 2.0)], ..clip };
+        crate::edit::place_clip(&mut session, track, original.clone());
+        let other_id = session.new_clip_id();
+        let other = Clip { id: other_id, ..original.clone() };
+        crate::edit::place_clip(&mut session, spare, other.clone());
+        let mut engine = Engine::new(session);
+        let render = |engine: &Engine| soundcraft_mix::render_clips(engine.session(), track, original.range());
+        let before = render(&engine);
+        let (left, right) = (39, 132);
+        engine.execute("edit.select", &json!({"tracks": [track.0], "start": start + left, "end": start + right})).unwrap();
+        assert_eq!(engine.execute("edit.clear_clip_gain", &json!({})).unwrap()["clips"], 1);
+        let output = render(&engine);
+        assert_eq!(output[0][..left as usize], before[0][..left as usize]);
+        assert!(output[0][left as usize..right as usize].iter().all(|&sample| sample == 0.5));
+        assert_eq!(output[0][right as usize..], before[0][right as usize..]);
+        let (_, cleared) = engine.session().find_clip(id).unwrap();
+        assert_eq!((cleared.range(), cleared.source_offset()), (original.range(), original.source_offset()));
+        assert_eq!(engine.session().find_clip(other_id).unwrap().1, &other);
+        assert_eq!(engine.execute("edit.clear_clip_gain", &json!({})).unwrap()["clips"], 0);
+        assert!(engine.undo());
+        assert_eq!(engine.session().find_clip(id).unwrap().1, &original);
+    }
+
+    #[test]
     fn cut_clip_gain_can_be_pasted() {
         let (mut e, t, ids) = session_with_clips(&[(0, 1000), (2000, 1000), (4000, 1000)]);
         e.execute("clip.gain", &json!({"clip": ids[0].0, "db": -6.0})).unwrap();

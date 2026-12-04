@@ -38,15 +38,13 @@ pub fn specs() -> Vec<CommandSpec> {
             clear_front_layer
         ),
         cmd!("edit.delete_clip_keep_selection", "Delete Clip and Keep Selection", [], None, "{clip: id}", always, delete_clip_keep_selection),
-        cmd!("edit.cut_clip_gain", "Clip Gain", ["Edit", "Cut Special"], Some("Cmd+Ctrl+X"), "{}", has_range, |e, p| {
+        cmd!("edit.cut_clip_gain", "Clip Gain", ["Edit", "Cut Special"], Some("Cmd+Ctrl+X"), "{tracks?, start?, end?}", has_range, |e, p| {
             super::edit_more::copy_clip_gain(e, p)?;
             reset_clip_gain(e, p, "edit.cut_clip_gain")
         }),
-        cmd!("edit.clear_clip_gain", "Clip Gain", ["Edit", "Clear Special"], Some("Cmd+Ctrl+B"), "{}", has_range, |e, p| reset_clip_gain(
-            e,
-            p,
-            "edit.clear_clip_gain"
-        )),
+        cmd!("edit.clear_clip_gain", "Clip Gain", ["Edit", "Clear Special"], Some("Cmd+Ctrl+B"), "{tracks?, start?, end?}", has_range, |e, p| {
+            reset_clip_gain(e, p, "edit.clear_clip_gain")
+        }),
         cmd!("edit.cut_all_automation", "All Automation", ["Edit", "Cut Special"], None, "{tracks?, start?, end?}", has_range, |e, p| {
             super::edit_more::cut_all_automation(e, p)
         }),
@@ -537,16 +535,69 @@ fn delete_clip_keep_selection(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"removed": removed}))
 }
 
-fn reset_clip_gain(e: &mut Engine, p: &Value, _id: &str) -> Result<Value> {
-    let ids = clip_ids_param(e, p);
-    let s = e.session_mut();
-    for id in &ids {
-        if let Some(c) = s.find_clip_mut(*id) {
-            c.gain_db = 0.0;
-            c.gain_env.clear();
+fn reset_clip_gain(e: &mut Engine, p: &Value, command: &str) -> Result<Value> {
+    let range = range_param(e, command, p)?;
+    let explicit_range = ["start", "end", "length"].iter().any(|key| p.get(key).is_some_and(|value| !value.is_null()));
+    if range.is_empty() && explicit_range {
+        return Ok(json!({"clips": 0}));
+    }
+    let explicit_clips = p.get("clip").is_some() || p.get("clips").is_some();
+    let explicit_tracks = p.get("track").is_some() || p.get("tracks").is_some();
+    let session = e.session();
+    let ids = if explicit_clips || range.is_empty() || (!explicit_tracks && !explicit_range && !session.edit.selected_clips.is_empty()) {
+        clip_ids_param(e, p)
+    } else {
+        tracks_param(e, command, p)?
+            .into_iter()
+            .filter_map(|id| session.track(id))
+            .flat_map(|track| track.clips().iter().filter(|clip| clip.range().overlaps(&range)))
+            .map(|clip| clip.id)
+            .collect()
+    };
+    let mut changed = 0;
+    for id in ids {
+        let Some((_, clip)) = e.session().find_clip(id).filter(|(_, clip)| clip.is_audio()) else { continue };
+        let hit = if range.is_empty() { Some(clip.range()) } else { clip.range().intersect(&range) };
+        let Some(hit) = hit else { continue };
+        let (start, end) = (hit.start - clip.start, hit.end - clip.start);
+        if let Some((gain, points)) = clear_clip_gain_span(clip, start, end)
+            && let Some(clip) = e.session_mut().find_clip_mut(id)
+        {
+            clip.gain_db = gain;
+            clip.gain_env = points;
+            changed += 1;
         }
     }
-    Ok(json!({"clips": ids.len()}))
+    Ok(json!({"clips": changed}))
+}
+
+fn clear_clip_gain_span(clip: &Clip, start: Samples, end: Samples) -> Option<(f32, Vec<(Samples, f32)>)> {
+    if start == 0 && end == clip.length {
+        return (clip.gain_db != 0.0 || !clip.gain_env.is_empty()).then(|| (0.0, Vec::new()));
+    }
+    let unity = -clip.gain_db;
+    if clip.env_db_at(start) == unity
+        && clip.env_db_at(end - 1) == unity
+        && clip.gain_env.iter().all(|&(at, gain)| !(start..end).contains(&at) || gain == unity)
+    {
+        return None;
+    }
+    // The range is half-open. Adjacent sample anchors protect both outside portions
+    // without pulling the gain toward unity across either edit boundary.
+    let mut points = Vec::with_capacity(clip.gain_env.len() + 4);
+    points.extend(clip.gain_env.iter().copied().take_while(|&(at, _)| at < start));
+    if start > 0 && points.last().is_none_or(|&(at, _)| at != start - 1) {
+        points.push((start - 1, clip.env_db_at(start - 1)));
+    }
+    points.push((start, unity));
+    if end - start > 1 {
+        points.push((end - 1, unity));
+    }
+    if end < clip.length && !clip.gain_env.iter().any(|&(at, _)| at == end) {
+        points.push((end, clip.env_db_at(end)));
+    }
+    points.extend(clip.gain_env.iter().copied().filter(|&(at, _)| at >= end));
+    Some((clip.gain_db, points))
 }
 
 #[cfg(test)]
