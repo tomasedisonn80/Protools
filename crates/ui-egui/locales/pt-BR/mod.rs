@@ -8,6 +8,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Recall Window Configuration" => "Restaurar configuração das janelas",
         "Undo Layout Recall" => "Desfazer restauração do layout",
         "Redo Layout Recall" => "Refazer restauração do layout",
+        "Tiling requires separate Edit and Mix windows." => "Para organizar lado a lado, abra as janelas de edição e mixagem separadamente.",
         "Resize Alternate Playlist Lane" => "Redimensionar faixa da playlist alternativa",
         "Lane height for {}" => "Altura da faixa para {}",
         "Activate Input Assignment" => "Ativar atribuição de entrada",

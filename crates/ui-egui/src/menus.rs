@@ -961,7 +961,15 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
         "window.config_new" | "window.config_update" | "window.config_recall" | "window.layout_undo" | "window.layout_redo" => {
             return Some(crate::windows::configuration_command(app, id, p));
         }
-        "window.arrange_tile" | "window.arrange_tile_h" | "window.arrange_tile_v" | "window.arrange_cascade" => {
+        "window.arrange_tile_h" | "window.arrange_tile_v" => {
+            if !app.ui.mix_separate {
+                return Some(Err(crate::localization::text("Tiling requires separate Edit and Mix windows.").into()));
+            }
+            use crate::regular_windows::TileDirection;
+            app.regular_tiling = Some(if id == "window.arrange_tile_h" { TileDirection::Horizontal } else { TileDirection::Vertical });
+            json!({})
+        }
+        "window.arrange_tile" | "window.arrange_cascade" => {
             if let Err(error) = crate::docking::arrange(app) {
                 app.ui.status = crate::localized_format!("Panel windows could not be arranged: {error}", error = error);
             }

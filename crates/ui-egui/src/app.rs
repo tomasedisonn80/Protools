@@ -133,6 +133,7 @@ impl SoundApp {
             record_hint: None,
             quit_requested: false,
             arrange_request: false,
+            regular_tiling: None,
             touched: std::collections::HashSet::new(),
             held_mutes: std::collections::BTreeMap::new(),
             volume_preview: None,
@@ -417,6 +418,11 @@ impl SoundApp {
         }
         if self.ui.mix_separate {
             mix_window::show_separate(self, &ctx);
+        }
+        if let Some(direction) = self.regular_tiling.take()
+            && !crate::regular_windows::apply(&ctx, direction)
+        {
+            self.ui.status = crate::localization::text("Tiling requires separate Edit and Mix windows.").into();
         }
         panels::floating(self, &ctx);
         windows::show(self, &ctx);

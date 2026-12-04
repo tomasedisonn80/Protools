@@ -33,6 +33,7 @@ pub mod os_window;
 pub mod palette;
 pub mod panels;
 pub mod preferences;
+mod regular_windows;
 pub mod shortcuts;
 pub mod theme;
 pub mod toolbar;
@@ -678,6 +679,7 @@ pub struct SoundApp {
     pub quit_requested: bool,
     /// Reset floating-window positions next frame (Window › Arrange).
     pub arrange_request: bool,
+    pub(crate) regular_tiling: Option<regular_windows::TileDirection>,
     /// Tracks whose automation was touched during this pass (Touch/Latch writing).
     touched: std::collections::HashSet<TrackId>,
     held_mutes: std::collections::BTreeMap<u64, MuteHold>,
