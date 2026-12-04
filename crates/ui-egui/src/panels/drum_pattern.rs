@@ -90,6 +90,13 @@ fn draw_timing(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, lane: drum
 }
 
 fn draw_playback(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, lane: drum_pattern::DrumPatternLane) {
+    ui.horizontal(|ui| {
+        subdivision_picker(app, ui, track, lane);
+        direction_picker(app, ui, track, lane);
+    });
+}
+
+fn subdivision_picker(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, lane: drum_pattern::DrumPatternLane) {
     let drum_pattern::DrumPatternLane { note, subdivision, .. } = lane;
     let current = text(subdivision.label);
     let label = crate::localized_format!("Subdivision {value}", value = current);
@@ -105,5 +112,30 @@ fn draw_playback(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, lane: dr
         .response;
     response.widget_info(|| {
         WidgetInfo::labeled(Role::Button, true, crate::localized_format!("Subdivision for Pad {note} · {value}", note = note, value = current))
+    });
+}
+
+fn direction_picker(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, lane: drum_pattern::DrumPatternLane) {
+    let drum_pattern::DrumPatternLane { note, direction, .. } = lane;
+    let current = text(direction.label());
+    let label = crate::localized_format!("Direction {value}", value = current);
+    let response = ui
+        .menu_button(label, |ui| {
+            for candidate in drum_pattern::DrumDirection::ALL {
+                let choice = ui.selectable_label(candidate == direction, text(candidate.label()));
+                let choice = if candidate == drum_pattern::DrumDirection::Alternating {
+                    choice.on_hover_text(text("Play forward and then backward without repeating the endpoints."))
+                } else {
+                    choice
+                };
+                if choice.clicked() {
+                    let _ = app.run(COMMAND, json!({"track": track, "action": "set_direction", "note": note, "direction": candidate.id()}));
+                    ui.close();
+                }
+            }
+        })
+        .response;
+    response.widget_info(|| {
+        WidgetInfo::labeled(Role::Button, true, crate::localized_format!("Direction for Pad {note} · {value}", note = note, value = current))
     });
 }

@@ -505,3 +505,54 @@ fn independent_lane_subdivisions_keep_eighths_and_triplets_on_host_time() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn drum_lane_direction_changes_sparse_step_order_without_repeating_endpoints() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-drum-lane-direction").unwrap();
+    let (mut harness, track) = pattern_kit(&root);
+    for note in [36, 38] {
+        harness.get_by_role_and_label(Role::SpinButton, &format!("Cycle Length for Pad {note}")).set_value_accesskit(6.0);
+        harness.run_steps(2);
+        for step in [1, 3, 6] {
+            harness.get_by_role_and_label(Role::Button, &format!("Step {step} for Pad {note}")).click();
+            harness.run_steps(2);
+        }
+    }
+    harness.get_by_role_and_label(Role::CheckBox, "Play Step Pattern").click();
+    harness.run_steps(2);
+    let forward = harness.state().engine.session_arc();
+    let cells = pattern_cells(&forward, track);
+    harness.get_by_role_and_label(Role::Button, "Direction for Pad 36 · Forward").click();
+    harness.run_steps(2);
+    harness.get_by_label("Reverse").click();
+    harness.run_steps(2);
+    let reverse = harness.state().engine.session_arc();
+    assert_eq!(pattern_cells(&reverse, track), cells);
+    harness.get_by_role_and_label(Role::Button, "Direction for Pad 36 · Reverse").click();
+    harness.run_steps(2);
+    harness.get_by_label("Alternating").click();
+    harness.run_steps(2);
+
+    let path = root.join("Alternating kit.scraft");
+    harness.state_mut().engine.execute("session.save_as", &json!({"path": path})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    let alternating = reopened.session();
+    assert_eq!(pattern_cells(alternating, track), cells);
+
+    let original = [0, 2, 5, 6, 8, 11, 12, 14, 17];
+    for block in [127, 1_031] {
+        for (session, ordered) in
+            [(forward.as_ref(), original.as_slice()), (reverse.as_ref(), &[0, 3, 5, 6, 9, 11, 12, 15, 17]), (alternating, &[0, 2, 5, 8, 10, 12, 15])]
+        {
+            let mut mix = MixEngine::new(48_000.0, block);
+            let expected = [ordered, original.as_slice()].map(|steps| steps.iter().map(|&step| step * 6_000).collect::<Vec<i64>>());
+            assert_eq!(pattern_onsets(&mut mix, session, 0, 108_000, block), expected);
+            mix.reset();
+            let begin = 25_000;
+            let located = expected.map(|samples| samples.into_iter().filter(|&sample| sample >= begin).collect::<Vec<_>>());
+            assert_eq!(pattern_onsets(&mut mix, session, begin, 108_000, block), located);
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

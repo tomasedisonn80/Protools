@@ -25,8 +25,7 @@ pub(crate) fn schedule(session: &Session, insert: &Insert, plugin: &mut dyn Plug
         let first = step_at(start_tick - (offset + swing) as f64);
         let last = step_at(end_tick - offset as f64);
         for step in first..=last {
-            let mask = 1u16 << (step % i64::from(lane.length));
-            if lane.steps & mask == 0 {
+            if !lane.is_step_enabled(step) {
                 continue;
             }
             let delay = if step & 1 == 0 { offset } else { offset + swing };

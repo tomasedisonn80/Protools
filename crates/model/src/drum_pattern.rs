@@ -8,6 +8,7 @@ const LANE: &str = "drum_pattern.lane.";
 const SWING: &str = "drum_pattern.swing.";
 const OFFSET: &str = "drum_pattern.offset.";
 const SUBDIVISION: &str = "drum_pattern.subdivision.";
+const DIRECTION: &str = "drum_pattern.direction.";
 pub const MAX_SWING: u8 = 100;
 /// Timing offsets span up to half a sixteenth note in either direction.
 pub const MAX_OFFSET_TICKS: i16 = (crate::soundcraft_time::TICKS_PER_QUARTER / 8) as i16;
@@ -39,6 +40,50 @@ impl DrumSubdivision {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DrumDirection {
+    #[default]
+    Forward = 0,
+    Reverse = 1,
+    Alternating = 2,
+}
+
+impl DrumDirection {
+    pub const ALL: [Self; 3] = [Self::Forward, Self::Reverse, Self::Alternating];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Forward => "forward",
+            Self::Reverse => "reverse",
+            Self::Alternating => "alternating",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Forward => "Forward",
+            Self::Reverse => "Reverse",
+            Self::Alternating => "Alternating",
+        }
+    }
+
+    fn cell(self, step: i64, length: u8) -> u8 {
+        let length = i64::from(length.clamp(1, STEPS));
+        match self {
+            Self::Forward => step.rem_euclid(length) as u8,
+            Self::Reverse => (length - 1 - step.rem_euclid(length)) as u8,
+            Self::Alternating if length == 1 => 0,
+            Self::Alternating => {
+                // Traverse the endpoints once each, even when turning around.
+                let period = (length - 1) * 2;
+                let phase = step.rem_euclid(period);
+                phase.min(period - phase) as u8
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DrumPatternLane {
     pub note: u8,
@@ -47,6 +92,13 @@ pub struct DrumPatternLane {
     pub swing: u8,
     pub offset_ticks: i16,
     pub subdivision: DrumSubdivision,
+    pub direction: DrumDirection,
+}
+
+impl DrumPatternLane {
+    pub fn is_step_enabled(self, ordinal: i64) -> bool {
+        self.steps & (1 << self.direction.cell(ordinal, self.length)) != 0
+    }
 }
 
 pub fn enabled(insert: &Insert) -> bool {
@@ -81,7 +133,8 @@ pub fn lanes(insert: &Insert) -> impl Iterator<Item = DrumPatternLane> + '_ {
             let ticks = lane_control(insert, SUBDIVISION, suffix);
             let subdivision =
                 DrumSubdivision::ALL.into_iter().find(|subdivision| subdivision.ticks() as f32 == ticks).unwrap_or(DrumSubdivision::SIXTEENTH);
-            Some(DrumPatternLane { note, steps: packed as u16, length, swing, offset_ticks, subdivision })
+            let direction = DrumDirection::ALL.get(lane_control(insert, DIRECTION, suffix) as usize).copied().unwrap_or_default();
+            Some(DrumPatternLane { note, steps: packed as u16, length, swing, offset_ticks, subdivision, direction })
         })
 }
 
@@ -112,6 +165,7 @@ pub fn set_lane(insert: &mut Insert, note: u8, lane: Option<DrumPatternLane>) {
     let subdivision = lane.map_or(DrumSubdivision::SIXTEENTH, |lane| lane.subdivision);
     let ticks = if subdivision == DrumSubdivision::SIXTEENTH { 0.0 } else { subdivision.ticks() as f32 };
     set_lane_control(insert, SUBDIVISION, note, ticks);
+    set_lane_control(insert, DIRECTION, note, lane.map_or(0.0, |lane| f32::from(lane.direction as u8)));
     let key = format!("{LANE}{note:03}");
     if let Some(lane) = lane {
         // Keep the original representation for 16 steps. The other lengths fit above the mask.

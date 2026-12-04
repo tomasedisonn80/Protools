@@ -11,7 +11,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Edit Drum Step Pattern",
         [],
         None,
-        "{track?, action, note?, step?, length?, swing?, offset_ticks?, subdivision?, enabled?}: enable the sequencer, edit steps, or set lane length, subdivision, swing, or timing",
+        "{track?, action, note?, step?, length?, swing?, offset_ticks?, subdivision?, direction?, enabled?}: enable the sequencer, edit steps, or set lane length, subdivision, direction, swing, or timing",
         has_selection,
         run
     )]
@@ -68,7 +68,15 @@ fn run(e: &mut Engine, p: &Value) -> Result<Value> {
                 .ok_or_else(|| bad(ID, "Choose 1/4, 1/8, 1/16, or 1/32, optionally with T for triplets."))?;
             edit_lane(e, track, p, LaneChange::Subdivision(value))
         }
-        _ => Err(bad(ID, "Choose enable, add_lane, remove_lane, set_step, set_length, set_swing, set_offset, or set_subdivision.")),
+        Some("set_direction") => {
+            let id = str_param(p, "direction").ok_or_else(|| bad(ID, "A lane direction is required."))?;
+            let direction = drum_pattern::DrumDirection::ALL
+                .into_iter()
+                .find(|direction| direction.id() == id)
+                .ok_or_else(|| bad(ID, "Choose forward, reverse, or alternating."))?;
+            edit_lane(e, track, p, LaneChange::Direction(direction))
+        }
+        _ => Err(bad(ID, "Choose enable, add_lane, remove_lane, set_step, set_length, set_swing, set_offset, set_subdivision, or set_direction.")),
     }
 }
 
@@ -83,6 +91,7 @@ enum LaneChange {
     Swing(u8),
     Offset(i16),
     Subdivision(drum_pattern::DrumSubdivision),
+    Direction(drum_pattern::DrumDirection),
     Step { mask: u16, enabled: bool },
 }
 
@@ -99,6 +108,7 @@ fn edit_lane(e: &mut Engine, track: TrackId, p: &Value, change: LaneChange) -> R
             swing: 0,
             offset_ticks: 0,
             subdivision: drum_pattern::DrumSubdivision::SIXTEENTH,
+            direction: drum_pattern::DrumDirection::Forward,
         })),
         LaneChange::Remove => None,
         LaneChange::Step { mask, enabled } => {
@@ -121,6 +131,11 @@ fn edit_lane(e: &mut Engine, track: TrackId, p: &Value, change: LaneChange) -> R
             lane.subdivision = subdivision;
             Some(lane)
         }
+        LaneChange::Direction(direction) => {
+            let mut lane = existing.ok_or_else(|| bad(ID, "Add this note as a pattern lane first."))?;
+            lane.direction = direction;
+            Some(lane)
+        }
         LaneChange::Length(length) => {
             let mut lane = existing.ok_or_else(|| bad(ID, "Add this note as a pattern lane first."))?;
             lane.length = length;
@@ -131,7 +146,7 @@ fn edit_lane(e: &mut Engine, track: TrackId, p: &Value, change: LaneChange) -> R
         drum_pattern::set_lane(instrument(e, track)?, note, lane);
     }
     Ok(
-        json!({"track": track, "note": note, "steps": lane.map(|lane| lane.steps), "length": lane.map(|lane| lane.length), "swing": lane.map(|lane| lane.swing), "offset_ticks": lane.map(|lane| lane.offset_ticks), "subdivision": lane.map(|lane| lane.subdivision.id)}),
+        json!({"track": track, "note": note, "steps": lane.map(|lane| lane.steps), "length": lane.map(|lane| lane.length), "swing": lane.map(|lane| lane.swing), "offset_ticks": lane.map(|lane| lane.offset_ticks), "subdivision": lane.map(|lane| lane.subdivision.id), "direction": lane.map(|lane| lane.direction.id())}),
     )
 }
 
