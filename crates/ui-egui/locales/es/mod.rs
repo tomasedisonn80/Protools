@@ -847,6 +847,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Coalesce Clip Gain to Volume Automation" => "Combinar la ganancia de clip en la automatización de volumen",
         "Coalesce Pan Guide Automation" => "Combinar la automatización de la guía de pan",
         "Coalesce Trim Automation" => "Combinar la automatización de trim",
+        "Compensate VCA While Writing" => "Compensar el VCA al escribir automatización",
+        "Write VCA Member Level" => "Escribir el nivel del miembro del VCA",
         "Coalesce VCA Controller Automation" => "Combinar la automatización del controlador VCA",
         "Coalesce Volume Automation to Clip Gain" => "Combinar la automatización de volumen en la ganancia de clip",
         "Collaboration" => "Colaboración",

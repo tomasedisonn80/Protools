@@ -157,6 +157,24 @@ pub fn specs() -> Vec<CommandSpec> {
             automation_mode
         ),
         cmd!(
+            "automation.vca_compensate",
+            "Compensate VCA While Writing",
+            [],
+            None,
+            "{tracks?, value?: bool} — omit value to query",
+            has_selection,
+            vca_compensate
+        ),
+        cmd!(
+            "automation.write_vca_member_level",
+            "Write VCA Member Level",
+            [],
+            None,
+            "{track?, at, from?, db} — writes a member volume curve that compensates its VCA",
+            has_selection,
+            write_vca_member_level
+        ),
+        cmd!(
             "automation.lane_state",
             "Set Automation Lane State",
             [],
@@ -700,6 +718,73 @@ fn write_enable(e: &mut Engine, p: &Value) -> Result<Value> {
         e.session_mut().edit.set_flag(flag, !value);
     }
     Ok(json!({"type": kind.id(), "value": value}))
+}
+
+fn vca_compensate(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "automation.vca_compensate";
+    let tracks = tracks_required(e, id, p)?;
+    let value = p.get("value").map(|value| value.as_bool().ok_or_else(|| bad(id, "`value` must be a boolean"))).transpose()?;
+    let session = e.session();
+    if tracks.iter().any(|&id| !session.track(id).is_some_and(|track| soundcraft_mix::VcaMemberLevel::new(session, track).is_some())) {
+        return Err(bad(id, "choose tracks assigned to a VCA controller"));
+    }
+    let mut states = Vec::with_capacity(tracks.len());
+    for track in tracks {
+        let flag = soundcraft_model::vca_ride_flag(track);
+        let current = e.session().edit.flag(&flag);
+        let enabled = value.unwrap_or(current);
+        if enabled != current {
+            e.session_mut().edit.set_flag(&flag, enabled);
+        }
+        states.push(json!({"track": track, "value": enabled}));
+    }
+    Ok(json!({"tracks": states}))
+}
+
+fn write_vca_member_level(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "automation.write_vca_member_level";
+    let track = track_param(e, id, p, "track")?
+        .or_else(|| e.session().edit.selected_tracks.first().copied())
+        .ok_or_else(|| bad(id, "select a VCA member"))?;
+    let at = position_param(e, id, p, "at")?.ok_or_else(|| bad(id, "`at` required"))?.max(0);
+    let from = position_param(e, id, p, "from")?;
+    if from.is_some_and(|from| !(0..=at).contains(&from)) {
+        return Err(bad(id, "`from` must be between zero and `at`"));
+    }
+    let target = p.get("db").and_then(Value::as_f64).filter(|db| db.is_finite()).ok_or_else(|| bad(id, "`db` required"))?.clamp(-144.0, 12.0) as f32;
+    let session = e.session();
+    let member = session.track(track).ok_or_else(|| bad(id, "no track"))?;
+    let levels = soundcraft_mix::VcaMemberLevel::new(session, member).ok_or_else(|| bad(id, "choose a VCA member"))?;
+    if member.inactive
+        || session.edit.flag(AUTOMATION_SUSPENDED)
+        || session.edit.flag(AutomationWriteType::Volume.disarmed_flag())
+        || soundcraft_model::automation_write_safe(&session.edit, track)
+        || !soundcraft_model::automation_lane_enabled(&session.edit, soundcraft_model::AutomationLaneAccess::Write, track, &AutoParam::Volume)
+    {
+        return Err(bad(id, "volume automation writing is disabled for this member"));
+    }
+
+    let mut points = Vec::new();
+    if let Some(from) = from.filter(|&from| from < at) {
+        // A Write-mode track's playback can bypass the volume lane, but its previous written
+        // point still defines the start of the next ramp in the stored document.
+        let raw = member.lane(&AutoParam::Volume).map_or(member.mixer.volume_db, |lane| lane.value_at(from, member.mixer.volume_db));
+        let previous = raw + levels.offset_at(from);
+        let mut cursor = from;
+        while let Some(knot) = levels.next_offset_breakpoint(cursor).filter(|&knot| knot < at) {
+            let fraction = (knot - from) as f64 / (at - from) as f64;
+            let effective = f64::from(previous) + (f64::from(target) - f64::from(previous)) * fraction;
+            points.push(soundcraft_model::AutomationPoint { at: knot, value: effective as f32 - levels.offset_at(knot) });
+            cursor = knot;
+        }
+    }
+    points.push(soundcraft_model::AutomationPoint { at, value: (target - levels.offset_at(at)).clamp(f32::MIN, f32::MAX) });
+    let lane = e.session_mut().track_mut(track).ok_or_else(|| bad(id, "no track"))?.lane_mut(&AutoParam::Volume);
+    let first = from.and_then(|from| from.checked_add(1)).unwrap_or(at).min(at);
+    let lo = lane.points.partition_point(|point| point.at < first);
+    let hi = lane.points.partition_point(|point| point.at <= at);
+    lane.points.splice(lo..hi, points);
+    Ok(json!({"at": at}))
 }
 
 fn automation_lane_state(e: &mut Engine, p: &Value) -> Result<Value> {

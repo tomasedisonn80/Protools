@@ -670,8 +670,15 @@ fn apply_fader(t: &Track, vca: Option<&Track>, strip: &mut Strip, blk: Block, ed
     let [base, trim] = fader.levels;
     // VCA master: its fader offsets the member's, and its mute mutes the member.
     let vca_level = vca.map_or(Level::Fixed(0.0), |master| volume_level(master, edit));
-    let levels = if strip.muted { [Level::Fixed(-144.0), Level::Fixed(0.0), Level::Fixed(0.0)] } else { [base, trim, vca_level] };
-    apply_gain(&levels, pos, frames, fader.max_db, &mut strip.buf);
+    if strip.muted {
+        apply_gain(&[Level::Fixed(-144.0)], pos, frames, fader.max_db, &mut strip.buf);
+    } else if vca.is_some()
+        && let Some(db) = soundcraft_model::vca_monitor_level(edit, t.id)
+    {
+        apply_gain(&[Level::Fixed(db)], pos, frames, fader.max_db, &mut strip.buf);
+    } else {
+        apply_gain(&[base, trim, vca_level], pos, frames, fader.max_db, &mut strip.buf);
+    }
 }
 
 /// Track mute gates the audio and its pre-fader tap without splitting processor blocks.

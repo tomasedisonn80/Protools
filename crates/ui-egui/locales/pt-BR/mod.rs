@@ -1230,6 +1230,8 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Coalesce Clip Gain to Volume Automation" => "Converter ganho do clipe em automação de volume",
         "Coalesce Pan Guide Automation" => "Consolidar automação-guia de panorama",
         "Coalesce Trim Automation" => "Consolidar automação de trim",
+        "Compensate VCA While Writing" => "Compensar VCA durante a gravação de automação",
+        "Write VCA Member Level" => "Gravar nível do membro do VCA",
         "Coalesce VCA Controller Automation" => "Consolidar automação do controlador VCA",
         "Coalesce Volume Automation to Clip Gain" => "Converter automação de volume em ganho do clipe",
         "Collaboration" => "Colaboração",

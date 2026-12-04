@@ -193,6 +193,28 @@ pub fn send_trim_writes(session: &Session, track: &Track, slot: usize) -> bool {
             .is_some_and(|send| matches!(&send.target, Route::Bus(bus) if session.bus(*bus).is_some()))
 }
 
+const VCA_RIDE_COMPENSATE_PREFIX: &str = "automation.vca_ride.";
+const VCA_RIDE_MONITOR_PREFIX: &str = "automation.vca_monitor.";
+
+pub fn vca_ride_flag(track: TrackId) -> String {
+    format!("{VCA_RIDE_COMPENSATE_PREFIX}{}", track.0)
+}
+
+/// Put the current effective target into a temporary monitor session.
+pub fn set_vca_monitor_level(edit: &mut EditState, track: TrackId, db: f32) {
+    edit.values.insert(format!("{VCA_RIDE_MONITOR_PREFIX}{}", track.0), f64::from(db));
+}
+
+pub fn vca_monitor_level(edit: &EditState, track: TrackId) -> Option<f32> {
+    use std::io::Write;
+    let mut bytes = [0; VCA_RIDE_MONITOR_PREFIX.len() + 20];
+    let mut remainder = bytes.as_mut_slice();
+    write!(remainder, "{VCA_RIDE_MONITOR_PREFIX}{}", track.0).ok()?;
+    let remaining = remainder.len();
+    let key = std::str::from_utf8(&bytes[..bytes.len() - remaining]).ok()?;
+    edit.values.get(key).filter(|db| db.is_finite()).map(|db| *db as f32)
+}
+
 /// Prefix shared by the saved arms for one insert slot on a track.
 pub fn plugin_automation_arm_prefix(track: TrackId, slot: usize) -> String {
     format!("automation.plugin_arm.{}.{slot}.", track.0)

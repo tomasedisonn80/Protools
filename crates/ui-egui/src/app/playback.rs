@@ -46,6 +46,19 @@ fn latched_control_value(track: &soundcraft_model::Track, param: &soundcraft_mod
     }
 }
 
+fn vca_ride_enabled(session: &soundcraft_model::Session, track: &soundcraft_model::Track) -> bool {
+    use soundcraft_model::{AUTOMATION_SUSPENDED, AutoParam, AutomationLaneAccess::Read, AutomationMode, AutomationWriteType};
+    track.mixer.vca.is_some()
+        && session.edit.flag(&soundcraft_model::vca_ride_flag(track.id))
+        && matches!(track.mixer.automation_mode, AutomationMode::Write | AutomationMode::Touch | AutomationMode::Latch | AutomationMode::TouchLatch)
+        && !track.inactive
+        && !session.edit.flag(AUTOMATION_SUSPENDED)
+        && !session.edit.flag(AutomationWriteType::Volume.disarmed_flag())
+        && !automation_write_safe(&session.edit, track.id)
+        && automation_lane_enabled(&session.edit, Read, track.id, &AutoParam::Volume)
+        && automation_lane_enabled(&session.edit, Write, track.id, &AutoParam::Volume)
+}
+
 fn trim_lane(track: &soundcraft_model::Track, slot: Option<usize>) -> Option<&soundcraft_model::AutomationLane> {
     slot.map_or_else(|| volume_trim_lane(track), |slot| soundcraft_model::send_trim_lane(track, slot))
 }
@@ -528,12 +541,24 @@ impl SoundApp {
         } else if self.engine.session().track(track).is_some_and(volume_trim_fader) {
             self.move_trim_fader(track, None, db, dragging);
         } else {
+            let session = self.engine.session();
+            let ride = (dragging || self.vca_rides.contains_key(&track))
+                && self.is_playing()
+                && self.live_automation_writes_allowed()
+                && session
+                    .track(track)
+                    .is_some_and(|member| vca_ride_enabled(session, member) && soundcraft_mix::VcaMemberLevel::new(session, member).is_some());
+            let start_db = session.track(track).map_or(db, |track| track.mixer.volume_db);
             if dragging {
                 self.remember_latched_curve(track, "volume");
-                let start_db = self.engine.session().track(track).map_or(db, |track| track.mixer.volume_db);
                 self.gesture = Some(Gesture::Fader { track, start_db });
             }
-            let _ = self.engine.execute_merged("mix.volume", &args, &format!("fader:{}", track.0));
+            if ride {
+                self.vca_rides.entry(track).or_insert(crate::VcaRide { db, previous_fader: start_db }).db = db;
+                self.refresh_playback_monitor();
+            } else {
+                let _ = self.engine.execute_merged("mix.volume", &args, &format!("fader:{}", track.0));
+            }
             if dragging {
                 self.remember_stopped_latch_gesture();
             }
@@ -704,6 +729,10 @@ impl SoundApp {
         Ok(json!({"tracks": reported.len(), "volumes": reported, "clamped": clamped}))
     }
 
+    pub(crate) fn vca_ride_fader(&self, track: &soundcraft_model::Track) -> bool {
+        self.is_playing() && vca_ride_enabled(self.engine.session(), track)
+    }
+
     /// Position of the volume control, including a relative offset while the track is in Trim.
     pub(crate) fn displayed_volume(&self, track: &soundcraft_model::Track) -> f32 {
         let value = track.mixer.volume_db;
@@ -723,6 +752,14 @@ impl SoundApp {
         }
         if volume_trim_fader(track) && self.volume_preview.is_none() {
             return self.displayed_trim(track, None);
+        }
+        if self.vca_ride_fader(track) {
+            if let Some(ride) = self.vca_rides.get(&track.id) {
+                return ride.db;
+            }
+            if let Some(levels) = soundcraft_mix::VcaMemberLevel::new(self.engine.session(), track) {
+                return levels.effective_at(self.position()).clamp(-144.0, 12.0);
+            }
         }
         let touching = self.pointer_down && matches!(self.gesture, Some(Gesture::Fader { track: id, .. }) if id == track.id);
         let touch_is_reading = !touching
@@ -948,7 +985,13 @@ impl SoundApp {
         }
         let released: std::collections::BTreeSet<_> = writes.iter().map(|(track, ..)| *track).collect();
         for (track, param, from, current, destination) in &writes {
-            self.write_automation_point(*track, param.clone(), at, *from, *current);
+            if param == "volume"
+                && let Some(ride) = self.vca_rides.remove(track)
+            {
+                self.write_vca_member_level(*track, at, *from, ride.db);
+            } else {
+                self.write_automation_point(*track, param.clone(), at, *from, *current);
+            }
             self.write_automation_point(*track, param.clone(), end, Some(at), *destination);
         }
         self.latched_curves.retain(|(track, _), _| !released.contains(track));
@@ -1126,8 +1169,16 @@ impl SoundApp {
                 && self.is_playing()
                 && session.track(trim.track).is_some_and(|track| self.trim_fader_writes(&session, track, trim.slot))
         });
-        if !self.held_mutes.is_empty() || proposals.is_some() || trim.is_some() {
+        let monitor_vca = self.is_playing() && self.live_automation_writes_allowed() && !self.vca_rides.is_empty();
+        if !self.held_mutes.is_empty() || proposals.is_some() || trim.is_some() || monitor_vca {
             let session = std::sync::Arc::make_mut(&mut session);
+            if monitor_vca {
+                for (&track, ride) in &self.vca_rides {
+                    if session.track(track).is_some_and(|member| vca_ride_enabled(session, member)) {
+                        soundcraft_model::set_vca_monitor_level(&mut session.edit, track, ride.db);
+                    }
+                }
+            }
             if let Some(trim) = trim
                 && let Some(track) = session.track_mut(trim.track)
             {
@@ -1200,6 +1251,12 @@ impl SoundApp {
             .is_some_and(|drag| !writable(drag.track, &AutoParam::Plugin { slot: drag.slot as u8, param: drag.param.into() }))
         {
             self.plugin_param_drag = None;
+        }
+        let session = self.engine.session();
+        let rides = self.vca_rides.len();
+        self.vca_rides.retain(|track, _| session.track(*track).is_some_and(|member| vca_ride_enabled(session, member)));
+        if self.vca_rides.len() != rides {
+            self.refresh_playback_monitor();
         }
         let held_mutes = self.held_mutes.len();
         self.held_mutes.retain(|track, _| writable(TrackId(*track), &AutoParam::Mute));
@@ -1401,7 +1458,11 @@ impl SoundApp {
         }
         self.volume_write_at = (playing && !writes.is_empty()).then_some(pos);
         for (track, mode, value, from) in writes {
-            self.write_automation_point(track, "volume".into(), pos, from, value);
+            if let Some(target) = self.vca_rides.get(&track).map(|ride| ride.db) {
+                self.write_vca_member_level(track, pos, from, target);
+            } else {
+                self.write_automation_point(track, "volume".into(), pos, from, value);
+            }
             self.touched.insert(track);
             if playing && mode == M::Write {
                 self.wrote_tracks.insert(track);
@@ -1712,12 +1773,35 @@ impl SoundApp {
         }
         let release = track.mixer.volume_db;
         let Some(touch) = self.touch_volume.take() else { return };
-        let Some(previous) = touch.previous else { return };
+        let ride = self.vca_rides.remove(&touch.track);
+        if touch.previous.is_none() && ride.is_none() {
+            return;
+        }
         let duration = self.engine.session().sample_rate.samples(f64::from(self.ui.automation_match_ms) / 1000.0);
         let end = pos.saturating_add(duration.max(1));
-        let destination = previous.value_at(end, release);
-        self.write_automation_point(touch.track, "volume".into(), pos, Some(touch.last_at), release);
+        let fallback = ride.as_ref().map_or(release, |ride| ride.previous_fader);
+        let destination = touch.previous.as_ref().map_or(fallback, |lane| lane.value_at(end, fallback));
+        if let Some(ride) = ride {
+            self.write_vca_member_level(touch.track, pos, Some(touch.last_at), ride.db);
+            self.refresh_playback_monitor();
+        } else {
+            self.write_automation_point(touch.track, "volume".into(), pos, Some(touch.last_at), release);
+        }
         self.write_automation_point(touch.track, "volume".into(), end, Some(pos), destination);
+    }
+
+    fn write_vca_member_level(&mut self, track: TrackId, at: Samples, from: Option<Samples>, db: f32) {
+        self.remember_latched_curve(track, "volume");
+        let mut args = json!({"track": track, "at": at, "db": db});
+        if let Some(from) = from.filter(|&from| from <= at) {
+            args["from"] = from.into();
+        }
+        if self.engine.execute_merged("automation.write_vca_member_level", &args, AUTOMATION_PASS).is_ok() {
+            if let Some(latch) = self.latched_curves.get_mut(&(track, "volume".into())) {
+                latch.last_at = Some(at);
+            }
+            self.record_written_span(track, "volume".into(), from, at);
+        }
     }
 
     fn write_automation_point(&mut self, track: TrackId, param: String, at: Samples, from: Option<Samples>, value: f32) {
@@ -1782,6 +1866,11 @@ impl SoundApp {
 
     fn clear_automation_pass(&mut self) {
         self.touched.clear();
+        let had_vca_rides = !self.vca_rides.is_empty();
+        self.vca_rides.clear();
+        if had_vca_rides {
+            self.refresh_playback_monitor();
+        }
         self.touched_sends.clear();
         self.touched_send_pans.clear();
         self.wrote_tracks.clear();

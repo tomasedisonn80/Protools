@@ -75,7 +75,7 @@ mod send_automation;
 mod strip;
 mod threads;
 
-pub use automation::{FaderAutomation, FaderAutomationSample};
+pub use automation::{FaderAutomation, FaderAutomationSample, VcaMemberLevel};
 use automation::{copy_with_gain, pan_at, pan_segment, send_level, transport_at};
 pub use clip_filters::{CLIP_CUT_MAX_HZ, CLIP_CUT_MIN_HZ, CLIP_EQ_BYPASS, ClipInputCut};
 pub use clips::{

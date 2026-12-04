@@ -106,6 +106,34 @@ impl<'a> FaderAutomation<'a> {
     }
 }
 
+/// The automation terms that offset a VCA member's own volume lane.
+pub struct VcaMemberLevel<'a> {
+    member: FaderAutomation<'a>,
+    master: Level<'a>,
+}
+
+impl<'a> VcaMemberLevel<'a> {
+    pub fn new(session: &'a Session, member: &'a Track) -> Option<Self> {
+        let master = session.track(soundcraft_model::TrackId(member.mixer.vca?))?;
+        if master.kind != soundcraft_model::TrackKind::Vca {
+            return None;
+        }
+        Some(Self { member: FaderAutomation::new(member, &session.edit), master: volume_level(master, &session.edit) })
+    }
+
+    pub fn offset_at(&self, at: Samples) -> f32 {
+        self.member.levels[1].at(at) + self.master.at(at)
+    }
+
+    pub fn effective_at(&self, at: Samples) -> f32 {
+        self.member.levels[0].at(at) + self.offset_at(at)
+    }
+
+    pub fn next_offset_breakpoint(&self, at: Samples) -> Option<Samples> {
+        [self.member.levels[1], self.master].iter().filter_map(|level| level.next_point(at)).min()
+    }
+}
+
 /// Calls `f(i, j, d0, d1)` for each stretch `i..=j` of the block at `pos` over which the sum of
 /// `levels` is linear in dB, with its values at `i` and `j`. Lanes are linear between breakpoints,
 /// so a stretch ends at the next breakpoint or at the block's last frame.
