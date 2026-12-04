@@ -127,13 +127,38 @@ fn stamp_at_rate(stamp: u64, file_rate: u32, session_rate: u32) -> u64 {
 pub struct DecodedImport {
     pub(crate) key: PathBuf,
     pub(crate) rate: u32,
-    info: craft_audio::AudioInfo,
+    info: ImportInfo,
     audio: Arc<SourceAudio>,
     native_digest: Option<String>,
     native_depth: Option<super::pcm_depth::Depth>,
     production: Option<super::FieldRecorderMetadata>,
     pub(crate) loop_timing: Option<LoopTiming>,
     pub(crate) quality: ResampleQuality,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ImportInfo {
+    format: FileFormat,
+    native_rate: u32,
+    time_reference: Option<u64>,
+    copy_to_wav: bool,
+}
+
+impl From<&craft_audio::AudioInfo> for ImportInfo {
+    fn from(info: &craft_audio::AudioInfo) -> Self {
+        Self {
+            format: FileFormat::of(info),
+            native_rate: info.sample_rate,
+            time_reference: info.bwf.as_ref().map(|bwf| bwf.time_reference),
+            copy_to_wav: false,
+        }
+    }
+}
+
+impl ImportInfo {
+    fn mxf(native_rate: u32) -> Self {
+        Self { format: FileFormat::Wav, native_rate, time_reference: None, copy_to_wav: true }
+    }
 }
 
 impl DecodedImport {
@@ -163,6 +188,25 @@ pub fn decode_import_with_quality(path: &str, rate: u32, preserve_native: bool, 
     if preserve_native && cfg!(target_arch = "wasm32") {
         return Err(EngineError::Io("Preserving native audio files requires the desktop filesystem".into()));
     }
+    if super::mxf_import::has_extension(Path::new(path)) {
+        if preserve_native {
+            return Err(EngineError::Io("MXF audio is decoded to WAV. Use standard import.".into()));
+        }
+        let buf = super::mxf_import::decode_file(Path::new(path))?;
+        let info = ImportInfo::mxf(buf.sample_rate);
+        let audio = import_audio_at_rate(path, buf, rate, quality)?;
+        return Ok(DecodedImport {
+            key: file_key(Path::new(path)),
+            rate,
+            info,
+            audio,
+            native_digest: None,
+            native_depth: None,
+            production: None,
+            loop_timing: None,
+            quality,
+        });
+    }
     let bytes =
         if preserve_native { super::read_interchange_file(Path::new(path), super::native_source::MAX_NATIVE_BYTES)? } else { read_file(path)? };
     let name = Path::new(path).file_name().and_then(OsStr::to_str).unwrap_or("Audio");
@@ -171,7 +215,17 @@ pub fn decode_import_with_quality(path: &str, rate: u32, preserve_native: bool, 
     let native_depth = native_digest.as_ref().and_then(|_| super::pcm_depth::read(&bytes, FileFormat::of(&info)));
     let production = super::field_recorder::parse_wave(&bytes, audio.buffer.num_channels());
     let loop_timing = declared_wave_loop_timing(&bytes);
-    Ok(DecodedImport { key: file_key(Path::new(path)), rate, info, audio, native_digest, native_depth, production, loop_timing, quality })
+    Ok(DecodedImport {
+        key: file_key(Path::new(path)),
+        rate,
+        info: ImportInfo::from(&info),
+        audio,
+        native_digest,
+        native_depth,
+        production,
+        loop_timing,
+        quality,
+    })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -222,20 +276,34 @@ fn decode_import_bytes_with_quality(
             return Err(EngineError::Io(format!("{name}: native import requires intact PCM WAV or AIFF. Use standard import to decode this file.")));
         }
     }
+    Ok((info, import_audio_at_rate(name, buf, rate, quality)?))
+}
+
+fn import_audio_at_rate(name: &str, buf: AudioBuffer, rate: u32, quality: ResampleQuality) -> Result<Arc<SourceAudio>> {
     let buf = at_rate_with_quality(buf, rate, MAX_IMPORT_SAMPLES, quality)
         .map_err(|e| EngineError::Io(format!("{name}: {}", e.message("file is too large to import"))))?;
     if buf.frames() == 0 {
         return Err(EngineError::Io(format!("{name}: no audio")));
     }
-    Ok((info, Arc::new(SourceAudio::new(buf))))
+    Ok(Arc::new(SourceAudio::new(buf)))
 }
 
 /// Decode and place an audio file. With no target track, a new track of matching width is made.
 pub fn import_audio_bytes(e: &mut Engine, name: &str, bytes: &[u8], path: Option<&str>, target: Option<TrackId>, at: Samples) -> Result<Value> {
-    let (info, audio) = decode_import_bytes(name, bytes, e.session().sample_rate.hz(), false)?;
+    let rate = e.session().sample_rate.hz();
+    let placement = AudioImportPlacement { target, at, source_offset: 0, conform_loop_tempo: false, align_end: false };
+    if super::mxf_import::has_extension(Path::new(name))
+        || (craft_audio::detect_container(bytes, None).is_none() && craft_media::mxf::sniff(&bytes[..bytes.len().min(65_536 + 16)]))
+    {
+        let buf = super::mxf_import::decode(bytes, name)?;
+        let info = ImportInfo::mxf(buf.sample_rate);
+        let audio = import_audio_at_rate(name, buf, rate, ResampleQuality::High)?;
+        return place_import(e, name, info, audio, ImportSourceDetails::default(), placement);
+    }
+    let (info, audio) = decode_import_bytes(name, bytes, rate, false)?;
     let production = super::field_recorder::parse_wave(bytes, audio.buffer.num_channels());
     let details = ImportSourceDetails { path, production, ..ImportSourceDetails::default() };
-    place_import(e, name, &info, audio, details, AudioImportPlacement { target, at, source_offset: 0, conform_loop_tempo: false, align_end: false })
+    place_import(e, name, ImportInfo::from(&info), audio, details, placement)
 }
 
 #[derive(Clone, Copy)]
@@ -250,6 +318,7 @@ pub(crate) struct AudioImportPlacement {
 
 /// Place audio from [`decode_import`] (made for this session's rate) as `import_audio_bytes` does.
 pub(crate) fn place_decoded(e: &mut Engine, name: &str, d: DecodedImport, path: Option<&str>, placement: AudioImportPlacement) -> Result<Value> {
+    let path = if d.info.copy_to_wav { None } else { path };
     let source_path = if path.is_some() {
         let path = std::path::absolute(&d.key).map_err(|error| EngineError::Io(error.to_string()))?;
         match path.to_str() {
@@ -267,7 +336,7 @@ pub(crate) fn place_decoded(e: &mut Engine, name: &str, d: DecodedImport, path: 
         production: d.production,
         loop_timing: d.loop_timing.filter(|_| placement.conform_loop_tempo),
     };
-    place_import(e, name, &d.info, d.audio, details, placement)
+    place_import(e, name, d.info, d.audio, details, placement)
 }
 
 #[derive(Default)]
@@ -282,14 +351,14 @@ struct ImportSourceDetails<'a> {
 fn place_import(
     e: &mut Engine,
     name: &str,
-    info: &craft_audio::AudioInfo,
+    info: ImportInfo,
     audio: Arc<SourceAudio>,
     details: ImportSourceDetails<'_>,
     placement: AudioImportPlacement,
 ) -> Result<Value> {
     let AudioImportPlacement { target, at, source_offset, align_end, .. } = placement;
     let channels = audio.buffer.channels.len();
-    let file_rate = info.sample_rate;
+    let file_rate = info.native_rate;
     let source_frames = i64::try_from(audio.frames()).unwrap_or(0);
     let frames = source_frames.saturating_sub(source_offset);
     if frames <= 0 || source_offset < 0 {
@@ -313,17 +382,17 @@ fn place_import(
         return Err(EngineError::BadParams("file.import_audio".into(), "audio files go on audio tracks".into()));
     }
     let s = e.session_mut();
-    let src = add_source_audio(s, name, audio, details.path, FileFormat::of(info));
+    let src = add_source_audio(s, name, audio, details.path, info.format);
     if let Some(digest) = details.native_digest {
         super::native_source::set_digest(s, src, digest);
         super::pcm_depth::set(s, src, details.depth);
     }
     if let Some(mut metadata) = details.production {
-        metadata.has_sync_reference = info.bwf.is_some();
+        metadata.has_sync_reference = info.time_reference.is_some();
         super::field_recorder::store(s, src, metadata);
     }
-    if let (Some(bwf), Some(sx)) = (info.bwf.as_ref(), s.sources.last_mut()) {
-        sx.time_reference = stamp_at_rate(bwf.time_reference, file_rate, session_rate);
+    if let (Some(stamp), Some(sx)) = (info.time_reference, s.sources.last_mut()) {
+        sx.time_reference = stamp_at_rate(stamp, file_rate, session_rate);
     }
     let track = match target {
         Some(t) => t,

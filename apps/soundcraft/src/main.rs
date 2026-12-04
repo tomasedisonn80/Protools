@@ -154,6 +154,11 @@ fn save_prefs(env: &Env, ui: &UiState) {
     }
 }
 
+fn audio_import_extensions() -> &'static [&'static str] {
+    static EXTENSIONS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    EXTENSIONS.get_or_init(|| craft_audio::DECODE_EXTENSIONS.iter().copied().chain(["mxf"]).collect()).as_slice()
+}
+
 fn services(log_dir: Option<std::path::PathBuf>) -> Services {
     Services {
         pick_open: Some(Box::new(|purpose: &str, _exts: &[&str]| {
@@ -162,6 +167,7 @@ fn services(log_dir: Option<std::path::PathBuf>) -> Services {
                 "session.open" | "file.import_session_data" => d.add_filter("SoundCraft Session", &["scraft"]),
                 "workspace.catalog_open" => d.add_filter("SoundCraft Media Catalog", &["json"]),
                 "file.import_aaf" => d.add_filter("AAF session data", &["aaf"]),
+                "file.import_audio" => d.add_filter("Audio", audio_import_extensions()),
                 "file.import_midi" => d.add_filter("MIDI", &["mid", "midi", "smf"]),
                 "track.load_preset"
                 | "track.import_presets"
@@ -176,6 +182,8 @@ fn services(log_dir: Option<std::path::PathBuf>) -> Services {
             let dialog = rfd::FileDialog::new();
             let dialog = if purpose == "track.import_presets" {
                 dialog.add_filter("SoundCraft Track Preset", &["json"])
+            } else if purpose == "file.import_audio" {
+                dialog.add_filter("Audio", audio_import_extensions())
             } else {
                 dialog.add_filter("Audio", craft_audio::DECODE_EXTENSIONS)
             };

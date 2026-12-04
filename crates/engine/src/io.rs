@@ -25,6 +25,7 @@ mod midi;
 mod midi_take;
 mod missing_plugins;
 mod movie_delivery;
+mod mxf_import;
 pub(crate) mod native_source;
 mod pcm_depth;
 pub(crate) use pcm_depth::CommitPrecision;

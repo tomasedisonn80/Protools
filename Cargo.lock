@@ -1455,6 +1455,7 @@ name = "craft-media"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=8fa4db64a9bb943520259ea95331a303ba788f21#8fa4db64a9bb943520259ea95331a303ba788f21"
 dependencies = [
+ "chrono",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -6080,6 +6081,7 @@ dependencies = [
  "craft-aaf",
  "craft-audio",
  "craft-docpath",
+ "craft-media",
  "craft-score",
  "craft-scraft-format",
  "craft-xml",

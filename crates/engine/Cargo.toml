@@ -13,6 +13,7 @@ craft-score.workspace = true
 craft-xml.workspace = true
 soundcraft-time.workspace = true
 craft-audio.workspace = true
+craft-media = { workspace = true, features = ["mxf"] }
 craft-aaf.workspace = true
 craft-scraft-format.workspace = true
 soundcraft-midi.workspace = true
