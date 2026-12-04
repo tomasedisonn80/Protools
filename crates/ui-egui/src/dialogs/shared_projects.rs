@@ -122,7 +122,9 @@ pub(super) fn status_text(name: &str, mode: Option<OpenMode>, synchronized_at: u
 }
 
 pub(crate) fn report(app: &mut SoundApp, result: &Value) {
-    if let Ok(status) = serde_json::from_value::<CacheStatus>(result.clone()) {
+    if let Some(name) = result["revision"]["name"].as_str() {
+        app.ui.status = crate::localized_format!("Restored version {}", name);
+    } else if let Ok(status) = serde_json::from_value::<CacheStatus>(result.clone()) {
         app.ui.status = status_text(&status.entry.name, status.mode, status.entry.synchronized_at);
     }
 }

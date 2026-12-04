@@ -340,6 +340,15 @@
 	Shared Projects	共享项目
 	Shared Projects...	共享项目...
 	Shared Project Status...	共享项目状态...
+	Shared Project Versions	共享项目版本
+	Shared Project Versions...	共享项目版本...
+	Open a shared project to manage its versions.	打开共享项目以管理其版本。
+	Active Version	当前版本
+	Restore {}	恢复 {}
+	Version Name	版本名称
+	Save Named Version	保存命名版本
+	Saved version {}	已保存版本 {}
+	Restored version {}	已恢复版本 {}
 	Shared Project Cache Folder	共享项目缓存文件夹
 	Choose Cache Folder…	选择缓存文件夹…
 	Shared Project File	共享项目文件

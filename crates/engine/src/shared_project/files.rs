@@ -123,6 +123,22 @@ impl OwnedDirectory {
         Ok(Self { path, keep: false })
     }
 
+    /// A version folder inherits the authorized directory's share permissions.
+    pub(super) fn shared(parent: &Path, prefix: &str) -> Result<Self> {
+        use std::hash::{BuildHasher, Hasher};
+        for _ in 0..16 {
+            let random = || std::collections::hash_map::RandomState::new().build_hasher().finish();
+            let path = parent.join(format!("{prefix}-{:016x}{:016x}", random(), random()));
+            file_access::check_write(&path).map_err(EngineError::Io)?;
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self { path, keep: false }),
+                Err(why) if why.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(why) => return Err(error(&path, why)),
+            }
+        }
+        Err(error(parent, "no unused shared version folder name"))
+    }
+
     pub(super) fn keep(&mut self) {
         self.keep = true;
     }

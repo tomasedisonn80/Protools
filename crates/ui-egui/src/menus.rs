@@ -228,6 +228,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "session.open",
     "shared_project.open",
     "shared_project.status",
+    "shared_project.revisions",
     "session.missing_plugins",
     "session.save",
     "session.save_as",

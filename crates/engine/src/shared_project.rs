@@ -1,9 +1,11 @@
 //! Explicit SoundCraft shared-directory projects. A synchronized snapshot is separate from
 //! the local working document, so local edits and an offline open cannot change the shared file.
 mod files;
+mod revisions;
 use crate::cmd::{CommandSpec, bad, str_param};
 use crate::{Engine, EngineError, Result, cmd, file_access, io};
 use files::{OwnedDirectory, child_dir, digest, directory_id, error, existing_dir, leaf_path, parent, stamp, valid_id};
+pub use revisions::{Revision, list_revisions, update_revision};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -65,18 +67,20 @@ struct CacheOwner {
 }
 
 pub fn replaces_session(id: &str) -> bool {
-    id == OPEN
+    matches!(id, OPEN | revisions::RESTORE)
 }
 
 pub(crate) fn specs() -> Vec<CommandSpec> {
-    vec![
+    let mut commands = vec![
         cmd!(noundo "shared_project.open", "Shared Projects...", ["File"], None,
             "{cache_root, source} to synchronize, or {cache_root, id, offline:true} to reopen the cached snapshot", available, open),
         cmd!(query "shared_project.cache_entries", "Cached Shared Projects", [], None, "{cache_root}", available, |_, params| {
             Ok(json!({ "entries": cache_entries(&parameter_path(params, "cache_root", "shared_project.cache_entries")?)? }))
         }),
         cmd!(query "shared_project.status", "Shared Project Status...", ["File"], None, "{cache_root?, id?}", available, status),
-    ]
+    ];
+    commands.extend(revisions::specs());
+    commands
 }
 
 fn available(_: &Engine) -> std::result::Result<(), String> {

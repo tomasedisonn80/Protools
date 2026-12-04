@@ -197,6 +197,12 @@ reading the shared directory, even if it is still connected. The app displays
 the time of the last successful synchronization. A failed sync leaves the last
 complete snapshot available.
 
+**File › Shared Project Versions** saves names and complete media snapshots in
+the authorized shared directory. Each version keeps a stable ID and creation
+time. Restoring a version opens a new local working copy, preserving the
+previous working copy and every named version. Version history requires access
+to the shared directory.
+
 ## Revision history
 
 | Date | Change | Summary |

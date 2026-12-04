@@ -51,6 +51,7 @@ impl SoundApp {
         }
         if id.starts_with("session.save")
             || id.starts_with("file.bounce")
+            || id == "shared_project.save_revision"
             || matches!(id, "track.save_preset" | "mix.insert_move" | "mix.insert_copy")
         {
             // Third-party plugins keep state the session can't see: store it first.
