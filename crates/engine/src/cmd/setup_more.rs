@@ -153,6 +153,16 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "setup.midi_machine_control", "MIDI Machine Control...", ["Setup", "MIDI"], None, "{source?: port name or null, device_id?: 0..127} — receive transport commands from a MIDI port", always, configure_machine_control),
         cmd!(noundo "setup.midi_timecode_output", "MIDI Timecode Output...", ["Setup", "MIDI"], None, "{destination?: port name or null} — send project timecode to the selected port", always, configure_timecode_output),
         cmd!(noundo "setup.midi_timecode_input", "MIDI Timecode Input...", ["Setup", "MIDI"], None, "{source?: port name or null} — source for online transport", always, configure_timecode_input),
+        cmd!(noundo "setup.midi_playback_offset", "Global MIDI Playback Offset", [], None,
+        "{samples?: integer} — query or set the session's signed MIDI playback offset in samples", always, |e, p| {
+            use soundcraft_mix::{MIDI_GLOBAL_PLAYBACK_OFFSET_KEY, MIDI_GLOBAL_PLAYBACK_OFFSET_LIMIT, global_midi_playback_offset};
+            if let Some(value) = p.get("samples") {
+                let samples = value.as_i64().filter(|samples| (-MIDI_GLOBAL_PLAYBACK_OFFSET_LIMIT..=MIDI_GLOBAL_PLAYBACK_OFFSET_LIMIT).contains(samples))
+                    .ok_or_else(|| bad("setup.midi_playback_offset", "samples must be an integer between -10000000 and 10000000"))?;
+                e.session_mut().edit.values.insert(MIDI_GLOBAL_PLAYBACK_OFFSET_KEY.into(), samples as f64);
+            }
+            Ok(json!({"samples": global_midi_playback_offset(e.session())}))
+        }),
         cmd!(noundo "setup.midi_input_filter", "MIDI Input Filter...", ["Setup", "MIDI"], None, "{filter?: [notes|pitch_bend|mono_aftertouch|poly_aftertouch|program|cc|sysex|realtime], allow?: [...]} — filtered kinds are not recorded", always, midi_filter),
         cmd!(noundo "setup.midi_input_devices", "MIDI Input Devices...", ["Setup", "MIDI"], None, "{enable?: [names], disable?: [names]}", always, midi_inputs),
         cmd!(noundo "setup.transcription_settings", "Transcription Settings...", ["Setup"], None, "{enabled?: bool, language?: 'en'}", always, |e, p| {

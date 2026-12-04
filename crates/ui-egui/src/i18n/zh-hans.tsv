@@ -2236,3 +2236,5 @@ automation	trim	微调
 	Use tagged loop tempo in an empty session	在空会话中使用循环标注的速度
 	Conform tagged loops to session tempo	将标注的循环适配到会话速度
 	Reference existing media	引用现有媒体
+	Global MIDI Playback Offset	全局 MIDI 回放偏移
+	samples	采样点

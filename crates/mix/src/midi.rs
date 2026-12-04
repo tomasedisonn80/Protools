@@ -31,11 +31,20 @@ pub fn midi_rtp_delay_ms(s: &Session, track: TrackId) -> Option<f64> {
     s.edit.values.get(key.as_str()).copied().filter(|value| value.is_finite()).map(|value| value.clamp(-MIDI_RTP_MAX_DELAY_MS, MIDI_RTP_MAX_DELAY_MS))
 }
 
+pub const MIDI_GLOBAL_PLAYBACK_OFFSET_KEY: &str = "midi.global_playback_offset_samples";
+pub const MIDI_GLOBAL_PLAYBACK_OFFSET_LIMIT: Samples = 10_000_000;
+
+/// The signed sample offset applied to MIDI playback throughout the session.
+pub fn global_midi_playback_offset(session: &Session) -> Samples {
+    let value = session.edit.value(MIDI_GLOBAL_PLAYBACK_OFFSET_KEY, 0.0);
+    (value as Samples).clamp(-MIDI_GLOBAL_PLAYBACK_OFFSET_LIMIT, MIDI_GLOBAL_PLAYBACK_OFFSET_LIMIT)
+}
+
 fn rtp_offset(s: &Session, t: &Track) -> (Samples, i64) {
     if s.edit.values.is_empty() {
         return (0, 0);
     }
-    let offset = midi_offset(s, t);
+    let offset = midi_offset(s, t).saturating_add(global_midi_playback_offset(s));
     if let Some(ms) = midi_rtp_delay_ms(s, t.id) {
         return (offset.saturating_add(s.sample_rate.samples(ms / 1000.0)), 0);
     }

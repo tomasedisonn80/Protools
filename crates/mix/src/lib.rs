@@ -88,8 +88,9 @@ pub use live_midi::{LiveMidi, MAX_MIDI_PORTS, MAX_OWNERS, MidiPorts, has_midi_th
 pub use meter::{StripDelay, StripMeter};
 use midi::sync_sample;
 pub use midi::{
-    MIDI_CLIP_RTP_PREFIX, MIDI_NOTE_CHASE_DISABLED_PREFIX, MIDI_RTP_MAX_DELAY_MS, MidiClipRtp, MidiPlaybackNote, MidiPlaybackTransform,
-    MidiRtpQuantize, midi_clip_rtp, midi_note_chase_enabled, midi_rtp_delay_ms, midi_rtp_quantize,
+    MIDI_CLIP_RTP_PREFIX, MIDI_GLOBAL_PLAYBACK_OFFSET_KEY, MIDI_GLOBAL_PLAYBACK_OFFSET_LIMIT, MIDI_NOTE_CHASE_DISABLED_PREFIX, MIDI_RTP_MAX_DELAY_MS,
+    MidiClipRtp, MidiPlaybackNote, MidiPlaybackTransform, MidiRtpQuantize, global_midi_playback_offset, midi_clip_rtp, midi_note_chase_enabled,
+    midi_rtp_delay_ms, midi_rtp_quantize,
 };
 pub use mpe::{MIDI_EXPRESSION_PREFIX, midi_expression_enabled};
 pub use offline::{
@@ -636,15 +637,18 @@ impl MixEngine {
 
     /// Release held notes that used previous clip properties, without resetting other tracks or live input.
     pub fn refresh_midi_clip_rtp(&mut self, previous: &Session, next: &Session, pos: Samples) {
-        if !midi::midi_clip_rtp_changed(previous, next) {
+        let offset_changed = global_midi_playback_offset(previous) != global_midi_playback_offset(next);
+        if !offset_changed && !midi::midi_clip_rtp_changed(previous, next) {
             return;
         }
-        for track in &previous.tracks {
-            if let Some(strip) = self.strips.get_mut(&track.id)
-                && !strip.held.is_empty()
-                && midi::held_clip_rtp_changed(previous, next, track, pos, &strip.held)
-            {
-                strip.restart_clip_notes = true;
+        for track in previous.tracks.iter().filter(|track| track.kind.is_midi()) {
+            if let Some(strip) = self.strips.get_mut(&track.id) {
+                if offset_changed && strip.clips_played {
+                    strip.chase = true;
+                }
+                if !strip.held.is_empty() && (offset_changed || midi::held_clip_rtp_changed(previous, next, track, pos, &strip.held)) {
+                    strip.restart_clip_notes = true;
+                }
             }
         }
     }

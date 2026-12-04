@@ -712,6 +712,65 @@ fn playback_quantization_snaps_the_sounding_attack_and_bypass_restores_it() {
 }
 
 #[test]
+fn global_midi_playback_offset_adds_to_two_track_offsets_without_moving_audio_or_clips() {
+    use soundcraft_midi::{Note, Sequence};
+
+    let mut session = Session::default();
+    let audio_track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    let audio_clip = session.new_clip_id();
+    let source = SourceId(900);
+    let mut impulse = vec![0.0; 512];
+    impulse[37] = 0.5;
+    session.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![impulse] })));
+    session.track_mut(audio_track).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(audio_clip, "Impulse", source, 0, 0, 512));
+
+    let mut midi_clips = Vec::new();
+    let mut instrument_instances = Vec::new();
+    for (pitch, offset) in [(60, -25), (64, 25)] {
+        let track_id = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+        let clip_id = session.new_clip_id();
+        let track = session.track_mut(track_id).unwrap();
+        track.instrument = Some(Insert::new("clap:test.keys"));
+        let sequence =
+            Sequence { notes: vec![Note { pitch, start: 4, length: 4, velocity: 90, release_velocity: 64, channel: 0 }], ..Sequence::default() };
+        track.playlist_mut().unwrap().clips.push(Clip::midi(clip_id, "Playback", 50, 400, sequence));
+        session.edit.values.insert(format!("midi.offset.{}", track_id.0), f64::from(offset));
+        midi_clips.push(clip_id);
+        instrument_instances.push((track_id, pitch));
+    }
+
+    for global in [0, 80, -50] {
+        session.edit.values.insert(MIDI_GLOBAL_PLAYBACK_OFFSET_KEY.into(), f64::from(global));
+        let mut mix = MixEngine::new(48_000.0, 512);
+        mix.set_external_instances(true);
+        let mut timed = Vec::new();
+        mix.adopt(
+            instrument_instances
+                .iter()
+                .map(|&(track, _)| {
+                    let events = Arc::default();
+                    let keys = Keys { inner: soundcraft_dsp::create("gain").unwrap(), heard: Arc::default(), timed: Some(Arc::clone(&events)) };
+                    timed.push(events);
+                    PreparedInstance { track, slot: INSTRUMENT_SLOT, id: "clap:test.keys".into(), ch: 2, plugin: Box::new(keys) }
+                })
+                .collect(),
+        );
+        let mut output = vec![vec![0.0; 512]; 2];
+        mix.render(&session, 0, 512, &mut output);
+        assert_eq!(*timed[0].lock().unwrap(), [((125 + global) as usize, 60)]);
+        assert_eq!(*timed[1].lock().unwrap(), [((175 + global) as usize, 64)]);
+        for channel in &output {
+            assert_eq!(channel.iter().position(|sample| sample.abs() > 0.1), Some(37));
+            assert!(channel[38..].iter().all(|sample| sample.abs() < 1e-6));
+        }
+        assert_eq!(session.find_clip(audio_clip).unwrap().1.start, 0);
+        for &id in &midi_clips {
+            assert_eq!(session.find_clip(id).unwrap().1.start, 50);
+        }
+    }
+}
+
+#[test]
 fn fixed_midi_delay_stays_twenty_milliseconds_across_a_tempo_change() {
     use crate::live_midi::LiveNotes;
     use crate::midi::{NotePlayback, schedule_notes};

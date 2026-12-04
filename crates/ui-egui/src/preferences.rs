@@ -335,6 +335,7 @@ struct PreferencesDraft {
     midi_clip_double_click_separate: bool,
     midi_controller_pencil_ms: u16,
     midi_merge_release: MidiMergeRelease,
+    global_midi_playback_offset: i64,
     new_tracks_tick_timebase: bool,
     new_playlists_at_top: bool,
     show_target_playlists_after_send: bool,
@@ -377,6 +378,7 @@ struct PreferencesDraft {
     midi_clip_double_click_separate_edited: bool,
     midi_controller_pencil_ms_edited: bool,
     midi_merge_release_edited: bool,
+    global_midi_playback_offset_edited: bool,
     new_tracks_tick_timebase_edited: bool,
     new_playlists_at_top_edited: bool,
     show_target_playlists_after_send_edited: bool,
@@ -430,6 +432,7 @@ impl PreferencesDraft {
             midi_clip_double_click_separate: app.ui.midi_clip_double_click_separate,
             midi_controller_pencil_ms: app.ui.midi_controller_pencil_ms,
             midi_merge_release: MidiMergeRelease::of(&app.engine.session().edit),
+            global_midi_playback_offset: soundcraft_mix::global_midi_playback_offset(app.engine.session()),
             new_tracks_tick_timebase: app.ui.new_tracks_tick_timebase,
             new_playlists_at_top: app.ui.new_playlists_at_top,
             show_target_playlists_after_send: app.ui.show_target_playlists_after_send,
@@ -472,6 +475,7 @@ impl PreferencesDraft {
             midi_clip_double_click_separate_edited: false,
             midi_controller_pencil_ms_edited: false,
             midi_merge_release_edited: false,
+            global_midi_playback_offset_edited: false,
             new_tracks_tick_timebase_edited: false,
             new_playlists_at_top_edited: false,
             show_target_playlists_after_send_edited: false,
@@ -544,6 +548,9 @@ impl PreferencesDraft {
         }
         if !self.midi_controller_pencil_ms_edited {
             self.midi_controller_pencil_ms = app.ui.midi_controller_pencil_ms;
+        }
+        if !self.global_midi_playback_offset_edited {
+            self.global_midi_playback_offset = soundcraft_mix::global_midi_playback_offset(app.engine.session());
         }
         if !self.midi_merge_release_edited {
             self.midi_merge_release = MidiMergeRelease::of(&app.engine.session().edit);
@@ -671,6 +678,7 @@ impl PreferencesDraft {
         self.clip_gain_nudge_edited |= self.clip_gain_nudge_db != before.clip_gain_nudge_db;
         self.audio_clip_double_click_edited |= self.audio_clip_double_click != before.audio_clip_double_click;
         self.midi_controller_pencil_ms_edited |= self.midi_controller_pencil_ms != before.midi_controller_pencil_ms;
+        self.global_midi_playback_offset_edited |= self.global_midi_playback_offset != before.global_midi_playback_offset;
         self.midi_merge_release_edited |= self.midi_merge_release != before.midi_merge_release;
         self.midi_clip_double_click_separate_edited |= self.midi_clip_double_click_separate != before.midi_clip_double_click_separate;
         self.new_tracks_tick_timebase_edited |= self.new_tracks_tick_timebase != before.new_tracks_tick_timebase;
@@ -753,6 +761,7 @@ enum Control {
     MidiClipDoubleClick,
     ControllerPencilResolution,
     MidiMergeRelease,
+    GlobalMidiPlaybackOffset,
     NewTracksTickTimebase,
     NewPlaylistsAtTop,
     ShowTargetPlaylistsAfterSend,
@@ -815,6 +824,7 @@ impl Control {
             Self::MidiClipDoubleClick => "Double-Clicking a MIDI Clip Opens",
             Self::ControllerPencilResolution => "Pencil Resolution for Controller Data",
             Self::MidiMergeRelease => "MIDI Merge Release Mode",
+            Self::GlobalMidiPlaybackOffset => "Global MIDI Playback Offset",
             Self::NewTracksTickTimebase => "New Tracks Default to Tick Timebase",
             Self::NewPlaylistsAtTop => "Add New Playlists",
             Self::ShowTargetPlaylistsAfterSend => "Show Target Playlists after Sending a Clip Selection",
@@ -1291,7 +1301,7 @@ const MIDI: &[Section] = &[
             Control::AutoClickTrack,
             Control::Check("MIDI Input Monitoring Follows Selected Track"),
             Control::ControllerPencilResolution,
-            Control::Value("Global MIDI Playback Offset", "0 samples"),
+            Control::GlobalMidiPlaybackOffset,
             Control::MidiClipDoubleClick,
             Control::MidiMergeRelease,
         ],
@@ -1565,6 +1575,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 };
                 let _ = app.run("transport.step", params);
             }
+            if draft.global_midi_playback_offset_edited {
+                let _ = app.run("setup.midi_playback_offset", json!({"samples": draft.global_midi_playback_offset}));
+            }
             if draft.midi_merge_release_edited {
                 let _ = app.run("options.midi_merge_release", json!({"mode": draft.midi_merge_release.id()}));
             }
@@ -1762,6 +1775,16 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
             let title = ui.label(label(control.label()));
             ui.add(egui::DragValue::new(&mut draft.midi_controller_pencil_ms).range(1..=MAX_CONTROLLER_PENCIL_MS).suffix(" ms"))
                 .labelled_by(title.id);
+        }
+        Control::GlobalMidiPlaybackOffset => {
+            let title = ui.label(label(control.label()));
+            let limit = soundcraft_mix::MIDI_GLOBAL_PLAYBACK_OFFSET_LIMIT;
+            ui.add(
+                egui::DragValue::new(&mut draft.global_midi_playback_offset)
+                    .range(-limit..=limit)
+                    .suffix(format!(" {}", crate::localization::text("samples"))),
+            )
+            .labelled_by(title.id);
         }
         Control::MidiMergeRelease => {
             egui::ComboBox::new(id, label(control.label())).selected_text(label(draft.midi_merge_release.label())).show_ui(ui, |ui| {
@@ -2177,6 +2200,21 @@ mod tests {
             },
             app,
         )
+    }
+
+    #[test]
+    fn global_midi_playback_offset_applies_a_signed_sample_value() {
+        let mut h = preferences_harness(egui::vec2(1280.0, 1000.0));
+        h.state_mut().ui.preferences_page = PreferencesPage::Midi;
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::Role::SpinButton, "Global MIDI Playback Offset").set_value_accesskit(-480.0);
+        h.run_steps(2);
+        assert_eq!(soundcraft_mix::global_midi_playback_offset(h.state().engine.session()), 0);
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        assert_eq!(h.state_mut().run("setup.midi_playback_offset", json!({})).unwrap()["samples"], -480);
+        assert!(h.state_mut().run("setup.midi_playback_offset", json!({"samples": 0.5})).is_err());
+        assert_eq!(soundcraft_mix::global_midi_playback_offset(h.state().engine.session()), -480);
     }
 
     #[test]
