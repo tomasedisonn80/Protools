@@ -305,13 +305,17 @@ fn show_browser(ui: &mut egui::Ui, browser: &mut Browser, host: &mut Host<'_>) -
         let catalog = &mut browser.catalog;
         let location = Path::new(&browser.location);
         if catalog.showing {
-            catalog.menu(ui, host.services, location, files.paths());
+            catalog.menu(ui, host.services, location, files.paths(), None);
         } else {
             let (form, selected) = files.folder_and_selection();
             if let Some(folder) = form.show(ui, &browser.location, |ui| {
                 host.asset_favorites.filter_control(ui, location);
                 host.asset_favorites.asset_control(ui, browser.preview.selected.as_deref());
-                catalog.menu(ui, host.services, location, selected);
+                let snapshot = (!browser.search.busy() && browser.search.requested() && browser.search.root == browser.location)
+                    .then(|| browser.search.result.as_ref().and_then(|result| result.as_ref().ok()))
+                    .flatten()
+                    .map(|matches| catalog::SearchSnapshot { matches, favorites: host.asset_favorites.filter_for(location) });
+                catalog.menu(ui, host.services, location, selected, snapshot);
             }) {
                 browser.location = folder;
                 browser.favorite_notice = None;
