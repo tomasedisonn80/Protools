@@ -14,10 +14,10 @@ const PREFIX: &str = "bounce.preset=";
 const SAVE: &str = "session.bounce_preset_save";
 const RECALL: &str = "session.bounce_preset_recall";
 
-/// AAC-LC rate control for a standalone M4A bounce.
+/// Rate selection for a standalone lossy bounce.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
-pub enum AacBounceRate {
+pub enum LossyBounceRate {
     #[default]
     Default,
     Constant {
@@ -28,7 +28,10 @@ pub enum AacBounceRate {
     },
 }
 
-impl AacBounceRate {
+pub type AacBounceRate = LossyBounceRate;
+pub type Mp3BounceRate = LossyBounceRate;
+
+impl LossyBounceRate {
     fn is_default(&self) -> bool {
         *self == Self::Default
     }
@@ -50,6 +53,31 @@ impl AacBounceRate {
             _ => Err(bad(command, "AAC quality must be between 0 and 100")),
         }
     }
+    /// The configured constant bitrate at this MP3 sample rate, in kbit/s.
+    pub fn mp3_kbps(self, sample_rate: u32) -> Option<u32> {
+        let rates = craft_audio::mp3::bitrates(sample_rate);
+        match self {
+            Self::Constant { kbps } => rates.contains(&kbps).then_some(kbps),
+            Self::Quality { percent } if percent <= 100 => {
+                let index = (rates.len().saturating_sub(1) * usize::from(percent) + 50) / 100;
+                rates.get(index).copied()
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn mp3_options(self, command: &str, format: craft_audio::EncodeFormat, sample_rate: u32) -> Result<Option<craft_audio::RateControl>> {
+        if self.is_default() {
+            return Ok(None);
+        }
+        if format != craft_audio::EncodeFormat::Mp3 {
+            return Err(bad(command, "MP3 rate control requires MP3 output"));
+        }
+        let kbps = self
+            .mp3_kbps(sample_rate)
+            .ok_or_else(|| bad(command, "choose a bitrate compatible with the MP3 sample rate and a quality from 0 to 100"))?;
+        Ok(Some(craft_audio::RateControl::Bitrate(kbps * 1000)))
+    }
 }
 
 /// The authored settings of a Bounce Mix dialog, independent of its path.
@@ -59,6 +87,8 @@ pub struct BouncePreset {
     pub format: String,
     #[serde(skip_serializing_if = "AacBounceRate::is_default")]
     pub aac_rate: AacBounceRate,
+    #[serde(skip_serializing_if = "Mp3BounceRate::is_default")]
+    pub mp3_rate: Mp3BounceRate,
     pub source: Option<BusId>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<NamedBounceSource>,
@@ -80,6 +110,7 @@ impl Default for BouncePreset {
         Self {
             format: "wav".into(),
             aac_rate: AacBounceRate::default(),
+            mp3_rate: Mp3BounceRate::default(),
             source: None,
             sources: Vec::new(),
             interleave_stems: false,
@@ -100,6 +131,9 @@ impl BouncePreset {
         let mut params = json!({"format": self.format, "bit_depth": self.bit_depth, "normalize": self.normalize, "dither": self.dither && self.bit_depth != "32f", "pad_to_frame": self.pad_to_frame, "import_back": self.import_back});
         if !self.aac_rate.is_default() {
             params["aac_rate"] = json!(self.aac_rate);
+        }
+        if !self.mp3_rate.is_default() {
+            params["mp3_rate"] = json!(self.mp3_rate);
         }
         if self.interleave_stems {
             params["interleave_stems"] = json!(true);
@@ -135,7 +169,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Save Bounce Preset",
             [],
             None,
-            "{name, settings: {format?, aac_rate?: {mode: default|constant|quality, kbps? | percent?}, source?: bus ID, sources?: [{name, source: bus ID|null for main}], interleave_stems?: false, bit_depth?: 16|24|32f (string), sample_rate?, sum_mono?, pad_to_frame?, import_back?, normalize?, dither?, companion_mp3?}, replace?: false}",
+            "{name, settings: {format?, aac_rate?: {mode: default|constant|quality, kbps? | percent?}, mp3_rate?: same shape (CBR or quality preset), source?: bus ID, sources?: [{name, source: bus ID|null for main}], interleave_stems?: false, bit_depth?: 16|24|32f (string), sample_rate?, sum_mono?, pad_to_frame?, import_back?, normalize?, dither?, companion_mp3?}, replace?: false}",
             always,
             save
         ),
@@ -187,6 +221,7 @@ fn save(engine: &mut Engine, params: &Value) -> Result<Value> {
     if SampleRate::new(hz).is_err() || format.sample_rates().is_some_and(|rates| !rates.contains(&hz)) {
         return Err(bad(SAVE, "choose a sample rate supported by this format"));
     }
+    settings.mp3_rate.mp3_options(SAVE, format, hz)?;
     if !usable_bounce_source_names(&settings.sources) {
         return Err(bad(SAVE, "choose distinct, nonempty bounce source names"));
     }
@@ -238,14 +273,12 @@ pub(super) fn bounce_params(session: &Session, overrides: &Value) -> Result<Opti
             output.remove("sources");
             output.remove("interleave_stems");
         }
-        if overrides
-            .get("format")
-            .and_then(Value::as_str)
-            .and_then(craft_audio::encode_format_for)
-            .is_some_and(|format| format != craft_audio::EncodeFormat::Aac)
-            && !overrides.contains_key("aac_rate")
-        {
-            output.remove("aac_rate");
+        if let Some(format) = overrides.get("format").and_then(Value::as_str).and_then(craft_audio::encode_format_for) {
+            for (field, codec) in [("aac_rate", craft_audio::EncodeFormat::Aac), ("mp3_rate", craft_audio::EncodeFormat::Mp3)] {
+                if format != codec && !overrides.contains_key(field) {
+                    output.remove(field);
+                }
+            }
         }
         output.extend(overrides.iter().filter(|(key, _)| key.as_str() != "preset").map(|(key, value)| (key.clone(), value.clone())));
     }

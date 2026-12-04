@@ -1,6 +1,12 @@
 /// Returns the French translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "MP3 Rate Control" => "Contrôle du débit MP3",
+        "MP3 Bitrate" => "Débit MP3",
+        "MP3 Quality" => "Qualité MP3",
+        "Quality preset" => "Préréglage de qualité",
+        "{rate} kbit/s CBR" => "{rate} kbit/s CBR",
+        "Choose a bitrate compatible with the MP3 sample rate." => "Choisissez un débit compatible avec la fréquence d’échantillonnage du MP3.",
         "Renderer Monitor Source" => "Source du moniteur de rendu",
         "Bounce Monitor Feed…" => "Exporter le signal du moniteur…",
         "Monitor output: {}" => "Sortie du moniteur : {}",

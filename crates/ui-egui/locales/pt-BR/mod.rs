@@ -1,6 +1,12 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "MP3 Rate Control" => "Controle de taxa MP3",
+        "MP3 Bitrate" => "Taxa de bits MP3",
+        "MP3 Quality" => "Qualidade MP3",
+        "Quality preset" => "Predefinição de qualidade",
+        "{rate} kbit/s CBR" => "{rate} kbit/s CBR",
+        "Choose a bitrate compatible with the MP3 sample rate." => "Escolha uma taxa de bits compatível com a taxa de amostragem do MP3.",
         "Renderer Monitor Source" => "Fonte do monitor do renderizador",
         "Bounce Monitor Feed…" => "Exportar o sinal do monitor…",
         "Monitor output: {}" => "Saída do monitor: {}",

@@ -69,6 +69,10 @@ its rate and media.
 a constant bitrate in kbit/s, or a quality setting for variable bitrate.
 Bounce presets preserve the chosen rate control.
 
+For standalone MP3, choose an explicit constant bitrate or a quality preset.
+Quality presets select a supported constant bitrate for the chosen sample rate.
+The dialog shows the resulting bitrate and stores the choice in Bounce presets.
+
 Choose **Pack stems into one Broadcast Wave** with at least two named Bounce Mix
 sources to place each source's native channels in consecutive groups in the listed
 order. The WAV speaker mask is zero because the combined channels describe
