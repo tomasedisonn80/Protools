@@ -890,12 +890,26 @@ fn peripherals(e: &mut Engine, p: &Value) -> Result<Value> {
 
 fn io_state(s: &Session) -> Value {
     use soundcraft_model::route_color::Path;
-    let buses: Vec<_> =
-        s.busses.iter().map(|bus| json!({"id":bus.id,"name":bus.name,"format":bus.format,"color":Path::Bus(bus.id).effective(s),"explicit_color":Path::Bus(bus.id).color(&s.edit)})).collect();
-    let outputs: Vec<_> = s.outputs.iter().map(|output| {
-        json!({"name":output.name,"first_channel":output.first_channel,"format":output.format,"color":Path::Output(&output.name).color(&s.edit)})
-    }).collect();
-    json!({"busses": buses, "outputs": outputs})
+    let components = |format| soundcraft_model::ambisonic_component_labels(format).collect::<Vec<_>>();
+    let buses: Vec<_> = s
+        .busses
+        .iter()
+        .map(|bus| {
+            let path = Path::Bus(bus.id);
+            json!({"id":bus.id,"name":bus.name,"format":bus.format,"color":path.effective(s),"explicit_color":path.color(&s.edit),
+            "ambisonic_components":components(bus.format)})
+        })
+        .collect();
+    let outputs: Vec<_> = s
+        .outputs
+        .iter()
+        .map(|output| {
+            json!({"name":output.name,"first_channel":output.first_channel,"format":output.format,"color":Path::Output(&output.name).color(&s.edit),
+            "ambisonic_components":components(output.format)})
+        })
+        .collect();
+    let main = s.main_format();
+    json!({"busses":buses,"outputs":outputs,"main_output":{"format":main,"ambisonic_components":components(main)}})
 }
 
 /// Disconnect every track input, output and send that used bus `bid`.

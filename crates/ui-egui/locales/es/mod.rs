@@ -2418,6 +2418,7 @@ macro_rules! error_templates {
         "Copy to Plug-in" => "Copiar al complemento",
         "Snap to {speaker}" => "Ajustar a {speaker}",
         "Drag to pan · Shift-drag: one axis · Alt-drag: divergence · Double-click: front centre" => "Arrastra para panoramizar · Mayús y arrastrar: un eje · Alt y arrastrar: divergencia · Doble clic: centro frontal",
+        "Ambisonic components for {path}" => "Componentes ambisónicos de {path}",
         _ => None,
             }
         }

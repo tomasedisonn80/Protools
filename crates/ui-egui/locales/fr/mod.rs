@@ -1775,6 +1775,7 @@ macro_rules! error_templates {
         "Copy to Plug-in" => "Copier vers le plug-in",
         "Snap to {speaker}" => "Aligner sur {speaker}",
         "Drag to pan · Shift-drag: one axis · Alt-drag: divergence · Double-click: front centre" => "Glisser pour déplacer · Maj et glisser : un axe · Alt et glisser : divergence · Double-clic : centre avant",
+        "Ambisonic components for {path}" => "Composantes ambisoniques de {path}",
         _ => None,
             }
         }

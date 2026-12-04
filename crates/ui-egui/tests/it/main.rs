@@ -10,6 +10,7 @@ mod aaf_markers;
 mod aaf_split_import;
 mod aaf_volume;
 mod adm_import;
+mod ambisonic_io;
 mod appearance;
 mod audio_device;
 mod auto_rename;

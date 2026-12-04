@@ -2974,3 +2974,4 @@ mix	{} +{}	{} +{}
 	Waiting for picture reference	正在等待画面参考信号
 	Picture reference locked	画面参考已锁定
 	Picture reference locked at {address}	画面参考已锁定至 {address}
+	Ambisonic components for {path}	{path} 的全景声分量

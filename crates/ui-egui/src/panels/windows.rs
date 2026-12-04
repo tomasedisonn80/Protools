@@ -2014,7 +2014,10 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                 if r.lost_focus() && edit != name {
                     let _ = app.run("setup.io", json!({"action": "rename_bus", "name": name, "new_name": edit}));
                 }
-                ui.label(bus.format.label());
+                ui.vertical(|ui| {
+                    ui.label(bus.format.label());
+                    ambisonic_components(ui, &name, bus.format);
+                });
                 io_path_color::show(app, ui, soundcraft_model::route_color::Path::Bus(bus.id), &name, "set_bus_color");
                 if ui.small_button(crate::localization::text("Delete")).clicked() {
                     let _ = app.run("setup.io", json!({"action": "delete_bus", "name": name}));
@@ -2043,14 +2046,32 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
             format.response.labelled_by(main_label.id);
             ui.label(egui::RichText::new(crate::localized_format!("{n} ch", n = main.channels())).small());
         });
+        ambisonic_components(ui, crate::localization::text("Main output"), main);
         for o in app.engine.session().outputs.clone() {
             ui.horizontal(|ui| {
-                ui.label(crate::localized_format!("{} — {} from channel {}", o.name, o.format.label(), o.first_channel + 1));
+                ui.vertical(|ui| {
+                    ui.label(crate::localized_format!("{} — {} from channel {}", o.name, o.format.label(), o.first_channel + 1));
+                    ambisonic_components(ui, &o.name, o.format);
+                });
                 io_path_color::show(app, ui, soundcraft_model::route_color::Path::Output(&o.name), &o.name, "set_output_color");
             });
         }
     });
     app.ui.show_io_setup = open;
+}
+
+fn ambisonic_components(ui: &mut egui::Ui, path: &str, format: soundcraft_model::ChannelFormat) {
+    if format.is_ambisonic() {
+        let label = crate::localized_format!("Ambisonic components for {path}", path = path);
+        ui.menu_button(label, |ui| {
+            ui.label("ACN / SN3D");
+            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                for component in soundcraft_model::ambisonic_component_labels(format) {
+                    ui.label(component);
+                }
+            });
+        });
+    }
 }
 
 /// Setup › Keyboard Shortcuts.

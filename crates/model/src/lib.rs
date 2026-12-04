@@ -17,6 +17,12 @@ pub fn stereo_pan_depth(edit: &EditState) -> Option<f64> {
     edit.values.get(STEREO_PAN_DEPTH).copied().filter(|depth| STEREO_PAN_DEPTHS.contains(depth))
 }
 
+/// ACN names in channel order. Loudspeaker paths have no Ambisonic components.
+pub fn ambisonic_component_labels(format: ChannelFormat) -> impl ExactSizeIterator<Item = String> {
+    let count = if format.is_ambisonic() { format.channels() } else { 0 };
+    (0..count).map(|component| format!("ACN {component}"))
+}
+
 pub mod audio_pull;
 mod automation_lanes;
 mod bar_numbering;
@@ -470,13 +476,14 @@ pub fn stereo_send_pan_link_flag(track: TrackId, slot: usize) -> String {
 /// projects saved before this control retain their stereo send positioning.
 pub fn stereo_send_pan_links(edit: &EditState) -> impl Iterator<Item = (TrackId, usize)> + '_ {
     use std::ops::Bound::{Included, Unbounded};
-    edit.flags.range::<str, _>((Included(STEREO_SEND_LINK_PREFIX), Unbounded)).map_while(|flag| flag.strip_prefix(STEREO_SEND_LINK_PREFIX)).filter_map(
-        |flag| {
+    edit.flags
+        .range::<str, _>((Included(STEREO_SEND_LINK_PREFIX), Unbounded))
+        .map_while(|flag| flag.strip_prefix(STEREO_SEND_LINK_PREFIX))
+        .filter_map(|flag| {
             let (track, slot) = flag.split_once('.')?;
             let slot: usize = slot.parse().ok()?;
             (slot < SEND_SLOTS).then_some((TrackId(track.parse().ok()?), slot))
-        },
-    )
+        })
 }
 
 /// An Aux return can receive a direct send through its matching input bus, or through a new

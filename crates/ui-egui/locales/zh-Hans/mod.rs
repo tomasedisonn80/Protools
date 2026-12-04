@@ -161,6 +161,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Alt-drag to an audio track to render a copy" => "按住 Alt 拖到音频轨道以渲染副本",
         "Alternate Playlist Lanes" => "备用播放列表通道",
         "Alternating" => "往返",
+        "Ambisonic components for {path}" => "{path} 的全景声分量",
         "Amount (%) for Route {route}" => "路由 {route} 的调制量 (%)",
         "Amp Envelope" => "振幅包络",
         "An open-source digital audio workstation from the ArtCraft team." => "ArtCraft 团队打造的开源数字音频工作站。",
