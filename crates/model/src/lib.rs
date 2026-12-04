@@ -23,6 +23,7 @@ mod bar_numbering;
 mod beat_anchors;
 pub mod clip_gain;
 pub mod clip_group;
+pub mod clock_override;
 mod conductor;
 pub mod console;
 pub mod drum_pattern;

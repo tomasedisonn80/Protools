@@ -174,6 +174,43 @@ fn spike_session(spike_at: usize, amplitude: f32) -> (Arc<Shared>, AudioState, s
 }
 
 #[test]
+fn internal_clock_override_scales_pcm_and_emitted_midi_pulses_until_bypassed() {
+    use soundcraft_model::{audio_pull::AudioPull, clock_override::ClockOverride};
+    let (shared, mut state, commands, _) = spike_session(24_000, 0.8);
+    let mut session = (*state.session).clone();
+    let generation = shared.beat_clock.configure(true, 0);
+    let ratio = 1.03125;
+    for (enabled, effective) in [(true, ratio), (false, 1.0)] {
+        ClockOverride { enabled, ratio }.apply(&mut session.edit);
+        commands.send(Cmd::Session(Arc::new(session.clone()), Vec::new())).unwrap();
+        if enabled {
+            commands.send(Cmd::PlayLocal(PlaySpan { from: 0, end: None, looped: None }, AudioPull::Nominal)).unwrap();
+        } else {
+            // Apply bypass through the session update during the same local pass.
+            commands.send(Cmd::Locate(0)).unwrap();
+        }
+        let mut audio = vec![0.0; 30_000 * 2];
+        state.fill(&mut audio, 2);
+        let cue = audio.chunks_exact(2).position(|frame| frame[0].abs() > 0.25).unwrap();
+        assert!((cue as f64 - 24_000.0 / effective).abs() <= 2.0);
+        let mut pulses = Vec::new();
+        while let Some(packet) = shared.beat_clock.next() {
+            if packet.generation == generation && packet.message.bytes() == [0xF8] {
+                pulses.push((packet.at, packet.due));
+            }
+        }
+        assert!(pulses.len() >= 24);
+        let (first, last) = (pulses[0], pulses[23]);
+        let elapsed = (last.0 - first.0) as f64 * 1_000_000.0 / (48_000.0 * effective);
+        let scheduled = last.1 - first.1;
+        // Render boundaries fall on integer device frames, then deadlines are rounded to µs.
+        let device_quantum = 1_000_000.0 / 48_000.0;
+        assert!((elapsed - scheduled as f64).abs() <= device_quantum + 2.0, "{scheduled} µs for ratio {effective}");
+        eprintln!("Effective ratio {effective}: PCM marker at device sample {cue}, 23 MIDI Clock intervals in {scheduled} µs");
+    }
+}
+
+#[test]
 fn playback_mutes_only_overrange_frames_when_peak_protection_is_enabled() {
     let (shared, mut ordinary, _, _) = spike_session(100, 24.0);
     let mut before = [0.0; 512];

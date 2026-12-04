@@ -167,7 +167,7 @@ enum Cmd {
         end: Option<Samples>,
         looped: Option<Range>,
     },
-    PlayWithAudioPull(PlaySpan, AudioPull),
+    PlayLocal(PlaySpan, AudioPull),
     PlayOnMidi(PlaySpan),
     Stop,
     Audition(Option<(SourceId, usize)>),
@@ -672,17 +672,24 @@ impl Player {
 
     /// Start playback at `from`, stopping at `end`, or looping `looped`.
     pub fn play(&self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
-        self.play_with_audio_pull(from, end, looped, AudioPull::Nominal);
+        self.start_play(from, end, looped, None);
     }
 
-    /// Start a monitoring pass with the supplied audio-only pull.
+    /// Start a local monitoring pass with the session clock override and supplied audio-only pull.
     pub fn play_with_audio_pull(&self, from: Samples, end: Option<Samples>, looped: Option<Range>, pull: AudioPull) {
+        self.start_play(from, end, looped, Some(pull));
+    }
+
+    fn start_play(&self, from: Samples, end: Option<Samples>, looped: Option<Range>, local: Option<AudioPull>) {
         self.stop_scrub();
         self.shared.position.store(from, Ordering::Relaxed);
-        self.shared.picture_position.store(if pull == AudioPull::Nominal { i64::MIN } else { from }, Ordering::Relaxed);
+        let picture_position = if local.is_some_and(|pull| pull != AudioPull::Nominal) { from } else { i64::MIN };
+        self.shared.picture_position.store(picture_position, Ordering::Relaxed);
         self.shared.playing.store(true, Ordering::Relaxed);
-        let command =
-            if pull == AudioPull::Nominal { Cmd::Play { from, end, looped } } else { Cmd::PlayWithAudioPull(PlaySpan { from, end, looped }, pull) };
+        let command = match local {
+            Some(pull) => Cmd::PlayLocal(PlaySpan { from, end, looped }, pull),
+            None => Cmd::Play { from, end, looped },
+        };
         let _ = self.tx.send(command);
     }
 

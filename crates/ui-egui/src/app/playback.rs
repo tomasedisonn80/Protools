@@ -124,7 +124,7 @@ impl SoundApp {
         self.position()
     }
 
-    fn local_audio_pull(&self) -> AudioPull {
+    fn local_audio_pull(&self) -> Option<AudioPull> {
         let session = self.engine.session();
         if self.engine.transport.recording
             || self.online_timecode_source().is_some()
@@ -132,9 +132,9 @@ impl SoundApp {
             || matches!(self.engine.deck_remote_status(), soundcraft_engine::deck::RemoteStatus::Following)
             || self.player.as_ref().is_some_and(|player| player.speed() != 1.0)
         {
-            return AudioPull::Nominal;
+            return None;
         }
-        AudioPull::configured(session)
+        Some(AudioPull::configured(session))
     }
 
     fn start_local_play(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
@@ -204,17 +204,21 @@ impl SoundApp {
     }
 
     fn start_play(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
-        self.start_play_with_audio_pull(from, end, looped, AudioPull::Nominal);
+        self.start_play_with_audio_pull(from, end, looped, None);
     }
 
-    fn start_play_with_audio_pull(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>, pull: AudioPull) {
+    fn start_play_with_audio_pull(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>, pull: Option<AudioPull>) {
         self.cancel_picture_start();
         self.cancel_scrub();
         self.video.reset_presentation();
         self.last_pulled_picture_position = None;
         if let Some(p) = &self.player {
             p.update_session(self.playback_session());
-            p.play_with_audio_pull(from, end, looped, pull);
+            if let Some(pull) = pull {
+                p.play_with_audio_pull(from, end, looped, pull);
+            } else {
+                p.play(from, end, looped);
+            }
         } else {
             self.sim = Some((from, end, looped));
         }
@@ -2422,7 +2426,11 @@ impl SoundApp {
                         self.video.reset_presentation();
                         self.last_pulled_picture_position = None;
                         if let Some(p) = &self.player {
-                            p.play_with_audio_pull(at, end, looped, self.local_audio_pull());
+                            if let Some(pull) = self.local_audio_pull() {
+                                p.play_with_audio_pull(at, end, looped, pull);
+                            } else {
+                                p.play(at, end, looped);
+                            }
                         }
                         if let Some(sim) = &mut self.sim {
                             *sim = (at, end, looped);

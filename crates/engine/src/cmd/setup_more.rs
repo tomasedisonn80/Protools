@@ -162,6 +162,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "setup.external_timecode_offset", "External Timecode Offset...", ["Setup"], None, "{frames?: ±, samples?: ±} — offset applied to incoming timecode", always, |e, p| offset_setting(e, p, "sync.external_offset")),
         cmd!(noundo "setup.video_sync_offset", "Video Sync Offset...", ["Setup"], None, "{frames?: ±, samples?: ±} — offset between audio and video playback", always, |e, p| offset_setting(e, p, "video.sync_offset")),
         cmd!(noundo "setup.audio_pull", "Audio Pull", [], None, "{rate?: nominal|up_0_1|down_0_1} — rate on the next local playback", always, configure_audio_pull),
+        cmd!(noundo "setup.clock_override", "Local Clock Override", [], None, "{enabled?: bool, ratio?: 0.5..2.0} — continuous local playback clock ratio", always, configure_clock_override),
         cmd!(noundo "setup.click_countoff", "Click/Countoff...", ["Setup"], None, "{volume_db?: -60..12, accent_note?: 0..127, normal_note?: 0..127, accent_velocity?, normal_velocity?, countoff?: bool, countoff_bars?: 1..16, only_during_record?: bool}", always, click_countoff),
         cmd!(query "setup.keyboard_shortcuts", "Keyboard Shortcuts...", ["Setup"], None, "{filter?} — every command shortcut", always, |_, p| {
             let f = str_param(p, "filter").map(str::to_ascii_lowercase);
@@ -952,6 +953,21 @@ fn configure_audio_pull(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"rate":pull,"ratio":pull.ratio()}))
+}
+
+fn configure_clock_override(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::clock_override::ClockOverride;
+    const ID: &str = "setup.clock_override";
+    let current = ClockOverride::of(&e.session().edit);
+    let enabled = p.get("enabled").map_or(Ok(current.enabled), |value| value.as_bool().ok_or_else(|| bad(ID, "enabled must be a boolean")))?;
+    let ratio = p.get("ratio").map_or(Ok(current.ratio), |value| {
+        value.as_f64().filter(|ratio| ClockOverride::LIMITS.contains(ratio)).ok_or_else(|| bad(ID, "ratio must be between 0.5 and 2.0"))
+    })?;
+    let next = ClockOverride { enabled, ratio };
+    if next != current {
+        next.apply(&mut e.session_mut().edit);
+    }
+    Ok(json!({"enabled": next.enabled, "ratio": next.ratio, "effective_ratio": next.playback_ratio()}))
 }
 
 fn click_countoff(e: &mut Engine, p: &Value) -> Result<Value> {

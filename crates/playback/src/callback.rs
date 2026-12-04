@@ -7,6 +7,7 @@ use soundcraft_mix::{AuditionEvent, LiveMidi, has_midi_thru, midi_port_bit};
 use soundcraft_model::{
     MidiInput, Speaker,
     audio_pull::AudioPull,
+    clock_override::ClockOverride,
     renderer_monitor::{Downmix, Profile},
 };
 
@@ -199,7 +200,7 @@ pub(crate) struct AudioState {
     pub(crate) session: Arc<Session>,
     pub(crate) mix: MixEngine,
     pos: Samples,
-    audio_pull: AudioPull,
+    local_playback: Option<AudioPull>,
     picture_pos: f64,
     playing: bool,
     end: Option<Samples>,
@@ -320,7 +321,7 @@ impl AudioState {
             loudness: super::loudness::Measurement::new(sr, session.main_format()),
             session,
             pos: 0,
-            audio_pull: AudioPull::Nominal,
+            local_playback: None,
             picture_pos: 0.0,
             playing: false,
             end: None,
@@ -402,7 +403,7 @@ impl AudioState {
                 Cmd::Recording(r, pass) => {
                     self.recording = r;
                     if r {
-                        self.audio_pull = AudioPull::Nominal;
+                        self.local_playback = None;
                     }
                     if !r {
                         self.cancel_midi_wait();
@@ -456,9 +457,9 @@ impl AudioState {
                     self.start_play(PlaySpan { from, end, looped });
                     self.cancel_midi_wait();
                 }
-                Cmd::PlayWithAudioPull(span, pull) => {
+                Cmd::PlayLocal(span, pull) => {
                     self.start_play(span);
-                    self.audio_pull = pull;
+                    self.local_playback = Some(pull);
                     self.cancel_midi_wait();
                 }
                 Cmd::PlayOnMidi(span) => {
@@ -532,7 +533,7 @@ impl AudioState {
         self.timecode_output = Default::default();
         self.pos = span.from;
         self.picture_pos = span.from as f64;
-        self.audio_pull = AudioPull::Nominal;
+        self.local_playback = None;
         self.end = span.end;
         self.looped = span.looped.filter(|r| super::loops(*r));
         self.midi_wraps = 0;
@@ -1025,9 +1026,11 @@ impl AudioState {
         }
         self.midi_started = false;
         // Explicit half-speed or recording keeps the usual common transport clock.
-        let pull = if self.playing && !self.recording && speed == 1.0 { self.audio_pull } else { AudioPull::Nominal };
+        let local = self.local_playback.filter(|_| self.playing && !self.recording && speed == 1.0);
+        let pull = local.unwrap_or_default();
+        let clock_speed = local.map_or(speed, |_| ClockOverride::of(&self.session.edit).playback_ratio());
         let (num, den) = pull.ratio();
-        let speed = speed * f64::from(num) / f64::from(den);
+        let speed = clock_speed * f64::from(num) / f64::from(den);
         self.midi_speed = speed;
         let step = self.step(speed);
         if pull == AudioPull::Nominal {
@@ -1128,7 +1131,7 @@ impl AudioState {
         if pull != AudioPull::Nominal {
             // Only physical device frames move picture. Audio resampling and the size of
             // the next prefetched audio block do not affect this clock.
-            self.picture_pos += picture_frames as f64 * self.step(1.0);
+            self.picture_pos += picture_frames as f64 * self.step(clock_speed);
             if let Some(range) = self.looped
                 && self.picture_pos >= range.end as f64
             {
