@@ -1361,6 +1361,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Release Latched Automation" => "释放锁存的自动化",
         "Release velocity offset" => "释键力度偏移",
         "Relink Audio by Identity…" => "按标识重新链接音频…",
+        "Relink to {}?" => "重新链接到 {}？",
         "Relinked audio to {}" => "音频已重新链接到 {}",
         "Remove" => "移除",
         "Remove Beat Anchor" => "移除拍点锚点",

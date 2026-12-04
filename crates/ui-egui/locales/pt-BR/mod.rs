@@ -1,6 +1,7 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Relink to {}?" => "Vincular novamente a {}?",
         "📁 {}" => "📁 {}",
         "no audio output engine" => "nenhum mecanismo de saída de áudio",
         "Commit File Precision" => "Precisão do arquivo de consolidação",
