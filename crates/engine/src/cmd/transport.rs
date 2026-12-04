@@ -216,7 +216,7 @@ fn queue_deck_cue(e: &mut Engine, id: &str, device: &Path, frame: i64) -> Result
 }
 
 #[cfg(all(test, target_os = "linux"))]
-mod deck_tests;
+mod tests_deck;
 
 #[cfg(test)]
 mod tests {
