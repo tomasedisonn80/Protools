@@ -460,10 +460,15 @@ pub(crate) fn place_transfer_import(
     let relative = super::source_folders::audio_path(Path::new(""), &filename);
     decoded.key = path;
     let result = place_decoded(e, name, decoded, Some(&relative), placement)?;
-    if let Some(source) = e.session_mut().sources.last_mut() {
-        source.path = relative;
-        source.unsaved = false;
-    }
+    let source_id = result.get("source").and_then(Value::as_u64);
+    let source = e
+        .session_mut()
+        .sources
+        .iter_mut()
+        .find(|source| Some(source.id.0) == source_id)
+        .ok_or_else(|| EngineError::Io("The imported source could not be found in the session.".into()))?;
+    source.path = relative;
+    source.unsaved = false;
     Ok(result)
 }
 
