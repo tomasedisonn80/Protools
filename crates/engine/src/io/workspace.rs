@@ -15,6 +15,8 @@ pub use catalog::{
     CatalogAsset, CatalogAudio, CatalogEdit, CatalogFolder, WorkspaceCatalog, create_workspace_catalog, edit_workspace_catalog,
     open_workspace_catalog,
 };
+mod placeholder;
+pub use placeholder::{CatalogPlaceholder, place_catalog_placeholder};
 mod index;
 pub use index::{WorkspaceIndexReport, refresh_workspace_index};
 mod metadata;

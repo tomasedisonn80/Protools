@@ -11,7 +11,7 @@ pub(crate) const MAX_IMPORT_SAMPLES: usize = 1 << 30;
 /// The most a file's audio may grow when converted to the session rate. Sessions run at 8 kHz to
 /// 768 kHz (96×); past this a file is lying about its rate, and converting a few kilobytes would
 /// otherwise allocate and filter hundreds of megabytes.
-const MAX_RATE_EXPANSION: u32 = 128;
+pub(super) const MAX_RATE_EXPANSION: u32 = 128;
 
 /// Why [`at_rate`] refused a conversion.
 #[derive(Debug, PartialEq, Eq)]

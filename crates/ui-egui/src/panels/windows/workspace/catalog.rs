@@ -20,6 +20,7 @@ pub(super) struct CatalogPane {
     comment: Option<(u64, String)>,
     relink: Option<(u64, PathBuf)>,
     job: Option<CatalogJob>,
+    place: Option<(PathBuf, u64)>,
 }
 
 struct CatalogJob {
@@ -236,10 +237,21 @@ impl CatalogPane {
         }
     }
 
+    pub(super) fn take_placement(&mut self) -> Option<(PathBuf, u64)> {
+        self.place.take()
+    }
+
     fn asset_controls(&mut self, ui: &mut egui::Ui, services: &Services) {
         let Some(Item::Asset(id)) = self.selected else { return };
         let Some(asset) = self.document.as_ref().and_then(|(_, catalog)| catalog.assets.iter().find(|asset| asset.id == id)) else { return };
         let offline = !asset.path.metadata().is_ok_and(|info| info.is_file());
+        if offline
+            && asset.audio.is_some()
+            && ui.button(text("Place Offline Audio at Edit Cursor")).clicked()
+            && let Some((path, _)) = &self.document
+        {
+            self.place = Some((path.clone(), id));
+        }
         if self.comment.as_ref().is_none_or(|(owner, _)| *owner != id) {
             self.comment = Some((id, asset.comment.clone()));
         }

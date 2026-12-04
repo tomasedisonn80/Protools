@@ -145,6 +145,11 @@ impl SoundApp {
         match id {
             "edit.tool" => self.cancel_zoom_once(),
             "track.playlist_cycle_range" | "track.playlist_audition" => self.refresh_playback_monitor(),
+            "workspace.place_catalog_placeholder" => {
+                if let Ok(source) = serde_json::from_value(result["source"].clone()) {
+                    self.catalog_audio.enroll(source);
+                }
+            }
             "automation.track_safe" if result["changed"].as_u64().unwrap_or(0) > 0 => self.discard_safe_automation_gestures(),
             "automation.lane_state" => self.discard_safe_automation_gestures(),
             "edit.paste" => {

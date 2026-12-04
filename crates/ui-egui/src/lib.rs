@@ -66,6 +66,7 @@ pub use panels::windows;
 mod app;
 mod capture;
 mod midi_keyboard;
+mod catalog_audio;
 mod services;
 mod state;
 
@@ -764,6 +765,7 @@ pub struct SoundApp {
     pub bounce: Option<bounce::RunningBounce>,
     /// Audio files importing in the background (issue #597).
     pub imports: import::Imports,
+    pub(crate) catalog_audio: catalog_audio::CatalogAudioResolver,
     /// Test-only: owns the process-wide palette lock while this app exists, so frames painted
     /// and colour assertions in one test can never straddle another test's palette change.
     #[cfg(test)]

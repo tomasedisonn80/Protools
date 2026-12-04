@@ -121,6 +121,7 @@ struct FrameAction {
     create: bool,
     preview: bool,
     open: Option<Open>,
+    place: Option<(PathBuf, u64)>,
 }
 
 pub(crate) fn reveal_source_folder(app: &mut SoundApp, ctx: &egui::Context, source: soundcraft_model::SourceId) -> Result<(), String> {
@@ -179,6 +180,7 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
         }
     }
     let mut openings = Vec::new();
+    let mut placements = Vec::new();
     for (id, action) in actions {
         if action.create
             && let Some(browser) = if id == MAIN { Some(&windows.main) } else { windows.extra.get(&id) }
@@ -191,6 +193,18 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
             ctx.request_repaint();
         }
         openings.extend(action.open);
+        placements.extend(action.place);
+    }
+    for (path, asset) in placements {
+        match crate::dialogs::unicode(&path) {
+            Ok(path) => {
+                let params = serde_json::json!({"path": path, "asset": asset, "at": app.engine.session().edit.selection.start.max(0)});
+                if app.run("workspace.place_catalog_placeholder", params).is_ok() {
+                    app.ui.status = text("Offline catalog clip placed.").into();
+                }
+            }
+            Err(error) => app.ui.status = error_text(&error.to_string()),
+        }
     }
     for open in openings {
         match open {
@@ -246,6 +260,7 @@ fn show_browser(ui: &mut egui::Ui, browser: &mut Browser, host: &mut Host<'_>) -
                     action.open = Some(Open::Media(selection.path));
                 }
             }
+            action.place = catalog.take_placement();
             return action;
         }
     }

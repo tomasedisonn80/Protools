@@ -31,6 +31,34 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!(v))
         }),
         cmd!(query "engine.parity", "Parity Report", [], None, "{}", always, |_, _| Ok(crate::catalog::parity_json())),
+        cmd!(
+            "workspace.place_catalog_placeholder",
+            "Place Offline Catalog Audio",
+            [],
+            None,
+            "{path, asset, at?, track?} — place a timed offline clip using its saved audio identity",
+            always,
+            |e, p| {
+                let id = "workspace.place_catalog_placeholder";
+                let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`path` required"))?;
+                let asset = p.get("asset").and_then(Value::as_u64).ok_or_else(|| bad(id, "`asset` required"))?;
+                let at = position_param(e, id, p, "at")?.unwrap_or(e.session().edit.selection.start);
+                let track = track_param(e, id, p, "track")?;
+                crate::io::place_catalog_placeholder(e, std::path::Path::new(path), asset, track, at)
+            }
+        ),
+        cmd!(query "workspace.refresh_catalog_audio", "Refresh Linked Catalog Audio", [], None, "{} — restore one available offline catalog source without editing the session", always, |e, _| {
+            let mut resolved = None;
+            for request in crate::io::CatalogPlaceholder::pending(e.session()) {
+                if let Ok(audio) = request.decode()
+                    && request.publish(e, audio)
+                {
+                    resolved = Some(request.source.id);
+                    break;
+                }
+            }
+            Ok(json!({"resolved": resolved}))
+        }),
         cmd!(noundo "workspace.catalog_create", "Create Media Catalog", [], None, "{path, name} — create a standalone media reference collection", always, |_, p| {
             let id = "workspace.catalog_create";
             let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`path` required"))?;

@@ -487,6 +487,119 @@ fn workspace_drop_through_folder_picker_copies_to_another_volume_without_source_
 }
 
 #[test]
+fn workspace_restores_a_saved_offline_catalog_clip_in_place_and_plays_it_when_the_library_returns() {
+    use soundcraft_engine::{
+        file_access::{AutomationRoots, confine},
+        io::CatalogPlaceholder,
+    };
+    use soundcraft_playback::Player;
+
+    let fixture = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Catalog-Placeholder").unwrap();
+    let library_volume = std::env::var_os("SOUNDCRAFT_WORKSPACE_CROSS_VOLUME_TEST_DIR")
+        .map(|root| soundcraft_engine::autosave::create_unique_folder(Path::new(&root), "SoundCraft-Workspace-Offline-Volume").unwrap());
+    #[cfg(unix)]
+    if let Some(volume) = &library_volume {
+        use std::os::unix::fs::MetadataExt;
+        assert_ne!(std::fs::metadata(volume).unwrap().dev(), std::fs::metadata(&fixture).unwrap().dev());
+    }
+    let volume = library_volume.as_deref().unwrap_or(&fixture);
+    let library = volume.join("Mounted Library");
+    let detached = volume.join("Disconnected Library");
+    let documents = fixture.join("Catalogs");
+    let project = fixture.join("Project");
+    for path in [&library, &documents, &project] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let catalog = documents.join("Field Collection.json");
+    let media = library.join("Room.wav");
+    let session = project.join("Offline edit.scraft");
+    let make_audio = |level| {
+        let audio = craft_audio::AudioBuffer { sample_rate: 24_000, channels: vec![vec![level; 4_800]] };
+        craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap()
+    };
+    let original = make_audio(0.375);
+    let wrong = make_audio(-0.375);
+    assert_eq!(original.len(), wrong.len());
+    std::fs::write(&media, &original).unwrap();
+    let scope = AutomationRoots::new(&[&library, &documents, &project], &[&documents, &project]).unwrap().unwrap();
+    confine(Some(&scope), || {
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("workspace.catalog_create", &json!({"path": catalog, "name": "Field Collection"})).unwrap();
+        engine.execute("workspace.catalog_edit", &json!({"path": catalog, "edit": {"operation": "add", "files": [media]}})).unwrap();
+    });
+
+    std::fs::rename(&library, &detached).unwrap();
+    std::fs::create_dir(&library).unwrap();
+    let at = 17_321;
+    let (source, clip) = confine(Some(&scope), || {
+        let picked = catalog.clone();
+        let services = Services { pick_open: Some(Box::new(move |_, _| Some(picked.clone()))), ..Services::default() };
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, services);
+        app.ui.workspace_dir = project.to_str().unwrap().into();
+        app.run("edit.select", json!({"start": at, "end": at})).unwrap();
+        app.run("window.workspace", json!({})).unwrap();
+        let mut h = workspace_harness(app);
+        h.run_steps(3);
+        h.get_by_label("Catalog").click();
+        h.run_steps(3);
+        h.get_by_label("Open Catalog…").click();
+        h.run_steps(3);
+        h.get_by_label("Room.wav · Offline").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "Place Offline Audio at Edit Cursor").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        let edit = h.state().engine.session();
+        let source = edit.sources.first().unwrap().id;
+        let clip = edit.all_clips().next().unwrap().clone();
+        assert_eq!(clip.start, at);
+        assert_eq!(clip.length, 9_600);
+        assert!(!edit.pool.contains(source));
+        h.state_mut().run("session.save", json!({"path": session})).unwrap();
+        (source, clip)
+    });
+
+    confine(Some(&scope), || {
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+        app.run("session.open", json!({"path": session})).unwrap();
+        assert!(!app.engine.session().pool.contains(source));
+        let refresh = app.run("workspace.refresh_catalog_audio", json!({})).unwrap();
+        assert!(refresh["resolved"].is_null());
+        assert!(app.engine.session().all_clips().eq(std::iter::once(&clip)));
+        let (player, mut render) = Player::callback_fixture(app.engine.session_arc());
+        let mut h = workspace_harness(app);
+        h.run_steps(3);
+        h.state_mut().player = Some(player);
+        std::fs::write(&media, wrong).unwrap();
+        let request = CatalogPlaceholder::pending(h.state().engine.session()).pop().unwrap();
+        assert!(request.decode().is_err());
+        h.run_steps(3);
+        assert!(!h.state().engine.session().pool.contains(source));
+
+        std::fs::remove_file(&media).unwrap();
+        std::fs::remove_dir(&library).unwrap();
+        std::fs::rename(&detached, &library).unwrap();
+        wait_for_workspace(&mut h, |h| h.state().engine.session().pool.contains(source));
+        let edit = h.state().engine.session();
+        assert!(edit.all_clips().eq(std::iter::once(&clip)));
+        assert_eq!(edit.sources.len(), 1);
+        assert_eq!(edit.pool.get(source).unwrap().frames(), 9_600);
+        assert!(!h.state().engine.is_dirty());
+        h.state_mut().run("transport.play", json!({"from": at})).unwrap();
+        h.run_steps(3);
+        let mut pcm = [0.0; 512];
+        render(&mut pcm);
+        assert!(pcm[256] > 0.15, "the restored clip should be audible at its original timeline position");
+        assert_eq!(std::fs::read(&media).unwrap(), original);
+    });
+    if let Some(volume) = library_volume {
+        std::fs::remove_dir_all(volume).unwrap();
+    }
+    std::fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
 fn workspace_relinks_a_moved_catalog_asset_in_place_and_previews_its_new_path() {
     use soundcraft_engine::file_access::{AutomationRoots, confine};
     use soundcraft_playback::Player;

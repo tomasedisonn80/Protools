@@ -28,6 +28,7 @@ impl SoundApp {
             inputs.feed().timecode(None);
             inputs.feed().take_surface_actions(None);
         }
+        self.catalog_audio.reset(self.engine.session());
         self.workspace_windows.stop_previews(self.player.as_ref());
         crate::dialogs::stop_fade_audition(self);
         if let Some(player) = &self.player {

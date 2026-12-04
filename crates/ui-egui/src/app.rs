@@ -34,6 +34,7 @@ impl SoundApp {
     /// Build an app around an engine and optional player, initialising UI, recording, autosave, control and
     /// synthetic-input state.
     pub fn new(engine: Engine, player: Option<Player>, services: Services) -> Self {
+        let catalog_audio = crate::catalog_audio::CatalogAudioResolver::for_session(engine.session());
         SoundApp {
             recent_seen: engine.path.clone(),
             recent_changed: false,
@@ -171,6 +172,7 @@ impl SoundApp {
             video: video_track::VideoPool::default(),
             bounce: None,
             imports: import::Imports::default(),
+            catalog_audio,
             #[cfg(test)]
             _palette_lock: theme::lock_test_palette(),
             #[cfg(test)]
@@ -256,6 +258,7 @@ impl SoundApp {
         if ctx.current_pass_index() == 0 {
             bounce::step(self, ctx);
             import::step(self, ctx);
+            crate::catalog_audio::step(self, ctx);
             updates_ui::tick(self, ctx);
         }
         if !self.pointer_down {

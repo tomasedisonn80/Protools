@@ -7,6 +7,7 @@ use super::{AudioBuffer, EngineError, Path, Result, read_interchange_file};
 
 const PREFIX: &str = "source.native.";
 const EXTERNAL_LINK: &str = "source.native.link.";
+const CATALOG_PLACEMENT: &str = "source.native.catalog.";
 pub(super) const MAX_NATIVE_BYTES: u64 = 8 << 30;
 
 pub(crate) fn digest(session: &Session, id: SourceId) -> Option<&str> {
@@ -20,6 +21,14 @@ pub(super) fn is_external_link(session: &Session, id: SourceId) -> bool {
 
 pub(super) fn set_external_link(session: &mut Session, source: SourceId, external: bool) {
     session.edit.set_flag(&format!("{EXTERNAL_LINK}{}", source.0), external);
+}
+
+pub(super) fn has_catalog_placement(session: &Session, id: SourceId) -> bool {
+    session.edit.flag(&format!("{CATALOG_PLACEMENT}{}", id.0))
+}
+
+pub(super) fn set_catalog_placement(session: &mut Session, id: SourceId, placed: bool) {
+    session.edit.set_flag(&format!("{CATALOG_PLACEMENT}{}", id.0), placed);
 }
 
 pub(crate) fn set_digest(session: &mut Session, source: SourceId, digest: &str) {
@@ -54,6 +63,7 @@ pub(crate) fn import_link(session: &mut Session, donor: &Session, source: &Sourc
 
 pub(crate) fn remove(session: &mut Session, source: SourceId) {
     remove_digest(session, source);
+    set_catalog_placement(session, source, false);
     super::pcm_depth::set(session, source, None);
 }
 
