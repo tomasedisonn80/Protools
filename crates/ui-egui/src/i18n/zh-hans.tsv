@@ -2184,3 +2184,6 @@ automation	trim	微调
 	Commit Mix Automation	提交混音自动化
 	Keep Volume, Pan and Mute Editable	保留可编辑的音量、声像和静音
 	Render Volume, Pan and Mute	渲染音量、声像和静音
+	Commit Routing	提交路由设置
+	Copy Sends	复制发送
+	Copy Group Membership	复制组成员关系

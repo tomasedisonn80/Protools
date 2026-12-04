@@ -187,7 +187,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Commit...",
             ["Track"],
             Some("Alt+Shift+C"),
-            "{tracks?, selection?: bool, start?, end?, length?, preserve_clips?: bool, merge_tails?: bool, through_slot?: zero-based index, source_action?: keep|inactive|hide_inactive, placement?: adjacent|grouped, mix_automation?: editable|bake}",
+            "{tracks?, selection?: bool, start?, end?, length?, preserve_clips?: bool, merge_tails?: bool, through_slot?: zero-based index, source_action?: keep|inactive|hide_inactive, placement?: adjacent|grouped, mix_automation?: editable|bake, copy_sends?: bool, copy_groups?: bool}",
             has_selection,
             commit
         ),
@@ -1520,7 +1520,9 @@ fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
     } else {
         through
     };
-    let options = CommitOptions { layout, selection, through, source_action, grouped, mix_automation };
+    let copy_sends = p.get("copy_sends").map(|_| flag("copy_sends")).transpose()?;
+    let copy_groups = flag("copy_groups")?;
+    let options = CommitOptions { layout, selection, through, source_action, grouped, mix_automation, copy_sends, copy_groups };
     for track in tracks {
         if let Some(id) = crate::io::commit_track_with_options(e, track, options)? {
             out.push(id);

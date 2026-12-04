@@ -805,3 +805,76 @@ fn commit_can_bake_or_retain_volume_pan_and_mute_automation_with_equivalent_pcm(
         assert_eq!(e.session(), before.as_ref());
     }
 }
+
+#[test]
+fn commit_independently_copies_send_routing_and_group_memberships() {
+    use soundcraft_model::{AutoParam, AutomationMode, inactive_send_flag};
+
+    let (mut e, track, signal) = fixture(ChannelFormat::Stereo);
+    let s = e.session_mut();
+    let peer = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Linked peer"));
+    let unrelated = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Unrelated"));
+    let main = s.add_bus("Primary path", ChannelFormat::Stereo);
+    let reverb = s.add_bus("Return", ChannelFormat::Stereo);
+    let t = s.track_mut(track).unwrap();
+    t.mixer.output = Route::Bus(main);
+    let mut send = SendSlot::new(Route::Bus(reverb));
+    send.level_db = -9.0;
+    send.pre_fader = true;
+    t.mixer.sends[0] = Some(send.clone());
+    send.level_db = -15.0;
+    t.mixer.sends[2] = Some(send);
+    t.mixer.automation_mode = AutomationMode::Read;
+    let send_level = AutoParam::SendLevel(0);
+    t.lane_mut(&send_level).set_point(0, -10.0);
+    t.lane_mut(&send_level).set_point(64, -4.0);
+    s.edit.set_flag(&inactive_send_flag(track, 2), true);
+    e.execute("track.group", &json!({"tracks": [track, peer], "name": "Linked", "mix_controls": ["volume"]})).unwrap();
+    e.execute("track.group", &json!({"tracks": [unrelated], "name": "Separate"})).unwrap();
+    let before = e.session_arc();
+    let audible = Range::new(0, SIGNAL_FRAMES as i64);
+    let input_return = soundcraft_mix::render_bus(&before, reverb, audible, 1024);
+    assert!(input_return.iter().flatten().any(|sample| sample.abs() > 0.002));
+
+    for copy_sends in [false, true] {
+        for copy_groups in [false, true] {
+            let result = e
+                .execute("track.commit", &json!({"track": track, "source_action": "keep", "copy_sends": copy_sends, "copy_groups": copy_groups}))
+                .unwrap();
+            let output = TrackId(result["tracks"][0].as_u64().unwrap());
+            let committed = e.session().track(output).unwrap();
+            let input = before.track(track).unwrap();
+            assert_eq!(committed.mixer.output, Route::Bus(main));
+            if copy_sends {
+                assert_eq!(committed.mixer.sends, input.mixer.sends);
+                assert_eq!(committed.lane(&send_level), input.lane(&send_level));
+                assert!(e.session().edit.flag(&inactive_send_flag(output, 2)));
+            } else {
+                assert!(committed.mixer.sends.iter().all(Option::is_none));
+                assert!(committed.lane(&send_level).is_none());
+                assert!(!e.session().edit.flag(&inactive_send_flag(output, 2)));
+            }
+            let mut groups = before.groups.clone();
+            if copy_groups {
+                groups[0].members.insert(1, output);
+            }
+            assert_eq!(e.session().groups, groups);
+            assert_eq!(e.session().busses, before.busses);
+            for id in [track, peer, unrelated] {
+                assert_eq!(e.session().track(id), before.track(id));
+            }
+            for (actual, input) in committed_audio(&e, output).channels.iter().zip(&signal) {
+                assert!(actual.iter().zip(input).all(|(actual, input)| (*actual + input).abs() < 0.000_001));
+            }
+            let expected_return: Vec<Vec<_>> =
+                input_return.iter().map(|samples| samples.iter().map(|sample| if copy_sends { 2.0 * sample } else { *sample }).collect()).collect();
+            assert_audio_eq(&soundcraft_mix::render_bus(e.session(), reverb, audible, 1024), &expected_return);
+            e.execute("mix.volume", &json!({"track": output, "delta_db": -6.0})).unwrap();
+            assert_eq!(e.session().track(peer).unwrap().mixer.volume_db, if copy_groups { -6.0 } else { 0.0 });
+            assert_eq!(e.session().track(unrelated), before.track(unrelated));
+            assert!(e.undo());
+            assert!(e.undo());
+            assert_eq!(e.session(), before.as_ref());
+        }
+    }
+}

@@ -413,6 +413,7 @@ pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
                                     }
                                     if c.path == "Track > Commit..." {
                                         commit_automation_menu(app, ui, None);
+                                        commit_routing_menu(app, ui, None);
                                         let multiple = app.engine.session().edit.selected_tracks.len() > 1;
                                         if ui.add_enabled(multiple, egui::Button::new(crate::localization::text("Commit Tracks Together"))).clicked()
                                         {
@@ -725,6 +726,24 @@ pub(crate) fn commit_automation_menu(app: &mut SoundApp, ui: &mut egui::Ui, trac
                 let _ = app.run("track.commit", params);
                 ui.close();
             }
+        }
+    });
+}
+
+pub(crate) fn commit_routing_menu(app: &mut SoundApp, ui: &mut egui::Ui, tracks: Option<&[u64]>) {
+    ui.menu_button(crate::localization::text("Commit Routing"), |ui| {
+        let key = ui.id().with("commit_routing");
+        let (mut copy_sends, mut copy_groups) = ui.data(|data| data.get_temp::<(bool, bool)>(key)).unwrap_or((true, false));
+        ui.checkbox(&mut copy_sends, crate::localization::text("Copy Sends"));
+        ui.checkbox(&mut copy_groups, crate::localization::text("Copy Group Membership"));
+        ui.data_mut(|data| data.insert_temp(key, (copy_sends, copy_groups)));
+        if ui.button(crate::localization::text("Commit")).clicked() {
+            let mut params = json!({"copy_sends": copy_sends, "copy_groups": copy_groups});
+            if let Some(tracks) = tracks {
+                params["tracks"] = json!(tracks);
+            }
+            let _ = app.run("track.commit", params);
+            ui.close();
         }
     });
 }

@@ -458,6 +458,7 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
         }
     }
     crate::menus::commit_automation_menu(app, ui, Some(&selection));
+    crate::menus::commit_routing_menu(app, ui, Some(&selection));
     if ui.add_enabled(selection.len() > 1, egui::Button::new(crate::localization::text("Commit Tracks Together"))).clicked() {
         let _ = app.run("track.commit", json!({"tracks": selection, "placement": "grouped"}));
         ui.close();
