@@ -2424,7 +2424,7 @@ fn import_midi_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, 
     })
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ImportVideoForm {
     path: String,
     multiple: Vec<String>,
