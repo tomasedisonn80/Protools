@@ -1223,6 +1223,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Musical" => "音乐时间",
         "Musical Orbit" => "音乐节拍旋转",
         "Mute" => "静音",
+        "Mute Beds" => "静音声床",
+        "Mute Objects" => "静音对象",
         "Mute Send {} for {}" => "将发送 {} 静音（轨道 {}）",
         "Mute Sends" => "静音发送",
         "Mute for {}" => "{} 的静音",

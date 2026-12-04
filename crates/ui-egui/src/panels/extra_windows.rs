@@ -6,7 +6,7 @@ use crate::theme::{Tokens, bold, regular};
 use egui::{Sense, vec2};
 use serde_json::{Value, json};
 use soundcraft_model::{
-    TrackKind,
+    AutoParam, Route, Session, TrackKind,
     object_presentation::{ObjectPresentation, is_object},
     surround_height::HeightMode,
 };
@@ -20,6 +20,8 @@ const AUTO_UPDATE_SECS: f64 = 2.0;
 pub struct ExtraState {
     pub show_renderer: bool,
     renderer_view: renderer_scene::View,
+    mute_renderer_beds: bool,
+    mute_renderer_objects: bool,
     pub show_ui_customization: bool,
     pub auto_update_config: bool,
     pub ui_scale: f32,
@@ -33,6 +35,8 @@ impl Default for ExtraState {
         Self {
             show_renderer: false,
             renderer_view: renderer_scene::View::default(),
+            mute_renderer_beds: false,
+            mute_renderer_objects: false,
             show_ui_customization: false,
             auto_update_config: false,
             ui_scale: 1.0,
@@ -47,6 +51,28 @@ impl ExtraState {
     /// The interface scale applied to the context last; 1 until one is applied.
     pub(crate) fn applied_scale(&self) -> f32 {
         self.applied.map_or(1.0, |(scale, _)| scale)
+    }
+
+    pub(crate) fn apply_renderer_monitor(&self, session: &mut std::sync::Arc<Session>) {
+        if !self.mute_renderer_beds && !self.mute_renderer_objects {
+            return;
+        }
+        let session = std::sync::Arc::make_mut(session);
+        for track in &mut session.tracks {
+            let object = is_object(&session.edit, track.id);
+            let muted = if object {
+                self.mute_renderer_objects
+            } else {
+                // Bus-only returns forward input that has already been filtered at its source.
+                self.mute_renderer_beds
+                    && (matches!(track.kind, TrackKind::Audio | TrackKind::Instrument)
+                        || track.kind == TrackKind::Aux && matches!(track.mixer.input, Route::Hardware(_)))
+            };
+            if muted && track.kind != TrackKind::Master {
+                track.mixer.mute = true;
+                track.automation.retain(|lane| lane.param != AutoParam::Mute);
+            }
+        }
     }
 }
 
@@ -104,6 +130,20 @@ fn auto_update(app: &mut SoundApp, ctx: &egui::Context) {
     }
 }
 
+fn renderer_monitor_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let text = crate::localization::text;
+    let changed = ui
+        .horizontal_wrapped(|ui| {
+            let beds = ui.checkbox(&mut app.extra.mute_renderer_beds, text("Mute Beds")).changed();
+            let objects = ui.checkbox(&mut app.extra.mute_renderer_objects, text("Mute Objects")).changed();
+            beds || objects
+        })
+        .inner;
+    if changed {
+        app.refresh_playback_monitor();
+    }
+}
+
 fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.extra.show_renderer;
     if !open {
@@ -133,6 +173,7 @@ fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.label(egui::RichText::new(crate::localized_format!("Main output: {}", fmt.label())).font(regular(11.0)).color(t.text));
             app.extra.renderer_view.controls(ui);
+            renderer_monitor_controls(app, ui);
             let side = ui.available_width().clamp(60.0, 360.0);
             let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
             app.extra.renderer_view.paint(&ui.painter_at(rect), rect, fmt, &peaks, &objects);
@@ -223,4 +264,60 @@ fn ui_customization(app: &mut SoundApp, ctx: &egui::Context) {
             }
         });
     app.extra.show_ui_customization = open;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Services;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_engine::Engine;
+    use soundcraft_model::{Clip, FileFormat, Speaker};
+    use soundcraft_time::Range;
+
+    #[test]
+    fn renderer_mutes_bed_and_object_pcm_independently_without_changing_the_document() {
+        let mut engine = Engine::default();
+        engine.execute("setup.main_format", &json!({"format":"5.1"})).unwrap();
+        for (name, x, level, object) in [("Bed stem", -1.0, 0.125, false), ("Dialogue object", 1.0, 0.25, true)] {
+            engine.execute("track.new", &json!({"name":name,"format":"mono"})).unwrap();
+            let track = engine.session().track_by_name(name).unwrap().id;
+            engine.execute("mix.surround_pan", &json!({"track":track,"x":x,"y":1.0})).unwrap();
+            let session = engine.session_mut();
+            session.edit.set_flag(&format!("object.{track}"), object);
+            let data = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 1024]] };
+            let source = soundcraft_engine::io::add_source(session, name, data, None, FileFormat::Wav);
+            let clip = Clip::audio(session.new_clip_id(), name, source, 0, 0, 1024);
+            session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        }
+        let authored = engine.session_arc();
+        let app = SoundApp::new(engine, None, Services::default());
+        let mut harness = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1280.0, 900.0)).build_ui_state(
+            |ui, app| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+        harness.state_mut().run("window.renderer", json!({"value":true})).unwrap();
+        harness.run_steps(4);
+        let pcm = |app: &SoundApp| {
+            let session = app.playback_session();
+            let output = soundcraft_mix::render_range(&session, Range::new(0, 1024), 128);
+            let speakers = session.main_format().speakers();
+            let read = |speaker| output[speakers.iter().position(|item| *item == speaker).unwrap()][256];
+            [read(Speaker::L), read(Speaker::R)]
+        };
+        assert_eq!(pcm(harness.state()), [0.125, 0.25]);
+        harness.get_by_label("Mute Beds").click();
+        harness.run_steps(2);
+        assert_eq!(pcm(harness.state()), [0.0, 0.25]);
+        harness.get_by_label("Mute Objects").click();
+        harness.run_steps(2);
+        assert_eq!(pcm(harness.state()), [0.0, 0.0]);
+        harness.get_by_label("Mute Beds").click();
+        harness.run_steps(2);
+        assert_eq!(pcm(harness.state()), [0.125, 0.0]);
+        assert_eq!(harness.state().engine.session(), authored.as_ref());
+    }
 }
