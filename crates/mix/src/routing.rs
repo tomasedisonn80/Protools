@@ -10,6 +10,8 @@ use soundcraft_model::{
     surround_height::{self, HeightMode},
 };
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::ops::Bound::{Included, Unbounded};
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -131,7 +133,6 @@ impl RouteSettings {
 
 /// Hash of everything `sync`/`processing_order` depend on (tracks, kinds, routing, plugins, sends).
 pub(crate) fn structure_fingerprint(s: &Session) -> usize {
-    use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for t in &s.tracks {
         t.id.hash(&mut h);
@@ -215,7 +216,22 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
     for key in sidechain::insert_keys(&s.edit) {
         key.hash(&mut h);
     }
+    hash_spatial_settings(s, &mut h);
     h.finish() as usize
+}
+
+fn hash_spatial_settings(session: &Session, hash: &mut impl Hasher) {
+    for prefix in ["mix.surround.", "mix.spatial_cluster.", "mix.object."] {
+        for (key, value) in session.edit.values.range::<str, _>((Included(prefix), Unbounded)).take_while(|(key, _)| key.starts_with(prefix)) {
+            key.hash(hash);
+            value.to_bits().hash(hash);
+        }
+    }
+    for prefix in ["mix.spatial_cluster.", "object."] {
+        for key in session.edit.flags.range::<str, _>((Included(prefix), Unbounded)).take_while(|key| key.starts_with(prefix)) {
+            key.hash(hash);
+        }
+    }
 }
 
 /// Audio/instrument tracks first, then auxes ordered so bus producers come before consumers.
