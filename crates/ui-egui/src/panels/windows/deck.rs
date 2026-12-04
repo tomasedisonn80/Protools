@@ -13,21 +13,25 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui) {
     }
     let id = ui.make_persistent_id("deck_serial_device");
     let mut device = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_default();
+    let mut online = soundcraft_engine::cmd::serial_deck_online(app.engine.session());
+    if ui.checkbox(&mut online, text("Serial deck online")).changed() {
+        let _ = app.run("setup.external_machine_endpoints", json!({"serial":online}));
+    }
     let pending =
         app.engine.deck_transport_pending() || matches!(app.engine.deck_status(), DeckStatus::Pending { .. } | DeckStatus::ArmPending { .. });
     let locked = pending || app.engine.deck_remote_connected();
     ui.horizontal_wrapped(|ui| {
         let label = ui.label(text("Deck serial device"));
         ui.add_enabled(!locked, egui::TextEdit::singleline(&mut device).desired_width(175.0)).labelled_by(label.id);
-        if ui.add_enabled(!locked && Path::new(device.trim()).is_absolute(), egui::Button::new(text("Cue deck to insertion"))).clicked() {
+        if ui.add_enabled(online && !locked && Path::new(device.trim()).is_absolute(), egui::Button::new(text("Cue deck to insertion"))).clicked() {
             let _ = app.run("transport.deck_locate", json!({"device":device.trim()}));
         }
     });
-    remote_role_controls(app, ui, device.trim(), pending);
-    preroll_controls(app, ui, device.trim(), locked);
-    playback_controls(app, ui, device.trim(), locked);
-    rehearsal_controls(app, ui, device.trim(), locked);
-    ui.collapsing(text("Deck channel arming"), |ui| arming::show(app, ui, device.trim(), locked));
+    remote_role_controls(app, ui, device.trim(), pending || !online);
+    preroll_controls(app, ui, device.trim(), locked || !online);
+    playback_controls(app, ui, device.trim(), locked || !online);
+    rehearsal_controls(app, ui, device.trim(), locked || !online);
+    ui.collapsing(text("Deck channel arming"), |ui| arming::show(app, ui, device.trim(), locked || !online));
     ui.data_mut(|data| data.insert_temp(id, device));
     let status = match app.engine.deck_status() {
         DeckStatus::Idle => return,

@@ -81,6 +81,34 @@ fn serial_deck_cue_requires_ack_and_reports_the_returned_position_without_record
 }
 
 #[test]
+fn taking_either_external_machine_offline_leaves_the_other_available() {
+    let mut engine = Engine::default();
+    engine.session_mut().frame_rate = FrameRate::Fps25;
+    let deck = DeckEmulator::replying("ACK\nPOSITION 00:00:01:00\n");
+    engine.execute("setup.midi_machine_control_output", &json!({"destination":"Deck MIDI bus","device_id":19})).unwrap();
+    assert_eq!(engine.execute("setup.external_machine_endpoints", &json!({"serial":false})).unwrap(), json!({"serial":false,"mmc":true}));
+    assert!(engine.execute("transport.deck_locate", &json!({"device":deck.device,"at":48_000})).is_err());
+    assert!(deck.command.recv_timeout(Duration::from_millis(35)).is_err());
+    engine.execute("transport.mmc_send", &json!({"action":"play"})).unwrap();
+    let [TransportRequest::MidiMachineControl { destination, device, play }] = engine.transport_requests.as_slice() else {
+        panic!("the enabled MMC machine must receive Play");
+    };
+    assert_eq!((destination.as_str(), *device, *play), ("Deck MIDI bus", 19, true));
+
+    assert_eq!(engine.execute("setup.external_machine_endpoints", &json!({"serial":true,"mmc":false})).unwrap(), json!({"serial":true,"mmc":false}));
+    assert!(engine.transport_requests.is_empty(), "a newly disabled endpoint discards an undelivered command");
+    assert!(engine.execute("transport.mmc_send", &json!({"action":"stop"})).is_err());
+    engine.execute("transport.deck_locate", &json!({"device":deck.device,"at":48_000})).unwrap();
+    assert_eq!(deck.verify(&mut engine, "CUE 00:00:01:00\n")["position"], "00:00:01:00");
+    assert!(engine.transport_requests.is_empty());
+
+    engine.execute("setup.external_machine_endpoints", &json!({"mmc":true})).unwrap();
+    let resumed = engine.execute("transport.mmc_send", &json!({"action":"stop"})).unwrap();
+    assert_eq!(resumed["destination"], "Deck MIDI bus");
+    assert_eq!(resumed["device_id"], 19);
+}
+
+#[test]
 fn deck_servo_preroll_adds_to_local_preroll_without_moving_edit_boundaries() {
     let mut engine = Engine::default();
     engine.session_mut().frame_rate = FrameRate::Fps25;

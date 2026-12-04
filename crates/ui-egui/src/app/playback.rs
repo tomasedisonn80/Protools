@@ -2221,7 +2221,11 @@ impl SoundApp {
                     self.engine.transport.position = at;
                 }
                 TransportRequest::DeckPlay { from, end } => {
-                    if !self.is_playing() && !self.engine.transport.recording && !self.waiting_for_midi_note {
+                    if soundcraft_engine::cmd::serial_deck_online(self.engine.session())
+                        && !self.is_playing()
+                        && !self.engine.transport.recording
+                        && !self.waiting_for_midi_note
+                    {
                         self.deck_rehearsal = end.is_some();
                         self.start_play(from, end, None);
                     }
@@ -2253,7 +2257,11 @@ impl SoundApp {
                         player.stop_offline_preview();
                     }
                 }
-                TransportRequest::MidiMachineControl { destination, device, play } => self.send_midi_machine_control(&destination, device, play),
+                TransportRequest::MidiMachineControl { destination, device, play } => {
+                    if soundcraft_engine::cmd::midi_machine_control_online(self.engine.session()) {
+                        self.send_midi_machine_control(&destination, device, play);
+                    }
+                }
                 TransportRequest::AllNotesOff => {}
             }
         }
@@ -2263,6 +2271,7 @@ impl SoundApp {
     fn follow_deck_transport(&mut self, action: soundcraft_engine::deck::RemoteAction) {
         use soundcraft_engine::deck::{RemoteAction, RemoteStatus};
         if !matches!(self.engine.deck_remote_status(), RemoteStatus::Following)
+            || !soundcraft_engine::cmd::serial_deck_online(self.engine.session())
             || self.engine.transport.recording
             || self.waiting_for_midi_note
             || self.deck_rehearsal

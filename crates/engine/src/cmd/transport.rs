@@ -11,6 +11,36 @@ use std::path::Path;
 mod deck_arm;
 
 const PLAYBACK_START: &str = "transport.dynamic_start";
+const SERIAL_OFFLINE: &str = "deck.serial.offline";
+const MMC_OFFLINE: &str = "midi.machine_control.output.offline";
+
+pub fn serial_deck_online(session: &Session) -> bool {
+    !session.edit.flag(SERIAL_OFFLINE)
+}
+
+pub fn midi_machine_control_online(session: &Session) -> bool {
+    !session.edit.flag(MMC_OFFLINE)
+}
+
+fn external_machine_endpoints(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.external_machine_endpoints";
+    let read = |key| p.get(key).map(|v| v.as_bool().ok_or_else(|| bad(ID, format!("{key} must be true or false")))).transpose();
+    let (serial, mmc) = (read("serial")?, read("mmc")?);
+    for (setting, flag) in [(serial, SERIAL_OFFLINE), (mmc, MMC_OFFLINE)] {
+        if let Some(online) = setting
+            && e.session().edit.flag(flag) == online
+        {
+            e.session_mut().edit.set_flag(flag, !online);
+        }
+    }
+    if serial == Some(false) {
+        e.take_serial_deck_offline();
+    }
+    if mmc == Some(false) {
+        e.transport_requests.retain(|request| !matches!(request, TransportRequest::MidiMachineControl { .. }));
+    }
+    Ok(json!({"serial":serial_deck_online(e.session()),"mmc":midi_machine_control_online(e.session())}))
+}
 
 pub fn dynamic_playback_range(session: &Session) -> Range {
     let edit = &session.edit;
@@ -40,6 +70,9 @@ fn dynamic_start(e: &mut Engine, p: &Value) -> Result<Value> {
 
 fn send_machine_control(e: &mut Engine, p: &Value) -> Result<Value> {
     const COMMAND: &str = "transport.mmc_send";
+    if !midi_machine_control_online(e.session()) {
+        return Err(bad(COMMAND, "the MIDI Machine Control output is offline"));
+    }
     let play = match p["action"].as_str() {
         Some("play") => true,
         Some("stop") => false,
@@ -53,6 +86,8 @@ fn send_machine_control(e: &mut Engine, p: &Value) -> Result<Value> {
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        cmd!(noundo "setup.external_machine_endpoints", "External Machine Endpoints", [], None,
+            "{serial?: bool, mmc?: bool} — enable each external machine independently", always, external_machine_endpoints),
         cmd!(noundo "transport.mmc_send", "Send MIDI Machine Control", [], None,
             "{action: play|stop} — send to the configured MIDI output and device ID", always, send_machine_control),
         cmd!(noundo "transport.play", "Play", [], Some("Space"), "{from?: position}", always, |e, p| {
@@ -257,10 +292,15 @@ fn rehearsal_channels(params: &Value) -> Option<u64> {
 }
 
 fn require_stopped_deck_host(e: &Engine, id: &str) -> Result<()> {
+    require_online_serial(e, id)?;
     if e.transport.playing || e.transport.recording || e.online_midi_clock_configured() {
         return Err(bad(id, "stop the local transport and turn off online MIDI Timecode before starting deck playback"));
     }
     Ok(())
+}
+
+fn require_online_serial(e: &Engine, id: &str) -> Result<()> {
+    if serial_deck_online(e.session()) { Ok(()) } else { Err(bad(id, "the serial deck is offline")) }
 }
 
 fn deck_servo_preroll(e: &mut Engine, params: &Value) -> Result<Value> {
@@ -305,6 +345,7 @@ fn deck_device<'a>(id: &str, params: &'a Value) -> Result<&'a Path> {
 }
 
 fn queue_deck_cue(e: &mut Engine, id: &str, device: &Path, frame: i64) -> Result<String> {
+    require_online_serial(e, id)?;
     let rate = e.session().frame_rate;
     let label = Timecode::from_frames(frame, rate);
     if label.negative || label.hours >= 24 {

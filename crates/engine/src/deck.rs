@@ -4,6 +4,8 @@ use serde::Serialize;
 use soundcraft_time::FrameRate;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 mod arm_profile;
@@ -78,6 +80,7 @@ pub enum DeckFailure {
     PositionMismatch,
     InvalidPosition,
     TransportChanged,
+    Offline,
 }
 
 impl DeckFailure {
@@ -93,6 +96,7 @@ impl DeckFailure {
             Self::PositionMismatch => "The deck did not reach the requested position",
             Self::InvalidPosition => "The deck position is outside the local timeline",
             Self::TransportChanged => "The local transport changed before deck playback could start",
+            Self::Offline => "The serial deck is offline",
         }
     }
 }
@@ -101,6 +105,7 @@ impl DeckFailure {
 pub(crate) struct DeckControl {
     status: DeckStatus,
     reply: Option<Receiver<DeckStatus>>,
+    pending_enabled: Option<Arc<AtomicBool>>,
     servo_preroll: BTreeMap<PathBuf, u32>,
     playback: Option<ActivePlayback>,
     retiring: Option<Receiver<WorkerEvent>>,
@@ -127,6 +132,7 @@ impl DeckControl {
                 Ok(status) => {
                     self.status = status;
                     self.reply = None;
+                    self.pending_enabled = None;
                 }
                 Err(TryRecvError::Disconnected) => {
                     let requested = match &self.status {
@@ -135,6 +141,7 @@ impl DeckControl {
                     };
                     self.status = DeckStatus::Failed { requested, acknowledged: false, reason: DeckFailure::Link };
                     self.reply = None;
+                    self.pending_enabled = None;
                 }
                 Err(TryRecvError::Empty) => {}
             }
@@ -186,6 +193,14 @@ impl DeckControl {
             self.status = playback.failure(DeckFailure::TransportChanged);
             self.retiring = Some(playback.into_events());
         }
+    }
+
+    pub(crate) fn take_offline(&mut self) {
+        if let Some(enabled) = &self.pending_enabled {
+            enabled.store(false, Ordering::Release);
+        }
+        self.cancel_playback();
+        self.follow_local();
     }
 
     pub(crate) fn starting(&self) -> bool {
@@ -248,7 +263,7 @@ impl DeckControl {
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
         {
             let pending = DeckStatus::Pending { requested: requested.clone() };
-            self.submit(device, pending, move |device| serial::cue(device, requested, rate))
+            self.submit(device, pending, move |device, enabled| serial::cue(device, requested, rate, enabled))
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
         {
@@ -261,7 +276,7 @@ impl DeckControl {
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
         {
             let pending = DeckStatus::ArmPending { channels: channels.clone(), armed };
-            self.submit(device, pending, move |device| serial::arm(device, mask, channels, armed))
+            self.submit(device, pending, move |device, enabled| serial::arm(device, mask, channels, armed, enabled))
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
         {
@@ -271,20 +286,28 @@ impl DeckControl {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
-    fn submit(&mut self, device: PathBuf, pending: DeckStatus, request: impl FnOnce(&Path) -> DeckStatus + Send + 'static) -> crate::Result<()> {
+    fn submit(
+        &mut self,
+        device: PathBuf,
+        pending: DeckStatus,
+        request: impl FnOnce(&Path, &AtomicBool) -> DeckStatus + Send + 'static,
+    ) -> crate::Result<()> {
         use crate::file_access::{self, check_read, check_write};
         self.check_idle()?;
         check_read(&device).and_then(|()| check_write(&device)).map_err(crate::EngineError::Io)?;
         let scope = file_access::current();
         let (send, reply) = std::sync::mpsc::sync_channel(1);
+        let enabled = Arc::new(AtomicBool::new(true));
+        let worker_enabled = Arc::clone(&enabled);
         std::thread::Builder::new()
             .name("deck-command".into())
             .spawn(move || {
-                let status = file_access::confine(scope.as_ref(), || request(&device));
+                let status = file_access::confine(scope.as_ref(), || request(&device, &worker_enabled));
                 let _ = send.send(status);
             })
             .map_err(|err| crate::EngineError::Io(err.to_string()))?;
         self.reply = Some(reply);
+        self.pending_enabled = Some(enabled);
         self.status = pending;
         Ok(())
     }

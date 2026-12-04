@@ -13,6 +13,16 @@ Poll `transport.deck_status` on the same running engine for completion. A reply
 includes the requested label and, on success, the confirmed deck position. A
 failed reply records whether the device acknowledged the cue before the failure.
 
+## Take an external machine offline
+
+In **Playback Engine**, **Serial deck online** and **MIDI Machine Control
+output online** enable the two machines independently. Turning off the serial
+deck ends an active Follow connection and blocks new deck commands. Turning
+off MMC blocks messages to its configured output. Each machine keeps its
+configuration, and changing one switch leaves the other switch in place.
+Use `setup.external_machine_endpoints` with `serial` or `mmc` set to true or
+false to control the same switches.
+
 ## Cue before an edit
 
 Set **Deck servo preroll (frames)** for the selected device and select **Cue deck

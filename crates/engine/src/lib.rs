@@ -359,6 +359,9 @@ impl Engine {
     /// Advance a pending play handshake using the transport's last applied position.
     pub fn advance_deck_transport(&mut self, available: bool) -> bool {
         use deck::Advance;
+        if !cmd::serial_deck_online(self.session()) {
+            self.take_serial_deck_offline();
+        }
         let clock = deck::DeckClock::from(self.session());
         let available = available && !self.online_midi_clock_configured();
         let arms = self.deck.forward_remote(available && !self.transport.recording, &mut self.transport_requests);
@@ -420,6 +423,11 @@ impl Engine {
     pub fn use_local_deck_transport(&mut self) {
         self.deck.follow_local();
         self.transport_requests.retain(|request| !matches!(request, TransportRequest::RemoteDeck(_)));
+    }
+
+    pub(crate) fn take_serial_deck_offline(&mut self) {
+        self.deck.take_offline();
+        self.transport_requests.retain(|request| !matches!(request, TransportRequest::RemoteDeck(_) | TransportRequest::DeckPlay { .. }));
     }
 
     fn online_midi_clock_configured(&self) -> bool {

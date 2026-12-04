@@ -16,17 +16,21 @@ use std::time::{Duration, Instant};
 const CUE_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_LINE_BYTES: usize = 32;
 
-pub(super) fn cue(path: &Path, requested: String, rate: FrameRate) -> DeckStatus {
+pub(super) fn cue(path: &Path, requested: String, rate: FrameRate, enabled: &AtomicBool) -> DeckStatus {
     let mut acknowledged = false;
-    let exchange = Connection::open(path).and_then(|mut port| port.position(Some(&requested), rate, &mut acknowledged));
+    let exchange = Connection::open(path).and_then(|mut port| {
+        require_online(enabled)?;
+        port.position(Some(&requested), rate, &mut acknowledged)
+    });
     match exchange {
         Ok(position) => DeckStatus::Cued { requested, position, acknowledged },
         Err(reason) => DeckStatus::Failed { requested, acknowledged, reason },
     }
 }
 
-pub(super) fn arm(path: &Path, mask: u64, channels: Vec<u8>, armed: bool) -> DeckStatus {
+pub(super) fn arm(path: &Path, mask: u64, channels: Vec<u8>, armed: bool, enabled: &AtomicBool) -> DeckStatus {
     let exchange = Connection::open(path).and_then(|mut port| {
+        require_online(enabled)?;
         port.send(&format!("ARM {} {mask:016X}\n", u8::from(armed)))?;
         port.acknowledge()
     });
@@ -36,10 +40,18 @@ pub(super) fn arm(path: &Path, mask: u64, channels: Vec<u8>, armed: bool) -> Dec
     }
 }
 
-pub(super) fn start(path: &Path, target: Option<&str>, rate: FrameRate, rehearsal: Option<&Rehearsal>, events: &SyncSender<WorkerEvent>) {
+pub(super) fn start(
+    path: &Path,
+    target: Option<&str>,
+    rate: FrameRate,
+    rehearsal: Option<&Rehearsal>,
+    enabled: &AtomicBool,
+    events: &SyncSender<WorkerEvent>,
+) {
     let mut acknowledged = false;
     let mut exchange = || -> Result<(), DeckFailure> {
         let mut port = Connection::open(path)?;
+        require_online(enabled)?;
         let position = port.position(target, rate, &mut acknowledged)?;
         if target.is_some_and(|requested| requested != position) {
             return Err(DeckFailure::PositionMismatch);
@@ -50,6 +62,7 @@ pub(super) fn start(path: &Path, target: Option<&str>, rate: FrameRate, rehearsa
             mpsc::RecvTimeoutError::Timeout => DeckFailure::Timeout,
             mpsc::RecvTimeoutError::Disconnected => DeckFailure::TransportChanged,
         })?;
+        require_online(enabled)?;
         if let Some(plan) = rehearsal {
             port.send(&format!("REHEARSE {} {:016X}\n", plan.end, plan.channels))?;
         } else {
@@ -62,6 +75,10 @@ pub(super) fn start(path: &Path, target: Option<&str>, rate: FrameRate, rehearsa
         Err(reason) => WorkerEvent::Failed { acknowledged, reason },
     };
     let _ = events.send(event);
+}
+
+fn require_online(enabled: &AtomicBool) -> Result<(), DeckFailure> {
+    if enabled.load(Ordering::Acquire) { Ok(()) } else { Err(DeckFailure::Offline) }
 }
 
 pub(super) fn listen(path: &Path, listening: &AtomicBool, arm_policy: &AtomicU64, events: &SyncSender<RemoteEvent>) {
