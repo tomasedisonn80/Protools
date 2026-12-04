@@ -251,6 +251,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             insert_key
         ),
+        cmd!("mix.insert_active", "Set Insert Active", [], None, "{track?, slot, value?: bool}", has_selection, insert_active),
         cmd!("mix.insert_bypass", "Bypass Insert", [], None, "{track?, slot, value?: bool}", has_selection, insert_bypass),
         cmd!(
             "automation.plugin_arm",
@@ -1121,6 +1122,24 @@ fn insert_key(e: &mut Engine, p: &Value) -> Result<Value> {
         sidechain::set_insert_key(&mut e.session_mut().edit, track, slot, bus);
     }
     Ok(json!({"track": track, "slot": slot, "bus": bus}))
+}
+
+fn insert_active(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "mix.insert_active";
+    let (track, slot) = track_slot(e, p, id, INSERT_SLOTS)?;
+    let insert = e
+        .session()
+        .track(track)
+        .and_then(|track| track.mixer.inserts.get(slot))
+        .and_then(Option::as_ref)
+        .ok_or_else(|| bad(id, "empty insert slot"))?;
+    let active = p.get("value").map(|v| v.as_bool().ok_or_else(|| bad(id, "`value` must be a boolean"))).transpose()?.unwrap_or(!insert.active);
+    if active != insert.active
+        && let Some(insert) = e.session_mut().track_mut(track).and_then(|track| track.mixer.inserts.get_mut(slot)).and_then(Option::as_mut)
+    {
+        insert.active = active;
+    }
+    Ok(json!({"track": track, "slot": slot, "active": active}))
 }
 
 fn insert_bypass(e: &mut Engine, p: &Value) -> Result<Value> {

@@ -47,6 +47,15 @@ pub fn plugin_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, oc
                 crate::panels::recall_insert_preset_menu(app, ui, id, slot, info);
             }
         }
+        if let Some(active) =
+            app.engine.session().track(id).and_then(|track| track.mixer.inserts.get(slot)).and_then(Option::as_ref).map(|insert| insert.active)
+        {
+            let label = crate::localization::text(if active { "Make Insert Inactive" } else { "Make Insert Active" });
+            if ui.button(label).clicked() {
+                run_pick(app, ui, "mix.insert_active", json!({"track": id, "slot": slot, "value": !active}));
+                return;
+            }
+        }
         if ui.button(crate::localization::text("Bypass")).clicked() {
             run_pick(app, ui, "mix.insert_bypass", json!({"track": id.0, "slot": slot}));
         }
@@ -439,4 +448,36 @@ pub fn plugin_info(id: &str) -> Option<&'static soundcraft_dsp::PluginInfo> {
         .or_else(|| soundcraft_clap_host::plugin_info(id))
         .or_else(|| soundcraft_vst3_host::plugin_info(id))
         .or_else(|| soundcraft_au_host::plugin_info(id))
+}
+
+#[cfg(test)]
+mod active_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{ChannelFormat, TrackKind};
+
+    #[test]
+    fn the_insert_menu_deactivates_and_restores_the_same_configured_slot() {
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        let track = app.engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Gain source"));
+        app.run("mix.insert", json!({"track": track, "slot": 1, "plugin": "gain", "params": {"gain": -8.0}, "preset": "Level"})).unwrap();
+        let insert = move |app: &SoundApp| app.engine.session().track(track).unwrap().mixer.inserts[1].as_ref().unwrap().clone();
+        let original = insert(&app);
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1150.0, 820.0)).build_ui_state(
+            move |ui, app: &mut SoundApp| {
+                ui.menu_button("Insert controls", |ui| plugin_menu(app, ui, track, 1, true));
+            },
+            app,
+        );
+        h.run_steps(4);
+        for (action, active) in [("Make Insert Inactive", false), ("Make Insert Active", true)] {
+            h.get_by_label("Insert controls").click();
+            h.run_steps(2);
+            h.get_by_label(action).click();
+            h.run_steps(2);
+            assert_eq!(insert(h.state()).active, active);
+        }
+        assert_eq!(insert(h.state()), original);
+    }
 }

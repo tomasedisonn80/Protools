@@ -431,7 +431,7 @@ impl MixEngine {
             strip.plugins.resize_with(t.mixer.inserts.len(), || None);
             for (idx, (slot, ins)) in strip.plugins.iter_mut().zip(t.mixer.inserts.iter()).enumerate() {
                 let media_key = ins.as_ref().and_then(|i| instances::insert_media(s, i)).map(|audio| Arc::as_ptr(audio) as usize);
-                let want = ins.as_ref().filter(|_| !frozen.is_some_and(|(cache, _)| cache.covers(idx)));
+                let want = ins.as_ref().filter(|insert| insert.active && !frozen.is_some_and(|(cache, _)| cache.covers(idx)));
                 match want {
                     Some(i) if slot.as_ref().is_none_or(|p| p.id != i.plugin || p.ch != ch || p.media_key != media_key) || cx.waiting(t.id, idx) => {
                         let old = slot.take();

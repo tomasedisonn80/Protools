@@ -3631,3 +3631,48 @@ fn volume_composite_matches_render_across_separate_breakpoints_and_the_fader_lim
         assert!((expected - filtered).abs() < 1e-5, "sample {at}: {expected} vs {filtered}");
     }
 }
+
+#[test]
+fn deactivated_insert_retires_live_and_waiting_processors_and_reuses_saved_settings_on_reactivation() {
+    let (mut session, track) = session_with_dc(0.5, 48_000);
+    let plugin_id = "clap:test.inactive";
+    let mut insert = Insert::new(plugin_id);
+    insert.params.insert("gain".into(), -6.0);
+    insert.preset = "Saved level".into();
+    insert.set_state_bytes(&[3, 2, 1]);
+    session.track_mut(track).unwrap().mixer.inserts[0] = Some(insert.clone());
+
+    let prepared = || {
+        let mut plugin = soundcraft_dsp::create("gain").unwrap();
+        plugin.prepare(48_000.0, 512, 1);
+        PreparedInstance { track, slot: 0, id: plugin_id.into(), ch: 1, plugin }
+    };
+    let mut mixer = MixEngine::new(48_000.0, 512);
+    mixer.set_external_instances(true);
+    let dry = render_block(&mut mixer, &session, 0);
+    mixer.adopt(vec![prepared()]);
+    let mut wet = 0.0;
+    for block in 1..18 {
+        wet = render_block(&mut mixer, &session, block * 512);
+    }
+    assert!((wet / dry - db_to_gain(-6.0)).abs() < 0.01);
+
+    session.track_mut(track).unwrap().mixer.inserts[0].as_mut().unwrap().active = false;
+    assert!(instance_specs(&session).is_empty(), "inactive inserts are not sent for control-thread preparation");
+    mixer.adopt(vec![prepared()]);
+    assert_eq!(render_block(&mut mixer, &session, 18 * 512), dry);
+    assert!(mixer.strips[&track].plugins[0].is_none());
+    assert_eq!(mixer.take_retired().len(), 2, "both the live processor and the waiting processor retire");
+    assert_eq!(render_block(&mut mixer, &session, 19 * 512), dry);
+    assert!(mixer.take_retired().is_empty());
+
+    let stored = session.track_mut(track).unwrap().mixer.inserts[0].as_mut().unwrap();
+    stored.active = true;
+    assert_eq!(*stored, insert);
+    assert_eq!(instance_specs(&session)[0].state.as_deref(), Some(&[3, 2, 1][..]));
+    mixer.adopt(vec![prepared()]);
+    for block in 20..38 {
+        wet = render_block(&mut mixer, &session, block * 512);
+    }
+    assert!((wet / dry - db_to_gain(-6.0)).abs() < 0.01);
+}

@@ -41,6 +41,25 @@ pub(crate) fn editor_changes(
 }
 
 impl SoundApp {
+    pub(super) fn capture_insert_before_deactivation(&mut self, params: &serde_json::Value) {
+        let Some(player) = &self.player else { return };
+        if params.get("value").is_some_and(|value| value.as_bool() != Some(false)) {
+            return;
+        }
+        let Ok(tracks) = soundcraft_engine::cmd::tracks_required(&self.engine, "mix.insert_active", params) else { return };
+        let Some((&track, slot)) = tracks.first().zip(soundcraft_engine::cmd::insert_slot(&params["slot"])) else { return };
+        let active_hosted = self
+            .engine
+            .session()
+            .track(track)
+            .and_then(|track| track.mixer.inserts.get(slot))
+            .and_then(Option::as_ref)
+            .is_some_and(|insert| insert.active && soundcraft_mix::is_third_party(&insert.plugin));
+        if active_hosted {
+            self.store_plugin_states(player.capture_states_of(&[(track, slot)]));
+        }
+    }
+
     /// Reads every live third-party plugin's state and stores it on its insert
     /// (`mix.insert_state`), so saves and bounces include it.
     pub fn capture_plugin_states(&mut self) {

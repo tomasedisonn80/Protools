@@ -82,6 +82,9 @@
 	Bounce...	导出...
 	Bounce	导出
 	Bring to Front	移到前面
+	Set Insert Active	设置插入插件启用状态
+	Make Insert Inactive	停用插入插件
+	Make Insert Active	启用插入插件
 	Bypass	旁通
 	Bypass Inserts	旁通插入
 	Calibration Mode	校准模式
