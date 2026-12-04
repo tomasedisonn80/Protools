@@ -128,6 +128,13 @@ existing profiles with matching names. Profiles with other names remain
 available. Files with duplicate names or unsupported versions are rejected
 before changing the destination session.
 
+**Setup › MIDI › Import MIDI Patch Names** reads a local MIDI Name Document
+(`.midnam`). The supported documents describe one device model with named
+patch banks, explicit MIDI Bank Select addresses and program numbers 0–127.
+Patch lists can appear inside a bank or be referenced by name. Imported
+definitions are stored in the session. Open **Track › MIDI Patch Names** on a MIDI
+or Instrument track to select a device, bank and program by name.
+
 | Format | Pro Tools | Read | Write | Tests / notes |
 |---|---|---|---|---|
 | Standard MIDI File (type 0/1) | import/export | ✅ | 🟡 | Exported MIDI omits imported controllers and ignores the tracks filter (#87, #98; PR #125) |

@@ -44,6 +44,7 @@ mod health;
 mod instrument;
 mod marker_batch;
 mod midi;
+mod midi_patch;
 mod mix;
 mod more_util;
 mod options;
@@ -102,6 +103,10 @@ pub use event_more::{BeatTrigger, BeatTriggerCollection, MidiChordTrigger, beat_
 pub use groove::{GrooveInfo, GrooveSettings, MAX_GROOVE_COMMENT, groove_infos, groove_names};
 pub use marker_batch::{MarkerRename, plan_marker_numbering, ruler_markers_in_range};
 pub use midi::{MAX_MIDI_KEY_NAME, midi_key_names, trim_note_end_delta, trim_note_start_delta};
+pub use midi_patch::{
+    Definition as MidiPatchDefinition, NamedBank as MidiNamedBank, Selection as MidiPatchSelection, midi_patch_definitions, midi_patch_selection,
+    midi_patch_track,
+};
 pub(crate) use video::establish_picture_import_rate;
 pub(crate) use video::locked_picture_edit;
 pub use video::{
@@ -235,6 +240,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(audiosuite::specs());
         v.extend(audio_midi::specs());
         v.extend(midi::specs());
+        v.extend(midi_patch::specs());
         v.extend(view_more::specs());
         v.extend(track_more::specs());
         v.extend(clip_more::specs());

@@ -206,6 +206,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "clip.replace_field_recorder_channel",
     "clip.expand_field_recorder",
     "track.new",
+    "track.midi_patch_names",
     "track.rename_batch",
     "track.duplicate",
     "track.delete",

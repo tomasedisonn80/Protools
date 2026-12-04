@@ -50,6 +50,7 @@ mod midi_front_visibility;
 mod midi_inputs;
 mod midi_clipboard;
 mod midi_panel;
+mod midi_patch_names;
 mod midi_quantize;
 mod midi_studio;
 mod midi_studio_transfer;

@@ -329,6 +329,14 @@
 	Import MIDI Studio...	导入 MIDI 工作室...
 	MIDI — Export MIDI Studio	MIDI — 导出 MIDI 工作室
 	MIDI — Import MIDI Studio	MIDI — 导入 MIDI 工作室
+	Import MIDI Patch Names...	导入 MIDI 音色名称...
+	MIDI — Import MIDI Patch Names	MIDI — 导入 MIDI 音色名称
+	MIDI Patch Names...	MIDI 音色名称...
+	MIDI Patch Names	MIDI 音色名称
+	MIDI Device Definition	MIDI 设备定义
+	MIDI Bank	MIDI 音色库
+	MIDI Program	MIDI 程序
+	Import a MIDI device definition from Setup to choose named patches.	从设置中导入 MIDI 设备定义以按名称选择音色。
 	MIDI Thru	MIDI 直通
 	Monitor MIDI on Selected Instrument	在所选乐器轨道上监听 MIDI
 	MIDI Track Offsets	MIDI 轨道偏移
