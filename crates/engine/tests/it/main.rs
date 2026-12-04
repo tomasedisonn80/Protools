@@ -40,6 +40,7 @@ mod random_edits;
 mod recording;
 mod session_inspect;
 mod session_transport;
+mod session_waveform_cache;
 mod split_into_mono;
 mod sysex_import;
 mod time_key_signatures;

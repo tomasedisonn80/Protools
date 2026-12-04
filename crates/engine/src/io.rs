@@ -48,6 +48,7 @@ mod recorded_motion;
 mod recording_time;
 mod render;
 mod session;
+mod session_peaks;
 mod source_folders;
 pub(crate) mod split_source;
 mod strip;
