@@ -184,7 +184,7 @@ fn declared_wave_loop_timing(bytes: &[u8]) -> Option<LoopTiming> {
         return None;
     }
     let denominator = if denominator.is_power_of_two() && denominator <= 64 { i64::from(denominator) } else { 4 };
-    let ticks = i64::from(beats) * soundcraft_time::PPQ * 4 / denominator;
+    let ticks = i64::from(beats) * soundcraft_time::TICKS_PER_QUARTER * 4 / denominator;
     Some(LoopTiming { bpm, ticks })
 }
 
