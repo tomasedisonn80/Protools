@@ -307,10 +307,12 @@ fn task_manager(app: &mut SoundApp, ctx: &egui::Context) {
                 ui.label(crate::localized_format!("Bouncing {} ({:.0}%)", b.path().display(), b.progress() * 100.0));
                 ui.add(egui::ProgressBar::new(b.progress()));
             }
-            None => {
+            None if app.media_tasks.is_empty() => {
                 ui.label(crate::localization::text("No background tasks are running."));
             }
+            None => {}
         }
+        app.media_tasks.show(ui, &app.services);
         ui.label(
             egui::RichText::new(crate::localization::text("Renders and AudioSuite processes run to completion before returning."))
                 .small()

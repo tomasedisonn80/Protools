@@ -24,6 +24,7 @@ pub(crate) mod freeze;
 mod import;
 pub(crate) mod import_bwf;
 pub(crate) mod import_depth;
+mod media_copy;
 mod midi;
 mod midi_take;
 mod missing_plugins;
@@ -68,6 +69,7 @@ pub use import::{
     DecodedImport, ResampleQuality, add_source, decode_import, decode_import_with_format, decode_import_with_quality, import_audio_bytes,
     load_sampler_bytes, relink_videos,
 };
+pub use media_copy::{MediaCopyProgress, copy_media_file};
 pub(crate) use midi::export_midi_with_format;
 pub(crate) use midi::{MidiImportDestination, MidiImportOptions, import_midi, midi_clip_length};
 pub use midi::{copy_midi_passage, export_midi, import_midi_bytes};
@@ -1663,7 +1665,16 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             None
         };
         let precision = precision.get(&src.id).copied().or_else(|| imported.filter(|_| !convert).map(|storage| storage.depth));
-        let key = (Arc::as_ptr(audio), encode_format, compatible_source.clone(), bwf_time, precision, import_bwf.as_ref().map(|_| src.id), folder, recovery_stem);
+        let key = (
+            Arc::as_ptr(audio),
+            encode_format,
+            compatible_source.clone(),
+            bwf_time,
+            precision,
+            import_bwf.as_ref().map(|_| src.id),
+            folder,
+            recovery_stem,
+        );
         if let Some(path) = files.get(&key) {
             src.path.clone_from(path);
             src.unsaved = false;

@@ -95,6 +95,7 @@ impl SoundApp {
             palette: palette::PaletteState::default(),
             color_palette: panels::windows::ColorPaletteState::default(),
             workspace_windows: panels::windows::WorkspaceWindows::default(),
+            media_tasks: crate::media_tasks::MediaTasks::default(),
             transcript_window: panels::windows::TranscriptWindow::default(),
             preferences: preferences::PreferencesState::default(),
             clip_list_selection: None,
@@ -269,6 +270,7 @@ impl SoundApp {
             bounce::step(self, ctx);
             import::step(self, ctx);
             crate::catalog_audio::step(self, ctx);
+            self.media_tasks.update(ctx);
             updates_ui::tick(self, ctx);
         }
         if !self.pointer_down {

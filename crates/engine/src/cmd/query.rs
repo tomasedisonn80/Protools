@@ -114,6 +114,13 @@ pub fn specs() -> Vec<CommandSpec> {
             let copies = crate::io::duplicate_workspace_files(&paths)?;
             Ok(json!({"paths": copies}))
         }),
+        cmd!(noundo "workspace.copy_media_file", "Copy Media File", [], None, "{path, folder} — copy a file into a chosen folder without replacing an existing file", always, |_, p| {
+            let id = "workspace.copy_media_file";
+            let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`path` required"))?;
+            let folder = str_param(p, "folder").filter(|folder| !folder.is_empty()).ok_or_else(|| bad(id, "`folder` required"))?;
+            let copied = crate::io::copy_media_file(std::path::Path::new(path), std::path::Path::new(folder), |_| true)?;
+            Ok(json!({"path": copied}))
+        }),
         cmd!(noundo "workspace.transfer_file", "Transfer Workspace File", [], None, "{path, folder, copy?: bool, keep_both?: bool} — move within a volume or copy across volumes", always, |_, p| {
             let id = "workspace.transfer_file";
             let path_param = |key| str_param(p, key).filter(|value| !value.is_empty()).map(std::path::Path::new)

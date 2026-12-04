@@ -71,6 +71,7 @@ pub use panels::windows;
 mod app;
 mod capture;
 mod catalog_audio;
+mod media_tasks;
 mod midi_keyboard;
 mod services;
 mod state;
@@ -636,6 +637,7 @@ pub struct SoundApp {
     pub palette: palette::PaletteState,
     pub(crate) color_palette: panels::windows::ColorPaletteState,
     pub(crate) workspace_windows: panels::windows::WorkspaceWindows,
+    media_tasks: media_tasks::MediaTasks,
     pub(crate) transcript_window: panels::windows::TranscriptWindow,
     pub preferences: preferences::PreferencesState,
     clip_list_selection: Option<panels::ClipListSelection>,

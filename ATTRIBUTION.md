@@ -45,6 +45,9 @@ The two-catalog comment fixture generates one Broadcast Wave recording and chang
 The embedded comment editor fixture generates Broadcast Wave PCM, originator data, and an unrelated private RIFF chunk.
 The catalog reference, virtual folder, relink, offline placement, and asset favorite fixtures use generated WAV files in disposable library folders.
 
+The Task Manager acceptance fixture in `crates/ui-egui/src/media_tasks.rs` generates original
+PCM room tone from constant samples (SoundCraft contributors, MIT OR Apache-2.0).
+
 `crates/ui-egui/tests/it/missing_audio.rs` generates PCM takes from constant samples with
 `craft-audio` to test missing-media discovery, verification and playback. These test files are
 original work by the SoundCraft contributors (MIT OR Apache-2.0) and are not bundled.
