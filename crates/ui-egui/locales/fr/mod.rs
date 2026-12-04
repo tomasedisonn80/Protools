@@ -1,6 +1,11 @@
 /// Returns the French translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Edit note for {}" => "Modifier la note de {}",
+        "Editing note for {name}" => "Modification de la note de {name}",
+        "Event Confidence" => "Confiance des événements",
+        "The cache folder is unavailable." => "Le dossier de cache est indisponible.",
+        "Cache location unavailable: {error}" => "Emplacement du cache indisponible : {error}",
         "ADM Master and Re-renders…" => "Master ADM et rendus dérivés…",
         "Export ADM Master and Re-renders" => "Exporter le master ADM et les rendus dérivés",
         "Export ADM Master" => "Exporter le master ADM",

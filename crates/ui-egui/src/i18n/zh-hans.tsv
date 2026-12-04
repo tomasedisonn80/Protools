@@ -2893,3 +2893,8 @@ edit	{} — {} (rating {}/5)	{} — {}（评分 {}/5）
 	Formant Shifter	共振峰移位器
 	Formant Shift	共振峰移位
 	Formant	共振峰
+	Edit note for {}	编辑 {} 的备注
+	Editing note for {name}	正在编辑 {name} 的备注
+	Event Confidence	事件置信度
+	The cache folder is unavailable.	缓存文件夹不可用。
+	Cache location unavailable: {error}	缓存位置不可用：{error}

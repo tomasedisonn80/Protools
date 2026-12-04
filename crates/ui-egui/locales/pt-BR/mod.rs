@@ -1,6 +1,11 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Edit note for {}" => "Editar nota de {}",
+        "Editing note for {name}" => "Editando nota de {name}",
+        "Event Confidence" => "Confiança do evento",
+        "The cache folder is unavailable." => "A pasta de cache está indisponível.",
+        "Cache location unavailable: {error}" => "Local de cache indisponível: {error}",
         "ADM Master and Re-renders…" => "Master ADM e versões renderizadas…",
         "Export ADM Master and Re-renders" => "Exportar master ADM e versões renderizadas",
         "Export ADM Master" => "Exportar master ADM",

@@ -1,6 +1,11 @@
 /// Returns the Spanish translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Edit note for {}" => "Editar nota de {}",
+        "Editing note for {name}" => "Editando nota de {name}",
+        "Event Confidence" => "Confianza del evento",
+        "The cache folder is unavailable." => "La carpeta de caché no está disponible.",
+        "Cache location unavailable: {error}" => "Ubicación de caché no disponible: {error}",
         "ADM Master and Re-renders…" => "Máster ADM y versiones de mezcla…",
         "Export ADM Master and Re-renders" => "Exportar máster ADM y versiones de mezcla",
         "Export ADM Master" => "Exportar máster ADM",
