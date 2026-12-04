@@ -18,7 +18,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "AudioSuite Process",
             [],
             None,
-            "{process: <effect id from engine.plugins, engine.clap_plugins or engine.vst3_plugins> | normalize | reverse | invert | gain | duplicate | time_stretch | pitch_shift | varispeed | speed_ramp | signal_generator, params?: {..}, clips?, tracks?, start?, end?, handle_seconds?: 0..60, use_in_playlist?: bool, continuous?: bool} — continuous=true renders the exact edit range on each selected audio track; use_in_playlist=false returns processed source IDs without placing clips; handles retain processed audio beyond the selected clips for length-preserving effects; signal_generator fills start..end (default: the selection) on each selected audio track; speed_ramp takes change (0 slow down, 1 speed up), selection (0 fit to, 1 extend) and fades (1 on, 0 off)",
+            "{process: <effect id from engine.plugins, engine.clap_plugins or engine.vst3_plugins> | normalize | reverse | invert | gain | duplicate | time_stretch | pitch_shift | varispeed | speed_ramp | signal_generator, params?: {..}, clips?, tracks?, start?, end?, handle_seconds?: 0..60, reverse_effect?: bool, use_in_playlist?: bool, continuous?: bool} — continuous=true renders the exact edit range on each selected audio track; use_in_playlist=false returns processed source IDs without placing clips; handles retain processed audio beyond the selected clips for length-preserving effects; signal_generator fills start..end (default: the selection) on each selected audio track; speed_ramp takes change (0 slow down, 1 speed up), selection (0 fit to, 1 extend) and fades (1 on, 0 off)",
             has_selection,
             process
         ),
@@ -27,7 +27,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Audition Offline Effect",
             [],
             None,
-            "{process, params?, clips?, tracks?, start?, end?, handle_seconds?, continuous?, bypass?: bool} previews the effect through desktop audio",
+            "{process, params?, clips?, tracks?, start?, end?, handle_seconds?, continuous?, reverse_effect?, bypass?: bool} previews the effect through desktop audio",
             has_selection,
             preview::start
         ),
@@ -130,6 +130,20 @@ fn render_parameters(p: &Value, hosted: bool) -> Result<Vec<(String, f32)>> {
     Ok(result)
 }
 
+/// Reverse the rendered response of supported native time-domain effects.
+pub fn audio_process_supports_reverse(process: &str) -> bool {
+    matches!(process, "mod_delay" | "room_reverb" | "plate_reverb")
+}
+
+fn reverse_effect(p: &Value, name: &str) -> Result<bool> {
+    match p.get("reverse_effect").map(Value::as_bool) {
+        None | Some(Some(false)) => Ok(false),
+        Some(Some(true)) if audio_process_supports_reverse(name) => Ok(true),
+        Some(Some(true)) => Err(bad("audiosuite.process", "reverse processing requires a supported delay or reverb")),
+        Some(None) => Err(bad("audiosuite.process", "reverse_effect must be a boolean")),
+    }
+}
+
 /// Process each target clip's audio into a new source, optionally using it in the playlist.
 fn process(e: &mut Engine, p: &Value) -> Result<Value> {
     process_with_budget(e, p, soundcraft_mix::MAX_RENDER_SAMPLES)
@@ -139,6 +153,7 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
 /// session snapshot with a smaller budget because its results are temporary.
 fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Result<Value> {
     let name = str_param(p, "process").or_else(|| str_param(p, "plugin")).ok_or_else(|| bad("audiosuite.process", "`process` required"))?.to_string();
+    let reverse_effect = reverse_effect(p, &name)?;
     let hosted = soundcraft_mix::is_third_party(&name);
     let params = render_parameters(p, hosted)?;
     let get = |k: &str, d: f32| params.iter().find(|(n, _)| n == k).map_or(d, |(_, v)| *v);
@@ -211,7 +226,13 @@ fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Resul
             "speed_ramp" => soundcraft_dsp::offline::speed_ramp(&audio, change, selection, fades),
             plugin if hosted => apply_hosted(plugin, &params, &audio, srf)?,
             plugin => {
+                if reverse_effect {
+                    soundcraft_dsp::offline::reverse(&mut audio);
+                }
                 apply(plugin, &params, &mut audio, srf)?;
+                if reverse_effect {
+                    soundcraft_dsp::offline::reverse(&mut audio);
+                }
                 audio
             }
         };

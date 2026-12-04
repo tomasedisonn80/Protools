@@ -11,6 +11,17 @@ pub(crate) fn audiosuite_window_id() -> egui::Id {
     egui::Id::unique("offline_process_window")
 }
 
+fn reverse_effect_checkbox(ui: &mut egui::Ui, key: egui::Id, process: &str) -> bool {
+    if !soundcraft_engine::cmd::audio_process_supports_reverse(process) {
+        return false;
+    }
+    let key = key.with("reverse_effect");
+    let mut reverse = ui.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
+    ui.checkbox(&mut reverse, crate::localization::text("Reverse effect"));
+    ui.data_mut(|data| data.insert_temp(key, reverse));
+    reverse
+}
+
 /// Process-parameter window for the chosen AudioSuite process, with its controls and Render action.
 pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
     let Some(process) = app.ui.audiosuite.clone() else { return };
@@ -88,6 +99,7 @@ pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
                 ui.ctx().data_mut(|data| data.insert_temp(handle_key, handle_seconds));
             }
         }
+        let reverse_effect = reverse_effect_checkbox(ui, key, &process);
         let playlist_key = egui::Id::unique("audiosuite_use_in_playlist");
         let mut use_in_playlist = ui.ctx().data(|data| data.get_temp::<bool>(playlist_key)).unwrap_or(true);
         ui.checkbox(&mut use_in_playlist, crate::localization::text("Use in playlist"));
@@ -107,7 +119,7 @@ pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
         let options = || {
             let p: serde_json::Map<String, Value> = params.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
             json!({
-                "process": process, "params": p, "handle_seconds": handle_seconds,
+                "process": process, "params": p, "handle_seconds": handle_seconds, "reverse_effect": reverse_effect,
                 "use_in_playlist": use_in_playlist, "continuous": continuous,
             })
         };

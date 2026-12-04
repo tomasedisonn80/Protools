@@ -484,3 +484,49 @@ fn track_commit_precision_menu_writes_the_requested_file_header() {
     assert!((pcm.channels[0][40] - 0.3).abs() < 1.0 / 32_768.0);
     std::fs::remove_dir_all(temp).unwrap();
 }
+
+#[test]
+fn offline_delay_reverse_control_renders_a_leading_echo() {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Impulse"));
+    let rate = session.sample_rate.hz();
+    let impulse = rate as usize / 2;
+    let mut signal = vec![vec![0.0; impulse * 2]; 2];
+    signal[0][impulse] = 0.8;
+    signal[1][impulse] = -0.4;
+    let source = soundcraft_engine::io::add_source(
+        &mut session,
+        "Generated impulses",
+        craft_audio::AudioBuffer { sample_rate: rate, channels: signal },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = Clip::audio(session.new_clip_id(), "Selected impulse", source, 0, 0, impulse as i64 * 2);
+    let id = clip.id;
+    soundcraft_engine::edit::place_clip(&mut session, track, clip);
+    session.edit.selected_clips = vec![id];
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    soundcraft_ui_egui::menus::invoke_menu(&mut app, "audiosuite.process", "AudioSuite > Delay > Mod Delay III");
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    h.get_by_label("Reverse effect").click();
+    h.run_steps(2);
+    h.get_by_label("Render").click();
+    h.run_steps(4);
+
+    let s = h.state().engine.session();
+    let printed = s.find_clip(id).unwrap().1.source().unwrap();
+    assert_ne!(printed, source);
+    let output = &s.pool.get(printed).unwrap().buffer.channels[0];
+    assert!(output[..impulse].iter().any(|sample| sample.abs() > 0.15));
+    assert!(output[impulse + 1..].iter().all(|sample| sample.abs() < 1e-6));
+}
