@@ -600,6 +600,59 @@ fn workspace_restores_a_saved_offline_catalog_clip_in_place_and_plays_it_when_th
 }
 
 #[test]
+fn workspace_sorts_folder_audio_by_duration_then_rate_without_replacing_the_selected_file() {
+    use egui::accesskit::Toggled;
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+
+    let library = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Metadata-Order").unwrap();
+    for (file, hz, length) in
+        [("A Fast.wav", 48_000, 6_000), ("B Brief.wav", 48_000, 3_000), ("C Long.wav", 96_000, 24_000), ("Z Slow.wav", 24_000, 3_000)]
+    {
+        let audio = craft_audio::AudioBuffer { sample_rate: hz, channels: vec![vec![0.25; length]] };
+        let bytes = craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap();
+        std::fs::write(library.join(file), bytes).unwrap();
+    }
+    std::fs::write(library.join("Unreadable.wav"), b"truncated WAV").unwrap();
+    let scope = AutomationRoots::new(&[&library], &[]).unwrap().unwrap();
+    confine(Some(&scope), || {
+        let mut h = browse_workspace(&library);
+        let project = h.state().engine.session_arc();
+        let chosen = "🔊 A Fast.wav";
+        h.get_by_label(chosen).click();
+        h.run_steps(3);
+        h.get_by_label("Sort Files").click();
+        h.run_steps(3);
+        h.get_by_label("Name, Primary Sort").click();
+        h.run_steps(3);
+        h.get_by_label("Duration").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::CheckBox, "Primary Descending").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(3);
+        h.get_by_label("None, Secondary Sort").click();
+        h.run_steps(3);
+        h.get_by_label("Sample Rate").click();
+        let ascending = ["🔊 C Long.wav", "🔊 Z Slow.wav", chosen, "🔊 B Brief.wav", "🔊 Unreadable.wav"];
+        let is_ordered = |h: &Harness<'_, SoundApp>, labels: &[&str]| {
+            let rows: Option<Vec<_>> = labels.iter().map(|label| h.query_by_label(label).map(|row| row.rect().top())).collect();
+            rows.is_some_and(|rows| rows.windows(2).all(|pair| pair[0] < pair[1]))
+        };
+        wait_for_workspace(&mut h, |h| is_ordered(h, &ascending));
+        assert_eq!(h.get_by_label(chosen).accesskit_node().toggled(), Some(Toggled::True));
+        assert_eq!(h.get_by_label("🔊 Z Slow.wav").accesskit_node().toggled(), Some(Toggled::False));
+        h.get_by_label("24000 Hz");
+
+        h.get_by_role_and_label(Role::CheckBox, "Secondary Descending").click();
+        let descending = ["🔊 C Long.wav", chosen, "🔊 Z Slow.wav", "🔊 B Brief.wav", "🔊 Unreadable.wav"];
+        wait_for_workspace(&mut h, |h| is_ordered(h, &descending));
+        assert_eq!(h.get_by_label(chosen).accesskit_node().toggled(), Some(Toggled::True));
+        assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+    });
+    std::fs::remove_dir_all(library).unwrap();
+}
+
+#[test]
 fn workspace_refreshes_the_embedded_comment_in_two_catalogs_and_keeps_each_annotation() {
     use soundcraft_engine::file_access::{AutomationRoots, confine};
 

@@ -33,6 +33,7 @@ uses an intentionally truncated fixture for a file whose header cannot be read.
 Workspace file operation tests also generate their disposable WAV fixtures from constant samples.
 Metadata search fixtures use the same generated samples and encode original author and description
 values in Broadcast Wave headers.
+The multi-key sorting fixture varies source sample rate and length, with one truncated header.
 The two-catalog comment fixture generates one Broadcast Wave recording and changes its description between reads.
 The catalog reference, virtual folder, relink, offline placement, and asset favorite fixtures use generated WAV files in disposable library folders.
 
