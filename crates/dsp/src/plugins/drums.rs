@@ -416,8 +416,8 @@ impl Plugin for DrumSynth {
         (ms_to_samples(self.p.v(10).max(self.p.v(2)), self.sr) as usize).max(self.samples.tail(self.sr))
     }
 
-    fn set_pad_sample(&mut self, note: u8, sample: PadSample) {
-        self.samples.set(note, sample);
+    fn set_pad_sample(&mut self, note: u8, minimum_velocity: u8, sample: PadSample) {
+        self.samples.set(note, minimum_velocity, sample);
     }
 
     fn note_on(&mut self, offset: usize, note: u8, velocity: u8) {

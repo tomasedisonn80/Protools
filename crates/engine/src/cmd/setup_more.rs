@@ -956,8 +956,8 @@ fn import_new_tracks(
         if let Some(ins) = tr.instrument.as_mut() {
             ins.sample = ins.sample.and_then(|sid| sources.get(&sid.0).copied());
             let pads: Vec<_> = soundcraft_model::drum_samples::drum_samples(ins).collect();
-            for (note, source) in pads {
-                soundcraft_model::drum_samples::set_drum_sample(ins, note, sources.get(&source.0).copied());
+            for (layer, source) in pads {
+                soundcraft_model::drum_samples::set_drum_sample(ins, layer, sources.get(&source.0).copied());
             }
         }
         // Busses are matched by name (created when missing).

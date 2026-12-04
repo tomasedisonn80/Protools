@@ -3,7 +3,7 @@ use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{
     FileFormat, Insert, SourceId, TrackId,
-    drum_samples::{DRUM_SYNTH_ID, drum_samples, set_drum_sample},
+    drum_samples::{DRUM_SYNTH_ID, DrumLayer, drum_samples, set_drum_sample},
 };
 use std::path::Path;
 
@@ -17,22 +17,35 @@ pub fn specs() -> Vec<CommandSpec> {
             "Load Drum Pad Sample",
             [],
             None,
-            "{track?, note, path|source}: load an audio file or use an existing session source for one note in Drum Synth",
+            "{track?, note, minimum_velocity?, path|source}: load an audio file or use an existing session source for one note in Drum Synth",
             has_selection,
             load
         ),
-        cmd!("mix.drum_pad_clear", "Clear Drum Pad Sample", [], None, "{track?, note}: restore the pad's default sound", has_selection, clear),
+        cmd!(
+            "mix.drum_pad_clear",
+            "Clear Drum Pad Sample",
+            [],
+            None,
+            "{track?, note, minimum_velocity?}: remove the selected velocity layer",
+            has_selection,
+            clear
+        ),
     ]
 }
 
-fn pad(e: &Engine, command: &str, p: &Value) -> Result<(TrackId, u8)> {
+fn pad(e: &Engine, command: &str, p: &Value) -> Result<(TrackId, DrumLayer)> {
     let track = tracks_required(e, command, p)?.first().copied().ok_or_else(|| bad(command, "no track"))?;
     if insert(e, track).is_none() {
         return Err(bad(command, "The selected track needs Drum Synth."));
     }
     let note =
         p.get("note").and_then(Value::as_u64).filter(|note| *note <= 127).ok_or_else(|| bad(command, "MIDI note must be between 0 and 127."))?;
-    Ok((track, note as u8))
+    let minimum_velocity = p
+        .get("minimum_velocity")
+        .map_or(Some(1), Value::as_u64)
+        .filter(|velocity| (1..=127).contains(velocity))
+        .ok_or_else(|| bad(command, "Minimum velocity must be between 1 and 127."))?;
+    Ok((track, DrumLayer { note: note as u8, minimum_velocity: minimum_velocity as u8 }))
 }
 
 fn insert(e: &Engine, track: TrackId) -> Option<&Insert> {
@@ -40,7 +53,7 @@ fn insert(e: &Engine, track: TrackId) -> Option<&Insert> {
 }
 
 fn load(e: &mut Engine, p: &Value) -> Result<Value> {
-    let (track, note) = pad(e, LOAD, p)?;
+    let (track, layer) = pad(e, LOAD, p)?;
     let (source, name, frames, channels) = if let Some(id) = p.get("source") {
         if p.get("path").is_some() {
             return Err(bad(LOAD, "Choose a file or a session source."));
@@ -63,8 +76,10 @@ fn load(e: &mut Engine, p: &Value) -> Result<Value> {
     };
     let s = e.session_mut();
     let instrument = s.track_mut(track).and_then(|t| t.instrument.as_mut()).ok_or_else(|| bad(LOAD, "The selected track needs Drum Synth."))?;
-    set_drum_sample(instrument, note, Some(source));
-    Ok(json!({"track": track, "note": note, "source": source, "name": name, "frames": frames, "channels": channels}))
+    set_drum_sample(instrument, layer, Some(source));
+    Ok(
+        json!({"track": track, "note": layer.note, "minimum_velocity": layer.minimum_velocity, "source": source, "name": name, "frames": frames, "channels": channels}),
+    )
 }
 
 fn validate_width(channels: u16) -> Result<()> {
@@ -75,12 +90,12 @@ fn validate_width(channels: u16) -> Result<()> {
 }
 
 fn clear(e: &mut Engine, p: &Value) -> Result<Value> {
-    let (track, note) = pad(e, CLEAR, p)?;
-    let cleared = insert(e, track).into_iter().flat_map(drum_samples).find_map(|(pad, source)| (pad == note).then_some(source));
+    let (track, layer) = pad(e, CLEAR, p)?;
+    let cleared = insert(e, track).into_iter().flat_map(drum_samples).find_map(|(pad, source)| (pad == layer).then_some(source));
     if cleared.is_some()
         && let Some(instrument) = e.session_mut().track_mut(track).and_then(|t| t.instrument.as_mut())
     {
-        set_drum_sample(instrument, note, None);
+        set_drum_sample(instrument, layer, None);
     }
-    Ok(json!({"track": track, "note": note, "cleared": cleared}))
+    Ok(json!({"track": track, "note": layer.note, "minimum_velocity": layer.minimum_velocity, "cleared": cleared}))
 }

@@ -83,7 +83,7 @@ fn separate_drum_pad_assignments_render_only_their_own_samples_after_reopen() {
     harness.run_steps(2);
     let _ = harness.get_by_label("Mono tone");
     let assignments: Vec<_> = drum_samples(harness.state().engine.session().track(track).unwrap().instrument.as_ref().unwrap()).collect();
-    assert_eq!(assignments.iter().map(|(note, _)| *note).collect::<Vec<_>>(), [36, 38]);
+    assert_eq!(assignments.iter().map(|(layer, _)| layer.note).collect::<Vec<_>>(), [36, 38]);
     assert_ne!(assignments[0].1, assignments[1].1);
     let path = root.join("Kit.scraft");
     harness.state_mut().engine.execute("session.save_as", &json!({"path": path})).unwrap();
@@ -110,5 +110,52 @@ fn separate_drum_pad_assignments_render_only_their_own_samples_after_reopen() {
     assert!(amplitude(&hit(reopened.session(), 38, 117)[0], 1_270.0) < 0.02);
     reopened.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(hit(reopened.session(), 38, 117), mono);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn pad_velocity_layer_switches_on_the_exact_boundary_after_reopen() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-drum-pad-layers").unwrap();
+    let soft = root.join("Soft strike.wav");
+    let hard = root.join("Hard strike.wav");
+    wav(&soft, &[(440.0, 0.8)]);
+    wav(&hard, &[(1_270.0, 0.8), (770.0, 0.8)]);
+    let (mut harness, track) = kit([soft.clone(), hard.clone()]);
+    harness.get_by_role_and_label(Role::Button, "Load Pad Sample…").click();
+    harness.run_steps(2);
+    let _ = harness.get_by_label("Soft strike");
+    harness.get_by_role_and_label(Role::SpinButton, "Minimum Velocity").set_value_accesskit(65.0);
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Load Pad Sample…").click();
+    harness.run_steps(2);
+    let _ = harness.get_by_label("Hard strike");
+
+    let path = root.join("Layered kit.scraft");
+    harness.state_mut().engine.execute("session.save_as", &json!({"path": path})).unwrap();
+    for file in [soft, hard] {
+        std::fs::remove_file(file).unwrap();
+    }
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    reopened.execute("mix.record_arm", &json!({"track": track, "value": true})).unwrap();
+    let session = reopened.session();
+    let soft = hit(session, 36, 64);
+    assert_eq!(soft[0], soft[1]);
+    assert!(amplitude(&soft[0], 440.0) > 0.04 && amplitude(&soft[0], 1_270.0) < 0.003);
+    let hard = hit(session, 36, 65);
+    assert!(amplitude(&hard[0], 1_270.0) > 0.04 && amplitude(&hard[1], 770.0) > 0.04);
+    assert!(hard.iter().all(|channel| amplitude(channel, 440.0) < 0.003));
+    let velvet = hit(session, 36, 0);
+    assert!(velvet.iter().flatten().all(|&sample| sample == 0.0));
+    let soft_source = drum_samples(session.track(track).unwrap().instrument.as_ref().unwrap())
+        .find_map(|(layer, id)| (layer.minimum_velocity == 1).then_some(id))
+        .unwrap();
+
+    assert!(reopened.execute("mix.drum_pad_load", &json!({"track": track, "note": 36, "minimum_velocity": 128, "source": soft_source})).is_err());
+    assert_eq!(hit(reopened.session(), 36, 65), hard);
+    reopened.execute("mix.drum_pad_clear", &json!({"track": track, "note": 36, "minimum_velocity": 65})).unwrap();
+    assert!(amplitude(&hit(reopened.session(), 36, 65)[0], 440.0) > 0.04);
+    reopened.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(hit(reopened.session(), 36, 65), hard);
     std::fs::remove_dir_all(root).unwrap();
 }

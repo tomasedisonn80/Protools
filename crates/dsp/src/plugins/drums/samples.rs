@@ -4,6 +4,7 @@ use super::VOICES;
 
 struct SampleVoice {
     note: u8,
+    layer: usize,
     frame: f64,
     step: f64,
     gain: f32,
@@ -11,7 +12,7 @@ struct SampleVoice {
 }
 
 pub(super) struct Samples {
-    pads: [PadSample; 128],
+    pads: [Vec<(u8, PadSample)>; 128],
     voices: [Option<SampleVoice>; VOICES],
     active: usize,
     next: usize,
@@ -19,34 +20,41 @@ pub(super) struct Samples {
 
 impl Samples {
     pub(super) fn new() -> Self {
-        Self { pads: std::array::from_fn(|_| PadSample::Unassigned), voices: std::array::from_fn(|_| None), active: 0, next: 0 }
+        Self { pads: std::array::from_fn(|_| Vec::new()), voices: std::array::from_fn(|_| None), active: 0, next: 0 }
     }
 
-    pub(super) fn set(&mut self, note: u8, sample: PadSample) {
-        if let Some(pad) = self.pads.get_mut(usize::from(note)) {
-            *pad = sample;
-            for voice in &mut self.voices {
-                if voice.as_ref().is_some_and(|v| v.note == note) {
-                    *voice = None;
-                    self.active -= 1;
-                }
+    pub(super) fn set(&mut self, note: u8, minimum_velocity: u8, sample: PadSample) {
+        let Some(pad) = self.pads.get_mut(usize::from(note)) else { return };
+        match (pad.binary_search_by_key(&minimum_velocity, |(velocity, _)| *velocity), sample) {
+            (Ok(index), PadSample::Unassigned) => {
+                pad.remove(index);
+            }
+            (Ok(index), sample) => pad[index].1 = sample,
+            (Err(_), PadSample::Unassigned) => return,
+            (Err(index), sample) => pad.insert(index, (minimum_velocity, sample)),
+        }
+        for voice in &mut self.voices {
+            if voice.as_ref().is_some_and(|v| v.note == note) {
+                *voice = None;
+                self.active -= 1;
             }
         }
     }
 
-    /// Returns true for an assigned pad, including offline media.
+    /// The layer with the highest minimum at or below the strike velocity owns the hit.
+    /// Offline layers and velocities below the first layer stay silent.
     pub(super) fn trigger(&mut self, note: u8, velocity: u8, sample_rate: f32) -> bool {
-        let sample = match self.pads.get(usize::from(note)) {
-            None | Some(PadSample::Unassigned) => return false,
-            Some(PadSample::Missing) => return true,
-            Some(PadSample::Audio(sample)) => sample,
-        };
+        let Some(pad) = self.pads.get(usize::from(note)).filter(|pad| !pad.is_empty()) else { return false };
+        let upper = pad.partition_point(|(minimum, _)| *minimum <= velocity);
+        let Some(layer) = upper.checked_sub(1) else { return true };
+        let Some((_, PadSample::Audio(sample))) = pad.get(layer) else { return true };
         let frames = sample.frames();
         if frames > 0 {
             let index = self.voices.iter().position(Option::is_none).unwrap_or(self.next);
             self.active += usize::from(self.voices[index].is_none());
             self.voices[index] = Some(SampleVoice {
                 note,
+                layer,
                 frame: 0.0,
                 step: f64::from(sample.sample_rate()) / f64::from(sample_rate),
                 frames,
@@ -66,7 +74,8 @@ impl Samples {
     pub(super) fn tail(&self, sample_rate: f32) -> usize {
         self.pads
             .iter()
-            .filter_map(|pad| match pad {
+            .flatten()
+            .filter_map(|(_, pad)| match pad {
                 PadSample::Audio(sample) => Some(sample),
                 PadSample::Missing | PadSample::Unassigned => None,
             })
@@ -82,7 +91,7 @@ impl Samples {
         }
         for slot in &mut self.voices {
             let Some(voice) = slot.as_mut() else { continue };
-            if let PadSample::Audio(sample) = &self.pads[usize::from(voice.note)] {
+            if let Some((_, PadSample::Audio(sample))) = self.pads[usize::from(voice.note)].get(voice.layer) {
                 let index = voice.frame as usize;
                 if audible(voice.note) {
                     for (index_out, dest) in output.iter_mut().enumerate() {

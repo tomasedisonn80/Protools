@@ -284,8 +284,8 @@ pub trait Plugin: Send {
     fn set_sample(&mut self, _sample: Option<Arc<dyn SampleSource>>) -> bool {
         false
     }
-    /// Configure one drum pad on a host graph update, before processing.
-    fn set_pad_sample(&mut self, _note: u8, _sample: PadSample) {}
+    /// Configure one velocity layer on a drum pad on a host graph update, before processing.
+    fn set_pad_sample(&mut self, _note: u8, _minimum_velocity: u8, _sample: PadSample) {}
     /// The plugin's complete internal state as an opaque blob (third-party plugins), as its
     /// [`Plugin::state_reader`] reads it. `None` when the plugin has no state beyond its
     /// parameters (built-ins) or the plugin refused. May allocate: never call it in steady-state

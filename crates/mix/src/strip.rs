@@ -78,7 +78,7 @@ pub(crate) struct Strip {
     pub(crate) frozen_input_delay: usize,
     /// The pool audio handed to the instrument with `set_sample` (sample-playing instruments).
     pub(crate) sample: Option<Arc<SourceAudio>>,
-    pub(crate) drum_samples: Vec<super::drum_samples::LoadedPad>,
+    pub(crate) drum_samples: super::drum_samples::LoadedPads,
     /// MIDI notes currently sounding on the instrument (pitch), for note-offs at stops/seek.
     pub(crate) held: Vec<u8>,
     /// Notes held by live MIDI input.
@@ -261,7 +261,7 @@ impl Strip {
             frozen_audio: None,
             frozen_input_delay: 0,
             sample: None,
-            drum_samples: Vec::new(),
+            drum_samples: Default::default(),
             held: Vec::new(),
             live: LiveNotes::default(),
             mpe: ExpressionNotes::default(),
@@ -972,6 +972,21 @@ pub(crate) fn apply_params(
 
 /// Sends each stored param (as mapped by `value`) to the plugin when it changed since last time.
 fn apply_values(slot: &mut PluginSlot, ins: &soundcraft_model::Insert, mut value: impl FnMut(&str, f32) -> f32) {
+    if ins.plugin == soundcraft_model::drum_samples::DRUM_SYNTH_ID {
+        // Drum media shares the serialized map. Visit only the instrument's actual controls.
+        let params = slot.plugin.info().params;
+        if slot.applied.len() != params.len() {
+            slot.applied = vec![f32::NAN; params.len()];
+        }
+        for (param, last) in params.iter().zip(&mut slot.applied) {
+            let val = value(param.id, ins.params.get(param.id).copied().unwrap_or(param.default));
+            if val.to_bits() != last.to_bits() {
+                slot.plugin.set_param(param.id, val);
+                *last = val;
+            }
+        }
+        return;
+    }
     if slot.applied.len() != ins.params.len() {
         slot.applied = vec![f32::NAN; ins.params.len()];
     }

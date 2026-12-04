@@ -1,19 +1,21 @@
 use crate::{Session, SourceAudio, Strip, midi::PoolSample};
 use soundcraft_dsp::PadSample;
-use soundcraft_model::{Insert, SourceId, drum_samples::drum_samples};
-use std::sync::Arc;
+use soundcraft_model::{
+    Insert, SourceId,
+    drum_samples::{DrumLayer, drum_samples},
+};
+use std::{collections::BTreeMap, sync::Arc};
 
-pub(crate) type LoadedPad = (u8, SourceId, Option<Arc<SourceAudio>>);
+pub(crate) type LoadedPads = BTreeMap<DrumLayer, (SourceId, Option<Arc<SourceAudio>>)>;
 
 /// Configure only changed pads. Unchanged one-shots keep ringing through graph updates.
 pub(crate) fn sync(strip: &mut Strip, insert: Option<&Insert>, session: &Session) {
     let Some(instrument) = &mut strip.instrument else { return };
-    let mut keep = [false; 128];
-    for (note, id) in insert.into_iter().flat_map(drum_samples) {
+    let mut keep = [0u128; 128];
+    for (layer, id) in insert.into_iter().flat_map(drum_samples) {
         let audio = session.pool.get(id);
-        keep[usize::from(note)] = true;
-        let entry = strip.drum_samples.iter_mut().find(|(pad, _, _)| *pad == note);
-        if entry.as_ref().is_some_and(|(_, last, current)| {
+        keep[usize::from(layer.note)] |= 1 << layer.minimum_velocity;
+        if strip.drum_samples.get(&layer).is_some_and(|(last, current)| {
             *last == id
                 && match (current.as_ref(), audio) {
                     (Some(before), Some(after)) => Arc::ptr_eq(before, after),
@@ -24,18 +26,13 @@ pub(crate) fn sync(strip: &mut Strip, insert: Option<&Insert>, session: &Session
             continue;
         }
         let sample = audio.map_or(PadSample::Missing, |audio| PadSample::Audio(Arc::new(PoolSample(Arc::clone(audio)))));
-        instrument.plugin.set_pad_sample(note, sample);
-        let loaded = (note, id, audio.cloned());
-        if let Some(entry) = entry {
-            *entry = loaded;
-        } else {
-            strip.drum_samples.push(loaded);
-        }
+        instrument.plugin.set_pad_sample(layer.note, layer.minimum_velocity, sample);
+        strip.drum_samples.insert(layer, (id, audio.cloned()));
     }
-    strip.drum_samples.retain(|(note, _, _)| {
-        let keep = keep[usize::from(*note)];
+    strip.drum_samples.retain(|layer, _| {
+        let keep = keep[usize::from(layer.note)] & (1 << layer.minimum_velocity) != 0;
         if !keep {
-            instrument.plugin.set_pad_sample(*note, PadSample::Unassigned);
+            instrument.plugin.set_pad_sample(layer.note, layer.minimum_velocity, PadSample::Unassigned);
         }
         keep
     });

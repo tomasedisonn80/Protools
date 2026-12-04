@@ -2426,3 +2426,6 @@ automation	trim	微调
 	Clear Drum Pad Sample	清除鼓垫采样
 	Assign Session Sample…	分配工程采样…
 	No Available Samples	无可用采样
+	Minimum Velocity	最低力度
+	Velocity Layers	力度层
+	No Sample in Layer	此层无采样
