@@ -37,7 +37,7 @@ impl SoundApp {
             .session()
             .edit
             .flag("view.midi_input_display")
-            .then(|| [self.midi_activity.input.until > self.uptime, self.midi_activity.playback.until > self.uptime])
+            .then_some([self.midi_activity.input.until > self.uptime, self.midi_activity.playback.until > self.uptime])
     }
 
     pub(crate) fn service_midi_activity(&mut self, ctx: &egui::Context) {
