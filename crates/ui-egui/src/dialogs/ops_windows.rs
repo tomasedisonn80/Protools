@@ -9,6 +9,7 @@ use soundcraft_engine::cmd::{GrooveSettings, MAX_GROOVE_COMMENT, MidiChordTrigge
 use soundcraft_engine::io::TransientBand;
 
 mod beat_collections;
+mod beat_gap_fill;
 mod beat_preview;
 
 pub(crate) use beat_preview::timeline_triggers;
@@ -28,6 +29,8 @@ pub struct OpsState {
     pub beat_pre_hit_ms: f64,
     pub beat_set_tempo: bool,
     pub beat_result: String,
+    #[serde(skip)]
+    beat_gap_fill: beat_gap_fill::Options,
     beat_trigger_detail: TriggerDetail,
     #[serde(skip)]
     beat_preview: Option<BeatPreview>,
@@ -117,8 +120,10 @@ impl Default for OpsState {
             beat_source_bars: 1,
             beat_midi_chord_trigger: MidiChordTrigger::default(),
             beat_separate: true,
+            beat_pre_hit_ms: 0.0,
             beat_set_tempo: false,
             beat_result: String::new(),
+            beat_gap_fill: Default::default(),
             beat_trigger_detail: TriggerDetail::default(),
             beat_preview: None,
             beat_edit_assignments: false,
@@ -265,6 +270,7 @@ fn beat_detective(app: &mut SoundApp, ctx: &egui::Context) {
             if !app.ops.beat_result.is_empty() {
                 ui.label(egui::RichText::new(beat_analysis_summary(&app.ops.beat_result)).small());
             }
+            beat_gap_fill::show(app, ui);
         });
     app.ui.show_beat_detective = open;
 }

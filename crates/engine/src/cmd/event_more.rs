@@ -19,6 +19,7 @@ use soundcraft_time::{MAX_POSITION, Range, Samples, TICKS_PER_QUARTER, TempoMap}
 mod source_meter;
 mod trigger_collections;
 pub use trigger_collections::{BeatTrigger, BeatTriggerCollection, beat_trigger_collection_names};
+mod trigger_gap_fill;
 mod trigger_map;
 mod trigger_separation;
 
@@ -177,6 +178,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{at, bar, beat?: 1, tick?: 0} anchors a beat to a sample; {start?, end?, bars?: 1, beats?: 0} sets tempo across the selection",
             always,
             identify_beat
+        ),
+        cmd!(
+            "event.beat_fill_gaps",
+            "Fill Beat Gaps",
+            [],
+            None,
+            "{tracks?, start?, end?, transition_ms?: 0..1000} — fills internal gaps from available source handles",
+            has_range,
+            trigger_gap_fill::apply
         ),
         cmd!(
             "event.beat_anchor_move",

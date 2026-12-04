@@ -2329,6 +2329,10 @@ automation	trim	微调
 	Tempo map generated from {} triggers	已根据 {} 个触发点生成速度图
 	Bar	小节
 	Beat	拍
+	Fill Beat Gaps	填补节拍间隙
+	Pre-transition Crossfade (ms)	过渡前交叉淡化（毫秒）
+	Gaps filled {} · Transitions {}	已填补 {} 个间隙 · {} 个过渡
+	Unfilled gap on {} from {} to {}. Insufficient source audio.	{} 上从 {} 到 {} 的间隙未填补。可用源音频不足。
 	Pre-hit Padding (ms)	触发点前预留（毫秒）
 	Alt-drag to an audio track to render a copy	按住 Alt 拖到音频轨道以渲染副本
 	Waiting for a stopped external timecode position	正在等待已停止的外部时间码位置

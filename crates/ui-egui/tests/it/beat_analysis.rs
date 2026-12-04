@@ -375,3 +375,74 @@ fn approved_kick_and_snare_triggers_merge_an_overhead_duplicate_and_reopen_witho
     assert_eq!(recovered.iter().map(|anchor| anchor.sample).collect::<Vec<_>>(), original_hits[..2]);
     assert!(reopened.state().engine.session().markers.is_empty());
 }
+
+#[test]
+fn beat_gap_fill_extends_verified_handles_retains_the_attack_and_reports_an_unavailable_gap() {
+    use soundcraft_model::SessionPosition;
+    use soundcraft_time::Range;
+
+    let mut app = SoundApp::new(Engine::default(), None, Services::default());
+    let session = app.engine.session_mut();
+    let good = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Available handles"));
+    let missing = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Missing media"));
+    let mut pcm = vec![0.25; 5000];
+    pcm[700] = 0.5;
+    pcm[1096] = 0.75;
+    let buffer = |channels| craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![channels] };
+    let source = soundcraft_engine::io::add_source(session, "Generated lead-in", buffer(pcm.clone()), None, FileFormat::Wav);
+    let offline = soundcraft_engine::io::add_source(session, "Offline stub", buffer(vec![0.0; 4000]), None, FileFormat::Wav);
+    session.pool.remove(offline);
+    let left = Clip::audio(session.new_clip_id(), "Outgoing", source, 4000, 1000, 1000);
+    let mut right = Clip::audio(session.new_clip_id(), "Padded attack", source, 1000, 2400, 800);
+    right.sync_point = 96;
+    let unaffected = Clip::audio(session.new_clip_id(), "Beyond the edit", source, 0, 9000, 1000);
+    let unfilled = [
+        Clip::audio(session.new_clip_id(), "Missing outgoing", offline, 1000, 1000, 1000),
+        Clip::audio(session.new_clip_id(), "Missing incoming", offline, 1000, 2600, 1000),
+    ];
+    for clip in [&left, &right, &unaffected] {
+        soundcraft_engine::edit::place_clip(session, good, clip.clone());
+    }
+    for clip in &unfilled {
+        soundcraft_engine::edit::place_clip(session, missing, clip.clone());
+    }
+    app.run("edit.select", json!({"tracks": [good.0, missing.0], "start": 0, "end": 6000})).unwrap();
+    app.run("window.beat_detective", json!({"value": true})).unwrap();
+    let before = app.engine.session_arc();
+    let position = |at| before.format_timeline_position(at, before.edit.main_counter);
+    let failure = format!("Unfilled gap on Missing media from {} to {}. Insufficient source audio.", position(2000), position(2600));
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1400.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+
+    for (milliseconds, crossfade) in [(0.0, 0), (5.0, 240)] {
+        h.get_by_role_and_label(Role::SpinButton, "Pre-transition Crossfade (ms)").set_value_accesskit(milliseconds);
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Button, "Fill Beat Gaps").click();
+        h.run_steps(2);
+        h.get_by_label(&failure);
+        h.get_by_label(&format!("Gaps filled 1 · Transitions {}", i32::from(crossfade > 0)));
+        let after = h.state().engine.session();
+        let outgoing = after.find_clip(left.id).unwrap().1;
+        let incoming = after.find_clip(right.id).unwrap().1;
+        assert_eq!((outgoing.end(), incoming.start, incoming.end()), (2000, 2000 - crossfade, 3200));
+        assert_eq!(incoming.source_offset(), 600 - crossfade);
+        assert_eq!(incoming.start + incoming.sync_point, 2496);
+        assert_eq!((outgoing.fade_out.len, incoming.fade_in.len), (crossfade, crossfade));
+        assert_eq!(after.find_clip(unaffected.id).unwrap().1, &unaffected);
+        for clip in &unfilled {
+            assert_eq!(after.find_clip(clip.id).unwrap().1, clip);
+        }
+        let audio = soundcraft_mix::render_clips(after, good, Range::new(0, 4000));
+        assert_eq!((audio[0][2100], audio[0][2496]), (0.5, 0.75));
+        assert_eq!(after.pool.get(source).unwrap().buffer.channels[0], pcm);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(*h.state().engine.session(), *before);
+    }
+}
