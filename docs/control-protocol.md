@@ -316,3 +316,8 @@ and `sample` fields and a `position` array holding left–right, front–back, a
 The sample index is relative to the project timeline. The first two coordinates range
 from −1 to 1 and height ranges from 0 to 1. Each writable track lane receives ordinary
 automation breakpoints at the announced times.
+
+Several tracks can feed a single renderer object when **Share Object Audio** is selected.
+The object receives the summed audio. Its metadata controller receives position updates
+and supplies the displayed coordinates. **Make Metadata Controller** transfers this role
+without changing either track’s audio assignment.

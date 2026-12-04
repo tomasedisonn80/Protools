@@ -2637,3 +2637,6 @@ automation	trim	微调
 	Export Pattern MIDI…	导出鼓型 MIDI…
 	Export Drum Pattern MIDI	导出鼓型 MIDI
 	Velocity for Pad {note}	打击垫 {note} 的力度
+	Share Object Audio	共享对象音频
+	Make Metadata Controller	设为元数据控制器
+	Object Metadata Controller	对象元数据控制器

@@ -48,13 +48,11 @@ fn run(engine: &mut Engine, args: &Value) -> Result<Value> {
         {
             return Err(bad(ID, "invalid renderer point time or normalized coordinates"));
         }
-        let Some((_, bus)) = renderer_inputs::inputs(session).find(|(address, _)| *address > 0 && *address == update.address) else { continue };
-        let mut tracks =
-            session.tracks.iter().filter(|track| track.mixer.output == Route::Bus(bus.id) && object_presentation::is_object(&session.edit, track.id));
-        let Some(track) = tracks.next().filter(|track| !track.inactive) else { continue };
-        if tracks.next().is_some() {
+        let Some(track) =
+            renderer_inputs::object_controller(session, update.address).and_then(|track| session.track(track)).filter(|track| !track.inactive)
+        else {
             continue;
-        }
+        };
         for (param, value) in params.iter().zip(update.position) {
             if automation_lane_enabled(&session.edit, Write, track.id, param) {
                 pending.push((track.id, param.clone(), update.sample, value));

@@ -1,6 +1,9 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Share Object Audio" => "Compartilhar áudio do objeto",
+        "Make Metadata Controller" => "Tornar controlador dos metadados",
+        "Object Metadata Controller" => "Controlador dos metadados do objeto",
         "Import rate: {rate} fps" => "Taxa de importação de {rate} fps",
         "{width} × {height}" => "{width} × {height}",
         "Record Renderer Motion" => "Gravar movimento do renderizador",

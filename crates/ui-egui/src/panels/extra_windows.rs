@@ -173,8 +173,20 @@ fn renderer_input_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
             ui.selectable_value(&mut next, Some(*address), format!("{address} · {}", bus.name));
         }
     });
+    let owner = selected.and_then(|address| soundcraft_model::renderer_inputs::object_controller(session, address));
+    let key = ui.scope_id().with(("share_renderer_object", track.id));
+    let mut shared = ui.data(|data| data.get_temp::<bool>(key)).unwrap_or_default();
+    if ui.checkbox(&mut shared, text("Share Object Audio")).changed() {
+        ui.data_mut(|data| data.insert_temp(key, shared));
+    }
+    let promote = selected.is_some() && owner != Some(*track_id) && ui.button(text("Make Metadata Controller")).clicked();
+    if owner == Some(*track_id) {
+        ui.label(text("Object Metadata Controller"));
+    }
     if next != selected {
-        let _ = app.run("mix.assign_renderer_object", json!({"track":track_id,"address":next}));
+        let _ = app.run("mix.assign_renderer_object", json!({"track":track_id,"address":next,"shared":shared}));
+    } else if promote {
+        let _ = app.run("mix.renderer_object_controller", json!({"track":track_id}));
     }
 }
 
@@ -206,7 +218,19 @@ fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
         .session()
         .tracks
         .iter()
-        .filter(|tr| tr.kind != TrackKind::Master && is_object(&app.engine.session().edit, tr.id))
+        .filter(|track| {
+            let session = app.engine.session();
+            if track.kind == TrackKind::Master || !is_object(&session.edit, track.id) {
+                return false;
+            }
+            if let Route::Bus(bus) = track.mixer.output
+                && let Some(address) = soundcraft_model::renderer_inputs::object_address(session, bus)
+            {
+                soundcraft_model::renderer_inputs::object_controller(session, address) == Some(track.id)
+            } else {
+                true
+            }
+        })
         .map(|tr| {
             let sp = soundcraft_model::surround_automation::SurroundLane::read_position(tr, &app.engine.session().edit, app.position());
             let mode = HeightMode::read(&app.engine.session().edit, tr.id);
