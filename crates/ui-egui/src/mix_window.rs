@@ -254,7 +254,7 @@ fn surround_pan_controls(app: &mut SoundApp, ui: &mut Ui, track: &Track, fmt: Ch
         .unwrap_or_else(|| SurroundPan::from_stereo(if track.mixer.pan.len() == 1 { track.mixer.pan.first().copied().unwrap_or(0.0) } else { 0.0 }));
     let id = track.id;
     let name = &track.name;
-    let label = crate::localized_format!("Surround position for {name}, {location}");
+    let label = crate::localized_format!("Surround position for {name}, {location}", name = name, location = location);
     let z = fmt.has_height().then_some(pan.z);
     let speakers = panner_speakers(fmt);
     if let Some(edit) = surround_panner(ui, size, &speakers, (pan.x, pan.y), pan.divergence, z, &label) {
@@ -274,9 +274,9 @@ fn surround_pan_controls(app: &mut SoundApp, ui: &mut Ui, track: &Track, fmt: Ch
             continue;
         }
         let label = if speaker == Speaker::C {
-            crate::localized_format!("Center contribution for {name}, {location}")
+            crate::localized_format!("Center contribution for {name}, {location}", name = name, location = location)
         } else {
-            crate::localized_format!("LFE level for {name}, {location}")
+            crate::localized_format!("LFE level for {name}, {location}", name = name, location = location)
         };
         let control = egui::DragValue::new(value).range(range).prefix(prefix).suffix(unit).max_decimals(1).speed(0.5);
         let response = ui.add_sized(vec2(size, SURROUND_LEVEL_HEIGHT), control).accessible_name(label);
