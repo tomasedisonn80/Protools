@@ -2216,6 +2216,7 @@ impl SoundApp {
                         self.start_play(from, end, None);
                     }
                 }
+                TransportRequest::RemoteDeck(action) => self.follow_deck_transport(action),
                 TransportRequest::PlaySelection => {
                     let sel = self.engine.session().edit.selection;
                     self.start_play(sel.start, Some(sel.end.max(sel.start + 1)), None);
@@ -2249,6 +2250,23 @@ impl SoundApp {
     }
 
     /// Apply requests, read back the position and refresh meters.
+    fn follow_deck_transport(&mut self, action: soundcraft_engine::deck::RemoteAction) {
+        use soundcraft_engine::deck::{RemoteAction, RemoteStatus};
+        if !matches!(self.engine.deck_remote_status(), RemoteStatus::Following)
+            || self.engine.transport.recording
+            || self.waiting_for_midi_note
+            || self.deck_rehearsal
+            || self.online_timecode_source().is_some()
+        {
+            return;
+        }
+        match action {
+            RemoteAction::Play if !self.is_playing() => self.play_from_selection(),
+            RemoteAction::Stop if self.is_playing() => self.stop_play(),
+            _ => {}
+        }
+    }
+
     pub(crate) fn handle_transport(&mut self, dt: f32) {
         self.apply_transport_requests();
         self.engine.advance_deck_transport(!self.waiting_for_midi_note && !self.quit_requested);
@@ -2325,6 +2343,22 @@ impl SoundApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_deck_transport_actions_are_ignored_in_local_mode() {
+        use soundcraft_engine::deck::RemoteAction;
+        let mut app = SoundApp::new(crate::Engine::default(), None, crate::Services::default());
+        app.engine.transport_requests.push(TransportRequest::RemoteDeck(RemoteAction::Play));
+        app.handle_transport(0.0);
+        assert!(!app.is_playing());
+
+        app.run("transport.play", json!({})).unwrap();
+        app.handle_transport(0.0);
+        app.engine.transport_requests.push(TransportRequest::RemoteDeck(RemoteAction::Stop));
+        app.handle_transport(0.0);
+        assert!(app.is_playing());
+        assert!(!app.engine.transport.recording);
+    }
 
     #[test]
     fn a_bounded_deck_rehearsal_preserves_the_edit_and_blocks_recording() {

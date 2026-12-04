@@ -1,10 +1,12 @@
 use super::{DeckFailure, DeckStatus, Rehearsal, playback::WorkerEvent};
+use super::{RemoteAction, remote::RemoteEvent};
 use crate::io::{SerialDevice, open_deck_serial};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::termios::{self, ControlModes, OptionalActions, QueueSelector, Termios};
 use soundcraft_time::{FrameRate, Timecode};
 use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::time::{Duration, Instant};
 
@@ -48,6 +50,37 @@ pub(super) fn start(path: &Path, target: Option<&str>, rate: FrameRate, rehearsa
     let _ = events.send(event);
 }
 
+pub(super) fn listen(path: &Path, listening: &AtomicBool, events: &SyncSender<RemoteEvent>) {
+    let exchange = || -> Result<(), DeckFailure> {
+        let mut port = Connection::open(path)?;
+        if !listening.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        port.send("FOLLOW\n")?;
+        let deadline = port.0.get_ref().deadline;
+        if let Some(reply) = port.remote_line(listening, Some(deadline))? {
+            match reply.as_str() {
+                "ACK" => events.try_send(RemoteEvent::Accepted).map_err(|_| DeckFailure::Link)?,
+                "REJECT" => return Err(DeckFailure::Rejected),
+                _ => return Err(DeckFailure::InvalidReply),
+            }
+            while let Some(command) = port.remote_line(listening, None)? {
+                let action = match command.as_str() {
+                    "PLAY" => RemoteAction::Play,
+                    "STOP" => RemoteAction::Stop,
+                    _ => continue,
+                };
+                events.try_send(RemoteEvent::Action(action)).map_err(|_| DeckFailure::Link)?;
+            }
+        }
+        port.0.get_mut().deadline = Instant::now() + Duration::from_millis(100);
+        port.send("UNFOLLOW\n")
+    };
+    if let Err(error) = exchange() {
+        let _ = events.try_send(RemoteEvent::Failed(error));
+    }
+}
+
 struct Connection(BufReader<SerialPort>);
 
 impl Connection {
@@ -65,6 +98,31 @@ impl Connection {
             "REJECT" => Err(DeckFailure::Rejected),
             _ => Err(DeckFailure::InvalidReply),
         }
+    }
+
+    /// Poll in short slices so Local mode closes the port even during a fragmented reply.
+    fn remote_line(&mut self, listening: &AtomicBool, mut limit: Option<Instant>) -> Result<Option<String>, DeckFailure> {
+        let mut bytes = Vec::with_capacity(MAX_LINE_BYTES);
+        while listening.load(Ordering::Acquire) {
+            let now = Instant::now();
+            let next = now + Duration::from_millis(35);
+            self.0.get_mut().deadline = limit.map_or(next, |limit| limit.min(next));
+            let mut byte = [0];
+            match self.0.read_exact(&mut byte) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::TimedOut && limit.is_none_or(|end| Instant::now() < end) => continue,
+                Err(error) => return Err(wire_fault(error)),
+            }
+            match byte[0] {
+                b'\n' => return String::from_utf8(bytes).map(Some).map_err(|_| DeckFailure::InvalidReply),
+                b' '..=b'~' if bytes.len() + 1 < MAX_LINE_BYTES => {
+                    bytes.push(byte[0]);
+                    limit.get_or_insert(now + Duration::from_secs(1));
+                }
+                _ => return Err(DeckFailure::InvalidReply),
+            }
+        }
+        Ok(None)
     }
 
     fn position(&mut self, target: Option<&str>, rate: FrameRate, acknowledged: &mut bool) -> Result<String, DeckFailure> {

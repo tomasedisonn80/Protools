@@ -7,11 +7,14 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 mod playback;
+mod remote;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 mod serial;
 pub use playback::Leader;
 use playback::{ActivePlayback, WorkerEvent};
 pub(crate) use playback::{Advance, DeckClock, Rehearsal};
+use remote::RemoteFollow;
+pub use remote::{RemoteAction, RemoteStatus};
 
 pub const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos", target_os = "freebsd"));
 
@@ -89,6 +92,7 @@ pub(crate) struct DeckControl {
     servo_preroll: BTreeMap<PathBuf, u32>,
     playback: Option<ActivePlayback>,
     retiring: Option<Receiver<WorkerEvent>>,
+    follow: RemoteFollow,
 }
 
 impl DeckControl {
@@ -174,6 +178,27 @@ impl DeckControl {
         self.playback.is_some() || self.retiring.is_some()
     }
 
+    pub(crate) fn follow_remote(&mut self, device: PathBuf) -> crate::Result<()> {
+        self.check_idle()?;
+        self.follow.connect(device)
+    }
+
+    pub(crate) fn follow_local(&mut self) {
+        self.follow.local();
+    }
+
+    pub(crate) fn remote_connected(&self) -> bool {
+        self.follow.owns_port()
+    }
+
+    pub(crate) fn remote_status(&self) -> RemoteStatus {
+        self.follow.status()
+    }
+
+    pub(crate) fn forward_remote(&mut self, accept: bool, requests: &mut Vec<crate::TransportRequest>) {
+        self.follow.advance(accept, requests);
+    }
+
     fn poll_retiring(&mut self) {
         if let Some(events) = &self.retiring {
             loop {
@@ -191,7 +216,7 @@ impl DeckControl {
 
     fn check_idle(&mut self) -> crate::Result<()> {
         self.status();
-        if self.reply.is_some() || self.starting() {
+        if self.reply.is_some() || self.starting() || self.remote_connected() {
             return Err(crate::EngineError::Io("a deck operation is already pending".into()));
         }
         Ok(())

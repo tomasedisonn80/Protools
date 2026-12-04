@@ -91,6 +91,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "transport.deck_rehearse", "Rehearse External Layback", [], None, "{device: absolute serial device path, channels: [1..64], start?: position, end?: position} — defaults to the selected edit range", always, deck_rehearse),
         cmd!(noundo "transport.deck_status", "External Deck Status", [], None, "{}", always, |e, _| Ok(json!(e.deck_status()))),
         cmd!(noundo "setup.deck_servo_preroll", "Deck Servo Preroll", [], None, "{device: absolute serial device path, frames?: nonnegative integer} — get or set the deck's extra preroll", always, deck_servo_preroll),
+        cmd!(noundo "setup.deck_transport_role", "Deck Transport Role", [], None, "{role?: local|remote, device?: absolute serial device path} — remote requires a device", always, deck_transport_role),
         cmd!(noundo "transport.status", "Transport Status", [], None, "{}", always, |e, _| Ok(json!(e.transport))),
     ]
 }
@@ -265,6 +266,20 @@ fn deck_servo_preroll(e: &mut Engine, params: &Value) -> Result<Value> {
         e.deck.set_servo_preroll(device, frames);
     }
     Ok(json!({"frames":e.deck_servo_preroll(device)}))
+}
+
+fn deck_transport_role(e: &mut Engine, params: &Value) -> Result<Value> {
+    const ID: &str = "setup.deck_transport_role";
+    match params.get("role").map(Value::as_str) {
+        None => {}
+        Some(Some("local")) => e.use_local_deck_transport(),
+        Some(Some("remote")) => {
+            require_stopped_deck_host(e, ID)?;
+            e.deck.follow_remote(deck_device(ID, params)?.to_owned())?;
+        }
+        _ => return Err(bad(ID, "choose a local or remote deck transport role")),
+    }
+    Ok(json!(e.deck_remote_status()))
 }
 
 fn deck_device<'a>(id: &str, params: &'a Value) -> Result<&'a Path> {

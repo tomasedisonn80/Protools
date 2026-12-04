@@ -108,6 +108,7 @@ pub enum TransportRequest {
         from: Samples,
         end: Option<Samples>,
     },
+    RemoteDeck(deck::RemoteAction),
     PlaySelection,
     /// Send an addressed transport command to a MIDI output without moving the local transport.
     MidiMachineControl {
@@ -359,6 +360,7 @@ impl Engine {
         use deck::Advance;
         let clock = deck::DeckClock::from(self.session());
         let available = available && !self.online_midi_clock_configured();
+        self.deck.forward_remote(available && !self.transport.recording, &mut self.transport_requests);
         match self.deck.drive(clock, self.transport, available) {
             Some(Advance::Locate { at, .. }) => {
                 self.session_mut().edit.playhead = at;
@@ -376,6 +378,19 @@ impl Engine {
 
     pub fn deck_transport_pending(&self) -> bool {
         self.deck.starting() || self.transport_requests.iter().any(|request| matches!(request, TransportRequest::DeckPlay { .. }))
+    }
+
+    pub fn deck_remote_status(&self) -> deck::RemoteStatus {
+        self.deck.remote_status()
+    }
+
+    pub fn deck_remote_connected(&self) -> bool {
+        self.deck.remote_connected()
+    }
+
+    pub fn use_local_deck_transport(&mut self) {
+        self.deck.follow_local();
+        self.transport_requests.retain(|request| !matches!(request, TransportRequest::RemoteDeck(_)));
     }
 
     fn online_midi_clock_configured(&self) -> bool {
@@ -412,6 +427,7 @@ impl Engine {
     /// input" existed is upgraded ([`no_input::upgrade_legacy_inputs`]).
     pub fn replace_session(&mut self, mut s: Session) {
         self.cancel_deck_transport();
+        self.use_local_deck_transport();
         no_input::upgrade_legacy_inputs(&mut s);
         self.transport = TransportStatus { position: s.edit.selection.start.max(0), ..TransportStatus::default() };
         self.transport_requests.clear();

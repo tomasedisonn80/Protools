@@ -1,6 +1,6 @@
 use crate::{SoundApp, localization::text};
 use serde_json::json;
-use soundcraft_engine::deck::{DeckStatus, SUPPORTED};
+use soundcraft_engine::deck::{DeckStatus, RemoteStatus, SUPPORTED};
 use std::path::Path;
 use std::time::Duration;
 
@@ -12,16 +12,18 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui) {
     let id = ui.make_persistent_id("deck_serial_device");
     let mut device = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_default();
     let pending = app.engine.deck_transport_pending() || matches!(app.engine.deck_status(), DeckStatus::Pending { .. });
+    let locked = pending || app.engine.deck_remote_connected();
     ui.horizontal_wrapped(|ui| {
         let label = ui.label(text("Deck serial device"));
-        ui.add_enabled(!pending, egui::TextEdit::singleline(&mut device).desired_width(175.0)).labelled_by(label.id);
-        if ui.add_enabled(!pending && Path::new(device.trim()).is_absolute(), egui::Button::new(text("Cue deck to insertion"))).clicked() {
+        ui.add_enabled(!locked, egui::TextEdit::singleline(&mut device).desired_width(175.0)).labelled_by(label.id);
+        if ui.add_enabled(!locked && Path::new(device.trim()).is_absolute(), egui::Button::new(text("Cue deck to insertion"))).clicked() {
             let _ = app.run("transport.deck_locate", json!({"device":device.trim()}));
         }
     });
-    preroll_controls(app, ui, device.trim(), pending);
-    playback_controls(app, ui, device.trim(), pending);
-    rehearsal_controls(app, ui, device.trim(), pending);
+    remote_role_controls(app, ui, device.trim(), pending);
+    preroll_controls(app, ui, device.trim(), locked);
+    playback_controls(app, ui, device.trim(), locked);
+    rehearsal_controls(app, ui, device.trim(), locked);
     ui.data_mut(|data| data.insert_temp(id, device));
     let status = match app.engine.deck_status() {
         DeckStatus::Idle => return,
@@ -46,9 +48,31 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui) {
         }
         DeckStatus::Failed { reason, .. } => text(reason.label()).into(),
     };
-    let response = ui.label(&status);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, &status));
+    live_status(ui, &status);
+}
+
+fn live_status(ui: &mut egui::Ui, status: &str) {
+    let response = ui.label(status);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, status));
     ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
+}
+
+fn remote_role_controls(app: &mut SoundApp, ui: &mut egui::Ui, device: &str, pending: bool) {
+    let status = app.engine.deck_remote_status();
+    let mut follow = matches!(status, RemoteStatus::Connecting | RemoteStatus::Following);
+    let ready = follow || (!pending && !app.engine.deck_remote_connected() && Path::new(device).is_absolute());
+    if ui.add_enabled(ready, egui::Checkbox::new(&mut follow, text("Follow deck transport"))).changed() {
+        let role = if follow { "remote" } else { "local" };
+        let _ = app.run("setup.deck_transport_role", json!({"role":role,"device":device}));
+    }
+    let status = match app.engine.deck_remote_status() {
+        RemoteStatus::Local => return,
+        RemoteStatus::Connecting => text("Connecting to deck transport"),
+        RemoteStatus::Following => text("Following deck Play and Stop"),
+        RemoteStatus::Closing => text("Closing deck transport"),
+        RemoteStatus::Failed { reason } => text(reason.label()),
+    };
+    live_status(ui, status);
 }
 
 fn rehearsal_controls(app: &mut SoundApp, ui: &mut egui::Ui, device: &str, pending: bool) {

@@ -57,6 +57,17 @@ numbers from 1 through 64), and optional `start` and `end` positions. Omit the
 bounds to use the edit selection. The command reports the aligned bounds and
 selected channels.
 
+## Follow a deck
+
+Turn on **Follow deck transport** to let the selected device start and stop
+local playback. The deck must acknowledge the connection first. Turning the
+option off immediately restores local transport control and closes the serial
+connection. Opening another session also restores local control. Remote
+Play and Stop apply to playback and leave local recording alone.
+
+Use `setup.deck_transport_role` with `role: "remote"` and `device` to connect,
+or `role: "local"` to disconnect. Omit `role` to read the current state.
+
 ## Wire protocol
 
 This protocol defines a SoundCraft deck adapter or emulator. A bridge for
@@ -71,11 +82,16 @@ with one line feed. Replies occupy at most 32 bytes including their terminator.
 | Controller → deck | `WHERE` | Report the current stopped position using the same acknowledgment and position replies as cue. |
 | Controller → deck | `PLAY` | Start playback from the confirmed stopped frame and reply `ACK` on acceptance or `REJECT`. |
 | Controller → deck | `REHEARSE HH:MM:SS:FF MASK` | Monitor the chosen input channels from the confirmed stopped frame up to the exclusive end label. The 16-digit hexadecimal mask has channel 1 at its least significant bit. Reply `ACK` on acceptance or `REJECT`. The deck stops monitoring at the bound and leaves its recorded medium unchanged. |
+| Controller → deck | `FOLLOW` | Open a remote transport connection. Reply `ACK` before sending any remote commands. |
+| Controller → deck | `UNFOLLOW` | End the remote transport connection. No reply is required. |
+| Deck → controller | `PLAY` / `STOP` | Start or stop local playback during an acknowledged Follow connection. |
 | Deck → controller | `ACK` | The deck accepted the target. |
 | Deck → controller | `POSITION HH:MM:SS:FF` | The actual position after the cue. It may differ from the target. |
 | Deck → controller | `REJECT` | The deck refused the cue or failed to reach a reportable position. This can replace either reply. |
 
 The controller sends one operation at a time and requires acknowledgment before
 accepting a position. It times out after eight seconds and sends no automatic
-retries. The receiving device must implement cue and position reporting without
-starting playback. No command in this protocol arms a channel or records.
+retries. A Follow connection can remain idle. The controller closes it on
+request and limits incomplete command lines to one second. The receiving
+device must implement cue and position reporting without starting playback.
+No command in this protocol arms a channel or records.

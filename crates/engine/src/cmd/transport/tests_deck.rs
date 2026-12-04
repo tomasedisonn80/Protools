@@ -243,6 +243,65 @@ fn a_cancelled_deck_exchange_retires_before_the_port_can_be_reused() {
     assert_eq!(poll(&mut wait, Some(&Timespec { tv_sec: 0, tv_nsec: 10_000_000 })).unwrap(), 0);
 }
 
+#[test]
+fn deck_follow_only_uses_remote_play_and_stop_while_connected() {
+    use crate::deck::{RemoteAction, RemoteStatus};
+    use rustix::termios::{self, OptionalActions};
+
+    let (device, master, slave) = terminals();
+    let mut settings = termios::tcgetattr(&slave).unwrap();
+    settings.make_raw();
+    termios::tcsetattr(&slave, OptionalActions::Now, &settings).unwrap();
+    let mut deck = BufReader::new(master);
+    let mut engine = Engine::default();
+    deck.get_mut().write_all(b"PLAY\n").unwrap();
+    engine.advance_deck_transport(true);
+    assert!(engine.transport_requests.is_empty(), "local mode ignores unsolicited remote transport");
+
+    let status = engine.execute("setup.deck_transport_role", &json!({"role":"remote","device":device})).unwrap();
+    assert_eq!(status, json!({"state":"connecting"}));
+    assert_eq!(read_wire(&mut deck), "FOLLOW\n");
+    deck.get_mut().write_all(b"ACK\nPL").unwrap();
+    engine.advance_deck_transport(true);
+    assert!(engine.transport_requests.is_empty());
+    deck.get_mut().write_all(b"AY\n").unwrap();
+    wait_for_host_request(&mut engine, TransportRequest::RemoteDeck(RemoteAction::Play));
+    deck.get_mut().write_all(b"RECORD\nSTOP\n").unwrap();
+    wait_for_host_request(&mut engine, TransportRequest::RemoteDeck(RemoteAction::Stop));
+    assert!(!engine.transport.recording);
+
+    deck.get_mut().write_all(b"PLAY\n").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while engine.transport_requests.is_empty() {
+        engine.advance_deck_transport(true);
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(2));
+    }
+    engine.execute("setup.deck_transport_role", &json!({"role":"local"})).unwrap();
+    assert!(engine.transport_requests.is_empty(), "going local discards events not yet applied by the host");
+    deck.get_mut().write_all(b"STOP\n").unwrap();
+    assert_eq!(read_wire(&mut deck), "UNFOLLOW\n");
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while engine.deck_remote_connected() {
+        engine.advance_deck_transport(true);
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(matches!(engine.deck_remote_status(), RemoteStatus::Local));
+    assert!(engine.transport_requests.is_empty());
+}
+
+fn read_wire(deck: &mut BufReader<File>) -> String {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    if deck.buffer().is_empty() {
+        let mut wait = [PollFd::new(deck.get_ref(), PollFlags::IN)];
+        assert_eq!(poll(&mut wait, Some(&Timespec { tv_sec: 3, tv_nsec: 0 })).unwrap(), 1);
+    }
+    let mut line = String::new();
+    deck.read_line(&mut line).unwrap();
+    line
+}
+
 fn wait_for_host_request(engine: &mut Engine, expected: TransportRequest) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while engine.transport_requests.is_empty() {

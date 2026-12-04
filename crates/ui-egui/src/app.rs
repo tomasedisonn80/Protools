@@ -290,6 +290,9 @@ impl SoundApp {
         if self.engine.deck_transport_pending() {
             ctx.request_repaint_after(std::time::Duration::from_millis(10));
         }
+        if self.engine.deck_remote_connected() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(25));
+        }
         if self.engine.revision != self.last_rev {
             self.last_rev = self.engine.revision;
             if let Some(p) = &self.player {
