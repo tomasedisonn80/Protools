@@ -485,7 +485,7 @@ mod tests {
         drums.prepare(48_000.0, 16, 2);
         for (note, gain) in [(36, 0.125), (60, 0.25)] {
             let sample = crate::SampleBuffer { sample_rate: 48_000.0, channels: vec![(0..64).map(|index| gain + index as f32 / 256.0).collect()] };
-            drums.set_pad_sample(note, PadSample::Audio(Arc::new(sample)));
+            drums.set_pad_sample(note, 1, PadSample::Audio(Arc::new(sample)));
         }
         let play = |drums: &mut DrumSynth| {
             let mut audio = vec![vec![0.0; 16]; 2];
