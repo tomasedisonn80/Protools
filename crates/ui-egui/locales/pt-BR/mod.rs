@@ -1,6 +1,10 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Pan (%) for Pad {note}" => "Panorama (%) do pad {note}",
+        "Velocity for Pad {note}" => "Velocidade do pad {note}",
+        "Defer media work during playback" => "Adiar tarefas de mídia durante a reprodução",
+        "Pause media copies and Workspace indexing while the session plays or records." => "Pausa as cópias de mídia e a indexação do Workspace enquanto a sessão reproduz ou grava.",
         "Share Object Audio" => "Compartilhar áudio do objeto",
         "Make Metadata Controller" => "Tornar controlador dos metadados",
         "Object Metadata Controller" => "Controlador dos metadados do objeto",

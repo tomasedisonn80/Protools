@@ -2640,3 +2640,5 @@ automation	trim	微调
 	Share Object Audio	共享对象音频
 	Make Metadata Controller	设为元数据控制器
 	Object Metadata Controller	对象元数据控制器
+	Defer media work during playback	播放时推迟媒体任务
+	Pause media copies and Workspace indexing while the session plays or records.	会话播放或录制时暂停媒体复制和工作区索引。
