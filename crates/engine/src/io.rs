@@ -657,6 +657,45 @@ pub(crate) fn remove_dir_checked(path: &Path) -> io::Result<()> {
     std::fs::remove_dir(path)
 }
 
+/// A checked advisory lock held for the lifetime of a managed document or cache transaction.
+pub(crate) struct CheckedFile {
+    _lock: std::fs::File,
+}
+
+pub(crate) fn open_usage_lock(path: &Path, exclusive: bool) -> Result<CheckedFile> {
+    let fail = |why: &dyn std::fmt::Display| EngineError::Io(format!("{}: {why}", path.display()));
+    let existing = || {
+        let (file, resolved) = open_checked_file_with(path, exclusive)?;
+        if resolved != path {
+            return Err(fail(&"expected a regular cache usage lock"));
+        }
+        Ok(file)
+    };
+    let file = match path_kind(path) {
+        Ok(PathKind::File) => existing()?,
+        Ok(_) => return Err(fail(&"expected a regular cache usage lock")),
+        Err(why) if why.kind() == io::ErrorKind::NotFound => {
+            crate::file_access::check_write(path).map_err(EngineError::Io)?;
+            match std::fs::OpenOptions::new().create_new(true).read(true).write(true).open(path) {
+                Ok(file) => file,
+                Err(why) if why.kind() == io::ErrorKind::AlreadyExists => existing()?,
+                Err(why) => return Err(fail(&why)),
+            }
+        }
+        Err(why) => return Err(fail(&why)),
+    };
+    let result = if exclusive { file.try_lock() } else { file.try_lock_shared() };
+    result.map_err(|why| fail(&why))?;
+    Ok(CheckedFile { _lock: file })
+}
+
+/// Move a selected managed folder within the write scope.
+pub(crate) fn rename_checked(source: &Path, destination: &Path) -> io::Result<()> {
+    crate::file_access::check_write(source).map_err(io::Error::other)?;
+    crate::file_access::check_write(destination).map_err(io::Error::other)?;
+    std::fs::rename(source, destination)
+}
+
 pub(crate) fn with_exclusive_file<T>(path: &Path, write: impl FnOnce() -> Result<T>) -> Result<T> {
     crate::file_access::check_write(path).map_err(EngineError::Io)?;
     let fail = |error: io::Error| EngineError::Io(format!("{}: {error}", path.display()));

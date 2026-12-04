@@ -1,10 +1,12 @@
 //! Explicit SoundCraft shared-directory projects. A synchronized snapshot is separate from
 //! the local working document, so local edits and an offline open cannot change the shared file.
 mod files;
+mod recovery;
 mod revisions;
 use crate::cmd::{CommandSpec, bad, str_param};
 use crate::{Engine, EngineError, Result, cmd, file_access, io};
 use files::{OwnedDirectory, child_dir, digest, directory_id, error, existing_dir, leaf_path, parent, stamp, valid_id};
+pub use recovery::recoverable_cache_entries;
 pub use revisions::{Revision, list_revisions, update_revision};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -67,7 +69,7 @@ struct CacheOwner {
 }
 
 pub fn replaces_session(id: &str) -> bool {
-    matches!(id, OPEN | revisions::RESTORE)
+    matches!(id, OPEN | recovery::RECOVER | revisions::RESTORE)
 }
 
 pub(crate) fn specs() -> Vec<CommandSpec> {
@@ -86,6 +88,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(query "shared_project.status", "Shared Project Status...", ["File"], None, "{cache_root?, id?}", available, status),
     ];
+    commands.extend(recovery::specs());
     commands.extend(revisions::specs());
     commands
 }
@@ -114,15 +117,20 @@ pub fn cache_entry_dir(root: &Path, id: &str) -> Result<PathBuf> {
 pub fn cache_entry(root: &Path, id: &str) -> Result<CacheEntry> {
     let dir = cache_entry_dir(root, id)?;
     let entry: CacheEntry = files::read_metadata(&dir.join(CACHE_ENTRY))?;
+    validate_entry(&entry, id, &dir)?;
+    Ok(entry)
+}
+
+fn validate_entry(entry: &CacheEntry, id: &str, path: &Path) -> Result<()> {
     if entry.schema != SCHEMA
         || entry.id != id
         || !entry.source.is_absolute()
         || digest(leaf_path(&entry.source)?.as_bytes()) != id
         || !valid_id(&entry.snapshot, "snap-", 32)
     {
-        return Err(error(&dir, "invalid shared project cache metadata"));
+        return Err(error(path, "invalid shared project cache metadata"));
     }
-    Ok(entry)
+    Ok(())
 }
 
 pub fn cache_entries(root: &Path) -> Result<Vec<CacheEntry>> {
@@ -151,10 +159,11 @@ fn open(engine: &mut Engine, params: &Value) -> Result<Value> {
     let (entry, working, mode) = if offline == Some(true) {
         let id = str_param(params, "id").ok_or_else(|| bad(OPEN, "choose a cached project ID"))?;
         let dir = cache_entry_dir(&root, id)?;
+        let lease = recovery::cache_lease(&root, id, false)?;
         with_lock(&dir, || {
             let entry = cache_entry(&root, id)?;
             let snapshot = entry.document_path(&child_dir(&dir, &entry.snapshot, false)?)?;
-            let working = working_copy(&dir, &entry, &snapshot, OpenMode::Offline, None)?;
+            let working = working_copy(&dir, &entry, &snapshot, OpenMode::Offline, None, lease)?;
             Ok((entry, working, OpenMode::Offline))
         })?
     } else {
@@ -175,6 +184,7 @@ fn synchronize(root: &Path, source: &Path) -> Result<(CacheEntry, WorkingCopy)> 
     }
     let source = io::canonical_path(source)?;
     let id = digest(leaf_path(&source)?.as_bytes());
+    let lease = recovery::cache_lease(root, &id, false)?;
     let dir = reserve_cache(root, &id)?;
     with_lock(&dir, || {
         let original = files::load_complete(&source)?;
@@ -190,7 +200,7 @@ fn synchronize(root: &Path, source: &Path) -> Result<(CacheEntry, WorkingCopy)> 
             snapshot: directory_id(&snapshot.path)?,
             synchronized_at: stamp(),
         };
-        let working = working_copy(&dir, &entry, &path, OpenMode::Synchronized, None)?;
+        let working = working_copy(&dir, &entry, &path, OpenMode::Synchronized, None, lease)?;
         files::write_metadata(&dir.join(CACHE_ENTRY), &entry, true)?;
         snapshot.keep();
         Ok((entry, working))
@@ -198,12 +208,20 @@ fn synchronize(root: &Path, source: &Path) -> Result<(CacheEntry, WorkingCopy)> 
 }
 
 struct WorkingCopy {
+    lease: io::CheckedFile,
     folder: OwnedDirectory,
     session: Engine,
     path: PathBuf,
 }
 
-fn working_copy(dir: &Path, entry: &CacheEntry, snapshot: &Path, mode: OpenMode, revision_id: Option<&str>) -> Result<WorkingCopy> {
+fn working_copy(
+    dir: &Path,
+    entry: &CacheEntry,
+    snapshot: &Path,
+    mode: OpenMode,
+    revision_id: Option<&str>,
+    lease: io::CheckedFile,
+) -> Result<WorkingCopy> {
     let cached = files::load_complete(snapshot)?;
     let folder = OwnedDirectory::private(dir, "work")?;
     let path = entry.document_path(&folder.path)?;
@@ -211,7 +229,7 @@ fn working_copy(dir: &Path, entry: &CacheEntry, snapshot: &Path, mode: OpenMode,
     let session = files::load_complete(&path)?;
     let work = WorkEntry { schema: SCHEMA, id: entry.id.clone(), mode, revision_id: revision_id.map(str::to_owned) };
     files::write_metadata(&folder.path.join(WORK_ENTRY), &work, false)?;
-    Ok(WorkingCopy { folder, session, path })
+    Ok(WorkingCopy { lease, folder, session, path })
 }
 
 fn adopt(engine: &mut Engine, entry: CacheEntry, mut work: WorkingCopy, mode: OpenMode, revision_id: Option<String>) -> Result<Value> {
@@ -222,13 +240,17 @@ fn adopt(engine: &mut Engine, entry: CacheEntry, mut work: WorkingCopy, mode: Op
     report["path"] = json!(path);
     report["missing_plugins"] = json!(io::missing_plugins(work.session.session()));
     engine.replace_session(work.session.session().clone());
+    engine.shared_cache_lease = Some(work.lease);
     engine.path = Some(path);
     work.folder.keep();
     Ok(report)
 }
 
 fn active_cache(engine: &Engine) -> Option<(PathBuf, String, WorkEntry)> {
-    let path = Path::new(engine.path.as_deref()?);
+    working_cache(Path::new(engine.path.as_deref()?))
+}
+
+fn working_cache(path: &Path) -> Option<(PathBuf, String, WorkEntry)> {
     let work = path.parent()?;
     let project = work.parent()?;
     let id = project.file_name()?.to_str()?;
@@ -240,6 +262,15 @@ fn active_cache(engine: &Engine) -> Option<(PathBuf, String, WorkEntry)> {
     let entry = cache_entry(&root, id).ok()?;
     let known_document = entry.document_path(work).ok()?;
     (metadata.schema == SCHEMA && metadata.id == id && path == known_document).then(|| (root, id.to_owned(), metadata))
+}
+
+/// Opening a managed working document through Open Recent also protects its cache.
+pub(crate) fn lease_working_document(path: &Path) -> Result<Option<io::CheckedFile>> {
+    let absolute = std::path::absolute(path).map_err(|why| error(path, why))?;
+    let Some((root, id, _)) = working_cache(&absolute) else { return Ok(None) };
+    let lease = recovery::cache_lease(&root, &id, false)?;
+    cache_entry(&root, &id)?;
+    Ok(Some(lease))
 }
 
 fn status(engine: &mut Engine, params: &Value) -> Result<Value> {

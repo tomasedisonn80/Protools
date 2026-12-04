@@ -215,8 +215,9 @@ fn restore(engine: &mut Engine, params: &Value) -> Result<Value> {
     let (root, entry) = context(engine, params, RESTORE)?;
     let history = history(&entry, false)?.ok_or_else(|| bad(RESTORE, "there are no named versions for this shared project"))?;
     let (version, snapshot) = read_revision(&history, revision)?;
+    let lease = super::recovery::cache_lease(&root, &entry.id, false)?;
     let dir = cache_entry_dir(&root, &entry.id)?;
-    let work = with_lock(&dir, || working_copy(&dir, &entry, &entry.document_path(&snapshot)?, OpenMode::Revision, Some(revision)))?;
+    let work = with_lock(&dir, || working_copy(&dir, &entry, &entry.document_path(&snapshot)?, OpenMode::Revision, Some(revision), lease))?;
     let mut report = adopt(engine, entry, work, OpenMode::Revision, Some(revision.to_owned()))?;
     report["revision"] = json!(version);
     Ok(report)

@@ -280,6 +280,8 @@ pub struct Engine {
     pub journal: std::collections::VecDeque<(String, Value)>,
     /// Path of the session file, if saved.
     pub path: Option<String>,
+    /// Shared cache use is held while this document is open.
+    shared_cache_lease: Option<io::CheckedFile>,
     /// Revision counter; bumps on every document change but zoom/scroll (UI caches key on it).
     pub revision: u64,
     dirty: bool,
@@ -333,6 +335,7 @@ impl Engine {
             deck: deck::DeckControl::default(),
             journal: std::collections::VecDeque::new(),
             path: None,
+            shared_cache_lease: None,
             revision: 1,
             dirty: false,
             dirty_at: Cell::new((0, false)),
@@ -507,6 +510,7 @@ impl Engine {
     /// Replace the whole document (open / new); clears history. A session saved before "no
     /// input" existed is upgraded ([`no_input::upgrade_legacy_inputs`]).
     pub fn replace_session(&mut self, mut s: Session) {
+        self.shared_cache_lease = None;
         self.cancel_deck_transport();
         self.use_local_deck_transport();
         no_input::upgrade_legacy_inputs(&mut s);

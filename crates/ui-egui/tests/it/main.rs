@@ -100,6 +100,7 @@ mod session_report;
 mod session_view_focus;
 mod shared_controls;
 mod shared_project_cache;
+mod shared_project_recovery;
 mod shared_project_versions;
 mod shortcuts;
 mod side_lists_access;

@@ -211,12 +211,14 @@ fn numbered_backup_origin(file: &Path, session_name: &str) -> Option<PathBuf> {
 }
 
 fn load_session(e: &mut Engine, path: &Path, links: Option<&Path>) -> Result<Vec<String>> {
+    let lease = if links.is_none() { crate::shared_project::lease_working_document(path)? } else { None };
     let text = read_session_text(path)?;
     let s = Session::from_json(&text).map_err(|err| EngineError::Io(err.to_string()))?;
     let backup = if links.is_none() { numbered_backup_origin(path, &s.name) } else { None };
     let links = links.or(backup.as_deref()).unwrap_or(path);
     let (session, missing) = load_session_media(s, backup.as_deref().unwrap_or(path), links);
     e.replace_session(session);
+    e.shared_cache_lease = lease;
     // A backup is read as a new document, leaving the current project and the snapshot intact.
     // Names which aren't Unicode also need a new save location because engine paths are text.
     e.path = if backup.is_some() { None } else { path.to_str().map(str::to_owned) };
