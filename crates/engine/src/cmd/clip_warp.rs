@@ -1,4 +1,4 @@
-//! Saved source anchors and destructive copies of just the warped exterior audio.
+//! Saved source anchors and local rendering of warped audio.
 
 use super::{bad, clip_ids_param, more_util, position_param};
 use crate::{Engine, Result, io};
@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use soundcraft_model::{Clip, ClipContent, ClipId, FileFormat, Session, SourceId, TrackId};
 use soundcraft_time::{MAX_POSITION, Range, Samples, to_samples};
+
+pub(super) mod interior;
 
 const SET: &str = "clip.warp_anchors";
 const QUERY: &str = "clip.warp_map";
@@ -38,6 +40,17 @@ struct Warp {
     rendered: Option<SourceId>,
     #[serde(default)]
     exterior_events: [Option<Anchor>; 2],
+}
+
+impl Warp {
+    fn points(&self) -> impl Iterator<Item = Anchor> + '_ {
+        [Anchor { source: 0, target: 0 }]
+            .into_iter()
+            .chain(self.exterior_events[0])
+            .chain(self.anchors.iter().copied())
+            .chain(self.exterior_events[1])
+            .chain([Anchor { source: self.source.length, target: self.target_length }])
+    }
 }
 
 fn prefix(id: ClipId) -> String {
@@ -473,13 +486,7 @@ fn render_saved_warp(s: &Session, clip: &Clip, warp: &Warp, algorithm: &str, com
 }
 
 fn transfer_segments(warp: &Warp, start: Samples, algorithm: &str, command: &str) -> Result<Vec<Segment>> {
-    let points = [Anchor { source: 0, target: 0 }]
-        .into_iter()
-        .chain(warp.exterior_events[0])
-        .chain(warp.anchors.iter().copied())
-        .chain(warp.exterior_events[1])
-        .chain([Anchor { source: warp.source.length, target: warp.target_length }])
-        .collect::<Vec<_>>();
+    let points: Vec<_> = warp.points().collect();
     let (processor, minimum, maximum) = processor_limits(Some(algorithm));
     points
         .windows(2)
@@ -704,15 +711,19 @@ fn apply_exterior(
     warp.original_start_delta = warp.original_start_delta.saturating_add(shift);
     warp.target_length = next.length;
 
+    if let Some(db) = input_db {
+        super::clip_stretch_input::store(s, next.id, db);
+    }
+    install_rendered(s, track, next, warp, audio, MOVE)
+}
+
+fn install_rendered(s: &mut Session, track: TrackId, mut next: Clip, mut warp: Warp, audio: AudioBuffer, command: &str) -> Result<()> {
     let source = io::add_source(s, &format!("{}-Warp", next.name), audio, None, FileFormat::Wav);
     warp.rendered = Some(source);
-    let encoded = encode(&warp, MOVE)?;
+    let encoded = encode(&warp, command)?;
     next.content = ClipContent::Audio { source, offset: 0 };
     next.stretch = 1.0;
     let id = next.id;
-    if let Some(db) = input_db {
-        super::clip_stretch_input::store(s, id, db);
-    }
     super::clip::clear_legacy_warp(s, id);
     s.edit.values.remove(&format!("clip.len0.{}", id.0));
     store(s, id, encoded);

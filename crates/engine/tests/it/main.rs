@@ -23,6 +23,7 @@ mod edit_modes;
 mod elastic_analysis;
 mod elastic_track_default;
 mod elastic_warp;
+mod warp_interior;
 mod fader_merge_full_history;
 mod field_recorder;
 mod hostile_params;

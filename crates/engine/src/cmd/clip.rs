@@ -257,6 +257,15 @@ pub fn specs() -> Vec<CommandSpec> {
             always, super::clip_warp::preview
         ),
         cmd!(
+            "clip.warp_interior",
+            "Move Warp Anchor",
+            [],
+            None,
+            "{clip?, source: original clip-relative sample offset, target: timeline position}",
+            has_selection,
+            super::clip_warp::interior::apply
+        ),
+        cmd!(
             "clip.warp_exterior",
             "Move Exterior Transient",
             [],

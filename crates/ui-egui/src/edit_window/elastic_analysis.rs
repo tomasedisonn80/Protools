@@ -1,18 +1,32 @@
 use super::{Clip, ClipId, Rect, Samples, Session, SoundApp, Stroke, Tokens, Tool, Track, Ui, json, pos2, sample_at, x_of};
-use soundcraft_engine::cmd::{ElasticEvent, elastic_event_threshold, elastic_events};
+use soundcraft_engine::cmd::{ElasticEvent, elastic_event_threshold, elastic_events, warp_map};
 
 pub(super) fn draw(painter: &egui::Painter, s: &Session, timeline: Rect, lane: Rect, clip: &Clip) {
-    let Some(events) = elastic_events(s, clip) else { return };
-    let stroke = Stroke::new(1.0, Tokens::current().accent);
-    for event in events {
-        draw_marker(painter, lane, x_of(s, timeline, event.at), stroke);
+    if let Some(events) = elastic_events(s, clip) {
+        for event in events {
+            draw_marker(painter, lane, x_of(s, timeline, event.at), Stroke::new(1.0, Tokens::current().accent), EditKind::Analysis);
+        }
+    }
+    if let Ok(map) = warp_map(s, clip) {
+        for pin in map.anchors {
+            draw_marker(painter, lane, x_of(s, timeline, pin.target), Stroke::new(1.4, Tokens::current().meter_yellow), EditKind::Warp);
+        }
     }
 }
 
-fn draw_marker(painter: &egui::Painter, lane: Rect, x: f32, stroke: Stroke) {
+fn draw_marker(painter: &egui::Painter, lane: Rect, x: f32, stroke: Stroke, kind: EditKind) {
     if lane.x_range().contains(x) {
         painter.line_segment([pos2(x, lane.top() + 3.0), pos2(x, lane.bottom() - 3.0)], stroke);
-        painter.line_segment([pos2(x - 3.0, lane.top() + 3.0), pos2(x + 3.0, lane.top() + 3.0)], stroke);
+        match kind {
+            EditKind::Analysis => {
+                painter.line_segment([pos2(x - 3.0, lane.top() + 3.0), pos2(x + 3.0, lane.top() + 3.0)], stroke);
+            }
+            EditKind::Warp => {
+                let top = lane.top() + 2.0;
+                let points = vec![pos2(x, top), pos2(x + 4.0, top + 4.0), pos2(x, top + 8.0), pos2(x - 4.0, top + 4.0)];
+                painter.add(egui::Shape::convex_polygon(points, stroke.color, Stroke::NONE));
+            }
+        }
     }
 }
 
@@ -52,10 +66,18 @@ pub(super) fn menu(app: &mut SoundApp, ui: &mut Ui, id: soundcraft_model::ClipId
 }
 
 #[derive(Clone, Copy)]
+enum EditKind {
+    Analysis,
+    Warp,
+}
+
+#[derive(Clone, Copy)]
 struct EventDrag {
     clip: ClipId,
-    event: ElasticEvent,
+    source: Samples,
+    at: Samples,
     offset: Samples,
+    kind: EditKind,
 }
 
 /// Handle marker drags before the track's normal tools. Commit once on release.
@@ -91,12 +113,21 @@ pub(super) fn handle_drag(app: &mut SoundApp, ui: &Ui, response: &egui::Response
     {
         let at = sample_at(&s, timeline, pointer.x).saturating_add(drag.offset).clamp(clip.start, clip.end() - 1);
         if released {
-            if at != drag.event.at {
-                let _ = app.run("clip.edit_elastic_event", json!({"clip": drag.clip, "source": drag.event.source, "at": at}));
+            if at != drag.at {
+                let (command, params) = match drag.kind {
+                    EditKind::Analysis => ("clip.edit_elastic_event", json!({"clip": drag.clip, "source": drag.source, "at": at})),
+                    EditKind::Warp => ("clip.warp_interior", json!({"clip": drag.clip, "source": drag.source, "target": at})),
+                };
+                let _ = app.run(command, params);
             }
         } else {
             let painter = ui.painter().with_clip_rect(lane.intersect(ui.clip_rect()));
-            draw_marker(&painter, lane, x_of(&s, timeline, at), Stroke::new(2.0, Tokens::current().accent));
+            let t = Tokens::current();
+            let color = match drag.kind {
+                EditKind::Analysis => t.accent,
+                EditKind::Warp => t.meter_yellow,
+            };
+            draw_marker(&painter, lane, x_of(&s, timeline, at), Stroke::new(2.0, color), drag.kind);
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
     }
@@ -106,6 +137,12 @@ pub(super) fn handle_drag(app: &mut SoundApp, ui: &Ui, response: &egui::Response
 fn drag_target(s: &Session, track: &Track, timeline: Rect, x: f32) -> Option<EventDrag> {
     let at = sample_at(s, timeline, x);
     let clip = super::input::clip_at(track, at).filter(|clip| !clip.edit_locked && !clip.time_locked)?;
+    if let Ok(map) = warp_map(s, clip)
+        && let Some(pin) = map.anchors.into_iter().min_by_key(|pin| pin.target.abs_diff(at))
+        && (x_of(s, timeline, pin.target) - x).abs() <= 6.0
+    {
+        return Some(EventDrag { clip: clip.id, source: pin.source, at: pin.target, offset: pin.target - at, kind: EditKind::Warp });
+    }
     let event = nearby(&elastic_events(s, clip)?, s, timeline, at)?;
-    Some(EventDrag { clip: clip.id, event, offset: event.at - at })
+    Some(EventDrag { clip: clip.id, source: event.source, at: event.at, offset: event.at - at, kind: EditKind::Analysis })
 }

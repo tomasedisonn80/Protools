@@ -114,8 +114,21 @@ fn dragging_an_analysis_event_changes_one_source_position_and_undo_restores_it()
     h.run_steps(2);
     let before = h.state().engine.session_arc();
     let original = elastic_events(&before, &clip).unwrap();
-    let from = point(&h, original[0].at);
-    let to = point(&h, 7200);
+    drag_event(&mut h, original[0].at, 7200);
+    let s = h.state().engine.session();
+    let moved = elastic_events(s, &clip).unwrap();
+    assert_eq!((moved[0].source, moved[0].at), (6200, 7200));
+    assert_eq!(moved[0].confidence, original[0].confidence);
+    assert_eq!(moved[1].source, original[1].source);
+    assert_eq!(s.find_clip(clip.id).unwrap().1, &clip);
+    assert!(h.state_mut().engine.undo());
+    assert_eq!(h.state().engine.session(), before.as_ref());
+}
+
+fn drag_event(h: &mut Harness<SoundApp>, from: Samples, to: Samples) {
+    let before = h.state().engine.session_arc();
+    let from = point(h, from);
+    let to = point(h, to);
     h.event(Event::PointerMoved(from));
     h.step();
     h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
@@ -127,12 +140,22 @@ fn dragging_an_analysis_event_changes_one_source_position_and_undo_restores_it()
     assert_eq!(h.state().engine.session(), before.as_ref());
     h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(3);
+}
+
+#[test]
+fn dragging_an_interior_warp_anchor_keeps_the_surrounding_anchors_fixed() {
+    let (mut h, clip) = harness();
+    h.state_mut().run("edit.tool", json!({"tool":"grabber"})).unwrap();
+    h.state_mut().run("clip.warp_anchors", json!({"clip":clip.id,"anchors":[2000,4700,12_000]})).unwrap();
+    h.run_steps(2);
+    let before = h.state().engine.session_arc();
+    drag_event(&mut h, 5700, 8300);
     let s = h.state().engine.session();
-    let moved = elastic_events(s, &clip).unwrap();
-    assert_eq!((moved[0].source, moved[0].at), (6200, 7200));
-    assert_eq!(moved[0].confidence, original[0].confidence);
-    assert_eq!(moved[1].source, original[1].source);
-    assert_eq!(s.find_clip(clip.id).unwrap().1, &clip);
+    let current = s.find_clip(clip.id).unwrap().1;
+    let map = soundcraft_engine::cmd::warp_map(s, current).unwrap();
+    assert_eq!(map.anchors.iter().map(|pin| pin.target).collect::<Vec<_>>(), [3000, 8300, 13_000]);
+    assert!(map.timing_edited);
+    assert_eq!(current.range(), clip.range());
     assert!(h.state_mut().engine.undo());
     assert_eq!(h.state().engine.session(), before.as_ref());
 }
