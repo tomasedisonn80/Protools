@@ -126,6 +126,19 @@ pub fn commit_track(e: &mut Engine, t: TrackId) -> Result<Option<TrackId>> {
     commit_track_with_options(e, t, CommitOptions::default())
 }
 
+fn commit_channel_format(s: &Session, track: &soundcraft_model::Track, editable: bool, bake: bool) -> ChannelFormat {
+    let native = if editable && track.kind == TrackKind::Instrument && track.channels() == 1 { ChannelFormat::Stereo } else { track.format };
+    if !bake {
+        return native;
+    }
+    let layout = match track.mixer.output {
+        soundcraft_model::Route::Main => s.main_format(),
+        soundcraft_model::Route::Bus(bus) => s.bus(bus).map_or(native, |bus| bus.format),
+        _ => native,
+    };
+    if layout == ChannelFormat::Mono { ChannelFormat::Stereo } else { layout }
+}
+
 pub(crate) fn commit_track_with_options(
     e: &mut Engine,
     t: TrackId,
@@ -140,21 +153,8 @@ pub(crate) fn commit_track_with_options(
     if tr.clips().is_empty() || (selection.is_none() && end <= 0) {
         return Ok(None);
     }
-    let native = if (through.is_some() || mix_automation == CommitAutomation::Editable) && tr.kind == TrackKind::Instrument && tr.channels() == 1 {
-        ChannelFormat::Stereo
-    } else {
-        tr.format
-    };
-    let fmt = if mix_automation == CommitAutomation::Bake {
-        let layout = match tr.mixer.output {
-            soundcraft_model::Route::Main => s.main_format(),
-            soundcraft_model::Route::Bus(bus) => s.bus(bus).map_or(native, |bus| bus.format),
-            _ => native,
-        };
-        if layout == ChannelFormat::Mono { ChannelFormat::Stereo } else { layout }
-    } else {
-        native
-    };
+    let editable = through.is_some() || mix_automation == CommitAutomation::Editable;
+    let fmt = commit_channel_format(s, tr, editable, mix_automation == CommitAutomation::Bake);
     if fmt.channels() > soundcraft_mix::MAX_CHANNELS {
         return Err(EngineError::BadParams(
             "track.commit".into(),
@@ -238,7 +238,6 @@ pub(crate) fn commit_track_with_options(
     };
     let mut mixer = tr.mixer.clone();
     let mut automation = Vec::new();
-    let editable = through.is_some() || mix_automation == CommitAutomation::Editable;
     if editable {
         let through = through.unwrap_or(soundcraft_model::INSERT_SLOTS - 1);
         mixer.inserts[..=through].fill(None);
