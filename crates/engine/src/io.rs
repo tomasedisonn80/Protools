@@ -760,7 +760,7 @@ pub(crate) fn import_video_with_options(e: &mut Engine, path: &str, bytes: Vec<u
     let ext = Path::new(path).extension().and_then(OsStr::to_str).unwrap_or("mp4").to_ascii_lowercase();
     let bytes: Arc<[u8]> = bytes.into();
     let audio_name = format!("{stem} audio.{}", if ext == "mov" { "mp4" } else { ext.as_str() });
-    let import_movie_audio = |e: &mut Engine| import_audio_bytes(e, &audio_name, &bytes, Some(path), None, at);
+    let import_movie_audio = |e: &mut Engine, at: Samples| import_audio_bytes(e, &audio_name, &bytes, Some(path), None, at);
     let info = match soundcraft_video::Movie::open(Arc::clone(&bytes)) {
         Ok(movie) => {
             if movie_timecode {
@@ -776,7 +776,7 @@ pub(crate) fn import_video_with_options(e: &mut Engine, path: &str, bytes: Vec<u
             }
             movie.info().clone()
         }
-        Err(verr) if import_audio && !require_picture && !movie_timecode && destination.is_none() => match import_movie_audio(e) {
+        Err(verr) if import_audio && !require_picture && !movie_timecode && destination.is_none() => match import_movie_audio(e, at) {
             Ok(audio) => {
                 e.message(format!("{stem}: imported the audio; no picture ({verr})"));
                 return Ok(json!({"audio": audio, "video": Value::Null, "video_error": verr.to_string()}));
@@ -801,7 +801,7 @@ pub(crate) fn import_video_with_options(e: &mut Engine, path: &str, bytes: Vec<u
             return Err(crate::cmd::bad("file.import_video", format!("`{}` already has video at this position", track.name)));
         }
     }
-    let audio = import_audio.then(|| import_movie_audio(e));
+    let audio = import_audio.then(|| import_movie_audio(e, at));
     let abs = std::fs::canonicalize(path).map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned());
     let s = e.session_mut();
     let vid = SourceId(s.alloc());
