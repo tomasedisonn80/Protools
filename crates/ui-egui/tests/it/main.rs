@@ -65,6 +65,7 @@ mod new_tracks;
 mod open_on_insert;
 mod plugin_default_reset;
 mod plugin_fine_sliders;
+mod plugin_tempo_delay;
 mod plugin_window;
 mod pro_tools_keys;
 mod record_hint;

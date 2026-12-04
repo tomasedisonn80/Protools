@@ -2790,3 +2790,7 @@ groups	Follow Shared Group Links	使用共享编组联动设置
 	Arpeggiator Subdivision	琶音节拍细分
 	Arpeggiator Gate (%)	琶音门限时长 (%)
 	As Played	按演奏顺序
+	Milliseconds	毫秒
+	Delay Time Mode	延迟时间模式
+	Delay Subdivision	延迟节拍细分
+	Delay limited to {duration} s	延迟限制为 {duration} 秒

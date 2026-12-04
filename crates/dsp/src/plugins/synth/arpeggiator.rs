@@ -1,7 +1,6 @@
 //! A bounded held-key scheduler for the subtractive instrument.
 
-use super::mod_lfo::QUARTERS;
-use crate::Transport;
+use crate::{Transport, util::MUSICAL_QUARTERS};
 
 pub const ARP_ORDERS: &[&str] = &["Up", "Down", "As Played"];
 const KEYS: usize = 128;
@@ -77,7 +76,7 @@ impl Arpeggiator {
             self.order = order;
             self.sort_keys();
         }
-        self.quarters = QUARTERS.get(division).copied().unwrap_or(0.5);
+        self.quarters = MUSICAL_QUARTERS.get(division).copied().unwrap_or(0.5);
         self.gate = f64::from(gate) / 100.0;
         self.update_rate(rate);
         changed

@@ -1,11 +1,11 @@
-use crate::{Transport, util::Lfo};
+pub use crate::util::MUSICAL_DIVISIONS as LFO_DIVISIONS;
+use crate::{
+    Transport,
+    util::{Lfo, MUSICAL_QUARTERS},
+};
 
 pub const LFO_MODES: &[&str] = &["Free Rate", "Tempo Sync"];
-pub const LFO_DIVISIONS: &[&str] = &["1/1", "1/2", "1/4", "1/8", "1/8 triplet", "1/16", "1/16 triplet"];
 pub const LFO_RESTART: &[&str] = &["Free Running", "Per Note"];
-
-/// A cycle's duration in quarter notes for each musical subdivision offered in the editor.
-pub(super) const QUARTERS: [f64; 7] = [4.0, 2.0, 1.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0];
 
 pub(super) struct ModLfo {
     clock: Lfo,
@@ -24,7 +24,7 @@ impl ModLfo {
 
     pub(super) fn configure(&mut self, hz: f32, division: Option<usize>, per_note: bool, degrees: f32, rate: f32) {
         self.hz = hz;
-        self.quarters = division.and_then(|index| QUARTERS.get(index).copied());
+        self.quarters = division.and_then(|index| MUSICAL_QUARTERS.get(index).copied());
         self.phase = degrees / 360.0;
         self.per_note = per_note;
         self.update_rate(rate);

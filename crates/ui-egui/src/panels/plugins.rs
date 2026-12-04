@@ -137,6 +137,21 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                     super::drum_pattern::draw(app, ui, tid, &ins);
                     ui.add_space(4.0);
                 }
+                let mod_delay = info.id == "mod_delay";
+                let synced_delay = mod_delay && ins.params.get("tempo_sync").copied().unwrap_or(0.0) >= 0.5;
+                if synced_delay {
+                    let session = app.engine.session();
+                    let ticks = session.tempo.samples_to_ticks(app.position(), session.sample_rate);
+                    let bpm = session.tempo.tempo_at_tick(ticks);
+                    let channels = session.track(tid).map_or(2, |track| track.channels());
+                    let division = ins.params.get("division").copied().unwrap_or(3.0) as usize;
+                    let requested = soundcraft_dsp::plugins::modulation::tempo_delay_ms(bpm, division);
+                    let limit = soundcraft_dsp::plugins::modulation::tempo_delay_limit_ms(session.sample_rate.hz() as f32, channels);
+                    if requested > limit {
+                        let duration = format!("{:.2}", limit / 1000.0);
+                        ui.label(crate::localized_format!("Delay limited to {duration} s", duration = duration));
+                    }
+                }
                 if info.id == "eq_7band" || info.id == "eq_1band" {
                     eq_curve(ui, info.id, &ins);
                 }
@@ -148,6 +163,9 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                     egui::Grid::new(("pg", tid.0, slot)).num_columns(columns).show(ui, |ui| {
                         for p in info.params.iter().filter(|param| !drum_pads::uses_pad_controls(&ins.plugin, param.id)) {
                             if synth && super::synth_modulation::owns(p.id) {
+                                continue;
+                            }
+                            if mod_delay && ((synced_delay && p.id == "time") || (!synced_delay && p.id == "division")) {
                                 continue;
                             }
                             let v = ins.params.get(p.id).copied().unwrap_or(p.default);
