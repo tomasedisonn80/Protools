@@ -1178,3 +1178,71 @@ fn audio_extraction_dialog_preserves_two_editable_clip_boundaries_and_the_gap() 
     assert!(!session.find_clip(first).unwrap().1.muted);
     assert!(!session.find_clip(second.id).unwrap().1.muted);
 }
+
+#[test]
+fn dragging_audio_onto_an_instrument_converts_in_place_and_audio_onto_audio_still_moves() {
+    use soundcraft_model::{ChannelFormat, Clip, ClipContent, FileFormat, Insert, Session, TrackKind};
+    use soundcraft_time::Range;
+
+    let mut session = Session::default();
+    session.edit.zoom.samples_per_px = 64.0;
+    let source_track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Audio melody"));
+    let instrument = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Target instrument"));
+    let audio_track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Audio destination"));
+    session.track_mut(instrument).unwrap().instrument = Some(Insert::new("subtractive_synth"));
+    let frames = 17_920;
+    let pcm = craft_audio::AudioBuffer {
+        sample_rate: session.sample_rate.hz(),
+        channels: vec![(0..frames).map(|i| (i as f32 * std::f32::consts::TAU * 220.0 / 48_000.0).sin() * 0.5).collect()],
+    };
+    let source = soundcraft_engine::io::add_source(&mut session, "Synthesized melody", pcm, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Original audio", source, 0, 6400, frames);
+    let id = clip.id;
+    soundcraft_engine::edit::place_clip(&mut session, source_track, clip.clone());
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    app.run("edit.tool", json!({"tool": "grabber"})).unwrap();
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+    let drag = |h: &mut Harness<'_, SoundApp>, to: TrackId, target: i64| {
+        let layout = &h.state().edit_layout;
+        let zoom = h.state().engine.session().edit.zoom;
+        let x = |sample| layout.timeline[0] + ((sample - zoom.scroll) as f64 / zoom.samples_per_px) as f32;
+        let y = |id: TrackId| {
+            let r = layout.rows.iter().find(|(track, _)| *track == id.0).unwrap().1;
+            (r[1] + r[3]) / 2.0
+        };
+        let offset = frames / 2;
+        let (from, to) = (pos2(x(clip.start + offset), y(source_track)), pos2(x(target + offset), y(to)));
+        h.hover_at(from);
+        h.drag_at(from);
+        h.hover_at(from + (to - from) * 0.75);
+        h.hover_at(to);
+        h.drop_at(to);
+        h.run_steps(5);
+    };
+    drag(&mut h, instrument, 33_280);
+    let s = h.state().engine.session();
+    let converted = &s.track(instrument).unwrap().clips()[0];
+    assert_eq!(converted.range(), Range::new(33_280, 33_280 + frames));
+    let ClipContent::Midi { ref sequence } = converted.content else { panic!("MIDI output expected") };
+    assert_eq!(sequence.notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), [57]);
+    assert_eq!(s.find_clip(id).unwrap(), (source_track, &clip));
+    let made = converted.id;
+    let output = soundcraft_mix::render_range(s, converted.range(), 256);
+    assert!(output[0].iter().any(|sample| sample.abs() > 0.01));
+
+    drag(&mut h, audio_track, 12_800);
+    let s = h.state().engine.session();
+    let (track, moved) = s.find_clip(id).unwrap();
+    assert_eq!(track, audio_track);
+    assert_eq!(moved.start, 12_800);
+    assert_eq!(moved.source(), Some(source));
+    assert_eq!(s.find_clip(made).unwrap().0, instrument);
+}

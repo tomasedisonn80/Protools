@@ -67,6 +67,7 @@ mod view_more;
 mod vst3;
 mod zoom_toggle;
 
+pub use audio_midi::audio_midi_drop_range;
 pub use clip::elastic_ratio;
 pub(crate) use clip::loop_fades::loop_fade_original;
 pub(crate) use clip::{prepare_elastic_clip, warp_original};

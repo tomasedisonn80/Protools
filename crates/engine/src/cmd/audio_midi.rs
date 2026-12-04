@@ -1,11 +1,11 @@
 //! Detect MIDI notes from source audio for the clipboard or a new track at the source timing.
-use super::{CommandSpec, bad, clip_ids_param, has_range, range_param, track_param, tracks_required};
+use super::{CommandSpec, always, bad, clip_id, clip_ids_param, has_range, position_param, range_param, track_param, tracks_required};
 
 use crate::{Clipboard, Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_midi::{Note, Sequence};
 use soundcraft_model::{ChannelFormat, Clip, ClipId, Insert, Session, TrackId, TrackKind};
-use soundcraft_time::Range;
+use soundcraft_time::{MAX_POSITION, Range, Samples};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -28,12 +28,22 @@ pub fn specs() -> Vec<CommandSpec> {
             has_range,
             extract
         ),
+        cmd!(
+            "edit.drop_audio_as_midi",
+            "Drop Audio as MIDI",
+            [],
+            None,
+            "{clip, track, at, mode?: pitched|percussive} — convert one audio clip onto a MIDI or Instrument track",
+            always,
+            drop_audio
+        ),
     ]
 }
 
 const PITCHED: &str = "edit.copy_audio_as_midi";
 const PERCUSSION: &str = "edit.copy_percussion_as_midi";
 const EXTRACT: &str = "edit.extract_audio_as_midi";
+const DROP: &str = "edit.drop_audio_as_midi";
 
 #[derive(Clone, Copy)]
 enum Detection {
@@ -132,26 +142,68 @@ struct SourceRegion<'a> {
 }
 
 impl SourceRegion<'_> {
-    fn sequence(&self, s: &Session, track: TrackId, mode: Detection) -> Result<Sequence> {
+    fn sequence_at(&self, s: &Session, track: TrackId, at: Samples, mode: Detection, command: &str) -> Result<Sequence> {
         let clip = self.clip;
         let media =
-            clip.source().and_then(|source| s.pool.get(source)).ok_or_else(|| bad(EXTRACT, format!("audio for `{}` is unavailable", clip.name)))?;
+            clip.source().and_then(|source| s.pool.get(source)).ok_or_else(|| bad(command, format!("audio for `{}` is unavailable", clip.name)))?;
         let width = s.track(track).map_or(1, |track| track.channels()).max(media.buffer.channels.len());
-        crate::io::refuse_longer(s, EXTRACT, &clip.name, "extract MIDI from", self.range.len(), crate::io::render_limit(width))?;
+        crate::io::refuse_longer(s, command, &clip.name, "extract MIDI from", self.range.len(), crate::io::render_limit(width))?;
         let audio = soundcraft_mix::render_one_clip(s, track, clip.id, self.range);
-        let mut sequence = sequence(s, self.range, audio, mode);
+        let destination = Range::new(at, at.saturating_add(self.range.len()));
+        let mut sequence = sequence(s, destination, audio, mode);
         let tempo = &s.tempo;
-        let base = tempo.samples_to_ticks(self.range.start, s.sample_rate);
-        let end = tempo.samples_to_ticks(self.range.end, s.sample_rate);
+        let base = tempo.samples_to_ticks(destination.start, s.sample_rate);
+        let end = tempo.samples_to_ticks(destination.end, s.sample_rate);
         // The nearest tick can round outside the source edge. Use the last tick within the
         // region for the note-off so merging the regions keeps the same audible duration.
-        let rounded_outside = tempo.tick_to_samples(end, s.sample_rate) > self.range.end;
+        let rounded_outside = tempo.tick_to_samples(end, s.sample_rate) > destination.end;
         let end = end.saturating_sub(i64::from(rounded_outside)).saturating_sub(base);
         for note in &mut sequence.notes {
             note.length = note.length.min(end.saturating_sub(note.start).max(1));
         }
         Ok(sequence)
     }
+}
+
+/// Whether the current clip and destination can accept a timed audio-to-MIDI drop.
+pub fn audio_midi_drop_range(s: &Session, clip: ClipId, track: TrackId, at: Samples) -> Option<Range> {
+    let (_, clip) = s.find_clip(clip)?;
+    let target = s.track(track)?;
+    if !clip.is_audio() || clip.muted || clip.length < 1 || !target.kind.is_midi() || target.inactive || target.frozen {
+        return None;
+    }
+    let end = at.checked_add(clip.length)?;
+    if at < 0 || end > MAX_POSITION {
+        return None;
+    }
+    let range = Range::new(at, end);
+    (!crate::edit::holds_locked(s, track, range)).then_some(range)
+}
+
+fn drop_audio(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = clip_id(p, DROP)?;
+    let target = track_param(e, DROP, p, "track")?.ok_or_else(|| bad(DROP, "choose a destination MIDI or Instrument track"))?;
+    let at = position_param(e, DROP, p, "at")?.ok_or_else(|| bad(DROP, "enter the drop position"))?;
+    let mode = detection(p, DROP)?;
+    let s = e.session();
+    let range = audio_midi_drop_range(s, id, target, at).ok_or_else(|| {
+        bad(DROP, "drop an audible audio clip onto an available MIDI or Instrument track without locked clips in the destination range")
+    })?;
+    let (source, clip) = s.find_clip(id).ok_or_else(|| bad(DROP, "the source clip is unavailable"))?;
+    let region = SourceRegion { clip, range: clip.range() };
+    let sequence = region.sequence_at(s, source, at, mode, DROP)?;
+    let notes = sequence.notes.len();
+    if notes == 0 {
+        return Err(bad(DROP, "no notes detected in the source audio"));
+    }
+    let name = clip.name.clone();
+    let s = e.session_mut();
+    let new_id = s.new_clip_id();
+    crate::edit::place_clip(s, target, Clip::midi(new_id, name, range.start, range.len(), sequence));
+    s.edit.selected_tracks = vec![target];
+    s.edit.selected_clips = vec![new_id];
+    super::tab::set_selection(s, range);
+    Ok(json!({"track": target, "clip": new_id, "notes": notes, "start": range.start, "end": range.end}))
 }
 
 fn extract(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -222,7 +274,7 @@ fn extract_regions(
     let mut individual = Vec::with_capacity(regions.len());
     let mut count = 0;
     for region in regions {
-        let sequence = region.sequence(s, source, mode)?;
+        let sequence = region.sequence_at(s, source, region.range.start, mode, EXTRACT)?;
         count += sequence.notes.len();
         individual.push((region.clip.name.clone(), region.range, sequence));
     }

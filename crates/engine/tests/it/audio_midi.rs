@@ -220,3 +220,62 @@ fn individual_and_consolidated_extraction_preserve_note_timing_and_the_gap_acros
     assert_eq!(regions, separate);
     assert_eq!(timeline(regions), actual);
 }
+
+#[test]
+fn audio_drop_sounds_on_the_existing_instrument_at_the_drop_time_and_keeps_the_source() {
+    use soundcraft_model::{Insert, TrackId};
+
+    let mut s = Session::default();
+    s.tempo.set_tempo(960, 81.0).unwrap();
+    let rate = s.sample_rate.hz();
+    let source_track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Recorded melody"));
+    let instrument = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Existing synthesizer"));
+    let audio_track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Ordinary target"));
+    s.track_mut(instrument).unwrap().instrument = Some(Insert::new("subtractive_synth"));
+    let tone = |frequency: f32| (0..13_000).map(move |frame| (std::f32::consts::TAU * frequency * frame as f32 / rate as f32).sin() * 0.5);
+    let audio: Vec<_> = tone(220.0).chain(std::iter::repeat_n(0.0, 4800)).chain(tone(330.0)).collect();
+    let length = audio.len() as i64;
+    let source = io::add_source(
+        &mut s,
+        "Generated melody for drop",
+        craft_audio::AudioBuffer { sample_rate: rate, channels: vec![audio] },
+        None,
+        FileFormat::Wav,
+    );
+    let original = Clip::audio(s.new_clip_id(), "Two notes", source, 0, 4800, length);
+    soundcraft_engine::edit::place_clip(&mut s, source_track, original.clone());
+    let mut e = Engine::new(s);
+    let before = e.session_arc();
+    let start = 60_317;
+    let attempt_audio = e.execute("edit.drop_audio_as_midi", &json!({"clip": original.id, "track": audio_track, "at": start}));
+    assert!(attempt_audio.is_err());
+    assert_eq!(e.session(), before.as_ref());
+
+    let done = e.execute("edit.drop_audio_as_midi", &json!({"clip": original.id, "track": instrument, "at": start})).unwrap();
+    let result = soundcraft_model::ClipId(done["clip"].as_u64().unwrap());
+    let (track, converted) = e.session().find_clip(result).unwrap();
+    assert_eq!(track, instrument);
+    assert_eq!(converted.range(), Range::new(start, start + length));
+    let ClipContent::Midi { ref sequence } = converted.content else { panic!("MIDI output expected") };
+    assert_eq!(sequence.notes.iter().map(|note| note.pitch).collect::<Vec<_>>(), [57, 64]);
+    let s = e.session();
+    let base = s.tempo.samples_to_ticks(start, s.sample_rate);
+    let second = s.tempo.tick_to_samples(base + sequence.notes[1].start, s.sample_rate);
+    assert!((second - (start + 17_800)).abs() < 2300, "{second}");
+    assert_eq!(s.find_clip(original.id).unwrap(), (source_track, &original));
+    assert_eq!(s.tracks.len(), 3);
+    let span = Range::new(start - 400, start + length);
+    let pcm = soundcraft_mix::render_range(s, span, 256);
+    assert!(pcm[0][..370].iter().all(|sample| *sample == 0.0));
+    assert!(pcm[0][700..10000].iter().any(|sample| sample.abs() > 0.01));
+    assert!(pcm[0][(second - span.start) as usize + 1000..].iter().any(|sample| sample.abs() > 0.01));
+    assert!(e.undo());
+    assert_eq!(e.session(), before.as_ref());
+    assert!(e.redo());
+    e.execute("edit.move_clips", &json!({"clip": original.id, "track": audio_track, "to": 3000})).unwrap();
+    let (track, moved) = e.session().find_clip(original.id).unwrap();
+    assert_eq!(track, audio_track);
+    assert_eq!(moved.start, 3000);
+    assert_eq!(moved.source(), Some(source));
+    assert_eq!(e.session().find_clip(result).map(|(track, _)| track), Some(TrackId(instrument.0)));
+}

@@ -473,26 +473,106 @@ pub struct MeterDisplay {
 /// An in-progress mouse gesture in the Edit window.
 #[derive(Debug, Clone)]
 pub enum Gesture {
-    Select { track: TrackId, anchor: Samples, tracks: Vec<TrackId> },
-    MoveClips { clips: Vec<soundcraft_model::ClipId>, grab_at: Samples, delta: Samples, from_track: TrackId, to_track: TrackId },
-    RenderMidiClip { clip: soundcraft_model::ClipId, offset: Samples, landing: Option<(TrackId, Samples)> },
-    TrimStart { clip: soundcraft_model::ClipId, track: TrackId, to: Samples, audition: bool },
-    TrimEnd { clip: soundcraft_model::ClipId, track: TrackId, to: Samples, audition: bool },
-    StretchEdge { clip: soundcraft_model::ClipId, start: bool, to: Samples },
-    Fade { clip: soundcraft_model::ClipId, track: TrackId, fade_in: bool, to: Samples },
-    FadeCurve { clip: soundcraft_model::ClipId, fade_in: bool, curvature: f32, anchor: (f32, f32), height: f32 },
-    Scrub { track: TrackId, last: Samples, anchor: Option<Samples> },
-    TimelineRange { anchor: Samples, original: Option<Range>, preview: Range },
-    RulerPan { origin_x: f32, initial_scroll: Samples },
-    Fader { track: TrackId, start_db: f32 },
-    SendFader { track: TrackId, slot: usize },
-    SendPan { track: TrackId, slot: usize },
-    ClipGain { clip: soundcraft_model::ClipId, track: TrackId, pos: f32, anchor: (f32, f32), fine: bool, fader_bottom: egui::Pos2 },
-    Pencil { track: TrackId, points: Vec<(Samples, f32)> },
+    Select {
+        track: TrackId,
+        anchor: Samples,
+        tracks: Vec<TrackId>,
+    },
+    MoveClips {
+        clips: Vec<soundcraft_model::ClipId>,
+        grab_at: Samples,
+        delta: Samples,
+        from_track: TrackId,
+        to_track: TrackId,
+        midi_drop: Option<(TrackId, Range)>,
+    },
+    RenderMidiClip {
+        clip: soundcraft_model::ClipId,
+        offset: Samples,
+        landing: Option<(TrackId, Samples)>,
+    },
+    TrimStart {
+        clip: soundcraft_model::ClipId,
+        track: TrackId,
+        to: Samples,
+        audition: bool,
+    },
+    TrimEnd {
+        clip: soundcraft_model::ClipId,
+        track: TrackId,
+        to: Samples,
+        audition: bool,
+    },
+    StretchEdge {
+        clip: soundcraft_model::ClipId,
+        start: bool,
+        to: Samples,
+    },
+    Fade {
+        clip: soundcraft_model::ClipId,
+        track: TrackId,
+        fade_in: bool,
+        to: Samples,
+    },
+    FadeCurve {
+        clip: soundcraft_model::ClipId,
+        fade_in: bool,
+        curvature: f32,
+        anchor: (f32, f32),
+        height: f32,
+    },
+    Scrub {
+        track: TrackId,
+        last: Samples,
+        anchor: Option<Samples>,
+    },
+    TimelineRange {
+        anchor: Samples,
+        original: Option<Range>,
+        preview: Range,
+    },
+    RulerPan {
+        origin_x: f32,
+        initial_scroll: Samples,
+    },
+    Fader {
+        track: TrackId,
+        start_db: f32,
+    },
+    SendFader {
+        track: TrackId,
+        slot: usize,
+    },
+    SendPan {
+        track: TrackId,
+        slot: usize,
+    },
+    ClipGain {
+        clip: soundcraft_model::ClipId,
+        track: TrackId,
+        pos: f32,
+        anchor: (f32, f32),
+        fine: bool,
+        fader_bottom: egui::Pos2,
+    },
+    Pencil {
+        track: TrackId,
+        points: Vec<(Samples, f32)>,
+    },
     PencilPattern(PencilPattern),
-    Breakpoint { track: TrackId, param: soundcraft_model::AutoParam, at: Samples },
-    MidiClip { track: TrackId, from: Samples, to: Samples },
-    ZoomBox { start: f32 },
+    Breakpoint {
+        track: TrackId,
+        param: soundcraft_model::AutoParam,
+        at: Samples,
+    },
+    MidiClip {
+        track: TrackId,
+        from: Samples,
+        to: Samples,
+    },
+    ZoomBox {
+        start: f32,
+    },
 }
 
 /// A patterned pencil gesture stores its preview without changing the session.
