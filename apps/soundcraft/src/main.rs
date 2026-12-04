@@ -170,6 +170,7 @@ fn services(log_dir: Option<std::path::PathBuf>) -> Services {
                 "file.import_clip_groups" => d.add_filter("SoundCraft Clip Group", &["scgrp"]),
                 "file.import_audio" => d.add_filter("Audio", audio_import_extensions()),
                 "file.import_midi" => d.add_filter("MIDI", &["mid", "midi", "smf"]),
+                "file.import_video" => d.add_filter("Video", &["mov", "mp4", "m4v"]),
                 "track.load_preset"
                 | "track.import_presets"
                 | "track.preset_receiver"
@@ -185,6 +186,8 @@ fn services(log_dir: Option<std::path::PathBuf>) -> Services {
                 dialog.add_filter("SoundCraft Track Preset", &["json"])
             } else if purpose == "file.import_audio" {
                 dialog.add_filter("Audio", audio_import_extensions())
+            } else if purpose == "file.import_video" {
+                dialog.add_filter("Video", &["mov", "mp4", "m4v"])
             } else {
                 dialog.add_filter("Audio", craft_audio::DECODE_EXTENSIONS)
             };

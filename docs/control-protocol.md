@@ -118,6 +118,12 @@ soundcraft-cli app --port $P file.import_video '{"path":"/media/picture.mov","tr
 
 The `track` parameter accepts a track ID or name. An explicit destination must have room at the chosen position. Omit `track` for automatic placement. Movie audio is imported by default.
 
+Select several movies in **Browse…** to see their import order and enter a gap in seconds. Use **Move earlier** or **Move later** to change the order. The first picture starts at the requested position and each later picture starts after the previous one plus the gap. Automatic placement uses an empty picture lane or creates one for the whole batch. The whole import is one undo step.
+
+```sh
+soundcraft-cli app --port $P file.import_video '{"paths":["/media/scene-03.mov","/media/scene-01.mov"],"at":48000,"gap":{"seconds":1},"import_audio":false}'
+```
+
 To extract audio later, use **Extract Movie Audio at Clip** in the picture clip's context menu or the Clip List. The new audio clip starts at the picture's current timeline position and uses its current source offset and duration. `video.extract_audio` accepts a `clip` ID and an optional destination audio `track`. The destination must have room for the extracted clip.
 
 **File › Bounce Movie** renders the main picture track and main mix to a MOV with Motion JPEG picture. Choose **PCM (16-bit)** or **AAC** under **Movie audio codec**. Both use the same picture and audio range. The bounce aligns the Edit selection to whole session frames. With an insertion point, it uses the full picture range. **Include timecode track** writes the session's timecode rate and first delivery frame to a separate movie track. The desktop dialog uses the same progress and cancellation controls as Bounce Mix.

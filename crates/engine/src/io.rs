@@ -691,7 +691,7 @@ pub(crate) fn write_path(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> Res
 /// never copied) plus its audio on a new audio track when it has a usable audio stream. Fails
 /// only when the file has neither a readable picture nor audio.
 pub fn import_video_bytes(e: &mut Engine, path: &str, bytes: Vec<u8>, at: Samples) -> Result<Value> {
-    import_video_with_options(e, path, bytes, at, None, true)
+    import_video_with_options(e, path, bytes, VideoImportOptions { at, destination: None, import_audio: true, require_picture: false })
 }
 
 /// Decode movie audio in picture time. Keep its source origin so a trimmed picture clip can
@@ -740,15 +740,16 @@ pub(crate) fn movie_audio_for_clip(path: &str, rate: soundcraft_time::SampleRate
     Ok(audio)
 }
 
+pub(crate) struct VideoImportOptions {
+    pub at: Samples,
+    pub destination: Option<TrackId>,
+    pub import_audio: bool,
+    pub require_picture: bool,
+}
+
 /// Import picture at a caller-selected destination and include movie audio if requested.
-pub(crate) fn import_video_with_options(
-    e: &mut Engine,
-    path: &str,
-    bytes: Vec<u8>,
-    at: Samples,
-    destination: Option<TrackId>,
-    import_audio: bool,
-) -> Result<Value> {
+pub(crate) fn import_video_with_options(e: &mut Engine, path: &str, bytes: Vec<u8>, options: VideoImportOptions) -> Result<Value> {
+    let VideoImportOptions { at, destination, import_audio, require_picture } = options;
     let stem = Path::new(path).file_stem().and_then(OsStr::to_str).unwrap_or("Video").to_string();
     let ext = Path::new(path).extension().and_then(OsStr::to_str).unwrap_or("mp4").to_ascii_lowercase();
     let bytes: Arc<[u8]> = bytes.into();
@@ -756,7 +757,7 @@ pub(crate) fn import_video_with_options(
     let import_movie_audio = |e: &mut Engine| import_audio_bytes(e, &audio_name, &bytes, Some(path), None, at);
     let info = match soundcraft_video::Movie::open(Arc::clone(&bytes)) {
         Ok(movie) => movie.info().clone(),
-        Err(verr) if import_audio && destination.is_none() => match import_movie_audio(e) {
+        Err(verr) if import_audio && !require_picture && destination.is_none() => match import_movie_audio(e) {
             Ok(audio) => {
                 e.message(format!("{stem}: imported the audio; no picture ({verr})"));
                 return Ok(json!({"audio": audio, "video": Value::Null, "video_error": verr.to_string()}));
@@ -769,6 +770,9 @@ pub(crate) fn import_video_with_options(
     let len = (info.duration * sr).round();
     let len = if len.is_finite() { (len as Samples).clamp(1, sr as Samples * 3600 * 48) } else { 1 };
     let range = Range::new(at, at.saturating_add(len));
+    if require_picture && range.end > crate::cmd::MAX_POSITION {
+        return Err(crate::cmd::bad("file.import_video", "the picture extends past the timeline limit"));
+    }
     if let Some(destination) = destination {
         let track = e.session().track(destination).ok_or_else(|| crate::cmd::bad("file.import_video", "no such destination track"))?;
         if track.kind != TrackKind::Video || track.playlist().is_none() {
@@ -793,17 +797,26 @@ pub(crate) fn import_video_with_options(
         codec: info.codec.clone(),
         offline: None,
     });
-    // Reuse the first Video track when the new clip does not overlap its clips; else add one at the top.
-    let track = destination.unwrap_or_else(|| match s.tracks.iter().find(|t| t.kind == TrackKind::Video) {
-        Some(t) if !t.clips().iter().any(|c| c.range().overlaps(&range)) => t.id,
-        _ => {
-            let id = s.add_track(TrackKind::Video, ChannelFormat::Mono, Some(&stem));
-            if let Some(i) = s.track_index(id) {
-                let t = s.tracks.remove(i);
-                s.tracks.insert(0, t);
-            }
-            id
+    // An automatic batch needs room on one lane for its entire sequence. A single import can
+    // still reuse the first picture lane whenever its own interval is clear.
+    let track = destination.unwrap_or_else(|| {
+        let existing = if require_picture {
+            s.tracks.iter().find(|track| track.kind == TrackKind::Video && track.playlist().is_some() && track.clips().is_empty())
+        } else {
+            s.tracks
+                .iter()
+                .find(|track| track.kind == TrackKind::Video)
+                .filter(|track| !track.clips().iter().any(|clip| clip.range().overlaps(&range)))
+        };
+        if let Some(track) = existing {
+            return track.id;
         }
+        let id = s.add_track(TrackKind::Video, ChannelFormat::Mono, Some(&stem));
+        if let Some(i) = s.track_index(id) {
+            let track = s.tracks.remove(i);
+            s.tracks.insert(0, track);
+        }
+        id
     });
     let cid = s.new_clip_id();
     crate::edit::place_clip(s, track, Clip::video(cid, stem.clone(), vid, 0, at, len));
