@@ -2406,6 +2406,7 @@ fn resume_last_latch_rejoins_the_saved_punch_without_changing_preroll_pcm() {
     app.handle_transport(0.2);
     app.write_automation();
     app.run("transport.stop", json!({})).unwrap();
+    app.handle_transport(0.0);
     let first_pass = lane(&app, lead);
     assert_eq!(first_pass.value_at(punch, 0.0), -6.0);
     let first_pcm = render(&app);
@@ -2431,6 +2432,7 @@ fn resume_last_latch_rejoins_the_saved_punch_without_changing_preroll_pcm() {
     app.handle_transport(0.15);
     app.write_automation();
     app.run("transport.stop", json!({})).unwrap();
+    app.handle_transport(0.0);
     assert_eq!(lane(app, lead).value_at(punch, 0.0), -12.0);
     assert_eq!(lane(app, other), untouched);
     let resumed_pcm = render(app);
