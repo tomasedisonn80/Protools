@@ -22,6 +22,7 @@ mod clip_list;
 mod clip_more;
 mod clip_pitch;
 mod clip_tempo;
+pub(crate) mod clip_warp;
 mod edit;
 mod edit_more;
 mod event;
@@ -71,6 +72,7 @@ pub(crate) use clip_tempo::workspace_source_tempo;
 pub use clip_tempo::{
     ClipSourceBar, ClipSourceMeter, ClipTempoEstimate, ClipTempoInput, declared_clip_meter, declared_clip_tempo, valid_declared_tempo,
 };
+pub use clip_warp::{WarpAnchor, WarpMap, warp_map};
 pub use event::{marker_has_zoom_layout, marker_is_musical, marker_recall_tracks_enabled};
 pub(crate) use event::{project_musical_markers, set_marker_ticks};
 pub use event_more::{BeatTrigger, BeatTriggerCollection, MidiChordTrigger, beat_trigger_collection_names, held_chord_name, input_quantize_options};

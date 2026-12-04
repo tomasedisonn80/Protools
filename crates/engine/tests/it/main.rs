@@ -8,6 +8,7 @@ mod consolidate_selection;
 mod convolution_reverb;
 mod current_feet_frames_position;
 mod edit_modes;
+mod elastic_warp;
 mod fader_merge_full_history;
 mod field_recorder;
 mod hostile_params;

@@ -104,7 +104,9 @@ fn keep_timing(s: &mut Session, clip: &mut Clip) -> Result<()> {
 }
 
 fn restore_timing(s: &Session, clip: &mut Clip, length_key: &str) -> Result<()> {
-    if s.edit.values.contains_key(&elastic_key(clip.id, "src")) {
+    if let Some(restored) = crate::cmd::clip_warp::restored(s, clip, COMMAND)? {
+        *clip = restored;
+    } else if s.edit.values.contains_key(&elastic_key(clip.id, "src")) {
         let (source, offset, length) = warp_original(s, clip.id)
             .filter(|(source, _, _)| s.pool.get(*source).is_some())
             .ok_or_else(|| bad(COMMAND, format!("original audio for `{}` is unavailable", clip.name)))?;
@@ -117,10 +119,13 @@ fn restore_timing(s: &Session, clip: &mut Clip, length_key: &str) -> Result<()> 
 }
 
 fn check_restored_space(before: &[Clip], after: &[Clip]) -> Result<()> {
-    for (index, (old, new)) in before.iter().zip(after).enumerate().filter(|(_, (old, new))| new.end() > old.end()) {
+    for (index, (old, new)) in before.iter().zip(after).enumerate().filter(|(_, (old, new))| new.start < old.start || new.end() > old.end()) {
         let overlaps_new_material = before.iter().zip(after).enumerate().any(|(other, (old_neighbor, new_neighbor))| {
-            let shared_end = new.end().min(new_neighbor.end());
-            other != index && new.start.max(new_neighbor.start) < shared_end && old.end().min(old_neighbor.end()) < shared_end
+            other != index
+                && new
+                    .range()
+                    .intersect(&new_neighbor.range())
+                    .is_some_and(|overlap| overlap.start < old.start.max(old_neighbor.start) || overlap.end > old.end().min(old_neighbor.end()))
         });
         if overlaps_new_material {
             return Err(bad(COMMAND, format!("move neighboring clips to restore the timing of `{}`", new.name)));

@@ -852,3 +852,66 @@ fn clip_effect_order_control_changes_the_measured_signal() {
     assert_eq!(soundcraft_mix::ClipEffectOrder::of(s, id), soundcraft_mix::ClipEffectOrder::from_ids(["dynamics", "eq", "output_gain"]).unwrap());
     assert!(measure(s) > eq_first * 1.5);
 }
+
+#[test]
+fn elastic_properties_moves_an_exterior_transient() {
+    use egui::accesskit::Role;
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+    use soundcraft_time::Range;
+
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Generated impulses"));
+    let mut samples = vec![0.0; 4000];
+    samples[600] = 0.4;
+    samples[2900] = 0.5;
+    samples[3560] = 0.8;
+    let pcm = craft_audio::AudioBuffer { sample_rate: session.sample_rate.hz(), channels: vec![samples] };
+    let source = soundcraft_engine::io::add_source(&mut session, "Generated Warp impulses", pcm, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Impulses", source, 0, 4000, 4000);
+    let id = clip.id;
+    soundcraft_engine::edit::place_clip(&mut session, track, clip);
+    session.edit.selected_clips = vec![id];
+    session.edit.selection = Range::point(7890);
+    let app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    let open = |h: &mut Harness<'_, SoundApp>| {
+        soundcraft_ui_egui::menus::invoke_menu(h.state_mut(), "clip.elastic_properties", "Clip > Elastic Properties");
+        h.run_steps(4);
+        if h.query_by_role_and_label(Role::TextInput, "Anchor source offsets (samples)").is_none() {
+            h.get_by_label("Warp Anchors").click();
+            h.run_steps(6);
+        }
+    };
+    let edit = |h: &mut Harness<'_, SoundApp>, label: &str, input: &str| {
+        h.get_by_role_and_label(Role::TextInput, label).click();
+        h.run_steps(2);
+        h.event(Event::Text(input.into()));
+        h.run_steps(2);
+    };
+    open(&mut h);
+    edit(&mut h, "Anchor source offsets (samples)", "600, 2900");
+    h.get_by_label("Save Anchors").click();
+    h.run_steps(6);
+
+    open(&mut h);
+    h.get_by_label("2900 → 6900");
+    edit(&mut h, "Transient source offset (samples)", "3560");
+    h.get_by_label("Move Exterior Transient").click();
+    h.run_steps(6);
+
+    let session = h.state().engine.session();
+    let active = session.find_clip(id).unwrap().1;
+    assert_eq!(active.range(), Range::new(4000, 8550));
+    let pcm = soundcraft_mix::render_clips(session, track, Range::new(4000, 8550));
+    assert_eq!(pcm[0][600], 0.4);
+    assert_eq!(pcm[0][2900], 0.5);
+    assert_eq!(pcm[0][3560], 0.0);
+    assert_eq!(pcm[0][3890], 0.8);
+}

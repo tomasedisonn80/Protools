@@ -199,6 +199,29 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             super::clip_tempo::declare_meter
         ),
+        cmd!(
+            query "clip.warp_map", "Read Warp Anchors", [], None,
+            "{clip?} — original source length, current range and source/target positions of stored anchors",
+            always, super::clip_warp::query
+        ),
+        cmd!(
+            "clip.warp_anchors",
+            "Set Warp Anchors",
+            [],
+            None,
+            "{clip?, anchors: [source sample offsets within the clip]}",
+            has_selection,
+            super::clip_warp::set_anchors
+        ),
+        cmd!(
+            "clip.warp_exterior",
+            "Move Exterior Transient",
+            [],
+            None,
+            "{clip?, source: sample offset within original clip, target: timeline position}",
+            has_selection,
+            super::clip_warp::move_exterior
+        ),
         cmd!("clip.remove_warp", "Remove Warp", ["Clip"], None, "{clips?}", has_selection, remove_warp),
         cmd!(
             "clip.place_source",
@@ -272,6 +295,10 @@ fn elastic(e: &mut Engine, p: &Value) -> Result<Value> {
     let mut rendered = 0;
     for id in &ids {
         let Some((t, c)) = s.find_clip(*id).map(|(t, c)| (t, c.clone())) else { continue };
+        if super::clip_warp::has_rendered_warp(s, *id) {
+            return Err(bad("clip.elastic_properties", "reset Warp timing before applying a uniform stretch"));
+        }
+        super::clip_warp::forget(s, *id);
         if pitch_preserving_elastic(s, t) && c.is_audio() {
             let base = unwarped_clip(s, c);
             rendered += usize::from(render_elastic(s, t, base, ratio, "clip.elastic_properties")?);
@@ -297,6 +324,10 @@ pub(super) fn unwarped_clip(s: &Session, mut clip: Clip) -> Clip {
 
 pub(super) fn render_elastic(s: &mut Session, track: TrackId, base: Clip, ratio: f64, command: &str) -> Result<bool> {
     let id = base.id;
+    if super::clip_warp::has_rendered_warp(s, id) {
+        return Err(bad(command, "reset Warp timing before applying a uniform stretch"));
+    }
+    super::clip_warp::forget(s, id);
     let out_len = soundcraft_time::to_samples(base.length as f64 * ratio).max(1);
     let Some(clip) = prepare_elastic_clip(s, track, base, out_len, ratio, command)? else { return Ok(false) };
     super::more_util::replace_clip(s, track, id, clip);
@@ -331,6 +362,11 @@ pub(crate) fn prepare_elastic_clip(
 }
 
 pub(super) fn forget_rendered_warp(s: &mut Session, clip: ClipId) {
+    super::clip_warp::forget(s, clip);
+    clear_legacy_warp(s, clip);
+}
+
+pub(super) fn clear_legacy_warp(s: &mut Session, clip: ClipId) {
     for field in ["src", "off", "len", "ratio"] {
         s.edit.values.remove(&crate::edit::elastic_key(clip, field));
     }
@@ -341,7 +377,16 @@ fn remove_warp(e: &mut Engine, p: &Value) -> Result<Value> {
     let s = e.session_mut();
     let mut n = 0;
     for id in &ids {
-        let orig = warp_original(s, *id);
+        if let Some((track, clip)) = s.find_clip(*id)
+            && let Some(restored) = super::clip_warp::restored(s, clip, "clip.remove_warp")?
+        {
+            super::clip_warp::ensure_space(s, track, clip, restored.range(), "clip.remove_warp")?;
+            super::clip_warp::replace(s, track, restored);
+            forget_rendered_warp(s, *id);
+            n += 1;
+            continue;
+        }
+        let orig = legacy_warp_original(s, *id);
         if let Some(c) = s.find_clip_mut(*id) {
             c.stretch = 1.0;
             if let Some((src, off, len)) = orig {
@@ -365,6 +410,10 @@ pub fn elastic_ratio(s: &soundcraft_model::Session, id: ClipId) -> Option<f64> {
 
 /// The audio a warped clip was rendered from, while that file is still in the session.
 pub(crate) fn warp_original(s: &soundcraft_model::Session, id: ClipId) -> Option<(soundcraft_model::SourceId, Samples, Samples)> {
+    super::clip_warp::original(s, id).or_else(|| legacy_warp_original(s, id))
+}
+
+pub(super) fn legacy_warp_original(s: &Session, id: ClipId) -> Option<(soundcraft_model::SourceId, Samples, Samples)> {
     let v = |k: &str| s.edit.values.get(&crate::edit::elastic_key(id, k)).copied();
     let src = soundcraft_model::SourceId(v("src")? as u64);
     s.source(src)?;
