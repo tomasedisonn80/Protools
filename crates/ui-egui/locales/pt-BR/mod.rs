@@ -1,6 +1,10 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Clip Group" => "Grupo de clipes",
+        "At 0% for {name}" => "Em 0% para {name}",
+        "At 100% for {name}" => "Em 100% para {name}",
+        "Remove {name} from Macro" => "Remover {name} da macro",
         "Renderer Monitor Source" => "Fonte do monitor do renderizador",
         "Bounce Monitor Feed…" => "Exportar o sinal do monitor…",
         "Monitor output: {}" => "Saída do monitor: {}",

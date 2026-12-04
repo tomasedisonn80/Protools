@@ -453,7 +453,7 @@ mod bus_master_tests {
     use super::*;
     use crate::Services;
     use egui_kittest::{Harness, kittest::Queryable};
-    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session};
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
     use soundcraft_time::Range;
 
     #[test]

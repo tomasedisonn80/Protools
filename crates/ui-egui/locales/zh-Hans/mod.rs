@@ -439,6 +439,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Clip Gain" => "片段增益",
         "Clip Gain Info" => "片段增益信息",
         "Clip Gain Line" => "片段增益线",
+        "Clip Group" => "片段组",
         "Clip Groups..." => "片段组...",
         "Clip List" => "片段列表",
         "Clip List only" => "仅片段列表",
