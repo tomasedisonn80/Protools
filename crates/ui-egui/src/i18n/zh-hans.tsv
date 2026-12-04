@@ -2547,3 +2547,6 @@ automation	trim	微调
 	Front Endpoint	前方端点
 	Rear Endpoint	后方端点
 	Recording the remote Auto Edit range	正在录制远程自动编辑范围
+	Could not start the copy: {}	无法开始复制：{}
+	Copy {source}	复制 {source}
+	{bytes} of {total} bytes	已复制 {bytes} 字节，共 {total} 字节
