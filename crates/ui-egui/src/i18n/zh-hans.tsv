@@ -2275,3 +2275,7 @@ automation	trim	微调
 	MIDI Chord Trigger	MIDI 和弦触发
 	First Note	首个音符
 	Loudest Note	力度最大的音符
+	Frequency Emphasis	频段侧重
+	Full Spectrum	全频谱
+	Low Frequencies	低频
+	High Frequencies	高频

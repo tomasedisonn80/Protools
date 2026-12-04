@@ -141,7 +141,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Beat Analysis",
             ["Event"],
             None,
-            "{tracks?, start?, end?, sensitivity?: 0.5, midi_chord_trigger?: first_note|loudest_note, separate?: false, set_tempo?: false}",
+            "{tracks?, start?, end?, sensitivity?: 0.5, midi_chord_trigger?: first_note|loudest_note, frequency_band?: full|low|high, separate?: false, set_tempo?: false}",
             has_range,
             beat_detective
         ),
@@ -910,13 +910,17 @@ fn beat_detective(e: &mut Engine, p: &Value) -> Result<Value> {
         None => MidiChordTrigger::default(),
         Some(value) => serde_json::from_value(value.clone()).map_err(|_| bad(id, "midi_chord_trigger must be first_note or loudest_note"))?,
     };
+    let band = match p.get("frequency_band") {
+        None => crate::io::TransientBand::default(),
+        Some(value) => serde_json::from_value(value.clone()).map_err(|_| bad(id, "frequency_band must be full, low or high"))?,
+    };
     let mut hits: Vec<Samples> = Vec::new();
     let mut midi = Vec::new();
     for track in tracks.iter().filter_map(|&track| s.track(track)) {
         if track.kind.is_midi() {
             midi_trigger_attacks(s, track, r, &mut midi);
         } else if track.kind.has_playlist() {
-            hits.extend(crate::io::transients_in(s, track.id, r, sens));
+            hits.extend(crate::io::transients_in_band(s, track.id, r, sens, band));
         }
     }
     hits.sort_unstable();
