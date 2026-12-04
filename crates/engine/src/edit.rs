@@ -1258,6 +1258,68 @@ fn crossfade_overlap(a: &Clip, b: &Clip) -> Option<Range> {
         .then(|| Range::new(b.start, a.end()))
 }
 
+/// Move one contributing clip without overwriting the sources of its adjacent crossfades.
+pub(crate) fn nudge_crossfaded_clip(s: &mut Session, id: ClipId, requested: Samples) -> Result<Option<Samples>, &'static str> {
+    let Some((track, moving)) = s.find_clip(id) else { return Ok(None) };
+    let Some(clips) = s.track(track).map(Track::clips) else { return Ok(None) };
+    let Some(index) = clips.iter().position(|clip| clip.id == id) else { return Ok(None) };
+    let previous = index.checked_sub(1).and_then(|i| clips.get(i)).filter(|clip| crossfade_overlap(clip, moving).is_some());
+    let next = clips.get(index + 1).filter(|clip| crossfade_overlap(moving, clip).is_some());
+    if previous.is_none() && next.is_none() {
+        return Ok(None);
+    }
+    if locked(moving) || previous.is_some_and(locked) || next.is_some_and(locked) {
+        return Err("unlock both clips before moving a crossfade contribution");
+    }
+
+    let min = previous.map_or(0, |clip| maximum_refit_overlap(clip, moving).saturating_neg().saturating_add(clip.end()));
+    let max = next.map_or(soundcraft_time::MAX_POSITION, |clip| clip.start.saturating_add(maximum_refit_overlap(moving, clip)));
+    let earliest = min.max(0).saturating_sub(moving.start).min(0);
+    let latest = max.min(soundcraft_time::MAX_POSITION).saturating_sub(moving.end()).max(0);
+    let by = requested.clamp(earliest, latest);
+    if by == 0 {
+        return Ok(Some(0));
+    }
+
+    let mut moving = moving.clone();
+    moving.start += by;
+    let mut updated = Vec::with_capacity(3);
+    if let Some(mut clip) = previous.cloned() {
+        refit_pair(&mut clip, &mut moving);
+        updated.push(clip);
+    }
+    if let Some(mut clip) = next.cloned() {
+        refit_pair(&mut moving, &mut clip);
+        updated.push(clip);
+    }
+    let landing = moving.range();
+    updated.push(moving);
+    let playlist = s.track_mut(track).and_then(Track::playlist_mut).ok_or("the crossfade playlist is unavailable")?;
+    playlist.clips.retain(|clip| !updated.iter().any(|kept| kept.id == clip.id));
+    clear_range(s, track, landing, false);
+    let playlist = s.track_mut(track).and_then(Track::playlist_mut).ok_or("the crossfade playlist is unavailable")?;
+    playlist.clips.extend(updated);
+    playlist.sort();
+    Ok(Some(by))
+}
+
+fn maximum_refit_overlap(outgoing: &Clip, incoming: &Clip) -> Samples {
+    // Leave both other edges alone, including any fades already present there.
+    let room = outgoing.length.saturating_sub(outgoing.fade_in.len).min(incoming.length.saturating_sub(incoming.fade_out.len));
+    room.max(outgoing.end().saturating_sub(incoming.start))
+}
+
+fn refit_pair(outgoing: &mut Clip, incoming: &mut Clip) {
+    let overlap = outgoing.end().saturating_sub(incoming.start);
+    if overlap > 0 {
+        outgoing.fade_out.len = overlap;
+        incoming.fade_in.len = overlap;
+    } else {
+        outgoing.fade_out = Fade::default();
+        incoming.fade_in = Fade::default();
+    }
+}
+
 fn selected_crossfade(a: &Clip, b: &Clip, range: Range) -> bool {
     !locked(a) && !locked(b) && crossfade_overlap(a, b).is_some_and(|overlap| range.start <= overlap.start && range.end >= overlap.end)
 }

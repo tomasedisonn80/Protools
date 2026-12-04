@@ -1586,12 +1586,22 @@ fn nudge(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let ids = clip_ids_param(e, p);
     let s = e.session_mut();
+    if let [clip] = ids.as_slice()
+        && let Some(by) = ops::nudge_crossfaded_clip(s, *clip, step).map_err(|why| bad("edit.nudge", why))?
+    {
+        shift_nudge_selection(s, by);
+        return Ok(json!({"moved": usize::from(by != 0), "by": by, "crossfade": true}));
+    }
     let n = if ids.is_empty() { 0 } else { ops::move_clips(s, &ids, step, &[]) };
-    s.edit.selection = s.edit.selection.shifted(step);
+    shift_nudge_selection(s, step);
+    Ok(json!({"moved": n, "by": step}))
+}
+
+fn shift_nudge_selection(s: &mut Session, by: Samples) {
+    s.edit.selection = s.edit.selection.shifted(by);
     if s.edit.selection.start < 0 {
         s.edit.selection = s.edit.selection.shifted(-s.edit.selection.start);
     }
-    Ok(json!({"moved": n, "by": step}))
 }
 
 fn nudge_selection(e: &mut Engine, p: &Value, direction: Samples) -> Result<Value> {
