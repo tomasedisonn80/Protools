@@ -1061,7 +1061,7 @@ pub fn read_aaf_embedded<F: Read + Seek>(
                 cursor = cursor.checked_add(len).ok_or_else(|| fail("length overflow"))?;
                 continue;
             }
-            let (item, sid, offset, gain_db, gain_channels) = b.resolve_edit(item, rr.clone(), len, &name)?;
+            let (item, sid, offset, gain_db, gain_channels) = b.resolve_edit(item, rr, len, &name)?;
             let end = cursor.checked_add(len).ok_or_else(|| fail("length overflow"))?;
             let start_time = Q::int(cursor).div(rr)?.plan()?;
             let end_time = Q::int(end).div(rr)?.plan()?;

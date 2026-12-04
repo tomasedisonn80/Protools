@@ -46,13 +46,12 @@ impl<F: Read + Seek> Builder<'_, F> {
         let name = def.string(PID_DEF_NAME).unwrap_or_default();
         let name = name.strip_prefix("OperationDef_").unwrap_or(&name);
         let combiner = matches!(name, "AudioChannelCombiner" | "Audio Channel Combiner");
-        if combiner {
-            if !def.is(CLASS_OPERATION_DEFINITION)
+        if combiner
+            && (!def.is(CLASS_OPERATION_DEFINITION)
                 || !matches!(def.u32(PID_OPERATION_NUMBER_INPUTS, "NumberInputs")? as i32, 2 | -1)
-                || def.data(PID_OPERATION_TIME_WARP).is_some_and(|value| value != [0])
-            {
-                return Err(fail("Unsupported Audio Channel Combiner definition"));
-            }
+                || def.data(PID_OPERATION_TIME_WARP).is_some_and(|value| value != [0]))
+        {
+            return Err(fail("Unsupported Audio Channel Combiner definition"));
         }
         self.channel_combiners.insert(key.to_vec(), combiner);
         Ok(combiner)
@@ -70,8 +69,8 @@ impl<F: Read + Seek> Builder<'_, F> {
         if !params.is_empty() || !left.is(CLASS_SOURCE_CLIP) || !right.is(CLASS_SOURCE_CLIP) || left.length()? != len || right.length()? != len {
             return Err(fail("Audio Channel Combiner requires two equal-length source clips without processing"));
         }
-        let (left, left_offset) = self.resolve(left, rate.clone(), Q::int(0), &mut Vec::new())?;
-        let (right, right_offset) = self.resolve(right, rate.clone(), Q::int(0), &mut Vec::new())?;
+        let (left, left_offset) = self.resolve(left, rate, Q::int(0), &mut Vec::new())?;
+        let (right, right_offset) = self.resolve(right, rate, Q::int(0), &mut Vec::new())?;
         if let Some(missing) = self.missing.iter().find(|source| source.key == left || source.key == right) {
             return Ok((missing.key.clone(), Q::int(0)));
         }

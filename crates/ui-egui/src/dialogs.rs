@@ -915,6 +915,7 @@ impl Dialogs {
                 key_signatures: false,
                 markers: false,
             },
+            "file.import_cd_track" => Dialog::ImportCdTrack { path: String::new(), number: 1 },
             "file.import_video" => Dialog::ImportVideo { path: String::new(), destination: None, import_audio: true },
             "file.bounce_movie" => Dialog::BounceMovie {
                 path: bounce_dialog_path(e, "mov"),

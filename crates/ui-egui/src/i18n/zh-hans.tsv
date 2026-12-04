@@ -2316,3 +2316,15 @@ automation	trim	微调
 	Bar	小节
 	Beat	拍
 	Pre-hit Padding (ms)	触发点前预留（毫秒）
+	Alt-drag to an audio track to render a copy	按住 Alt 拖到音频轨道以渲染副本
+	Waiting for a stopped external timecode position	正在等待已停止的外部时间码位置
+	{rate} fps	{rate} 帧/秒
+	Catalog audio available: {}	目录音频已可用：{}
+	Incoming MIDI Timecode is outside the external span	传入的 MIDI 时间码超出外部范围
+	Incoming MIDI Timecode is outside the session timeline	传入的 MIDI 时间码超出工程时间线
+	Located to incoming MIDI Timecode	已定位到传入的 MIDI 时间码
+	Reverse effect	反转效果
+	Whole source	完整音源
+	Retain tails in selection	保留选区内的效果尾音
+	Show timecode subframes	显示时间码子帧
+	External timecode span	外部时间码范围
