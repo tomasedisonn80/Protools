@@ -2652,3 +2652,15 @@ automation	trim	微调
 	Category & Manufacturer	类别和厂商
 	Dither	抖动
 	Omit regenerable Elastic audio	省略可重新生成的弹性音频
+	Monitor Trim and Downmix	监听微调与缩混
+	This Session	当前会话
+	New Sessions	新建会话
+	Stereo Downmix	立体声缩混
+	ITU Stereo	ITU 立体声
+	Front Left and Right	前置左声道和右声道
+	Output Trim	输出微调
+	Center Trim	中央声道微调
+	Surround Trim	环绕声道微调
+	Height Trim	高度声道微调
+	Use New Session Defaults	使用新建会话默认设置
+	Set as New Session Defaults	设为新建会话默认设置

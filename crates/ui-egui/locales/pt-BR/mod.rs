@@ -1,6 +1,18 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Monitor Trim and Downmix" => "Ajuste e redução de canais do monitor",
+        "This Session" => "Esta sessão",
+        "New Sessions" => "Novas sessões",
+        "Stereo Downmix" => "Redução para estéreo",
+        "ITU Stereo" => "Estéreo ITU",
+        "Front Left and Right" => "Frontal esquerdo e direito",
+        "Output Trim" => "Ajuste de saída",
+        "Center Trim" => "Ajuste do centro",
+        "Surround Trim" => "Ajuste do surround",
+        "Height Trim" => "Ajuste de altura",
+        "Use New Session Defaults" => "Usar padrões de novas sessões",
+        "Set as New Session Defaults" => "Definir como padrão de novas sessões",
         "Shift-drag to move only this fader" => "Arraste com Shift para mover apenas este fader",
         "Pan (%) for Pad {note}" => "Panorama (%) do pad {note}",
         "Velocity for Pad {note}" => "Velocidade do pad {note}",

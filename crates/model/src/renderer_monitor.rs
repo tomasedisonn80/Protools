@@ -1,0 +1,64 @@
+//! Project monitoring settings. These affect device playback and leave rendered project audio intact.
+use crate::{EditState, Speaker};
+
+const FRONT_ONLY: &str = "renderer.monitor.front_only";
+const TRIM_KEYS: [&str; 4] = ["renderer.monitor.output", "renderer.monitor.center", "renderer.monitor.surround", "renderer.monitor.height"];
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Downmix {
+    #[default]
+    Itu,
+    FrontPair,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Profile {
+    pub downmix: Downmix,
+    /// Output, center, surrounds, and height trim, in decibels.
+    pub trim_db: [f32; 4],
+}
+
+impl Profile {
+    pub const TRIM_RANGE: std::ops::RangeInclusive<f32> = -24.0..=12.0;
+
+    pub fn is_valid(self) -> bool {
+        self.trim_db.iter().all(|value| Self::TRIM_RANGE.contains(value))
+    }
+
+    pub fn read(edit: &EditState) -> Self {
+        Self {
+            downmix: if edit.flag(FRONT_ONLY) { Downmix::FrontPair } else { Downmix::Itu },
+            trim_db: TRIM_KEYS.map(|key| {
+                edit.values.get(key).copied().map(|value| value as f32).filter(|value| Self::TRIM_RANGE.contains(value)).unwrap_or_default()
+            }),
+        }
+    }
+
+    pub fn is_stored(edit: &EditState) -> bool {
+        edit.flag(FRONT_ONLY) || TRIM_KEYS.iter().any(|key| edit.values.contains_key(*key))
+    }
+
+    pub fn store(self, edit: &mut EditState) {
+        edit.set_flag(FRONT_ONLY, self.downmix == Downmix::FrontPair);
+        for (key, trim) in TRIM_KEYS.into_iter().zip(self.trim_db) {
+            if Self::TRIM_RANGE.contains(&trim) && trim != 0.0 {
+                edit.values.insert(key.to_owned(), f64::from(trim));
+            } else {
+                edit.values.remove(key);
+            }
+        }
+    }
+
+    pub fn speaker_trim(self, speaker: Speaker) -> f32 {
+        use Speaker::*;
+        let [all, center, surround, height] = self.trim_db;
+        all + match speaker {
+            C => center,
+            Cs | Ls | Rs | Lss | Rss | Lrs | Rrs => surround,
+            Ltf | Rtf | Ltm | Rtm | Ltr | Rtr => height,
+            _ => 0.0,
+        }
+    }
+}

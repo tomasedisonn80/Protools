@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(noundo "session.new", "New...", ["File"], Some("Cmd+N"), "{name?: 'Untitled', sample_rate?: 48000, bit_depth?: 16|24|32f, recording_format?: wav|aiff, split_mono?: false, template?: blank|demo, template_path?: saved template (inherits its format), location?: existing parent folder, create_click_track?: false}", always, new_session),
+        cmd!(noundo "session.new", "New...", ["File"], Some("Cmd+N"), "{name?: 'Untitled', sample_rate?: 48000, bit_depth?: 16|24|32f, recording_format?: wav|aiff, split_mono?: false, template?: blank|demo, template_path?: saved template (inherits its format), location?: existing parent folder, create_click_track?: false, renderer_monitor_default?: profile}", always, new_session),
         cmd!(noundo "session.open", "Open Session...", ["File"], Some("Cmd+O"), "{path, recover_to?: new folder for safe media copies and rename report}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.open", "`path` required"))?.to_string();
             if let Some(folder) = p.get("recover_to") {
@@ -747,6 +747,16 @@ fn new_session(e: &mut Engine, p: &Value) -> Result<Value> {
         None => Session::new(name.clone(), sr),
     };
     s.name = name;
+    if let Some(value) = p.get("renderer_monitor_default")
+        && !soundcraft_model::renderer_monitor::Profile::is_stored(&s.edit)
+    {
+        let profile: soundcraft_model::renderer_monitor::Profile =
+            serde_json::from_value(value.clone()).map_err(|error| bad(id, error.to_string()))?;
+        if !profile.is_valid() {
+            return Err(bad(id, "monitor trim values must be between -24 and 12 dB"));
+        }
+        profile.store(&mut s.edit);
+    }
     if let Some(split) = p.get("split_mono") {
         let split = split.as_bool().ok_or_else(|| bad(id, "`split_mono` must be a boolean"))?;
         soundcraft_model::recording::set_split_mono(&mut s, split);

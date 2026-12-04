@@ -1,6 +1,18 @@
 /// Returns the Spanish translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Monitor Trim and Downmix" => "Ajuste y reducción de canales del monitor",
+        "This Session" => "Esta sesión",
+        "New Sessions" => "Sesiones nuevas",
+        "Stereo Downmix" => "Reducción a estéreo",
+        "ITU Stereo" => "Estéreo ITU",
+        "Front Left and Right" => "Frontal izquierdo y derecho",
+        "Output Trim" => "Ajuste de salida",
+        "Center Trim" => "Ajuste del centro",
+        "Surround Trim" => "Ajuste de envolventes",
+        "Height Trim" => "Ajuste de altura",
+        "Use New Session Defaults" => "Usar valores predeterminados de sesión",
+        "Set as New Session Defaults" => "Definir como valores predeterminados de sesión",
         "Shift-drag to move only this fader" => "Arrastra con Mayús para mover solo este fader",
         "Resume Last Latch Pass" => "Reanudar la última pasada de Latch",
         "Make Highest Priority" => "Dar la máxima prioridad",

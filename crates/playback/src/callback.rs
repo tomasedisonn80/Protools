@@ -4,7 +4,10 @@ use super::{
     Shared, SyncSender, TrackId, devices, itu_stereo_fold, main_channels, midi, record, sync_channel,
 };
 use soundcraft_mix::{AuditionEvent, LiveMidi, has_midi_thru, midi_port_bit};
-use soundcraft_model::MidiInput;
+use soundcraft_model::{
+    MidiInput, Speaker,
+    renderer_monitor::{Downmix, Profile},
+};
 
 use crate::audition::Audition;
 use crate::midi_output::Timing;
@@ -201,8 +204,8 @@ pub(crate) struct AudioState {
     audition: Option<Audition>,
     /// Rendered frames waiting to be consumed (planar, main channels) and the fractional read index.
     pending: Vec<Vec<f32>>,
-    /// Stereo fold-down gains per main channel (used when the device has fewer channels).
-    fold: [(f32, f32); MAX_CHANNELS],
+    /// Trim and downmix of the project audio on this monitor.
+    monitor: MonitorGains,
     pub(crate) pending_len: usize,
     read: f64,
     pub(crate) device_rate: f64,
@@ -304,7 +307,7 @@ impl AudioState {
         AudioState {
             garbage,
             old_sessions: None,
-            fold: fold_gains(&session),
+            monitor: MonitorGains::new(&session),
             rx,
             shared,
             mix: new_engine(sr),
@@ -426,7 +429,7 @@ impl AudioState {
                         self.pending_len = 0;
                         self.read = 0.0;
                     }
-                    self.fold = fold_gains(&s);
+                    self.monitor = MonitorGains::new(&s);
                     let old = std::mem::replace(&mut self.session, s);
                     if let Some(tx) = &self.old_sessions {
                         let _ = tx.try_send(old);
@@ -1041,7 +1044,7 @@ impl AudioState {
                 let b = if i0 + 1 < self.pending_len { ch.and_then(|v| v.get(i0 + 1)).copied().unwrap_or(a) } else { a };
                 a * (1.0 - fr) + b * fr
             };
-            write_frame(frame, channels, nch, sounding, protect, &self.fold, sample);
+            write_frame(frame, channels, nch, sounding, protect, &self.monitor, sample);
             self.read += step;
         }
         self.mix_scrub(out, channels);
@@ -1220,12 +1223,13 @@ impl TakeWriter<'_> {
 
 /// Write one device frame from `nch` rendered channels: fold surround to stereo (a mono device
 /// averages the two sides), or copy the channels straight through. `sample(c)` is channel `c`.
-fn write_frame(frame: &mut [f32], channels: usize, nch: usize, sounding: bool, protect: bool, fold: &[(f32, f32)], sample: impl Fn(usize) -> f32) {
+fn write_frame(frame: &mut [f32], channels: usize, nch: usize, sounding: bool, protect: bool, monitor: &MonitorGains, sample: impl Fn(usize) -> f32) {
     const BURST_THRESHOLD: f32 = 10.0; // +20 dBFS in floating-point audio.
     if protect && sounding && (0..nch).any(|channel| sample(channel).abs() > BURST_THRESHOLD) {
         frame.fill(0.0);
         return;
     }
+    let sample = |channel: usize| sample(channel) * monitor.trim[channel];
     if channels < nch {
         // Fold surround to stereo first; a mono device averages the two sides.
         let (mut l, mut r) = (0.0f32, 0.0f32);
@@ -1233,7 +1237,7 @@ fn write_frame(frame: &mut [f32], channels: usize, nch: usize, sounding: bool, p
             if nch == 2 {
                 (l, r) = (sample(0), sample(1));
             } else {
-                for (c, (gl, gr)) in fold.iter().enumerate().take(nch) {
+                for (c, (gl, gr)) in monitor.stereo.iter().enumerate().take(nch) {
                     let v = sample(c);
                     l += v * gl;
                     r += v * gr;
@@ -1436,18 +1440,34 @@ impl Side {
     }
 }
 
-/// ITU stereo fold-down gains for each main channel of a session.
-fn fold_gains(s: &Session) -> [(f32, f32); MAX_CHANNELS] {
-    let mut g = [(0.0, 0.0); MAX_CHANNELS];
-    let f = s.main_format();
-    let sp = f.speakers();
-    if sp.len() == f.channels() {
-        for (o, x) in g.iter_mut().zip(sp.iter()) {
-            *o = itu_stereo_fold(*x);
+struct MonitorGains {
+    trim: [f32; MAX_CHANNELS],
+    stereo: [(f32, f32); MAX_CHANNELS],
+}
+
+impl MonitorGains {
+    fn new(session: &Session) -> Self {
+        use soundcraft_dsp::db_to_gain;
+
+        let profile = Profile::read(&session.edit);
+        let format = session.main_format();
+        let mut gains = Self { trim: [db_to_gain(profile.trim_db[0]); MAX_CHANNELS], stereo: [(0.0, 0.0); MAX_CHANNELS] };
+        let speakers = format.speakers();
+        if speakers.len() == format.channels() {
+            for ((trim, fold), &speaker) in gains.trim.iter_mut().zip(&mut gains.stereo).zip(speakers) {
+                *trim = db_to_gain(profile.speaker_trim(speaker));
+                *fold = match (profile.downmix, speaker) {
+                    (Downmix::Itu, _) => itu_stereo_fold(speaker),
+                    (Downmix::FrontPair, Speaker::L) => (1.0, 0.0),
+                    (Downmix::FrontPair, Speaker::R) => (0.0, 1.0),
+                    (Downmix::FrontPair, _) => (0.0, 0.0),
+                };
+            }
+        } else {
+            // Ambisonics has no discrete front channels. Its monitor decodes W to an equal pair.
+            let omni = std::f32::consts::FRAC_1_SQRT_2;
+            gains.stereo[0] = (omni, omni);
         }
-    } else {
-        // Ambisonics: W only, at -3 dB per side.
-        g[0] = (std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2);
+        gains
     }
-    g
 }

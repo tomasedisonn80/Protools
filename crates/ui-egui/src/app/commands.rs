@@ -29,6 +29,9 @@ impl SoundApp {
         if let Some(r) = menus::run_ui_command(self, id, &params) {
             return r;
         }
+        if id == "session.new" && (params.is_null() || params.is_object()) && params.get("renderer_monitor_default").is_none() {
+            params["renderer_monitor_default"] = json!(self.ui.renderer_monitor_default);
+        }
         if id == "mix.record_arm"
             && self.ui.release_input_on_disarm
             && let Some(params) = params.as_object_mut()

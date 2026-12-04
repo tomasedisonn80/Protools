@@ -711,6 +711,44 @@ fn surround_main_maps_to_device_channels_or_folds_down() {
 }
 
 #[test]
+fn renderer_monitor_trim_and_downmix_change_device_pcm_without_changing_authored_mix() {
+    use soundcraft_model::{
+        ChannelFormat, Clip, SourceAudio, SourceId, TrackKind,
+        renderer_monitor::{Downmix, Profile},
+    };
+    let mut s = soundcraft_model::Session::default();
+    s.outputs[0].format = ChannelFormat::Surround51;
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Surround51, None);
+    let pcm = [0.1, 0.15, 0.24, 0.03, 0.2, 0.3];
+    s.pool.insert(
+        SourceId(5),
+        Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: 48_000, channels: pcm.map(|sample| vec![sample; 4096]).into() })),
+    );
+    let clip = Clip::audio(s.new_clip_id(), "Generated 5.1", SourceId(5), 0, 0, 4096);
+    s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+    let range = Range::new(0, 256);
+    let untrimmed = soundcraft_mix::render_range(&s, range, 256);
+    for (profile, left, right) in [
+        (
+            Profile { downmix: Downmix::Itu, trim_db: [0.0, -6.0206, 0.0, 0.0] },
+            pcm[0] + (pcm[2] * 0.5 + pcm[4]) * std::f32::consts::FRAC_1_SQRT_2,
+            pcm[1] + (pcm[2] * 0.5 + pcm[5]) * std::f32::consts::FRAC_1_SQRT_2,
+        ),
+        (Profile { downmix: Downmix::FrontPair, trim_db: [-6.0206, 0.0, 0.0, 0.0] }, pcm[0] * 0.5, pcm[1] * 0.5),
+    ] {
+        profile.store(&mut s.edit);
+        assert_eq!(soundcraft_mix::render_range(&s, range, 256), untrimmed);
+        let (tx, rx) = channel();
+        let mut output = AudioState::new(rx, Arc::new(Shared::default()), Arc::new(s.clone()), 48_000.0, channel().0);
+        tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
+        let mut device = [0.0; 512];
+        output.fill(&mut device, 2);
+        assert!((device[200] - left).abs() < 1e-5, "{} vs {left}", device[200]);
+        assert!((device[201] - right).abs() < 1e-5, "{} vs {right}", device[201]);
+    }
+}
+
+#[test]
 fn instances_arrive_with_the_session_and_leave_through_the_return_channel() {
     use soundcraft_model::{ChannelFormat, Insert, TrackKind};
     let mut s = soundcraft_model::Session::default();

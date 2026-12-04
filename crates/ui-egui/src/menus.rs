@@ -1403,6 +1403,9 @@ fn set_ui_state(app: &mut SoundApp, patch: &Value) -> Result<Value, String> {
     if !(0.0..=100.0).contains(&next.automation_thin_tolerance) {
         return Err("automation_thin_tolerance must be 0 to 100 dB".into());
     }
+    if !next.renderer_monitor_default.is_valid() {
+        return Err("monitor trim values must be between -24 and 12 dB".into());
+    }
     crate::docking::validate(&next.docking).and_then(|()| crate::docking::validate_mix(&next.mix_docking))?;
 
     let closed_preferences = app.ui.show_preferences && !next.show_preferences;
@@ -1412,6 +1415,7 @@ fn set_ui_state(app: &mut SoundApp, patch: &Value) -> Result<Value, String> {
         || app.ui.favorite_plugins != next.favorite_plugins
         || app.ui.insert_default_presets != next.insert_default_presets
         || app.ui.plugin_menu_organization != next.plugin_menu_organization
+        || app.ui.renderer_monitor_default != next.renderer_monitor_default
         || app.ui.default_eq != next.default_eq
         || app.ui.default_dynamics != next.default_dynamics
         || app.ui.group_link_presets != next.group_link_presets
