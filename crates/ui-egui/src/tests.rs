@@ -2864,8 +2864,18 @@ fn send_trim_preference_gates_only_the_send_ride() {
         assert_eq!(send_trim_lane(recorded, 0).is_some(), include);
         let output = render(app.engine.session());
         if include {
-            assert!(output[0][cut_at] < original_send[0][cut_at] * 0.6);
-            assert!(output[0][boost_at] > original_send[0][boost_at] * 1.9);
+            // Send gain is read at the beginning of each mixer block. Place a block at
+            // each written point rather than sampling a point within an earlier block.
+            let audible_at = |session: &soundcraft_model::Session, at: usize| {
+                let at = at as i64;
+                soundcraft_mix::render_bus(session, bus, Range::new(at, at + 1), 16)[0][0]
+            };
+            for (at, db) in [(cut_at, -6.0), (boost_at, 6.0)] {
+                let dry = audible_at(&session, at);
+                let ridden = audible_at(app.engine.session(), at);
+                let ratio = ridden / dry;
+                assert!(dry > 0.0 && (ratio - soundcraft_dsp::db_to_gain(db)).abs() < 1e-5, "sample {at}: {dry} dry, {ridden} ridden");
+            }
             app.run("track.coalesce_trim", json!({"track": track})).unwrap();
             let merged = app.engine.session();
             assert!(send_trim_lane(merged.track(track).unwrap(), 0).is_none());
