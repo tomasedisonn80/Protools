@@ -77,11 +77,11 @@ pub(crate) use session::{
 pub use session::{open_session, save_copy, save_session, save_session_copy};
 pub use strip::{StripMode, StripNames, StripScan, bounded_to_track, name_stripped_clips, strip_silence, strip_silence_ranges, transients_in};
 pub use workspace::{
-    CatalogAsset, CatalogEdit, WorkspaceAudioFilter, WorkspaceAudioInspection, WorkspaceCatalog, WorkspaceFileVersion, WorkspaceIndexReport,
-    WorkspaceMatches, WorkspaceMetadataCriterion, WorkspaceMetadataField, WorkspaceMetadataOperator, WorkspaceSearchFilters, WorkspaceTextMatch,
-    create_workspace_catalog, decode_workspace_preview, edit_workspace_catalog, inspect_cached_workspace_waveform, inspect_workspace_audio,
-    is_workspace_media, open_workspace_catalog, refresh_workspace_index, search_track_presets, search_workspace, search_workspace_audio,
-    search_workspace_catalog, search_workspace_filtered, search_workspace_indexed, search_workspace_media,
+    CatalogAsset, CatalogEdit, CatalogFolder, WorkspaceAudioFilter, WorkspaceAudioInspection, WorkspaceCatalog, WorkspaceFileVersion,
+    WorkspaceIndexReport, WorkspaceMatches, WorkspaceMetadataCriterion, WorkspaceMetadataField, WorkspaceMetadataOperator, WorkspaceSearchFilters,
+    WorkspaceTextMatch, create_workspace_catalog, decode_workspace_preview, edit_workspace_catalog, inspect_cached_workspace_waveform,
+    inspect_workspace_audio, is_workspace_media, open_workspace_catalog, refresh_workspace_index, search_track_presets, search_workspace,
+    search_workspace_audio, search_workspace_catalog, search_workspace_filtered, search_workspace_indexed, search_workspace_media,
 };
 pub(crate) use workspace_files::{create_workspace_folder, duplicate_workspace_files, transfer_workspace_file};
 

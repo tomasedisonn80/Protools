@@ -11,7 +11,9 @@ use std::io::{BufReader, Read};
 mod cache;
 pub use cache::{WorkspaceFileVersion, inspect_cached_workspace_waveform};
 mod catalog;
-pub use catalog::{CatalogAsset, CatalogEdit, WorkspaceCatalog, create_workspace_catalog, edit_workspace_catalog, open_workspace_catalog};
+pub use catalog::{
+    CatalogAsset, CatalogEdit, CatalogFolder, WorkspaceCatalog, create_workspace_catalog, edit_workspace_catalog, open_workspace_catalog,
+};
 mod index;
 pub use index::{WorkspaceIndexReport, refresh_workspace_index};
 mod metadata;

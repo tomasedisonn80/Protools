@@ -487,6 +487,109 @@ fn workspace_drop_through_folder_picker_copies_to_another_volume_without_source_
 }
 
 #[test]
+fn workspace_reopens_nested_catalog_folders_and_moves_references_without_moving_media() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+
+    let fixture = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Catalog-Folders").unwrap();
+    let sources = fixture.join("Original Media");
+    let documents = fixture.join("Catalogs");
+    std::fs::create_dir(&sources).unwrap();
+    std::fs::create_dir(&documents).unwrap();
+    let media = sources.join("Take.wav");
+    let path = documents.join("Session Library.json");
+    write_workspace_audio(&media, vec![0.125; 96]);
+    let bytes = std::fs::read(&media).unwrap();
+
+    let scope = AutomationRoots::new(&[&sources, &documents], &[&documents]).unwrap().unwrap();
+    let open = |path: &Path| {
+        let picked = path.to_owned();
+        let services = Services { pick_open: Some(Box::new(move |_, _| Some(picked.clone()))), ..Services::default() };
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, services);
+        app.ui.workspace_dir = sources.to_str().unwrap().into();
+        app.run("window.workspace", json!({})).unwrap();
+        let mut h = workspace_harness(app);
+        h.run_steps(3);
+        h.get_by_label("Catalog").click();
+        h.run_steps(3);
+        h.get_by_label("Open Catalog…").click();
+        h.run_steps(4);
+        h
+    };
+    let open_folder = |h: &mut Harness<'_, SoundApp>, name| {
+        h.get_by_label(name).focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+    };
+    confine(Some(&scope), || {
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("workspace.catalog_create", &json!({"path": path, "name": "Session Library"})).unwrap();
+        let original = engine.execute("workspace.catalog_edit", &json!({"path": path, "edit": {"operation": "add", "files": [media]}})).unwrap();
+        assert!(original.get("folders").is_none());
+        let asset_id = original["assets"][0]["id"].as_u64().unwrap();
+
+        let mut h = open(&path);
+        let project = h.state().engine.session_arc();
+        for name in ["Raw Takes", "Reviewed"] {
+            h.get_by_role_and_label(Role::Button, "New Catalog Folder…").focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(3);
+            assert!(h.get_by_role_and_label(Role::TextInput, "Catalog folder name").accesskit_node().is_focused());
+            h.event(egui::Event::Text(name.into()));
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(4);
+            h.get_by_label(&format!("📁 {name}"));
+        }
+        let move_item = |h: &mut Harness<'_, SoundApp>, label, destination| {
+            h.get_by_label(label).click();
+            h.run_steps(2);
+            h.get_by_label("Move Catalog Item").click();
+            h.run_steps(3);
+            h.get_by_role_and_label(Role::Button, destination).click();
+            h.run_steps(4);
+        };
+        move_item(&mut h, "Take.wav", "Raw Takes");
+        assert!(h.query_by_label("Take.wav").is_none());
+        open_folder(&mut h, "📁 Raw Takes");
+        move_item(&mut h, "Take.wav", "Reviewed");
+        assert!(h.query_by_label("Take.wav").is_none());
+        h.get_by_role_and_label(Role::Button, "Parent Catalog Folder").click();
+        h.run_steps(3);
+        move_item(&mut h, "📁 Reviewed", "Raw Takes");
+        assert!(h.query_by_label("📁 Reviewed").is_none());
+        assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+
+        let exported = engine.execute("workspace.catalog_open", &json!({"path": path})).unwrap();
+        let folders = exported["folders"].as_array().unwrap();
+        let raw = folders.iter().find(|folder| folder["name"] == "Raw Takes").unwrap()["id"].as_u64().unwrap();
+        let reviewed = folders.iter().find(|folder| folder["name"] == "Reviewed").unwrap();
+        assert_eq!(reviewed["parent"], json!(raw));
+        assert_eq!(exported["assets"][0], json!({"id": asset_id, "path": media, "folder": reviewed["id"]}));
+        let snapshot = std::fs::read(&path).unwrap();
+        assert!(
+            engine
+                .execute(
+                    "workspace.catalog_edit",
+                    &json!({"path": path, "edit": {"operation": "move_folder", "folder": raw, "parent": reviewed["id"]}})
+                )
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), snapshot);
+
+        let mut restarted = open(&path);
+        open_folder(&mut restarted, "📁 Raw Takes");
+        open_folder(&mut restarted, "📁 Reviewed");
+        restarted.get_by_label("Take.wav");
+    });
+    assert_eq!(std::fs::read(media).unwrap(), bytes);
+    assert_eq!(std::fs::read_dir(sources).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(documents).unwrap().count(), 1);
+    std::fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
 fn workspace_catalog_round_trips_references_from_two_roots_and_removes_only_the_entry() {
     use soundcraft_engine::file_access::{AutomationRoots, confine};
 

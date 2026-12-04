@@ -1,4 +1,4 @@
-use super::{files::file_row, row_opened};
+use super::row_opened;
 use crate::{
     Services,
     localization::{error_text, text},
@@ -12,8 +12,16 @@ use std::path::{Path, PathBuf};
 pub(super) struct CatalogPane {
     document: Option<(PathBuf, WorkspaceCatalog)>,
     pub(super) showing: bool,
-    selected: Option<u64>,
+    selected: Option<Item>,
+    folder: Option<u64>,
+    new_folder: Option<String>,
     notice: Option<Result<&'static str, String>>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Item {
+    Asset(u64),
+    Folder(u64),
 }
 
 pub(super) struct CatalogSelection {
@@ -50,7 +58,7 @@ impl CatalogPane {
                 if !self.showing && ui.add_enabled(!files.is_empty(), egui::Button::new(text("Add Selected Files to Catalog"))).clicked() {
                     match serde_json::to_value(files) {
                         Ok(files) => {
-                            self.edit(json!({"operation": "add", "files": files}), "Selected files added to catalog.");
+                            self.edit(json!({"operation": "add", "files": files, "folder": self.folder}), "Selected files added to catalog.");
                         }
                         Err(error) => self.notice = Some(Err(error.to_string())),
                     }
@@ -75,42 +83,169 @@ impl CatalogPane {
     }
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui) -> Option<CatalogSelection> {
+        let name = &self.document.as_ref()?.1.name;
+        ui.heading(name);
+        self.folder_controls(ui);
         let (_, catalog) = self.document.as_ref()?;
-        ui.heading(&catalog.name);
-        let remove = ui.add_enabled(self.selected.is_some(), egui::Button::new(text("Remove Catalog Entry"))).clicked();
-        if remove && let Some(id) = self.selected {
-            if self.edit(json!({"operation": "remove", "asset": id}), "Reference removed from catalog.") {
-                self.selected = None;
-            }
-            return None;
-        }
-        if catalog.assets.is_empty() {
-            ui.label(text("This catalog has no media references."));
+        let folder = self.folder;
+        let mut children: Vec<_> = catalog.folders.iter().filter(|entry| entry.parent == folder).collect();
+        children.sort_by(|a, b| a.name.cmp(&b.name));
+        let assets: Vec<_> = catalog.assets.iter().filter(|entry| entry.folder == folder && file_access::check_read(&entry.path).is_ok()).collect();
+        if children.is_empty() && assets.is_empty() {
+            ui.label(text("This catalog folder is empty."));
         }
         let mut result = None;
+        let mut opened_folder = None;
         let row_height = ui.spacing().interact_size.y;
-        egui::ScrollArea::vertical().id_salt("catalog-entries").show_rows(ui, row_height, catalog.assets.len(), |ui, rows| {
+        egui::ScrollArea::vertical().id_salt("catalog-entries").show_rows(ui, row_height, children.len() + assets.len(), |ui, rows| {
             for index in rows {
-                let asset = &catalog.assets[index];
-                let path = asset.path.as_path();
-                if file_access::check_read(path).is_err() {
-                    continue;
-                }
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                if !path.metadata().is_ok_and(|info| info.is_file()) {
-                    ui.label(crate::localized_format!("{} · Offline", name)).on_hover_text(path.to_string_lossy());
-                    continue;
-                }
-                let row =
-                    ui.push_id(asset.id, |ui| file_row(ui, self.selected == Some(asset.id), name, path)).inner.on_hover_text(path.to_string_lossy());
-                let open = row_opened(ui, &row);
-                if row.clicked() || open {
-                    self.selected = Some(asset.id);
-                    result = Some(CatalogSelection { path: path.to_owned(), open });
+                if let Some(folder) = children.get(index) {
+                    let selected = Item::Folder(folder.id);
+                    let row = ui
+                        .push_id(folder.id, |ui| ui.selectable_label(self.selected == Some(selected), crate::localized_format!("📁 {}", folder.name)))
+                        .inner;
+                    if row_opened(ui, &row) {
+                        opened_folder = Some(folder.id);
+                        break;
+                    }
+                    if row.clicked() {
+                        self.selected = Some(selected);
+                    }
+                } else {
+                    let asset = assets[index - children.len()];
+                    let item = Item::Asset(asset.id);
+                    let path = asset.path.as_path();
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let available = path.metadata().is_ok_and(|info| info.is_file());
+                    let row = ui
+                        .push_id(asset.id, |ui| {
+                            let label = if available { name.into_owned() } else { crate::localized_format!("{} · Offline", name) };
+                            ui.selectable_label(self.selected == Some(item), label)
+                        })
+                        .inner
+                        .on_hover_text(path.to_string_lossy());
+                    let open = row_opened(ui, &row);
+                    if row.clicked() || open {
+                        self.selected = Some(item);
+                        if available {
+                            result = Some(CatalogSelection { path: path.to_owned(), open });
+                        }
+                    }
                 }
             }
         });
+        if let Some(folder) = opened_folder {
+            self.navigate(Some(folder));
+        }
         result
+    }
+
+    fn folder_controls(&mut self, ui: &mut egui::Ui) {
+        let Some((_, catalog)) = &self.document else { return };
+        let folder = catalog.folders.iter().find(|entry| Some(entry.id) == self.folder);
+        let parent = folder.and_then(|entry| entry.parent);
+        let at_root = folder.is_none();
+        let location = folder.map_or_else(|| text("Catalog Root").into(), |entry| folder_path(catalog, entry.id));
+        ui.label(location);
+        let add = ui
+            .horizontal_wrapped(|ui| {
+                if ui.add_enabled(!at_root, egui::Button::new(text("Parent Catalog Folder"))).clicked() {
+                    self.navigate(parent);
+                }
+                let add = ui.button(text("New Catalog Folder…"));
+                self.move_menu(ui);
+                let selected = match self.selected {
+                    Some(Item::Asset(id)) => Some(id),
+                    _ => None,
+                };
+                if ui.add_enabled(selected.is_some(), egui::Button::new(text("Remove Catalog Entry"))).clicked()
+                    && let Some(id) = selected
+                    && self.edit(json!({"operation": "remove", "asset": id}), "Reference removed from catalog.")
+                {
+                    self.selected = None;
+                }
+                add
+            })
+            .inner;
+        if add.clicked() {
+            self.new_folder = Some(String::new());
+        }
+        let Some(name) = &mut self.new_folder else { return };
+        let (field, create, cancel) = ui
+            .horizontal_wrapped(|ui| {
+                let label = ui.label(text("Catalog folder name"));
+                let field = ui
+                    .add(egui::TextEdit::singleline(name).desired_width(130.0).char_limit(255).event_filter(egui::EventFilter {
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        escape: true,
+                        ..Default::default()
+                    }))
+                    .labelled_by(label.id);
+                let create = ui.add_enabled(!name.trim().is_empty(), egui::Button::new(text("Create Folder"))).clicked();
+                (field, create, ui.button(text("Cancel")).clicked())
+            })
+            .inner;
+        if add.clicked() {
+            field.request_focus();
+        }
+        let enter = !add.clicked() && (field.has_focus() || field.lost_focus()) && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        let escape = field.has_focus() && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if cancel || escape {
+            self.new_folder = None;
+            add.request_focus();
+        } else if (create || enter) && !name.trim().is_empty() {
+            let edit = json!({"operation": "add_folder", "name": name, "parent": self.folder});
+            if self.edit(edit, "Catalog folder created.") {
+                self.new_folder = None;
+                add.request_focus();
+            } else {
+                field.request_focus();
+            }
+        }
+    }
+
+    fn move_menu(&mut self, ui: &mut egui::Ui) {
+        let mut destination = None;
+        ui.add_enabled_ui(self.selected.is_some(), |ui| {
+            ui.menu_button(text("Move Catalog Item"), |ui| {
+                if self.folder.is_some() && ui.button(text("Catalog Root")).clicked() {
+                    destination = Some(None);
+                    ui.close();
+                }
+                if let Some((_, catalog)) = &self.document {
+                    let mut folders: Vec<_> = catalog
+                        .folders
+                        .iter()
+                        .filter(|entry| Some(entry.id) != self.folder)
+                        .map(|entry| (folder_path(catalog, entry.id), entry.id))
+                        .collect();
+                    folders.sort();
+                    for (name, id) in folders {
+                        if ui.add_enabled(self.selected != Some(Item::Folder(id)), egui::Button::new(name)).clicked() {
+                            destination = Some(Some(id));
+                            ui.close();
+                        }
+                    }
+                }
+            });
+        });
+        if let Some(destination) = destination {
+            let edit = match self.selected {
+                Some(Item::Asset(id)) => json!({"operation": "move_asset", "asset": id, "folder": destination}),
+                Some(Item::Folder(id)) => json!({"operation": "move_folder", "folder": id, "parent": destination}),
+                None => return,
+            };
+            if self.edit(edit, "Catalog item moved.") {
+                self.selected = None;
+            }
+        }
+    }
+
+    fn navigate(&mut self, folder: Option<u64>) {
+        self.folder = folder;
+        self.selected = None;
+        self.new_folder = None;
     }
 
     fn load(&mut self, command: &str, path: PathBuf, params: Value, showing: bool) {
@@ -118,7 +253,7 @@ impl CatalogPane {
             Ok(catalog) => {
                 self.document = Some((path, catalog));
                 self.showing = showing;
-                self.selected = None;
+                self.navigate(None);
                 self.notice = Some(Ok(if showing { "Catalog opened." } else { "Catalog created." }));
             }
             Err(error) => self.notice = Some(Err(error)),
@@ -139,6 +274,17 @@ impl CatalogPane {
             }
         }
     }
+}
+
+fn folder_path(catalog: &WorkspaceCatalog, id: u64) -> String {
+    let mut ancestors = Vec::new();
+    let mut current = Some(id);
+    while let Some(folder) = current.and_then(|id| catalog.folders.iter().find(|entry| entry.id == id)) {
+        ancestors.push(folder.name.as_str());
+        current = folder.parent;
+    }
+    ancestors.reverse();
+    ancestors.join(" / ")
 }
 
 fn execute(command: &str, path: &Path, mut params: Value) -> Result<WorkspaceCatalog, String> {
