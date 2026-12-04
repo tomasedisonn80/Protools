@@ -437,6 +437,15 @@ impl MixEngine {
                 strip.buf = vec![vec![0.0; mb]; ch];
                 strip.console_tone.clear();
             }
+            if t.kind == TrackKind::Master
+                && self.route_settings.output(t.id)
+                && let Some(meter) = self.meters.get_mut(&t.id)
+            {
+                meter.peak.fill(0.0);
+                meter.peaks.fill(0.0);
+                meter.gain_reduction_db = 0.0;
+                meter.delay = None;
+            }
             if t.inactive {
                 strip.console_tone.clear();
                 strip.clear_key_alignment();
@@ -609,7 +618,9 @@ impl MixEngine {
         let (mut tracks, mut masters) = (0, 0_usize);
         let pdc = s.edit.delay_compensation;
         let bus_monitor = self.bus_monitor();
-        for track in s.tracks.iter().filter(|track| !track.inactive && track.kind != TrackKind::Vca) {
+        for track in s.tracks.iter().filter(|track| {
+            !track.inactive && track.kind != TrackKind::Vca && (track.kind != TrackKind::Master || !self.route_settings.output(track.id))
+        }) {
             let Some(strip) = self.strips.get_mut(&track.id) else { continue };
             note_insert_latency(track, strip, blk, &s.edit);
             if track.kind == TrackKind::Master {
@@ -624,7 +635,9 @@ impl MixEngine {
         let returns = self.aux_latency_floor(s, bus_monitor);
         self.note_aux_bus_outputs(s);
         self.meters.values_mut().for_each(|meter| meter.delay = None);
-        for track in s.tracks.iter().filter(|track| !track.inactive && track.kind != TrackKind::Vca) {
+        for track in s.tracks.iter().filter(|track| {
+            !track.inactive && track.kind != TrackKind::Vca && (track.kind != TrackKind::Master || !self.route_settings.output(track.id))
+        }) {
             let master_delay = self.input_master_delay(track);
             let Some(strip) = self.strips.get(&track.id) else { continue };
             let compensation = if !pdc || track.kind == TrackKind::Master {
@@ -828,7 +841,7 @@ impl MixEngine {
         // mix's too (the faders run one after the other: it adds up).
         let mut lmax_m = 0usize;
         if pdc {
-            for t in s.tracks.iter().filter(|t| t.kind == TrackKind::Master && !t.inactive) {
+            for t in s.tracks.iter().filter(|t| t.kind == TrackKind::Master && !t.inactive && !self.route_settings.output(t.id)) {
                 if let Some(st) = self.strips.get_mut(&t.id) {
                     note_insert_latency(t, st, blk, &s.edit);
                     if !matches!(t.mixer.output, Route::Bus(_)) {
@@ -921,7 +934,11 @@ impl MixEngine {
         for path in self.busses.values_mut() {
             finish_bus(s, path, &mut self.strips, &mut self.meters, &transport, block);
         }
-        for t in s.tracks.iter().filter(|t| t.kind == TrackKind::Master && !t.inactive && !matches!(t.mixer.output, Route::Bus(_))) {
+        for t in s
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Master && !t.inactive && !self.route_settings.output(t.id) && !matches!(t.mixer.output, Route::Bus(_)))
+        {
             if let Some(strip) = self.strips.get_mut(&t.id) {
                 process_master_path(s, t, strip, &mut self.main, self.meters.entry(t.id).or_default(), &transport, block);
             }

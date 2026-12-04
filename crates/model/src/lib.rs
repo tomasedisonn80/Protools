@@ -422,7 +422,7 @@ pub fn inactive_output_flag(track: TrackId) -> String {
 
 /// Existing main and bus assignments can be switched off independently of track processing.
 pub fn supports_output_deactivation(track: &Track) -> bool {
-    !matches!(track.kind, TrackKind::Master | TrackKind::Vca) && matches!(track.mixer.output, Route::Main | Route::Bus(_))
+    track.kind != TrackKind::Vca && matches!(track.mixer.output, Route::Main | Route::Bus(_))
 }
 
 /// Track outputs with a stored assignment that is temporarily disabled.

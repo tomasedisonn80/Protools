@@ -887,6 +887,9 @@ fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
             let mut track = template.clone();
             track.id = TrackId(s.alloc());
             track.name = s.unique_track_name(&name);
+            if track.kind == TrackKind::Master {
+                s.edit.set_flag(&soundcraft_model::inactive_output_flag(track.id), true);
+            }
             for clip in track.playlists.iter_mut().flat_map(|playlist| &mut playlist.clips) {
                 clip.id = s.new_clip_id();
             }
@@ -1868,6 +1871,16 @@ pub(crate) fn parse_route(s: &soundcraft_model::Session, v: &str) -> Route {
     }
 }
 
+fn master_path_in_use(session: &Session, owner: TrackId, path: &Route) -> bool {
+    session.tracks.iter().any(|track| {
+        track.id != owner
+            && track.kind == TrackKind::Master
+            && !track.inactive
+            && &track.mixer.output == path
+            && !session.edit.flag(&soundcraft_model::inactive_output_flag(track.id))
+    })
+}
+
 fn assignment_active(e: &mut Engine, p: &Value, input: bool) -> Result<Value> {
     use soundcraft_model::{inactive_input_flag, inactive_output_flag, supports_input_deactivation, supports_output_deactivation};
 
@@ -1888,6 +1901,14 @@ fn assignment_active(e: &mut Engine, p: &Value, input: bool) -> Result<Value> {
     if active != current {
         if input && e.transport.recording && e.session().track(track).is_some_and(|track| track.mixer.record_arm) {
             return Err(bad(command, "stop recording before changing an armed track's input assignment"));
+        }
+        if !input
+            && active
+            && e.session()
+                .track(track)
+                .is_some_and(|owner| owner.kind == TrackKind::Master && master_path_in_use(e.session(), track, &owner.mixer.output))
+        {
+            return Err(bad(command, "another active Master already controls this path"));
         }
         e.session_mut().edit.set_flag(&flag, !active);
     }
@@ -1919,6 +1940,10 @@ fn route(e: &mut Engine, p: &Value, input: bool) -> Result<Value> {
         }
         if input && s.track(*t).is_some_and(|track| track.mixer.input != r) {
             s.edit.set_flag(&soundcraft_model::inactive_input_flag(*t), false);
+        }
+        if !input && s.track(*t).is_some_and(|track| track.kind == TrackKind::Master && track.mixer.output != r) {
+            let inactive = !matches!(r, Route::Main | Route::Bus(_)) || master_path_in_use(s, *t, &r);
+            s.edit.set_flag(&soundcraft_model::inactive_output_flag(*t), inactive);
         }
         if let Some(tr) = s.track_mut(*t) {
             if input {
