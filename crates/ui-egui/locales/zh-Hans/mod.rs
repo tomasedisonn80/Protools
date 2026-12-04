@@ -446,6 +446,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Create Click Track" => "创建节拍器轨",
         "Create Group" => "创建编组",
         "Create a click track in new sessions" => "在新会话中创建节拍器轨道",
+        "Create companion MP3" => "创建配套 MP3",
         "Create up to 128 tracks at a time." => "一次最多可创建 128 条轨道。",
         "Create..." => "创建...",
         "Crossfade Waveforms" => "交叉淡变波形",

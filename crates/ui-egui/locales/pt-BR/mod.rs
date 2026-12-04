@@ -1623,6 +1623,7 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Join us on Discord" => "Participe no Discord",
         "C major" => "Dó maior",
         "Channel format" => "Formato de canal",
+        "Create companion MP3" => "Criar MP3 complementar",
         "Create up to 128 tracks at a time." => "Crie até 128 faixas por vez.",
         "Input trim (dB)" => "Trim de entrada (dB)",
         "Score composer" => "Compositor da partitura",

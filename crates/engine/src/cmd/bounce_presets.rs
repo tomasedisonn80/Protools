@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use soundcraft_model::{BusId, MAX_NAME_CHARS, Session};
 use soundcraft_time::SampleRate;
 
-use super::bounce_sources::{NamedBounceSource, usable_bounce_source_names};
+use super::bounce_sources::{NamedBounceSource, supports_companion_mp3, usable_bounce_source_names};
 use super::{CommandSpec, always, bad, bool_or, str_param};
 use crate::{Engine, Result, cmd};
 
@@ -29,6 +29,8 @@ pub struct BouncePreset {
     pub import_back: bool,
     pub normalize: bool,
     pub dither: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub companion_mp3: bool,
 }
 
 impl Default for BouncePreset {
@@ -44,6 +46,7 @@ impl Default for BouncePreset {
             import_back: false,
             normalize: false,
             dither: false,
+            companion_mp3: false,
         }
     }
 }
@@ -62,6 +65,9 @@ impl BouncePreset {
         if self.sum_mono {
             params["fold_down"] = json!("mono");
         }
+        if self.companion_mp3 {
+            params["companion_mp3"] = json!(true);
+        }
         params
     }
 }
@@ -79,7 +85,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Save Bounce Preset",
             [],
             None,
-            "{name, settings: {format?, source?: bus ID, sources?: [{name, source: bus ID|null for main}], bit_depth?: 16|24|32f (string), sample_rate?, sum_mono?, pad_to_frame?, import_back?, normalize?, dither?}, replace?: false}",
+            "{name, settings: {format?, source?: bus ID, sources?: [{name, source: bus ID|null for main}], bit_depth?: 16|24|32f (string), sample_rate?, sum_mono?, pad_to_frame?, import_back?, normalize?, dither?, companion_mp3?}, replace?: false}",
             always,
             save
         ),
@@ -119,6 +125,9 @@ fn save(engine: &mut Engine, params: &Value) -> Result<Value> {
         .filter(|format| format.is_built())
         .ok_or_else(|| bad(SAVE, "unknown or unsupported bounce format"))?;
     settings.format = format.extension().into();
+    if settings.companion_mp3 && !supports_companion_mp3(format) {
+        return Err(bad(SAVE, "a companion MP3 needs a supported lossless output format"));
+    }
     if !matches!(settings.bit_depth.as_str(), "16" | "24" | "32f") {
         return Err(bad(SAVE, "`bit_depth` must be 16, 24 or 32f"));
     }

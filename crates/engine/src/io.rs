@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod audio_relink;
+mod bounce_output;
 mod bundle;
 mod collect_source;
 mod compact_copy;
@@ -40,6 +41,8 @@ pub use audio_relink::{
     AudioCandidate, AudioCandidateKind, MissingAudioReport, MissingAudioSearch, MissingAudioSource, can_substitute_audio, has_audio_identity,
 };
 pub(crate) use audio_relink::{confirm_audio_relink, relink_audio_identity, substitute_missing_audio};
+pub use bounce_output::{BounceDelivery, BounceFile};
+use bounce_output::{BounceSink, CompanionMp3};
 use bundle::BundleLimits;
 pub use bundle::{BUNDLE_EXTENSION, open_session_bytes, session_bundle};
 pub use collect_source::can_collect_audio_source;
@@ -647,8 +650,6 @@ pub(crate) fn import_video_with_options(
 /// unfinished, leaves any older file there alone.
 pub struct Bounce {
     session: Arc<Session>,
-    path: PathBuf,
-    part: PathBuf,
     span: BounceSpan,
     leading_silence: Samples,
     bus: Option<BusId>,
@@ -662,11 +663,10 @@ pub struct Bounce {
     done: usize,
     gain: f32,
     peak: f32,
-    meter: soundcraft_dsp::meter::LoudnessMeter,
     output_rate: SampleRate,
-    output_frames: u64,
     resample: Option<soundcraft_dsp::offline::StreamingResample>,
-    enc: Option<craft_audio::FileEncoder<Out>>,
+    master: BounceSink,
+    companion: Option<CompanionMp3>,
 }
 
 /// The Broadcast Wave stamp of timeline position `at`: the session's timecode start plus `at`, in
@@ -697,6 +697,7 @@ pub(crate) enum BounceFoldDown {
 pub(crate) struct BounceOutput<'a> {
     pub options: &'a EncodeOptions,
     pub sample_rate: SampleRate,
+    pub companion_mp3: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -745,7 +746,7 @@ impl Bounce {
     ) -> Result<Bounce> {
         let fold = if fold_stereo { BounceFoldDown::Stereo } else { BounceFoldDown::None };
         let span = BounceSpan::new(r, &s, false);
-        let output = BounceOutput { options: opts, sample_rate: s.sample_rate };
+        let output = BounceOutput { options: opts, sample_rate: s.sample_rate, companion_mp3: false };
         Self::new_with_fold(s, path, span, output, bus, normalize, fold)
     }
 
@@ -765,10 +766,6 @@ impl Bounce {
             return Err(EngineError::BadParams("file.bounce_mix".into(), "bounces are limited to 4 hours".into()));
         }
         let (fmt, channels, fold_from, sum_mono) = bounce_layout(&s, bus, fold);
-        let name = path.file_name().map_or_else(|| "bounce".into(), |n| n.to_string_lossy().into_owned());
-        let part = path.with_file_name(format!("{name}.part"));
-        crate::file_access::check_write(path).map_err(EngineError::Io)?;
-        crate::file_access::check_write(&part).map_err(EngineError::Io)?;
         // A WAV bounce says where it starts on the session's timecode, as other DAWs' bounces do,
         // so post and broadcast tools can place it (only WAV has a `bext` chunk to say it in).
         let mut opts = output.options.clone();
@@ -780,23 +777,15 @@ impl Bounce {
         // The speakers of the format's channels (none for Ambisonics), for the WAV speaker mask.
         let wide = u16::try_from(channels).unwrap_or(u16::MAX);
         let opts = &opts.with_layout(craft_audio::ChannelLayout::from_mask_and_channels(fmt.channel_mask(), wide));
-        let out = Out::create(&part).map_err(|err| EngineError::Io(format!("{}: {err}", path.display())))?;
-        let enc = (|| -> std::result::Result<_, craft_audio::AudioError> {
-            let enc = craft_audio::FileEncoder::new(out, opts, to, wide)?;
-            enc.check_room(output_frames)?;
-            Ok(enc)
-        })()
-        .map_err(|err| {
-            let _ = std::fs::remove_file(&part);
-            EngineError::Io(format!("{}: {err}", path.display()))
-        })?;
+        let mut master = BounceSink::open(path, opts, to, wide, output_frames);
+        let companion = output.companion_mp3.then(|| CompanionMp3::open(path, fmt, channels, to, output_frames));
+        if companion.is_none() {
+            master.require_open()?;
+        }
         let render = soundcraft_mix::RangeRender::new(&s, bus, span.audio, BOUNCE_BLOCK_FRAMES);
-        let meter = soundcraft_dsp::meter::LoudnessMeter::new(output_rate.as_f64() as f32, channels);
         let resample = soundcraft_dsp::offline::StreamingResample::new(from, to, channels);
         Ok(Bounce {
             session: s,
-            path: path.to_path_buf(),
-            part,
             span,
             leading_silence: span.leading(),
             bus,
@@ -809,16 +798,15 @@ impl Bounce {
             done: 0,
             gain: 1.0,
             peak: 0.0,
-            meter,
             output_rate,
-            output_frames,
             resample,
-            enc: Some(enc),
+            master,
+            companion,
         })
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        &self.master.path
     }
 
     pub fn range(&self) -> Range {
@@ -830,7 +818,19 @@ impl Bounce {
     }
 
     pub fn output_frames(&self) -> u64 {
-        self.output_frames
+        self.master.frames
+    }
+
+    pub fn has_companion(&self) -> bool {
+        self.companion.is_some()
+    }
+
+    pub fn source_bus(&self) -> Option<BusId> {
+        self.bus
+    }
+
+    pub fn source_name(&self) -> &str {
+        self.bus.and_then(|id| self.session.bus(id)).map_or("Main Mix", |bus| bus.name.as_str())
     }
 
     pub(crate) fn span(&self) -> BounceSpan {
@@ -849,22 +849,30 @@ impl Bounce {
 
     /// Renders blocks until `more` returns false (at least one per call). Returns the finished
     /// bounce once its file is complete.
-    pub fn step(&mut self, mut more: impl FnMut() -> bool) -> Result<Option<Bounced>> {
+    pub fn step(&mut self, more: impl FnMut() -> bool) -> Result<Option<Bounced>> {
+        self.step_delivery(more).map(|delivery| delivery.master.result).transpose()
+    }
+
+    /// Render a bounded slice and return independently committed file results at completion.
+    pub fn step_delivery(&mut self, mut more: impl FnMut() -> bool) -> Option<BounceDelivery> {
         loop {
+            if self.master.failed() && self.companion.as_ref().is_none_or(|companion| companion.sink.failed()) {
+                return Some(self.finish());
+            }
             if (!self.measuring || self.resample.is_some()) && self.leading_silence > 0 {
                 let leading = std::mem::take(&mut self.leading_silence);
-                self.write_silence(leading)?;
+                self.write_silence(leading);
             }
             match self.render.next_block(&self.session) {
                 Some((chunk, n)) => {
                     let gain = if self.resample.is_some() { 1.0 } else { self.gain };
                     fill(&mut self.block, chunk, n, self.fold_from, self.sum_mono, gain);
                     self.done += n;
-                    self.write_block(n)?;
+                    self.write_block(n);
                 }
                 None if self.measuring => {
                     if self.resample.is_some() {
-                        self.finish_pass()?;
+                        self.finish_pass();
                         if let Some(resample) = &mut self.resample {
                             resample.reset();
                         }
@@ -876,58 +884,50 @@ impl Bounce {
                     self.measuring = false;
                     self.render = soundcraft_mix::RangeRender::new(&self.session, self.bus, self.span.audio, BOUNCE_BLOCK_FRAMES);
                 }
-                None => return self.finish().map(Some),
+                None => return Some(self.finish()),
             }
             if !more() {
-                return Ok(None);
+                return None;
             }
         }
     }
 
-    fn write_block(&mut self, frames: usize) -> Result<()> {
+    fn write_block(&mut self, frames: usize) {
         if let Some(resample) = &mut self.resample {
             let output = resample.push(&self.block, frames);
-            return self.write_converted(output);
+            self.write_converted(output);
+        } else if self.measuring {
+            self.peak = self.peak.max(soundcraft_dsp::offline::peak(&self.block));
+        } else {
+            write_sinks(&mut self.master, self.companion.as_mut(), &self.block, frames);
         }
-        self.peak = self.peak.max(soundcraft_dsp::offline::peak(&self.block));
-        if !self.measuring
-            && let Some(enc) = &mut self.enc
-        {
-            self.meter.process(&self.block, frames);
-            enc.write(&self.block, frames).map_err(|error| EngineError::Io(format!("{}: {error}", self.path.display())))?;
-        }
-        Ok(())
     }
 
-    fn write_converted(&mut self, mut block: Vec<Vec<f32>>) -> Result<()> {
+    fn write_converted(&mut self, mut block: Vec<Vec<f32>>) {
         let frames = block.first().map_or(0, Vec::len);
         if frames == 0 {
-            return Ok(());
+            return;
         }
         if self.gain != 1.0 {
             block.iter_mut().flatten().for_each(|sample| *sample *= self.gain);
         }
-        self.peak = self.peak.max(soundcraft_dsp::offline::peak(&block));
-        if !self.measuring
-            && let Some(enc) = &mut self.enc
-        {
-            self.meter.process(&block, frames);
-            enc.write(&block, frames).map_err(|error| EngineError::Io(format!("{}: {error}", self.path.display())))?;
+        if self.measuring {
+            self.peak = self.peak.max(soundcraft_dsp::offline::peak(&block));
+        } else {
+            write_sinks(&mut self.master, self.companion.as_mut(), &block, frames);
         }
-        Ok(())
     }
 
-    fn write_silence(&mut self, mut frames: Samples) -> Result<()> {
+    fn write_silence(&mut self, mut frames: Samples) {
         while frames > 0 {
             let n = frames.min(BOUNCE_BLOCK_FRAMES as Samples) as usize;
             for channel in &mut self.block {
                 channel.clear();
                 channel.resize(n, 0.0);
             }
-            self.write_block(n)?;
+            self.write_block(n);
             frames -= n as Samples;
         }
-        Ok(())
     }
 
     /// Renders the whole bounce (see [`Bounce::step`]).
@@ -939,37 +939,34 @@ impl Bounce {
         }
     }
 
-    fn finish(&mut self) -> Result<Bounced> {
-        if self.enc.is_some() {
-            self.finish_pass()?;
+    pub fn run_delivery(mut self) -> BounceDelivery {
+        loop {
+            if let Some(delivery) = self.step_delivery(|| true) {
+                return delivery;
+            }
         }
-        let bytes = match self.enc.take() {
-            Some(enc) => enc.finish().map_err(|err| EngineError::Io(format!("{}: {err}", self.path.display())))?.complete(&self.part, &self.path)?,
-            None => 0,
-        };
-        Ok(Bounced {
-            bytes,
-            peak_db: soundcraft_dsp::gain_to_db(self.peak),
-            lufs: self.meter.integrated_lufs(),
-            true_peak_db: self.meter.true_peak_db(),
-        })
     }
 
-    fn finish_pass(&mut self) -> Result<()> {
-        self.write_silence(self.span.trailing())?;
+    fn finish(&mut self) -> BounceDelivery {
+        if !self.master.failed() || self.companion.as_ref().is_some_and(|companion| !companion.sink.failed()) {
+            self.finish_pass();
+        }
+        BounceDelivery { master: self.master.finish(), companion: self.companion.as_mut().map(CompanionMp3::finish) }
+    }
+
+    fn finish_pass(&mut self) {
+        self.write_silence(self.span.trailing());
         if let Some(resample) = &mut self.resample {
             let output = resample.finish();
-            self.write_converted(output)?;
+            self.write_converted(output);
         }
-        Ok(())
     }
 }
 
-impl Drop for Bounce {
-    /// Removes the part file unless the bounce completed (which renamed it).
-    fn drop(&mut self) {
-        drop(self.enc.take());
-        let _ = std::fs::remove_file(&self.part);
+fn write_sinks(master: &mut BounceSink, companion: Option<&mut CompanionMp3>, block: &[Vec<f32>], frames: usize) {
+    master.write(block, frames);
+    if let Some(companion) = companion {
+        companion.write(block, frames);
     }
 }
 

@@ -6,7 +6,7 @@ use craft_audio::EncodeFormat;
 use egui::{Align2, vec2};
 use serde_json::{Value, json};
 use soundcraft_engine::Engine;
-use soundcraft_engine::cmd::{BounceFileReport, BouncePreset, NamedBounceSource, PresetRecall};
+use soundcraft_engine::cmd::{BounceFileReport, BouncePreset, NamedBounceSource, PresetRecall, supports_companion_mp3};
 use soundcraft_engine::io::StripNames;
 use soundcraft_engine::score::{ScoreEditorCredits, ScoreLengthUnit, ScoreOrientation, ScorePaper, ScorePaperSize, WrittenRhythmGrid};
 use soundcraft_model::recording::RecordingFormat;
@@ -178,6 +178,7 @@ pub enum Dialog {
         import_back: bool,
         normalize: bool,
         dither: bool,
+        companion_mp3: bool,
     },
     BounceResults(Vec<BounceFileReport>),
     BounceMovie {
@@ -782,6 +783,7 @@ impl Dialogs {
             import_back: false,
             normalize: false,
             dither: false,
+            companion_mp3: false,
         });
     }
 
@@ -2816,6 +2818,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
         import_back,
         normalize,
         dither,
+        companion_mp3,
     } = dialog
     else {
         return None;
@@ -2856,6 +2859,11 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
             "Adds ±1 LSB triangular dither when writing 16- or 24-bit files. Leave it off when the master chain already dithers.",
         ));
     });
+    let can_make_mp3 = supports_companion_mp3(*format);
+    let mut deliver_mp3 = can_make_mp3 && *companion_mp3;
+    ui.add_enabled_ui(can_make_mp3, |ui| {
+        crate::widgets::checkbox(ui, &mut deliver_mp3, crate::localization::text("Create companion MP3"));
+    });
     ui.label(
         egui::RichText::new(crate::localization::text("Bounces the edit selection, or the whole session when nothing is selected."))
             .small()
@@ -2872,6 +2880,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
         import_back: *import_back,
         normalize: *normalize,
         dither: *dither,
+        companion_mp3: deliver_mp3,
     };
     let preset_enter = bounce_presets::controls(ui, app, &mut draft, preset_name, have_source && valid_rate, enter);
     *source = draft.source;
@@ -2884,6 +2893,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
     *import_back = draft.import_back;
     *normalize = draft.normalize;
     *dither = draft.dither;
+    *companion_mp3 = draft.companion_mp3;
     if buttons_enabled(ui, "Bounce", enter && !preset_enter, have_source && valid_rate) {
         let p = bounce_path(path, *format);
         let mut params = draft.params();

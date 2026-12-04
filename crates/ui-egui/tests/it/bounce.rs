@@ -94,6 +94,41 @@ fn add_bounce_signal(session: &mut Session, name: &str, level: f32, route: Route
 }
 
 #[test]
+fn the_bounce_dialog_delivers_a_lossless_master_and_its_companion_mp3() {
+    let dir = scratch("bounce-dialog-companion");
+    let master = dir.join("Delivery.wav");
+    let companion = master.with_extension("mp3");
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("session.new", json!({})).unwrap();
+    add_bounce_signal(app.engine.session_mut(), "Review signal", 0.375, Route::Main);
+
+    open_bounce_dialog(&mut h, &master);
+    h.run();
+    h.get_by_label("Create companion MP3").click();
+    h.run();
+    h.get_by_label("Bounce").click();
+    h.run_steps(3);
+    finish_bounce(&mut h);
+
+    let Some(Dialog::BounceResults(reports)) = &h.state().dialogs.open else {
+        panic!("expected per-file delivery results: {}", h.state().ui.status);
+    };
+    assert_eq!(reports.len(), 2);
+    assert_eq!((&reports[0].path, reports[0].companion), (&master, false));
+    assert_eq!((&reports[1].path, reports[1].companion), (&companion, true));
+    assert!(reports.iter().all(|report| matches!(report.outcome, soundcraft_engine::cmd::BounceFileOutcome::Written { .. })));
+    let (wav, wav_pcm) = craft_audio::decode(&std::fs::read(master).unwrap(), Some("wav")).unwrap();
+    let (mp3, mp3_pcm) = craft_audio::decode(&std::fs::read(companion).unwrap(), Some("mp3")).unwrap();
+    assert_eq!((wav.sample_rate, wav.channels, wav.frames), (48_000, 2, 4800));
+    assert_eq!((mp3.sample_rate, mp3.channels), (48_000, 2));
+    assert!(mp3.frames > wav.frames);
+    assert!(wav_pcm.channels[0][2500] > 0.1);
+    assert!(mp3_pcm.channels[0].iter().any(|&sample| sample > 0.1));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn the_bounce_dialog_delivers_two_chosen_sources_with_independent_names() {
     use egui::accesskit::Role;
 

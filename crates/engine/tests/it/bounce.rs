@@ -29,6 +29,93 @@ fn routed_bounce_fixture() -> (soundcraft_engine::Engine, soundcraft_model::BusI
 }
 
 #[test]
+fn companion_mp3_encodes_the_same_render_and_reports_publication_independently() {
+    use craft_audio::EncodeFormat;
+    use serde_json::json;
+    use soundcraft_model::{ChannelFormat, Clip, TrackKind};
+
+    let dir = scratch("bounce-companion");
+    let dry = dir.join("Reference.wav");
+    let master = dir.join("Delivery.wav");
+    let companion = master.with_extension("mp3");
+    let mut engine = soundcraft_engine::Engine::default();
+    let session = engine.session_mut();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Chirp"));
+    let signal: Vec<f32> = (0..12_000)
+        .map(|i| {
+            let t = f64::from(i) / 48_000.0;
+            let phase = std::f64::consts::TAU * (230.0 + 4000.0 * t) * t;
+            (phase.sin() * (std::f64::consts::PI * t / 0.25).sin() * 0.4) as f32
+        })
+        .collect();
+    let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![signal.clone(), signal.iter().map(|sample| -sample * 0.7).collect()] };
+    let source = soundcraft_engine::io::add_source(session, "Chirp", audio, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Chirp", source, 0, 0, 12_000);
+    soundcraft_engine::edit::place_clip(session, track, clip);
+
+    let mut passes = Vec::new();
+    for (path, companion_mp3) in [(&dry, false), (&master, true)] {
+        let mut job = soundcraft_engine::cmd::bounce_job(
+            &engine,
+            &json!({"path": path, "bit_depth": "32f", "sample_rate": 48000, "start": 0, "end": 12000, "companion_mp3": companion_mp3}),
+        )
+        .unwrap();
+        let mut blocks = 0;
+        let delivery = loop {
+            if let Some(delivery) = job.step_delivery(|| {
+                blocks += 1;
+                false
+            }) {
+                break delivery;
+            }
+        };
+        assert!(delivery.master.result.is_ok());
+        assert_eq!(delivery.companion.is_some_and(|file| file.result.is_ok()), companion_mp3);
+        passes.push(blocks);
+    }
+    assert!(passes[0] > 1);
+    assert_eq!(passes[0], passes[1]);
+
+    let master_bytes = std::fs::read(&master).unwrap();
+    assert_eq!(master_bytes, std::fs::read(&dry).unwrap());
+    let (master_info, master_pcm) = craft_audio::decode(&master_bytes, Some("wav")).unwrap();
+    assert_eq!((master_info.sample_rate, master_info.channels, master_info.frames), (48_000, 2, 12_000));
+    let mp3_bytes = std::fs::read(&companion).unwrap();
+    let expected_mp3 = craft_audio::encode(&master_pcm, &EncodeOptions::new(EncodeFormat::Mp3)).unwrap();
+    let (mp3_info, mp3_pcm) = craft_audio::decode(&mp3_bytes, Some("mp3")).unwrap();
+    let (_, expected_pcm) = craft_audio::decode(&expected_mp3, Some("mp3")).unwrap();
+    assert_eq!((mp3_info.sample_rate, mp3_info.channels), (48_000, 2));
+    assert_eq!(mp3_pcm.channels, expected_pcm.channels);
+    let priming = u64::from(craft_audio::mp3::DELAY);
+    assert_eq!(mp3_info.frames, (master_info.frames + priming).div_ceil(1152) * 1152);
+    let correlation = |delay: usize| master_pcm.channels[0].iter().zip(&mp3_pcm.channels[0][delay..]).step_by(4).map(|(a, b)| a * b).sum::<f32>();
+    let delay = (0..2200).max_by(|&a, &b| correlation(a).total_cmp(&correlation(b))).unwrap();
+    assert!(delay.abs_diff(priming as usize) <= 1, "decoded alignment was {delay} samples");
+    assert!(correlation(delay) > correlation(0) * 2.0);
+
+    let blocked = dir.join("Blocked.wav");
+    let blocked_mp3 = blocked.with_extension("mp3");
+    std::fs::create_dir(&blocked_mp3).unwrap();
+    std::fs::write(blocked_mp3.join("keep"), b"unrelated data").unwrap();
+    let report = engine
+        .execute(
+            "file.bounce_mix",
+            &json!({"path": blocked, "bit_depth": "32f", "sample_rate": 48000, "start": 0, "end": 12000, "companion_mp3": true}),
+        )
+        .unwrap();
+    assert_eq!(report["status"], "partial_failure");
+    assert_eq!(report["files"][0]["status"], "written");
+    assert_eq!(report["files"][0]["companion_mp3"], false);
+    assert_eq!(report["files"][1]["status"], "failed");
+    assert_eq!(report["files"][1]["companion_mp3"], true);
+    assert_eq!(report["files"][1]["path"], json!(blocked_mp3));
+    assert_eq!(std::fs::read(blocked).unwrap(), master_bytes);
+    assert_eq!(std::fs::read(blocked_mp3.join("keep")).unwrap(), b"unrelated data");
+    assert!(std::fs::read_dir(&dir).unwrap().all(|entry| !entry.unwrap().file_name().to_string_lossy().ends_with(".part")));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_saved_bounce_preset_applies_to_a_new_destination_after_reopening_the_project() {
     use serde_json::json;
 

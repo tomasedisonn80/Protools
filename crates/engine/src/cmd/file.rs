@@ -192,7 +192,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             super::bounce_destination::configure
         ),
-        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), preset?: name (defaults overridden by explicit settings), format?: wav|aiff|flac|mp3, bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, sources?: [{name, source}] (individually named output files, replaces source), normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames)}", always, bounce),
+        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), preset?: name (defaults overridden by explicit settings), format?: wav|aiff|flac|mp3, bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, sources?: [{name, source}] (individually named output files, replaces source), normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames), companion_mp3?: false (also encode the lossless mix as MP3)}", always, bounce),
         cmd!(noundo "file.bounce_movie", "Bounce Movie...", ["File"], None,
             "{path: .mov file, start?, end?, timecode?: true, audio?: pcm|aac (default pcm), replace?: false} — renders picture and the main mix on the session frame grid", always, bounce_movie),
         cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
@@ -653,6 +653,12 @@ fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
         return super::bounce_sources::bounce_batch(e, p, sources).map(|batch| batch.run());
     }
     let job = build_bounce_job(e, p)?;
+    if job.has_companion() {
+        let source = super::bounce_sources::NamedBounceSource { name: job.source_name().into(), source: job.source_bus() };
+        let padded = bool_or(p, "pad_to_frame", false).then(|| job.span());
+        let files = super::bounce_sources::delivery_reports(source, job.run_delivery());
+        return Ok(super::bounce_sources::reports_json(files, padded));
+    }
     let path = job.path().to_string_lossy().into_owned();
     let sample_rate = job.output_sample_rate();
     let frames = job.output_frames();
@@ -725,17 +731,14 @@ pub(super) struct BouncePlan {
     pub pad_to_frame: bool,
     pub options: craft_audio::EncodeOptions,
     pub rate: SampleRate,
+    pub companion_mp3: bool,
     normalize: bool,
     fold: BounceFoldDown,
 }
 
 impl BouncePlan {
-    pub fn session_rate(&self) -> u32 {
-        self.session.sample_rate.hz()
-    }
-
     pub fn start(&self, path: &Path, project: Option<&(PathBuf, String)>, bus: Option<BusId>) -> Result<Bounce> {
-        let output = BounceOutput { options: &self.options, sample_rate: self.rate };
+        let output = BounceOutput { options: &self.options, sample_rate: self.rate, companion_mp3: self.companion_mp3 };
         let start = || Bounce::new_with_fold(Arc::clone(&self.session), path, self.span, output, bus, self.normalize, self.fold);
         match project {
             Some((root, folder)) => crate::io::with_project_bounce_folder(root, Path::new(folder), start),
@@ -785,7 +788,18 @@ pub(super) fn plan_bounce(e: &Engine, p: &Value) -> Result<(BouncePlan, super::b
         fold => fold,
     };
     let destination = super::bounce_destination::destination(e, path, format.extension())?;
-    Ok((BouncePlan { session: e.session_arc(), span, pad_to_frame, options: opts, rate, normalize, fold }, destination))
+    let companion_mp3 = p
+        .get("companion_mp3")
+        .map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad("file.bounce_mix", "`companion_mp3` must be a boolean")))?;
+    if companion_mp3 {
+        if !super::bounce_sources::supports_companion_mp3(format) {
+            return Err(bad("file.bounce_mix", "a companion MP3 needs a supported lossless output format"));
+        }
+        if destination.path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| extension.eq_ignore_ascii_case("mp3")) {
+            return Err(bad("file.bounce_mix", "choose a lossless file name distinct from the companion MP3"));
+        }
+    }
+    Ok((BouncePlan { session: e.session_arc(), span, pad_to_frame, options: opts, rate, companion_mp3, normalize, fold }, destination))
 }
 
 /// Write the score of the chosen MIDI tracks as MusicXML (or SVG when `svg`).

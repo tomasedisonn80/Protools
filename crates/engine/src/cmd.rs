@@ -101,7 +101,8 @@ pub use automation_pattern::{AutomationPattern, automation_pattern_points};
 pub use bounce_destination::{bounce_folder, project_bounce_path};
 pub use bounce_presets::{BouncePreset, bounce_preset_names};
 pub use bounce_sources::{
-    BounceBatch, BounceFileOutcome, BounceFileReport, MAX_BOUNCE_SOURCES, NamedBounceSource, bounce_batch_job, usable_bounce_source_names,
+    BounceBatch, BounceFileOutcome, BounceFileReport, MAX_BOUNCE_SOURCES, NamedBounceSource, bounce_batch_job, delivery_reports,
+    supports_companion_mp3, usable_bounce_source_names,
 };
 pub use file::{bounce_job, movie_bounce_job};
 

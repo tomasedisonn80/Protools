@@ -68,7 +68,7 @@ pub(super) fn show_results(ui: &mut Ui, files: &[BounceFileReport], enter: bool)
         for file in files {
             let path = file.path.display();
             match &file.outcome {
-                BounceFileOutcome::Written(_) => ui.label(crate::localized_format!("Wrote {path}", path = path)),
+                BounceFileOutcome::Written { .. } => ui.label(crate::localized_format!("Wrote {path}", path = path)),
                 BounceFileOutcome::Failed(err) => {
                     ui.label(crate::localized_format!("Could not write {path}\n{error}", path = path, error = crate::localization::error_text(err)))
                 }

@@ -5,8 +5,8 @@ use crate::SoundApp;
 use crate::import::{BounceImport, start_bounced, with_launch_access};
 use crate::theme::{Tokens, bold};
 use serde_json::Value;
-use soundcraft_engine::cmd::{BounceBatch, BounceFileOutcome, bounce_batch_job};
-use soundcraft_engine::{Result, file_access, io::{Bounce, Bounced, MovieBounce}};
+use soundcraft_engine::cmd::{BounceBatch, BounceFileOutcome, BounceFileReport, NamedBounceSource, bounce_batch_job, delivery_reports};
+use soundcraft_engine::{Result, file_access, io::{Bounce, BounceDelivery, MovieBounce}};
 
 enum Delivery {
     Single(Box<Bounce>),
@@ -15,7 +15,7 @@ enum Delivery {
 }
 
 enum Done {
-    Audio(Bounced),
+    Audio(BounceDelivery),
     Batch,
     Movie,
 }
@@ -92,7 +92,7 @@ fn start_job(app: &mut SoundApp, params: &Value, movie: bool) {
 pub fn step(app: &mut SoundApp, ctx: &egui::Context) {
     let Some(mut bounce) = app.bounce.take() else { return };
     let completion = with_launch_access(bounce.launch.roots.as_ref(), || match &mut bounce.job {
-        Delivery::Single(job) => job.step(slice()).map(|done| done.map(Done::Audio)),
+        Delivery::Single(job) => Ok(job.step_delivery(slice()).map(Done::Audio)),
         Delivery::Batch(job) => Ok(job.step(slice()).then_some(Done::Batch)),
         Delivery::Movie(job) => job.step(slice()).map(|done| done.map(|_| Done::Movie)),
     });
@@ -101,20 +101,11 @@ pub fn step(app: &mut SoundApp, ctx: &egui::Context) {
             app.bounce = Some(bounce);
             ctx.request_repaint();
         }
-        Ok(Some(Done::Audio(done))) => {
-            app.ui.status = crate::localized_format!(
-                "Bounced {} (peak {:.1} dBFS, {:.1} LUFS)",
-                bounce.path().file_name().unwrap_or_default().to_string_lossy(),
-                done.peak_db,
-                done.lufs
-            );
-            if bounce.import_back {
-                start_bounced(app, bounce.path(), bounce.range().start, bounce.launch.clone());
-            }
-        }
+        Ok(Some(Done::Audio(delivery))) => report_audio(app, bounce, delivery),
         Ok(Some(Done::Batch)) => {
             if let Delivery::Batch(job) = bounce.job {
-                report_batch(app, *job, bounce.launch, bounce.import_back);
+                let at = job.range().start;
+                report_files(app, job.into_reports(), at, bounce.launch, bounce.import_back);
             }
         }
         Ok(Some(Done::Movie)) => {
@@ -125,14 +116,34 @@ pub fn step(app: &mut SoundApp, ctx: &egui::Context) {
     }
 }
 
-fn report_batch(app: &mut SoundApp, job: BounceBatch, launch: BounceImport, import_back: bool) {
-    let start = job.range().start;
-    let files = job.into_reports();
+fn report_audio(app: &mut SoundApp, bounce: RunningBounce, delivery: BounceDelivery) {
+    if delivery.companion.is_some() && let Delivery::Single(job) = &bounce.job {
+        let source = NamedBounceSource { name: job.source_name().into(), source: job.source_bus() };
+        report_files(app, delivery_reports(source, delivery), bounce.range().start, bounce.launch, bounce.import_back);
+        return;
+    }
+    match delivery.master.result {
+        Ok(done) => {
+            app.ui.status = crate::localized_format!(
+                "Bounced {} (peak {:.1} dBFS, {:.1} LUFS)",
+                bounce.path().file_name().unwrap_or_default().to_string_lossy(),
+                done.peak_db,
+                done.lufs
+            );
+            if bounce.import_back {
+                start_bounced(app, bounce.path(), bounce.range().start, bounce.launch.clone());
+            }
+        }
+        Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
+    }
+}
+
+fn report_files(app: &mut SoundApp, files: Vec<BounceFileReport>, start: i64, launch: BounceImport, import_back: bool) {
     let mut written = 0;
     for file in &files {
-        if matches!(file.outcome, BounceFileOutcome::Written(_)) {
+        if matches!(file.outcome, BounceFileOutcome::Written { .. }) {
             written += 1;
-            if import_back {
+            if import_back && !file.companion {
                 start_bounced(app, &file.path, start, launch.clone());
             }
         }
@@ -185,7 +196,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     if cancel && let Some(RunningBounce { job, launch, .. }) = app.bounce.take() {
         match job {
             Delivery::Single(_) | Delivery::Movie(_) => app.ui.status = crate::localization::text("Bounce cancelled").into(),
-            Delivery::Batch(job) => report_batch(app, *job, launch, false),
+            Delivery::Batch(job) => {
+                let at = job.range().start;
+                report_files(app, job.into_reports(), at, launch, false);
+            }
         }
     }
 }

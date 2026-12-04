@@ -11,11 +11,16 @@ use soundcraft_time::Range;
 
 use super::bounce_destination::Destination;
 use super::file::{BouncePlan, bounce_bus, plan_bounce};
-use crate::io::{Bounce, Bounced};
+use crate::io::{Bounce, BounceDelivery, BounceFile, BounceSpan, Bounced};
 use crate::{Engine, Result, cmd::bad};
 
 const COMMAND: &str = "file.bounce_mix";
 pub const MAX_BOUNCE_SOURCES: usize = 16;
+
+pub fn supports_companion_mp3(format: craft_audio::EncodeFormat) -> bool {
+    use craft_audio::EncodeFormat::{Aiff, Alac, Flac, Mp3, Wav};
+    Mp3.is_built() && matches!(format, Wav | Aiff | Flac | Alac) && format.is_built()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,7 +78,7 @@ struct Entry {
 
 #[derive(Clone, Debug)]
 pub enum BounceFileOutcome {
-    Written(Bounced),
+    Written { info: Bounced, sample_rate: u32, frames: u64 },
     Failed(String),
     Cancelled,
 }
@@ -82,13 +87,33 @@ pub enum BounceFileOutcome {
 pub struct BounceFileReport {
     pub source: NamedBounceSource,
     pub path: PathBuf,
+    pub companion: bool,
     pub outcome: BounceFileOutcome,
 }
 
 impl Entry {
-    fn report(self, outcome: BounceFileOutcome) -> BounceFileReport {
-        BounceFileReport { source: self.source, path: self.path, outcome }
+    fn unfinished(self, companion: bool, outcome: BounceFileOutcome) -> impl Iterator<Item = BounceFileReport> {
+        let mp3 = companion.then(|| BounceFileReport {
+            source: self.source.clone(),
+            path: self.path.with_extension("mp3"),
+            companion: true,
+            outcome: outcome.clone(),
+        });
+        std::iter::once(BounceFileReport { source: self.source, path: self.path, companion: false, outcome }).chain(mp3)
     }
+}
+
+pub fn delivery_reports(source: NamedBounceSource, delivery: BounceDelivery) -> Vec<BounceFileReport> {
+    let report = |file: BounceFile, companion| BounceFileReport {
+        source: source.clone(),
+        path: file.path,
+        companion,
+        outcome: match file.result {
+            Ok(info) => BounceFileOutcome::Written { info, sample_rate: file.sample_rate, frames: file.frames },
+            Err(error) => BounceFileOutcome::Failed(error.to_string()),
+        },
+    };
+    std::iter::once(report(delivery.master, false)).chain(delivery.companion.map(|file| report(file, true))).collect()
 }
 
 pub struct BounceBatch {
@@ -137,7 +162,8 @@ impl BounceBatch {
     }
 
     pub fn progress(&self) -> f32 {
-        (self.completed.len() as f32 + self.active.as_ref().map_or(0.0, |(_, bounce)| bounce.progress())) / self.total as f32
+        let done = self.total - self.pending.len() - usize::from(self.active.is_some());
+        (done as f32 + self.active.as_ref().map_or(0.0, |(_, bounce)| bounce.progress())) / self.total as f32
     }
 
     /// Advance up to one destination. A failed file is dropped before the next one starts.
@@ -147,14 +173,13 @@ impl BounceBatch {
         {
             match self.plan.start(&entry.path, self.destination.project.as_ref(), entry.source.source) {
                 Ok(bounce) => self.active = Some((entry, bounce)),
-                Err(error) => self.completed.push(entry.report(BounceFileOutcome::Failed(error.to_string()))),
+                Err(error) => self.completed.extend(entry.unfinished(self.plan.companion_mp3, BounceFileOutcome::Failed(error.to_string()))),
             }
         }
         if let Some((entry, mut bounce)) = self.active.take() {
-            match bounce.step(more) {
-                Ok(None) => self.active = Some((entry, bounce)),
-                Ok(Some(done)) => self.completed.push(entry.report(BounceFileOutcome::Written(done))),
-                Err(error) => self.completed.push(entry.report(BounceFileOutcome::Failed(error.to_string()))),
+            match bounce.step_delivery(more) {
+                None => self.active = Some((entry, bounce)),
+                Some(delivery) => self.completed.extend(delivery_reports(entry.source, delivery)),
             }
         }
         self.active.is_none() && self.pending.is_empty()
@@ -164,57 +189,59 @@ impl BounceBatch {
     pub fn into_reports(mut self) -> Vec<BounceFileReport> {
         if let Some((entry, bounce)) = self.active.take() {
             drop(bounce);
-            self.completed.push(entry.report(BounceFileOutcome::Cancelled));
+            self.completed.extend(entry.unfinished(self.plan.companion_mp3, BounceFileOutcome::Cancelled));
         }
-        self.completed.extend(self.pending.drain(..).map(|entry| entry.report(BounceFileOutcome::Cancelled)));
+        self.completed.extend(self.pending.drain(..).flat_map(|entry| entry.unfinished(self.plan.companion_mp3, BounceFileOutcome::Cancelled)));
         self.completed
     }
 
     pub(super) fn run(mut self) -> Value {
         while !self.step(|| true) {}
-        let frames = soundcraft_dsp::offline::resampled_frames(self.range().len() as u64, self.plan.session_rate(), self.plan.rate.hz());
-        let mut written = 0;
-        let files: Vec<_> = self
-            .completed
-            .iter()
-            .map(|file| {
-                let mut result = json!({"name": file.source.name, "source": file.source.source, "path": file.path});
-                match &file.outcome {
-                    BounceFileOutcome::Written(done) => {
-                        written += 1;
-                        result["status"] = json!("written");
-                        result["bytes"] = json!(done.bytes);
-                        result["frames"] = json!(frames);
-                        result["sample_rate"] = json!(self.plan.rate.hz());
-                        result["seconds"] = json!(frames as f64 / self.plan.rate.as_f64());
-                        result["peak_db"] = json!(done.peak_db);
-                        result["lufs"] = json!(done.lufs);
-                        result["true_peak_db"] = json!(done.true_peak_db);
-                    }
-                    BounceFileOutcome::Failed(error) => {
-                        result["status"] = json!("failed");
-                        result["error"] = json!(error);
-                    }
-                    BounceFileOutcome::Cancelled => result["status"] = json!("cancelled"),
-                }
-                result
-            })
-            .collect();
-        let failed = self.total - written;
-        let status = if failed == 0 {
-            "complete"
-        } else if written == 0 {
-            "failed"
-        } else {
-            "partial_failure"
-        };
-        let mut result = json!({"status": status, "written": written, "failed": failed, "files": files});
-        if self.plan.pad_to_frame {
-            let span = self.plan.span;
-            result["requested_range"] = json!(span.audio);
-            result["delivery_range"] = json!(span.delivery);
-            result["padding"] = json!({"before_samples": span.leading(), "after_samples": span.trailing()});
-        }
-        result
+        reports_json(self.completed, self.plan.pad_to_frame.then_some(self.plan.span))
     }
+}
+
+pub(super) fn reports_json(reports: Vec<BounceFileReport>, padded: Option<BounceSpan>) -> Value {
+    let total = reports.len();
+    let mut written = 0;
+    let files: Vec<_> = reports
+        .into_iter()
+        .map(|file| {
+            let mut result = json!({"name": file.source.name, "source": file.source.source, "path": file.path, "companion_mp3": file.companion});
+            match file.outcome {
+                BounceFileOutcome::Written { info, sample_rate, frames } => {
+                    written += 1;
+                    result["status"] = json!("written");
+                    result["bytes"] = json!(info.bytes);
+                    result["frames"] = json!(frames);
+                    result["sample_rate"] = json!(sample_rate);
+                    result["seconds"] = json!(frames as f64 / f64::from(sample_rate));
+                    result["peak_db"] = json!(info.peak_db);
+                    result["lufs"] = json!(info.lufs);
+                    result["true_peak_db"] = json!(info.true_peak_db);
+                }
+                BounceFileOutcome::Failed(error) => {
+                    result["status"] = json!("failed");
+                    result["error"] = json!(error);
+                }
+                BounceFileOutcome::Cancelled => result["status"] = json!("cancelled"),
+            }
+            result
+        })
+        .collect();
+    let failed = total - written;
+    let status = if failed == 0 {
+        "complete"
+    } else if written == 0 {
+        "failed"
+    } else {
+        "partial_failure"
+    };
+    let mut result = json!({"status": status, "written": written, "failed": failed, "files": files});
+    if let Some(span) = padded {
+        result["requested_range"] = json!(span.audio);
+        result["delivery_range"] = json!(span.delivery);
+        result["padding"] = json!({"before_samples": span.leading(), "after_samples": span.trailing()});
+    }
+    result
 }
