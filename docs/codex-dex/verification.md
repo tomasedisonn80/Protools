@@ -1,11 +1,11 @@
 # Codex-Dex Linux verification
 
-Candidate `a2a96803` has Linux regression evidence for **651** of the [1,000 inventoried workflows](parity.md).
-**349** inventory entries remain open.
+Candidate `debceed2` has Linux regression evidence for **662** of the [1,000 inventoried workflows](parity.md).
+**338** inventory entries remain open.
 
-All 24 selected Linux tests passed in the latest checkpoint. Twelve new workflows cover renderer input
-routing and independent bed and object monitoring, editable surround height, picture replacement and
-drag and drop, clip loop editing, independent drum lane timing, and Workspace copy batches and priority.
+All 20 selected Linux tests passed in the latest checkpoint. Eleven new workflows cover renderer
+connections, rate compatibility and remote input declarations, fixed picture dimensions, overlapping
+groups, Latch resume, drum step probability and pitch, AAF dissolve import, and packed BWF stems.
 The scoped file-access guard passed.
 
 The full native Linux desktop and CLI build at `33333272` passed an Xvfb playtest. It reopened an
@@ -19,6 +19,7 @@ simulated devices.
 | DX-001 | Export a selected edit as linked-media AAF | `export_selected_aaf_keeps_sample_positions_offsets_and_linked_channel_order` |
 | DX-002 | Open AAF with embedded audio media | `imports_embedded_aaf_without_sidecars_with_exact_edits_and_pcm` · `refuses_missing_or_truncated_referenced_aaf_essence_transactionally` |
 | DX-003 | Bring AAF sequences with mixed media rates into one session | `mixed_rate_aaf_media_preserves_edit_positions_offsets_and_pitch` · `rust_reader_imports_mixed_rate_aaf_and_saves_converted_media` |
+| DX-004 | Import AAF transitions as editable audio crossfades | `aaf_imported_dissolve_is_audible_and_its_boundary_can_be_nudged_and_undone` |
 | DX-005 | Import AAF clip gain | `rust_reader_imports_constant_gain_as_a_single_editable_clip_adjustment` |
 | DX-006 | Import legacy OMF audio edits | `omf_imports_embedded_and_linked_pcm_edits_with_source_offsets_and_one_undo` · `omf_rejects_unsupported_transitions_without_appending_any_tracks` |
 | DX-007 | Deliver edited tracks as OMF | `grouped_bento_directory_preserves_heap_across_block_boundaries` · `grouped_bento_refuses_truncated_and_cross_block_directory_operations` · `omf_exports_selected_edits_order_offsets_and_relative_media_manifest` |
@@ -111,6 +112,7 @@ simulated devices.
 | DX-149 | Show the effective composite of main and trim automation before coalescing | `volume_composite_view_exposes_three_read_only_levels` · `volume_composite_matches_render_across_separate_breakpoints_and_the_fader_limit` |
 | DX-150 | Automatically thin data after a recording pass | `automation_thins_only_written_data_within_tolerance_and_one_undo` |
 | DX-151 | Constrain a breakpoint to the preceding or following automation value | `constrained_breakpoints_copy_the_requested_neighbors_and_undo_individually` |
+| DX-152 | Resume writing from the prior punch point on a resumed latch pass | `resume_last_latch_rejoins_the_saved_punch_without_changing_preroll_pcm` |
 | DX-153 | Keep a member's effective automation when removing its VCA assignment | `removing_one_vca_member_can_preserve_its_rendered_level_and_mute` |
 | DX-154 | Show only whole files or only edited subclips in the clip list | `clip_list_category_filters_compose_with_the_name_query` |
 | DX-155 | Sort the clip list by an editable metadata column | `clip_list_sorts_by_start_and_name_with_stable_ties_and_selection` |
@@ -263,6 +265,8 @@ simulated devices.
 | DX-380 | Advance or delay an entire drum lane relative to its grid | `signed_lane_offset_advances_and_delays_hits_without_reprogramming_steps` |
 | DX-381 | Use an independent subdivision rate for each drum lane | `independent_lane_subdivisions_keep_eighths_and_triplets_on_host_time` |
 | DX-382 | Play a drum pattern row in a specified direction | `drum_lane_direction_changes_sparse_step_order_without_repeating_endpoints` |
+| DX-383 | Set the probability of individual sequencer steps | `drum_step_probability_respects_zero_certainty_and_a_repeatable_pattern_seed` |
+| DX-384 | Change pitch for one drum sequencer step without retuning the pad | `sequencer_step_pitch_transposes_only_that_hit_and_keeps_the_assigned_pad` |
 | DX-395 | Balance early reflections independently of the reverb tail | `early_reflection_level_changes_only_early_reverb_and_tail_can_be_muted_independently` |
 | DX-399 | Read momentary, short-term and integrated loudness while mixing | `live_main_output_tracks_loudness_windows_across_a_level_change_and_reset` · `desktop_loudness_window_exposes_playing_pcm_and_reset_to_accessibility` |
 | DX-400 | Inspect a rolling graph of loudness and true peak | `loudness_history_retains_only_its_latest_minute_in_sample_order` · `desktop_loudness_window_exposes_playing_pcm_and_reset_to_accessibility` |
@@ -342,6 +346,7 @@ simulated devices.
 | DX-564 | Toggle a group by its letter with group keyboard focus | `group_letters_toggle_only_with_groups_keyboard_focus` |
 | DX-565 | Link tracks of a type through the built-in All group | `built_in_all_group_links_only_active_tracks_of_the_same_type` · `all_group_row_enables_same_type_fader_gestures` |
 | DX-566 | Preserve linked fader offsets after a member hits its limit | `linked_faders_recover_their_offset_and_pcm_after_hitting_the_ceiling` |
+| DX-567 | Resolve conflicting linked fader gestures using group precedence | `overlapping_mix_groups_move_a_shared_fader_once_using_the_groups_own_priority` |
 | DX-568 | Select only members showing automation during a grouped automation edit | `grouped_automation_range_expands_only_to_automation_views` · `selector_drag_groups_matching_automation_views_from_its_origin_track` |
 | DX-570 | Link compatible plugin controls across a mix group | `mix_groups_link_matching_plugin_controls_in_the_configured_slot` |
 | DX-571 | Link send level gestures by slot across a mix group | `mix_groups_link_send_level_changes_by_slot_and_preserve_offsets` |
@@ -505,6 +510,8 @@ simulated devices.
 | DX-768 | Hide and reveal individual alternate lanes from the Track List | `track_list_can_hide_and_reveal_one_alternate_playlist_lane` |
 | DX-769 | Cycle a selected audio range through its adjacent takes without switching the main playlist | `range_audition_cycles_three_takes_and_restores_exact_original_boundaries` · `the_playlist_selector_auditions_the_selection_without_switching_the_main_playlist` |
 | DX-770 | Create a pre-splice or post-splice crossfade from a range abutting the edit | `a_selection_abutting_the_splice_crossfades_only_on_its_side` · `the_fades_shortcut_previews_and_applies_a_crossfade_abutting_the_splice` |
+| DX-775 | Set a picture engine raster independent of imported media dimensions | `rendered_movie_keeps_a_fixed_canvas_for_two_original_picture_sizes` · `video_window_presents_two_source_sizes_at_the_chosen_picture_raster` |
+| DX-776 | Match new picture imports to the session's established video rate | `importing_with_a_picture_rate_match_rejects_mismatches_before_editing` · `video_window_enables_picture_rate_matching_and_reports_the_reference` |
 | DX-777 | Warn when the video rate and session timecode rate differ | `frame_rate_mismatch_compares_fractional_rates_and_ignores_drop_frame_numbering` · `matching_the_timecode_rate_clears_the_warning_and_keeps_the_picture` |
 | DX-780 | Import several picture clips with a chosen gap between them | `batch_picture_import_preserves_order_and_exact_gaps_in_one_undo` · `video_import_dialog_accepts_multiple_files_and_a_keyboard_entered_gap` |
 | DX-781 | Place picture at its embedded movie timecode during import | `embedded_movie_timecode_maps_source_frames_to_an_exact_project_sample` · `video_import_dialog_switches_between_embedded_timecode_and_an_explicit_position` |
@@ -546,6 +553,9 @@ simulated devices.
 | DX-822 | Restrict an object's presentation to a selected speaker zone | `an_object_stays_in_the_selected_front_speaker_zone_after_moving_to_the_rear` · `output_controls_expand_the_object_marker_without_moving_its_center` · `changing_a_playing_objects_zone_updates_the_existing_mixer_on_the_next_block` |
 | DX-823 | Set object extent independently of its position | `object_extent_spreads_signal_without_moving_the_center_and_survives_reopen` · `output_controls_expand_the_object_marker_without_moving_its_center` |
 | DX-824 | Calculate and commit editable height automation from existing horizontal pan curves | `committing_automatic_height_matches_multichannel_pcm_and_exposes_an_editable_lane` · `output_window_commits_automatic_height_to_the_editable_height_lane` |
+| DX-828 | Connect an external spatial renderer and report its connection state | `renderer_reports_a_real_link_loss_then_reconnects_with_routing_intact` |
+| DX-829 | Validate session sample and timecode rates against the configured renderer | `renderer_reports_audio_rate_and_drop_frame_mismatches_and_accepts_a_compatible_session` |
+| DX-830 | Import available bed and object input assignments from a connected renderer | `renderer_import_keeps_named_formats_and_reports_conflicts_without_reassigning_a_bus` · `renderer_window_imports_remote_bed_and_objects_and_shows_the_unrelated_name_conflict` |
 | DX-831 | Generate an initial set of bed and object paths for an internal renderer | `renderer_defaults_keep_their_addresses_and_do_not_repurpose_existing_bus_names` · `renderer_creates_repeatable_bed_and_object_input_paths_from_the_window` |
 | DX-832 | Mute all beds or all objects independently for monitor playback | `renderer_mutes_bed_and_object_pcm_independently_without_changing_the_document` |
 | DX-845 | Keep track timebase, input and solo-safe state after Commit | `commit_retains_track_timebase_input_and_solo_safe_without_running_rendered_inserts_twice` · `commit_menu_retains_tick_timebase_input_and_solo_safe` |
@@ -562,6 +572,7 @@ simulated devices.
 | DX-857 | Deliver a single summed mono bounce from a multichannel source | `mono_bounce_sums_both_stereo_channels_into_one_file` |
 | DX-858 | Bounce standalone AAC audio with selectable encoding quality | `bounce_dialog_writes_standalone_aac_with_constant_bitrate_or_variable_quality` |
 | DX-860 | Default a bounce location to a named folder relative to the saved session | `saved_default_bounce_folder_follows_the_project_after_a_move` · `bounce_dialog_recalls_a_default_subfolder_from_the_moved_session` |
+| DX-861 | Pack several mix sources into one interleaved broadcast WAV with stem labels | `bounce_dialog_packs_stereo_and_surround_stems_in_the_named_channel_order` |
 | DX-862 | Choose session bit depth from the New Session dialog | `new_session_depth_survives_saving_and_reopening` |
 | DX-863 | Create a saved session in one of several remembered locations | `saved_projects_use_selected_roots_and_keep_managed_media_there` |
 | DX-866 | Choose WAV or AIFF as the format for new recorded takes | `sessions_reopen_wav_and_aiff_takes_after_moving_them_from_the_capture_folder` · `float_aiff_and_wav_take_files_checkpoint_and_split_on_whole_frames` |
