@@ -120,6 +120,7 @@ fn keep_media(copy: &mut Session) {
         .chain(copy.tracks.iter().flat_map(|track| track.mixer.inserts.iter().flatten().filter_map(|insert| insert.sample)))
         .chain(soundcraft_model::freeze::caches(&copy.edit).map(|(_, cache)| cache.source))
         .chain(crate::captured_clips::sources(copy))
+        .chain(crate::clip_group_file::reusable_sources(copy))
         .chain(copy.room_tone.iter().map(|tone| tone.source))
         .collect();
     let pictures: HashSet<_> = copy.all_clips().filter_map(|clip| clip.video_source()).collect();

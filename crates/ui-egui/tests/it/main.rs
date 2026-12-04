@@ -58,6 +58,7 @@ mod pro_tools_keys;
 mod record_hint;
 mod recording_allocation;
 mod rename_dialog;
+mod reusable_clip_group;
 mod rtp_window;
 mod sampler_window;
 mod save_as_replace;

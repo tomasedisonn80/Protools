@@ -167,6 +167,7 @@ fn services(log_dir: Option<std::path::PathBuf>) -> Services {
                 "session.open" | "file.import_session_data" => d.add_filter("SoundCraft Session", &["scraft"]),
                 "workspace.catalog_open" => d.add_filter("SoundCraft Media Catalog", &["json"]),
                 "file.import_aaf" => d.add_filter("AAF session data", &["aaf"]),
+                "file.import_clip_groups" => d.add_filter("SoundCraft Clip Group", &["scgrp"]),
                 "file.import_audio" => d.add_filter("Audio", audio_import_extensions()),
                 "file.import_midi" => d.add_filter("MIDI", &["mid", "midi", "smf"]),
                 "track.load_preset"

@@ -2,6 +2,10 @@
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
         "Channel {}" => "Canal {}",
+        "Import into Clip List only" => "Importar solo a la lista de clips",
+        "Clip group {name}" => "Grupo de clips {name}",
+        "Place on New Tracks" => "Colocar en pistas nuevas",
+        "Remove Reusable Clip Group" => "Quitar grupo de clips reutilizable",
         "Read Lane Automation" => "Leer la automatización del carril",
         "Write Lane Automation" => "Escribir la automatización del carril",
         "Release Latched Automation" => "Liberar la automatización retenida por Latch",

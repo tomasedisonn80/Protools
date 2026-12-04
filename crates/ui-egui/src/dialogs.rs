@@ -536,6 +536,7 @@ pub struct Dialogs {
     preserve_native_audio: bool,
     audio_resample_quality: soundcraft_engine::io::ResampleQuality,
     reference_clip_group_media: bool,
+    clip_group_list_only: bool,
     adopt_loop_tempo: bool,
     conform_loop_tempo: bool,
     /// Runs once the session has been saved from `SaveChanges`.
@@ -844,6 +845,9 @@ impl Dialogs {
             self.audio_resample_quality = Default::default();
             self.adopt_loop_tempo = false;
             self.conform_loop_tempo = false;
+        }
+        if id == "file.import_clip_groups" {
+            self.clip_group_list_only = false;
         }
         if id == "file.export_clip_groups" {
             self.reference_clip_group_media = false;
@@ -1284,6 +1288,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
     );
     let extensions: &[&str] = match cmd {
         "file.import_omf" => &["omf"],
+        "file.import_clip_groups" => &["scgrp"],
         "file.import_cd_track" => &["cue"],
         _ => &[],
     };
@@ -2695,6 +2700,10 @@ fn native_import_path_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, pat
     if offer_tempo {
         crate::widgets::checkbox(ui, &mut app.dialogs.adopt_loop_tempo, crate::localization::text("Use tagged loop tempo in an empty session"));
     }
+    let importing_clip_group = cmd == "file.import_clip_groups";
+    if importing_clip_group {
+        crate::widgets::checkbox(ui, &mut app.dialogs.clip_group_list_only, crate::localization::text("Import into Clip List only"));
+    }
     let exporting_clip_group = cmd == "file.export_clip_groups";
     if exporting_clip_group {
         crate::widgets::checkbox(ui, &mut app.dialogs.reference_clip_group_media, crate::localization::text("Reference existing media"));
@@ -2711,6 +2720,9 @@ fn native_import_path_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, pat
         }
         if importing && app.dialogs.conform_loop_tempo {
             params["conform_loop_tempo"] = json!(true);
+        }
+        if importing_clip_group && app.dialogs.clip_group_list_only {
+            params["clip_list_only"] = json!(true);
         }
         if exporting_clip_group && app.dialogs.reference_clip_group_media {
             params["reference_media"] = json!(true);

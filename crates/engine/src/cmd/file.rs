@@ -419,15 +419,29 @@ pub fn specs() -> Vec<CommandSpec> {
             };
             Ok(json!({"path": path, "clips": n}))
         }),
-        cmd!("file.import_clip_groups", "Clip Groups...", ["File", "Import"], None, "{path, track?: first target track, at?}", always, |e, p| {
-            let id = "file.import_clip_groups";
-            let path = str_param(p, "path").ok_or_else(|| bad(id, "`path` required"))?.to_string();
-            let at = position_param(e, id, p, "at")?.unwrap_or(e.session().edit.selection.start).max(0);
-            let first = tracks_param(e, id, p)?.first().copied();
-            let placed = crate::clip_group_file::import(e, &path, first, at)?;
-            e.session_mut().edit.selected_clips.clone_from(&placed);
-            Ok(json!({"clips": placed.iter().map(|c| c.0).collect::<Vec<_>>()}))
-        }),
+        cmd!(
+            "file.import_clip_groups",
+            "Clip Groups...",
+            ["File", "Import"],
+            None,
+            "{path, track?: first target track, at?, clip_list_only?: false}",
+            always,
+            |e, p| {
+                let id = "file.import_clip_groups";
+                let path = str_param(p, "path").ok_or_else(|| bad(id, "`path` required"))?.to_string();
+                let clip_list_only = p
+                    .get("clip_list_only")
+                    .map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad(id, "`clip_list_only` must be a boolean")))?;
+                if clip_list_only {
+                    return crate::clip_group_file::import_reusable(e, &path);
+                }
+                let at = position_param(e, id, p, "at")?.unwrap_or(e.session().edit.selection.start).max(0);
+                let first = tracks_param(e, id, p)?.first().copied();
+                let placed = crate::clip_group_file::import(e, &path, first, at)?;
+                e.session_mut().edit.selected_clips.clone_from(&placed);
+                Ok(json!({"clips": placed.iter().map(|c| c.0).collect::<Vec<_>>()}))
+            }
+        ),
         cmd!(query "file.get_info", "Get Info...", ["File"], None, "{}", always, |e, _| Ok(crate::inspect::session(e, false))),
         cmd!(
             "session.set_metadata",

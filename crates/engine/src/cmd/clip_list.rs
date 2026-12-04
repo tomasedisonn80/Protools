@@ -100,6 +100,7 @@ fn clear(e: &mut Engine, p: &Value) -> Result<Value> {
         .collect();
     let s = e.session_mut();
     crate::captured_clips::remove(s, &gone);
+    crate::clip_group_file::remove_for_sources(s, &sources);
     for pl in s.tracks.iter_mut().flat_map(|t| t.playlists.iter_mut()) {
         pl.clips.retain(|c| !gone.contains(&c.id));
     }

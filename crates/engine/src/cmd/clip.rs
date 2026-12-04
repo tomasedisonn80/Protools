@@ -249,6 +249,16 @@ pub fn specs() -> Vec<CommandSpec> {
             has_range,
             crate::captured_clips::capture
         ),
+        cmd!(
+            "clip.place_reusable_group",
+            "Place Reusable Clip Group",
+            [],
+            None,
+            "{group: id, track?: first target track, at?}",
+            always,
+            crate::clip_group_file::place_reusable
+        ),
+        cmd!("clip.remove_reusable_group", "Remove Reusable Clip Group", [], None, "{group: id}", always, crate::clip_group_file::remove_reusable),
         cmd!("clip.place_captured", "Place Captured Clip", [], None, "{capture: id, track?, at?}", always, crate::captured_clips::place),
     ]
 }
