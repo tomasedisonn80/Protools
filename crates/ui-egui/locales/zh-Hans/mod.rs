@@ -1335,6 +1335,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Redo {l}" => "重做 {l}",
         "Reduce motion" => "减少动态效果",
         "Reduce visual effects" => "减少视觉效果",
+        "Reference existing media" => "引用现有媒体",
         "Refresh Report" => "刷新报告",
         "Refresh devices" => "刷新设备",
         "Regions" => "区域",

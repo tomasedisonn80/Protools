@@ -1,8 +1,8 @@
 //! Clip group files (`.scgrp`): clips exported from a session (Clip List › Export Clip Groups)
 //! and imported into another (File › Import › Clip Groups…).
 //!
-//! The file is JSON: clips per lane with starts relative to the group, plus the audio they play
-//! as 32-bit float WAVs in a `<name> Audio/` folder next to it.
+//! The JSON stores clips per lane with starts relative to the group. Version 1 includes 32-bit
+//! float WAVs in a sibling folder. Version 2 references existing media within the group folder.
 
 use crate::{Engine, EngineError, Result};
 use craft_audio::EncodeOptions;
@@ -31,7 +31,7 @@ struct GroupFile {
 }
 
 /// Write the clips `ids` (grouped by track) to `path`. Returns the number of clips written.
-pub fn export(e: &Engine, ids: &[ClipId], path: &str) -> Result<usize> {
+pub fn export(e: &Engine, ids: &[ClipId], path: &str, reference_media: bool) -> Result<usize> {
     let p = with_extension(path);
     // First, so a refused group file leaves nothing behind and is refused whatever else is wrong.
     crate::file_access::check_write(&p).map_err(EngineError::Io)?;
@@ -54,6 +54,8 @@ pub fn export(e: &Engine, ids: &[ClipId], path: &str) -> Result<usize> {
     let stem = p.file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Clip Group").to_string();
     let audio_dir_name = format!("{} Audio", crate::io::sanitize_name(&stem));
     let dir = p.parent().map(Path::to_path_buf).unwrap_or_default();
+    let reference_directory = if dir.as_os_str().is_empty() { Path::new(".") } else { &dir };
+    let reference_root = reference_media.then(|| crate::io::canonical_path(reference_directory)).transpose()?;
     let mut audio = BTreeMap::new();
     let mut out_lanes = Vec::new();
     for (_, v) in lanes {
@@ -62,23 +64,55 @@ pub fn export(e: &Engine, ids: &[ClipId], path: &str) -> Result<usize> {
             c.start -= start;
             if let ClipContent::Audio { source, .. } = c.content
                 && let std::collections::btree_map::Entry::Vacant(slot) = audio.entry(source.0)
-                && let (Some(buf), Some(src)) = (s.pool.get(source), s.sources.iter().find(|x| x.id == source))
             {
-                let rel = format!("{audio_dir_name}/{}_{}.wav", crate::io::sanitize_name(&src.name), source.0);
-                crate::io::make_dir(dir.join(&audio_dir_name))?;
-                let opts = EncodeOptions::new(craft_audio::EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Float32);
-                let bytes = craft_audio::encode(&buf.buffer, &opts).map_err(|err| EngineError::Io(err.to_string()))?;
-                crate::io::write_path(dir.join(&rel), bytes)?;
-                slot.insert(rel);
+                if let Some(root) = &reference_root {
+                    slot.insert(media_reference(e, source, &p, root)?);
+                } else if let (Some(buf), Some(src)) = (s.pool.get(source), s.source(source)) {
+                    let rel = format!("{audio_dir_name}/{}_{}.wav", crate::io::sanitize_name(&src.name), source.0);
+                    crate::io::make_dir(dir.join(&audio_dir_name))?;
+                    let opts = EncodeOptions::new(craft_audio::EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Float32);
+                    let bytes = craft_audio::encode(&buf.buffer, &opts).map_err(|err| EngineError::Io(err.to_string()))?;
+                    crate::io::write_path(dir.join(&rel), bytes)?;
+                    slot.insert(rel);
+                }
             }
             lane.push(c);
         }
         out_lanes.push(lane);
     }
-    let file = GroupFile { format: FORMAT.into(), version: 1, sample_rate: s.sample_rate.hz(), length: end - start, lanes: out_lanes, audio };
+    let file = GroupFile {
+        format: FORMAT.into(),
+        version: if reference_media { 2 } else { 1 },
+        sample_rate: s.sample_rate.hz(),
+        length: end - start,
+        lanes: out_lanes,
+        audio,
+    };
     let text = serde_json::to_string_pretty(&file).map_err(|err| EngineError::Io(err.to_string()))?;
     crate::io::write_path(&p, text)?;
     Ok(n)
+}
+
+fn media_reference(e: &Engine, source: SourceId, group: &Path, root: &Path) -> Result<String> {
+    let file = crate::io::audio_source_file(e, source).map_err(EngineError::Io)?;
+    let file = crate::io::canonical_path(file)?;
+    if crate::io::canonical_path(group).is_ok_and(|output| output == file) {
+        return Err(EngineError::Io("A clip group cannot replace a referenced audio file".into()));
+    }
+    let relative = file
+        .strip_prefix(root)
+        .map_err(|_| EngineError::Io(format!("{}: save the clip group beside or above its referenced audio files", file.display())))?;
+    relative
+        .components()
+        .map(|component| component.as_os_str().to_str().ok_or_else(|| EngineError::Io("The referenced media filename must be valid Unicode".into())))
+        .collect::<Result<Vec<_>>>()
+        .map(|parts| parts.join("/"))
+}
+
+struct DecodedGroupAudio {
+    path: String,
+    audio: craft_audio::AudioBuffer,
+    format: FileFormat,
 }
 
 fn decode_group_audio(
@@ -86,7 +120,7 @@ fn decode_group_audio(
     dir: &Path,
     rate: u32,
     cmd_id: &str,
-) -> Result<(Vec<(String, craft_audio::AudioBuffer)>, BTreeMap<u64, usize>)> {
+) -> Result<(Vec<DecodedGroupAudio>, BTreeMap<u64, usize>)> {
     let (mut decoded, mut index, mut file_of) = (Vec::new(), BTreeMap::new(), BTreeMap::new());
     // The folder as the file system knows it, so a link among the group's files can't lead out.
     let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
@@ -109,10 +143,13 @@ fn decode_group_audio(
             Some(n) => *n,
             None => {
                 let bytes = crate::io::read_file_inside(&full, &root)?;
-                let (_, buf) = craft_audio::decode(&bytes, Some("wav")).map_err(|err| EngineError::Io(format!("{rel}: {err}")))?;
-                let buf = crate::io::at_rate(buf, rate, crate::io::MAX_IMPORT_SAMPLES)
-                    .map_err(|r| EngineError::Io(format!("{rel}: {}", r.message("too large to import"))))?;
-                decoded.push((rel.clone(), buf));
+                let extension = full.extension().and_then(std::ffi::OsStr::to_str);
+                let (info, audio) = craft_audio::decode(&bytes, extension).map_err(|err| EngineError::Io(format!("{rel}: {err}")))?;
+                let audio = crate::io::at_rate(audio, rate, crate::io::MAX_IMPORT_SAMPLES)
+                    .map_err(|reason| EngineError::Io(format!("{rel}: {}", reason.message("too large to import"))))?;
+                let absolute = std::path::absolute(&full).map_err(|error| EngineError::Io(error.to_string()))?;
+                let path = absolute.to_str().ok_or_else(|| EngineError::Io("The referenced media filename must be valid Unicode".into()))?.to_owned();
+                decoded.push(DecodedGroupAudio { path, audio, format: FileFormat::of(&info) });
                 index.insert(key, decoded.len() - 1);
                 decoded.len() - 1
             }
@@ -144,9 +181,10 @@ pub fn import(e: &mut Engine, path: &str, first: Option<TrackId>, at: Samples) -
     let scale = |v: Samples| -> Samples { (v as f64 * ratio).round() as Samples };
     let sources: Vec<SourceId> = decoded
         .into_iter()
-        .map(|(rel, buf)| {
-            let name = Path::new(&rel).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or("clip group").to_string();
-            crate::io::add_source(s, &name, buf, None, FileFormat::Wav)
+        .map(|decoded| {
+            let name = Path::new(&decoded.path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or("clip group");
+            let source_path = (file.version == 2).then_some(decoded.path.as_str());
+            crate::io::add_source(s, name, decoded.audio, source_path, decoded.format)
         })
         .collect();
     let map: BTreeMap<u64, SourceId> = file_of.into_iter().filter_map(|(old, n)| Some((old, *sources.get(n)?))).collect();

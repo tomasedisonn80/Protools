@@ -523,6 +523,7 @@ pub enum PresetComponent {
 pub struct Dialogs {
     pub open: Option<Dialog>,
     preserve_native_audio: bool,
+    reference_clip_group_media: bool,
     adopt_loop_tempo: bool,
     conform_loop_tempo: bool,
     /// Runs once the session has been saved from `SaveChanges`.
@@ -829,6 +830,9 @@ impl Dialogs {
             self.preserve_native_audio = false;
             self.adopt_loop_tempo = false;
             self.conform_loop_tempo = false;
+        }
+        if id == "file.export_clip_groups" {
+            self.reference_clip_group_media = false;
         }
         let home = default_dir();
         let name = e.session().name.clone();
@@ -1248,6 +1252,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
             | "session.export_missing_plugins"
             | "file.export_aaf"
             | "file.export_midi"
+            | "file.export_clip_groups"
             | "file.export_omf"
             | "file.export_session_text"
             | "file.bounce_movie"
@@ -2628,6 +2633,10 @@ fn native_import_path_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, pat
     if offer_tempo {
         crate::widgets::checkbox(ui, &mut app.dialogs.adopt_loop_tempo, crate::localization::text("Use tagged loop tempo in an empty session"));
     }
+    let exporting_clip_group = cmd == "file.export_clip_groups";
+    if exporting_clip_group {
+        crate::widgets::checkbox(ui, &mut app.dialogs.reference_clip_group_media, crate::localization::text("Reference existing media"));
+    }
     path_prompt_form(app, ui, cmd, path, key, enter).map(|(cmd, mut params)| {
         if importing && app.dialogs.preserve_native_audio {
             params["preserve_native"] = json!(true);
@@ -2637,6 +2646,9 @@ fn native_import_path_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, pat
         }
         if importing && app.dialogs.conform_loop_tempo {
             params["conform_loop_tempo"] = json!(true);
+        }
+        if exporting_clip_group && app.dialogs.reference_clip_group_media {
+            params["reference_media"] = json!(true);
         }
         (cmd, params)
     })
@@ -3699,6 +3711,82 @@ mod tests {
                 assert!(matches!(codec, CodecConfig::Avc(_)));
             }
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn clip_group_dialog_can_reopen_two_ranges_that_share_an_existing_media_file() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_model::{Clip, SourceId, TrackId};
+
+        let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-clip-references").unwrap();
+        let media = root.join("Media");
+        std::fs::create_dir(&media).unwrap();
+        let wave = media.join("Common.wav");
+        let group = root.join("Two Ranges.scgrp");
+        let samples: Vec<f32> = (0..4096).map(|frame| ((frame % 31) as f32 - 15.0) / 32.0).collect();
+        let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![samples.clone()] };
+        let opts = craft_audio::EncodeOptions::new(craft_audio::EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Float32);
+        let bytes = craft_audio::encode(&audio, &opts).unwrap();
+        std::fs::write(&wave, &bytes).unwrap();
+
+        let mut engine = Engine::default();
+        let import = engine.execute("file.import_audio", &json!({"path": wave})).unwrap();
+        let track = TrackId(import["imported"][0]["track"].as_u64().unwrap());
+        let source = SourceId(import["imported"][0]["source"].as_u64().unwrap());
+        let session = engine.session_mut();
+        let first = Clip::audio(session.new_clip_id(), "First", source, 320, 120, 480);
+        let second = Clip::audio(session.new_clip_id(), "Second", source, 1900, 1200, 640);
+        session.edit.selected_clips = vec![first.id, second.id];
+        session.track_mut(track).unwrap().playlist_mut().unwrap().clips = vec![first, second];
+
+        let open = group.clone();
+        let save = group.clone();
+        let services = crate::Services {
+            pick_save: Some(Box::new(move |_, _| Some(save.clone()))),
+            pick_open: Some(Box::new(move |_, _| Some(open.clone()))),
+            ..Default::default()
+        };
+        let mut app = SoundApp::new(engine, None, services);
+        crate::menus::invoke_menu(&mut app, "file.export_clip_groups", "Clip List > Export Clip Groups...");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+        h.run_steps(3);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::CheckBox, "Reference existing media").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "OK").click();
+        h.run_steps(3);
+
+        let manifest: Value = serde_json::from_slice(&std::fs::read(group).unwrap()).unwrap();
+        assert_eq!(manifest["version"], 2);
+        assert_eq!(manifest["audio"].as_object().unwrap().values().collect::<Vec<_>>(), [&json!("Media/Common.wav")]);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+
+        h.state_mut().engine = Engine::default();
+        crate::menus::invoke_menu(h.state_mut(), "file.import_clip_groups", "File > Import > Clip Groups...");
+        h.run_steps(3);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "OK").click();
+        h.run_steps(3);
+        let session = h.state().engine.session();
+        assert_eq!(session.tracks.len(), 1, "{:?}", h.state().ui.status);
+        assert_eq!(session.sources.len(), 1);
+        let clips = session.tracks[0].clips();
+        assert_eq!(clips.iter().map(|clip| (clip.start, clip.source_offset(), clip.length)).collect::<Vec<_>>(), [(0, 320, 480), (1080, 1900, 640)]);
+        let recovered = &session.pool.get(session.sources[0].id).unwrap().buffer.channels[0];
+        assert_eq!(recovered, &samples);
+        assert_eq!(std::fs::read(wave).unwrap(), bytes);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
