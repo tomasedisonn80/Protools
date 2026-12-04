@@ -2407,6 +2407,7 @@ fn resume_last_latch_rejoins_the_saved_punch_without_changing_preroll_pcm() {
     app.write_automation();
     app.run("transport.stop", json!({})).unwrap();
     app.handle_transport(0.0);
+    assert!(app.can_prepare_saved_latch());
     let first_pass = lane(&app, lead);
     assert_eq!(first_pass.value_at(punch, 0.0), -6.0);
     let first_pcm = render(&app);
@@ -2416,7 +2417,7 @@ fn resume_last_latch_rejoins_the_saved_punch_without_changing_preroll_pcm() {
     let mut h = Harness::builder()
         .with_context_setup(crate::framework::install_headless)
         .with_size(egui::vec2(1_400.0, 1_050.0))
-        .build_ui_state(|ui, app| app.ui(ui), app);
+        .build_ui_state(|ui, app| crate::panels::windows::show(app, ui.ctx()), app);
     h.run_steps(4);
     h.get_by_label("Resume Last Latch Pass").click();
     h.run_steps(2);
