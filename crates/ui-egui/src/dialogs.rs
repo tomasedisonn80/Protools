@@ -164,6 +164,10 @@ pub enum Dialog {
         marker_offset: String,
         match_tracks: MatchDraft,
     },
+    TrackBounce {
+        track: TrackId,
+        path: String,
+    },
     Bounce {
         path: String,
         default_folder: String,
@@ -588,6 +592,7 @@ impl Dialogs {
             Dialog::ClearClips { .. } => "clear_clips",
             Dialog::SourceProperties(_) => "source_properties",
             Dialog::ElasticProperties(_) => "elastic_properties",
+            Dialog::TrackBounce { .. } => "track_bounce",
             Dialog::PathPrompt { .. } | Dialog::ExportAaf { .. } => "path",
             Dialog::ImportVideo { .. } => "import_video",
             Dialog::FieldRecorderMatch(_) => "field_recorder_match",
@@ -879,6 +884,14 @@ impl Dialogs {
                 marker_offset: "0".to_owned(),
                 match_tracks: MatchDraft::default(),
             },
+            "track.bounce" => {
+                let tracks = e.target_tracks();
+                let [track] = tracks.as_slice() else { return false };
+                let Some(source) = e.session().track(*track) else { return false };
+                let name = soundcraft_engine::io::sanitize_name(&source.name);
+                let path = std::path::Path::new(&bounce_dialog_path(e, "wav")).with_file_name(format!("{name} Bounce.wav"));
+                Dialog::TrackBounce { track: *track, path: path.to_string_lossy().into_owned() }
+            }
             "session.open" => Dialog::PathPrompt { cmd: id.into(), title: "Open Session".into(), path: home, key: "path".into() },
             "session.missing_plugins" => {
                 self.open_missing_plugins(e, soundcraft_engine::io::missing_plugins(e.session()));
@@ -1198,6 +1211,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
             | "session.save_copy"
             | "session.save_template"
             | "track.save_preset"
+            | "track.bounce"
             | "session.export_missing_plugins"
             | "file.export_aaf"
             | "file.export_omf"
@@ -1250,10 +1264,13 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         Some(Err(e)) => app.ui.status = crate::localization::error_text(&e.to_string()),
         None => {}
     }
-    let file = if matches!(cmd, "file.export_session_text" | "file.bounce_movie") {
-        std::path::PathBuf::from(path.as_str())
-    } else {
-        soundcraft_engine::io::session_file(path)
+    let file = match cmd {
+        "file.export_session_text" | "file.bounce_movie" => std::path::PathBuf::from(path.as_str()),
+        "track.bounce" => {
+            let path = std::path::PathBuf::from(path.as_str());
+            if path.extension().is_none() { path.with_extension("wav") } else { path }
+        }
+        _ => soundcraft_engine::io::session_file(path),
     };
     let replaces = soundcraft_engine::file_access::check_write(&file).is_ok() && soundcraft_engine::io::replaces(&app.engine, cmd, &file);
     if replaces {
@@ -1267,6 +1284,8 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         "Use Substitute"
     } else if replaces {
         "Replace"
+    } else if cmd == "track.bounce" {
+        "Bounce"
     } else if cmd == "file.export_session_text" {
         "Export Report"
     } else if cmd == "file.bounce_movie" {
@@ -1620,6 +1639,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let mut keep = true;
     let mut action: Option<DialogCommand> = None;
     let mut bounce_params: Option<Value> = None;
+    let mut track_bounce_params: Option<Value> = None;
     let mut record_to_replacement = false;
     let mut save_first: Option<DialogCommand> = None;
     let confirmed = matches!(d, Dialog::SaveChanges { .. });
@@ -1659,6 +1679,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::ClearClips { .. } => "Clear",
         Dialog::SourceProperties(_) => "Audio Source Properties",
         Dialog::ElasticProperties(_) => "Elastic Properties",
+        Dialog::TrackBounce { .. } => "Bounce Track",
         Dialog::PathPrompt { title, .. } | Dialog::ExportAaf { title, .. } | Dialog::Number { title, .. } => title.as_str(),
         Dialog::ImportVideo { .. } => "Import Video",
         Dialog::FieldRecorderMatch(_) => "Match Field Recorder Channel",
@@ -1834,6 +1855,15 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
 
                 Dialog::DisableElastic(track) => (keep, action) = elastic_timing::show(ui, *track),
+                Dialog::TrackBounce { track, path } => {
+                    if let Some(source) = app.engine.session().track(*track) {
+                        ui.label(crate::localized_format!("Track: {}", source.name));
+                    }
+                    track_bounce_params = path_prompt_form(app, ui, "track.bounce", path, "path", enter).map(|(_, mut params)| {
+                        params["track"] = json!(track);
+                        params
+                    });
+                }
                 Dialog::PathPrompt { cmd, path, key, .. } => {
                     action = native_import_path_form(app, ui, cmd, path, key, enter);
                 }
@@ -2162,6 +2192,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             action = Some(("session.save".into(), json!({})));
         }
         app.dialogs.after_save = Some(then);
+    }
+    if let Some(params) = track_bounce_params {
+        keep = false;
+        crate::bounce::start_track(app, &params);
     }
     if let Some(params) = bounce_params {
         keep = false;

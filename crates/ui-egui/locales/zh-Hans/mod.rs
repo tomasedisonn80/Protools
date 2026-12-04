@@ -237,6 +237,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Bounce Results" => "混音导出结果",
         "Bounce Source {row}" => "混音导出源 {row}",
         "Bounce Stems..." => "导出分轨...",
+        "Bounce Track" => "导出单条轨道",
         "Bounce cancelled" => "导出已取消",
         "Bounce saved, but audio import failed: {error}" => "混音已保存，但导入音频失败：{error}",
         "Bounce this path…" => "导出此路径…",

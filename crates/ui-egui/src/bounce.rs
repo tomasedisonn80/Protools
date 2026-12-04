@@ -88,6 +88,41 @@ fn start_job(app: &mut SoundApp, params: &Value, movie: bool) {
     }
 }
 
+/// Launch an incremental track-file bounce from a snapshot, including live hosted state.
+pub(crate) fn start_track(app: &mut SoundApp, params: &Value) {
+    if app.bounce.is_some() {
+        app.ui.status = crate::localization::text("A bounce is already running").into();
+        return;
+    }
+    let job = if let Some(player) = &app.player {
+        let mut doc = app.engine.session().clone();
+        for (id, slot, data) in player.capture_states() {
+            if let Some(track) = doc.track_mut(id) {
+                let insert = if slot == soundcraft_mix::INSTRUMENT_SLOT {
+                    track.instrument.as_mut()
+                } else {
+                    track.mixer.inserts.get_mut(slot).and_then(Option::as_mut)
+                };
+                if let Some(insert) = insert {
+                    insert.set_state_bytes(&data);
+                }
+            }
+        }
+        let mut snapshot = soundcraft_engine::Engine::new(doc);
+        snapshot.path.clone_from(&app.engine.path);
+        soundcraft_engine::cmd::track_bounce_job(&snapshot, params)
+    } else {
+        soundcraft_engine::cmd::track_bounce_job(&app.engine, params)
+    };
+    match job {
+        Ok(job) => {
+            let launch = BounceImport { document: app.doc_epoch, roots: file_access::current() };
+            app.bounce = Some(RunningBounce { job: Delivery::Single(Box::new(job)), launch, import_back: false });
+        }
+        Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
+    }
+}
+
 /// Render one slice while the progress window remains responsive.
 pub fn step(app: &mut SoundApp, ctx: &egui::Context) {
     let Some(mut bounce) = app.bounce.take() else { return };

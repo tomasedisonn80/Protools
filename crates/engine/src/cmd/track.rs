@@ -188,7 +188,9 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             commit
         ),
-        cmd!("track.bounce", "Bounce...", ["Track"], Some("Cmd+Alt+Shift+B"), "{tracks?}", has_selection, commit),
+        cmd!(noundo "track.bounce", "Bounce...", ["Track"], Some("Cmd+Alt+Shift+B"), "{path, track?, start?, end?, length?, bit_depth?: 16|24|32f, replace?: bool}", |e| {
+            if e.target_tracks().len() == 1 { Ok(()) } else { Err("select one track to bounce".into()) }
+        }, super::track_bounce::run),
         cmd!("track.bypass_inserts", "All", ["Track", "Bypass Inserts"], Some("Shift+A"), "{tracks?, bypass?: bool}", has_selection, bypass_inserts),
         cmd!(
             "track.mute_sends",

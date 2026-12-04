@@ -649,3 +649,53 @@ fn grouped_commit_places_nonadjacent_sources_in_project_order_after_the_last_sou
     assert!(e.undo());
     assert_eq!(e.session(), before.as_ref());
 }
+
+#[test]
+fn track_bounce_writes_only_the_frozen_track_and_leaves_project_and_linked_media_untouched() {
+    let (mut e, target, original_pcm) = fixture(ChannelFormat::Stereo);
+    let s = e.session_mut();
+    let decoy = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Do not bounce"));
+    let loud = io::add_source(
+        s,
+        "Unrelated generated signal",
+        AudioBuffer { sample_rate: 8_000, channels: vec![vec![0.65; 256], vec![-0.7; 256]] },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = s.new_clip_id();
+    soundcraft_engine::edit::place_clip(s, decoy, Clip::audio(clip, "Unrelated", loud, 0, 0, 256));
+    s.track_mut(target).unwrap().mixer.volume_db = -12.0;
+    s.track_mut(target).unwrap().hidden = true;
+    e.execute("track.freeze", &json!({"track": target})).unwrap();
+
+    let temp = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-track-bounce").unwrap();
+    let document = temp.join("Project.scraft");
+    io::save_session(&mut e, document.to_str().unwrap()).unwrap();
+    let original = e.session_arc();
+    let source = original.track(target).unwrap().clips()[0].source().unwrap();
+    let location = io::stored_path(&original.source(source).unwrap().path, &document).unwrap();
+    let unchanged_input = std::fs::read(&location).unwrap();
+    let depth = e.undo_history().len();
+    let bounce = temp.join("One Track.wav");
+    let result = e.execute("track.bounce", &json!({"track": target, "path": bounce, "start": 0, "end": 256, "bit_depth": "32f"})).unwrap();
+    assert_eq!(result["frames"], 256);
+    let bytes = std::fs::read(&bounce).unwrap();
+    assert_eq!(result["bytes"].as_u64().unwrap(), bytes.len() as u64);
+    let (_, decoded) = craft_audio::decode(&bytes, Some("wav")).unwrap();
+    let expected: Vec<Vec<_>> =
+        original_pcm.iter().map(|samples| samples.iter().map(|sample| -*sample).chain(std::iter::repeat_n(0.0, 128)).collect()).collect();
+    assert_audio_eq(&decoded.channels, &expected);
+    assert!(Arc::ptr_eq(&e.session_arc(), &original));
+    assert_eq!(e.undo_history().len(), depth);
+    assert!(!e.is_dirty());
+    assert_eq!(std::fs::read(&location).unwrap(), unchanged_input);
+
+    let error = e.execute("track.bounce", &json!({"track": target, "path": location, "replace": true})).unwrap_err().to_string();
+    assert!(error.contains("source files"), "{error}");
+    assert_eq!(std::fs::read(&location).unwrap(), unchanged_input);
+    let exists = e.execute("track.bounce", &json!({"track": target, "path": bounce})).unwrap_err().to_string();
+    assert!(exists.contains("already exists"), "{exists}");
+    assert_eq!(std::fs::read(&bounce).unwrap(), bytes);
+    assert!(Arc::ptr_eq(&e.session_arc(), &original));
+    std::fs::remove_dir_all(temp).unwrap();
+}

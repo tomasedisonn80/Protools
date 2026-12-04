@@ -34,6 +34,7 @@ mod session;
 mod source_folders;
 pub(crate) mod split_source;
 mod strip;
+pub(crate) mod track_bounce;
 mod workspace;
 mod workspace_files;
 
@@ -1925,14 +1926,14 @@ pub fn session_file(path: &str) -> PathBuf {
     if p.extension().is_none() && !is_file { p.with_extension(soundcraft_model::SESSION_EXTENSION) } else { p }
 }
 
-/// True when `command` would write a session over the existing `file`. Save, Save As and Save
-/// Copy In may write the open session's own file; other commands never ask.
+/// Whether writing the existing file requires explicit confirmation. Saving a session over its
+/// current file is routine.
 pub fn replaces(e: &Engine, command: &str, file: &Path) -> bool {
     match command {
         "session.save" | "session.save_as" | "session.save_copy" => {
             file.exists() && !e.path.as_deref().is_some_and(|own| same_path(Path::new(own), file))
         }
-        "session.save_template" | "file.export_selected_tracks_as_session" | "file.export_session_text" | "file.bounce_movie" => file.exists(),
+        "session.save_template" | "file.export_selected_tracks_as_session" | "file.export_session_text" | "file.bounce_movie" | "track.bounce" => file.exists(),
         _ => false,
     }
 }

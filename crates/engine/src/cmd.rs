@@ -47,6 +47,7 @@ mod strip_silence;
 mod surround;
 mod tab;
 mod track;
+mod track_bounce;
 mod track_more;
 mod transcript;
 mod transport;
@@ -105,6 +106,7 @@ pub use bounce_sources::{
     supports_companion_mp3, usable_bounce_source_names,
 };
 pub use file::{bounce_job, movie_bounce_job};
+pub use track_bounce::track_bounce_job;
 
 pub(crate) use edit::remember_selection;
 pub use strip_silence::strip_silence_scan;

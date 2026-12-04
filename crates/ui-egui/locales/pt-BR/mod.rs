@@ -67,6 +67,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Commit and Keep Source" => "Renderizar e manter a faixa de origem",
         "Commit and Deactivate Source" => "Renderizar e desativar a faixa de origem",
         "Commit Tracks Together" => "Renderizar faixas juntas",
+        "Bounce Track" => "Exportar faixa",
         "Commit Selection" => "Renderizar seleção",
         "Commit as Separate Clips" => "Renderizar como clipes separados",
         "Hosted Effects" => "Efeitos de plugins",
