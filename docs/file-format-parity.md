@@ -29,6 +29,11 @@ Legend: ✅ supported and tested · 🟡 partial · ❌ missing · — not appli
 | Clip groups `.rgrp` / ours `.scgrp` | read/write | 🟡 | 🟡 | Our own `.scgrp` format; Pro Tools' clip-group files not read |
 | Track presets, fade presets, I/O settings, workspace, sync settings | read/write | ❌ | ❌ | Their equivalents don't exist yet (G-16) |
 
+A portable **Clip Group** can include picture clips and audio. Copy mode writes the
+complete movie beside the group as a companion file. Reference mode stores paths
+within the group folder. Import preserves the clip in-points, timing, and shared
+group membership, including for reusable Clip List items.
+
 AAF composition event slots can supply point and range markers independently of audio tracks. In the AAF import dialog, select **Import Timeline Markers** to bring marker names, comments, and positions into the destination ruler using the chosen timecode mapping. The supported marker slots use a zero event origin.
 
 **AAF Effect Media** can select the original input or the rendered source before analysis

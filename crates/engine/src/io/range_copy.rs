@@ -123,7 +123,8 @@ fn keep_media(copy: &mut Session) {
         .chain(crate::clip_group_file::reusable_sources(copy))
         .chain(copy.room_tone.iter().map(|tone| tone.source))
         .collect();
-    let pictures: HashSet<_> = copy.all_clips().filter_map(|clip| clip.video_source()).collect();
+    let pictures: HashSet<_> =
+        copy.all_clips().filter_map(|clip| clip.video_source()).chain(crate::clip_group_file::reusable_pictures(copy)).collect();
     let removed: Vec<_> = copy.sources.iter().filter(|source| !audio.contains(&source.id)).map(|source| source.id).collect();
     for id in removed {
         forget_audio_source(copy, id);

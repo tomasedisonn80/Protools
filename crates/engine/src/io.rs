@@ -35,7 +35,7 @@ mod pcm_depth;
 pub(crate) mod recovery_names;
 mod sd2_import;
 pub(crate) use pcm_depth::CommitPrecision;
-mod picture_copy;
+pub(crate) mod picture_copy;
 mod range_copy;
 mod record;
 mod recording_time;
@@ -1428,7 +1428,7 @@ struct PendingAudio {
 /// Files created while saving a new or portable project. Failure removes only entries claimed
 /// by this write, leaving all existing media untouched.
 #[derive(Default)]
-struct MediaWrites {
+pub(crate) struct MediaWrites {
     dirs: Vec<PathBuf>,
     files: Vec<PathBuf>,
 }
@@ -1447,7 +1447,7 @@ impl MediaWrites {
         Ok(())
     }
 
-    fn commit(mut self) {
+    pub(crate) fn commit(mut self) {
         self.files.clear();
         self.dirs.clear();
     }
