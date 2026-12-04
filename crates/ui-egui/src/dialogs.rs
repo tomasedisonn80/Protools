@@ -2441,10 +2441,11 @@ pub struct ImportVideoForm {
     import_audio: bool,
     movie_timecode: bool,
     position: String,
+    replace_playlist: bool,
 }
 
 fn import_video_form(app: &mut SoundApp, ui: &mut egui::Ui, form: &mut ImportVideoForm, enter: bool) -> Option<DialogCommand> {
-    let ImportVideoForm { path, multiple, gap_seconds, destination, import_audio, movie_timecode, position } = form;
+    let ImportVideoForm { path, multiple, gap_seconds, destination, import_audio, movie_timecode, position, replace_playlist } = form;
     let text = crate::localization::text;
     ui.horizontal(|ui| {
         if multiple.is_empty() {
@@ -2511,14 +2512,24 @@ fn import_video_form(app: &mut SoundApp, ui: &mut egui::Ui, form: &mut ImportVid
             ui.selectable_value(destination, Some(track.id), &track.name);
         }
     });
-    crate::widgets::checkbox(ui, import_audio, text("Include movie audio"));
+    if destination.is_some() {
+        crate::widgets::checkbox(ui, replace_playlist, text("Replace active picture playlist"));
+    }
+    let replaces = *replace_playlist && destination.is_some();
+    if replaces {
+        ui.label(text("Imports picture only. Alternate playlists stay available."));
+    } else {
+        crate::widgets::checkbox(ui, import_audio, text("Include movie audio"));
+    }
     let ready = (if multiple.is_empty() { !path.trim().is_empty() } else { gap.is_some() }) && destination.is_none_or(|id| s.track(id).is_some());
     if buttons_enabled(ui, "Import", enter, ready) {
-        let mut params = if multiple.is_empty() {
-            json!({"path": path, "import_audio": import_audio})
+        let mut params =
+            if multiple.is_empty() { json!({"path": path}) } else { json!({"paths": multiple, "gap": {"seconds": gap.unwrap_or_default()}}) };
+        if replaces {
+            params["replace_playlist"] = json!(true);
         } else {
-            json!({"paths": multiple, "gap": {"seconds": gap.unwrap_or_default()}, "import_audio": import_audio})
-        };
+            params["import_audio"] = json!(import_audio);
+        }
         if let Some(id) = destination {
             params["track"] = json!(id);
         }
@@ -4832,6 +4843,61 @@ mod tests {
         assert_eq!(s.tracks.len(), 2);
         assert!(s.track(first).unwrap().clips().is_empty());
         assert!(s.track(second).unwrap().clips()[0].video_source().is_some());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn video_import_dialog_can_replace_a_chosen_active_playlist() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_model::{ChannelFormat, TrackKind};
+
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let fixture = Fixture(std::env::temp_dir().join(format!("sc-replace-picture-dialog-{}.mov", std::process::id())));
+        std::fs::write(&fixture.0, soundcraft_video::synth::mjpeg_pcm_mov(4).unwrap()).unwrap();
+        let picked = fixture.0.clone();
+        let mut engine = Engine::default();
+        let track = engine.session_mut().add_track(TrackKind::Video, ChannelFormat::Mono, Some("Picture edit"));
+        engine.execute("file.import_video", &json!({"path":fixture.0,"track":track,"import_audio":false})).unwrap();
+        engine.execute("track.playlist_duplicate", &json!({"track":track,"name":"Alternate"})).unwrap();
+        engine.execute("track.playlist_select", &json!({"track":track,"index":0})).unwrap();
+        let original = engine.session().track(track).unwrap().clone();
+        let original_id = original.clips()[0].id;
+        let services = crate::Services { pick_open: Some(Box::new(move |_, _| Some(picked.clone()))), ..Default::default() };
+        let mut app = SoundApp::new(engine, None, services);
+        crate::menus::invoke_menu(&mut app, "file.import_video", "File > Import > Video...");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+        h.run_steps(3);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Destination video track").click();
+        h.run_steps(2);
+        h.get_by_label("Picture edit").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::CheckBox, "Replace active picture playlist").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "Import").click();
+        h.run_steps(2);
+        let state = h.state().engine.session();
+        assert_eq!(state.tracks.len(), 1);
+        let new = state.track(track).unwrap();
+        assert_eq!(new.clips().len(), 1);
+        assert_ne!(new.clips()[0].id, original_id);
+        assert_eq!(new.playlists[1], original.playlists[1]);
+        assert!(h.state_mut().engine.undo());
+        assert_eq!(h.state().engine.session().track(track).unwrap(), &original);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

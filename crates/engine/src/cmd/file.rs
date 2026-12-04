@@ -225,7 +225,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Video...",
             ["File", "Import"],
             Some("Cmd+Ctrl+I"),
-            "{path or paths: [file, ...], at?, gap?: samples or {seconds}, movie_timecode?: false (single movie, replaces at), track?: video track ID or name, import_audio?: true} — imports picture in supplied order or places a single picture at its embedded timecode",
+            "{path or paths: [file, ...], at?, gap?: samples or {seconds}, movie_timecode?: false (single movie, replaces at), replace_playlist?: false (requires track, picture only), track?: video track ID or name, import_audio?: true} — imports picture in supplied order or places a single picture at its embedded timecode",
             always,
             import_video
         ),
@@ -473,9 +473,21 @@ fn import_video(e: &mut Engine, p: &Value) -> Result<Value> {
 
     let mut at = position_param(e, ID, p, "at")?.unwrap_or(0).max(0);
     let mut destination = track_param(e, ID, p, "track")?;
+    let replace_playlist = match p.get("replace_playlist") {
+        None => false,
+        Some(value) => value.as_bool().ok_or_else(|| bad(ID, "`replace_playlist` must be a boolean"))?,
+    };
     let import_audio = match p.get("import_audio") {
-        None => true,
+        None => !replace_playlist,
         Some(value) => value.as_bool().ok_or_else(|| bad(ID, "`import_audio` must be a boolean"))?,
+    };
+    if replace_playlist && import_audio {
+        return Err(bad(ID, "picture playlist replacement imports picture only"));
+    }
+    let replacement = if replace_playlist {
+        Some(destination.ok_or_else(|| bad(ID, "choose the Video track whose active playlist you want to replace"))?)
+    } else {
+        None
     };
     let movie_timecode = match p.get("movie_timecode") {
         None => false,
@@ -486,11 +498,15 @@ fn import_video(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let Some(paths) = p.get("paths") else {
         let path = str_param(p, "path").ok_or_else(|| bad(ID, "`path` required"))?;
+        let bytes = read_file(path)?;
+        if let Some(track) = replacement {
+            clear_active_picture_playlist(e, track)?;
+        }
         return import_video_with_options(
             e,
             path,
-            read_file(path)?,
-            VideoImportOptions { at, destination, import_audio, require_picture: false, movie_timecode },
+            bytes,
+            VideoImportOptions { at, destination, import_audio, require_picture: replace_playlist, movie_timecode },
         );
     };
     if p.get("path").is_some() {
@@ -506,6 +522,9 @@ fn import_video(e: &mut Engine, p: &Value) -> Result<Value> {
     // Run within a single command so a later unreadable file or collision restores the original edit.
     let original_messages = e.messages.clone();
     let result = (|| {
+        if let Some(track) = replacement {
+            clear_active_picture_playlist(e, track)?;
+        }
         for (index, path) in paths.iter().enumerate() {
             let path = path.as_str().filter(|path| !path.is_empty()).ok_or_else(|| bad(ID, "each movie path must be a nonempty string"))?;
             let result = import_video_with_options(
@@ -528,6 +547,25 @@ fn import_video(e: &mut Engine, p: &Value) -> Result<Value> {
         e.messages = original_messages;
     }
     result
+}
+
+fn clear_active_picture_playlist(e: &mut Engine, track: TrackId) -> Result<()> {
+    const ID: &str = "file.import_video";
+    let s = e.session();
+    let destination = s.track(track).filter(|track| track.kind == TrackKind::Video).ok_or_else(|| bad(ID, "choose a Video track to replace"))?;
+    let active = destination.playlist().ok_or_else(|| bad(ID, "the destination has no active picture playlist"))?;
+    if cmd::video_edit_locked(s, track) || active.clips.iter().any(|clip| clip.edit_locked || clip.time_locked) {
+        return Err(bad(ID, "unlock picture edits before replacing the active playlist"));
+    }
+    let removed: std::collections::HashSet<_> = active.clips.iter().map(|clip| clip.id).collect();
+    if !removed.is_empty() {
+        let s = e.session_mut();
+        if let Some(playlist) = s.track_mut(track).and_then(|track| track.playlist_mut()) {
+            playlist.clips.clear();
+        }
+        s.edit.selected_clips.retain(|clip| !removed.contains(clip));
+    }
+    Ok(())
 }
 
 fn refuse_replacing(e: &Engine, id: &str, file: &std::path::Path, p: &Value) -> Result<()> {

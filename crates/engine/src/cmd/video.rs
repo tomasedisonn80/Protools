@@ -269,6 +269,57 @@ mod tests {
     }
 
     #[test]
+    fn replacing_picture_changes_only_the_active_playlist_and_undo_restores_the_cut() {
+        struct Files(std::path::PathBuf);
+        impl Drop for Files {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        // Three original synthetic clips. The replacement also contains generated audio.
+        let folder = Files(crate::autosave::create_unique_folder(&std::env::temp_dir(), "sc-picture-replace-test").unwrap());
+        let names = ["First cut", "Alternate cut", "New cut"];
+        let paths = names.map(|name| folder.0.join(format!("{name}.mov")));
+        for (index, path) in paths.iter().enumerate() {
+            std::fs::write(path, soundcraft_video::synth::mjpeg_pcm_mov(3 + index).unwrap()).unwrap();
+        }
+        let mut e = Engine::default();
+        let picture = e.session_mut().add_track(TrackKind::Video, ChannelFormat::Mono, Some("Picture"));
+        let reference = e.session_mut().add_track(TrackKind::Video, ChannelFormat::Mono, Some("Reference"));
+        e.execute("file.import_video", &json!({"path":paths[0],"track":picture,"import_audio":false})).unwrap();
+        e.execute("track.playlist_new", &json!({"track":picture,"name":"Alternate"})).unwrap();
+        e.execute("file.import_video", &json!({"path":paths[1],"track":picture,"at":48_000,"import_audio":false})).unwrap();
+        e.execute("track.playlist_select", &json!({"track":picture,"index":0})).unwrap();
+        e.execute("file.import_video", &json!({"path":paths[1],"track":reference,"import_audio":false})).unwrap();
+        let original = e.session().track(picture).unwrap().clone();
+        let other = e.session().track(reference).unwrap().clone();
+        let new = json!({"path":paths[2],"at":4321,"track":picture,"replace_playlist":true});
+        assert!(e.execute("file.import_video", &json!({"path":paths[2],"replace_playlist":true})).is_err());
+        std::fs::write(folder.0.join("broken.mov"), b"not a movie").unwrap();
+        assert!(e.execute("file.import_video", &json!({"path":folder.0.join("broken.mov"),"track":picture,"replace_playlist":true})).is_err());
+        assert_eq!(e.session().track(picture).unwrap(), &original);
+        e.execute("video.track_edit_lock", &json!({"track":picture,"value":true})).unwrap();
+        assert!(e.execute("file.import_video", &new).is_err());
+        assert_eq!(e.session().track(picture).unwrap(), &original);
+        e.execute("video.track_edit_lock", &json!({"track":picture,"value":false})).unwrap();
+
+        let history = e.undo_history().len();
+        let result = e.execute("file.import_video", &new).unwrap();
+        assert!(result["audio"].is_null());
+        assert_eq!(e.session().tracks.len(), 2);
+        let replacement = e.session().track(picture).unwrap();
+        assert_eq!(replacement.active_playlist, original.active_playlist);
+        assert_eq!(replacement.playlists[0].name, original.playlists[0].name);
+        assert_eq!(replacement.playlists[1], original.playlists[1]);
+        assert_eq!(replacement.clips().len(), 1);
+        assert_eq!((replacement.clips()[0].name.as_str(), replacement.clips()[0].start), ("New cut", 4321));
+        assert_eq!(e.session().track(reference).unwrap(), &other);
+        assert_eq!(e.undo_history().len(), history + 1);
+        assert!(e.undo());
+        assert_eq!(e.session().track(picture).unwrap(), &original);
+    }
+
+    #[test]
     fn embedded_movie_timecode_maps_source_frames_to_an_exact_project_sample() {
         // An original numbered-frame movie with source label 01:01:00;02 at 30000/1001.
         let dir = crate::autosave::create_unique_folder(&std::env::temp_dir(), "sc-picture-timecode-test").unwrap();
