@@ -1509,6 +1509,41 @@ fn midi_output_destinations(ui: &egui::Ui) -> Arc<Vec<String>> {
     })
 }
 
+fn linear_timecode_output(app: &mut SoundApp, ui: &mut egui::Ui) {
+    use soundcraft_model::linear_timecode::{destination, supported};
+    let session = app.engine.session();
+    let original = destination(session);
+    let device_channels = app.player.as_ref().filter(|player| !player.silent).map_or(0, |player| player.device_channels);
+    let caption = original.map_or_else(
+        || crate::localization::text("None").to_string(),
+        |channel| crate::localized_format!("Hardware Output {channel}", channel = channel),
+    );
+    let mut selected = original;
+    ui.horizontal(|ui| {
+        let label = ui.label(crate::localization::text("LTC Output Channel"));
+        egui::ComboBox::from_id_salt("ltc-output-channel")
+            .selected_text(caption)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut selected, None, crate::localization::text("None"));
+                for channel in 1..=device_channels {
+                    ui.selectable_value(&mut selected, Some(channel), crate::localized_format!("Hardware Output {channel}", channel = channel));
+                }
+            })
+            .response
+            .labelled_by(label.id);
+    });
+    if selected.is_some_and(|channel| channel > device_channels) {
+        ui.colored_label(ui.visuals().warn_fg_color, crate::localization::text("The selected LTC output channel is unavailable."));
+    }
+    if selected.is_some() && !supported(session.frame_rate) {
+        ui.colored_label(ui.visuals().warn_fg_color, crate::localization::text("LTC supports timecode rates through 30 fps."));
+    }
+    ui.weak(crate::localization::text("Reserves the hardware channel during playback."));
+    if selected != original {
+        let _ = app.run("setup.linear_timecode_output", json!({"channel":selected}));
+    }
+}
+
 fn midi_timecode_output(app: &mut SoundApp, ui: &mut egui::Ui) {
     let session = app.engine.session();
     let original = soundcraft_playback::timecode_output::destination(session);
@@ -1728,6 +1763,7 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
         ui.separator();
         midi_timecode_input(app, ui);
         midi_timecode_output(app, ui);
+        ui.collapsing(crate::localization::text("Linear Timecode Output"), |ui| linear_timecode_output(app, ui));
         ui.collapsing(crate::localization::text("External deck"), |ui| deck::show(app, ui));
     });
     if refresh {

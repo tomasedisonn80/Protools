@@ -261,6 +261,8 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "setup.midi_machine_control", "MIDI Machine Control...", ["Setup", "MIDI"], None, "{source?: port name or null, device_id?: 0..127} — receive transport commands from a MIDI port", always, configure_machine_control),
         cmd!(noundo "setup.midi_machine_control_output", "MIDI Machine Control Output", ["Setup", "MIDI"], None,
             "{destination?: port name or null, device_id?: 0..126} — set the addressed output", always, configure_machine_control_output),
+        cmd!(noundo "setup.linear_timecode_output", "Linear Timecode Output", [], None,
+            "{channel?: positive hardware channel number or null} — send LTC during playback", always, configure_linear_timecode_output),
         cmd!(noundo "setup.midi_timecode_output", "MIDI Timecode Output...", ["Setup", "MIDI"], None, "{destination?: port name or null} — send project timecode to the selected port", always, configure_timecode_output),
         cmd!(noundo "setup.midi_timecode_input", "MIDI Timecode Input...", ["Setup", "MIDI"], None, "{source?: port name or null} — source for online transport", always, configure_timecode_input),
         cmd!(noundo "setup.midi_playback_offset", "Global MIDI Playback Offset", [], None,
@@ -452,6 +454,30 @@ fn recording_time(e: &mut Engine, p: &Value) -> Result<Value> {
     let fallback = if cfg!(target_arch = "wasm32") { std::path::PathBuf::new() } else { std::env::temp_dir() };
     let report = crate::io::recording_time(e, &fallback, rate);
     serde_json::to_value(report).map_err(|error| EngineError::Io(error.to_string()))
+}
+
+fn configure_linear_timecode_output(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::linear_timecode::{OUTPUT_CHANNEL_KEY, destination};
+    if let Some(channel) = p.get("channel") {
+        let selected = if channel.is_null() {
+            None
+        } else {
+            Some(
+                channel
+                    .as_u64()
+                    .and_then(|value| u16::try_from(value).ok())
+                    .filter(|&value| value > 0)
+                    .ok_or_else(|| bad("setup.linear_timecode_output", "channel must be a positive hardware output number or null"))?,
+            )
+        };
+        let output = &mut e.session_mut().edit.values;
+        if let Some(selected) = selected {
+            output.insert(OUTPUT_CHANNEL_KEY.into(), f64::from(selected));
+        } else {
+            output.remove(OUTPUT_CHANNEL_KEY);
+        }
+    }
+    Ok(json!({"channel": destination(e.session())}))
 }
 
 fn configure_timecode_output(e: &mut Engine, p: &Value) -> Result<Value> {

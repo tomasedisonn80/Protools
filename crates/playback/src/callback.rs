@@ -246,6 +246,7 @@ pub(crate) struct AudioState {
     midi_speed: f64,
     clock_running: Option<u64>,
     timecode_output: crate::timecode_output::Schedule,
+    linear_timecode: crate::linear_timecode::Encoder,
     pub(crate) clock_playback_delay: u64,
     /// Times loop recording went back to the start of the loop since the take was last written
     /// to. A short loop goes round several times in one callback.
@@ -352,6 +353,7 @@ impl AudioState {
             midi_speed: 1.0,
             clock_running: None,
             timecode_output: Default::default(),
+            linear_timecode: Default::default(),
             clock_playback_delay: 0,
             midi_wraps: 0,
             midi_ended: None,
@@ -969,16 +971,26 @@ impl AudioState {
     pub(crate) fn fill(&mut self, out: &mut [f32], channels: usize) {
         self.loudness.sync_reset(self.shared.loudness_reset.load(Ordering::Relaxed));
         let scheduled = self.shared.file_preview.scheduled_downbeat();
-        let onset = self.fill_session(out, channels, scheduled);
+        let mut linear_timecode = None;
+        let onset = self.fill_session(out, channels, scheduled, &mut linear_timecode);
         self.loudness.publish(&self.shared);
         if self.audition.as_mut().is_some_and(|audition| !audition.mix(&self.session, self.device_rate, out, channels)) {
             self.audition = None;
         }
         self.shared.file_preview.mix_into(out, channels, scheduled.zip(onset));
         self.shared.offline_preview.monitor(out, channels);
+        if let Some(block) = linear_timecode {
+            block.write(&mut self.linear_timecode, out, channels.max(1));
+        }
     }
 
-    fn fill_session(&mut self, out: &mut [f32], channels: usize, scheduled: Option<Samples>) -> Option<usize> {
+    fn fill_session(
+        &mut self,
+        out: &mut [f32],
+        channels: usize,
+        scheduled: Option<Samples>,
+        linear_timecode: &mut Option<crate::linear_timecode::Block>,
+    ) -> Option<usize> {
         let channels = channels.max(1);
         let callback_frames = out.len() / channels;
         // The earliest MIDI events belong to the previous block, before changing the pass.
@@ -1085,6 +1097,9 @@ impl AudioState {
             self.mix_scrub(out, channels);
             return scheduled.map(|_| 0);
         }
+        if self.playing {
+            *linear_timecode = crate::linear_timecode::Block::new(&self.session, channels, step, self.looped);
+        }
         let quantum = ((callback_frames as f64 * step).ceil() as usize).clamp(1, BLOCK);
         if !midi_live {
             self.drop_midi();
@@ -1140,6 +1155,11 @@ impl AudioState {
                 (a * (1.0 - fr) + b * fr) * fade_gain
             };
             write_frame(frame, channels, nch, sounding, protect, &self.monitor, sample);
+            if self.playing
+                && let Some(block) = linear_timecode
+            {
+                block.include(self.pos.saturating_sub(self.pending_len as i64) as f64 + self.read);
+            }
             self.read += step;
             if pull != AudioPull::Nominal && self.playing {
                 picture_frames += 1;

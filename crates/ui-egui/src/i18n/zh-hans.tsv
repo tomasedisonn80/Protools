@@ -2913,3 +2913,9 @@ edit	{} — {} (rating {}/5)	{} — {}（评分 {}/5）
 	3 Saws	3 个锯齿波
 	5 Saws	5 个锯齿波
 	7 Saws	7 个锯齿波
+	Linear Timecode Output	线性时间码输出
+	LTC Output Channel	LTC 输出声道
+	Hardware Output {channel}	硬件输出 {channel}
+	The selected LTC output channel is unavailable.	所选 LTC 输出声道不可用。
+	LTC supports timecode rates through 30 fps.	LTC 支持最高 30 帧/秒的时间码速率。
+	Reserves the hardware channel during playback.	播放期间独占此硬件声道。

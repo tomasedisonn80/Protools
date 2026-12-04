@@ -31,6 +31,7 @@ pub mod drum_samples;
 pub mod fade_link;
 pub mod freeze;
 pub mod header_selection;
+pub mod linear_timecode;
 pub mod multi_mono;
 
 /// Automation categories the operator can disarm independently during a live write pass.
