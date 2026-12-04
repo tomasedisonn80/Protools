@@ -17,6 +17,7 @@ pub fn stereo_pan_depth(edit: &EditState) -> Option<f64> {
     edit.values.get(STEREO_PAN_DEPTH).copied().filter(|depth| STEREO_PAN_DEPTHS.contains(depth))
 }
 
+pub mod audio_pull;
 mod automation_lanes;
 mod bar_numbering;
 mod beat_anchors;

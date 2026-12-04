@@ -3,8 +3,8 @@ use super::plugins::failed_plugin_status;
 use super::{Gesture, MainWindow, MeterDisplay, Range, Samples, SoundApp, TrackId, TransportRequest, json};
 use soundcraft_engine::io::{RecordingFallback, TakePlanError};
 use soundcraft_model::{
-    AutomationLaneAccess::Write, VOLUME_TRIM_PARAM_ID, automation_lane_enabled, automation_volume_reads, automation_write_safe, volume_trim_fader,
-    volume_trim_lane, volume_trim_writes,
+    AutomationLaneAccess::Write, VOLUME_TRIM_PARAM_ID, audio_pull::AudioPull, automation_lane_enabled, automation_volume_reads,
+    automation_write_safe, volume_trim_fader, volume_trim_lane, volume_trim_writes,
 };
 use std::path::{Path, PathBuf};
 
@@ -115,6 +115,28 @@ impl SoundApp {
         }
     }
 
+    pub(crate) fn picture_position(&self) -> Samples {
+        if self.engine.transport.playing
+            && let Some(at) = self.player.as_ref().and_then(crate::Player::picture_position)
+        {
+            return at;
+        }
+        self.position()
+    }
+
+    fn local_audio_pull(&self) -> AudioPull {
+        let session = self.engine.session();
+        if self.engine.transport.recording
+            || self.online_timecode_source().is_some()
+            || self.deck_rehearsal
+            || matches!(self.engine.deck_remote_status(), soundcraft_engine::deck::RemoteStatus::Following)
+            || self.player.as_ref().is_some_and(|player| player.speed() != 1.0)
+        {
+            return AudioPull::Nominal;
+        }
+        AudioPull::configured(session)
+    }
+
     fn start_local_play(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
         let session = self.engine.session();
         if !self.is_playing()
@@ -129,7 +151,7 @@ impl SoundApp {
             self.pending_picture_start = Some(crate::state::PendingPictureStart { from, end, looped, deadline: self.uptime + 2.0 });
             self.ui.status = crate::localization::text("Preparing picture playback").into();
         } else {
-            self.start_play(from, end, looped);
+            self.start_play_with_audio_pull(from, end, looped, self.local_audio_pull());
         }
     }
 
@@ -171,7 +193,7 @@ impl SoundApp {
             && let Some(pending) = self.pending_picture_start.take()
         {
             self.video.cancel_prime();
-            self.start_play(pending.from, pending.end, pending.looped);
+            self.start_play_with_audio_pull(pending.from, pending.end, pending.looped, self.local_audio_pull());
             self.ui.status = match result {
                 Ok(count) => crate::localized_format!("Prepared picture frames: {count}", count = count),
                 Err(_) => crate::localization::text("Playback started without a picture buffer").into(),
@@ -182,12 +204,17 @@ impl SoundApp {
     }
 
     fn start_play(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
+        self.start_play_with_audio_pull(from, end, looped, AudioPull::Nominal);
+    }
+
+    fn start_play_with_audio_pull(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>, pull: AudioPull) {
         self.cancel_picture_start();
         self.cancel_scrub();
         self.video.reset_presentation();
+        self.last_pulled_picture_position = None;
         if let Some(p) = &self.player {
             p.update_session(self.playback_session());
-            p.play(from, end, looped);
+            p.play_with_audio_pull(from, end, looped, pull);
         } else {
             self.sim = Some((from, end, looped));
         }
@@ -218,7 +245,9 @@ impl SoundApp {
         if self.is_playing() {
             self.remember_resumable_latch();
         }
-        self.video.finish_presentation_span(self.engine.transport.position);
+        let end = self.player.as_ref().and_then(crate::Player::picture_position).unwrap_or(self.engine.transport.position);
+        self.video.finish_presentation_span(end);
+        self.last_pulled_picture_position = None;
         self.waiting_for_midi_note = false;
         let write_final_point = self.automation_recording_allowed();
         let restore_playlist = self.engine.cancel_playlist_range_preview();
@@ -2354,6 +2383,7 @@ impl SoundApp {
                 TransportRequest::ResetSession => {
                     self.cancel_picture_start();
                     self.video.reset_presentation();
+                    self.last_pulled_picture_position = None;
                     self.waiting_for_midi_note = false;
                     self.deck_rehearsal = false;
                     if let Some(p) = &self.player {
@@ -2390,8 +2420,9 @@ impl SoundApp {
                     let (end, looped) = self.dynamic_playback_span(at);
                     if self.is_playing() {
                         self.video.reset_presentation();
+                        self.last_pulled_picture_position = None;
                         if let Some(p) = &self.player {
-                            p.play(at, end, looped);
+                            p.play_with_audio_pull(at, end, looped, self.local_audio_pull());
                         }
                         if let Some(sim) = &mut self.sim {
                             *sim = (at, end, looped);
@@ -2423,6 +2454,7 @@ impl SoundApp {
                 TransportRequest::Locate(at) => {
                     self.cancel_picture_start();
                     self.video.break_presentation_span();
+                    self.last_pulled_picture_position = None;
                     let playing = self.is_playing();
                     if let Some(p) = &self.player
                         && (playing || soundcraft_playback::timecode_output::destination(self.engine.session()).is_some())
@@ -2537,9 +2569,13 @@ impl SoundApp {
             }
             if self.engine.transport.playing {
                 let position = p.position();
-                if position < self.engine.transport.position
-                    && let Some(looped) = self.play_loop
-                {
+                let picture = p.picture_position();
+                let wrapped = match picture {
+                    Some(at) => self.last_pulled_picture_position.is_some_and(|previous| at < previous),
+                    None => position < self.engine.transport.position,
+                };
+                self.last_pulled_picture_position = picture;
+                if wrapped && let Some(looped) = self.play_loop {
                     self.video.finish_presentation_span(looped.end);
                 }
                 self.engine.transport.position = position;

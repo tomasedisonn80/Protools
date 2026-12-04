@@ -41,6 +41,7 @@ pub use devices::AudioConfig;
 
 use soundcraft_dsp::{Plugin, PluginEditor, PluginStateReader};
 use soundcraft_mix::{MAX_CHANNELS, MixEngine, PreparedInstance, StripMeter, itu_stereo_fold, main_channels};
+use soundcraft_model::audio_pull::AudioPull;
 use soundcraft_model::{BusId, Session, SourceId, TrackId};
 use soundcraft_time::{Range, Samples};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -165,6 +166,7 @@ enum Cmd {
         end: Option<Samples>,
         looped: Option<Range>,
     },
+    PlayWithAudioPull(PlaySpan, AudioPull),
     PlayOnMidi(PlaySpan),
     Stop,
     Audition(Option<(SourceId, usize)>),
@@ -189,6 +191,8 @@ struct PlaySpan {
 
 struct Shared {
     position: AtomicI64,
+    /// Nominal picture position during a pulled pass. The sentinel means the usual playhead.
+    picture_position: AtomicI64,
     playing: AtomicBool,
     waiting_for_midi_note: AtomicBool,
     mute_armed_while_stopped: AtomicBool,
@@ -209,6 +213,7 @@ impl Default for Shared {
     fn default() -> Self {
         Self {
             position: AtomicI64::new(0),
+            picture_position: AtomicI64::new(i64::MIN),
             playing: AtomicBool::new(false),
             waiting_for_midi_note: AtomicBool::new(false),
             mute_armed_while_stopped: AtomicBool::new(false),
@@ -647,10 +652,18 @@ impl Player {
 
     /// Start playback at `from`, stopping at `end`, or looping `looped`.
     pub fn play(&self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
+        self.play_with_audio_pull(from, end, looped, AudioPull::Nominal);
+    }
+
+    /// Start a monitoring pass with the supplied audio-only pull.
+    pub fn play_with_audio_pull(&self, from: Samples, end: Option<Samples>, looped: Option<Range>, pull: AudioPull) {
         self.stop_scrub();
         self.shared.position.store(from, Ordering::Relaxed);
+        self.shared.picture_position.store(if pull == AudioPull::Nominal { i64::MIN } else { from }, Ordering::Relaxed);
         self.shared.playing.store(true, Ordering::Relaxed);
-        let _ = self.tx.send(Cmd::Play { from, end, looped });
+        let command =
+            if pull == AudioPull::Nominal { Cmd::Play { from, end, looped } } else { Cmd::PlayWithAudioPull(PlaySpan { from, end, looped }, pull) };
+        let _ = self.tx.send(command);
     }
 
     /// Arm a stopped MIDI record pass at `from` and start it on the first accepted note.
@@ -820,6 +833,9 @@ impl Player {
     pub fn locate(&self, at: Samples) {
         self.stop_scrub();
         self.shared.position.store(at, Ordering::Relaxed);
+        if self.picture_position().is_some() {
+            self.shared.picture_position.store(at, Ordering::Relaxed);
+        }
         let _ = self.tx.send(Cmd::Locate(at));
     }
 
@@ -874,6 +890,12 @@ impl Player {
 
     pub fn position(&self) -> Samples {
         self.shared.position.load(Ordering::Relaxed)
+    }
+
+    /// Picture position carried by the nominal device clock during audio pull.
+    pub fn picture_position(&self) -> Option<Samples> {
+        let position = self.shared.picture_position.load(Ordering::Relaxed);
+        (position != i64::MIN).then_some(position)
     }
 
     pub fn is_playing(&self) -> bool {

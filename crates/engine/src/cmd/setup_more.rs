@@ -161,6 +161,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "setup.current_feet_frames", "Current Feet+Frames Position...", ["Setup"], None, "{feet_frames: 'F+FF'} — the feet+frames reading at the insertion point", always, current_feet_frames),
         cmd!(noundo "setup.external_timecode_offset", "External Timecode Offset...", ["Setup"], None, "{frames?: ±, samples?: ±} — offset applied to incoming timecode", always, |e, p| offset_setting(e, p, "sync.external_offset")),
         cmd!(noundo "setup.video_sync_offset", "Video Sync Offset...", ["Setup"], None, "{frames?: ±, samples?: ±} — offset between audio and video playback", always, |e, p| offset_setting(e, p, "video.sync_offset")),
+        cmd!(noundo "setup.audio_pull", "Audio Pull", [], None, "{rate?: nominal|up_0_1|down_0_1} — rate on the next local playback", always, configure_audio_pull),
         cmd!(noundo "setup.click_countoff", "Click/Countoff...", ["Setup"], None, "{volume_db?: -60..12, accent_note?: 0..127, normal_note?: 0..127, accent_velocity?, normal_velocity?, countoff?: bool, countoff_bars?: 1..16, only_during_record?: bool}", always, click_countoff),
         cmd!(query "setup.keyboard_shortcuts", "Keyboard Shortcuts...", ["Setup"], None, "{filter?} — every command shortcut", always, |_, p| {
             let f = str_param(p, "filter").map(str::to_ascii_lowercase);
@@ -928,6 +929,20 @@ fn offset_setting(e: &mut Engine, p: &Value, key: &str) -> Result<Value> {
     }
     let samples = s.edit.value(key, 0.0);
     Ok(json!({"samples": samples, "frames": samples / per_frame.max(1e-9)}))
+}
+
+fn configure_audio_pull(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::audio_pull::AudioPull;
+    let mut pull = AudioPull::configured(e.session());
+    if let Some(value) = p.get("rate") {
+        let selected =
+            serde_json::from_value::<AudioPull>(value.clone()).map_err(|_| bad("setup.audio_pull", "choose nominal, up_0_1 or down_0_1"))?;
+        if selected != pull {
+            selected.configure(e.session_mut());
+            pull = selected;
+        }
+    }
+    Ok(json!({"rate":pull,"ratio":pull.ratio()}))
 }
 
 fn click_countoff(e: &mut Engine, p: &Value) -> Result<Value> {

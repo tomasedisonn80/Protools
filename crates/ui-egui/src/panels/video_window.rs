@@ -144,6 +144,26 @@ fn picture_pull_control(app: &mut SoundApp, ui: &mut egui::Ui, s: &Session) {
     });
 }
 
+fn audio_pull_control(app: &mut SoundApp, ui: &mut egui::Ui, session: &Session) {
+    use soundcraft_model::audio_pull::AudioPull;
+    let text = crate::localization::text;
+    let current = AudioPull::configured(session);
+    let label = |pull| {
+        text(match pull {
+            AudioPull::Nominal => "Nominal audio speed",
+            AudioPull::Up001 => "Pull audio up 0.1%",
+            AudioPull::Down001 => "Pull audio down 0.1%",
+        })
+    };
+    egui::ComboBox::from_label(text("Audio pull on next Play")).selected_text(label(current)).show_ui(ui, |ui| {
+        for pull in AudioPull::ALL {
+            if ui.selectable_label(current == pull, label(pull)).clicked() && current != pull {
+                let _ = app.run("setup.audio_pull", serde_json::json!({"rate":pull}));
+            }
+        }
+    });
+}
+
 fn viewing_color_space_control(app: &mut SoundApp, ui: &mut egui::Ui, current: soundcraft_video::convert::ViewingSpace) {
     use soundcraft_video::convert::ViewingSpace;
     let text = crate::localization::text;
@@ -180,7 +200,7 @@ fn preview_quality_control(app: &mut SoundApp, ui: &mut egui::Ui, current: sound
 
 fn video(app: &mut SoundApp, ctx: &egui::Context) {
     app.video.poll(ctx);
-    let pos = app.position();
+    let pos = app.picture_position();
     let s = app.engine.session_arc();
     let pic = picture_at(&s, pos);
     let raster = soundcraft_engine::cmd::picture_raster(&s);
@@ -265,6 +285,7 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
             });
             picture_raster_control(app, ui, raster);
             picture_pull_control(app, ui, &s);
+            audio_pull_control(app, ui, &s);
             viewing_color_space_control(app, ui, space);
             preview_quality_control(app, ui, quality);
             ui.horizontal(|ui| {
@@ -904,6 +925,80 @@ mod tests {
         assert_eq!(h.state().engine.session().tracks, tracks);
         choose(&mut h, "Nominal speed");
         assert_eq!(decoder.frame_at(frame_seconds(h.state())).unwrap().index, nominal.index);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn audio_pull_moves_the_pcm_cue_against_fixed_picture_until_cleared() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::json;
+        use soundcraft_video::Movie;
+
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let fixture = Fixture(std::env::temp_dir().join(format!("sc-audio-pull-{}", std::process::id())));
+        std::fs::create_dir_all(&fixture.0).unwrap();
+        let picture_path = fixture.0.join("Picture.mp4");
+        let audio_path = fixture.0.join("Cue.wav");
+        // Original indexed picture and a short generated PCM marker at exactly one second.
+        let picture_bytes = soundcraft_video::synth::h264_mp4_with(36, 1, 4, 2, 24, &|i, _, _| soundcraft_video::synth::frame_color(i)).unwrap();
+        std::fs::write(&picture_path, &picture_bytes).unwrap();
+        let mut cue = vec![0.0; 64_000];
+        cue[48_000..48_012].fill(0.8);
+        let pcm = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![cue] };
+        let audio_bytes = craft_audio::encode(&pcm, &craft_audio::EncodeOptions::default()).unwrap();
+        std::fs::write(&audio_path, &audio_bytes).unwrap();
+        let mut engine = crate::Engine::default();
+        engine.execute("file.import_video", &json!({"path":picture_path,"import_audio":false})).unwrap();
+        engine.execute("file.import_audio", &json!({"path":audio_path,"at":0,"preserve_native":true})).unwrap();
+        engine.execute("edit.select", &json!({"start":0})).unwrap();
+        let tracks = engine.session().tracks.clone();
+        let (player, mut callback) = crate::Player::callback_fixture(engine.session_arc());
+        let mut app = crate::SoundApp::new(engine, Some(player), crate::Services::default());
+        app.ui.show_video = true;
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(1200.0, 800.0))
+            .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
+        h.run_steps(3);
+        let mut movie = Movie::open(picture_bytes.clone()).unwrap();
+        for (choice, key, expected_cue) in
+            [("Pull audio up 0.1%", "up_0_1", 47_952), ("Pull audio down 0.1%", "down_0_1", 48_048), ("Nominal audio speed", "nominal", 48_000)]
+        {
+            h.get_by_role_and_label(egui::Role::ComboBox, "Audio pull on next Play").focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(2);
+            h.get_by_label(choice).click();
+            h.run_steps(3);
+            let app = h.state_mut();
+            assert_eq!(app.run("setup.audio_pull", json!({})).unwrap()["rate"], key);
+            app.run("edit.select", json!({"start":0})).unwrap();
+            app.run("transport.play", json!({})).unwrap();
+            app.handle_transport(0.0);
+            let mut output = vec![0.0; 48_128 * 2];
+            for chunk in output[..48_000 * 2].chunks_mut(320 * 2) {
+                callback(chunk);
+            }
+            app.handle_transport(0.0);
+            let picture_pos = app.picture_position();
+            assert_eq!(picture_pos, 48_000);
+            let picture = super::picture_at(app.engine.session(), picture_pos).unwrap();
+            assert_eq!(movie.frame_at(picture.target.secs_at(picture_pos)).unwrap().index, 24);
+            callback(&mut output[48_000 * 2..]);
+            let heard = output.chunks_exact(2).position(|frame| frame[0].abs() > 0.25).expect("generated audio marker");
+            assert!(heard.abs_diff(expected_cue) <= 2, "{key}: PCM marker at {heard}, expected about {expected_cue}");
+            app.run("transport.stop", json!({})).unwrap();
+            app.handle_transport(0.0);
+            callback(&mut [0.0; 128]);
+        }
+        assert_eq!(h.state().engine.session().tracks, tracks);
+        assert_eq!(std::fs::read(picture_path).unwrap(), picture_bytes);
+        assert_eq!(std::fs::read(audio_path).unwrap(), audio_bytes);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

@@ -6,6 +6,7 @@ use super::{
 use soundcraft_mix::{AuditionEvent, LiveMidi, has_midi_thru, midi_port_bit};
 use soundcraft_model::{
     MidiInput, Speaker,
+    audio_pull::AudioPull,
     renderer_monitor::{Downmix, Profile},
 };
 
@@ -198,6 +199,8 @@ pub(crate) struct AudioState {
     pub(crate) session: Arc<Session>,
     pub(crate) mix: MixEngine,
     pos: Samples,
+    audio_pull: AudioPull,
+    picture_pos: f64,
     playing: bool,
     end: Option<Samples>,
     looped: Option<Range>,
@@ -316,6 +319,8 @@ impl AudioState {
             loudness: super::loudness::Measurement::new(sr, session.main_format()),
             session,
             pos: 0,
+            audio_pull: AudioPull::Nominal,
+            picture_pos: 0.0,
             playing: false,
             end: None,
             looped: None,
@@ -394,6 +399,9 @@ impl AudioState {
                 }
                 Cmd::Recording(r, pass) => {
                     self.recording = r;
+                    if r {
+                        self.audio_pull = AudioPull::Nominal;
+                    }
                     if !r {
                         self.cancel_midi_wait();
                     }
@@ -445,6 +453,11 @@ impl AudioState {
                     self.start_play(PlaySpan { from, end, looped });
                     self.cancel_midi_wait();
                 }
+                Cmd::PlayWithAudioPull(span, pull) => {
+                    self.start_play(span);
+                    self.audio_pull = pull;
+                    self.cancel_midi_wait();
+                }
                 Cmd::PlayOnMidi(span) => {
                     self.pos = span.from;
                     self.shared.position.store(span.from, Ordering::Relaxed);
@@ -475,6 +488,7 @@ impl AudioState {
                     reset_position_or_processing = true;
                     self.midi_stopped = None;
                     self.pos = at;
+                    self.picture_pos = at as f64;
                     self.pending_len = 0;
                     self.read = 0.0;
                     self.mix.reset();
@@ -514,6 +528,8 @@ impl AudioState {
         self.initial_programs = true;
         self.timecode_output = Default::default();
         self.pos = span.from;
+        self.picture_pos = span.from as f64;
+        self.audio_pull = AudioPull::Nominal;
         self.end = span.end;
         self.looped = span.looped.filter(|r| super::loops(*r));
         self.midi_wraps = 0;
@@ -927,12 +943,11 @@ impl AudioState {
     fn fill_session(&mut self, out: &mut [f32], channels: usize, scheduled: Option<Samples>) -> Option<usize> {
         let channels = channels.max(1);
         let callback_frames = out.len() / channels;
-        // The speed is read once: the callback renders at the speed it keeps for the ages of
-        // the events the next one takes.
+        // The earliest MIDI events belong to the previous block, before changing the pass.
         let speed = self.speed();
-        let step = self.step(speed);
+        let age_speed = self.midi_speed;
+        let step = self.step(age_speed);
         let callback = ((callback_frames as f64 * step).ceil() as i64).max(0);
-        let age_speed = std::mem::replace(&mut self.midi_speed, speed);
         // A pass runs while playing and recording, and on through a transport stop until the
         // command that ends it. One the UI has begun during playback counts from when it began,
         // though the command that starts it is only read below.
@@ -981,9 +996,15 @@ impl AudioState {
             drop(quiet);
         }
         self.midi_started = false;
-        // A command may have installed a session at another sample rate: the audio is rendered
-        // at the rate that is there now, at the same speed.
+        // Explicit half-speed or recording keeps the usual common transport clock.
+        let pull = if self.playing && !self.recording && speed == 1.0 { self.audio_pull } else { AudioPull::Nominal };
+        let (num, den) = pull.ratio();
+        let speed = speed * f64::from(num) / f64::from(den);
+        self.midi_speed = speed;
         let step = self.step(speed);
+        if pull == AudioPull::Nominal {
+            self.shared.picture_position.store(i64::MIN, Ordering::Relaxed);
+        }
         let timestamp = |output: &crate::midi_output::Output| {
             let generation = output.selected()?;
             Some(Timing { generation, due: output.now().saturating_add(self.clock_playback_delay) })
@@ -1031,6 +1052,7 @@ impl AudioState {
         let protect = self.shared.noise_burst_protection.load(Ordering::Relaxed);
         let mut pending_onset = scheduled;
         let mut onset = None;
+        let mut picture_frames = 0;
         for (index, frame) in out.chunks_mut(channels).enumerate() {
             while self.read >= self.pending_len as f64 {
                 self.read -= self.pending_len as f64;
@@ -1071,6 +1093,20 @@ impl AudioState {
             };
             write_frame(frame, channels, nch, sounding, protect, &self.monitor, sample);
             self.read += step;
+            if pull != AudioPull::Nominal && self.playing {
+                picture_frames += 1;
+            }
+        }
+        if pull != AudioPull::Nominal {
+            // Only physical device frames move picture. Audio resampling and the size of
+            // the next prefetched audio block do not affect this clock.
+            self.picture_pos += picture_frames as f64 * self.step(1.0);
+            if let Some(range) = self.looped
+                && self.picture_pos >= range.end as f64
+            {
+                self.picture_pos = range.start as f64 + (self.picture_pos - range.end as f64) % range.len() as f64;
+            }
+            self.shared.picture_position.store(self.picture_pos.round() as Samples, Ordering::Relaxed);
         }
         self.mix_scrub(out, channels);
         onset
