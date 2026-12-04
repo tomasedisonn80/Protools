@@ -2160,7 +2160,10 @@ impl SoundApp {
                         self.start_play(at, end, looped);
                     }
                 }
-                TransportRequest::Stop | TransportRequest::Pause => self.stop_play(),
+                TransportRequest::Stop | TransportRequest::Pause => {
+                    self.engine.cancel_deck_transport();
+                    self.stop_play();
+                }
                 TransportRequest::TogglePlay => {
                     if self.is_playing() || self.waiting_for_midi_note {
                         self.stop_play();
@@ -2186,6 +2189,11 @@ impl SoundApp {
                         self.clamp_latch_punch_to_playhead(at);
                     }
                     self.engine.transport.position = at;
+                }
+                TransportRequest::DeckPlay(at) => {
+                    if !self.is_playing() && !self.engine.transport.recording && !self.waiting_for_midi_note {
+                        self.start_play(at, None, None);
+                    }
                 }
                 TransportRequest::PlaySelection => {
                     let sel = self.engine.session().edit.selection;
@@ -2221,6 +2229,7 @@ impl SoundApp {
     /// Apply requests, read back the position and refresh meters.
     pub(crate) fn handle_transport(&mut self, dt: f32) {
         self.apply_transport_requests();
+        self.engine.advance_deck_transport(!self.waiting_for_midi_note && !self.quit_requested);
         if self.waiting_for_midi_note && self.player.as_ref().is_some_and(|p| !p.waiting_for_midi_note()) {
             self.waiting_for_midi_note = false;
             self.mark_play_started(self.record_start);

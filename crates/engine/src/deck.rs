@@ -1,4 +1,4 @@
-//! Locate-only serial deck control. The wire contract is in docs/deck-link.md.
+//! Serial deck control. The wire contract is in docs/deck-link.md.
 
 use serde::Serialize;
 use soundcraft_time::FrameRate;
@@ -6,8 +6,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+mod playback;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 mod serial;
+use playback::ActivePlayback;
+pub use playback::Leader;
+pub(crate) use playback::{Advance, DeckClock};
 
 pub const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos", target_os = "freebsd"));
 
@@ -24,6 +28,15 @@ pub enum DeckStatus {
         requested: String,
         position: String,
         acknowledged: bool,
+    },
+    Synchronizing {
+        leader: Leader,
+    },
+    Aligned {
+        position: String,
+    },
+    Playing {
+        position: String,
     },
     Failed {
         requested: String,
@@ -42,6 +55,9 @@ pub enum DeckFailure {
     InvalidReply,
     Rejected,
     Access,
+    PositionMismatch,
+    InvalidPosition,
+    TransportChanged,
 }
 
 impl DeckFailure {
@@ -54,6 +70,9 @@ impl DeckFailure {
             Self::InvalidReply => "The deck sent an invalid response",
             Self::Rejected => "The deck rejected the cue",
             Self::Access => "Access to the deck device was denied",
+            Self::PositionMismatch => "The deck did not reach the requested position",
+            Self::InvalidPosition => "The deck position is outside the local timeline",
+            Self::TransportChanged => "The local transport changed before deck playback could start",
         }
     }
 }
@@ -63,6 +82,7 @@ pub(crate) struct DeckControl {
     status: DeckStatus,
     reply: Option<Receiver<DeckStatus>>,
     servo_preroll: BTreeMap<PathBuf, u32>,
+    playback: Option<ActivePlayback>,
 }
 
 impl DeckControl {
@@ -97,14 +117,55 @@ impl DeckControl {
         &self.status
     }
 
+    pub(crate) fn start(&mut self, device: PathBuf, leader: Leader, target: Option<String>, clock: DeckClock) -> crate::Result<()> {
+        self.check_idle()?;
+        self.playback = Some(ActivePlayback::start(device, target, clock)?);
+        self.status = DeckStatus::Synchronizing { leader };
+        Ok(())
+    }
+
+    pub(crate) fn drive(&mut self, clock: DeckClock, local: crate::TransportStatus, available: bool) -> Option<Advance> {
+        let mut playback = self.playback.take()?;
+        let next = playback.advance(clock, local, available);
+        match &next {
+            Some(Advance::Locate { position, .. }) => self.status = DeckStatus::Aligned { position: position.clone() },
+            Some(Advance::Play { position, .. }) => {
+                self.status = DeckStatus::Playing { position: position.clone() };
+                return next;
+            }
+            Some(Advance::Failed(reason)) => {
+                self.status = playback.failure(*reason);
+                return None;
+            }
+            None => {}
+        }
+        self.playback = Some(playback);
+        next
+    }
+
+    pub(crate) fn cancel_playback(&mut self) {
+        if let Some(playback) = self.playback.take() {
+            self.status = playback.failure(DeckFailure::TransportChanged);
+        }
+    }
+
+    pub(crate) fn starting(&self) -> bool {
+        self.playback.is_some()
+    }
+
+    fn check_idle(&mut self) -> crate::Result<()> {
+        self.status();
+        if self.reply.is_some() || self.starting() {
+            return Err(crate::EngineError::Io("a deck operation is already pending".into()));
+        }
+        Ok(())
+    }
+
     pub(crate) fn cue(&mut self, device: PathBuf, requested: String, rate: FrameRate) -> crate::Result<()> {
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
         {
             use crate::file_access::{self, check_read, check_write};
-            self.status();
-            if self.reply.is_some() {
-                return Err(crate::EngineError::Io("a deck cue is already pending".into()));
-            }
+            self.check_idle()?;
             check_read(&device).and_then(|()| check_write(&device)).map_err(crate::EngineError::Io)?;
             let scope = file_access::current();
             let (send, reply) = std::sync::mpsc::sync_channel(1);

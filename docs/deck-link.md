@@ -27,6 +27,21 @@ position. Omitting `frames` reads the device setting. The reply reports the
 original edit position, local preroll in samples, deck preroll in frames, and
 resulting cue label. The deck receives the same locate-only wire command.
 
+## Synchronized playback
+
+Choose **DAW cursor** or **Deck position** under **Playback starts from**, then
+select **Synchronize deck playback**. The local transport must be stopped and
+online MIDI Timecode disabled. With the cursor leading, SoundCraft cues the
+deck to the cursor and checks its reported position. With the deck leading,
+SoundCraft reads its stopped position. The live transport host moves to the
+confirmed frame before sending the play command. It waits for the deck's play
+acknowledgment before starting local playback. This procedure aligns the start
+frame. Ongoing clock lock requires an external timing reference.
+
+Use `transport.deck_play` with `device` and `leader` set to `cursor` or `deck`.
+The cursor role accepts an optional `at` position. Poll `transport.deck_status`
+to observe the handshake on the running transport host.
+
 ## Wire protocol
 
 This protocol defines a SoundCraft deck adapter or emulator. A bridge for
@@ -38,12 +53,13 @@ with one line feed and occupies at most 32 bytes including its terminator.
 | Direction | Line | Meaning |
 | --- | --- | --- |
 | Controller → deck | `CUE HH:MM:SS:FF` | Move to the full-frame position within the current timecode day. Use a semicolon before frames at a drop-frame rate. |
+| Controller → deck | `WHERE` | Report the current stopped position using the same acknowledgment and position replies as cue. |
+| Controller → deck | `PLAY` | Start playback from the confirmed stopped frame and reply `ACK` on acceptance or `REJECT`. |
 | Deck → controller | `ACK` | The deck accepted the target. |
 | Deck → controller | `POSITION HH:MM:SS:FF` | The actual position after the cue. It may differ from the target. |
 | Deck → controller | `REJECT` | The deck refused the cue or failed to reach a reportable position. This can replace either reply. |
 
-The controller sends one cue at a time and requires acknowledgment before
+The controller sends one operation at a time and requires acknowledgment before
 accepting a position. It times out after eight seconds and sends no automatic
-retries. The adapter exposes only cue and position reporting. The receiving
-device must implement `CUE` without arming channels, recording, or entering
-playback.
+retries. The receiving device must implement cue and position reporting without
+starting playback. No command in this protocol arms a channel or records.

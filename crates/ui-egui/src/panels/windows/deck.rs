@@ -11,7 +11,7 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui) {
     }
     let id = ui.make_persistent_id("deck_serial_device");
     let mut device = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_default();
-    let pending = matches!(app.engine.deck_status(), DeckStatus::Pending { .. });
+    let pending = app.engine.deck_transport_pending() || matches!(app.engine.deck_status(), DeckStatus::Pending { .. });
     ui.horizontal_wrapped(|ui| {
         let label = ui.label(text("Deck serial device"));
         ui.add_enabled(!pending, egui::TextEdit::singleline(&mut device).desired_width(175.0)).labelled_by(label.id);
@@ -20,6 +20,7 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui) {
         }
     });
     preroll_controls(app, ui, device.trim(), pending);
+    playback_controls(app, ui, device.trim(), pending);
     ui.data_mut(|data| data.insert_temp(id, device));
     let status = match app.engine.deck_status() {
         DeckStatus::Idle => return,
@@ -30,11 +31,36 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui) {
         DeckStatus::Cued { requested, position, .. } => {
             crate::localized_format!("Deck acknowledged {requested} · position {position}", requested = requested, position = position)
         }
+        DeckStatus::Synchronizing { .. } => text("Waiting for a deck position").into(),
+        DeckStatus::Aligned { position } => crate::localized_format!("Deck and local transport aligning to {position}", position = position),
+        DeckStatus::Playing { position } => crate::localized_format!("Deck acknowledged playback at {position}", position = position),
         DeckStatus::Failed { reason, .. } => text(reason.label()).into(),
     };
     let response = ui.label(&status);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, &status));
     ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
+}
+
+fn playback_controls(app: &mut SoundApp, ui: &mut egui::Ui, device: &str, pending: bool) {
+    let key = ui.make_persistent_id("deck_leader");
+    let mut deck_leads = ui.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
+    let ready = !pending && Path::new(device).is_absolute();
+    ui.horizontal_wrapped(|ui| {
+        let label = ui.label(text("Playback starts from"));
+        ui.add_enabled_ui(ready, |ui| {
+            let selected = if deck_leads { text("Deck position") } else { text("DAW cursor") };
+            let combo = egui::ComboBox::from_id_salt("deck_leader").selected_text(selected).show_ui(ui, |ui| {
+                ui.selectable_value(&mut deck_leads, false, text("DAW cursor"));
+                ui.selectable_value(&mut deck_leads, true, text("Deck position"));
+            });
+            combo.response.labelled_by(label.id);
+        });
+        if ui.add_enabled(ready, egui::Button::new(text("Synchronize deck playback"))).clicked() {
+            let leader = if deck_leads { "deck" } else { "cursor" };
+            let _ = app.run("transport.deck_play", json!({"device":device,"leader":leader}));
+        }
+    });
+    ui.data_mut(|data| data.insert_temp(key, deck_leads));
 }
 
 fn preroll_controls(app: &mut SoundApp, ui: &mut egui::Ui, device: &str, pending: bool) {

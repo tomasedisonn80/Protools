@@ -72,6 +72,7 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(noundo "transport.deck_locate", "Cue External Deck", [], None, "{device: absolute serial device path, at?: position} — defaults to the edit insertion", always, deck_locate),
         cmd!(noundo "transport.deck_preroll", "Cue Deck Before Edit", [], None, "{device: absolute serial device path, at?: position} — defaults to the edit insertion and applies local and deck preroll", always, deck_preroll),
+        cmd!(noundo "transport.deck_play", "Synchronize Deck Playback", [], None, "{device: absolute serial device path, leader: cursor|deck, at?: cursor position}", always, deck_play),
         cmd!(noundo "transport.deck_status", "External Deck Status", [], None, "{}", always, |e, _| Ok(json!(e.deck_status()))),
         cmd!(noundo "setup.deck_servo_preroll", "Deck Servo Preroll", [], None, "{device: absolute serial device path, frames?: nonnegative integer} — get or set the deck's extra preroll", always, deck_servo_preroll),
         cmd!(noundo "transport.status", "Transport Status", [], None, "{}", always, |e, _| Ok(json!(e.transport))),
@@ -183,6 +184,28 @@ fn deck_preroll(e: &mut Engine, params: &Value) -> Result<Value> {
     let frame = s.frame_rate.frames_at(before_edit, s.sample_rate).saturating_sub(i64::from(servo));
     let requested = queue_deck_cue(e, ID, device, frame)?;
     Ok(json!({"state":"pending", "requested":requested, "edit_at":edit_at, "local_preroll_samples":local, "deck_preroll_frames":servo}))
+}
+
+fn deck_play(e: &mut Engine, params: &Value) -> Result<Value> {
+    use crate::deck::{DeckClock, Leader};
+    const ID: &str = "transport.deck_play";
+    let device = deck_device(ID, params)?;
+    if e.transport.playing || e.transport.recording || e.online_midi_clock_configured() {
+        return Err(bad(ID, "stop the local transport and turn off online MIDI Timecode before synchronizing deck playback"));
+    }
+    let s = e.session();
+    let clock = DeckClock::from(s);
+    let (leader, target) = match params.get("leader").and_then(Value::as_str) {
+        Some("cursor") => {
+            let at = position_param(e, ID, params, "at")?.unwrap_or(s.edit.selection.start);
+            let target = clock.label_at(at).ok_or_else(|| bad(ID, "cursor timecode must lie within one day"))?;
+            (Leader::Cursor, Some(target))
+        }
+        Some("deck") if params.get("at").is_none() => (Leader::Deck, None),
+        _ => return Err(bad(ID, "choose cursor with an optional position, or deck with its own position")),
+    };
+    e.deck.start(device.to_owned(), leader, target, clock)?;
+    Ok(json!({"state":"synchronizing", "leader":leader}))
 }
 
 fn deck_servo_preroll(e: &mut Engine, params: &Value) -> Result<Value> {

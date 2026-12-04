@@ -103,6 +103,8 @@ pub enum TransportRequest {
     TogglePlay,
     Record,
     Locate(Samples),
+    /// Start only after the external deck has acknowledged following local alignment.
+    DeckPlay(Samples),
     PlaySelection,
     Pause,
     HalfSpeed,
@@ -343,6 +345,34 @@ impl Engine {
         self.deck.servo_preroll(device)
     }
 
+    /// Advance a pending play handshake using the transport's last applied position.
+    pub fn advance_deck_transport(&mut self, available: bool) -> bool {
+        use deck::Advance;
+        let clock = deck::DeckClock::from(self.session());
+        let available = available && !self.online_midi_clock_configured();
+        match self.deck.drive(clock, self.transport, available) {
+            Some(Advance::Locate { at, .. }) => {
+                self.session_mut().edit.playhead = at;
+                self.transport_requests.push(TransportRequest::Locate(at));
+            }
+            Some(Advance::Play { at, .. }) => self.transport_requests.push(TransportRequest::DeckPlay(at)),
+            _ => {}
+        }
+        self.deck.starting() || !self.transport_requests.is_empty()
+    }
+
+    pub fn cancel_deck_transport(&mut self) {
+        self.deck.cancel_playback();
+    }
+
+    pub fn deck_transport_pending(&self) -> bool {
+        self.deck.starting() || self.transport_requests.iter().any(|request| matches!(request, TransportRequest::DeckPlay(_)))
+    }
+
+    fn online_midi_clock_configured(&self) -> bool {
+        self.session().edit.flag("options.transport_online") && cmd::midi_timecode_source(self.session()).is_some()
+    }
+
     pub fn session_arc(&self) -> Arc<Session> {
         Arc::clone(&self.doc)
     }
@@ -372,6 +402,7 @@ impl Engine {
     /// Replace the whole document (open / new); clears history. A session saved before "no
     /// input" existed is upgraded ([`no_input::upgrade_legacy_inputs`]).
     pub fn replace_session(&mut self, mut s: Session) {
+        self.cancel_deck_transport();
         no_input::upgrade_legacy_inputs(&mut s);
         self.transport = TransportStatus { position: s.edit.selection.start.max(0), ..TransportStatus::default() };
         self.transport_requests.clear();
