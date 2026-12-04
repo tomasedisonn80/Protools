@@ -1895,6 +1895,8 @@ automation	trim	微调
 	Bounce saved, but audio import failed: {error}	混音已保存，但导入音频失败：{error}
 	Bounced and imported {name}	已导出并导入 {name}
 	Link Same-Type Tracks	链接同类型轨道
+groups	Group Key	编组键
+groups	Use an unused letter or a bank number followed by a letter	请使用未分配的字母，或使用库编号加字母
 	Suspend Groups	暂停编组联动
 	Shift-drag to move only this fader	按住 Shift 拖动，仅移动此推子
 	Make Highest Priority	设为最高优先级

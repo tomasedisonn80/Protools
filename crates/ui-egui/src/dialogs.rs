@@ -32,6 +32,8 @@ mod field_recorder;
 mod field_recorder_expand;
 pub use fades::FadePreset;
 mod files;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod group_key_tests;
 mod group_link_presets;
 mod import_presets;
 mod marker_numbering;
@@ -384,6 +386,7 @@ pub enum Dialog {
     Group {
         id: Option<GroupId>,
         name: String,
+        key: String,
         edit: bool,
         mix: bool,
         playlists: bool,
@@ -762,6 +765,7 @@ impl Dialogs {
         self.set(Dialog::Group {
             id: Some(id),
             name: g.name.clone(),
+            key: soundcraft_engine::group_keys::GroupKey::of(g).to_string(),
             edit: g.edit,
             mix: g.mix,
             playlists,
@@ -1124,6 +1128,7 @@ impl Dialogs {
                 Dialog::Group {
                     id: None,
                     name: format!("Group {}", s.groups.len() + 1),
+                    key: String::new(),
                     edit: true,
                     mix: true,
                     playlists: false,
@@ -2188,11 +2193,31 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::CopyToSends(copy) => {
                     action = copy_to_sends_form(ui, copy, enter);
                 }
-                Dialog::Group { id, name, edit, mix, playlists, preset_name, links, members } => {
+                Dialog::Group { id, name, key, edit, mix, playlists, preset_name, links, members } => {
                     ui.horizontal(|ui| {
                         ui.label(crate::localization::text("Name"));
                         crate::widgets::named_text_field(ui.text_edit_singleline(name), crate::localization::text("Name"));
                     });
+                    let key_focus = ui
+                        .horizontal(|ui| {
+                            let label = crate::localization::text("Group Key");
+                            ui.label(label);
+                            let next = id.and_then(|id| app.engine.session().group(id)).map_or_else(
+                                || soundcraft_engine::group_keys::GroupKey::next(app.engine.session()),
+                                soundcraft_engine::group_keys::GroupKey::of,
+                            );
+                            let field = ui.add(egui::TextEdit::singleline(key).hint_text(next.to_string()).desired_width(58.0));
+                            let focused = field.has_focus() || field.lost_focus();
+                            crate::widgets::named_text_field(field, label);
+                            focused
+                        })
+                        .inner;
+                    let key_text = key.trim();
+                    let key_valid = key_text.is_empty()
+                        || key_text.parse::<soundcraft_engine::group_keys::GroupKey>().is_ok_and(|key| key.is_available(app.engine.session(), *id));
+                    if !key_valid {
+                        ui.label(crate::localization::text("Use an unused letter or a bank number followed by a letter"));
+                    }
                     ui.horizontal(|ui| {
                         crate::widgets::checkbox(ui, edit, crate::localization::text("Edit group"));
                         crate::widgets::checkbox(ui, mix, crate::localization::text("Mix group"));
@@ -2207,7 +2232,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     });
                     let ids: Vec<u64> = members.iter().filter(|m| m.2).map(|m| m.0).collect();
                     // Both commands reject an empty group, so don't offer an OK that can only fail.
-                    if buttons_enabled(ui, "OK", enter && !preset_name_focused, !ids.is_empty()) {
+                    if buttons_enabled(ui, "OK", enter && !preset_name_focused && !key_focus, !ids.is_empty() && key_valid) {
                         let controls: Vec<_> = links.enabled_mix_controls().collect();
                         let levels: Vec<_> = links.send_levels.iter().enumerate().filter_map(|(slot, on)| on.then_some(slot)).collect();
                         let inserts: Vec<_> = links.insert_params.iter().enumerate().filter_map(|(slot, on)| on.then_some(slot)).collect();
@@ -2215,6 +2240,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                             "name": name, "edit": edit, "mix": mix, "playlists": playlists, "tracks": ids,
                             "mix_controls": controls, "send_levels": levels, "insert_params": inserts,
                         });
+                        if !key_text.is_empty() {
+                            params["key"] = json!(key_text);
+                        }
                         let cmd = match id {
                             Some(g) => {
                                 params["group"] = json!(g.0);

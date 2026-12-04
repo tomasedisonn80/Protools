@@ -1,3 +1,4 @@
+use crate::group_keys::GroupKey;
 use soundcraft_model::{GROUP_PLAYLIST_ATTRIBUTE, Group, GroupId, Session, TrackId};
 use std::collections::{BTreeMap, HashSet};
 
@@ -59,7 +60,8 @@ pub(super) fn import(session: &mut Session, donor: &Session, tracks: &BTreeMap<T
             continue;
         }
         let id = GroupId(session.alloc());
-        let letter = (b'a'..=b'z').map(char::from).find(|letter| session.groups.iter().all(|group| group.letter != *letter)).unwrap_or('z');
-        session.groups.push(Group { id, name: unique_name(session, &source.name), letter, members, ..source.clone() });
+        let mut group = Group { id, name: unique_name(session, &source.name), members, ..source.clone() };
+        GroupKey::next(session).assign(&mut group);
+        session.groups.push(group);
     }
 }

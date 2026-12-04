@@ -2152,6 +2152,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Surround pan: drag the puck · double-click: front centre · Alt-drag: divergence" => "环绕声像：拖动圆点 · 双击：正前方 · Alt 拖动：扩散",
         "Surround position for {name}, {location}" => "{location}中{name}的环绕声位置",
         "Suspend Automation" => "暂停自动化",
+        "Group Key" => "编组键",
+        "Use an unused letter or a bank number followed by a letter" => "请使用未分配的字母，或使用库编号加字母",
         "Suspend Groups" => "暂停编组联动",
         "Swatch {} RGB {}, {}, {}" => "色样 {} RGB {}, {}, {}",
         "Swing %" => "摇摆 %",

@@ -5,7 +5,7 @@ use super::{
 };
 
 pub(super) use crate::edit::in_folder;
-use crate::{Engine, Result, cmd};
+use crate::{Engine, Result, cmd, group_keys::GroupKey};
 use serde_json::{Value, json};
 use soundcraft_model::{ChannelFormat, ClipContent, Group, GroupId, Playlist, Route, Session, Track, TrackHeight, TrackId, TrackKind, TrackPitch};
 use std::collections::{HashMap, HashSet};
@@ -41,15 +41,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "Group...",
             ["Track"],
             Some("Cmd+G"),
-            "{name?, tracks?, edit?: true, mix?: true, playlists?: false, mix_controls?: [volume|mute|solo|record|pan], send_levels?: [slot], insert_params?: [slot]}",
+            "{name?, tracks?, key?: a|2a|…, edit?: true, mix?: true, playlists?: false, mix_controls?: [volume|mute|solo|record|pan], send_levels?: [slot], insert_params?: [slot]}",
             has_selection,
             group
         ),
-        cmd!("track.group_duplicate", "Duplicate Group", [], None, "{group: id|name}", always, duplicate_group),
-        cmd!("track.group_show_only", "Show Only Group Tracks", [], None, "{group: id|name}", always, show_only_group),
-        cmd!("track.ungroup", "Delete Group", [], None, "{group: id|name}", always, delete_group),
+        cmd!("track.group_duplicate", "Duplicate Group", [], None, "{group: id|name|key}", always, duplicate_group),
+        cmd!("track.group_show_only", "Show Only Group Tracks", [], None, "{group: id|name|key}", always, show_only_group),
+        cmd!("track.ungroup", "Delete Group", [], None, "{group: id|name|key}", always, delete_group),
         cmd!("track.delete_active_groups", "Delete Active Groups", [], None, "{}", always, delete_active_groups),
-        cmd!("track.group_toggle", "Toggle Group Active", [], None, "{group: id|name}", always, toggle_group),
+        cmd!("track.group_toggle", "Toggle Group Active", [], None, "{group: id|name|key}", always, toggle_group),
         cmd!("track.group_all", "Link Same-Type Tracks", [], None, "{active?: bool — toggle by default}", always, toggle_all_group),
         cmd!("track.group_suspend", "Suspend Groups", [], None, "{suspended?: bool — toggle by default}", always, suspend_groups),
         cmd!(
@@ -57,7 +57,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Make Highest Priority",
             [],
             None,
-            "{group: id|name} — move the group above other groups",
+            "{group: id|name|key} — move the group above other groups",
             always,
             prioritize_group
         ),
@@ -66,7 +66,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Modify Group",
             [],
             None,
-            "{group: id|name, name?, tracks?, edit?, mix?, playlists?, mix_controls?: [volume|mute|solo|record|pan], send_levels?: [slot], insert_params?: [slot]}",
+            "{group: id|name|key, name?, tracks?, key?: a|2a|…, edit?, mix?, playlists?, mix_controls?: [volume|mute|solo|record|pan], send_levels?: [slot], insert_params?: [slot]}",
             always,
             modify_group
         ),
@@ -490,27 +490,51 @@ fn group(e: &mut Engine, p: &Value) -> Result<Value> {
         attributes.extend(group_slot_attrs(p, "track.group", key, attrs)?.unwrap_or_default());
     }
     let playlists = group_playlist_link(p, "track.group")?.unwrap_or(false);
+    let key = requested_group_key(e.session(), p, None, "track.group")?.unwrap_or_else(|| GroupKey::next(e.session()));
     let s = e.session_mut();
     let id = GroupId(s.alloc());
-    let letter = group_letter(s);
     let name = str_param(p, "name").map_or_else(|| format!("Group {}", s.groups.len() + 1), str::to_string);
     let color = s.next_track_color();
-    let mut group =
-        Group { id, name, letter, members: tracks, edit: bool_or(p, "edit", true), mix: bool_or(p, "mix", true), active: true, color, attributes };
+    let mut group = Group {
+        id,
+        name,
+        letter: 'a',
+        members: tracks,
+        edit: bool_or(p, "edit", true),
+        mix: bool_or(p, "mix", true),
+        active: true,
+        color,
+        attributes,
+    };
     playlist_groups::set_link(&mut group, playlists);
+    key.assign(&mut group);
     s.groups.push(group);
-    Ok(json!({"group": id}))
+    Ok(json!({"group": id, "key": key.to_string()}))
 }
 
-fn group_letter(s: &Session) -> char {
-    (b'a'..=b'z').map(char::from).find(|c| !s.groups.iter().any(|g| g.letter == *c)).unwrap_or('z')
+fn requested_group_key(s: &Session, p: &Value, owner: Option<GroupId>, cmd: &str) -> Result<Option<GroupKey>> {
+    let Some(value) = p.get("key") else { return Ok(None) };
+    let key: GroupKey = value
+        .as_str()
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| bad(cmd, "`key` must be a letter or a bank number followed by a letter"))?;
+    if !key.is_available(s, owner) {
+        return Err(bad(cmd, format!("group key `{key}` is already in use")));
+    }
+    Ok(Some(key))
 }
 
 fn find_group(e: &Engine, p: &Value, cmd: &str) -> Result<GroupId> {
     let s = e.session();
     let g = match (p.get("group").and_then(Value::as_u64), str_param(p, "group")) {
         (Some(n), _) => s.groups.iter().find(|g| g.id.0 == n),
-        (_, Some(name)) => s.groups.iter().find(|g| g.name == name || g.letter.to_string() == name),
+        (_, Some(name)) => {
+            let key = name.parse::<GroupKey>().ok();
+            let matches_key = |group: &Group| key == Some(GroupKey::of(group));
+            key.filter(|key| !key.unbanked())
+                .and_then(|_| s.groups.iter().find(|group| matches_key(group)))
+                .or_else(|| s.groups.iter().find(|group| group.name == name || matches_key(group)))
+        }
         _ => None,
     };
     g.map(|g| g.id).ok_or_else(|| bad(cmd, "unknown `group`"))
@@ -522,10 +546,11 @@ fn duplicate_group(e: &mut Engine, p: &Value) -> Result<Value> {
     let s = e.session();
     let mut copy = s.group(id).cloned().ok_or_else(|| bad(CMD, "unknown `group`"))?;
     copy.name = group_copy_name(s, &copy.name);
-    copy.letter = group_letter(s);
+    let key = GroupKey::next(s);
+    key.assign(&mut copy);
     let s = e.session_mut();
     copy.id = GroupId(s.alloc());
-    let result = json!({"group": copy.id, "name": copy.name});
+    let result = json!({"group": copy.id, "name": copy.name, "key": key.to_string()});
     s.groups.push(copy);
     Ok(result)
 }
@@ -624,6 +649,7 @@ fn prioritize_group(e: &mut Engine, p: &Value) -> Result<Value> {
 fn modify_group(e: &mut Engine, p: &Value) -> Result<Value> {
     const CMD: &str = "track.group_modify";
     let g = find_group(e, p, CMD)?;
+    let key = requested_group_key(e.session(), p, Some(g), CMD)?;
     let controls = group_core_attrs(p, CMD)?;
     let send_attrs = soundcraft_model::SEND_LEVEL_GROUP_ATTRIBUTES;
     let insert_attrs = soundcraft_model::INSERT_PARAM_GROUP_ATTRIBUTES;
@@ -687,7 +713,10 @@ fn modify_group(e: &mut Engine, p: &Value) -> Result<Value> {
     if let Some(playlists) = playlists {
         playlist_groups::set_link(gr, playlists);
     }
-    Ok(json!({"group": g, "name": gr.name, "tracks": gr.members, "edit": gr.edit, "mix": gr.mix}))
+    if let Some(key) = key {
+        key.assign(gr);
+    }
+    Ok(json!({"group": g, "name": gr.name, "tracks": gr.members, "edit": gr.edit, "mix": gr.mix, "key": GroupKey::of(gr).to_string()}))
 }
 
 fn group_playlist_link(params: &Value, command: &str) -> Result<Option<bool>> {

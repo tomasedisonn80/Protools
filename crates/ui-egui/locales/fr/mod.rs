@@ -35,6 +35,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Enter a distinct name for each stem." => "Saisissez un nom distinct pour chaque stem.",
         "Stem label {row}" => "Libellé du stem {row}",
         "Omit regenerable Elastic audio" => "Omettre l’audio élastique régénérable",
+        "Group Key" => "Touche de groupe",
+        "Use an unused letter or a bank number followed by a letter" => "Utilisez une lettre libre ou un numéro de banque suivi d’une lettre",
         "Suspend Groups" => "Suspendre les groupes",
         "Import Volume Automation" => "Importer l’automation du volume",
         "New tracks, editable clips, and optional timeline markers and volume automation." => "Nouvelles pistes, clips modifiables et, en option, marqueurs de montage et automation du volume.",
