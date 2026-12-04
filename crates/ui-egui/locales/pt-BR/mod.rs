@@ -1,6 +1,24 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Activate Input Assignment" => "Ativar atribuição de entrada",
+        "Deactivate Input Assignment" => "Desativar atribuição de entrada",
+        "Clear History" => "Limpar histórico",
+        "Clear Undo and Redo" => "Limpar ações de desfazer e refazer",
+        "Center contribution for {name}, {location}" => "Contribuição do canal central para {name}, {location}",
+        "Clear Undo History?" => "Limpar o histórico de ações?",
+        "Click a take to promote it. Drag a clip within or between alternate lanes to move it." => {
+            "Clique em uma tomada para promovê-la. Arraste um clipe na mesma faixa alternativa ou para outra para movê-lo."
+        }
+        "Discard every undo and redo step for this session." => "Descarta todas as ações de desfazer e refazer desta sessão.",
+        "Horizontal {x}, depth {y}" => "Horizontal {x}, profundidade {y}",
+        "LFE level for {name}, {location}" => "Nível do canal LFE para {name}, {location}",
+        "Mix strip" => "Canal do mixer",
+        "Play an active Trim track with volume writing enabled to ride the trim fader." => {
+            "Reproduza uma faixa ativa no modo Ajuste com a gravação de volume habilitada para mover o fader de ajuste."
+        }
+        "Surround position for {name}, {location}" => "Posição no campo surround para {name}, {location}",
+        "{step}  (redo) {edit}" => "{step}  (refazer) {edit}",
         "Band Pass" => "Passa-faixa",
         "High Pass" => "Passa-altas",
         "Low Pass" => "Passa-baixas",

@@ -1961,3 +1961,17 @@ automation	trim	微调
 	Low Pass	低通
 	High Pass	高通
 	Band Pass	带通
+	Activate Input Assignment	启用输入分配
+	Deactivate Input Assignment	停用输入分配
+	Clear History	清除历史记录
+	Clear Undo and Redo	清除撤销和重做记录
+	Center contribution for {name}, {location}	{location}中{name}的中置声道比例
+	Clear Undo History?	清除撤销历史记录？
+	Click a take to promote it. Drag a clip within or between alternate lanes to move it.	单击录音片段可将其提升到主播放列表。拖动片段可在当前备用轨道或不同备用轨道间移动。
+	Discard every undo and redo step for this session.	丢弃本工程的所有撤销和重做步骤。
+	Horizontal {x}, depth {y}	水平 {x}，纵深 {y}
+	LFE level for {name}, {location}	{location}中{name}的 LFE 电平
+	Mix strip	混音通道条
+	Play an active Trim track with volume writing enabled to ride the trim fader.	在启用音量写入时播放处于微调模式的活动轨道，即可调整微调推子。
+	Surround position for {name}, {location}	{location}中{name}的环绕声位置
+	{step}  (redo) {edit}	{step}  （重做）{edit}
