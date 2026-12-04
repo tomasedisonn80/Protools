@@ -255,3 +255,51 @@ fn sampler_end_control_omits_the_one_shot_tail_and_keeps_its_loop_points() {
 fn rendered(engine: &soundcraft_engine::Engine, track: TrackId, range: soundcraft_time::Range) -> Vec<Vec<f32>> {
     soundcraft_mix::render_track_pre_fader(engine.session(), track, range)
 }
+
+#[test]
+fn drum_pad_solo_in_the_instrument_window_preserves_existing_mute_settings() {
+    use egui::accesskit::Role;
+    use serde_json::json;
+    use soundcraft_time::{Range, TICKS_PER_QUARTER};
+
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    app.run("track.new", json!({"kind":"instrument","name":"Original Drum Kit"})).unwrap();
+    let track = app.engine.session().track_by_name("Original Drum Kit").unwrap().id;
+    app.run("mix.instrument", json!({"track":track.0,"plugin":"drum_synth"})).unwrap();
+    let clip = app.run("midi.new_clip", json!({"track":track.0,"start":0,"end":96_000})).unwrap()["clip"].clone();
+    app.run("midi.note_add", json!({"clip":clip,"pitch":36,"velocity":127,"start_ticks":0,"length_ticks":120})).unwrap();
+    app.run("midi.note_add", json!({"clip":clip,"pitch":38,"velocity":127,"start_ticks":TICKS_PER_QUARTER * 2,"length_ticks":120})).unwrap();
+    app.ui.plugin_windows.push((track, soundcraft_mix::INSTRUMENT_SLOT));
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+    h.get_by_label("Drum Pads").click();
+    h.run_steps(2);
+
+    let render = |h: &Harness<'_, SoundApp>| soundcraft_mix::render_track_pre_fader(h.state().engine.session(), track, Range::new(0, 54_000));
+    let peak = |block: &[f32]| block.iter().map(|sample| sample.abs()).fold(0.0f32, f32::max);
+    let all = render(&h);
+    assert!(peak(&all[0][..4_000]) > 0.05);
+    assert!(peak(&all[0][48_000..]) > 0.05);
+    h.get_by_role_and_label(Role::CheckBox, "Mute Snare").click();
+    h.run_steps(2);
+    let muted = render(&h);
+    assert_eq!(&muted[0][..4_000], &all[0][..4_000]);
+    assert!(peak(&muted[0][48_000..]) < 0.001);
+    h.get_by_role_and_label(Role::CheckBox, "Solo Snare").click();
+    h.run_steps(2);
+    let isolated = render(&h);
+    assert_eq!(peak(&isolated[0][..48_000]), 0.0);
+    assert!(peak(&isolated[0][48_000..]) > 0.05);
+    h.get_by_role_and_label(Role::CheckBox, "Solo Snare").click();
+    h.run_steps(2);
+    assert_eq!(render(&h), muted);
+    assert_eq!(instrument(&h, track).params.get("pad_mute"), Some(&2.0));
+    assert_eq!(instrument(&h, track).params.get("pad_solo"), Some(&0.0));
+}

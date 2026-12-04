@@ -1,6 +1,8 @@
 use super::{Color32, Sense, SoundApp, Stroke, Tokens, Ui, json, mono, pos2, vec2};
 use std::io::Write as _;
 
+mod drum_pads;
+
 mod editor_target;
 #[cfg(test)]
 mod preset_compare_test;
@@ -129,7 +131,7 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                     let show_automation = !instrument && localize_params;
                     let columns = if show_automation { 5 } else { 3 };
                     egui::Grid::new(("pg", tid.0, slot)).num_columns(columns).show(ui, |ui| {
-                        for p in info.params {
+                        for p in info.params.iter().filter(|param| !drum_pads::uses_pad_controls(&ins.plugin, param.id)) {
                             let v = ins.params.get(p.id).copied().unwrap_or(p.default);
                             let label_text = if localize_params { crate::localization::text(p.name) } else { p.name };
                             let label = ui.label(label_text);

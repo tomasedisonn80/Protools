@@ -11,7 +11,12 @@ use crate::params::{Params, lin, log, param_plumbing};
 use crate::util::{Rng, Smoother, frames_in, ms_to_samples, sane_channels, sane_sr};
 use crate::{Category, ParamInfo, Plugin, PluginInfo, Unit, db_to_gain};
 
-static DRUM_PARAMS: [ParamInfo; 11] = [
+pub const PAD_NAMES: [&str; 11] = ["Kick", "Snare", "Clap", "Closed Hat", "Open Hat", "Floor Tom", "Low Tom", "Mid Tom", "High Tom", "Crash", "Ride"];
+pub const PAD_MUTE: &str = "pad_mute";
+pub const PAD_SOLO: &str = "pad_solo";
+const ALL_PADS: u16 = (1 << PAD_NAMES.len()) - 1;
+
+static DRUM_PARAMS: [ParamInfo; 13] = [
     lin("level", "Level", -48.0, 6.0, -6.0, Unit::Db),
     lin("kick_tune", "Kick Tune", -12.0, 12.0, 0.0, Unit::Semitones),
     log("kick_decay", "Kick Decay", 50.0, 2000.0, 450.0, Unit::Ms),
@@ -23,6 +28,8 @@ static DRUM_PARAMS: [ParamInfo; 11] = [
     lin("tom_tune", "Tom Tune", -12.0, 12.0, 0.0, Unit::Semitones),
     log("tom_decay", "Tom Decay", 50.0, 2000.0, 500.0, Unit::Ms),
     log("cymbal_decay", "Cymbal Decay", 200.0, 6000.0, 2000.0, Unit::Ms),
+    lin(PAD_MUTE, "Pad Mute Mask", 0.0, ALL_PADS as f32, 0.0, Unit::None),
+    lin(PAD_SOLO, "Pad Solo Mask", 0.0, ALL_PADS as f32, 0.0, Unit::None),
 ];
 
 pub static DRUM_INFO: PluginInfo = PluginInfo {
@@ -47,19 +54,19 @@ enum Kind {
     Ride,
 }
 
-fn kind_for(note: u8) -> Option<Kind> {
+fn pad_for(note: u8) -> Option<(u8, Kind)> {
     Some(match note {
-        35 | 36 => Kind::Kick,
-        38 | 40 => Kind::Snare,
-        37 | 39 => Kind::Clap,
-        42 | 44 => Kind::ClosedHat,
-        46 => Kind::OpenHat,
-        41 | 43 => Kind::Tom(82.0),
-        45 => Kind::Tom(110.0),
-        47 | 48 => Kind::Tom(147.0),
-        50 => Kind::Tom(196.0),
-        49 | 57 => Kind::Crash,
-        51 | 59 => Kind::Ride,
+        35 | 36 => (0, Kind::Kick),
+        38 | 40 => (1, Kind::Snare),
+        37 | 39 => (2, Kind::Clap),
+        42 | 44 => (3, Kind::ClosedHat),
+        46 => (4, Kind::OpenHat),
+        41 | 43 => (5, Kind::Tom(82.0)),
+        45 => (6, Kind::Tom(110.0)),
+        47 | 48 => (7, Kind::Tom(147.0)),
+        50 => (8, Kind::Tom(196.0)),
+        49 | 57 => (9, Kind::Crash),
+        51 | 59 => (10, Kind::Ride),
         _ => return None,
     })
 }
@@ -72,6 +79,7 @@ const OFF: f32 = 1.0e-4;
 #[derive(Debug, Clone, Copy)]
 struct DrumVoice {
     kind: Option<Kind>,
+    pad: u8,
     vel: f32,
     t: usize,
     amp: f32,
@@ -94,6 +102,7 @@ impl DrumVoice {
     fn new(seed: u32) -> Self {
         Self {
             kind: None,
+            pad: 0,
             vel: 0.0,
             t: 0,
             amp: 0.0,
@@ -126,6 +135,7 @@ pub struct DrumSynth {
     voices: [DrumVoice; VOICES],
     events: EventQueue,
     counter: u64,
+    audible_pads: u16,
     level: Smoother,
 }
 
@@ -200,19 +210,30 @@ impl DrumSynth {
         for (i, v) in voices.iter_mut().enumerate() {
             *v = DrumVoice::new(0xBEEF + i as u32 * 977);
         }
-        let mut d =
-            Self { p: Params::new(&DRUM_PARAMS), sr: 48_000.0, ch: 0, voices, events: EventQueue::new(), counter: 0, level: Smoother::new(0.5) };
+        let mut d = Self {
+            p: Params::new(&DRUM_PARAMS),
+            sr: 48_000.0,
+            ch: 0,
+            voices,
+            events: EventQueue::new(),
+            counter: 0,
+            audible_pads: ALL_PADS,
+            level: Smoother::new(0.5),
+        };
         d.update();
         d
     }
 
     fn update(&mut self) {
         self.level.set(db_to_gain(self.p.v(0)));
+        let muted = self.p.v(11).round() as u16 & ALL_PADS;
+        let solo = self.p.v(12).round() as u16 & ALL_PADS;
+        self.audible_pads = if solo == 0 { ALL_PADS & !muted } else { solo };
     }
 
     fn trigger(&mut self, note: u8, vel: u8) {
-        let Some(kind) = kind_for(note) else { return };
-        if vel == 0 {
+        let Some((pad, kind)) = pad_for(note) else { return };
+        if vel == 0 || self.audible_pads & (1 << pad) == 0 {
             return;
         }
         let sr = self.sr;
@@ -239,6 +260,7 @@ impl DrumSynth {
         let seed = dv.rng.next_u32();
         *dv = DrumVoice::new(seed);
         dv.kind = Some(kind);
+        dv.pad = pad;
         dv.vel = f32::from(vel.min(127)) / 127.0;
         dv.age = counter;
         dv.amp = 1.0;
@@ -314,7 +336,9 @@ impl DrumSynth {
             if !alive {
                 v.kind = None;
             }
-            out += y * v.vel;
+            if self.audible_pads & (1 << v.pad) != 0 {
+                out += y * v.vel;
+            }
         }
         out * 0.5
     }
@@ -401,5 +425,35 @@ impl DrumSynth {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pad_solo_filters_other_notes_and_clearing_it_restores_the_previous_mutes() {
+        fn pattern(mute: f32, solo: f32) -> Vec<f32> {
+            let mut drums = DrumSynth::new();
+            drums.set_param(PAD_MUTE, mute);
+            drums.set_param(PAD_SOLO, solo);
+            drums.prepare(48_000.0, 42_000, 1);
+            drums.note_on(0, 36, 127);
+            drums.note_on(36_000, 38, 127);
+            let mut output = vec![vec![0.0; 42_000]];
+            drums.process(&mut output, 42_000);
+            output.remove(0)
+        }
+        let all = pattern(0.0, 0.0);
+        let muted = pattern(2.0, 0.0);
+        let solo = pattern(2.0, 2.0);
+        let peak = |frames: &[f32]| frames.iter().map(|sample| sample.abs()).fold(0.0f32, f32::max);
+        assert!(peak(&all[..4_000]) > 0.05 && peak(&all[36_000..]) > 0.05);
+        assert_eq!(&muted[..4_000], &all[..4_000]);
+        assert!(peak(&muted[36_000..]) < 0.001);
+        assert_eq!(peak(&solo[..36_000]), 0.0);
+        assert!(peak(&solo[36_000..]) > 0.05);
+        assert_eq!(pattern(2.0, 0.0), muted);
     }
 }
