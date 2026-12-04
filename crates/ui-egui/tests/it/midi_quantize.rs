@@ -177,6 +177,61 @@ fn midi_operations_quantize_applies_bounded_deterministic_timing_variation() {
 }
 
 #[test]
+fn audio_quantize_moves_half_the_sample_distance_and_respects_the_exclusion_window() {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+
+    let mut session = Session::default();
+    session.tempo.set_tempo(0, 120.0).unwrap();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Rhythm fixture"));
+    let pcm: Vec<f32> = (0..4096).map(|i| if i % 4 == 1 { -0.25 } else { 0.125 }).collect();
+    let source = soundcraft_engine::io::add_source(
+        &mut session,
+        "Generated pattern",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![pcm.clone()] },
+        None,
+        FileFormat::Wav,
+    );
+    let late = Clip::audio(session.new_clip_id(), "Thirty milliseconds late", source, 63, 24_000 + 1_440, 1800);
+    let close = Clip::audio(session.new_clip_id(), "One sample inside exclusion", source, 222, 48_000 + 1_199, 1700);
+    for clip in [&late, &close] {
+        soundcraft_engine::edit::place_clip(&mut session, track, clip.clone());
+    }
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    app.run("edit.select", json!({"clips": [late.id.0, close.id.0]})).unwrap();
+    app.run("window.midi_ops", json!({"value": true})).unwrap();
+    let before = app.engine.session_arc();
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::ComboBox, "Grid").click();
+    h.run_steps(3);
+    h.get_by_label("1/4").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, "Include audio clip starts").click();
+    h.get_by_role_and_label(Role::Slider, "Strength %").set_value_accesskit(50.0);
+    h.get_by_role_and_label(Role::SpinButton, "Exclude within (% of half grid)").set_value_accesskit(10.0);
+    h.run_steps(3);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    let after = h.state().engine.session();
+    let moved = after.find_clip(late.id).unwrap().1;
+    assert_eq!(moved.start, 24_000 + 720);
+    assert_eq!(moved.source_offset(), late.source_offset());
+    assert_eq!(moved.length, late.length);
+    assert_eq!(after.find_clip(close.id).unwrap().1, &close);
+    assert_eq!(after.pool.get(source).unwrap().buffer.channels[0], pcm);
+
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(*h.state().engine.session(), *before);
+}
+
+#[test]
 fn one_mixed_quantize_aligns_audio_starts_and_selected_midi_attacks_with_one_undo() {
     use soundcraft_model::{ChannelFormat, Clip, ClipId, FileFormat, TrackKind};
     use soundcraft_ui_egui::midi_editor::NoteRef;
