@@ -219,6 +219,74 @@ fn workspace_duplicates_two_selected_files_with_unique_names_and_leaves_original
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn workspace_creates_and_opens_a_named_folder_and_preserves_a_conflicting_folder() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+
+    let disposable = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Mkdir").unwrap();
+    let library = disposable.join("Library");
+    std::fs::create_dir(&library).unwrap();
+    let existing = library.join("Delivery");
+    std::fs::create_dir(&existing).unwrap();
+    write_workspace_audio(&existing.join("Original.wav"), vec![0.125; 96]);
+    let original = std::fs::read(existing.join("Original.wav")).unwrap();
+    let created = library.join("New Recordings");
+
+    let readonly = AutomationRoots::new(&[&library], &[]).unwrap().unwrap();
+    confine(Some(&readonly), || {
+        let mut engine = soundcraft_engine::Engine::default();
+        assert!(engine.execute("workspace.create_folder", &json!({"parent": library, "name": "New Recordings"})).is_err());
+    });
+    assert!(!created.exists());
+
+    let scope = AutomationRoots::new(&[&library], &[&library]).unwrap().unwrap();
+    confine(Some(&scope), || {
+        let mut engine = soundcraft_engine::Engine::default();
+        assert!(engine.execute("workspace.create_folder", &json!({"parent": library, "name": "../Outside"})).is_err());
+        let mut h = browse_workspace(&library);
+        let project = h.state().engine.session_arc();
+        let open = |h: &mut Harness<'_, SoundApp>| {
+            h.get_by_role_and_label(Role::Button, "New Folder…").focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(3);
+            assert!(h.get_by_role_and_label(Role::TextInput, "Folder name").accesskit_node().is_focused());
+        };
+        open(&mut h);
+        h.event(egui::Event::Text("Delivery".into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        let error = h.get_by_label("A file or folder already has that name.");
+        assert_eq!(error.accesskit_node().live(), egui::accesskit::Live::Assertive);
+        assert_eq!(h.state().ui.workspace_dir, library.to_str().unwrap());
+        assert_eq!(std::fs::read(existing.join("Original.wav")).unwrap(), original);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_by_role_and_label(Role::TextInput, "Folder name").is_none());
+        assert!(h.get_by_role_and_label(Role::Button, "New Folder…").accesskit_node().is_focused());
+
+        open(&mut h);
+        h.event(egui::Event::Text("New Recordingsx".into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::ArrowLeft);
+        h.run_steps(2);
+        h.key_press(egui::Key::Delete);
+        h.run_steps(2);
+        assert_eq!(h.get_by_role_and_label(Role::TextInput, "Folder name").value().as_deref(), Some("New Recordings"));
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().ui.workspace_dir, created.to_str().unwrap());
+        let location = h.get_by_label(created.to_str().unwrap());
+        assert_eq!(location.accesskit_node().live(), egui::accesskit::Live::Polite);
+        h.get_by_label("No supported files or folders.");
+        assert!(created.is_dir());
+        assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+    });
+    assert!(!disposable.join("Outside").exists());
+    std::fs::remove_dir_all(disposable).unwrap();
+}
+
 fn drag_workspace_file(h: &mut Harness<'_, SoundApp>, source: &str, target: &str, mods: egui::Modifiers) {
     let start = h.get_by_label(source).rect().center();
     let button = egui::PointerButton::Primary;

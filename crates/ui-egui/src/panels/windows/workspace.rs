@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 mod directory;
 mod favorites;
 mod files;
+mod folder_creation;
 mod indexing;
 mod inspection;
 mod preview;
@@ -47,7 +48,16 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
         .open(&mut open)
         .default_size(vec2(460.0, 420.0))
         .show(ctx, |ui| {
-            let dir = choose_folder(app, ui);
+            let mut dir = choose_folder(app, ui);
+            if !cfg!(target_arch = "wasm32")
+                && !app.workspace_search.presets
+                && let Some(folder) = app.workspace_preview.files.folder_creation.show(ui, &dir)
+            {
+                app.ui.workspace_dir.clone_from(&folder);
+                dir = folder;
+                favorites::clear_notice(ui.ctx());
+                ui.ctx().request_repaint();
+            }
             ui.separator();
             let mut files_changed = false;
             if !cfg!(target_arch = "wasm32") {
@@ -138,7 +148,8 @@ fn choose_folder(app: &mut SoundApp, ui: &mut egui::Ui) -> String {
             dir = chosen;
             app.ui.workspace_dir.clone_from(&dir);
         }
-        ui.label(egui::RichText::new(&dir).small());
+        let location = ui.label(egui::RichText::new(&dir).small());
+        ui.ctx().accesskit_node_builder(location.id, |node| node.set_live(egui::accesskit::Live::Polite));
     });
     favorites::show_notice(ui);
     dir

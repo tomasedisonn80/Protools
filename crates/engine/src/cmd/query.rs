@@ -31,6 +31,13 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!(v))
         }),
         cmd!(query "engine.parity", "Parity Report", [], None, "{}", always, |_, _| Ok(crate::catalog::parity_json())),
+        cmd!(noundo "workspace.create_folder", "Create Workspace Folder", [], None, "{parent, name} — create a named subfolder in the chosen location", always, |_, p| {
+            let id = "workspace.create_folder";
+            let parent = str_param(p, "parent").filter(|value| !value.is_empty()).ok_or_else(|| bad(id, "`parent` required"))?;
+            let name = str_param(p, "name").ok_or_else(|| bad(id, "`name` required"))?;
+            let folder = crate::io::create_workspace_folder(std::path::Path::new(parent), name)?;
+            Ok(json!({"path": folder}))
+        }),
         cmd!(noundo "workspace.duplicate_files", "Duplicate Workspace Files", [], None, "{paths: [file]} — make uniquely named copies beside the originals", always, |_, p| {
             let paths: Vec<std::path::PathBuf> = p.get("paths").and_then(|value| serde_json::from_value(value.clone()).ok())
                 .ok_or_else(|| bad("workspace.duplicate_files", "select files to duplicate"))?;

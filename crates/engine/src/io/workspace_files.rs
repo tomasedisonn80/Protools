@@ -4,10 +4,34 @@ use crate::{EngineError, Result, file_access};
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 const MAX_BATCH: usize = 128;
 const MAX_NAMES: usize = 10_000;
+
+/// Create one named Workspace subfolder and leave any existing entry in place.
+pub(crate) fn create_workspace_folder(parent: &Path, name: &str) -> Result<PathBuf> {
+    let name_path = Path::new(name);
+    if !matches!(name_path.components().next(), Some(Component::Normal(component)) if component == name_path.as_os_str()) || name.trim().is_empty() {
+        return Err(EngineError::Io("Enter a single folder name.".into()));
+    }
+    let folder = parent.join(name_path);
+    file_access::check_read(parent).map_err(EngineError::Io)?;
+    file_access::check_write(parent).map_err(EngineError::Io)?;
+    // Check the entry itself so an existing link is also treated as a conflict.
+    if folder.symlink_metadata().is_ok() {
+        return Err(EngineError::Io("A file or folder already has that name.".into()));
+    }
+    file_access::check_write(&folder).map_err(EngineError::Io)?;
+    match std::fs::create_dir(&folder) {
+        Ok(()) => {
+            sync_dir(parent);
+            Ok(folder)
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(EngineError::Io("A file or folder already has that name.".into())),
+        Err(error) => Err(file_error(&folder, error)),
+    }
+}
 
 /// Make independent copies alongside each original. Existing entries are never overwritten.
 pub(crate) fn duplicate_workspace_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {

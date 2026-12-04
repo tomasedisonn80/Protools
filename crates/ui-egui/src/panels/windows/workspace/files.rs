@@ -57,6 +57,7 @@ struct Worker {
 
 #[derive(Default)]
 pub(super) struct WorkspaceFiles {
+    pub(super) folder_creation: super::folder_creation::FolderCreation,
     selected: BTreeSet<PathBuf>,
     active: Option<Worker>,
     status: Option<Result<Outcome, String>>,

@@ -80,6 +80,7 @@ impl WorkspacePreview {
         self.stop(player);
         self.inspection.clear();
         self.files.clear_selection();
+        self.files.folder_creation.close();
     }
 
     fn play(&mut self, player: &Player) {
