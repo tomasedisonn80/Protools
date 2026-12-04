@@ -541,6 +541,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Create Aux from Preset…" => "从预设创建辅助轨道…",
         "Create Click Track" => "创建节拍器轨",
         "Create Group" => "创建编组",
+        "Create Renderer Inputs" => "创建渲染器输入",
         "Create a click track in new sessions" => "在新会话中创建节拍器轨道",
         "Create companion MP3" => "创建配套 MP3",
         "Create tracks as" => "创建轨道为",

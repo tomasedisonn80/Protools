@@ -349,3 +349,20 @@ fn output_window_commits_automatic_height_to_the_editable_height_lane() {
     let lane = session.track(track).unwrap().lane(&AutoParam::parse(SurroundLane::Height.id()).unwrap()).unwrap();
     assert_eq!(lane.points.iter().map(|point| (point.at, point.value)).collect::<Vec<_>>(), [(0,0.0),(768,1.0)]);
 }
+
+#[test]
+fn renderer_creates_repeatable_bed_and_object_input_paths_from_the_window() {
+    let mut harness = open_room();
+    harness.get_by_label("Create Renderer Inputs").click();
+    harness.run_steps(2);
+    let inputs = |harness: &Harness<'_, SoundApp>| {
+        soundcraft_model::renderer_inputs::inputs(harness.state().engine.session())
+            .map(|(address, bus)| (address, bus.id, bus.format.channels()))
+            .collect::<Vec<_>>()
+    };
+    let before = inputs(&harness);
+    assert_eq!(before.iter().map(|&(address, _, n)| (address,n)).collect::<Vec<_>>(),[(0,10),(1,1),(2,1),(3,2),(4,2)]);
+    harness.get_by_label("Create Renderer Inputs").click();
+    harness.run_steps(2);
+    assert_eq!(inputs(&harness), before);
+}

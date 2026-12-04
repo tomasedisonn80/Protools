@@ -11,11 +11,12 @@ mod divergence;
 mod glide;
 mod height_commit;
 mod object_presentation;
+mod renderer_inputs;
 mod trajectory;
 mod spatial_cluster;
 
 pub fn specs() -> Vec<CommandSpec> {
-    vec![
+    let mut commands = vec![
         spatial_cluster::spec(),
         object_presentation::spec(),
         trajectory::spec(),
@@ -49,7 +50,9 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             main_format
         ),
-    ]
+    ];
+    commands.extend(renderer_inputs::specs());
+    commands
 }
 
 /// Apply the provided fields of `p` on top of `base`, clamped.

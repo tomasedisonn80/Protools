@@ -2597,3 +2597,4 @@ automation	trim	微调
 	Priority copy {source}	优先复制 {source}
 	{name} (picture)	{name}（画面）
 	Place Picture at Edit Selection	将画面放置在编辑选区
+	Create Renderer Inputs	创建渲染器输入

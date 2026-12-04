@@ -144,6 +144,12 @@ fn renderer_monitor_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
     }
 }
 
+fn renderer_input_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
+    if ui.button(crate::localization::text("Create Renderer Inputs")).clicked() {
+        let _ = app.run("setup.create_renderer_inputs", json!({}));
+    }
+}
+
 fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.extra.show_renderer;
     if !open {
@@ -174,6 +180,7 @@ fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
             ui.label(egui::RichText::new(crate::localized_format!("Main output: {}", fmt.label())).font(regular(11.0)).color(t.text));
             app.extra.renderer_view.controls(ui);
             renderer_monitor_controls(app, ui);
+            renderer_input_controls(app, ui);
             let side = ui.available_width().clamp(60.0, 360.0);
             let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
             app.extra.renderer_view.paint(&ui.painter_at(rect), rect, fmt, &peaks, &objects);

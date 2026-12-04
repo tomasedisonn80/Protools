@@ -1,6 +1,7 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Create Renderer Inputs" => "Criar entradas do renderizador",
         "Copy batch {id} progress" => "Progresso do lote de cópias {id}",
         "Copy batch {id}" => "Lote de cópias {id}",
         "Priority copy {source}" => "Cópia prioritária de {source}",
