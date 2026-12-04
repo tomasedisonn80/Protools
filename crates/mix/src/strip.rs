@@ -1,7 +1,7 @@
 use super::automation::{Level, apply_gain, transport_at, volume_level};
 use super::clips::{ClipFx, clip_fx_params, render_clip};
 use super::instances::{INSTRUMENT_SLOT, PluginFailures, PreparedInstance, create_instance_for, is_third_party};
-use super::live_midi::{LiveMidi, LiveNotes, MidiPorts, midi_thru_for};
+use super::live_midi::{LiveMidi, LiveNotes, MidiPorts, MidiThru};
 use super::midi::{NotePlayback, chase_controllers, midi_note_chase_enabled, schedule_notes};
 use super::pan::{PanSpec, apply_matrix, build_matrix, identity_matrix};
 use super::routing::solo_muted;
@@ -322,7 +322,7 @@ pub(crate) struct LiveInput<'a> {
     pub(crate) ports: Option<&'a MidiPorts>,
     /// Ports whose events were dropped before this block.
     pub(crate) midi_lost: u64,
-    pub(crate) midi_target: Option<TrackId>,
+    pub(crate) midi_thru: MidiThru,
     pub(crate) monitor_only: bool,
     pub(crate) mute_armed_while_stopped: bool,
     pub(crate) recording: bool,
@@ -469,7 +469,7 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
         // events of this block come after that, so a controller a clip changes right at the
         // start of the block keeps its new value.
         strip.live.begin_block();
-        let monitor_midi = midi_thru_for(t, live.midi_target);
+        let monitor_midi = live.midi_thru.monitors(t);
         if monitor_midi && strip.live.reconcile(t, live.midi_lost, live.ports, inst.plugin.as_mut()) {
             let from_clips = chase_controllers(s, t, pos, inst);
             strip.live.restore_defaults(from_clips, inst.plugin.as_mut());
@@ -618,7 +618,7 @@ fn mute_lane(t: &Track) -> Option<&soundcraft_model::AutomationLane> {
 }
 
 fn monitors_instrument(track: &Track, strip: &Strip, live: &LiveInput<'_>) -> bool {
-    midi_thru_for(track, live.midi_target)
+    live.midi_thru.monitors(track)
         || strip.live.touched()
         || strip.live.audition_pending()
         || live.audition.iter().flatten().any(|event| event.track == track.id)

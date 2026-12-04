@@ -1077,6 +1077,55 @@ fn a_midi_keyboard_plays_and_records_through_a_record_enabled_instrument() {
 }
 
 #[test]
+fn disabling_midi_thru_silences_the_keyboard_without_interrupting_the_take_or_clip() {
+    use soundcraft_midi::{Note, Sequence};
+    use soundcraft_model::{Clip, set_midi_thru_enabled};
+
+    let (mut state, tx, feed, mut session, track) = keyboard_session();
+    feed.set_clock(1);
+    let clip_id = session.new_clip_id();
+    // Original fixture: a single synthesized timeline note after a gap for the live key.
+    let mut sequence = Sequence::default();
+    sequence.notes.push(Note { pitch: 53, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 960 });
+    let instrument = session.track_mut(track).unwrap();
+    instrument.mixer.input_monitor = true;
+    instrument.playlist_mut().unwrap().clips.push(Clip::midi(clip_id, "Timeline note", 24_000, 24_000, sequence));
+    session.edit.selected_tracks = vec![track];
+    session.edit.set_flag("options.midi_follow_selection", true);
+    tx.send(Cmd::Session(Arc::new(session.clone()), Vec::new())).unwrap();
+    feed.receive(0, &[0x90, 67, 100]);
+    assert!(heard(&mut state, 4), "the armed instrument initially monitors the held key");
+
+    set_midi_thru_enabled(&mut session.edit, false);
+    tx.send(Cmd::Session(Arc::new(session.clone()), Vec::new())).unwrap();
+    assert!(!heard(&mut state, 40), "the previously monitored key releases without a note-off");
+    feed.receive(0, &[0x90, 71, 100]);
+    assert!(!heard(&mut state, 4), "arm, input monitor and selection cannot override MIDI Thru off");
+
+    tx.send(Cmd::Recording(true, 0)).unwrap();
+    tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
+    assert!(!heard(&mut state, 1));
+    feed.receive(0, &[0x90, 73, 90]);
+    assert!(!heard(&mut state, 5), "the key played during the take is silent in the timeline gap");
+    feed.receive(0, &[0x80, 73, 0]);
+    assert!(heard(&mut state, 22), "the existing clip plays on the same instrument");
+
+    let mut recorded = Vec::new();
+    feed.take_recorded(&mut recorded);
+    assert_eq!(recorded.iter().map(|e| (e.status, e.data1)).collect::<Vec<_>>(), [(0x90, 73), (0x80, 73)]);
+    assert!(recorded[0].at < recorded[1].at);
+    assert_eq!(feed.take_recorded_lost(), 0);
+
+    tx.send(Cmd::Stop).unwrap();
+    tx.send(Cmd::Recording(false, 0)).unwrap();
+    set_midi_thru_enabled(&mut session.edit, true);
+    tx.send(Cmd::Session(Arc::new(session), Vec::new())).unwrap();
+    assert!(!heard(&mut state, 4), "re-enabling does not revive notes discarded while off");
+    feed.receive(0, &[0x90, 71, 100]);
+    assert!(heard(&mut state, 4), "new live input can be heard again");
+}
+
+#[test]
 fn a_full_midi_queue_releases_the_held_note_and_the_pedal_of_its_port_only() {
     // Either queue overflows: the one from the device (1024 events) and the audio thread's own
     // (256 a callback). The releases are among what is dropped.

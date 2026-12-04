@@ -3,7 +3,7 @@ use super::{
     OutputTrouble, Plugin, PluginEditor, PluginStateReader, PluginStates, PreparedInstance, Range, Receiver, Samples, Sender, Session, Shared,
     SyncSender, TrackId, devices, itu_stereo_fold, main_channels, midi, record, sync_channel,
 };
-use soundcraft_mix::{AuditionEvent, LiveMidi, midi_port_bit, midi_thru_for, midi_thru_target};
+use soundcraft_mix::{AuditionEvent, LiveMidi, has_midi_thru, midi_port_bit};
 
 use crate::audition::Audition;
 
@@ -845,9 +845,7 @@ impl AudioState {
         // A command may have installed a session at another sample rate: the audio is rendered
         // at the rate that is there now, at the same speed.
         let step = self.step(speed);
-        let midi_target = midi_thru_target(&self.session);
-        let midi_live = self.midi.as_ref().is_some_and(|f| f.connected() > 0)
-            && self.session.tracks.iter().any(|t| t.kind.is_midi() && midi_thru_for(t, midi_target));
+        let midi_live = self.midi.as_ref().is_some_and(|f| f.connected() > 0) && has_midi_thru(&self.session);
         let monitoring = self.note_audition.active()
             || midi_live
             || (!self.playing && self.mix.has_pending_live_midi(&self.session))

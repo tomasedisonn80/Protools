@@ -134,6 +134,29 @@ pub fn midi_thru_for(track: &Track, target: Option<TrackId>) -> bool {
     !track.inactive && (track.mixer.record_arm || track.mixer.input_monitor || target == Some(track.id))
 }
 
+/// Live MIDI routing for one render block. Clip playback and recording are independent of this.
+#[derive(Clone, Copy)]
+pub(crate) enum MidiThru {
+    Disabled,
+    Enabled(Option<TrackId>),
+}
+
+impl MidiThru {
+    pub(crate) fn of(session: &Session) -> Self {
+        if soundcraft_model::midi_thru_enabled(&session.edit) { Self::Enabled(midi_thru_target(session)) } else { Self::Disabled }
+    }
+
+    pub(crate) fn monitors(self, track: &Track) -> bool {
+        matches!(self, Self::Enabled(target) if midi_thru_for(track, target))
+    }
+}
+
+/// Whether hardware MIDI input can be heard on any track in the session.
+pub fn has_midi_thru(session: &Session) -> bool {
+    let MidiThru::Enabled(target) = MidiThru::of(session) else { return false };
+    session.tracks.iter().any(|track| track.kind.is_midi() && midi_thru_for(track, target))
+}
+
 /// The bit of `port` in [`crate::MixEngine::midi_lost`]. Ports without an index of their own
 /// (`u8::MAX`) share the top bit.
 pub fn midi_port_bit(port: u8) -> u64 {

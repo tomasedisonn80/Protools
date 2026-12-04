@@ -1,6 +1,17 @@
 //! The MIDI input of a MIDI or instrument track, kept in its input route.
 
-use crate::Route;
+use crate::{EditState, Route};
+
+const MIDI_THRU_DISABLED: &str = "options.midi_thru.off";
+
+/// Sessions saved before this option affected playback still monitor live MIDI by default.
+pub fn midi_thru_enabled(edit: &EditState) -> bool {
+    !edit.flag(MIDI_THRU_DISABLED)
+}
+
+pub fn set_midi_thru_enabled(edit: &mut EditState, enabled: bool) {
+    edit.set_flag(MIDI_THRU_DISABLED, !enabled);
+}
 
 /// The MIDI input a MIDI or instrument track listens to. It lives in the track's input route as
 /// `Route::Hardware("MIDI:<channel>:<device>")`, with `*` for any channel (else 1–16) and for any

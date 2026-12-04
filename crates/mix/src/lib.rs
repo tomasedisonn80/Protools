@@ -84,7 +84,8 @@ pub use clips::{
     render_clip_source_channel, render_scrub_span,
 };
 pub use instances::{INSTRUMENT_SLOT, InstanceSpec, NewInstance, PluginFailures, PreparedInstance, create_instance, instance_specs, is_third_party};
-pub use live_midi::{LiveMidi, MAX_MIDI_PORTS, MAX_OWNERS, MidiPorts, midi_port_bit, midi_thru, midi_thru_for, midi_thru_target};
+use live_midi::MidiThru;
+pub use live_midi::{LiveMidi, MAX_MIDI_PORTS, MAX_OWNERS, MidiPorts, has_midi_thru, midi_port_bit, midi_thru, midi_thru_for, midi_thru_target};
 pub use meter::{StripDelay, StripMeter};
 use midi::sync_sample;
 pub use midi::{
@@ -575,8 +576,8 @@ impl MixEngine {
             }
         }
         let busses = std::mem::take(&mut self.busses);
-        let midi_target = midi_thru_target(s);
-        let live_in = self.live_input(midi_target);
+        let midi_thru = MidiThru::of(s);
+        let live_in = self.live_input(midi_thru);
         run_strips(&mut work, |(i, st)| {
             if let Some(t) = s.tracks.get(*i) {
                 process_strip(s, t, st, &busses, &live_in, blk);
@@ -595,7 +596,7 @@ impl MixEngine {
         };
         self.compensate_delay(s, &mut work, blk, law);
         self.work = work;
-        self.render_auxes(s, &order, blk, midi_target, law);
+        self.render_auxes(s, &order, blk, midi_thru, law);
         self.order = order;
         self.render_masters(s, blk);
         // Projects with the standalone metronome retain their post-master click.
@@ -606,14 +607,14 @@ impl MixEngine {
     }
 
     /// The live audio and MIDI input of the block.
-    fn live_input(&self, midi_target: Option<TrackId>) -> LiveInput<'_> {
+    fn live_input(&self, midi_thru: MidiThru) -> LiveInput<'_> {
         LiveInput {
             input: &self.input,
             midi: &self.midi,
             audition: &self.audition,
             ports: self.midi_ports.as_deref(),
             midi_lost: self.midi_lost,
-            midi_target,
+            midi_thru,
             monitor_only: self.monitor_only,
             mute_armed_while_stopped: self.mute_armed_while_stopped,
             recording: self.recording,
@@ -761,7 +762,7 @@ impl MixEngine {
     }
 
     /// Phase 2: auxes in dependency order (they read busses).
-    fn render_auxes(&mut self, s: &Session, order: &[usize], blk: Block, midi_target: Option<TrackId>, law: PanLaw) {
+    fn render_auxes(&mut self, s: &Session, order: &[usize], blk: Block, midi_thru: MidiThru, law: PanLaw) {
         let frames = blk.frames;
         let pdc = s.edit.delay_compensation;
         let lmax_a = self.aux_latency;
@@ -770,7 +771,7 @@ impl MixEngine {
             if st.scratch.len() < self.max_block {
                 st.scratch.resize(self.max_block, 0.0);
             }
-            let live_in = self.live_input(midi_target);
+            let live_in = self.live_input(midi_thru);
             st.key_program_budget = pdc.then(|| st.alignment_delay(lmax_a));
             process_strip(s, t, &mut st, &self.busses, &live_in, blk);
             let ch = st.buf.len();

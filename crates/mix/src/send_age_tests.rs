@@ -96,7 +96,7 @@ fn processed_insert_age_is_uncapped_while_pdc_stays_capped_and_overflow_falls_ba
         audition: &[None; 2],
         ports: None,
         midi_lost: 0,
-        midi_target: None,
+        midi_thru: crate::live_midi::MidiThru::Disabled,
         monitor_only: false,
         mute_armed_while_stopped: false,
         recording: false,

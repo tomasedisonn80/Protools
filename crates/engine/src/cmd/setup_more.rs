@@ -36,7 +36,13 @@ pub fn specs() -> Vec<CommandSpec> {
             "Marker Target Follows First Selected Track",
             "options.marker_target_follows_first_selected_track"
         ),
-        option!("options.midi_thru", "MIDI Thru", "options.midi_thru"),
+        cmd!(noundo "options.midi_thru", "MIDI Thru", ["Options"], None,
+        "{value?: bool} (toggles when omitted) — monitor live MIDI input", always, |e, p| {
+            let edit = &mut e.session_mut().edit;
+            let enabled = p.get("value").and_then(Value::as_bool).unwrap_or(!soundcraft_model::midi_thru_enabled(edit));
+            soundcraft_model::set_midi_thru_enabled(edit, enabled);
+            Ok(json!({"flag": "options.midi_thru", "value": enabled}))
+        }),
         option!("options.midi_follow_selection", "Monitor MIDI on Selected Instrument", "options.midi_follow_selection"),
         option!("options.midi_record_bar_bounds", "Fit MIDI Recordings to Bars", "options.midi_record_bar_bounds"),
         option!("options.auto_spot_clips", "Auto-Spot Clips", "options.auto_spot_clips"),
@@ -695,10 +701,10 @@ mod tests {
     #[test]
     fn option_flags_toggle() {
         let mut e = Engine::default();
-        assert_eq!(e.execute("options.midi_thru", &json!({})).unwrap()["value"], true);
-        assert!(e.session().edit.flag("options.midi_thru"));
-        e.execute("options.midi_thru", &json!({"value": false})).unwrap();
-        assert!(!e.session().edit.flag("options.midi_thru"));
+        assert_eq!(e.execute("options.midi_thru", &json!({})).unwrap()["value"], false);
+        assert!(!soundcraft_model::midi_thru_enabled(&e.session().edit));
+        e.execute("options.midi_thru", &json!({"value": true})).unwrap();
+        assert!(soundcraft_model::midi_thru_enabled(&e.session().edit));
     }
 
     #[test]

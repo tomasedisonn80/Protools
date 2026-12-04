@@ -535,6 +535,7 @@ fn checked_state(app: &SoundApp, path: &str, id: Option<&str>) -> bool {
         Some("options.automation_follows_edit") => e.automation_follows_edit,
         Some("options.markers_follow_edit") => e.markers_follow_edit,
         Some("options.click") => e.click,
+        Some("options.midi_thru") => soundcraft_model::midi_thru_enabled(e),
         Some("options.midi_follow_selection") => e.flag("options.midi_follow_selection"),
         Some("options.midi_record_bar_bounds") => e.flag("options.midi_record_bar_bounds"),
         Some("options.delay_compensation") => e.delay_compensation,

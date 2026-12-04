@@ -6,10 +6,7 @@ impl SoundApp {
         let session = self.engine.session();
         self.engine.transport.playing
             || (self.recorder.is_some() && session.tracks.iter().any(|t| t.mixer.input_monitor || t.mixer.record_arm))
-            || (self.midi_connected() && {
-                let target = soundcraft_mix::midi_thru_target(session);
-                session.tracks.iter().any(|t| t.kind.is_midi() && soundcraft_mix::midi_thru_for(t, target))
-            })
+            || (self.midi_connected() && soundcraft_mix::has_midi_thru(session))
     }
 
     /// Reopens the audio devices with `cfg` (Setup › Playback Engine › Apply), keeping the
