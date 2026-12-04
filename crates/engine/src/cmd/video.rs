@@ -7,10 +7,20 @@ use soundcraft_time::MAX_POSITION;
 
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_model::{ClipContent, TrackKind};
+use soundcraft_model::{ClipContent, Session, TrackId, TrackKind};
 
 /// `edit.flags` key set while the Video track is offline (online is the default).
 pub const OFFLINE_FLAG: &str = "video.offline";
+const MAIN_TRACK_PREFIX: &str = "video.main_track.";
+
+/// The explicitly selected picture track, if it still exists in this session.
+pub fn main_video_track(s: &Session) -> Option<TrackId> {
+    s.edit
+        .flags
+        .iter()
+        .filter_map(|flag| flag.strip_prefix(MAIN_TRACK_PREFIX)?.parse().ok().map(TrackId))
+        .find(|id| s.track(*id).is_some_and(|track| track.kind == TrackKind::Video))
+}
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -20,6 +30,8 @@ pub fn specs() -> Vec<CommandSpec> {
             s.edit.set_flag(OFFLINE_FLAG, !online);
             Ok(json!({"value": online}))
         }),
+        cmd!(noundo "video.main_track", "Main Picture Track", [], None,
+            "{track?: video track name or ID; null restores automatic selection; omitted reads the current choice}", always, select_main_track),
         cmd!(
             "video.offset",
             "Set Video Start",
@@ -42,9 +54,27 @@ pub fn specs() -> Vec<CommandSpec> {
                         "file_found": v.offline.is_none() && crate::io::file_found(&v.path), "offline": v.offline})
                 })
                 .collect();
-            Ok(json!({"videos": rows, "online": !s.edit.flag(OFFLINE_FLAG)}))
+            Ok(json!({"videos": rows, "online": !s.edit.flag(OFFLINE_FLAG), "main_track": main_video_track(s)}))
         }),
     ]
+}
+
+fn select_main_track(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "video.main_track";
+    if let Some(value) = p.get("track") {
+        let selected = if value.is_null() { None } else { track_param(e, CMD, p, "track")? };
+        if let Some(track) = selected.and_then(|id| e.session().track(id))
+            && track.kind != TrackKind::Video
+        {
+            return Err(bad(CMD, format!("`{}` is not a Video track", track.name)));
+        }
+        let s = e.session_mut();
+        s.edit.flags.retain(|flag| !flag.starts_with(MAIN_TRACK_PREFIX));
+        if let Some(id) = selected {
+            s.edit.set_flag(&format!("{MAIN_TRACK_PREFIX}{}", id.0), true);
+        }
+    }
+    Ok(json!({"track": main_video_track(e.session())}))
 }
 
 fn offset(e: &mut Engine, p: &Value) -> Result<Value> {

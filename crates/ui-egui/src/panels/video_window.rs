@@ -6,7 +6,7 @@ use crate::theme::{Tokens, mono, regular};
 use crate::video_track::{MovieKey, Picture, movie_secs, online, picture_at};
 use egui::{Align2, Color32, Rect, Sense, pos2, vec2};
 use serde_json::json;
-use soundcraft_model::{ClipContent, TrackKind};
+use soundcraft_model::{ClipContent, Session, TrackKind};
 use soundcraft_time::{FrameRate, TimeFormat};
 
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
@@ -35,6 +35,26 @@ fn video_status_text(app: &SoundApp, pic: Option<&Picture<'_>>) -> String {
 fn frame_rate_mismatch(picture: (u32, u32), timecode: FrameRate) -> bool {
     let (num, den) = timecode.rational();
     i64::from(picture.0) * den != i64::from(picture.1) * num
+}
+
+fn main_picture_selector(app: &mut SoundApp, ui: &mut egui::Ui, s: &Session) {
+    let current = soundcraft_engine::cmd::main_video_track(s);
+    let tracks = s.tracks.iter().filter(|track| track.kind == TrackKind::Video);
+    if current.is_none() && tracks.clone().nth(1).is_none() {
+        return;
+    }
+    let auto = crate::localization::text("Automatic");
+    let label = current.and_then(|id| s.track(id)).map_or(auto, |track| track.name.as_str());
+    let mut choice = current;
+    egui::ComboBox::from_label(crate::localization::text("Main picture track")).selected_text(label).show_ui(ui, |ui| {
+        ui.selectable_value(&mut choice, None, auto);
+        for track in tracks {
+            ui.selectable_value(&mut choice, Some(track.id), &track.name);
+        }
+    });
+    if choice != current {
+        let _ = app.run("video.main_track", json!({"track": choice}));
+    }
 }
 
 fn draw_video_surface(app: &SoundApp, painter: &egui::Painter, img: Rect, pic: Option<&Picture<'_>>, on: bool) {
@@ -101,6 +121,7 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
             } else {
                 app.video.break_presentation_span();
             }
+            main_picture_selector(app, ui, &s);
             ui.horizontal_wrapped(|ui| {
                 crate::widgets::checkbox(ui, &mut burn, crate::localization::text("Timecode burn-in"));
                 let text = video_status_text(app, pic.as_ref());
@@ -201,7 +222,10 @@ fn universe(app: &mut SoundApp, ctx: &egui::Context) {
             let end = s.content_end().max(s.sample_rate.samples(10.0)).max(1);
             let x_at = |at: i64| r.min.x + r.width() * (at as f32 / end as f32);
             let on = online(&s);
-            let Some(track) = s.tracks.iter().find(|t| t.kind == TrackKind::Video) else {
+            let track = soundcraft_engine::cmd::main_video_track(&s)
+                .and_then(|id| s.track(id))
+                .or_else(|| s.tracks.iter().find(|track| track.kind == TrackKind::Video));
+            let Some(track) = track else {
                 painter.text(
                     r.center(),
                     Align2::CENTER_CENTER,
@@ -329,6 +353,67 @@ mod tests {
         wait_for_frame(&mut h, shown);
         assert!(h.query_by_label(WARNING).is_none());
         assert_eq!(h.state().video.current(key).unwrap().id(), texture);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn choosing_the_lower_main_picture_track_changes_the_preview_without_reordering_lanes() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        struct Pictures(std::path::PathBuf);
+        impl Drop for Pictures {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Pictures(std::env::temp_dir().join(format!("sc-main-picture-{}", std::process::id())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let lower_file = dir.0.join("Lower picture.mp4");
+        let upper_file = dir.0.join("Upper picture.mov");
+        std::fs::write(&lower_file, soundcraft_video::synth::h264_mp4(6, 2).unwrap()).unwrap();
+        std::fs::write(&upper_file, soundcraft_video::synth::mjpeg_mov(4).unwrap()).unwrap();
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("file.import_video", &super::json!({"path": lower_file})).unwrap();
+        let lower = super::picture_at(engine.session(), 0).unwrap().key;
+        engine.execute("file.import_video", &super::json!({"path": upper_file})).unwrap();
+        let upper = super::picture_at(engine.session(), 0).unwrap().key;
+        let tracks = engine.session().tracks.clone();
+
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        crate::menus::invoke_menu(&mut app, "window.video", "Window > Video");
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(960.0, 720.0)).build_ui_state(
+            |ui, app: &mut crate::SoundApp| {
+                let s = app.engine.session_arc();
+                if let Some(picture) = super::picture_at(&s, 0)
+                    && app.video.current(picture.key).is_none()
+                    && let Ok(path) = picture.path
+                {
+                    app.video.deliver_test_frame(ui.ctx(), picture.key, path, 0.0);
+                }
+                super::show(app, ui.ctx());
+            },
+            app,
+        );
+        h.run_steps(2);
+        assert!(h.state().video.current(upper).is_some());
+        let open_choice = |h: &mut Harness<'_, crate::SoundApp>| {
+            h.get_by_role_and_label(egui::Role::ComboBox, "Main picture track").focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(2);
+        };
+        open_choice(&mut h);
+        h.get_by_label("Lower picture").click();
+        h.run_steps(2);
+        assert!(h.state().video.current(lower).is_some());
+        assert!(h.state().video.current(upper).is_none());
+        assert_eq!(h.state().engine.session().tracks, tracks);
+
+        open_choice(&mut h);
+        h.get_by_label("Automatic").click();
+        h.run_steps(2);
+        assert!(h.state().video.current(upper).is_some());
+        assert_eq!(h.state().engine.session().tracks, tracks);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

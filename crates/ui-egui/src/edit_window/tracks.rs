@@ -321,6 +321,15 @@ pub(super) fn view_label(track: &Track, view: &str, label: Option<&str>, compact
     if view == VOLUME_COMPOSITE_VIEW {
         return crate::localization::text("Volume Composite").to_owned();
     }
+    let label = if track.kind == TrackKind::Video {
+        label.or(match view {
+            "waveform" => Some("Frames"),
+            "blocks" => Some("Blocks"),
+            _ => None,
+        })
+    } else {
+        label
+    };
     let param = AutoParam::parse(view);
     let label = label.map_or_else(|| param.as_ref().map_or_else(|| view.to_string(), AutoParam::label), str::to_string);
     let label = crate::localization::text(&label);
@@ -334,7 +343,9 @@ pub(super) fn view_label(track: &Track, view: &str, label: Option<&str>, compact
 pub(super) fn view_menu(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
     let id = track.id.0;
     let mut opts: Vec<&str> = Vec::new();
-    if track.kind.is_midi() {
+    if track.kind == TrackKind::Video {
+        opts.extend(["waveform", "blocks"]);
+    } else if track.kind.is_midi() {
         opts.extend(["notes", "regions", "blocks"]);
     } else if track.kind.has_playlist() {
         opts.extend(["waveform", "blocks", "clip_gain", "playlists"]);

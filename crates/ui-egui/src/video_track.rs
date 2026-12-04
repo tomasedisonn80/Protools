@@ -578,10 +578,11 @@ pub(crate) struct Picture<'a> {
     pub target: PresentationTarget,
 }
 
-/// The picture at `at`: the topmost active Video track with an unmuted clip there. The path is
-/// the movie's, or why it is offline.
+/// The picture at `at`: use the chosen track or the topmost active Video track with an unmuted clip.
+/// The path is the movie's, or why it is offline.
 pub(crate) fn picture_at(s: &Session, at: Samples) -> Option<Picture<'_>> {
-    for t in s.tracks.iter().filter(|t| t.kind == soundcraft_model::TrackKind::Video && !t.inactive) {
+    let main = soundcraft_engine::cmd::main_video_track(s);
+    for t in s.tracks.iter().filter(|t| t.kind == soundcraft_model::TrackKind::Video && !t.inactive && main.is_none_or(|id| t.id == id)) {
         for c in t.clips() {
             if c.muted || !c.range().contains(at) {
                 continue;
@@ -614,12 +615,18 @@ pub fn draw_lane(app: &mut SoundApp, painter: &Painter, s: &Session, track: &Tra
         return;
     }
     let ctx = painter.ctx().clone();
-    app.video.poll(&ctx);
+    let blocks = track.view == "blocks";
+    if !blocks {
+        app.video.poll(&ctx);
+    }
     let on = online(s);
     let ppp = ctx.pixels_per_point();
     for clip in track.clips() {
         let ClipContent::Video { source, offset } = clip.content else { continue };
         'thumbs: {
+            if blocks {
+                break 'thumbs;
+            }
             let x0 = x_of(s, tl, clip.start);
             let x1 = x_of(s, tl, clip.end()).max(x0 + 1.0);
             let body = Rect::from_min_max(pos2(x0 + 1.0, lane.min.y + 2.0), pos2(x1 - 1.0, lane.max.y - 2.0));
@@ -705,7 +712,9 @@ pub fn draw_lane(app: &mut SoundApp, painter: &Painter, s: &Session, track: &Tra
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::open_movie;
+    use super::{Done, Slot, draw_lane, open_movie, picture_at};
+    use egui::{Rect, pos2, vec2};
+    use serde_json::json;
 
     #[test]
     fn only_a_regular_movie_file_is_opened() {
@@ -721,5 +730,58 @@ mod tests {
         std::fs::write(&movie, soundcraft_video::synth::h264_mp4(2, 2).unwrap()).unwrap();
         assert!(open_movie(&movie.to_string_lossy()).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn switching_to_video_blocks_hides_cached_thumbnails_without_changing_the_picture_edit() {
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let file = Fixture(std::env::temp_dir().join(format!("sc-video-lane-{}.mov", std::process::id())));
+        std::fs::write(&file.0, soundcraft_video::synth::mjpeg_mov(4).unwrap()).unwrap();
+        let path = file.0.to_str().unwrap();
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("file.import_video", &json!({"path": path})).unwrap();
+        let track = engine.session().tracks[0].id;
+        let clips = engine.session().tracks[0].clips().to_vec();
+        let key = picture_at(engine.session(), 0).unwrap().key;
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, true);
+        app.video.backend_failed = true;
+        let lane = Rect::from_min_size(pos2(20.0, 30.0), vec2(800.0, 80.0));
+        let paint_lane = |app: &mut crate::SoundApp| {
+            let mut output = ctx.run_ui(
+                egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 240.0))), ..Default::default() },
+                |ui| {
+                    let s = app.engine.session_arc();
+                    draw_lane(app, ui.painter(), &s, s.track(track).unwrap(), lane, lane);
+                },
+            );
+            // Inspect the paint meshes without uploading textures to a display backend.
+            output.textures_delta.clear();
+            ctx.tessellate(output.shapes, output.pixels_per_point)
+        };
+        // Fill a request from the real lane at the time and pixel height it needs.
+        paint_lane(&mut app);
+        let thumb = *app.video.thumbs.keys().min_by_key(|t| t.1).unwrap();
+        let frame = open_movie(path).unwrap().thumbnail_at(thumb.1 as f64 / 1000.0, thumb.2);
+        app.video.apply_done(&ctx, Done::Thumb(thumb, frame.map_err(|err| err.to_string())));
+        let Some(Slot::Ready(texture)) = app.video.thumbs.get(&thumb) else { panic!("thumbnail texture missing") };
+        let texture = texture.id();
+        let lane_draws_thumbnail = |app: &mut crate::SoundApp| {
+            paint_lane(app).iter().any(|p| matches!(&p.primitive, egui::epaint::Primitive::Mesh(m) if m.texture_id == texture))
+        };
+
+        assert!(lane_draws_thumbnail(&mut app));
+        app.run("track.view", json!({"track": track, "view": "blocks"})).unwrap();
+        assert!(!lane_draws_thumbnail(&mut app));
+        assert_eq!(app.engine.session().track(track).unwrap().clips(), clips);
+        assert_eq!(picture_at(app.engine.session(), 0).unwrap().key, key);
+        app.run("track.view", json!({"track": track, "view": "waveform"})).unwrap();
+        assert!(lane_draws_thumbnail(&mut app));
     }
 }

@@ -67,6 +67,7 @@ pub use event_more::{held_chord_name, input_quantize_options};
 pub use groove::{GrooveInfo, GrooveSettings, MAX_GROOVE_COMMENT, groove_infos, groove_names};
 pub use marker_batch::{MarkerRename, plan_marker_numbering, ruler_markers_in_range};
 pub use midi::{MAX_MIDI_KEY_NAME, midi_key_names, trim_note_end_delta, trim_note_start_delta};
+pub use video::main_video_track;
 pub use view_more::{marker_ruler_name, track_marker_visibility};
 
 #[cfg(test)]
