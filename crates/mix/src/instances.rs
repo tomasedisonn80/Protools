@@ -1,5 +1,8 @@
 use super::strip::strip_channels;
-use super::{Plugin, Session, TrackId, main_channels};
+use super::{Plugin, Session, SourceAudio, TrackId, main_channels};
+use soundcraft_dsp::plugins::convolution::{self, ConvolutionReverb};
+use soundcraft_model::Insert;
+use std::sync::Arc;
 
 /// Slot index used for a track's instrument plugin in [`InstanceSpec`] and [`PreparedInstance`]
 /// (insert slots use their index).
@@ -12,8 +15,7 @@ pub fn is_third_party(id: &str) -> bool {
         || id.starts_with(soundcraft_au_host::ID_PREFIX)
 }
 
-/// A third-party plugin instance a session needs: which slot, which plugin, how many channels,
-/// and the state to restore.
+/// A plugin slot, channel count and saved state for preparation outside the audio callback.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InstanceSpec {
     pub track: TrackId,
@@ -35,7 +37,7 @@ pub struct PreparedInstance {
     pub plugin: Box<dyn Plugin>,
 }
 
-/// Every third-party plugin slot (inserts and instruments) of a session, with the channel count
+/// Every plugin slot that requires off-thread preparation, with the channel count
 /// [`MixEngine::sync`] prepares it for. Inactive and master tracks are included (they have strips).
 pub fn instance_specs(s: &Session) -> Vec<InstanceSpec> {
     let main_ch = main_channels(s);
@@ -44,7 +46,7 @@ pub fn instance_specs(s: &Session) -> Vec<InstanceSpec> {
         let ch = strip_channels(t, main_ch);
         for (i, ins) in t.mixer.inserts.iter().enumerate() {
             if let Some(ins) = ins
-                && is_third_party(&ins.plugin)
+                && prepare_off_thread(&ins.plugin)
             {
                 out.push(InstanceSpec { track: t.id, slot: i, id: ins.plugin.clone(), ch, state: ins.state_bytes() });
             }
@@ -81,16 +83,59 @@ pub(crate) fn create_instance_for(
     ch: usize,
     offline: bool,
 ) -> Option<NewInstance> {
-    let mut plugin = create_plugin(id)?;
+    let plugin = create_plugin(id)?;
+    Some(prepare_instance(plugin, state, sample_rate, max_block, ch, offline))
+}
+
+fn prepare_instance(mut plugin: Box<dyn Plugin>, state: Option<&[u8]>, sample_rate: f32, max_block: usize, ch: usize, offline: bool) -> NewInstance {
     if offline {
         plugin.set_offline(true);
     }
     let refused_state = state.is_some_and(|st| !plugin.load_state(st));
     if refused_state {
-        log::warn!("{id}: the plugin did not accept its stored state");
+        log::warn!("{}: the plugin did not accept its stored state", plugin.info().id);
     }
     plugin.prepare(sample_rate, max_block, ch);
-    Some(NewInstance { plugin, refused_state })
+    NewInstance { plugin, refused_state }
+}
+
+pub(crate) fn prepare_off_thread(id: &str) -> bool {
+    id == convolution::ID || is_third_party(id)
+}
+
+pub(crate) fn insert_media<'s>(s: &'s Session, insert: &Insert) -> Option<&'s Arc<SourceAudio>> {
+    if insert.plugin != convolution::ID {
+        return None;
+    }
+    s.pool.get(insert.sample?)
+}
+
+impl InstanceSpec {
+    fn response<'s>(&self, s: &'s Session) -> Option<&'s Arc<SourceAudio>> {
+        if self.id != convolution::ID {
+            return None;
+        }
+        let insert = s.track(self.track)?.mixer.inserts.get(self.slot)?.as_ref()?;
+        insert_media(s, insert)
+    }
+
+    /// Identity of the decoded media. A relink or new session can replace audio under the same source id.
+    pub fn media_key(&self, s: &Session) -> Option<usize> {
+        self.response(s).map(|audio| Arc::as_ptr(audio) as usize)
+    }
+
+    /// Prepares the instance with its decoded session media, using the control thread.
+    pub fn create(&self, s: &Session, sample_rate: f32, max_block: usize) -> Option<NewInstance> {
+        if self.id == convolution::ID {
+            return Some(create_convolution(self.response(s), sample_rate, max_block, self.ch, false));
+        }
+        create_instance(&self.id, self.state.as_deref(), sample_rate, max_block, self.ch)
+    }
+}
+
+pub(crate) fn create_convolution(audio: Option<&Arc<SourceAudio>>, rate: f32, block: usize, ch: usize, offline: bool) -> NewInstance {
+    let source = audio.map(|audio| Arc::new(super::midi::PoolSample(Arc::clone(audio))) as Arc<dyn soundcraft_dsp::SampleSource>);
+    prepare_instance(Box::new(ConvolutionReverb::new(source)), None, rate, block, ch, offline)
 }
 
 /// How often a strip's plugins were taken out of the signal path for putting out NaN or infinity.

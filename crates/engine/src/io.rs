@@ -330,6 +330,59 @@ pub fn probe_audio_file_properties(path: &Path) -> Result<AudioFileProperties> {
     Ok(AudioFileProperties { sample_rate: info.sample_rate, channels: info.channels, frames: decoder.length_known().then_some(info.frames) })
 }
 
+/// Read a short mono or stereo impulse response without buffering arbitrary encoded or decoded data.
+pub(crate) fn decode_impulse_response(path: &Path, rate: u32) -> Result<(FileFormat, AudioBuffer)> {
+    use soundcraft_dsp::plugins::convolution::max_response_frames;
+
+    const MAX_ENCODED_BYTES: u64 = 64 << 20;
+    let failed = |message: &dyn std::fmt::Display| EngineError::Io(format!("{}: {message}", path.display()));
+    let max_frames = max_response_frames(rate);
+    if max_frames == 0 {
+        return Err(failed(&"The session sample rate is invalid."));
+    }
+    let (file, _) = open_checked_file(path)?;
+    let source = craft_audio::ReadSeekSource::new(file).map_err(|error| failed(&error))?;
+    if craft_audio::ByteSource::len(&source) > MAX_ENCODED_BYTES {
+        return Err(failed(&"The impulse response file exceeds 64 MiB."));
+    }
+    let extension = path.extension().and_then(OsStr::to_str);
+    let mut decoder = craft_audio::Decoder::open(source, extension, &craft_audio::DecodeOptions::default()).map_err(|error| failed(&error))?;
+    let info = decoder.info();
+    let from = info.sample_rate;
+    let channels = usize::from(info.channels);
+    if from == 0 || !(1..=2).contains(&channels) {
+        return Err(failed(&"An impulse response must be mono or stereo audio with a valid sample rate."));
+    }
+    let format = FileFormat::of(info);
+    let duration = max_frames as f64 / f64::from(rate);
+    let too_long =
+        format!("The impulse response exceeds the supported length of {duration:.2} seconds at this session rate or the source frame limit.");
+    let source_limit = (max_frames as u64 * u64::from(from) / u64::from(rate)).min(max_response_frames(from) as u64) as usize;
+    if decoder.length_known() && info.frames > source_limit as u64 {
+        return Err(failed(&too_long));
+    }
+    let mut audio = AudioBuffer { sample_rate: from, channels: vec![Vec::new(); channels] };
+    while let Some(block) = decoder.next_block().map_err(|error| failed(&error))? {
+        if block.sample_rate != from || block.channels.len() != channels {
+            return Err(failed(&"The format changes within the impulse response."));
+        }
+        if audio.frames().saturating_add(block.frames()) > source_limit {
+            return Err(failed(&too_long));
+        }
+        for (dst, src) in audio.channels.iter_mut().zip(block.channels) {
+            if src.iter().any(|sample| !sample.is_finite()) {
+                return Err(failed(&"The impulse response contains invalid samples."));
+            }
+            dst.extend(src);
+        }
+    }
+    let audio = at_rate(audio, rate, max_frames * channels).map_err(|error| failed(&error.message(&too_long)))?;
+    if audio.frames() == 0 {
+        return Err(failed(&"The impulse response has no frames at the session sample rate."));
+    }
+    Ok((format, audio))
+}
+
 /// Create `dir` and its parents, inside the automation write root when there is one. The browser
 /// has no folders: there each file is delivered by its name ([`write_file`]) and this does nothing.
 pub(crate) fn make_dir(dir: impl AsRef<Path>) -> Result<()> {

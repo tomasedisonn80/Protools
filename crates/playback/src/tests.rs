@@ -843,12 +843,48 @@ fn side_creates_each_missing_instance_once() {
     s.track_mut(t).unwrap().mixer.inserts[0] = Some(Insert::new("clap:does.not.exist"));
     s.track_mut(t).unwrap().mixer.inserts[1] = Some(Insert::new("gain"));
     assert!(side.prepare(&s).is_empty(), "the plugin is not installed; built-ins stay with the engine");
-    assert_eq!(side.shadow.get(&(t, 0)), Some(&("clap:does.not.exist".to_string(), 1, false)));
+    assert_eq!(side.shadow.get(&(t, 0)), Some(&("clap:does.not.exist".to_string(), 1, None, false)));
     assert!(side.prepare(&s).is_empty());
     assert_eq!(side.shadow.len(), 1, "failures are remembered, not retried every update");
     s.track_mut(t).unwrap().mixer.inserts[0] = None;
     side.prepare(&s);
     assert!(side.shadow.is_empty());
+}
+
+#[test]
+fn realtime_prepares_a_new_convolution_only_when_the_response_changes() {
+    use craft_audio::AudioBuffer;
+    use soundcraft_model::{SourceAudio, SourceId};
+
+    let mut side = Side::new(48_000.0, channel().1);
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+    let source = SourceId(250);
+    let mut insert = Insert::new(soundcraft_dsp::plugins::convolution::ID);
+    insert.sample = Some(source);
+    session.track_mut(track).unwrap().mixer.inserts[0] = Some(insert);
+    let missing = side.prepare(&session);
+    assert_eq!(missing[0].plugin.latency(), 0);
+
+    let response = |gain| Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![vec![gain]] }));
+    for gain in [0.25, 0.75] {
+        session.pool.insert(source, response(gain));
+        let mut updated = side.prepare(&session);
+        assert_eq!(updated.len(), 1);
+        let plugin = &mut updated[0].plugin;
+        assert!(plugin.set_param("mix", 100.0));
+        let delay = plugin.latency();
+        assert!(delay > 0);
+        let mut input = vec![vec![0.0; delay + 1]; 2];
+        input[0][0] = 1.0;
+        plugin.process(&mut input, delay + 1);
+        assert!((input[0][delay] - gain).abs() < 1.0e-5);
+        assert!(input[1].iter().all(|sample| sample.abs() < 1.0e-6));
+        assert!(side.prepare(&session).is_empty());
+    }
+    session.pool.remove(source);
+    let cleared = side.prepare(&session);
+    assert_eq!(cleared[0].plugin.latency(), 0);
 }
 
 #[test]

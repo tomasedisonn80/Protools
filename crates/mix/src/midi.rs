@@ -403,7 +403,7 @@ pub(crate) fn chase_controllers(s: &Session, t: &Track, pos: Samples, inst: &mut
 }
 
 /// Session audio shared with a sample-playing instrument.
-struct PoolSample(Arc<SourceAudio>);
+pub(crate) struct PoolSample(pub(crate) Arc<SourceAudio>);
 
 impl SampleSource for PoolSample {
     fn sample_rate(&self) -> f32 {

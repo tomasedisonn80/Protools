@@ -21,21 +21,18 @@
 //!   -3 dB, LFE dropped), or map speaker by speaker into other multichannel layouts.
 //!
 //! ## Plugin instances and threads
-//! [`MixEngine::sync`] brings plugin instances in line with the session. Built-in plugins are
-//! cheap (allocation only) and are always created there, on whichever thread renders. Hosted
-//! third-party plugins (`clap:` / `vst3:` ids, see [`is_third_party`]) are expensive and have
-//! main-thread rules, so a realtime host keeps them off the audio thread:
-//! - with [`MixEngine::set_external_instances`]`(true)` (realtime playback), `sync` never creates a
-//!   third-party plugin. The host's control (UI) thread creates them with [`create_instance`] from
-//!   [`instance_specs`] (restoring each insert's stored [`Insert::state`] and calling `prepare`
-//!   there), and hands them over with [`MixEngine::adopt`]; `sync` then moves the matching one
-//!   into its slot. A slot whose instance has not arrived yet passes audio through.
+//! [`MixEngine::sync`] brings plugin instances in line with the session. Most built-in processors
+//! are inexpensive to create there. Hosted plugins and Convolution Reverb are prepared on the
+//! realtime host's control thread.
+//! - With [`MixEngine::set_external_instances`]`(true)`, the host builds [`instance_specs`] and
+//!   prepares their instances with [`InstanceSpec::create`], including stored plugin state and
+//!   decoded impulse responses. It hands them over with [`MixEngine::adopt`], and `sync` moves
+//!   the matching instance into its slot. A slot awaiting an instance passes audio through.
 //! - every instance `sync` replaces or removes (built-in or not) goes to a retired list instead of
 //!   being dropped; the host takes it with [`MixEngine::take_retired`] and drops it on the control
 //!   thread, so plugin destruction never runs on the audio thread either.
 //! - without external instances (the default: offline [`render_range`], bounces, tests) `sync`
-//!   creates third-party plugins itself, synchronously, restores their stored state before the
-//!   first `process`, and drops retired instances at the end of `sync`.
+//!   prepares all plugins synchronously and drops retired instances at the end of `sync`.
 //!
 //! An instance starts from its stored state; the insert's parameter values are then applied on
 //! top before the first block (the session's values are kept in step with the plugin, including
@@ -242,8 +239,7 @@ impl MixEngine {
         }
     }
 
-    /// Realtime mode: third-party plugins are created by the host and handed over with
-    /// [`MixEngine::adopt`] instead of being created in `sync` (see the crate docs).
+    /// In realtime mode, plugins that need off-thread preparation arrive via [`MixEngine::adopt`].
     pub fn set_external_instances(&mut self, on: bool) {
         self.external = on;
     }
@@ -417,11 +413,12 @@ impl MixEngine {
             }
             strip.plugins.resize_with(t.mixer.inserts.len(), || None);
             for (idx, (slot, ins)) in strip.plugins.iter_mut().zip(t.mixer.inserts.iter()).enumerate() {
+                let media_key = ins.as_ref().and_then(|i| instances::insert_media(s, i)).map(|audio| Arc::as_ptr(audio) as usize);
                 match ins {
-                    Some(i) if slot.as_ref().is_none_or(|p| p.id != i.plugin || p.ch != ch) || cx.waiting(t.id, idx) => {
+                    Some(i) if slot.as_ref().is_none_or(|p| p.id != i.plugin || p.ch != ch || p.media_key != media_key) || cx.waiting(t.id, idx) => {
                         let old = slot.take();
                         cx.retire(old);
-                        *slot = cx.make(t.id, idx, i, ch);
+                        *slot = cx.make(t.id, idx, i, ch, s);
                     }
                     None => {
                         let old = slot.take();
@@ -440,7 +437,7 @@ impl MixEngine {
                     strip.live.release_audition(instrument.plugin.as_mut());
                 }
                 cx.retire(old);
-                strip.instrument = want.and_then(|i| cx.make(t.id, INSTRUMENT_SLOT, i, ich));
+                strip.instrument = want.and_then(|i| cx.make(t.id, INSTRUMENT_SLOT, i, ich, s));
                 strip.sample = None;
             }
             if t.inactive

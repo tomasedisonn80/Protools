@@ -67,6 +67,9 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 if !instrument {
                     compressor_key_input(app, ui, tid, slot, &ins.plugin);
+                    if ins.plugin == soundcraft_dsp::plugins::convolution::ID {
+                        impulse_response(app, ui, tid, slot, &ins);
+                    }
                 }
                 if instrument && soundcraft_mix::is_third_party(&ins.plugin) {
                     // A hosted instrument keeps its sounds and settings in its own editor.
@@ -181,6 +184,38 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
         }
     }
     app.ui.plugin_windows = keep;
+}
+
+fn impulse_response(app: &mut SoundApp, ui: &mut Ui, track: soundcraft_model::TrackId, slot: usize, insert: &soundcraft_model::Insert) {
+    let session = app.engine.session();
+    let response = match insert.sample {
+        Some(id) if session.pool.get(id).is_some() => {
+            let name = session.source(id).map_or("", |source| source.name.as_str());
+            crate::localized_format!("Loaded impulse response {name}", name = name)
+        }
+        Some(_) => crate::localization::text("Impulse response is missing").to_owned(),
+        None => crate::localization::text("No impulse response loaded").to_owned(),
+    };
+    let status = ui.label(&response);
+    status.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, &response));
+    ui.ctx().accesskit_node_builder(status.id, |node| node.set_live(egui::accesskit::Live::Polite));
+    ui.horizontal(|ui| {
+        let load = ui.add_enabled(app.services.pick_open.is_some(), egui::Button::new(crate::localization::text("Load Impulse Response…")));
+        if load.clicked()
+            && let Some(pick) = &app.services.pick_open
+            && let Some(path) = pick("mix.convolution_load", craft_audio::DECODE_EXTENSIONS)
+        {
+            match crate::dialogs::unicode(&path) {
+                Ok(path) => {
+                    let _ = app.run("mix.convolution_load", json!({"track": track.0, "slot": slot, "path": path}));
+                }
+                Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
+            }
+        }
+        if ui.add_enabled(insert.sample.is_some(), egui::Button::new(crate::localization::text("Clear Impulse Response"))).clicked() {
+            let _ = app.run("mix.convolution_clear", json!({"track": track.0, "slot": slot}));
+        }
+    });
 }
 
 fn parameter_automation_status(
@@ -473,6 +508,44 @@ mod tests {
         kittest::{NodeT, Queryable},
     };
     use soundcraft_model::{ChannelFormat, TrackKind, sidechain};
+
+    #[test]
+    fn impulse_response_editor_announces_loaded_and_missing_media() {
+        let _palette = crate::theme::lock_test_palette();
+        let dir = std::env::temp_dir().join(format!("sc-ir-editor-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Original response.wav");
+        let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.5, 0.0, 0.1]] };
+        let options = craft_audio::EncodeOptions::new(craft_audio::EncodeFormat::Wav);
+        std::fs::write(&path, craft_audio::encode(&audio, &options).unwrap()).unwrap();
+        let services = crate::Services { pick_open: Some(Box::new(move |_, _| Some(path.clone()))), ..crate::Services::default() };
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, services);
+        let track = app.engine.session_mut().add_track(TrackKind::Aux, ChannelFormat::Stereo, None);
+        app.run("mix.insert", json!({"track": track, "slot": 0, "plugin": "convolution_reverb"})).unwrap();
+        let insert = move |app: &SoundApp| app.engine.session().track(track).unwrap().mixer.inserts[0].clone().unwrap();
+        let mut harness = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(620.0, 300.0)).build_ui_state(
+            move |ui, app: &mut SoundApp| {
+                let current = insert(app);
+                impulse_response(app, ui, track, 0, &current);
+            },
+            app,
+        );
+        harness.run_steps(2);
+        harness.get_by_label("Load Impulse Response…").click();
+        harness.run_steps(2);
+        let loaded = harness.get_by_label("Loaded impulse response Original response");
+        assert_eq!(loaded.accesskit_node().role(), egui::Role::Status);
+        let source = insert(harness.state()).sample.unwrap();
+        harness.state_mut().engine.session_mut().pool.remove(source);
+        harness.run_steps(2);
+        let missing = harness.get_by_label("Impulse response is missing");
+        assert_eq!(missing.accesskit_node().live(), egui::accesskit::Live::Polite);
+        harness.get_by_label("Clear Impulse Response").click();
+        harness.run_steps(2);
+        assert!(insert(harness.state()).sample.is_none());
+        let _ = harness.get_by_label("No impulse response loaded");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn compressor_key_selector_connects_an_external_bus_and_restores_internal_detection() {

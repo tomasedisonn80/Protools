@@ -268,7 +268,7 @@ impl Player {
         let p = Player::open(Arc::clone(&session), cfg);
         p.side().return_old_sessions(&p.tx);
         let _ = p.tx.send(Cmd::ScrubOutput(Arc::clone(&p.scrub)));
-        // Hand the initial session's third-party plugins over.
+        // Hand over the plugins prepared for the initial session.
         p.update_session(session);
         p
     }
@@ -481,7 +481,7 @@ impl Player {
     }
 
     /// Sends a new session snapshot to the audio thread, with freshly created (state-restored,
-    /// prepared) instances of any third-party plugin it newly needs. Call on the UI thread.
+    /// prepared) instances of plugins that require off-thread setup. Call on the UI thread.
     pub fn update_session(&self, s: Arc<Session>) {
         let (instances, gone) = {
             let mut side = self.side();

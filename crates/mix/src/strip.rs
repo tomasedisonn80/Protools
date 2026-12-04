@@ -1,6 +1,8 @@
 use super::automation::{Level, apply_gain, transport_at, trim_level, volume_level};
 use super::clips::{ClipFx, clip_fx_params, render_clip};
-use super::instances::{INSTRUMENT_SLOT, PluginFailures, PreparedInstance, create_instance_for, is_third_party};
+use super::instances::{
+    INSTRUMENT_SLOT, PluginFailures, PreparedInstance, create_convolution, create_instance_for, insert_media, is_third_party, prepare_off_thread,
+};
 use super::live_midi::{LiveMidi, LiveNotes, MidiPorts, MidiThru};
 use super::midi::{NotePlayback, chase_controllers, midi_note_chase_enabled, schedule_notes};
 use super::pan::{PanSpec, apply_matrix, build_matrix, identity_matrix};
@@ -26,6 +28,7 @@ pub(crate) struct PluginSlot {
     /// Channel count the plugin was prepared for.
     pub(crate) ch: usize,
     pub(crate) plugin: Box<dyn Plugin>,
+    pub(crate) media_key: Option<usize>,
     /// Last values pushed to the plugin, in the insert's parameter-map order.
     applied: Vec<f32>,
     /// Scratch for `apply_params`: indexes of the track's automation lanes for this slot, kept
@@ -42,7 +45,17 @@ pub(crate) struct PluginSlot {
 #[cfg(test)]
 impl PluginSlot {
     pub(crate) fn test_instance(id: String, ch: usize, plugin: Box<dyn Plugin>) -> Self {
-        Self { id, ch, plugin, applied: Vec::new(), lanes: Vec::new(), key_alignment: Default::default(), failed: false, retried: false }
+        Self {
+            id,
+            ch,
+            plugin,
+            media_key: None,
+            applied: Vec::new(),
+            lanes: Vec::new(),
+            key_alignment: Default::default(),
+            failed: false,
+            retried: false,
+        }
     }
 }
 
@@ -286,9 +299,9 @@ impl SlotCtx<'_> {
     }
 
     /// A new instance for `ins` on track `t`, slot `idx`, prepared for `ch` channels.
-    pub(crate) fn make(&mut self, t: TrackId, idx: usize, ins: &soundcraft_model::Insert, ch: usize) -> Option<PluginSlot> {
-        let third = is_third_party(&ins.plugin);
-        let plugin = if third && self.external {
+    pub(crate) fn make(&mut self, t: TrackId, idx: usize, ins: &soundcraft_model::Insert, ch: usize, session: &Session) -> Option<PluginSlot> {
+        let media = insert_media(session, ins);
+        let plugin = if prepare_off_thread(&ins.plugin) && self.external {
             match self.adopt.remove(&(t, idx)) {
                 Some(p) if p.id == ins.plugin && p.ch == ch => Some(p.plugin),
                 Some(p) => {
@@ -297,14 +310,17 @@ impl SlotCtx<'_> {
                 }
                 None => None,
             }
+        } else if ins.plugin == soundcraft_dsp::plugins::convolution::ID {
+            Some(create_convolution(media, self.sr, self.mb, ch, self.offline).plugin)
         } else {
-            let state = if third { ins.state_bytes() } else { None };
+            let state = is_third_party(&ins.plugin).then(|| ins.state_bytes()).flatten();
             create_instance_for(&ins.plugin, state.as_deref(), self.sr, self.mb, ch, self.offline).map(|n| n.plugin)
         }?;
         Some(PluginSlot {
             id: ins.plugin.clone(),
             ch,
             plugin,
+            media_key: media.map(|audio| Arc::as_ptr(audio) as usize),
             applied: Vec::new(),
             lanes: Vec::new(),
             key_alignment: Default::default(),

@@ -1099,10 +1099,10 @@ pub(crate) fn out_sample(v: f32) -> f32 {
     if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 }
 }
 
-/// UI-thread bookkeeping of the third-party instances the audio thread holds.
+/// UI-thread bookkeeping of the instances prepared outside the audio thread.
 pub(crate) struct Side {
-    /// What was last created for each slot: (plugin id, channels, created ok).
-    pub(crate) shadow: HashMap<(TrackId, usize), (String, usize, bool)>,
+    /// Plugin id, channel count, response identity and creation status for each slot.
+    pub(crate) shadow: HashMap<(TrackId, usize), (String, usize, Option<usize>, bool)>,
     /// Session sample rate the instances were prepared for.
     rate: f32,
     /// Editor handles of the live instances.
@@ -1226,7 +1226,7 @@ impl Side {
         Ok(())
     }
 
-    /// Creates the third-party instances `s` needs that the audio thread does not have yet.
+    /// Prepares the instances `s` needs that the audio thread does not have yet.
     pub(crate) fn prepare(&mut self, s: &Session) -> Vec<PreparedInstance> {
         self.collect_garbage();
         let sr = s.sample_rate.as_f64() as f32;
@@ -1246,13 +1246,14 @@ impl Side {
         let mut out = Vec::new();
         for spec in specs {
             let key = (spec.track, spec.slot);
-            if self.shadow.get(&key).is_some_and(|(id, ch, _)| *id == spec.id && *ch == spec.ch) {
+            let media = spec.media_key(s);
+            if self.shadow.get(&key).is_some_and(|(id, ch, previous, _)| *id == spec.id && *ch == spec.ch && *previous == media) {
                 continue;
             }
             self.forget(key);
-            let made = soundcraft_mix::create_instance(&spec.id, spec.state.as_deref(), sr, BLOCK, spec.ch);
+            let made = spec.create(s, sr, BLOCK);
             log::debug!("plugin instance for {:?} slot {}: {} ({} ch, created: {})", spec.track, spec.slot, spec.id, spec.ch, made.is_some());
-            self.shadow.insert(key, (spec.id.clone(), spec.ch, made.is_some()));
+            self.shadow.insert(key, (spec.id.clone(), spec.ch, media, made.is_some()));
             if let Some(soundcraft_mix::NewInstance { mut plugin, refused_state }) = made {
                 if let Some(e) = plugin.editor() {
                     self.add_editor(key, e);

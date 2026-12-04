@@ -11,6 +11,7 @@ use soundcraft_model::{
     TrackId, plugin_automation_arm_flag, plugin_automation_arm_prefix, plugin_automation_protected_flag, plugin_automation_write_enabled, sidechain,
 };
 
+mod convolution;
 mod session_presets;
 
 /// Commands for mixer controls, with live input toggles kept outside document history.
@@ -51,6 +52,24 @@ pub fn specs() -> Vec<CommandSpec> {
             "{track?, bypass?: bool} (omitted: read current bypass)",
             has_selection,
             console_track_bypass
+        ),
+        cmd!(
+            "mix.convolution_load",
+            "Load Impulse Response",
+            [],
+            None,
+            "{track?, slot, path}: load a mono or stereo audio file into a Convolution Reverb insert",
+            has_selection,
+            convolution::load
+        ),
+        cmd!(
+            "mix.convolution_clear",
+            "Clear Impulse Response",
+            [],
+            None,
+            "{track?, slot}: clear the response from a Convolution Reverb insert",
+            has_selection,
+            convolution::clear
         ),
         cmd!("mix.volume", "Set Volume", [], None, "{tracks?, db: -144..12 | delta_db}", has_selection, volume),
         cmd!(

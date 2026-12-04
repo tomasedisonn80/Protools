@@ -1975,3 +1975,9 @@ automation	trim	微调
 	Play an active Trim track with volume writing enabled to ride the trim fader.	在启用音量写入时播放处于微调模式的活动轨道，即可调整微调推子。
 	Surround position for {name}, {location}	{location}中{name}的环绕声位置
 	{step}  (redo) {edit}	{step}  （重做）{edit}
+	Clear Impulse Response	清除脉冲响应
+	Impulse response is missing	脉冲响应文件缺失
+	Load Impulse Response	加载脉冲响应
+	Load Impulse Response…	加载脉冲响应…
+	Loaded impulse response {name}	已加载脉冲响应 {name}
+	No impulse response loaded	未加载脉冲响应
