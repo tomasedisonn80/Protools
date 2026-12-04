@@ -2,7 +2,10 @@
 use egui::Ui;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use soundcraft_model::{Session, renderer_inputs::InputDeclaration};
+use soundcraft_model::{
+    Session,
+    renderer_inputs::{InputDeclaration, PositionUpdate},
+};
 use soundcraft_time::FrameRate;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -26,11 +29,21 @@ pub(crate) struct Client {
     events: Option<Receiver<State>>,
     stop: Option<Sender<()>>,
     last_import: Option<(u64, Vec<String>)>,
+    motion: Option<Receiver<Vec<PositionUpdate>>>,
+    record_motion: bool,
 }
 
 impl Default for Client {
     fn default() -> Self {
-        Self { endpoint: "127.0.0.1:9952".into(), state: State::Idle, events: None, stop: None, last_import: None }
+        Self {
+            endpoint: "127.0.0.1:9952".into(),
+            state: State::Idle,
+            events: None,
+            stop: None,
+            last_import: None,
+            motion: None,
+            record_motion: false,
+        }
     }
 }
 
@@ -42,15 +55,19 @@ impl Client {
         self.events = None;
         self.state = State::Idle;
         self.last_import = None;
+        self.motion = None;
+        self.record_motion = false;
     }
 
     fn connect(&mut self, ctx: &egui::Context) {
         self.disconnect();
         let (events, incoming) = mpsc::channel();
         let (stop, stopped) = mpsc::channel();
+        let (send_motion, motion) = mpsc::sync_channel(8);
         let endpoint = self.endpoint.trim().to_owned();
         let ctx = ctx.clone();
         self.events = Some(incoming);
+        self.motion = Some(motion);
         self.stop = Some(stop);
         self.state = State::Connecting;
         let worker = std::thread::Builder::new().name("renderer-link".into()).spawn(move || {
@@ -58,19 +75,26 @@ impl Client {
                 let _ = events.send(state);
                 ctx.request_repaint();
             };
-            if let Err(error) = serve(&endpoint, &stopped, &send) {
+            let position = |updates| {
+                if send_motion.try_send(updates).is_ok() {
+                    ctx.request_repaint();
+                }
+            };
+            if let Err(error) = serve(&endpoint, &stopped, &send, &position) {
                 send(State::Lost(error.to_string()));
             }
         });
         if let Err(error) = worker {
             self.events = None;
+            self.motion = None;
             self.stop = None;
             self.state = State::Lost(error.to_string());
         }
     }
 
-    pub(crate) fn show(&mut self, ui: &mut Ui, session: &Session) -> Option<Vec<InputDeclaration>> {
+    pub(crate) fn show(&mut self, ui: &mut Ui, session: &Session, playing: bool) -> Actions {
         let mut import = None;
+        let mut accept_motion = false;
         let text = crate::localization::text;
         if let Some(events) = &self.events {
             for state in events.try_iter() {
@@ -99,6 +123,9 @@ impl Client {
             State::Connected(limits) => {
                 ui.label(text("Renderer Connected"));
                 let compatible = limits.show(ui, session);
+                accept_motion = compatible && playing && self.record_motion;
+                ui.add_enabled(compatible, egui::Checkbox::new(&mut self.record_motion, text("Record Renderer Motion")));
+
                 if !limits.inputs.is_empty() && ui.add_enabled(compatible, egui::Button::new(text("Import Renderer Inputs"))).clicked() {
                     import = Some(limits.inputs.clone());
                 }
@@ -113,7 +140,24 @@ impl Client {
                 ui.label(crate::localized_format!("Skipped renderer input {name} because its name or address is already used", name = name));
             }
         }
-        import
+        let positions = self
+            .motion
+            .as_ref()
+            .map(|events| {
+                let incoming = events.try_iter().flatten();
+                if accept_motion && self.record_motion {
+                    incoming.collect()
+                } else {
+                    incoming.for_each(drop);
+                    Vec::new()
+                }
+            })
+            .unwrap_or_default();
+        Actions { import, positions }
+    }
+
+    pub(crate) fn disarm_motion(&mut self) {
+        self.record_motion = false;
     }
 
     pub(crate) fn record_import(&mut self, report: &Value) {
@@ -121,6 +165,11 @@ impl Client {
         let conflicts = report["conflicts"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
         self.last_import = Some((count, conflicts));
     }
+}
+
+pub(crate) struct Actions {
+    pub(crate) import: Option<Vec<InputDeclaration>>,
+    pub(crate) positions: Vec<PositionUpdate>,
 }
 
 impl Drop for Client {
@@ -181,7 +230,7 @@ impl RateLimits {
     }
 }
 
-fn serve(endpoint: &str, stop: &Receiver<()>, send: &impl Fn(State)) -> io::Result<()> {
+fn serve(endpoint: &str, stop: &Receiver<()>, send: &impl Fn(State), motion: &impl Fn(Vec<PositionUpdate>)) -> io::Result<()> {
     let stream = endpoint
         .to_socket_addrs()?
         .take(4)
@@ -199,6 +248,11 @@ fn serve(endpoint: &str, stop: &Receiver<()>, send: &impl Fn(State)) -> io::Resu
         let reply = exchange(&mut stream, &json!({"type":"ping"}))?;
         if reply["type"] != "pong" {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "The renderer did not acknowledge a status ping"));
+        }
+        if let Some(points) = reply.get("positions")
+            && let Ok(points) = serde_json::from_value::<Vec<PositionUpdate>>(points.clone())
+        {
+            motion(points);
         }
     }
     Ok(())
@@ -415,6 +469,82 @@ mod input_tests {
         result.sort_by_key(|item| item.0);
         assert_eq!(result, [(0, "Remote Bed", 10), (17, "Remote Mono", 1), (18, "Remote Stereo", 2)]);
         assert_eq!(session.bus(local).unwrap().format, ChannelFormat::Stereo);
+        harness.get_by_label("Disconnect Renderer").click();
+        wait_for(&mut harness, "Renderer Offline");
+        server.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::tests::{read_request, send_reply, wait_for};
+    use super::*;
+    use crate::{Services, SoundApp};
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_engine::Engine;
+    use soundcraft_model::{AutoParam, Clip, FileFormat, surround_automation::SurroundLane};
+    use std::net::TcpListener;
+
+    #[test]
+    fn recording_enabled_in_the_renderer_captures_timed_poses_from_the_tcp_peer() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut stream = BufReader::new(stream);
+            assert_eq!(read_request(&mut stream), json!({"type":"hello","version":1}));
+            send_reply(&mut stream, json!({"type":"renderer","version":1}));
+            while read_request(&mut stream)["type"] == "ping" {
+                send_reply(
+                    &mut stream,
+                    json!({"type":"pong","positions":[
+                        {"address":1,"sample":256,"position":[-0.5,0.75,0.25]},
+                        {"address":1,"sample":768,"position":[0.75,-0.5,1.0]}
+                    ]}),
+                );
+            }
+        });
+        let mut engine = Engine::default();
+        engine.execute("setup.create_renderer_inputs", &json!({})).unwrap();
+        engine.execute("track.new", &json!({"name":"Captured object","format":"mono"})).unwrap();
+        let track = engine.session().track_by_name("Captured object").unwrap().id;
+        engine.execute("mix.assign_renderer_object", &json!({"track":track,"address":1})).unwrap();
+        let session = engine.session_mut();
+        let data = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.125; 96_000]] };
+        let source = soundcraft_engine::io::add_source(session, "Captured object", data, None, FileFormat::Wav);
+        let clip = Clip::audio(session.new_clip_id(), "Captured object", source, 0, 0, 96_000);
+        session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        let mut app = SoundApp::new(engine, None, Services::default());
+        app.renderer_link.endpoint = endpoint.to_string();
+        app.run("window.renderer", json!({"value":true})).unwrap();
+        let mut harness =
+            Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1280.0, 900.0)).build_ui_state(
+                |ui, app| {
+                    app.logic(&ui.ctx().clone());
+                    app.ui(ui);
+                },
+                app,
+            );
+        harness.run_steps(3);
+        harness.get_by_label("Connect Renderer").click();
+        wait_for(&mut harness, "Renderer Connected");
+        harness.get_by_label("Record Renderer Motion").click();
+        harness.state_mut().run("transport.play", json!({})).unwrap();
+        let param = AutoParam::parse(SurroundLane::LeftRight.id()).unwrap();
+        for _ in 0..80 {
+            harness.run_steps(1);
+            if harness.state().engine.session().track(track).unwrap().lane(&param).is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(6));
+        }
+        let session = harness.state().engine.session();
+        let track = session.track(track).unwrap();
+        let lane = track.lane(&param).unwrap();
+        assert_eq!(lane.points.iter().map(|point| (point.at, point.value)).collect::<Vec<_>>(), [(256, -0.5), (768, 0.75)]);
+        let end = SurroundLane::read_position(track, &session.edit, 768);
+        assert_eq!([end.x, end.y, end.z], [0.75, -0.5, 1.0]);
         harness.get_by_label("Disconnect Renderer").click();
         wait_for(&mut harness, "Renderer Offline");
         server.join().unwrap();

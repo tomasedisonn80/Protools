@@ -11,7 +11,7 @@ pub(crate) const MAX_EVENTS: usize = 512;
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum EventKind {
     On(u8, u8),
-    DrumHit(u8, u8, i8),
+    DrumHit(u8, u8, i8, i8),
     Off(u8),
     AllOff,
     Sustain(bool),

@@ -4,6 +4,7 @@
 //! (`Session::videos`). Decoding happens in the UI (`soundcraft-video`), never in the engine.
 use super::{CommandSpec, always, bad, clip_id, clip_ids_param, position_param, track_param};
 use soundcraft_time::{MAX_POSITION, Range};
+use soundcraft_video::convert::ViewingSpace;
 
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
@@ -85,6 +86,92 @@ fn configure_picture_raster(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"size":size}))
+}
+
+const PICTURE_PULL_PREFIX: &str = "video.picture_pull.";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PicturePull {
+    #[default]
+    #[serde(rename = "nominal")]
+    Nominal,
+    #[serde(rename = "up_0_1")]
+    Up001,
+    #[serde(rename = "down_0_1")]
+    Down001,
+    #[serde(rename = "24_to_25")]
+    FilmTo25,
+    #[serde(rename = "25_to_24")]
+    From25ToFilm,
+}
+
+impl PicturePull {
+    pub const ALL: [Self; 5] = [Self::Nominal, Self::Up001, Self::Down001, Self::FilmTo25, Self::From25ToFilm];
+
+    fn flag(self) -> &'static str {
+        match self {
+            Self::Nominal => "video.picture_pull.nominal",
+            Self::Up001 => "video.picture_pull.up_0_1",
+            Self::Down001 => "video.picture_pull.down_0_1",
+            Self::FilmTo25 => "video.picture_pull.24_to_25",
+            Self::From25ToFilm => "video.picture_pull.25_to_24",
+        }
+    }
+
+    pub fn ratio(self) -> (u32, u32) {
+        match self {
+            Self::Nominal => (1, 1),
+            Self::Up001 => (1001, 1000),
+            Self::Down001 => (1000, 1001),
+            Self::FilmTo25 => (25, 24),
+            Self::From25ToFilm => (24, 25),
+        }
+    }
+
+    /// Apply pull to timeline time since the clip's sync-adjusted start, then add its source offset.
+    pub fn source_seconds(self, delta: soundcraft_time::Samples, offset: soundcraft_time::Samples, sync: f64, sample_rate: f64) -> f64 {
+        let (num, den) = self.ratio();
+        let clock = (delta as f64 - sync) * f64::from(num) / f64::from(den);
+        (clock + offset as f64) / sample_rate
+    }
+}
+
+pub fn picture_pull(session: &Session) -> PicturePull {
+    PicturePull::ALL.into_iter().find(|pull| session.edit.flag(pull.flag())).unwrap_or_default()
+}
+
+fn configure_picture_pull(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "video.picture_pull";
+    if let Some(value) = p.get("rate") {
+        let pull: PicturePull =
+            serde_json::from_value(value.clone()).map_err(|_| bad(ID, "choose nominal, up_0_1, down_0_1, 24_to_25 or 25_to_24"))?;
+        if pull != picture_pull(e.session()) {
+            let s = e.session_mut();
+            s.edit.flags.retain(|flag| !flag.starts_with(PICTURE_PULL_PREFIX));
+            if pull != PicturePull::Nominal {
+                s.edit.set_flag(pull.flag(), true);
+            }
+        }
+    }
+    let pull = picture_pull(e.session());
+    Ok(json!({"rate":pull,"ratio":pull.ratio()}))
+}
+
+const VIEWER_DISPLAY_P3: &str = "video.viewer.display_p3";
+
+pub fn picture_viewing_space(session: &Session) -> ViewingSpace {
+    if session.edit.flag(VIEWER_DISPLAY_P3) { ViewingSpace::DisplayP3 } else { ViewingSpace::Srgb }
+}
+
+fn configure_picture_viewing_space(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "video.viewer_color_space";
+    if let Some(value) = p.get("space") {
+        let space: ViewingSpace = serde_json::from_value(value.clone()).map_err(|_| bad(ID, "choose srgb or display_p3"))?;
+        if space != picture_viewing_space(e.session()) {
+            e.session_mut().edit.set_flag(VIEWER_DISPLAY_P3, space == ViewingSpace::DisplayP3);
+        }
+    }
+    Ok(json!({"space":picture_viewing_space(e.session())}))
 }
 
 /// The explicitly selected picture track, if it still exists in this session.
@@ -194,6 +281,24 @@ pub fn specs() -> Vec<CommandSpec> {
             "{size?: [width, height] | null (automatic)} — fixed Video window and rendered movie dimensions",
             always,
             configure_picture_raster
+        ),
+        cmd!(
+            "video.picture_pull",
+            "Picture Pull",
+            [],
+            None,
+            "{rate?: nominal | up_0_1 | down_0_1 | 24_to_25 | 25_to_24} — picture monitoring speed relative to the session timeline",
+            always,
+            configure_picture_pull
+        ),
+        cmd!(
+            "video.viewer_color_space",
+            "Video Viewing Color Space",
+            [],
+            None,
+            "{space?: srgb | display_p3} — output encoding of the Video window",
+            always,
+            configure_picture_viewing_space
         ),
         cmd!(query "video.list", "Movies", [], None, "{} — lists session movies with media details, clip counts, `file_found`, and any recorded `offline` reason. \
              The top-level `online` flag reports the Video Track Online setting.", always, |e, _| {
@@ -399,6 +504,56 @@ mod tests {
         assert_eq!(reopened.session().frame_rate, soundcraft_time::FrameRate::Fps29_97Drop);
         reopened.execute("video.import_rate", &json!({"match":false})).unwrap();
         reopened.execute("file.import_video", &json!({"path":other,"at":96_000,"import_audio":false})).unwrap();
+    }
+
+    #[test]
+    fn viewer_color_space_round_trips_without_editing_the_picture() {
+        use soundcraft_video::convert::ViewingSpace;
+        struct Files(std::path::PathBuf);
+        impl Drop for Files {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let folder = Files(crate::autosave::create_unique_folder(&std::env::temp_dir(), "sc-view-color").unwrap());
+        let (mut e, track) = video_engine();
+        let clips = e.session().track(track).unwrap().clips().to_vec();
+        assert_eq!(e.execute("video.viewer_color_space", &json!({})).unwrap()["space"], "srgb");
+        e.execute("video.viewer_color_space", &json!({"space":"display_p3"})).unwrap();
+        assert_eq!(super::picture_viewing_space(e.session()), ViewingSpace::DisplayP3);
+        assert!(e.execute("video.viewer_color_space", &json!({"space":"unsupported"})).is_err());
+        assert_eq!(e.session().track(track).unwrap().clips(), clips);
+        let path = folder.0.join("Display P3.scraft");
+        e.execute("session.save_as", &json!({"path":path})).unwrap();
+        let mut reopened = Engine::default();
+        crate::io::open_session(&mut reopened, &path).unwrap();
+        assert_eq!(reopened.execute("video.viewer_color_space", &json!({})).unwrap()["space"], "display_p3");
+    }
+
+    #[test]
+    fn picture_pull_uses_exact_clock_ratios_at_the_trimmed_source_anchor() {
+        use super::PicturePull;
+        let mut e = Engine::default();
+        let sync = 480.0;
+        let rate = 48_000.0;
+        let trim = 9_600;
+        for (key, ratio) in [("up_0_1", (1001, 1000)), ("down_0_1", (1000, 1001)), ("24_to_25", (25, 24)), ("25_to_24", (24, 25))] {
+            let result = e.execute("video.picture_pull", &json!({"rate":key})).unwrap();
+            assert_eq!(result["ratio"], json!(ratio));
+            let pull = super::picture_pull(e.session());
+            assert_eq!(pull.source_seconds(480, trim, sync, rate), 0.2);
+            let actual = pull.source_seconds(2_400_480, trim, sync, rate);
+            let expected = 50.0 * f64::from(ratio.0) / f64::from(ratio.1) + 0.2;
+            assert!((actual - expected).abs() < 1e-10);
+        }
+        let prior = super::picture_pull(e.session());
+        assert!(e.execute("video.picture_pull", &json!({"rate":"unknown"})).is_err());
+        assert_eq!(super::picture_pull(e.session()), prior);
+        e.execute("video.picture_pull", &json!({"rate":"nominal"})).unwrap();
+        assert_eq!(super::picture_pull(e.session()), PicturePull::Nominal);
+        assert_eq!(PicturePull::Nominal.source_seconds(2_400_480, trim, sync, rate), 50.2);
+        assert!(e.undo());
+        assert_eq!(super::picture_pull(e.session()), prior);
     }
 
     #[test]

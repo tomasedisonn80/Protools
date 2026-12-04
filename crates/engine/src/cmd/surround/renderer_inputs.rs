@@ -3,7 +3,7 @@ use crate::cmd::always;
 use soundcraft_model::{ChannelFormat, Route, TrackKind, renderer_inputs};
 use std::collections::BTreeSet;
 
-pub(super) fn specs() -> [CommandSpec; 4] {
+pub(super) fn specs() -> [CommandSpec; 5] {
     [
         cmd!("setup.create_renderer_inputs", "Create Renderer Inputs", [], None, "{}", always, create),
         cmd!(query "setup.renderer_inputs", "List Renderer Inputs", [], None, "{}", always, list),
@@ -13,10 +13,11 @@ pub(super) fn specs() -> [CommandSpec; 4] {
             "Assign Renderer Object Output",
             [],
             None,
-            "{track?, address: positive input address or null for main mix}",
+            "{track?, address: positive input address or null for main mix, shared?: bool}",
             has_selection,
             assign_object
         ),
+        cmd!("mix.renderer_object_controller", "Choose Renderer Metadata Controller", [], None, "{track?}", has_selection, set_controller),
     ]
 }
 
@@ -42,7 +43,11 @@ fn list(engine: &mut Engine, _: &Value) -> Result<Value> {
     let mut inputs: Vec<_> = renderer_inputs::inputs(session)
         .map(|(address, bus)| {
             let tracks: Vec<_> = session.tracks.iter().filter(|track| track.mixer.output == Route::Bus(bus.id)).map(|track| track.id).collect();
-            (address, json!({"address":address,"bus":bus.id,"name":bus.name,"channels":bus.format.channels(),"tracks":tracks}))
+            let controller = renderer_inputs::object_controller(session, address);
+            (
+                address,
+                json!({"address":address,"bus":bus.id,"name":bus.name,"channels":bus.format.channels(),"tracks":tracks,"controller":controller}),
+            )
         })
         .collect();
     inputs.sort_unstable_by_key(|(address, _)| *address);
@@ -108,6 +113,11 @@ fn assign_object(engine: &mut Engine, params: &Value) -> Result<Value> {
     if !source.kind.is_audio_path() || source.kind == TrackKind::Master || !(1..=2).contains(&source.channels()) {
         return Err(bad(ID, "choose a mono or stereo audio path"));
     }
+    let previous = match source.mixer.output {
+        Route::Bus(bus) => renderer_inputs::object_address(session, bus),
+        _ => None,
+    };
+    let share = params.get("shared").and_then(Value::as_bool).unwrap_or(false);
     let (address, output) = match params.get("address") {
         Some(Value::Null) => (None, Route::Main),
         Some(value) => {
@@ -120,16 +130,38 @@ fn assign_object(engine: &mut Engine, params: &Value) -> Result<Value> {
                 .find_map(|(key, bus)| (key == address).then_some(bus))
                 .filter(|bus| bus.format.channels() == source.channels())
                 .ok_or_else(|| bad(ID, "create a renderer object input with the same width as the track"))?;
-            if session.tracks.iter().any(|other| other.id != *track && other.mixer.output == Route::Bus(bus.id)) {
+            if !share && session.tracks.iter().any(|other| other.id != *track && other.mixer.output == Route::Bus(bus.id)) {
                 return Err(bad(ID, "the renderer object already has a source"));
             }
             (Some(address), Route::Bus(bus.id))
         }
         None => return Err(bad(ID, "specify an object address or null for the main mix")),
     };
+    let current_controller = address.and_then(|address| renderer_inputs::object_controller(session, address));
     let session = engine.session_mut();
     session.edit.set_flag(&format!("object.{track}"), address.is_some());
     session.track_mut(*track).ok_or_else(|| bad(ID, "no track"))?.mixer.output = output;
+    if let Some(previous) = previous.filter(|previous| Some(*previous) != address) {
+        let owner = renderer_inputs::object_controller(session, previous);
+        renderer_inputs::set_object_controller(session, previous, owner);
+    }
+    if let Some(address) = address {
+        renderer_inputs::set_object_controller(session, address, current_controller.or(Some(*track)));
+    }
+    Ok(json!({"track":track,"address":address}))
+}
+
+fn set_controller(engine: &mut Engine, params: &Value) -> Result<Value> {
+    const ID: &str = "mix.renderer_object_controller";
+    let tracks = tracks_required(engine, ID, params)?;
+    let [track] = tracks.as_slice() else { return Err(bad(ID, "choose one object source")) };
+    let session = engine.session();
+    let session_track = session.track(*track).ok_or_else(|| bad(ID, "no track"))?;
+    let Route::Bus(bus) = session_track.mixer.output else { return Err(bad(ID, "assign an object input first")) };
+    let address = renderer_inputs::object_address(session, bus)
+        .filter(|_| soundcraft_model::object_presentation::is_object(&session.edit, *track))
+        .ok_or_else(|| bad(ID, "assign an object input first"))?;
+    renderer_inputs::set_object_controller(engine.session_mut(), address, Some(*track));
     Ok(json!({"track":track,"address":address}))
 }
 

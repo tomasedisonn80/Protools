@@ -1,4 +1,5 @@
-use crate::{AutoParam, SurroundPan, Track};
+use crate::{AUTOMATION_SUSPENDED, AutoParam, AutomationLaneAccess::Read, EditState, SurroundPan, Track, automation_lane_enabled};
+use crate::soundcraft_time::Samples;
 
 // The session format carries extensible automation parameters in this variant.
 // This reserved address sits outside both insert slots and the existing fader trim addresses.
@@ -58,6 +59,28 @@ impl SurroundLane {
             Self::Height => &mut pan.z,
             Self::Divergence => &mut pan.divergence,
         }
+    }
+
+    pub fn read_position(track: &Track, edit: &EditState, sample: Samples) -> SurroundPan {
+        let mut pan = Self::static_pan(track);
+        if edit.flag(AUTOMATION_SUSPENDED) || !track.mixer.automation_mode.reads() {
+            return pan;
+        }
+        for lane in &track.automation {
+            if let Some(field) = Self::from_param(&lane.param)
+                && lane.enabled
+                && !lane.points.is_empty()
+                && automation_lane_enabled(edit, Read, track.id, &lane.param)
+            {
+                let base = field.field(&mut pan);
+                let value = lane.value_at(sample, *base);
+                let (low, high) = field.range();
+                if value.is_finite() {
+                    *base = value.clamp(low, high);
+                }
+            }
+        }
+        pan
     }
 
     pub fn static_pan(track: &Track) -> SurroundPan {

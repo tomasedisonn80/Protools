@@ -273,7 +273,6 @@ impl SoundApp {
             bounce::step(self, ctx);
             import::step(self, ctx);
             crate::catalog_audio::step(self, ctx);
-            self.media_tasks.update(ctx);
             updates_ui::tick(self, ctx);
         }
         if !self.pointer_down {
@@ -295,6 +294,10 @@ impl SoundApp {
         self.receive_midi_surface();
         self.receive_midi_timecode();
         self.handle_transport(dt);
+        if ctx.current_pass_index() == 0 {
+            let defer_media = self.ui.defer_media_during_playback && (self.engine.transport.playing || self.engine.transport.recording);
+            self.media_tasks.update(ctx, defer_media);
+        }
         if self.engine.deck_transport_pending() {
             ctx.request_repaint_after(std::time::Duration::from_millis(10));
         }

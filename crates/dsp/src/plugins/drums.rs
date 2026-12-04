@@ -94,6 +94,7 @@ struct DrumVoice {
     noise_coef: f32,
     pitch_env: f32,
     pitch_ratio: f32,
+    pan: [f32; 2],
     pitch_coef: f32,
     f_start: f32,
     f_end: f32,
@@ -118,6 +119,7 @@ impl DrumVoice {
             noise_coef: 0.0,
             pitch_env: 0.0,
             pitch_ratio: 1.0,
+            pan: [1.0; 2],
             pitch_coef: 0.0,
             f_start: 0.0,
             f_end: 0.0,
@@ -244,12 +246,14 @@ impl DrumSynth {
         self.audible_pads = if solo == 0 { ALL_PADS & !muted } else { solo };
     }
 
-    fn trigger(&mut self, note: u8, vel: u8, semitones: i8) {
+    fn trigger(&mut self, note: u8, vel: u8, semitones: i8, pan: i8) {
         if vel == 0 || !note_audible(note, self.audible_pads, self.solo_active) {
             return;
         }
         let pitch = if semitones == 0 { 1.0 } else { 2.0f32.powf(f32::from(semitones.clamp(-24, 24)) / 12.0) };
-        if self.samples.trigger(note, vel, self.sr, f64::from(pitch)) {
+        let pan = f32::from(pan.clamp(-100, 100)) / 100.0;
+        let balance = [1.0 - pan.max(0.0), 1.0 + pan.min(0.0)];
+        if self.samples.trigger(note, vel, self.sr, f64::from(pitch), balance) {
             return;
         }
         let Some((pad, kind)) = pad_for(note) else { return };
@@ -283,6 +287,7 @@ impl DrumSynth {
         dv.amp = 1.0;
         dv.pitch_env = 1.0;
         dv.pitch_ratio = pitch;
+        dv.pan = balance;
         match kind {
             Kind::Kick => {
                 dv.f_start = 170.0 * kick_tune * pitch;
@@ -339,10 +344,11 @@ impl DrumSynth {
     }
 
     #[inline]
-    fn render(&mut self) -> f32 {
+    fn render(&mut self) -> (f32, [f32; 2]) {
         let sr = self.sr;
         let clap_gap = ms_to_samples(11.0, sr).max(1.0) as usize;
-        let mut out = 0.0;
+        let mut centered = 0.0;
+        let mut stereo = [0.0; 2];
         for v in &mut self.voices {
             let Some(kind) = v.kind else { continue };
             let y = voice_sample(v, kind, sr, clap_gap);
@@ -355,10 +361,16 @@ impl DrumSynth {
                 v.kind = None;
             }
             if self.audible_pads & (1 << v.pad) != 0 {
-                out += y * v.vel;
+                let sample = y * v.vel;
+                for (output, balance) in stereo.iter_mut().zip(v.pan) {
+                    *output += sample * balance;
+                }
+                if v.pan == [1.0; 2] {
+                    centered += sample;
+                }
             }
         }
-        out * 0.5
+        (centered * 0.5, stereo.map(|sample| sample * 0.5))
     }
 }
 
@@ -404,13 +416,13 @@ impl Plugin for DrumSynth {
                 self.apply(kind);
                 next += 1;
             }
-            let y = self.render();
+            let (centered, synth) = self.render();
             let (mask, solo_active) = (self.audible_pads, self.solo_active);
             let stereo = self.samples.render(|note| note_audible(note, mask, solo_active));
             let gain = self.level.next();
             for (channel, b) in io.iter_mut().take(ch).enumerate() {
                 if let Some(x) = b.get_mut(n) {
-                    *x = (y + stereo.get(channel).copied().unwrap_or(0.0)) * gain;
+                    *x = (synth.get(channel).copied().unwrap_or(centered) + stereo.get(channel).copied().unwrap_or(0.0)) * gain;
                 }
             }
         }
@@ -435,8 +447,8 @@ impl Plugin for DrumSynth {
         self.events.push(offset, EventKind::On(note, velocity));
     }
 
-    fn drum_hit(&mut self, offset: usize, note: u8, velocity: u8, semitones: i8) {
-        self.events.push(offset, EventKind::DrumHit(note, velocity, semitones));
+    fn drum_hit(&mut self, offset: usize, note: u8, velocity: u8, semitones: i8, pan: i8) {
+        self.events.push(offset, EventKind::DrumHit(note, velocity, semitones, pan));
     }
 
     fn note_off(&mut self, _offset: usize, _note: u8) {}
@@ -449,8 +461,8 @@ impl Plugin for DrumSynth {
 impl DrumSynth {
     fn apply(&mut self, kind: EventKind) {
         match kind {
-            EventKind::On(n, v) => self.trigger(n, v, 0),
-            EventKind::DrumHit(n, v, semitones) => self.trigger(n, v, semitones),
+            EventKind::On(n, v) => self.trigger(n, v, 0, 0),
+            EventKind::DrumHit(n, v, semitones, pan) => self.trigger(n, v, semitones, pan),
             EventKind::Off(_) | EventKind::Sustain(_) | EventKind::Bend(_) | EventKind::ResetControllers | EventKind::Expression(_) => {}
             EventKind::AllOff => {
                 self.samples.reset();

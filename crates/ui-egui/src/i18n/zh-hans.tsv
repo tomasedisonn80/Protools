@@ -2630,3 +2630,15 @@ automation	trim	微调
 	Skipped renderer input {name} because its name or address is already used	已跳过渲染器输入 {name}，因为其名称或地址已被使用
 	Import rate: {rate} fps	导入帧率：{rate} fps
 	{width} × {height}	{width} × {height}
+	Record Renderer Motion	录制渲染器运动
+	Pan (%)	声像 (%)
+	Pan (%) for Pad {note}	鼓垫 {note} 的声像 (%)
+	Export Bars	导出小节数
+	Export Pattern MIDI…	导出鼓型 MIDI…
+	Export Drum Pattern MIDI	导出鼓型 MIDI
+	Velocity for Pad {note}	打击垫 {note} 的力度
+	Share Object Audio	共享对象音频
+	Make Metadata Controller	设为元数据控制器
+	Object Metadata Controller	对象元数据控制器
+	Defer media work during playback	播放时推迟媒体任务
+	Pause media copies and Workspace indexing while the session plays or records.	会话播放或录制时暂停媒体复制和工作区索引。

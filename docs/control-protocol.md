@@ -148,6 +148,18 @@ Choose a **Picture raster** in the Video window to use a fixed square-pixel canv
 soundcraft-cli app --port $P video.picture_raster '{"size":[1280,720]}'
 ```
 
+Choose a **Picture pull** in the Video window to run picture monitoring at a standard pull rate while keeping audio and edit positions on the project clock. The pull applies to elapsed time from the clip's sync-adjusted start and preserves a trimmed clip's source offset. Movie exports use the edit's original timing.
+
+```sh
+soundcraft-cli app --port $P video.picture_pull '{"rate":"down_0_1"}'
+```
+
+Set **Viewing color space** in the Video window to encode its decoded SDR preview as **sRGB** or **Display P3**. Use Display P3 with a display configured for that profile. This choice affects the Video window; movie delivery uses its own color settings.
+
+```sh
+soundcraft-cli app --port $P video.viewer_color_space '{"space":"display_p3"}'
+```
+
 To reuse an imported movie, drag its **(picture)** file row from the Clip List to a Video track. With a Video track selected, the row also offers **Place Picture at Edit Selection**. Either action creates a clip that refers to the original picture source.
 
 ```sh
@@ -297,3 +309,15 @@ The renderer can announce an `inputs` array in its hello response. Each entry ha
 zero is the bed. Positive addresses are objects. **Import Renderer Inputs** registers these
 paths in the session. A conflicting name or address is reported while independent inputs
 are imported. A matching input can be imported again without creating another path.
+
+While playback runs, **Record Renderer Motion** records addressed positions announced in
+a pong response. An optional `positions` array contains entries with integer `address`
+and `sample` fields and a `position` array holding left–right, front–back, and height.
+The sample index is relative to the project timeline. The first two coordinates range
+from −1 to 1 and height ranges from 0 to 1. Each writable track lane receives ordinary
+automation breakpoints at the announced times.
+
+Several tracks can feed a single renderer object when **Share Object Audio** is selected.
+The object receives the summed audio. Its metadata controller receives position updates
+and supplies the displayed coordinates. **Make Metadata Controller** transfers this role
+without changing either track’s audio assignment.

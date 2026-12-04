@@ -122,18 +122,58 @@ fn picture_raster_control(app: &mut SoundApp, ui: &mut egui::Ui, current: Option
     });
 }
 
+fn picture_pull_control(app: &mut SoundApp, ui: &mut egui::Ui, s: &Session) {
+    use soundcraft_engine::cmd::PicturePull;
+    let text = crate::localization::text;
+    let current = soundcraft_engine::cmd::picture_pull(s);
+    let label = |pull| {
+        text(match pull {
+            PicturePull::Nominal => "Nominal speed",
+            PicturePull::Up001 => "0.1% faster",
+            PicturePull::Down001 => "0.1% slower",
+            PicturePull::FilmTo25 => "24 to 25 fps",
+            PicturePull::From25ToFilm => "25 to 24 fps",
+        })
+    };
+    egui::ComboBox::from_label(text("Picture pull")).selected_text(label(current)).show_ui(ui, |ui| {
+        for pull in PicturePull::ALL {
+            if ui.selectable_label(current == pull, label(pull)).clicked() && current != pull {
+                let _ = app.run("video.picture_pull", serde_json::json!({"rate":pull}));
+            }
+        }
+    });
+}
+
+fn viewing_color_space_control(app: &mut SoundApp, ui: &mut egui::Ui, current: soundcraft_video::convert::ViewingSpace) {
+    use soundcraft_video::convert::ViewingSpace;
+    let text = crate::localization::text;
+    let label = |space| match space {
+        ViewingSpace::Srgb => "sRGB",
+        ViewingSpace::DisplayP3 => "Display P3",
+    };
+    egui::ComboBox::from_label(text("Viewing color space")).selected_text(label(current)).show_ui(ui, |ui| {
+        for space in [ViewingSpace::Srgb, ViewingSpace::DisplayP3] {
+            if ui.selectable_label(space == current, label(space)).clicked() && space != current {
+                let _ = app.run("video.viewer_color_space", serde_json::json!({"space":space}));
+            }
+        }
+    });
+}
+
 fn video(app: &mut SoundApp, ctx: &egui::Context) {
     app.video.poll(ctx);
     let pos = app.position();
     let s = app.engine.session_arc();
     let pic = picture_at(&s, pos);
     let raster = soundcraft_engine::cmd::picture_raster(&s);
+    let space = soundcraft_engine::cmd::picture_viewing_space(&s);
+    let preview = crate::video_track::PreviewOptions { raster, space };
     let on = online(&s);
     let active_picture = pic.as_ref().filter(|pic| on && pic.path.is_ok());
     if let Some(picture) = active_picture
         && let Ok(path) = picture.path
     {
-        app.video.request_frame(ctx, picture.key, path, picture.target.secs_at(pos), picture.fps, raster);
+        app.video.request_frame(ctx, picture.key, path, picture.target.secs_at(pos), picture.fps, preview);
     }
     let rate_mismatch =
         active_picture.and_then(|picture| app.video.nominal_frame_rate(picture.key)).is_some_and(|rate| frame_rate_mismatch(rate, s.frame_rate));
@@ -205,6 +245,8 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
                 ui.selectable_value(&mut stretch, true, text("Stretch"));
             });
             picture_raster_control(app, ui, raster);
+            picture_pull_control(app, ui, &s);
+            viewing_color_space_control(app, ui, space);
             let avail = ui.available_rect_before_wrap();
             let (r, _) = ui.allocate_exact_size(avail.size().max(vec2(64.0, 36.0)), Sense::hover());
             let painter = ui.painter_at(r);
@@ -630,6 +672,136 @@ mod tests {
         assert_eq!(visible(&h), Range::new(start, start + 3 * length));
         assert_eq!(h.state().engine.session().track(track).unwrap().clips(), clips);
         assert_eq!(h.state().ui.status, "Picture fitted to the Edit timeline");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn video_viewer_encodes_a_generated_color_chart_in_srgb_and_display_p3() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::json;
+        use soundcraft_video::convert::ViewingSpace;
+
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let file = Fixture(std::env::temp_dir().join(format!("sc-viewed-colors-{}.mp4", std::process::id())));
+        // Original SDR chart with BT.601 red, green, blue and white patches.
+        let chart = [[81, 90, 240], [145, 54, 34], [41, 240, 110], [235, 128, 128]];
+        let bytes = soundcraft_video::synth::h264_mp4_with(2, 1, 4, 1, 24, &|_, x, _| chart[x]).unwrap();
+        std::fs::write(&file.0, &bytes).unwrap();
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("file.import_video", &json!({"path":file.0,"import_audio":false})).unwrap();
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        app.ui.show_video = true;
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+            |ui, state: &mut (crate::SoundApp, Option<[[u8; 3]; 4]>)| {
+                let (app, sampled) = state;
+                let s = app.engine.session_arc();
+                if let Some(picture) = super::picture_at(&s, 0)
+                    && app.video.current(picture.key).is_none()
+                    && let Ok(path) = picture.path
+                {
+                    let space = soundcraft_engine::cmd::picture_viewing_space(&s);
+                    let options = crate::video_track::PreviewOptions { space, ..Default::default() };
+                    if let Some(picture) = app.video.deliver_test_preview(ui.ctx(), picture.key, path, 0.0, options) {
+                        *sampled = Some([8, 24, 40, 56].map(|x| {
+                            let i = (picture.width as usize * 8 + x) * 4;
+                            [picture.rgba[i], picture.rgba[i + 1], picture.rgba[i + 2]]
+                        }));
+                    }
+                }
+                super::show(app, ui.ctx());
+            },
+            (app, None),
+        );
+        let compare = |seen: [[u8; 3]; 4], expected: [[u8; 3]; 4]| {
+            for (actual, reference) in seen.into_iter().flatten().zip(expected.into_iter().flatten()) {
+                assert!(actual.abs_diff(reference) <= 3, "{seen:?} differs from {expected:?}");
+            }
+        };
+        h.run_steps(3);
+        compare(h.state().1.unwrap(), [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]]);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Viewing color space").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        h.get_by_label("Display P3").click();
+        h.run_steps(4);
+        assert_eq!(soundcraft_engine::cmd::picture_viewing_space(h.state().0.engine.session()), ViewingSpace::DisplayP3);
+        compare(h.state().1.unwrap(), [[234, 51, 35], [117, 251, 76], [0, 0, 245], [255, 255, 255]]);
+        assert_eq!(std::fs::read(&file.0).unwrap(), bytes);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn picture_pull_shifts_the_decoded_frame_without_moving_the_audio_cue() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::json;
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackKind};
+        use soundcraft_video::Movie;
+
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let movie = Fixture(std::env::temp_dir().join(format!("sc-picture-pull-window-{}.mp4", std::process::id())));
+        let bytes = soundcraft_video::synth::h264_mp4_with(1210, 1, 2, 1, 24, &|i, _, _| soundcraft_video::synth::frame_color(i)).unwrap();
+        std::fs::write(&movie.0, &bytes).unwrap();
+        let mut decoder = Movie::open(bytes).unwrap();
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("file.import_video", &json!({"path":movie.0,"import_audio":false})).unwrap();
+        let cue = 2_400_000;
+        let s = engine.session_mut();
+        let audio = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Reference cue"));
+        let source = soundcraft_engine::io::add_source(
+            s,
+            "Cue",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.7, 0.0]] },
+            None,
+            FileFormat::Wav,
+        );
+        let id = s.new_clip_id();
+        soundcraft_engine::edit::place_clip(s, audio, Clip::audio(id, "Cue", source, 0, cue, 2));
+        let tracks = s.tracks.clone();
+        engine.execute("edit.select", &json!({"start":cue})).unwrap();
+
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        app.ui.show_video = true;
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(1200.0, 800.0))
+            .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
+        h.run_steps(3);
+        let frame_seconds = |app: &crate::SoundApp| {
+            let pos = app.position();
+            let s = app.engine.session();
+            let picture = super::picture_at(s, pos).unwrap();
+            let estimate = picture.target.secs_at(pos);
+            assert_eq!(crate::video_track::movie_secs(s, 0, 0, pos), estimate);
+            estimate
+        };
+        let nominal = decoder.frame_at(frame_seconds(h.state())).unwrap();
+        let choose = |h: &mut Harness<'_, crate::SoundApp>, name| {
+            h.get_by_role_and_label(egui::Role::ComboBox, "Picture pull").focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(2);
+            h.get_by_label(name).click();
+            h.run_steps(3);
+        };
+        choose(&mut h, "0.1% slower");
+        let slower = decoder.frame_at(frame_seconds(h.state())).unwrap();
+        assert_eq!((nominal.index, slower.index), (1200, 1198));
+        assert_ne!(nominal.rgba, slower.rgba);
+        assert_eq!(h.state().position(), cue);
+        assert_eq!(h.state().engine.session().tracks, tracks);
+        choose(&mut h, "Nominal speed");
+        assert_eq!(decoder.frame_at(frame_seconds(h.state())).unwrap().index, nominal.index);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

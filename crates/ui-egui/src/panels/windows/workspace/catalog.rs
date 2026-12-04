@@ -1,10 +1,14 @@
 use super::{MediaSelection, playback_shortcut, row_opened, row_selected};
 use crate::{
-    Services, WorkspaceAssetRatings,
+    Services, WorkspaceAssetFavorites, WorkspaceAssetRatings,
     localization::{error_text, text},
 };
+use serde::Serialize;
 use serde_json::{Value, json};
-use soundcraft_engine::{Engine, file_access, io::WorkspaceCatalog};
+use soundcraft_engine::{
+    Engine, file_access,
+    io::{WorkspaceCatalog, WorkspaceMatches},
+};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -29,6 +33,19 @@ pub(super) struct CatalogPane {
 struct CatalogJob {
     result: Receiver<Result<WorkspaceCatalog, String>>,
     success: &'static str,
+    open: Option<PathBuf>,
+}
+
+pub(super) struct SearchSnapshot<'a> {
+    pub(super) matches: &'a WorkspaceMatches,
+    pub(super) favorites: Option<&'a WorkspaceAssetFavorites>,
+}
+
+#[derive(Serialize)]
+struct CatalogSnapshot<'a> {
+    name: &'a str,
+    files: &'a [PathBuf],
+    offline: &'a [PathBuf],
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -38,7 +55,14 @@ enum Item {
 }
 
 impl CatalogPane {
-    pub(super) fn menu(&mut self, ui: &mut egui::Ui, services: &Services, folder: &Path, files: &BTreeSet<PathBuf>) {
+    pub(super) fn menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        services: &Services,
+        folder: &Path,
+        files: &BTreeSet<PathBuf>,
+        snapshot: Option<SearchSnapshot<'_>>,
+    ) {
         self.finish();
         ui.menu_button(text("Catalog"), |ui| {
             if self.job.is_some() {
@@ -53,6 +77,9 @@ impl CatalogPane {
                     self.load("workspace.catalog_create", path, json!({"name": name}), false);
                 }
                 ui.close();
+            }
+            if let Some(snapshot) = snapshot {
+                self.save_search_control(ui, services, folder, snapshot);
             }
             if let Some(pick) = &services.pick_open
                 && ui.button(text("Open Catalog…")).clicked()
@@ -87,6 +114,25 @@ impl CatalogPane {
                 }
             }
         });
+    }
+
+    fn save_search_control(&mut self, ui: &mut egui::Ui, services: &Services, folder: &Path, snapshot: SearchSnapshot<'_>) {
+        let Some(pick) = &services.pick_save else { return };
+        let filtered = snapshot.favorites.map(|favorites| favorites.filter_matches(snapshot.matches));
+        let results = filtered.as_ref().unwrap_or(snapshot.matches);
+        let ready = !results.paths.is_empty() || !results.offline.is_empty();
+        if !ui.add_enabled(ready, egui::Button::new(text("Save Search as Catalog…"))).clicked() {
+            return;
+        }
+        if let Some(path) = pick("workspace.catalog_create", &folder.join("Search Results.json")) {
+            let name = path.file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or_default();
+            let snapshot = CatalogSnapshot { name, files: &results.paths, offline: &results.offline };
+            match serde_json::to_value(snapshot) {
+                Ok(params) => self.start_job(ui.ctx(), "workspace.catalog_create", path, params, true, "Search saved as catalog."),
+                Err(error) => self.notice = Some(Err(error.to_string())),
+            }
+        }
+        ui.close();
     }
 
     pub(super) fn status(&self, ui: &mut egui::Ui) {
@@ -357,16 +403,20 @@ impl CatalogPane {
 
     fn begin_edit(&mut self, ctx: &egui::Context, edit: Value, success: &'static str) {
         let Some((path, _)) = &self.document else { return };
+        self.start_job(ctx, "workspace.catalog_edit", path.clone(), json!({"edit": edit}), false, success);
+    }
+
+    fn start_job(&mut self, ctx: &egui::Context, command: &'static str, path: PathBuf, params: Value, open: bool, success: &'static str) {
         if self.job.is_some() {
             return;
         }
-        let path = path.clone();
+        let opened = open.then(|| path.clone());
         let ctx = ctx.clone();
         let roots = file_access::current();
         let (send, result) = channel();
         self.notice = None;
         match std::thread::Builder::new().name("workspace-catalog".into()).spawn(move || {
-            let run = || execute("workspace.catalog_edit", &path, json!({"edit": edit}));
+            let run = || execute(command, &path, params);
             let result = match roots.as_ref() {
                 Some(roots) => file_access::confine(Some(roots), run),
                 None => file_access::unconfined(run),
@@ -374,7 +424,7 @@ impl CatalogPane {
             let _ = send.send(result);
             ctx.request_repaint();
         }) {
-            Ok(_) => self.job = Some(CatalogJob { result, success }),
+            Ok(_) => self.job = Some(CatalogJob { result, success, open: opened }),
             Err(error) => self.notice = Some(Err(error.to_string())),
         }
     }
@@ -387,10 +437,14 @@ impl CatalogPane {
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err(text("Catalog operation stopped unexpectedly.").into()),
         };
-        self.job = None;
+        let open = self.job.take().and_then(|job| job.open);
         match result {
             Ok(updated) => {
-                if let Some((_, catalog)) = &mut self.document {
+                if let Some(path) = open {
+                    self.document = Some((path, updated));
+                    self.showing = true;
+                    self.navigate(None);
+                } else if let Some((_, catalog)) = &mut self.document {
                     *catalog = updated;
                 }
                 self.notice = Some(Ok(success));
@@ -430,4 +484,122 @@ fn execute(command: &str, path: &Path, mut params: Value) -> Result<WorkspaceCat
     params["path"] = json!(crate::dialogs::unicode(path).map_err(|error| error.to_string())?);
     let result = Engine::default().execute(command, &params).map_err(|error| error.to_string())?;
     serde_json::from_value(result).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Services, SoundApp};
+    use egui::accesskit::Role;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use serde_json::{Value, json};
+    use soundcraft_engine::{
+        Engine,
+        file_access::{AutomationRoots, confine},
+    };
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    fn wait_for(h: &mut Harness<'_, SoundApp>, label: &str) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while h.query_by_label(label).is_none() {
+            h.step();
+            assert!(Instant::now() < deadline, "Workspace did not display {label}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn write_audio(path: &Path, sample: f32) -> Vec<u8> {
+        let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![sample; 96]] };
+        let pcm = craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap();
+        std::fs::write(path, &pcm).unwrap();
+        pcm
+    }
+
+    fn use_catalog_action(h: &mut Harness<'_, SoundApp>, action: &str) {
+        h.get_by_label("Catalog").click_accesskit();
+        wait_for(h, action);
+        h.get_by_label(action).click_accesskit();
+        h.run_steps(3);
+    }
+
+    #[test]
+    fn workspace_saves_search_results_as_a_named_catalog_and_reopens_the_original_membership() {
+        let fixture =
+            soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Saved-Search").unwrap().canonicalize().unwrap();
+        let library = fixture.join("Library");
+        let nested = library.join("Day 2");
+        let catalogs = fixture.join("Catalogs");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir(&catalogs).unwrap();
+        let close = library.join("Slate Close.wav");
+        let far = nested.join("Slate Far.wav");
+        let old_close = write_audio(&close, 0.125);
+        let old_far = write_audio(&far, -0.375);
+        write_audio(&library.join("Room.wav"), 0.25);
+        let output = catalogs.join("Saved Slates.json");
+        let save_path = output.clone();
+        let open_path = output.clone();
+        let services = Services {
+            pick_open: Some(Box::new(move |purpose, formats| {
+                assert_eq!(purpose, "workspace.catalog_open");
+                assert_eq!(formats, ["json"]);
+                Some(open_path.clone())
+            })),
+            pick_save: Some(Box::new(move |purpose, suggested| {
+                assert_eq!(purpose, "workspace.catalog_create");
+                assert_eq!(suggested.file_name().unwrap(), "Search Results.json");
+                Some(save_path.clone())
+            })),
+            ..Services::default()
+        };
+        let mut app = SoundApp::new(Engine::default(), None, services);
+        app.ui.workspace_dir = library.to_str().unwrap().into();
+        app.run("window.workspace", json!({})).unwrap();
+        let project = app.engine.session_arc();
+        let scope = AutomationRoots::new(&[&library, &catalogs], &[&catalogs]).unwrap().unwrap();
+        confine(Some(&scope), || {
+            let mut h =
+                Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1400.0, 950.0)).build_ui_state(
+                    |ui, app: &mut SoundApp| {
+                        app.logic(&ui.ctx().clone());
+                        app.ui(ui);
+                    },
+                    app,
+                );
+            h.run_steps(3);
+            h.get_by_role_and_label(Role::TextInput, "Search filenames").focus();
+            h.run_steps(2);
+            h.event(egui::Event::Text("Slate".into()));
+            wait_for(&mut h, "Slate Close.wav");
+            let relative = far.strip_prefix(&library).unwrap().to_str().unwrap();
+            h.get_by_label(relative);
+
+            use_catalog_action(&mut h, "Save Search as Catalog…");
+            wait_for(&mut h, "Search saved as catalog.");
+            h.get_by_label("Saved Slates");
+            h.get_by_label("Slate Close.wav");
+            h.get_by_label("Slate Far.wav");
+            let saved = std::fs::read(&output).unwrap();
+            let doc: Value = serde_json::from_slice(&saved).unwrap();
+            let members: std::collections::BTreeSet<_> =
+                doc["assets"].as_array().unwrap().iter().map(|asset| asset["path"].as_str().unwrap()).collect();
+            assert_eq!(members, [close.to_str().unwrap(), far.to_str().unwrap()].into());
+
+            use_catalog_action(&mut h, "Close Catalog");
+            let later = library.join("Slate Later.wav");
+            write_audio(&later, 0.5);
+            assert!(Engine::default().execute("workspace.catalog_create", &json!({"path": output, "name": "Other", "files": [later]})).is_err());
+            use_catalog_action(&mut h, "Open Catalog…");
+            wait_for(&mut h, "Saved Slates");
+            h.get_by_label("Slate Close.wav");
+            h.get_by_label("Slate Far.wav");
+            assert!(h.query_by_label("Slate Later.wav").is_none());
+            assert!(h.query_by_label("Room.wav").is_none());
+            assert_eq!(std::fs::read(&output).unwrap(), saved);
+            assert_eq!(std::fs::read(&close).unwrap(), old_close);
+            assert_eq!(std::fs::read(&far).unwrap(), old_far);
+            assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+        });
+        std::fs::remove_dir_all(fixture).unwrap();
+    }
 }

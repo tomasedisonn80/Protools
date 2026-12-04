@@ -96,10 +96,34 @@ pub enum CatalogEdit {
 }
 
 pub fn create_workspace_catalog(path: &Path, name: &str) -> Result<WorkspaceCatalog> {
+    create_workspace_catalog_snapshot(path, name, Vec::new(), Vec::new())
+}
+
+pub(crate) fn create_workspace_catalog_snapshot(path: &Path, name: &str, files: Vec<PathBuf>, offline: Vec<PathBuf>) -> Result<WorkspaceCatalog> {
     let name = name.trim();
     validate_name(name)?;
-    let catalog =
+    if files.len().saturating_add(offline.len()) > MAX_ASSETS {
+        return Err(catalog_error("The search has too many files for one catalog."));
+    }
+    let mut catalog =
         WorkspaceCatalog { format: FORMAT.into(), version: VERSION, name: name.into(), next_id: 1, assets: Vec::new(), folders: Vec::new() };
+    if !files.is_empty() {
+        catalog.add(files, None)?;
+    }
+    if !offline.is_empty() {
+        let mut paths: BTreeSet<PathBuf> = catalog.assets.iter().map(|asset| asset.path.clone()).collect();
+        for file in offline {
+            let path = std::path::absolute(&file).map_err(|error| catalog_error(error.to_string()))?;
+            file_access::check_read(&path).map_err(EngineError::Io)?;
+            if !is_workspace_media(&path) || path.to_str().is_none() {
+                return Err(catalog_error("Choose a supported Workspace file with a Unicode path."));
+            }
+            if paths.insert(path.clone()) {
+                let id = catalog.next_id()?;
+                catalog.assets.push(CatalogAsset { id, path, folder: None, comment: String::new(), audio: None });
+            }
+        }
+    }
     write_new_session_file(path, &catalog.encode()?)?;
     Ok(catalog)
 }

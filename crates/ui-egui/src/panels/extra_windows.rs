@@ -173,14 +173,41 @@ fn renderer_input_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
             ui.selectable_value(&mut next, Some(*address), format!("{address} · {}", bus.name));
         }
     });
+    let owner = selected.and_then(|address| soundcraft_model::renderer_inputs::object_controller(session, address));
+    let key = ui.scope_id().with(("share_renderer_object", track.id));
+    let mut shared = ui.data(|data| data.get_temp::<bool>(key)).unwrap_or_default();
+    if ui.checkbox(&mut shared, text("Share Object Audio")).changed() {
+        ui.data_mut(|data| data.insert_temp(key, shared));
+    }
+    let promote = selected.is_some() && owner != Some(*track_id) && ui.button(text("Make Metadata Controller")).clicked();
+    if owner == Some(*track_id) {
+        ui.label(text("Object Metadata Controller"));
+    }
     if next != selected {
-        let _ = app.run("mix.assign_renderer_object", json!({"track":track_id,"address":next}));
+        let _ = app.run("mix.assign_renderer_object", json!({"track":track_id,"address":next,"shared":shared}));
+    } else if promote {
+        let _ = app.run("mix.renderer_object_controller", json!({"track":track_id}));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn renderer_link_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let actions = app.renderer_link.show(ui, app.engine.session(), app.engine.transport.playing);
+    if let Some(inputs) = actions.import
+        && let Ok(report) = app.run("setup.import_renderer_inputs", json!({"inputs":inputs}))
+    {
+        app.renderer_link.record_import(&report);
+    }
+    for positions in actions.positions.chunks(256) {
+        let _ = app.engine.execute_merged("automation.record_renderer_motion", &json!({"positions":positions}), "renderer-motion");
     }
 }
 
 fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.extra.show_renderer;
     if !open {
+        #[cfg(not(target_arch = "wasm32"))]
+        app.renderer_link.disarm_motion();
         return;
     }
     let t = Tokens::current();
@@ -191,9 +218,21 @@ fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
         .session()
         .tracks
         .iter()
-        .filter(|tr| tr.kind != TrackKind::Master && is_object(&app.engine.session().edit, tr.id))
+        .filter(|track| {
+            let session = app.engine.session();
+            if track.kind == TrackKind::Master || !is_object(&session.edit, track.id) {
+                return false;
+            }
+            if let Route::Bus(bus) = track.mixer.output
+                && let Some(address) = soundcraft_model::renderer_inputs::object_address(session, bus)
+            {
+                soundcraft_model::renderer_inputs::object_controller(session, address) == Some(track.id)
+            } else {
+                true
+            }
+        })
         .map(|tr| {
-            let sp = tr.mixer.surround.unwrap_or_default();
+            let sp = soundcraft_model::surround_automation::SurroundLane::read_position(tr, &app.engine.session().edit, app.position());
             let mode = HeightMode::read(&app.engine.session().edit, tr.id);
             let extent = ObjectPresentation::read(&app.engine.session().edit, tr.id).extent;
             renderer_scene::Object { name: tr.name.clone(), position: [sp.x, sp.y, mode.elevation(sp)], extent }
@@ -210,11 +249,7 @@ fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
             renderer_monitor_controls(app, ui);
             renderer_input_controls(app, ui);
             #[cfg(not(target_arch = "wasm32"))]
-            if let Some(inputs) = app.renderer_link.show(ui, app.engine.session())
-                && let Ok(report) = app.run("setup.import_renderer_inputs", json!({"inputs":inputs}))
-            {
-                app.renderer_link.record_import(&report);
-            }
+            renderer_link_controls(app, ui);
             let side = ui.available_width().clamp(60.0, 360.0);
             let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
             app.extra.renderer_view.paint(&ui.painter_at(rect), rect, fmt, &peaks, &objects);

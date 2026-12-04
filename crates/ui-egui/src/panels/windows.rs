@@ -315,6 +315,8 @@ fn task_manager(app: &mut SoundApp, ctx: &egui::Context) {
             }
             None => {}
         }
+        ui.checkbox(&mut app.ui.defer_media_during_playback, crate::localization::text("Defer media work during playback"))
+            .on_hover_text(crate::localization::text("Pause media copies and Workspace indexing while the session plays or records."));
         app.media_tasks.show(ui, &app.services);
         ui.label(
             egui::RichText::new(crate::localization::text("Renders and AudioSuite processes run to completion before returning."))
@@ -828,6 +830,7 @@ fn layout_snapshot(app: &SoundApp, scope: LayoutScope) -> Result<Value, String> 
     snap.workspace_asset_favorites = Default::default();
     snap.workspace_asset_ratings = Default::default();
     snap.workspace_library_roots.clear();
+    snap.defer_media_during_playback = false;
     snap.insert_default_presets.clear();
     snap.default_eq = None;
     snap.default_dynamics = None;
@@ -1040,6 +1043,7 @@ fn apply_configuration(app: &mut SoundApp, saved: &Value, scope: LayoutScope, sy
     st.workspace_asset_favorites.clone_from(&app.ui.workspace_asset_favorites);
     st.workspace_asset_ratings.clone_from(&app.ui.workspace_asset_ratings);
     st.workspace_library_roots.clone_from(&app.ui.workspace_library_roots);
+    st.defer_media_during_playback = app.ui.defer_media_during_playback;
     st.insert_default_presets = app.ui.insert_default_presets.clone();
     st.default_eq = app.ui.default_eq.clone();
     st.default_dynamics = app.ui.default_dynamics.clone();

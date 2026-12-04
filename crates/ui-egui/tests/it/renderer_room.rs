@@ -388,3 +388,33 @@ fn renderer_object_output_selector_routes_two_tracks_to_distinct_inputs() {
         assert_eq!(session.track(track).unwrap().mixer.output, Route::Bus(bus.id));
     }
 }
+
+#[test]
+fn renderer_can_share_an_object_and_promote_its_other_metadata_controller() {
+    use egui::accesskit::Role;
+    use soundcraft_model::{Route, renderer_inputs};
+
+    let mut harness=open_room();
+    harness.get_by_label("Create Renderer Inputs").click();
+    harness.run_steps(2);
+    let tracks=["Low fixture","High fixture"].map(|name| harness.state().engine.session().track_by_name(name).unwrap().id);
+    for (index,track) in tracks.into_iter().enumerate() {
+        harness.state_mut().run("edit.select",json!({"track":track,"start":0,"end":0})).unwrap();
+        harness.run_steps(2);
+        if index==1 {
+            harness.get_by_label("Share Object Audio").click();
+            harness.run_steps(2);
+        }
+        harness.get_by_role_and_label(Role::ComboBox,"Renderer Object Output").click();
+        harness.run_steps(2);
+        harness.get_by_label("1 · Renderer Object 1").click();
+        harness.run_steps(2);
+    }
+    assert_eq!(renderer_inputs::object_controller(harness.state().engine.session(),1),Some(tracks[0]));
+    harness.get_by_label("Make Metadata Controller").click();
+    harness.run_steps(2);
+    let session=harness.state().engine.session();
+    assert_eq!(renderer_inputs::object_controller(session,1),Some(tracks[1]));
+    assert_eq!(session.track(tracks[0]).unwrap().mixer.output,session.track(tracks[1]).unwrap().mixer.output);
+    assert!(matches!(session.track(tracks[0]).unwrap().mixer.output,Route::Bus(_)));
+}

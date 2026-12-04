@@ -2,6 +2,7 @@
 use crate::{Insert, drum_samples::DRUM_SYNTH_ID, soundcraft_time::NoteValue};
 use std::ops::Bound::{Included, Unbounded};
 
+pub const MAX_EXPORT_BARS: u8 = 64;
 pub const STEPS: u8 = 16;
 const ENABLED: &str = "drum_pattern.enabled";
 const LANE: &str = "drum_pattern.lane.";
@@ -11,6 +12,9 @@ const SUBDIVISION: &str = "drum_pattern.subdivision.";
 const DIRECTION: &str = "drum_pattern.direction.";
 const PROBABILITY: &str = "drum_pattern.probability.";
 const PITCH: &str = "drum_pattern.pitch.";
+const PAN: &str = "drum_pattern.pan.";
+const VELOCITY: &str = "drum_pattern.velocity.";
+pub const DEFAULT_STEP_VELOCITY: u8 = 100;
 pub const MAX_STEP_PITCH: i8 = 24;
 const SEED: &str = "drum_pattern.seed";
 // Exactly representable as a session parameter.
@@ -138,6 +142,22 @@ pub fn set_step_pitch(insert: &mut Insert, note: u8, step: u8, semitones: i8) {
     set_step_control(insert, PITCH, note, step, (semitones != 0).then_some(f32::from(semitones)));
 }
 
+pub fn step_pan(insert: &Insert, note: u8, step: u8) -> i8 {
+    step_control(insert, PAN, note, step).map_or(0, |value| value.round().clamp(-100.0, 100.0) as i8)
+}
+
+pub fn set_step_pan(insert: &mut Insert, note: u8, step: u8, pan: i8) {
+    set_step_control(insert, PAN, note, step, (pan != 0).then_some(f32::from(pan)));
+}
+
+pub fn step_velocity(insert: &Insert, note: u8, step: u8) -> u8 {
+    step_control(insert, VELOCITY, note, step).map_or(DEFAULT_STEP_VELOCITY, |value| value.round().clamp(1.0, 127.0) as u8)
+}
+
+pub fn set_step_velocity(insert: &mut Insert, note: u8, step: u8, velocity: u8) {
+    set_step_control(insert, VELOCITY, note, step, (velocity != DEFAULT_STEP_VELOCITY).then_some(f32::from(velocity)));
+}
+
 fn step_control(insert: &Insert, prefix: &str, note: u8, step: u8) -> Option<f32> {
     use std::io::Write;
     let mut bytes = [0; 40];
@@ -231,7 +251,62 @@ pub fn set_lane(insert: &mut Insert, note: u8, lane: Option<DrumPatternLane>) {
     } else {
         let probability = format!("{PROBABILITY}{note:03}.");
         let pitch = format!("{PITCH}{note:03}.");
-        insert.params.retain(|key, _| !key.starts_with(&probability) && !key.starts_with(&pitch));
+        let pan = format!("{PAN}{note:03}.");
+        let velocity = format!("{VELOCITY}{note:03}.");
+        insert
+            .params
+            .retain(|key, _| !key.starts_with(&probability) && !key.starts_with(&pitch) && !key.starts_with(&pan) && !key.starts_with(&velocity));
         insert.params.remove(&key);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DrumPatternStrike {
+    pub tick: i64,
+    pub note: u8,
+    pub cell: u8,
+    pub velocity: u8,
+    /// A short gate suitable for transmitting a one-shot strike over MIDI.
+    pub gate_ticks: i64,
+}
+
+/// Iterate strikes in an absolute musical window, in lane order. The host can map the same
+/// events to audio frames or export ticks. The pattern's live playback switch is separate.
+pub fn strikes(insert: &Insert, window: std::ops::Range<f64>) -> impl Iterator<Item = DrumPatternStrike> + '_ {
+    let seed = seed(insert);
+    let valid = window.start.is_finite() && window.end.is_finite() && !window.is_empty();
+    lanes(insert).filter(move |lane| valid && lane.steps != 0).flat_map(move |lane| {
+        let stride = lane.subdivision.ticks();
+        let offset = i64::from(lane.offset_ticks);
+        let swing = (stride * i64::from(lane.swing) + 150) / 300;
+        let step_at = |tick: f64| (tick / stride as f64).floor().max(0.0) as i64;
+        let first = step_at(window.start - (offset + swing) as f64);
+        let last = step_at(window.end - offset as f64);
+        let window = window.clone();
+        (first..=last).filter_map(move |ordinal| {
+            let cell = lane.enabled_cell(ordinal)?;
+            let delay = if ordinal & 1 == 0 { offset } else { offset + swing };
+            let tick = ordinal.saturating_mul(stride).saturating_add(delay);
+            if !window.contains(&(tick as f64)) || !plays(step_probability(insert, lane.note, cell), seed, lane.note, ordinal) {
+                return None;
+            }
+            Some(DrumPatternStrike { tick, note: lane.note, cell, velocity: step_velocity(insert, lane.note, cell), gate_ticks: stride / 4 })
+        })
+    })
+}
+
+// Derive each decision from the instrument seed, note and absolute occurrence. Block splits,
+// loop wraps and locates do not consume or reset a shared sequence of random numbers.
+fn plays(probability: u8, seed: u32, note: u8, ordinal: i64) -> bool {
+    match probability {
+        0 => false,
+        100.. => true,
+        _ => {
+            let input = (u64::from(seed) << 8) | u64::from(note);
+            let mut roll = (ordinal as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(input);
+            roll = (roll ^ (roll >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            roll = (roll ^ (roll >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            (roll ^ (roll >> 31)) % 100 < u64::from(probability)
+        }
     }
 }

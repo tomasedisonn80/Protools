@@ -25,6 +25,7 @@ mod clip_stretch_input;
 mod clip_tempo;
 pub(crate) mod clip_warp;
 mod drum_pattern;
+mod drum_pattern_export;
 mod drum_pattern_step;
 mod drum_samples;
 mod edit;
@@ -90,7 +91,10 @@ pub use marker_batch::{MarkerRename, plan_marker_numbering, ruler_markers_in_ran
 pub use midi::{MAX_MIDI_KEY_NAME, midi_key_names, trim_note_end_delta, trim_note_start_delta};
 pub(crate) use video::establish_picture_import_rate;
 pub(crate) use video::locked_picture_edit;
-pub use video::{main_video_track, matches_picture_import_rate, picture_import_rate, picture_raster, video_edit_locked};
+pub use video::{
+    PicturePull, main_video_track, matches_picture_import_rate, picture_import_rate, picture_pull, picture_raster, picture_viewing_space,
+    video_edit_locked,
+};
 pub use view_more::{marker_ruler_name, track_marker_visibility};
 
 #[cfg(test)]
@@ -233,6 +237,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(sampler::specs());
         v.extend(drum_samples::specs());
         v.extend(drum_pattern::specs());
+        v.extend(drum_pattern_export::specs());
         v.extend(drum_pattern_step::specs());
         v.extend(video::specs());
         v.extend(zoom_toggle::specs());

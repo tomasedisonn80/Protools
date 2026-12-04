@@ -59,11 +59,13 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({"resolved": resolved}))
         }),
-        cmd!(noundo "workspace.catalog_create", "Create Media Catalog", [], None, "{path, name} — create a standalone media reference collection", always, |_, p| {
+        cmd!(noundo "workspace.catalog_create", "Create Media Catalog", [], None, "{path, name, files?: [path], offline?: [path]} — create a standalone media catalog, optionally with search results", always, |_, p| {
             let id = "workspace.catalog_create";
             let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`path` required"))?;
             let name = str_param(p, "name").ok_or_else(|| bad(id, "`name` required"))?;
-            let catalog = crate::io::create_workspace_catalog(std::path::Path::new(path), name)?;
+            let files = |key| p.get(key).map(|value| serde_json::from_value(value.clone())
+                .map_err(|_| bad(id, format!("`{key}` must be a list of paths")))).transpose().map(Option::unwrap_or_default);
+            let catalog = crate::io::create_workspace_catalog_snapshot(std::path::Path::new(path), name, files("files")?, files("offline")?)?;
             serde_json::to_value(catalog).map_err(|error| crate::EngineError::Io(error.to_string()))
         }),
         cmd!(query "workspace.catalog_open", "Open Media Catalog", [], None, "{path} — read a saved media reference collection", always, |_, p| {

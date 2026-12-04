@@ -17,7 +17,7 @@ use std::sync::{
 };
 
 mod priority;
-pub(crate) use priority::IndexPriority;
+pub(crate) use priority::{IndexPriority, IndexWait};
 
 const MAX_TASKS: usize = 32;
 
@@ -27,6 +27,7 @@ pub(crate) struct MediaTasks {
     next_id: u64,
     notice: Option<String>,
     index_priority: IndexPriority,
+    deferring_playback: bool,
     #[cfg(test)]
     progress_observer: Option<ProgressObserver>,
 }
@@ -78,13 +79,15 @@ enum CopyMode {
     Copying,
     Pausing,
     Paused,
+    PausingForPlayback,
+    DeferredForPlayback,
     ResumeQueued,
     Canceling,
 }
 
 impl CopyMode {
     fn occupies_worker_slot(self) -> bool {
-        matches!(self, Self::Copying | Self::Pausing | Self::Canceling)
+        matches!(self, Self::Copying | Self::Pausing | Self::PausingForPlayback | Self::Canceling)
     }
 }
 
@@ -110,16 +113,33 @@ impl Progress {
         self.wake.notify_one();
     }
 
+    fn defer_playback(&self, defer: bool) {
+        let mut mode = self.lock();
+        match (*mode, defer) {
+            (CopyMode::Copying, true) => *mode = CopyMode::PausingForPlayback,
+            (CopyMode::PausingForPlayback, false) => *mode = CopyMode::Copying,
+            (CopyMode::DeferredForPlayback, false) => *mode = CopyMode::ResumeQueued,
+            _ => {}
+        }
+    }
+
     fn checkpoint(&self, ctx: &egui::Context) -> bool {
         let mut mode = self.lock();
-        if *mode == CopyMode::Pausing {
-            *mode = CopyMode::Paused;
+        let paused = match *mode {
+            CopyMode::Pausing => Some(CopyMode::Paused),
+            CopyMode::PausingForPlayback => Some(CopyMode::DeferredForPlayback),
+            _ => None,
+        };
+        if let Some(paused) = paused {
+            *mode = paused;
             drop(mode);
             ctx.request_repaint();
             mode = self.lock();
         }
-        let mode =
-            self.wake.wait_while(mode, |mode| matches!(mode, CopyMode::Paused | CopyMode::ResumeQueued)).unwrap_or_else(PoisonError::into_inner);
+        let mode = self
+            .wake
+            .wait_while(mode, |mode| matches!(mode, CopyMode::Paused | CopyMode::DeferredForPlayback | CopyMode::ResumeQueued))
+            .unwrap_or_else(PoisonError::into_inner);
         *mode != CopyMode::Canceling
     }
 }
@@ -133,12 +153,16 @@ impl MediaTasks {
         self.groups.iter().flat_map(|group| &group.files)
     }
 
-    pub(crate) fn update(&mut self, ctx: &egui::Context) {
+    pub(crate) fn update(&mut self, ctx: &egui::Context, defer_playback: bool) {
+        self.deferring_playback = defer_playback;
         for task in self.groups.iter_mut().flat_map(|group| &mut group.files) {
             task.finish();
+            if let State::Running(running) = &task.state {
+                running.progress.defer_playback(defer_playback);
+            }
         }
         self.update_index_priority();
-        if self.files().any(CopyTask::occupies_worker_slot) {
+        if defer_playback || self.files().any(CopyTask::occupies_worker_slot) {
             return;
         }
         let next = self
@@ -172,7 +196,8 @@ impl MediaTasks {
     fn update_index_priority(&self) {
         let priority =
             self.groups.iter().filter(|group| group.kind == CopyKind::Priority).flat_map(|group| &group.files).any(CopyTask::blocks_indexing);
-        self.index_priority.set_active(priority);
+        let reason = if self.deferring_playback { Some(IndexWait::Playback) } else { priority.then_some(IndexWait::PriorityCopy) };
+        self.index_priority.set_reason(reason);
     }
 
     pub(crate) fn toolbar_status(&self, bouncing: bool) -> &'static str {
@@ -187,6 +212,9 @@ impl MediaTasks {
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, services: &Services) {
         self.add_controls(ui, services);
+        if self.deferring_playback && self.files().any(CopyTask::pending) {
+            live(ui, text("Media work waiting for playback to stop"));
+        }
         if let Some(notice) = &self.notice {
             live(ui, notice);
         }
@@ -420,6 +448,8 @@ fn show_copy_progress(ui: &mut egui::Ui, progress: &Progress, mode: CopyMode) {
         CopyMode::Copying => "Copying media…",
         CopyMode::Pausing => "Pausing copy…",
         CopyMode::Paused => "Copy paused",
+        CopyMode::PausingForPlayback => "Pausing copy for playback…",
+        CopyMode::DeferredForPlayback => "Copy deferred during playback",
         CopyMode::ResumeQueued => "Copy waiting to resume",
         CopyMode::Canceling => "Canceling copy…",
     };
@@ -847,6 +877,68 @@ mod tests {
             wait_for(&mut h, &format!("{count} indexed · 0 read · {count} reused · 0 removed"));
             assert_eq!(std::fs::read(&source).unwrap(), original);
             assert_eq!(std::fs::read_dir(&target).unwrap().count(), 1);
+            assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn task_manager_defers_a_running_copy_and_pending_media_during_session_playback_then_resumes_on_stop() {
+        let (folder, source, target) = fixture();
+        let original = std::fs::read(&source).unwrap();
+        let later = folder.join("After Playback.wav");
+        let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![-0.375; 96]] };
+        let later_pcm = craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap();
+        std::fs::write(&later, &later_pcm).unwrap();
+
+        let scope = AutomationRoots::new(&[&folder], &[&target]).unwrap().unwrap();
+        confine(Some(&scope), || {
+            let mut h = harness(vec![source.clone(), later.clone()], &target);
+            h.state_mut().engine.execute("file.import_audio", &json!({"path": source})).unwrap();
+            let project = h.state().engine.session_arc();
+            let (player, mut render) = soundcraft_playback::Player::callback_fixture(project.clone());
+            h.state_mut().player = Some(player);
+            let first = AtomicBool::new(true);
+            let (release, checkpoint) = channel();
+            let checkpoint = Mutex::new(checkpoint);
+            h.state_mut().media_tasks.progress_observer = Some(Arc::new(move |progress| {
+                if progress.bytes > 0 && progress.bytes < progress.total && first.swap(false, Ordering::Relaxed) {
+                    checkpoint.lock().unwrap().recv_timeout(Duration::from_secs(15)).unwrap();
+                }
+            }));
+
+            h.run_steps(3);
+            h.get_by_label("Defer media work during playback").click_accesskit();
+            h.run_steps(3);
+            assert!(h.state().ui.defer_media_during_playback);
+            h.get_by_label("Queue Media Copy…").click_accesskit();
+            wait_for(&mut h, "Copy progress");
+            h.get_by_label("Queue Media Copy…").click_accesskit();
+            wait_for(&mut h, "Copy After Playback.wav");
+            h.get_by_label("Copy queued");
+
+            h.state_mut().run("transport.play", json!({"from": 0})).unwrap();
+            wait_for(&mut h, "Pausing copy for playback…");
+            let mut output = [0.0; 1024];
+            render(&mut output);
+            assert!(h.state().engine.transport.playing);
+            assert!(output.iter().any(|sample| sample.abs() > 0.05));
+
+            release.send(()).unwrap();
+            wait_for(&mut h, "Copy deferred during playback");
+            h.get_by_label("Media work waiting for playback to stop");
+            let first = target.join(source.file_name().unwrap());
+            let second = target.join(later.file_name().unwrap());
+            assert!(!first.exists() && !second.exists());
+
+            h.state_mut().run("transport.stop", json!({})).unwrap();
+            wait_for(&mut h, first.to_str().unwrap());
+            wait_for(&mut h, second.to_str().unwrap());
+            assert!(!h.state().engine.transport.playing);
+            assert_eq!(std::fs::read(&first).unwrap(), original);
+            assert_eq!(std::fs::read(&second).unwrap(), later_pcm);
+            assert_eq!(std::fs::read(&source).unwrap(), original);
+            assert_eq!(std::fs::read_dir(&target).unwrap().count(), 2);
             assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
         });
         std::fs::remove_dir_all(folder).unwrap();

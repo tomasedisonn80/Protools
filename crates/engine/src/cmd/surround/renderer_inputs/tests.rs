@@ -81,3 +81,48 @@ fn renderer_import_keeps_named_formats_and_reports_conflicts_without_reassigning
     assert!(engine.execute("setup.import_renderer_inputs", &duplicate).is_err());
     assert_eq!(engine.execute("setup.renderer_inputs", &json!({})).unwrap(), inputs);
 }
+
+#[test]
+fn shared_object_audio_sums_while_metadata_follows_exactly_one_controller() {
+    use soundcraft_model::{AutoParam, Clip, FileFormat, surround_automation::SurroundLane};
+    use soundcraft_time::Range;
+    let mut engine = Engine::default();
+    engine.execute("setup.create_renderer_inputs", &json!({})).unwrap();
+    let mut ids = Vec::new();
+    for (name, level) in [("First feeder", 0.125), ("Second feeder", 0.25)] {
+        engine.execute("track.new", &json!({"name":name,"format":"mono"})).unwrap();
+        let track = engine.session().track_by_name(name).unwrap().id;
+        let session = engine.session_mut();
+        let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 1024]] };
+        let source = crate::io::add_source(session, name, audio, None, FileFormat::Wav);
+        let clip = Clip::audio(session.new_clip_id(), name, source, 0, 0, 1024);
+        session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        engine.execute("mix.assign_renderer_object", &json!({"track":track,"address":1,"shared":true})).unwrap();
+        ids.push(track);
+    }
+    let [first, second] = ids.as_slice() else { panic!("two source tracks expected") };
+    assert_eq!(renderer_inputs::object_controller(engine.session(), 1), Some(*first));
+    let monitor = |engine: &Engine| {
+        let session = engine.session();
+        let bus = renderer_inputs::inputs(session).find_map(|(address, bus)| (address == 1).then_some(bus.id)).unwrap();
+        soundcraft_mix::render_bus(session, bus, Range::new(0, 1024), 128)
+    };
+    let initial = monitor(&engine);
+    assert_eq!(initial[0][200], 0.375);
+    engine.transport.playing = true;
+    engine.execute("automation.record_renderer_motion", &json!({"positions":[{"address":1,"sample":128,"position":[-1.0,1.0,0.5]}]})).unwrap();
+    engine.execute("mix.renderer_object_controller", &json!({"track":second})).unwrap();
+    engine.execute("automation.record_renderer_motion", &json!({"positions":[{"address":1,"sample":256,"position":[1.0,-1.0,0.75]}]})).unwrap();
+    let param = AutoParam::parse(SurroundLane::LeftRight.id()).unwrap();
+    let session = engine.session();
+    let first_lane = session.track(*first).unwrap().lane(&param).unwrap();
+    let second_lane = session.track(*second).unwrap().lane(&param).unwrap();
+    assert_eq!(first_lane.points.iter().map(|p| (p.at, p.value)).collect::<Vec<_>>(), [(128, -1.0)]);
+    assert_eq!(second_lane.points.iter().map(|p| (p.at, p.value)).collect::<Vec<_>>(), [(256, 1.0)]);
+    assert_eq!(monitor(&engine), initial);
+    let (bundle, _) = crate::io::session_bundle(session).unwrap();
+    let mut reopened = Engine::default();
+    crate::io::open_session_bytes(&mut reopened, "Shared object", &bundle).unwrap();
+    assert_eq!(renderer_inputs::object_controller(reopened.session(), 1), Some(*second));
+    assert_eq!(monitor(&reopened), initial);
+}
