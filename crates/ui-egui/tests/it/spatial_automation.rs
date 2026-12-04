@@ -28,21 +28,15 @@ fn the_panner_editor_copies_position_from_a_real_hosted_insert_using_explicit_ax
             app,
         );
     h.run_steps(3);
+    h.get_by_label("Copy Object Position Automation").click();
+    h.run_steps(4);
     for (axis, parameter) in [("Left–Right", "Horizontal"), ("Front–Back", "Depth"), ("Height", "Altitude")] {
-        if h.query_by_role_and_label(Role::ComboBox, axis).is_none() {
-            h.get_by_role_and_label(Role::Button, "Copy Object Position Automation").click();
-            h.run_steps(2);
-        }
-        h.get_by_role_and_label(Role::ComboBox, axis).click();
-        h.run_steps(2);
-        h.get_by_role_and_label(Role::Button, parameter).click();
-        h.run_steps(2);
+        h.get_by_role_and_label(Role::ComboBox, axis).click_accesskit();
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::Button, parameter).click_accesskit();
+        h.run_steps(4);
     }
-    if h.query_by_role_and_label(Role::Button, "Copy to Track").is_none() {
-        h.get_by_role_and_label(Role::Button, "Copy Object Position Automation").click();
-        h.run_steps(2);
-    }
-    h.get_by_role_and_label(Role::Button, "Copy to Track").click();
+    h.get_by_role_and_label(Role::Button, "Copy to Track").click_accesskit();
     h.run_steps(2);
     let session = h.state().engine.session();
     let path = session.track(track).unwrap();
