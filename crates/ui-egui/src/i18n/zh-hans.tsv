@@ -2480,3 +2480,9 @@ automation	trim	微调
 	{current}, {label}	{current}，{label}
 	Embedded file comment: {}	文件内嵌备注：{}
 	{label} {value}	{label} {value}
+	Recording is unavailable during a deck rehearsal	走带机预演期间无法录制
+	Mapped to channel {channel}	已映射到通道 {channel}
+	Deck and local transport aligning to {position}	走带机与本地走带正在对齐到 {position}
+	Deck acknowledged playback at {position}	走带机已确认从 {position} 播放
+	Deck armed channels {channels}	走带机已准备录制通道 {channels}
+	Deck disarmed channels {channels}	走带机已取消录制准备的通道 {channels}
