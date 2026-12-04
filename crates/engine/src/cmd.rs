@@ -54,6 +54,8 @@ mod vst3;
 mod zoom_toggle;
 
 pub use clip::elastic_ratio;
+pub(crate) use clip::warp_original;
+pub(crate) use clip_pitch::pitch_correction_original;
 pub use clip_pitch::selected_pitch_shift;
 pub(crate) use clip_tempo::workspace_source_tempo;
 pub use clip_tempo::{

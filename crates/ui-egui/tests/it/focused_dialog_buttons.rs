@@ -7,7 +7,10 @@ use craft_audio::EncodeFormat;
 use egui::accesskit::Role;
 use egui::epaint::ClippedShape;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, pos2, vec2};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use serde_json::json;
 use soundcraft_model::GroupId;
 use soundcraft_ui_egui::dialogs::{Dialog, ask_to_save};
@@ -109,6 +112,40 @@ fn enter_on_a_focused_checkbox_toggles_it_and_keeps_the_dialog_open() {
     let Some(Dialog::ScoreSetup { show_track_names: before, .. }) = h.state().dialogs.open.clone() else { panic!("Score Setup did not open") };
     enter_on_widget(&mut h, Role::CheckBox, "Show track names");
     assert!(matches!(&h.state().dialogs.open, Some(Dialog::ScoreSetup { show_track_names, .. }) if *show_track_names != before));
+}
+
+#[test]
+fn a_keyboard_selected_copy_option_saves_the_active_playlist() {
+    use egui::accesskit::Toggled;
+    use soundcraft_model::{ChannelFormat, TrackKind};
+
+    let dir = std::env::temp_dir().join(format!("soundcraft-ui-copy-active-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("Copy.scraft");
+    let picked = path.clone();
+    let services = Services { pick_save: Some(Box::new(move |_, _| Some(picked.clone()))), ..Services::default() };
+    let mut engine = soundcraft_engine::Engine::default();
+    let track = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Dialogue"));
+    engine.execute("track.playlist_new", &json!({"track": track, "name": "Current take"})).unwrap();
+    let mut app = SoundApp::new(engine, None, services);
+    menus::invoke_menu(&mut app, "session.save_copy", "File > Save Session Copy In...");
+    let mut h = harness(app);
+    let label = "Copy only active playlists";
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::False));
+    enter_on_widget(&mut h, Role::CheckBox, label);
+    let option = h.get_by_role_and_label(Role::CheckBox, label);
+    assert!(option.is_focused());
+    assert_eq!(option.accesskit_node().toggled(), Some(Toggled::True));
+    enter_on(&mut h, "Browse…");
+    enter_on(&mut h, "OK");
+    assert_eq!(h.state().dialogs.open_name(), None, "{}", h.state().ui.status);
+    let mut copy = soundcraft_engine::Engine::default();
+    soundcraft_engine::io::open_session(&mut copy, &path).unwrap();
+    let copied = copy.session().track(track).unwrap();
+    assert_eq!(copied.playlists.len(), 1);
+    assert_eq!(copied.playlist().unwrap().name, "Current take");
+    assert_eq!(h.state().engine.session().track(track).unwrap().playlists.len(), 2);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

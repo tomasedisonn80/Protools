@@ -323,7 +323,7 @@ pub fn elastic_ratio(s: &soundcraft_model::Session, id: ClipId) -> Option<f64> {
 }
 
 /// The audio a warped clip was rendered from, while that file is still in the session.
-pub(super) fn warp_original(s: &soundcraft_model::Session, id: ClipId) -> Option<(soundcraft_model::SourceId, Samples, Samples)> {
+pub(crate) fn warp_original(s: &soundcraft_model::Session, id: ClipId) -> Option<(soundcraft_model::SourceId, Samples, Samples)> {
     let v = |k: &str| s.edit.values.get(&crate::edit::elastic_key(id, k)).copied();
     let src = soundcraft_model::SourceId(v("src")? as u64);
     s.source(src)?;

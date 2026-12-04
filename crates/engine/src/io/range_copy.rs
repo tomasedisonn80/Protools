@@ -1,9 +1,9 @@
 use crate::edit::{TimeCtx, clip_intersection, rebase_midi_sequence};
-use soundcraft_model::{AutomationLane, AutomationPoint, Session};
+use soundcraft_model::{AutomationLane, AutomationPoint, ClipId, Session};
 use soundcraft_time::{MAX_POSITION, Range};
 use std::collections::HashSet;
 
-use super::{native_source, split_source};
+use super::{field_recorder, native_source, split_source};
 
 const EXPORTED_RANGE: &str = "session.exported_range=";
 
@@ -43,13 +43,37 @@ pub(crate) fn splice_automation(destination: &mut AutomationLane, source: &Autom
     destination.points.splice(start..end, std::iter::once(bounds[0]).chain(interior).chain(std::iter::once(bounds[1])));
 }
 
-/// A standalone editable range at its original session coordinates. Track structure, playlist
-/// selection, tempo and timecode stay intact, including clips on inactive playlists.
-pub(super) fn copy_range(session: &Session, range: Range) -> Session {
+/// A standalone copy at its original session coordinates. Retain alternate playlists unless
+/// the user asks to keep only the active playlist of each track.
+pub(super) fn copy_filtered(session: &Session, range: Option<Range>, active_playlists_only: bool) -> Option<Session> {
+    if range.is_none() && !active_playlists_only {
+        return None;
+    }
     let mut copy = session.clone();
-    let time = TimeCtx::of(session);
-    let tick_at = |sample| session.tempo.samples_to_ticks(sample, session.sample_rate);
-    let mut clips = HashSet::new();
+    if active_playlists_only {
+        for track in &mut copy.tracks {
+            for kind in ["target", "recent"] {
+                let key = format!("playlist.{kind}.{}", track.id.0);
+                if copy.edit.values.remove(&key) == Some(track.active_playlist as f64) {
+                    copy.edit.values.insert(key, 0.0);
+                }
+            }
+            track.playlists = std::mem::take(&mut track.playlists).into_iter().nth(track.active_playlist).into_iter().collect();
+            track.active_playlist = 0;
+        }
+    }
+    if let Some(range) = range {
+        trim_to_range(&mut copy, TimeCtx::of(session), range);
+    }
+    let clips: HashSet<_> = copy.all_clips().map(|clip| clip.id).collect();
+    copy.midi_originals.retain(|id, _| clips.contains(&ClipId(*id)));
+    copy.edit.selected_clips.retain(|id| clips.contains(id));
+    keep_media(&mut copy);
+    Some(copy)
+}
+
+fn trim_to_range(copy: &mut Session, time: TimeCtx<'_>, range: Range) {
+    let tick_at = |sample| time.tempo.samples_to_ticks(sample, time.sr);
     for playlist in copy.tracks.iter_mut().flat_map(|track| &mut track.playlists) {
         playlist.clips = playlist
             .clips
@@ -65,28 +89,26 @@ pub(super) fn copy_range(session: &Session, range: Range) -> Session {
                     original.notes.retain(|note| note.start < length);
                     original.ctrls.retain(|control| control.tick < length);
                 }
-                clips.insert(kept.id);
                 Some(kept)
             })
             .collect();
         playlist.sort();
     }
-    copy.midi_originals.retain(|id, _| clips.contains(&soundcraft_model::ClipId(*id)));
-    copy.edit.selected_clips.retain(|id| clips.contains(id));
     copy.edit.selection = range;
     copy.edit.flags.retain(|flag| !flag.starts_with(EXPORTED_RANGE));
     copy.edit.flags.insert(format!("{EXPORTED_RANGE}{},{}", range.start, range.end));
     for lane in copy.tracks.iter_mut().flat_map(|track| &mut track.automation) {
         anchor_lane(lane, range);
     }
-    keep_media(&mut copy);
-    copy
 }
 
 fn keep_media(copy: &mut Session) {
     let audio: HashSet<_> = copy
         .all_clips()
-        .filter_map(|clip| clip.source())
+        .flat_map(|clip| {
+            let unwarped = crate::cmd::warp_original(copy, clip.id).map(|(source, _, _)| source);
+            [clip.source(), unwarped, crate::cmd::pitch_correction_original(copy, clip)].into_iter().flatten()
+        })
         .chain(copy.tracks.iter().filter_map(|track| track.instrument.as_ref()?.sample))
         .chain(copy.tracks.iter().flat_map(|track| track.mixer.inserts.iter().flatten().filter_map(|insert| insert.sample)))
         .chain(copy.room_tone.iter().map(|tone| tone.source))
@@ -97,6 +119,8 @@ fn keep_media(copy: &mut Session) {
         copy.pool.remove(id);
         split_source::remove(copy, id);
         native_source::remove(copy, id);
+        field_recorder::remove(copy, id);
+        soundcraft_model::source_timestamp::set_source_user_timestamp(copy, id, None);
     }
     copy.sources.retain(|source| audio.contains(&source.id));
     copy.videos.retain(|source| pictures.contains(&source.id));

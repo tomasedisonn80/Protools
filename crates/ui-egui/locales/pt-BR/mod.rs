@@ -708,6 +708,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Chase Held MIDI Notes" => "Reproduzir notas MIDI já em curso",
         "Clip overview for {}" => "Visão geral dos clipes de {}",
         "Collapse members of {}" => "Recolher pistas de {}",
+        "Copy only active playlists" => "Copiar apenas as playlists ativas",
         "Copy only the selected timeline range" => "Copiar apenas o intervalo selecionado na linha do tempo",
         "Create Aux from Preset…" => "Criar auxiliar a partir de preset…",
         "Duplicate notes" => "Duplicar notas",

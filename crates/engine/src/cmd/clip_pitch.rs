@@ -24,6 +24,10 @@ fn correction(s: &Session, clip: &Clip) -> Option<PitchCorrection> {
     (clip.source() == Some(stored.rendered) && stored.semitones.is_finite()).then_some(stored)
 }
 
+pub(crate) fn pitch_correction_original(s: &Session, clip: &Clip) -> Option<SourceId> {
+    correction(s, clip).map(|state| state.original)
+}
+
 fn selected_audio<'a>(e: &'a Engine, params: &Value) -> Option<&'a Clip> {
     clip_ids_param(e, params).into_iter().filter_map(|id| e.session().find_clip(id).map(|(_, clip)| clip)).find(|clip| clip.is_audio())
 }

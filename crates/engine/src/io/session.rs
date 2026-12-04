@@ -52,17 +52,19 @@ pub(crate) fn create_saved_session(e: &mut Engine, session: Session, root: &str)
     Ok(())
 }
 
+#[derive(Default)]
+pub(crate) struct PortableSessionOptions {
+    pub replace: bool,
+    pub pictures: bool,
+    pub audio: Option<craft_audio::EncodeOptions>,
+    pub preserve_folders: bool,
+    pub range: Option<soundcraft_time::Range>,
+    pub active_playlists_only: bool,
+}
+
 /// Write a template or session copy with self-contained audio and optional picture, without
 /// retargeting the open project. Media does not replace existing files under the destination.
-pub(crate) fn save_portable_session(
-    e: &Engine,
-    path: &str,
-    replace: bool,
-    pictures: bool,
-    audio: Option<craft_audio::EncodeOptions>,
-    preserve_folders: bool,
-    range: Option<soundcraft_time::Range>,
-) -> Result<(usize, PathBuf)> {
+pub(crate) fn save_portable_session(e: &Engine, path: &str, options: PortableSessionOptions) -> Result<(usize, PathBuf)> {
     if cfg!(target_arch = "wasm32") {
         return Err(EngineError::Io("Saving a portable copy requires the desktop filesystem".into()));
     }
@@ -71,19 +73,18 @@ pub(crate) fn save_portable_session(
     if e.path.as_deref().is_some_and(|open| same_path(Path::new(open), &file)) {
         return Err(EngineError::Io("Choose a different file for the portable copy".into()));
     }
-    let preserve_compatible = audio.is_none();
-    let sliced = range.map(|range| super::range_copy::copy_range(e.session(), range));
-    let session = sliced.as_ref().unwrap_or(e.session());
-    let options = SaveOptions {
-        pictures: pictures || range.is_some(),
-        audio,
+    let source = e.session();
+    let filtered = super::range_copy::copy_filtered(source, options.range, options.active_playlists_only);
+    let settings = SaveOptions {
+        pictures: options.pictures || options.range.is_some() || (options.active_playlists_only && source.edit.flag(picture_copy::PORTABLE_PICTURE)),
+        preserve_compatible: options.audio.is_none(),
+        audio: options.audio,
         complete_audio: true,
-        exclusive_file: !replace,
-        preserve_compatible,
-        preserve_folders,
+        exclusive_file: !options.replace,
+        preserve_folders: options.preserve_folders,
         ..Default::default()
     };
-    write_session_files(session, path, options).map(|(_, audio_count, path)| (audio_count, path))
+    write_session_files(filtered.as_ref().unwrap_or(source), path, settings).map(|(_, audio_count, path)| (audio_count, path))
 }
 
 /// Read a reusable document without binding the new session to the template's file.
@@ -700,6 +701,79 @@ mod save_tests {
         let picture_path = Path::new(&s.videos[0].path);
         assert!(picture_path.starts_with(destination.parent().unwrap().join("Video Files")));
         assert_eq!(std::fs::read(picture_path).unwrap(), movie);
+    }
+
+    #[test]
+    fn active_playlists_copy_opens_without_the_source_project_or_alternate_audio() {
+        let scratch = Scratch::new("copy-active-playlists");
+        let original_dir = scratch.0.join("original");
+        let original = original_dir.join("Original.scraft");
+        let destination = scratch.0.join("active/Active.scraft");
+        let mut engine = Engine::default();
+        let session = engine.session_mut();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Dialogue"));
+        let source = |s: &mut Session, name, level| {
+            add_source(s, name, AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 4096]] }, None, FileFormat::Wav)
+        };
+        let unused = source(session, "First take", 0.25);
+        let shared = source(session, "Second take", -0.5);
+        let first = Clip::audio(session.new_clip_id(), "First take", unused, 0, 1024, 2048);
+        let other = Clip::audio(session.new_clip_id(), "Shared excerpt", shared, 0, 4096, 512);
+        let current = Clip::audio(session.new_clip_id(), "Second take", shared, 512, 1024, 2048);
+        let mut selected = soundcraft_model::Playlist::new("Selected take");
+        selected.clips.push(current.clone());
+        let dialogue = session.track_mut(track).unwrap();
+        dialogue.playlists[0].clips.extend([first.clone(), other]);
+        dialogue.playlists.push(selected.clone());
+        engine.execute("track.playlist_select", &json!({"track": track, "index": 1})).unwrap();
+        engine.execute("track.designate_target_playlist", &json!({"track": track})).unwrap();
+
+        engine.execute("session.save_as", &json!({"path": original})).unwrap();
+        engine.execute("session.set_metadata", &json!({"title": "In progress"})).unwrap();
+        let before = engine.session_arc();
+        engine.execute("session.save_copy", &json!({"path": destination, "active_playlists_only": true})).unwrap();
+        assert_eq!(engine.path.as_deref(), original.to_str());
+        assert!(Arc::ptr_eq(&before, &engine.session_arc()));
+        assert!(engine.is_dirty() && engine.can_undo());
+
+        let saved = reopen(original.to_str().unwrap());
+        assert_eq!(saved.session().track(track).unwrap().playlists, before.track(track).unwrap().playlists);
+        assert!(saved.session().pool.contains(unused));
+        std::fs::rename(original_dir, scratch.0.join("offline-original")).unwrap();
+
+        let copy = reopen(destination.to_str().unwrap());
+        let session = copy.session();
+        let dialogue = session.track(track).unwrap();
+        assert_eq!(dialogue.playlists, [selected]);
+        assert_eq!(dialogue.clips(), &[current]);
+        assert_eq!(session.edit.values[&format!("playlist.target.{}", track.0)], 0.0);
+        assert!(!session.edit.values.contains_key(&format!("playlist.recent.{}", track.0)));
+        assert!(session.find_clip(first.id).is_none());
+        assert!(session.source(unused).is_none());
+        assert_eq!(session.pool.get(shared).unwrap().buffer.channels[0][0], -0.5);
+        let audio_dir = destination.parent().unwrap().join("Audio Files");
+        assert_eq!(std::fs::read_dir(audio_dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn an_active_playlists_copy_can_restore_a_pitch_corrected_take() {
+        let scratch = Scratch::new("copy-active-pitch-original");
+        let path = scratch.0.join("Copy.scraft");
+        let mut source = with_take(0.5);
+        let track = &source.session().tracks[0];
+        let track_id = track.id;
+        let original_source = track.clips()[0].source().unwrap();
+        source.execute("track.playlist_duplicate", &json!({"track": track_id})).unwrap();
+        let active_clip = source.session().track(track_id).unwrap().clips()[0].id;
+        source.execute("clip.pitch_shift", &json!({"clips": [active_clip], "semitones": 3})).unwrap();
+        source.execute("session.save_copy", &json!({"path": path, "active_playlists_only": true})).unwrap();
+
+        let mut copy = reopen(path.to_str().unwrap());
+        let (_, clip) = copy.session().find_clip(active_clip).unwrap();
+        assert_ne!(clip.source(), Some(original_source));
+        copy.execute("clip.pitch_shift", &json!({"clips": [active_clip], "semitones": 0})).unwrap();
+        assert_eq!(copy.session().find_clip(active_clip).unwrap().1.source(), Some(original_source));
+        assert_eq!(copy.session().pool.get(original_source).unwrap().buffer.channels[0][0], 0.5);
     }
 
     #[test]

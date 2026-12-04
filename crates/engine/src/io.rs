@@ -54,7 +54,9 @@ pub(crate) use range_copy::{exported_range, splice_automation};
 pub use record::{Recording, Take, add_recording, live_span, place_recording, take_file_samples, take_part};
 pub use recording_time::{RecordingTime, RecordingVolume, UnavailableRecordingTarget, recording_time};
 pub use render::{commit_track, consolidate, refuse_longer, render_clip_gain, render_limit, sanitize_name};
-pub(crate) use session::{DecodedFiles, create_saved_session, decode_file, load_session_template, open_session_linked, save_portable_session};
+pub(crate) use session::{
+    DecodedFiles, PortableSessionOptions, create_saved_session, decode_file, load_session_template, open_session_linked, save_portable_session,
+};
 pub use session::{open_session, save_copy, save_session, save_session_copy};
 pub use strip::{StripMode, StripNames, StripScan, bounded_to_track, name_stripped_clips, strip_silence, strip_silence_ranges, transients_in};
 pub use workspace::{
@@ -1432,10 +1434,10 @@ fn finish_session_file(session: &Session, path: &Path, dir: &Path, checked: Opti
             craft_scraft_format::write_session_named(session, &label, session_limit()).map_err(|error| EngineError::Io(error.to_string()))?
         }
     };
+    make_dir(dir)?;
     if exclusive {
         write_new_session_file(path, text.as_bytes())?;
     } else {
-        make_dir(dir)?;
         // Atomic-ish write: temp file then rename.
         let tmp = path.with_extension("scraft.tmp");
         if !overwrite && read_file(path).is_ok_and(|old| old != text.as_bytes()) {

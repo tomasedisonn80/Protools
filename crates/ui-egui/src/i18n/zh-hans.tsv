@@ -1551,6 +1551,7 @@ automation	trim	微调
 	Chase Held MIDI Notes	追踪已按住的 MIDI 音符
 	Clip overview for {}	{} 的片段总览
 	Collapse members of {}	折叠 {} 的成员
+	Copy only active playlists	仅复制当前播放列表
 	Copy only the selected timeline range	只复制时间线选区
 	Create Aux from Preset…	从预设创建辅助轨道…
 	Duplicate notes	复制音符

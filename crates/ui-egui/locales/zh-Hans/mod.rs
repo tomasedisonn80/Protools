@@ -392,6 +392,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Copy Markers in Range" => "复制范围内的标记",
         "Copy Selection to..." => "复制选区到...",
         "Copy Special" => "特殊复制",
+        "Copy only active playlists" => "仅复制当前播放列表",
         "Copy only the selected timeline range" => "只复制时间线选区",
         "Copy to Send..." => "复制到发送...",
         "Copy/Move Indicators" => "复制/移动指示",

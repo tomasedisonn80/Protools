@@ -122,6 +122,7 @@ pub enum Dialog {
     SaveSessionCopy {
         path: String,
         selected_range: bool,
+        active_playlists_only: bool,
         include_picture: bool,
         preserve_folders: bool,
         convert_audio: bool,
@@ -862,6 +863,7 @@ impl Dialogs {
                 path: if home.is_empty() { format!("{name} Copy.scraft") } else { format!("{home}/{name} Copy/{name}.scraft") },
                 include_picture: false,
                 selected_range: false,
+                active_playlists_only: false,
                 preserve_folders: false,
                 convert_audio: false,
                 audio_format: EncodeFormat::Wav,
@@ -2637,7 +2639,17 @@ fn save_template_form(
 }
 
 fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<(String, Value)> {
-    let Dialog::SaveSessionCopy { path, selected_range, include_picture, preserve_folders, convert_audio, audio_format, bit_depth, dither } = dialog
+    let Dialog::SaveSessionCopy {
+        path,
+        selected_range,
+        active_playlists_only,
+        include_picture,
+        preserve_folders,
+        convert_audio,
+        audio_format,
+        bit_depth,
+        dither,
+    } = dialog
     else {
         return None;
     };
@@ -2651,6 +2663,7 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
         })
         .response
         .on_disabled_hover_text(crate::localization::text("Select a timeline range to enable this option."));
+        crate::widgets::checkbox(ui, active_playlists_only, crate::localization::text("Copy only active playlists"));
         let mut pictures = *selected_range || *include_picture;
         ui.add_enabled_ui(!*selected_range, |ui| {
             if crate::widgets::checkbox(ui, &mut pictures, crate::localization::text("Include linked picture files")).changed() {
@@ -2682,6 +2695,7 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
         });
     }
     path_prompt_form(app, ui, "session.save_copy", path, "path", enter).map(|(cmd, mut params)| {
+        params["active_playlists_only"] = json!(active_playlists_only);
         params["include_picture"] = json!(include_picture);
         params["preserve_folders"] = json!(preserve_folders);
         if *selected_range {
