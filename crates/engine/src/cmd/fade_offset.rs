@@ -59,6 +59,8 @@ pub(super) fn apply(e: &mut Engine, p: &Value, incoming: bool) -> Result<Value> 
         .filter(|samples| samples.is_finite() && samples.fract() == 0.0 && (0.0..=max as f64).contains(samples))
         .ok_or_else(|| cmd::bad(command, format!("enter a curve offset between 0 and {max} samples")))? as Samples;
     let id = target.id;
-    clip_gain::set_fade_offset(&mut e.session_mut().edit, id, incoming, offset);
+    let ed = &mut e.session_mut().edit;
+    clip_gain::set_fade_offset(ed, id, incoming, offset);
+    soundcraft_model::fade_link::make_driver(ed, id, incoming);
     Ok(json!({"clip": id, "offset": offset, "start": overlap.start, "end": overlap.end}))
 }

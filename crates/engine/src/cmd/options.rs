@@ -129,6 +129,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     || key.starts_with(soundcraft_model::AUTOMATION_LANE_PREFIX)
                     || key.starts_with(soundcraft_model::clip_gain::BYPASS_PREFIX)
                     || key.starts_with(soundcraft_model::clip_gain::FADE_OFFSET_PREFIX)
+                    || key.starts_with(soundcraft_model::fade_link::PREFIX)
                     || key.starts_with(soundcraft_model::INACTIVE_INPUT_PREFIX)
                     || key.starts_with(soundcraft_model::SURROUND_LFE_ONLY_PREFIX)
             }).cloned());

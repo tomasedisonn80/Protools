@@ -76,6 +76,10 @@ pub(super) fn clip_name_shown(s: &Session, lane: Rect) -> bool {
 }
 
 pub(super) fn fade_curve_points(fade: soundcraft_model::Fade, fade_in: bool, a: f32, b: f32, body: Rect, pixels_per_point: f32) -> Vec<Pos2> {
+    sampled_fade_curve(a, b, body, pixels_per_point, |t| fade.gain(if fade_in { t } else { 1.0 - t }))
+}
+
+fn sampled_fade_curve(a: f32, b: f32, body: Rect, pixels_per_point: f32, gain: impl Fn(f32) -> f32) -> Vec<Pos2> {
     let scale = if pixels_per_point.is_finite() { pixels_per_point.clamp(0.5, 4.0) } else { 1.0 };
     let extent = (b - a).abs().max(body.height().abs()) * scale;
     let extent = if extent.is_finite() { extent.clamp(64.0, 4096.0) } else { 64.0 };
@@ -89,7 +93,7 @@ pub(super) fn fade_curve_points(fade: soundcraft_model::Fade, fade_in: bool, a: 
     (0..=segments)
         .map(|i| {
             let k = i as f32 / segments as f32;
-            pos2(a + (b - a) * k, body.max.y - body.height() * fade.gain(if fade_in { k } else { 1.0 - k }))
+            pos2(a + (b - a) * k, body.max.y - body.height() * gain(k))
         })
         .collect()
 }
@@ -387,6 +391,31 @@ fn draw_gain_line(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
 }
 
 /// The fade curves, their midpoint handles and the crossfade partner's fade-out.
+fn linked_fade_gain(s: &Session, clip: &Clip, fade: soundcraft_model::Fade, incoming: bool) -> impl Fn(f32) -> f32 + use<> {
+    let link = soundcraft_model::fade_link::follower(s, clip, incoming);
+    let start = if incoming { clip.start } else { clip.end().saturating_sub(fade.len) };
+    move |t| {
+        let at = start.saturating_add((fade.len as f64 * f64::from(t)).round() as Samples);
+        link.and_then(|curve| curve.gain(at)).unwrap_or_else(|| fade.gain(if incoming { t } else { 1.0 - t }))
+    }
+}
+
+pub(super) fn linked_fade_control_position(
+    s: &Session,
+    clip: &Clip,
+    fade: soundcraft_model::Fade,
+    incoming: bool,
+    (a, b): (f32, f32),
+    body: Rect,
+) -> Pos2 {
+    if soundcraft_model::fade_link::follower(s, clip, incoming).is_none() {
+        return fade_control_position(fade, a, b, body);
+    }
+    let padding = body.height().clamp(0.0, 8.0) * 0.5;
+    let y = body.max.y - body.height() * linked_fade_gain(s, clip, fade, incoming)(0.5);
+    pos2((a + b) * 0.5, y.max(body.min.y + padding).min(body.max.y - padding))
+}
+
 fn draw_fades(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
     let ClipLane { app, painter, s, tl, .. } = *cl;
     let ClipGeom { body_r, vis, x0, x1, body, dim, fade_in, fade_out, prev, .. } = *g;
@@ -395,14 +424,19 @@ fn draw_fades(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
         if fade.len <= 0 {
             continue;
         }
-        let offset = soundcraft_model::clip_gain::fade_offset(&s.edit, clip, side).min(fade.len - 1);
+        let follower = soundcraft_model::fade_link::follower(s, clip, side).is_some();
+        let offset = if follower { 0 } else { soundcraft_model::clip_gain::fade_offset(&s.edit, clip, side).min(fade.len - 1) };
         let (a, b) = if side {
             (if offset == 0 { x0 } else { x_of(s, tl, clip.start.saturating_add(offset)) }, x_of(s, tl, clip.start.saturating_add(fade.len)))
         } else {
             (x_of(s, tl, clip.end().saturating_sub(fade.len).saturating_add(offset)), x1)
         };
         fade.len -= offset;
-        let pts = fade_curve_points(fade, side, a, b, body_r, painter.ctx().pixels_per_point());
+        let pts = if follower {
+            sampled_fade_curve(a, b, body_r, painter.ctx().pixels_per_point(), linked_fade_gain(s, clip, fade, side))
+        } else {
+            fade_curve_points(fade, side, a, b, body_r, painter.ctx().pixels_per_point())
+        };
         painter.with_clip_rect(vis).add(Shape::line(pts, Stroke::new(1.2, fade_col)));
         if dim && s.edit.tool == Tool::Smart {
             let head = pos2(if side { b } else { a }, body_r.min.y + 3.0);
@@ -415,7 +449,7 @@ fn draw_fades(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
                 );
             }
         }
-        let midpoint = fade_control_position(fade, a, b, body_r);
+        let midpoint = linked_fade_control_position(s, clip, fade, side, (a, b), body_r);
         let active = matches!(app.gesture, Some(Gesture::FadeCurve { clip: id, fade_in, .. }) if id == clip.id && fade_in == side);
         let hovered = painter.ctx().input(|i| i.pointer.hover_pos()).is_some_and(|p| near_fade_midpoint(p, midpoint));
         if s.edit.tool == Tool::Smart && b - a >= 32.0 && vis.contains(midpoint) {
@@ -425,10 +459,15 @@ fn draw_fades(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
     }
     // The fade-out of the clip this one crossfades with, drawn over the overlap.
     if let Some(c) = prev.filter(|c| c.fade_out.len > 0) {
-        let offset = soundcraft_model::clip_gain::fade_offset(&s.edit, c, false);
+        let follower = soundcraft_model::fade_link::follower(s, c, false).is_some();
+        let offset = if follower { 0 } else { soundcraft_model::clip_gain::fade_offset(&s.edit, c, false) };
         let fade = soundcraft_model::Fade { len: c.fade_out.len - offset, ..c.fade_out };
         let (a, b) = (x_of(s, tl, c.end().saturating_sub(fade.len)), x_of(s, tl, c.end()));
-        let pts = fade_curve_points(fade, false, a, b, body_r, painter.ctx().pixels_per_point());
+        let pts = if follower {
+            sampled_fade_curve(a, b, body_r, painter.ctx().pixels_per_point(), linked_fade_gain(s, c, fade, false))
+        } else {
+            fade_curve_points(fade, false, a, b, body_r, painter.ctx().pixels_per_point())
+        };
         painter.with_clip_rect(vis).add(Shape::line(pts, Stroke::new(1.2, fade_col)));
     }
 }

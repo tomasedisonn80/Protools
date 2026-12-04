@@ -1271,10 +1271,8 @@ fn proposed_crossfade(a: &Clip, b: &Clip, range: Range, a_handle: Samples, shape
     Some((a, b))
 }
 
-pub(crate) fn crossfade_overlap(a: &Clip, b: &Clip) -> Option<Range> {
-    let overlap = a.end().saturating_sub(b.start);
-    (a.is_audio() && b.is_audio() && a.start <= b.start && a.end() <= b.end() && overlap > 0 && a.fade_out.len >= overlap && b.fade_in.len >= overlap)
-        .then(|| Range::new(b.start, a.end()))
+pub(crate) fn crossfade_overlap(outgoing: &Clip, incoming: &Clip) -> Option<Range> {
+    soundcraft_model::fade_link::overlap(outgoing, incoming)
 }
 
 /// Move one contributing clip without overwriting the sources of its adjacent crossfades.
@@ -1481,6 +1479,8 @@ pub fn delete_fades(s: &mut Session, track: TrackId, range: Range) -> usize {
     // Trimming can move a start past a later clip's start when one clip overlapped several.
     pl.sort();
     for id in touched {
+        soundcraft_model::fade_link::unlink(&mut s.edit, id, true);
+        soundcraft_model::fade_link::unlink(&mut s.edit, id, false);
         clip_gain::set_fade_offset(&mut s.edit, id, true, 0);
         clip_gain::set_fade_offset(&mut s.edit, id, false, 0);
     }

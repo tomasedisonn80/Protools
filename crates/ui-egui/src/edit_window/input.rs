@@ -1,5 +1,5 @@
 use super::automation::{auto_value, automation_id, breakpoint_at, lane_range, plugin_range, shown_automation, update_pencil_pattern};
-use super::clips::fade_control_position;
+use super::clips::linked_fade_control_position;
 use super::drag::{drag_snap, fade_curve_drag_value, fade_drag_range, spot_or_run};
 use super::layout::{sample_at, x_of};
 use super::{
@@ -33,7 +33,8 @@ fn fade_handle_at(s: &Session, tl: Rect, lane: Rect, clip: &Clip, p: Pos2) -> Op
             let at = if fade_in {
                 clip.start.saturating_add(len).min(clip.end())
             } else {
-                let offset = soundcraft_model::clip_gain::fade_offset(&s.edit, clip, false);
+                let follower = soundcraft_model::fade_link::follower(s, clip, false).is_some();
+                let offset = if follower { 0 } else { soundcraft_model::clip_gain::fade_offset(&s.edit, clip, false) };
                 clip.end().saturating_sub(len).saturating_add(offset).max(clip.start)
             };
             let head = pos2(x_of(s, tl, at), y);
@@ -55,7 +56,8 @@ pub(super) fn fade_midpoint(s: &Session, tl: Rect, lane: Rect, clip: &Clip, fade
         return None;
     }
     let len = fade.len.min(clip.length);
-    let offset = soundcraft_model::clip_gain::fade_offset(&s.edit, clip, fade_in).min(len - 1);
+    let follower = soundcraft_model::fade_link::follower(s, clip, fade_in).is_some();
+    let offset = if follower { 0 } else { soundcraft_model::clip_gain::fade_offset(&s.edit, clip, fade_in).min(len - 1) };
     let (a, b) = if fade_in {
         (clip.start.saturating_add(offset), clip.start.saturating_add(len))
     } else {
@@ -67,7 +69,7 @@ pub(super) fn fade_midpoint(s: &Session, tl: Rect, lane: Rect, clip: &Clip, fade
         return None;
     }
     let body = Rect::from_min_max(pos2(a, lane.min.y + 1.0), pos2(b, lane.max.y - 1.0));
-    let p = fade_control_position(fade, a, b, body);
+    let p = linked_fade_control_position(s, clip, fade, fade_in, (a, b), body);
     lane.contains(p).then_some(p)
 }
 
