@@ -77,7 +77,7 @@ impl Samples {
 
     /// Use the highest eligible velocity band and trigger all slots or the next slot in its cycle.
     /// Offline samples and velocities below the first band stay silent.
-    pub(super) fn trigger(&mut self, note: u8, velocity: u8, sample_rate: f32) -> bool {
+    pub(super) fn trigger(&mut self, note: u8, velocity: u8, sample_rate: f32, pitch: f64) -> bool {
         let Some(pad) = self.pads.get_mut(usize::from(note)).filter(|pad| !pad.is_empty()) else { return false };
         let Some(band) = pad.partition_point(|band| band.minimum <= velocity).checked_sub(1) else { return true };
         let strike = f32::from(velocity.min(127)) / 127.0;
@@ -112,7 +112,7 @@ impl Samples {
                 band,
                 slot,
                 frame: 0.0,
-                step: f64::from(source.sample_rate()) / f64::from(sample_rate),
+                step: f64::from(source.sample_rate()) / f64::from(sample_rate) * pitch,
                 frames,
                 gain: strike * gain,
                 age: self.age,

@@ -1433,6 +1433,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Pin Track" => "固定轨道",
         "Pink" => "粉色",
         "Pinned Tracks" => "固定轨道",
+        "Pitch (semitones)" => "音高（半音）",
+        "Pitch (semitones) for Pad {note}" => "鼓垫 {note} 的音高（半音）",
         "Pitch II" => "Pitch II",
         "Pitch Shift" => "移调",
         "Pitch Shift Legacy" => "旧版移调",

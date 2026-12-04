@@ -304,6 +304,7 @@ impl Sampler {
     fn apply(&mut self, kind: EventKind) {
         match kind {
             EventKind::On(n, v) => self.start_note(n, v),
+            EventKind::DrumHit(..) => {}
             EventKind::Off(n) => self.stop_note(n),
             EventKind::AllOff => {
                 for v in &mut self.voices {

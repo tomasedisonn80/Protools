@@ -543,6 +543,8 @@ fn successful_track_capture(s: &Session, engine: &MixEngine, id: TrackId) -> boo
 fn active_track_tail(engine: &MixEngine, session: &Session, track: TrackId) -> usize {
     let (Some(strip), Some(track)) = (engine.strips.get(&track), session.track(track)) else { return 0 };
     let tail = strip.instrument.as_ref().filter(|plugin| !plugin.failed).map_or(0, |plugin| plugin.plugin.tail_samples());
+    let scale = track.instrument.as_ref().map_or(1.0, super::drum_pattern::tail_scale);
+    let tail = (tail as f64 * scale).ceil() as usize;
     track
         .mixer
         .inserts

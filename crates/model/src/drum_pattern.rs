@@ -10,6 +10,8 @@ const OFFSET: &str = "drum_pattern.offset.";
 const SUBDIVISION: &str = "drum_pattern.subdivision.";
 const DIRECTION: &str = "drum_pattern.direction.";
 const PROBABILITY: &str = "drum_pattern.probability.";
+const PITCH: &str = "drum_pattern.pitch.";
+pub const MAX_STEP_PITCH: i8 = 24;
 const SEED: &str = "drum_pattern.seed";
 // Exactly representable as a session parameter.
 pub const MAX_SEED: u32 = 0xFF_FFFF;
@@ -127,6 +129,15 @@ pub fn set_step_probability(insert: &mut Insert, note: u8, step: u8, percent: u8
     set_step_control(insert, PROBABILITY, note, step, (percent < 100).then_some(f32::from(percent)));
 }
 
+pub fn step_pitch(insert: &Insert, note: u8, step: u8) -> i8 {
+    let limit = f32::from(MAX_STEP_PITCH);
+    step_control(insert, PITCH, note, step).map_or(0, |value| value.round().clamp(-limit, limit) as i8)
+}
+
+pub fn set_step_pitch(insert: &mut Insert, note: u8, step: u8, semitones: i8) {
+    set_step_control(insert, PITCH, note, step, (semitones != 0).then_some(f32::from(semitones)));
+}
+
 fn step_control(insert: &Insert, prefix: &str, note: u8, step: u8) -> Option<f32> {
     use std::io::Write;
     let mut bytes = [0; 40];
@@ -218,8 +229,9 @@ pub fn set_lane(insert: &mut Insert, note: u8, lane: Option<DrumPatternLane>) {
         let packed = (length << 16) | u32::from(lane.steps);
         insert.params.insert(key, packed as f32);
     } else {
-        let step_prefix = format!("{PROBABILITY}{note:03}.");
-        insert.params.retain(|key, _| !key.starts_with(&step_prefix));
+        let probability = format!("{PROBABILITY}{note:03}.");
+        let pitch = format!("{PITCH}{note:03}.");
+        insert.params.retain(|key, _| !key.starts_with(&probability) && !key.starts_with(&pitch));
         insert.params.remove(&key);
     }
 }

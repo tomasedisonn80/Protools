@@ -2619,3 +2619,5 @@ automation	trim	微调
 	Probability (%)	概率 (%)
 	Probability (%) for Pad {note}	鼓垫 {note} 的概率 (%)
 	Edit Drum Step Settings	编辑鼓组步进设置
+	Pitch (semitones)	音高（半音）
+	Pitch (semitones) for Pad {note}	鼓垫 {note} 的音高（半音）

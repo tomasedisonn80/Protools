@@ -31,7 +31,12 @@ pub(crate) fn schedule(session: &Session, insert: &Insert, plugin: &mut dyn Plug
             let tick = step.saturating_mul(stride).saturating_add(delay);
             let at = session.tempo.tick_to_samples(tick, rate);
             if (start..end).contains(&at) && plays(drum_pattern::step_probability(insert, lane.note, cell), seed, lane.note, step) {
-                plugin.note_on((at - start) as usize, lane.note, STRIKE_VELOCITY);
+                let pitch = drum_pattern::step_pitch(insert, lane.note, cell);
+                if pitch == 0 {
+                    plugin.note_on((at - start) as usize, lane.note, STRIKE_VELOCITY);
+                } else {
+                    plugin.drum_hit((at - start) as usize, lane.note, STRIKE_VELOCITY, pitch);
+                }
             }
         }
     }
@@ -51,4 +56,20 @@ fn plays(probability: u8, seed: u32, note: u8, ordinal: i64) -> bool {
             (roll ^ (roll >> 31)) % 100 < u64::from(probability)
         }
     }
+}
+
+pub(crate) fn tail_scale(insert: &Insert) -> f64 {
+    if !drum_pattern::enabled(insert) {
+        return 1.0;
+    }
+    let minimum = drum_pattern::lanes(insert)
+        .flat_map(|lane| {
+            (1..=lane.length)
+                .filter(move |step| lane.steps & (1 << (step - 1)) != 0)
+                .map(move |step| drum_pattern::step_pitch(insert, lane.note, step))
+        })
+        .min()
+        .unwrap_or(0)
+        .min(0);
+    2.0f64.powf(-f64::from(minimum) / 12.0)
 }

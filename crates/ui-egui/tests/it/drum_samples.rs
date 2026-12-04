@@ -600,3 +600,59 @@ fn drum_step_probability_respects_zero_certainty_and_a_repeatable_pattern_seed()
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn sequencer_step_pitch_transposes_only_that_hit_and_keeps_the_assigned_pad() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-drum-step-pitch").unwrap();
+    let (mut harness, track) = pattern_kit(&root);
+    let original = root.join("Pure tone.wav");
+    wav(&original, &[(440.0, 0.7)]);
+    let assigned = harness.state_mut().engine.execute("mix.drum_pad_load", &json!({"track":track,"note":36,"path":original})).unwrap();
+    std::fs::remove_file(original).unwrap();
+    harness.run_steps(2);
+    for step in [1, 3] {
+        harness.get_by_role_and_label(Role::Button, &format!("Step {step} for Pad 36")).click();
+        harness.run_steps(2);
+    }
+    let cells = pattern_cells(harness.state().engine.session(), track);
+    harness.get_by_role_and_label(Role::Button, "Step Settings for Pad 36").click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::SpinButton, "Step Number for Pad 36").set_value_accesskit(3.0);
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::SpinButton, "Pitch (semitones) for Pad 36").set_value_accesskit(12.0);
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::CheckBox, "Play Step Pattern").click();
+    harness.run_steps(2);
+    let path = root.join("Pitched steps.scraft");
+    harness.state_mut().engine.execute("session.save_as", &json!({"path":path})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path":path})).unwrap();
+    reopened.execute("mix.record_arm", &json!({"track":track,"value":true})).unwrap();
+    let session = reopened.session();
+    let instrument = session.track(track).unwrap().instrument.as_ref().unwrap();
+    let sample = drum_samples(instrument).find(|(layer, _)| layer.note == 36).unwrap().1;
+    assert_eq!(Some(sample.source.0), assigned["source"].as_u64());
+    assert_eq!(pattern_cells(session, track), cells);
+
+    let check_pitch = |wave: &[f32], pitch, other| {
+        assert!(amplitude(wave, pitch) > 0.08);
+        assert!(amplitude(wave, other) < 0.008);
+    };
+    for block in [127, 1_021] {
+        let mut mix = MixEngine::new(48_000.0, block);
+        let mut position = 0;
+        let mut output = vec![vec![0.0; block]; 2];
+        let mut recorded = Vec::new();
+        while position < 14_400 {
+            let frames = block.min((14_400 - position) as usize);
+            mix.render(session, position, frames, &mut output);
+            recorded.extend_from_slice(&output[0][..frames]);
+            position += frames as i64;
+        }
+        check_pitch(&recorded[..2_400], 440.0, 880.0);
+        assert!(recorded[4_800..12_000].iter().all(|&sample| sample == 0.0));
+        check_pitch(&recorded[12_000..14_400], 880.0, 440.0);
+    }
+    check_pitch(&hit(session, 36, 100)[0], 440.0, 880.0);
+    std::fs::remove_dir_all(root).unwrap();
+}
