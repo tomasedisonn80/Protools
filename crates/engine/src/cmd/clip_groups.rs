@@ -6,6 +6,8 @@ use soundcraft_model::{Clip, ClipId, Session, TrackId};
 use soundcraft_time::{Range, Samples};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+pub(super) mod trim;
+
 const GROUP: &str = "clip.group";
 const MOVE: &str = "edit.move_clips";
 const BOUNDS: &str = "clip.group_bounds.";
@@ -174,10 +176,17 @@ fn bounds(s: &Session, hierarchy: &Hierarchy, group: u64) -> Option<Range> {
 
 pub(super) fn move_spans(s: &Session, ids: &[ClipId]) -> Vec<(TrackId, Range)> {
     let hierarchy = Hierarchy::read(s);
-    let groups: BTreeSet<_> = ids.iter().filter_map(|id| s.find_clip(*id)?.1.group).flat_map(|group| hierarchy.lineage(group)).collect();
+    let groups: BTreeMap<_, _> = ids
+        .iter()
+        .filter_map(|id| s.find_clip(*id)?.1.group.map(|leaf| (leaf, *id)))
+        .flat_map(|(leaf, anchor)| {
+            let root = hierarchy.root(leaf);
+            hierarchy.lineage(leaf).filter(move |group| *group == root || !trim::has_saved(s, root)).map(move |group| (group, anchor))
+        })
+        .collect();
     groups
         .into_iter()
-        .filter_map(|group| bounds(s, &hierarchy, group).map(|span| (group, span)))
+        .filter_map(|(group, anchor)| trim::visible_span(s, group, anchor).or_else(|| bounds(s, &hierarchy, group)).map(|span| (group, span)))
         .flat_map(|(group, span)| {
             s.tracks
                 .iter()
@@ -197,7 +206,12 @@ pub(super) fn ungroup(e: &mut Engine, p: &Value) -> Result<Value> {
     let explicit_clips = p.get("clip").is_some() || p.get("clips").is_some();
     let dissolve: BTreeSet<_> = groups
         .into_iter()
-        .filter(|group| !explicit_clips || hierarchy.parents.values().any(|p| p == group) || more_util::text(&session.edit, &key(*group)).is_some())
+        .filter(|group| {
+            !explicit_clips
+                || hierarchy.parents.values().any(|p| p == group)
+                || more_util::text(&session.edit, &key(*group)).is_some()
+                || trim::has_saved(session, *group)
+        })
         .collect();
     ids.retain(|id| session.find_clip(*id).is_some_and(|(_, clip)| clip.group.is_some_and(|group| hierarchy.root(group) == group)));
     ids.extend(
@@ -213,6 +227,7 @@ pub(super) fn ungroup(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     for group in dissolve {
         more_util::set_text(&mut s.edit, &key(group), None);
+        trim::clear(s, group);
     }
     for id in ids {
         if let Some(clip) = s.find_clip_mut(id) {
@@ -224,7 +239,7 @@ pub(super) fn ungroup(e: &mut Engine, p: &Value) -> Result<Value> {
 
 pub(super) fn ungroup_all(e: &mut Engine, _: &Value) -> Result<Value> {
     let s = e.session_mut();
-    s.edit.flags.retain(|flag| !flag.starts_with(BOUNDS) && !flag.starts_with(PARENT));
+    s.edit.flags.retain(|flag| !flag.starts_with(BOUNDS) && !flag.starts_with(PARENT) && !flag.starts_with(trim::PREFIX));
     for track in &mut s.tracks {
         for playlist in &mut track.playlists {
             for clip in &mut playlist.clips {

@@ -512,6 +512,23 @@ pub(crate) fn clip_intersection(clip: &Clip, range: Range, time: TimeCtx<'_>) ->
     Some(part)
 }
 
+/// The occupied part of a clip, retaining any audible piece of a fade across the trim edge.
+pub(crate) fn clip_slice_with_fades(clip: &Clip, r: Range, time: TimeCtx<'_>) -> Option<Clip> {
+    let intersection = clip.range().intersect(&r)?;
+    let mut part = clip.clone();
+    if intersection.start > part.start {
+        let (mut outside, mut inside) = split_clip(&part, intersection.start, part.id, time)?;
+        split_fades::preserve(&part, &mut outside, &mut inside);
+        part = inside;
+    }
+    if intersection.end < part.end() {
+        let (mut inside, mut outside) = split_clip(&part, intersection.end, part.id, time)?;
+        split_fades::preserve(&part, &mut inside, &mut outside);
+        part = inside;
+    }
+    Some(part)
+}
+
 /// The material [`clear_range`] removes from `range`: [`copy_range`] without the time- and edit-locked
 /// clips, which it keeps whole. Cut and the Move Selection commands carry this, so a move never leaves a
 /// locked clip in place and also puts a copy of it elsewhere.
