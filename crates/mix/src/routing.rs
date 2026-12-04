@@ -188,7 +188,8 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
         b.format.hash(&mut h);
     }
     s.main_format().hash(&mut h);
-    if after_fader_listen(s) {
+    if let Some(mode) = solo_listen(s) {
+        mode.hash(&mut h);
         listen_format(s).hash(&mut h);
     }
     for slot in soundcraft_model::inactive_send_slots(&s.edit) {
@@ -427,8 +428,18 @@ pub(crate) fn solo_source(s: &Session, t: &Track) -> bool {
     !t.inactive && t.kind != TrackKind::Vca && soloed(s, t)
 }
 
-pub(crate) fn after_fader_listen(session: &Session) -> bool {
-    session.edit.solo_mode.split('+').next() == Some("afl")
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum FaderListen {
+    After,
+    Before,
+}
+
+pub(crate) fn solo_listen(session: &Session) -> Option<FaderListen> {
+    match session.edit.solo_mode.split('+').next() {
+        Some("afl") => Some(FaderListen::After),
+        Some("pfl") => Some(FaderListen::Before),
+        _ => None,
+    }
 }
 
 pub(crate) fn listen_format(session: &Session) -> soundcraft_model::ChannelFormat {
@@ -448,7 +459,7 @@ pub(crate) fn solo_muted(s: &Session, t: &Track, any_solo: bool) -> bool {
 
 /// [`solo_muted`] for displays, such as the implied-mute shade of a track's Mute key.
 pub fn solo_mutes(s: &Session, t: &Track) -> bool {
-    !after_fader_listen(s) && solo_muted(s, t, any_solo(s))
+    solo_listen(s).is_none() && solo_muted(s, t, any_solo(s))
 }
 
 #[cfg(test)]

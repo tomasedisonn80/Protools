@@ -399,6 +399,7 @@ pub(crate) struct Block {
     pub(crate) pos: Samples,
     pub(crate) frames: usize,
     pub(crate) any_solo: bool,
+    pub(crate) pre_fader_listen: bool,
     pub(crate) automation_suspended: bool,
     pub(crate) click_track: Option<soundcraft_model::TrackId>,
     pub(crate) console: soundcraft_model::console::ConsoleColoration,
@@ -797,6 +798,10 @@ fn monitors_instrument(track: &Track, strip: &Strip, live: &LiveInput<'_>) -> bo
         || live.audition.iter().flatten().any(|event| event.track == track.id)
 }
 
+pub(crate) fn needs_pre_fader_audio(s: &Session, track: &Track, block: Block) -> bool {
+    (block.pre_fader_listen && super::routing::solo_source(s, track)) || track.mixer.sends.iter().flatten().any(|send| send.pre_fader)
+}
+
 pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &HashMap<BusId, BusBuf>, live: &LiveInput<'_>, blk: Block) {
     let Block { pos, frames, any_solo, click_track, .. } = blk;
     strip.console_activity = None;
@@ -860,7 +865,7 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
     let soloed_out = solo_muted(s, t, any_solo);
     let vca = t.mixer.vca.and_then(|id| s.track(TrackId(id))).filter(|track| track.kind == TrackKind::Vca);
     strip.muted = t.mixer.mute || soloed_out || vca.is_some_and(|track| track.mixer.mute);
-    if t.mixer.sends.iter().flatten().any(|x| x.pre_fader) {
+    if needs_pre_fader_audio(s, t, blk) {
         strip.pre.resize_with(strip.buf.len(), Vec::new);
         for (d, src) in strip.pre.iter_mut().zip(strip.buf.iter()) {
             d.clear();

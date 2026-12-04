@@ -109,7 +109,7 @@ pub use offline::{
 pub use pan::itu_stereo_fold;
 use pan::{PanSpec, apply_matrix_span, build_matrix};
 pub use routing::solo_mutes;
-use routing::{RouteSettings, any_solo, processing_order, structure_fingerprint};
+use routing::{FaderListen, RouteSettings, any_solo, processing_order, structure_fingerprint};
 use strip::{Block, BusBuf, LiveInput, SlotCtx, Strip, StripWidths, apply_params, contain_failure, note_insert_latency, process_strip, strip_format};
 #[cfg(test)]
 use strip::{DelayLine, MAX_LATENCY};
@@ -176,7 +176,7 @@ pub struct MixEngine {
     /// Separate control-room solo feed; it never changes the authored outputs.
     listen: Vec<Vec<f32>>,
     listen_fmt: ChannelFormat,
-    listen_active: bool,
+    listen_mode: Option<FaderListen>,
     pub meters: HashMap<TrackId, StripMeter>,
     pub main_meter: StripMeter,
     bus_meters: HashMap<BusId, StripMeter>,
@@ -245,7 +245,7 @@ impl MixEngine {
             main_fmt: ChannelFormat::Stereo,
             listen: Vec::new(),
             listen_fmt: ChannelFormat::Stereo,
-            listen_active: false,
+            listen_mode: None,
             meters: HashMap::new(),
             main_meter: StripMeter::default(),
             bus_meters: HashMap::new(),
@@ -415,7 +415,8 @@ impl MixEngine {
         if self.main.len() != main_ch {
             self.main = vec![vec![0.0; mb]; main_ch];
         }
-        if routing::after_fader_listen(s) {
+        let listen = routing::solo_listen(s);
+        if listen.is_some() {
             self.listen_fmt = routing::listen_format(s);
             self.listen.resize_with(self.listen_fmt.channels(), || vec![0.0; mb]);
         }
@@ -456,6 +457,14 @@ impl MixEngine {
                 meter.peaks.fill(0.0);
                 meter.gain_reduction_db = 0.0;
                 meter.delay = None;
+            }
+            if listen == Some(FaderListen::Before) && is_live(t) {
+                strip.pre.resize_with(ch, Vec::new);
+                for samples in &mut strip.pre {
+                    if samples.capacity() < mb {
+                        samples.reserve(mb - samples.len());
+                    }
+                }
             }
             if t.inactive {
                 strip.console_tone.clear();
@@ -622,6 +631,7 @@ impl MixEngine {
             pos,
             frames: 0,
             any_solo: false,
+            pre_fader_listen: false,
             automation_suspended: s.edit.flag(soundcraft_model::AUTOMATION_SUSPENDED),
             click_track: None,
             console: Default::default(),
@@ -676,7 +686,8 @@ impl MixEngine {
         let blk = Block {
             pos,
             frames,
-            any_solo: !routing::after_fader_listen(s) && any_solo(s),
+            any_solo: routing::solo_listen(s).is_none() && any_solo(s),
+            pre_fader_listen: self.listen_mode == Some(FaderListen::Before),
             automation_suspended: s.edit.flag(soundcraft_model::AUTOMATION_SUSPENDED),
             click_track,
             console,
@@ -731,7 +742,7 @@ impl MixEngine {
 
     /// The current control-room solo feed, when a listen mode has eligible soloed tracks.
     pub fn listen_audio(&self) -> Option<&[Vec<f32>]> {
-        self.listen_active.then_some(self.listen.as_slice())
+        self.listen_mode.map(|_| self.listen.as_slice())
     }
 
     /// Whether the last rendered block sent MIDI events from a session clip.
@@ -806,8 +817,8 @@ impl MixEngine {
             self.last_end = pos.saturating_add(frames as i64);
         }
         self.ensure_synced(s);
-        self.listen_active = routing::after_fader_listen(s) && s.tracks.iter().any(|track| is_live(track) && routing::solo_source(s, track));
-        if self.listen_active {
+        self.listen_mode = routing::solo_listen(s).filter(|_| s.tracks.iter().any(|track| is_live(track) && routing::solo_source(s, track)));
+        if self.listen_mode.is_some() {
             for channel in &mut self.listen {
                 channel[..frames].fill(0.0);
             }
@@ -888,7 +899,7 @@ impl MixEngine {
             st.align.set(align, ch);
             st.align.process(&mut st.buf, frames);
             st.send_post_age = st.send_post_age.delayed(st.align.len);
-            if t.mixer.sends.iter().flatten().any(|x| x.pre_fader) {
+            if strip::needs_pre_fader_audio(s, t, blk) {
                 st.align_pre.set(align, ch);
                 st.align_pre.process(&mut st.pre, frames);
                 st.send_pre_age = st.send_pre_age.delayed(st.align_pre.len);
@@ -1131,8 +1142,15 @@ impl MixEngine {
                 *peak = pan::apply_send_matrix(src, frames, &mut dst.buf, &m, gain);
             }
         }
-        if self.listen_active && !strip.muted && routing::solo_source(session, t) {
-            pan_track_output(session, t, &strip.buf, (&mut self.listen, self.listen_fmt, false), &self.route_settings, blk, law);
+        if let Some(mode) = self.listen_mode
+            && !strip.muted
+            && routing::solo_source(session, t)
+        {
+            let tap = match mode {
+                FaderListen::After => &strip.buf,
+                FaderListen::Before => &strip.pre,
+            };
+            pan_track_output(session, t, tap, (&mut self.listen, self.listen_fmt, false), &self.route_settings, blk, law);
         }
         let src: &[Vec<f32>] = match &t.mixer.output {
             Route::Main | Route::Bus(_) if strip.out_extra.len > 0 => {
