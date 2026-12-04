@@ -2443,3 +2443,73 @@ fn the_workspace_plays_switches_and_stops_file_audio_without_editing_the_project
     assert_eq!(app.engine.transport.position, transport_position);
     std::fs::remove_dir_all(library).unwrap();
 }
+
+#[test]
+fn workspace_registers_two_sound_library_folders_and_removes_one_without_copying_media() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+
+    let fixture = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Library-Roots").unwrap();
+    let home = fixture.join("Home");
+    let local = fixture.join("Studio");
+    let remote = fixture.join("Field");
+    for folder in [&home, &local, &remote] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let close = local.join("Tone Close.wav");
+    let far = remote.join("Tone Far.wav");
+    let outside = home.join("Tone Outside.wav");
+    for (path, sample) in [(&close, 0.125), (&far, -0.25), (&outside, 0.375)] {
+        write_workspace_audio(path, vec![sample; 96]);
+    }
+    let original = [std::fs::read(&close).unwrap(), std::fs::read(&far).unwrap()];
+    let folders = std::cell::RefCell::new(vec![remote.clone(), local.clone()]);
+    let services = Services { pick_folder: Some(Box::new(move |_| folders.borrow_mut().pop())), ..Services::default() };
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, services);
+    app.ui.workspace_dir = home.to_str().unwrap().into();
+    app.run("window.workspace", json!({})).unwrap();
+    let project = app.engine.session_arc();
+    let scope = AutomationRoots::new(&[&fixture], &[]).unwrap().unwrap();
+    confine(Some(&scope), || {
+        let mut h = workspace_harness(app);
+        h.run_steps(3);
+        for _ in 0..2 {
+            h.get_by_label("Sound Library").click();
+            h.run_steps(3);
+            h.get_by_role_and_label(Role::Button, "Add Library Folder…").click_accesskit();
+            h.run_steps(3);
+        }
+        let saved = serde_json::to_value(&h.state().ui).unwrap();
+        let reopened: soundcraft_ui_egui::UiState = serde_json::from_value(saved).unwrap();
+        assert_eq!(reopened.workspace_library_roots, [local.clone(), remote.clone()].into());
+        assert_eq!(h.state().ui.workspace_dir, home.to_str().unwrap());
+        h.get_by_label("Sound Library").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::CheckBox, "Search Sound Library").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::TextInput, "Search library filenames").focus();
+        h.run_steps(2);
+        h.event(egui::Event::Text("Tone".into()));
+        let result = |h: &Harness<'_, SoundApp>, path: &Path| h.query_by_role_and_label(Role::Button, path.to_str().unwrap()).is_some();
+        wait_for_workspace(&mut h, |h| result(h, &close) && result(h, &far));
+        assert!(!result(&h, &outside));
+
+        h.get_by_label("Sound Library").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, &format!("Remove library folder {}", remote.display())).click_accesskit();
+        h.run_steps(3);
+        h.key_press(egui::Key::Escape);
+        wait_for_workspace(&mut h, |h| result(h, &close) && !result(h, &far));
+        assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+        assert_eq!(h.state().ui.workspace_library_roots, [local.clone()].into());
+    });
+    assert_eq!(std::fs::read(&close).unwrap(), original[0]);
+    assert_eq!(std::fs::read(&far).unwrap(), original[1]);
+    for folder in [&home, &local, &remote] {
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
+    }
+    std::fs::remove_dir_all(fixture).unwrap();
+}

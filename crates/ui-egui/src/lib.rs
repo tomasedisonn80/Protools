@@ -53,7 +53,7 @@ use soundcraft_model::TrackId;
 use soundcraft_playback::record::Trouble;
 use soundcraft_playback::{OutputTrouble, Player};
 use soundcraft_time::{Range, Samples};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::mpsc::Receiver;
 
 pub use control::ControlRequest;
@@ -290,6 +290,8 @@ pub struct UiState {
     pub workspace_asset_favorites: WorkspaceAssetFavorites,
     #[serde(skip_serializing_if = "WorkspaceAssetRatings::is_empty")]
     pub workspace_asset_ratings: WorkspaceAssetRatings,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub workspace_library_roots: BTreeSet<std::path::PathBuf>,
     pub configurations: Vec<(String, Value)>,
     /// Interface language (`ui.language`).
     pub language: localization::Language,
@@ -423,6 +425,7 @@ impl Default for UiState {
             workspace_favorite_folders: Vec::new(),
             workspace_asset_favorites: WorkspaceAssetFavorites::default(),
             workspace_asset_ratings: WorkspaceAssetRatings::default(),
+            workspace_library_roots: BTreeSet::new(),
             configurations: Vec::new(),
             language: localization::Language::default(),
             english_automatic_names: true,

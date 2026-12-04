@@ -128,7 +128,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let report = crate::io::refresh_workspace_index(std::path::Path::new(root), std::path::Path::new(cache), force, || false)?;
             serde_json::to_value(report).map_err(|error| crate::EngineError::Io(error.to_string()))
         }),
-        cmd!(query "workspace.search", "Search Workspace", [], None, "{root?, query?, by?: filename|preset_tag|catalog, text_match?: phrase|any|all, audio?: {channels?, sample_rate?}, metadata?: [{field, op, value}], index_dir?} — all media filters must match", always, |_, p| {
+        cmd!(query "workspace.search", "Search Workspace", [], None, "{root?, roots?, query?, by?: filename|preset_tag|catalog|library, text_match?: phrase|any|all, audio?: {channels?, sample_rate?}, metadata?: [{field, op, value}], index_dir?} — all media filters must match", always, |_, p| {
             let root = || str_param(p, "root").filter(|root| !root.is_empty()).map(std::path::Path::new)
                 .ok_or_else(|| bad("workspace.search", "`root` required for folder searches"));
             let query = p.get("query").map(|value| value.as_str().ok_or_else(|| bad("workspace.search", "`query` must be text"))).transpose()?.unwrap_or("");
@@ -150,9 +150,18 @@ pub fn specs() -> Vec<CommandSpec> {
                     let cache = cache.ok_or_else(|| bad("workspace.search", "`index_dir` required for catalog searches"))?;
                     crate::io::search_workspace_catalog(cache, query, filters, || false)
                 }
+                Some(Some("library")) => {
+                    let roots = p.get("roots").and_then(Value::as_array).filter(|roots| roots.len() <= 128)
+                        .ok_or_else(|| bad("workspace.search", "`roots` must be a list of up to 128 folder paths"))?;
+                    let roots = roots.iter().map(|root| root.as_str().filter(|root| !root.is_empty())
+                        .ok_or_else(|| bad("workspace.search", "`roots` entries must be folder paths"))
+                        .and_then(|root| std::path::absolute(root).map_err(|error| crate::EngineError::Io(error.to_string()))))
+                        .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+                    crate::io::search_workspace_library(&roots, query, filters, || false)
+                }
                 Some(Some("preset_tag")) if !audio.active() && metadata.is_empty() && cache.is_none() && p.get("text_match").is_none() => crate::io::search_track_presets(root()?, query, || false),
                 Some(Some("preset_tag")) => return Err(bad("workspace.search", "term, audio and metadata filters apply to media searches")),
-                _ => return Err(bad("workspace.search", "`by` must be filename, preset_tag or catalog")),
+                _ => return Err(bad("workspace.search", "`by` must be filename, preset_tag, catalog or library")),
             }?;
             serde_json::to_value(matches).map_err(|error| crate::EngineError::Io(error.to_string()))
         }),

@@ -6,6 +6,7 @@ use super::{
 };
 use craft_audio::{AudioBuffer, DecodeOptions, Decoder};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::io::{BufReader, Read};
 
 mod cache;
@@ -160,6 +161,28 @@ impl MediaQuery {
         self.audio.active() || !self.metadata.is_empty()
     }
 
+    fn inspect(&self, path: &Path, probes: &mut usize, cached: impl FnOnce() -> Option<metadata::Header>) -> Result<EntryMatch> {
+        if !self.uses_header() {
+            return media_matches(path, &self.filename).map(EntryMatch::from);
+        }
+        if !craft_audio::DECODE_EXTENSIONS.contains(&extension(path).as_str()) || !self.filename.matches(path) {
+            return Ok(EntryMatch::Excluded);
+        }
+        crate::file_access::check_read(path).map_err(EngineError::Io)?;
+        let header = match cached() {
+            Some(header) => header,
+            None => {
+                if *probes == MAX_METADATA_PROBES {
+                    return Ok(EntryMatch::Limit);
+                }
+                *probes += 1;
+                let Ok(header) = metadata::probe(path) else { return Ok(EntryMatch::MetadataUnavailable) };
+                header
+            }
+        };
+        Ok(self.header_matches(&header))
+    }
+
     fn header_matches(&self, header: &metadata::Header) -> EntryMatch {
         if self.audio.channels.is_some_and(|channels| channels != header.properties.channels)
             || self.audio.sample_rate.is_some_and(|rate| rate != header.properties.sample_rate)
@@ -182,26 +205,28 @@ pub fn search_workspace_media(
     let root = std::path::absolute(root).map_err(|error| EngineError::Io(error.to_string()))?;
     let index = index::MetadataIndex::load(&root, cache.filter(|_| query.uses_header()));
     let mut probes = 0;
-    walk(&root, canceled, workspace_children, |path| {
-        if !query.uses_header() {
-            return media_matches(path, &query.filename).map(EntryMatch::from);
-        }
-        if !craft_audio::DECODE_EXTENSIONS.contains(&extension(path).as_str()) || !query.filename.matches(path) {
+    walk(&root, canceled, workspace_children, |path| query.inspect(path, &mut probes, || index.header(&root, path, !query.metadata.is_empty())))
+}
+
+/// Search explicitly registered source directories together, within a single scan budget.
+pub fn search_workspace_library(
+    roots: &BTreeSet<PathBuf>,
+    query: &str,
+    filters: WorkspaceSearchFilters<'_>,
+    canceled: impl Fn() -> bool,
+) -> Result<Option<WorkspaceMatches>> {
+    let query = MediaQuery::new(query, filters)?;
+    let mut probes = 0;
+    let mut reported = BTreeSet::new();
+    walk_roots_with_policy(roots.iter().map(PathBuf::as_path), canceled, workspace_children, true, |path| {
+        if reported.contains(path) {
             return Ok(EntryMatch::Excluded);
         }
-        crate::file_access::check_read(path).map_err(EngineError::Io)?;
-        let header = match index.header(&root, path, !query.metadata.is_empty()) {
-            Some(header) => header,
-            None => {
-                if probes == MAX_METADATA_PROBES {
-                    return Ok(EntryMatch::Limit);
-                }
-                probes += 1;
-                let Ok(header) = metadata::probe(path) else { return Ok(EntryMatch::MetadataUnavailable) };
-                header
-            }
-        };
-        Ok(query.header_matches(&header))
+        let hit = query.inspect(path, &mut probes, || None)?;
+        if matches!(hit, EntryMatch::Confirmed | EntryMatch::MetadataUnavailable) && reported.len() < 2 * MAX_MATCHES {
+            reported.insert(path.to_owned());
+        }
+        Ok(hit)
     })
 }
 
@@ -251,9 +276,22 @@ where
 }
 
 pub(super) fn walk_roots<'a, I>(
+    roots: impl Iterator<Item = &'a Path>,
+    canceled: impl Fn() -> bool,
+    children: impl FnMut(&Path) -> Result<I>,
+    matches: impl FnMut(&Path) -> Result<EntryMatch>,
+) -> Result<Option<WorkspaceMatches>>
+where
+    I: Iterator<Item = std::io::Result<WorkspaceEntry>>,
+{
+    walk_roots_with_policy(roots, canceled, children, false, matches)
+}
+
+fn walk_roots_with_policy<'a, I>(
     mut roots: impl Iterator<Item = &'a Path>,
     canceled: impl Fn() -> bool,
     mut children: impl FnMut(&Path) -> Result<I>,
+    skip_unreadable_roots: bool,
     mut matches: impl FnMut(&Path) -> Result<EntryMatch>,
 ) -> Result<Option<WorkspaceMatches>>
 where
@@ -268,7 +306,11 @@ where
         }
         let Some(entries) = stack.last_mut() else {
             let Some(root) = roots.next() else { break };
-            stack.push(children(root)?);
+            match children(root) {
+                Ok(entries) => stack.push(entries),
+                Err(_) if skip_unreadable_roots => report.skipped += 1,
+                Err(error) => return Err(error),
+            }
             continue;
         };
         let Some(entry) = entries.next() else {

@@ -4,7 +4,7 @@ use crate::{
 };
 use egui::vec2;
 use soundcraft_playback::Player;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 mod catalog;
@@ -14,6 +14,7 @@ mod files;
 mod folder_creation;
 mod indexing;
 mod inspection;
+mod library;
 mod metadata_filters;
 mod preview;
 mod ratings;
@@ -112,6 +113,7 @@ struct Host<'a> {
     favorites: &'a mut Vec<String>,
     asset_favorites: &'a mut WorkspaceAssetFavorites,
     asset_ratings: &'a mut WorkspaceAssetRatings,
+    library_roots: &'a mut BTreeSet<PathBuf>,
     status: &'a mut String,
 }
 
@@ -200,6 +202,7 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
         favorites: &mut app.ui.workspace_favorite_folders,
         asset_favorites: &mut app.ui.workspace_asset_favorites,
         asset_ratings: &mut app.ui.workspace_asset_ratings,
+        library_roots: &mut app.ui.workspace_library_roots,
         status: &mut app.ui.status,
     };
     let windows = &mut app.workspace_windows;
@@ -336,7 +339,7 @@ fn show_browser(ui: &mut egui::Ui, browser: &mut Browser, host: &mut Host<'_>) -
         let audition = browser.preview.inspection_panel(ui, host.services.workspace_waveform_cache.as_deref(), host.player);
         action.preview = (browser.preview.controls(ui, host.player, host.asset_ratings) || audition).then_some(PreviewStart::Manual);
         files_changed = browser.preview.files.controls(ui, Path::new(&browser.location), host.services);
-        search_field(&mut browser.search, host.services, ui, &browser.location, files_changed);
+        search_field(&mut browser.search, host, ui, &browser.location, files_changed);
         if browser.search.requested() {
             let preview = &mut browser.preview;
             let favorites = host.asset_favorites.filter_for(Path::new(&browser.location));
@@ -410,7 +413,11 @@ fn choose_folder(browser: &mut Browser, host: &mut Host<'_>, ui: &mut egui::Ui) 
             if let Some(chosen) = favorites::menu(ui, host.favorites, &browser.location, &mut browser.favorite_notice) {
                 browser.location = chosen;
             }
-            !cfg!(target_arch = "wasm32") && ui.button(text("New Workspace Window")).clicked()
+            let create = !cfg!(target_arch = "wasm32") && ui.button(text("New Workspace Window")).clicked();
+            if !cfg!(target_arch = "wasm32") && !browser.search.presets {
+                library::menu(ui, host, Path::new(&browser.location), &mut browser.search);
+            }
+            create
         })
         .inner;
     let location = ui.label(egui::RichText::new(&browser.location).small());
@@ -424,7 +431,7 @@ fn choose_folder(browser: &mut Browser, host: &mut Host<'_>, ui: &mut egui::Ui) 
 
 fn show_preset_search(browser: &mut Browser, host: &Host<'_>, ui: &mut egui::Ui) -> Option<Open> {
     let search = &mut browser.search;
-    search_field(search, host.services, ui, &browser.location, false);
+    search_field(search, host, ui, &browser.location, false);
     if search.query.trim().is_empty() {
         ui.label(text("Enter a tag to find saved track presets in this folder and its subfolders."));
         return None;
@@ -435,11 +442,15 @@ fn show_preset_search(browser: &mut Browser, host: &Host<'_>, ui: &mut egui::Ui)
     open.then_some(Open::Preset(path))
 }
 
-fn search_field(search: &mut WorkspaceSearch, services: &Services, ui: &mut egui::Ui, root: &str, files_changed: bool) {
+fn search_field(search: &mut WorkspaceSearch, host: &Host<'_>, ui: &mut egui::Ui, root: &str, files_changed: bool) {
     use soundcraft_engine::io::WorkspaceTextMatch;
 
-    let cache = services.workspace_metadata_index.as_deref();
+    let cache = host.services.workspace_metadata_index.as_deref();
     let index_changed = !search.presets && cache.is_some_and(|cache| search.index.controls(ui, root, cache, &mut search.catalog));
+    if index_changed && search.catalog {
+        search.library = false;
+    }
+    let library_changed = search.set_library_roots(host.library_roots);
     let filter_changed = !search.presets
         && ui
             .horizontal(|ui| {
@@ -463,11 +474,17 @@ fn search_field(search: &mut WorkspaceSearch, services: &Services, ui: &mut egui
             })
             .inner;
     ui.horizontal(|ui| {
-        let label = ui.label(text(if search.presets { "Search preset tags" } else { "Search filenames" }));
+        let label = ui.label(text(if search.presets {
+            "Search preset tags"
+        } else if search.library {
+            "Search library filenames"
+        } else {
+            "Search filenames"
+        }));
         let field = ui.add(egui::TextEdit::singleline(&mut search.query).desired_width(210.0)).labelled_by(label.id);
         search.update(
             root,
-            field.changed() || filter_changed || text_match_changed || metadata_changed || index_changed || files_changed,
+            field.changed() || filter_changed || text_match_changed || metadata_changed || index_changed || library_changed || files_changed,
             cache,
             ui.ctx(),
         );
@@ -514,7 +531,7 @@ fn search_results(
             ui.label(crate::localized_format!("{online} online · {offline} offline", online = report.paths.len(), offline = report.offline.len()));
         ui.ctx().accesskit_node_builder(status.id, |node| node.set_live(egui::accesskit::Live::Polite));
     }
-    let root = (!search.catalog).then(|| std::path::absolute(&search.root).ok()).flatten();
+    let root = (!search.catalog && !search.library).then(|| std::path::absolute(&search.root).ok()).flatten();
     let mut selection = None;
     let follow = presentation.follow;
     let row_height = ui.spacing().interact_size.y;
