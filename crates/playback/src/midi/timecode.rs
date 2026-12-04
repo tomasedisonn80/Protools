@@ -5,6 +5,8 @@ use soundcraft_time::{FrameRate, Timecode};
 pub struct MidiTimecode {
     pub frame: i64,
     pub rate: FrameRate,
+    /// A full-frame position request, rather than a moving quarter-frame reference.
+    pub locate: bool,
 }
 
 fn position(hour: u8, min: u8, sec: u8, frame: u8) -> Option<MidiTimecode> {
@@ -23,7 +25,7 @@ fn position(hour: u8, min: u8, sec: u8, frame: u8) -> Option<MidiTimecode> {
         return None;
     }
     let label = Timecode { negative: false, hours, minutes, seconds, frames };
-    Some(MidiTimecode { frame: label.to_frames(rate), rate })
+    Some(MidiTimecode { frame: label.to_frames(rate), rate, locate: false })
 }
 
 #[derive(Default)]
@@ -40,7 +42,10 @@ impl Decoder {
     pub(super) fn receive(&mut self, bytes: &[u8]) -> Option<MidiTimecode> {
         if let &[0xF0, 0x7E, _, 0x01, 0x01, hour, min, sec, frame, 0xF7] = bytes {
             self.next = 0;
-            return position(hour, min, sec, frame);
+            return position(hour, min, sec, frame).map(|mut position| {
+                position.locate = true;
+                position
+            });
         }
         let &[0xF1, data] = bytes else { return None };
         let part = data >> 4;
@@ -80,12 +85,12 @@ mod tests {
         for data in [0x0D, 0x11, 0x2B, 0x33, 0x40, 0x50, 0x60] {
             assert!(decoder.receive(&[0xF1, data]).is_none());
         }
-        assert_eq!(decoder.receive(&[0xF1, 0x74]), Some(MidiTimecode { frame: 1801, rate: FrameRate::Fps29_97Drop }));
+        assert_eq!(decoder.receive(&[0xF1, 0x74]), Some(MidiTimecode { frame: 1801, rate: FrameRate::Fps29_97Drop, locate: false }));
         for data in [0x0D, 0x11, 0x33, 0x2B, 0x40, 0x50, 0x60, 0x74] {
             assert!(decoder.receive(&[0xF1, data]).is_none());
         }
         // Minute one starts at label 02 in drop-frame timecode.
-        for (label, expected) in [(1, None), (2, Some(MidiTimecode { frame: 1800, rate: FrameRate::Fps29_97Drop }))] {
+        for (label, expected) in [(1, None), (2, Some(MidiTimecode { frame: 1800, rate: FrameRate::Fps29_97Drop, locate: true }))] {
             assert_eq!(decoder.receive(&[0xF0, 0x7E, 0x7F, 0x01, 0x01, 0x40, 1, 0, label, 0xF7]), expected);
         }
     }

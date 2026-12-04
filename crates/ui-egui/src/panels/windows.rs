@@ -1262,6 +1262,38 @@ fn midi_timecode_input(app: &mut SoundApp, ui: &mut egui::Ui) {
     if ui.checkbox(&mut online, crate::localization::text("Transport Online")).changed() {
         let _ = app.run("options.transport_online", json!({"value": online}));
     }
+    ui.collapsing(crate::localization::text("External timecode span"), |ui| external_timecode_span_controls(app, ui));
+}
+
+fn external_timecode_span_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
+    #[derive(Clone)]
+    struct Draft {
+        saved: Option<[String; 2]>,
+        bounds: [String; 2],
+    }
+    let session = app.engine.session();
+    let saved = soundcraft_engine::cmd::external_timecode_span(session).map(|span| span.labels(session.frame_rate));
+    let id = ui.make_persistent_id("external_timecode_span");
+    let mut draft = ui
+        .data(|data| data.get_temp::<Draft>(id))
+        .filter(|draft| draft.saved == saved)
+        .unwrap_or_else(|| Draft { saved: saved.clone(), bounds: saved.clone().unwrap_or_default() });
+    let text = crate::localization::text;
+    ui.horizontal_wrapped(|ui| {
+        for (field, label) in draft.bounds.iter_mut().zip(["Earliest external timecode", "Latest external timecode"]) {
+            let label = ui.label(text(label));
+            ui.add(egui::TextEdit::singleline(field).desired_width(110.0).hint_text("HH:MM:SS:FF")).labelled_by(label.id);
+        }
+    });
+    ui.horizontal(|ui| {
+        if ui.button(text("Apply timecode span")).clicked() {
+            let _ = app.run("setup.external_timecode_span", json!({"start":draft.bounds[0],"end":draft.bounds[1]}));
+        }
+        if ui.add_enabled(saved.is_some(), egui::Button::new(text("Clear timecode span"))).clicked() {
+            let _ = app.run("setup.external_timecode_span", json!({"start":null,"end":null}));
+        }
+    });
+    ui.data_mut(|data| data.insert_temp(id, draft));
 }
 
 fn midi_machine_control(app: &mut SoundApp, ui: &mut egui::Ui) {

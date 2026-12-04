@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
+mod external_timecode;
+pub use external_timecode::{ExternalTimecodeSpan, external_timecode_span};
 mod range_automation;
 mod session_attributes;
 mod session_folders;
@@ -225,6 +227,8 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({"samples": global_midi_playback_offset(e.session())}))
         }),
+        cmd!(noundo "setup.external_timecode_span", "External Timecode Span", [], None,
+            "{start?: timecode|null, end?: timecode|null} — inclusive MIDI Timecode bounds, can cross midnight; both null clears", always, external_timecode::configure),
         cmd!(noundo "setup.midi_input_filter", "MIDI Input Filter...", ["Setup", "MIDI"], None, "{filter?: [notes|pitch_bend|mono_aftertouch|poly_aftertouch|program|cc|sysex|realtime], allow?: [...]} — filtered kinds are not recorded", always, midi_filter),
         cmd!(noundo "setup.midi_input_devices", "MIDI Input Devices...", ["Setup", "MIDI"], None, "{enable?: [names], disable?: [names]}", always, midi_inputs),
         cmd!(noundo "setup.transcription_settings", "Transcription Settings...", ["Setup"], None, "{enabled?: bool, language?: 'en'}", always, |e, p| {

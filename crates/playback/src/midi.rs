@@ -479,6 +479,9 @@ impl MidiFeed {
                 return;
             }
             let Some(position) = writers.timecode.decoder.receive(bytes) else { return };
+            if !position.locate && writers.timecode.latest.is_some_and(|pending| pending.locate) {
+                return;
+            }
             let new = writers.timecode.latest.replace(position).is_none();
             new.then(|| writers.wake_transport.clone()).flatten()
         };

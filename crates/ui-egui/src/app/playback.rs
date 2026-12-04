@@ -2029,14 +2029,32 @@ impl SoundApp {
         if changed || source.is_none() {
             self.midi_chase_started = false;
         }
-        if self.midi_chase_started || self.engine.transport.recording {
-            return;
-        }
         let Some(position) = position else { return };
         let session = self.engine.session();
+        let span = soundcraft_engine::cmd::external_timecode_span(session);
+        if self.engine.transport.recording || (self.midi_chase_started && (span.is_none() || !position.locate)) {
+            return;
+        }
         let offset = session.edit.value("sync.external_offset", 0.0) as i64;
-        let at = position.rate.samples_at_frame(position.frame, session.sample_rate).saturating_sub(session.timecode_start).saturating_add(offset);
+        let at = if let Some(span) = span {
+            let Some(at) = span.locate(position.frame, position.rate, session.sample_rate, session.timecode_start) else {
+                self.ui.status = crate::localization::text("Incoming MIDI Timecode is outside the external span").into();
+                return;
+            };
+            at
+        } else {
+            position.rate.samples_at_frame(position.frame, session.sample_rate).saturating_sub(session.timecode_start)
+        }
+        .saturating_add(offset);
         if !(0..=soundcraft_time::MAX_POSITION).contains(&at) {
+            if span.is_some() {
+                self.ui.status = crate::localization::text("Incoming MIDI Timecode is outside the session timeline").into();
+            }
+            return;
+        }
+        if self.midi_chase_started {
+            self.engine.transport_requests.push(TransportRequest::Locate(at));
+            self.ui.status = crate::localization::text("Located to incoming MIDI Timecode").into();
             return;
         }
         self.midi_chase_started = true;
@@ -2685,6 +2703,43 @@ mod tests {
         assert!(app.is_playing());
         assert!(audio.iter().any(|sample| sample.abs() > 0.003));
         assert_eq!(feed.activity(), (0, None));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn external_timecode_span_admits_only_in_range_locates_across_midnight() {
+        use soundcraft_model::Session;
+        use soundcraft_playback::midi::MidiInputs;
+        let sr = soundcraft_time::SampleRate::HZ_48000;
+        let session = Session { timecode_start: sr.samples(86_399.0), frame_rate: soundcraft_time::FrameRate::Fps24, ..Session::default() };
+        let engine = crate::Engine::new(session);
+        let (player, mut callback) = crate::Player::callback_fixture(engine.session_arc());
+        let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+        let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Fixture clock".into()]);
+        let feed = inputs.feed().clone();
+        let port = feed.ports().assign("Fixture clock");
+        app.midi_inputs = Some(inputs);
+        app.run("setup.midi_timecode_input", json!({"source":"Fixture clock"})).unwrap();
+        app.run("options.transport_online", json!({"value":true})).unwrap();
+        app.run("setup.external_timecode_span", json!({"start":"23:59:59:08","end":"00:00:00:18"})).unwrap();
+        app.receive_midi_timecode();
+        let send = |app: &mut SoundApp, h, m, s, f| {
+            feed.receive(port, &[0xF0, 0x7E, 0x7F, 0x01, 0x01, h, m, s, f, 0xF7]);
+            app.receive_midi_timecode();
+            app.handle_transport(0.0);
+        };
+        send(&mut app, 23, 59, 58, 0);
+        assert_eq!(app.engine.transport.position, 0);
+        assert!(app.ui.status.contains("outside"));
+        send(&mut app, 23, 59, 59, 12);
+        let mut buffer = [0.0; 128];
+        callback(&mut buffer);
+        assert_eq!(app.engine.transport.position, 24_000);
+        send(&mut app, 0, 0, 0, 12);
+        assert_eq!(app.engine.transport.position, 72_000);
+        send(&mut app, 0, 0, 1, 0);
+        assert_eq!(app.engine.transport.position, 72_000);
+        assert!(app.ui.status.contains("outside"));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

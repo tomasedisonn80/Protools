@@ -42,8 +42,10 @@ mod query;
 mod room_tone;
 pub(crate) mod sampler;
 mod setup_more;
-pub use setup_more::{MIDI_SURFACE_PARAMETER_CC, midi_machine_control, midi_surface, midi_surface_parameter, midi_timecode_source};
-pub use setup_more::RecordLocks;
+pub use setup_more::{
+    ExternalTimecodeSpan, MIDI_SURFACE_PARAMETER_CC, RecordLocks, external_timecode_span, midi_machine_control, midi_surface, midi_surface_parameter,
+    midi_timecode_source,
+};
 mod strip_silence;
 mod surround;
 mod tab;

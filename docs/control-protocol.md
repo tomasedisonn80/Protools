@@ -63,6 +63,8 @@ Scripted input (`ui.click`, `ui.drag`, `ui.scroll`, `ui.zoom`, `ui.key`, `ui.tex
 
 ## Positions and references
 
+In Playback Engine, **External timecode span** sets the earliest and latest MIDI Timecode labels the online transport accepts. Bounds are inclusive. If the earliest label is later than the latest label, the allowed span crosses midnight. Outside the span, the incoming position leaves the playhead in place. Set `setup.external_timecode_span` with `start` and `end` timecode labels. Pass both as `null` to clear the span.
+
 - Tracks: id (number) or name (`"Kick"`).
 - Clips: id (from `session.inspect`).
 - Positions: samples (`96000`), seconds (`{"seconds": 2.5}`), or a time string in any timebase,
