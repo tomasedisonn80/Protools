@@ -33,6 +33,18 @@ fn latch_prime_param_id(param: &soundcraft_model::AutoParam) -> Option<String> {
     }
 }
 
+fn latched_control_value(track: &soundcraft_model::Track, param: &soundcraft_model::AutoParam) -> Option<f32> {
+    use soundcraft_model::AutoParam;
+    match *param {
+        AutoParam::Volume => Some(track.mixer.volume_db),
+        AutoParam::SendLevel(slot) | AutoParam::SendPan(slot) => {
+            let send = track.mixer.sends.get(usize::from(slot))?.as_ref()?;
+            Some(if matches!(param, AutoParam::SendLevel(_)) { send.level_db } else { send.pan })
+        }
+        _ => None,
+    }
+}
+
 fn trim_lane(track: &soundcraft_model::Track, slot: Option<usize>) -> Option<&soundcraft_model::AutomationLane> {
     slot.map_or_else(|| volume_trim_lane(track), |slot| soundcraft_model::send_trim_lane(track, slot))
 }
@@ -504,6 +516,9 @@ impl SoundApp {
 
     /// The strip, Edit and Output faders share the same preview and normal drag path.
     pub(crate) fn move_track_fader(&mut self, track: TrackId, db: f32, dragging: bool) {
+        if dragging && self.latch_pointer_released(track) {
+            return;
+        }
         let args = json!({"track": track.0, "db": db});
         if self.volume_preview.is_some() {
             if let Err(error) = self.preview_volume_command(&args) {
@@ -513,6 +528,7 @@ impl SoundApp {
             self.move_trim_fader(track, None, db, dragging);
         } else {
             if dragging {
+                self.remember_latched_curve(track, "volume");
                 let start_db = self.engine.session().track(track).map_or(db, |track| track.mixer.volume_db);
                 self.gesture = Some(Gesture::Fader { track, start_db });
             }
@@ -524,10 +540,14 @@ impl SoundApp {
     }
 
     pub(crate) fn move_send_fader(&mut self, track: TrackId, slot: usize, db: f32, dragging: bool) {
+        if dragging && self.latch_pointer_released(track) {
+            return;
+        }
         if self.send_fader_uses_trim(track) {
             self.move_trim_fader(track, Some(slot), db, dragging);
         } else {
             if dragging {
+                self.remember_latched_curve(track, &format!("send_{}_level", (b'a' + slot as u8) as char));
                 self.gesture = Some(Gesture::SendFader { track, slot });
             }
             let args = json!({"track": track, "slot": slot, "db": db});
@@ -703,8 +723,10 @@ impl SoundApp {
         if volume_trim_fader(track) && self.volume_preview.is_none() {
             return self.displayed_trim(track, None);
         }
-        let touch_is_reading = volume_uses_touch(track.mixer.automation_mode)
-            && !(self.pointer_down && matches!(self.gesture, Some(Gesture::Fader { track: id, .. }) if id == track.id));
+        let touching = self.pointer_down && matches!(self.gesture, Some(Gesture::Fader { track: id, .. }) if id == track.id);
+        let touch_is_reading = !touching
+            && (volume_uses_touch(track.mixer.automation_mode)
+                || (track.mixer.automation_mode == soundcraft_model::AutomationMode::Latch && !self.touched.contains(&track.id)));
         if self.is_playing()
             && (safe || touch_is_reading)
             && automation_volume_reads(edit, track)
@@ -838,6 +860,111 @@ impl SoundApp {
             _ => return None,
         };
         (!session.edit.flag(kind.disarmed_flag())).then_some(value)
+    }
+
+    pub(crate) fn latch_pointer_released(&self, track: TrackId) -> bool {
+        self.pointer_down && self.released_latch_pointer == Some(track)
+    }
+
+    pub(crate) fn remember_latched_send_pan(&mut self, track: TrackId, slot: usize) {
+        self.remember_latched_curve(track, &format!("send_{}_pan", (b'a' + slot as u8) as char));
+    }
+
+    fn control_is_latched(&self, track: &soundcraft_model::Track, param: &soundcraft_model::AutoParam) -> bool {
+        use soundcraft_model::{AutoParam, AutomationMode};
+        match *param {
+            AutoParam::Volume => track.mixer.automation_mode == AutomationMode::Latch && self.touched.contains(&track.id),
+            AutoParam::SendLevel(slot) => self.touched_sends.contains(&(track.id, usize::from(slot))),
+            AutoParam::SendPan(slot) => self.touched_send_pans.contains_key(&(track.id, usize::from(slot))),
+            _ => false,
+        }
+    }
+
+    fn remember_latched_curve(&mut self, track: TrackId, param: &str) {
+        use soundcraft_model::{AutoParam, AutomationMode};
+        if !self.is_playing() || !self.live_automation_writes_allowed() {
+            return;
+        }
+        let session = self.engine.session();
+        let Some(track) = session.track(track) else { return };
+        if track.inactive || automation_write_safe(&session.edit, track.id) {
+            return;
+        }
+        let Some(parameter) = AutoParam::parse(param) else { return };
+        let latches = track.mixer.automation_mode == AutomationMode::Latch
+            || (track.mixer.automation_mode == AutomationMode::TouchLatch && parameter != AutoParam::Volume);
+        if !latches {
+            return;
+        }
+        let key = (track.id, param.to_owned());
+        if self.latched_curves.contains_key(&key) {
+            return;
+        }
+        let Some(default) = latched_control_value(track, &parameter) else { return };
+        let previous = track.lane(&parameter).filter(|lane| !lane.points.is_empty()).cloned();
+        self.latched_curves.insert(key, crate::LatchedAutomation { previous, default, last_at: None });
+    }
+
+    pub(crate) fn can_release_latch(&self, track: TrackId) -> bool {
+        self.is_playing() && self.latched_curves.iter().any(|((id, _), latch)| *id == track && latch.last_at.is_some())
+    }
+
+    pub(crate) fn release_latched_automation(&mut self, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        use soundcraft_model::{AUTOMATION_SUSPENDED, AutoParam, AutomationMode};
+        let session = self.engine.session();
+        if !self.is_playing() || session.edit.flag(AUTOMATION_SUSPENDED) || !self.live_automation_writes_allowed() {
+            return Err("Play with automation enabled to release latched controls.".into());
+        }
+        let tracks =
+            soundcraft_engine::cmd::tracks_required(&self.engine, "automation.release_latched", params).map_err(|error| error.to_string())?;
+        let at = self.engine.transport.position;
+        let duration = session.sample_rate.samples(f64::from(self.ui.automation_match_ms) / 1000.0).max(1);
+        let end = at.saturating_add(duration).min(soundcraft_time::MAX_POSITION);
+        let writes: Vec<_> = self
+            .latched_curves
+            .iter()
+            .filter_map(|((track, id), latch)| {
+                let last = latch.last_at?;
+                let target = session.track(*track)?;
+                if !tracks.contains(track)
+                    || target.inactive
+                    || automation_write_safe(&session.edit, *track)
+                    || !matches!(target.mixer.automation_mode, AutomationMode::Latch | AutomationMode::TouchLatch)
+                {
+                    return None;
+                }
+                let param = AutoParam::parse(id)?;
+                if !self.control_is_latched(target, &param) {
+                    return None;
+                }
+                let current = latched_control_value(target, &param)?;
+                let destination = latch.previous.as_ref().map_or(latch.default, |lane| lane.value_at(end, latch.default));
+                Some((*track, id.clone(), (last <= at).then_some(last), current, destination))
+            })
+            .collect();
+        if writes.is_empty() {
+            return Err("The selected tracks have no latched controls to release.".into());
+        }
+        let released: std::collections::BTreeSet<_> = writes.iter().map(|(track, ..)| *track).collect();
+        for (track, param, from, current, destination) in &writes {
+            self.write_automation_point(*track, param.clone(), at, *from, *current);
+            self.write_automation_point(*track, param.clone(), end, Some(at), *destination);
+        }
+        self.latched_curves.retain(|(track, _), _| !released.contains(track));
+        self.touched.retain(|track| !released.contains(track));
+        self.touched_sends.retain(|(track, _)| !released.contains(track));
+        self.touched_send_pans.retain(|(track, _), _| !released.contains(track));
+        self.latch_primes.retain(|(track, _)| !released.contains(&TrackId(*track)));
+        if let Some(Gesture::Fader { track, .. } | Gesture::SendFader { track, .. } | Gesture::SendPan { track, .. }) = self.gesture
+            && released.contains(&track)
+        {
+            if self.pointer_down {
+                self.released_latch_pointer = Some(track);
+            }
+            self.gesture = None;
+        }
+        self.refresh_playback_monitor();
+        Ok(json!({"tracks": released, "controls": writes.len(), "at": at, "matched_at": end}))
     }
 
     pub(crate) fn clear_latch_primes(&mut self) {
@@ -1049,6 +1176,7 @@ impl SoundApp {
         self.touched_sends.retain(|&(track, _)| writable(track));
         self.touched_send_pans.retain(|&(track, _), _| writable(track));
         self.latch_primes.retain(|(track, _)| writable(TrackId(*track)));
+        self.latched_curves.retain(|(track, _), _| writable(*track));
         if self.touch_volume.as_ref().is_some_and(|touch| !writable(touch.track)) {
             self.touch_volume = None;
         }
@@ -1474,6 +1602,11 @@ impl SoundApp {
             {
                 continue;
             }
+            let latch_mode =
+                target.mixer.automation_mode == M::Latch || (target.mixer.automation_mode == M::TouchLatch && parameter != AutoParam::Volume);
+            if latch_mode && latched_control_value(target, &parameter).is_some() && !self.control_is_latched(target, &parameter) {
+                continue;
+            }
             let Some(lane) = target.lane(&parameter) else { continue };
             let last_written = if matches!(parameter, AutoParam::Mute | AutoParam::SendMute(_)) { at.saturating_sub(1) } else { at };
             let value = lane.value_at(last_written, 0.0);
@@ -1569,12 +1702,16 @@ impl SoundApp {
         if automation_write_safe(&self.engine.session().edit, track) {
             return;
         }
+        self.remember_latched_curve(track, &param);
         let mut point = json!({"track": track.0, "param": param, "at": at, "value": value});
         if let Some(from) = from {
             point["from"] = from.into();
         }
         if self.engine.execute_merged("automation.set_point", &point, AUTOMATION_PASS).is_err() {
             return;
+        }
+        if let Some(latch) = self.latched_curves.get_mut(&(track, param.clone())) {
+            latch.last_at = Some(at);
         }
         self.record_written_span(track, param, from, at);
     }
@@ -1623,6 +1760,8 @@ impl SoundApp {
         self.touched_sends.clear();
         self.touched_send_pans.clear();
         self.wrote_tracks.clear();
+        self.latched_curves.clear();
+        self.released_latch_pointer = None;
         self.written_automation.clear();
         self.break_automation_write_span();
         self.engine.hold_merge(None);

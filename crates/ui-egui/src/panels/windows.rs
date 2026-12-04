@@ -129,6 +129,12 @@ fn automation(app: &mut SoundApp, ctx: &egui::Context) {
                 }
             }
         });
+        let can_release = tracks.iter().any(|&track| app.can_release_latch(track));
+        if ui.add_enabled(can_release, egui::Button::new(crate::localization::text("Release Latched Automation"))).clicked()
+            && let Err(error) = app.run("automation.release_latched", json!({}))
+        {
+            app.ui.status = crate::localization::error_text(&error);
+        }
         ui.separator();
         if app.ui.allow_latch_prime_in_stop {
             ui.horizontal_wrapped(|ui| {

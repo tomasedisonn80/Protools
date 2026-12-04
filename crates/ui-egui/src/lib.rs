@@ -481,6 +481,13 @@ struct TrimFader {
     db: f32,
 }
 
+/// The curve and static fallback that were present before a control began its latch.
+struct LatchedAutomation {
+    previous: Option<soundcraft_model::AutomationLane>,
+    default: f32,
+    last_at: Option<Samples>,
+}
+
 struct PluginParamDrag {
     track: TrackId,
     slot: usize,
@@ -687,6 +694,8 @@ pub struct SoundApp {
     volume_preview: Option<VolumePreview>,
     /// Latch controls prepared while stopped for the next playback pass.
     latch_primes: std::collections::BTreeSet<(u64, soundcraft_model::AutoParam)>,
+    latched_curves: std::collections::BTreeMap<(TrackId, String), LatchedAutomation>,
+    released_latch_pointer: Option<TrackId>,
     /// Selected start sample for the pending Latch write.
     latch_punch_at: Option<Samples>,
     /// Tracks that wrote at least one point in Write mode during the current pass.

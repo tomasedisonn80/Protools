@@ -2878,3 +2878,71 @@ fn send_trim_preference_gates_only_the_send_ride() {
     }
     assert_eq!(main_curves[0], main_curves[1]);
 }
+
+#[test]
+fn releasing_one_latch_matches_its_saved_curves_while_the_other_keeps_writing() {
+    use soundcraft_model::{AutoParam, AutomationMode, ChannelFormat, Route, SendSlot};
+    let mut engine = soundcraft_engine::demo::demo_engine();
+    let first = engine.session().track_by_name("Kick").unwrap().id;
+    let second = engine.session().track_by_name("Snare").unwrap().id;
+    let session = engine.session_mut();
+    let bus = session.add_bus("Latch test", ChannelFormat::Stereo);
+    let track = session.track_mut(first).unwrap();
+    track.mixer.sends[0] = Some(SendSlot::new(Route::Bus(bus)));
+    for param in [AutoParam::Volume, AutoParam::SendLevel(0)] {
+        let lane = track.lane_mut(&param);
+        lane.set_point(0, -24.0);
+        lane.set_point(48_000, -12.0);
+        lane.set_point(96_000, -18.0);
+    }
+    let original_volume = track.lane(&AutoParam::Volume).unwrap().clone();
+    let original_send = track.lane(&AutoParam::SendLevel(0)).unwrap().clone();
+    let mut app = SoundApp::new(engine, None, crate::Services::default());
+    app.run("ui.set", json!({"automation_match_ms": 20, "thin_automation_after_pass": false})).unwrap();
+    app.run("mix.automation_mode", json!({"tracks": [first, second], "mode": "latch"})).unwrap();
+    app.run("edit.select", json!({"tracks": [first], "start": 0, "end": 0})).unwrap();
+    app.run("transport.play", json!({})).unwrap();
+    app.handle_transport(0.0);
+    app.pointer_down = true;
+    app.move_track_fader(first, -5.0, true);
+    app.write_automation();
+
+    app.handle_transport(0.03);
+    app.move_send_fader(first, 0, -8.0, true);
+    app.write_automation();
+    app.handle_transport(0.03);
+    app.move_track_fader(second, -3.0, true);
+    app.write_automation();
+    app.pointer_down = false;
+
+    app.handle_transport(0.03);
+    let release = app.run("automation.release_latched", json!({})).unwrap();
+    assert_eq!(release["tracks"], json!([first]));
+    assert_eq!(release["controls"], 2);
+    let at = release["at"].as_i64().unwrap();
+    let end = release["matched_at"].as_i64().unwrap();
+    let track = app.engine.session().track(first).unwrap();
+    let volume = track.lane(&AutoParam::Volume).unwrap().clone();
+    let send = track.lane(&AutoParam::SendLevel(0)).unwrap().clone();
+    for (lane, original, current) in [(&volume, &original_volume, -5.0), (&send, &original_send, -8.0)] {
+        let target = original.value_at(end, 0.0);
+        assert_eq!(lane.value_at(at, 0.0), current);
+        assert!((lane.value_at((at + end) / 2, 0.0) - (current + target) / 2.0).abs() < 0.02);
+        assert_eq!(lane.value_at(end, 0.0), target);
+        assert_eq!(lane.value_at(48_000, 0.0), original.value_at(48_000, 0.0));
+    }
+
+    app.handle_transport(0.03);
+    app.write_automation();
+    assert!(app.is_playing());
+    assert!(app.position() > end);
+    let session = app.engine.session();
+    let track = session.track(first).unwrap();
+    assert_eq!(track.mixer.automation_mode, AutomationMode::Latch);
+    assert_eq!(track.lane(&AutoParam::Volume), Some(&volume));
+    assert_eq!(track.lane(&AutoParam::SendLevel(0)), Some(&send));
+    assert!((app.displayed_volume(track) - original_volume.value_at(app.position(), 0.0)).abs() < 1e-5);
+    let other = session.track(second).unwrap().lane(&AutoParam::Volume).unwrap();
+    assert_eq!(other.points.last().unwrap().at, app.position());
+    assert_eq!(other.value_at(app.position(), 0.0), -3.0);
+}

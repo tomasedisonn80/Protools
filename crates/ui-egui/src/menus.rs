@@ -101,6 +101,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("automation.write_to_end_on_stop", "Write to End on Stop", "", None),
     ("automation.mute_hold", "Hold Mute in Touch", "", None),
     ("automation.latch_prime", "Prepare Latch Automation", "", None),
+    ("automation.release_latched", "Release Latched Automation", "", None),
     ("automation.preview", "Fader Automation Preview", "", None),
     ("ui.undo_levels", "Levels of Undo", "", None),
     ("ui.auto_name_separated_clips", "Auto-Name Separated Clips", "", None),
@@ -1240,6 +1241,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             json!(next)
         }
         "automation.latch_prime" => return Some(app.latch_prime_command(p)),
+        "automation.release_latched" => return Some(app.release_latched_automation(p)),
         "automation.preview" => return Some(app.automation_preview_command(p)),
         "automation.mute_hold" => return Some(app.mute_hold_command(p)),
         "automation.write_back_to_punch" => return Some(app.write_back_to_punch()),

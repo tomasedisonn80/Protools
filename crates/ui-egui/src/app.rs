@@ -138,6 +138,8 @@ impl SoundApp {
             held_mutes: std::collections::BTreeMap::new(),
             volume_preview: None,
             latch_primes: std::collections::BTreeSet::new(),
+            latched_curves: std::collections::BTreeMap::new(),
+            released_latch_pointer: None,
             latch_punch_at: None,
             touched_sends: std::collections::HashSet::new(),
             touched_send_pans: std::collections::HashMap::new(),
@@ -304,6 +306,7 @@ impl SoundApp {
     }
 
     fn release_mixer_gesture(&mut self) {
+        self.released_latch_pointer = None;
         if let Some(Gesture::SendPan { track, slot }) = self.gesture
             && self.engine.session().track(track).is_some_and(|track| track.mixer.automation_mode == soundcraft_model::AutomationMode::Touch)
             && let Some(at) = self.touched_send_pans.get_mut(&(track, slot))

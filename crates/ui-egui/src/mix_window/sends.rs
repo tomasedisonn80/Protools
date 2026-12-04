@@ -164,10 +164,11 @@ fn send_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, sl
                 let mut pan = send.pan;
                 let pan_label = crate::localized_format!("Send {} pan for {} (drag; double-click centres)", letter, name);
                 let pan_control = pan_knob(ui, 32.0, &mut pan, &pan_label);
-                if pan_control.dragged() {
+                if pan_control.dragged() && !app.latch_pointer_released(id) {
+                    app.remember_latched_send_pan(id, slot);
                     app.gesture = Some(crate::Gesture::SendPan { track: id, slot });
                 }
-                if (pan - send.pan).abs() > f32::EPSILON {
+                if (pan - send.pan).abs() > f32::EPSILON && !app.latch_pointer_released(id) {
                     let _ = app.engine.execute_merged(
                         "mix.send_level",
                         &json!({"track": id.0, "slot": slot, "pan": pan}),
@@ -239,10 +240,11 @@ fn send_options_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, 
     });
     let mut pan = send.pan;
     let pan_control = ui.add(egui::Slider::new(&mut pan, -1.0..=1.0).text(crate::localization::text("Pan")));
-    if pan_control.dragged() {
+    if pan_control.dragged() && !app.latch_pointer_released(id) {
+        app.remember_latched_send_pan(id, slot);
         app.gesture = Some(crate::Gesture::SendPan { track: id, slot });
     }
-    if pan_control.changed() {
+    if pan_control.changed() && !app.latch_pointer_released(id) {
         let _ = app.engine.execute_merged("mix.send_level", &json!({"track": id.0, "slot": slot, "pan": pan}), &format!("send-pan:{}:{slot}", id.0));
         app.remember_stopped_latch_gesture();
     }

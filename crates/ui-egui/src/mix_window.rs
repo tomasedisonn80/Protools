@@ -703,6 +703,12 @@ fn automation_selector(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, rect:
         if ui.checkbox(&mut safe, crate::localization::text("Automation Safe")).changed() {
             let _ = app.run("automation.track_safe", json!({"track": id, "value": safe}));
         }
+        if ui.add_enabled(app.can_release_latch(id), egui::Button::new(crate::localization::text("Release Latched Automation"))).clicked() {
+            if let Err(error) = app.run("automation.release_latched", json!({"track": id})) {
+                app.ui.status = crate::localization::error_text(&error);
+            }
+            ui.close();
+        }
     });
 }
 
