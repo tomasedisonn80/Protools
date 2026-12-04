@@ -10,6 +10,7 @@ const LANE: &str = "drum_pattern.lane.";
 pub struct DrumPatternLane {
     pub note: u8,
     pub steps: u16,
+    pub length: u8,
 }
 
 pub fn enabled(insert: &Insert) -> bool {
@@ -35,14 +36,20 @@ pub fn lanes(insert: &Insert) -> impl Iterator<Item = DrumPatternLane> + '_ {
                 return None;
             }
             let note = note.parse::<u8>().ok().filter(|note| *note <= 127)?;
-            Some(DrumPatternLane { note, steps: steps as u16 })
+            // A zero length field also reads patterns written before lane lengths existed.
+            let packed = steps as u32;
+            let length = u8::try_from(packed >> 16).ok().filter(|length| (1..=STEPS).contains(length)).unwrap_or(STEPS);
+            Some(DrumPatternLane { note, steps: packed as u16, length })
         })
 }
 
-pub fn set_lane(insert: &mut Insert, note: u8, steps: Option<u16>) {
+pub fn set_lane(insert: &mut Insert, note: u8, lane: Option<DrumPatternLane>) {
     let key = format!("{LANE}{note:03}");
-    if let Some(steps) = steps {
-        insert.params.insert(key, f32::from(steps));
+    if let Some(lane) = lane {
+        // Keep the original representation for 16 steps. The other lengths fit above the mask.
+        let length = if lane.length == STEPS { 0 } else { u32::from(lane.length) };
+        let packed = (length << 16) | u32::from(lane.steps);
+        insert.params.insert(key, packed as f32);
     } else {
         insert.params.remove(&key);
     }

@@ -22,9 +22,11 @@ pub(crate) fn schedule(session: &Session, insert: &Insert, plugin: &mut dyn Plug
         if !(start..end).contains(&at) {
             continue;
         }
-        let mask = 1u16 << (step % i64::from(drum_pattern::STEPS));
-        for lane in drum_pattern::lanes(insert).filter(|lane| lane.steps & mask != 0) {
-            plugin.note_on((at - start) as usize, lane.note, STRIKE_VELOCITY);
+        for lane in drum_pattern::lanes(insert) {
+            let mask = 1u16 << (step % i64::from(lane.length));
+            if lane.steps & mask != 0 {
+                plugin.note_on((at - start) as usize, lane.note, STRIKE_VELOCITY);
+            }
         }
     }
 }

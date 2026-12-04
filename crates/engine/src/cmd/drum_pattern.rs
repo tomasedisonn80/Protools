@@ -11,7 +11,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Edit Drum Step Pattern",
         [],
         None,
-        "{track?, action, note?, step?, enabled?}: enable the sequencer, add or remove a note lane, or set a 1–16 step",
+        "{track?, action, note?, step?, length?, enabled?}: enable the sequencer, edit steps, or size a lane cycle",
         has_selection,
         run
     )]
@@ -35,7 +35,15 @@ fn run(e: &mut Engine, p: &Value) -> Result<Value> {
                 .ok_or_else(|| bad(ID, "Step must be between 1 and 16."))?;
             edit_lane(e, track, p, LaneChange::Step { mask: 1 << (step - 1), enabled: flag(p)? })
         }
-        _ => Err(bad(ID, "Choose enable, add_lane, remove_lane, or set_step.")),
+        Some("set_length") => {
+            let length = p
+                .get("length")
+                .and_then(Value::as_u64)
+                .filter(|length| *length > 0 && *length <= u64::from(drum_pattern::STEPS))
+                .ok_or_else(|| bad(ID, "Cycle length must be between 1 and 16."))? as u8;
+            edit_lane(e, track, p, LaneChange::Length(length))
+        }
+        _ => Err(bad(ID, "Choose enable, add_lane, remove_lane, set_step, or set_length.")),
     }
 }
 
@@ -46,32 +54,33 @@ fn flag(p: &Value) -> Result<bool> {
 enum LaneChange {
     Add,
     Remove,
+    Length(u8),
     Step { mask: u16, enabled: bool },
 }
 
 fn edit_lane(e: &mut Engine, track: TrackId, p: &Value, change: LaneChange) -> Result<Value> {
     let note =
         p.get("note").and_then(Value::as_u64).filter(|note| *note <= 127).ok_or_else(|| bad(ID, "MIDI note must be between 0 and 127."))? as u8;
-    let existing = e
-        .session()
-        .track(track)
-        .and_then(|track| track.instrument.as_ref())
-        .into_iter()
-        .flat_map(drum_pattern::lanes)
-        .find(|lane| lane.note == note)
-        .map(|lane| lane.steps);
-    let steps = match change {
-        LaneChange::Add => Some(existing.unwrap_or(0)),
+    let existing =
+        e.session().track(track).and_then(|track| track.instrument.as_ref()).into_iter().flat_map(drum_pattern::lanes).find(|lane| lane.note == note);
+    let lane = match change {
+        LaneChange::Add => Some(existing.unwrap_or(drum_pattern::DrumPatternLane { note, steps: 0, length: drum_pattern::STEPS })),
         LaneChange::Remove => None,
         LaneChange::Step { mask, enabled } => {
-            let steps = existing.ok_or_else(|| bad(ID, "Add this note as a pattern lane first."))?;
-            Some(if enabled { steps | mask } else { steps & !mask })
+            let mut lane = existing.ok_or_else(|| bad(ID, "Add this note as a pattern lane first."))?;
+            lane.steps = if enabled { lane.steps | mask } else { lane.steps & !mask };
+            Some(lane)
+        }
+        LaneChange::Length(length) => {
+            let mut lane = existing.ok_or_else(|| bad(ID, "Add this note as a pattern lane first."))?;
+            lane.length = length;
+            Some(lane)
         }
     };
-    if steps != existing {
-        drum_pattern::set_lane(instrument(e, track)?, note, steps);
+    if lane != existing {
+        drum_pattern::set_lane(instrument(e, track)?, note, lane);
     }
-    Ok(json!({"track": track, "note": note, "steps": steps}))
+    Ok(json!({"track": track, "note": note, "steps": lane.map(|lane| lane.steps), "length": lane.map(|lane| lane.length)}))
 }
 
 fn instrument(e: &mut Engine, id: TrackId) -> Result<&mut soundcraft_model::Insert> {

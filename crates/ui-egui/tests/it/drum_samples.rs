@@ -337,3 +337,42 @@ fn drum_step_pattern_uses_host_positions_across_block_sizes_stop_and_locate() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn coprime_drum_lane_cycles_realign_without_restarting_at_bars_or_tempo_changes() {
+    use soundcraft_time::TICKS_PER_QUARTER;
+
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-drum-lane-cycles").unwrap();
+    let (mut harness, _) = pattern_kit(&root);
+    for (note, length) in [(36, 5), (38, 7)] {
+        harness.get_by_role_and_label(Role::SpinButton, &format!("Cycle Length for Pad {note}")).set_value_accesskit(f64::from(length));
+        harness.run_steps(2);
+        harness.get_by_role_and_label(Role::Button, &format!("Step 1 for Pad {note}")).click();
+        harness.run_steps(2);
+    }
+    harness.get_by_role_and_label(Role::CheckBox, "Play Step Pattern").click();
+    harness.run_steps(2);
+    let tempo = &mut harness.state_mut().engine.session_mut().tempo;
+    tempo.set_tempo(0, 110.0).unwrap();
+    tempo.set_tempo(TICKS_PER_QUARTER / 8 * 23, 135.0).unwrap();
+    let path = root.join("Coprime kit.scraft");
+    harness.state_mut().engine.execute("session.save_as", &json!({"path":path})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path":path})).unwrap();
+    let session = reopened.session();
+
+    let sample = |step: f64| {
+        let before = step.min(11.5) * 48_000.0 * 60.0 / (110.0 * 4.0);
+        let after = (step - 11.5).max(0.0) * 48_000.0 * 60.0 / (135.0 * 4.0);
+        (before + after).round() as i64
+    };
+    let expected = [5, 7].map(|length| (0..=35).step_by(length).map(|step| sample(f64::from(step))).collect::<Vec<_>>());
+    for block in [193, 997] {
+        let mut mix = MixEngine::new(48_000.0, block);
+        assert_eq!(pattern_onsets(&mut mix, session, 0, sample(36.0), block), expected);
+        mix.reset();
+        let common = vec![sample(35.0)];
+        assert_eq!(pattern_onsets(&mut mix, session, sample(34.25), sample(36.0), block), [common.clone(), common]);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

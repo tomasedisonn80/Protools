@@ -543,6 +543,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Cut" => "剪切",
         "Cut Special" => "特殊剪切",
         "Cut Time..." => "剪切时间...",
+        "Cycle Length" => "循环长度",
+        "Cycle Length for Pad {note}" => "鼓垫 {note} 的循环长度",
         "Cycle slots in each velocity layer. Stop, seek, or edit a layer to start its cycle again." => "轮换播放各力度层中的采样槽。停止、定位或编辑力度层后，轮换从头开始。",
         "D-Verb" => "D-Verb",
         "DC Offset Removal" => "去除直流偏移",

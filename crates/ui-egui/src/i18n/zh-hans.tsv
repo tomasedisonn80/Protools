@@ -2537,3 +2537,5 @@ automation	trim	微调
 	Side Contribution	侧方扬声器占比
 	Import Volume Automation	导入音量自动化
 	New tracks, editable clips, and optional timeline markers and volume automation.	新建轨道和可编辑片段，并可选择导入时间线标记和音量自动化。
+	Cycle Length	循环长度
+	Cycle Length for Pad {note}	鼓垫 {note} 的循环长度
