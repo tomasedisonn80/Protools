@@ -683,6 +683,7 @@ pub struct SoundApp {
     routed_recorder: Option<soundcraft_playback::record::Recorder>,
     record_start: Samples,
     waiting_for_midi_note: bool,
+    pending_online_record: Option<crate::state::PendingOnlineRecord>,
     deck_rehearsal: bool,
     /// Punch range to trim the take to (pre/post-roll recordings).
     punch: Option<Range>,

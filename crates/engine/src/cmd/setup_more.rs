@@ -280,6 +280,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "{start?: timecode|null, end?: timecode|null} — inclusive MIDI Timecode bounds, can cross midnight; both null clears", always, external_timecode::configure),
         cmd!(noundo "setup.midi_timecode_stability", "MIDI Timecode Lock Delay", [], None,
             "{frames?: 0..65535} — consecutive moving reference frames before online playback", always, configure_timecode_stability),
+        cmd!(noundo "setup.online_record_policy", "Online Recording Start", [], None,
+            "{mode?: manual|at_lock|selected_range} — decide when a record request uses moving MIDI Timecode", always, configure_online_record_policy),
         cmd!(noundo "setup.midi_input_filter", "MIDI Input Filter...", ["Setup", "MIDI"], None, "{filter?: [notes|pitch_bend|mono_aftertouch|poly_aftertouch|program|cc|sysex|realtime], allow?: [...]} — filtered kinds are not recorded", always, midi_filter),
         cmd!(noundo "setup.midi_input_devices", "MIDI Input Devices...", ["Setup", "MIDI"], None, "{enable?: [names], disable?: [names]}", always, midi_inputs),
         cmd!(noundo "setup.transcription_settings", "Transcription Settings...", ["Setup"], None, "{enabled?: bool, language?: 'en'}", always, |e, p| {
@@ -541,6 +543,53 @@ fn configure_midi_timecode_freewheel(e: &mut Engine, p: &Value) -> Result<Value>
         s.edit.set_flag(MIDI_FREEWHEEL_DISENGAGE, on_loss == MidiTimecodeLoss::Disengage);
     }
     Ok(json!(next))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnlineRecordPolicy {
+    #[default]
+    Manual,
+    AtLock,
+    SelectedRange,
+}
+
+impl OnlineRecordPolicy {
+    pub const ALL: [Self; 3] = [Self::Manual, Self::AtLock, Self::SelectedRange];
+}
+
+const ONLINE_RECORD_POLICY: &str = "sync.online_record_policy";
+
+pub fn online_record_policy(session: &Session) -> OnlineRecordPolicy {
+    match session.edit.value(ONLINE_RECORD_POLICY, 0.0) {
+        1.0 => OnlineRecordPolicy::AtLock,
+        2.0 => OnlineRecordPolicy::SelectedRange,
+        _ => OnlineRecordPolicy::Manual,
+    }
+}
+
+fn configure_online_record_policy(e: &mut Engine, p: &Value) -> Result<Value> {
+    let mut mode = online_record_policy(e.session());
+    if let Some(value) = p.get("mode") {
+        let next =
+            serde_json::from_value(value.clone()).map_err(|_| bad("setup.online_record_policy", "choose manual, at_lock or selected_range"))?;
+        if next != mode {
+            let edit = &mut e.session_mut().edit;
+            match next {
+                OnlineRecordPolicy::Manual => {
+                    edit.values.remove(ONLINE_RECORD_POLICY);
+                }
+                OnlineRecordPolicy::AtLock => {
+                    edit.values.insert(ONLINE_RECORD_POLICY.into(), 1.0);
+                }
+                OnlineRecordPolicy::SelectedRange => {
+                    edit.values.insert(ONLINE_RECORD_POLICY.into(), 2.0);
+                }
+            }
+            mode = next;
+        }
+    }
+    Ok(json!({"mode":mode}))
 }
 
 pub fn midi_timecode_source(session: &Session) -> Option<&str> {

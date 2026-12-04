@@ -59,9 +59,9 @@ pub(crate) mod sampler;
 pub mod sampler_macro;
 mod setup_more;
 pub use setup_more::{
-    ExternalTimecodeSpan, MIDI_SURFACE_PARAMETER_CC, MidiTimecodeFreewheel, MidiTimecodeLoss, RecordLocks, external_timecode_offset,
-    external_timecode_span, midi_machine_control, midi_machine_control_output, midi_surface, midi_surface_parameter, midi_timecode_freewheel,
-    midi_timecode_lock_frames, midi_timecode_source,
+    ExternalTimecodeSpan, MIDI_SURFACE_PARAMETER_CC, MidiTimecodeFreewheel, MidiTimecodeLoss, OnlineRecordPolicy, RecordLocks,
+    external_timecode_offset, external_timecode_span, midi_machine_control, midi_machine_control_output, midi_surface, midi_surface_parameter,
+    midi_timecode_freewheel, midi_timecode_lock_frames, midi_timecode_source, online_record_policy,
 };
 mod strip_silence;
 mod surround;

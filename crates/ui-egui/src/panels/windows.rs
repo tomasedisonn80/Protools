@@ -1305,6 +1305,27 @@ fn midi_timecode_input(app: &mut SoundApp, ui: &mut egui::Ui) {
     });
     ui.collapsing(crate::localization::text("External timecode span"), |ui| external_timecode_span_controls(app, ui));
     ui.collapsing(crate::localization::text("Timecode freewheel"), |ui| midi_timecode_freewheel_controls(app, ui));
+    online_record_policy_control(app, ui);
+}
+
+fn online_record_policy_control(app: &mut SoundApp, ui: &mut egui::Ui) {
+    use soundcraft_engine::cmd::{OnlineRecordPolicy, online_record_policy};
+    let text = crate::localization::text;
+    let current = online_record_policy(app.engine.session());
+    let label = |mode| {
+        text(match mode {
+            OnlineRecordPolicy::Manual => "Start manually",
+            OnlineRecordPolicy::AtLock => "Start when timecode locks",
+            OnlineRecordPolicy::SelectedRange => "Record the selected range",
+        })
+    };
+    egui::ComboBox::from_label(text("Online recording start")).selected_text(label(current)).show_ui(ui, |ui| {
+        for mode in OnlineRecordPolicy::ALL {
+            if ui.selectable_label(current == mode, label(mode)).clicked() && current != mode {
+                let _ = app.run("setup.online_record_policy", json!({"mode":mode}));
+            }
+        }
+    });
 }
 
 fn midi_timecode_freewheel_controls(app: &mut SoundApp, ui: &mut egui::Ui) {

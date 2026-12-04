@@ -48,6 +48,7 @@ impl SoundApp {
             routed_recorder: None,
             record_start: 0,
             waiting_for_midi_note: false,
+            pending_online_record: None,
             deck_rehearsal: false,
             punch: None,
             renderer_punch: Vec::new(),

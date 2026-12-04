@@ -15,6 +15,13 @@ mod renderer_punch_tests;
 
 const AUTOMATION_PASS: &str = "automation_pass";
 
+#[derive(Clone, Copy)]
+enum RecordStart {
+    Local,
+    AtTimecode(Samples),
+    Bounded(Range),
+}
+
 fn arm_capture(
     recorder: &mut soundcraft_playback::record::Recorder,
     destinations: Vec<(TrackId, Vec<usize>, PathBuf)>,
@@ -244,6 +251,7 @@ impl SoundApp {
 
     pub(crate) fn stop_play(&mut self) {
         self.cancel_picture_start();
+        self.cancel_online_recording();
         self.midi_chase_clock = None;
         self.midi_freewheeling = false;
         if self.is_playing() {
@@ -335,6 +343,10 @@ impl SoundApp {
     }
 
     fn toggle_recording(&mut self) {
+        if self.cancel_online_recording() {
+            self.ui.status = crate::localization::text("Online recording canceled").into();
+            return;
+        }
         let playing = self.is_playing();
         if self.engine.transport.recording {
             if playing {
@@ -352,10 +364,40 @@ impl SoundApp {
     }
 
     fn start_recording(&mut self, fallback: Option<RecordingFallback<'_>>) -> bool {
-        self.start_recording_in(fallback, None)
+        use soundcraft_engine::cmd::{OnlineRecordPolicy, online_record_policy};
+        let session = self.engine.session();
+        let mode = online_record_policy(session);
+        if fallback.is_some() || mode == OnlineRecordPolicy::Manual || !session.edit.flag("options.transport_online") {
+            return self.start_recording_in(fallback, RecordStart::Local);
+        }
+        let Some(source) = self.online_timecode_source() else {
+            self.ui.status = crate::localization::text("Choose a MIDI Timecode source before starting online recording").into();
+            return false;
+        };
+        if !soundcraft_engine::io::records_audio(&self.engine) && !soundcraft_engine::io::records_midi(&self.engine) {
+            self.ui.status = crate::localization::text("Record-enable a track before starting online recording").into();
+            return false;
+        }
+        let range = (mode == OnlineRecordPolicy::SelectedRange).then_some(session.edit.selection);
+        if range.is_some_and(|range| range.is_empty() || range.start < 0 || range.end > soundcraft_time::MAX_POSITION) {
+            self.ui.status = crate::localization::text("Select a non-empty timeline range for online recording").into();
+            return false;
+        }
+        self.pending_online_record = Some(crate::state::PendingOnlineRecord { source: source.to_owned(), mode, range });
+        self.engine.transport.record_ready = true;
+        self.ui.status = crate::localization::text("Waiting for moving MIDI Timecode to start recording").into();
+        true
     }
 
-    fn start_recording_in(&mut self, fallback: Option<RecordingFallback<'_>>, remote: Option<Range>) -> bool {
+    fn cancel_online_recording(&mut self) -> bool {
+        if self.pending_online_record.take().is_none() {
+            return false;
+        }
+        self.engine.transport.record_ready = false;
+        true
+    }
+
+    fn start_recording_in(&mut self, fallback: Option<RecordingFallback<'_>>, start: RecordStart) -> bool {
         self.cancel_picture_start();
         if fallback.is_none() && matches!(self.dialogs.open, Some(crate::dialogs::Dialog::RecoverRecording(_))) {
             return false;
@@ -377,7 +419,8 @@ impl SoundApp {
         let audio_tracks = soundcraft_engine::io::records_audio(&self.engine);
         let midi_tracks = soundcraft_engine::io::records_midi(&self.engine);
         let midi_ready = midi_tracks && self.midi_connected();
-        let wait_for_note = remote.is_none() && !self.is_playing() && midi_tracks && self.engine.session().edit.flag("options.midi_wait_for_note");
+        let local = matches!(start, RecordStart::Local);
+        let wait_for_note = local && !self.is_playing() && midi_tracks && self.engine.session().edit.flag("options.midi_wait_for_note");
         if wait_for_note {
             if audio_tracks {
                 self.ui.status =
@@ -402,9 +445,10 @@ impl SoundApp {
         let takes = if audio_tracks {
             // An audio track is record-enabled: its audio has to be recordable. A pass that would
             // quietly record only the MIDI tracks is refused, with the reason.
-            match self.arm_recorder(fallback, remote.map(|range| range.len())) {
+            let duration = if let RecordStart::Bounded(range) = start { Some(range.len()) } else { None };
+            match self.arm_recorder(fallback, duration) {
                 Ok(takes) => takes,
-                Err(TakePlanError::Unavailable(failures)) if remote.is_none() => {
+                Err(TakePlanError::Unavailable(failures)) if local => {
                     let directory = self.suggest_recording_fallback();
                     self.dialogs.open_recording_recovery(self.doc_epoch, failures, directory);
                     return false;
@@ -422,11 +466,11 @@ impl SoundApp {
                 crate::localization::text("Cannot record: no MIDI input device is connected (Setup > Playback Engine lists them)").into();
             return false;
         };
-        self.begin_recording(takes, wait_for_note, remote);
+        self.begin_recording(takes, wait_for_note, start);
         true
     }
 
-    fn begin_recording(&mut self, takes: Vec<soundcraft_engine::io::Take>, wait_for_note: bool, remote: Option<Range>) {
+    fn begin_recording(&mut self, takes: Vec<soundcraft_engine::io::Take>, wait_for_note: bool, start: RecordStart) {
         self.lost_shown = 0;
         self.renderer_punch.clear();
         self.begin_midi_take(wait_for_note);
@@ -442,10 +486,17 @@ impl SoundApp {
         if !self.automation_recording_allowed() {
             self.reset_record_automation_span();
         }
-        if let Some(range) = remote {
-            self.record_start = range.start;
-            self.punch = Some(range);
-            self.start_record_transport(range.start, Some(range.end), None, false);
+        if let Some((from, range)) = match start {
+            RecordStart::Local => None,
+            RecordStart::AtTimecode(at) => Some((at, None)),
+            RecordStart::Bounded(range) => Some((range.start, Some(range))),
+        } {
+            self.record_start = from;
+            self.punch = range;
+            if let Some(player) = &self.player {
+                player.set_speed(1.0);
+            }
+            self.start_record_transport(from, range.map(|range| range.end), None, false);
             self.plan_recording(takes, None);
             return;
         }
@@ -2232,6 +2283,13 @@ impl SoundApp {
     }
 
     pub(crate) fn receive_midi_timecode(&mut self) {
+        if self.pending_online_record.as_ref().is_some_and(|request| {
+            self.online_timecode_source() != Some(request.source.as_str())
+                || soundcraft_engine::cmd::online_record_policy(self.engine.session()) != request.mode
+        }) {
+            self.cancel_online_recording();
+            self.ui.status = crate::localization::text("Online recording canceled because its timecode settings changed").into();
+        }
         let online = self.online_timecode_source().is_some();
         let policy = soundcraft_engine::cmd::midi_timecode_freewheel(self.engine.session());
         let monitor_clock = online && policy.frames > 0 && !self.engine.transport.recording;
@@ -2271,10 +2329,14 @@ impl SoundApp {
         let Some((position, stable)) = position else { return };
         let session = self.engine.session();
         let span = soundcraft_engine::cmd::external_timecode_span(session);
-        if self.engine.transport.recording || (self.midi_chase_started && (span.is_none() || !position.locate)) {
+        let waiting_to_record = self.pending_online_record.is_some();
+        if self.engine.transport.recording
+            || (waiting_to_record && position.locate)
+            || (!waiting_to_record && self.midi_chase_started && (span.is_none() || !position.locate))
+        {
             return;
         }
-        if let Some(required) = lock.filter(|&required| !self.midi_chase_started && stable < required) {
+        if let Some(required) = lock.filter(|&required| (waiting_to_record || !self.midi_chase_started) && stable < required) {
             self.ui.status =
                 crate::localized_format!("Waiting for stable MIDI Timecode ({stable}/{required} frames)", stable = stable, required = required);
             return;
@@ -2286,6 +2348,31 @@ impl SoundApp {
         if !(0..=soundcraft_time::MAX_POSITION).contains(&at) {
             if span.is_some() {
                 self.ui.status = crate::localization::text("Incoming MIDI Timecode is outside the session timeline").into();
+            }
+            return;
+        }
+        if let Some(request) = &self.pending_online_record {
+            let start = if let Some(range) = request.range {
+                if at < range.start {
+                    self.ui.status = crate::localization::text("Locked to MIDI Timecode. Waiting for the selected record start.").into();
+                    return;
+                }
+                // A moving MTC address is decoded every two frames. Accept the first update
+                // at the boundary, and require a new record request after a late start or seek.
+                let update = position.rate.samples_at_frame(2, session.sample_rate).max(1);
+                if at >= range.end || at - range.start >= update {
+                    self.cancel_online_recording();
+                    self.ui.status = crate::localization::text("MIDI Timecode passed the selected record start").into();
+                    return;
+                }
+                RecordStart::Bounded(range)
+            } else {
+                RecordStart::AtTimecode(at)
+            };
+            self.cancel_online_recording();
+            if self.start_recording_in(None, start) {
+                self.midi_chase_started = true;
+                self.ui.status = crate::localization::text("Recording in sync with MIDI Timecode").into();
             }
             return;
         }
@@ -2386,6 +2473,7 @@ impl SoundApp {
             match r {
                 TransportRequest::ResetSession => {
                     self.cancel_picture_start();
+                    self.cancel_online_recording();
                     self.video.reset_presentation();
                     self.last_pulled_picture_position = None;
                     self.waiting_for_midi_note = false;
@@ -2416,7 +2504,11 @@ impl SoundApp {
                     self.main_meter = MeterDisplay::default();
                 }
                 TransportRequest::Play => {
-                    if !self.is_playing() && !self.waiting_for_midi_note && self.pending_picture_start.is_none() {
+                    if !self.is_playing()
+                        && !self.waiting_for_midi_note
+                        && self.pending_online_record.is_none()
+                        && self.pending_picture_start.is_none()
+                    {
                         self.play_with_record_lock();
                     }
                 }
@@ -2449,7 +2541,8 @@ impl SoundApp {
                     self.stop_play();
                 }
                 TransportRequest::TogglePlay => {
-                    if self.is_playing() || self.waiting_for_midi_note || self.pending_picture_start.is_some() {
+                    if self.is_playing() || self.waiting_for_midi_note || self.pending_online_record.is_some() || self.pending_picture_start.is_some()
+                    {
                         self.stop_play();
                     } else {
                         self.play_with_record_lock();
@@ -2555,7 +2648,7 @@ impl SoundApp {
             && !self.waiting_for_midi_note
             && !self.deck_rehearsal
             && !self.quit_requested
-            && self.start_recording_in(None, Some(range))
+            && self.start_recording_in(None, RecordStart::Bounded(range))
         {
             self.ui.status = crate::localization::text("Recording the remote Auto Edit range").into();
         }
@@ -2640,6 +2733,9 @@ impl SoundApp {
 
 #[cfg(all(test, target_os = "linux"))]
 mod remote_auto_edit_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod online_record_tests;
 
 #[cfg(test)]
 mod tests {

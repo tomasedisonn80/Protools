@@ -32,3 +32,9 @@ pub(crate) struct PendingPictureStart {
     pub looped: Option<soundcraft_time::Range>,
     pub deadline: f64,
 }
+
+pub(crate) struct PendingOnlineRecord {
+    pub source: String,
+    pub mode: soundcraft_engine::cmd::OnlineRecordPolicy,
+    pub range: Option<soundcraft_time::Range>,
+}
