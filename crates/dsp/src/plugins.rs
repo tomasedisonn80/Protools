@@ -1,6 +1,7 @@
 //! The built-in plugins and their registry.
 
 pub mod auto_pan;
+pub mod band_splitter;
 pub mod convolution;
 pub mod drums;
 pub mod dynamics;
@@ -23,6 +24,7 @@ use crate::{Plugin, PluginInfo};
 pub(crate) static REGISTRY: &[&PluginInfo] = &[
     &eq::EQ1_INFO,
     &eq::EQ7_INFO,
+    &band_splitter::INFO,
     &dynamics::COMP_INFO,
     &multiband::INFO,
     &dynamics::GATE_INFO,
@@ -63,6 +65,7 @@ pub(crate) fn instantiate(id: &str) -> Option<Box<dyn Plugin>> {
     Some(match id {
         "eq_1band" => Box::new(eq::Eq1::new()),
         "eq_7band" => Box::new(eq::Eq7::new()),
+        "band_splitter" => Box::new(band_splitter::BandSplitter::new()),
         "compressor" => Box::new(dynamics::Compressor::new()),
         "multiband_compressor" => Box::new(multiband::MultibandCompressor::new()),
         "expander_gate" => Box::new(dynamics::ExpanderGate::new()),

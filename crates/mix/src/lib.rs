@@ -109,6 +109,7 @@ pub use offline::{
 };
 pub use pan::itu_stereo_fold;
 use pan::{PanSpec, apply_matrix_span, build_matrix};
+pub use plugin_aux::{AuxOutputPort, plugin_auxiliary_outputs};
 pub use routing::solo_mutes;
 use routing::{FaderListen, RouteSettings, any_solo, processing_order, structure_fingerprint};
 use strip::{Block, BusBuf, LiveInput, SlotCtx, Strip, StripWidths, apply_params, contain_failure, note_insert_latency, process_strip, strip_format};

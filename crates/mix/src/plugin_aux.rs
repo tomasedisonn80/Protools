@@ -1,8 +1,33 @@
 use crate::send_automation::SignalAge;
 use crate::strip::{BusBuf, DelayLine};
+use soundcraft_dsp::plugins::band_splitter;
 use soundcraft_dsp::{Plugin, PluginAuxOutput};
-use soundcraft_model::{BusId, Session, TrackId, plugin_aux};
+use soundcraft_model::{BusId, Session, TrackId, TrackKind, plugin_aux};
 use std::collections::HashMap;
+
+/// A named auxiliary plug-in output and the bus width it requires.
+pub struct AuxOutputPort {
+    pub id: u32,
+    pub name: String,
+    pub channels: usize,
+}
+
+/// Resolve the output ports of the insert or instrument at the given track position.
+pub fn plugin_auxiliary_outputs(session: &Session, track: TrackId, slot: Option<usize>) -> Vec<AuxOutputPort> {
+    let Some(track) = session.track(track).filter(|track| track.kind != TrackKind::Master) else { return Vec::new() };
+    let insert = slot.map_or(track.instrument.as_ref(), |slot| track.mixer.inserts.get(slot).and_then(Option::as_ref));
+    let Some(insert) = insert else { return Vec::new() };
+    if let Some(slot) = slot
+        && insert.plugin == band_splitter::INFO.id
+    {
+        let channels = crate::insert_processing_width(track, crate::master_path_width(session, track), slot);
+        return band_splitter::OUTPUTS.into_iter().map(|(id, name)| AuxOutputPort { id, name: name.to_string(), channels }).collect();
+    }
+    soundcraft_clap_host::auxiliary_outputs(&insert.plugin)
+        .into_iter()
+        .map(|port| AuxOutputPort { id: port.id, name: port.name, channels: port.channels as usize })
+        .collect()
+}
 
 #[derive(Default)]
 pub(crate) struct AuxOutputs {

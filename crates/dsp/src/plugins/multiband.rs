@@ -40,17 +40,21 @@ fn butterworth(kind: FilterType, hz: f32, rate: f32) -> Coeffs {
 }
 
 impl Crossover {
-    fn set(&mut self, low: Coeffs, high: Coeffs) {
+    pub(super) fn coefficients(frequency: f32, rate: f32) -> [Coeffs; 2] {
+        [butterworth(FilterType::LowPass, frequency, rate), butterworth(FilterType::HighPass, frequency, rate)]
+    }
+
+    pub(super) fn set(&mut self, [low, high]: [Coeffs; 2]) {
         self.low.iter_mut().for_each(|section| section.coeffs = low);
         self.high.iter_mut().for_each(|section| section.coeffs = high);
     }
 
-    fn reset(&mut self) {
+    pub(super) fn reset(&mut self) {
         self.low.iter_mut().chain(&mut self.high).for_each(Biquad::reset);
     }
 
     #[inline]
-    fn split(&mut self, sample: f32) -> [f32; 2] {
+    pub(super) fn split(&mut self, sample: f32) -> [f32; 2] {
         let [low_a, low_b] = &mut self.low;
         let [high_a, high_b] = &mut self.high;
         [low_b.process_sample(low_a.process_sample(sample)), high_b.process_sample(high_a.process_sample(sample))]
@@ -101,12 +105,12 @@ impl MultibandCompressor {
         // Keep the sections separated even when the host's Nyquist frequency is unusually low.
         let high = self.p.v(1).clamp(self.rate * 0.002, self.rate * 0.45);
         let low = self.p.v(0).clamp(self.rate * 0.001, high * 0.9);
-        let low_coeffs = (butterworth(FilterType::LowPass, low, self.rate), butterworth(FilterType::HighPass, low, self.rate));
-        let high_coeffs = (butterworth(FilterType::LowPass, high, self.rate), butterworth(FilterType::HighPass, high, self.rate));
+        let low_coeffs = Crossover::coefficients(low, self.rate);
+        let high_coeffs = Crossover::coefficients(high, self.rate);
         let phase = butterworth(FilterType::AllPass, high, self.rate);
         for channel in &mut self.channels {
-            channel.low_split.set(low_coeffs.0, low_coeffs.1);
-            channel.high_split.set(high_coeffs.0, high_coeffs.1);
+            channel.low_split.set(low_coeffs);
+            channel.high_split.set(high_coeffs);
             channel.low_phase.coeffs = phase;
         }
     }
