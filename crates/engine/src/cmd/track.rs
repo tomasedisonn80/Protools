@@ -182,7 +182,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Commit...",
             ["Track"],
             Some("Alt+Shift+C"),
-            "{tracks?, preserve_clips?: bool} (default: one clip per track)",
+            "{tracks?, preserve_clips?: bool, merge_tails?: bool} (merge_tails keeps separate clips unless an audible tail bridges them)",
             has_selection,
             commit
         ),
@@ -1398,14 +1398,20 @@ fn sort_tracks(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
-    let preserve_clips = match p.get("preserve_clips") {
-        Some(value) => value.as_bool().ok_or_else(|| bad("track.commit", "`preserve_clips` must be a boolean"))?,
-        None => false,
+    use crate::io::CommitLayout;
+    let flag = |key: &str| match p.get(key) {
+        Some(value) => value.as_bool().ok_or_else(|| bad("track.commit", format!("`{key}` must be a boolean"))),
+        None => Ok(false),
+    };
+    let layout = match (flag("preserve_clips")?, flag("merge_tails")?) {
+        (_, true) => CommitLayout::MergeTails,
+        (true, false) => CommitLayout::Separate,
+        _ => CommitLayout::Consolidated,
     };
     let tracks = tracks_required(e, "track.commit", p)?;
     let mut out = Vec::new();
     for t in tracks {
-        if let Some(id) = crate::io::commit_track_with_boundaries(e, t, preserve_clips)? {
+        if let Some(id) = crate::io::commit_track_with_boundaries(e, t, layout)? {
             out.push(id);
         }
     }

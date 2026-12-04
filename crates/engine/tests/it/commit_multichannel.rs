@@ -205,3 +205,54 @@ fn commit_as_separate_clips_keeps_the_original_gap_and_audible_delay_tails() {
     assert!(engine.undo());
     assert_eq!(engine.session(), before.as_ref());
 }
+
+#[test]
+fn commit_merges_bridging_tails_and_captures_the_full_reported_insert_chain() {
+    let mut session = Session::new("Original long-tail fixture", SampleRate::new(8_000).unwrap());
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Delayed impulses"));
+    let mut pcm = vec![vec![0.0; 64]; 2];
+    pcm[0][8] = 0.7;
+    pcm[1][8] = -0.55;
+    let source = io::add_source(&mut session, "Generated stereo impulses", AudioBuffer { sample_rate: 8_000, channels: pcm }, None, FileFormat::Wav);
+    let starts = [8_000, 14_000, 52_000];
+    for (start, label) in starts.into_iter().zip(["First", "Second", "Detached"]) {
+        let id = session.new_clip_id();
+        soundcraft_engine::edit::place_clip(&mut session, track, Clip::audio(id, label, source, 0, start, 64));
+    }
+    for (index, time) in [250.0, 2_000.0].into_iter().enumerate() {
+        let mut delay = Insert::new("mod_delay");
+        delay.params.extend([("time".to_owned(), time), ("feedback".to_owned(), 0.0), ("mix".to_owned(), 100.0)]);
+        session.track_mut(track).unwrap().mixer.inserts[index] = Some(delay);
+    }
+    session.edit.selected_tracks = vec![track];
+    let mut engine = Engine::new(session);
+    let before = engine.session_arc();
+    let area = Range::new(0, 73_000);
+    let continuous = soundcraft_mix::render_track_pre_fader(&before, track, area);
+
+    let result = engine.execute("track.commit", &json!({"tracks": [track.0], "merge_tails": true})).unwrap();
+    let output = TrackId(result["tracks"][0].as_u64().unwrap());
+    let [merged, detached] = engine.session().track(output).unwrap().clips() else { panic!("expected one merged region and one detached region") };
+    assert_eq!((merged.start, detached.start), (starts[0], starts[2]));
+    assert!(merged.end() > starts[1] + 18_008 && merged.end() < detached.start);
+    assert!(detached.end() > starts[2] + 18_008);
+    assert_eq!(detached.source_offset(), starts[2]);
+
+    let rendered = soundcraft_mix::render_clips(engine.session(), output, area);
+    for start in starts {
+        let echo = (start + 18_008) as usize;
+        let local_peak = |audio: &[Vec<f32>], channel: usize, sign: f32| {
+            audio[channel][echo - 5..=echo + 5].iter().map(|sample| sample * sign).fold(0.0_f32, f32::max)
+        };
+        for (channel, sign) in [(0, 1.0), (1, -1.0)] {
+            let peak = local_peak(&rendered, channel, sign);
+            let reference = local_peak(&continuous, channel, sign);
+            assert!(peak > 0.2 && (peak - reference).abs() < 0.000_04, "channel {channel} impulse near {echo}: {peak} (reference {reference})");
+        }
+    }
+    for (wet, expected) in rendered.iter().flatten().zip(continuous.iter().flatten()) {
+        assert!((wet - expected).abs() < 0.000_04, "the committed waveform changed a rendered sample");
+    }
+    assert!(engine.undo());
+    assert_eq!(engine.session(), before.as_ref());
+}

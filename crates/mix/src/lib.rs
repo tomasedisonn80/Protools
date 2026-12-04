@@ -91,7 +91,8 @@ pub use midi::{
     MidiRtpQuantize, midi_clip_rtp, midi_note_chase_enabled, midi_rtp_delay_ms, midi_rtp_quantize,
 };
 pub use offline::{
-    MAX_RENDER_SAMPLES, RangeRender, fold_down_stereo, render_bus, render_clips, render_range, render_track_pre_fader, source_channels,
+    MAX_RENDER_SAMPLES, RangeRender, fold_down_stereo, render_bus, render_clips, render_range, render_track_pre_fader,
+    render_track_pre_fader_with_tail, source_channels, track_insert_tail_end,
 };
 pub use pan::itu_stereo_fold;
 use pan::{PanSpec, apply_matrix, apply_matrix_span, build_matrix};

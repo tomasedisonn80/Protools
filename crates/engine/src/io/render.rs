@@ -83,12 +83,21 @@ pub fn render_clip_gain(e: &mut Engine, cmd: &str, id: soundcraft_model::ClipId)
     Ok(true)
 }
 
-/// Commit a track's inserts into a new audio track (Track › Commit).
-pub fn commit_track(e: &mut Engine, t: TrackId) -> Result<Option<TrackId>> {
-    commit_track_with_boundaries(e, t, false)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommitLayout {
+    Consolidated,
+    Separate,
+    MergeTails,
 }
 
-pub(crate) fn commit_track_with_boundaries(e: &mut Engine, t: TrackId, preserve_clips: bool) -> Result<Option<TrackId>> {
+const COMMIT_TAIL_FLOOR: f32 = 0.000_031_623; // -90 dBFS
+
+/// Commit a track's inserts into a new audio track (Track › Commit).
+pub fn commit_track(e: &mut Engine, t: TrackId) -> Result<Option<TrackId>> {
+    commit_track_with_boundaries(e, t, CommitLayout::Consolidated)
+}
+
+pub(crate) fn commit_track_with_boundaries(e: &mut Engine, t: TrackId, layout: CommitLayout) -> Result<Option<TrackId>> {
     let s = e.session();
     let Some(tr) = s.track(t) else { return Ok(None) };
     if !tr.kind.is_audio_path() || tr.kind == TrackKind::Master {
@@ -106,20 +115,31 @@ pub(crate) fn commit_track_with_boundaries(e: &mut Engine, t: TrackId, preserve_
         ));
     }
     let too_long = || EngineError::BadParams("track.commit".into(), format!("`{}` is too long to commit within the offline render limit", tr.name));
-    let end = end.checked_add(s.sample_rate.samples(2.0)).ok_or_else(too_long)?;
-    let frames = usize::try_from(end).map_err(|_| too_long())?;
-    // The shared renderer uses a stereo main mix for mono, then folds it back to mono.
-    // Reject requests it would truncate before rendering or replacing the source track.
-    if frames > soundcraft_mix::MAX_RENDER_SAMPLES / fmt.channels().max(2) {
-        return Err(too_long());
-    }
-    let range = Range::new(0, end);
-    let audio = soundcraft_mix::render_track_pre_fader(s, t, range);
-    if audio.len() != fmt.channels() || audio.iter().any(|channel| channel.len() != frames) {
+    let minimum_tail = s.sample_rate.samples(2.0);
+    let name = format!("{}.cm", tr.name);
+    let regions = match layout {
+        CommitLayout::Consolidated => Vec::new(),
+        CommitLayout::Separate => source_regions(tr.clips()),
+        CommitLayout::MergeTails => merge_bridged_regions(s, tr, minimum_tail as usize).ok_or_else(too_long)?,
+    };
+    let (range, audio) = if layout == CommitLayout::MergeTails {
+        let end = regions.last().map_or(end, |(region, _)| region.end.max(end));
+        let audio = soundcraft_mix::render_track_pre_fader_with_tail(s, t, Range::new(0, end), minimum_tail as usize).ok_or_else(too_long)?;
+        let frames = audio.first().map_or(0, Vec::len);
+        (Range::new(0, frames as Samples), audio)
+    } else {
+        let end = end.checked_add(minimum_tail).ok_or_else(too_long)?;
+        let frames = usize::try_from(end).map_err(|_| too_long())?;
+        if frames > render_limit(fmt.channels().max(2)) {
+            return Err(too_long());
+        }
+        let range = Range::new(0, end);
+        (range, soundcraft_mix::render_track_pre_fader(s, t, range))
+    };
+    if audio.len() != fmt.channels() || audio.iter().any(|channel| channel.len() as Samples != range.len()) {
         return Err(EngineError::Io("track commit did not render the complete channel format and range".into()));
     }
-    let name = format!("{}.cm", tr.name);
-    let regions = if preserve_clips { committed_regions(tr.clips(), &audio, range, &name) } else { vec![(range, name.clone())] };
+    let regions = if layout == CommitLayout::Consolidated { vec![(range, name.clone())] } else { committed_regions(regions, &audio, range, &name) };
     let mixer = tr.mixer.clone();
     let buf = AudioBuffer { sample_rate: s.sample_rate.hz(), channels: audio };
     let s = e.session_mut();
@@ -147,8 +167,7 @@ pub(crate) fn commit_track_with_boundaries(e: &mut Engine, t: TrackId, preserve_
 
 /// Retain the clip positions and examine the rendered gaps for audible effect output. All
 /// regions share the same rendered source so separate edits can still expose neighboring audio.
-fn committed_regions(clips: &[Clip], audio: &[Vec<f32>], render: Range, track_name: &str) -> Vec<(Range, String)> {
-    let mut regions = source_regions(clips);
+fn committed_regions(mut regions: Vec<(Range, String)>, audio: &[Vec<f32>], render: Range, track_name: &str) -> Vec<(Range, String)> {
     for index in 0..regions.len() {
         let next = regions.get(index + 1).map_or(render.end, |(region, _)| region.start);
         if let Some((region, _)) = regions.get_mut(index) {
@@ -162,6 +181,26 @@ fn committed_regions(clips: &[Clip], audio: &[Vec<f32>], render: Range, track_na
     regions
 }
 
+/// Probe each potentially trailing region on its own so a later clip's own signal cannot be
+/// mistaken for a bridging echo. The probes only decide boundaries. The committed PCM is still
+/// rendered once through the uninterrupted track chain.
+fn merge_bridged_regions(s: &Session, track: &soundcraft_model::Track, minimum_tail: usize) -> Option<Vec<(Range, String)>> {
+    let regions = source_regions(track.clips());
+    let inserts = track.mixer.inserts.iter().flatten().any(|insert| insert.active && !insert.bypass);
+    if regions.len() < 2 || (!inserts && track.instrument.is_none()) {
+        return Some(regions);
+    }
+    let count = regions.len();
+    let mut merged = Vec::new();
+    for (index, (mut region, name)) in regions.into_iter().enumerate() {
+        if index + 1 < count {
+            region.end = soundcraft_mix::track_insert_tail_end(s, track.id, region, minimum_tail, COMMIT_TAIL_FLOOR)?;
+        }
+        push_region(&mut merged, region, name);
+    }
+    Some(merged)
+}
+
 /// Overlapping source edits already contribute to the same rendered samples.
 fn source_regions(clips: &[Clip]) -> Vec<(Range, String)> {
     let mut sorted: Vec<_> = clips.iter().filter(|clip| clip.end() > clip.start.max(0)).collect();
@@ -169,26 +208,29 @@ fn source_regions(clips: &[Clip]) -> Vec<(Range, String)> {
     let mut regions: Vec<(Range, String)> = Vec::new();
     for clip in sorted {
         let range = Range::new(clip.start.max(0), clip.end());
-        if let Some((last, _)) = regions.last_mut()
-            && range.start < last.end
-        {
-            last.end = last.end.max(range.end);
-        } else {
-            regions.push((range, format!("{}.cm", clip.name)));
-        }
+        push_region(&mut regions, range, format!("{}.cm", clip.name));
     }
     regions
+}
+
+fn push_region(regions: &mut Vec<(Range, String)>, range: Range, name: String) {
+    if let Some((last, _)) = regions.last_mut()
+        && range.start < last.end
+    {
+        last.end = last.end.max(range.end);
+    } else {
+        regions.push((range, name));
+    }
 }
 
 /// Last audible frame's exclusive end. The noise floor avoids turning numerical residue into
 /// a visible region while retaining the original PCM in the shared source.
 fn audible_end(audio: &[Vec<f32>], range: Range) -> Option<Samples> {
-    const FLOOR: f32 = 0.000_031_623; // -90 dBFS
     let start = usize::try_from(range.start).ok()?;
     let end = usize::try_from(range.end).ok()?;
     audio
         .iter()
-        .filter_map(|channel| channel.get(start..end)?.iter().rposition(|sample| sample.abs() > FLOOR))
+        .filter_map(|channel| channel.get(start..end)?.iter().rposition(|sample| sample.abs() > COMMIT_TAIL_FLOOR))
         .max()
         .map(|index| range.start + index as Samples + 1)
 }

@@ -2035,3 +2035,4 @@ automation	trim	微调
 	Recall Window Configuration	调出窗口配置
 	Undo Layout Recall	撤销布局调出
 	Redo Layout Recall	重做布局调出
+	Commit and Merge Overlapping Tails	提交并合并重叠尾音

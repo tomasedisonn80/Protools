@@ -250,12 +250,97 @@ pub fn render_clips(s: &Session, track: TrackId, range: Range) -> Vec<Vec<f32>> 
 
 /// Render one track through its inserts (pre-fader) — Commit / Freeze.
 pub fn render_track_pre_fader(s: &Session, track: TrackId, range: Range) -> Vec<Vec<f32>> {
+    let solo = track_render_session(s, track, None);
+    fold_committed_mono(s, track, render_range(&solo, range, 1024))
+}
+
+/// Capture a full track render plus the tail allowed by the live instances' reports.
+pub fn render_track_pre_fader_with_tail(s: &Session, track: TrackId, range: Range, minimum_tail: usize) -> Option<Vec<Vec<f32>>> {
+    let solo = track_render_session(s, track, None);
+    let mut out = vec![Vec::new(); source_channels(&solo, None)];
+    stream_track_and_tail(&solo, track, range, minimum_tail, |audio, frames, _| {
+        for (target, channel) in out.iter_mut().zip(audio) {
+            target.extend_from_slice(channel.get(..frames).unwrap_or_default());
+        }
+    })?;
+    Some(fold_committed_mono(s, track, out))
+}
+
+/// Measure how far the audible tail of just the source clips in `range` extends.
+pub fn track_insert_tail_end(s: &Session, track: TrackId, range: Range, minimum_tail: usize, floor: f32) -> Option<Samples> {
+    let solo = track_render_session(s, track, Some(range));
+    let source_frames = usize::try_from(range.len()).ok()?;
+    let mono = s.track(track).is_some_and(|t| t.channels() == 1);
+    let floor = if mono { floor / std::f32::consts::SQRT_2 } else { floor };
+    let mut end = range.end;
+    stream_track_and_tail(&solo, track, range, minimum_tail, |audio, frames, elapsed| {
+        let after_source = source_frames.saturating_sub(elapsed);
+        let last = audio.iter().filter_map(|channel| channel.get(after_source..frames)?.iter().rposition(|sample| sample.abs() > floor)).max();
+        if let Some(last) = last {
+            end = range.start.saturating_add((elapsed + after_source + last + 1) as Samples);
+        }
+    })?;
+    Some(end)
+}
+
+fn stream_track_and_tail(
+    s: &Session,
+    track: TrackId,
+    range: Range,
+    minimum_tail: usize,
+    mut consume: impl FnMut(&[Vec<f32>], usize, usize),
+) -> Option<()> {
+    let len = usize::try_from(range.len()).ok()?;
+    let max = MAX_RENDER_SAMPLES / source_channels(s, None).max(1);
+    if len == 0 || len > max {
+        return None;
+    }
+    let mut render = RangeRender::new(s, None, range, 1024);
+    let mut elapsed = 0;
+    while let Some((chunk, frames)) = render.next_block(s) {
+        consume(chunk, frames, elapsed);
+        elapsed += frames;
+    }
+    let tail = active_track_tail(&render.eng, s, track).max(minimum_tail);
+    if tail > max.saturating_sub(len) {
+        return None;
+    }
+    render.total = render.total.saturating_add(tail);
+    while let Some((chunk, frames)) = render.next_block(s) {
+        consume(chunk, frames, elapsed);
+        elapsed += frames;
+    }
+    (elapsed == len + tail).then_some(())
+}
+
+fn active_track_tail(engine: &MixEngine, session: &Session, track: TrackId) -> usize {
+    let (Some(strip), Some(track)) = (engine.strips.get(&track), session.track(track)) else { return 0 };
+    let tail = strip.instrument.as_ref().filter(|plugin| !plugin.failed).map_or(0, |plugin| plugin.plugin.tail_samples());
+    track
+        .mixer
+        .inserts
+        .iter()
+        .zip(&strip.plugins)
+        .filter_map(|(insert, plugin)| {
+            let insert = insert.as_ref()?;
+            let plugin = plugin.as_ref()?;
+            (insert.active && !insert.bypass && !plugin.failed).then(|| plugin.plugin.tail_samples())
+        })
+        .fold(tail, usize::saturating_add)
+}
+
+fn track_render_session(s: &Session, track: TrackId, isolate: Option<Range>) -> Session {
     let mut solo = s.clone();
     // Multichannel tracks render into a main mix of their own format (straight through).
     let fmt = s.track(track).map_or(ChannelFormat::Stereo, |t| if t.channels() > 2 { t.format } else { ChannelFormat::Stereo });
     solo.outputs = vec![soundcraft_model::OutputPath { name: "Out".into(), first_channel: 0, format: fmt }];
     for t in &mut solo.tracks {
         if t.id == track {
+            if let Some(range) = isolate
+                && let Some(playlist) = t.playlist_mut()
+            {
+                playlist.clips.retain(|clip| clip.range().overlaps(&range));
+            }
             t.mixer.volume_db = 0.0;
             t.mixer.mute = false;
             t.mixer.solo = false;
@@ -271,13 +356,16 @@ pub fn render_track_pre_fader(s: &Session, track: TrackId, range: Range) -> Vec<
             t.inactive = true;
         }
     }
-    let mut out = render_range(&solo, range, 1024);
-    // Mono tracks: fold back to one channel (undo the centre pan law).
-    if s.track(track).is_some_and(|t| t.channels() == 1)
-        && let Some(l) = out.first().cloned()
-    {
-        let g = std::f32::consts::SQRT_2;
-        out = vec![l.iter().map(|x| x * g).collect()];
+    solo
+}
+
+fn fold_committed_mono(s: &Session, track: TrackId, mut out: Vec<Vec<f32>>) -> Vec<Vec<f32>> {
+    // Undo the centre pan law on a mono track.
+    if s.track(track).is_some_and(|t| t.channels() == 1) && !out.is_empty() {
+        out.truncate(1);
+        for sample in &mut out[0] {
+            *sample *= std::f32::consts::SQRT_2;
+        }
     }
     out
 }
