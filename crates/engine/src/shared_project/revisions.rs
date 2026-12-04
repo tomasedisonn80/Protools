@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 pub(super) const RESTORE: &str = "shared_project.restore_revision";
 const SAVE: &str = "shared_project.save_revision";
 const LIST: &str = "shared_project.revisions";
+const NOTE: &str = "shared_project.set_revision_note";
+const MAX_NOTE_BYTES: usize = 2048;
 const STORE: &str = ".soundcraft-revisions";
 const RECORD: &str = "revision.json";
 const OWNER: &str = "owner.json";
@@ -21,6 +23,8 @@ pub struct Revision {
     schema: u8,
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
     /// UTC seconds since the Unix epoch.
     pub created_at: u64,
 }
@@ -34,7 +38,8 @@ struct HistoryOwner {
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "shared_project.revisions", "Shared Project Versions...", ["File"], None, "{cache_root?, id?}", available, query),
-        cmd!(noundo "shared_project.save_revision", "Save Named Version", [], None, "{cache_root?, id?, name}", available, save),
+        cmd!(noundo "shared_project.save_revision", "Save Named Version", [], None, "{cache_root?, id?, name, note?: text}", available, save),
+        cmd!(noundo "shared_project.set_revision_note", "Set Shared Project Version Note", [], None, "{cache_root?, id?, revision, note}", available, set_note),
         cmd!(noundo "shared_project.restore_revision", "Restore Named Version", [], None, "{cache_root?, id?, revision}", available, restore),
     ]
 }
@@ -55,6 +60,27 @@ fn context(engine: &Engine, params: &Value, command: &str) -> Result<(PathBuf, C
 
 fn valid_name(name: &str) -> bool {
     !name.is_empty() && name == name.trim() && name.chars().count() <= 96 && !name.chars().any(char::is_control)
+}
+
+fn valid_note(note: &str) -> bool {
+    note.len() <= MAX_NOTE_BYTES && note.chars().all(|character| !character.is_control() || matches!(character, '\n' | '\t'))
+}
+
+fn note_param(params: &Value, command: &str) -> Result<String> {
+    let note = str_param(params, "note").ok_or_else(|| bad(command, "`note` must be text"))?;
+    let note = note.replace("\r\n", "\n").replace('\r', "\n");
+    valid_note(&note).then_some(note).ok_or_else(|| bad(command, "Enter a version note of up to 2,048 bytes."))
+}
+
+fn set_note(engine: &mut Engine, params: &Value) -> Result<Value> {
+    let id = str_param(params, "revision").ok_or_else(|| bad(NOTE, "choose a named version"))?;
+    let note = note_param(params, NOTE)?;
+    let (root, entry) = context(engine, params, NOTE)?;
+    let revision = update_revision(&root, &entry.id, id, |revision| {
+        revision.note = note;
+        Ok(())
+    })?;
+    Ok(json!({"revision_id": revision.id, "revision": revision}))
 }
 
 fn directory_present(path: &Path) -> Result<bool> {
@@ -109,7 +135,7 @@ fn read_revision(dir: &Path, revision: &str) -> Result<(Revision, PathBuf)> {
     }
     let folder = child_dir(dir, revision, false)?;
     let item: Revision = files::read_metadata(&folder.join(RECORD))?;
-    if item.schema != SCHEMA || item.id != revision || !valid_name(&item.name) {
+    if item.schema != SCHEMA || item.id != revision || !valid_name(&item.name) || !valid_note(&item.note) {
         return Err(error(&folder, "invalid shared revision metadata"));
     }
     Ok((item, folder))
@@ -153,6 +179,7 @@ fn save(engine: &mut Engine, params: &Value) -> Result<Value> {
         .map(str::trim)
         .filter(|name| valid_name(name))
         .ok_or_else(|| bad(SAVE, "choose a version name of up to 96 characters"))?;
+    let note = if params.get("note").is_some() { note_param(params, SAVE)? } else { String::new() };
     let (root, entry) = context(engine, params, SAVE)?;
     let (active_root, active_id, _) =
         active_cache(engine).ok_or_else(|| bad(SAVE, "open the shared project working copy before saving a version"))?;
@@ -161,11 +188,11 @@ fn save(engine: &mut Engine, params: &Value) -> Result<Value> {
     }
     let working_path = engine.path.as_deref().map(Path::new).ok_or_else(|| bad(SAVE, "the working copy has no path"))?;
     let dir = history(&entry, true)?.ok_or_else(|| bad(SAVE, "the shared revision directory is unavailable"))?;
-    let revision = with_history_lock(&dir, || publish(engine, working_path, &dir, name))?;
+    let revision = with_history_lock(&dir, || publish(engine, working_path, &dir, name, note))?;
     Ok(json!({"revision_id":revision.id,"revision":revision}))
 }
 
-fn publish(engine: &Engine, working_path: &Path, dir: &Path, name: &str) -> Result<Revision> {
+fn publish(engine: &Engine, working_path: &Path, dir: &Path, name: &str, note: String) -> Result<Revision> {
     if history_entries(dir)?.iter().any(|item| item.name.to_lowercase() == name.to_lowercase()) {
         return Err(bad(SAVE, "a version with that name is already saved"));
     }
@@ -174,7 +201,7 @@ fn publish(engine: &Engine, working_path: &Path, dir: &Path, name: &str) -> Resu
     let project = folder.path.join(filename);
     files::copy_portable(engine, &project, &[parent(working_path)?])?;
     files::load_complete(&project)?;
-    let revision = Revision { schema: SCHEMA, id: directory_id(&folder.path)?, name: name.to_owned(), created_at: stamp() };
+    let revision = Revision { schema: SCHEMA, id: directory_id(&folder.path)?, name: name.to_owned(), note, created_at: stamp() };
     files::write_metadata(&folder.path.join(RECORD), &revision, true)?;
     folder.keep();
     Ok(revision)
@@ -204,7 +231,7 @@ pub fn update_revision(cache_root: &Path, project_id: &str, revision_id: &str, e
         let (mut revision, folder) = read_revision(&dir, revision_id)?;
         let created_at = revision.created_at;
         edit(&mut revision)?;
-        if revision.id != revision_id || revision.created_at != created_at || !valid_name(&revision.name) {
+        if revision.id != revision_id || revision.created_at != created_at || !valid_name(&revision.name) || !valid_note(&revision.note) {
             return Err(error(&folder, "invalid version metadata update"));
         }
         if history_entries(&dir)?.iter().any(|other| other.id != revision.id && other.name.to_lowercase() == revision.name.to_lowercase()) {

@@ -11,13 +11,16 @@ pub struct SharedProjectVersions {
     cache: Option<(PathBuf, String)>,
     active: Option<String>,
     name: String,
+    note: String,
+    editing_note: Option<(String, String)>,
     revisions: Vec<Revision>,
     problem: Option<String>,
 }
 
 impl SharedProjectVersions {
     pub(super) fn new(engine: &Engine) -> Self {
-        let mut form = Self { cache: None, active: None, name: String::new(), revisions: Vec::new(), problem: None };
+        let mut form =
+            Self { cache: None, active: None, name: String::new(), note: String::new(), editing_note: None, revisions: Vec::new(), problem: None };
         match current_cache_status(engine) {
             Ok(Some(status)) => {
                 if let Some(root) = status.working_path.as_deref().and_then(|path| path.ancestors().nth(3)) {
@@ -56,6 +59,7 @@ impl SharedProjectVersions {
         }
         self.save_form(app, ui);
         let mut restore = None;
+        let mut edit_note = None;
         egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
             for revision in &self.revisions {
                 ui.push_id(&revision.id, |ui| {
@@ -67,34 +71,71 @@ impl SharedProjectVersions {
                         if self.active.as_deref() == Some(&revision.id) {
                             ui.label(text("Active Version"));
                         }
+                        let label = crate::localized_format!("Edit note for {}", revision.name);
+                        if ui.button(label).clicked() {
+                            edit_note = Some((revision.id.clone(), revision.note.clone()));
+                        }
                     });
+                    if !revision.note.is_empty() {
+                        ui.label(&revision.note);
+                    }
                 });
             }
         });
         if let (Some(revision), Some((root, id))) = (restore, &self.cache) {
             return (false, Some(("shared_project.restore_revision".into(), json!({"cache_root":root,"id":id,"revision":revision}))));
         }
+        if edit_note.is_some() {
+            self.editing_note = edit_note;
+        }
+        self.edit_note_form(app, ui);
         (!ui.button(text("Close")).clicked(), None)
     }
 
     fn save_form(&mut self, app: &mut SoundApp, ui: &mut Ui) {
         let Some((root, id)) = self.cache.clone() else { return };
-        ui.horizontal(|ui| {
-            let label = text("Version Name");
-            crate::widgets::named_text_field(ui.add(TextEdit::singleline(&mut self.name).hint_text(label).desired_width(225.0)), label);
-            let enabled = !self.name.trim().is_empty();
-            if ui.add_enabled(enabled, egui::Button::new(text("Save Named Version"))).clicked() {
-                match app.run("shared_project.save_revision", json!({"cache_root":root,"id":id,"name":self.name.trim()})) {
-                    Ok(value) => {
-                        if let Some(name) = value["revision"]["name"].as_str() {
-                            app.ui.status = crate::localized_format!("Saved version {}", name);
-                        }
-                        self.name.clear();
-                        self.refresh();
+        let label = text("Version Name");
+        crate::widgets::named_text_field(ui.add(TextEdit::singleline(&mut self.name).hint_text(label).desired_width(225.0)), label);
+        note_field(ui, "Version Note", &mut self.note);
+        let enabled = !self.name.trim().is_empty();
+        if ui.add_enabled(enabled, egui::Button::new(text("Save Named Version"))).clicked() {
+            match app.run("shared_project.save_revision", json!({"cache_root":root,"id":id,"name":self.name.trim(),"note":self.note})) {
+                Ok(value) => {
+                    if let Some(name) = value["revision"]["name"].as_str() {
+                        app.ui.status = crate::localized_format!("Saved version {}", name);
                     }
-                    Err(error) => self.problem = Some(crate::localization::error_text(&error)),
+                    self.name.clear();
+                    self.note.clear();
+                    self.refresh();
                 }
+                Err(error) => self.problem = Some(crate::localization::error_text(&error)),
             }
-        });
+        }
     }
+
+    fn edit_note_form(&mut self, app: &mut SoundApp, ui: &mut Ui) {
+        let (Some((root, project)), Some((revision, note))) = (&self.cache, &mut self.editing_note) else { return };
+        let Some(name) = self.revisions.iter().find(|record| &record.id == revision).map(|record| record.name.as_str()) else { return };
+        ui.label(crate::localized_format!("Editing note for {name}", name = name));
+        note_field(ui, "Edit Version Note", note);
+        let (save, cancel) =
+            ui.horizontal(|ui| (ui.button(text("Save Version Note")).clicked(), ui.button(text("Cancel Note Edit")).clicked())).inner;
+        if save {
+            match app.run("shared_project.set_revision_note", json!({"cache_root":root,"id":project,"revision":revision,"note":note})) {
+                Ok(_) => {
+                    app.ui.status = text("Version note saved.").into();
+                    self.editing_note = None;
+                    self.refresh();
+                }
+                Err(error) => self.problem = Some(crate::localization::error_text(&error)),
+            }
+        } else if cancel {
+            self.editing_note = None;
+        }
+    }
+}
+
+fn note_field(ui: &mut Ui, label: &'static str, note: &mut String) {
+    let label = ui.label(text(label));
+    ui.add(TextEdit::multiline(note).desired_rows(2).desired_width(330.0).char_limit(2_048)).labelled_by(label.id);
 }
