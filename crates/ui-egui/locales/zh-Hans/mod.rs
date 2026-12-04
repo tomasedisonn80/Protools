@@ -921,6 +921,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "MIDI input was dropped during the take: it is incomplete, and notes held at that point end there" => "录音过程中 MIDI 输入中断：该次录音不完整，当时按住的音符会在中断处结束",
         "MIDI tracks" => "MIDI 轨道",
         "MIDI..." => "MIDI...",
+        "Single MIDI track (Format 0)" => "单条 MIDI 轨道（格式 0）",
         "Machine Control Device ID" => "机器控制设备 ID",
         "Machine Control Source" => "机器控制源",
         "Machine Track Arming" => "机器轨道待录",

@@ -235,6 +235,11 @@ pub enum Dialog {
         destination: Option<TrackId>,
         import_audio: bool,
     },
+    ExportMidi {
+        title: String,
+        path: String,
+        single_track: bool,
+    },
     ExportAaf {
         title: String,
         path: String,
@@ -596,7 +601,7 @@ impl Dialogs {
             Dialog::SourceProperties(_) => "source_properties",
             Dialog::ElasticProperties(_) => "elastic_properties",
             Dialog::TrackBounce { .. } => "track_bounce",
-            Dialog::PathPrompt { .. } | Dialog::ExportAaf { .. } => "path",
+            Dialog::PathPrompt { .. } | Dialog::ExportAaf { .. } | Dialog::ExportMidi { .. } => "path",
             Dialog::ImportVideo { .. } => "import_video",
             Dialog::FieldRecorderMatch(_) => "field_recorder_match",
             Dialog::FieldRecorderExpansion(_) => "field_recorder_expand",
@@ -1223,6 +1228,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
             | "track.bounce"
             | "session.export_missing_plugins"
             | "file.export_aaf"
+            | "file.export_midi"
             | "file.export_omf"
             | "file.export_session_text"
             | "file.bounce_movie"
@@ -1689,7 +1695,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::SourceProperties(_) => "Audio Source Properties",
         Dialog::ElasticProperties(_) => "Elastic Properties",
         Dialog::TrackBounce { .. } => "Bounce Track",
-        Dialog::PathPrompt { title, .. } | Dialog::ExportAaf { title, .. } | Dialog::Number { title, .. } => title.as_str(),
+        Dialog::PathPrompt { title, .. } | Dialog::ExportAaf { title, .. } | Dialog::ExportMidi { title, .. } | Dialog::Number { title, .. } => {
+            title.as_str()
+        }
         Dialog::ImportVideo { .. } => "Import Video",
         Dialog::FieldRecorderMatch(_) => "Match Field Recorder Channel",
         Dialog::FieldRecorderExpansion(_) => "Expand Field Recorder Channels",
@@ -1864,6 +1872,13 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::ImportVideo { path, destination, import_audio } => {
                     action = import_video_form(app, ui, path, destination, import_audio, enter);
+                }
+                Dialog::ExportMidi { path, single_track, .. } => {
+                    crate::widgets::checkbox(ui, single_track, crate::localization::text("Single MIDI track (Format 0)"));
+                    action = path_prompt_form(app, ui, "file.export_midi", path, "path", enter).map(|(cmd, mut params)| {
+                        params["format"] = json!(u8::from(!*single_track));
+                        (cmd, params)
+                    });
                 }
                 Dialog::ExportAaf { path, render_fades, .. } => {
                     action = aaf_export_form(app, ui, path, render_fades, enter);

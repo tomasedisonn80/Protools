@@ -218,10 +218,15 @@ pub fn specs() -> Vec<CommandSpec> {
             let files = crate::io::bounce_stems_with(e, &dir, r, &craft_audio::EncodeOptions::new(format).with_bit_depth(bit_depth).with_dither(bool_or(p, "dither", true)), fold)?;
             Ok(json!({"files": files}))
         }),
-        cmd!(noundo "file.export_midi", "MIDI...", ["File", "Export"], None, "{path, tracks?}", always, |e, p| {
+        cmd!(noundo "file.export_midi", "MIDI...", ["File", "Export"], None, "{path, tracks?, format?: 0|1 (default 1)}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("file.export_midi", "`path` required"))?.to_string();
             let only = if p.get("tracks").is_some() || p.get("track").is_some() { Some(tracks_param(e, "file.export_midi", p)?) } else { None };
-            let bytes = crate::io::export_midi(e, only.as_deref())?;
+            let format = match p.get("format").map(Value::as_u64) {
+                Some(Some(0)) => 0,
+                Some(Some(1)) | None => 1,
+                _ => return Err(bad("file.export_midi", "`format` must be 0 or 1")),
+            };
+            let bytes = crate::io::export_midi_with_format(e, only.as_deref(), format)?;
             crate::io::write_file(&path, &bytes)?;
             Ok(json!({"path": path, "bytes": bytes.len()}))
         }),
