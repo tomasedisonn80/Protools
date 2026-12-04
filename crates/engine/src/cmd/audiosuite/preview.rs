@@ -1,6 +1,6 @@
 use super::{
-    AudioBuffer, Clip, ClipId, Engine, Range, Result, Session, TransportRequest, Value, bad, clip_ids_param, json, process_with_budget, range_param,
-    str_param, tracks_param,
+    AudioBuffer, Clip, ClipId, ClipScope, Engine, Range, Result, Session, TransportRequest, Value, bad, clip_scope_ids, json, process_with_budget,
+    range_param, reverse_effect, str_param, tracks_param,
 };
 use crate::OfflinePreview;
 use soundcraft_model::{ChannelFormat, TrackId};
@@ -70,6 +70,7 @@ fn source_id(s: &Session, id: ClipId) -> Option<soundcraft_model::SourceId> {
 fn inputs(e: &Engine, params: &Value) -> Result<(HashSet<ClipId>, Option<Range>)> {
     let name = str_param(params, "process").or_else(|| str_param(params, "plugin")).unwrap_or_default();
     let generator = soundcraft_dsp::is_generator(name);
+    let scope = ClipScope::from_options(e, params, name, reverse_effect(params, name)?)?;
     let s = e.session();
     let missing = |clip: &Clip| clip.source().is_some_and(|source| s.pool.get(source).is_none_or(|audio| audio.frames() == 0));
     let range = if params["continuous"].as_bool() == Some(true) || (generator && params.get("clip").is_none() && params.get("clips").is_none()) {
@@ -86,7 +87,7 @@ fn inputs(e: &Engine, params: &Value) -> Result<(HashSet<ClipId>, Option<Range>)
             .filter(|clip| clip.is_audio() && range.overlaps(&clip.range()))
             .collect::<Vec<_>>()
     } else {
-        clip_ids_param(e, params).into_iter().filter_map(|id| s.find_clip(id).map(|(_, clip)| clip)).filter(|clip| clip.is_audio()).collect()
+        clip_scope_ids(e, params, scope)?.into_iter().filter_map(|id| s.find_clip(id).map(|(_, clip)| clip)).filter(|clip| clip.is_audio()).collect()
     };
     if !generator && clips.iter().any(|clip| missing(clip)) {
         return Err(bad(COMMAND, "Audio sources must be online to audition an offline effect."));

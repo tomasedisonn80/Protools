@@ -627,3 +627,44 @@ fn whole_source_checkbox_prints_untrimmed_media_under_a_trimmed_edit() {
     assert_eq!(printed.source_offset(), 1024);
     assert_eq!(s.pool.get(printed.source().unwrap()).unwrap().buffer.channels[0], vec![-0.375; 4096]);
 }
+
+#[test]
+fn retain_tails_checkbox_prints_a_delay_into_selected_blank_time() {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+    use soundcraft_time::Range;
+
+    let mut session = Session::default();
+    let rate = session.sample_rate.hz();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Hit"));
+    let length = rate as usize / 20;
+    let mut signal = vec![0.0; length];
+    signal[length / 2] = 0.8;
+    let pcm = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![signal] };
+    let source = soundcraft_engine::io::add_source(&mut session, "Generated hit", pcm, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Hit", source, 0, 1000, length as i64);
+    let id = clip.id;
+    let selection = Range::new(clip.start, clip.end() + rate as i64 / 2);
+    soundcraft_engine::edit::place_clip(&mut session, track, clip);
+    session.edit.selected_tracks = vec![track];
+    session.edit.selection = selection;
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    soundcraft_ui_egui::menus::invoke_menu(&mut app, "audiosuite.process", "AudioSuite > Delay > Mod Delay III");
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    h.get_by_label("Retain tails in selection").click();
+    h.run_steps(2);
+    h.get_by_label("Render").click();
+    h.run_steps(4);
+    let s = h.state().engine.session();
+    let wet = s.find_clip(id).unwrap().1;
+    assert!(wet.length > length as i64 && wet.end() <= selection.end);
+    let printed = &s.pool.get(wet.source().unwrap()).unwrap().buffer.channels[0];
+    assert!(printed[length..].iter().any(|sample| sample.abs() > 0.15));
+}

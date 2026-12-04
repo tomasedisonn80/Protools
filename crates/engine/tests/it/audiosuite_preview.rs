@@ -147,3 +147,58 @@ fn whole_source_effect_keeps_the_trim_and_both_edges_reveal_processed_media_afte
     assert_eq!(reopened.session().pool.get(source).unwrap().buffer.channels, signal);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn selected_blank_time_keeps_a_real_delay_tail_without_replacing_the_next_clip() {
+    use soundcraft_time::Range;
+
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Impulse and next clip"));
+    let rate = session.sample_rate.hz();
+    let length = rate as i64 / 50;
+    let impulse = length / 2;
+    let mut signal = vec![vec![0.0; length as usize]; 2];
+    signal[0][impulse as usize] = 0.8;
+    signal[1][impulse as usize] = -0.45;
+    let media = io::add_source(&mut session, "Generated impulse", AudioBuffer { sample_rate: rate, channels: signal }, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Short hit", media, 0, 1000, length);
+    let id = clip.id;
+    let next_start = clip.end() + rate as i64 / 2;
+    edit::place_clip(&mut session, track, clip.clone());
+    let unrelated = AudioBuffer { sample_rate: rate, channels: vec![vec![0.1; 800], vec![0.2; 800]] };
+    let following = io::add_source(&mut session, "Generated following clip", unrelated, None, FileFormat::Wav);
+    let next = Clip::audio(session.new_clip_id(), "Following clip", following, 0, next_start, 800);
+    edit::place_clip(&mut session, track, next.clone());
+
+    let mut engine = Engine::new(session);
+    let before = engine.session_arc();
+    // The extra selection beyond the gap must not cover the following unselected clip.
+    let mut options = json!({
+        "process": "mod_delay", "params": {"time": 250.0, "feedback": 40.0, "mix": 50.0},
+        "clips": [id], "start": clip.start, "end": next.start + 100
+    });
+    engine.execute("audiosuite.process", &options).unwrap();
+    assert_eq!(engine.session().find_clip(id).unwrap().1.length, length);
+    assert!(engine.undo());
+    options["retain_tails"] = json!(true);
+    engine.execute("audiosuite.preview", &options).unwrap();
+    let [TransportRequest::OfflinePreview(preview)] = engine.transport_requests.as_slice() else { panic!("expected a preview") };
+    let audition = preview.processed.channels.clone();
+    engine.execute("audiosuite.process", &options).unwrap();
+
+    let wet = engine.session().find_clip(id).unwrap().1;
+    assert_eq!(wet.start, clip.start);
+    assert!(wet.end() > clip.end());
+    assert!(wet.end() <= next.start);
+    assert_eq!(engine.session().find_clip(next.id).unwrap().1, &next);
+    let rendered = &engine.session().pool.get(wet.source().unwrap()).unwrap().buffer.channels;
+    let echo = (impulse + rate as i64 / 4) as usize;
+    assert!(rendered[0][echo] > 0.25 && rendered[1][echo] < -0.15);
+    assert_eq!(*rendered, audition);
+    let following_pcm = soundcraft_mix::render_clips(engine.session(), track, Range::new(next_start, next.end()));
+    assert_eq!(following_pcm[0], vec![0.1; 800]);
+    assert_eq!(following_pcm[1], vec![0.2; 800]);
+    assert_eq!(engine.undo_history().len(), 1);
+    assert!(engine.undo());
+    assert_eq!(engine.session(), before.as_ref());
+}

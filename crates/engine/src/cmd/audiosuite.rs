@@ -18,7 +18,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "AudioSuite Process",
             [],
             None,
-            "{process: <effect id from engine.plugins, engine.clap_plugins or engine.vst3_plugins> | normalize | reverse | invert | gain | duplicate | time_stretch | pitch_shift | varispeed | speed_ramp | signal_generator, params?: {..}, clips?, tracks?, start?, end?, handle_seconds?: 0..60, whole_source?: bool, reverse_effect?: bool, use_in_playlist?: bool, continuous?: bool} — continuous=true renders the exact edit range on each selected audio track; use_in_playlist=false returns processed source IDs without placing clips; handles retain processed audio beyond the selected clips for length-preserving effects; signal_generator fills start..end (default: the selection) on each selected audio track; speed_ramp takes change (0 slow down, 1 speed up), selection (0 fit to, 1 extend) and fades (1 on, 0 off)",
+            "{process: <effect id from engine.plugins, engine.clap_plugins or engine.vst3_plugins> | normalize | reverse | invert | gain | duplicate | time_stretch | pitch_shift | varispeed | speed_ramp | signal_generator, params?: {..}, clips?, tracks?, start?, end?, handle_seconds?: 0..60, whole_source?: bool, retain_tails?: bool, reverse_effect?: bool, use_in_playlist?: bool, continuous?: bool} — continuous=true renders the exact edit range on each selected audio track; use_in_playlist=false returns processed source IDs without placing clips; handles retain processed audio beyond the selected clips for length-preserving effects; signal_generator fills start..end (default: the selection) on each selected audio track; speed_ramp takes change (0 slow down, 1 speed up), selection (0 fit to, 1 extend) and fades (1 on, 0 off)",
             has_selection,
             process
         ),
@@ -27,7 +27,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Audition Offline Effect",
             [],
             None,
-            "{process, params?, clips?, tracks?, start?, end?, handle_seconds?, whole_source?, continuous?, reverse_effect?, bypass?: bool} previews the effect through desktop audio",
+            "{process, params?, clips?, tracks?, start?, end?, handle_seconds?, whole_source?, continuous?, retain_tails?, reverse_effect?, bypass?: bool} previews the effect through desktop audio",
             has_selection,
             preview::start
         ),
@@ -68,23 +68,81 @@ fn requested_handles(e: &Engine, p: &Value, name: &str) -> Result<Samples> {
 enum ClipScope {
     Handles(Samples),
     WholeSource,
+    SelectedTails(Range),
 }
 
 impl ClipScope {
-    fn from_options(e: &Engine, p: &Value, name: &str) -> Result<Self> {
+    fn from_options(e: &Engine, p: &Value, name: &str, reverse_effect: bool) -> Result<Self> {
         let handles = requested_handles(e, p, name)?;
-        match p.get("whole_source").map(Value::as_bool) {
+        let scope = match p.get("whole_source").map(Value::as_bool) {
             None | Some(Some(false)) => Ok(Self::Handles(handles)),
             Some(Some(true)) if handles == 0 && audio_process_supports_handles(name) => Ok(Self::WholeSource),
             Some(Some(true)) => {
                 Err(bad("audiosuite.process", "whole-source processing requires a length-preserving effect with no separate handle length"))
             }
             Some(None) => Err(bad("audiosuite.process", "whole_source must be a boolean")),
+        }?;
+        match p.get("retain_tails").map(Value::as_bool) {
+            None | Some(Some(false)) => Ok(scope),
+            Some(Some(true)) if audio_process_supports_reverse(name) && !reverse_effect && scope == Self::Handles(0) => {
+                let range = range_param(e, "audiosuite.process", p)?;
+                if range.is_empty() {
+                    return Err(bad("audiosuite.process", "select the whole clip and the blank time for its tail"));
+                }
+                Ok(Self::SelectedTails(range))
+            }
+            Some(Some(true)) => Err(bad("audiosuite.process", "tail retention needs forward delay or reverb with no handles or whole-source mode")),
+            Some(None) => Err(bad("audiosuite.process", "retain_tails must be a boolean")),
         }
     }
 
     fn keeps_trim(self) -> bool {
-        self != Self::Handles(0)
+        matches!(self, Self::WholeSource | Self::Handles(1..))
+    }
+}
+
+fn clip_scope_ids(e: &Engine, p: &Value, scope: ClipScope) -> Result<Vec<ClipId>> {
+    if let ClipScope::SelectedTails(range) = scope
+        && p.get("clip").is_none()
+        && p.get("clips").is_none()
+        && (e.session().edit.selected_clips.is_empty() || p.get("start").is_some() || p.get("end").is_some() || p.get("length").is_some())
+    {
+        let tracks = tracks_param(e, "audiosuite.process", p)?;
+        let s = e.session();
+        return Ok(tracks
+            .iter()
+            .filter_map(|id| s.track(*id))
+            .flat_map(|track| track.clips())
+            .filter(|clip| clip.is_audio() && clip.range().overlaps(&range))
+            .map(|clip| clip.id)
+            .collect());
+    }
+    Ok(clip_ids_param(e, p))
+}
+
+fn selectable_tail_frames(s: &Session, track: TrackId, clip: &Clip, scope: ClipScope) -> Samples {
+    let ClipScope::SelectedTails(range) = scope else { return 0 };
+    let boundary = s
+        .track(track)
+        .into_iter()
+        .flat_map(|track| track.clips())
+        .filter(|other| other.id != clip.id && other.end() > clip.end())
+        .map(|other| other.start.max(clip.end()))
+        .min()
+        .unwrap_or(range.end);
+    range.end.min(boundary).saturating_sub(clip.end()).max(0)
+}
+
+/// Hide the trailing silence after a rendered response. The selected blank time is a limit.
+fn trim_rendered_tail(audio: &mut [Vec<f32>], original_frames: usize) {
+    const FLOOR: f32 = 0.000_031_623; // -90 dBFS
+    let frames = audio
+        .iter()
+        .filter_map(|channel| channel.get(original_frames..)?.iter().rposition(|sample| sample.abs() > FLOOR))
+        .max()
+        .map_or(original_frames, |last| original_frames + last + 1);
+    for channel in audio {
+        channel.truncate(frames);
     }
 }
 
@@ -99,6 +157,7 @@ impl Handles {
         let want = match scope {
             ClipScope::Handles(samples) => samples,
             ClipScope::WholeSource => MAX_POSITION,
+            ClipScope::SelectedTails(_) => 0,
         };
         let Some(audio) = clip.source().and_then(|src| s.pool.get(src)).filter(|_| want > 0) else { return Self::default() };
         let (file_start, file_end) = super::edit::file_span(clip, audio.frames() as Samples);
@@ -206,7 +265,7 @@ fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Resul
         Some(value) => value.as_bool().ok_or_else(|| bad("audiosuite.process", "use_in_playlist must be boolean"))?,
         None => true,
     };
-    let scope = ClipScope::from_options(e, p, &name)?;
+    let scope = ClipScope::from_options(e, p, &name, reverse_effect)?;
     let continuous = match p.get("continuous") {
         Some(value) => value.as_bool().ok_or_else(|| bad("audiosuite.process", "continuous must be boolean"))?,
         None => false,
@@ -270,7 +329,7 @@ fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Resul
     if continuous {
         return render_continuous(e, p, &name, use_in_playlist, most, render, sample_budget);
     }
-    let ids = clip_ids_param(e, p);
+    let ids = clip_scope_ids(e, p, scope)?;
     if ids.is_empty() {
         return Err(bad("audiosuite.process", "select audio clips first"));
     }
@@ -282,7 +341,7 @@ fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Resul
     // the command (and undo holds it), so cap the total output across clips, not just each one.
     // (pitch_shift resamples its stretched result back to the input length)
     let grows = if name == "pitch_shift" { 1.0 } else { growth(&name, ratio, semitones, sr.as_f64(), to, selection).max(1.0) };
-    validate_budget(e.session(), &ids, scope, most, grows, sample_budget)?;
+    validate_budget(e.session(), &ids, scope, most, grows, sample_budget, use_in_playlist)?;
     let mut sources = Vec::new();
     for id in ids {
         let Some((track, clip)) = e.session().find_clip(id).map(|(t, c)| (t, c.clone())) else { continue };
@@ -290,7 +349,8 @@ fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Resul
             continue;
         }
         let handles = Handles::for_clip(e.session(), &clip, scope);
-        let out = render(render_input(e.session(), track, &clip, handles))?;
+        let tail = selectable_tail_frames(e.session(), track, &clip, scope) as usize;
+        let out = render_clip_audio(e.session(), track, &clip, handles, tail, &render)?;
         let frames = out.first().map_or(0, Vec::len);
         if frames == 0 {
             continue;
@@ -309,6 +369,7 @@ fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Resul
         if !scope.keeps_trim() {
             nc.length = i64::try_from(frames).unwrap_or(nc.length);
         }
+        clear_rendered_fades(&mut nc, tail > 0);
         nc.clamp_fades();
         // The render already has the clip's stretch applied; keeping it would stretch the new file again.
         nc.stretch = 1.0;
@@ -327,12 +388,12 @@ fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Resul
     }
 }
 
-fn validate_budget(s: &Session, ids: &[ClipId], scope: ClipScope, limit: usize, growth: f64, mut budget: usize) -> Result<()> {
+fn validate_budget(s: &Session, ids: &[ClipId], scope: ClipScope, limit: usize, growth: f64, mut budget: usize, replace: bool) -> Result<()> {
     for &id in ids {
         let Some((track, clip)) = s.find_clip(id).filter(|(_, clip)| clip.is_audio()) else { continue };
-        check_source_scope(s, clip, scope)?;
+        check_source_scope(s, clip, scope, replace)?;
         let channels = s.track(track).map_or(1, |t| t.channels()).max(1);
-        let frames = Handles::for_clip(s, clip, scope).span(clip).len();
+        let frames = Handles::for_clip(s, clip, scope).span(clip).len().saturating_add(selectable_tail_frames(s, track, clip, scope));
         crate::io::refuse_longer(s, "audiosuite.process", &clip.name, "process", frames, limit.min(crate::io::render_limit(channels)))?;
         let samples = ((frames.max(0) as f64 * growth).ceil() as usize).saturating_mul(channels);
         budget = budget.checked_sub(samples).ok_or_else(|| bad("audiosuite.process", "too much audio to process in one command"))?;
@@ -340,18 +401,28 @@ fn validate_budget(s: &Session, ids: &[ClipId], scope: ClipScope, limit: usize, 
     Ok(())
 }
 
-fn check_source_scope(s: &Session, clip: &Clip, scope: ClipScope) -> Result<()> {
-    if scope != ClipScope::WholeSource {
+fn check_source_scope(s: &Session, clip: &Clip, scope: ClipScope, replace: bool) -> Result<()> {
+    if matches!(scope, ClipScope::Handles(_)) {
         return Ok(());
+    }
+    if let ClipScope::SelectedTails(range) = scope
+        && (clip.start < range.start || clip.end() > range.end)
+    {
+        return Err(bad("audiosuite.process", "the entire input clip must lie within the effect tail selection"));
+    }
+    if replace && (clip.edit_locked || matches!(scope, ClipScope::SelectedTails(_)) && clip.time_locked) {
+        return Err(bad("audiosuite.process", crate::edit::LOCKED_IN_RANGE));
     }
     let audio = clip
         .source()
         .and_then(|source| s.pool.get(source))
         .filter(|audio| audio.frames() > 0)
         .ok_or_else(|| bad("audiosuite.process", format!("the source for `{}` must be online", clip.name)))?;
-    let (start, end) = super::edit::file_span(clip, audio.frames() as Samples);
-    if start < -MAX_POSITION || end > MAX_POSITION || start > clip.start || end < clip.end() {
-        return Err(bad("audiosuite.process", format!("the whole source for `{}` is outside the renderable range", clip.name)));
+    if scope == ClipScope::WholeSource {
+        let (start, end) = super::edit::file_span(clip, audio.frames() as Samples);
+        if start < -MAX_POSITION || end > MAX_POSITION || start > clip.start || end < clip.end() {
+            return Err(bad("audiosuite.process", format!("the whole source for `{}` is outside the renderable range", clip.name)));
+        }
     }
     Ok(())
 }
@@ -361,8 +432,8 @@ fn validate_continuous(p: &Value, name: &str, scope: ClipScope) -> Result<()> {
     if !audio_process_supports_handles(name) {
         return Err(bad(cmd, "this process does not support a continuous selection"));
     }
-    if scope.keeps_trim() {
-        return Err(bad(cmd, "handles and whole-source processing are available when processing individual clips"));
+    if scope != ClipScope::Handles(0) {
+        return Err(bad(cmd, "handles, whole-source processing and per-clip tails require processing individual clips"));
     }
     if p.get("clips").is_some() || p.get("clip").is_some() {
         return Err(bad(cmd, "a continuous render takes an edit range and audio tracks"));
@@ -443,13 +514,40 @@ fn continuous_tracks(
     Ok(planned)
 }
 
-fn render_input(s: &Session, track: TrackId, clip: &Clip, handles: Handles) -> Vec<Vec<f32>> {
+fn clear_rendered_fades(clip: &mut Clip, clear: bool) {
+    if clear {
+        clip.fade_in = Default::default();
+        clip.fade_out = Default::default();
+    }
+}
+
+fn render_clip_audio(
+    s: &Session,
+    track: TrackId,
+    clip: &Clip,
+    handles: Handles,
+    tail: usize,
+    render: &impl Fn(Vec<Vec<f32>>) -> Result<Vec<Vec<f32>>>,
+) -> Result<Vec<Vec<f32>>> {
+    let mut input = render_input(s, track, clip, handles, tail == 0);
+    if tail == 0 {
+        return render(input);
+    }
+    let frames = input.first().map_or(0, Vec::len);
+    for channel in &mut input {
+        channel.resize(channel.len() + tail, 0.0);
+    }
+    let mut output = render(input)?;
+    trim_rendered_tail(&mut output, frames);
+    Ok(output)
+}
+
+fn render_input(s: &Session, track: TrackId, clip: &Clip, handles: Handles, editable_fades: bool) -> Vec<Vec<f32>> {
     let mut tmp = s.clone();
     let span = handles.span(clip);
     let mut input = clip.clone();
-    // Leave clip-level fades and gain out of the rendered file, as for a handle-free render.
-    input.fade_in = Default::default();
-    input.fade_out = Default::default();
+    // Tails need the fade at its original edge as input to the effect.
+    clear_rendered_fades(&mut input, editable_fades);
     input.gain_db = 0.0;
     input.gain_env.clear();
     if handles.before > 0 {

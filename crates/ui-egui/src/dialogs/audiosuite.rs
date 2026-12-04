@@ -50,6 +50,17 @@ fn processing_scope(ui: &mut egui::Ui, process: &str) -> (bool, bool, f64) {
     (false, false, handle_seconds)
 }
 
+fn retain_tails_checkbox(ui: &mut egui::Ui, key: egui::Id, process: &str, compatible: bool) -> bool {
+    if !soundcraft_engine::cmd::audio_process_supports_reverse(process) {
+        return false;
+    }
+    let key = key.with("retain_tails");
+    let mut retain = ui.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
+    ui.add_enabled(compatible, egui::Checkbox::new(&mut retain, crate::localization::text("Retain tails in selection")));
+    ui.data_mut(|data| data.insert_temp(key, retain));
+    compatible && retain
+}
+
 /// Process-parameter window for the chosen AudioSuite process, with its controls and Render action.
 pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
     let Some(process) = app.ui.audiosuite.clone() else { return };
@@ -112,6 +123,7 @@ pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
         ui.ctx().memory_mut(|m| m.data.insert_temp(key, params.clone()));
         let (continuous, whole_source, handle_seconds) = processing_scope(ui, &process);
         let reverse_effect = reverse_effect_checkbox(ui, key, &process);
+        let retain_tails = retain_tails_checkbox(ui, key, &process, !continuous && !whole_source && handle_seconds == 0.0 && !reverse_effect);
         let playlist_key = egui::Id::unique("audiosuite_use_in_playlist");
         let mut use_in_playlist = ui.ctx().data(|data| data.get_temp::<bool>(playlist_key)).unwrap_or(true);
         ui.checkbox(&mut use_in_playlist, crate::localization::text("Use in playlist"));
@@ -132,7 +144,7 @@ pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
             let p: serde_json::Map<String, Value> = params.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
             json!({
                 "process": process, "params": p, "handle_seconds": handle_seconds, "reverse_effect": reverse_effect,
-                "use_in_playlist": use_in_playlist, "continuous": continuous, "whole_source": whole_source,
+                "use_in_playlist": use_in_playlist, "continuous": continuous, "whole_source": whole_source, "retain_tails": retain_tails,
             })
         };
         let available = app.player.as_ref().is_some_and(|player| !player.silent);
