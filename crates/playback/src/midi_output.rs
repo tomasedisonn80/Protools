@@ -196,6 +196,18 @@ mod native {
         MidiOutput::new("SoundCraft MIDI Output").map_or_else(|_| Vec::new(), |out| ports(&out).into_iter().map(|(name, _)| name).collect())
     }
 
+    fn connect(destination: &str, purpose: &str) -> Result<midir::MidiOutputConnection, String> {
+        let device = MidiOutput::new("SoundCraft MIDI Output").map_err(|error| error.to_string())?;
+        let mut outputs = ports(&device);
+        let index = destination_index(&outputs, destination).ok_or_else(|| destination.to_owned())?;
+        let (_, port) = outputs.swap_remove(index);
+        device.connect(&port, purpose).map_err(|error| error.to_string())
+    }
+
+    pub(super) fn send_mmc(destination: &str, message: &[u8; 6]) -> Result<(), String> {
+        connect(destination, "machine control")?.send(message).map_err(|error| error.to_string())
+    }
+
     pub(super) struct Connection {
         shutdown: Arc<AtomicBool>,
         thread: Option<JoinHandle<()>>,
@@ -203,11 +215,7 @@ mod native {
 
     impl Connection {
         pub(super) fn open(destination: &str, output: Arc<Output>, generation: u64, stop: Option<u8>) -> Result<Self, String> {
-            let device = MidiOutput::new("SoundCraft MIDI Output").map_err(|e| e.to_string())?;
-            let mut outputs = ports(&device);
-            let index = destination_index(&outputs, destination).ok_or_else(|| destination.to_owned())?;
-            let (_, port) = outputs.swap_remove(index);
-            let mut connection = device.connect(&port, "transport sync").map_err(|e| e.to_string())?;
+            let mut connection = connect(destination, "transport sync")?;
             let shutdown = Arc::new(AtomicBool::new(false));
             let done = Arc::clone(&shutdown);
             let thread = thread::Builder::new()
@@ -263,6 +271,29 @@ pub fn destinations() -> Vec<String> {
     return native::destinations();
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     Vec::new()
+}
+
+/// An addressed Universal Real-Time MIDI Machine Control transport message.
+pub struct MachineControlPacket([u8; 6]);
+
+impl MachineControlPacket {
+    pub fn addressed(device: u8, play: bool) -> Option<Self> {
+        (device < 127).then_some(Self([0xF0, 0x7F, device, 0x06, if play { 0x02 } else { 0x01 }, 0xF7]))
+    }
+
+    pub fn bytes(&self) -> &[u8; 6] {
+        &self.0
+    }
+
+    pub fn send(&self, destination: &str) -> Result<(), String> {
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        return native::send_mmc(destination, &self.0);
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        {
+            let _ = destination;
+            Err("MIDI Machine Control output is unavailable on this platform".into())
+        }
+    }
 }
 
 #[derive(Default)]

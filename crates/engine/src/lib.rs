@@ -109,6 +109,12 @@ pub enum TransportRequest {
         end: Option<Samples>,
     },
     PlaySelection,
+    /// Send an addressed transport command to a MIDI output without moving the local transport.
+    MidiMachineControl {
+        destination: String,
+        device: u8,
+        play: bool,
+    },
     Pause,
     HalfSpeed,
     Scrub(Samples),

@@ -215,6 +215,8 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"enabled": s.edit.flag("midi.beat_clock"), "offset": s.edit.value("midi.beat_clock.offset", 0.0), "destination": text(&s.edit, "midi.beat_clock.destination")}))
         }),
         cmd!(noundo "setup.midi_machine_control", "MIDI Machine Control...", ["Setup", "MIDI"], None, "{source?: port name or null, device_id?: 0..127} — receive transport commands from a MIDI port", always, configure_machine_control),
+        cmd!(noundo "setup.midi_machine_control_output", "MIDI Machine Control Output", ["Setup", "MIDI"], None,
+            "{destination?: port name or null, device_id?: 0..126} — set the addressed output", always, configure_machine_control_output),
         cmd!(noundo "setup.midi_timecode_output", "MIDI Timecode Output...", ["Setup", "MIDI"], None, "{destination?: port name or null} — send project timecode to the selected port", always, configure_timecode_output),
         cmd!(noundo "setup.midi_timecode_input", "MIDI Timecode Input...", ["Setup", "MIDI"], None, "{source?: port name or null} — source for online transport", always, configure_timecode_input),
         cmd!(noundo "setup.midi_playback_offset", "Global MIDI Playback Offset", [], None,
@@ -492,6 +494,44 @@ fn configure_machine_control(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let (source, device) = midi_machine_control(e.session());
     Ok(json!({"source": source, "device_id": device}))
+}
+
+const MACHINE_OUTPUT: &str = "midi.machine_control.output";
+const MACHINE_OUTPUT_DEVICE: &str = "midi.machine_control.output_device";
+
+pub fn midi_machine_control_output(session: &Session) -> (Option<String>, u8) {
+    (text(&session.edit, MACHINE_OUTPUT), session.edit.value(MACHINE_OUTPUT_DEVICE, 0.0).clamp(0.0, 126.0) as u8)
+}
+
+fn configure_machine_control_output(e: &mut Engine, p: &Value) -> Result<Value> {
+    const COMMAND: &str = "setup.midi_machine_control_output";
+    let destination = match p.get("destination") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(value) => {
+            let name = value
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| bad(COMMAND, "destination must be a MIDI port name or null"))?;
+            Some(Some(name))
+        }
+    };
+    let device = p
+        .get("device_id")
+        .map(|value| value.as_u64().filter(|id| *id < 127).ok_or_else(|| bad(COMMAND, "device_id must be between 0 and 126")))
+        .transpose()?;
+    if destination.is_some() || device.is_some() {
+        let edit = &mut e.session_mut().edit;
+        if let Some(destination) = destination {
+            set_text(edit, MACHINE_OUTPUT, destination);
+        }
+        if let Some(device) = device {
+            edit.values.insert(MACHINE_OUTPUT_DEVICE.into(), device as f64);
+        }
+    }
+    let (destination, device) = midi_machine_control_output(e.session());
+    Ok(json!({"destination": destination, "device_id": device}))
 }
 
 const SURFACE_SOURCE: &str = "midi.surface.source";

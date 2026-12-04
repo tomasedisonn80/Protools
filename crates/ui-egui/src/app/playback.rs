@@ -2083,6 +2083,21 @@ impl SoundApp {
         self.ui.status = crate::localization::text("MIDI Timecode synchronized").into();
     }
 
+    fn send_midi_machine_control(&mut self, destination: &str, device: u8, play: bool) {
+        let Some(packet) = soundcraft_playback::MachineControlPacket::addressed(device, play) else { return };
+        #[cfg(test)]
+        let sent = self.services.mmc_output_fixture.as_ref().map_or_else(|| packet.send(destination), |send| send(destination, packet.bytes()));
+        #[cfg(not(test))]
+        let sent = packet.send(destination);
+        self.ui.status = match sent {
+            Ok(()) => {
+                let message = if play { "Sent Play to {port}" } else { "Sent Stop to {port}" };
+                crate::localization::format_named(message, &[("port", crate::localization::Arg::new(&destination))])
+            }
+            Err(error) => crate::localized_format!("MIDI Machine Control output: {error}", error = error),
+        };
+    }
+
     /// Apply engine transport requests to the player and recorder. A reset also clears
     /// per-document capture, edit-gesture and meter state.
     fn apply_transport_requests(&mut self) {
@@ -2227,6 +2242,7 @@ impl SoundApp {
                         player.stop_offline_preview();
                     }
                 }
+                TransportRequest::MidiMachineControl { destination, device, play } => self.send_midi_machine_control(&destination, device, play),
                 TransportRequest::AllNotesOff => {}
             }
         }

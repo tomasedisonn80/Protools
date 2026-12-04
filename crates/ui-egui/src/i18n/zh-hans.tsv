@@ -2388,3 +2388,12 @@ automation	trim	微调
 	Ride	叮叮镲
 	Mute {}	静音 {}
 	Solo {}	独奏 {}
+	MIDI Machine Control Output	MIDI 机器控制输出
+	Send MIDI Machine Control	发送 MIDI 机器控制
+	Machine Control Destination	机器控制目标
+	Machine Control Destination Device ID	机器控制目标设备 ID
+	Send MMC Play	发送 MMC 播放
+	Send MMC Stop	发送 MMC 停止
+	Sent Play to {port}	已向 {port} 发送播放
+	Sent Stop to {port}	已向 {port} 发送停止
+	MIDI Machine Control output: {error}	MIDI 机器控制输出：{error}

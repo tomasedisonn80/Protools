@@ -36,8 +36,23 @@ fn dynamic_start(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"at": dynamic_playback_start(e.session()), "independent": e.session().edit.values.contains_key(PLAYBACK_START)}))
 }
 
+fn send_machine_control(e: &mut Engine, p: &Value) -> Result<Value> {
+    const COMMAND: &str = "transport.mmc_send";
+    let play = match p["action"].as_str() {
+        Some("play") => true,
+        Some("stop") => false,
+        _ => return Err(bad(COMMAND, "action must be play or stop")),
+    };
+    let (destination, device) = super::setup_more::midi_machine_control_output(e.session());
+    let destination = destination.ok_or_else(|| bad(COMMAND, "choose a MIDI Machine Control output first"))?;
+    e.transport_requests.push(TransportRequest::MidiMachineControl { destination: destination.clone(), device, play });
+    Ok(json!({"destination": destination,"device_id":device,"action":p["action"],"queued":true}))
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        cmd!(noundo "transport.mmc_send", "Send MIDI Machine Control", [], None,
+            "{action: play|stop} — send to the configured MIDI output and device ID", always, send_machine_control),
         cmd!(noundo "transport.play", "Play", [], Some("Space"), "{from?: position}", always, |e, p| {
             if let Some(at) = position_param(e, "transport.play", p, "from")? {
                 e.transport_requests.push(TransportRequest::PlayFrom(at.max(0)));

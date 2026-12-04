@@ -17,11 +17,16 @@ pub struct Services {
     pub workspace_waveform_cache: Option<PathBuf>,
     /// Desktop profile storage for recursively indexed audio metadata.
     pub workspace_metadata_index: Option<PathBuf>,
+    #[cfg(test)]
+    pub(crate) mmc_output_fixture: Option<MmcOutputFixture>,
     /// The app binary's last step as the app leaves, run once at the end of its `on_exit`. On
     /// macOS every quit ends the process inside AppKit's terminate, after eframe's `on_exit`, so
     /// code after `eframe::run_native` never runs there.
     pub at_exit: Option<AtExitFn>,
 }
+
+#[cfg(test)]
+pub(crate) type MmcOutputFixture = Box<dyn Fn(&str, &[u8; 6]) -> Result<(), String>>;
 
 /// Runs once when the app leaves ([`Services::at_exit`]).
 pub type AtExitFn = Box<dyn FnOnce()>;

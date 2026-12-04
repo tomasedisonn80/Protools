@@ -32,6 +32,7 @@ pub mod beat_clock;
 pub mod devices;
 pub mod midi;
 mod midi_output;
+pub use midi_output::MachineControlPacket;
 pub mod record;
 pub mod timecode_output;
 

@@ -229,3 +229,9 @@ containing `track`, `slot` and `param`. Omit `binding` to read the assignment or
 `null` to clear it. The plug-in window identifies controls assigned to the connected
 surface alongside their read or write status. An armed control records received values
 through the ordinary automation writer during playback.
+
+### Addressed MIDI Machine Control output
+
+Playback Engine lists the machine-control destination independently of the incoming device. Choose a MIDI output and a device ID from 0 to 126, then use **Send MMC Play** or **Send MMC Stop**. The selected device receives a Universal Real-Time MIDI message. Sending a command leaves the local transport in its current state.
+
+Use `setup.midi_machine_control_output` with `destination` and `device_id` for the session setup, then send `transport.mmc_send` with action `play` or `stop`.
