@@ -1,8 +1,8 @@
-//! Render the selected picture and main mix into a QuickTime delivery file.
+//! Render selected picture and audio into a QuickTime delivery file.
 
 use super::{BOUNCE_BLOCK_FRAMES, BounceFoldDown, BounceSpan, MAX_BOUNCE_SECS, MoviePart, Out, bounce_layout, fill};
 use crate::{EngineError, Result, file_access};
-use soundcraft_model::{ChannelFormat, ClipContent, Session, SourceId, TrackId, TrackKind, VideoSource};
+use soundcraft_model::{BusId, ChannelFormat, ClipContent, Session, SourceId, TrackId, TrackKind, VideoSource};
 use soundcraft_time::{Range, Samples};
 use soundcraft_video::isobmff::{Brand, Mp4Writer, PcmConfig, SampleEntry, TimecodeConfig, TrackConfig, WriteSample, WriterOptions};
 use soundcraft_video::{Frame, Movie, aac, convert::scale_rgba, fit_size, mjpeg};
@@ -41,7 +41,31 @@ struct AacDelivery {
     samples_left: u64,
 }
 
-/// Finished picture and main-mix delivery.
+/// Choices shared by the movie bounce command and progress window.
+pub struct MovieBounceOptions {
+    pub picture: bool,
+    pub timecode: bool,
+    pub replace: bool,
+    pub codec: MovieAudioCodec,
+    pub source: Option<BusId>,
+}
+
+struct PictureDelivery {
+    track: TrackId,
+    stream: usize,
+    range: Range,
+    first: i64,
+    next: i64,
+    end: i64,
+    first_timecode_frame: Option<u32>,
+    frame_duration: u32,
+    raster: (u32, u32),
+    rgba: Vec<u8>,
+    encoder: mjpeg::Encoder,
+    movie: (SourceId, Movie),
+}
+
+/// Finished picture and audio delivery.
 #[derive(Debug, Clone, Copy, serde::Serialize)]
 pub struct DeliveredMovie {
     pub bytes: u64,
@@ -59,20 +83,10 @@ pub struct MovieBounce {
     mux: Option<Mp4Writer<Out>>,
     part: MoviePart,
     replace: bool,
-    picture_track: TrackId,
-    picture: usize,
+    picture: Option<Box<PictureDelivery>>,
     audio: usize,
     aac: Option<Box<AacDelivery>>,
     range: Range,
-    first: i64,
-    next: i64,
-    end: i64,
-    first_timecode_frame: Option<u32>,
-    picture_duration: u32,
-    raster: (u32, u32),
-    rgba: Vec<u8>,
-    encoder: mjpeg::Encoder,
-    movie: Option<(SourceId, Movie)>,
     mix: soundcraft_mix::RangeRender,
     fold: Option<ChannelFormat>,
     block: Vec<Vec<f32>>,
@@ -80,52 +94,35 @@ pub struct MovieBounce {
 }
 
 impl MovieBounce {
-    /// Render the chosen main picture track and main mix. Without an explicit main picture track,
-    /// a video track with picture in the requested range is chosen in timeline order.
-    pub fn new(session: Arc<Session>, path: &Path, requested: Range, timecode: bool, replace: bool, codec: MovieAudioCodec) -> Result<Self> {
+    /// Render the chosen mix and optionally the main picture track.
+    pub fn new(session: Arc<Session>, path: &Path, requested: Range, opts: MovieBounceOptions) -> Result<Self> {
         if !path.extension().and_then(|s| s.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("mov")) {
             return Err(bad("the movie filename must end in .mov"));
         }
-        let overlaps = |clip: &soundcraft_model::Clip| clip.is_video() && !clip.muted && (requested.is_empty() || clip.range().overlaps(&requested));
-        let main = crate::cmd::main_video_track(&session);
-        let track = session
-            .tracks
-            .iter()
-            .find(|track| {
-                track.kind == TrackKind::Video && !track.inactive && main.is_none_or(|id| id == track.id) && track.clips().iter().any(overlaps)
-            })
-            .ok_or_else(|| bad("there is no picture on the main video track in this range"))?;
-        let picture_track = track.id;
-        let first_clip = track.clips().iter().find(|clip| overlaps(clip)).ok_or_else(|| bad("there is no picture in this range"))?;
-        let source = first_clip.video_source().and_then(|id| session.video(id)).ok_or_else(|| bad("picture source is unavailable"))?;
-        let source_id = source.id;
-        let movie = open_picture(source)?;
-        let info = movie.info();
-        let raster = fit_size(display_width(info.width, info.pixel_aspect), info.height, 1920, 1080);
-        let requested = if requested.is_empty() {
-            let end = track.clips().iter().filter(|clip| overlaps(clip)).map(soundcraft_model::Clip::end).max().unwrap_or(first_clip.end());
-            Range::new(first_clip.start, end)
-        } else {
-            requested
-        };
-        let range = BounceSpan::new(requested, &session, true).delivery;
         let sr = session.sample_rate;
-        if range.is_empty() || range.len() > sr.samples(MAX_BOUNCE_SECS) {
-            return Err(bad("choose a picture range of up to four hours"));
+        file_access::check_write(path).map_err(EngineError::Io)?;
+        let destination = super::file_key(path);
+        if session.videos.iter().any(|source| super::file_key(Path::new(&source.path)) == destination) {
+            return Err(bad("choose a destination separate from the session's picture sources"));
         }
-        let rate = session.frame_rate;
-        let origin = session.timecode_start;
-        let first = rate.frames_at(range.start.saturating_add(origin), sr);
-        let end = rate.frames_at((range.end - 1).saturating_add(origin), sr).saturating_add(1);
-        let (timescale, picture_duration) = rate.rational();
-        let (timescale, picture_duration) = (timescale as u32, picture_duration as u32);
-        let first_timecode_frame = if timecode {
-            Some(i32::try_from(first).ok().filter(|&frame| frame >= 0).ok_or_else(|| bad("the first timecode frame is outside the MOV range"))? as u32)
-        } else {
-            None
-        };
-        let (_, channels, fold, _) = bounce_layout(&session, None, BounceFoldDown::Stereo);
-        let (audio_config, aac) = match codec {
+        let id = NEXT_PART.fetch_add(1, Ordering::Relaxed);
+        let process = if cfg!(target_arch = "wasm32") { 0 } else { std::process::id() };
+        let part_path = path.with_file_name(format!(".soundcraft-movie-{process}-{id}.part"));
+        file_access::check_write(&part_path).map_err(EngineError::Io)?;
+        let part = MoviePart(part_path);
+        let out = Out::create(&part.0).map_err(|err| io_error(path, err))?;
+        let mut options = WriterOptions::new(Brand::Mov);
+        options.movie_timescale = sr.hz();
+        let mut mux = Mp4Writer::new(out, options).map_err(|err| io_error(path, err))?;
+        let picture = opts.picture.then(|| PictureDelivery::new(&session, path, requested, opts.timecode, &mut mux)).transpose()?.map(Box::new);
+        let range = picture
+            .as_ref()
+            .map_or_else(|| if requested.is_empty() { Range::new(0, session.content_end().max(1)) } else { requested }, |picture| picture.range);
+        if range.is_empty() || range.len() > sr.samples(MAX_BOUNCE_SECS) {
+            return Err(bad("choose a delivery range of up to four hours"));
+        }
+        let (_, channels, fold, _) = bounce_layout(&session, opts.source, BounceFoldDown::Stereo);
+        let (audio_config, aac) = match opts.codec {
             MovieAudioCodec::Pcm => {
                 let pcm = PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: channels as u32, sample_rate: sr.as_f64() };
                 (TrackConfig::new(SampleEntry::pcm(pcm), sr.hz()), None)
@@ -141,54 +138,18 @@ impl MovieBounce {
             }
         };
 
-        file_access::check_write(path).map_err(EngineError::Io)?;
-        let destination = super::file_key(path);
-        if session.videos.iter().any(|source| super::file_key(Path::new(&source.path)) == destination) {
-            return Err(bad("choose a destination separate from the session's picture sources"));
-        }
-        let id = NEXT_PART.fetch_add(1, Ordering::Relaxed);
-        let process = if cfg!(target_arch = "wasm32") { 0 } else { std::process::id() };
-        let part_path = path.with_file_name(format!(".soundcraft-movie-{process}-{id}.part"));
-        file_access::check_write(&part_path).map_err(EngineError::Io)?;
-        let out = Out::create(&part_path).map_err(|err| io_error(path, err))?;
-        let part = MoviePart(part_path);
-        let mut options = WriterOptions::new(Brand::Mov);
-        options.movie_timescale = sr.hz();
-        let mut mux = Mp4Writer::new(out, options).map_err(|err| io_error(path, err))?;
-        let picture =
-            mux.add_track(TrackConfig::new(SampleEntry::jpeg(raster.0 as u16, raster.1 as u16), timescale)).map_err(|err| io_error(path, err))?;
-        if let Some(start_frame) = first_timecode_frame {
-            let tmcd = TimecodeConfig {
-                flags: u32::from(rate.is_drop()),
-                timescale,
-                frame_duration: picture_duration,
-                frames_per_second: rate.nominal() as u8,
-                ..TimecodeConfig::default()
-            };
-            mux.add_timecode_track(picture, tmcd, start_frame).map_err(|err| io_error(path, err))?;
-        }
         let audio = mux.add_track(audio_config).map_err(|err| io_error(path, err))?;
-        let mix = soundcraft_mix::RangeRender::new(&session, None, range, BOUNCE_BLOCK_FRAMES);
+        let mix = soundcraft_mix::RangeRender::new(&session, opts.source, range, BOUNCE_BLOCK_FRAMES);
         Ok(Self {
             session,
             path: path.to_path_buf(),
-            part,
-            replace,
             mux: Some(mux),
-            picture_track,
+            part,
+            replace: opts.replace,
             picture,
             audio,
             aac,
             range,
-            first,
-            next: first,
-            end,
-            first_timecode_frame,
-            picture_duration,
-            raster,
-            rgba: vec![0; raster.0 as usize * raster.1 as usize * 4],
-            encoder: mjpeg::Encoder::default(),
-            movie: Some((source_id, movie)),
             mix,
             fold,
             block: vec![Vec::new(); channels],
@@ -205,19 +166,21 @@ impl MovieBounce {
     }
 
     pub fn progress(&self) -> f32 {
-        let picture = (self.next - self.first) as f32 / (self.end - self.first).max(1) as f32;
         let audio = self.audio_done as f32 / self.range.len().max(1) as f32;
-        (picture + audio) * 0.5
+        self.picture.as_ref().map_or(audio, |picture| {
+            let progress = (picture.next - picture.first) as f32 / (picture.end - picture.first).max(1) as f32;
+            (progress + audio) * 0.5
+        })
     }
 
     pub fn step(&mut self, mut more: impl FnMut() -> bool) -> Result<Option<DeliveredMovie>> {
         loop {
-            let video_at = self.session.frame_rate.samples_at_frame(self.next, self.session.sample_rate).saturating_sub(self.session.timecode_start);
-            if self.audio_done < self.range.len() && (self.next >= self.end || self.range.start + self.audio_done <= video_at) {
+            let video_at = self.picture.as_ref().and_then(|picture| picture.next_at(&self.session));
+            if self.audio_done < self.range.len() && video_at.is_none_or(|at| self.range.start + self.audio_done <= at) {
                 self.write_audio()?;
-            } else if self.next < self.end {
-                self.write_picture(video_at)?;
-                self.next += 1;
+            } else if let (Some(picture), Some(at)) = (&mut self.picture, video_at) {
+                let mux = self.mux.as_mut().ok_or_else(|| bad("movie has already finished"))?;
+                picture.write(&self.session, &self.path, mux, at)?;
             } else {
                 return self.finish().map(Some);
             }
@@ -231,59 +194,8 @@ impl MovieBounce {
         self.step(|| true)?.ok_or_else(|| bad("movie did not finish"))
     }
 
-    fn frame_at(&mut self, at: Samples) -> Result<Option<(Arc<Frame>, f64)>> {
-        let Some((source, secs)) = self.session.track(self.picture_track).and_then(|track| {
-            track.clips().iter().find_map(|clip| {
-                if !clip.muted
-                    && clip.range().contains(at)
-                    && let ClipContent::Video { source, offset } = clip.content
-                {
-                    Some((source, self.session.sample_rate.seconds(at.saturating_sub(clip.start).saturating_add(offset))))
-                } else {
-                    None
-                }
-            })
-        }) else {
-            return Ok(None);
-        };
-        if self.movie.as_ref().is_none_or(|(id, _)| *id != source) {
-            let source = self.session.video(source).ok_or_else(|| bad("picture source is unavailable"))?;
-            self.movie = Some((source.id, open_picture(source)?));
-        }
-        let (_, movie) = self.movie.as_mut().ok_or_else(|| bad("picture source is unavailable"))?;
-        let aspect = movie.info().pixel_aspect;
-        Ok(Some((movie.frame_at(secs).map_err(|err| io_error(&self.path, err))?, aspect)))
-    }
-
-    fn write_picture(&mut self, at: Samples) -> Result<()> {
-        let (width, height) = self.raster;
-        let frame = self.frame_at(at)?;
-        if let Some((frame, aspect)) = &frame
-            && frame.width == width
-            && frame.height == height
-            && *aspect == 1.0
-        {
-            let packet = self.encoder.encode(width, height, 4, &frame.rgba).map_err(|err| io_error(&self.path, err))?;
-            return self.write_sample(self.picture, &packet, self.picture_duration);
-        }
-        self.rgba.fill(0);
-        if let Some((frame, aspect)) = frame {
-            let (w, h) = fit_size(display_width(frame.width, aspect), frame.height, width, height);
-            let (w, h) = (w as usize, h as usize);
-            let stride = width as usize * 4;
-            let left = (width as usize - w) / 2 * 4;
-            let top = (height as usize - h) / 2;
-            let pixels = scale_rgba(&frame.rgba, frame.width as usize, frame.height as usize, w, h);
-            for (src, dst) in pixels.chunks_exact(w * 4).zip(self.rgba.chunks_exact_mut(stride).skip(top)) {
-                dst[left..left + w * 4].copy_from_slice(src);
-            }
-        }
-        let packet = self.encoder.encode(width, height, 4, &self.rgba).map_err(|err| io_error(&self.path, err))?;
-        self.write_sample(self.picture, &packet, self.picture_duration)
-    }
-
     fn write_audio(&mut self) -> Result<()> {
-        let (chunk, frames) = self.mix.next_block(&self.session).ok_or_else(|| bad("the main mix ended before the picture"))?;
+        let (chunk, frames) = self.mix.next_block(&self.session).ok_or_else(|| bad("the audio mix ended before the delivery range"))?;
         fill(&mut self.block, chunk, frames, self.fold, false, 1.0);
         if let Some(aac) = &mut self.aac {
             let channels: Vec<&[f32]> = self.block.iter().map(Vec::as_slice).collect();
@@ -330,7 +242,7 @@ impl MovieBounce {
             let packets = aac.encoder.flush();
             self.write_aac(packets)?;
             if self.aac.as_ref().is_some_and(|aac| aac.samples_left != 0) {
-                return Err(bad("AAC did not cover the delivered picture range"));
+                return Err(bad("AAC did not cover the delivery range"));
             }
             MovieAudioCodec::Aac
         } else {
@@ -341,12 +253,142 @@ impl MovieBounce {
         let bytes = if self.replace { output.complete(&self.part.0, &self.path)? } else { output.complete_new(&self.part.0, &self.path)? };
         Ok(DeliveredMovie {
             bytes,
-            picture_frames: self.end - self.first,
+            picture_frames: self.picture.as_ref().map_or(0, |picture| picture.end - picture.first),
             audio_samples: self.audio_done,
             range: self.range,
-            first_timecode_frame: self.first_timecode_frame,
+            first_timecode_frame: self.picture.as_ref().and_then(|picture| picture.first_timecode_frame),
             audio,
         })
+    }
+}
+
+impl PictureDelivery {
+    fn new(session: &Session, path: &Path, requested: Range, timecode: bool, mux: &mut Mp4Writer<Out>) -> Result<Self> {
+        let overlaps = |clip: &soundcraft_model::Clip| clip.is_video() && !clip.muted && (requested.is_empty() || clip.range().overlaps(&requested));
+        let main = crate::cmd::main_video_track(session);
+        let track = session
+            .tracks
+            .iter()
+            .find(|track| {
+                track.kind == TrackKind::Video && !track.inactive && main.is_none_or(|id| id == track.id) && track.clips().iter().any(overlaps)
+            })
+            .ok_or_else(|| bad("there is no picture on the main video track in this range"))?;
+        let picture_track = track.id;
+        let first_clip = track.clips().iter().find(|clip| overlaps(clip)).ok_or_else(|| bad("there is no picture in this range"))?;
+        let source = first_clip.video_source().and_then(|id| session.video(id)).ok_or_else(|| bad("picture source is unavailable"))?;
+        let source_id = source.id;
+        let movie = open_picture(source)?;
+        let info = movie.info();
+        let raster = fit_size(display_width(info.width, info.pixel_aspect), info.height, 1920, 1080);
+        let requested = if requested.is_empty() {
+            let end = track.clips().iter().filter(|clip| overlaps(clip)).map(soundcraft_model::Clip::end).max().unwrap_or(first_clip.end());
+            Range::new(first_clip.start, end)
+        } else {
+            requested
+        };
+        let range = BounceSpan::new(requested, session, true).delivery;
+        let sr = session.sample_rate;
+        if range.is_empty() || range.len() > sr.samples(MAX_BOUNCE_SECS) {
+            return Err(bad("choose a picture range of up to four hours"));
+        }
+        let rate = session.frame_rate;
+        let origin = session.timecode_start;
+        let first = rate.frames_at(range.start.saturating_add(origin), sr);
+        let end = rate.frames_at((range.end - 1).saturating_add(origin), sr).saturating_add(1);
+        let (timescale, picture_duration) = rate.rational();
+        let (timescale, picture_duration) = (timescale as u32, picture_duration as u32);
+        let first_timecode_frame = if timecode {
+            Some(i32::try_from(first).ok().filter(|&frame| frame >= 0).ok_or_else(|| bad("the first timecode frame is outside the MOV range"))? as u32)
+        } else {
+            None
+        };
+        let stream =
+            mux.add_track(TrackConfig::new(SampleEntry::jpeg(raster.0 as u16, raster.1 as u16), timescale)).map_err(|err| io_error(path, err))?;
+        if let Some(start_frame) = first_timecode_frame {
+            let tmcd = TimecodeConfig {
+                flags: u32::from(rate.is_drop()),
+                timescale,
+                frame_duration: picture_duration,
+                frames_per_second: rate.nominal() as u8,
+                ..TimecodeConfig::default()
+            };
+            mux.add_timecode_track(stream, tmcd, start_frame).map_err(|err| io_error(path, err))?;
+        }
+        Ok(Self {
+            track: picture_track,
+            stream,
+            range,
+            first,
+            next: first,
+            end,
+            first_timecode_frame,
+            frame_duration: picture_duration,
+            raster,
+            rgba: vec![0; raster.0 as usize * raster.1 as usize * 4],
+            encoder: mjpeg::Encoder::default(),
+            movie: (source_id, movie),
+        })
+    }
+
+    fn next_at(&self, session: &Session) -> Option<Samples> {
+        (self.next < self.end).then(|| session.frame_rate.samples_at_frame(self.next, session.sample_rate).saturating_sub(session.timecode_start))
+    }
+
+    fn frame_at(&mut self, session: &Session, path: &Path, at: Samples) -> Result<Option<(Arc<Frame>, f64)>> {
+        let Some((source, secs)) = session.track(self.track).and_then(|track| {
+            track.clips().iter().find_map(|clip| {
+                if !clip.muted
+                    && clip.range().contains(at)
+                    && let ClipContent::Video { source, offset } = clip.content
+                {
+                    Some((source, session.sample_rate.seconds(at.saturating_sub(clip.start).saturating_add(offset))))
+                } else {
+                    None
+                }
+            })
+        }) else {
+            return Ok(None);
+        };
+        if self.movie.0 != source {
+            let source = session.video(source).ok_or_else(|| bad("picture source is unavailable"))?;
+            self.movie = (source.id, open_picture(source)?);
+        }
+        let (_, movie) = &mut self.movie;
+        let aspect = movie.info().pixel_aspect;
+        Ok(Some((movie.frame_at(secs).map_err(|err| io_error(path, err))?, aspect)))
+    }
+
+    fn write(&mut self, session: &Session, path: &Path, mux: &mut Mp4Writer<Out>, at: Samples) -> Result<()> {
+        let packet = self.encode(session, path, at)?;
+        mux.write_sample(self.stream, WriteSample { data: &packet, duration: self.frame_duration, composition_offset: 0, is_sync: true })
+            .map_err(|err| io_error(path, err))?;
+        self.next += 1;
+        Ok(())
+    }
+
+    fn encode(&mut self, session: &Session, path: &Path, at: Samples) -> Result<Vec<u8>> {
+        let (width, height) = self.raster;
+        let frame = self.frame_at(session, path, at)?;
+        if let Some((frame, aspect)) = &frame
+            && frame.width == width
+            && frame.height == height
+            && *aspect == 1.0
+        {
+            return self.encoder.encode(width, height, 4, &frame.rgba).map_err(|err| io_error(path, err));
+        }
+        self.rgba.fill(0);
+        if let Some((frame, aspect)) = frame {
+            let (w, h) = fit_size(display_width(frame.width, aspect), frame.height, width, height);
+            let (w, h) = (w as usize, h as usize);
+            let stride = width as usize * 4;
+            let left = (width as usize - w) / 2 * 4;
+            let top = (height as usize - h) / 2;
+            let pixels = scale_rgba(&frame.rgba, frame.width as usize, frame.height as usize, w, h);
+            for (src, dst) in pixels.chunks_exact(w * 4).zip(self.rgba.chunks_exact_mut(stride).skip(top)) {
+                dst[left..left + w * 4].copy_from_slice(src);
+            }
+        }
+        self.encoder.encode(width, height, 4, &self.rgba).map_err(|err| io_error(path, err))
     }
 }
 
@@ -464,5 +506,44 @@ mod tests {
         drop(job);
         assert!(!cancelled.exists());
         assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 2);
+    }
+    #[test]
+    fn audio_only_mov_uses_the_requested_mix_and_keeps_exact_sample_bounds() {
+        use soundcraft_model::{Clip, FileFormat, Route};
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(crate::autosave::create_unique_folder(&std::env::temp_dir(), "sc-audio-only-mov").unwrap());
+        let mut e = crate::Engine::default();
+        let s = e.session_mut();
+        let bus = s.add_bus("Delivery", ChannelFormat::Mono);
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Tone"));
+        let samples = (0..12_000).map(|i| (i as f32 * 0.08).sin() * 0.3).collect();
+        let tone = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![samples] };
+        let source = super::super::add_source(s, "Tone", tone, None, FileFormat::Wav);
+        let clip = s.new_clip_id();
+        crate::edit::place_clip(s, track, Clip::audio(clip, "Tone", source, 0, 0, 12_000));
+        s.track_mut(track).unwrap().mixer.output = Route::Bus(bus);
+
+        for codec in ["pcm", "aac"] {
+            let path = dir.0.join(format!("{codec}.mov"));
+            let delivery =
+                e.execute(COMMAND, &json!({"path":path,"picture":false,"source":"Delivery","start":37,"end":10_041,"audio":codec})).unwrap();
+            assert_eq!(delivery["range"], json!({"start":37,"end":10_041}));
+            assert_eq!(delivery["audio_samples"], 10_004);
+            assert_eq!(delivery["picture_frames"], 0);
+            assert!(delivery["first_timecode_frame"].is_null());
+            let bytes = std::fs::read(path).unwrap();
+            let index = open(&bytes).unwrap();
+            assert_eq!(index.tracks.len(), 1);
+            assert_eq!(index.tracks[0].kind, soundcraft_video::isobmff::TrackKind::Audio);
+            let (_, data) = craft_audio::decode(&bytes, Some("mov")).unwrap();
+            assert_eq!(data.frames(), 10_004);
+            assert!(data.peak() > 0.15);
+        }
     }
 }

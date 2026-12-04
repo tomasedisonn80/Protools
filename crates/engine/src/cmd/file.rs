@@ -196,7 +196,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), preset?: name (defaults overridden by explicit settings), format?: wav|aiff|flac|mp3, bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, sources?: [{name, source}] (individually named output files, replaces source), normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames), companion_mp3?: false (also encode the lossless mix as MP3)}", always, bounce),
         cmd!(noundo "file.bounce_movie", "Bounce Movie...", ["File"], None,
-            "{path: .mov file, start?, end?, timecode?: true, audio?: pcm|aac (default pcm), replace?: false} — renders picture and the main mix on the session frame grid", always, bounce_movie),
+            "{path: .mov file, start?, end?, picture?: true, source?: main|bus name|bus ID, timecode?: true, audio?: pcm|aac (default pcm), replace?: false} — renders the selected audio mix, with optional picture on the session frame grid", always, bounce_movie),
         cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
             let dir = str_param(p, "dir").ok_or_else(|| bad("file.bounce_stems", "`dir` required"))?.to_string();
             let r = range_param(e, "file.bounce_stems", p)?;
@@ -641,17 +641,21 @@ fn import_audio_target(e: &Engine, p: &Value) -> Result<Option<TrackId>> {
 
 /// An absent source is the main mix. Bus IDs disambiguate a bus named "Main" and survive renames.
 pub(super) fn bounce_bus(session: &Session, source: Option<&Value>) -> Result<Option<BusId>> {
+    resolve_bounce_bus(session, "file.bounce_mix", source)
+}
+
+fn resolve_bounce_bus(session: &Session, cmd: &str, source: Option<&Value>) -> Result<Option<BusId>> {
     let Some(source) = source.filter(|value| !value.is_null()) else {
         return Ok(None);
     };
     if let Some(id) = source.as_u64() {
-        return session.bus(BusId(id)).map(|bus| Some(bus.id)).ok_or_else(|| bad("file.bounce_mix", format!("unknown bus ID {id}")));
+        return session.bus(BusId(id)).map(|bus| Some(bus.id)).ok_or_else(|| bad(cmd, format!("unknown bus ID {id}")));
     }
-    let name = source.as_str().ok_or_else(|| bad("file.bounce_mix", "`source` must be main, a bus name or a bus ID"))?.trim();
+    let name = source.as_str().ok_or_else(|| bad(cmd, "`source` must be main, a bus name or a bus ID"))?.trim();
     if name.is_empty() || name.eq_ignore_ascii_case("main") {
         return Ok(None);
     }
-    session.bus_by_name(name).map(|b| Some(b.id)).ok_or_else(|| bad("file.bounce_mix", format!("unknown bus `{name}`")))
+    session.bus_by_name(name).map(|b| Some(b.id)).ok_or_else(|| bad(cmd, format!("unknown bus `{name}`")))
 }
 
 /// Stereo folds a wider source to ITU stereo. Mono averages L/R after that fold when needed.
@@ -718,9 +722,10 @@ pub fn movie_bounce_job(e: &Engine, p: &Value) -> Result<crate::io::MovieBounce>
     const CMD: &str = "file.bounce_movie";
     let path = str_param(p, "path").filter(|path| !path.trim().is_empty()).ok_or_else(|| bad(CMD, "`path` required"))?;
     let range = range_param(e, CMD, p)?;
+    let picture = p.get("picture").map_or(Ok(true), |value| value.as_bool().ok_or_else(|| bad(CMD, "`picture` must be a boolean")))?;
     let timecode = p.get("timecode").map_or(Ok(true), |value| value.as_bool().ok_or_else(|| bad(CMD, "`timecode` must be a boolean")))?;
     let replace = p.get("replace").map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad(CMD, "`replace` must be a boolean")))?;
-    let audio = match p.get("audio") {
+    let codec = match p.get("audio") {
         None => crate::io::MovieAudioCodec::Pcm,
         Some(value) if value == "pcm" => crate::io::MovieAudioCodec::Pcm,
         Some(value) if value == "aac" => crate::io::MovieAudioCodec::Aac,
@@ -729,7 +734,9 @@ pub fn movie_bounce_job(e: &Engine, p: &Value) -> Result<crate::io::MovieBounce>
     if !replace && crate::file_access::check_write(path).is_ok() && crate::io::replaces(e, CMD, std::path::Path::new(path)) {
         return Err(bad(CMD, "the movie already exists; choose a new destination or confirm replacement"));
     }
-    crate::io::MovieBounce::new(e.session_arc(), std::path::Path::new(path), range, timecode, replace, audio)
+    let source = resolve_bounce_bus(e.session(), CMD, p.get("source"))?;
+    let options = crate::io::MovieBounceOptions { picture, timecode, replace, codec, source };
+    crate::io::MovieBounce::new(e.session_arc(), std::path::Path::new(path), range, options)
 }
 
 /// The bounce `file.bounce_mix` runs for `p`, not rendered yet.

@@ -120,6 +120,8 @@ soundcraft-cli app --port $P file.bounce_movie '{"path":"/media/Delivery.mov","s
 
 The result includes the delivered range, picture frame count, audio codec and sample count, and first timecode frame. AAC uses the session sample rate and supports standard AAC rates through 96 kHz. Pass `replace:true` to replace an existing delivery.
 
+Clear **Include picture** to export an audio-only MOV. Choose **Source** for the main mix or a bus. The requested endpoints stay sample-accurate when picture is disabled. With an insertion point, the audio-only bounce uses the full session range. The matching parameters are `picture:false` and `source` with `main`, a bus name, or a bus ID.
+
 Offscreen (no window): `cargo run -p soundcraft-ui-egui --example ui_shot -- out.png script.jsonl`,
 where each script line is a request (`{"method": …, "params": …}`), `{"shot": "path.png"}` or
 `{"steps": n}`. Use `--system-theme light|dark|none` to supply the initial OS appearance, and

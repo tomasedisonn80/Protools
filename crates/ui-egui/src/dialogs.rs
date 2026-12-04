@@ -188,8 +188,10 @@ pub enum Dialog {
     BounceResults(Vec<BounceFileReport>),
     BounceMovie {
         path: String,
+        picture: bool,
         timecode: bool,
         audio: soundcraft_engine::io::MovieAudioCodec,
+        source: Option<BusId>,
     },
     ExportClips {
         path: String,
@@ -870,7 +872,9 @@ impl Dialogs {
             "file.import_audio" => Dialog::PathPrompt { cmd: id.into(), title: "Import Audio".into(), path: home, key: "path".into() },
             "file.import_midi" => Dialog::PathPrompt { cmd: id.into(), title: "Import MIDI".into(), path: home, key: "path".into() },
             "file.import_video" => Dialog::ImportVideo { path: String::new(), destination: None, import_audio: true },
-            "file.bounce_movie" => Dialog::BounceMovie { path: bounce_dialog_path(e, "mov"), timecode: true, audio: Default::default() },
+            "file.bounce_movie" => {
+                Dialog::BounceMovie { path: bounce_dialog_path(e, "mov"), picture: true, timecode: true, audio: Default::default(), source: None }
+            }
             "file.import_session_data" => Dialog::ImportSessionData {
                 path: home,
                 mode: SessionImportMode::NewTracks,
@@ -1779,8 +1783,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     bounce_params = bounce_form(app, ui, dialog, enter);
                 }
                 Dialog::BounceResults(files) => keep = !bounce_sources::show_results(ui, files, enter),
-                Dialog::BounceMovie { path, timecode, audio } => {
-                    action = movie_bounce_form(app, ui, path, timecode, audio, enter);
+                dialog @ Dialog::BounceMovie { .. } => {
+                    action = movie_bounce_form(app, ui, dialog, enter);
                 }
                 Dialog::ExportClips { path, format, sample_rate } => {
                     action = export_clips_form(app, ui, path, format, sample_rate, enter).map(|params| ("file.export_clips".into(), params));
@@ -2874,14 +2878,8 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
     })
 }
 
-fn movie_bounce_form(
-    app: &mut SoundApp,
-    ui: &mut egui::Ui,
-    path: &mut String,
-    timecode: &mut bool,
-    audio: &mut soundcraft_engine::io::MovieAudioCodec,
-    enter: bool,
-) -> Option<(String, Value)> {
+fn movie_bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<DialogCommand> {
+    let Dialog::BounceMovie { path, picture, timecode, audio, source } = dialog else { return None };
     use soundcraft_engine::io::MovieAudioCodec;
     let name = |codec| {
         crate::localization::text(match codec {
@@ -2893,8 +2891,12 @@ fn movie_bounce_form(
         ui.selectable_value(audio, MovieAudioCodec::Pcm, name(MovieAudioCodec::Pcm));
         ui.selectable_value(audio, MovieAudioCodec::Aac, name(MovieAudioCodec::Aac));
     });
-    ui.checkbox(timecode, crate::localization::text("Include timecode track"));
+    crate::widgets::checkbox(ui, picture, crate::localization::text("Include picture"));
+    ui.add_enabled(*picture, egui::Checkbox::new(timecode, crate::localization::text("Include timecode track")));
+    bounce_source_form(ui, app.engine.session(), source, crate::localization::text("Bounce source"));
     path_prompt_form(app, ui, "file.bounce_movie", path, "path", enter).map(|(cmd, mut params)| {
+        params["picture"] = json!(picture);
+        params["source"] = json!(source);
         params["timecode"] = json!(timecode);
         params["audio"] = json!(audio.id());
         (cmd, params)
@@ -3377,6 +3379,60 @@ mod tests {
         let bytes = std::fs::read(output).unwrap();
         let movie = soundcraft_video::isobmff::open(&bytes).unwrap();
         assert!(movie.tracks.iter().any(|track| matches!(track.codec(), Some(soundcraft_video::isobmff::CodecConfig::Aac(_)))));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn bounce_movie_dialog_can_exclude_existing_picture_and_keep_the_sample_range() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-audio-only-mov-dialog").unwrap());
+        let input = dir.0.join("Source.mov");
+        let output = dir.0.join("Audio Only.mov");
+        std::fs::write(&input, soundcraft_video::synth::mjpeg_pcm_mov(8).unwrap()).unwrap();
+        let picked = output.clone();
+        let mut engine = Engine::default();
+        engine.execute("file.import_video", &json!({"path":input})).unwrap();
+        engine.execute("edit.select", &json!({"start":4_037,"end":10_041})).unwrap();
+        let services = crate::Services { pick_save: Some(Box::new(move |_, _| Some(picked.clone()))), ..Default::default() };
+        let mut app = SoundApp::new(engine, None, services);
+        crate::menus::invoke_menu(&mut app, "file.bounce_movie", "File > Bounce Movie...");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(
+                |ui, app| {
+                    crate::bounce::step(app, ui.ctx());
+                    show(app, ui.ctx());
+                },
+                app,
+            );
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::CheckBox, "Include picture").focus();
+        h.run_steps(1);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "Bounce").click();
+        h.run_steps(15);
+        assert!(output.is_file(), "{}", h.state().ui.status);
+        let bytes = std::fs::read(output).unwrap();
+        let movie = soundcraft_video::isobmff::open(&bytes).unwrap();
+        assert_eq!(movie.tracks.len(), 1);
+        assert_eq!(movie.tracks[0].kind, soundcraft_video::isobmff::TrackKind::Audio);
+        let (_, audio) = craft_audio::decode(&bytes, Some("mov")).unwrap();
+        assert_eq!(audio.frames(), 6_004);
+        assert!(audio.peak() > 0.05);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
