@@ -154,6 +154,7 @@ pub enum Dialog {
         path: String,
         mode: SessionImportMode,
         overlay_playlists: bool,
+        preserve_track_folders: bool,
         attributes: SessionImportAttributes,
         link_media: bool,
         placement: SessionImportPlacement,
@@ -888,6 +889,7 @@ impl Dialogs {
                 path: home,
                 mode: SessionImportMode::NewTracks,
                 overlay_playlists: false,
+                preserve_track_folders: false,
                 attributes: SessionImportAttributes::default(),
                 link_media: false,
                 placement: SessionImportPlacement::Relative,
@@ -1380,6 +1382,7 @@ fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialo
         path,
         mode,
         overlay_playlists,
+        preserve_track_folders,
         attributes,
         link_media,
         placement,
@@ -1393,7 +1396,7 @@ fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialo
     else {
         return None;
     };
-    egui::ComboBox::from_id_salt("import_session_mode").selected_text(crate::localization::text(mode.label())).show_ui(ui, |ui| {
+    egui::ComboBox::from_label(crate::localization::text("Import mode")).selected_text(crate::localization::text(mode.label())).show_ui(ui, |ui| {
         for choice in [NewTracks, ExistingTrack, MatchTracks, AutomationRange, MarkerRulers] {
             ui.selectable_value(mode, choice, crate::localization::text(choice.label()));
         }
@@ -1408,15 +1411,17 @@ fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialo
         let session = app.engine.session();
         ui.label(crate::localization::text("Source track name"));
         crate::widgets::named_text_field(ui.text_edit_singleline(source_track), crate::localization::text("Source track name"));
-        ui.label(crate::localization::text("Destination track"));
         let name = destination_track.and_then(|id| session.track(id)).map(|track| track.name.as_str());
-        egui::ComboBox::from_id_salt("import_session_destination")
+        egui::ComboBox::from_label(crate::localization::text("Destination track"))
             .selected_text(name.unwrap_or(crate::localization::text("Select a track")))
             .show_ui(ui, |ui| {
                 for track in &session.tracks {
                     ui.selectable_value(destination_track, Some(track.id), &track.name);
                 }
             });
+    }
+    if *mode == NewTracks {
+        crate::widgets::checkbox(ui, preserve_track_folders, crate::localization::text("Preserve track folders"));
     }
     if *mode != AutomationRange {
         attributes.show(app, ui);
@@ -1439,6 +1444,9 @@ fn import_session_data_form(app: &mut SoundApp, ui: &mut egui::Ui, d: &mut Dialo
             params["automation_from"] = json!(source_track.trim());
             params["automation_to"] = json!(destination_track);
         } else {
+            if *mode == NewTracks && *preserve_track_folders {
+                params["preserve_track_folders"] = json!(true);
+            }
             if *mode == ExistingTrack {
                 params["tracks"] = json!([source_track.trim()]);
                 params["destination_track"] = json!(destination_track);
@@ -1498,12 +1506,14 @@ fn session_import_placement_params(params: &mut Value, placement: SessionImportP
 fn session_import_placement_form(ui: &mut egui::Ui, placement: &mut SessionImportPlacement, destination_timecode: &mut String) {
     use SessionImportPlacement::{Absolute, Relative, Specified};
 
-    ui.label(crate::localization::text("Donor session start"));
-    egui::ComboBox::from_id_salt("import_session_placement").selected_text(crate::localization::text(placement.label())).show_ui(ui, |ui| {
-        for choice in [Relative, Absolute, Specified] {
-            ui.selectable_value(placement, choice, crate::localization::text(choice.label()));
-        }
-    });
+    egui::ComboBox::from_label(crate::localization::text("Donor session start")).selected_text(crate::localization::text(placement.label())).show_ui(
+        ui,
+        |ui| {
+            for choice in [Relative, Absolute, Specified] {
+                ui.selectable_value(placement, choice, crate::localization::text(choice.label()));
+            }
+        },
+    );
     if *placement == Specified {
         let label = crate::localization::text("Destination timecode");
         ui.label(label);

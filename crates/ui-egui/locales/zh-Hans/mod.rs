@@ -1223,6 +1223,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Preferences..." => "首选项...",
         "Prepare DPE Tracks" => "准备 DPE 轨道",
         "Preserve audio source folders" => "保留音频源文件夹",
+        "Preserve track folders" => "保留轨道文件夹",
+        "Import mode" => "导入模式",
         "Preserve original WAV or AIFF" => "保留原始 WAV 或 AIFF",
         "Preset name" => "预置名称",
         "Preset path" => "预设路径",

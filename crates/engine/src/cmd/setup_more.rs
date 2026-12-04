@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 mod range_automation;
 mod session_attributes;
+mod session_folders;
 mod session_markers;
 mod session_matches;
 mod session_placement;
@@ -161,7 +162,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Session Data...",
             ["File", "Import"],
             Some("Alt+Shift+I"),
-            "{path, tracks?: [names], destination_track?: id|name, track_map?: [{source: donor ID, destination: destination ID}], attributes?: [clips|comments|inserts], playlist_mode?: replace|overlay, media?: copy|link, timecode_mapping?: relative|absolute|specified, destination_timecode?: 'HH:MM:SS:FF'}. track_map imports only the explicitly paired destinations. Pass automation_from and automation_to for a saved automation range, or marker_rulers: [1..5] and marker_offset?: signed samples to import marker rulers only.",
+            "{path, tracks?: [names], destination_track?: id|name, track_map?: [{source: donor ID, destination: destination ID}], attributes?: [clips|comments|inserts], playlist_mode?: replace|overlay, media?: copy|link, preserve_track_folders?: false, timecode_mapping?: relative|absolute|specified, destination_timecode?: 'HH:MM:SS:FF'}. track_map imports only the explicitly paired destinations. Pass automation_from and automation_to for a saved automation range, or marker_rulers: [1..5] and marker_offset?: signed samples to import marker rulers only.",
             always,
             import_session_data
         ),
@@ -683,6 +684,7 @@ fn load_import_document<'a>(p: &'a Value, command: &str) -> Result<(&'a str, Ses
 
 fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "file.import_session_data";
+    let preserve_folders = session_folders::requested(p)?;
     let (path, mut other) = load_import_document(p, id)?;
     if p.get("marker_rulers").is_some() || p.get("marker_offset").is_some() {
         return session_markers::import(e, p, &other);
@@ -721,6 +723,12 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     if picked.is_empty() {
         return Err(bad(id, "nothing to import"));
     }
+    let folders = if preserve_folders {
+        picked.sort_by_key(|track| other.track_index(track.id));
+        session_folders::FolderImport::capture(&picked)?
+    } else {
+        session_folders::FolderImport::default()
+    };
     let target = track_param(e, id, p, "destination_track")?;
     let attributes = session_attributes::Selection::from_request(p, target)?;
     if let Some(attributes) = attributes {
@@ -738,9 +746,23 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     let (map, missing) = import_session_sources(s, &other, Path::new(path), &needed, link)?;
     if let Some(attributes) = attributes {
         session_playlists::require_audio(needed.len(), map.len(), &missing)?;
+        let donor_ids: Vec<_> = picked.iter().map(|track| track.id).collect();
         let ids = attributes.apply(s, &other, picked, target.as_slice(), &map)?;
+        folders.restore(s, &donor_ids.into_iter().zip(ids.iter().copied()).collect());
         return Ok(json!({"tracks": ids, "sources": map.len(), "missing": missing}));
     }
+    let out = import_new_tracks(s, &other, picked, &map, folders);
+    Ok(json!({"tracks": out, "sources": map.len(), "missing": missing}))
+}
+
+fn import_new_tracks(
+    s: &mut Session,
+    other: &Session,
+    picked: Vec<Track>,
+    sources: &BTreeMap<u64, SourceId>,
+    folders: session_folders::FolderImport,
+) -> Vec<TrackId> {
+    let folder_buses = folders.import_buses(s, other);
     let mut out = Vec::new();
     let mut imported_tracks = BTreeMap::new();
     // The donor's Auto Rename schemes come along under new keys, shared as they were.
@@ -752,15 +774,18 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
         tr.name = s.unique_track_name(&tr.name);
         tr.folder = None;
         tr.mixer.vca = None;
-        session_playlists::remap_clips(s, &other, &mut tr, &map, &mut names);
+        session_playlists::remap_clips(s, other, &mut tr, sources, &mut names);
         // The donor's source ids mean nothing here: remap the sample, or drop it when it didn't come along.
         if let Some(ins) = tr.instrument.as_mut() {
-            ins.sample = ins.sample.and_then(|sid| map.get(&sid.0).copied());
+            ins.sample = ins.sample.and_then(|sid| sources.get(&sid.0).copied());
         }
         // Busses are matched by name (created when missing).
         let remap = |s: &mut Session, r: &Route| -> Route {
             match r {
-                Route::Bus(b) => other.bus(*b).map_or(Route::None, |ob| Route::Bus(s.add_bus(&ob.name, ob.format))),
+                Route::Bus(b) => match folder_buses.get(b) {
+                    Some(mapped) => Route::Bus(*mapped),
+                    None => other.bus(*b).map_or(Route::None, |ob| Route::Bus(s.add_bus(&ob.name, ob.format))),
+                },
                 x => x.clone(),
             }
         };
@@ -773,9 +798,10 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
         out.push(tr.id);
         s.tracks.insert(pos, tr);
     }
-    super::playlist_groups::import(s, &other, &imported_tracks);
-    s.edit.selected_tracks = out.clone();
-    Ok(json!({"tracks": out, "sources": map.len(), "missing": missing}))
+    folders.restore(s, &imported_tracks);
+    super::playlist_groups::import(s, other, &imported_tracks);
+    s.edit.selected_tracks.clone_from(&out);
+    out
 }
 
 fn import_session_sources(

@@ -57,6 +57,7 @@ mod save_as_replace;
 mod save_changes;
 mod scroll_into_view;
 mod send_window;
+mod session_folder_import;
 mod session_lifecycle;
 mod session_report;
 mod session_view_focus;

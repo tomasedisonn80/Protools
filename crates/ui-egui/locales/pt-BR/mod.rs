@@ -901,6 +901,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Minutes" => "Minutos",
         "Pencil pattern" => "Padrão do lápis",
         "Preserve audio source folders" => "Preservar pastas das fontes de áudio",
+        "Preserve track folders" => "Preservar pastas de faixas",
+        "Import mode" => "Modo de importação",
         "Preserve original WAV or AIFF" => "Preservar WAV ou AIFF original",
         "Saved a copy with {frames} audio frames removed" => "Cópia salva com {frames} quadros de áudio removidos",
         "Trim handles (ms)" => "Margens para ajuste de clipes (ms)",
