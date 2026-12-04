@@ -130,6 +130,7 @@ pub enum Dialog {
         active_playlists_only: bool,
         compact_audio: bool,
         compact_handles_ms: f64,
+        omit_elastic_renders: bool,
         include_picture: bool,
         preserve_folders: bool,
         convert_audio: bool,
@@ -1011,6 +1012,7 @@ impl Dialogs {
                 active_playlists_only: false,
                 compact_audio: false,
                 compact_handles_ms: 100.0,
+                omit_elastic_renders: false,
                 preserve_folders: false,
                 convert_audio: false,
                 audio_format: EncodeFormat::Wav,
@@ -3229,6 +3231,7 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
         active_playlists_only,
         compact_audio,
         compact_handles_ms,
+        omit_elastic_renders,
         include_picture,
         preserve_folders,
         convert_audio,
@@ -3265,6 +3268,9 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
         });
         crate::widgets::checkbox(ui, preserve_folders, crate::localization::text("Preserve audio source folders"));
         crate::widgets::checkbox(ui, convert_audio, crate::localization::text("Convert audio files"));
+        ui.add_enabled_ui(!*convert_audio, |ui| {
+            crate::widgets::checkbox(ui, omit_elastic_renders, crate::localization::text("Omit regenerable Elastic audio"));
+        });
         ui.add_enabled_ui(*convert_audio, |ui| {
             egui::ComboBox::from_label(crate::localization::text("Audio format")).selected_text(audio_format.container().name()).show_ui(ui, |ui| {
                 for format in [EncodeFormat::Wav, EncodeFormat::Aiff] {
@@ -3291,6 +3297,9 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
         params["active_playlists_only"] = json!(active_playlists_only);
         if *compact_audio {
             params["compact_handles_ms"] = json!(compact_handles_ms);
+        }
+        if *omit_elastic_renders && !*convert_audio {
+            params["omit_elastic_renders"] = json!(true);
         }
         params["include_picture"] = json!(include_picture);
         params["preserve_folders"] = json!(preserve_folders);

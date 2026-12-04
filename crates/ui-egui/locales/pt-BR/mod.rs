@@ -28,6 +28,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Connecting to Renderer" => "Conectando ao renderizador",
         "Renderer Connected" => "Renderizador conectado",
         "Renderer Connection Lost" => "Conexão com o renderizador perdida",
+        "Omit regenerable Elastic audio" => "Omitir áudio elástico regenerável",
         "Renderer Object Output" => "Saída de objeto do renderizador",
         "Create Renderer Inputs" => "Criar entradas do renderizador",
         "Copy batch {id} progress" => "Progresso do lote de cópias {id}",

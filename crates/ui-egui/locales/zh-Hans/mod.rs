@@ -1356,6 +1356,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Object Extent" => "声像对象范围",
         "Object Metadata Controller" => "对象元数据控制器",
         "Offline Processor Presets" => "离线处理器预置",
+        "Omit regenerable Elastic audio" => "省略可重新生成的弹性音频",
         "On Grid" => "在网格",
         "One Turn per Bar" => "每小节转一圈",
         "One Turn per Quarter Note" => "每四分音符转一圈",

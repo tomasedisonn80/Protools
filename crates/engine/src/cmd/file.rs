@@ -120,7 +120,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let written = crate::io::save_session(e, &path)?;
             Ok(json!({"path": path, "audio_files_written": written}))
         }),
-        cmd!(noundo "session.save_copy", "Save Session Copy In...", ["File"], None, "{path, replace?: false, start?, end? or length? (copies only that range at original positions), active_playlists_only?: false (omit inactive playlists and unused media), compact_handles_ms?: number (copy used audio with this much trim padding on each side), include_picture?: false, preserve_folders?: false, format?: wav|aiff (enables conversion), bit_depth?: 16|24|32f (default: session depth), dither?: true (integer audio only)}", always, save_session_copy),
+        cmd!(noundo "session.save_copy", "Save Session Copy In...", ["File"], None, "{path, replace?: false, start?, end? or length? (copies only that range at original positions), active_playlists_only?: false (omit inactive playlists and unused media), compact_handles_ms?: number (copy used audio with this much trim padding on each side), omit_elastic_renders?: false (rebuild reproducible Warp audio on open), include_picture?: false, preserve_folders?: false, format?: wav|aiff (enables conversion), bit_depth?: 16|24|32f (default: session depth), dither?: true (integer audio only)}", always, save_session_copy),
         cmd!(noundo "session.save_template", "Save As Template...", ["File"], None, "{path, replace?: false, include_media?: false}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.save_template", "`path` required"))?.to_string();
             let file = crate::io::session_file(&path);
@@ -679,26 +679,34 @@ fn save_session_copy(e: &mut Engine, p: &Value) -> Result<Value> {
             Ok(e.session().sample_rate.samples(ms / 1000.0))
         })
         .transpose()?;
+    let omit_elastic_renders = p
+        .get("omit_elastic_renders")
+        .map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad(id, "`omit_elastic_renders` must be a boolean")))?;
     let mut response = json!({"path": path});
-    let written = if pictures || audio.is_some() || folders || range.is_some() || active_playlists_only || compact_handles.is_some() {
-        let options = crate::io::PortableSessionOptions {
-            replace: bool_or(p, "replace", false),
-            pictures,
-            audio,
-            preserve_folders: folders,
-            range,
-            active_playlists_only,
-            compact_handles,
+    let written =
+        if pictures || audio.is_some() || folders || range.is_some() || active_playlists_only || compact_handles.is_some() || omit_elastic_renders {
+            let options = crate::io::PortableSessionOptions {
+                replace: bool_or(p, "replace", false),
+                pictures,
+                audio,
+                preserve_folders: folders,
+                range,
+                active_playlists_only,
+                compact_handles,
+                omit_elastic_renders,
+            };
+            let saved = crate::io::save_portable_session(e, path, options)?;
+            if let Some((sources, frames)) = saved.compaction {
+                response["sources_compacted"] = json!(sources);
+                response["source_frames_removed"] = json!(frames);
+            }
+            if omit_elastic_renders {
+                response["elastic_renders_omitted"] = json!(saved.omitted_elastic_renders);
+            }
+            saved.audio_files_written
+        } else {
+            crate::io::save_session_copy(e, path)?
         };
-        let saved = crate::io::save_portable_session(e, path, options)?;
-        if let Some((sources, frames)) = saved.compaction {
-            response["sources_compacted"] = json!(sources);
-            response["source_frames_removed"] = json!(frames);
-        }
-        saved.audio_files_written
-    } else {
-        crate::io::save_session_copy(e, path)?
-    };
     response["audio_files_written"] = json!(written);
     Ok(response)
 }

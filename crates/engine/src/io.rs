@@ -20,6 +20,7 @@ mod bundle;
 mod cd_image;
 mod collect_source;
 mod compact_copy;
+mod elastic_copy;
 pub(crate) mod field_recorder;
 pub(crate) mod freeze;
 mod import;
@@ -1752,7 +1753,8 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     let mut pending_native = Vec::new();
     let mut split_links = Vec::new();
     let retain_links = !convert && !options.complete_audio && !options.preserve_compatible;
-    for (i, src) in s.sources.iter_mut().enumerate() {
+    let deferred = elastic_copy::sources(session);
+    for (i, src) in s.sources.iter_mut().enumerate().filter(|(_, source)| !deferred.contains_key(&source.id)) {
         let folder = folders.get(&src.id).map(PathBuf::as_path).unwrap_or(Path::new(""));
         let recovery_stem = options.recovery_stems.get(&src.id).map(String::as_str);
         let stem = || recovery_stem.map_or_else(|| copy_stem(&src.name, options.preserve_folders), str::to_owned);

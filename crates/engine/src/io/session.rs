@@ -61,12 +61,14 @@ pub(crate) struct PortableSessionOptions {
     pub range: Option<soundcraft_time::Range>,
     pub active_playlists_only: bool,
     pub compact_handles: Option<soundcraft_time::Samples>,
+    pub omit_elastic_renders: bool,
 }
 
 pub(crate) struct PortableSessionSave {
     pub audio_files_written: usize,
     pub path: PathBuf,
     pub compaction: Option<(usize, u64)>,
+    pub omitted_elastic_renders: usize,
 }
 
 /// Write a template or session copy with self-contained audio and optional picture, without
@@ -89,6 +91,14 @@ pub(crate) fn save_portable_session(e: &Engine, path: &str, options: PortableSes
         }
         None => (None, Default::default()),
     };
+    let omitted_elastic_renders = if options.omit_elastic_renders {
+        if options.audio.is_some() {
+            return Err(EngineError::Io("Keeping the original audio format is required to regenerate matching Elastic renders".into()));
+        }
+        super::elastic_copy::omit_equivalent_renders(filtered.get_or_insert_with(|| source.clone()))
+    } else {
+        0
+    };
     let settings = SaveOptions {
         pictures: options.pictures
             || options.range.is_some()
@@ -102,7 +112,7 @@ pub(crate) fn save_portable_session(e: &Engine, path: &str, options: PortableSes
         ..Default::default()
     };
     let (_, audio_files_written, path) = write_session_files(filtered.as_ref().unwrap_or(source), path, settings)?;
-    Ok(PortableSessionSave { audio_files_written, path, compaction })
+    Ok(PortableSessionSave { audio_files_written, path, compaction, omitted_elastic_renders })
 }
 
 /// Read a reusable document without binding the new session to the template's file.
@@ -190,7 +200,11 @@ fn load_session_media(mut s: Session, path: &Path, links: &Path) -> (Session, Ve
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut missing = Vec::new();
     let mut files = DecodedFiles::new();
+    let deferred = super::elastic_copy::sources(&s);
     for src in &s.sources {
+        if deferred.contains_key(&src.id) {
+            continue;
+        }
         let decoded = if let Some(digest) = super::native_source::digest(&s, src.id) {
             stored_path(&src.path, links).map_err(|why| format!("{}: {why}", src.path)).and_then(|path| {
                 let bytes = super::native_source::verified_bytes(&path, digest).map_err(|error| error.to_string())?;
@@ -210,6 +224,7 @@ fn load_session_media(mut s: Session, path: &Path, links: &Path) -> (Session, Ve
             Err(err) => missing.push(err),
         }
     }
+    super::elastic_copy::regenerate(&mut s, deferred, &mut missing);
     missing.extend(relink_videos(&mut s, links));
     s.folder = Some(dir);
     (s, missing)

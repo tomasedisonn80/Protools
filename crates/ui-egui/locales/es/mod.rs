@@ -7,6 +7,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Sources become consecutive channel groups in this order." => "Las fuentes se convierten en grupos de canales consecutivos en este orden.",
         "Enter a distinct name for each stem." => "Introduce un nombre distinto para cada stem.",
         "Stem label {row}" => "Etiqueta del stem {row}",
+        "Omit regenerable Elastic audio" => "Omitir el audio elástico regenerable",
         "Suspend Groups" => "Suspender grupos",
         "Import Volume Automation" => "Importar automatización de volumen",
         "New tracks, editable clips, and optional timeline markers and volume automation." => "Nuevas pistas, clips editables y marcadores de línea de tiempo y automatización de volumen opcionales.",

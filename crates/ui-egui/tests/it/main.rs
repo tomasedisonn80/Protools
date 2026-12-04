@@ -29,6 +29,7 @@ mod drum_samples;
 mod edit_menu;
 mod edit_modes;
 mod edit_window_headers;
+mod elastic_copy;
 mod focused_dialog_buttons;
 mod folder_overview;
 mod group_dialog;

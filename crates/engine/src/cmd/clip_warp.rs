@@ -391,6 +391,24 @@ fn processor_limits(algorithm: Option<&str>) -> (&'static str, f64, f64) {
 /// Rerender an already-authored map with another Elastic mode, keeping every timing coordinate.
 pub(super) fn reprocess(s: &mut Session, clip: &mut Clip, algorithm: &str, command: &str) -> Result<()> {
     let mut warp = current_warp(s, clip, command)?.ok_or_else(|| bad(command, "the saved Warp anchors are unavailable"))?;
+    let audio = render_saved_warp(s, clip, &warp, algorithm, command)?;
+    let source = io::add_source(s, &format!("{}-Warp", clip.name), audio, None, FileFormat::Wav);
+    clip.content = ClipContent::Audio { source, offset: 0 };
+    warp.rendered = Some(source);
+    store(s, clip.id, encode(&warp, command)?);
+    s.edit.flags.insert(rendered_key(clip.id));
+    Ok(())
+}
+
+pub(crate) fn regenerate_media(s: &Session, clip: &Clip, output: SourceId, algorithm: Option<&str>) -> Result<AudioBuffer> {
+    const COMMAND: &str = "session.save_copy";
+    let warp = current_warp(s, clip, COMMAND)?
+        .filter(|warp| warp.rendered == Some(output) && warp.source.id != output)
+        .ok_or_else(|| bad(COMMAND, "the saved Warp recipe does not describe this audio source"))?;
+    render_saved_warp(s, clip, &warp, algorithm.unwrap_or("varispeed"), COMMAND)
+}
+
+fn render_saved_warp(s: &Session, clip: &Clip, warp: &Warp, algorithm: &str, command: &str) -> Result<AudioBuffer> {
     let audio = s.pool.get(warp.source.id).ok_or_else(|| bad(command, "the original clip audio is unavailable"))?;
     let width = audio.buffer.channels.len();
     io::refuse_longer(
@@ -401,7 +419,7 @@ pub(super) fn reprocess(s: &mut Session, clip: &mut Clip, algorithm: &str, comma
         warp.source.length.max(clip.length),
         io::render_limit(width).min(soundcraft_dsp::offline::MAX_OFFLINE_SAMPLES),
     )?;
-    let segments = transfer_segments(&warp, clip.start, algorithm, command)?;
+    let segments = transfer_segments(warp, clip.start, algorithm, command)?;
     let stretch = (algorithm != "varispeed").then(|| more_util::time_stretcher(Some(algorithm)));
     let input_gain = super::clip_stretch_input::gain(s, clip.id);
     let sr = s.sample_rate.hz();
@@ -412,12 +430,7 @@ pub(super) fn reprocess(s: &mut Session, clip: &mut Clip, algorithm: &str, comma
             dst.extend(segment);
         }
     }
-    let source = io::add_source(s, &format!("{}-Warp", clip.name), AudioBuffer { sample_rate: sr, channels }, None, FileFormat::Wav);
-    clip.content = ClipContent::Audio { source, offset: 0 };
-    warp.rendered = Some(source);
-    store(s, clip.id, encode(&warp, command)?);
-    s.edit.flags.insert(rendered_key(clip.id));
-    Ok(())
+    Ok(AudioBuffer { sample_rate: sr, channels })
 }
 
 fn transfer_segments(warp: &Warp, start: Samples, algorithm: &str, command: &str) -> Result<Vec<Segment>> {
