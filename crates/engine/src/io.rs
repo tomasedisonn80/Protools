@@ -30,6 +30,7 @@ mod mxf_import;
 pub(crate) mod mxf_export;
 pub(crate) mod native_source;
 mod pcm_depth;
+mod sd2_import;
 pub(crate) use pcm_depth::CommitPrecision;
 mod picture_copy;
 mod range_copy;

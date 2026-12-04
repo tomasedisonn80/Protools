@@ -156,7 +156,7 @@ impl From<&craft_audio::AudioInfo> for ImportInfo {
 }
 
 impl ImportInfo {
-    fn mxf(native_rate: u32) -> Self {
+    fn managed_wav(native_rate: u32) -> Self {
         Self { format: FileFormat::Wav, native_rate, time_reference: None, copy_to_wav: true }
     }
 }
@@ -188,12 +188,9 @@ pub fn decode_import_with_quality(path: &str, rate: u32, preserve_native: bool, 
     if preserve_native && cfg!(target_arch = "wasm32") {
         return Err(EngineError::Io("Preserving native audio files requires the desktop filesystem".into()));
     }
-    if super::mxf_import::has_extension(Path::new(path)) {
-        if preserve_native {
-            return Err(EngineError::Io("MXF audio is decoded to WAV. Use standard import.".into()));
-        }
-        let buf = super::mxf_import::decode_file(Path::new(path))?;
-        let info = ImportInfo::mxf(buf.sample_rate);
+    let converted = decode_managed_import(Path::new(path), preserve_native)?;
+    if let Some(buf) = converted {
+        let info = ImportInfo::managed_wav(buf.sample_rate);
         let audio = import_audio_at_rate(path, buf, rate, quality)?;
         return Ok(DecodedImport {
             key: file_key(Path::new(path)),
@@ -226,6 +223,22 @@ pub fn decode_import_with_quality(path: &str, rate: u32, preserve_native: bool, 
         loop_timing,
         quality,
     })
+}
+
+fn decode_managed_import(path: &Path, preserve_native: bool) -> Result<Option<AudioBuffer>> {
+    if super::mxf_import::has_extension(path) {
+        if preserve_native {
+            return Err(EngineError::Io("MXF audio is decoded to WAV. Use standard import.".into()));
+        }
+        return super::mxf_import::decode_file(path).map(Some);
+    }
+    if super::sd2_import::has_extension(path) {
+        if preserve_native {
+            return Err(EngineError::Io("Sound Designer II requires standard import to collect its decoded audio".into()));
+        }
+        return super::sd2_import::decode(path).map(Some);
+    }
+    Ok(None)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -296,7 +309,7 @@ pub fn import_audio_bytes(e: &mut Engine, name: &str, bytes: &[u8], path: Option
         || (craft_audio::detect_container(bytes, None).is_none() && craft_media::mxf::sniff(&bytes[..bytes.len().min(65_536 + 16)]))
     {
         let buf = super::mxf_import::decode(bytes, name)?;
-        let info = ImportInfo::mxf(buf.sample_rate);
+        let info = ImportInfo::managed_wav(buf.sample_rate);
         let audio = import_audio_at_rate(name, buf, rate, ResampleQuality::High)?;
         return place_import(e, name, info, audio, ImportSourceDetails::default(), placement);
     }

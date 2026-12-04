@@ -44,7 +44,7 @@ Legend: ✅ supported and tested · 🟡 partial · ❌ missing · — not appli
 | Ogg Vorbis | — | ✅ (symphonia) | ❌ | Beyond Pro Tools |
 | Opus (Ogg, WebM, MP4), AC-3 / E-AC-3, MP1 / MP2 | — | ✅ | ❌ | craft-audio's decoders; E-AC-3 7.1 imports as its 5.1 downmix |
 | CAF | — | ✅ (symphonia) | ❌ | |
-| Sound Designer / SD II | import (legacy) | ❌ | — | Rare today |
+| Sound Designer II (SD II) | import (legacy) | ✅ | — | File > Import > Audio reads signed, big-endian PCM from a `.sd2` or `.sdii` data fork with an adjacent RFC 1740 AppleDouble file named `._<filename>`. The resource fork supplies the sample size, sample rate and channel count. |
 | ReCycle / REX | import | ❌ | — | Loops |
 | MXF audio (OP-Atom, OP1a) | import | ✅ | — | File > Import > Audio reads a single 16-, 24-, or 32-bit PCM sound track into managed session audio. The generated test fixture uses 48 kHz mono OP-Atom with a nonzero first sample. |
 | iXML / polyphonic field-recorder metadata | read | ❌ | ❌ | G-17 |

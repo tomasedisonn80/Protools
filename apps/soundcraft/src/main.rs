@@ -156,7 +156,7 @@ fn save_prefs(env: &Env, ui: &UiState) {
 
 fn audio_import_extensions() -> &'static [&'static str] {
     static EXTENSIONS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
-    EXTENSIONS.get_or_init(|| craft_audio::DECODE_EXTENSIONS.iter().copied().chain(["mxf"]).collect()).as_slice()
+    EXTENSIONS.get_or_init(|| craft_audio::DECODE_EXTENSIONS.iter().copied().chain(["mxf", "sd2", "sdii"]).collect()).as_slice()
 }
 
 fn services(log_dir: Option<std::path::PathBuf>) -> Services {
