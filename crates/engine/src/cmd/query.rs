@@ -78,6 +78,21 @@ pub fn specs() -> Vec<CommandSpec> {
             let comment = crate::io::read_workspace_file_comment(std::path::Path::new(path))?;
             Ok(json!(comment))
         }),
+        cmd!(query "workspace.file_comment_edit_info", "Inspect Editable File Comment", [], None, "{path} — read the description and revision of an editable Broadcast Wave file", always, |_, p| {
+            let id = "workspace.file_comment_edit_info";
+            let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`path` required"))?;
+            let info = crate::io::workspace_file_comment_edit(std::path::Path::new(path))?;
+            serde_json::to_value(info).map_err(|error| crate::EngineError::Io(error.to_string()))
+        }),
+        cmd!(noundo "workspace.set_file_comment", "Save Embedded File Comment", [], None, "{path, comment, expected_revision?} — replace an existing Broadcast Wave description", always, |_, p| {
+            let id = "workspace.set_file_comment";
+            let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`path` required"))?;
+            let comment = str_param(p, "comment").ok_or_else(|| bad(id, "`comment` must be text"))?;
+            let expected = p.get("expected_revision").map(|value| serde_json::from_value(value.clone())
+                .map_err(|_| bad(id, "`expected_revision` must be a file revision"))).transpose()?;
+            crate::io::edit_workspace_file_comment(std::path::Path::new(path), comment, expected.as_ref())?;
+            Ok(json!({"comment": comment}))
+        }),
         cmd!(noundo "workspace.catalog_edit", "Edit Media Catalog", [], None, "{path, edit: {operation: add|remove|add_folder|move_asset|move_folder|comment|relink, files?, asset?, name?, folder?, parent?, comment?, file?}}", always, |_, p| {
             let id = "workspace.catalog_edit";
             let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`path` required"))?;

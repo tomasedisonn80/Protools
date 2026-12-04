@@ -104,6 +104,7 @@ pub use workspace::{
     search_workspace, search_workspace_audio, search_workspace_catalog, search_workspace_filtered, search_workspace_indexed,
     search_workspace_library, search_workspace_media,
 };
+pub(crate) use workspace::{edit_workspace_file_comment, read_workspace_file_comment, workspace_file_comment_edit};
 pub(crate) use workspace_files::{create_workspace_folder, duplicate_workspace_files, transfer_workspace_file};
 
 pub(crate) const TRACK_PRESET_FORMAT: &str = "soundcraft-track-preset";
@@ -251,11 +252,18 @@ pub(crate) fn open_deck_serial(path: &Path) -> io::Result<SerialDevice> {
 
 /// Open a regular file inside the read scope and verify its identity where the host allows it.
 fn open_checked_file(path: &Path) -> Result<(std::fs::File, PathBuf)> {
+    open_checked_file_with(path, false)
+}
+
+fn open_checked_file_with(path: &Path, writable: bool) -> Result<(std::fs::File, PathBuf)> {
     crate::file_access::check_read(path).map_err(EngineError::Io)?;
+    if writable {
+        crate::file_access::check_write(path).map_err(EngineError::Io)?;
+    }
     let err = |err: std::io::Error| EngineError::Io(format!("{}: {err}", path.display()));
     // opened without waiting for a FIFO's writer (the type is checked on the opened handle, below)
     let mut options = std::fs::OpenOptions::new();
-    options.read(true);
+    options.read(true).write(writable);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, O_NONBLOCK);
     let file = options.open(path).map_err(err)?;
@@ -1983,6 +1991,14 @@ fn managed_audio_path(path: &Path, audio_dir: &Path) -> Option<String> {
 /// rather than deleting an existing entry to make room for it.
 fn replace_with_owned_temp(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
+    replace_with_owned_temp_using(path, |file| file.write_all(bytes), || Ok(()))
+}
+
+fn replace_with_owned_temp_using(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    verify: impl FnOnce() -> std::io::Result<()>,
+) -> Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     crate::file_access::check_write(path).map_err(EngineError::Io)?;
@@ -1992,9 +2008,9 @@ fn replace_with_owned_temp(path: &Path, bytes: &[u8]) -> Result<()> {
         crate::file_access::check_write(&tmp).map_err(EngineError::Io)?;
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
             Ok(mut file) => {
-                let result = file.write_all(bytes).and_then(|()| file.sync_all());
+                let result = write(&mut file).and_then(|()| file.sync_all());
                 drop(file);
-                return replace_with(&tmp, path, result);
+                return replace_with(&tmp, path, result.and_then(|()| verify()));
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err(EngineError::Io(format!("{}: {err}", path.display()))),

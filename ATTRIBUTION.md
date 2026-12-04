@@ -42,6 +42,7 @@ Metadata search fixtures use the same generated samples and encode original auth
 values in Broadcast Wave headers.
 The multi-key sorting fixture varies source sample rate and length, with one truncated header.
 The two-catalog comment fixture generates one Broadcast Wave recording and changes its description between reads.
+The embedded comment editor fixture generates Broadcast Wave PCM, originator data, and an unrelated private RIFF chunk.
 The catalog reference, virtual folder, relink, offline placement, and asset favorite fixtures use generated WAV files in disposable library folders.
 
 `crates/ui-egui/tests/it/missing_audio.rs` generates PCM takes from constant samples with

@@ -2448,7 +2448,8 @@ fn the_workspace_plays_switches_and_stops_file_audio_without_editing_the_project
 fn workspace_registers_two_sound_library_folders_and_removes_one_without_copying_media() {
     use soundcraft_engine::file_access::{AutomationRoots, confine};
 
-    let fixture = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Library-Roots").unwrap();
+    let fixture =
+        soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Library-Roots").unwrap().canonicalize().unwrap();
     let home = fixture.join("Home");
     let local = fixture.join("Studio");
     let remote = fixture.join("Field");
@@ -2512,4 +2513,93 @@ fn workspace_registers_two_sound_library_folders_and_removes_one_without_copying
         assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
     }
     std::fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
+fn workspace_edits_the_embedded_broadcast_wave_comment_without_rewriting_other_chunks() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+
+    let folder = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Edit-BWF").unwrap().canonicalize().unwrap();
+    let file = folder.join("Room.bwf");
+    let original_comment = "Room microphone log";
+    let other_comment = "External revision";
+    let new_comment = "Room microphone, revised";
+    let bwf = craft_audio::BwfInfo::default()
+        .with_description(original_comment)
+        .with_originator("Fixture recorder")
+        .with_originator_reference("Room-48k")
+        .with_origination("2026-04-02", "15:26:00")
+        .with_time_reference(126_000);
+    let buffer = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.125; 109], vec![-0.25; 109]] };
+    let mut original = craft_audio::encode(&buffer, &craft_audio::EncodeOptions::default().with_bwf(bwf)).unwrap();
+    // Add a private odd-sized chunk and a recognizable pad byte to check opaque chunk preservation.
+    original.splice(12..12, *b"junk\x03\x00\x00\x00XYZ\x7f");
+    let riff_bytes = u32::try_from(original.len() - 8).unwrap();
+    original[4..8].copy_from_slice(&riff_bytes.to_le_bytes());
+    std::fs::write(&file, &original).unwrap();
+    let description_offset = original.windows(4).position(|tag| tag == b"bext").unwrap() + 8;
+    let compare = |content: &[u8], comment: &str| {
+        let (before, before_pcm) = craft_audio::decode(&original, Some("wav")).unwrap();
+        let (after, after_pcm) = craft_audio::decode(content, Some("wav")).unwrap();
+        let mut expected_bwf = before.bwf.unwrap();
+        expected_bwf.description = comment.into();
+        assert_eq!(after.bwf.unwrap(), expected_bwf);
+        assert_eq!(after_pcm.channels, before_pcm.channels);
+        assert_eq!(after_pcm.sample_rate, before_pcm.sample_rate);
+        assert_eq!(&content[..description_offset], &original[..description_offset]);
+        assert_eq!(&content[description_offset + 256..], &original[description_offset + 256..]);
+    };
+    let readonly = AutomationRoots::new(&[&folder], &[]).unwrap().unwrap();
+    confine(Some(&readonly), || {
+        assert!(soundcraft_engine::Engine::default().execute("workspace.set_file_comment", &json!({"path": file, "comment": new_comment})).is_err());
+    });
+    assert_eq!(std::fs::read(&file).unwrap(), original);
+
+    let scope = AutomationRoots::new(&[&folder], &[&folder]).unwrap().unwrap();
+    confine(Some(&scope), || {
+        let mut h = browse_workspace(&folder);
+        let project = h.state().engine.session_arc();
+        h.get_by_label("🔊 Room.bwf").click_accesskit();
+        h.run_steps(3);
+        let field_role = Role::MultilineTextInput;
+        let field_label = "Embedded file comment";
+        let open = |h: &mut Harness<'_, SoundApp>, expected: &str| {
+            h.get_by_role_and_label(Role::Button, "Edit File Comment…").click_accesskit();
+            wait_for_workspace(h, |h| h.query_by_role_and_label(field_role, field_label).is_some_and(|node| node.accesskit_node().is_focused()));
+            assert_eq!(h.get_by_role_and_label(field_role, field_label).value().as_deref(), Some(expected));
+        };
+        let change = |h: &mut Harness<'_, SoundApp>| {
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.event(egui::Event::Text(new_comment.into()));
+            h.run_steps(3);
+            assert_eq!(h.get_by_role_and_label(field_role, field_label).value().as_deref(), Some(new_comment));
+        };
+        let cancel = |h: &mut Harness<'_, SoundApp>| {
+            h.get_by_role_and_label(Role::Button, "Cancel File Comment").click_accesskit();
+            h.run_steps(3);
+            assert!(h.query_by_role_and_label(field_role, field_label).is_none());
+        };
+        open(&mut h, original_comment);
+        change(&mut h);
+        cancel(&mut h);
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+
+        open(&mut h, original_comment);
+        change(&mut h);
+        soundcraft_engine::Engine::default().execute("workspace.set_file_comment", &json!({"path": file, "comment": other_comment})).unwrap();
+        h.get_by_role_and_label(Role::Button, "Save File Comment").click_accesskit();
+        let stale = format!("{}: The audio file changed. Open the comment again before editing.", file.display());
+        wait_for_workspace(&mut h, |h| h.query_by_label(&stale).is_some());
+        compare(&std::fs::read(&file).unwrap(), other_comment);
+        cancel(&mut h);
+
+        open(&mut h, other_comment);
+        change(&mut h);
+        h.get_by_role_and_label(Role::Button, "Save File Comment").click_accesskit();
+        wait_for_workspace(&mut h, |h| h.query_by_label("Embedded file comment saved.").is_some());
+        compare(&std::fs::read(&file).unwrap(), new_comment);
+        assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+    });
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    std::fs::remove_dir_all(folder).unwrap();
 }

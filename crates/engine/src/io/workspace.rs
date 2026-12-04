@@ -18,6 +18,8 @@ pub use catalog::{
 };
 mod placeholder;
 pub use placeholder::{CatalogPlaceholder, place_catalog_placeholder};
+mod file_comment;
+pub(crate) use file_comment::{edit_workspace_file_comment, workspace_file_comment_edit};
 mod index;
 pub use index::{WorkspaceIndexReport, refresh_workspace_index};
 mod metadata;

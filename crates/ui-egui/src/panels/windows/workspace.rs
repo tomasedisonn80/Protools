@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 mod catalog;
 mod directory;
 mod favorites;
+mod file_comment;
 mod files;
 mod folder_creation;
 mod indexing;
