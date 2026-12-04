@@ -234,6 +234,7 @@ pub struct Recorder {
     _stream: Option<cpal::Stream>,
     pub device_name: String,
     pub sample_rate: u32,
+    take_rate: u32,
     pub channels: usize,
     /// The take writer, and what each track's take holds so far.
     writer: Option<(std::thread::JoinHandle<Takes>, Vec<(TrackId, Arc<Mutex<LiveTake>>)>)>,
@@ -335,6 +336,7 @@ impl Recorder {
             _stream: None,
             device_name: "Internal mix recorder".into(),
             sample_rate,
+            take_rate: sample_rate,
             channels,
             writer: None,
             seen: (0, Instant::now()),
@@ -401,7 +403,17 @@ impl Recorder {
         };
         stream.play().map_err(|e| e.to_string())?;
         let seen = (0, Instant::now());
-        Ok(Recorder { monitor, shared, _stream: Some(stream), device_name: name, sample_rate: config.sample_rate, channels, writer: None, seen })
+        Ok(Recorder {
+            monitor,
+            shared,
+            _stream: Some(stream),
+            device_name: name,
+            sample_rate: config.sample_rate,
+            take_rate: config.sample_rate,
+            channels,
+            writer: None,
+            seen,
+        })
     }
 
     #[cfg(target_os = "freebsd")]
@@ -416,13 +428,29 @@ impl Recorder {
     }
 
     pub fn arm_with_layout(&mut self, takes: Vec<(TrackId, Vec<usize>, PathBuf)>, files: TakeFiles, split_mono: bool) -> Result<(), String> {
-        self.arm_impl(takes, files, split_mono, true, None)
+        self.arm_impl(takes, files, split_mono, true, None, self.sample_rate)
     }
 
     /// The caller has prepared the default folder and verified allocated folders already exist.
     /// If a volume disappeared in the meantime, leave the missing folder untouched.
     pub fn arm_in_existing_folders(&mut self, takes: Vec<(TrackId, Vec<usize>, PathBuf)>, files: TakeFiles, split_mono: bool) -> Result<(), String> {
-        self.arm_impl(takes, files, split_mono, false, None)
+        self.arm_impl(takes, files, split_mono, false, None, self.sample_rate)
+    }
+
+    /// Keep the incoming samples intact with a different playback rate in the take file header.
+    pub fn arm_at_rate_in_existing_folders(
+        &mut self,
+        takes: Vec<(TrackId, Vec<usize>, PathBuf)>,
+        files: TakeFiles,
+        split_mono: bool,
+        take_rate: u32,
+    ) -> Result<(), String> {
+        self.arm_impl(takes, files, split_mono, false, None, take_rate)
+    }
+
+    /// The rate stamped in the active recording's audio files.
+    pub fn take_rate(&self) -> u32 {
+        self.take_rate
     }
 
     /// Cap a bounded take at an exact number of input frames, independent of UI stop latency.
@@ -434,7 +462,7 @@ impl Recorder {
         frames: u64,
     ) -> Result<(), String> {
         let limit = frames.checked_mul(self.channels as u64).filter(|&limit| limit < u64::MAX).ok_or("capture length exceeds the recorder limit")?;
-        self.arm_impl(takes, files, split_mono, false, Some(limit))
+        self.arm_impl(takes, files, split_mono, false, Some(limit), self.sample_rate)
     }
 
     fn arm_impl(
@@ -444,11 +472,12 @@ impl Recorder {
         split_mono: bool,
         create_parent: bool,
         sample_limit: Option<u64>,
+        take_rate: u32,
     ) -> Result<(), String> {
         if self.writer.is_some() {
             return Err("already recording".into());
         }
-        let setup = TakeWriterSetup { rate: self.sample_rate, files, split_mono, create_parent };
+        let setup = TakeWriterSetup { rate: take_rate, files, split_mono, create_parent };
         let mut writers = Vec::<TakeWriter>::with_capacity(takes.len());
         for (id, inputs, path) in takes {
             if let Err(error) = create_take_writers(&mut writers, id, inputs, path, setup) {
@@ -469,7 +498,10 @@ impl Recorder {
         self.shared.armed.store(true, Ordering::Release);
         let (shared, channels) = (Arc::clone(&self.shared), self.channels);
         match std::thread::Builder::new().name("take writer".into()).spawn(move || write_takes(&shared, takes, channels)) {
-            Ok(w) => self.writer = Some((w, live)),
+            Ok(w) => {
+                self.take_rate = take_rate;
+                self.writer = Some((w, live));
+            }
             Err(e) => {
                 self.shared.armed.store(false, Ordering::Release);
                 for path in claimed {
@@ -493,6 +525,7 @@ impl Recorder {
             _stream: None,
             device_name: "Fixture audio input".into(),
             sample_rate,
+            take_rate: sample_rate,
             channels,
             writer: None,
             seen: (0, Instant::now()),
@@ -846,6 +879,7 @@ mod tests {
             _stream: None,
             device_name: "Mic In".into(),
             sample_rate: 48_000,
+            take_rate: 48_000,
             channels: 1,
             writer: None,
             seen: (0, Instant::now()),
