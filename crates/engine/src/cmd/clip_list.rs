@@ -75,6 +75,10 @@ fn clear(e: &mut Engine, p: &Value) -> Result<Value> {
     if clips.is_empty() && files.is_empty() {
         return Err(bad(CLEAR, "nothing to clear: pass `clips` or `sources`, or select them in the Clip List"));
     }
+    if let Some(track) = s.tracks.iter().find(|track| soundcraft_model::freeze::cache(s, track).is_some_and(|cache| sources.contains(&cache.source)))
+    {
+        return Err(bad(CLEAR, format!("Unfreeze `{}` before clearing its cached audio", track.name)));
+    }
     if !bool_or(p, "with_clips", false)
         && let Some((f, n)) = files.iter().map(|f| (f, s.clips_using(f.id).filter(|c| !clips.contains(&c.id)).count())).find(|(_, n)| *n > 0)
     {

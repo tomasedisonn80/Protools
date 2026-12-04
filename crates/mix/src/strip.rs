@@ -66,6 +66,8 @@ pub(crate) struct Strip {
     pub(crate) scratch: Vec<f32>,
     pub(crate) plugins: Vec<Option<PluginSlot>>,
     pub(crate) instrument: Option<PluginSlot>,
+    /// Cached input and processed insert prefix, synchronized with the session outside the block loop.
+    pub(crate) frozen_audio: Option<Arc<SourceAudio>>,
     /// The pool audio handed to the instrument with `set_sample` (sample-playing instruments).
     pub(crate) sample: Option<Arc<SourceAudio>>,
     /// MIDI notes currently sounding on the instrument (pitch), for note-offs at stops/seek.
@@ -238,6 +240,7 @@ impl Strip {
             scratch: Vec::new(),
             plugins: Vec::new(),
             instrument: None,
+            frozen_audio: None,
             sample: None,
             held: Vec::new(),
             live: LiveNotes::default(),
@@ -644,32 +647,38 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
     let mut input_age = SignalAge::Known(0);
     let transport = transport_at(s, pos, !live.monitor_only, live.recording);
     let auto_input = if live.monitor_only { !live.mute_armed_while_stopped } else { live.recording };
-    match t.kind {
-        TrackKind::Audio if !strip.input_inactive && !live.input.is_empty() && (t.mixer.input_monitor || (t.mixer.record_arm && auto_input)) => {
-            monitor_input(t, strip, live, frames);
+    if let Some(audio) = &strip.frozen_audio {
+        if !live.monitor_only {
+            copy_freeze_audio(audio, &mut strip.buf, pos, frames);
         }
-        TrackKind::Audio if live.monitor_only => {}
-        // Stopped instruments play monitored MIDI or editor audition, including bounded release.
-        TrackKind::Instrument | TrackKind::Midi if live.monitor_only && !monitors_instrument(t, strip, live) => {}
-        TrackKind::Audio => render_audio_clips(s, t, strip, blk),
-        TrackKind::Aux | TrackKind::Folder if !strip.input_inactive => {
-            input_age = read_aux_bus(t, strip, busses, frames);
+    } else {
+        match t.kind {
+            TrackKind::Audio if !strip.input_inactive && !live.input.is_empty() && (t.mixer.input_monitor || (t.mixer.record_arm && auto_input)) => {
+                monitor_input(t, strip, live, frames);
+            }
+            TrackKind::Audio if live.monitor_only => {}
+            // Stopped instruments play monitored MIDI or editor audition, including bounded release.
+            TrackKind::Instrument | TrackKind::Midi if live.monitor_only && !monitors_instrument(t, strip, live) => {}
+            TrackKind::Audio => render_audio_clips(s, t, strip, blk),
+            TrackKind::Aux | TrackKind::Folder if !strip.input_inactive => {
+                input_age = read_aux_bus(t, strip, busses, frames);
+            }
+            TrackKind::Instrument | TrackKind::Midi => render_instrument(s, t, strip, live, blk, &transport),
+            _ => {}
         }
-        TrackKind::Instrument | TrackKind::Midi => render_instrument(s, t, strip, live, blk, &transport),
-        _ => {}
     }
     if click_track == Some(t.id) {
         super::click::render(s, pos, frames, &mut strip.buf);
         input_age.include(SignalAge::Known(0));
     }
     let trim = db_to_gain(t.mixer.trim_db) * if t.mixer.phase_invert { -1.0 } else { 1.0 };
-    if (trim - 1.0).abs() > f32::EPSILON {
+    if strip.frozen_audio.is_none() && (trim - 1.0).abs() > f32::EPSILON {
         for c in strip.buf.iter_mut() {
             c.iter_mut().take(frames).for_each(|x| *x *= trim);
         }
     }
     let audio = t.kind == TrackKind::Audio;
-    if audio && !strip.console_post_insert {
+    if audio && !strip.console_post_insert && strip.frozen_audio.is_none() {
         strip.apply_console(blk);
     }
     run_inserts(t, strip, blk, &transport, input_age, busses);
@@ -689,6 +698,19 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
     let fader_block = Block { pos: pos.saturating_sub(strip.key_program_delay as Samples), ..blk };
     apply_fader(t, vca, strip, fader_block, &s.edit);
     gate_mute_automation(t, vca, strip, fader_block);
+}
+
+/// Frozen media starts at session zero. The strip was already cleared, including
+/// samples before or after the cache and playback while the transport is stopped.
+fn copy_freeze_audio(source: &SourceAudio, dest: &mut [Vec<f32>], pos: Samples, frames: usize) {
+    let offset = usize::try_from(pos.saturating_neg().max(0)).unwrap_or(usize::MAX).min(frames);
+    let Ok(first) = usize::try_from(pos.max(0)) else { return };
+    for (from, to) in source.buffer.channels.iter().zip(dest) {
+        let count = (frames - offset).min(from.len().saturating_sub(first));
+        if count > 0 {
+            to[offset..offset + count].copy_from_slice(&from[first..first + count]);
+        }
+    }
 }
 
 /// Silences a block the plugin filled with NaN or infinity and takes the plugin out until the

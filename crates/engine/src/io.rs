@@ -16,6 +16,7 @@ mod bundle;
 mod collect_source;
 mod compact_copy;
 pub(crate) mod field_recorder;
+pub(crate) mod freeze;
 mod import;
 mod midi;
 mod midi_take;

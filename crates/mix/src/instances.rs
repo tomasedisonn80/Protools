@@ -1,7 +1,7 @@
 use super::strip::strip_channels;
-use super::{Plugin, Session, SourceAudio, TrackId, main_channels};
+use super::{Plugin, Session, SourceAudio, Track, TrackId, main_channels};
 use soundcraft_dsp::plugins::convolution::{self, ConvolutionReverb};
-use soundcraft_model::Insert;
+use soundcraft_model::{Insert, freeze::FreezeCache};
 use std::sync::Arc;
 
 /// Slot index used for a track's instrument plugin in [`InstanceSpec`] and [`PreparedInstance`]
@@ -37,6 +37,12 @@ pub struct PreparedInstance {
     pub plugin: Box<dyn Plugin>,
 }
 
+pub(crate) fn frozen_input<'a>(s: &'a Session, track: &Track, channels: usize) -> Option<(FreezeCache, &'a Arc<SourceAudio>)> {
+    let cache = soundcraft_model::freeze::cache(s, track)?;
+    let source = s.pool.get(cache.source)?;
+    (source.buffer.channels.len() == channels && source.buffer.sample_rate == s.sample_rate.hz()).then_some((cache, source))
+}
+
 /// Every plugin slot that requires off-thread preparation, with the channel count
 /// [`MixEngine::sync`] prepares it for. Inactive and master tracks are included (they have strips).
 pub fn instance_specs(s: &Session) -> Vec<InstanceSpec> {
@@ -44,14 +50,17 @@ pub fn instance_specs(s: &Session) -> Vec<InstanceSpec> {
     let mut out = Vec::new();
     for t in &s.tracks {
         let ch = strip_channels(t, main_ch);
+        let frozen = frozen_input(s, t, ch);
         for (i, ins) in t.mixer.inserts.iter().enumerate() {
             if let Some(ins) = ins
+                && !frozen.is_some_and(|(cache, _)| cache.covers(i))
                 && prepare_off_thread(&ins.plugin)
             {
                 out.push(InstanceSpec { track: t.id, slot: i, id: ins.plugin.clone(), ch, state: ins.state_bytes() });
             }
         }
-        if let Some(ins) = &t.instrument
+        if frozen.is_none()
+            && let Some(ins) = &t.instrument
             && is_third_party(&ins.plugin)
         {
             out.push(InstanceSpec { track: t.id, slot: INSTRUMENT_SLOT, id: ins.plugin.clone(), ch: ch.max(2), state: ins.state_bytes() });

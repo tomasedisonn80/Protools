@@ -170,13 +170,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("track.pin", "Pin Track", [], None, "{tracks?}", has_selection, |e, p| flag(e, p, "track.pin", |t, v| t.pinned = v, |t| t.pinned)),
         cmd!("track.move", "Move Track", [], None, "{track, to: index}", has_tracks, move_track),
         cmd!("track.sort", "Sort Tracks", [], None, "{by: name|type} — sort tracks within each folder", has_tracks, sort_tracks),
-        cmd!("track.freeze", "Freeze", ["Track"], None, "{tracks?}", has_selection, |e, p| flag(
-            e,
-            p,
+        cmd!(
             "track.freeze",
-            |t, v| t.frozen = v,
-            |t| t.frozen
-        )),
+            "Freeze",
+            ["Track"],
+            None,
+            "{tracks?, value?: bool} — cache the track or restore its live inserts",
+            has_selection,
+            freeze
+        ),
         cmd!(
             "track.commit",
             "Commit...",
@@ -706,6 +708,7 @@ fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
     for t in tracks {
         let Some(idx) = s.track_index(t) else { continue };
         let mut template = s.tracks[idx].clone();
+        template.frozen = false;
         if !keep_alternates {
             template.playlists = std::mem::take(&mut template.playlists).into_iter().nth(template.active_playlist).into_iter().collect();
             template.active_playlist = 0;
@@ -1159,6 +1162,9 @@ fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
         .filter(|track| tracks.contains(&track.id))
         .flat_map(|track| track.playlists.iter().flat_map(|playlist| playlist.clips.iter().map(|clip| clip.id)))
         .collect();
+    for &track in &tracks {
+        crate::io::freeze::unfreeze_track(s, track);
+    }
     s.tracks.retain(|t| !tracks.contains(&t.id));
     for &track in &tracks {
         s.edit.set_track_unpitched(track, false);
@@ -1395,6 +1401,25 @@ fn sort_tracks(e: &mut Engine, p: &Value) -> Result<Value> {
         e.session_mut().tracks.sort_by_key(|track| positions[&track.id]);
     }
     Ok(json!({"tracks": order}))
+}
+
+fn freeze(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "track.freeze";
+    let tracks = tracks_required(e, CMD, p)?;
+    let value = match p.get("value") {
+        Some(value) => value.as_bool().ok_or_else(|| bad(CMD, "`value` must be a boolean"))?,
+        None => !tracks.iter().all(|track| e.session().track(*track).is_some_and(|track| track.frozen)),
+    };
+    for &id in &tracks {
+        if value {
+            if !e.session().track(id).is_some_and(|track| soundcraft_model::freeze::cache(e.session(), track).is_some()) {
+                crate::io::freeze::freeze_track(e, id, soundcraft_model::INSERT_SLOTS - 1)?;
+            }
+        } else {
+            crate::io::freeze::unfreeze_track(e.session_mut(), id);
+        }
+    }
+    Ok(json!({"tracks": tracks, "value": value}))
 }
 
 fn commit(e: &mut Engine, p: &Value) -> Result<Value> {

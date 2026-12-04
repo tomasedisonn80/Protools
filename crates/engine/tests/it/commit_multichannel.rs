@@ -256,3 +256,81 @@ fn commit_merges_bridging_tails_and_captures_the_full_reported_insert_chain() {
     assert!(engine.undo());
     assert_eq!(engine.session(), before.as_ref());
 }
+
+#[test]
+fn full_freeze_replaces_insert_work_and_reopens_with_the_same_signal() {
+    let (mut e, track, _) = fixture(ChannelFormat::Mono);
+    let t = e.session_mut().track_mut(track).unwrap();
+    t.mixer.trim_db = 7.0;
+    t.mixer.volume_db = -5.0;
+    t.mixer.pan[0] = 0.35;
+    let mut compressor = Insert::new("compressor");
+    compressor.params.insert("lookahead".into(), 5.0);
+    t.mixer.inserts[1] = Some(compressor);
+    let range = Range::new(0, 1_024);
+    let before = e.session_arc();
+    let live_pcm = soundcraft_mix::render_range(&before, range, 1024);
+    assert!(live_pcm.iter().flatten().any(|sample| sample.abs() > 0.005));
+    let mut mix = soundcraft_mix::MixEngine::new(8_000.0, 1024);
+    assert_eq!(mix.reported_path_latency(&before, 0), 40);
+
+    e.execute("track.freeze", &json!({"tracks": [track.0]})).unwrap();
+    let t = e.session().track(track).unwrap();
+    let cache = soundcraft_model::freeze::cache(e.session(), t).unwrap();
+    assert!(e.session().pool.contains(cache.source));
+    assert_eq!(t.playlists, before.track(track).unwrap().playlists);
+    assert_eq!(t.mixer, before.track(track).unwrap().mixer);
+    assert_eq!(mix.reported_path_latency(e.session(), 0), 0, "the existing render stream must release the cached insert instances");
+    assert_audio_eq(&soundcraft_mix::render_range(e.session(), range, 1024), &live_pcm);
+    assert!(e.undo());
+    assert_eq!(e.session(), before.as_ref());
+    assert!(e.redo());
+
+    let dir = std::env::temp_dir().join(format!("soundcraft-freeze-{}", std::process::id()));
+    let path = dir.join("Frozen.scraft").to_string_lossy().into_owned();
+    io::save_session(&mut e, &path).unwrap();
+    let mut reopened = Engine::default();
+    assert!(io::open_session(&mut reopened, &path).unwrap().is_empty());
+    assert!(reopened.session().track(track).unwrap().frozen);
+    assert_audio_eq(&soundcraft_mix::render_range(reopened.session(), range, 1024), &live_pcm);
+    reopened.execute("track.freeze", &json!({"tracks": [track.0], "value": false})).unwrap();
+    assert_eq!(reopened.session().track(track).unwrap(), before.track(track).unwrap());
+    assert!(!reopened.session().pool.contains(cache.source));
+    assert_eq!(mix.reported_path_latency(reopened.session(), 0), 40);
+    assert_audio_eq(&soundcraft_mix::render_range(reopened.session(), range, 1024), &live_pcm);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn instrument_freeze_keeps_midi_and_insert_automation() {
+    use soundcraft_midi::{Note, Sequence};
+    use soundcraft_model::{AutoParam, AutomationMode};
+
+    let mut session = Session::new("Original freeze MIDI fixture", SampleRate::new(8_000).unwrap());
+    let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Freeze synth"));
+    let clip = session.new_clip_id();
+    let mut sequence = Sequence::default();
+    sequence.notes.push(Note { start: 0, length: 480, pitch: 64, velocity: 100, release_velocity: 64, channel: 0 });
+    let t = session.track_mut(track).unwrap();
+    t.instrument = Some(Insert::new("subtractive_synth"));
+    t.playlist_mut().unwrap().clips.push(Clip::midi(clip, "Original note", 0, 4_000, sequence));
+    t.mixer.inserts[0] = Some(Insert::new("mod_delay"));
+    t.mixer.inserts[0].as_mut().unwrap().params.insert("mix".into(), 30.0);
+    t.mixer.automation_mode = AutomationMode::Read;
+    let lane = t.lane_mut(&AutoParam::Plugin { slot: 0, param: "mix".into() });
+    lane.set_point(0, 15.0);
+    lane.set_point(3_000, 70.0);
+    let original = t.clone();
+    let mut e = Engine::new(session);
+    let range = Range::new(0, 8_192);
+    let before = soundcraft_mix::render_range(e.session(), range, 1024);
+    assert!(before.iter().flatten().any(|sample| sample.abs() > 0.01));
+    e.execute("track.freeze", &json!({"track": track.0})).unwrap();
+    let frozen = e.session().track(track).unwrap();
+    assert!(frozen.frozen);
+    assert_eq!((&frozen.instrument, &frozen.automation, &frozen.playlists), (&original.instrument, &original.automation, &original.playlists));
+    assert_audio_eq(&soundcraft_mix::render_range(e.session(), range, 1024), &before);
+    e.execute("track.freeze", &json!({"track": track.0})).unwrap();
+    assert_eq!(e.session().track(track).unwrap(), &original);
+    assert_audio_eq(&soundcraft_mix::render_range(e.session(), range, 1024), &before);
+}

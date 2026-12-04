@@ -49,6 +49,7 @@ const FIRST_BLOCK_TRIES: usize = 4;
 pub struct RangeRender {
     eng: MixEngine,
     bus: Option<BusId>,
+    strip: Option<TrackId>,
     tmp: Vec<Vec<f32>>,
     start: Samples,
     done: usize,
@@ -64,7 +65,16 @@ impl RangeRender {
         eng.set_offline(true);
         let tmp = vec![vec![0.0f32; eng.max_block()]; nch];
         let len = if nch == 0 { 0 } else { usize::try_from(range.len().max(0)).unwrap_or(0) };
-        RangeRender { eng, bus, tmp, start: range.start, done: 0, total: len, latency: 0 }
+        RangeRender { eng, bus, strip: None, tmp, start: range.start, done: 0, total: len, latency: 0 }
+    }
+
+    fn for_strip(s: &Session, track: TrackId, range: Range) -> Option<Self> {
+        let t = s.track(track)?;
+        let nch = super::strip_channels(t, main_channels(s));
+        let mut render = Self::new(s, None, range, 1024);
+        render.strip = Some(track);
+        render.tmp.resize_with(nch, || vec![0.0; render.eng.max_block()]);
+        Some(render)
     }
 
     /// The engine, for tests that hand it fake hosted plugins.
@@ -74,6 +84,15 @@ impl RangeRender {
     }
 
     fn render(&mut self, s: &Session, pos: Samples, n: usize) {
+        if let Some(track) = self.strip {
+            self.eng.render(s, pos, n, &mut []);
+            if let Some(strip) = self.eng.strips.get(&track) {
+                for (out, input) in self.tmp.iter_mut().zip(&strip.buf) {
+                    out[..n].copy_from_slice(&input[..n]);
+                }
+            }
+            return;
+        }
         match self.bus {
             Some(id) => {
                 self.eng.render(s, pos, n, &mut []);
@@ -115,10 +134,8 @@ impl RangeRender {
         }
         if self.done == 0 {
             // The first block tells the mix's latency: render that much more and drop the head.
-            self.latency = match self.bus {
-                Some(b) => self.eng.bus_latency(b),
-                None => self.eng.latency,
-            };
+            self.latency =
+                if self.strip.is_some() { self.eng.track_latency } else { self.bus.map_or(self.eng.latency, |bus| self.eng.bus_latency(bus)) };
             self.total = self.total.saturating_add(self.latency);
         }
         let skip = self.latency.saturating_sub(self.done).min(n);
@@ -258,7 +275,8 @@ pub fn render_track_pre_fader(s: &Session, track: TrackId, range: Range) -> Vec<
 pub fn render_track_pre_fader_with_tail(s: &Session, track: TrackId, range: Range, minimum_tail: usize) -> Option<Vec<Vec<f32>>> {
     let solo = track_render_session(s, track, None);
     let mut out = vec![Vec::new(); source_channels(&solo, None)];
-    stream_track_and_tail(&solo, track, range, minimum_tail, |audio, frames, _| {
+    let render = RangeRender::new(&solo, None, range, 1024);
+    stream_track_and_tail(&solo, render, track, minimum_tail, |audio, frames, _| {
         for (target, channel) in out.iter_mut().zip(audio) {
             target.extend_from_slice(channel.get(..frames).unwrap_or_default());
         }
@@ -273,7 +291,8 @@ pub fn track_insert_tail_end(s: &Session, track: TrackId, range: Range, minimum_
     let mono = s.track(track).is_some_and(|t| t.channels() == 1);
     let floor = if mono { floor / std::f32::consts::SQRT_2 } else { floor };
     let mut end = range.end;
-    stream_track_and_tail(&solo, track, range, minimum_tail, |audio, frames, elapsed| {
+    let render = RangeRender::new(&solo, None, range, 1024);
+    stream_track_and_tail(&solo, render, track, minimum_tail, |audio, frames, elapsed| {
         let after_source = source_frames.saturating_sub(elapsed);
         let last = audio.iter().filter_map(|channel| channel.get(after_source..frames)?.iter().rposition(|sample| sample.abs() > floor)).max();
         if let Some(last) = last {
@@ -283,19 +302,50 @@ pub fn track_insert_tail_end(s: &Session, track: TrackId, range: Range, minimum_
     Some(end)
 }
 
+/// Render the editable track input and insert prefix at native strip width, before fader/pan.
+pub fn render_freeze_audio(s: &Session, track: TrackId, end: Samples, through: usize) -> Option<Vec<Vec<f32>>> {
+    let mut snapshot = s.clone();
+    soundcraft_model::freeze::set_cache(&mut snapshot, track, None);
+    soundcraft_model::set_manual_delay(&mut snapshot.edit, track, 0, true);
+    if soundcraft_model::console::post_insert_tracks(&snapshot.edit).any(|id| id == track) {
+        soundcraft_model::console::set_track_bypass(&mut snapshot.edit, track, true);
+    }
+    let t = snapshot.track_mut(track)?;
+    t.mixer.volume_db = 0.0;
+    t.mixer.mute = false;
+    t.mixer.solo_safe = true;
+    t.mixer.vca = None;
+    for insert in t.mixer.inserts.iter_mut().skip(through.saturating_add(1)) {
+        *insert = None;
+    }
+    t.automation.retain(|lane| matches!(lane.param, AutoParam::Plugin { slot, .. } if usize::from(slot) <= through));
+
+    // Keep the usual offline automation block grid when extending into the insert tail.
+    let block = 1024;
+    let end = end.checked_add(block - 1)? / block * block;
+    let render = RangeRender::for_strip(&snapshot, track, Range::new(0, end))?;
+    let mut out = vec![Vec::new(); render.tmp.len()];
+    let minimum_tail = usize::try_from(snapshot.sample_rate.samples(2.0)).ok()?;
+    stream_track_and_tail(&snapshot, render, track, minimum_tail, |audio, frames, _| {
+        for (target, channel) in out.iter_mut().zip(audio) {
+            target.extend_from_slice(&channel[..frames]);
+        }
+    })?;
+    Some(out)
+}
+
 fn stream_track_and_tail(
     s: &Session,
+    mut render: RangeRender,
     track: TrackId,
-    range: Range,
     minimum_tail: usize,
     mut consume: impl FnMut(&[Vec<f32>], usize, usize),
 ) -> Option<()> {
-    let len = usize::try_from(range.len()).ok()?;
-    let max = MAX_RENDER_SAMPLES / source_channels(s, None).max(1);
+    let len = render.total;
+    let max = MAX_RENDER_SAMPLES / render.tmp.len().max(1);
     if len == 0 || len > max {
         return None;
     }
-    let mut render = RangeRender::new(s, None, range, 1024);
     let mut elapsed = 0;
     while let Some((chunk, frames)) = render.next_block(s) {
         consume(chunk, frames, elapsed);
@@ -309,6 +359,20 @@ fn stream_track_and_tail(
     while let Some((chunk, frames)) = render.next_block(s) {
         consume(chunk, frames, elapsed);
         elapsed += frames;
+    }
+    if render.strip.is_some() {
+        let (strip, track) = (render.eng.strips.get(&track)?, s.track(track)?);
+        if (track.instrument.is_some() && strip.instrument.is_none())
+            || strip.failures.count > 0
+            || track
+                .mixer
+                .inserts
+                .iter()
+                .zip(&strip.plugins)
+                .any(|(insert, slot)| insert.as_ref().is_some_and(|insert| insert.active && !insert.bypass) && slot.is_none())
+        {
+            return None;
+        }
     }
     (elapsed == len + tail).then_some(())
 }

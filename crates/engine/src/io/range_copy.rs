@@ -58,11 +58,17 @@ pub(super) fn copy_filtered(session: &Session, range: Option<Range>, active_play
                     copy.edit.values.insert(key, 0.0);
                 }
             }
+            soundcraft_model::playlist_lane::reindex(&mut copy.edit, track.id, |index| (index == track.active_playlist).then_some(0));
             track.playlists = std::mem::take(&mut track.playlists).into_iter().nth(track.active_playlist).into_iter().collect();
             track.active_playlist = 0;
         }
     }
     if let Some(range) = range {
+        // A cached freeze covers the original timeline. A ranged copy keeps its editable audio.
+        let frozen: Vec<_> = copy.tracks.iter().filter(|track| track.frozen).map(|track| track.id).collect();
+        for track in frozen {
+            super::freeze::unfreeze_track(&mut copy, track);
+        }
         trim_to_range(&mut copy, TimeCtx::of(session), range);
     }
     let clips: HashSet<_> = copy.all_clips().map(|clip| clip.id).collect();
@@ -112,6 +118,7 @@ fn keep_media(copy: &mut Session) {
         })
         .chain(copy.tracks.iter().filter_map(|track| track.instrument.as_ref()?.sample))
         .chain(copy.tracks.iter().flat_map(|track| track.mixer.inserts.iter().flatten().filter_map(|insert| insert.sample)))
+        .chain(soundcraft_model::freeze::caches(&copy.edit).map(|(_, cache)| cache.source))
         .chain(copy.room_tone.iter().map(|tone| tone.source))
         .collect();
     let pictures: HashSet<_> = copy.all_clips().filter_map(|clip| clip.video_source()).collect();

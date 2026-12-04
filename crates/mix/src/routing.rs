@@ -65,6 +65,7 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
         t.kind.hash(&mut h);
         t.format.hash(&mut h);
         t.inactive.hash(&mut h);
+        t.frozen.hash(&mut h);
         t.mixer.inserts.len().hash(&mut h);
         t.mixer.input.hash(&mut h);
         t.mixer.output.hash(&mut h);
@@ -116,6 +117,10 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
     "console_bypassed_tracks".hash(&mut h);
     for track in soundcraft_model::console::bypassed_tracks(&s.edit) {
         track.hash(&mut h);
+    }
+    for cache in soundcraft_model::freeze::caches(&s.edit) {
+        cache.hash(&mut h);
+        s.pool.get(cache.1.source).map(|audio| Arc::as_ptr(audio) as usize).hash(&mut h);
     }
     for key in sidechain::insert_keys(&s.edit) {
         key.hash(&mut h);

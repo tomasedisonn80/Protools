@@ -91,7 +91,7 @@ pub use midi::{
     MidiRtpQuantize, midi_clip_rtp, midi_note_chase_enabled, midi_rtp_delay_ms, midi_rtp_quantize,
 };
 pub use offline::{
-    MAX_RENDER_SAMPLES, RangeRender, fold_down_stereo, render_bus, render_clips, render_range, render_track_pre_fader,
+    MAX_RENDER_SAMPLES, RangeRender, fold_down_stereo, render_bus, render_clips, render_freeze_audio, render_range, render_track_pre_fader,
     render_track_pre_fader_with_tail, source_channels, track_insert_tail_end,
 };
 pub use pan::itu_stereo_fold;
@@ -409,6 +409,14 @@ impl MixEngine {
                     meter.console_activity = None;
                 }
             }
+            let frozen = instances::frozen_input(s, t, ch);
+            if strip.frozen_audio.is_some() != frozen.is_some() {
+                strip.clip_fx.clear();
+                strip.console_tone.clear();
+                strip.held.clear();
+                strip.chase = true;
+            }
+            strip.frozen_audio = frozen.map(|(_, audio)| Arc::clone(audio));
             while strip.plugins.len() > t.mixer.inserts.len() {
                 let p = strip.plugins.pop().flatten();
                 cx.retire(p);
@@ -416,7 +424,8 @@ impl MixEngine {
             strip.plugins.resize_with(t.mixer.inserts.len(), || None);
             for (idx, (slot, ins)) in strip.plugins.iter_mut().zip(t.mixer.inserts.iter()).enumerate() {
                 let media_key = ins.as_ref().and_then(|i| instances::insert_media(s, i)).map(|audio| Arc::as_ptr(audio) as usize);
-                match ins {
+                let want = ins.as_ref().filter(|_| !frozen.is_some_and(|(cache, _)| cache.covers(idx)));
+                match want {
                     Some(i) if slot.as_ref().is_none_or(|p| p.id != i.plugin || p.ch != ch || p.media_key != media_key) || cx.waiting(t.id, idx) => {
                         let old = slot.take();
                         cx.retire(old);
@@ -429,7 +438,7 @@ impl MixEngine {
                     _ => {}
                 }
             }
-            let want = t.instrument.as_ref();
+            let want = t.instrument.as_ref().filter(|_| frozen.is_none());
             let ich = ch.max(2);
             if strip.instrument.as_ref().map(|p| (p.id.as_str(), p.ch)) != want.map(|i| (i.plugin.as_str(), ich))
                 || (want.is_some() && cx.waiting(t.id, INSTRUMENT_SLOT))
