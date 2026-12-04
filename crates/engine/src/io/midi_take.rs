@@ -2,7 +2,7 @@
 
 use super::{Clip, Engine, Range, Samples, Session, TrackId, TrackKind};
 use soundcraft_midi::{CtrlEvent, CtrlKind, Note, Sequence};
-use soundcraft_model::{ClipId, MidiInput, Route};
+use soundcraft_model::{ClipContent, ClipId, MidiInput, Route};
 use std::collections::HashMap;
 
 /// A MIDI message played during a record pass, at its timeline position; or, with the status
@@ -319,7 +319,11 @@ fn fit_midi_take_to_bars(s: &Session, existing: &[Clip], recorded: Range, sequen
     }) {
         return recorded;
     }
-    let shift = base.saturating_sub(tempo.samples_to_ticks(start, rate));
+    shift_midi_take(sequence, base.saturating_sub(tempo.samples_to_ticks(start, rate)));
+    Range::new(start, end)
+}
+
+fn shift_midi_take(sequence: &mut Sequence, shift: i64) {
     for note in &mut sequence.notes {
         note.start = note.start.saturating_add(shift);
     }
@@ -329,7 +333,82 @@ fn fit_midi_take_to_bars(s: &Session, existing: &[Clip], recorded: Range, sequen
     for event in &mut sequence.sysex {
         event.tick = event.tick.saturating_add(shift);
     }
-    Range::new(start, end)
+}
+
+/// Merge into complete overlapping clips so notes that cross the record boundaries keep
+/// their original starts and lengths. Locked and muted clips stay on the playlist with
+/// their own content and state.
+fn place_midi_overdub(s: &mut Session, track: TrackId, name: String, range: Range, mut input: Sequence) -> ClipId {
+    let clips = s.track(track).map_or(&[][..], |track| track.clips());
+    let can_merge = |clip: &&Clip| !clip.muted && !crate::edit::locked(clip) && matches!(clip.content, ClipContent::Midi { .. });
+    let extend = |bounds: Range, clip: &Clip| {
+        if clip.range().overlaps(&bounds) { Range::new(bounds.start.min(clip.start), bounds.end.max(clip.end())) } else { bounds }
+    };
+    // Walk the sorted clips toward each edge. Extending a boundary can reach another
+    // clip when the playlist contains layers.
+    let left = clips.iter().rev().filter(can_merge).fold(range, extend);
+    let merged_range = clips.iter().filter(can_merge).fold(left, extend);
+    let existing: Vec<_> = clips.iter().filter(can_merge).filter(|clip| clip.range().overlaps(&merged_range)).collect();
+    let tick = |at| s.tempo.samples_to_ticks(at, s.sample_rate);
+    let base = tick(merged_range.start);
+    let mut merged = Sequence::default();
+    let keeps_original_bounds = matches!(existing.as_slice(), [only] if only.range() == merged_range);
+    for clip in &existing {
+        let ClipContent::Midi { sequence } = &clip.content else { continue };
+        if keeps_original_bounds {
+            // Notes hidden outside the clip's playable bounds still belong to this clip.
+            merged = sequence.clone();
+            continue;
+        }
+        let start = tick(clip.start);
+        let shift = start.saturating_sub(base);
+        let len = tick(clip.end()).saturating_sub(start).max(1);
+        merged.notes.extend(sequence.notes_in(0, len).map(|note| Note {
+            start: note.start.saturating_add(shift),
+            length: note.length.min(len.saturating_sub(note.start)),
+            ..*note
+        }));
+        merged.ctrls.extend(
+            sequence
+                .ctrls
+                .iter()
+                .filter(|event| (0..len).contains(&event.tick))
+                .map(|event| CtrlEvent { tick: event.tick.saturating_add(shift), ..*event }),
+        );
+        merged.sysex.extend(sequence.sysex.iter().filter(|event| (0..len).contains(&event.tick)).cloned().map(|mut event| {
+            event.tick = event.tick.saturating_add(shift);
+            event
+        }));
+    }
+    shift_midi_take(&mut input, tick(range.start).saturating_sub(base));
+    merged.notes.append(&mut input.notes);
+    merged.ctrls.append(&mut input.ctrls);
+    merged.sysex.append(&mut input.sysex);
+    merged.sort();
+
+    let clip = if let [original] = existing.as_slice() {
+        // Keep the clip's identity and settings for the common case of overdubbing into it.
+        Clip { start: merged_range.start, length: merged_range.len(), content: ClipContent::Midi { sequence: merged }, ..(*original).clone() }
+    } else {
+        Clip::midi(s.new_clip_id(), name, merged_range.start, merged_range.len(), merged)
+    };
+    let id = clip.id;
+    // Consolidating muted material into the take would make it audible. Keep those
+    // clips intact, like locked clips, so the performer can still unmute them later.
+    let muted: Vec<_> = s
+        .track_mut(track)
+        .and_then(|track| track.playlist_mut())
+        .into_iter()
+        .flat_map(|playlist| playlist.clips.extract_if(.., move |c| c.muted && c.range().overlaps(&merged_range)))
+        .collect();
+    crate::edit::place_clip(s, track, clip);
+    if !muted.is_empty()
+        && let Some(playlist) = s.track_mut(track).and_then(|track| track.playlist_mut())
+    {
+        playlist.clips.extend(muted);
+        playlist.sort();
+    }
+    id
 }
 
 /// [`add_midi_recording`] for the tracks that were in record when the pass started, with the MIDI
@@ -375,8 +454,13 @@ pub fn add_midi_recording_from(
     };
     for (tid, name, range, seq) in takes {
         let s = e.session_mut();
-        let cid = s.new_clip_id();
-        crate::edit::place_clip(s, tid, Clip::midi(cid, name, range.start, range.len(), seq));
+        let cid = if s.edit.midi_merge {
+            place_midi_overdub(s, tid, name, range, seq)
+        } else {
+            let id = s.new_clip_id();
+            crate::edit::place_clip(s, tid, Clip::midi(id, name, range.start, range.len(), seq));
+            id
+        };
         out.clips.push(cid);
     }
     if !out.clips.is_empty() && !same_pass {
@@ -407,6 +491,89 @@ mod tests {
         assert_eq!(clip.range(), range);
         let ClipContent::Midi { sequence } = clip.content else { panic!("not a MIDI clip") };
         sequence
+    }
+
+    #[test]
+    fn merging_keeps_the_existing_phrases_and_replacing_only_changes_the_record_range() {
+        for merge in [true, false] {
+            let mut e = Engine::default();
+            let track = armed(&mut e, "Fixture instrument", "MIDI:*:*");
+            let s = e.session_mut();
+            let quarter = soundcraft_time::TICKS_PER_QUARTER;
+            let tick_to_samples = |tick| s.tempo.tick_to_samples(tick, s.sample_rate);
+            let half_bar = Range::new(tick_to_samples(quarter), tick_to_samples(3 * quarter));
+            let end = tick_to_samples(4 * quarter);
+            let onset = tick_to_samples(2 * quarter);
+            let release = tick_to_samples(2 * quarter + quarter / 2);
+            // Original notes: one held into the range, one in it, and one after it.
+            let notes = [
+                Note { pitch: 55, velocity: 90, release_velocity: 64, channel: 0, start: 0, length: 2 * quarter },
+                Note { pitch: 59, velocity: 90, release_velocity: 64, channel: 0, start: quarter + quarter / 2, length: quarter / 2 },
+                Note { pitch: 62, velocity: 90, release_velocity: 64, channel: 0, start: 3 * quarter, length: quarter / 2 },
+                Note { pitch: 65, velocity: 90, release_velocity: 64, channel: 0, start: 4 * quarter, length: quarter / 2 },
+            ];
+            let id = s.new_clip_id();
+            let initial = Sequence { notes: notes.to_vec(), ..Sequence::default() };
+            crate::edit::place_clip(s, track, Clip::midi(id, "Original notes", 0, end, initial));
+            e.execute("options.midi_merge", &json!({"value": merge})).unwrap();
+
+            let events = [ev(onset, 0, 0x90, 71, 100), ev(release, 0, 0x80, 71, 64)];
+            let take = add_midi_recording(&mut e, half_bar, &events, &[], false);
+            let clips = e.session().track(track).unwrap().clips();
+            let recorded = clips.iter().find(|clip| clip.id == take.clips[0]).unwrap();
+            let ClipContent::Midi { sequence } = &recorded.content else { panic!("expected a MIDI clip") };
+            if merge {
+                assert_eq!(recorded.id, id);
+                assert_eq!((recorded.start, recorded.end()), (0, end));
+                assert_eq!(sequence.notes.iter().filter(|n| n.pitch != 71).copied().collect::<Vec<_>>(), notes);
+                assert!(sequence.notes.iter().any(|n| n.pitch == 71 && n.start == 2 * quarter));
+            } else {
+                assert_eq!(recorded.range(), half_bar);
+                assert_eq!(sequence.notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), [71]);
+                assert!(clips.iter().any(|clip| clip.end() == half_bar.start));
+                assert!(clips.iter().any(|clip| clip.start == half_bar.end));
+            }
+        }
+    }
+
+    #[test]
+    fn merging_across_clips_preserves_positions_and_keeps_muted_material_intact() {
+        let mut e = Engine::default();
+        let track = armed(&mut e, "Fixture instrument", "MIDI:*:*");
+        let s = e.session_mut();
+        let quarter = soundcraft_time::TICKS_PER_QUARTER;
+        let sample_quarter = s.tempo.tick_to_samples(quarter, s.sample_rate);
+        // Original MIDI fixture: two audible clips on either side of a muted clip.
+        for (start, pitch, muted) in [(0, 55, false), (sample_quarter, 59, true), (2 * sample_quarter, 62, false)] {
+            let id = s.new_clip_id();
+            let sequence = Sequence {
+                notes: vec![Note { pitch, velocity: 90, release_velocity: 64, channel: 0, start: 0, length: 2 * quarter }],
+                ..Sequence::default()
+            };
+            let mut clip = Clip::midi(id, "Original note", start, sample_quarter, sequence);
+            clip.muted = muted;
+            crate::edit::place_clip(s, track, clip);
+        }
+        let layered_id = s.new_clip_id();
+        let layered = Sequence {
+            notes: vec![Note { pitch: 74, velocity: 90, release_velocity: 64, channel: 0, start: quarter / 4, length: quarter / 4 }],
+            ..Sequence::default()
+        };
+        // This layer begins outside the take but overlaps the right clip that it merges.
+        let playlist = s.track_mut(track).unwrap().playlist_mut().unwrap();
+        playlist.clips.push(Clip::midi(layered_id, "Original layer", 11 * sample_quarter / 4, 5 * sample_quarter / 4, layered));
+        playlist.sort();
+        let muted = s.track(track).unwrap().clips().iter().find(|clip| clip.muted).unwrap().clone();
+        e.execute("options.midi_merge", &json!({"value": true})).unwrap();
+        let range = Range::new(sample_quarter / 2, 5 * sample_quarter / 2);
+        let events = [ev(3 * sample_quarter / 2, 0, 0x90, 71, 100), ev(2 * sample_quarter, 0, 0x80, 71, 64)];
+        let take = add_midi_recording(&mut e, range, &events, &[], false);
+        let clips = e.session().track(track).unwrap().clips();
+        assert!(clips.iter().any(|clip| clip == &muted));
+        let recorded = clips.iter().find(|clip| clip.id == take.clips[0]).unwrap();
+        let ClipContent::Midi { sequence } = &recorded.content else { panic!("expected a MIDI clip") };
+        let notes: Vec<_> = sequence.notes.iter().map(|note| (note.pitch, note.start, note.length)).collect();
+        assert_eq!(notes, [(55, 0, quarter), (71, 3 * quarter / 2, quarter / 2), (62, 2 * quarter, quarter), (74, 3 * quarter, quarter / 4)]);
     }
 
     #[test]

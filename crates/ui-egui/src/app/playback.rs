@@ -1829,6 +1829,83 @@ mod tests {
         assert_eq!((sequence.notes[0].pitch, sequence.notes[0].start), (68, 0));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_desktop_midi_take_overdubs_or_replaces_the_original_note_using_the_transport_mode() {
+        use soundcraft_engine::Engine;
+        use soundcraft_midi::{Note, Sequence};
+        use soundcraft_model::{ChannelFormat, Clip, ClipContent, Session, TrackKind};
+        use soundcraft_playback::{Player, midi::MidiInputs};
+
+        for (merge, expected) in [(true, vec![57, 72]), (false, vec![72])] {
+            let mut session = Session::default();
+            let start = session.sample_rate.samples(1.0);
+            let end = session.sample_rate.samples(2.0);
+            session.edit.selection = Range::new(start, end);
+            let track = session.add_track(TrackKind::Midi, ChannelFormat::Stereo, None);
+            let id = session.new_clip_id();
+            let instrument = session.track_mut(track).unwrap();
+            instrument.mixer.record_arm = true;
+            // Original MIDI fixture with an existing note at the start of the record range.
+            let sequence = Sequence {
+                notes: vec![Note { pitch: 57, velocity: 99, release_velocity: 64, channel: 0, start: 0, length: 120 }],
+                ..Sequence::default()
+            };
+            instrument.playlist_mut().unwrap().clips.push(Clip::midi(id, "Fixture note", start, end - start, sequence));
+            let engine = Engine::new(session);
+            let (player, mut callback) = Player::callback_fixture(engine.session_arc());
+            let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+            let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Fixture keys".into()]);
+            let feed = std::sync::Arc::clone(inputs.feed());
+            let port = feed.ports().assign("Fixture keys");
+            app.midi_inputs = Some(inputs);
+            app.attach_midi(app.player.as_ref().unwrap());
+
+            app.run("options.midi_merge", json!({"value": merge})).unwrap();
+            app.run("transport.record", json!({})).unwrap();
+            app.handle_transport(0.0);
+            let mut output = vec![0.0; 2048];
+            callback(&mut output);
+            feed.receive(port, &[0x90, 72, 100]);
+            callback(&mut output);
+            feed.receive(port, &[0x80, 72, 0]);
+            callback(&mut output);
+            app.run("transport.stop", json!({})).unwrap();
+            std::thread::scope(|scope| {
+                let (done, completed) = std::sync::mpsc::channel();
+                let (ready, running) = std::sync::mpsc::sync_channel(0);
+                let input = std::sync::Arc::clone(&feed);
+                scope.spawn(move || {
+                    // The host finishes the take on the UI thread while the callback
+                    // acknowledges its end, as it would with a real audio device.
+                    ready.send(()).unwrap();
+                    while matches!(completed.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+                        if input.pass_owed() {
+                            callback(&mut output);
+                        }
+                        std::thread::yield_now();
+                    }
+                });
+                running.recv().unwrap();
+                app.handle_transport(0.0);
+                let _ = done.send(());
+            });
+            assert!(!app.engine.transport.recording);
+            assert!(feed.captured(1));
+            let track = app.engine.session().track(track).unwrap();
+            let pitches: Vec<_> = track
+                .clips()
+                .iter()
+                .filter_map(|clip| match &clip.content {
+                    ClipContent::Midi { sequence } => Some(sequence.notes.iter().map(|n| n.pitch)),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            assert_eq!(pitches, expected);
+        }
+    }
+
     #[test]
     fn the_fallback_take_folder_is_made_once_under_the_temporary_folder() {
         let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
