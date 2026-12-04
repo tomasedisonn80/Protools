@@ -145,6 +145,8 @@ impl SoundApp {
     }
 
     pub(crate) fn stop_play(&mut self) {
+        self.midi_chase_clock = None;
+        self.midi_freewheeling = false;
         if self.is_playing() {
             self.remember_resumable_latch();
         }
@@ -2128,8 +2130,15 @@ impl SoundApp {
     }
 
     pub(crate) fn receive_midi_timecode(&mut self) {
-        let Some(inputs) = &self.midi_inputs else { return };
         let online = self.online_timecode_source().is_some();
+        let policy = soundcraft_engine::cmd::midi_timecode_freewheel(self.engine.session());
+        let monitor_clock = online && policy.frames > 0 && !self.engine.transport.recording;
+        let Some(inputs) = &self.midi_inputs else {
+            if monitor_clock {
+                self.advance_midi_freewheel(policy);
+            }
+            return;
+        };
         let observe = online || self.engine.session().edit.flag("options.auto_spot_clips");
         let source = observe.then(|| self.connected_timecode_port(inputs)).flatten();
         let lock = online.then(|| soundcraft_engine::cmd::midi_timecode_lock_frames(self.engine.session()));
@@ -2138,8 +2147,21 @@ impl SoundApp {
             self.midi_chase_lock_frames = lock;
         }
         let (changed, position) = inputs.feed().timecode_with_stability(source);
-        if changed || !online || source.is_none() {
+        if !online || (changed && source.is_some()) || (source.is_none() && !monitor_clock) {
             self.midi_chase_started = false;
+            self.midi_chase_clock = None;
+            self.midi_freewheeling = false;
+        }
+        if !monitor_clock {
+            self.midi_chase_clock = None;
+            self.midi_freewheeling = false;
+        } else if self.midi_chase_started
+            && self.is_playing()
+            && let Some((position, _)) = position.filter(|(position, _)| !position.locate)
+        {
+            self.observe_midi_chase_clock(position.rate);
+        } else if self.advance_midi_freewheel(policy) {
+            return;
         }
         if !online {
             return;
@@ -2172,7 +2194,51 @@ impl SoundApp {
         }
         self.midi_chase_started = true;
         self.start_play(at, None, None);
+        if monitor_clock && !position.locate {
+            self.observe_midi_chase_clock(position.rate);
+        }
         self.ui.status = crate::localization::text("MIDI Timecode synchronized").into();
+    }
+
+    fn observe_midi_chase_clock(&mut self, rate: soundcraft_time::FrameRate) {
+        self.midi_chase_clock = Some((self.uptime, rate));
+        if std::mem::take(&mut self.midi_freewheeling) {
+            self.ui.status = crate::localization::text("MIDI Timecode synchronized").into();
+        }
+    }
+
+    fn advance_midi_freewheel(&mut self, policy: soundcraft_engine::cmd::MidiTimecodeFreewheel) -> bool {
+        let Some((last, rate)) = self.midi_chase_clock.filter(|_| self.midi_chase_started && self.is_playing()) else { return false };
+        let (n, d) = rate.rational();
+        let frame = d as f64 / n as f64;
+        let elapsed = (self.uptime - last).max(0.0);
+        // The decoder produces a complete moving address every two transmitted frames.
+        if elapsed > (2.0 + f64::from(policy.frames)) * frame {
+            self.midi_chase_clock = None;
+            self.midi_chase_started = false;
+            self.midi_freewheeling = false;
+            if let Some(inputs) = &self.midi_inputs {
+                inputs.feed().reset_timecode_stability();
+            }
+            use soundcraft_engine::cmd::MidiTimecodeLoss;
+            self.ui.status = match policy.on_loss {
+                MidiTimecodeLoss::Stop => {
+                    self.stop_play();
+                    crate::localization::text("MIDI Timecode lost. Playback stopped.").into()
+                }
+                MidiTimecodeLoss::Disengage => {
+                    let _ = self.run("options.transport_online", json!({"value":false}));
+                    crate::localization::text("MIDI Timecode lost. Playback continues locally.").into()
+                }
+            };
+            true
+        } else {
+            if elapsed > 2.0 * frame && !self.midi_freewheeling {
+                self.midi_freewheeling = true;
+                self.ui.status = crate::localization::text("MIDI Timecode freewheel").into();
+            }
+            false
+        }
     }
 
     fn send_midi_machine_control(&mut self, destination: &str, device: u8, play: bool) {
@@ -2935,6 +3001,75 @@ mod tests {
         assert!(app.is_playing());
         assert!(audio.iter().any(|sample| sample.abs() > 0.003));
         assert_eq!(feed.activity(), (0, None));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn midi_timecode_freewheels_through_a_short_gap_and_follows_its_loss_policy() {
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackKind};
+        use soundcraft_playback::midi::MidiInputs;
+        use soundcraft_time::{FrameRate, Timecode};
+
+        for (loss, stops) in [("stop", true), ("disengage", false)] {
+            let mut engine = crate::Engine::default();
+            let session = engine.session_mut();
+            let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Freewheel reference"));
+            // Original continuous audio makes any premature transport stop audible.
+            let source = soundcraft_engine::io::add_source(
+                session,
+                "Reference",
+                craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.15; 48_000]] },
+                None,
+                FileFormat::Wav,
+            );
+            let clip = session.new_clip_id();
+            soundcraft_engine::edit::place_clip(session, track, Clip::audio(clip, "Reference", source, 0, 0, 48_000));
+            let (player, mut audio_callback) = crate::Player::callback_fixture(engine.session_arc());
+            let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+            let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Generated clock".into()]);
+            let feed = inputs.feed().clone();
+            let port = feed.ports().assign("Generated clock");
+            app.midi_inputs = Some(inputs);
+            app.run("setup.midi_timecode_input", json!({"source":"Generated clock"})).unwrap();
+            app.run("setup.midi_timecode_freewheel", json!({"frames":6,"on_loss":loss})).unwrap();
+            app.run("options.transport_online", json!({"value":true})).unwrap();
+            app.receive_midi_timecode();
+
+            let send = |frame| {
+                let tc = Timecode::from_frames(frame, FrameRate::Fps24);
+                let components = [tc.frames as u8, tc.seconds as u8, tc.minutes as u8, tc.hours as u8];
+                for (i, component) in components.into_iter().enumerate() {
+                    feed.receive(port, &[0xF1, ((2 * i) as u8) << 4 | (component & 0x0F)]);
+                    feed.receive(port, &[0xF1, ((2 * i + 1) as u8) << 4 | (component >> 4)]);
+                }
+            };
+            send(0);
+            app.receive_midi_timecode();
+            assert!(app.is_playing());
+            let mut audio = vec![0.0; 1024];
+            audio_callback(&mut audio);
+            audio_callback(&mut audio);
+            let before = app.engine.transport.position;
+            app.uptime = 0.15; // More than one address interval, inside the six-frame allowance.
+            app.receive_midi_timecode();
+            audio_callback(&mut audio);
+            app.handle_transport(0.0);
+            assert!(app.is_playing() && app.midi_freewheeling);
+            assert!(app.engine.transport.position > before);
+            assert!(audio.iter().any(|sample| sample.abs() > 0.01));
+
+            send(4);
+            app.uptime = 0.20;
+            let before_recovery = app.engine.transport.position;
+            app.receive_midi_timecode();
+            assert!(app.is_playing() && !app.midi_freewheeling);
+            assert_eq!(app.engine.transport.position, before_recovery);
+            app.uptime = 0.60;
+            app.receive_midi_timecode();
+            assert!(!app.midi_chase_started && !app.midi_freewheeling);
+            assert_eq!(app.is_playing(), !stops);
+            assert_eq!(app.online_timecode_source().is_some(), stops);
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]

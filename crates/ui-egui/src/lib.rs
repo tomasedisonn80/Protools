@@ -689,6 +689,8 @@ pub struct SoundApp {
     midi_chase_started: bool,
     pub(crate) midi_step: app::LiveStepInput,
     midi_chase_lock_frames: Option<u16>,
+    midi_chase_clock: Option<(f64, soundcraft_time::FrameRate)>,
+    midi_freewheeling: bool,
     /// MIDI played during the current record pass.
     midi_take: Vec<soundcraft_playback::midi::RecordedMidi>,
     /// Recorded MIDI events of the current pass that were dropped before they got here.

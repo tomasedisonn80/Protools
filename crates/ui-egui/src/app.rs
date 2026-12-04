@@ -59,6 +59,8 @@ impl SoundApp {
             midi_chase_started: false,
             midi_step: Default::default(),
             midi_chase_lock_frames: None,
+            midi_chase_clock: None,
+            midi_freewheeling: false,
             midi_take: Vec::new(),
             midi_take_lost: 0,
             midi_take_inputs: Vec::new(),
@@ -294,6 +296,9 @@ impl SoundApp {
         self.receive_midi_machine_control();
         self.receive_midi_surface();
         self.receive_midi_timecode();
+        if self.midi_chase_clock.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(10));
+        }
         self.handle_transport(dt);
         if ctx.current_pass_index() == 0 {
             let defer_media = self.ui.defer_media_during_playback && (self.engine.transport.playing || self.engine.transport.recording);

@@ -1292,6 +1292,33 @@ fn midi_timecode_input(app: &mut SoundApp, ui: &mut egui::Ui) {
         }
     });
     ui.collapsing(crate::localization::text("External timecode span"), |ui| external_timecode_span_controls(app, ui));
+    ui.collapsing(crate::localization::text("Timecode freewheel"), |ui| midi_timecode_freewheel_controls(app, ui));
+}
+
+fn midi_timecode_freewheel_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
+    use soundcraft_engine::cmd::MidiTimecodeLoss;
+    let text = crate::localization::text;
+    let mut policy = soundcraft_engine::cmd::midi_timecode_freewheel(app.engine.session());
+    ui.horizontal(|ui| {
+        let label = ui.label(text("Freewheel gap (frames)"));
+        let response = ui.add(egui::DragValue::new(&mut policy.frames).range(0..=240)).labelled_by(label.id);
+        if response.changed() {
+            let _ = app.run("setup.midi_timecode_freewheel", json!({"frames":policy.frames}));
+        }
+    });
+    let label = |action| {
+        text(match action {
+            MidiTimecodeLoss::Stop => "Stop playback",
+            MidiTimecodeLoss::Disengage => "Continue locally",
+        })
+    };
+    egui::ComboBox::from_label(text("When timecode is lost")).selected_text(label(policy.on_loss)).show_ui(ui, |ui| {
+        for action in [MidiTimecodeLoss::Stop, MidiTimecodeLoss::Disengage] {
+            if ui.selectable_label(policy.on_loss == action, label(action)).clicked() && policy.on_loss != action {
+                let _ = app.run("setup.midi_timecode_freewheel", json!({"on_loss":action}));
+            }
+        }
+    });
 }
 
 fn external_timecode_span_controls(app: &mut SoundApp, ui: &mut egui::Ui) {

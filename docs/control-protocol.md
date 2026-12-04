@@ -69,6 +69,12 @@ Set **Stable timecode before play (frames)** in Playback Engine or use `setup.mi
 
 In **Session Setup**, choose **Feet+Frames rate** independently of **Timecode Rate**. The film counter, Feet+Frames ruler, and Spot fields use the selected film rate. Pass `feet_frames_rate:24` or `feet_frames_rate:23.976` to `setup.session`, or pass `null` to follow the session timecode rate. Positions can be addressed with `feet_frames:120+08`.
 
+In **Playback Engine**, expand **Timecode freewheel** to keep playback running through gaps in a moving MIDI Timecode reference. The allowance starts after the normal two-frame address interval. Set the gap to zero to turn it off. After the allowance, playback can stop or continue with Transport Online switched off.
+
+```sh
+soundcraft-cli app --port $P setup.midi_timecode_freewheel '{"frames":8,"on_loss":"stop"}'
+```
+
 With **Auto-Spot Clips** enabled, spotting a clip uses the last stopped position reported by the MIDI Timecode input, even with local transport offline. Choose the input with `setup.midi_timecode_input` and enable the option with `options.auto_spot_clips`. A moving timecode reference or unavailable stopped position opens the Spot dialog.
 
 - Tracks: id (number) or name (`"Kick"`).

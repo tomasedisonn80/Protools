@@ -262,6 +262,9 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({"samples": global_midi_playback_offset(e.session())}))
         }),
+        cmd!(noundo "setup.midi_timecode_freewheel", "MIDI Timecode Freewheel", [], None,
+            "{frames?: 0–240 (0 disables), on_loss?: stop | disengage} — continue for this many additional frames if the moving source drops out",
+            always, configure_midi_timecode_freewheel),
         cmd!(noundo "setup.external_timecode_span", "External Timecode Span", [], None,
             "{start?: timecode|null, end?: timecode|null} — inclusive MIDI Timecode bounds, can cross midnight; both null clears", always, external_timecode::configure),
         cmd!(noundo "setup.midi_timecode_stability", "MIDI Timecode Lock Delay", [], None,
@@ -480,6 +483,53 @@ fn configure_timecode_stability(e: &mut Engine, params: &Value) -> Result<Value>
         }
     }
     Ok(json!({"frames":midi_timecode_lock_frames(e.session())}))
+}
+
+const MIDI_FREEWHEEL_FRAMES: &str = "sync.midi_freewheel_frames";
+const MIDI_FREEWHEEL_DISENGAGE: &str = "sync.midi_freewheel_disengage";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MidiTimecodeLoss {
+    #[default]
+    Stop,
+    Disengage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct MidiTimecodeFreewheel {
+    pub frames: u16,
+    pub on_loss: MidiTimecodeLoss,
+}
+
+pub fn midi_timecode_freewheel(session: &Session) -> MidiTimecodeFreewheel {
+    let frames = session.edit.value(MIDI_FREEWHEEL_FRAMES, 0.0).clamp(0.0, 240.0) as u16;
+    let on_loss = if session.edit.flag(MIDI_FREEWHEEL_DISENGAGE) { MidiTimecodeLoss::Disengage } else { MidiTimecodeLoss::Stop };
+    MidiTimecodeFreewheel { frames, on_loss }
+}
+
+fn configure_midi_timecode_freewheel(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.midi_timecode_freewheel";
+    let current = midi_timecode_freewheel(e.session());
+    let frames = match p.get("frames") {
+        Some(input) => input.as_u64().filter(|&frames| frames <= 240).ok_or_else(|| bad(ID, "choose a freewheel gap from 0 to 240 frames"))? as u16,
+        None => current.frames,
+    };
+    let on_loss = match p.get("on_loss") {
+        Some(input) => serde_json::from_value(input.clone()).map_err(|_| bad(ID, "choose stop or disengage"))?,
+        None => current.on_loss,
+    };
+    let next = MidiTimecodeFreewheel { frames, on_loss };
+    if next != current {
+        let s = e.session_mut();
+        if frames == 0 {
+            s.edit.values.remove(MIDI_FREEWHEEL_FRAMES);
+        } else {
+            s.edit.values.insert(MIDI_FREEWHEEL_FRAMES.to_owned(), f64::from(frames));
+        }
+        s.edit.set_flag(MIDI_FREEWHEEL_DISENGAGE, on_loss == MidiTimecodeLoss::Disengage);
+    }
+    Ok(json!(next))
 }
 
 pub fn midi_timecode_source(session: &Session) -> Option<&str> {
