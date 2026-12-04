@@ -1,6 +1,9 @@
 //! An instrument track's instrument (`mix.instrument`): the plugin that turns the track's MIDI
 //! into audio, built in or hosted (CLAP, VST3, Audio Units). The mixer plays `Track::instrument`;
 //! the instrument is otherwise only set when the track is created (`track.new`).
+mod midi_learn;
+pub use midi_learn::{has_instrument_midi_bindings, instrument_midi_bindings};
+
 use super::{CommandSpec, bad, has_selection, str_param, tracks_required};
 
 use crate::{Engine, Result, cmd};
@@ -26,6 +29,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{track?, semitones?: integer from -127 to 127, bypass?: bool, remove?: bool} — install, edit, bypass or remove the transposer before an instrument",
             has_selection,
             set_midi_transposer
+        ),
+        cmd!(
+            "mix.instrument_midi_learn",
+            "Instrument MIDI Learn",
+            [],
+            None,
+            "{track?, param, source?: {port, channel, cc} or null to clear}",
+            has_selection,
+            midi_learn::configure
         ),
         cmd!(
             "mix.instrument_param",
@@ -190,7 +202,7 @@ mod tests {
     fn rms_of_a_note(e: &mut Engine, t: TrackId, secs: i64) -> f32 {
         let q = TICKS_PER_QUARTER;
         let mut seq = Sequence::default();
-        seq.notes.push(Note { pitch: 93, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 2 * q });
+        seq.notes.push(Note { pitch: 93, velocity: 100, release_velocity: 64, muted: false, channel: 0, start: 0, length: 2 * q });
         let s = e.session_mut();
         let cid = s.new_clip_id();
         crate::edit::place_clip(s, t, Clip::midi(cid, "note", 0, 48_000 * 4, seq));

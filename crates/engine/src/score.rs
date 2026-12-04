@@ -1251,7 +1251,7 @@ mod tests {
     #[test]
     fn staff_ties_use_exact_onsets_and_split_across_the_barline() {
         use soundcraft_midi::Note;
-        let note = |pitch, start, length| Note { pitch, start, length, velocity: 90, release_velocity: 64, channel: 0 };
+        let note = |pitch, start, length| Note { pitch, start, length, velocity: 90, release_velocity: 64, muted: false, channel: 0 };
         let notes = [note(60, 100, 1500), note(64, 733, 867)];
         assert_eq!(
             staff_ties(&notes, 1920, &[0, 960]),
@@ -1271,7 +1271,7 @@ mod tests {
         let mut session = Session::default();
         let keys = session.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Keys"));
         let pad = session.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Pad"));
-        let make_note = |pitch, start, length| Note { pitch, start, length, velocity: 90, release_velocity: 64, channel: 0 };
+        let make_note = |pitch, start, length| Note { pitch, start, length, velocity: 90, release_velocity: 64, muted: false, channel: 0 };
         let notes = vec![make_note(61, 0, 2 * Q), make_note(64, 0, 2 * Q), make_note(69, Q, Q)];
         let length = session.tempo.tick_to_samples(4 * Q, session.sample_rate);
         for track in [keys, pad] {

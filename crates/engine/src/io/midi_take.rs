@@ -193,6 +193,7 @@ fn midi_take_sequences(
             pitch,
             velocity,
             release_velocity: release,
+            muted: false,
             channel,
             start,
             length: end.saturating_sub(start).max(1),
@@ -325,7 +326,7 @@ fn keep_sequence(takes: &mut Vec<TakeSequence>, mut sequence: Sequence, controll
 
 fn finish_loop_round(seq: &mut Sequence, takes: &mut Vec<TakeSequence>, down: &mut DownKeys, end: i64, range: Range) {
     for (&(_, channel, pitch), (start, velocity, since, pressed)) in down {
-        seq.notes.push(Note { pitch, velocity: *velocity, release_velocity: 64, channel, start: *start, length: end.saturating_sub(*start).max(1) });
+        seq.notes.push(Note { pitch, velocity: *velocity, release_velocity: 64, muted: false, channel, start: *start, length: end.saturating_sub(*start).max(1) });
         *start = 0;
         *since = since.saturating_add(1);
         // Unlike a new key played at the loop start, a carried key released there
@@ -769,10 +770,10 @@ mod tests {
             let release = tick_to_samples(2 * quarter + quarter / 2);
             // Original notes: one held into the range, one in it, and one after it.
             let notes = [
-                Note { pitch: 55, velocity: 90, release_velocity: 64, channel: 0, start: 0, length: 2 * quarter },
-                Note { pitch: 59, velocity: 90, release_velocity: 64, channel: 0, start: quarter + quarter / 2, length: quarter / 2 },
-                Note { pitch: 62, velocity: 90, release_velocity: 64, channel: 0, start: 3 * quarter, length: quarter / 2 },
-                Note { pitch: 65, velocity: 90, release_velocity: 64, channel: 0, start: 4 * quarter, length: quarter / 2 },
+                Note { pitch: 55, velocity: 90, release_velocity: 64, muted: false, channel: 0, start: 0, length: 2 * quarter },
+                Note { pitch: 59, velocity: 90, release_velocity: 64, muted: false, channel: 0, start: quarter + quarter / 2, length: quarter / 2 },
+                Note { pitch: 62, velocity: 90, release_velocity: 64, muted: false, channel: 0, start: 3 * quarter, length: quarter / 2 },
+                Note { pitch: 65, velocity: 90, release_velocity: 64, muted: false, channel: 0, start: 4 * quarter, length: quarter / 2 },
             ];
             let id = s.new_clip_id();
             let initial = Sequence { notes: notes.to_vec(), ..Sequence::default() };
@@ -809,7 +810,7 @@ mod tests {
         for (start, pitch, muted) in [(0, 55, false), (sample_quarter, 59, true), (2 * sample_quarter, 62, false)] {
             let id = s.new_clip_id();
             let sequence = Sequence {
-                notes: vec![Note { pitch, velocity: 90, release_velocity: 64, channel: 0, start: 0, length: 2 * quarter }],
+                notes: vec![Note { pitch, velocity: 90, release_velocity: 64, muted: false, channel: 0, start: 0, length: 2 * quarter }],
                 ..Sequence::default()
             };
             let mut clip = Clip::midi(id, "Original note", start, sample_quarter, sequence);
@@ -818,7 +819,7 @@ mod tests {
         }
         let layered_id = s.new_clip_id();
         let layered = Sequence {
-            notes: vec![Note { pitch: 74, velocity: 90, release_velocity: 64, channel: 0, start: quarter / 4, length: quarter / 4 }],
+            notes: vec![Note { pitch: 74, velocity: 90, release_velocity: 64, muted: false, channel: 0, start: quarter / 4, length: quarter / 4 }],
             ..Sequence::default()
         };
         // This layer begins outside the take but overlaps the right clip that it merges.
@@ -860,8 +861,8 @@ mod tests {
         assert_eq!(
             seq.notes,
             [
-                Note { start: 3600, length: 400, pitch: 62, velocity: 81, release_velocity: 24, channel: 1 },
-                Note { start: 6500, length: 200, pitch: 65, velocity: 104, release_velocity: 17, channel: 2 },
+                Note { start: 3600, length: 400, pitch: 62, velocity: 81, release_velocity: 24, muted: false, channel: 1 },
+                Note { start: 6500, length: 200, pitch: 65, velocity: 104, release_velocity: 17, muted: false, channel: 2 },
             ]
         );
         assert_eq!(seq.ctrls, [CtrlEvent { tick: 3900, channel: 1, kind: CtrlKind::Cc(1), value: 67 }]);

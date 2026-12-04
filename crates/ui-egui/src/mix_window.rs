@@ -823,11 +823,15 @@ fn toggle_rows(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) -
         if text_toggle(&mut row, vec2(bw, 18.0), input_mark, lit, t.input, &input_label).clicked() {
             let _ = app.run("mix.input_monitor", json!({"track": id.0}));
         }
-        let record_label = crate::localized_format!("Record enable for {}", track.name);
-        let record = rec_toggle(&mut row, vec2(bw, 18.0), track.mixer.record_arm, &record_label);
+        let (record_label, armed, record_command) = if track.kind == TrackKind::Audio && app.use_track_punch_controls() {
+            (crate::localized_format!("Track punch for {}", track.name), app.track_punches.contains_key(&id), "transport.track_punch")
+        } else {
+            (crate::localized_format!("Record enable for {}", track.name), track.mixer.record_arm, "mix.record_arm")
+        };
+        let record = rec_toggle(&mut row, vec2(bw, 18.0), armed, &record_label);
         record_safe_menu(app, &row, id, &record);
         if record.clicked() {
-            let _ = app.run("mix.record_arm", json!({"track": id.0}));
+            let _ = app.run(record_command, json!({"track": id.0}));
         }
     }
     y += 22.0;

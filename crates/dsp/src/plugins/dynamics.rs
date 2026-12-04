@@ -24,7 +24,7 @@ pub(crate) fn compress_gr(level_db: f32, threshold: f32, ratio: f32, knee: f32) 
 }
 
 #[inline]
-fn ballistic(state: f32, target: f32, att: f32, rel: f32) -> f32 {
+pub(super) fn ballistic(state: f32, target: f32, att: f32, rel: f32) -> f32 {
     let c = if target > state { att } else { rel };
     target + (state - target) * c
 }

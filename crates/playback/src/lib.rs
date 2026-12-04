@@ -53,6 +53,8 @@ use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
 const BLOCK: usize = 512;
+/// Upper bound on independently punched tracks in a single callback.
+pub const MAX_TRACK_PUNCHES: usize = 32;
 
 /// Room for replaced snapshots on their way back; `update_session` empties it before each send.
 const OLD_SESSIONS: usize = 16;
@@ -63,6 +65,7 @@ pub use callback::AudioHealth;
 pub use soundcraft_mix::{mark_audio_thread, on_audio_thread};
 
 mod audition;
+mod binaural;
 mod callback;
 mod loudness;
 pub use loudness::{LoudnessHistory, LoudnessPoint, LoudnessReading};
@@ -88,6 +91,8 @@ pub struct MeterSnapshot {
     pub tracks: HashMap<TrackId, StripMeter>,
     pub main: StripMeter,
     pub busses: HashMap<BusId, StripMeter>,
+    /// Raw hardware input peaks in device channel order.
+    pub inputs: Vec<f32>,
     /// Total compensated output delay of the latest render or stopped-path report.
     pub output_delay_samples: Option<usize>,
     /// Something was written since the UI last took the values.
@@ -116,11 +121,19 @@ impl MeterSnapshot {
         }
     }
 
+    fn accumulate_inputs(&mut self, inputs: &[f32]) {
+        self.inputs.resize(inputs.len(), 0.0);
+        for (peak, &sample) in self.inputs.iter_mut().zip(inputs) {
+            *peak = peak.max(sample);
+        }
+    }
+
     /// Start a new accumulation period, keeping every entry and its storage.
     fn reset_levels(&mut self) {
         self.main.reset_levels();
         self.tracks.values_mut().for_each(StripMeter::reset_levels);
         self.busses.values_mut().for_each(StripMeter::reset_levels);
+        self.inputs.fill(0.0);
         self.fresh = false;
     }
 
@@ -159,6 +172,7 @@ enum Cmd {
     ScrubOutput(Arc<scrub::ScrubOutput>),
     Input(Arc<record::InputRing>),
     RoutedCapture(Option<record::RoutedCapture>),
+    TrackPunch(TrackId, Option<record::RoutedCapture>),
     Midi(Arc<midi::MidiFeed>),
     NoteAudition(Option<soundcraft_mix::AuditionEvent>),
     /// Recording on or off. Switching it off carries the number of the pass that ends
@@ -843,6 +857,17 @@ impl Player {
 
     pub fn clear_routed_recorder(&self) {
         let _ = self.tx.send(Cmd::RoutedCapture(None));
+    }
+
+    /// Prepare a separate, session-clock recorder on one track.
+    pub fn track_punch_recorder(&self, track: TrackId, sample_rate: u32, inputs: Vec<record::RoutedInput>) -> record::Recorder {
+        let (recorder, capture) = record::Recorder::routed(sample_rate, inputs);
+        let _ = self.tx.send(Cmd::TrackPunch(track, Some(capture)));
+        recorder
+    }
+
+    pub fn clear_track_punch(&self, track: TrackId) {
+        let _ = self.tx.send(Cmd::TrackPunch(track, None));
     }
 
     /// Play MIDI devices through record-enabled and input-monitored MIDI and instrument tracks.

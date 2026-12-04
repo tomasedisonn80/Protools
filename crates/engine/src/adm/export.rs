@@ -313,6 +313,7 @@ fn metadata(session: &Session, components: &[Component<'_>], channels: u16, rang
         } else {
             None
         };
+        let headphone = object_presentation::HeadphoneRender::read(&session.edit, component.track.id);
         for (ordinal, channel) in component.channels.iter().enumerate() {
             document
                 .tag("audioChannelFormat")
@@ -322,7 +323,7 @@ fn metadata(session: &Session, components: &[Component<'_>], channels: u16, rang
                 .attr("typeLabel", code)
                 .open();
             if let Some(motion) = &motion {
-                object_blocks(&mut document, channel, motion, rate);
+                object_blocks(&mut document, channel, motion, rate, headphone);
             } else {
                 bed_block(&mut document, channel, component.track.format.speakers()[ordinal]);
             }
@@ -380,7 +381,13 @@ fn points(session: &Session, track: &Track, range: Range) -> Result<Vec<(Samples
         .collect())
 }
 
-fn object_blocks(xml: &mut Writer, channel: &Channel, points: &[(Samples, [f32; 3])], rate: u32) {
+fn object_blocks(
+    xml: &mut Writer,
+    channel: &Channel,
+    points: &[(Samples, [f32; 3])],
+    rate: u32,
+    headphone: Option<object_presentation::HeadphoneRender>,
+) {
     let mut start = 0;
     for (number, &(end, position)) in points.iter().enumerate() {
         block(xml, channel, number + 1).attr("rtime", sample_time(start, rate)).attr("duration", sample_time(end - start + 1, rate)).open();
@@ -390,6 +397,9 @@ fn object_blocks(xml: &mut Writer, channel: &Channel, points: &[(Samples, [f32; 
         }
         if number > 0 {
             xml.tag("jumpPosition").attr("interpolationLength", format!("{:.10}", (end - start) as f64 / f64::from(rate))).text("1");
+        }
+        if let Some(headphone) = headphone {
+            xml.tag("headphoneVirtualise").attr("bypass", u8::from(headphone.bypass)).attr("DRR", headphone.direct_to_reverberant_db).empty();
         }
         xml.close();
         start = end + 1;

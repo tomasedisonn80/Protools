@@ -310,7 +310,7 @@ fn instrument_freeze_keeps_midi_and_insert_automation() {
     let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Freeze synth"));
     let clip = session.new_clip_id();
     let mut sequence = Sequence::default();
-    sequence.notes.push(Note { start: 0, length: 480, pitch: 64, velocity: 100, release_velocity: 64, channel: 0 });
+    sequence.notes.push(Note { start: 0, length: 480, pitch: 64, velocity: 100, release_velocity: 64, muted: false, channel: 0 });
     let t = session.track_mut(track).unwrap();
     t.instrument = Some(Insert::new("subtractive_synth"));
     t.playlist_mut().unwrap().clips.push(Clip::midi(clip, "Original note", 0, 4_000, sequence));
@@ -944,7 +944,7 @@ fn freeze_by_type_processes_only_eligible_tracks_and_reverses_as_one_transaction
     let synth = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Playable but excluded"));
     let clip = s.new_clip_id();
     let mut notes = Sequence::default();
-    notes.notes.push(Note { pitch: 64, velocity: 90, channel: 0, release_velocity: 64, start: 0, length: 240 });
+    notes.notes.push(Note { pitch: 64, velocity: 90, channel: 0, release_velocity: 64, muted: false, start: 0, length: 240 });
     let t = s.track_mut(synth).unwrap();
     t.instrument = Some(Insert::new("subtractive_synth"));
     t.mixer.output = Route::None;
@@ -1070,7 +1070,7 @@ fn render_midi_clip_isolates_one_instrument_region_and_keeps_the_notes_editable(
     let selected = session.new_clip_id();
     let unrelated = session.new_clip_id();
     let sequence = |pitch| Sequence {
-        notes: vec![Note { start: 0, length: 480, pitch, velocity: 100, release_velocity: 64, channel: 0 }],
+        notes: vec![Note { start: 0, length: 480, pitch, velocity: 100, release_velocity: 64, muted: false, channel: 0 }],
         ..Sequence::default()
     };
     let clip = Clip::midi(selected, "Passage", 4_000, 4_000, sequence(60));

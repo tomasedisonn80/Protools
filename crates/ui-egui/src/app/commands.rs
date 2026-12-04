@@ -20,6 +20,10 @@ impl SoundApp {
         }
     }
 
+    pub(crate) fn session_output_channels(&self) -> u16 {
+        self.player.as_ref().filter(|player| !player.silent).map_or(0, |player| player.device_channels.min(1024))
+    }
+
     /// Run a command; errors go to the status line. Returns the result.
     pub fn run(&mut self, id: &str, mut params: Value) -> Result<Value, String> {
         let _language = crate::localization::enter(self.ui.language);
@@ -30,6 +34,12 @@ impl SoundApp {
         }
         if let Some(r) = menus::run_ui_command(self, id, &params) {
             return r;
+        }
+        if matches!(id, "setup.compare_session_output_map" | "setup.restore_session_output_map")
+            && (params.is_null() || params.is_object())
+            && params.get("output_channels").is_none()
+        {
+            params["output_channels"] = json!(self.session_output_channels());
         }
         if id == "session.new" && (params.is_null() || params.is_object()) && params.get("renderer_monitor_default").is_none() {
             params["renderer_monitor_default"] = json!(self.ui.renderer_monitor_default);

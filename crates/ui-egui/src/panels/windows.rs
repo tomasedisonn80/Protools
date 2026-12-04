@@ -2053,6 +2053,12 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                 let name = &output.name;
                 ui.vertical(|ui| {
                     ui.label(crate::localized_format!("{} — {} from channel {}", name, output.format.label(), output.first_channel + 1));
+                    let label = ui.label(crate::localized_format!("First hardware channel for {}", name));
+                    let mut first = usize::from(output.first_channel) + 1;
+                    let last = 1025usize.saturating_sub(output.format.channels()).max(1);
+                    if ui.add(egui::DragValue::new(&mut first).range(1..=last)).labelled_by(label.id).changed() {
+                        let _ = app.run("setup.io", json!({"action":"assign_output","name":name,"first_channel":first - 1}));
+                    }
                     ambisonic_components(ui, name, output.format);
                 });
                 io_path_color::show(app, ui, soundcraft_model::route_color::Path::Output(name), name, "set_output_color");
@@ -2087,6 +2093,7 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
         {
             app.reconnect_audio();
         }
+        session_output_map_controls(app, ui);
     });
     app.ui.show_io_setup = open;
 }
@@ -2103,6 +2110,49 @@ fn ambisonic_components(ui: &mut egui::Ui, path: &str, format: soundcraft_model:
             });
         });
     }
+}
+
+fn session_output_map_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
+    use soundcraft_engine::OutputAssignmentIssue;
+    let text = crate::localization::text;
+    ui.separator();
+    if ui.button(text("Capture Session Output Map")).clicked() {
+        match app.run("setup.capture_session_output_map", json!({})) {
+            Ok(report) => app.ui.status = crate::localized_format!("Captured {} output path(s)", report["paths"].as_u64().unwrap_or_default()),
+            Err(error) => app.ui.status = error,
+        }
+    }
+    let channels = app.session_output_channels();
+    let Some(assignments) = soundcraft_engine::session_output_map(app.engine.session(), channels) else { return };
+    if ui.button(text("Restore Session Output Map")).clicked() {
+        match app.run("setup.restore_session_output_map", json!({})) {
+            Ok(report) => {
+                let restored = report["restored"].as_u64().unwrap_or_default();
+                let skipped = report["skipped"].as_u64().unwrap_or_default();
+                app.ui.status = crate::localized_format!("Restored {} output path(s) · {} unavailable", restored, skipped);
+            }
+            Err(error) => app.ui.status = error,
+        }
+    }
+    egui::Grid::new("session_output_map").striped(true).show(ui, |ui| {
+        for assignment in assignments {
+            let issue = match assignment.issue {
+                Some(OutputAssignmentIssue::MissingPath) => "Output path is missing",
+                Some(OutputAssignmentIssue::DifferentFormat) => "Output path format has changed",
+                Some(OutputAssignmentIssue::UnavailableChannels) => "Saved hardware channels are unavailable",
+                None => "",
+            };
+            ui.label(assignment.name);
+            ui.label(crate::localized_format!("Saved channel {}", assignment.saved_first_channel + 1));
+            if let Some(current) = assignment.current_first_channel {
+                ui.label(crate::localized_format!("Current channel {}", current + 1));
+            } else {
+                ui.label("—");
+            }
+            ui.label(text(issue));
+            ui.end_row();
+        }
+    });
 }
 
 /// Setup › Keyboard Shortcuts.

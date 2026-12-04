@@ -48,6 +48,8 @@ mod recorded_motion;
 mod recording_time;
 mod render;
 mod session;
+pub(crate) mod session_peaks;
+pub use session_peaks::{SessionWaveformJob, SessionWaveformResult};
 mod source_folders;
 pub(crate) mod split_source;
 mod strip;
@@ -2876,13 +2878,14 @@ pub struct RecordingFallback<'a> {
 }
 
 fn recording_tracks(s: &Session) -> impl Iterator<Item = &soundcraft_model::Track> {
-    s.tracks.iter().filter(|track| {
-        track.mixer.record_arm
-            && !crate::record_safe(&s.edit, track.id)
-            && track.kind == TrackKind::Audio
-            && !track.inactive
-            && !soundcraft_model::inactive_inputs(&s.edit).any(|id| id == track.id)
-    })
+    s.tracks.iter().filter(|track| track.mixer.record_arm && can_capture_audio(s, track))
+}
+
+fn can_capture_audio(s: &Session, track: &soundcraft_model::Track) -> bool {
+    !crate::record_safe(&s.edit, track.id)
+        && track.kind == TrackKind::Audio
+        && !track.inactive
+        && !soundcraft_model::inactive_inputs(&s.edit).any(|id| id == track.id)
 }
 
 pub fn records_audio(e: &Engine) -> bool {
@@ -2908,6 +2911,23 @@ pub fn plan_takes_with_fallback(
     input_channels: usize,
     fallback: Option<RecordingFallback<'_>>,
 ) -> std::result::Result<ReadyTakes, TakePlanError> {
+    plan_capture_tracks(e, unsaved_dir, input_channels, fallback, recording_tracks(e.session()))
+}
+
+/// Plan an independent rolling take using the track's normal disk allocation and input route.
+pub fn plan_track_punch(e: &Engine, track: TrackId, unsaved_dir: &Path, input_channels: usize) -> std::result::Result<ReadyTakes, TakePlanError> {
+    let s = e.session();
+    let audio = s.track(track).filter(|track| can_capture_audio(s, track)).ok_or_else(|| EngineError::Io("track cannot record audio".into()))?;
+    plan_capture_tracks(e, unsaved_dir, input_channels, None, std::iter::once(audio))
+}
+
+fn plan_capture_tracks<'a>(
+    e: &Engine,
+    unsaved_dir: &Path,
+    input_channels: usize,
+    fallback: Option<RecordingFallback<'_>>,
+    tracks: impl Iterator<Item = &'a soundcraft_model::Track>,
+) -> std::result::Result<ReadyTakes, TakePlanError> {
     let scratch_document = unsaved_dir.join("session.scraft");
     let document = e.path.as_deref().map_or(scratch_document.as_path(), Path::new);
     let s = e.session();
@@ -2916,7 +2936,7 @@ pub fn plan_takes_with_fallback(
     let mut needs_confirmation = false;
     let mut default_folder = None;
     let mut destinations = Vec::new();
-    for track in recording_tracks(s) {
+    for track in tracks {
         match recording_directory(s, track.id, document) {
             Ok(directory) => {
                 if allocated_recording_folder(s, track.id).is_none() {

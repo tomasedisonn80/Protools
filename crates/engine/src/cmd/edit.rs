@@ -2049,7 +2049,7 @@ mod tests {
 
     fn note(start: i64, length: i64, pitch: u8) -> soundcraft_midi::Note {
         let q = soundcraft_time::TICKS_PER_QUARTER;
-        soundcraft_midi::Note { pitch, velocity: 100, release_velocity: 64, channel: 0, start: start * q, length: length * q }
+        soundcraft_midi::Note { pitch, velocity: 100, release_velocity: 64, muted: false, channel: 0, start: start * q, length: length * q }
     }
 
     #[test]

@@ -22,7 +22,10 @@ pub(super) fn assign(engine: &mut Engine, params: &Value) -> Result<Value> {
     let channels = if plugin == DRUM_SYNTH_ID && slot.is_none() {
         (port <= 127).then_some(2)
     } else {
-        soundcraft_clap_host::auxiliary_outputs(plugin).iter().find(|candidate| candidate.id == port).map(|candidate| candidate.channels as usize)
+        soundcraft_mix::plugin_auxiliary_outputs(s, track, slot)
+            .into_iter()
+            .find(|candidate| candidate.id == port)
+            .map(|candidate| candidate.channels)
     }
     .ok_or_else(|| cmd::bad(ID, "choose an auxiliary output on this plug-in"))?;
     let old = plugin_aux::routes(&s.edit)

@@ -3,6 +3,7 @@ use crate::{Bus, BusId, EditState, Session, Speaker};
 use std::ops::Bound::{Included, Unbounded};
 
 const MONITOR_BUS: &str = "renderer.monitor.bus.";
+const BINAURAL: &str = "renderer.monitor.binaural";
 const FRONT_ONLY: &str = "renderer.monitor.front_only";
 const TRIM_KEYS: [&str; 4] = ["renderer.monitor.output", "renderer.monitor.center", "renderer.monitor.surround", "renderer.monitor.height"];
 
@@ -12,6 +13,7 @@ pub enum Downmix {
     #[default]
     Itu,
     FrontPair,
+    Binaural,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -31,7 +33,13 @@ impl Profile {
 
     pub fn read(edit: &EditState) -> Self {
         Self {
-            downmix: if edit.flag(FRONT_ONLY) { Downmix::FrontPair } else { Downmix::Itu },
+            downmix: if edit.flag(BINAURAL) {
+                Downmix::Binaural
+            } else if edit.flag(FRONT_ONLY) {
+                Downmix::FrontPair
+            } else {
+                Downmix::Itu
+            },
             trim_db: TRIM_KEYS.map(|key| {
                 edit.values.get(key).copied().map(|value| value as f32).filter(|value| Self::TRIM_RANGE.contains(value)).unwrap_or_default()
             }),
@@ -39,10 +47,11 @@ impl Profile {
     }
 
     pub fn is_stored(edit: &EditState) -> bool {
-        edit.flag(FRONT_ONLY) || TRIM_KEYS.iter().any(|key| edit.values.contains_key(*key))
+        edit.flag(BINAURAL) || edit.flag(FRONT_ONLY) || TRIM_KEYS.iter().any(|key| edit.values.contains_key(*key))
     }
 
     pub fn store(self, edit: &mut EditState) {
+        edit.set_flag(BINAURAL, self.downmix == Downmix::Binaural);
         edit.set_flag(FRONT_ONLY, self.downmix == Downmix::FrontPair);
         for (key, trim) in TRIM_KEYS.into_iter().zip(self.trim_db) {
             if Self::TRIM_RANGE.contains(&trim) && trim != 0.0 {

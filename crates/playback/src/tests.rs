@@ -386,6 +386,71 @@ fn strip_delay_snapshot_distinguishes_reported_insert_delay_from_compensation() 
 }
 
 #[test]
+fn bus_and_hardware_input_meter_timing_follow_the_output_independently() {
+    use soundcraft_model::{ChannelFormat, Clip, Insert, Route, SourceAudio, SourceId, TrackKind, meter_timing::MeterTiming};
+    let mut session = Session::default();
+    session.edit.click = false;
+    session.edit.delay_compensation = true;
+    let bus = session.add_bus("Metered return", ChannelFormat::Stereo);
+    let voice = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Monitored input"));
+    let clip_track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Bus source"));
+    let aux = session.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Bus return"));
+    let master = session.add_track(TrackKind::Master, ChannelFormat::Stereo, Some("Delayed main"));
+    let voice = session.track_mut(voice).unwrap();
+    voice.mixer.input = Route::Hardware("In 1".into());
+    voice.mixer.input_monitor = true;
+    voice.mixer.pan = vec![-1.0];
+    session.track_mut(aux).unwrap().mixer.input = Route::Bus(bus);
+    let mut comp = Insert::new("compressor");
+    comp.params.extend([("lookahead".into(), 5.0), ("ratio".into(), 1.0)]);
+    session.track_mut(master).unwrap().mixer.inserts[0] = Some(comp);
+    let mut samples = vec![0.0; 512];
+    samples[8] = 0.25;
+    let source = SourceId(900);
+    session.pool.insert(source, Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![samples] })));
+    let clip = Clip::audio(session.new_clip_id(), "One bus impulse", source, 0, 0, 512);
+    let source_track = session.track_mut(clip_track).unwrap();
+    source_track.mixer.pan = vec![1.0];
+    source_track.mixer.output = Route::Bus(bus);
+    source_track.playlist_mut().unwrap().clips.push(clip);
+
+    for block in [48, 64, 113] {
+        for (busses, inputs) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut config = session.clone();
+            MeterTiming { busses, inputs }.store(&mut config.edit);
+            let shared = Arc::new(Shared::default());
+            let (tx, rx) = channel();
+            let mut state = AudioState::new(rx, Arc::clone(&shared), Arc::new(config), 48_000.0, channel().0);
+            let input = record::InputRing::new(2, 48_000);
+            let mut input_pcm = vec![0.0; 2 * 1_024];
+            input_pcm[16] = 0.375;
+            input_pcm[17] = -0.625;
+            input.push(&input_pcm);
+            tx.send(Cmd::Input(input)).unwrap();
+            tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
+            let mut pcm = vec![0.0; block * 2];
+            let mut meters = MeterSnapshot::default();
+            let output_time = 248;
+            for start in (0..512).step_by(block) {
+                state.fill(&mut pcm, 2);
+                assert!(take_meter_snapshot(&mut shared.meters.lock().unwrap(), &mut meters));
+                let b = meters.busses[&bus].peak[1];
+                let input = &meters.inputs;
+                let expected_bus = if busses { output_time } else { 8 };
+                let expected_input = if inputs { output_time } else { 8 };
+                let contains = |at| (start..start + block).contains(&at);
+                assert_eq!(b, if contains(expected_bus) { 0.25 } else { 0.0 }, "bus {busses}/{inputs}, block {start}");
+                assert_eq!(input, if contains(expected_input) { &[0.375, 0.625] } else { &[0.0, 0.0] }, "input {busses}/{inputs}, block {start}");
+                for (index, frame) in pcm.chunks_exact(2).enumerate() {
+                    let expected = if start + index == output_time { [0.375, 0.25] } else { [0.0, 0.0] };
+                    assert_eq!(frame, expected, "audio sample {} at bus {busses}/input {inputs}", start + index);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn total_mix_delay_reports_track_and_return_inserts_and_refreshes_after_removal() {
     use soundcraft_model::{ChannelFormat, Insert, Route, TrackKind};
     let mut s = Session::default();
@@ -799,6 +864,73 @@ fn renderer_monitor_trim_and_downmix_change_device_pcm_without_changing_authored
         assert!((device[200] - left).abs() < 1e-5, "{} vs {left}", device[200]);
         assert!((device[201] - right).abs() < 1e-5, "{} vs {right}", device[201]);
     }
+}
+
+#[test]
+fn binaural_headphones_render_distinct_directions_without_altering_the_authored_mix() {
+    use soundcraft_model::{
+        ChannelFormat, Clip, SourceAudio, SourceId, Speaker, TrackKind,
+        object_presentation::{ObjectPresentation, SpeakerZone},
+        renderer_monitor::{Downmix, Profile},
+    };
+    let mut session = Session::default();
+    let format = ChannelFormat::Surround71;
+    session.outputs[0].format = format;
+    let track = session.add_track(TrackKind::Audio, format, Some("Directional test impulses"));
+    let mut pcm = vec![vec![0.0; 1024]; format.channels()];
+    for (speaker, position) in [(Speaker::L, 60), (Speaker::Rrs, 300), (Speaker::C, 540)] {
+        let channel = format.speakers().iter().position(|&channel| channel == speaker).unwrap();
+        pcm[channel][position] = 0.4;
+    }
+    session.pool.insert(SourceId(9), Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: 48_000, channels: pcm })));
+    let clip = Clip::audio(session.new_clip_id(), "Directional test impulses", SourceId(9), 0, 0, 1024);
+    session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+    let object = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Authored object"));
+    let presentation = ObjectPresentation { zone: SpeakerZone::Overhead, extent: 0.2 };
+    session.edit.set_flag(&format!("object.{object}"), true);
+    presentation.store(&mut session.edit, object);
+
+    let span = Range::new(0, 1024);
+    let authored = soundcraft_mix::render_range(&session, span, 256);
+    let profile = Profile { downmix: Downmix::Binaural, ..Profile::default() };
+    profile.store(&mut session.edit);
+    assert!(Profile::is_stored(&session.edit));
+    assert_eq!(Profile::read(&session.edit), profile);
+    assert_eq!(ObjectPresentation::read(&session.edit, object), presentation);
+    assert_eq!(soundcraft_mix::render_range(&session, span, 256), authored);
+
+    let (tx, rx) = channel();
+    let mut audio = AudioState::new(rx, Arc::new(Shared::default()), Arc::new(session), 48_000.0, channel().0);
+    tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
+    let mut device = [0.0; 1536];
+    // Make both interaural arrivals span ordinary callback boundaries.
+    for block in device.chunks_mut(2 * 71) {
+        audio.fill(block, 2);
+    }
+    let at = |frame: usize, ear: usize| device[2 * frame + ear];
+    assert!(at(60, 0) > 0.2 && at(60, 1) == 0.0);
+    assert!((61..75).all(|frame| at(frame, 1) == 0.0));
+    assert!((75..83).any(|frame| at(frame, 1) > 0.025));
+    assert!(at(300, 1) > 0.12 && at(300, 0) == 0.0);
+    assert!((301..315).all(|frame| at(frame, 0) == 0.0));
+    assert!((315..325).any(|frame| at(frame, 0) > 0.01));
+    assert!(at(301, 1) > 0.015, "rear coloration sustains after the impulse");
+    assert!(at(540, 0) > 0.2 && (at(540, 0) - at(540, 1)).abs() < 1e-6);
+
+    tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
+    let mut speaker_output = [0.0; 8 * 256];
+    audio.fill(&mut speaker_output, 8);
+    for (index, frame) in speaker_output.chunks_exact(8).enumerate() {
+        assert_eq!(frame, &authored.iter().map(|channel| channel[index]).collect::<Vec<_>>());
+    }
+
+    // A locate discards any impulse still on the way to the opposite ear.
+    tx.send(Cmd::Play { from: 60, end: None, looped: None }).unwrap();
+    audio.fill(&mut [0.0; 2], 2);
+    tx.send(Cmd::Locate(700)).unwrap();
+    let mut after_locate = [9.0; 128];
+    audio.fill(&mut after_locate, 2);
+    assert!(after_locate.iter().all(|&sample| sample == 0.0));
 }
 
 #[test]
@@ -1260,7 +1392,7 @@ fn disabling_midi_thru_silences_the_keyboard_without_interrupting_the_take_or_cl
     let clip_id = session.new_clip_id();
     // Original fixture: a single synthesized timeline note after a gap for the live key.
     let mut sequence = Sequence::default();
-    sequence.notes.push(Note { pitch: 53, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 960 });
+    sequence.notes.push(Note { pitch: 53, velocity: 100, release_velocity: 64, muted: false, channel: 0, start: 0, length: 960 });
     let instrument = session.track_mut(track).unwrap();
     instrument.mixer.input_monitor = true;
     instrument.playlist_mut().unwrap().clips.push(Clip::midi(clip_id, "Timeline note", 24_000, 24_000, sequence));

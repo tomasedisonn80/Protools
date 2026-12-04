@@ -1119,6 +1119,7 @@ fn mixed_audio_starts(session: &Session, ids: &[ClipId], options: &QuantizeOptio
                 pitch: 0,
                 velocity: 1,
                 release_velocity: 0,
+                muted: false,
                 channel: 0,
             })
             .collect();
@@ -1359,6 +1360,7 @@ fn add_note(e: &mut Engine, p: &Value) -> Result<Value> {
         pitch: i64_or(p, "pitch", 60).clamp(0, 127) as u8,
         velocity: i64_or(p, "velocity", 100).clamp(1, 127) as u8,
         release_velocity: 64,
+        muted: false,
         channel: i64_or(p, "channel", 0).clamp(0, 15) as u8,
         start: i64_or(p, "start_ticks", 0).max(0),
         length: i64_or(p, "length_ticks", TICKS_PER_QUARTER).max(1),

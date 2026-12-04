@@ -172,6 +172,12 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "transport.stop", "Stop", [], Some("Space"), "{}", always, |e, _| { e.transport_requests.push(TransportRequest::Stop); Ok(json!({})) }),
         cmd!(noundo "transport.toggle", "Play/Stop", [], Some("Space"), "{}", always, |e, _| { e.transport_requests.push(TransportRequest::TogglePlay); Ok(json!({})) }),
         cmd!(noundo "transport.record", "Record", [], Some("Cmd+Space"), "{}", always, |e, _| { e.transport_requests.push(TransportRequest::Record); Ok(json!({})) }),
+        cmd!(noundo "transport.track_punch", "Punch Audio Tracks", [], None, "{tracks?, value?: bool} — punch these tracks while the transport rolls", always, |e, p| {
+            let tracks = crate::cmd::tracks_param(e, "transport.track_punch", p)?;
+            let value = p.get("value").map(|value| value.as_bool().ok_or_else(|| bad("transport.track_punch", "value must be a boolean"))).transpose()?;
+            e.transport_requests.push(TransportRequest::TrackPunch { tracks, value });
+            Ok(json!({"queued":true}))
+        }),
         cmd!(noundo "options.midi_wait_for_note", "Record on First MIDI Note", [], None,
             "{value?: bool} (toggles when omitted) — start a stopped MIDI record pass on its first accepted note", always,
             |e, p| super::more_util::toggle_flag(e, p, "options.midi_wait_for_note")),

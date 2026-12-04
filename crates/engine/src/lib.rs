@@ -46,6 +46,7 @@ use web_time::SystemTime;
 use dirty::same_document;
 
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
+pub use cmd::{OutputAssignment, OutputAssignmentIssue, session_output_map};
 pub use soundcraft_model as model;
 
 /// Upper bound on journaled commands, so a long session cannot grow memory without limit.
@@ -117,6 +118,10 @@ pub enum TransportRequest {
     Stop,
     TogglePlay,
     Record,
+    TrackPunch {
+        tracks: Vec<TrackId>,
+        value: Option<bool>,
+    },
     Locate(Samples),
     /// Start only after the external deck has acknowledged following local alignment.
     DeckPlay {
@@ -324,6 +329,8 @@ pub struct Engine {
     playlist_range_preview: Option<edit::playlist_cycle::RangePreview>,
     /// Audio decoded off the UI thread, waiting for its `file.import_audio` (see `offer_import`).
     imports: Vec<io::DecodedImport>,
+    progressive_waveforms: bool,
+    session_waveforms: io::session_peaks::SessionWaveforms,
     /// Recently used source frame timestamps, independent of undoable session data.
     video_timing: Vec<(SourceId, String, io::VideoTiming)>,
 }
@@ -368,8 +375,30 @@ impl Engine {
             last_track_settings: None,
             playlist_range_preview: None,
             imports: Vec::new(),
+            progressive_waveforms: false,
+            session_waveforms: Default::default(),
             video_timing: Vec::new(),
         }
+    }
+
+    /// Let the desktop render an overview while it builds missing detailed waveforms.
+    pub fn enable_progressive_waveforms(&mut self) {
+        self.progressive_waveforms = !cfg!(target_arch = "wasm32");
+    }
+
+    /// Take the next pending waveform build from the active document.
+    pub fn next_session_waveform(&mut self) -> Option<io::SessionWaveformJob> {
+        self.session_waveforms.next()
+    }
+
+    /// Publish display data for an already-decoded source without changing undo or playback.
+    pub fn install_session_waveform(&mut self, result: io::SessionWaveformResult) {
+        self.session_waveforms.install(result);
+    }
+
+    /// Detailed peaks for a source, if its summary has finished.
+    pub fn session_waveform<'a>(&'a self, audio: &'a soundcraft_model::SourceAudio) -> &'a [craft_audio::peaks::Peaks] {
+        self.session_waveforms.peaks(audio)
     }
 
     /// Hands over audio [`io::decode_import`] made off the UI thread: the next `file.import_audio`
@@ -549,6 +578,7 @@ impl Engine {
         self.last_zoom_toggle_scale = None;
         self.automation_capture = Arc::default();
         self.video_timing.clear();
+        self.session_waveforms = Default::default();
         self.revision = self.revision.wrapping_add(1);
         self.dirty = false;
     }

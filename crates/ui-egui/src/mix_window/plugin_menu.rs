@@ -562,7 +562,7 @@ mod midi_transposer_tests {
         let _palette = crate::theme::lock_test_palette();
         let mut session = Session::default();
         let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Instrument"));
-        let note = soundcraft_midi::Note { pitch: 57, velocity: 108, release_velocity: 64, channel: 0, start: 0, length: TICKS_PER_QUARTER };
+        let note = soundcraft_midi::Note { pitch: 57, velocity: 108, release_velocity: 64, muted: false, channel: 0, start: 0, length: TICKS_PER_QUARTER };
         let cid = session.new_clip_id();
         session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(
             cid,

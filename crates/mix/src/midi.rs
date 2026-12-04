@@ -208,18 +208,8 @@ impl MidiPlaybackTransform {
     }
 }
 
-/// Compare only the persisted clip-property keys while a new session revision is adopted.
-pub(crate) fn midi_clip_rtp_changed(previous: &Session, next: &Session) -> bool {
-    use std::ops::Bound::{Included, Unbounded};
-
-    fn properties(session: &Session) -> impl Iterator<Item = (&String, &f64)> {
-        session.edit.values.range::<str, _>((Included(MIDI_CLIP_RTP_PREFIX), Unbounded)).take_while(|(key, _)| key.starts_with(MIDI_CLIP_RTP_PREFIX))
-    }
-    properties(previous).ne(properties(next))
-}
-
-/// An already-sounding pitch must release before its updated playback properties take effect.
-pub(crate) fn held_clip_rtp_changed(previous: &Session, next: &Session, track: &Track, pos: Samples, held: &[u8]) -> bool {
+/// An already-sounding clip note must release when it is muted or its playback properties change.
+pub(crate) fn held_clip_notes_changed(previous: &Session, next: &Session, track: &Track, pos: Samples, held: &[u8]) -> bool {
     let transform = MidiPlaybackTransform::new(previous, track);
     let shift = crate::midi_transposer(previous, track.id).map_or(0, crate::MidiTransposer::shift);
     let pos = pos.saturating_sub(transform.offset);
@@ -229,15 +219,24 @@ pub(crate) fn held_clip_rtp_changed(previous: &Session, next: &Session, track: &
             return false;
         }
         let props = midi_clip_rtp(previous, clip.id);
-        if props == midi_clip_rtp(next, clip.id) {
+        let properties_changed = props != midi_clip_rtp(next, clip.id);
+        let revised = next.track(track.id).and_then(|track| track.clips().iter().find(|current| current.id == clip.id));
+        let muted = revised
+            .and_then(|current| match &current.content {
+                ClipContent::Midi { sequence } => Some(&sequence.notes),
+                _ => None,
+            })
+            .filter(|notes| notes.iter().any(|note| note.muted));
+        if !properties_changed && muted.is_none() {
             return false;
         }
         let base = previous.tempo.samples_to_ticks(clip.start, previous.sample_rate);
         let end_tick = transform.end_tick(previous, clip, base);
-        sequence.notes.iter().any(|note| {
+        sequence.notes.iter().filter(|note| !note.muted).any(|note| {
             let mapped = props.map_note(transform.map_note(*note, base, end_tick));
             crate::midi_transposer::transpose(mapped.pitch, shift).is_some_and(|pitch| held.contains(&pitch))
                 && MidiPlaybackTransform::span(previous, clip, mapped, base).is_some_and(|(on, off)| on < pos && pos <= off)
+                && (properties_changed || muted.is_some_and(|notes| notes.contains(&Note { muted: true, ..*note })))
         })
     })
 }
@@ -302,7 +301,7 @@ pub(crate) fn schedule_notes(
         // The block in clip ticks, one tick wider on each side so rounding never drops an event.
         let near = s.tempo.samples_to_ticks(pos, sr).saturating_sub(base).saturating_sub(1)
             ..=s.tempo.samples_to_ticks(end, sr).saturating_sub(base).saturating_add(1);
-        for n0 in &sequence.notes {
+        for n0 in sequence.notes.iter().filter(|note| !note.muted) {
             let mut n = clip_transform.map_note(transform.map_note(*n0, base, end_tick));
             let Some(pitch) = crate::midi_transposer::transpose(n.pitch, playback.shift) else { continue };
             n.pitch = pitch;

@@ -177,3 +177,80 @@ fn new_session_chooser_applies_two_different_profiles_before_any_tracks_exist() 
     assert!(!projects.join("Failed creation").exists());
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn saved_session_output_map_restores_compatible_channels_and_reports_unavailable_ports() {
+    use soundcraft_playback::Player;
+    let folder = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Saved-Output-Map").unwrap();
+    let project = folder.join("Scene routing.scraft");
+    let mut engine = Engine::default();
+    engine.execute("setup.io", &json!({"action":"rename_output","name":"Out 1-2","new_name":"Main wall"})).unwrap();
+    engine.execute("setup.io", &json!({"action":"create_output","name":"Isolation booth","format":"mono","first_channel":6})).unwrap();
+    engine.execute("setup.io", &json!({"action":"create_output","name":"Removed output","format":"mono","first_channel":0})).unwrap();
+    let s = engine.session_mut();
+    let main = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Narration"));
+    let booth = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Booth mic"));
+    s.track_mut(main).unwrap().mixer.output = Route::Hardware("Main wall".into());
+    s.track_mut(booth).unwrap().mixer.output = Route::Hardware("Isolation booth".into());
+
+    let mut author =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1440.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            SoundApp::new(engine, None, Services::default()),
+        );
+    author.state_mut().ui.show_io_setup = true;
+    author.run_steps(4);
+    author.get_by_role_and_label(Role::Button, "Capture Session Output Map").click();
+    author.run_steps(3);
+    assert_eq!(author.state().ui.status, "Captured 3 output path(s)");
+    let writer = author.state_mut();
+    writer.run("setup.io", json!({"action":"assign_output","name":"Main wall","first_channel":1})).unwrap();
+    writer.run("setup.io", json!({"action":"assign_output","name":"Isolation booth","first_channel":1})).unwrap();
+    writer.run("setup.io", json!({"action":"delete_output","name":"Removed output"})).unwrap();
+    writer.run("session.save_as", json!({"path":project})).unwrap();
+    drop(author);
+
+    let mut engine = Engine::default();
+    engine.execute("session.open", &json!({"path":project})).unwrap();
+    let (player, _) = Player::callback_fixture(engine.session_arc());
+    let mut app = SoundApp::new(engine, Some(player), Services::default());
+    app.ui.audio.output = Some("Configured fixture speakers".into());
+    app.ui.show_io_setup = true;
+    let preferences = app.ui.audio.clone();
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1440.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    h.get_by_label("Saved hardware channels are unavailable");
+    h.get_by_label("Output path is missing");
+    let comparison = h.state_mut().run("setup.compare_session_output_map", json!({})).unwrap();
+    assert_eq!(comparison["output_channels"], 2);
+    assert_eq!(comparison["assignments"][0]["current_first_channel"], 1);
+    h.get_by_role_and_label(Role::Button, "Restore Session Output Map").click();
+    h.run_steps(4);
+
+    let app = h.state_mut();
+    assert_eq!(app.ui.status, "Restored 1 output path(s) · 2 unavailable");
+    assert_eq!(app.ui.audio, preferences);
+    let session = app.engine.session();
+    assert_eq!(session.outputs.iter().map(|output| output.first_channel).collect::<Vec<_>>(), [0, 1]);
+    assert_eq!(session.track(main).unwrap().mixer.output, Route::Hardware("Main wall".into()));
+    assert_eq!(session.track(booth).unwrap().mixer.output, Route::Hardware("Isolation booth".into()));
+    app.run("session.save", json!({})).unwrap();
+    let mut persisted = Engine::default();
+    persisted.execute("session.open", &json!({"path":project})).unwrap();
+    assert_eq!(persisted.session().outputs[0].first_channel, 0);
+    let stored = soundcraft_engine::session_output_map(persisted.session(), 2).unwrap();
+    assert_eq!(stored[1].saved_first_channel, 6);
+    assert!(stored[1].issue.is_some());
+    std::fs::remove_dir_all(folder).unwrap();
+}

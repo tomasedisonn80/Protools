@@ -206,6 +206,8 @@ impl StepInputQueue {
     }
 }
 
+const INSTRUMENT_CONTROL_CAPACITY: usize = 256;
+
 pub(crate) struct MidiWriters {
     /// Ports whose input queue overflow has yet to be written into the queue.
     owed: u64,
@@ -215,6 +217,7 @@ pub(crate) struct MidiWriters {
     step_input: Option<StepInputQueue>,
     timecode: timecode::Input,
     surface: surface::Input,
+    instrument_controls: Option<std::collections::VecDeque<LiveMidi>>,
     wake_transport: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -302,6 +305,7 @@ impl Default for MidiFeed {
                 step_input: None,
                 timecode: Default::default(),
                 surface: Default::default(),
+                instrument_controls: None,
                 wake_transport: None,
             }),
             recorded: Ring::new(RECORDED),
@@ -441,7 +445,18 @@ impl MidiFeed {
                 self.port_lost_at(port, now);
                 writers.owed |= midi_port_bit(port);
             }
-            let wake = writers.step_input.as_mut().is_some_and(|queue| queue.add(event));
+            let step_wake = writers.step_input.as_mut().is_some_and(|queue| queue.add(event));
+            let controls_wake = status & 0xf0 == 0xb0
+                && event.data1 < 120
+                && writers.instrument_controls.as_mut().is_some_and(|queue| {
+                    let wake = queue.is_empty();
+                    if queue.len() == INSTRUMENT_CONTROL_CAPACITY {
+                        queue.pop_front();
+                    }
+                    queue.push_back(event);
+                    wake
+                });
+            let wake = step_wake || controls_wake;
             wake.then(|| writers.wake_transport.clone()).flatten()
         };
         if let Some(wake) = wake {
@@ -464,6 +479,9 @@ impl MidiFeed {
             writers.timecode = Default::default();
         }
         writers.surface.disconnect(port);
+        if let Some(queue) = &mut writers.instrument_controls {
+            queue.retain(|event| event.port != port);
+        }
         writers.clear_held(port);
         self.port_lost_at(port, self.now());
     }
@@ -477,6 +495,9 @@ impl MidiFeed {
             writers.timecode = Default::default();
         }
         writers.surface.disconnect(port);
+        if let Some(queue) = &mut writers.instrument_controls {
+            queue.retain(|event| event.port != port);
+        }
         writers.clear_held(port);
         self.port_lost_at(port, self.now());
     }
@@ -549,6 +570,20 @@ impl MidiFeed {
     /// Mapped messages go to the surface owner instead of musical monitoring or recording.
     pub fn take_surface_actions(&self, route: Option<(u8, u8)>) -> Vec<SurfaceAction> {
         self.writers.lock().unwrap_or_else(PoisonError::into_inner).surface.drain(route)
+    }
+
+    /// Independently observe controller changes without removing them from the musical MIDI stream.
+    pub fn instrument_controls(&self, enabled: bool, discard_pending: bool) -> Vec<LiveMidi> {
+        let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
+        if !enabled {
+            writers.instrument_controls = None;
+            return Vec::new();
+        }
+        let queue = writers.instrument_controls.get_or_insert_with(|| std::collections::VecDeque::with_capacity(INSTRUMENT_CONTROL_CAPACITY));
+        if discard_pending {
+            queue.clear();
+        }
+        queue.drain(..).collect()
     }
 
     /// Latest full-frame label from the selected input, before any moving reference.

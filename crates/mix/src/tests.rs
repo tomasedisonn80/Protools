@@ -12,7 +12,7 @@ fn synth_session(level_db: f32) -> Session {
     let mut s = Session::default();
     let t = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
     let mut seq = Sequence::default();
-    seq.notes.push(Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 960 });
+    seq.notes.push(Note { pitch: 60, velocity: 100, release_velocity: 64, muted: false, channel: 0, start: 0, length: 960 });
     let cid = s.new_clip_id();
     let tr = s.track_mut(t).unwrap();
     tr.playlist_mut().unwrap().clips.push(Clip::midi(cid, "n", 0, 24_000, seq));
@@ -591,9 +591,9 @@ fn notes_held_across_a_seek_are_struck_again() {
     let mut seq = soundcraft_midi::Sequence::default();
     // A two-note chord over the first two beats at 120 BPM (0..48_000), then a note from beat 3.
     for pitch in [60, 64] {
-        seq.notes.push(soundcraft_midi::Note { pitch, velocity: 90, release_velocity: 64, channel: 0, start: 0, length: 1920 });
+        seq.notes.push(soundcraft_midi::Note { pitch, velocity: 90, release_velocity: 64, muted: false, channel: 0, start: 0, length: 1920 });
     }
-    seq.notes.push(soundcraft_midi::Note { pitch: 67, velocity: 90, release_velocity: 64, channel: 0, start: 1920, length: 960 });
+    seq.notes.push(soundcraft_midi::Note { pitch: 67, velocity: 90, release_velocity: 64, muted: false, channel: 0, start: 1920, length: 960 });
     let cid = s.new_clip_id();
     s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(cid, "m", 0, 96_000, seq));
     let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -621,7 +621,7 @@ fn held_notes_are_chased_only_on_tracks_that_enable_it() {
     let enabled = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Chase"));
     let disabled = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("No chase"));
     s.edit.set_flag(&format!("{MIDI_NOTE_CHASE_DISABLED_PREFIX}{}", disabled.0), true);
-    let initial = Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 400 };
+    let initial = Note { pitch: 60, velocity: 100, release_velocity: 64, muted: false, channel: 0, start: 0, length: 400 };
     let next = Note { start: 360, ..initial };
     for (id, next_pitch) in [(enabled, 64), (disabled, 60)] {
         let clip = s.new_clip_id();
@@ -723,7 +723,7 @@ fn playback_quantization_snaps_the_sounding_attack_and_bypass_restores_it() {
     let mut session = Session::default();
     let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
     let id = session.new_clip_id();
-    let note = Note { pitch: 62, start: 205, length: 38, velocity: 82, release_velocity: 24, channel: 0 };
+    let note = Note { pitch: 62, start: 205, length: 38, velocity: 82, release_velocity: 24, muted: false, channel: 0 };
     let start = session.tempo.tick_to_samples(100, session.sample_rate);
     let block = session.tempo.tick_to_samples(240, session.sample_rate);
     let original = Sequence { notes: vec![note], ..Sequence::default() };
@@ -771,7 +771,7 @@ fn global_midi_playback_offset_adds_to_two_track_offsets_without_moving_audio_or
         let track = session.track_mut(track_id).unwrap();
         track.instrument = Some(Insert::new("clap:test.keys"));
         let sequence =
-            Sequence { notes: vec![Note { pitch, start: 4, length: 4, velocity: 90, release_velocity: 64, channel: 0 }], ..Sequence::default() };
+            Sequence { notes: vec![Note { pitch, start: 4, length: 4, velocity: 90, release_velocity: 64, muted: false, channel: 0 }], ..Sequence::default() };
         track.playlist_mut().unwrap().clips.push(Clip::midi(clip_id, "Playback", 50, 400, sequence));
         session.edit.values.insert(format!("midi.offset.{}", track_id.0), f64::from(offset));
         midi_clips.push(clip_id);
@@ -821,7 +821,7 @@ fn fixed_midi_delay_stays_twenty_milliseconds_across_a_tempo_change() {
     let clip = session.new_clip_id();
     let sequence = Sequence {
         notes: [(960, 60), (4800, 62)]
-            .map(|(start, pitch)| Note { pitch, start, length: 120, velocity: 82, release_velocity: 24, channel: 0 })
+            .map(|(start, pitch)| Note { pitch, start, length: 120, velocity: 82, release_velocity: 24, muted: false, channel: 0 })
             .to_vec(),
         ..Sequence::default()
     };
@@ -868,7 +868,7 @@ fn real_time_properties_reach_the_instrument() {
     let t = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
     s.track_mut(t).unwrap().instrument = Some(Insert::new("clap:test.keys"));
     let mut seq = soundcraft_midi::Sequence::default();
-    seq.notes.push(soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 480 });
+    seq.notes.push(soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, muted: false, channel: 0, start: 0, length: 480 });
     let cid = s.new_clip_id();
     s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(cid, "m", 0, 48_000, seq));
     s.edit.values.insert(format!("rtp.{}.transpose", t.0), 12.0);
@@ -2072,7 +2072,7 @@ fn a_hosted_instruments_latency_is_compensated() {
     s.track_mut(audio).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(cid, "click", SourceId(1474), 0, 0, 48_000));
     let inst = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
     let mut seq = Sequence::default();
-    seq.notes.push(Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 960, length: 240 });
+    seq.notes.push(Note { pitch: 60, velocity: 100, release_velocity: 64, muted: false, channel: 0, start: 960, length: 240 });
     let mcid = s.new_clip_id();
     s.track_mut(inst).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(mcid, "note", 0, 48_000, seq));
     s.track_mut(inst).unwrap().instrument = Some(Insert::new("clap:test.latent"));
@@ -3815,8 +3815,8 @@ fn midi_transposer_matches_pcm_of_explicitly_shifted_clip_notes_and_live_release
     let mut dry = synth_session(-6.0);
     let track = dry.tracks[0].id;
     let notes = [
-        Note { pitch: 60, velocity: 110, release_velocity: 64, channel: 0, start: 0, length: TICKS_PER_QUARTER },
-        Note { pitch: 64, velocity: 100, release_velocity: 64, channel: 0, start: TICKS_PER_QUARTER / 2, length: TICKS_PER_QUARTER },
+        Note { pitch: 60, velocity: 110, release_velocity: 64, muted: false, channel: 0, start: 0, length: TICKS_PER_QUARTER },
+        Note { pitch: 64, velocity: 100, release_velocity: 64, muted: false, channel: 0, start: TICKS_PER_QUARTER / 2, length: TICKS_PER_QUARTER },
     ];
     let clip = dry.tracks[0].playlist_mut().unwrap().clips.first_mut().unwrap();
     clip.length = 48_000;

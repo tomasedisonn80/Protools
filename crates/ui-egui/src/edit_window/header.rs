@@ -336,8 +336,13 @@ fn toggle_keys(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect) {
     if h >= 37.0 && !is_master {
         let (records, mixes) = (track.kind.has_playlist(), true);
         let implied = soundcraft_mix::solo_mutes(app.engine.session(), track);
+        let (record_key, record_lit, record_command) = if app.use_track_punch_controls() && track.kind == TrackKind::Audio {
+            (HeaderKey::Punch, app.track_punches.contains_key(&id), "transport.track_punch")
+        } else {
+            (HeaderKey::Rec, m.record_arm, "mix.record_arm")
+        };
         let keys = [
-            (HeaderKey::Rec, m.record_arm, false, "mix.record_arm", records),
+            (record_key, record_lit, false, record_command, records),
             (HeaderKey::Input, m.input_monitor, false, "mix.input_monitor", records),
             (HeaderKey::Solo, m.solo, false, "mix.solo", mixes),
             (HeaderKey::Mute, app.mute_button_value(track), implied, "mix.mute", mixes),
@@ -345,7 +350,7 @@ fn toggle_keys(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect) {
         for (i, (key, lit, implied, cmd, shown)) in keys.into_iter().enumerate() {
             if shown {
                 let response = header_toggle(ui, at(23.0 + i as f32 * 26.0, 20.0, 16.0, 16.0), id, &track.name, key, lit, implied);
-                if key == HeaderKey::Rec {
+                if matches!(key, HeaderKey::Rec | HeaderKey::Punch) {
                     crate::mix_window::record_safe_menu(app, ui, id, &response);
                 }
                 if key == HeaderKey::Mute {
@@ -605,6 +610,7 @@ pub(super) fn header_selector(ui: &Ui, r: Rect, id: egui::Id, text: &str, color:
 #[derive(Clone, Copy, PartialEq)]
 enum HeaderKey {
     Rec,
+    Punch,
     Input,
     Solo,
     Mute,
@@ -616,6 +622,7 @@ fn header_toggle(ui: &Ui, r: Rect, track: TrackId, track_name: &str, key: Header
     let t = Tokens::current();
     let (source_label, color) = match key {
         HeaderKey::Rec => ("Record enable", t.rec),
+        HeaderKey::Punch => ("Track punch", t.rec),
         HeaderKey::Input => ("Input monitoring", t.input),
         HeaderKey::Solo => ("Solo", t.solo),
         HeaderKey::Mute => ("Mute", t.mute),
@@ -624,7 +631,7 @@ fn header_toggle(ui: &Ui, r: Rect, track: TrackId, track_name: &str, key: Header
     // Fixed badges, independent of the translated label: in some languages the translated
     // labels for two different buttons would otherwise start with the same letter.
     let badge = match key {
-        HeaderKey::Rec => "",
+        HeaderKey::Rec | HeaderKey::Punch => "",
         HeaderKey::Input => "I",
         HeaderKey::Solo => "S",
         HeaderKey::Mute => "M",
@@ -632,7 +639,7 @@ fn header_toggle(ui: &Ui, r: Rect, track: TrackId, track_name: &str, key: Header
     let name = crate::localized_format!("{} for {}", label, track_name);
     let resp = ui.interact(r, ui.scope_id().with((source_label, track.0)), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), lit, &name));
-    let rec = key == HeaderKey::Rec;
+    let rec = matches!(key, HeaderKey::Rec | HeaderKey::Punch);
     let (tint, k) = if lit {
         (color, 0.85)
     } else if implied {

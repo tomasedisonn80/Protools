@@ -14,8 +14,8 @@ fn midi_clipboard_commands_copy_an_smf_and_paste_notes_at_the_selected_insertion
     let destination = session.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Destination"));
     let id = session.new_clip_id();
     let notes = vec![
-        Note { pitch: 64, velocity: 92, release_velocity: 64, channel: 2, start: 0, length: 240 },
-        Note { pitch: 70, velocity: 77, release_velocity: 64, channel: 2, start: 360, length: 120 },
+        Note { pitch: 64, velocity: 92, release_velocity: 64, muted: false, channel: 2, start: 0, length: 240 },
+        Note { pitch: 70, velocity: 77, release_velocity: 64, muted: false, channel: 2, start: 360, length: 120 },
     ];
     let sequence = Sequence { notes: notes.clone(), ..Default::default() };
     soundcraft_engine::edit::place_clip(session, track, Clip::midi(id, "Passage", 24_000, 18_000, sequence));

@@ -1247,8 +1247,8 @@ mod tests {
         let clip = s.new_clip_id();
         let original = Sequence {
             notes: vec![
-                Note { start: 960, pitch: 60, length: 120, velocity: 82, release_velocity: 24, channel: 0 },
-                Note { start: 4800, pitch: 62, length: 120, velocity: 84, release_velocity: 26, channel: 0 },
+                Note { start: 960, pitch: 60, length: 120, velocity: 82, release_velocity: 24, muted: false, channel: 0 },
+                Note { start: 4800, pitch: 62, length: 120, velocity: 84, release_velocity: 26, muted: false, channel: 0 },
             ],
             ctrls: vec![CtrlEvent { tick: 3900, channel: 0, kind: CtrlKind::Cc(64), value: 80 }],
             ..Sequence::default()

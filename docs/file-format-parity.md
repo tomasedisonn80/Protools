@@ -236,6 +236,9 @@ Checkpoints** can apply that count immediately, save a manual milestone, or
 restore a retained snapshot into a separate working copy. Manual milestones
 retain their content and media independently of the automatic limit. The
 shared directory can stay disconnected while you use cached checkpoints.
+Use a checkpoint's **Remove** action and confirm to retire that local
+snapshot. The version, its active working copy and other checkpoints remain
+available.
 
 ## I/O profiles
 
@@ -251,6 +254,14 @@ The **I/O Profile** field in New Session applies a chosen JSON file before
 saving. Blank sessions take the profile's path order and hardware assignments.
 Saved templates and the demo add compatible profile paths while retaining
 their existing routing. Leave the field blank to use the session defaults.
+
+In **I/O Setup**, **Capture Session Output Map** stores the current hardware
+channel assignments in the session. Save the session to keep that map.
+**Restore Session Output Map** applies saved channels to paths with the
+same names and formats when the channels are available on the active
+device. The comparison identifies missing paths, changed formats, and
+unavailable hardware channels. Track routes and playback engine
+preferences remain in place.
 
 ## Session launcher
 

@@ -296,7 +296,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Route Plugin Auxiliary Output",
             [],
             None,
-            "{track?, slot: insert index or instrument, port: CLAP port ID or Drum Synth MIDI note, bus?: bus ID or null}; omit bus to read",
+            "{track?, slot: insert index or instrument, port: plug-in output ID or Drum Synth MIDI note, bus?: bus ID or null}; omit bus to read",
             has_selection,
             plugin_aux::assign
         ),

@@ -1877,6 +1877,8 @@ mix	Show Send Assignment Level Meter	显示发送分配电平表
 	Send {} active for {}	发送 {}（轨道 {}）的活动状态
 	Set Default Folder	设置默认文件夹
 	Split note here	在此处分割音符
+	Mute note	将音符静音
+	Unmute note	取消音符静音
 	Stereo pan depth	立体声声像深度
 	Substitute Missing Audio…	替换缺失音频…
 	Substituted audio with {}	已使用 {} 替换音频
@@ -2741,6 +2743,7 @@ groups	Follow Shared Group Links	使用共享编组联动设置
 	New Sessions	新建会话
 	Stereo Downmix	立体声缩混
 	ITU Stereo	ITU 立体声
+	Binaural Headphones	双耳耳机监听
 	Front Left and Right	前置左声道和右声道
 	Output Trim	输出微调
 	Center Trim	中央声道微调
@@ -3019,3 +3022,53 @@ mix	{} +{}	{} +{}
 	Audio Imports	音频导入
 	Some saved audio imports could not resume. Reopen the session when the files are available.	部分已保存的音频导入无法恢复。文件可用后请重新打开会话。
 	The audio import needs a valid absolute path.	音频导入需要有效的绝对路径。
+	Align Bus Meters to Output	将总线电平表与输出对齐
+	Align Input Meters to Output	将输入电平表与输出对齐
+	Hardware input {} level	硬件输入 {} 电平
+	Remove Version Checkpoint	移除版本检查点
+	Remove Milestone {}	移除里程碑 {}
+	Remove Automatic Checkpoint {}	移除自动检查点 {}
+	Remove milestone {} from this version?	从此版本移除里程碑 {}？
+	Remove automatic checkpoint {}?	移除自动检查点 {}？
+	Remove Checkpoint	移除检查点
+	Checkpoint removed.	已移除检查点。
+	Checkpoint removed. Some local files could not be reclaimed.	已移除检查点。部分本地文件未能清理。
+	Capture Session Output Map	捕获会话输出映射
+	Compare Session Output Map	比较会话输出映射
+	Restore Session Output Map	恢复会话输出映射
+	First hardware channel for {}	{} 的第一个硬件通道
+	Captured {} output path(s)	已捕获 {} 条输出路径
+	Restored {} output path(s) · {} unavailable	已恢复 {} 条输出路径 · {} 条不可用
+	Output path is missing	输出路径缺失
+	Output path format has changed	输出路径格式已更改
+	Saved hardware channels are unavailable	已保存的硬件通道不可用
+	Saved channel {}	已保存通道 {}
+	Current channel {}	当前通道 {}
+	MIDI Learn	MIDI 学习
+	Cancel MIDI Learn	取消 MIDI 学习
+	Clear MIDI Learn	清除 MIDI 学习绑定
+	Move a MIDI control	请移动 MIDI 控制器
+	Stop the transport before starting a recording at a different speed.	以其他速度录音前，请先停止走带。
+	Half-speed recording needs the local audio transport.	半速录音需要使用本地音频走带。
+	Enable recording on an audio input track for half-speed recording.	要进行半速录音，请先启用一条音频输入轨道的录音。
+	Half-speed recording requires audio device inputs.	半速录音需要音频设备的输入。
+	The input rate is too high for half-speed recording.	输入采样率过高，无法进行半速录音。
+	Stop the half-speed recording before moving the transport.	移动走带位置前，请先停止半速录音。
+	Stop recording before changing the transport speed.	改变走带速度前，请先停止录音。
+	Renderer Default	渲染器默认设置
+	Virtualize	启用虚拟化
+	Bypass Virtualization	旁通虚拟化
+	Headphone Render	耳机渲染
+	Direct-to-Reverberant Ratio	直达声与混响声比
+	Track punch needs local linear playback at normal speed.	轨道插入录音需要以正常速度进行本地线性播放。
+	Cannot punch this track: {error}	无法在此轨道插入录音：{error}
+	Too many active track punches.	正在插入录音的轨道过多。
+	The track no longer exists.	该轨道已不存在。
+	No audio input device.	没有音频输入设备。
+	The track has no recording input.	该轨道没有录音输入。
+	No audio output engine.	音频输出引擎不可用。
+	Track punch recording	轨道插入录音
+	Placed the track punch take.	已放置轨道插入录音片段。
+	Track punch: {problem}	轨道插入录音：{problem}
+	Track punch for {}	{} 的轨道插入录音
+	Close the track punches before moving the transport.	移动走带位置前，请结束轨道插入录音。

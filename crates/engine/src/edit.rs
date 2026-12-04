@@ -45,6 +45,15 @@ pub fn track_needs_elastic_resolution(s: &Session, track: &Track) -> bool {
 
 /// Whether the current span of a rendered elastic clip exceeds full scale on any channel.
 pub fn clip_has_elastic_render_over(s: &Session, clip: &Clip) -> bool {
+    clip_has_elastic_render_over_with_peaks(s, clip, |audio| &audio.peaks)
+}
+
+/// Check a rendered edit using the caller's detailed waveform data when available.
+pub fn clip_has_elastic_render_over_with_peaks<'a>(
+    s: &'a Session,
+    clip: &Clip,
+    peaks: impl FnOnce(&'a soundcraft_model::SourceAudio) -> &'a [craft_audio::peaks::Peaks],
+) -> bool {
     if soundcraft_model::elastic_playback::PlaybackPlan::for_clip(s, clip).is_some()
         || !s.edit.values.contains_key(&elastic_key(clip.id, "ratio")) && !crate::cmd::clip_warp::has_rendered_warp(s, clip.id)
     {
@@ -54,7 +63,7 @@ pub fn clip_has_elastic_render_over(s: &Session, clip: &Clip) -> bool {
     let Some(audio) = s.pool.get(source) else { return false };
     let start = usize::try_from(offset.max(0)).unwrap_or(usize::MAX);
     let end = usize::try_from(offset.saturating_add(clip.length).max(0)).unwrap_or(usize::MAX);
-    audio.peaks.iter().zip(&audio.buffer.channels).any(|(peaks, samples)| {
+    peaks(audio).iter().zip(&audio.buffer.channels).any(|(peaks, samples)| {
         let (low, high) = peaks.minmax(samples, start, end);
         low < -1.0 || high > 1.0
     })

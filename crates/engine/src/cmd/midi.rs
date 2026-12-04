@@ -77,7 +77,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             cc_edit
         ),
-        cmd!("midi.note_edit", "Edit Note", [], None, "{clip, index, pitch?, start_ticks?, length_ticks?, velocity?}", always, note_edit),
+        cmd!("midi.note_edit", "Edit Note", [], None, "{clip, index, pitch?, start_ticks?, length_ticks?, velocity?, muted?}", always, note_edit),
         cmd!("midi.note_split", "Split MIDI Note", [], None, "{clip, index, at_ticks: clip-local split point}", always, note_split),
         cmd!("midi.note_delete", "Delete Notes", [], None, "{clip, indices: [n]} | {parts: [{clip, indices: [n]}]}", always, note_delete),
         cmd!(
@@ -306,6 +306,7 @@ fn new_note(p: &Value, start: i64) -> Note {
         pitch: i64_or(p, "pitch", 60).clamp(0, 127) as u8,
         velocity: i64_or(p, "velocity", 100).clamp(1, 127) as u8,
         release_velocity: 64,
+        muted: false,
         channel: i64_or(p, "channel", 0).clamp(0, 15) as u8,
         start,
         length: i64_or(p, "length_ticks", TICKS_PER_QUARTER / 2).max(1),
@@ -454,6 +455,9 @@ fn note_edit(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     if let Some(v) = p.get("velocity").and_then(Value::as_i64) {
         n.velocity = v.clamp(1, 127) as u8;
+    }
+    if let Some(muted) = p.get("muted") {
+        n.muted = muted.as_bool().ok_or_else(|| bad("midi.note_edit", "`muted` must be a boolean"))?;
     }
     if expressive && (n.start != seq.notes[idx].start || n.pitch != seq.notes[idx].pitch) {
         expression::edit(seq, |index, _| if index == idx { expression::Edit::Move(n) } else { expression::Edit::Unchanged });
@@ -1014,7 +1018,7 @@ mod note_identity_tests {
 
     #[test]
     fn moving_into_an_identical_note_keeps_the_moved_occurrence_selected() {
-        let note = Note { start: 0, length: 120, pitch: 60, channel: 0, velocity: 100, release_velocity: 64 };
+        let note = Note { start: 0, length: 120, pitch: 60, channel: 0, velocity: 100, release_velocity: 64, muted: false };
         let mut seq = Sequence { notes: vec![note, Note { pitch: 61, ..note }], ..Default::default() };
         let selected = move_notes(&mut seq, &[1], 0, -1, false);
         assert_eq!(selected, vec![1]);

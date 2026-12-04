@@ -16,6 +16,7 @@ mod input;
 mod midi;
 pub(crate) use midi::MidiActivity;
 mod playback;
+pub(crate) use playback::TrackPunch;
 mod plugins;
 pub(crate) use plugins::{PresetComparison, PresetCycle};
 
@@ -43,7 +44,8 @@ impl SoundApp {
 
     /// Build an app around an engine and optional player, initialising UI, recording, autosave, control and
     /// synthetic-input state.
-    pub fn new(engine: Engine, player: Option<Player>, services: Services) -> Self {
+    pub fn new(mut engine: Engine, player: Option<Player>, services: Services) -> Self {
+        engine.enable_progressive_waveforms();
         let catalog_audio = crate::catalog_audio::CatalogAudioResolver::for_session(engine.session());
         SoundApp {
             recent_seen: engine.path.clone(),
@@ -53,6 +55,7 @@ impl SoundApp {
             player,
             recorder: None,
             routed_recorder: None,
+            track_punches: Default::default(),
             record_start: 0,
             waiting_for_midi_note: false,
             pending_online_record: None,
@@ -63,6 +66,7 @@ impl SoundApp {
             recorder_failed: false,
             midi_inputs: None,
             notation_companion: None,
+            instrument_midi_learning: None,
             midi_activity: Default::default(),
             computer_keyboard: Default::default(),
             midi_scan_at: 0.0,
@@ -114,6 +118,7 @@ impl SoundApp {
             color_palette: panels::windows::ColorPaletteState::default(),
             workspace_windows: panels::windows::WorkspaceWindows::default(),
             media_tasks: crate::media_tasks::MediaTasks::default(),
+            waveform_worker: None,
             transcript_window: panels::windows::TranscriptWindow::default(),
             preferences: preferences::PreferencesState::default(),
             clip_list_selection: None,
@@ -291,6 +296,7 @@ impl SoundApp {
             bounce::step(self, ctx);
             import::step(self, ctx);
             crate::catalog_audio::step(self, ctx);
+            crate::waveform::step(self, ctx);
             updates_ui::tick(self, ctx);
         }
         if !self.pointer_down {
@@ -310,6 +316,7 @@ impl SoundApp {
         // Stop the old playback before sending a replacement session to the audio thread.
         self.receive_midi_machine_control();
         self.receive_midi_surface();
+        self.receive_instrument_midi();
         self.receive_midi_timecode();
         self.receive_linear_timecode();
         if self.midi_chase_clock.is_some() || self.ltc_source.is_some() || self.picture_ltc.is_some() {

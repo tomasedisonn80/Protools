@@ -21,7 +21,7 @@ fn score_print_fixture() -> Engine {
     let clip = s.new_clip_id();
     let notes = [(0, 60), (960, 67), (4_800, 72)]
         .into_iter()
-        .map(|(start, pitch)| Note { start, pitch, length: 960, velocity: 90, release_velocity: 64, channel: 0 })
+        .map(|(start, pitch)| Note { start, pitch, length: 960, velocity: 90, release_velocity: 64, muted: false, channel: 0 })
         .collect();
     let sequence = Sequence { notes, ..Default::default() };
     s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(clip, "Original phrase", 0, 192_000, sequence));
@@ -120,7 +120,7 @@ fn print_score_controls_staff_and_system_spacing_independently() {
         let id = s.new_clip_id();
         let notes = [(0, 960), (3840, 480), (7680, 1920)]
             .into_iter()
-            .map(|(start, length)| Note { start, length, pitch, velocity: 90, release_velocity: 64, channel: 0 })
+            .map(|(start, length)| Note { start, length, pitch, velocity: 90, release_velocity: 64, muted: false, channel: 0 })
             .collect();
         let sequence = Sequence { notes, ..Default::default() };
         s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "Three bars", 0, 288_000, sequence));
@@ -213,8 +213,8 @@ fn export_writes_a_b_flat_parts_transposition_without_changing_playback_notes() 
     let mut s = Session::default();
     s.key_signatures.extend([(0, "Bb major".into()), (96_000, "Eb major".into())]);
     let pitches = vec![
-        Note { start: 960, length: 480, pitch: 58, velocity: 96, release_velocity: 64, channel: 0 },
-        Note { start: 4800, length: 480, pitch: 58, velocity: 89, release_velocity: 50, channel: 0 },
+        Note { start: 960, length: 480, pitch: 58, velocity: 96, release_velocity: 64, muted: false, channel: 0 },
+        Note { start: 4800, length: 480, pitch: 58, velocity: 89, release_velocity: 50, muted: false, channel: 0 },
     ];
     let mut tracks = Vec::new();
     let mut clips = Vec::new();
@@ -285,7 +285,7 @@ fn score_exports_independent_written_clefs_after_reopening() {
     let mut s = Session::default();
     let mut tracks = Vec::new();
     let mut clips = Vec::new();
-    let note = Note { start: 960, length: 480, pitch: 48, velocity: 93, release_velocity: 61, channel: 0 };
+    let note = Note { start: 960, length: 480, pitch: 48, velocity: 93, release_velocity: 61, muted: false, channel: 0 };
     for name in ["Upper", "Lower"] {
         let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some(name));
         let id = s.new_clip_id();
@@ -337,7 +337,7 @@ fn score_exports_only_the_chosen_parts_saved_display_quantization() {
 
     let dir = std::env::temp_dir().join(format!("sc-score-display-grid-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let original = Note { start: 620, length: 480, pitch: 60, velocity: 91, release_velocity: 63, channel: 0 };
+    let original = Note { start: 620, length: 480, pitch: 60, velocity: 91, release_velocity: 63, muted: false, channel: 0 };
     let mut s = Session::default();
     let mut tracks = Vec::new();
     let mut clips = Vec::new();
@@ -400,7 +400,7 @@ fn score_setup_default_grid_updates_only_inheriting_parts_after_reopening() {
 
     let dir = std::env::temp_dir().join(format!("sc-score-grid-default-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let note = Note { start: 620, length: 480, pitch: 60, velocity: 91, release_velocity: 63, channel: 0 };
+    let note = Note { start: 620, length: 480, pitch: 60, velocity: 91, release_velocity: 63, muted: false, channel: 0 };
     let mut s = Session::default();
     let mut parts = Vec::new();
     for name in ["Lead", "Counterline", "Solo"] {
@@ -917,10 +917,10 @@ fn midi_engine() -> Engine {
     let drums = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Drums"));
     let _audio = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Room"));
     let mut keys_seq = Sequence::default();
-    keys_seq.notes.push(Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 480 });
+    keys_seq.notes.push(Note { pitch: 60, velocity: 100, release_velocity: 64, muted: false, channel: 0, start: 0, length: 480 });
     keys_seq.ctrls.push(CtrlEvent { tick: 10, channel: 0, kind: CtrlKind::Cc(7), value: 90 });
     let mut drum_seq = Sequence::default();
-    drum_seq.notes.push(Note { pitch: 36, velocity: 110, release_velocity: 64, channel: 9, start: 0, length: 120 });
+    drum_seq.notes.push(Note { pitch: 36, velocity: 110, release_velocity: 64, muted: false, channel: 9, start: 0, length: 120 });
     drum_seq.ctrls.push(CtrlEvent { tick: 20, channel: 9, kind: CtrlKind::Cc(11), value: 40 });
     let a = s.new_clip_id();
     let b = s.new_clip_id();

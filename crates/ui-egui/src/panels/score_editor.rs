@@ -598,6 +598,7 @@ fn pencil_note(
         pitch,
         velocity: defaults.velocity.clamp(1, 127),
         release_velocity: 64,
+        muted: false,
         channel: 0,
         start,
         length: defaults.duration.ticks(session, onset).min(end),
@@ -1714,7 +1715,7 @@ mod tests {
         let mut session = Session::default();
         let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Lead"));
         let cid = session.new_clip_id();
-        let original = Note { start: 480, length: 960, pitch: 64, velocity: 91, release_velocity: 64, channel: 0 };
+        let original = Note { start: 480, length: 960, pitch: 64, velocity: 91, release_velocity: 64, muted: false, channel: 0 };
         let sequence = soundcraft_midi::Sequence { notes: vec![original], ..Default::default() };
         let lead = session.track_mut(track).unwrap();
         let mut instrument = Insert::new("subtractive_synth");
@@ -1792,7 +1793,7 @@ mod tests {
     }
 
     fn glyph_note(start: i64, length: i64, pitch: u8) -> Note {
-        Note { pitch, start, length, velocity: 90, release_velocity: 64, channel: 0 }
+        Note { pitch, start, length, velocity: 90, release_velocity: 64, muted: false, channel: 0 }
     }
 
     #[test]
@@ -1859,7 +1860,7 @@ mod tests {
         let mut session = Session::default();
         let track = session.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Lead"));
         let cid = session.new_clip_id();
-        let make_note = |pitch, start, length| Note { pitch, start, length, velocity: 90, release_velocity: 64, channel: 0 };
+        let make_note = |pitch, start, length| Note { pitch, start, length, velocity: 90, release_velocity: 64, muted: false, channel: 0 };
         let notes = vec![make_note(60, 0, 1920), make_note(64, 960, 960)];
         let sequence = soundcraft_midi::Sequence { notes, ..Default::default() };
         session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(cid, "Overlap", 0, 96_000, sequence));
@@ -2532,7 +2533,7 @@ mod tests {
         for (name, start, length, pitch) in [("Lead", 96_000, 96_000, 64), ("Counterline", 0, 192_000, 67), ("Third", 0, 96_000, 60)] {
             let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some(name));
             let cid = s.new_clip_id();
-            let notes = vec![Note { start: 0, length: 480, pitch, velocity: 96, release_velocity: 64, channel: 0 }];
+            let notes = vec![Note { start: 0, length: 480, pitch, velocity: 96, release_velocity: 64, muted: false, channel: 0 }];
             let sequence = soundcraft_midi::Sequence { notes, ..Default::default() };
             s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(cid, "Phrase", start, length, sequence));
             tracks.push(track);
@@ -2744,7 +2745,7 @@ mod tests {
             let result = app.run("midi.notes", json!({"clip": cid.0})).unwrap();
             serde_json::from_value(result["notes"].clone()).unwrap()
         };
-        assert_eq!(roll(h.state_mut()), [Note { start: 3840, length: 480, pitch: 70, velocity: 100, release_velocity: 64, channel: 0 }]);
+        assert_eq!(roll(h.state_mut()), [Note { start: 3840, length: 480, pitch: 70, velocity: 100, release_velocity: 64, muted: false, channel: 0 }]);
         assert!(h.state_mut().engine.undo());
         assert!(roll(h.state_mut()).is_empty());
         assert!(!h.state().engine.can_undo());
@@ -2760,8 +2761,8 @@ mod tests {
         let mut session = Session::default();
         let track = session.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Lead"));
         let cid = session.new_clip_id();
-        let moved = Note { start: 480, length: 480, pitch: 64, velocity: 91, release_velocity: 72, channel: 1 };
-        let neighbor = Note { start: 1200, length: 240, pitch: 67, velocity: 96, release_velocity: 65, channel: 1 };
+        let moved = Note { start: 480, length: 480, pitch: 64, velocity: 91, release_velocity: 72, muted: false, channel: 1 };
+        let neighbor = Note { start: 1200, length: 240, pitch: 67, velocity: 96, release_velocity: 65, muted: false, channel: 1 };
         let sequence = soundcraft_midi::Sequence { notes: vec![moved, neighbor], ..Default::default() };
         session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(cid, "Phrase", 0, 72_000, sequence));
         session.edit.selected_clips.push(cid);
@@ -2846,7 +2847,7 @@ mod tests {
         const Q: i64 = TICKS_PER_QUARTER;
         let mut map = TempoMap::default();
         map.set_meter(4 * Q, 6, 8).unwrap();
-        let note = |start, length, pitch| Note { pitch, velocity: 92, release_velocity: 64, channel: 0, start, length };
+        let note = |start, length, pitch| Note { pitch, velocity: 92, release_velocity: 64, muted: false, channel: 0, start, length };
         let notes = vec![note(7 * Q, Q, 64), note(Q, Q, 60), note(Q + Q / 2, Q / 2, 67), note(3 * Q, Q, 62)];
         let before = notes.clone();
         let measures = score_measures(&map, 0, 10 * Q);
@@ -2879,8 +2880,8 @@ mod tests {
     fn the_score_spells_one_pitch_differently_across_key_changes() {
         let keys = super::PartSpelling::new(&[(48_000, "B major".into()), (0, "F major".into())], super::WrittenTransposition::Concert);
         let notes = [
-            Note { pitch: 70, velocity: 89, release_velocity: 65, channel: 0, start: 0, length: 240 },
-            Note { pitch: 70, velocity: 89, release_velocity: 65, channel: 0, start: 1920, length: 240 },
+            Note { pitch: 70, velocity: 89, release_velocity: 65, muted: false, channel: 0, start: 0, length: 240 },
+            Note { pitch: 70, velocity: 89, release_velocity: 65, muted: false, channel: 0, start: 1920, length: 240 },
         ];
         let map = TempoMap::default();
         let rate = soundcraft_time::SampleRate::default();

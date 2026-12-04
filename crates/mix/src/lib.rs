@@ -109,6 +109,7 @@ pub use offline::{
 };
 pub use pan::itu_stereo_fold;
 use pan::{PanSpec, apply_matrix_span, build_matrix};
+pub use plugin_aux::{AuxOutputPort, plugin_auxiliary_outputs};
 pub use routing::solo_mutes;
 use routing::{FaderListen, RouteSettings, any_solo, processing_order, structure_fingerprint};
 use strip::{Block, BusBuf, LiveInput, SlotCtx, Strip, StripWidths, apply_params, contain_failure, note_insert_latency, process_strip, strip_format};
@@ -182,6 +183,9 @@ pub struct MixEngine {
     pub meters: HashMap<TrackId, StripMeter>,
     pub main_meter: StripMeter,
     bus_meters: HashMap<BusId, StripMeter>,
+    bus_meter_delays: HashMap<BusId, meter::MeterDelay>,
+    input_meter: StripMeter,
+    input_meter_delay: meter::MeterDelay,
     pub pan_law: PanLaw,
     /// Last rendered position end (to detect seeks).
     last_end: Samples,
@@ -252,6 +256,9 @@ impl MixEngine {
             meters: HashMap::new(),
             main_meter: StripMeter::default(),
             bus_meters: HashMap::new(),
+            bus_meter_delays: HashMap::new(),
+            input_meter: Default::default(),
+            input_meter_delay: Default::default(),
             pan_law: PanLaw::Minus3,
             last_end: 0,
             synced: (0, 0, 0, None),
@@ -377,6 +384,7 @@ impl MixEngine {
         // play, stop and locate.
         self.meters.values_mut().for_each(StripMeter::reset_levels);
         self.main_meter.reset_levels();
+        self.clear_meter_history();
     }
 
     /// [`MixEngine::reset`], then prepares the hosted plugins again: their own `reset` may keep
@@ -607,6 +615,7 @@ impl MixEngine {
         self.busses.retain(|id, _| s.bus(*id).is_some());
         self.hardware_sends.sync(s, mb);
         self.bus_meters.retain(|id, _| self.busses.contains_key(id));
+        self.bus_meter_delays.retain(|id, _| self.busses.contains_key(id));
     }
 
     /// Re-syncs plugin instances and the routing order when the session's structure changed
@@ -774,15 +783,12 @@ impl MixEngine {
     /// Release held notes that used previous clip properties, without resetting other tracks or live input.
     pub fn refresh_midi_clip_rtp(&mut self, previous: &Session, next: &Session, pos: Samples) {
         let offset_changed = global_midi_playback_offset(previous) != global_midi_playback_offset(next);
-        if !offset_changed && !midi::midi_clip_rtp_changed(previous, next) {
-            return;
-        }
         for track in previous.tracks.iter().filter(|track| track.kind.is_midi()) {
             if let Some(strip) = self.strips.get_mut(&track.id) {
                 if offset_changed && strip.clips_played {
                     strip.chase = true;
                 }
-                if !strip.held.is_empty() && (offset_changed || midi::held_clip_rtp_changed(previous, next, track, pos, &strip.held)) {
+                if !strip.held.is_empty() && (offset_changed || midi::held_clip_notes_changed(previous, next, track, pos, &strip.held)) {
                     strip.restart_clip_notes = true;
                 }
             }
@@ -805,6 +811,7 @@ impl MixEngine {
         // notes played live keep sounding.
         if !self.monitor_only {
             if pos != self.last_end {
+                self.clear_meter_history();
                 // Seek: silence held notes and ringing plugins.
                 for st in self.strips.values_mut() {
                     if let Some(i) = &mut st.instrument {
@@ -1026,11 +1033,51 @@ impl MixEngine {
     /// Measure destination peaks from the completed bus buffers. Playback calls this after each
     /// rendered block; offline bounces do not need meter samples.
     pub fn measure_bus_peaks(&mut self, frames: usize) -> &HashMap<BusId, StripMeter> {
+        self.measure_bus_peaks_for_output(frames, false)
+    }
+
+    /// Measure the bus meters immediately or at the same timeline age as the main output.
+    pub fn measure_bus_peaks_for_output(&mut self, frames: usize, align: bool) -> &HashMap<BusId, StripMeter> {
         let frames = frames.min(self.max_block);
+        if !align {
+            self.bus_meter_delays.clear();
+        }
         for (id, bus) in &self.busses {
-            self.bus_meters.entry(*id).or_default().measure(&bus.buf, frames, 0.0);
+            if align && self.latency > 0 {
+                let age = match bus.age {
+                    send_automation::SignalAge::Known(age) => {
+                        let masters = bus.masters.iter().filter_map(|id| self.strips.get(id));
+                        masters.fold(usize::try_from(age).unwrap_or(usize::MAX), |age, strip| age.saturating_add(strip.reported_latency))
+                    }
+                    _ => self.bus_latency(*id, true),
+                };
+                let history = self.bus_meter_delays.entry(*id).or_default();
+                let remaining = if bus.age == send_automation::SignalAge::Empty && history.frames > 0 {
+                    history.frames
+                } else {
+                    self.latency.saturating_sub(age)
+                };
+                history.measure(self.bus_meters.entry(*id).or_default(), &bus.buf, frames, remaining);
+            } else {
+                self.bus_meter_delays.remove(id);
+                self.bus_meters.entry(*id).or_default().measure(&bus.buf, frames, 0.0);
+            }
         }
         &self.bus_meters
+    }
+
+    /// Hardware input meters read the raw inputs, independently of track routing or fader levels.
+    pub fn measure_input_peaks(&mut self, frames: usize, align: bool) -> &[f32] {
+        let delay = if align { self.latency } else { 0 };
+        self.input_meter_delay.measure(&mut self.input_meter, &self.input, frames.min(self.max_block), delay);
+        &self.input_meter.peaks
+    }
+
+    fn clear_meter_history(&mut self) {
+        self.input_meter_delay.clear();
+        for history in self.bus_meter_delays.values_mut() {
+            history.clear();
+        }
     }
 
     /// The delay-compensation latency written onto `bus`: the slowest track insert, plus the

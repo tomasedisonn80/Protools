@@ -108,7 +108,7 @@ fn sequence(s: &Session, r: Range, audio: Vec<Vec<f32>>, mode: Detection) -> Seq
     for d in &detected {
         let a = s.tempo.samples_to_ticks(r.start + d.start as i64, s.sample_rate) - base;
         let b = s.tempo.samples_to_ticks(r.start + d.end as i64, s.sample_rate) - base;
-        seq.notes.push(Note { pitch: d.pitch, velocity: d.velocity, release_velocity: 64, channel, start: a.max(0), length: (b - a).max(1) });
+        seq.notes.push(Note { pitch: d.pitch, velocity: d.velocity, release_velocity: 64, muted: false, channel, start: a.max(0), length: (b - a).max(1) });
     }
     seq.sort();
     seq

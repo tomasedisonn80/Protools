@@ -896,7 +896,7 @@ pub fn draw_lane(app: &mut SoundApp, painter: &Painter, s: &Session, track: &Tra
             }
         }
         // The name pill goes over the thumbnails.
-        crate::edit_window::draw_clip_labels(painter, s, tl, lane, clip);
+        crate::edit_window::draw_clip_labels(painter, s, tl, lane, clip, None);
     }
 }
 

@@ -38,7 +38,7 @@ enum Job {
         retention: Option<usize>,
         reply: Sender<std::result::Result<(), String>>,
     },
-    Write(Arc<Session>, Option<String>, Option<Recording>),
+    Write(Arc<Session>, Option<String>, Vec<Recording>),
     /// Done with the session's folder: keep it for the next launch, or delete it.
     Close(bool),
     Flush(Sender<std::result::Result<(), String>>),
@@ -60,7 +60,12 @@ impl Autosaver {
     /// Autosave `session`, opened from the session file `origin`, soon, with the plan of the
     /// recording running in it.
     pub fn write(&self, session: Arc<Session>, origin: Option<String>, recording: Option<Recording>) {
-        self.send(Job::Write(session, origin, recording));
+        self.write_recordings(session, origin, recording.into_iter().collect());
+    }
+
+    /// Preserve the independent placement of all in-flight rolling punches.
+    pub fn write_recordings(&self, session: Arc<Session>, origin: Option<String>, recordings: Vec<Recording>) {
+        self.send(Job::Write(session, origin, recordings));
     }
 
     /// Queue an independent session-history checkpoint. Its result does not affect crash recovery.
@@ -139,7 +144,7 @@ struct Writer {
     /// The open session's folder.
     folder: Option<Autosave>,
     /// The newest session not written yet.
-    pending: Option<(Arc<Session>, Option<String>, Option<Recording>)>,
+    pending: Option<(Arc<Session>, Option<String>, Vec<Recording>)>,
     last: Option<Instant>,
     /// How the newest write into the open folder went, for `Flush`.
     written: std::result::Result<(), String>,
@@ -198,7 +203,7 @@ impl Writer {
             if self.folder.is_none() {
                 self.folder = Some(Autosave::create(&self.root, &session.name)?);
             }
-            self.folder.as_mut().map_or(Ok(()), |a| a.write(&session, origin.as_deref(), recording.as_ref()))
+            self.folder.as_mut().map_or(Ok(()), |a| a.write_recordings(&session, origin.as_deref(), &recording))
         }));
         self.written = match written {
             Ok(written) => written.map_err(|e| e.to_string()),
@@ -225,7 +230,7 @@ fn write_checkpoint(root: &Path, session: &Session, origin: Option<&str>) -> Res
     if let Some(file) = origin.and_then(|file| std::path::absolute(file).ok()) {
         let _ = crate::io::relink_videos(&mut session, &file);
     }
-    if let Err(error) = snapshot.write(&session, origin, None) {
+    if let Err(error) = snapshot.write_recordings(&session, origin, &[]) {
         snapshot.discard();
         return Err(error);
     }
@@ -280,7 +285,12 @@ impl Autosave {
     /// Write `session`, opened from the session file `origin`, and the plan of the `recording`
     /// running in it. Audio saved with it is referenced where it is; audio that exists only in
     /// memory is copied, once per recording or render.
+    #[cfg(test)]
     fn write(&mut self, session: &Session, origin: Option<&str>, recording: Option<&Recording>) -> Result<()> {
+        self.write_recordings(session, origin, recording.map_or(&[], std::slice::from_ref))
+    }
+
+    fn write_recordings(&mut self, session: &Session, origin: Option<&str>, recordings: &[Recording]) -> Result<()> {
         let base = origin.and_then(|p| Path::new(p).parent()).and_then(|p| std::path::absolute(p).ok());
         let audio_dir = self.dir.join("Audio Files");
         let mut s = session.clone();
@@ -357,13 +367,21 @@ impl Autosave {
                 let _ = std::fs::remove_file(audio_dir.join(name));
             }
         }
-        if let Some(r) = recording {
-            let plan = serde_json::to_string(r).map_err(|err| EngineError::Io(err.to_string()))?;
-            write_atomically(&self.dir.join(RECORDING), plan.as_bytes())?;
-        } else if self.recording {
-            let _ = std::fs::remove_file(self.dir.join(RECORDING));
+        match recordings {
+            [] if self.recording => {
+                let _ = std::fs::remove_file(self.dir.join(RECORDING));
+            }
+            [] => {}
+            [one] => {
+                let plan = serde_json::to_vec(one).map_err(|err| EngineError::Io(err.to_string()))?;
+                write_atomically(&self.dir.join(RECORDING), &plan)?;
+            }
+            many => {
+                let plan = serde_json::to_vec(many).map_err(|err| EngineError::Io(err.to_string()))?;
+                write_atomically(&self.dir.join(RECORDING), &plan)?;
+            }
         }
-        self.recording = recording.is_some();
+        self.recording = !recordings.is_empty();
         Ok(())
     }
 
@@ -440,7 +458,13 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Vec<String>> {
     let links = left.origin.as_deref().map_or(session.as_path(), Path::new);
     let mut missing = open_session_linked(&mut r, &session, links)?;
     let mut s = r.session().clone();
-    let unfinished = unfinished_takes(left, &s, &mut missing);
+    let unfinished = recording_plans(left)
+        .into_iter()
+        .map(|plan| {
+            let takes = unfinished_takes(&plan, left, &s, &mut missing);
+            (plan, takes)
+        })
+        .collect::<Vec<_>>();
     if let Some(home) = left.origin.as_deref().and_then(|o| Path::new(o).parent()) {
         let split: Vec<_> = s.sources.iter().filter(|src| split_source::channel_paths(&s, src).is_some()).map(|src| src.id).collect();
         for src in s.sources.iter_mut().filter(|src| !src.unsaved) {
@@ -455,7 +479,7 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Vec<String>> {
     e.replace_session(Session::default());
     *e.session_mut() = s;
     e.path = left.origin.clone();
-    if let Some((plan, takes)) = unfinished {
+    for (plan, takes) in unfinished {
         crate::io::place_recording(e, &plan, takes);
     }
     Ok(missing)
@@ -466,8 +490,7 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Vec<String>> {
 /// taken, in order, up to the first that holds nothing. A take file the plan names that isn't a
 /// take SoundCraft recorded, in a folder it records into, is left untouched and added to
 /// `skipped`, and ends its take there.
-fn unfinished_takes(left: &Leftover, s: &Session, skipped: &mut Vec<String>) -> Option<(Recording, Vec<(soundcraft_model::TrackId, PathBuf)>)> {
-    let plan: Recording = serde_json::from_str(&std::fs::read_to_string(left.dir.join(RECORDING)).ok()?).ok()?;
+fn unfinished_takes(plan: &Recording, left: &Leftover, s: &Session, skipped: &mut Vec<String>) -> Vec<(soundcraft_model::TrackId, PathBuf)> {
     let known: Vec<PathBuf> = s
         .sources
         .iter()
@@ -508,7 +531,21 @@ fn unfinished_takes(left: &Leftover, s: &Session, skipped: &mut Vec<String>) -> 
             takes.extend(paths.into_iter().map(|path| (t.track, path)));
         }
     }
-    Some((plan, takes))
+    takes
+}
+
+fn recording_plans(left: &Leftover) -> Vec<Recording> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Plans {
+        One(Recording),
+        Many(Vec<Recording>),
+    }
+    match std::fs::read(left.dir.join(RECORDING)).ok().and_then(|bytes| serde_json::from_slice::<Plans>(&bytes).ok()) {
+        Some(Plans::One(plan)) => vec![plan],
+        Some(Plans::Many(plans)) => plans,
+        None => Vec::new(),
+    }
 }
 
 /// The folders a recording in `left`'s session writes its takes into: the `Audio Files` next to
@@ -876,6 +913,48 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_unfinished_track_punches_recover_at_independent_starts() {
+        use crate::io::Take;
+        use soundcraft_model::TrackId;
+
+        let dir = Gone(folder("autosave-independent-punches"));
+        let root = dir.0.join("Autosave");
+        let mut engine = Engine::default();
+        let folder = root.join(sanitize_name(&engine.session().name)).join("Audio Files");
+        std::fs::create_dir_all(&folder).unwrap();
+        let fixtures = [("Later", 2_041, vec![-0.25_f32; 800]), ("Earlier", 1_029, vec![0.375_f32; 1_600])];
+        let mut plans = Vec::new();
+        for (name, start, samples) in &fixtures {
+            let track = TrackId(engine.execute("track.new", &json!({"name":name,"format":"mono"})).unwrap()["tracks"][0].as_u64().unwrap());
+            let path = folder.join(format!("{name}.wav"));
+            let mut bytes = craft_audio::wav_float_header(48_000, 1, 16).unwrap();
+            bytes.extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
+            std::fs::write(&path, bytes).unwrap();
+            plans.push(Recording {
+                start: *start,
+                pass: None,
+                punch: None,
+                rate: 48_000,
+                takes: vec![Take { track, path, channels: 1, split_mono: false }],
+            });
+        }
+        let writer = Autosaver::new(root.clone());
+        writer.write_recordings(engine.session_arc(), None, plans.clone());
+        writer.flush().unwrap();
+        drop(writer);
+        let crash = leftovers(&root).remove(0);
+        assert!(crash.recording);
+        let mut reopened = Engine::default();
+        assert!(recover(&mut reopened, &crash).unwrap().is_empty());
+        let session = reopened.session();
+        for (plan, (_, start, samples)) in plans.iter().zip(fixtures) {
+            let [clip] = session.track(plan.takes[0].track).unwrap().clips() else { panic!("each punch should recover once") };
+            assert_eq!((clip.start, clip.length), (start, samples.len() as i64));
+            assert_eq!(session.pool.get(clip.source().unwrap()).unwrap().buffer.channels[0], samples);
+        }
+    }
+
+    #[test]
     fn a_split_take_recovers_complete_common_frames_and_is_not_placed_twice() {
         use crate::io::Take;
         let dir = Gone(folder("autosave-linked-take"));
@@ -1068,7 +1147,7 @@ mod tests {
             }
             // The writer thread reports it as it reports any failed autosave.
             let failure = Arc::new(Mutex::new(None));
-            let pending = Some((e.session_arc(), None, None));
+            let pending = Some((e.session_arc(), None, Vec::new()));
             let mut w = Writer { root: dir.0.join("Writer"), failure: Arc::clone(&failure), folder: None, pending, last: None, written: Ok(()) };
             w.write_pending();
             let reported = failure.lock().unwrap().take().unwrap_or_default();

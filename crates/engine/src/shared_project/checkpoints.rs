@@ -15,6 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const LIST: &str = "shared_project.checkpoints";
 const SAVE: &str = "shared_project.save_checkpoint";
 pub(super) const RESTORE: &str = "shared_project.restore_checkpoint";
+const REMOVE: &str = "shared_project.remove_checkpoint";
 const ROOT: &str = ".soundcraft-checkpoints";
 const META: &str = "checkpoint.json";
 
@@ -34,6 +35,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         cmd!(query "shared_project.checkpoints", "Shared Project Checkpoints...", ["File"], None, "{cache_root?, id?}", available, query),
         cmd!(noundo "shared_project.save_checkpoint", "Save Version Milestone", [], None, "{name}", available, save),
         cmd!(noundo "shared_project.restore_checkpoint", "Restore Version Checkpoint", [], None, "{cache_root?, id?, checkpoint}", available, restore),
+        cmd!(noundo "shared_project.remove_checkpoint", "Remove Version Checkpoint", [], None,
+            "{cache_root?, id?, revision, checkpoint, confirm:true}", available, remove),
         cmd!(noundo "shared_project.apply_checkpoint_retention", "Apply Version Checkpoint Retention", [], None, "{cache_root?, id?, revision?, keep}", available, apply_retention),
     ]
 }
@@ -193,6 +196,34 @@ fn apply_retention(engine: &mut Engine, params: &Value) -> Result<Value> {
         |directory| files::transaction(&directory.join("checkpoints.lock"), || expire_automatic(&directory, &entry.id, &version, keep)),
     )?;
     Ok(json!({"revision_id":version,"removed":removed}))
+}
+
+fn remove(engine: &mut Engine, params: &Value) -> Result<Value> {
+    if params["confirm"].as_bool() != Some(true) {
+        return Err(bad(REMOVE, "confirm removal of the selected checkpoint"));
+    }
+    let id = str_param(params, "checkpoint").ok_or_else(|| bad(REMOVE, "choose a version checkpoint"))?;
+    let revision = str_param(params, "revision").filter(|id| valid_id(id, "rev-", 32)).ok_or_else(|| bad(REMOVE, "choose a named version"))?;
+    let (root, entry) = revisions::context(engine, params, REMOVE)?;
+    let directory = shelf(&root, &entry.id, false)?.ok_or_else(|| bad(REMOVE, "there are no local checkpoints for this shared project"))?;
+    let (checkpoint, mut trash) = files::transaction(&directory.join("checkpoints.lock"), || {
+        let (checkpoint, folder) = read_checkpoint(&directory, &entry.id, id)?;
+        if checkpoint.revision_id != revision {
+            return Err(bad(REMOVE, "the checkpoint belongs to a different named version"));
+        }
+        let trash = OwnedDirectory::private(&directory, ".soundcraft-checkpoint-trash")?;
+        // Retire the record atomically under the same lock that protects restore and retention.
+        io::rename_checked(&folder, &trash.path.join(&checkpoint.id)).map_err(|why| error(&folder, why))?;
+        Ok((checkpoint, trash))
+    })?;
+    let cleanup_pending = if let Err(error) = io::remove_tree_checked(&trash.path) {
+        log::warn!("Could not reclaim retired checkpoint {}: {error}", checkpoint.id);
+        true
+    } else {
+        false
+    };
+    trash.keep();
+    Ok(json!({"checkpoint":checkpoint,"cleanup_pending":cleanup_pending}))
 }
 
 fn restore(engine: &mut Engine, params: &Value) -> Result<Value> {

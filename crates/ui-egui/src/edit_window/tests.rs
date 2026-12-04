@@ -303,7 +303,7 @@ fn zoom_toggle_distinguishes_notes_view_and_restores_the_midi_clip_thumbnail() {
     let mut s = Session::default();
     let track = s.add_track(TrackKind::Midi, soundcraft_model::ChannelFormat::Mono, Some("Phrase"));
     let mut sequence = soundcraft_midi::Sequence::default();
-    sequence.notes.push(soundcraft_midi::Note { channel: 0, pitch: 60, velocity: 88, release_velocity: 0, start: 480, length: 960 });
+    sequence.notes.push(soundcraft_midi::Note { channel: 0, pitch: 60, velocity: 88, release_velocity: 0, muted: false, start: 480, length: 960 });
     let clip = Clip::midi(s.new_clip_id(), "Phrase", 0, 48_000, sequence);
     ops::place_clip(&mut s, track, clip);
     let mut engine = soundcraft_engine::Engine::new(s);
@@ -4061,7 +4061,7 @@ fn double_clicking_a_linked_timebase_ruler_selects_visible_audio_and_midi_materi
     }
     let id = s.new_clip_id();
     let mut sequence = soundcraft_midi::Sequence::default();
-    sequence.notes.push(soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 40 });
+    sequence.notes.push(soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, muted: false, channel: 0, start: 0, length: 40 });
     ops::place_clip(&mut s, midi, Clip::midi(id, "Generated MIDI", 5_200, 2_450, sequence));
     let mut engine = soundcraft_engine::Engine::new(s);
     engine.execute("edit.tool", &json!({"tool": "selector"})).unwrap();
@@ -4664,7 +4664,7 @@ fn dropping_a_trimmed_gain_adjusted_clip_feeds_an_actual_clap_sample_input() {
     let from = s.track_mut(source_track).unwrap();
     from.mixer.output = Route::None;
     from.playlist_mut().unwrap().clips.push(clip.clone());
-    let note = Note { pitch: 60, velocity: 127, release_velocity: 0, channel: 0, start: 0, length: soundcraft_time::TICKS_PER_QUARTER };
+    let note = Note { pitch: 60, velocity: 127, release_velocity: 0, muted: false, channel: 0, start: 0, length: soundcraft_time::TICKS_PER_QUARTER };
     let midi = Clip::midi(s.new_clip_id(), "Generated note", 0, 24_000, Sequence { notes: vec![note], ..Default::default() });
     s.track_mut(target).unwrap().playlist_mut().unwrap().clips.push(midi);
     let mut engine = soundcraft_engine::Engine::new(s);

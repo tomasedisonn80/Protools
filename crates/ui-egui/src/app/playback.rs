@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 mod latch_resume;
 mod ltc_input;
+mod track_punch;
+pub(crate) use track_punch::TrackPunch;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod renderer_punch_tests;
@@ -365,6 +367,10 @@ impl SoundApp {
     }
 
     fn toggle_recording(&mut self) {
+        if !self.track_punches.is_empty() {
+            self.finish_track_punches();
+            return;
+        }
         if self.cancel_online_recording() {
             self.ui.status = crate::localization::text("Online recording canceled").into();
             return;
@@ -424,6 +430,21 @@ impl SoundApp {
         if fallback.is_none() && matches!(self.dialogs.open, Some(crate::dialogs::Dialog::RecoverRecording(_))) {
             return false;
         }
+        let half_speed = matches!(start, RecordStart::Local) && self.engine.session().edit.flag("options.record_half_speed");
+        if self.is_playing() && (half_speed || self.player.as_ref().is_some_and(|player| player.speed() != 1.0)) {
+            self.ui.status = crate::localization::text("Stop the transport before starting a recording at a different speed.").into();
+            return false;
+        }
+        if half_speed
+            && (self.online_timecode_source().is_some()
+                || self.engine.deck_transport_pending()
+                || (soundcraft_engine::cmd::serial_deck_online(self.engine.session())
+                    && !matches!(self.engine.deck_remote_status(), soundcraft_engine::deck::RemoteStatus::Local))
+                || self.player.is_none())
+        {
+            self.ui.status = crate::localization::text("Half-speed recording needs the local audio transport.").into();
+            return false;
+        }
         let armed = self.engine.session().tracks.iter().any(|t| t.mixer.record_arm);
         if !armed {
             let why = if self.engine.session().tracks.is_empty() {
@@ -440,6 +461,10 @@ impl SoundApp {
         // part (`plan_takes` leaves it out too), so it must not make the pass an audio one.
         let audio_tracks = soundcraft_engine::io::records_audio(&self.engine);
         let midi_tracks = soundcraft_engine::io::records_midi(&self.engine);
+        if half_speed && !audio_tracks {
+            self.ui.status = crate::localization::text("Enable recording on an audio input track for half-speed recording.").into();
+            return false;
+        }
         let midi_ready = midi_tracks && self.midi_connected();
         let local = matches!(start, RecordStart::Local);
         let wait_for_note = local && !self.is_playing() && midi_tracks && self.engine.session().edit.flag("options.midi_wait_for_note");
@@ -468,7 +493,7 @@ impl SoundApp {
             // An audio track is record-enabled: its audio has to be recordable. A pass that would
             // quietly record only the MIDI tracks is refused, with the reason.
             let duration = if let RecordStart::Bounded(range) = start { Some(range.len()) } else { None };
-            match self.arm_recorder(fallback, duration) {
+            match self.arm_recorder(fallback, duration, half_speed) {
                 Ok(takes) => takes,
                 Err(TakePlanError::Unavailable(failures)) if local => {
                     let directory = self.suggest_recording_fallback();
@@ -488,6 +513,9 @@ impl SoundApp {
                 crate::localization::text("Cannot record: no MIDI input device is connected (Setup > Playback Engine lists them)").into();
             return false;
         };
+        if half_speed && let Some(player) = &self.player {
+            player.set_speed(0.5);
+        }
         self.begin_recording(takes, wait_for_note, start);
         true
     }
@@ -570,7 +598,7 @@ impl SoundApp {
     /// Remember where the armed `takes` go (split into passes of `pass` when loop recording) and
     /// autosave that plan with the session.
     fn plan_recording(&mut self, takes: Vec<soundcraft_engine::io::Take>, pass: Option<Samples>) {
-        let rate = self.routed_recorder.as_ref().or(self.recorder.as_ref()).map_or(0, |r| r.sample_rate);
+        let rate = self.routed_recorder.as_ref().or(self.recorder.as_ref()).map_or(0, |r| r.take_rate());
         self.take_plan = Some(soundcraft_engine::io::Recording { start: self.record_start, pass, punch: self.punch, rate, takes });
         if let Some(root) = self.autosave_dir.clone() {
             self.queue_autosave(root);
@@ -583,6 +611,7 @@ impl SoundApp {
         &mut self,
         fallback: Option<RecordingFallback<'_>>,
         bounded: Option<Samples>,
+        half_speed: bool,
     ) -> Result<Vec<soundcraft_engine::io::Take>, TakePlanError> {
         let error = soundcraft_engine::EngineError::Io;
         let name = soundcraft_engine::io::sanitize_name(&self.engine.session().name);
@@ -613,6 +642,9 @@ impl SoundApp {
         let session = self.engine.session();
         let rate = session.sample_rate.hz();
         if !plan.bus_inputs.is_empty() {
+            if half_speed {
+                return Err(error(crate::localization::text("Half-speed recording requires audio device inputs.").into()).into());
+            }
             use soundcraft_playback::record::RoutedInput;
             let player = self.player.as_ref().ok_or_else(|| error(crate::localization::text("no audio output engine").into()))?;
             let mut inputs = Vec::new();
@@ -651,12 +683,23 @@ impl SoundApp {
         }
         let Some(r) = &mut self.recorder else { return Err(error(crate::localization::text("no audio input device").into()).into()) };
         plan.prepare_default_folder(self.engine.path.is_none())?;
-        // Each take file holds no more than the session can read back; a longer take goes on in the next.
+        let take_rate = if half_speed {
+            r.sample_rate
+                .checked_mul(2)
+                .ok_or_else(|| error(crate::localization::text("The input rate is too high for half-speed recording.").into()))?
+        } else {
+            r.sample_rate
+        };
+        // Use the file's rate for both limits and placement; the input stream runs at its hardware rate.
         let files = soundcraft_playback::record::TakeFiles {
-            samples: soundcraft_engine::io::take_file_samples(r.sample_rate, rate),
+            samples: soundcraft_engine::io::take_file_samples(take_rate, rate),
             part: soundcraft_engine::io::take_part,
         };
-        arm_capture(r, plan.takes, files, split_mono, rate, bounded).map_err(error)?;
+        if half_speed {
+            r.arm_at_rate_in_existing_folders(plan.takes, files, split_mono, take_rate).map_err(error)?;
+        } else {
+            arm_capture(r, plan.takes, files, split_mono, rate, bounded).map_err(error)?;
+        }
         Ok(takes)
     }
 
@@ -707,6 +750,10 @@ impl SoundApp {
     }
 
     fn finish_recording(&mut self) {
+        if !self.track_punches.is_empty() {
+            self.finish_track_punches();
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if self.take_plan.as_ref().is_some_and(|plan| plan.punch.is_some()) {
             let positions = self.renderer_link.drain_positions(self.engine.session(), self.engine.transport.playing);
@@ -2491,6 +2538,25 @@ impl SoundApp {
     fn apply_transport_requests(&mut self) {
         let reqs: Vec<TransportRequest> = std::mem::take(&mut self.engine.transport_requests);
         for r in reqs {
+            let half_speed_recording = self.engine.transport.recording && self.player.as_ref().is_some_and(|player| player.speed() == 0.5);
+            if (half_speed_recording || !self.track_punches.is_empty())
+                && matches!(
+                    r,
+                    TransportRequest::Play
+                        | TransportRequest::PlayFrom(_)
+                        | TransportRequest::PlaySelection
+                        | TransportRequest::HalfSpeed
+                        | TransportRequest::Locate(_)
+                )
+            {
+                self.ui.status = crate::localization::text(if half_speed_recording {
+                    "Stop the half-speed recording before moving the transport."
+                } else {
+                    "Close the track punches before moving the transport."
+                })
+                .into();
+                continue;
+            }
             if let Some(status) = self.waiting_for_external_timecode()
                 && matches!(r, TransportRequest::Play | TransportRequest::PlayFrom(_) | TransportRequest::PlaySelection | TransportRequest::HalfSpeed
                     | TransportRequest::TogglePlay if !self.is_playing())
@@ -2521,6 +2587,7 @@ impl SoundApp {
             }
             match r {
                 TransportRequest::ResetSession => {
+                    self.cancel_track_punches();
                     self.cancel_picture_start();
                     self.cancel_online_recording();
                     self.ltc_source = None;
@@ -2608,6 +2675,7 @@ impl SoundApp {
                     self.ui.status = crate::localization::text("Recording is unavailable during a selection preview").into();
                 }
                 TransportRequest::Record => self.toggle_recording(),
+                TransportRequest::TrackPunch { tracks, value } => self.apply_track_punches(tracks, value),
                 TransportRequest::Locate(at) => {
                     self.cancel_picture_start();
                     self.video.break_presentation_span();
@@ -2649,6 +2717,9 @@ impl SoundApp {
                         self.selection_preview = true;
                         self.start_play(span.start, Some(span.end), None);
                     }
+                }
+                TransportRequest::HalfSpeed if self.engine.transport.recording => {
+                    self.ui.status = crate::localization::text("Stop recording before changing the transport speed.").into();
                 }
                 TransportRequest::HalfSpeed => {
                     if let Some(p) = &self.player {
@@ -2718,6 +2789,7 @@ impl SoundApp {
 
     pub(crate) fn handle_transport(&mut self, dt: f32) {
         self.apply_transport_requests();
+        self.confirm_track_punch_starts();
         self.engine.advance_deck_transport(!self.waiting_for_midi_note && !self.quit_requested);
         if self.waiting_for_midi_note && self.player.as_ref().is_some_and(|p| !p.waiting_for_midi_note()) {
             self.waiting_for_midi_note = false;
@@ -2797,6 +2869,9 @@ mod remote_auto_edit_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod online_record_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod half_speed_record_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3230,7 +3305,7 @@ mod tests {
         let instrument = session.track_mut(track).unwrap();
         instrument.instrument = Some(Insert::new("subtractive_synth"));
         let sequence = Sequence {
-            notes: vec![Note { pitch: 53, velocity: 112, release_velocity: 60, channel: 0, start: 0, length: 960 }],
+            notes: vec![Note { pitch: 53, velocity: 112, release_velocity: 60, muted: false, channel: 0, start: 0, length: 960 }],
             ..Sequence::default()
         };
         instrument.playlist_mut().unwrap().clips.push(Clip::midi(clip, "Timecode cue fixture", target, 24_000, sequence));
@@ -3527,7 +3602,7 @@ mod tests {
         let instrument = session.track_mut(track).unwrap();
         instrument.instrument = Some(Insert::new("subtractive_synth"));
         let sequence = Sequence {
-            notes: vec![Note { pitch: 59, velocity: 114, release_velocity: 60, channel: 0, start: 0, length: 1920 }],
+            notes: vec![Note { pitch: 59, velocity: 114, release_velocity: 60, muted: false, channel: 0, start: 0, length: 1920 }],
             ..Sequence::default()
         };
         instrument.playlist_mut().unwrap().clips.push(Clip::midi(clip, "Generated tone", 0, 48_000, sequence));
@@ -3644,7 +3719,7 @@ mod tests {
             instrument.mixer.record_arm = true;
             // Original MIDI fixture with an existing note at the start of the record range.
             let sequence = Sequence {
-                notes: vec![Note { pitch: 57, velocity: 99, release_velocity: 64, channel: 0, start: 0, length: 120 }],
+                notes: vec![Note { pitch: 57, velocity: 99, release_velocity: 64, muted: false, channel: 0, start: 0, length: 120 }],
                 ..Sequence::default()
             };
             instrument.playlist_mut().unwrap().clips.push(Clip::midi(id, "Fixture note", start, end - start, sequence));

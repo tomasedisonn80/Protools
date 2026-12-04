@@ -1,5 +1,7 @@
 //! Clip waveforms, drawn per physical pixel, or as a line through the samples at the sample level.
 
+use crate::SoundApp;
+use craft_audio::peaks::Peaks;
 use egui::{Color32, Mesh, Painter, Rect, Shape, Stroke, pos2, vec2};
 use soundcraft_model::{Clip, Session, SourceAudio, TimelineAxis, TimelineScale, TrackId, track_waveform_scale};
 use soundcraft_time::Samples;
@@ -14,21 +16,27 @@ pub struct Canvas<'a> {
 
 /// Draw a clip's audio across `body`, one band per channel, `channels` of them at most.
 pub fn draw(canvas: Canvas<'_>, clip: &Clip, audio: &SourceAudio, channels: usize, body: Rect, wave: Color32) {
-    draw_scaled(canvas, clip, audio, channels, body, wave, canvas.s.edit.zoom.waveform_zoom);
+    draw_scaled(canvas, clip, audio, channels, body, wave, Display { zoom: canvas.s.edit.zoom.waveform_zoom, detail: &[] });
 }
 
 pub(crate) fn track_zoom(s: &Session, track: TrackId) -> f32 {
     s.edit.zoom.waveform_zoom * track_waveform_scale(&s.edit, track) as f32
 }
 
-pub(crate) fn draw_scaled(canvas: Canvas<'_>, clip: &Clip, audio: &SourceAudio, channels: usize, body: Rect, wave: Color32, zoom: f32) {
+#[derive(Clone, Copy)]
+pub(crate) struct Display<'a> {
+    pub zoom: f32,
+    pub detail: &'a [Peaks],
+}
+
+pub(crate) fn draw_scaled(canvas: Canvas<'_>, clip: &Clip, audio: &SourceAudio, channels: usize, body: Rect, wave: Color32, display: Display<'_>) {
     for (ch, band) in bands(body, channel_count(audio, channels)).enumerate() {
-        channel(canvas, clip, audio, ch, band, wave, zoom);
+        channel(canvas, clip, audio, ch, band, wave, display);
     }
 }
 
 pub(crate) fn channel_count(audio: &SourceAudio, track_channels: usize) -> usize {
-    track_channels.min(audio.peaks.len()).max(1)
+    track_channels.min(audio.buffer.channels.len()).max(1)
 }
 
 pub(crate) fn bands(body: Rect, n: usize) -> impl Iterator<Item = Rect> {
@@ -36,9 +44,11 @@ pub(crate) fn bands(body: Rect, n: usize) -> impl Iterator<Item = Rect> {
     (0..n).map(move |k| Rect::from_min_size(pos2(body.min.x, body.min.y + h * k as f32), vec2(body.width(), h)))
 }
 
-fn channel(canvas: Canvas<'_>, clip: &Clip, audio: &SourceAudio, ch: usize, band: Rect, wave: Color32, zoom: f32) {
+fn channel(canvas: Canvas<'_>, clip: &Clip, audio: &SourceAudio, ch: usize, band: Rect, wave: Color32, display: Display<'_>) {
     let Canvas { painter, s, tl } = canvas;
-    let (Some(samples), Some(peaks)) = (audio.channel(ch), audio.peaks.get(ch)) else { return };
+    let Display { zoom, detail } = display;
+    let Some(samples) = audio.channel(ch) else { return };
+    let peaks = detail.get(ch).or_else(|| audio.peaks.get(ch));
     Grid::visible(painter, s, tl, band, |painter, g| {
         let (rectified, power, outlines) = (s.edit.flag("waveform.rectified"), s.edit.flag("waveform.power"), s.edit.flag("waveform.outlines"));
         let origin = clip.start.saturating_sub(clip.source_offset()) as f64;
@@ -59,10 +69,10 @@ fn channel(canvas: Canvas<'_>, clip: &Clip, audio: &SourceAudio, ch: usize, band
             return;
         }
         let (start, overlap) = (g.start() - origin, g.overlap());
-        let spans = if power {
-            peaks.rms_spans(samples, start, g.step, overlap, g.cols).into_iter().map(|r| r.map(|r| (-r, r))).collect()
-        } else {
-            peaks.spans(samples, start, g.step, overlap, g.cols)
+        let spans = match peaks {
+            Some(peaks) if power => peaks.rms_spans(samples, start, g.step, overlap, g.cols).into_iter().map(|r| r.map(|r| (-r, r))).collect(),
+            Some(peaks) => peaks.spans(samples, start, g.step, overlap, g.cols),
+            None => (0..g.cols).map(|c| coarse_span(samples, start + g.step * c as f64, start + g.step * (c + 1) as f64 + overlap, power)).collect(),
         };
         let base = g.cy + g.half;
         let ys: Vec<Option<(f32, f32)>> = spans
@@ -104,6 +114,66 @@ pub(crate) fn draw_live_scaled(canvas: Canvas<'_>, origin: f64, block_len: f64, 
                 .collect();
             g.paint(painter, &ys, wave, false, false);
         });
+    }
+}
+
+/// A bounded preview of a visible span while its exact overview is being built.
+pub(crate) fn coarse_span(samples: &[f32], start: f64, end: f64, power: bool) -> Option<(f32, f32)> {
+    const PROBES: usize = 8;
+    let last = samples.len().checked_sub(1)? as f64;
+    if end < 0.0 || start > last {
+        return None;
+    }
+    let (from, to) = (start.max(0.0).floor() as usize, end.min(last).ceil() as usize);
+    let count = (to - from + 1).min(PROBES);
+    let (mut low, mut high, mut squares) = (f32::INFINITY, f32::NEG_INFINITY, 0.0_f64);
+    for probe in 0..count {
+        let i = from + (to - from) * probe / count.saturating_sub(1).max(1);
+        let sample = samples[i];
+        if sample.is_finite() {
+            low = low.min(sample);
+            high = high.max(sample);
+            squares += f64::from(sample) * f64::from(sample);
+        }
+    }
+    if power {
+        let rms = (squares / count as f64).sqrt() as f32;
+        Some((-rms, rms))
+    } else if low <= high {
+        Some((low, high))
+    } else {
+        Some((0.0, 0.0))
+    }
+}
+
+pub(crate) fn step(app: &mut SoundApp, ctx: &egui::Context) {
+    use std::sync::mpsc::{TryRecvError, sync_channel};
+
+    if let Some(receiver) = &app.waveform_worker {
+        match receiver.try_recv() {
+            Ok(Some(detail)) => app.engine.install_session_waveform(detail),
+            Err(TryRecvError::Empty) => return,
+            Ok(None) | Err(TryRecvError::Disconnected) => {}
+        }
+        app.waveform_worker = None;
+    }
+    if let Some(job) = app.engine.next_session_waveform() {
+        let (tx, rx) = sync_channel(1);
+        let repaint = ctx.clone();
+        let fallback = job.clone();
+        match std::thread::Builder::new().name("session-waveform".into()).spawn(move || {
+            let _ = tx.send(job.build());
+            repaint.request_repaint();
+        }) {
+            Ok(_) => app.waveform_worker = Some(rx),
+            Err(error) => {
+                log::warn!("Could not start the session waveform worker: {error}");
+                if let Some(detail) = fallback.build() {
+                    app.engine.install_session_waveform(detail);
+                }
+                ctx.request_repaint();
+            }
+        }
     }
 }
 

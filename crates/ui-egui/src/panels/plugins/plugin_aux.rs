@@ -3,10 +3,7 @@ use serde_json::json;
 use soundcraft_model::{TrackId, plugin_aux};
 
 pub(crate) fn menu(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, slot: Option<usize>, plugin: &str) {
-    if app.engine.session().track(track).is_none_or(|track| track.kind == soundcraft_model::TrackKind::Master) {
-        return;
-    }
-    let ports = soundcraft_clap_host::auxiliary_outputs(plugin);
+    let ports = soundcraft_mix::plugin_auxiliary_outputs(app.engine.session(), track, slot);
     if ports.is_empty() {
         return;
     }
@@ -17,7 +14,7 @@ pub(crate) fn menu(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, slot: 
                 .find(|route| route.track == track && route.slot == slot && route.port == port.id && route.plugin == plugin)
                 .map(|route| route.bus);
             let mut selected = current;
-            let buses: Vec<_> = s.busses.iter().filter(|bus| bus.format.channels() == port.channels as usize).collect();
+            let buses: Vec<_> = s.busses.iter().filter(|bus| bus.format.channels() == port.channels).collect();
             let detached = crate::localization::text("No Output");
             let caption = if port.name.is_empty() { crate::localized_format!("Auxiliary Output {}", port.id) } else { port.name };
             ui.menu_button(&caption, |ui| {

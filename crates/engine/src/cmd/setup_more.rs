@@ -104,6 +104,7 @@ pub fn specs() -> Vec<CommandSpec> {
         option!("options.midi_follow_selection", "Monitor MIDI on Selected Instrument", "options.midi_follow_selection"),
         option!("options.midi_record_bar_bounds", "Fit MIDI Recordings to Bars", "options.midi_record_bar_bounds"),
         option!("options.color_loop_takes", "Color Loop Takes", "options.color_loop_takes"),
+        option!("options.record_half_speed", "Record at Half Speed", "options.record_half_speed"),
         option!("options.auto_spot_clips", "Auto-Spot Clips", "options.auto_spot_clips"),
         option!("options.keyboard_lock", "Edit/Tool Mode Keyboard Lock", "options.edit_tool_mode_keyboard_lock"),
         option!("options.calibration_mode", "Calibration Mode", "options.calibration_mode"),
@@ -146,7 +147,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "I/O...",
             ["Setup"],
             None,
-            "{action?: list|create_bus|rename_bus|delete_bus|set_bus_color|create_output|rename_output|delete_output|set_output_color, name?, bus?: ID for rename_bus, new_name?, format?: stereo, first_channel?: 0, color?: [r,g,b]|null}",
+            "{action?: list|create_bus|rename_bus|delete_bus|set_bus_color|create_output|assign_output|rename_output|delete_output|set_output_color, name?, bus?: ID for rename_bus, new_name?, format?: stereo, first_channel?: 0, color?: [r,g,b]|null}",
             always,
             io_setup
         ),
@@ -986,6 +987,16 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
             }
             let first = i64_or(p, "first_channel", 0).clamp(0, 1023) as u16;
             s.outputs.push(OutputPath { name, first_channel: first, format });
+        }
+        "assign_output" => {
+            let output =
+                s.outputs.iter_mut().find(|output| output.name.eq_ignore_ascii_case(&name)).ok_or_else(|| bad(id, format!("no output `{name}`")))?;
+            let first = p["first_channel"]
+                .as_u64()
+                .and_then(|channel| u16::try_from(channel).ok())
+                .filter(|channel| usize::from(*channel) + output.format.channels() <= 1024)
+                .ok_or_else(|| bad(id, "the output assignment must fit channels 1 through 1024"))?;
+            output.first_channel = first;
         }
         "rename_output" => {
             let to = new_name.ok_or_else(|| bad(id, "`new_name` required"))?;

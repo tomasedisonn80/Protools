@@ -4,6 +4,7 @@ use super::{
     Shared, SyncSender, TrackId, devices, itu_stereo_fold, main_channels, midi, record, sync_channel,
 };
 use soundcraft_mix::{AuditionEvent, LiveMidi, has_midi_thru, midi_port_bit};
+use soundcraft_model::meter_timing::MeterTiming;
 use soundcraft_model::{
     MidiInput, Speaker,
     audio_pull::AudioPull,
@@ -12,6 +13,7 @@ use soundcraft_model::{
 };
 
 use crate::audition::Audition;
+use crate::binaural::Binaural;
 use crate::midi_output::Timing;
 
 /// How the audio output is doing, for the UI.
@@ -211,11 +213,13 @@ pub(crate) struct AudioState {
     pending_hardware: bool,
     /// Trim and downmix of the project audio on this monitor.
     monitor: MonitorGains,
+    binaural: Binaural,
     pub(crate) pending_len: usize,
     read: f64,
     pub(crate) device_rate: f64,
     input: Option<Arc<record::InputRing>>,
     routed_capture: Option<record::RoutedCapture>,
+    track_punches: Vec<(TrackId, record::RoutedCapture)>,
     recording: bool,
     scrub: Option<Arc<super::scrub::ScrubOutput>>,
     note_audition: NoteAudition,
@@ -280,6 +284,8 @@ pub(crate) struct AudioState {
     /// Meters of blocks rendered while the UI held the shared snapshot (`try_lock` failed), so
     /// their peaks reach it with the next block instead of being lost.
     pub(crate) unsent: MeterSnapshot,
+    meter_timing: MeterTiming,
+    reset_meter_timing: MeterTiming,
     loudness: super::loudness::Measurement,
     /// Session playback monitor ramp as remaining and total device frames.
     monitor_start_fade: (u32, u32),
@@ -315,10 +321,16 @@ impl AudioState {
     ) -> Self {
         let sr = session.sample_rate.as_f64() as f32;
         let nch = main_channels(&session);
+        let monitor = MonitorGains::new(&session);
+        let mut binaural = Binaural::new();
+        if monitor.downmix == Downmix::Binaural {
+            binaural.configure(monitor.format, device_rate);
+        }
         AudioState {
             garbage,
             old_sessions: None,
-            monitor: MonitorGains::new(&session),
+            monitor,
+            binaural,
             rx,
             shared,
             mix: new_engine(sr),
@@ -338,6 +350,7 @@ impl AudioState {
             device_rate,
             input: None,
             routed_capture: None,
+            track_punches: Vec::with_capacity(crate::MAX_TRACK_PUNCHES),
             recording: false,
             scrub: None,
             note_audition: NoteAudition::default(),
@@ -366,6 +379,8 @@ impl AudioState {
             #[cfg(test)]
             before_capture: None,
             unsent: MeterSnapshot::default(),
+            meter_timing: MeterTiming::default(),
+            reset_meter_timing: MeterTiming::default(),
             monitor_start_fade: (0, 0),
             forget_shared: Vec::new(),
         }
@@ -378,6 +393,16 @@ impl AudioState {
             match c {
                 Cmd::Input(r) => self.input = Some(r),
                 Cmd::RoutedCapture(capture) => self.routed_capture = capture,
+                Cmd::TrackPunch(track, capture) => {
+                    if let Some(index) = self.track_punches.iter().position(|(id, _)| *id == track) {
+                        self.track_punches.swap_remove(index);
+                    }
+                    if let Some(capture) = capture
+                        && self.track_punches.len() < self.track_punches.capacity()
+                    {
+                        self.track_punches.push((track, capture));
+                    }
+                }
                 Cmd::ScrubOutput(output) => self.scrub = Some(output),
                 Cmd::Midi(f) => {
                     self.mix.midi_ports = Some(Arc::clone(f.ports()));
@@ -453,7 +478,13 @@ impl AudioState {
                         self.pending_len = 0;
                         self.read = 0.0;
                     }
-                    self.monitor = MonitorGains::new(&s);
+                    let monitor = MonitorGains::new(&s);
+                    if monitor.downmix == Downmix::Binaural
+                        && (self.monitor.downmix != monitor.downmix || self.monitor.format != monitor.format || self.monitor.bus != monitor.bus)
+                    {
+                        self.binaural.configure(monitor.format, self.device_rate);
+                    }
+                    self.monitor = monitor;
                     let old = std::mem::replace(&mut self.session, s);
                     if let Some(tx) = &self.old_sessions {
                         let _ = tx.try_send(old);
@@ -512,6 +543,9 @@ impl AudioState {
                 }
             }
         }
+        if reset_position_or_processing && self.monitor.downmix == Downmix::Binaural {
+            self.binaural.clear();
+        }
         if !self.playing && (changed || reset_position_or_processing || self.unsent.output_delay_samples.is_none()) {
             // With no playback block to meter, the configured processors can still report delay.
             self.unsent.output_delay_samples = Some(self.mix.reported_path_latency(&self.session, self.pos));
@@ -555,6 +589,9 @@ impl AudioState {
         self.pending_len = 0;
         self.read = 0.0;
         self.mix.reset();
+        if self.monitor.downmix == Downmix::Binaural {
+            self.binaural.clear();
+        }
         self.note_audition = NoteAudition::default();
     }
 
@@ -934,7 +971,12 @@ impl AudioState {
             && self.recording
             && let Some(capture) = &mut self.routed_capture
         {
-            capture.write(&self.mix, n, self.midi_delay);
+            capture.write(&self.mix, self.pos, n, self.midi_delay);
+        }
+        if self.playing {
+            for (_, capture) in &mut self.track_punches {
+                capture.write(&self.mix, self.pos, n, self.midi_delay);
+            }
         }
         self.send_garbage();
         self.pending_len = n;
@@ -958,13 +1000,32 @@ impl AudioState {
     /// Hand this block's meters to the UI without blocking: they are folded (max) into what the
     /// UI has not taken yet. If the UI holds the snapshot right now, they wait in `unsent`.
     fn publish_meters(&mut self, frames: usize) {
+        let timing = MeterTiming::of(&self.session.edit);
+        if timing.busses != self.meter_timing.busses {
+            self.unsent.busses.clear();
+            self.reset_meter_timing.busses = true;
+        }
+        if timing.inputs != self.meter_timing.inputs {
+            self.unsent.inputs.fill(0.0);
+            self.reset_meter_timing.inputs = true;
+        }
+        self.meter_timing = timing;
         self.unsent.accumulate(&self.mix.main_meter, &self.mix.meters);
-        self.unsent.accumulate_busses(self.mix.measure_bus_peaks(frames));
+        self.unsent.accumulate_busses(self.mix.measure_bus_peaks_for_output(frames, timing.busses));
+        self.unsent.accumulate_inputs(self.mix.measure_input_peaks(frames, timing.inputs));
         self.unsent.output_delay_samples = Some(self.mix.latency);
         self.forget_meters();
         if let Ok(mut m) = self.shared.meters.try_lock() {
+            let reset = std::mem::take(&mut self.reset_meter_timing);
+            if reset.busses {
+                m.busses.clear();
+            }
+            if reset.inputs {
+                m.inputs.fill(0.0);
+            }
             m.accumulate(&self.unsent.main, &self.unsent.tracks);
             m.accumulate_busses(&self.unsent.busses);
+            m.accumulate_inputs(&self.unsent.inputs);
             m.output_delay_samples = self.unsent.output_delay_samples;
             self.unsent.reset_levels();
         }
@@ -1149,8 +1210,8 @@ impl AudioState {
             } else {
                 1.0
             };
-            let monitor_output =
-                self.mix.listen_audio().or_else(|| self.monitor.bus.and_then(|bus| self.mix.bus_audio(bus))).unwrap_or(&self.pending);
+            let listen_output = self.mix.listen_audio();
+            let monitor_output = listen_output.or_else(|| self.monitor.bus.and_then(|bus| self.mix.bus_audio(bus))).unwrap_or(&self.pending);
             let nch = monitor_output.len();
             let sample = |output: &[Vec<f32>], c: usize| {
                 let ch = output.get(c);
@@ -1160,13 +1221,13 @@ impl AudioState {
                 a * (1.0 - fr) + b * fr
             };
             let hardware = if self.pending_hardware { self.mix.hardware_send_audio() } else { &[] };
+            let binaural = (self.monitor.downmix == Downmix::Binaural && listen_output.is_none()).then_some(&mut self.binaural);
             write_frame(
                 frame,
-                channels,
                 nch,
                 sounding,
                 protect,
-                &self.monitor,
+                (&self.monitor, binaural),
                 |channel| sample(monitor_output, channel) * fade_gain,
                 |channel| sample(hardware, channel),
             );
@@ -1370,33 +1431,28 @@ impl TakeWriter<'_> {
 /// averages the two sides), or copy the channels straight through. `sample(c)` is channel `c`.
 fn write_frame(
     frame: &mut [f32],
-    channels: usize,
     nch: usize,
     sounding: bool,
     protect: bool,
-    monitor: &MonitorGains,
+    (monitor, binaural): (&MonitorGains, Option<&mut Binaural>),
     sample: impl Fn(usize) -> f32,
     hardware: impl Fn(usize) -> f32,
 ) {
+    let channels = frame.len();
     const BURST_THRESHOLD: f32 = 10.0; // +20 dBFS in floating-point audio.
     if !sounding || (protect && (0..nch).any(|channel| sample(channel).abs() > BURST_THRESHOLD)) {
         frame.fill(0.0);
         return;
     }
     let sample = |channel: usize| sample(channel) * monitor.trim[channel];
-    let fold = if channels < nch {
+    let fold = if let Some(binaural) = binaural
+        && channels == 2
+        && binaural.uses(nch)
+    {
+        Some(binaural.render(sample))
+    } else if channels < nch {
         // Fold surround to stereo first; a mono device averages the two sides.
-        let (mut l, mut r) = (0.0f32, 0.0f32);
-        if nch == 2 {
-            (l, r) = (sample(0), sample(1));
-        } else {
-            for (c, (gl, gr)) in monitor.stereo.iter().enumerate().take(nch) {
-                let v = sample(c);
-                l += v * gl;
-                r += v * gr;
-            }
-        }
-        Some([l, r])
+        Some(monitor.fold(nch, sample))
     } else {
         None
     };
@@ -1503,6 +1559,7 @@ pub(crate) fn take_meter_snapshot(source: &mut MeterSnapshot, out: &mut MeterSna
         // No block since the last take: keep readings for destinations still in the snapshot.
         out.tracks.retain(|id, _| source.tracks.contains_key(id));
         out.busses.retain(|id, _| source.busses.contains_key(id));
+        out.inputs.truncate(source.inputs.len());
         return false;
     }
     copy_meter_snapshot(source, out);
@@ -1515,6 +1572,7 @@ pub(crate) fn copy_meter_snapshot(source: &MeterSnapshot, out: &mut MeterSnapsho
     for (id, meter) in &source.tracks {
         out.tracks.entry(*id).or_default().copy_from(meter);
     }
+    out.inputs.clone_from(&source.inputs);
     out.main.copy_from(&source.main);
     out.output_delay_samples = source.output_delay_samples;
     out.busses.retain(|id, _| source.busses.contains_key(id));
@@ -1599,25 +1657,46 @@ impl Side {
 }
 
 struct MonitorGains {
+    format: soundcraft_model::ChannelFormat,
+    downmix: Downmix,
     bus: Option<soundcraft_model::BusId>,
     trim: [f32; MAX_CHANNELS],
     stereo: [(f32, f32); MAX_CHANNELS],
 }
 
 impl MonitorGains {
+    fn fold(&self, nch: usize, sample: impl Fn(usize) -> f32) -> [f32; 2] {
+        if nch == 2 {
+            return [sample(0), sample(1)];
+        }
+        let mut stereo = [0.0; 2];
+        for (c, (left, right)) in self.stereo.iter().enumerate().take(nch) {
+            let value = sample(c);
+            stereo[0] += value * left;
+            stereo[1] += value * right;
+        }
+        stereo
+    }
+
     fn new(session: &Session) -> Self {
         use soundcraft_dsp::db_to_gain;
 
         let profile = Profile::read(&session.edit);
         let bus = soundcraft_model::renderer_monitor::bus(session);
         let format = bus.map_or_else(|| session.main_format(), |bus| bus.format);
-        let mut gains = Self { bus: bus.map(|bus| bus.id), trim: [db_to_gain(profile.trim_db[0]); MAX_CHANNELS], stereo: [(0.0, 0.0); MAX_CHANNELS] };
+        let mut gains = Self {
+            format,
+            downmix: profile.downmix,
+            bus: bus.map(|bus| bus.id),
+            trim: [db_to_gain(profile.trim_db[0]); MAX_CHANNELS],
+            stereo: [(0.0, 0.0); MAX_CHANNELS],
+        };
         let speakers = format.speakers();
         if speakers.len() == format.channels() {
             for ((trim, fold), &speaker) in gains.trim.iter_mut().zip(&mut gains.stereo).zip(speakers) {
                 *trim = db_to_gain(profile.speaker_trim(speaker));
                 *fold = match (profile.downmix, speaker) {
-                    (Downmix::Itu, _) => itu_stereo_fold(speaker),
+                    (Downmix::Itu | Downmix::Binaural, _) => itu_stereo_fold(speaker),
                     (Downmix::FrontPair, Speaker::L) => (1.0, 0.0),
                     (Downmix::FrontPair, Speaker::R) => (0.0, 1.0),
                     (Downmix::FrontPair, _) => (0.0, 0.0),

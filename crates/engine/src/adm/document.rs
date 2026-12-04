@@ -2,7 +2,7 @@
 
 use super::{Error, ReadResult, ScenePart};
 use craft_xml::{Doctype, El, Limits, Options};
-use soundcraft_model::{ChannelFormat, Speaker};
+use soundcraft_model::{ChannelFormat, Speaker, object_presentation::HeadphoneRender};
 use std::collections::{HashMap, HashSet};
 
 const MAX_PARTS: usize = 256;
@@ -14,6 +14,7 @@ pub(super) struct MotionBlock {
     pub duration: f64,
     pub interpolate: Option<f64>,
     pub position: [f32; 3],
+    pub headphone: Option<HeadphoneRender>,
 }
 
 struct Assignment<'a> {
@@ -329,12 +330,30 @@ fn motion(channel: &El) -> ReadResult<Vec<MotionBlock>> {
         if result.last().is_some_and(|previous: &MotionBlock| start <= previous.start || start + 1e-8 < previous.start + previous.duration) {
             return Err(Error::invalid("overlapping or out-of-order ADM motion blocks"));
         }
-        result.push(MotionBlock { start, duration, interpolate, position });
+        let headphone = entry.child("headphoneVirtualise").map(parse_headphone).transpose()?;
+        result.push(MotionBlock { start, duration, interpolate, position, headphone });
     }
     if result.is_empty() {
         return Err(Error::invalid("ADM object must declare at least one position"));
     }
     Ok(result)
+}
+
+fn parse_headphone(element: &El) -> ReadResult<HeadphoneRender> {
+    let bypass = match element.attr("bypass").map(str::trim) {
+        None | Some("0" | "false") => false,
+        Some("1" | "true") => true,
+        _ => return Err(Error::invalid("invalid ADM headphone bypass")),
+    };
+    let direct_to_reverberant_db = element.attr("DRR").map_or(Ok(HeadphoneRender::DEFAULT_DRR), |value| {
+        value
+            .trim()
+            .parse()
+            .ok()
+            .filter(|ratio| HeadphoneRender::DRR.contains(ratio))
+            .ok_or_else(|| Error::invalid("invalid ADM headphone direct-to-reverberant ratio"))
+    })?;
+    Ok(HeadphoneRender { bypass, direct_to_reverberant_db })
 }
 
 fn time_attr(element: &El, key: &str) -> ReadResult<Option<f64>> {

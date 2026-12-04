@@ -418,8 +418,8 @@ mod tests {
         let groove = grooves.remove("Old").unwrap();
         assert_eq!(groove.info.settings, GrooveSettings::default());
         assert!(groove.info.comment.is_empty());
-        let mut notes = [Note { start: 0, length: 60, pitch: 60, velocity: 60, release_velocity: 55, channel: 3 }];
+        let mut notes = [Note { start: 0, length: 60, pitch: 60, velocity: 60, release_velocity: 55, muted: false, channel: 3 }];
         groove.apply(&mut notes, GrooveSettings { strength: 100.0, duration_strength: 100.0, velocity_strength: 100.0 });
-        assert_eq!(notes[0], Note { start: 15, length: 60, pitch: 60, velocity: 60, release_velocity: 55, channel: 3 });
+        assert_eq!(notes[0], Note { start: 15, length: 60, pitch: 60, velocity: 60, release_velocity: 55, muted: false, channel: 3 });
     }
 }

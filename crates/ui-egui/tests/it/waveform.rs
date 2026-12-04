@@ -105,3 +105,111 @@ fn overlapped_crossfades_show_the_outgoing_clip_too() {
     app.engine.execute("view.waveform_overlapped_crossfades", &json!({"value": true})).unwrap();
     assert_eq!(waveforms(&ctx, &mut app, "Bass", 0.0), plain + 1);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_session_waveform_refines_in_place_while_the_edit_tools_stay_available() {
+    use soundcraft_engine::{Engine, edit, io};
+    use soundcraft_model::{ChannelFormat, FileFormat, TrackKind};
+
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Progressive-Waveform").unwrap();
+    let document = root.join("Waveform.scraft");
+    let cache = root.join(".soundcraft-waveform-peaks");
+    let mut s = Session::new("Waveform", SampleRate::HZ_48000);
+    s.edit.zoom.samples_per_px = 256.0;
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Generated overview"));
+    let samples: Vec<f32> = (0..65_536)
+        .map(|i| {
+            if i % 109 == 57 {
+                0.875
+            } else if i % 2 == 0 {
+                0.125
+            } else {
+                -0.125
+            }
+        })
+        .collect();
+    let source =
+        io::add_source(&mut s, "Needle and floor", AudioBuffer { sample_rate: 48_000, channels: vec![samples.clone()] }, None, FileFormat::Wav);
+    let clip = Clip::audio(s.new_clip_id(), "Needle and floor", source, 4096, 0, samples.len() as i64);
+    let initial = (clip.id, clip.start, clip.length);
+    edit::place_clip(&mut s, track, clip);
+    Engine::new(s).execute("session.save_as", &json!({"path": document})).unwrap();
+
+    let mut app = SoundApp::new(Engine::default(), None, Services::default());
+    let ctx = egui::Context::default();
+    soundcraft_ui_egui::framework::install_headless(&ctx);
+    let raw = || RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))), ..Default::default() };
+    for _ in 0..4 {
+        let mut output = ctx.run_ui(raw(), |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        });
+        output.textures_delta.clear();
+    }
+    app.run("session.open", json!({"path": document})).unwrap();
+    // Hold the actual worker job to give the editor a repeatable cold-cache interval.
+    let delayed = app.engine.next_session_waveform().expect("a cold cache queues detailed peaks");
+    assert!(!cache.exists());
+    let positions =
+        |app: &SoundApp| app.engine.session().track(track).unwrap().clips().iter().map(|clip| (clip.id, clip.start, clip.length)).collect::<Vec<_>>();
+
+    let render = |app: &mut SoundApp| {
+        let mut out = ctx.run_ui(raw(), |ui| app.ui(ui));
+        out.textures_delta.clear();
+        let row = app.edit_layout.rows.iter().find(|(id, _)| *id == track.0).unwrap().1;
+        let [x0, _, x1, _] = app.edit_layout.timeline;
+        let lane = Rect::from_min_max(Pos2::new(x0, row[1]), Pos2::new(x1, row[3])).expand(1.0);
+        out.shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Mesh(mesh) if !mesh.vertices.is_empty() && mesh.vertices.iter().all(|v| lane.contains(v.pos)) => {
+                    Some(mesh.vertices.iter().map(|v| v.pos).collect::<Vec<_>>())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    render(&mut app);
+    let coarse = render(&mut app);
+    assert!(!coarse.is_empty(), "coarse waveform is visible");
+    let audio = app.engine.session().pool.get(source).unwrap();
+    assert_eq!(audio.channel(0).unwrap(), samples);
+    assert!(app.engine.session_waveform(audio).is_empty());
+    assert_eq!(positions(&app), [initial]);
+
+    app.run("edit.separate", json!({"tracks": [track.0], "at": 24_576})).unwrap();
+    assert_eq!(positions(&app).len(), 2, "Separate works before detail is ready");
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(positions(&app), [initial]);
+
+    let built = std::thread::spawn(move || delayed.build().unwrap()).join().unwrap();
+    app.engine.install_session_waveform(built);
+    let precise = render(&mut app);
+    assert!(!precise.is_empty());
+    assert_ne!(precise, coarse, "detailed peaks replaced the waveform mesh in the same clip");
+    assert_eq!(positions(&app), [initial]);
+    assert!(!app.engine.is_dirty());
+    assert!(cache.exists());
+
+    // On a second cold open the normal frame loop schedules and publishes a fresh waveform.
+    std::fs::remove_dir_all(&cache).unwrap();
+    app.run("session.open", json!({"path": document})).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let mut output = ctx.run_ui(raw(), |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        });
+        output.textures_delta.clear();
+        let audio = app.engine.session().pool.get(source).unwrap();
+        if !app.engine.session_waveform(audio).is_empty() {
+            assert_eq!(app.engine.session_waveform(audio)[0], craft_audio::peaks::Peaks::build(&samples));
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "normal application frame did not receive detailed peaks");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(positions(&app), [initial]);
+    std::fs::remove_dir_all(root).unwrap();
+}

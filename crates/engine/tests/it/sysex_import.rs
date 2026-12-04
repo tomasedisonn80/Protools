@@ -132,7 +132,7 @@ fn partial_copy_merge_exports_only_the_selected_midi_events() {
     let host = s.add_track(TrackKind::Midi, ChannelFormat::Stereo, None);
     let mut sequence = Sequence::default();
     for (tick, key) in [(119, 60), (120, 61), (240, 62), (360, 63), (480, 64)] {
-        sequence.notes.push(Note { start: tick, length: 180, pitch: key, velocity: 100, release_velocity: 64, channel: 0 });
+        sequence.notes.push(Note { start: tick, length: 180, pitch: key, velocity: 100, release_velocity: 64, muted: false, channel: 0 });
         sequence.ctrls.push(CtrlEvent { tick, channel: 0, kind: CtrlKind::Cc(11), value: i32::from(key) });
         sequence.sysex.push(SysExEvent { tick, status: 0xf0, data: vec![0x7d, key, 0xf7] });
     }

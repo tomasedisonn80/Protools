@@ -2,6 +2,7 @@ use super::bundle::save_session_bundle;
 #[cfg(test)]
 use super::import::add_source;
 use super::import::{MAX_IMPORT_SAMPLES, at_rate, relink_videos};
+use super::session_peaks::{PeakCacheKey, PeakLoad, SessionPeakCache};
 use super::{
     Arc, Engine, EngineError, MediaWrites, OsStr, Path, PathBuf, Result, SaveOptions, Session, SourceAudio, file_key, picture_copy, read_file,
     read_session_text, same_path, session_file, stored_path, write_session, write_session_files,
@@ -236,9 +237,15 @@ fn load_session(e: &mut Engine, path: &Path, links: Option<&Path>) -> Result<Vec
     let s = Session::from_json(&text).map_err(|err| EngineError::Io(err.to_string()))?;
     let backup = if links.is_none() { numbered_backup_origin(path, &s.name) } else { None };
     let links = links.or(backup.as_deref()).unwrap_or(path);
-    let (session, missing) = load_session_media(s, backup.as_deref().unwrap_or(path), links);
+    let mut peaks = PeakLoad::new(SessionPeakCache::new(links), e.progressive_waveforms);
+    let (session, missing) = load_session_media(s, backup.as_deref().unwrap_or(path), links, &mut peaks);
     e.replace_session(session);
     e.shared_cache_lease = lease;
+    e.session_waveforms = peaks.waveforms.unwrap_or_default();
+    if let Some(trace) = peaks.cache.as_ref().and_then(SessionPeakCache::trace) {
+        log::trace!("{trace}");
+        e.message(trace);
+    }
     // A backup is read as a new document, leaving the current project and the snapshot intact.
     // Names which aren't Unicode also need a new save location because engine paths are text.
     e.path = if backup.is_some() { None } else { path.to_str().map(str::to_owned) };
@@ -251,10 +258,10 @@ fn load_session(e: &mut Engine, path: &Path, links: Option<&Path>) -> Result<Vec
 pub(super) fn read_linked_session(path: &Path, links: &Path) -> Result<(Session, Vec<String>)> {
     let text = read_session_text(path)?;
     let session = Session::from_json(&text).map_err(|err| EngineError::Io(err.to_string()))?;
-    Ok(load_session_media(session, path, links))
+    Ok(load_session_media(session, path, links, &mut PeakLoad::new(None, false)))
 }
 
-fn load_session_media(mut s: Session, path: &Path, links: &Path) -> (Session, Vec<String>) {
+fn load_session_media(mut s: Session, path: &Path, links: &Path, peaks: &mut PeakLoad) -> (Session, Vec<String>) {
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut missing = Vec::new();
     let mut files = DecodedFiles::new();
@@ -269,16 +276,16 @@ fn load_session_media(mut s: Session, path: &Path, links: &Path) -> (Session, Ve
         } else if let Some(digest) = super::native_source::digest(&s, src.id) {
             stored_path(&src.path, links).map_err(|why| format!("{}: {why}", src.path)).and_then(|path| {
                 let bytes = super::native_source::verified_bytes(&path, digest).map_err(|error| error.to_string())?;
-                decode_source(&bytes, path.extension().and_then(OsStr::to_str), s.sample_rate.hz())
-                    .map_err(|why| format!("{}: {why}", path.display()))
+                decode_with_peaks(&bytes, &path, s.sample_rate.hz(), peaks).map_err(|why| format!("{}: {why}", path.display()))
             })
         } else if let Some(paths) = super::split_source::channel_paths(&s, src) {
             super::split_source::resolve(&paths, links)
-                .and_then(|paths| super::split_source::load(&paths, s.sample_rate.hz()))
-                .map(|(audio, _)| Arc::new(SourceAudio::new(audio)))
+                .and_then(|paths| decode_split_with_peaks(&paths, s.sample_rate.hz(), peaks))
                 .map_err(|error| error.to_string())
         } else {
-            stored_path(&src.path, links).map_err(|why| format!("{}: {why}", src.path)).and_then(|p| decode_file(&mut files, &p, s.sample_rate.hz()))
+            stored_path(&src.path, links)
+                .map_err(|why| format!("{}: {why}", src.path))
+                .and_then(|p| decode_file_with_peaks(&mut files, &p, s.sample_rate.hz(), peaks))
         };
         match decoded {
             Ok(audio) => s.pool.insert(src.id, audio),
@@ -293,23 +300,42 @@ fn load_session_media(mut s: Session, path: &Path, links: &Path) -> (Session, Ve
 
 /// Decode one source's audio file at the session rate.
 pub(super) fn decode_source(bytes: &[u8], ext: Option<&str>, rate: u32) -> std::result::Result<Arc<SourceAudio>, String> {
+    decode_buffer(bytes, ext, rate).map(|buffer| Arc::new(SourceAudio::new(buffer)))
+}
+
+pub(super) fn decode_buffer(bytes: &[u8], ext: Option<&str>, rate: u32) -> std::result::Result<craft_audio::AudioBuffer, String> {
     let (_, buf) = craft_audio::decode(bytes, ext).map_err(|err| err.to_string())?;
-    let buf = at_rate(buf, rate, MAX_IMPORT_SAMPLES).map_err(|e| e.message("too large to load"))?;
-    Ok(Arc::new(SourceAudio::new(buf)))
+    at_rate(buf, rate, MAX_IMPORT_SAMPLES).map_err(|e| e.message("too large to load"))
+}
+
+fn decode_with_peaks(bytes: &[u8], path: &Path, rate: u32, peaks: &mut PeakLoad) -> std::result::Result<Arc<SourceAudio>, String> {
+    let buffer = decode_buffer(bytes, path.extension().and_then(OsStr::to_str), rate)?;
+    let key = peaks.cache.as_ref().and_then(|cache| cache.slot([path], rate)).map(|slot| PeakCacheKey::from_file(slot, path, bytes, rate));
+    Ok(peaks.audio(buffer, key))
+}
+
+fn decode_split_with_peaks(paths: &[PathBuf], rate: u32, peaks: &mut PeakLoad) -> Result<Arc<SourceAudio>> {
+    if let Some(slot) = peaks.cache.as_ref().and_then(|cache| cache.slot(paths.iter().map(PathBuf::as_path), rate)) {
+        let (buffer, digest) = super::split_source::load_for_peaks(paths, rate)?;
+        return Ok(peaks.audio(buffer, Some(PeakCacheKey::new(slot, digest))));
+    }
+    super::split_source::load(paths, rate).map(|(buffer, _)| peaks.audio(buffer, None))
 }
 
 pub(crate) type DecodedFiles = std::collections::HashMap<PathBuf, std::result::Result<Arc<SourceAudio>, String>>;
 
-/// The audio of the file at `p` at `rate`, decoded the first time it is asked for. The error
-/// names the file.
-/// A file named in a session is hostile input too: a path that leaves the read root is not read.
+/// The audio of the file at `p` at `rate`, decoded the first time it is asked for.
 pub(crate) fn decode_file(files: &mut DecodedFiles, p: &Path, rate: u32) -> std::result::Result<Arc<SourceAudio>, String> {
+    decode_file_with_peaks(files, p, rate, &mut PeakLoad::new(None, false))
+}
+
+fn decode_file_with_peaks(files: &mut DecodedFiles, p: &Path, rate: u32, peaks: &mut PeakLoad) -> std::result::Result<Arc<SourceAudio>, String> {
     crate::file_access::check_read(p)?;
     files
         .entry(file_key(p))
         .or_insert_with(|| {
             let bytes = read_file(p).map_err(|_| p.display().to_string())?;
-            decode_source(&bytes, p.extension().and_then(OsStr::to_str), rate).map_err(|err| format!("{}: {err}", p.display()))
+            decode_with_peaks(&bytes, p, rate, peaks).map_err(|err| format!("{}: {err}", p.display()))
         })
         .clone()
 }
@@ -410,7 +436,7 @@ mod save_tests {
         let track = session.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Pattern"));
         let clip = session.new_clip_id();
         let mut sequence = soundcraft_midi::Sequence::default();
-        sequence.notes.push(soundcraft_midi::Note { start: 0, length: 480, pitch: 60, velocity: 90, release_velocity: 64, channel: 0 });
+        sequence.notes.push(soundcraft_midi::Note { start: 0, length: 480, pitch: 60, velocity: 90, release_velocity: 64, muted: false, channel: 0 });
         crate::edit::place_clip(session, track, Clip::midi(clip, "Phrase", 12_000, 24_000, sequence));
         engine.execute("session.save_as", &json!({"path": original.join("Original.scraft")})).unwrap();
         let template = library.join("With media.scraft");

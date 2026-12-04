@@ -369,6 +369,7 @@ pub fn tree() -> Vec<MenuNode> {
     insert_path(&mut roots, "Edit > Selection > Audition Selection End");
     insert_path(&mut roots, "Options > Monitor MIDI on Selected Instrument");
     insert_path(&mut roots, "Options > Fit MIDI Recordings to Bars");
+    insert_path(&mut roots, "Options > Record at Half Speed");
     insert_path(&mut roots, "View > Waveforms > Increase Selected Track Scale");
     insert_path(&mut roots, "View > Waveforms > Decrease Selected Track Scale");
     insert_path(&mut roots, "View > Waveforms > Match to Top Audio Track");
@@ -643,7 +644,9 @@ fn checked_state(app: &SoundApp, path: &str, id: Option<&str>) -> bool {
         Some("options.loop_playback") => e.loop_playback,
         Some("options.loop_record") => e.loop_record,
         Some("options.quickpunch") => e.quickpunch,
+        Some("options.trackpunch") => e.record_mode == "trackpunch",
         Some("options.pre_post_roll") => e.pre_post_roll,
+        Some("options.record_half_speed") => e.flag("options.record_half_speed"),
         Some("options.link_timeline_edit") => e.link_timeline_edit,
         Some("options.link_track_edit") => e.link_track_edit,
         Some("options.insertion_follows_playback") => e.insertion_follows_playback,

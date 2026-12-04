@@ -1,14 +1,18 @@
 //! The built-in plugins and their registry.
 
 pub mod auto_pan;
+pub mod band_splitter;
 pub mod convolution;
 pub mod drums;
 pub mod dynamics;
 pub mod eq;
 pub mod formant;
 pub mod freq_shifter;
+pub mod guitar_amp;
+pub mod guitar_cabinet;
 pub mod harmonic;
 pub mod modulation;
+pub mod multiband;
 pub mod pitch;
 pub mod reverb;
 pub mod sampler;
@@ -22,7 +26,9 @@ use crate::{Plugin, PluginInfo};
 pub(crate) static REGISTRY: &[&PluginInfo] = &[
     &eq::EQ1_INFO,
     &eq::EQ7_INFO,
+    &band_splitter::INFO,
     &dynamics::COMP_INFO,
+    &multiband::INFO,
     &dynamics::GATE_INFO,
     &dynamics::DEESS_INFO,
     &dynamics::MAX_INFO,
@@ -39,9 +45,11 @@ pub(crate) static REGISTRY: &[&PluginInfo] = &[
     &modulation::RING_INFO,
     &freq_shifter::FREQ_SHIFTER_INFO,
     &harmonic::SAT_INFO,
+    &guitar_amp::INFO,
     &harmonic::LOFI_INFO,
     &harmonic::RECT_INFO,
     &harmonic::SUB_INFO,
+    &guitar_cabinet::INFO,
     &pitch::PITCH_INFO,
     &formant::FORMANT_INFO,
     &utility::SHIFT_INFO,
@@ -61,7 +69,9 @@ pub(crate) fn instantiate(id: &str) -> Option<Box<dyn Plugin>> {
     Some(match id {
         "eq_1band" => Box::new(eq::Eq1::new()),
         "eq_7band" => Box::new(eq::Eq7::new()),
+        "band_splitter" => Box::new(band_splitter::BandSplitter::new()),
         "compressor" => Box::new(dynamics::Compressor::new()),
+        "multiband_compressor" => Box::new(multiband::MultibandCompressor::new()),
         "expander_gate" => Box::new(dynamics::ExpanderGate::new()),
         "de_esser" => Box::new(dynamics::DeEsser::new()),
         "maximizer" => Box::new(dynamics::Maximizer::new()),
@@ -78,9 +88,11 @@ pub(crate) fn instantiate(id: &str) -> Option<Box<dyn Plugin>> {
         "ring_mod" => Box::new(modulation::RingMod::new()),
         "freq_shifter" => Box::new(freq_shifter::FreqShifter::new()),
         "saturator" => Box::new(harmonic::Saturator::new()),
+        "guitar_amp" => Box::new(guitar_amp::GuitarAmp::new()),
         "lofi" => Box::new(harmonic::LoFi::new()),
         "rectifier" => Box::new(harmonic::Rectifier::new()),
         "subharmonic" => Box::new(harmonic::SubHarmonic::new()),
+        "guitar_cabinet" => Box::new(guitar_cabinet::GuitarCabinet::new()),
         "pitch_shifter" => Box::new(pitch::PitchShifter::new()),
         "formant_shifter" => Box::new(formant::FormantShifter::new()),
         "time_shift" => Box::new(utility::TimeShift::new()),

@@ -707,6 +707,7 @@ pub struct SoundApp {
     pub recorder: Option<soundcraft_playback::record::Recorder>,
     /// A take pass containing mixer buses records from the output callback instead.
     routed_recorder: Option<soundcraft_playback::record::Recorder>,
+    track_punches: std::collections::BTreeMap<TrackId, app::TrackPunch>,
     record_start: Samples,
     waiting_for_midi_note: bool,
     pending_online_record: Option<crate::state::PendingOnlineRecord>,
@@ -720,6 +721,7 @@ pub struct SoundApp {
     /// MIDI device input, opened on the first frame of an app that has an audio engine.
     pub midi_inputs: Option<soundcraft_playback::midi::MidiInputs>,
     notation_companion: Option<std::path::PathBuf>,
+    pub(crate) instrument_midi_learning: Option<(TrackId, &'static str, &'static str)>,
     midi_activity: app::MidiActivity,
     computer_keyboard: midi_keyboard::ComputerKeyboard,
     /// When the MIDI ports were last looked for (app uptime, seconds).
@@ -790,6 +792,7 @@ pub struct SoundApp {
     pub(crate) color_palette: panels::windows::ColorPaletteState,
     pub(crate) workspace_windows: panels::windows::WorkspaceWindows,
     media_tasks: media_tasks::MediaTasks,
+    waveform_worker: Option<std::sync::mpsc::Receiver<Option<soundcraft_engine::io::SessionWaveformResult>>>,
     pub(crate) transcript_window: panels::windows::TranscriptWindow,
     pub preferences: preferences::PreferencesState,
     clip_list_selection: Option<panels::ClipListSelection>,

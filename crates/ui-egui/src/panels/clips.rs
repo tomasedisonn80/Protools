@@ -640,7 +640,7 @@ mod tests {
         let folder = TestFolder::new("soundcraft-midi-clip-list");
         let file = folder.0.join("Phrase.mid");
         let sequence = Sequence {
-            notes: vec![Note { channel: 3, pitch: 61, velocity: 98, release_velocity: 70, start: 120, length: 480 }],
+            notes: vec![Note { channel: 3, pitch: 61, velocity: 98, release_velocity: 70, muted: false, start: 120, length: 480 }],
             ctrls: vec![CtrlEvent { channel: 3, kind: CtrlKind::Cc(11), tick: 200, value: 101 }],
             ..Default::default()
         };

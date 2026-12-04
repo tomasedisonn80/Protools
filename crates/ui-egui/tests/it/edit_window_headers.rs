@@ -494,7 +494,7 @@ fn alt_drag_prints_one_midi_clip_onto_an_audio_lane_and_keeps_the_source() {
     let print = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Print"));
     let id = session.new_clip_id();
     let sequence = soundcraft_midi::Sequence {
-        notes: vec![soundcraft_midi::Note { start: 0, length: 480, pitch: 64, velocity: 100, release_velocity: 64, channel: 0 }],
+        notes: vec![soundcraft_midi::Note { start: 0, length: 480, pitch: 64, velocity: 100, release_velocity: 64, muted: false, channel: 0 }],
         ..soundcraft_midi::Sequence::default()
     };
     let clip = Clip::midi(id, "Original cue", 0, 24_000, sequence);

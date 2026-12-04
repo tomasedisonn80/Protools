@@ -89,9 +89,64 @@ impl StripMeter {
         for (p, b) in self.peaks.iter_mut().zip(bufs.iter()) {
             *p = peak(b.get(..frames).unwrap_or(&[]));
         }
+        self.finish_peaks(gr);
+    }
+
+    fn finish_peaks(&mut self, gr: f32) {
         let last = self.peaks.len().saturating_sub(1);
         self.peak = [self.peaks.first().copied().unwrap_or(0.0), self.peaks.get(1.min(last)).copied().unwrap_or(0.0)];
         self.gain_reduction_db = gr;
+    }
+}
+
+/// Delays the measured signal on the meter path only. The shared ring offset is advanced
+/// once for the block, so transients on separate channels keep the same presentation time.
+#[derive(Default)]
+pub(super) struct MeterDelay {
+    pub(super) frames: usize,
+    offset: usize,
+    rings: Vec<Vec<f32>>,
+}
+
+impl MeterDelay {
+    pub(super) fn clear(&mut self) {
+        self.offset = 0;
+        for ring in &mut self.rings {
+            ring.fill(0.0);
+        }
+    }
+
+    pub(super) fn measure(&mut self, meter: &mut StripMeter, input: &[Vec<f32>], frames: usize, delay: usize) {
+        if self.frames != delay || self.rings.len() != input.len() {
+            self.offset = 0;
+            self.frames = delay;
+            self.rings.resize_with(input.len(), Vec::new);
+            for ring in &mut self.rings {
+                ring.resize(delay, 0.0);
+                ring.fill(0.0);
+            }
+        }
+        if delay == 0 {
+            meter.measure(input, frames, 0.0);
+            return;
+        }
+        meter.peaks.resize(input.len(), 0.0);
+        let mut end = self.offset;
+        for ((peak, ring), input) in meter.peaks.iter_mut().zip(&mut self.rings).zip(input) {
+            let mut at = self.offset;
+            *peak = 0.0;
+            for frame in 0..frames {
+                let sample = input.get(frame).copied().unwrap_or_default();
+                *peak = finite_peak(*peak, std::mem::replace(&mut ring[at], sample));
+                at += 1;
+                if at == delay {
+                    at = 0;
+                }
+            }
+            end = at;
+        }
+        self.offset = end;
+        meter.finish_peaks(0.0);
     }
 }
 
