@@ -15,6 +15,7 @@ pub(super) fn menu(app: &mut SoundApp, ui: &mut Ui, track: TrackId, slot: usize,
             let _ = app.run("mix.multi_mono", json!({"track": track, "slot": slot, "value": enabled}));
         }
         if enabled {
+            ui.menu_button(crate::localization::text("Link Mono Channels"), |ui| linked_channels(app, ui, track, slot, width));
             for channel in 1..=width {
                 ui.menu_button(crate::localized_format!("Channel {}", channel), |ui| {
                     channel_parameters(app, ui, track, slot, channel, insert, info);
@@ -22,6 +23,17 @@ pub(super) fn menu(app: &mut SoundApp, ui: &mut Ui, track: TrackId, slot: usize,
             }
         }
     });
+}
+
+fn linked_channels(app: &mut SoundApp, ui: &mut Ui, track: TrackId, slot: usize, width: usize) {
+    let channels = multi_mono::linked_channels(&app.engine.session().edit, track, slot, width);
+    for channel in 1..=width {
+        let mut linked = channels.contains(&channel);
+        if ui.checkbox(&mut linked, crate::localized_format!("Link Channel {}", channel)).changed() {
+            let selected: Vec<_> = (1..=width).filter(|&n| if n == channel { linked } else { channels.contains(&n) }).collect();
+            let _ = app.run("mix.multi_mono_link", json!({"track": track, "slot": slot, "channels": selected}));
+        }
+    }
 }
 
 fn channel_parameters(app: &mut SoundApp, ui: &mut Ui, track: TrackId, slot: usize, channel: usize, insert: &Insert, info: &PluginInfo) {
@@ -79,5 +91,10 @@ mod tests {
         h.run_steps(2);
         assert!(h.query_all_by_label("Channel 1").count() > 0);
         assert!(h.query_all_by_label("Channel 2").count() > 0);
+        h.get_by_label("Link Mono Channels").click();
+        h.run_steps(2);
+        h.get_by_label("Link Channel 1").click();
+        h.run_steps(2);
+        assert_eq!(multi_mono::linked_channels(&h.state().engine.session().edit, track, 0, 2), [1]);
     }
 }

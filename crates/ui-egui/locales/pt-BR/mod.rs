@@ -2074,6 +2074,8 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Save two compatible presets to audition them in sequence" => "Salve dois presets compatíveis para ouvi-los em sequência",
         "Compare Preset" => "Comparar preset",
         "Multi-Mono" => "Multimono",
+        "Link Channel {}" => "Vincular canal {}",
+        "Link Mono Channels" => "Vincular canais mono",
         "Independent Mono Channels" => "Canais mono independentes",
         "Use Shared Value" => "Usar valor compartilhado",
         "Set Multi-Mono Insert" => "Configurar insert multimono",

@@ -2350,3 +2350,5 @@ automation	trim	微调
 	Choose Collection	选择集合
 	Lock Picture Edits	锁定画面编辑
 	Sample End	采样终点
+	Link Mono Channels	链接单声道通道
+	Link Channel {}	链接通道 {}

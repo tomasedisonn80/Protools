@@ -12,8 +12,8 @@ use soundcraft_model::{
 };
 
 mod convolution;
-mod insert_transfer;
 mod insert_settings;
+mod insert_transfer;
 mod multi_mono;
 mod session_presets;
 
@@ -254,6 +254,15 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!("mix.insert_active", "Set Insert Active", [], None, "{track?, slot, value?: bool}", has_selection, insert_active),
         cmd!("mix.multi_mono", "Set Multi-Mono Insert", [], None, "{track?, slot, value?: bool}", has_selection, multi_mono::set_mode),
+        cmd!(
+            "mix.multi_mono_link",
+            "Link Mono Channels",
+            [],
+            None,
+            "{track?, slot, channels?: [one-based channels]}; empty clears the group",
+            has_selection,
+            multi_mono::set_links
+        ),
         cmd!(
             "mix.multi_mono_parameter",
             "Set Mono Channel Parameter",

@@ -749,6 +749,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Save two compatible presets to audition them in sequence" => "Enregistrez deux préréglages compatibles pour les écouter à la suite",
         "Compare Preset" => "Comparer le préréglage",
         "Multi-Mono" => "Multi-mono",
+        "Link Channel {}" => "Lier le canal {}",
+        "Link Mono Channels" => "Lier les canaux mono",
         "Independent Mono Channels" => "Canaux mono indépendants",
         "Use Shared Value" => "Utiliser la valeur commune",
         "Set Multi-Mono Insert" => "Configurer l’insert multi-mono",
