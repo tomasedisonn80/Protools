@@ -1,9 +1,9 @@
 # Codex-Dex Linux verification
 
-Candidate `832ae3e5` has Linux regression evidence for **680** of the [1,000 inventoried workflows](parity.md).
-**320** inventory entries remain open.
+Candidate `0f2abc6e` has Linux regression evidence for **689** of the [1,000 inventoried workflows](parity.md).
+**311** inventory entries remain open.
 
-All 18 selected Linux tests passed in the latest checkpoint. Ten new workflows cover Workspace catalog tags and batch comments, plugin grouping by format, category or manufacturer, independent input activation, temporary group fader override, editable surround positions and record-safe, and portable session copies that change sample rate or rebuild reproducible elastic audio. The scoped file-access guard passed.
+All 19 selected Linux tests passed in the latest checkpoint. Nine new workflows cover transfer-only media, portable Workspace catalog copies, picture draft quality and secondary timecode, isolated drum pad audio and delay, editable clip-group trimming, and renderer monitor comparison and preset recall. The renderer tests also measured the device feed while checking that the authored mix stayed sample-identical. The scoped file-access guard passed.
 
 The full native Linux desktop and CLI build at `33333272` passed an Xvfb playtest. It reopened an
 11-track project, exercised automation and range selection in the MIDI and Score editors, and tiled
@@ -89,6 +89,9 @@ simulated devices.
 | DX-111 | Copy an external media source into the open session and switch its link | `collecting_a_shared_external_source_preserves_playback_after_save_and_reopen` |
 | DX-112 | Inspect and cancel a pending media task from one window | `task_manager_shows_real_media_copy_progress_and_cancels_without_publishing_partial_output` |
 | DX-113 | Defer background media work while playback is active | `task_manager_defers_a_running_copy_and_pending_media_during_session_playback_then_resumes_on_stop` |
+| DX-115 | Designate a source volume for transfer only | `workspace_imports_from_a_transfer_only_folder_and_reopens_with_the_folder_unavailable` |
+| DX-116 | Choose which compatible directory tree to copy a catalog's assets into | `workspace_collects_same_named_catalog_assets_and_reopens_the_moved_portable_catalog` |
+| DX-117 | Display two independent timecode rates for the same timeline position | `both_timecodes_resolve_the_same_sample_with_a_nonzero_project_origin` · `big_counter_shows_aligned_24_and_drop_frame_timecodes_together` |
 | DX-119 | Apply a video pull factor independently of audio | `picture_pull_uses_exact_clock_ratios_at_the_trimmed_source_anchor` · `picture_pull_shifts_the_decoded_frame_without_moving_the_audio_cue` |
 | DX-120 | Spot to a saved user timestamp instead of the source time | `spot_uses_a_reopened_user_time_stamp_without_changing_the_original_stamp` |
 | DX-124 | Configure the picture viewer for a specified display color space | `video_viewer_encodes_a_generated_color_chart_in_srgb_and_display_p3` |
@@ -275,6 +278,8 @@ simulated devices.
 | DX-384 | Change pitch for one drum sequencer step without retuning the pad | `sequencer_step_pitch_transposes_only_that_hit_and_keeps_the_assigned_pad` |
 | DX-385 | Pan individual hits from one programmed drum pad | `sequencer_step_pan_places_individual_hits_left_center_and_right` |
 | DX-386 | Export a programmed instrument pattern as MIDI | `export_pattern_midi_keeps_rows_velocities_timing_and_selected_length` |
+| DX-387 | Render each instrument pattern lane as an isolated audio file | `export_pattern_lane_audio_delivers_isolated_pads_with_common_start_and_length` |
+| DX-388 | Blend per-pad effect sends inside one drum instrument | `internal_delay_send_echoes_one_pad_while_the_other_remains_dry` · `drum_pad_solo_in_the_instrument_window_preserves_existing_mute_settings` |
 | DX-395 | Balance early reflections independently of the reverb tail | `early_reflection_level_changes_only_early_reverb_and_tail_can_be_muted_independently` |
 | DX-399 | Read momentary, short-term and integrated loudness while mixing | `live_main_output_tracks_loudness_windows_across_a_level_change_and_reset` · `desktop_loudness_window_exposes_playing_pcm_and_reset_to_accessibility` |
 | DX-400 | Inspect a rolling graph of loudness and true peak | `loudness_history_retains_only_its_latest_minute_in_sample_order` · `desktop_loudness_window_exposes_playing_pcm_and_reset_to_accessibility` |
@@ -516,6 +521,7 @@ simulated devices.
 | DX-760 | Change the length of one loop unit while keeping the loop's outer span | `trimming_the_first_loop_unit_refills_four_seconds_and_keeps_the_last_partial_repeat` · `trimming_the_first_repetition_repeats_the_shorter_unit_inside_the_original_loop_span` |
 | DX-761 | Make a clip group from a range containing partial clips and silence | `range_group_moves_partial_audio_and_trailing_silence_after_reopen` · `grabbing_a_partial_range_group_moves_its_audio_and_trailing_gap_together` |
 | DX-762 | Nest groups and ungroup only the outer layer | `nested_groups_move_together_and_ungroup_one_level_at_a_time_after_reopen` |
+| DX-763 | Trim an entire clip group nondestructively across member tracks | `trimming_a_mixed_group_restores_audio_handles_and_original_midi_after_reopen` |
 | DX-766 | Switch each selected track to its next or previous playlist | `shift_arrow_cycles_each_edit_track_from_its_own_playlist` |
 | DX-767 | Transfer a clip between compatible alternate playlist lanes on different tracks | `alternate_transfer_preserves_clip_identity_and_rejects_incompatible_or_active_lanes` · `dragging_an_alternate_clip_between_tracks_preserves_the_main_playlists_and_undoes_once` |
 | DX-768 | Hide and reveal individual alternate lanes from the Track List | `track_list_can_hide_and_reveal_one_alternate_playlist_lane` |
@@ -525,6 +531,7 @@ simulated devices.
 | DX-775 | Set a picture engine raster independent of imported media dimensions | `rendered_movie_keeps_a_fixed_canvas_for_two_original_picture_sizes` · `video_window_presents_two_source_sizes_at_the_chosen_picture_raster` |
 | DX-776 | Match new picture imports to the session's established video rate | `importing_with_a_picture_rate_match_rejects_mismatches_before_editing` · `video_window_enables_picture_rate_matching_and_reports_the_reference` |
 | DX-777 | Warn when the video rate and session timecode rate differ | `frame_rate_mismatch_compares_fractional_rates_and_ignores_drop_frame_numbering` · `matching_the_timecode_rate_clears_the_warning_and_keeps_the_picture` |
+| DX-778 | Choose playback quality to reduce video processing work | `draft_picture_shows_the_same_frame_with_fewer_pixels_without_moving_edits` · `draft_converts_a_quarter_as_many_pixels_and_preserves_the_full_source_frame` |
 | DX-780 | Import several picture clips with a chosen gap between them | `batch_picture_import_preserves_order_and_exact_gaps_in_one_undo` · `video_import_dialog_accepts_multiple_files_and_a_keyboard_entered_gap` |
 | DX-781 | Place picture at its embedded movie timecode during import | `embedded_movie_timecode_maps_source_frames_to_an_exact_project_sample` · `video_import_dialog_switches_between_embedded_timecode_and_an_explicit_position` |
 | DX-782 | Replace the active picture playlist during import while retaining alternate edits | `replacing_picture_changes_only_the_active_playlist_and_undo_restores_the_cut` · `video_import_dialog_can_replace_a_chosen_active_playlist` |
@@ -572,6 +579,8 @@ simulated devices.
 | DX-830 | Import available bed and object input assignments from a connected renderer | `renderer_import_keeps_named_formats_and_reports_conflicts_without_reassigning_a_bus` · `renderer_window_imports_remote_bed_and_objects_and_shows_the_unrelated_name_conflict` |
 | DX-831 | Generate an initial set of bed and object paths for an internal renderer | `renderer_defaults_keep_their_addresses_and_do_not_repurpose_existing_bus_names` · `renderer_creates_repeatable_bed_and_object_input_paths_from_the_window` |
 | DX-832 | Mute all beds or all objects independently for monitor playback | `renderer_mutes_bed_and_object_pcm_independently_without_changing_the_document` |
+| DX-834 | Compare current renderer trim and downmix settings with defaults for new sessions | `renderer_monitor_compares_session_and_new_defaults_before_copying_each_scope` · `renderer_monitor_trim_and_downmix_change_device_pcm_without_changing_authored_mix` |
+| DX-835 | Recall portable renderer trim and downmix presets by name | `two_named_renderer_presets_export_and_recall_in_an_independent_session` |
 | DX-845 | Keep track timebase, input and solo-safe state after Commit | `commit_retains_track_timebase_input_and_solo_safe_without_running_rendered_inserts_twice` · `commit_menu_retains_tick_timebase_input_and_solo_safe` |
 | DX-846 | Extend or merge committed clips based on actual insert tails | `commit_merges_bridging_tails_and_captures_the_full_reported_insert_chain` |
 | DX-847 | Choose whether Commit renders volume, mute and pan or carries them as editable automation | `commit_can_bake_or_retain_volume_pan_and_mute_automation_with_equivalent_pcm` |
