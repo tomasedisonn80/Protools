@@ -211,7 +211,8 @@ fn pan_knobs_turn_a_tenth_as_far_with_ctrl_held() {
             assert!((0.08..=0.12).contains(&ratio), "{label}: {name}-drag turned it {fine}, a plain drag {plain}");
         }
     }
-    assert!(h.state().ui.send_window.is_some(), "the drags closed the Send window");
+    let vox = h.state().engine.session().tracks[0].id;
+    assert!(h.state().ui.send_windows.contains(&(vox, 0)), "the drags closed the Send window");
 }
 
 /// The Level value box of a send's options menu still shows its value in dB.
