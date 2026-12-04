@@ -127,6 +127,7 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                     crate::sampler_window::sample_strip(app, ui, tid, &ins);
                 }
                 if instrument && ins.plugin == soundcraft_model::drum_samples::DRUM_SYNTH_ID {
+                    drum_pads::show(app, ui, tid, &ins);
                     super::drum_samples::draw(app, ui, tid, &ins);
                     ui.add_space(4.0);
                 }
