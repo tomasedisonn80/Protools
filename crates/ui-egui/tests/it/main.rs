@@ -8,6 +8,7 @@ mod audio_device;
 mod auto_rename;
 mod bounce;
 mod bounce_dialog;
+mod clip_export;
 mod clip_gain_fader;
 mod clip_looping;
 mod clip_menu;

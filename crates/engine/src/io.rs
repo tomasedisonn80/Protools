@@ -1138,17 +1138,22 @@ impl From<StripNames> for soundcraft_model::AutoName {
 /// Write each clip as a WAV file named after it into `dir` (in the browser, delivered by name
 /// through [`write_file`]). Returns how many were written.
 pub fn export_clips(e: &Engine, ids: &[soundcraft_model::ClipId], dir: &str) -> Result<usize> {
+    export_clips_with(e, ids, dir, &EncodeOptions::default())
+}
+
+pub(crate) fn export_clips_with(e: &Engine, ids: &[soundcraft_model::ClipId], dir: &str, options: &EncodeOptions) -> Result<usize> {
     let s = e.session();
+    let extension = options.format.extension();
     make_dir(dir)?;
     let mut names = ClipNames::default();
     for id in ids {
         let Some((t, c)) = s.find_clip(*id) else { continue };
         let audio = soundcraft_mix::render_clips(s, t, c.range());
         let buf = AudioBuffer { sample_rate: s.sample_rate.hz(), channels: audio };
-        let bytes = craft_audio::encode(&buf, &EncodeOptions::default()).map_err(|err| EngineError::Io(err.to_string()))?;
+        let bytes = craft_audio::encode(&buf, options).map_err(|err| EngineError::Io(format!("{}: {err}", c.name)))?;
         let stem = sanitize_name(&c.name);
         if cfg!(target_arch = "wasm32") {
-            let path = clip_file(dir, &stem, &mut names, Path::exists)?;
+            let path = clip_file(dir, &stem, extension, &mut names, Path::exists)?;
             write_file(&path.to_string_lossy(), &bytes)?;
             continue;
         }
@@ -1158,7 +1163,7 @@ pub fn export_clips(e: &Engine, ids: &[soundcraft_model::ClipId], dir: &str) -> 
         // looked at, never resolved, so the root check does not stop the search for a free name.
         // The folder itself was checked above.
         let (mut file, path) = loop {
-            let path = clip_file(dir, &stem, &mut names, |p| std::fs::symlink_metadata(p).is_ok())?;
+            let path = clip_file(dir, &stem, extension, &mut names, |p| std::fs::symlink_metadata(p).is_ok())?;
             crate::file_access::check_write(&path).map_err(EngineError::Io)?;
             match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(f) => break (f, path),
@@ -1180,11 +1185,11 @@ struct ClipNames {
     next: std::collections::HashMap<String, u32>,
 }
 
-/// The first of `<stem>.wav`, `<stem>-2.wav`, … in `dir` that is neither `on_disk` nor already
-/// named by this export, recorded in `names`: the browser has no disk to look at, so same-named
+/// The first available file named for the clip and format in `dir`, considering `on_disk` and
+/// names already reserved by this export. The browser has no disk to look at, so same-named
 /// clips are kept apart by `names`.
-fn clip_file(dir: &str, stem: &str, names: &mut ClipNames, on_disk: impl Fn(&Path) -> bool) -> Result<PathBuf> {
-    let file = |k: u32| Path::new(dir).join(if k < 2 { format!("{stem}.wav") } else { format!("{stem}-{k}.wav") });
+fn clip_file(dir: &str, stem: &str, extension: &str, names: &mut ClipNames, on_disk: impl Fn(&Path) -> bool) -> Result<PathBuf> {
+    let file = |k: u32| Path::new(dir).join(if k < 2 { format!("{stem}.{extension}") } else { format!("{stem}-{k}.{extension}") });
     let mut k = names.next.get(stem).copied().unwrap_or(1);
     let mut path = file(k);
     while on_disk(&path) || names.taken.contains(&path) {

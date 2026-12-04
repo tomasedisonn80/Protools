@@ -238,11 +238,20 @@ pub fn specs() -> Vec<CommandSpec> {
             if ids.is_empty() {
                 return Err(bad("file.export_clips", "no clips selected"));
             }
+            let format_name = match p.get("format") {
+                None => "wav",
+                Some(value) => value.as_str().ok_or_else(|| bad("file.export_clips", "`format` must be a string"))?,
+            };
+            let format = craft_audio::encode_format_for(format_name)
+                .ok_or_else(|| bad("file.export_clips", format!("cannot write `{format_name}` files")))?;
+            let options = craft_audio::EncodeOptions::new(format);
             for (t, c) in ids.iter().filter_map(|id| e.session().find_clip(*id)) {
-                let channels = e.session().track(t).map_or(1, |x| x.channels());
+                let channels = e.session().track(t).map_or(1, |track| track.channels().max(1));
                 crate::io::refuse_longer(e.session(), "file.export_clips", &c.name, "export", c.length, crate::io::render_limit(channels))?;
+                options.check(e.session().sample_rate.hz(), channels as u16)
+                    .map_err(|error| bad("file.export_clips", format!("{}: {error}", c.name)))?;
             }
-            let n = crate::io::export_clips(e, &ids, &dir)?;
+            let n = crate::io::export_clips_with(e, &ids, &dir, &options)?;
             Ok(json!({"written": n, "dir": dir}))
         }),
         cmd!(noundo "file.export_selected_tracks_as_session", "Selected Tracks as New Session...", ["File", "Export"], None, "{path, tracks?, replace?: false}", has_selection, |e, p| {

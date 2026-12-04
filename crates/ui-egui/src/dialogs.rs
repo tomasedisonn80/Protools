@@ -186,6 +186,10 @@ pub enum Dialog {
         timecode: bool,
         audio: soundcraft_engine::io::MovieAudioCodec,
     },
+    ExportClips {
+        path: String,
+        format: EncodeFormat,
+    },
     RenameTrack {
         id: TrackId,
         name: String,
@@ -570,6 +574,7 @@ impl Dialogs {
             Dialog::Bounce { .. } => "bounce",
             Dialog::BounceResults(_) => "bounce_results",
             Dialog::BounceMovie { .. } => "bounce_movie",
+            Dialog::ExportClips { .. } => "export_clips",
             Dialog::RenameTrack { .. } => "rename_track",
             Dialog::EditAlternatePlaylist { rename: Some(_), .. } => "rename_alternate_playlist",
             Dialog::EditAlternatePlaylist { rename: None, .. } => "delete_alternate_playlist",
@@ -1141,6 +1146,32 @@ fn bounce_file_row(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String, for
     });
 }
 
+fn export_clips_form(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String, format: &mut EncodeFormat, enter: bool) -> Option<Value> {
+    ui.horizontal(|ui| {
+        crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(path).desired_width(420.0)), crate::localization::text("Folder path"));
+        if let Some(pick) = &app.services.pick_folder
+            && ui.button(crate::localization::text("Browse…")).clicked()
+            && let Some(folder) = pick(std::path::Path::new(path.as_str()))
+        {
+            match unicode(&folder) {
+                Ok(text) => *path = text.to_owned(),
+                Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
+            }
+        }
+    });
+    encode_format_form(ui, format);
+    buttons_enabled(ui, "Export", enter, !path.trim().is_empty()).then(|| json!({"dir": path, "format": format.extension()}))
+}
+
+fn encode_format_form(ui: &mut egui::Ui, format: &mut EncodeFormat) {
+    let label = |format: EncodeFormat| if format == EncodeFormat::Mp3 { "MP3" } else { format.container().name() };
+    egui::ComboBox::from_label(crate::localization::text("Format")).selected_text(label(*format)).show_ui(ui, |ui| {
+        for &choice in EncodeFormat::ALL.iter().filter(|format| format.is_built()) {
+            ui.selectable_value(format, choice, label(choice));
+        }
+    });
+}
+
 /// The path prompt's form; the command to run once it is confirmed.
 fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut String, key: &str, enter: bool) -> Option<(String, Value)> {
     let label = if key == "dir" { crate::localization::text("Folder path") } else { crate::localization::text("File path") };
@@ -1600,6 +1631,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::Bounce { .. } => "Bounce Mix",
         Dialog::BounceResults(_) => "Bounce Results",
         Dialog::BounceMovie { .. } => "Bounce Movie",
+        Dialog::ExportClips { .. } => "Export Clips as Files...",
         Dialog::RenameTrack { .. } => "Rename Track",
         Dialog::EditAlternatePlaylist { rename: Some(_), .. } => "Rename Alternate Playlist",
         Dialog::EditAlternatePlaylist { rename: None, .. } => "Delete Alternate Playlist",
@@ -1728,6 +1760,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         params["audio"] = json!(audio.id());
                         (cmd, params)
                     });
+                }
+                Dialog::ExportClips { path, format } => {
+                    action = export_clips_form(app, ui, path, format, enter).map(|params| ("file.export_clips".into(), params));
                 }
                 Dialog::RenameTrack { id, name } => {
                     name_field(ui, name);
@@ -2828,13 +2863,8 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
         bounce_default_folder_form(app, ui, path, default_folder, *format);
     }
     let have_source = bounce_sources::source_controls(ui, app.engine.session(), source, named_sources);
-    let format_label = |format: EncodeFormat| if format == EncodeFormat::Mp3 { "MP3" } else { format.container().name() };
     ui.horizontal(|ui| {
-        egui::ComboBox::from_label(crate::localization::text("Format")).selected_text(format_label(*format)).show_ui(ui, |ui| {
-            for &choice in EncodeFormat::ALL.iter().filter(|format| format.is_built()) {
-                ui.selectable_value(format, choice, format_label(choice));
-            }
-        });
+        encode_format_form(ui, format);
         ui.add_enabled_ui(*format != EncodeFormat::Mp3, |ui| {
             egui::ComboBox::from_label(crate::localization::text("Bit Depth")).selected_text(format!("{bit_depth}-bit")).show_ui(ui, |ui| {
                 for b in ["16", "24", "32f"] {
