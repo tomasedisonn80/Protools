@@ -13,6 +13,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const COMMAND: &str = "file.bounce_movie";
 static NEXT_PART: AtomicU64 = AtomicU64::new(0);
 
+/// Limit the number of independent offline mixes rendered at once.
+pub const MAX_MOVIE_AUDIO_STREAMS: usize = 16;
+
 fn bad(why: &str) -> EngineError {
     crate::cmd::bad(COMMAND, why)
 }
@@ -47,7 +50,7 @@ pub struct MovieBounceOptions {
     pub timecode: bool,
     pub replace: bool,
     pub codec: MovieAudioCodec,
-    pub source: Option<BusId>,
+    pub sources: Vec<Option<BusId>>,
 }
 
 struct PictureDelivery {
@@ -71,6 +74,7 @@ pub struct DeliveredMovie {
     pub bytes: u64,
     pub picture_frames: i64,
     pub audio_samples: Samples,
+    pub audio_streams: usize,
     pub range: Range,
     pub first_timecode_frame: Option<u32>,
     pub audio: MovieAudioCodec,
@@ -84,13 +88,9 @@ pub struct MovieBounce {
     part: MoviePart,
     replace: bool,
     picture: Option<Box<PictureDelivery>>,
-    audio: usize,
-    aac: Option<Box<AacDelivery>>,
+    audio: Vec<AudioDelivery>,
+    codec: MovieAudioCodec,
     range: Range,
-    mix: soundcraft_mix::RangeRender,
-    fold: Option<ChannelFormat>,
-    block: Vec<Vec<f32>>,
-    audio_done: Samples,
 }
 
 impl MovieBounce {
@@ -98,6 +98,9 @@ impl MovieBounce {
     pub fn new(session: Arc<Session>, path: &Path, requested: Range, opts: MovieBounceOptions) -> Result<Self> {
         if !path.extension().and_then(|s| s.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("mov")) {
             return Err(bad("the movie filename must end in .mov"));
+        }
+        if !(1..=MAX_MOVIE_AUDIO_STREAMS).contains(&opts.sources.len()) {
+            return Err(bad("choose between one and sixteen audio mixes"));
         }
         let sr = session.sample_rate;
         file_access::check_write(path).map_err(EngineError::Io)?;
@@ -121,8 +124,92 @@ impl MovieBounce {
         if range.is_empty() || range.len() > sr.samples(MAX_BOUNCE_SECS) {
             return Err(bad("choose a delivery range of up to four hours"));
         }
-        let (_, channels, fold, _) = bounce_layout(&session, opts.source, BounceFoldDown::Stereo);
-        let (audio_config, aac) = match opts.codec {
+        let audio = opts
+            .sources
+            .into_iter()
+            .map(|source| AudioDelivery::new(&session, path, range, opts.codec, source, &mut mux))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self { session, path: path.to_path_buf(), mux: Some(mux), part, replace: opts.replace, picture, audio, codec: opts.codec, range })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn range(&self) -> Range {
+        self.range
+    }
+
+    pub fn progress(&self) -> f32 {
+        let samples: Samples = self.audio.iter().map(|audio| audio.done).sum();
+        let audio = samples as f32 / (self.range.len().max(1) as f32 * self.audio.len() as f32);
+        self.picture.as_ref().map_or(audio, |picture| {
+            let progress = (picture.next - picture.first) as f32 / (picture.end - picture.first).max(1) as f32;
+            (progress + audio) * 0.5
+        })
+    }
+
+    pub fn step(&mut self, mut more: impl FnMut() -> bool) -> Result<Option<DeliveredMovie>> {
+        loop {
+            let video_at = self.picture.as_ref().and_then(|picture| picture.next_at(&self.session));
+            let audio = self.audio.iter_mut().filter(|audio| audio.done < self.range.len()).min_by_key(|audio| audio.done);
+            let mux = self.mux.as_mut().ok_or_else(|| bad("movie has already finished"))?;
+            if let Some(audio) = audio
+                && video_at.is_none_or(|at| self.range.start + audio.done <= at)
+            {
+                audio.write(&self.session, &self.path, mux)?;
+            } else if let (Some(picture), Some(at)) = (&mut self.picture, video_at) {
+                picture.write(&self.session, &self.path, mux, at)?;
+            } else {
+                return self.finish().map(Some);
+            }
+            if !more() {
+                return Ok(None);
+            }
+        }
+    }
+
+    pub fn run(mut self) -> Result<DeliveredMovie> {
+        self.step(|| true)?.ok_or_else(|| bad("movie did not finish"))
+    }
+
+    fn finish(&mut self) -> Result<DeliveredMovie> {
+        let mut mux = self.mux.take().ok_or_else(|| bad("movie has already finished"))?;
+        for audio in &mut self.audio {
+            audio.finish(&self.path, &mut mux)?;
+        }
+        let output = mux.finish().map_err(|err| io_error(&self.path, err))?;
+        let bytes = if self.replace { output.complete(&self.part.0, &self.path)? } else { output.complete_new(&self.part.0, &self.path)? };
+        Ok(DeliveredMovie {
+            bytes,
+            picture_frames: self.picture.as_ref().map_or(0, |picture| picture.end - picture.first),
+            audio_samples: self.range.len(),
+            audio_streams: self.audio.len(),
+            range: self.range,
+            first_timecode_frame: self.picture.as_ref().and_then(|picture| picture.first_timecode_frame),
+            audio: self.codec,
+        })
+    }
+}
+
+struct AudioDelivery {
+    stream: usize,
+    aac: Option<Box<AacDelivery>>,
+    mix: soundcraft_mix::RangeRender,
+    fold: Option<ChannelFormat>,
+    block: Vec<Vec<f32>>,
+    done: Samples,
+}
+
+impl AudioDelivery {
+    fn new(session: &Session, path: &Path, range: Range, codec: MovieAudioCodec, source: Option<BusId>, mux: &mut Mp4Writer<Out>) -> Result<Self> {
+        let sr = session.sample_rate;
+        let name = match source {
+            Some(id) => session.bus(id).ok_or_else(|| bad("an audio mix is unavailable"))?.name.clone(),
+            None => "Main Mix".into(),
+        };
+        let (_, channels, fold, _) = bounce_layout(session, source, BounceFoldDown::Stereo);
+        let (mut audio_config, aac) = match codec {
             MovieAudioCodec::Pcm => {
                 let pcm = PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: channels as u32, sample_rate: sr.as_f64() };
                 (TrackConfig::new(SampleEntry::pcm(pcm), sr.hz()), None)
@@ -138,69 +225,19 @@ impl MovieBounce {
             }
         };
 
-        let audio = mux.add_track(audio_config).map_err(|err| io_error(path, err))?;
-        let mix = soundcraft_mix::RangeRender::new(&session, opts.source, range, BOUNCE_BLOCK_FRAMES);
-        Ok(Self {
-            session,
-            path: path.to_path_buf(),
-            mux: Some(mux),
-            part,
-            replace: opts.replace,
-            picture,
-            audio,
-            aac,
-            range,
-            mix,
-            fold,
-            block: vec![Vec::new(); channels],
-            audio_done: 0,
-        })
+        audio_config.handler_name = Some(name);
+        let stream = mux.add_track(audio_config).map_err(|err| io_error(path, err))?;
+        let mix = soundcraft_mix::RangeRender::new(session, source, range, BOUNCE_BLOCK_FRAMES);
+        Ok(Self { stream, aac, mix, fold, block: vec![Vec::new(); channels], done: 0 })
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    pub fn range(&self) -> Range {
-        self.range
-    }
-
-    pub fn progress(&self) -> f32 {
-        let audio = self.audio_done as f32 / self.range.len().max(1) as f32;
-        self.picture.as_ref().map_or(audio, |picture| {
-            let progress = (picture.next - picture.first) as f32 / (picture.end - picture.first).max(1) as f32;
-            (progress + audio) * 0.5
-        })
-    }
-
-    pub fn step(&mut self, mut more: impl FnMut() -> bool) -> Result<Option<DeliveredMovie>> {
-        loop {
-            let video_at = self.picture.as_ref().and_then(|picture| picture.next_at(&self.session));
-            if self.audio_done < self.range.len() && video_at.is_none_or(|at| self.range.start + self.audio_done <= at) {
-                self.write_audio()?;
-            } else if let (Some(picture), Some(at)) = (&mut self.picture, video_at) {
-                let mux = self.mux.as_mut().ok_or_else(|| bad("movie has already finished"))?;
-                picture.write(&self.session, &self.path, mux, at)?;
-            } else {
-                return self.finish().map(Some);
-            }
-            if !more() {
-                return Ok(None);
-            }
-        }
-    }
-
-    pub fn run(mut self) -> Result<DeliveredMovie> {
-        self.step(|| true)?.ok_or_else(|| bad("movie did not finish"))
-    }
-
-    fn write_audio(&mut self) -> Result<()> {
-        let (chunk, frames) = self.mix.next_block(&self.session).ok_or_else(|| bad("the audio mix ended before the delivery range"))?;
+    fn write(&mut self, session: &Session, path: &Path, mux: &mut Mp4Writer<Out>) -> Result<()> {
+        let (chunk, frames) = self.mix.next_block(session).ok_or_else(|| bad("the audio mix ended before the delivery range"))?;
         fill(&mut self.block, chunk, frames, self.fold, false, 1.0);
         if let Some(aac) = &mut self.aac {
             let channels: Vec<&[f32]> = self.block.iter().map(Vec::as_slice).collect();
             let packets = aac.encoder.encode(&channels);
-            self.write_aac(packets)?;
+            self.write_aac(path, mux, packets)?;
         } else {
             let mut pcm = Vec::with_capacity(frames * self.block.len() * 2);
             for i in 0..frames {
@@ -209,56 +246,35 @@ impl MovieBounce {
                     pcm.extend_from_slice(&value.to_le_bytes());
                 }
             }
-            self.write_sample(self.audio, &pcm, frames as u32)?;
+            mux.write_sample(self.stream, WriteSample { data: &pcm, duration: frames as u32, composition_offset: 0, is_sync: true })
+                .map_err(|err| io_error(path, err))?;
         }
-        self.audio_done += frames as Samples;
+        self.done += frames as Samples;
         Ok(())
     }
 
-    fn write_aac(&mut self, packets: Vec<Vec<u8>>) -> Result<()> {
+    fn write_aac(&mut self, path: &Path, mux: &mut Mp4Writer<Out>, packets: Vec<Vec<u8>>) -> Result<()> {
         let aac = self.aac.as_mut().ok_or_else(|| bad("movie has no AAC encoder"))?;
-        let mux = self.mux.as_mut().ok_or_else(|| bad("movie has already finished"))?;
         for packet in packets {
             let duration = aac.samples_left.min(aac::FRAME_LEN as u64) as u32;
             if duration > 0 {
-                mux.write_sample(self.audio, WriteSample { data: &packet, duration, composition_offset: 0, is_sync: true })
-                    .map_err(|err| io_error(&self.path, err))?;
+                mux.write_sample(self.stream, WriteSample { data: &packet, duration, composition_offset: 0, is_sync: true })
+                    .map_err(|err| io_error(path, err))?;
                 aac.samples_left -= u64::from(duration);
             }
         }
         Ok(())
     }
 
-    fn write_sample(&mut self, track: usize, data: &[u8], duration: u32) -> Result<()> {
-        self.mux
-            .as_mut()
-            .ok_or_else(|| bad("movie has already finished"))?
-            .write_sample(track, WriteSample { data, duration, composition_offset: 0, is_sync: true })
-            .map_err(|err| io_error(&self.path, err))
-    }
-
-    fn finish(&mut self) -> Result<DeliveredMovie> {
-        let audio = if let Some(aac) = &mut self.aac {
+    fn finish(&mut self, path: &Path, mux: &mut Mp4Writer<Out>) -> Result<()> {
+        if let Some(aac) = &mut self.aac {
             let packets = aac.encoder.flush();
-            self.write_aac(packets)?;
+            self.write_aac(path, mux, packets)?;
             if self.aac.as_ref().is_some_and(|aac| aac.samples_left != 0) {
                 return Err(bad("AAC did not cover the delivery range"));
             }
-            MovieAudioCodec::Aac
-        } else {
-            MovieAudioCodec::Pcm
-        };
-        let mux = self.mux.take().ok_or_else(|| bad("movie has already finished"))?;
-        let output = mux.finish().map_err(|err| io_error(&self.path, err))?;
-        let bytes = if self.replace { output.complete(&self.part.0, &self.path)? } else { output.complete_new(&self.part.0, &self.path)? };
-        Ok(DeliveredMovie {
-            bytes,
-            picture_frames: self.picture.as_ref().map_or(0, |picture| picture.end - picture.first),
-            audio_samples: self.audio_done,
-            range: self.range,
-            first_timecode_frame: self.picture.as_ref().and_then(|picture| picture.first_timecode_frame),
-            audio,
-        })
+        }
+        Ok(())
     }
 }
 
@@ -545,5 +561,73 @@ mod tests {
             assert_eq!(data.frames(), 10_004);
             assert!(data.peak() > 0.15);
         }
+    }
+
+    #[test]
+    fn ordered_movie_mixes_have_independent_content_and_the_same_picture_duration() {
+        use soundcraft_model::{Clip, FileFormat, Route};
+        use soundcraft_video::isobmff::TrackKind as StreamKind;
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(crate::autosave::create_unique_folder(&std::env::temp_dir(), "sc-ordered-movie").unwrap());
+        let input = dir.0.join("Original.mp4");
+        std::fs::write(&input, soundcraft_video::synth::h264_mp4(18, 2).unwrap()).unwrap();
+        let mut e = crate::Engine::default();
+        let s = e.session_mut();
+        s.frame_rate = FrameRate::Fps24;
+        s.timecode_start = s.sample_rate.samples(3600.0);
+        e.execute("file.import_video", &json!({"path":input,"import_audio":false})).unwrap();
+        let s = e.session_mut();
+        for (name, level, format) in [("Program", 0.45, ChannelFormat::Stereo), ("Dialogue", 0.2, ChannelFormat::Mono)] {
+            let bus = s.add_bus(name, format);
+            let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
+            let tone = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 24_000]] };
+            let source = super::super::add_source(s, name, tone, None, FileFormat::Wav);
+            let clip = s.new_clip_id();
+            crate::edit::place_clip(s, track, Clip::audio(clip, name, source, 0, 0, 24_000));
+            s.track_mut(track).unwrap().mixer.output = Route::Bus(bus);
+        }
+
+        for codec in ["pcm", "aac"] {
+            let path = dir.0.join(format!("{codec}.mov"));
+            let result = e.execute(COMMAND, &json!({"path":path,"audio":codec,"sources":["Dialogue","Program"],"start":6_000,"end":18_000})).unwrap();
+            assert_eq!(result["audio_streams"], 2);
+            assert_eq!(result["first_timecode_frame"], 86_403);
+            let bytes = std::fs::read(&path).unwrap();
+            let index = open(&bytes).unwrap();
+            let streams: Vec<_> = index.tracks.iter().enumerate().filter(|(_, track)| track.kind == StreamKind::Audio).collect();
+            let picture = index.tracks.iter().find(|track| track.kind == StreamKind::Video).unwrap();
+            assert_eq!(picture.tkhd_duration, 12_000);
+            assert_eq!(streams.iter().map(|(_, track)| track.handler_name.as_str()).collect::<Vec<_>>(), ["Dialogue", "Program"]);
+            assert!(streams.iter().all(|(_, track)| track.tkhd_duration == picture.tkhd_duration));
+            let timecode = index
+                .tracks
+                .iter()
+                .find_map(|track| match track.codec() {
+                    Some(CodecConfig::Timecode(tc)) => Some(tc),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(timecode.start_frame, Some(86_403));
+            let [mono, stereo] = streams.as_slice() else { panic!("expected two audio streams") };
+            let (mono_sample, stereo_sample) = (
+                index.read_sample(&bytes, mono.0, mono.1.samples.len() / 2).unwrap(),
+                index.read_sample(&bytes, stereo.0, stereo.1.samples.len() / 2).unwrap(),
+            );
+            assert_ne!(mono_sample, stereo_sample);
+            if codec == "pcm" {
+                assert_eq!(stereo_sample.len(), 2 * mono_sample.len());
+                assert!(i16::from_le_bytes([mono_sample[0], mono_sample[1]]) > 0);
+                assert!(i16::from_le_bytes([stereo_sample[0], stereo_sample[1]]) > 0);
+            }
+        }
+        let invalid = dir.0.join("Invalid.mov");
+        assert!(e.execute(COMMAND, &json!({"path":invalid,"sources":["Dialogue","Missing"]})).is_err());
+        assert!(!invalid.exists());
     }
 }

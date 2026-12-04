@@ -196,7 +196,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), preset?: name (defaults overridden by explicit settings), format?: wav|aiff|flac|mp3, bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, sources?: [{name, source}] (individually named output files, replaces source), normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames), companion_mp3?: false (also encode the lossless mix as MP3)}", always, bounce),
         cmd!(noundo "file.bounce_movie", "Bounce Movie...", ["File"], None,
-            "{path: .mov file, start?, end?, picture?: true, source?: main|bus name|bus ID, timecode?: true, audio?: pcm|aac (default pcm), replace?: false} — renders the selected audio mix, with optional picture on the session frame grid", always, bounce_movie),
+            "{path: .mov file, start?, end?, picture?: true, sources?: [main|bus name|bus ID, ...] in stream order, source?: single mix, timecode?: true, audio?: pcm|aac (default pcm), replace?: false}", always, bounce_movie),
         cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
             let dir = str_param(p, "dir").ok_or_else(|| bad("file.bounce_stems", "`dir` required"))?.to_string();
             let r = range_param(e, "file.bounce_stems", p)?;
@@ -734,8 +734,18 @@ pub fn movie_bounce_job(e: &Engine, p: &Value) -> Result<crate::io::MovieBounce>
     if !replace && crate::file_access::check_write(path).is_ok() && crate::io::replaces(e, CMD, std::path::Path::new(path)) {
         return Err(bad(CMD, "the movie already exists; choose a new destination or confirm replacement"));
     }
-    let source = resolve_bounce_bus(e.session(), CMD, p.get("source"))?;
-    let options = crate::io::MovieBounceOptions { picture, timecode, replace, codec, source };
+    let sources = match p.get("sources") {
+        Some(_) if p.get("source").is_some() => return Err(bad(CMD, "use `sources` or `source` alone")),
+        Some(value) => {
+            let values = value.as_array().ok_or_else(|| bad(CMD, "`sources` must be an ordered list of audio mixes"))?;
+            if !(1..=crate::io::MAX_MOVIE_AUDIO_STREAMS).contains(&values.len()) {
+                return Err(bad(CMD, "choose between one and sixteen audio mixes"));
+            }
+            values.iter().map(|value| resolve_bounce_bus(e.session(), CMD, Some(value))).collect::<Result<Vec<_>>>()?
+        }
+        None => vec![resolve_bounce_bus(e.session(), CMD, p.get("source"))?],
+    };
+    let options = crate::io::MovieBounceOptions { picture, timecode, replace, codec, sources };
     crate::io::MovieBounce::new(e.session_arc(), std::path::Path::new(path), range, options)
 }
 
