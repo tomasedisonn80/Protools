@@ -48,6 +48,7 @@ mod groove;
 mod health;
 mod instrument;
 mod io_profiles;
+pub use io_profiles::{OutputAssignment, OutputAssignmentIssue, session_output_map};
 mod marker_batch;
 mod midi;
 mod midi_patch;

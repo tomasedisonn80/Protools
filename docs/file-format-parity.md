@@ -255,6 +255,14 @@ saving. Blank sessions take the profile's path order and hardware assignments.
 Saved templates and the demo add compatible profile paths while retaining
 their existing routing. Leave the field blank to use the session defaults.
 
+In **I/O Setup**, **Capture Session Output Map** stores the current hardware
+channel assignments in the session. Save the session to keep that map.
+**Restore Session Output Map** applies saved channels to paths with the
+same names and formats when the channels are available on the active
+device. The comparison identifies missing paths, changed formats, and
+unavailable hardware channels. Track routes and playback engine
+preferences remain in place.
+
 ## Session launcher
 
 Display preferences independently control the session launcher's startup and

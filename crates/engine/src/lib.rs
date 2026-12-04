@@ -46,6 +46,7 @@ use web_time::SystemTime;
 use dirty::same_document;
 
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
+pub use cmd::{OutputAssignment, OutputAssignmentIssue, session_output_map};
 pub use soundcraft_model as model;
 
 /// Upper bound on journaled commands, so a long session cannot grow memory without limit.

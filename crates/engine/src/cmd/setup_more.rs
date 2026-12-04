@@ -146,7 +146,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "I/O...",
             ["Setup"],
             None,
-            "{action?: list|create_bus|rename_bus|delete_bus|set_bus_color|create_output|rename_output|delete_output|set_output_color, name?, bus?: ID for rename_bus, new_name?, format?: stereo, first_channel?: 0, color?: [r,g,b]|null}",
+            "{action?: list|create_bus|rename_bus|delete_bus|set_bus_color|create_output|assign_output|rename_output|delete_output|set_output_color, name?, bus?: ID for rename_bus, new_name?, format?: stereo, first_channel?: 0, color?: [r,g,b]|null}",
             always,
             io_setup
         ),
@@ -986,6 +986,16 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
             }
             let first = i64_or(p, "first_channel", 0).clamp(0, 1023) as u16;
             s.outputs.push(OutputPath { name, first_channel: first, format });
+        }
+        "assign_output" => {
+            let output =
+                s.outputs.iter_mut().find(|output| output.name.eq_ignore_ascii_case(&name)).ok_or_else(|| bad(id, format!("no output `{name}`")))?;
+            let first = p["first_channel"]
+                .as_u64()
+                .and_then(|channel| u16::try_from(channel).ok())
+                .filter(|channel| usize::from(*channel) + output.format.channels() <= 1024)
+                .ok_or_else(|| bad(id, "the output assignment must fit channels 1 through 1024"))?;
+            output.first_channel = first;
         }
         "rename_output" => {
             let to = new_name.ok_or_else(|| bad(id, "`new_name` required"))?;

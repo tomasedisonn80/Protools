@@ -3031,3 +3031,14 @@ mix	{} +{}	{} +{}
 	Remove Checkpoint	移除检查点
 	Checkpoint removed.	已移除检查点。
 	Checkpoint removed. Some local files could not be reclaimed.	已移除检查点。部分本地文件未能清理。
+	Capture Session Output Map	捕获会话输出映射
+	Compare Session Output Map	比较会话输出映射
+	Restore Session Output Map	恢复会话输出映射
+	First hardware channel for {}	{} 的第一个硬件通道
+	Captured {} output path(s)	已捕获 {} 条输出路径
+	Restored {} output path(s) · {} unavailable	已恢复 {} 条输出路径 · {} 条不可用
+	Output path is missing	输出路径缺失
+	Output path format has changed	输出路径格式已更改
+	Saved hardware channels are unavailable	已保存的硬件通道不可用
+	Saved channel {}	已保存通道 {}
+	Current channel {}	当前通道 {}

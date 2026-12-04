@@ -8,6 +8,9 @@ use soundcraft_model::{ChannelFormat, OutputPath, Session};
 use std::collections::BTreeSet;
 use std::path::Path;
 
+mod session_map;
+pub use session_map::{OutputAssignment, OutputAssignmentIssue, session_output_map};
+
 const FORMAT: &str = "soundcraft-io-profile";
 const VERSION: u8 = 1;
 const MAX_BYTES: u64 = 128 * 1024;
@@ -48,10 +51,12 @@ impl PhysicalPath {
 }
 
 pub(super) fn specs() -> Vec<CommandSpec> {
-    vec![
+    let mut commands = vec![
         cmd!(noundo "setup.io_profile_export", "Export I/O Profile...", ["Setup"], None, "{path}", desktop, export),
         cmd!("setup.io_profile_import", "Import I/O Profile...", ["Setup"], None, "{path}", desktop, import),
-    ]
+    ];
+    commands.extend(session_map::specs());
+    commands
 }
 
 fn desktop(_: &Engine) -> std::result::Result<(), String> {
