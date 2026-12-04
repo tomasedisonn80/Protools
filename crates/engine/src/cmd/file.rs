@@ -4,11 +4,13 @@ use super::{
     tracks_param, tracks_required,
 };
 
-use crate::io::{BounceFoldDown, BounceOutput, BounceSpan};
+use crate::io::{Bounce, BounceFoldDown, BounceOutput, BounceSpan};
 use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{BusId, Session, SourceId, TrackId, TrackKind};
 use soundcraft_time::SampleRate;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -190,7 +192,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             super::bounce_destination::configure
         ),
-        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), preset?: name (defaults overridden by explicit settings), format?: wav|aiff|flac|mp3, bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames)}", always, bounce),
+        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), preset?: name (defaults overridden by explicit settings), format?: wav|aiff|flac|mp3, bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, sources?: [{name, source}] (individually named output files, replaces source), normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames)}", always, bounce),
         cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
             let dir = str_param(p, "dir").ok_or_else(|| bad("file.bounce_stems", "`dir` required"))?.to_string();
             let r = range_param(e, "file.bounce_stems", p)?;
@@ -614,18 +616,18 @@ fn import_audio_target(e: &Engine, p: &Value) -> Result<Option<TrackId>> {
 }
 
 /// An absent source is the main mix. Bus IDs disambiguate a bus named "Main" and survive renames.
-fn bounce_bus(e: &Engine, p: &Value) -> Result<Option<BusId>> {
-    let Some(source) = p.get("source").filter(|value| !value.is_null()) else {
+pub(super) fn bounce_bus(session: &Session, source: Option<&Value>) -> Result<Option<BusId>> {
+    let Some(source) = source.filter(|value| !value.is_null()) else {
         return Ok(None);
     };
     if let Some(id) = source.as_u64() {
-        return e.session().bus(BusId(id)).map(|bus| Some(bus.id)).ok_or_else(|| bad("file.bounce_mix", format!("unknown bus ID {id}")));
+        return session.bus(BusId(id)).map(|bus| Some(bus.id)).ok_or_else(|| bad("file.bounce_mix", format!("unknown bus ID {id}")));
     }
     let name = source.as_str().ok_or_else(|| bad("file.bounce_mix", "`source` must be main, a bus name or a bus ID"))?.trim();
     if name.is_empty() || name.eq_ignore_ascii_case("main") {
         return Ok(None);
     }
-    e.session().bus_by_name(name).map(|b| Some(b.id)).ok_or_else(|| bad("file.bounce_mix", format!("unknown bus `{name}`")))
+    session.bus_by_name(name).map(|b| Some(b.id)).ok_or_else(|| bad("file.bounce_mix", format!("unknown bus `{name}`")))
 }
 
 /// Stereo folds a wider source to ITU stereo. Mono averages L/R after that fold when needed.
@@ -645,6 +647,9 @@ fn fold_down_param(p: &Value, id: &str) -> Result<BounceFoldDown> {
 fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
     let preset = super::bounce_presets::bounce_params(e.session(), p)?;
     let p = preset.as_ref().unwrap_or(p);
+    if let Some(sources) = p.get("sources") {
+        return super::bounce_sources::bounce_batch(e, p, sources).map(|batch| batch.run());
+    }
     let job = build_bounce_job(e, p)?;
     let path = job.path().to_string_lossy().into_owned();
     let sample_rate = job.output_sample_rate();
@@ -673,10 +678,44 @@ fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
 /// The bounce `file.bounce_mix` runs for `p`, not rendered yet.
 pub fn bounce_job(e: &Engine, p: &Value) -> Result<crate::io::Bounce> {
     let preset = super::bounce_presets::bounce_params(e.session(), p)?;
-    build_bounce_job(e, preset.as_ref().unwrap_or(p))
+    let p = preset.as_ref().unwrap_or(p);
+    if p.get("sources").is_some() {
+        return Err(bad("file.bounce_mix", "multiple sources require a bounce batch"));
+    }
+    build_bounce_job(e, p)
 }
 
 fn build_bounce_job(e: &Engine, p: &Value) -> Result<crate::io::Bounce> {
+    let (plan, destination) = plan_bounce(e, p)?;
+    plan.start(&destination.path, destination.project.as_ref(), bounce_bus(e.session(), p.get("source"))?)
+}
+
+pub(super) struct BouncePlan {
+    session: Arc<Session>,
+    pub span: BounceSpan,
+    pub pad_to_frame: bool,
+    pub options: craft_audio::EncodeOptions,
+    pub rate: SampleRate,
+    normalize: bool,
+    fold: BounceFoldDown,
+}
+
+impl BouncePlan {
+    pub fn session_rate(&self) -> u32 {
+        self.session.sample_rate.hz()
+    }
+
+    pub fn start(&self, path: &Path, project: Option<&(PathBuf, String)>, bus: Option<BusId>) -> Result<Bounce> {
+        let output = BounceOutput { options: &self.options, sample_rate: self.rate };
+        let start = || Bounce::new_with_fold(Arc::clone(&self.session), path, self.span, output, bus, self.normalize, self.fold);
+        match project {
+            Some((root, folder)) => crate::io::with_project_bounce_folder(root, Path::new(folder), start),
+            None => start(),
+        }
+    }
+}
+
+pub(super) fn plan_bounce(e: &Engine, p: &Value) -> Result<(BouncePlan, super::bounce_destination::Destination)> {
     let path = if let Some(value) = p.get("path") {
         Some(value.as_str().ok_or_else(|| bad("file.bounce_mix", "`path` must be a file path"))?)
     } else {
@@ -716,14 +755,8 @@ fn build_bounce_job(e: &Engine, p: &Value) -> Result<crate::io::Bounce> {
         crate::io::BounceFoldDown::None if is_mp3 => crate::io::BounceFoldDown::Stereo,
         fold => fold,
     };
-    let bus = bounce_bus(e, p)?;
     let destination = super::bounce_destination::destination(e, path, format.extension())?;
-    let output = BounceOutput { options: &opts, sample_rate: rate };
-    let start = || crate::io::Bounce::new_with_fold(e.session_arc(), &destination.path, span, output, bus, normalize, fold);
-    match destination.project.as_ref() {
-        Some((root, folder)) => crate::io::with_project_bounce_folder(root, std::path::Path::new(folder), start),
-        None => start(),
-    }
+    Ok((BouncePlan { session: e.session_arc(), span, pad_to_frame, options: opts, rate, normalize, fold }, destination))
 }
 
 /// Write the score of the chosen MIDI tracks as MusicXML (or SVG when `svg`).

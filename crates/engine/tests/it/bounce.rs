@@ -7,14 +7,8 @@ use soundcraft_model::FileFormat;
 use soundcraft_time::Range;
 use std::path::PathBuf;
 
-#[test]
-fn a_saved_bounce_preset_applies_to_a_new_destination_after_reopening_the_project() {
-    use serde_json::json;
+fn routed_bounce_fixture() -> (soundcraft_engine::Engine, soundcraft_model::BusId) {
     use soundcraft_model::{ChannelFormat, Clip, Route, TrackKind};
-
-    let dir = scratch("bounce-saved-preset");
-    let project = dir.join("Project.scraft");
-    let delivery = dir.join("Fresh name.aiff");
     let mut engine = soundcraft_engine::Engine::default();
     let session = engine.session_mut();
     let bus = session.add_bus("Dialogue Bus", ChannelFormat::Mono);
@@ -31,6 +25,17 @@ fn a_saved_bounce_preset_applies_to_a_new_destination_after_reopening_the_projec
         let clip = Clip::audio(session.new_clip_id(), name, source, 0, 0, 4800);
         soundcraft_engine::edit::place_clip(session, track, clip);
     }
+    (engine, bus)
+}
+
+#[test]
+fn a_saved_bounce_preset_applies_to_a_new_destination_after_reopening_the_project() {
+    use serde_json::json;
+
+    let dir = scratch("bounce-saved-preset");
+    let project = dir.join("Project.scraft");
+    let delivery = dir.join("Fresh name.aiff");
+    let (mut engine, bus) = routed_bounce_fixture();
     let settings = json!({"format": "aif", "source": bus, "bit_depth": "16", "sample_rate": 44100, "sum_mono": true, "pad_to_frame": false, "normalize": false, "dither": false, "import_back": true});
     let preset = json!({"name": "Dialogue review", "settings": settings});
     engine.execute("session.bounce_preset_save", &preset).unwrap();
@@ -46,6 +51,62 @@ fn a_saved_bounce_preset_applies_to_a_new_destination_after_reopening_the_projec
     assert_eq!((info.sample_format, info.sample_rate, info.channels, info.frames), (craft_audio::SampleFormat::Int16, 44_100, 1, 4410));
     let expected_level = -0.5 * soundcraft_dsp::db_to_gain(-3.0);
     assert!((decoded.channels[0][2205] - expected_level).abs() < 0.000_2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn named_bounce_sources_report_isolated_files_and_clean_up_only_the_failed_output() {
+    use serde_json::json;
+
+    let dir = scratch("bounce-named-sources");
+    let base = dir.join("Delivery.wav");
+    let main = dir.join("Delivery - Program.wav");
+    let blocked = dir.join("Delivery - Blocked.wav");
+    let dialogue = dir.join("Delivery - Spoken.wav");
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::write(blocked.join("keep"), b"unrelated data").unwrap();
+    let (mut engine, bus) = routed_bounce_fixture();
+    let previous = engine.session_arc();
+    let result = engine
+        .execute(
+            "file.bounce_mix",
+            &json!({
+                "path": base, "sample_rate": 44100, "bit_depth": "32f", "start": 120, "end": 2520,
+                "sources": [{"name": "Program", "source": "main"}, {"name": "Blocked", "source": "Dialogue Bus"}, {"name": "Spoken", "source": bus}]
+            }),
+        )
+        .unwrap();
+    assert_eq!(result["status"], "partial_failure");
+    assert_eq!((result["written"].as_u64(), result["failed"].as_u64()), (Some(2), Some(1)));
+    let files = result["files"].as_array().unwrap();
+    assert_eq!(files.iter().map(|file| file["status"].as_str().unwrap()).collect::<Vec<_>>(), ["written", "failed", "written"]);
+    assert_eq!(files[1]["path"], json!(blocked));
+    assert!(files[1]["error"].as_str().is_some_and(|error| error.contains("Delivery - Blocked.wav")));
+    assert_eq!(std::fs::read(blocked.join("keep")).unwrap(), b"unrelated data");
+    assert!(!base.exists());
+    assert!(std::fs::read_dir(&dir).unwrap().all(|entry| !entry.unwrap().file_name().to_string_lossy().ends_with(".part")));
+
+    let decode = |path: &PathBuf| craft_audio::decode(&std::fs::read(path).unwrap(), Some("wav")).unwrap();
+    let (main_info, main_audio) = decode(&main);
+    let (bus_info, bus_audio) = decode(&dialogue);
+    assert_eq!((main_info.sample_rate, main_info.frames, main_info.channels), (44_100, 2205, 2));
+    assert_eq!((bus_info.sample_rate, bus_info.frames, bus_info.channels), (44_100, 2205, 1));
+    assert!(main_audio.channels.iter().all(|channel| channel[1000] > 0.1));
+    assert!(bus_audio.channels[0][1000] < -0.3);
+    assert!(std::sync::Arc::ptr_eq(&previous, &engine.session_arc()));
+
+    let cancel_base = dir.join("Cancelled.wav");
+    let partial = dir.join("Cancelled - Program.wav.part");
+    let mut job = soundcraft_engine::cmd::bounce_batch_job(
+        &engine,
+        &json!({"path": cancel_base, "sources": [{"name": "Program", "source": "main"}, {"name": "Voice", "source": bus}]}),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(!job.step(|| false));
+    assert!(partial.is_file());
+    assert!(job.into_reports().iter().all(|report| matches!(report.outcome, soundcraft_engine::cmd::BounceFileOutcome::Cancelled)));
+    assert!(!partial.exists() && !dir.join("Cancelled - Voice.wav").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
 

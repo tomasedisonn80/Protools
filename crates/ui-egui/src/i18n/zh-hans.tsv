@@ -1792,6 +1792,17 @@ automation	trim	微调
 	Update Bounce Preset	更新混音导出预设
 	Saved bounce preset {name}	已保存混音导出预设 {name}
 	Recalled bounce preset {name}	已加载混音导出预设 {name}
+	Add Bounce Source	添加混音导出源
+	Bounce Source {row}	混音导出源 {row}
+	File suffix {row}	文件名后缀 {row}
+	Remove Source {row}	移除导出源 {row}
+	Each source adds its suffix to the file name.	每个导出源都会在文件名后加上各自的后缀。
+	Enter a distinct name for each bounce file.	请为每个混音导出文件输入不同的名称。
+	Bounce Results	混音导出结果
+	Wrote {written} of {total} bounce files	已写入 {written} 个混音导出文件，共 {total} 个
+	Wrote {path}	已写入 {path}
+	Could not write {path}\n{error}	无法写入 {path}\n{error}
+	Cancelled {path}	已取消写入 {path}
 	Playback grid (ticks)	播放网格（刻度）
 	Playback quantize	播放量化
 	Portrait	纵向

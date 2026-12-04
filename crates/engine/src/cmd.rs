@@ -15,6 +15,7 @@ mod automation_pattern;
 mod beat_anchors;
 mod bounce_destination;
 mod bounce_presets;
+mod bounce_sources;
 mod clap;
 mod clip;
 mod clip_list;
@@ -98,6 +99,9 @@ pub use audiosuite::audio_process_supports_handles;
 pub use automation_pattern::{AutomationPattern, automation_pattern_points};
 pub use bounce_destination::{bounce_folder, project_bounce_path};
 pub use bounce_presets::{BouncePreset, bounce_preset_names};
+pub use bounce_sources::{
+    BounceBatch, BounceFileOutcome, BounceFileReport, MAX_BOUNCE_SOURCES, NamedBounceSource, bounce_batch_job, usable_bounce_source_names,
+};
 pub use file::bounce_job;
 
 pub(crate) use edit::remember_selection;

@@ -94,6 +94,49 @@ fn add_bounce_signal(session: &mut Session, name: &str, level: f32, route: Route
 }
 
 #[test]
+fn the_bounce_dialog_delivers_two_chosen_sources_with_independent_names() {
+    use egui::accesskit::Role;
+
+    let dir = scratch("bounce-dialog-named-sources");
+    let base = dir.join("Client.wav");
+    let mut harness = harness();
+    let app = harness.state_mut();
+    app.run("session.new", json!({})).unwrap();
+    let session = app.engine.session_mut();
+    session.add_bus("Spare Bus", ChannelFormat::Stereo);
+    let dialogue = session.add_bus("Dialogue Bus", ChannelFormat::Mono);
+    add_bounce_signal(session, "Main only", 0.375, Route::Main);
+    add_bounce_signal(session, "Voice only", -0.625, Route::Bus(dialogue));
+
+    open_bounce_dialog(&mut harness, &base);
+    harness.get_by_label("Add Bounce Source").click();
+    harness.run();
+    harness.get_by_role_and_label(Role::ComboBox, "Bounce Source 2").click();
+    harness.run_steps(2);
+    harness.get_by_label("Dialogue Bus").click();
+    harness.run_steps(2);
+    harness.get_by_label("File suffix 2").focus();
+    harness.run_steps(2);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.event(egui::Event::Text("Voice".into()));
+    harness.run_steps(2);
+    harness.get_by_label("Bounce").click();
+    harness.run_steps(3);
+    finish_bounce(&mut harness);
+    assert_eq!(harness.state().ui.status, "Wrote 2 of 2 bounce files");
+    assert!(
+        matches!(&harness.state().dialogs.open, Some(Dialog::BounceResults(files)) if files.len() == 2 && files[1].source.source == Some(dialogue))
+    );
+    let read = |file| craft_audio::decode(&std::fs::read(dir.join(file)).unwrap(), Some("wav")).unwrap().1;
+    let main = read("Client - Main Mix.wav");
+    let voice = read("Client - Voice.wav");
+    assert_eq!((main.frames(), voice.frames(), voice.num_channels()), (4800, 4800, 1));
+    assert!(main.channels[0][2000] > 0.1 && voice.channels[0][2000] < -0.3);
+    assert!(!base.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn choosing_a_bus_in_the_bounce_dialog_excludes_the_main_only_signal() {
     use egui::accesskit::Role;
 

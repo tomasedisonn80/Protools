@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use soundcraft_model::{BusId, MAX_NAME_CHARS, Session};
 use soundcraft_time::SampleRate;
 
+use super::bounce_sources::{NamedBounceSource, usable_bounce_source_names};
 use super::{CommandSpec, always, bad, bool_or, str_param};
 use crate::{Engine, Result, cmd};
 
@@ -19,6 +20,8 @@ const RECALL: &str = "session.bounce_preset_recall";
 pub struct BouncePreset {
     pub format: String,
     pub source: Option<BusId>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<NamedBounceSource>,
     pub bit_depth: String,
     pub sample_rate: Option<u32>,
     pub sum_mono: bool,
@@ -33,6 +36,7 @@ impl Default for BouncePreset {
         Self {
             format: "wav".into(),
             source: None,
+            sources: Vec::new(),
             bit_depth: "24".into(),
             sample_rate: None,
             sum_mono: false,
@@ -47,7 +51,9 @@ impl Default for BouncePreset {
 impl BouncePreset {
     pub fn params(&self) -> Value {
         let mut params = json!({"format": self.format, "bit_depth": self.bit_depth, "normalize": self.normalize, "dither": self.dither && self.bit_depth != "32f", "pad_to_frame": self.pad_to_frame, "import_back": self.import_back});
-        if let Some(bus) = self.source {
+        if !self.sources.is_empty() {
+            params["sources"] = json!(self.sources);
+        } else if let Some(bus) = self.source {
             params["source"] = json!(bus.0);
         }
         if let Some(rate) = self.sample_rate {
@@ -73,7 +79,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Save Bounce Preset",
             [],
             None,
-            "{name, settings: {format?, source?: bus ID, bit_depth?: 16|24|32f (string), sample_rate?, sum_mono?, pad_to_frame?, import_back?, normalize?, dither?}, replace?: false}",
+            "{name, settings: {format?, source?: bus ID, sources?: [{name, source: bus ID|null for main}], bit_depth?: 16|24|32f (string), sample_rate?, sum_mono?, pad_to_frame?, import_back?, normalize?, dither?}, replace?: false}",
             always,
             save
         ),
@@ -121,7 +127,13 @@ fn save(engine: &mut Engine, params: &Value) -> Result<Value> {
     if SampleRate::new(hz).is_err() || format.sample_rates().is_some_and(|rates| !rates.contains(&hz)) {
         return Err(bad(SAVE, "choose a sample rate supported by this format"));
     }
-    if settings.source.is_some_and(|source| session.bus(source).is_none()) {
+    if !usable_bounce_source_names(&settings.sources) {
+        return Err(bad(SAVE, "choose distinct, nonempty bounce source names"));
+    }
+    let missing_bus = |source| session.bus(source).is_none();
+    if (settings.sources.is_empty() && settings.source.is_some_and(missing_bus))
+        || settings.sources.iter().filter_map(|source| source.source).any(missing_bus)
+    {
         return Err(bad(SAVE, "the bounce source is unavailable"));
     }
     let previous = stored(session).find_map(|(flag, preset)| (preset.name == name).then(|| flag.clone()));
@@ -156,6 +168,9 @@ pub(super) fn bounce_params(session: &Session, overrides: &Value) -> Result<Opti
     let settings = find(session, BOUNCE, name)?.params();
     let mut output = settings.as_object().cloned().unwrap_or_default();
     if let Some(overrides) = overrides.as_object() {
+        if overrides.contains_key("source") && !overrides.contains_key("sources") {
+            output.remove("sources");
+        }
         output.extend(overrides.iter().filter(|(key, _)| key.as_str() != "preset").map(|(key, value)| (key.clone(), value.clone())));
     }
     Ok(Some(Value::Object(output)))

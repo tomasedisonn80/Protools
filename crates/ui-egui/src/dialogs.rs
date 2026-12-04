@@ -6,7 +6,7 @@ use craft_audio::EncodeFormat;
 use egui::{Align2, vec2};
 use serde_json::{Value, json};
 use soundcraft_engine::Engine;
-use soundcraft_engine::cmd::{BouncePreset, PresetRecall};
+use soundcraft_engine::cmd::{BounceFileReport, BouncePreset, NamedBounceSource, PresetRecall};
 use soundcraft_engine::io::StripNames;
 use soundcraft_engine::score::{ScoreEditorCredits, ScoreLengthUnit, ScoreOrientation, ScorePaper, ScorePaperSize, WrittenRhythmGrid};
 use soundcraft_model::recording::RecordingFormat;
@@ -20,6 +20,7 @@ mod audiosuite;
 mod batch_rename;
 mod batch_track_rename;
 mod bounce_presets;
+mod bounce_sources;
 mod disk_allocation;
 mod duplicate_tracks;
 mod elastic_properties;
@@ -167,6 +168,7 @@ pub enum Dialog {
         path: String,
         default_folder: String,
         source: Option<BusId>,
+        named_sources: Vec<NamedBounceSource>,
         format: EncodeFormat,
         bit_depth: String,
         sample_rate: Option<u32>,
@@ -177,6 +179,7 @@ pub enum Dialog {
         normalize: bool,
         dither: bool,
     },
+    BounceResults(Vec<BounceFileReport>),
     RenameTrack {
         id: TrackId,
         name: String,
@@ -556,6 +559,7 @@ impl Dialogs {
             Dialog::RecoverRecording(_) => "recover_recording",
             Dialog::ImportSessionData { .. } => "import_session_data",
             Dialog::Bounce { .. } => "bounce",
+            Dialog::BounceResults(_) => "bounce_results",
             Dialog::RenameTrack { .. } => "rename_track",
             Dialog::EditAlternatePlaylist { rename: Some(_), .. } => "rename_alternate_playlist",
             Dialog::EditAlternatePlaylist { rename: None, .. } => "delete_alternate_playlist",
@@ -758,6 +762,7 @@ impl Dialogs {
             path,
             default_folder: soundcraft_engine::cmd::bounce_folder(e.session()).unwrap_or_default(),
             source,
+            named_sources: Vec::new(),
             format: EncodeFormat::Wav,
             bit_depth: "24".into(),
             sample_rate: None,
@@ -1572,6 +1577,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::RecoverRecording(_) => "Recover Recording Allocation",
         Dialog::ImportSessionData { .. } => "Import Session Data",
         Dialog::Bounce { .. } => "Bounce Mix",
+        Dialog::BounceResults(_) => "Bounce Results",
         Dialog::RenameTrack { .. } => "Rename Track",
         Dialog::EditAlternatePlaylist { rename: Some(_), .. } => "Rename Alternate Playlist",
         Dialog::EditAlternatePlaylist { rename: None, .. } => "Delete Alternate Playlist",
@@ -1680,6 +1686,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 dialog @ Dialog::Bounce { .. } => {
                     bounce_params = bounce_form(app, ui, dialog, enter);
                 }
+                Dialog::BounceResults(files) => keep = !bounce_sources::show_results(ui, files, enter),
                 Dialog::RenameTrack { id, name } => {
                     name_field(ui, name);
                     if buttons(ui, "OK", enter) {
@@ -2751,6 +2758,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
         path,
         default_folder,
         source,
+        named_sources,
         format,
         bit_depth,
         sample_rate,
@@ -2768,7 +2776,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
     if !cfg!(target_arch = "wasm32") && app.engine.path.is_some() {
         bounce_default_folder_form(app, ui, path, default_folder, *format);
     }
-    let have_source = bounce_source_form(ui, app.engine.session(), source);
+    let have_source = bounce_sources::source_controls(ui, app.engine.session(), source, named_sources);
     let format_label = |format: EncodeFormat| if format == EncodeFormat::Mp3 { "MP3" } else { format.container().name() };
     ui.horizontal(|ui| {
         egui::ComboBox::from_label(crate::localization::text("Format")).selected_text(format_label(*format)).show_ui(ui, |ui| {
@@ -2808,6 +2816,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
     let mut draft = BouncePreset {
         format: format.extension().into(),
         source: *source,
+        sources: named_sources.clone(),
         bit_depth: bit_depth.clone(),
         sample_rate: *sample_rate,
         sum_mono: *sum_mono,
@@ -2818,6 +2827,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
     };
     let preset_enter = bounce_presets::controls(ui, app, &mut draft, preset_name, have_source && valid_rate, enter);
     *source = draft.source;
+    named_sources.clone_from(&draft.sources);
     *format = craft_audio::encode_format_for(&draft.format).unwrap_or(*format);
     bit_depth.clone_from(&draft.bit_depth);
     *sample_rate = draft.sample_rate;
@@ -2858,13 +2868,13 @@ fn bounce_rate_form(ui: &mut egui::Ui, session_rate: soundcraft_time::SampleRate
     valid
 }
 
-fn bounce_source_form(ui: &mut egui::Ui, session: &Session, source: &mut Option<BusId>) -> bool {
+fn bounce_source_form(ui: &mut egui::Ui, session: &Session, source: &mut Option<BusId>, label: &str) -> bool {
     let main = crate::localization::text("Main Mix");
     let selected = match *source {
         None => main,
         Some(bus) => session.bus(bus).map_or_else(|| crate::localization::text("Unavailable bus"), |bus| bus.name.as_str()),
     };
-    egui::ComboBox::from_label(crate::localization::text("Source")).selected_text(selected).show_ui(ui, |ui| {
+    egui::ComboBox::from_label(label).selected_text(selected).show_ui(ui, |ui| {
         ui.selectable_value(source, None, main);
         for bus in &session.busses {
             ui.selectable_value(source, Some(bus.id), &bus.name);

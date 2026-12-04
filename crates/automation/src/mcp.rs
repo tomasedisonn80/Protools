@@ -75,8 +75,8 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             "bounce_mix",
-            "Render the mix to an audio file. Returns peak dBFS and integrated LUFS.",
-            json!({"path": {"type": "string"}, "format": {"type": "string", "enum": craft_audio::ENCODE_EXTENSIONS}, "bit_depth": {"type": "string"}, "start": {}, "end": {}, "normalize": {"type": "boolean"}}),
+            "Render the main mix, a bus, or several named sources to separate audio files. Returns per-file status and loudness for multiple sources.",
+            json!({"path": {"type": "string"}, "format": {"type": "string", "enum": craft_audio::ENCODE_EXTENSIONS}, "bit_depth": {"type": "string"}, "sample_rate": {"type": "integer"}, "source": {"type": ["string", "integer"]}, "sources": {"type": "array", "maxItems": 16, "items": {"type": "object", "properties": {"name": {"type": "string"}, "source": {"type": ["string", "integer"]}}, "required": ["name", "source"]}}, "preset": {"type": "string"}, "start": {}, "end": {}, "normalize": {"type": "boolean"}}),
             &["path"],
         ),
         tool("parity", "Feature-parity report against the incumbent's menu catalog.", json!({}), &[]),
