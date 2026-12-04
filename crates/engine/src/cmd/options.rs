@@ -25,7 +25,21 @@ pub fn specs() -> Vec<CommandSpec> {
         toggle!("options.pre_post_roll", "Pre/Post-Roll", ["Options"], Some("Cmd+K"), pre_post_roll),
         toggle!("options.loop_playback", "Loop Playback", ["Options"], Some("Cmd+Shift+L"), loop_playback),
         toggle!("options.link_timeline_edit", "Link Timeline and Edit Selection", ["Options"], Some("Shift+/"), link_timeline_edit),
-        toggle!("options.link_track_edit", "Link Track and Edit Selection", ["Options"], None, link_track_edit),
+        cmd!(noundo "options.link_track_edit", "Link Track and Edit Selection", ["Options"], None, "{value?: bool}", always, |e, p| {
+            let old = e.session().edit.link_track_edit;
+            let value = bool_or(p, "value", !old);
+            if value != old {
+                let edit = &mut e.session_mut().edit;
+                edit.link_track_edit = value;
+                if value {
+                    soundcraft_model::header_selection::clear(edit);
+                } else {
+                    let captured = edit.selected_tracks.clone();
+                    soundcraft_model::header_selection::set(edit, &captured);
+                }
+            }
+            Ok(json!({"value":value}))
+        }),
         toggle!("options.insertion_follows_playback", "Insertion Follows Playback", ["Options"], None, insertion_follows_playback),
         toggle!("options.tab_to_transient", "Tab to Transient", ["Options"], Some("Cmd+Alt+Tab"), tab_to_transient),
         cmd!(noundo "options.align_audio_import_tail", "Align Imported Audio Tail to Edit Cursor", ["Options"], None, "{value?: bool}", always, |e, p| {

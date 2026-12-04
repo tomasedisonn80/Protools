@@ -253,7 +253,11 @@ pub fn has_tracks(e: &Engine) -> std::result::Result<(), String> {
 
 pub fn has_selection(e: &Engine) -> std::result::Result<(), String> {
     let s = e.session();
-    if s.edit.selected_tracks.is_empty() && s.edit.selected_clips.is_empty() { Err("nothing is selected".into()) } else { Ok(()) }
+    if s.edit.selected_tracks.is_empty() && s.edit.selected_clips.is_empty() && e.header_tracks().is_empty() {
+        Err("nothing is selected".into())
+    } else {
+        Ok(())
+    }
 }
 
 pub fn has_range(e: &Engine) -> std::result::Result<(), String> {
@@ -345,7 +349,7 @@ pub fn tracks_param(e: &Engine, cmd: &str, p: &Value) -> Result<Vec<TrackId>> {
     if let Some(t) = track_param(e, cmd, p, "track")? {
         return Ok(vec![t]);
     }
-    Ok(e.target_tracks())
+    if cmd.starts_with("track.") || cmd.starts_with("mix.") { Ok(e.header_tracks()) } else { Ok(e.target_tracks()) }
 }
 
 /// Like `tracks_param` but errors when empty.

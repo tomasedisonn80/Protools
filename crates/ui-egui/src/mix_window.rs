@@ -378,7 +378,7 @@ fn strip(app: &mut SoundApp, ui: &mut Ui, id: TrackId, snap: Option<&MeterSnapsh
         let margin = ui.ctx().global_style().spacing.item_spacing.x;
         ui.scroll_to_rect(r.translate(vec2(margin, 0.0)), Some(egui::Align::Min));
     }
-    let selected = app.engine.session().edit.selected_tracks.contains(&id);
+    let selected = soundcraft_model::header_selection::contains(&app.engine.session().edit, id);
     let tint = crate::theme::strip_tint_color(track.color, app.ui.track_tint_brightness, app.ui.track_tint_saturation);
     let tint_amount = if app.ui.mix_views.iter().any(|view| view == "color") { app.ui.track_tint } else { 0.0 };
     let bg = crate::theme::mix_strip_background(&t, tint, selected, tint_amount);

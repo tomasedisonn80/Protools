@@ -38,7 +38,7 @@ fn color_strip(app: &mut SoundApp, ui: &mut Ui, id: TrackId, head: Rect) {
     let strip = Rect::from_min_size(head.min, vec2(STRIP_W, head.height()));
     let resp = ui.interact(strip, ui.scope_id().with(("color_strip", id.0)), Sense::click());
     let mods = ui.input(|i| i.modifiers);
-    let selected = app.engine.session().edit.selected_tracks.contains(&id);
+    let selected = soundcraft_model::header_selection::contains(&app.engine.session().edit, id);
     if resp.double_clicked() {
         // A Cmd click toggles, so a Cmd double click's first click deselected the track: add it back.
         if !selected {

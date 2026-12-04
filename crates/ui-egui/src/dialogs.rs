@@ -881,19 +881,19 @@ impl Dialogs {
             "setup.disk_allocation" => Dialog::DiskAllocation(disk_allocation::DiskAllocation::new(e.session())),
             "track.new" => Dialog::NewTracks(new_tracks::NewTracks::default()),
             "track.rename_batch" => {
-                let tracks = e.target_tracks();
+                let tracks = e.header_tracks();
                 if tracks.is_empty() {
                     return false;
                 }
                 Dialog::BatchTrackRename(batch_track_rename::BatchTrackRename::new(tracks))
             }
             "track.duplicate" => {
-                self.open_duplicate_tracks(e.target_tracks());
+                self.open_duplicate_tracks(e.header_tracks());
                 return true;
             }
-            "track.delete" => return self.open_delete_folder_tracks(e.session(), e.target_tracks()),
+            "track.delete" => return self.open_delete_folder_tracks(e.session(), e.header_tracks()),
             "track.save_preset" => {
-                let Some(track) = e.target_tracks().first().and_then(|id| e.session().track(*id)) else { return false };
+                let Some(track) = e.header_tracks().first().and_then(|id| e.session().track(*id)) else { return false };
                 let folder = track.is_folder();
                 let recall = if folder { PresetRecall::FOLDER } else { PresetRecall::LEGACY };
                 Dialog::TrackPreset {
@@ -905,7 +905,7 @@ impl Dialogs {
                 }
             }
             "track.recall_preset_inserts" | "track.recall_preset_sends" => {
-                let Some(track) = e.target_tracks().first().copied() else { return false };
+                let Some(track) = e.header_tracks().first().copied() else { return false };
                 if id == "track.recall_preset_inserts" {
                     self.open_recall_preset_inserts(track);
                 } else {
@@ -964,7 +964,7 @@ impl Dialogs {
                 match_tracks: MatchDraft::default(),
             },
             "track.bounce" => {
-                let tracks = e.target_tracks();
+                let tracks = e.header_tracks();
                 let [track] = tracks.as_slice() else { return false };
                 let Some(source) = e.session().track(*track) else { return false };
                 let name = soundcraft_engine::io::sanitize_name(&source.name);

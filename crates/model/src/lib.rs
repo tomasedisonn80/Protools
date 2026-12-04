@@ -25,6 +25,7 @@ mod conductor;
 pub mod console;
 pub mod drum_samples;
 pub mod freeze;
+pub mod header_selection;
 pub mod multi_mono;
 
 /// Automation categories the operator can disarm independently during a live write pass.

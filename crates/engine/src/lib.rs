@@ -290,6 +290,7 @@ impl Engine {
     pub fn new(mut session: Session) -> Self {
         install_panic_hook();
         no_input::upgrade_legacy_inputs(&mut session);
+        soundcraft_model::header_selection::initialize(&mut session.edit);
         let doc = Arc::new(session);
         Engine {
             saved: Arc::clone(&doc),
@@ -457,6 +458,7 @@ impl Engine {
         self.cancel_deck_transport();
         self.use_local_deck_transport();
         no_input::upgrade_legacy_inputs(&mut s);
+        soundcraft_model::header_selection::initialize(&mut s.edit);
         self.transport = TransportStatus { position: s.edit.selection.start.max(0), ..TransportStatus::default() };
         self.transport_requests.clear();
         self.transport_requests.push(TransportRequest::ResetSession);
@@ -798,6 +800,11 @@ impl Engine {
         if self.messages.len() > 100 {
             self.messages.remove(0);
         }
+    }
+
+    /// Track headers selected for mixer and whole-track commands, in session order.
+    pub fn header_tracks(&self) -> Vec<TrackId> {
+        soundcraft_model::header_selection::tracks(self.session())
     }
 
     /// Tracks targeted by an edit: the selected tracks, or all tracks with playlists if none.
