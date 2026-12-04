@@ -841,22 +841,22 @@ impl MixEngine {
         let bus_monitor = self.bus_monitor();
         if s.edit.delay_compensation {
             for t in s.tracks.iter().filter(|t| reads_bus(t, bus_monitor) && is_live(t)) {
-                if let Route::Bus(bus) = &t.mixer.output
-                    && !self.route_settings.output(t.id)
-                    && !self.aux_fed.contains(bus)
-                {
-                    self.aux_fed.push(*bus);
+                if self.route_settings.output(t.id) {
+                    continue;
+                }
+                for route in self.route_settings.direct_outputs(t) {
+                    if let Route::Bus(bus) = route
+                        && !self.aux_fed.contains(bus)
+                    {
+                        self.aux_fed.push(*bus);
+                    }
                 }
             }
         }
     }
 
     fn waits_for_aux_output(&self, track: &Track) -> bool {
-        match &track.mixer.output {
-            Route::Main => true,
-            Route::Bus(bus) => self.aux_fed.contains(bus),
-            _ => false,
-        }
+        self.route_settings.direct_outputs(track).any(|route| route_waits_for_aux(route, &self.aux_fed))
     }
 
     /// Delay compensation for the independent strips (`work`), then route them back into the engine.
@@ -1152,37 +1152,44 @@ impl MixEngine {
             };
             pan_track_output(session, t, tap, (&mut self.listen, self.listen_fmt, false), &self.route_settings, blk, law);
         }
-        let src: &[Vec<f32>] = match &t.mixer.output {
-            Route::Main | Route::Bus(_) if strip.out_extra.len > 0 => {
-                if strip.outbuf.len() != strip.buf.len() {
-                    strip.outbuf = vec![Vec::new(); strip.buf.len()];
-                }
-                for (d, src) in strip.outbuf.iter_mut().zip(strip.buf.iter()) {
-                    d.clear();
-                    d.extend_from_slice(src.get(..frames).unwrap_or(&[]));
-                }
-                strip.out_extra.process(&mut strip.outbuf, frames);
-                &strip.outbuf
+        if strip.out_extra.len > 0 {
+            if strip.outbuf.len() != strip.buf.len() {
+                strip.outbuf = vec![Vec::new(); strip.buf.len()];
             }
-            _ => &strip.buf,
-        };
+            for (d, src) in strip.outbuf.iter_mut().zip(strip.buf.iter()) {
+                d.clear();
+                d.extend_from_slice(src.get(..frames).unwrap_or(&[]));
+            }
+            strip.out_extra.process(&mut strip.outbuf, frames);
+        }
         // Keep the output delay line current while the assignment is off.
         if self.route_settings.output(t.id) {
             return;
         }
-        let dry_object_output = matches!(t.mixer.output, Route::Bus(bus) if self.route_settings.is_renderer_object(bus));
-        let (dst, dst_fmt) = match &t.mixer.output {
-            Route::Main => (&mut self.main, self.main_fmt),
-            Route::Bus(b) => match self.busses.get_mut(b) {
-                Some(d) => {
-                    d.age.include(strip.send_post_age.delayed(strip.out_extra.len));
-                    (&mut d.buf, d.fmt)
+        for route in self.route_settings.direct_outputs(t) {
+            let delayed = strip.out_extra.len > 0 && route_waits_for_aux(route, &self.aux_fed);
+            let src = if delayed { &strip.outbuf } else { &strip.buf };
+            let dry_object_output = matches!(route, Route::Bus(bus) if self.route_settings.is_renderer_object(*bus));
+            let (dst, dst_fmt) = match route {
+                Route::Main => (&mut self.main, self.main_fmt),
+                Route::Bus(bus) => {
+                    let Some(destination) = self.busses.get_mut(bus) else { continue };
+                    let delay = if delayed { strip.out_extra.len } else { 0 };
+                    destination.age.include(strip.send_post_age.delayed(delay));
+                    (&mut destination.buf, destination.fmt)
                 }
-                None => return,
-            },
-            _ => return,
-        };
-        pan_track_output(session, t, src, (dst, dst_fmt, dry_object_output), &self.route_settings, blk, law);
+                _ => continue,
+            };
+            pan_track_output(session, t, src, (dst, dst_fmt, dry_object_output), &self.route_settings, blk, law);
+        }
+    }
+}
+
+fn route_waits_for_aux(route: &Route, aux_fed: &[BusId]) -> bool {
+    match route {
+        Route::Main => true,
+        Route::Bus(bus) => aux_fed.contains(bus),
+        _ => false,
     }
 }
 

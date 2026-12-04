@@ -99,6 +99,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Quality preset" => "Preajuste de calidad",
         "{rate} kbit/s CBR" => "{rate} kbit/s CBR",
         "Choose a bitrate compatible with the MP3 sample rate." => "Elige una tasa de bits compatible con la frecuencia de muestreo MP3.",
+        "Direct Output Assignments" => "Asignaciones de salida directa",
+        "{} +{}" => "{} +{}",
         "Matching Alternate Takes" => "Tomas alternativas coincidentes",
         "Replace with Matching Alternate Take" => "Reemplazar por toma alternativa coincidente",
         "{} — {} (rating {}/5)" => "{} — {} (valoración {}/5)",

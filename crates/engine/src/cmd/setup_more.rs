@@ -919,6 +919,7 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
         "delete_bus" => {
             let bid: BusId = s.bus_by_name(&name).map(|b| b.id).ok_or_else(|| bad(id, format!("no bus `{name}`")))?;
             s.busses.retain(|b| b.id != bid);
+            soundcraft_model::output_fanout::remove_bus(&mut s.edit, bid);
             Path::Bus(bid).set(&mut s.edit, None);
             unroute_bus(s, bid);
         }

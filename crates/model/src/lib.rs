@@ -88,6 +88,7 @@ mod midi_external_monitor;
 mod midi_input;
 mod midi_program;
 pub mod object_presentation;
+pub mod output_fanout;
 pub mod playlist_generation;
 pub mod playlist_lane;
 pub mod plugin_aux;

@@ -359,6 +359,15 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!("track.output", "Track Output", [], None, "{tracks?, output: main|none|bus name}", has_selection, |e, p| route(e, p, false)),
         cmd!(
+            "track.output_assignments",
+            "Direct Output Assignments",
+            [],
+            None,
+            "{tracks?, outputs: [main|bus name|bus ID]} — outputs are assigned directly, independently of sends",
+            has_tracks,
+            output_assignments
+        ),
+        cmd!(
             "track.input_active",
             "Set Track Input Assignment Active",
             [],
@@ -873,6 +882,7 @@ fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
     let mut out = Vec::new();
     for t in tracks {
         let Some(idx) = s.track_index(t) else { continue };
+        let assignments: Vec<_> = soundcraft_model::output_fanout::routes(s, &s.tracks[idx]).collect();
         let mut template = s.tracks[idx].clone();
         template.frozen = false;
         if !keep_alternates {
@@ -918,8 +928,14 @@ fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
                     s.edit.set_flag(&soundcraft_model::inactive_send_flag(track.id, slot), true);
                 }
             }
-            out.push(track.id);
+            let id = track.id;
+            out.push(id);
             s.tracks.insert(idx + offset, track);
+            if assignments.len() > 1 {
+                soundcraft_model::output_fanout::set(s, id, &assignments);
+                let inactive = s.edit.flag(&soundcraft_model::inactive_output_flag(t));
+                s.edit.set_flag(&soundcraft_model::inactive_output_flag(id), inactive);
+            }
         }
     }
     soundcraft_model::header_selection::set(&mut s.edit, &out);
@@ -1198,6 +1214,7 @@ fn bus_used_beyond_folder(s: &Session, bus: soundcraft_model::BusId, deleted: &[
         track.mixer.input == route
             || track.mixer.sends.iter().flatten().any(|send| send.target == route)
             || (track.mixer.output == route && !in_folder(s, track.id, folder))
+            || soundcraft_model::output_fanout::additional(&s.edit, track.id).any(|output| output == route)
     })
 }
 
@@ -1283,6 +1300,7 @@ fn surviving_parent(s: &Session, deleted: &[TrackId], folder: TrackId) -> Option
 
 /// Clear inputs and sends that used the removed bus; outputs that used it move to `replacement`.
 fn reroute_deleted_bus(s: &mut Session, bus: soundcraft_model::BusId, replacement: &Route) {
+    soundcraft_model::output_fanout::remove_bus(&mut s.edit, bus);
     for track in &mut s.tracks {
         if track.mixer.input == Route::Bus(bus) {
             track.mixer.input = Route::None;
@@ -1354,6 +1372,7 @@ fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     s.tracks.retain(|t| !tracks.contains(&t.id));
     for &track in &tracks {
+        soundcraft_model::output_fanout::clear(&mut s.edit, track);
         s.edit.set_track_unpitched(track, false);
         for slot in 0..soundcraft_model::SEND_SLOTS {
             s.edit.set_flag(&soundcraft_model::inactive_send_flag(track, slot), false);
@@ -1973,6 +1992,38 @@ fn assignment_active(e: &mut Engine, p: &Value, input: bool) -> Result<Value> {
     Ok(json!({"track": track, "active": active}))
 }
 
+fn output_assignments(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::output_fanout;
+    const COMMAND: &str = "track.output_assignments";
+    let tracks = tracks_required(e, COMMAND, p)?;
+    let outputs = p.get("outputs").and_then(Value::as_array).ok_or_else(|| bad(COMMAND, "provide an array of output paths"))?;
+    let session = e.session();
+    let mut routes = Vec::new();
+    for output in outputs {
+        let route = if let Some(id) = output.as_u64() {
+            Route::Bus(soundcraft_model::BusId(id))
+        } else if let Some(name) = output.as_str() {
+            parse_route(session, name)
+        } else {
+            return Err(bad(COMMAND, "choose the main output or an existing bus"));
+        };
+        if !matches!(route, Route::Main) && !matches!(route, Route::Bus(bus) if session.bus(bus).is_some()) {
+            return Err(bad(COMMAND, "choose the main output or an existing bus"));
+        }
+        if !routes.contains(&route) {
+            routes.push(route);
+        }
+    }
+    if tracks.iter().any(|&id| session.track(id).is_none_or(|track| !output_fanout::supports(track))) {
+        return Err(bad(COMMAND, "choose an audio, instrument, or return track that supports direct output assignments"));
+    }
+    let session = e.session_mut();
+    for &track in &tracks {
+        output_fanout::set(session, track, &routes);
+    }
+    Ok(json!({"tracks": tracks, "outputs": routes}))
+}
+
 fn route(e: &mut Engine, p: &Value, input: bool) -> Result<Value> {
     let key = if input { "input" } else { "output" };
     let tracks = tracks_required(e, "track.route", p)?;
@@ -2002,6 +2053,9 @@ fn route(e: &mut Engine, p: &Value, input: bool) -> Result<Value> {
         if !input && s.track(*t).is_some_and(|track| track.kind == TrackKind::Master && track.mixer.output != r) {
             let inactive = !matches!(r, Route::Main | Route::Bus(_)) || master_path_in_use(s, *t, &r);
             s.edit.set_flag(&soundcraft_model::inactive_output_flag(*t), inactive);
+        }
+        if !input {
+            soundcraft_model::output_fanout::clear(&mut s.edit, *t);
         }
         if let Some(tr) = s.track_mut(*t) {
             if input {
