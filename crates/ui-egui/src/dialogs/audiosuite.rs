@@ -1,5 +1,8 @@
 use super::{SoundApp, Value, json};
 
+mod presets;
+pub(crate) use presets::command as offline_preset_command;
+
 /// The speed ramp's choices in the AudioSuite window: param id, label, default, and (value, name) pairs.
 pub(super) const SPEED_RAMP_CHOICES: [(&str, &str, f32, &[(f32, &str)]); 3] = [
     ("change", "Change", 0.0, &[(0.0, "Slow Down"), (1.0, "Speed Up")]),
@@ -187,6 +190,7 @@ pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
                 }
             }
         }
+        presets::menu(app, ui, &process, key, &mut params);
         ui.ctx().memory_mut(|m| m.data.insert_temp(key, params.clone()));
         let (continuous, whole_source, handle_seconds) = processing_scope(ui, &process);
         let reverse_effect = reverse_effect_checkbox(ui, key, &process);

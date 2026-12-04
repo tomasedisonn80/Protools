@@ -342,7 +342,7 @@ fn preset_dir(app: &SoundApp, plugin: &str) -> Option<std::path::PathBuf> {
 /// plugin's folder must be a real directory and the preset file a real file (or absent). The body is
 /// staged in the same folder and renamed over the name, which replaces a link there instead of
 /// writing through it.
-fn save_preset(dir: &std::path::Path, name: &str, body: &serde_json::Value) -> std::io::Result<()> {
+pub(crate) fn save_preset(dir: &std::path::Path, name: &str, body: &serde_json::Value) -> std::io::Result<()> {
     match std::fs::symlink_metadata(dir) {
         Ok(meta) if meta.file_type().is_dir() => {}
         Ok(_) => return Err(std::io::Error::other("the preset folder is not a directory")),
@@ -384,7 +384,7 @@ fn read_preset(dir: &std::path::Path, name: &str, info: &soundcraft_dsp::PluginI
     Some(crate::InsertDefaultPreset { name: name.to_owned(), params })
 }
 
-fn preset_file_names(dir: &std::path::Path) -> Vec<String> {
+pub(crate) fn preset_file_names(dir: &std::path::Path) -> Vec<String> {
     let mut names: Vec<_> = std::fs::read_dir(dir)
         .ok()
         .into_iter()

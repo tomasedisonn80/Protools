@@ -2500,3 +2500,12 @@ automation	trim	微调
 	Round Robin	轮换播放
 	Set Drum Pad Round Robin	设置鼓垫轮换播放
 	Cycle slots in each velocity layer. Stop, seek, or edit a layer to start its cycle again.	轮换播放各力度层中的采样槽。停止、定位或编辑力度层后，轮换从头开始。
+	Offline Processor Presets	离线处理器预置
+	Save Offline Processor Preset	保存离线处理器预置
+	Load Offline Processor Preset	载入离线处理器预置
+	Choose an offline processor with parameters	选择带参数的离线处理器
+	No preset directory is available	没有可用的预置目录
+	Enter a valid preset name	输入有效的预置名称
+	Invalid offline preset parameters	离线预置参数无效
+	Could not save the offline preset	无法保存离线预置
+	Could not read the offline preset	无法读取离线预置
