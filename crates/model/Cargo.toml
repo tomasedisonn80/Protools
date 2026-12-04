@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 craft-audio.workspace = true
 craft-scraft-format.workspace = true
+serde.workspace = true
 
 [lints]
 workspace = true
