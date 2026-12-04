@@ -183,6 +183,7 @@ pub enum Dialog {
     BounceMovie {
         path: String,
         timecode: bool,
+        audio: soundcraft_engine::io::MovieAudioCodec,
     },
     RenameTrack {
         id: TrackId,
@@ -851,7 +852,7 @@ impl Dialogs {
             "file.import_audio" => Dialog::PathPrompt { cmd: id.into(), title: "Import Audio".into(), path: home, key: "path".into() },
             "file.import_midi" => Dialog::PathPrompt { cmd: id.into(), title: "Import MIDI".into(), path: home, key: "path".into() },
             "file.import_video" => Dialog::ImportVideo { path: String::new(), destination: None, import_audio: true },
-            "file.bounce_movie" => Dialog::BounceMovie { path: bounce_dialog_path(e, "mov"), timecode: true },
+            "file.bounce_movie" => Dialog::BounceMovie { path: bounce_dialog_path(e, "mov"), timecode: true, audio: Default::default() },
             "file.import_session_data" => Dialog::ImportSessionData {
                 path: home,
                 mode: SessionImportMode::NewTracks,
@@ -1701,10 +1702,22 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     bounce_params = bounce_form(app, ui, dialog, enter);
                 }
                 Dialog::BounceResults(files) => keep = !bounce_sources::show_results(ui, files, enter),
-                Dialog::BounceMovie { path, timecode } => {
+                Dialog::BounceMovie { path, timecode, audio } => {
+                    use soundcraft_engine::io::MovieAudioCodec;
+                    let name = |codec| {
+                        crate::localization::text(match codec {
+                            MovieAudioCodec::Pcm => "PCM (16-bit)",
+                            MovieAudioCodec::Aac => "AAC",
+                        })
+                    };
+                    egui::ComboBox::from_label(crate::localization::text("Movie audio codec")).selected_text(name(*audio)).show_ui(ui, |ui| {
+                        ui.selectable_value(audio, MovieAudioCodec::Pcm, name(MovieAudioCodec::Pcm));
+                        ui.selectable_value(audio, MovieAudioCodec::Aac, name(MovieAudioCodec::Aac));
+                    });
                     ui.checkbox(timecode, crate::localization::text("Include timecode track"));
                     action = path_prompt_form(app, ui, "file.bounce_movie", path, "path", enter).map(|(cmd, mut params)| {
                         params["timecode"] = json!(timecode);
+                        params["audio"] = json!(audio.id());
                         (cmd, params)
                     });
                 }
@@ -3193,6 +3206,62 @@ mod tests {
             track.codec(),
             Some(soundcraft_video::isobmff::CodecConfig::Timecode(tc)) if tc.start_frame == Some(2)
         )));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn bounce_movie_dialog_audio_codec_choice_delivers_aac() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-movie-aac-dialog").unwrap());
+        let input = dir.0.join("Source.mov");
+        let output = dir.0.join("AAC.mov");
+        std::fs::write(&input, soundcraft_video::synth::mjpeg_pcm_mov(4).unwrap()).unwrap();
+        let picked = output.clone();
+        let mut engine = Engine::default();
+        engine.execute("file.import_video", &json!({"path":input})).unwrap();
+        let services = crate::Services { pick_save: Some(Box::new(move |_, _| Some(picked.clone()))), ..Default::default() };
+        let mut app = SoundApp::new(engine, None, services);
+        crate::menus::invoke_menu(&mut app, "file.bounce_movie", "File > Bounce Movie...");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(
+                |ui, app| {
+                    crate::bounce::step(app, ui.ctx());
+                    show(app, ui.ctx());
+                },
+                app,
+            );
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Movie audio codec").focus();
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        h.get_by_label("AAC").click();
+        h.run_steps(2);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "Bounce").click();
+        for _ in 0..100 {
+            h.step();
+            if output.is_file() {
+                break;
+            }
+        }
+        assert!(output.is_file(), "{}", h.state().ui.status);
+        let bytes = std::fs::read(output).unwrap();
+        let movie = soundcraft_video::isobmff::open(&bytes).unwrap();
+        assert!(movie.tracks.iter().any(|track| matches!(track.codec(), Some(soundcraft_video::isobmff::CodecConfig::Aac(_)))));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

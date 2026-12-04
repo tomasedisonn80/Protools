@@ -5,7 +5,7 @@ use crate::{EngineError, Result, file_access};
 use soundcraft_model::{ChannelFormat, ClipContent, Session, SourceId, TrackId, TrackKind, VideoSource};
 use soundcraft_time::{Range, Samples};
 use soundcraft_video::isobmff::{Brand, Mp4Writer, PcmConfig, SampleEntry, TimecodeConfig, TrackConfig, WriteSample, WriterOptions};
-use soundcraft_video::{Frame, Movie, convert::scale_rgba, fit_size, mjpeg};
+use soundcraft_video::{Frame, Movie, aac, convert::scale_rgba, fit_size, mjpeg};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,6 +17,30 @@ fn bad(why: &str) -> EngineError {
     crate::cmd::bad(COMMAND, why)
 }
 
+/// Audio codecs for MOV delivery.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MovieAudioCodec {
+    #[default]
+    Pcm,
+    Aac,
+}
+
+impl MovieAudioCodec {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Pcm => "pcm",
+            Self::Aac => "aac",
+        }
+    }
+}
+
+struct AacDelivery {
+    encoder: aac::Encoder,
+    /// Encoded audio duration left, including priming but excluding padding at the end.
+    samples_left: u64,
+}
+
 /// Finished picture and main-mix delivery.
 #[derive(Debug, Clone, Copy, serde::Serialize)]
 pub struct DeliveredMovie {
@@ -25,6 +49,7 @@ pub struct DeliveredMovie {
     pub audio_samples: Samples,
     pub range: Range,
     pub first_timecode_frame: Option<u32>,
+    pub audio: MovieAudioCodec,
 }
 
 /// A cancellable movie render. Each step writes at most a picture or an audio block at a time.
@@ -37,6 +62,7 @@ pub struct MovieBounce {
     picture_track: TrackId,
     picture: usize,
     audio: usize,
+    aac: Option<Box<AacDelivery>>,
     range: Range,
     first: i64,
     next: i64,
@@ -56,7 +82,7 @@ pub struct MovieBounce {
 impl MovieBounce {
     /// Render the chosen main picture track and main mix. Without an explicit main picture track,
     /// a video track with picture in the requested range is chosen in timeline order.
-    pub fn new(session: Arc<Session>, path: &Path, requested: Range, timecode: bool, replace: bool) -> Result<Self> {
+    pub fn new(session: Arc<Session>, path: &Path, requested: Range, timecode: bool, replace: bool, codec: MovieAudioCodec) -> Result<Self> {
         if !path.extension().and_then(|s| s.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("mov")) {
             return Err(bad("the movie filename must end in .mov"));
         }
@@ -98,6 +124,22 @@ impl MovieBounce {
         } else {
             None
         };
+        let (_, channels, fold, _) = bounce_layout(&session, None, BounceFoldDown::Stereo);
+        let (audio_config, aac) = match codec {
+            MovieAudioCodec::Pcm => {
+                let pcm = PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: channels as u32, sample_rate: sr.as_f64() };
+                (TrackConfig::new(SampleEntry::pcm(pcm), sr.hz()), None)
+            }
+            MovieAudioCodec::Aac => {
+                let encoder =
+                    aac::Encoder::new(aac::EncoderConfig::cbr(sr.hz(), channels, 96_000 * channels as u32)).map_err(|err| io_error(path, err))?;
+                let priming = encoder.priming_samples();
+                let mut config = TrackConfig::new(SampleEntry::aac(encoder.audio_specific_config(), channels as u32, sr.hz()), sr.hz());
+                config.media_start = Some(i64::from(priming));
+                config.roll_distance = Some(-1);
+                (config, Some(Box::new(AacDelivery { encoder, samples_left: range.len() as u64 + u64::from(priming) })))
+            }
+        };
 
         file_access::check_write(path).map_err(EngineError::Io)?;
         let destination = super::file_key(path);
@@ -105,7 +147,8 @@ impl MovieBounce {
             return Err(bad("choose a destination separate from the session's picture sources"));
         }
         let id = NEXT_PART.fetch_add(1, Ordering::Relaxed);
-        let part_path = path.with_file_name(format!(".soundcraft-movie-{}-{id}.part", std::process::id()));
+        let process = if cfg!(target_arch = "wasm32") { 0 } else { std::process::id() };
+        let part_path = path.with_file_name(format!(".soundcraft-movie-{process}-{id}.part"));
         file_access::check_write(&part_path).map_err(EngineError::Io)?;
         let out = Out::create(&part_path).map_err(|err| io_error(path, err))?;
         let part = MoviePart(part_path);
@@ -124,9 +167,7 @@ impl MovieBounce {
             };
             mux.add_timecode_track(picture, tmcd, start_frame).map_err(|err| io_error(path, err))?;
         }
-        let (_, channels, fold, _) = bounce_layout(&session, None, BounceFoldDown::Stereo);
-        let pcm = PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: channels as u32, sample_rate: sr.as_f64() };
-        let audio = mux.add_track(TrackConfig::new(SampleEntry::pcm(pcm), sr.hz())).map_err(|err| io_error(path, err))?;
+        let audio = mux.add_track(audio_config).map_err(|err| io_error(path, err))?;
         let mix = soundcraft_mix::RangeRender::new(&session, None, range, BOUNCE_BLOCK_FRAMES);
         Ok(Self {
             session,
@@ -137,6 +178,7 @@ impl MovieBounce {
             picture_track,
             picture,
             audio,
+            aac,
             range,
             first,
             next: first,
@@ -243,15 +285,35 @@ impl MovieBounce {
     fn write_audio(&mut self) -> Result<()> {
         let (chunk, frames) = self.mix.next_block(&self.session).ok_or_else(|| bad("the main mix ended before the picture"))?;
         fill(&mut self.block, chunk, frames, self.fold, false, 1.0);
-        let mut pcm = Vec::with_capacity(frames * self.block.len() * 2);
-        for i in 0..frames {
-            for channel in &self.block {
-                let value = (channel[i] * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16;
-                pcm.extend_from_slice(&value.to_le_bytes());
+        if let Some(aac) = &mut self.aac {
+            let channels: Vec<&[f32]> = self.block.iter().map(Vec::as_slice).collect();
+            let packets = aac.encoder.encode(&channels);
+            self.write_aac(packets)?;
+        } else {
+            let mut pcm = Vec::with_capacity(frames * self.block.len() * 2);
+            for i in 0..frames {
+                for channel in &self.block {
+                    let value = (channel[i] * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16;
+                    pcm.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            self.write_sample(self.audio, &pcm, frames as u32)?;
+        }
+        self.audio_done += frames as Samples;
+        Ok(())
+    }
+
+    fn write_aac(&mut self, packets: Vec<Vec<u8>>) -> Result<()> {
+        let aac = self.aac.as_mut().ok_or_else(|| bad("movie has no AAC encoder"))?;
+        let mux = self.mux.as_mut().ok_or_else(|| bad("movie has already finished"))?;
+        for packet in packets {
+            let duration = aac.samples_left.min(aac::FRAME_LEN as u64) as u32;
+            if duration > 0 {
+                mux.write_sample(self.audio, WriteSample { data: &packet, duration, composition_offset: 0, is_sync: true })
+                    .map_err(|err| io_error(&self.path, err))?;
+                aac.samples_left -= u64::from(duration);
             }
         }
-        self.write_sample(self.audio, &pcm, frames as u32)?;
-        self.audio_done += frames as Samples;
         Ok(())
     }
 
@@ -264,6 +326,16 @@ impl MovieBounce {
     }
 
     fn finish(&mut self) -> Result<DeliveredMovie> {
+        let audio = if let Some(aac) = &mut self.aac {
+            let packets = aac.encoder.flush();
+            self.write_aac(packets)?;
+            if self.aac.as_ref().is_some_and(|aac| aac.samples_left != 0) {
+                return Err(bad("AAC did not cover the delivered picture range"));
+            }
+            MovieAudioCodec::Aac
+        } else {
+            MovieAudioCodec::Pcm
+        };
         let mux = self.mux.take().ok_or_else(|| bad("movie has already finished"))?;
         let output = mux.finish().map_err(|err| io_error(&self.path, err))?;
         let bytes = if self.replace { output.complete(&self.part.0, &self.path)? } else { output.complete_new(&self.part.0, &self.path)? };
@@ -273,6 +345,7 @@ impl MovieBounce {
             audio_samples: self.audio_done,
             range: self.range,
             first_timecode_frame: self.first_timecode_frame,
+            audio,
         })
     }
 }
@@ -310,6 +383,41 @@ mod tests {
     use serde_json::json;
     use soundcraft_time::FrameRate;
     use soundcraft_video::isobmff::{CodecConfig, open};
+
+    #[test]
+    fn pcm_and_aac_deliver_the_same_picture_and_exact_audio_range() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(crate::autosave::create_unique_folder(&std::env::temp_dir(), "sc-movie-audio-codec").unwrap());
+        let input = dir.0.join("Source.mov");
+        std::fs::write(&input, soundcraft_video::synth::mjpeg_pcm_mov(8).unwrap()).unwrap();
+        let mut e = crate::Engine::default();
+        e.session_mut().frame_rate = FrameRate::Fps24;
+        e.execute("file.import_video", &json!({"path":input})).unwrap();
+        let mut deliveries = Vec::new();
+        for codec in ["pcm", "aac"] {
+            let file = dir.0.join(format!("{codec}.mov"));
+            let delivery = e.execute(COMMAND, &json!({"path":file,"timecode":false,"start":4_000,"end":16_000,"audio":codec})).unwrap();
+            assert_eq!(delivery["audio"], codec);
+            assert_eq!(delivery["audio_samples"], 12_000);
+            assert_eq!(delivery["picture_frames"], 6);
+            let bytes = std::fs::read(file).unwrap();
+            let index = open(&bytes).unwrap();
+            let (picture, track) =
+                index.tracks.iter().enumerate().find(|(_, track)| track.kind == soundcraft_video::isobmff::TrackKind::Video).unwrap();
+            deliveries.push((0..track.samples.len()).map(|i| index.read_sample(&bytes, picture, i).unwrap()).collect::<Vec<_>>());
+            let (info, data) = craft_audio::decode(&bytes, Some("mov")).unwrap();
+            let expected = if codec == "pcm" { craft_audio::CodecId::Pcm } else { craft_audio::CodecId::Aac };
+            assert_eq!(info.codec, expected);
+            assert_eq!(data.frames(), 12_000);
+            assert!(data.peak() > 0.05);
+        }
+        assert_eq!(deliveries[0], deliveries[1]);
+    }
 
     #[test]
     fn movie_delivery_uses_the_nonzero_session_timecode_and_exact_selection() {
