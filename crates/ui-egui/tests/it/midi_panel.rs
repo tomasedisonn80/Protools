@@ -444,6 +444,50 @@ fn click_roll(h: &mut Harness<'_, SoundApp>, pos: Pos2, modifiers: egui::Modifie
 }
 
 #[test]
+fn piano_roll_moves_and_deletes_only_one_expressive_notes_member_events() {
+    use soundcraft_midi::{CtrlEvent, CtrlKind};
+    use soundcraft_model::{ClipContent, ClipId};
+
+    let (mut h, clip) = roll_harness(&[60, 64]);
+    let id = ClipId(clip.as_u64().unwrap());
+    let read = |app: &SoundApp| {
+        let ClipContent::Midi { sequence } = &app.engine.session().find_clip(id).unwrap().1.content else { panic!("MIDI required") };
+        sequence.clone()
+    };
+    let app = h.state_mut();
+    app.run("track.midi_expression", json!({"track": "Test MIDI", "enabled": true})).unwrap();
+    let ClipContent::Midi { sequence } = &mut app.engine.session_mut().find_clip_mut(id).unwrap().content else { panic!("MIDI required") };
+    sequence.notes[0].channel = 1;
+    sequence.notes[0].length = 480;
+    sequence.notes[1].channel = 2;
+    sequence.ctrls = vec![
+        CtrlEvent { tick: 61, channel: 1, kind: CtrlKind::PitchBend, value: 2112 },
+        CtrlEvent { tick: 270, channel: 2, kind: CtrlKind::ChannelPressure, value: 93 },
+    ];
+    let original = read(h.state());
+    h.run_steps(3);
+    let note = drawn_note(&h, "C3").rect;
+    click_roll(&mut h, note.center(), egui::Modifiers::NONE);
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    let moved = read(h.state());
+    let first = moved.notes.iter().find(|note| note.channel == 1).unwrap();
+    assert!(first.start > 0);
+    assert!(moved.ctrls.contains(&CtrlEvent { tick: first.start + 61, ..original.ctrls[0] }));
+    assert!(moved.ctrls.contains(&original.ctrls[1]));
+
+    h.key_press(egui::Key::Delete);
+    h.run_steps(2);
+    let deleted = read(h.state());
+    assert_eq!(deleted.notes, [original.notes[1]]);
+    assert_eq!(deleted.ctrls, [original.ctrls[1]]);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(h.state()), moved);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read(h.state()), original);
+}
+
+#[test]
 fn moving_notes_in_one_or_more_parts_uses_each_notes_clip_identity() {
     let (mut h, first) = roll_harness(&[60]);
     let second = {

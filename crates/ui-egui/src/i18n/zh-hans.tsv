@@ -2204,3 +2204,5 @@ automation	trim	微调
 	Freeze Selected Types	冻结所选类型
 	Unfreeze Selected Types	解冻所选类型
 	Frozen tracks ({count})	已冻结轨道（{count}）
+	MIDI Polyphonic Expression	MIDI 复音表情
+	Playback uses a compatible instrument and preserves expression on each MIDI channel.	播放时使用兼容乐器，并保留各 MIDI 通道的表情。
