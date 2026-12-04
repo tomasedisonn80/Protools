@@ -298,23 +298,6 @@ fn surround_pan_controls(app: &mut SoundApp, ui: &mut Ui, track: &Track, fmt: Ch
 }
 
 /// Ballistic per-channel meter levels for multichannel strips, kept in egui memory.
-fn channel_levels(ui: &Ui, key: (&str, u64), peaks: &[f32], n: usize) -> Vec<f32> {
-    let id = egui::Id::unique(key);
-    let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.25);
-    let fall = 10f32.powf(-26.0 * dt / 20.0);
-    let mut lv: Vec<f32> = ui.data(|d| d.get_temp(id)).unwrap_or_default();
-    lv.resize(n, 0.0);
-    for (i, l) in lv.iter_mut().enumerate() {
-        let p = peaks.get(i).copied().filter(|x| x.is_finite()).unwrap_or(0.0);
-        *l = if p >= *l { p } else { (*l * fall).max(p) };
-        if *l < 1e-5 {
-            *l = 0.0;
-        }
-    }
-    ui.data_mut(|d| d.insert_temp(id, lv.clone()));
-    lv
-}
-
 /// Pro Tools' names for sections in narrow strips, and in any strip too narrow for the full ones.
 fn short_label(text: &str) -> &str {
     match text {
@@ -411,7 +394,7 @@ fn strip(app: &mut SoundApp, ui: &mut Ui, id: TrackId, snap: Option<&MeterSnapsh
     y = pan_section(app, ui, &cx, y);
     y = toggle_rows(app, ui, &cx, y);
     y = delay_readouts(app, ui, &cx, y);
-    fader_and_meter(app, ui, &cx, y, snap);
+    fader_and_meter(app, ui, &cx, y);
     name_and_readout(app, ui, &cx);
 }
 
@@ -969,7 +952,7 @@ fn manual_delay_controls(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>) {
 }
 
 /// The fader and its meter.
-fn fader_and_meter(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32, snap: Option<&MeterSnapshot>) {
+fn fader_and_meter(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) {
     let StripCtx { track, id, narrow, x0, inner_w, r, .. } = *cx;
     let t = Tokens::current();
     // Fader + meter.
@@ -997,10 +980,10 @@ fn fader_and_meter(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32, s
     let chans = strip_fmt.channels().min(2);
     if all_chans > 2 {
         // One bar per channel, labelled (L R C LFE …).
-        let peaks = snap.and_then(|s| s.tracks.get(&id)).map(|m| m.peaks.as_slice()).unwrap_or(&[]);
-        let lv = channel_levels(ui, ("mc_meter", id.0), peaks, all_chans);
         let labels: Vec<String> = (0..all_chans).map(|c| strip_fmt.channel_label(c)).collect();
-        multi_meter(ui, mr, &lv, &labels, md.clip);
+        let level = md.level.get(..all_chans).unwrap_or_default();
+        let hold = md.hold.get(..all_chans).unwrap_or_default();
+        multi_meter(ui, mr, level, hold, &labels, md.clip);
     } else if chans >= 2 {
         let mw = mr.width() / 2.0 - 1.0;
         meter(ui, Rect::from_min_size(mr.min, vec2(mw, mr.height())), md.level[0], md.hold[0], md.clip);

@@ -2,7 +2,7 @@
 //! shortcuts, MIDI setup) and File › Import › Session Data.
 use super::{CommandSpec, always, bad, command_specs, i64_or, str_param, track_param, tracks_param};
 
-use super::more_util::{set_text, store_value, text, toggle_flag, values_with_prefix};
+use super::more_util::{set_text, store_value, text, text_value, toggle_flag, values_with_prefix};
 use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{BusId, ChannelFormat, EditState, OutputPath, Route, Session, SourceId, Track, TrackId, TrackKind};
@@ -402,12 +402,16 @@ fn disk_allocation(e: &mut Engine, p: &Value) -> Result<Value> {
         if t.is_some_and(|track| !e.session().track(track).is_some_and(|track| track.kind == TrackKind::Audio)) {
             return Err(bad(id, "choose an audio track"));
         }
+        // Check the normalized path that will be saved. An empty path clears the override.
         let folder = match path {
-            Value::String(path) => Some(path.as_str()),
+            Value::String(path) => Some(text_value(path)),
             Value::Null => None,
             _ => return Err(bad(id, "path must be a folder name or null")),
         };
-        crate::io::set_recording_folder(e.session_mut(), t, folder);
+        if let Some(path) = folder.as_deref().filter(|path| !path.is_empty()) {
+            crate::file_access::check_write(path).map_err(EngineError::Io)?;
+        }
+        crate::io::set_recording_folder(e.session_mut(), t, folder.as_deref());
     }
     let s = e.session();
     let root = crate::io::recording_folder(s, None).unwrap_or("Audio Files");

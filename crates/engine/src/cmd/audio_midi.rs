@@ -92,7 +92,9 @@ fn copy_detected(e: &mut Engine, p: &Value, id: &str, mode: Detection) -> Result
     let seq = sequence(s, r, audio, mode);
     let count = seq.notes.len();
     let clip = Clip::midi(ClipId(0), mode.name(), 0, r.len(), seq);
-    e.clipboard = Clipboard { tracks: vec![vec![clip]], automation: vec![Vec::new()], ..Clipboard::of_range(e.session(), r) };
+    let mut clipboard = Clipboard { automation: vec![Vec::new()], ..Clipboard::of_range(s, r) };
+    clipboard.push_clips(s, r.start, vec![clip]);
+    e.clipboard = clipboard;
     Ok(json!({"notes": count, "length": r.len()}))
 }
 

@@ -3,7 +3,7 @@ use super::clips::{ClipLane, GridLines, clip_cuts, draw_clip, draw_live_take, dr
 use super::drag::drag_snap_excluding;
 use super::header::{header_column, track_header};
 use super::input::{composite_interaction, lane_interaction};
-use super::layout::{Column, HEADER_W, STRIP_W, lane_rect, sample_at, x_of};
+use super::layout::{Column, STRIP_W, lane_rect, sample_at, x_of};
 use super::{
     Align2, AutoParam, ClipId, Range, Rect, Samples, Sense, Session, SoundApp, Stroke, StrokeKind, Tokens, Track, TrackHeight, TrackId, TrackKind,
     Ui, json, ops, pos2, regular, rgb, vec2,
@@ -88,7 +88,8 @@ pub(super) fn track_row(app: &mut SoundApp, ui: &mut Ui, id: TrackId, row: Rect,
     let s = app.engine.session_arc();
     let Some(track) = s.track(id) else { return };
     let selected = header_selection::contains(&s.edit, id);
-    let head = Rect::from_min_max(row.min, pos2(row.min.x + HEADER_W, row.max.y));
+    let head_w = tl.min.x - row.min.x - cols.iter().map(|c| c.3).sum::<f32>();
+    let head = Rect::from_min_max(row.min, pos2(row.min.x + head_w, row.max.y));
     let tint = crate::theme::strip_tint_color(track.color, app.ui.track_tint_brightness, app.ui.track_tint_saturation);
     let (head_bg, _) = crate::theme::edit_track_backgrounds(&t, tint, selected, app.ui.track_tint);
     let (_, lane_bg) = crate::theme::edit_track_backgrounds(&t, tint, s.edit.selected_tracks.contains(&id), app.ui.track_tint);

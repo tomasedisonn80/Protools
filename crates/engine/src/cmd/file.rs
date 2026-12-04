@@ -217,6 +217,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 if options.markers {
                     result["markers"] = json!(imported.markers);
                 }
+                if imported.sysex_packets > 0 {
+                    result["sysex_packets"] = json!(imported.sysex_packets);
+                    result["warnings"] = json!(["SysEx packets are retained for session saves and MIDI export; SysEx playback is not supported."]);
+                }
                 Ok(result)
             }
         ),

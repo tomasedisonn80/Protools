@@ -1972,7 +1972,7 @@ fn clip_input_cut(app: &mut SoundApp, ui: &mut Ui, clip: ClipId, cut: soundcraft
     };
     ui.group(|ui| {
         if ui.checkbox(&mut enabled, crate::localization::text(toggle)).changed() {
-            set_clip_fx_number(app, clip, cut.enabled_key(), f64::from(u8::from(enabled)), false);
+            set_clip_fx_number(app, clip, cut.enabled_key(), f64::from(u8::from(enabled)), None);
         }
         let mut hz = f64::from(frequency);
         let response = crate::widgets::FineSlider::new(&mut hz, f64::from(CLIP_CUT_MIN_HZ)..=f64::from(CLIP_CUT_MAX_HZ))
@@ -1981,7 +1981,7 @@ fn clip_input_cut(app: &mut SoundApp, ui: &mut Ui, clip: ClipId, cut: soundcraft
             .default_value(f64::from(cut.default_hz()))
             .show(ui);
         if response.changed() {
-            set_clip_fx_number(app, clip, cut.frequency_key(), hz, true);
+            set_clip_fx_number(app, clip, cut.frequency_key(), hz, Some(ui));
         }
         if response.drag_stopped() || response.lost_focus() {
             app.engine.end_merge();
@@ -1992,16 +1992,22 @@ fn clip_input_cut(app: &mut SoundApp, ui: &mut Ui, clip: ClipId, cut: soundcraft
 fn clip_eq_bypass(app: &mut SoundApp, ui: &mut Ui, clip: ClipId) {
     let mut bypass = soundcraft_mix::clip_effects_status(app.engine.session(), clip).eq_bypassed;
     if ui.checkbox(&mut bypass, crate::localization::text("Bypass EQ")).changed() {
-        set_clip_fx_number(app, clip, soundcraft_mix::CLIP_EQ_BYPASS, f64::from(u8::from(bypass)), false);
+        set_clip_fx_number(app, clip, soundcraft_mix::CLIP_EQ_BYPASS, f64::from(u8::from(bypass)), None);
     }
 }
 
-fn set_clip_fx_number(app: &mut SoundApp, clip: ClipId, key: &str, value: f64, merge: bool) {
+fn set_clip_fx_number(app: &mut SoundApp, clip: ClipId, key: &str, value: f64, merge_ui: Option<&Ui>) {
     let mut params = serde_json::Map::new();
     params.insert(key.to_owned(), json!(value));
     let command = json!({"clips": [clip.0], "params": params});
-    if merge {
-        let _ = app.engine.execute_merged("clip.effects_set", &command, &format!("cfx:{}:{key}", clip.0));
+    if let Some(ui) = merge_ui {
+        let gesture = format!("cfx:{}:{key}", clip.0);
+        // Alt-click after text entry starts a separate undo step. A held automation pass
+        // continues using its own undo key.
+        if ui.input(|i| i.modifiers.alt && i.pointer.any_released()) && app.engine.merge_key() == Some(gesture.as_str()) {
+            app.engine.end_merge();
+        }
+        let _ = app.engine.execute_merged("clip.effects_set", &command, &gesture);
     } else {
         let _ = app.run("clip.effects_set", command);
     }
@@ -2016,7 +2022,7 @@ fn clip_fx_gain_slider(app: &mut SoundApp, ui: &mut Ui, clip: soundcraft_model::
         .default_value(0.0)
         .show(ui);
     if (value - before).abs() > f64::EPSILON {
-        set_clip_fx_number(app, clip, key, value, true);
+        set_clip_fx_number(app, clip, key, value, Some(ui));
     }
 }
 
@@ -2059,7 +2065,7 @@ fn clip_effect_module(app: &mut SoundApp, ui: &mut Ui, clip: soundcraft_model::C
             .default_value(f64::from(p.default))
             .show(ui);
         if (value - before).abs() > f64::EPSILON {
-            set_clip_fx_number(app, clip, &key, value, true);
+            set_clip_fx_number(app, clip, &key, value, Some(ui));
         }
     }
 }

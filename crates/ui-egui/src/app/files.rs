@@ -42,16 +42,7 @@ impl SoundApp {
         self.midi_clipboard = None;
         self.clip_list_selection = None;
         self.playlist_visibility = Default::default();
-        if matches!(
-            self.dialogs.open,
-            Some(
-                crate::dialogs::Dialog::SessionCredits(_)
-                    | crate::dialogs::Dialog::RecoverRecording(_)
-                    | crate::dialogs::Dialog::MissingAudioFinder(_)
-            )
-        ) {
-            self.dialogs.open = None;
-        }
+        self.dialogs.session_replaced();
         // Routing controls belong to the old session. New tracks can reuse the same ids.
         self.ui.output_windows.clear();
         self.ui.send_windows.clear();

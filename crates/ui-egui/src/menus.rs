@@ -201,6 +201,7 @@ pub const AUDIOSUITE: &[(&str, &str)] = &[
 const DIALOG_COMMANDS: &[&str] = &[
     "setup.midi_studio",
     "clip.clear",
+    "clip.unloop",
     "clip.group_gain",
     "clip.pitch_shift",
     "clip.replace_field_recorder_channel",
@@ -1408,7 +1409,8 @@ fn set_ui_state(app: &mut SoundApp, patch: &Value) -> Result<Value, String> {
     if !next.renderer_monitor_default.is_valid() {
         return Err("monitor trim values must be between -24 and 12 dB".into());
     }
-    if !next.renderer_monitor_presets.iter().all(|(name, profile)| soundcraft_model::renderer_monitor::Preset::valid_name(name) && profile.is_valid()) {
+    if !next.renderer_monitor_presets.iter().all(|(name, profile)| soundcraft_model::renderer_monitor::Preset::valid_name(name) && profile.is_valid())
+    {
         return Err("renderer presets require a name and valid monitor trim".into());
     }
     crate::docking::validate(&next.docking).and_then(|()| crate::docking::validate_mix(&next.mix_docking))?;

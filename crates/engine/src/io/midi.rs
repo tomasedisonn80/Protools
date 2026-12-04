@@ -50,12 +50,17 @@ pub(crate) struct MidiImport {
     pub tracks: Vec<TrackId>,
     pub clips: Vec<ClipId>,
     pub markers: Vec<MarkerId>,
+    pub sysex_packets: usize,
 }
 
 pub(crate) fn import_midi(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: bool, options: MidiImportOptions) -> Result<MidiImport> {
     let mut smf = match soundcraft_midi::read_smf(bytes) {
         Ok(smf) => smf,
-        Err(err @ (soundcraft_midi::MidiError::TooManyEvents(_) | soundcraft_midi::MidiError::TooManyTracks(_))) => {
+        Err(
+            err @ (soundcraft_midi::MidiError::TooManyEvents(_)
+            | soundcraft_midi::MidiError::TooManyTracks(_)
+            | soundcraft_midi::MidiError::SysExTooLarge(_)),
+        ) => {
             return Err(EngineError::Io(err.to_string()));
         }
         Err(_) => {
@@ -63,9 +68,10 @@ pub(crate) fn import_midi(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: 
             // The strict reader stops at the first damage, so a limit further on shows only here.
             if read.over_limit {
                 return Err(EngineError::Io(format!(
-                    "MIDI file: more than {} events or {} tracks",
+                    "MIDI file exceeds a limit of {} events, {} tracks, or {} bytes of SysEx payload",
                     soundcraft_midi::MAX_EVENTS,
-                    soundcraft_midi::MAX_TRACKS
+                    soundcraft_midi::MAX_TRACKS,
+                    soundcraft_midi::MAX_SYSEX_BYTES
                 )));
             }
             for warning in &read.warnings {
@@ -86,7 +92,8 @@ pub(crate) fn import_midi(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: 
     if options.split_channels && smf.format == 0 {
         smf.tracks = smf.tracks.into_iter().flat_map(split_midi_channels).collect();
     }
-    let tracks_to_import = smf.tracks.iter().filter(|tr| !tr.sequence.notes.is_empty() || !tr.sequence.ctrls.is_empty()).count();
+    let tracks_to_import =
+        smf.tracks.iter().filter(|tr| !tr.sequence.notes.is_empty() || !tr.sequence.ctrls.is_empty() || !tr.sequence.sysex.is_empty()).count();
     if tracks_to_import > MAX_MIDI_TRACKS {
         return Err(EngineError::Io(format!("MIDI file: more than {MAX_MIDI_TRACKS} tracks")));
     }
@@ -111,7 +118,7 @@ pub(crate) fn import_midi(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: 
     let markers = options.markers.then(|| prepare_midi_markers(&smf.markers, &tempo, s, base_tick, at)).transpose()?.unwrap_or_default();
     let mut clips = Vec::new();
     for (i, tr) in smf.tracks.iter().enumerate() {
-        if tr.sequence.notes.is_empty() && tr.sequence.ctrls.is_empty() {
+        if tr.sequence.notes.is_empty() && tr.sequence.ctrls.is_empty() && tr.sequence.sysex.is_empty() {
             continue;
         }
         let len = midi_clip_length(&tr.sequence, &tempo, s.sample_rate, at);
@@ -137,6 +144,7 @@ pub(crate) fn import_midi(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: 
         out.markers.push(marker);
     }
     for (i, tr, len) in clips {
+        out.sysex_packets += tr.sequence.sysex.len();
         let mut name = if tr.name.trim().is_empty() { format!("MIDI {}", i + 1) } else { tr.name.clone() };
         soundcraft_model::truncate_chars(&mut name, soundcraft_model::MAX_NAME_CHARS);
         if options.destination == MidiImportDestination::ClipList {
@@ -246,6 +254,9 @@ fn midi_key_name(fifths: i8, minor: bool) -> Option<&'static str> {
 
 /// Format 0 puts every channel in one track. Leave non-channel packets together on the first channel.
 fn split_midi_channels(track: SmfTrack) -> Vec<SmfTrack> {
+    if track.sequence.notes.is_empty() && track.sequence.ctrls.is_empty() {
+        return vec![track];
+    }
     let mut channels = BTreeMap::<u8, Sequence>::new();
     for note in track.sequence.notes {
         channels.entry(note.channel).or_default().notes.push(note);
@@ -306,7 +317,7 @@ pub fn copy_midi_passage(e: &Engine) -> Result<Vec<u8>> {
                 append_midi_clip(session, &mut sequence, &part, origin);
             }
         }
-        if !sequence.notes.is_empty() || !sequence.ctrls.is_empty() {
+        if !sequence.notes.is_empty() || !sequence.ctrls.is_empty() || !sequence.sysex.is_empty() {
             sequence.sort();
             smf.tracks.push(SmfTrack { name: track.name.clone(), sequence });
         }
@@ -348,6 +359,11 @@ fn append_midi_clip(s: &soundcraft_model::Session, seq: &mut Sequence, clip: &Cl
         let base = s.tempo.samples_to_ticks(clip.start, s.sample_rate).saturating_sub(origin);
         // Only what plays: notes starting inside the clip, cut at its end.
         let clip_end = s.tempo.samples_to_ticks(clip.end(), s.sample_rate).saturating_sub(origin);
+        for event in sequence.sysex.iter().filter(|event| event.tick.saturating_add(base) < clip_end) {
+            let mut event = event.clone();
+            event.tick = event.tick.saturating_add(base);
+            seq.sysex.push(event);
+        }
         for n in sequence.notes.iter().filter(|n| n.start.saturating_add(base) < clip_end) {
             let mut n = *n;
             n.start = n.start.saturating_add(base);

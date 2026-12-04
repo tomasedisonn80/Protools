@@ -25,6 +25,9 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     let full = ui.max_rect();
     ui.painter().rect_filled(full, 0.0, t.toolbar_bg);
     ui.add_space(4.0);
+    // Solid bar: it takes its own strip under the groups instead of floating over their bottom row.
+    // ponytail: HEIGHT (4 + 64 + the 10 pt bar) is sized for it by hand; taller groups would clip it.
+    ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
     egui::ScrollArea::horizontal()
         .id_salt("edit_toolbar_scroll")
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
@@ -232,7 +235,8 @@ fn tools(app: &mut SoundApp, ui: &mut Ui) {
     let t = Tokens::current();
     let cur = if app.edit_layout.zoom_once { Tool::Zoom } else { app.engine.session().edit.tool };
     let pencil = cur == Tool::Pencil;
-    group(ui, 268.0 + 38.0 + if pencil { 125.0 } else { 0.0 }, 52.0, |ui, r| {
+    let width = 7.0 * 36.0 + 6.0 * 2.0 + 10.0 + if pencil { 125.0 } else { 0.0 };
+    group(ui, width, 52.0, |ui, r| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 3.0);
             let row = ui.horizontal(|ui| {
@@ -751,7 +755,8 @@ fn transport(app: &mut SoundApp, ui: &mut Ui) {
     let recording = app.engine.transport.recording;
     let record_ready = app.engine.transport.record_ready;
     let looped = app.engine.session().edit.loop_playback;
-    group(ui, 176.0, 64.0, |ui, g| {
+    // 4 buttons of 38 + 3 gaps of 3 + the group's 2 x 5 padding (ponytail: hand-counted, as in `tools`).
+    group(ui, 4.0 * 38.0 + 3.0 * 3.0 + 10.0, 64.0, |ui, g| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = vec2(3.0, 4.0);
             ui.horizontal(|ui| {
