@@ -873,6 +873,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "In {}" => "输入 {}",
         "Inactive" => "未启用",
         "Include Member Tracks" => "包含成员轨道",
+        "Include Plugin Auxiliary Returns" => "包含插件辅助返回",
         "Include Volume, Pan and Mute" => "包含音量、声像和静音",
         "Include audio clip starts" => "包括音频片段的起点",
         "Include audio, MIDI and picture" => "包含音频、MIDI 和视频",

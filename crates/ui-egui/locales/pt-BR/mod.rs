@@ -290,6 +290,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Unfreeze Selected Types" => "Descongelar tipos selecionados",
         "Frozen tracks ({count})" => "Faixas congeladas ({count})",
         "Commit Routing" => "Renderizar roteamento",
+        "Include Plugin Auxiliary Returns" => "Incluir retornos auxiliares de plug-ins",
         "Copy Sends" => "Copiar envios",
         "Copy Group Membership" => "Copiar participação em grupos",
         "Commit Mix Automation" => "Renderizar automação de mixagem",

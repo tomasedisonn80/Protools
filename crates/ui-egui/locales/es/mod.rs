@@ -810,6 +810,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Invalid offline preset parameters" => "Parámetros no válidos en el preajuste sin conexión",
         "Could not save the offline preset" => "No se pudo guardar el preajuste sin conexión",
         "Could not read the offline preset" => "No se pudo leer el preajuste sin conexión",
+        "Include Plugin Auxiliary Returns" => "Incluir retornos auxiliares de plugins",
         "Bypass" => "Bypass",
         "Bypass Insert" => "Bypass del inserto",
         "Bypass Inserts" => "Bypass de los insertos",

@@ -2509,3 +2509,4 @@ automation	trim	微调
 	Invalid offline preset parameters	离线预置参数无效
 	Could not save the offline preset	无法保存离线预置
 	Could not read the offline preset	无法读取离线预置
+	Include Plugin Auxiliary Returns	包含插件辅助返回

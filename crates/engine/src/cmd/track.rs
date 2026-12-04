@@ -192,7 +192,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Commit...",
             ["Track"],
             Some("Alt+Shift+C"),
-            "{tracks?, selection?: bool, start?, end?, length?, preserve_clips?: bool, merge_tails?: bool, through_slot?: zero-based index, source_action?: keep|inactive|hide_inactive, placement?: adjacent|grouped, mix_automation?: editable|bake, copy_sends?: bool, copy_groups?: bool, bit_depth?: 16|24|32f}",
+            "{tracks?, selection?: bool, start?, end?, length?, preserve_clips?: bool, merge_tails?: bool, through_slot?: zero-based index, source_action?: keep|inactive|hide_inactive, placement?: adjacent|grouped, mix_automation?: editable|bake, copy_sends?: bool, copy_groups?: bool, include_plugin_returns?: bool, bit_depth?: 16|24|32f}",
             has_selection,
             commit
         ),
@@ -1585,10 +1585,17 @@ fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
         })
         .transpose()?;
     let options = CommitOptions { layout, selection, through, source_action, grouped, mix_automation, copy_sends, copy_groups, precision };
-    for track in tracks {
-        if let Some(id) = crate::io::commit_track_with_options(e, track, options)? {
-            out.push(id);
-            last_source = Some(track);
+    if flag("include_plugin_returns")?
+        && let Some(committed) = crate::io::commit_with_plugin_returns(e, &tracks, options)?
+    {
+        last_source = committed.last().map(|(source, _)| *source);
+        out.extend(committed.into_iter().map(|(_, created)| created));
+    } else {
+        for track in tracks {
+            if let Some(id) = crate::io::commit_track_with_options(e, track, options)? {
+                out.push(id);
+                last_source = Some(track);
+            }
         }
     }
     if grouped && let Some(anchor) = last_source.and_then(|id| e.session().track_index(id)) {

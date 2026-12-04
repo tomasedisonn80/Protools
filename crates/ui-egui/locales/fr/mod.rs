@@ -180,6 +180,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Invalid offline preset parameters" => "Paramètres de préréglage hors ligne non valides",
         "Could not save the offline preset" => "Impossible d’enregistrer le préréglage hors ligne",
         "Could not read the offline preset" => "Impossible de lire le préréglage hors ligne",
+        "Include Plugin Auxiliary Returns" => "Inclure les retours auxiliaires des plug-ins",
         "Bypass" => "Bypass",
         "Bypass Insert" => "Bypass de l'insert",
         "Bypass Inserts" => "Bypass des inserts",
