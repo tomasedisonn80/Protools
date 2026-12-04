@@ -1414,6 +1414,103 @@ fn waveform_activity(h: &Harness<'_, SoundApp>) -> Option<Vec<f32>> {
 }
 
 #[test]
+fn workspace_keyboard_routes_preview_and_project_playback_independently_from_text_input() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+    use soundcraft_playback::Player;
+
+    let fixture = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Preview-Shortcuts").unwrap();
+    let library = fixture.join("Library");
+    std::fs::create_dir(&library).unwrap();
+    let cue = library.join("Room Air.wav");
+    let bed = fixture.join("Project Bed.wav");
+    let stereo = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.375; 48_000], vec![-0.125; 48_000]] };
+    let original = craft_audio::encode(&stereo, &craft_audio::EncodeOptions::default()).unwrap();
+    std::fs::write(&cue, &original).unwrap();
+    write_workspace_audio(&bed, vec![0.125; 96_000]);
+    let scope = AutomationRoots::new(&[&fixture], &[]).unwrap().unwrap();
+    confine(Some(&scope), || {
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("file.import_audio", &json!({"path": bed})).unwrap();
+        let project = engine.session_arc();
+        let (player, mut render) = Player::callback_fixture(project.clone());
+        let mut app = SoundApp::new(engine, Some(player), Services::default());
+        app.ui.workspace_dir = library.to_str().unwrap().into();
+        app.run("window.workspace", json!({})).unwrap();
+        let mut h = workspace_harness(app);
+        h.run_steps(3);
+        let mut output = || {
+            let mut pcm = [0.0; 512];
+            render(&mut pcm);
+            [pcm[256], pcm[257]]
+        };
+        let focus = |h: &mut Harness<'_, SoundApp>| {
+            h.get_by_label("🔊 Room Air.wav").focus();
+            h.run_steps(2);
+        };
+        let wait_preview = |h: &mut Harness<'_, SoundApp>| {
+            wait_for_workspace(h, |h| h.query_by_label("Previewing Room Air.wav").is_some());
+        };
+        let shift_space = |h: &mut Harness<'_, SoundApp>| h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Space);
+        let assert_signal = |actual: [f32; 2], expected: [f32; 2]| {
+            assert!(actual.into_iter().zip(expected).all(|(a, b)| (a - b).abs() < 0.002), "expected {expected:?}, got {actual:?}");
+        };
+        h.get_by_label("🔊 Room Air.wav").click_accesskit();
+        h.run_steps(3);
+        focus(&mut h);
+        h.key_press(egui::Key::Space);
+        h.run_steps(3);
+        let baseline = output();
+        assert!(baseline[0] > 0.0 && baseline[1] > 0.0);
+        assert!(!h.state().player.as_ref().unwrap().file_preview_active());
+
+        shift_space(&mut h);
+        wait_preview(&mut h);
+        let combined = [baseline[0] + 0.375, baseline[1] - 0.125];
+        assert_signal(output(), combined);
+        shift_space(&mut h);
+        h.run_steps(3);
+        assert_signal(output(), baseline);
+        assert!(h.state().engine.transport.playing);
+
+        h.get_by_label("Preview Options").click_accesskit();
+        h.run_steps(2);
+        h.get_by_label("Space Key in Workspace").click_accesskit();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::RadioButton, "File Preview").click_accesskit();
+        h.run_steps(2);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        focus(&mut h);
+        h.key_press(egui::Key::Space);
+        wait_preview(&mut h);
+        assert_signal(output(), combined);
+        shift_space(&mut h);
+        h.run_steps(3);
+        assert_signal(output(), [0.375, -0.125]);
+        assert!(!h.state().engine.transport.playing);
+        h.key_press(egui::Key::Space);
+        h.run_steps(3);
+        assert_signal(output(), [0.0; 2]);
+
+        h.get_by_role_and_label(Role::TextInput, "Search filenames").focus();
+        h.run_steps(2);
+        h.event(egui::Event::Text("Room".into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.event(egui::Event::Text(" ".into()));
+        h.event(egui::Event::Text("Air".into()));
+        wait_for_workspace(&mut h, |h| {
+            h.get_by_role_and_label(Role::TextInput, "Search filenames").value().as_deref() == Some("Room Air")
+                && h.query_by_label("Room Air.wav").is_some()
+        });
+        assert_signal(output(), [0.0; 2]);
+        assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+    });
+    assert_eq!(std::fs::read(cue).unwrap(), original);
+    std::fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
 fn workspace_auto_preview_follows_keyboard_and_pointer_results_and_leaves_the_project_playing() {
     use soundcraft_engine::file_access::{AutomationRoots, confine};
     use soundcraft_playback::Player;

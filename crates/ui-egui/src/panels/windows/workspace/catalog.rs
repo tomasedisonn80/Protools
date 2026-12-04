@@ -1,4 +1,4 @@
-use super::{MediaSelection, row_opened, row_selected};
+use super::{MediaSelection, playback_shortcut, row_opened, row_selected};
 use crate::{
     Services,
     localization::{error_text, text},
@@ -151,6 +151,9 @@ impl CatalogPane {
                         })
                         .inner
                         .on_hover_text(path.to_string_lossy());
+                    if playback_shortcut(ui, &row, path, available) {
+                        continue;
+                    }
                     let open = available && row_opened(ui, &row);
                     if open || row_selected(ui, &row, follow) {
                         if self.selected != Some(item) {

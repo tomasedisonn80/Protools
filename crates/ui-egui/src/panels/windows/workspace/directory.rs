@@ -380,6 +380,9 @@ fn show_rows(
             } else if row.gained_focus() {
                 row.scroll_to_me(None);
             }
+            if !entry.is_dir() && super::playback_shortcut(ui, &row, path, true) {
+                continue;
+            }
             let open = super::row_opened(ui, &row);
             if open || super::row_selected(ui, &row, follow && !entry.is_dir()) {
                 action = Some(Action::Select(entry.clone(), open));

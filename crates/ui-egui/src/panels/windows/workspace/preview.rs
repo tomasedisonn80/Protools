@@ -29,6 +29,7 @@ pub(crate) struct WorkspacePreview {
     selected_channel_only: bool,
     loop_preview: bool,
     follow_selection: bool,
+    space_controls_preview: bool,
     automatic: bool,
     gain_db: f32,
     peaks: [f32; 2],
@@ -118,6 +119,25 @@ impl WorkspacePreview {
         self.selected_online && self.selected.as_deref().is_some_and(is_audio)
     }
 
+    pub(super) fn space_controls_preview(&self) -> bool {
+        self.space_controls_preview
+    }
+
+    pub(super) fn toggle_audition(&mut self, path: &Path, online: bool, player: Option<&Player>) -> bool {
+        if self.loading() || self.playing.is_some() {
+            self.stop(player);
+            return false;
+        }
+        if !online || !is_audio(path) || player.is_none_or(|player| player.silent) {
+            return false;
+        }
+        if self.selected.as_deref() != Some(path) || !self.selected_online {
+            self.select(path);
+            self.inspection.clear();
+        }
+        true
+    }
+
     pub(crate) fn stop(&mut self, player: Option<&Player>) {
         self.pending = None;
         self.automatic = false;
@@ -204,6 +224,11 @@ impl WorkspacePreview {
             if self.selected.as_deref().is_some_and(can_preview_split_stereo) {
                 ui.checkbox(&mut self.selected_channel_only, text("Preview Selected Channel Only"));
             }
+            ui.menu_button(text("Space Key in Workspace"), |ui| {
+                ui.radio_value(&mut self.space_controls_preview, false, text("Session Playback"));
+                ui.radio_value(&mut self.space_controls_preview, true, text("File Preview"));
+                ui.label(text("Shift+Space controls the other playback."));
+            });
             let slider = egui::Slider::new(&mut self.gain_db, -60.0..=12.0).step_by(1.0).suffix(" dB").text(text("Preview Gain"));
             if ui.add(slider).changed()
                 && self.playing.is_some()

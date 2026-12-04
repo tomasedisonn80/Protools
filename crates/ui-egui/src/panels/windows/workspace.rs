@@ -123,6 +123,13 @@ enum PreviewStart {
     Automatic,
 }
 
+#[derive(Clone)]
+struct PlaybackShortcut {
+    alternate: bool,
+    path: PathBuf,
+    available: bool,
+}
+
 pub(super) struct MediaSelection {
     path: PathBuf,
     open: bool,
@@ -133,6 +140,7 @@ pub(super) struct MediaSelection {
 struct FrameAction {
     create: bool,
     preview: Option<PreviewStart>,
+    transport: bool,
     open: Option<Open>,
     place: Option<(PathBuf, u64)>,
 }
@@ -145,6 +153,14 @@ impl FrameAction {
         }
         if selection.open && selection.available {
             self.open = Some(Open::Media(selection.path));
+        }
+    }
+
+    fn shortcut(&mut self, preview: &mut WorkspacePreview, player: Option<&Player>, shortcut: PlaybackShortcut) {
+        if preview.space_controls_preview() != shortcut.alternate {
+            self.preview = preview.toggle_audition(&shortcut.path, shortcut.available, player).then_some(PreviewStart::Manual);
+        } else {
+            self.transport = true;
         }
     }
 }
@@ -206,6 +222,7 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
     }
     let mut openings = Vec::new();
     let mut placements = Vec::new();
+    let mut toggle_transport = false;
     for (id, action) in actions {
         if action.create
             && let Some(browser) = if id == MAIN { Some(&windows.main) } else { windows.extra.get(&id) }
@@ -217,8 +234,12 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
             windows.start_preview(id, app.player.as_ref(), start);
             ctx.request_repaint();
         }
+        toggle_transport |= action.transport;
         openings.extend(action.open);
         placements.extend(action.place);
+    }
+    if toggle_transport {
+        let _ = app.run("transport.toggle", serde_json::json!({}));
     }
     for (path, asset) in placements {
         match crate::dialogs::unicode(&path) {
@@ -251,7 +272,15 @@ fn show_window(ctx: &egui::Context, id: u64, open: &mut bool, browser: &mut Brow
         let stagger = ((id - 2) % 5) as f32 * 24.0;
         window = window.default_pos(ctx.content_rect().right_top() + vec2(-480.0 - stagger, 44.0 + stagger));
     }
-    window.show(ctx, |ui| show_browser(ui, browser, host)).and_then(|window| window.inner)
+    window
+        .show(ctx, |ui| {
+            let mut action = show_browser(ui, browser, host);
+            if let Some(shortcut) = ctx.data_mut(|data| data.remove_temp::<Option<PlaybackShortcut>>(shortcut_id(ui))).flatten() {
+                action.shortcut(&mut browser.preview, host.player, shortcut);
+            }
+            action
+        })
+        .and_then(|window| window.inner)
 }
 
 fn show_browser(ui: &mut egui::Ui, browser: &mut Browser, host: &mut Host<'_>) -> FrameAction {
@@ -491,6 +520,9 @@ fn search_results(
             let Some((path, available, row)) = show_search_row(ui, report, root.as_deref(), search.presets, index, follow, &selected) else {
                 continue;
             };
+            if !search.presets && playback_shortcut(ui, &row, path, available) {
+                continue;
+            }
             let activate = available && row_opened(ui, &row);
             if activate || row_selected(ui, &row, follow) {
                 selection = Some(MediaSelection { path: path.clone(), open: activate, available });
@@ -595,6 +627,27 @@ fn focus_preview_row(ui: &egui::Ui, row: &egui::Response) {
 
 fn row_selected(ui: &egui::Ui, row: &egui::Response, follow: bool) -> bool {
     row.clicked() || follow && row.gained_focus() && ui.input(|input| !input.pointer.any_down() && !input.modifiers.command)
+}
+
+fn shortcut_id(ui: &egui::Ui) -> egui::Id {
+    ui.layer_id().id.with("workspace-playback-shortcut")
+}
+
+fn playback_shortcut(ui: &egui::Ui, row: &egui::Response, path: &Path, available: bool) -> bool {
+    if !row.has_focus() || ui.ctx().any_popup_open() {
+        return false;
+    }
+    let alternate = ui.input_mut(|input| {
+        if input.consume_key(egui::Modifiers::SHIFT, egui::Key::Space) {
+            Some(true)
+        } else {
+            input.consume_key(egui::Modifiers::NONE, egui::Key::Space).then_some(false)
+        }
+    });
+    let Some(alternate) = alternate else { return false };
+    let shortcut = PlaybackShortcut { alternate, path: path.to_owned(), available };
+    ui.ctx().data_mut(|data| data.insert_temp(shortcut_id(ui), Some(shortcut)));
+    true
 }
 
 fn row_opened(ui: &egui::Ui, row: &egui::Response) -> bool {
