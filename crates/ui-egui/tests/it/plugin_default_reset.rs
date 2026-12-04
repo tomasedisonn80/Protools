@@ -24,6 +24,12 @@ fn harness(app: SoundApp) -> Harness<'static, SoundApp> {
     h
 }
 
+fn clip_effects_rail(h: &mut Harness<'_, SoundApp>, label: &str) -> Rect {
+    h.get_by_role_and_label(Role::Slider, label).scroll_to_me();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Slider, label).rect()
+}
+
 fn hold(h: &mut Harness<'_, SoundApp>, modifiers: Modifiers) {
     h.event(Event::ModifiersChanged(modifiers));
     h.run_steps(1);
@@ -356,7 +362,7 @@ fn alt_click_returns_clip_effects_sliders_and_value_boxes_to_their_defaults() {
         let key = format!("clip_fx.{}.{key}", clip.0);
         let read = |h: &Harness<'_, SoundApp>| h.state().engine.session().edit.values.get(&key).copied();
         assert_ne!(read(&h), Some(f64::from(p.default)));
-        let rail = h.get_by_role_and_label(Role::Slider, label).rect();
+        let rail = clip_effects_rail(&mut h, label);
         let at = if on_box { value_box(&h, rail) } else { near_left(rail) };
         // A plain click on the value box gives it the keyboard focus for typing.
         let focus = h.ctx.memory(|m| m.focused());
@@ -383,7 +389,7 @@ fn alt_click_after_typing_in_a_clip_effects_value_box_is_its_own_undo_step() {
     let p = param("compressor", "threshold");
     let key = format!("clip_fx.{}.comp.threshold", clip.0);
     let read = |h: &Harness<'_, SoundApp>| h.state().engine.session().edit.values.get(&key).copied();
-    let rail = h.get_by_role_and_label(Role::Slider, "Threshold").rect();
+    let rail = clip_effects_rail(&mut h, "Threshold");
     let at = h
         .query_all_by_role(Role::SpinButton)
         .map(|n| n.rect())
@@ -420,17 +426,7 @@ fn alt_click_after_typing_in_the_clip_effects_gain_box_is_its_own_undo_step() {
     let mut h = harness(app);
     let key = format!("clip_fx.{}.gain", clip.0);
     let read = |h: &Harness<'_, SoundApp>| h.state().engine.session().edit.values.get(&key).copied();
-    let input = h.get_by_role_and_label(Role::Slider, "Input").rect();
-    move_to(&mut h, input.center());
-    h.event(Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Point,
-        delta: vec2(0.0, -2000.0),
-        modifiers: Modifiers::NONE,
-        phase: egui::TouchPhase::Move,
-        source: egui::MouseWheelSource::Unknown,
-    });
-    h.run_steps(30);
-    let rail = h.get_by_role_and_label(Role::Slider, "Clip effects gain (dB)").rect();
+    let rail = clip_effects_rail(&mut h, "Clip effects gain (dB)");
     let at = h
         .query_all_by_role(Role::SpinButton)
         .map(|n| n.rect())
@@ -469,7 +465,7 @@ fn alt_click_on_a_clip_effects_slider_during_an_automation_pass_keeps_the_pass_o
     let mut h = harness(app);
     let p = param("eq_7band", "input_gain");
     let key = format!("clip_fx.{}.eq.input_gain", clip.0);
-    let rail = h.get_by_role_and_label(Role::Slider, "Input").rect();
+    let rail = clip_effects_rail(&mut h, "Input");
     let steps = undo_steps(&h);
     h.state_mut().run("transport.play", json!({})).unwrap();
     h.run_steps(10);
@@ -547,17 +543,7 @@ fn clip_effects_gain_resets_with_alt_click_and_undo_restores_the_value() {
     app.ui.show_clip_effects = true;
     let mut h = harness(app);
     let key = format!("clip_fx.{}.gain", clip.0);
-    let input = h.get_by_role_and_label(Role::Slider, "Input").rect();
-    move_to(&mut h, input.center());
-    h.event(Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Point,
-        delta: vec2(0.0, -2000.0),
-        modifiers: Modifiers::NONE,
-        phase: egui::TouchPhase::Move,
-        source: egui::MouseWheelSource::Unknown,
-    });
-    h.run_steps(30);
-    let rail = h.get_by_role_and_label(Role::Slider, "Clip effects gain (dB)").rect();
+    let rail = clip_effects_rail(&mut h, "Clip effects gain (dB)");
     let steps = undo_steps(&h);
     alt_press(&mut h, near_left(rail), 0.0);
     assert_eq!(h.state().engine.session().edit.values.get(&key), Some(&0.0));
