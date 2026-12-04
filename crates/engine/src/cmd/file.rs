@@ -164,7 +164,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "MIDI...",
             ["File", "Import"],
             Some("Cmd+Alt+I"),
-            "{path, at?, tempo_map?: true, split_channels?: false (format 0), track_kind?: instrument|midi (default instrument)}",
+            "{path, at?, tempo_map?: true, split_channels?: false (format 0), track_kind?: instrument|midi (default instrument), key_signatures?: false}",
             always,
             |e, p| {
                 let path = str_param(p, "path").ok_or_else(|| bad("file.import_midi", "`path` required"))?.to_string();
@@ -175,7 +175,11 @@ pub fn specs() -> Vec<CommandSpec> {
                     _ => return Err(bad("file.import_midi", "`track_kind` must be instrument or midi")),
                 };
                 let bytes = crate::io::read_file(&path)?;
-                let options = crate::io::MidiImportOptions { split_channels: bool_or(p, "split_channels", false), plain_midi };
+                let options = crate::io::MidiImportOptions {
+                    split_channels: bool_or(p, "split_channels", false),
+                    plain_midi,
+                    key_signatures: bool_or(p, "key_signatures", false),
+                };
                 let tracks = crate::io::import_midi(e, &bytes, at, bool_or(p, "tempo_map", true), options)?;
                 Ok(json!({"tracks": tracks}))
             }

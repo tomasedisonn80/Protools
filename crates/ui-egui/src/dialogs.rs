@@ -237,6 +237,8 @@ pub enum Dialog {
         path: String,
         split_channels: bool,
         plain_midi: bool,
+        tempo_map: bool,
+        key_signatures: bool,
     },
     ImportVideo {
         path: String,
@@ -883,7 +885,7 @@ impl Dialogs {
                 template_category: None,
             },
             "file.import_audio" => Dialog::PathPrompt { cmd: id.into(), title: "Import Audio".into(), path: home, key: "path".into() },
-            "file.import_midi" => Dialog::ImportMidi { path: home, split_channels: false, plain_midi: false },
+            "file.import_midi" => Dialog::ImportMidi { path: home, split_channels: false, plain_midi: false, tempo_map: true, key_signatures: false },
             "file.import_video" => Dialog::ImportVideo { path: String::new(), destination: None, import_audio: true },
             "file.bounce_movie" => Dialog::BounceMovie {
                 path: bounce_dialog_path(e, "mov"),
@@ -2280,7 +2282,7 @@ fn relink_audio_form(
 }
 
 fn import_midi_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<DialogCommand> {
-    let Dialog::ImportMidi { path, split_channels, plain_midi } = dialog else { return None };
+    let Dialog::ImportMidi { path, split_channels, plain_midi, tempo_map, key_signatures } = dialog else { return None };
     let choices = [(false, crate::localization::text("Instrument tracks")), (true, crate::localization::text("MIDI tracks"))];
     let current = choices[usize::from(*plain_midi)].1;
     egui::ComboBox::from_label(crate::localization::text("Create tracks as")).selected_text(current).show_ui(ui, |ui| {
@@ -2289,8 +2291,12 @@ fn import_midi_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, 
         }
     });
     crate::widgets::checkbox(ui, split_channels, crate::localization::text("Split format 0 by MIDI channel"));
+    crate::widgets::checkbox(ui, tempo_map, crate::localization::text("Import tempo and meter"));
+    crate::widgets::checkbox(ui, key_signatures, crate::localization::text("Import key signatures"));
     path_prompt_form(app, ui, "file.import_midi", path, "path", enter).map(|(cmd, mut params)| {
         params["split_channels"] = json!(split_channels);
+        params["tempo_map"] = json!(tempo_map);
+        params["key_signatures"] = json!(key_signatures);
         params["track_kind"] = json!(if *plain_midi { "midi" } else { "instrument" });
         (cmd, params)
     })
@@ -3774,6 +3780,56 @@ mod tests {
         let old_track = &h.state().engine.session().tracks[1];
         assert_eq!(old_track.kind, TrackKind::Instrument);
         assert!(old_track.instrument.is_some());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn midi_import_dialog_maps_key_changes_at_project_tempo_when_tempo_import_is_disabled() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_midi::{PPQ, Smf, write_smf};
+
+        let file = std::env::temp_dir().join(format!("sc-midi-import-keys-{}.mid", std::process::id()));
+        let smf = Smf {
+            tempos: vec![(0, 192.0), (PPQ, 170.0)],
+            meters: vec![(0, 5, 8)],
+            key_sigs: vec![(0, -7, false), (PPQ, 3, true)],
+            ..Default::default()
+        };
+        std::fs::write(&file, write_smf(&smf).unwrap()).unwrap();
+        let picked = file.clone();
+        let services = crate::Services { pick_open: Some(Box::new(move |_, _| Some(picked.clone()))), ..Default::default() };
+        let mut engine = Engine::default();
+        let session = engine.session_mut();
+        session.tempo.set_tempo(0, 96.0).unwrap();
+        session.key_signatures = vec![(0, "C major".into()), (15_000, "E major".into())];
+        let original_tempo = session.tempo.clone();
+        let mut app = SoundApp::new(engine, None, services);
+        crate::menus::invoke_menu(&mut app, "file.import_midi", "File > Import > MIDI...");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+        h.run_steps(3);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        for label in ["Import tempo and meter", "Import key signatures"] {
+            h.get_by_role_and_label(egui::Role::CheckBox, label).focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Space);
+            h.run_steps(2);
+        }
+        h.get_by_role_and_label(egui::Role::Button, "OK").click();
+        h.run_steps(2);
+        std::fs::remove_file(file).unwrap();
+
+        assert!(h.state().dialogs.open_name().is_none(), "{:?}", h.state().ui.status);
+        let session = h.state().engine.session();
+        assert_eq!(session.tempo.tempos(), original_tempo.tempos());
+        assert_eq!(session.tempo.meters(), original_tempo.meters());
+        assert_eq!(session.key_signatures, [(0, "Cb major".into()), (15_000, "E major".into()), (30_000, "F# minor".into())]);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

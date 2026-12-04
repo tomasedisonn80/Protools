@@ -2863,6 +2863,8 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "UNDO HISTORY" => "HISTÓRICO DE DESFAZER",
         "Import Audio" => "Importar áudio",
         "Import MIDI" => "Importar MIDI",
+        "Import tempo and meter" => "Importar andamento e compasso",
+        "Import key signatures" => "Importar armaduras de clave",
         "Instrument tracks" => "Faixas de instrumento",
         "Create tracks as" => "Criar faixas como",
         "Split format 0 by MIDI channel" => "Separar o formato 0 por canal MIDI",

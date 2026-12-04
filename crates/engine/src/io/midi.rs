@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 pub(super) const MAX_MIDI_METERS: usize = 10_000;
 /// Most tempo changes a MIDI file may bring into the tempo map: conversions walk the tempo events.
 pub(super) const MAX_MIDI_TEMPOS: usize = 10_000;
+const MAX_MIDI_KEYS: usize = 10_000;
 /// Most MIDI tracks a MIDI file may create in the session.
 pub(super) const MAX_MIDI_TRACKS: usize = 512;
 
@@ -30,6 +31,7 @@ pub fn import_midi_bytes(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: b
 pub(crate) struct MidiImportOptions {
     pub split_channels: bool,
     pub plain_midi: bool,
+    pub key_signatures: bool,
 }
 
 pub(crate) fn import_midi(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: bool, options: MidiImportOptions) -> Result<Vec<TrackId>> {
@@ -86,6 +88,8 @@ pub(crate) fn import_midi(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: 
         }
     }
     let base_tick = tempo.samples_to_ticks(at, s.sample_rate);
+    let keys =
+        options.key_signatures.then(|| prepare_midi_keys(&smf.key_sigs, &tempo, s.sample_rate, base_tick, at)).transpose()?.unwrap_or_default();
     let mut clips = Vec::new();
     for (i, tr) in smf.tracks.iter().enumerate() {
         if tr.sequence.notes.is_empty() && tr.sequence.ctrls.is_empty() {
@@ -105,6 +109,11 @@ pub(crate) fn import_midi(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: 
     if tempo_map {
         s.tempo = tempo;
     }
+    if !keys.is_empty() {
+        s.key_signatures.retain(|(start, _)| !keys.contains_key(start));
+        s.key_signatures.extend(keys);
+        s.key_signatures.sort_by_key(|(start, _)| *start);
+    }
     let mut out = Vec::new();
     for (i, tr, len) in clips {
         let mut name = if tr.name.trim().is_empty() { format!("MIDI {}", i + 1) } else { tr.name.clone() };
@@ -122,6 +131,39 @@ pub(crate) fn import_midi(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: 
         out.push(id);
     }
     Ok(out)
+}
+
+fn prepare_midi_keys(
+    changes: &[(i64, i8, bool)],
+    tempo: &soundcraft_time::TempoMap,
+    sample_rate: soundcraft_time::SampleRate,
+    base_tick: i64,
+    at: Samples,
+) -> Result<BTreeMap<Samples, String>> {
+    if changes.len() > MAX_MIDI_KEYS {
+        return Err(EngineError::Io(format!("MIDI file: more than {MAX_MIDI_KEYS} key changes")));
+    }
+    Ok(changes
+        .iter()
+        .filter_map(|&(tick, fifths, minor)| {
+            let start = tempo.tick_to_samples(base_tick.saturating_add(tick), sample_rate).max(at);
+            midi_key_name(fifths, minor).map(|name| (start, name.to_owned()))
+        })
+        .collect())
+}
+
+fn midi_key_name(fifths: i8, minor: bool) -> Option<&'static str> {
+    const MAJOR: [&str; 15] = [
+        "Cb major", "Gb major", "Db major", "Ab major", "Eb major", "Bb major", "F major", "C major", "G major", "D major", "A major", "E major",
+        "B major", "F# major", "C# major",
+    ];
+    const MINOR: [&str; 15] = [
+        "Ab minor", "Eb minor", "Bb minor", "F minor", "C minor", "G minor", "D minor", "A minor", "E minor", "B minor", "F# minor", "C# minor",
+        "G# minor", "D# minor", "A# minor",
+    ];
+    let index = usize::try_from(i16::from(fifths) + 7).ok()?;
+    let keys = if minor { &MINOR } else { &MAJOR };
+    keys.get(index).copied()
 }
 
 /// Format 0 puts every channel in one track. Leave non-channel packets together on the first channel.
