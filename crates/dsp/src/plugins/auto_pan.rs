@@ -50,7 +50,7 @@ pub static AUTOPAN_INFO: PluginInfo = PluginInfo {
 pub static STEREO_FROM_MONO_INFO: PluginInfo = PluginInfo {
     id: "auto_pan_stereo_from_mono",
     name: "Mono to Stereo Auto Pan",
-    short_name: "Stereo Pan",
+    short_name: "St Pan",
     category: Category::Modulation,
     params: &AUTOPAN_PARAMS,
     is_instrument: false,
