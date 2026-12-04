@@ -201,6 +201,24 @@ pub fn specs() -> Vec<CommandSpec> {
             has_range,
             fades_create
         ),
+        cmd!(
+            "edit.offset_crossfade_in",
+            "Offset Incoming Curve...",
+            ["Edit", "Fades"],
+            None,
+            "{clip?, offset: samples inside the overlap}",
+            super::fade_offset::available,
+            |e, p| super::fade_offset::apply(e, p, true)
+        ),
+        cmd!(
+            "edit.offset_crossfade_out",
+            "Offset Outgoing Curve...",
+            ["Edit", "Fades"],
+            None,
+            "{clip?, offset: samples inside the overlap}",
+            super::fade_offset::available,
+            |e, p| super::fade_offset::apply(e, p, false)
+        ),
         cmd!("edit.fades_delete", "Delete", ["Edit", "Fades"], None, "{tracks?, start?, end?}", has_selection, fades_delete),
         cmd!("edit.fade_to_start", "Fade to Start", ["Edit", "Fades"], Some("Cmd+Ctrl+D"), "{}", has_selection, |e, p| fade_to(e, p, true)),
         cmd!("edit.fade_to_end", "Fade to End", ["Edit", "Fades"], Some("Cmd+Ctrl+G"), "{}", has_selection, |e, p| fade_to(e, p, false)),

@@ -30,7 +30,12 @@ fn fade_handle_at(s: &Session, tl: Rect, lane: Rect, clip: &Clip, p: Pos2) -> Op
         .filter(|(_, fade)| fade.len > 0)
         .filter_map(|(fade_in, fade)| {
             let len = fade.len.min(clip.length);
-            let at = if fade_in { clip.start.saturating_add(len).min(clip.end()) } else { clip.end().saturating_sub(len).max(clip.start) };
+            let at = if fade_in {
+                clip.start.saturating_add(len).min(clip.end())
+            } else {
+                let offset = soundcraft_model::clip_gain::fade_offset(&s.edit, clip, false);
+                clip.end().saturating_sub(len).saturating_add(offset).max(clip.start)
+            };
             let head = pos2(x_of(s, tl, at), y);
             let delta = p - head;
             (lane.contains(head) && delta.x.abs() <= 8.0 && delta.y.abs() <= 8.0).then_some((fade_in, delta.length_sq()))
@@ -45,12 +50,18 @@ pub(super) fn near_fade_midpoint(p: Pos2, midpoint: Pos2) -> bool {
 }
 
 pub(super) fn fade_midpoint(s: &Session, tl: Rect, lane: Rect, clip: &Clip, fade_in: bool) -> Option<Pos2> {
-    let fade = if fade_in { clip.fade_in } else { clip.fade_out };
+    let mut fade = if fade_in { clip.fade_in } else { clip.fade_out };
     if fade.len <= 0 || clip.length <= 0 {
         return None;
     }
     let len = fade.len.min(clip.length);
-    let (a, b) = if fade_in { (clip.start, clip.start.saturating_add(len)) } else { (clip.end().saturating_sub(len), clip.end()) };
+    let offset = soundcraft_model::clip_gain::fade_offset(&s.edit, clip, fade_in).min(len - 1);
+    let (a, b) = if fade_in {
+        (clip.start.saturating_add(offset), clip.start.saturating_add(len))
+    } else {
+        (clip.end().saturating_sub(len).saturating_add(offset), clip.end())
+    };
+    fade.len = len - offset;
     let (a, b) = (x_of(s, tl, a), x_of(s, tl, b));
     if b - a < 32.0 {
         return None;

@@ -391,12 +391,17 @@ fn draw_fades(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
     let ClipLane { app, painter, s, tl, .. } = *cl;
     let ClipGeom { body_r, vis, x0, x1, body, dim, fade_in, fade_out, prev, .. } = *g;
     let fade_col = Color32::from_rgba_unmultiplied(255, 255, 255, 90);
-    for (side, fade) in [(true, fade_in), (false, fade_out)] {
+    for (side, mut fade) in [(true, fade_in), (false, fade_out)] {
         if fade.len <= 0 {
             continue;
         }
-        let (a, b) =
-            if side { (x0, x_of(s, tl, clip.start.saturating_add(fade.len))) } else { (x_of(s, tl, clip.end().saturating_sub(fade.len)), x1) };
+        let offset = soundcraft_model::clip_gain::fade_offset(&s.edit, clip, side).min(fade.len - 1);
+        let (a, b) = if side {
+            (if offset == 0 { x0 } else { x_of(s, tl, clip.start.saturating_add(offset)) }, x_of(s, tl, clip.start.saturating_add(fade.len)))
+        } else {
+            (x_of(s, tl, clip.end().saturating_sub(fade.len).saturating_add(offset)), x1)
+        };
+        fade.len -= offset;
         let pts = fade_curve_points(fade, side, a, b, body_r, painter.ctx().pixels_per_point());
         painter.with_clip_rect(vis).add(Shape::line(pts, Stroke::new(1.2, fade_col)));
         if dim && s.edit.tool == Tool::Smart {
@@ -420,8 +425,10 @@ fn draw_fades(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
     }
     // The fade-out of the clip this one crossfades with, drawn over the overlap.
     if let Some(c) = prev.filter(|c| c.fade_out.len > 0) {
-        let (a, b) = (x_of(s, tl, c.end().saturating_sub(c.fade_out.len)), x_of(s, tl, c.end()));
-        let pts = fade_curve_points(c.fade_out, false, a, b, body_r, painter.ctx().pixels_per_point());
+        let offset = soundcraft_model::clip_gain::fade_offset(&s.edit, c, false);
+        let fade = soundcraft_model::Fade { len: c.fade_out.len - offset, ..c.fade_out };
+        let (a, b) = (x_of(s, tl, c.end().saturating_sub(fade.len)), x_of(s, tl, c.end()));
+        let pts = fade_curve_points(fade, false, a, b, body_r, painter.ctx().pixels_per_point());
         painter.with_clip_rect(vis).add(Shape::line(pts, Stroke::new(1.2, fade_col)));
     }
 }

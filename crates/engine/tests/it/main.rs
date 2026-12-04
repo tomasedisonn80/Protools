@@ -13,6 +13,7 @@ mod commit_multichannel;
 mod consolidate_selection;
 mod convolution_reverb;
 mod crossfade_nudge;
+mod crossfade_curve_offset;
 mod current_feet_frames_position;
 mod edit_modes;
 mod elastic_warp;

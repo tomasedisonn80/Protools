@@ -226,6 +226,8 @@ const DIALOG_COMMANDS: &[&str] = &[
     "track.group",
     "edit.repeat",
     "edit.shift",
+    "edit.offset_crossfade_in",
+    "edit.offset_crossfade_out",
     "edit.fades_create",
     "automation.copy_to_send",
     "setup.session",

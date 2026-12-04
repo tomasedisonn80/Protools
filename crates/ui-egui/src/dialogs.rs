@@ -1142,6 +1142,12 @@ impl Dialogs {
                     envelopes: false,
                 })
             }
+            "edit.offset_crossfade_in" | "edit.offset_crossfade_out" => {
+                let incoming = id == "edit.offset_crossfade_in";
+                let Some(offset) = soundcraft_engine::cmd::selected_crossfade_curve_offset(e, incoming) else { return false };
+                let title = if incoming { "Offset Incoming Curve" } else { "Offset Outgoing Curve" };
+                Dialog::Number { cmd: id.into(), title: title.into(), key: "offset".into(), value: offset as f64, suffix: "samples".into() }
+            }
             "edit.fades_create" => Dialog::Fades { shape: "equal power".into(), adjust_existing_shape: false, preset_name: String::new() },
             "edit.strip_silence" => {
                 let StripValues([threshold, min_ms, pre_ms, post_ms]) = self.strip_values;
@@ -2114,6 +2120,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::Number { cmd, key, value, suffix, .. } => {
                     ui.horizontal(|ui| {
                         let mut field = egui::DragValue::new(value).speed(0.1);
+                        if matches!(cmd.as_str(), "edit.offset_crossfade_in" | "edit.offset_crossfade_out") {
+                            field = field.range(0.0..=soundcraft_time::MAX_POSITION as f64).speed(1.0).max_decimals(0);
+                        }
                         if cmd.as_str() == "clip.pitch_shift" {
                             field = field.range(-24.0..=24.0);
                         }

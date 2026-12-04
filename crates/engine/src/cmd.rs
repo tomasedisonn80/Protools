@@ -37,6 +37,7 @@ mod edit_more;
 mod elastic_transfer;
 mod event;
 mod event_more;
+mod fade_offset;
 mod field_recorder;
 mod file;
 mod groove;
@@ -100,6 +101,7 @@ pub use clip_warp::{ExteriorWarpPreview, ExteriorWarpSegment, WarpAnchor, WarpMa
 pub use event::{marker_has_zoom_layout, marker_is_musical, marker_recall_tracks_enabled};
 pub(crate) use event::{project_musical_markers, set_marker_ticks};
 pub use event_more::{BeatTrigger, BeatTriggerCollection, MidiChordTrigger, beat_trigger_collection_names, held_chord_name, input_quantize_options};
+pub use fade_offset::offset as selected_crossfade_curve_offset;
 pub use groove::{GrooveInfo, GrooveSettings, MAX_GROOVE_COMMENT, groove_infos, groove_names};
 pub use marker_batch::{MarkerRename, plan_marker_numbering, ruler_markers_in_range};
 pub use midi::{MAX_MIDI_KEY_NAME, midi_key_names, trim_note_end_delta, trim_note_start_delta};

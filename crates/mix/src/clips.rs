@@ -454,6 +454,7 @@ fn render_scrub(s: &Session, track: TrackId, only: Option<&Clip>, from: Samples,
         let stretch = clip_stretch(clip);
         let bypassed = clip_gain::bypassed(&s.edit, clip.id);
         let (fade_in, fade_out) = automatic_fades(clip, t.clips(), fade_length);
+        let offsets = (clip_gain::fade_offset(&s.edit, clip, true), clip_gain::fade_offset(&s.edit, clip, false));
         let position = |i: usize| {
             let delta = (i as i128 * distance / frames) as Samples;
             if forward { range.start + delta } else { range.end - 1 - delta }
@@ -465,7 +466,7 @@ fn render_scrub(s: &Session, track: TrackId, only: Option<&Clip>, from: Samples,
             let offset_at = |i| position(first + block * GAIN_BLOCK + i);
             let gains = &mut work[..target.len()];
             for (i, gain) in gains.iter_mut().enumerate() {
-                *gain = clip_gain::at_with_fades(clip, offset_at(i) - clip.start, fade_in, fade_out, bypassed);
+                *gain = clip_gain::at_with_fade_offsets(clip, offset_at(i) - clip.start, (fade_in, fade_out), offsets, bypassed);
             }
             apply_group_gain(s, clip, gains, offset_at);
             for (c, source) in audio.buffer.channels.iter().cycle().take(channels).enumerate() {
@@ -539,18 +540,19 @@ pub(crate) fn render_clip_with_fades(
     let i0 = usize::try_from(isect.start - pos).unwrap_or(0);
     let i1 = usize::try_from(isect.end - pos).unwrap_or(0).min(frames);
     let bypassed = clip_gain::bypassed(&s.edit, clip.id);
+    let offsets = (clip_gain::fade_offset(&s.edit, clip, true), clip_gain::fade_offset(&s.edit, clip, false));
     let relative = |index| pos.saturating_add(index as Samples).saturating_sub(clip.start);
     let varying = (!bypassed && !clip.gain_env.is_empty()) || relative(i0) < fade_in.len || relative(i1) > clip.length.saturating_sub(fade_out.len);
     // Evaluate at the actual sample so range edits and nonlinear fades don't depend on how a
     // caller partitions its render blocks. Calculate the shared gain only once for all channels.
     const GAIN_BLOCK: usize = 128;
     let mut gains = [0.0; GAIN_BLOCK];
-    let fixed = clip_gain::at_with_fades(clip, relative(i0), fade_in, fade_out, bypassed);
+    let fixed = clip_gain::at_with_fade_offsets(clip, relative(i0), (fade_in, fade_out), offsets, bypassed);
     for start in (i0..i1).step_by(GAIN_BLOCK) {
         let gains = &mut gains[..(i1 - start).min(GAIN_BLOCK)];
         if varying {
             for (i, gain) in gains.iter_mut().enumerate() {
-                *gain = clip_gain::at_with_fades(clip, relative(start + i), fade_in, fade_out, bypassed);
+                *gain = clip_gain::at_with_fade_offsets(clip, relative(start + i), (fade_in, fade_out), offsets, bypassed);
             }
         } else {
             gains.fill(fixed);
