@@ -483,7 +483,7 @@ fn read_aux_bus(t: &Track, strip: &mut Strip, busses: &HashMap<BusId, BusBuf>, f
             m
         } else {
             let stereo = if ns == 1 { [0.0, 0.0] } else { [-1.0, 1.0] };
-            build_matrix(src.fmt, ns, dst_fmt, nd, &PanSpec { stereo, surround: None, spatial: None, object: None, path: None }, PanLaw::Minus3)
+            build_matrix(src.fmt, ns, dst_fmt, nd, &PanSpec { stereo, surround: None, spatial: None, object: None, path: None, divergence: None }, PanLaw::Minus3)
         };
         apply_matrix(&src.buf, frames, &mut strip.buf[..nd], &m, 1.0);
         return input_age;

@@ -7,6 +7,7 @@ use soundcraft_model::{ChannelFormat, Mixer, OutputPath, Route, SEND_SLOTS, Sess
 
 use soundcraft_model::{side_contribution, surround_height::HeightMode};
 
+mod divergence;
 mod object_presentation;
 mod trajectory;
 mod spatial_cluster;
@@ -16,6 +17,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spatial_cluster::spec(),
         object_presentation::spec(),
         trajectory::spec(),
+        divergence::spec(),
         cmd!(
             "mix.surround_pan",
             "Set Surround Pan",
@@ -100,6 +102,9 @@ fn surround_pan(e: &mut Engine, p: &Value) -> Result<Value> {
         }
         tr.mixer.surround = (!clear).then(|| apply_fields(base, p));
         let surround = tr.mixer.surround;
+        if clear {
+            soundcraft_model::surround_divergence::SurroundDivergence::default().store(&mut s.edit, t);
+        }
         if let Some(percent) = if clear { Some(100.0) } else { sides } {
             side_contribution::set(&mut s.edit, t, percent);
         }

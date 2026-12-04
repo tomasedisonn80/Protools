@@ -1032,7 +1032,7 @@ impl MixEngine {
             let surround = snd.surround.as_ref().or(if snd.follow_main_pan && !lfe_only { track_surround.as_ref() } else { None });
             let path = if snd.follow_main_pan && snd.surround.is_none() { trajectory } else { None };
             let mut m =
-                build_matrix(src_fmt, src.len(), dst.fmt, dst.buf.len(), &PanSpec { stereo, surround, spatial: None, object: None, path }, law);
+                build_matrix(src_fmt, src.len(), dst.fmt, dst.buf.len(), &PanSpec { stereo, surround, spatial: None, object: None, path, divergence: None }, law);
             if let Some(side) = side.filter(|_| snd.follow_main_pan && snd.surround.is_none() && surround.is_some()) {
                 pan::side_mix(&mut m, dst.fmt, side, None);
             }
@@ -1072,7 +1072,8 @@ impl MixEngine {
             _ => return,
         };
         let object = self.route_settings.object_presentation(t.id);
-        let output_pan = if object.is_some() {
+        let divergence = self.route_settings.surround_divergence(t.id).filter(|_| soundcraft_model::surround_path::SurroundPath::supports(dst_fmt));
+        let output_pan = if object.is_some() || divergence.is_some() {
             Some(track_surround.unwrap_or_else(|| SurroundPan::from_stereo(t.mixer.pan.first().copied().unwrap_or(0.0))))
         } else if lfe_only {
             None
@@ -1092,7 +1093,7 @@ impl MixEngine {
                 [pan, pan_at(t, 1, at, automation_suspended, edit)]
             };
             let spec =
-                PanSpec { stereo, surround: output_pan.as_ref(), spatial: self.route_settings.spatial_cluster(t.id), object, path: trajectory };
+                PanSpec { stereo, surround: output_pan.as_ref(), spatial: self.route_settings.spatial_cluster(t.id), object, path: trajectory, divergence };
             let destinations = dst.len();
             let matrix = |panner: &PanSpec<'_>| {
                 let mut matrix = build_matrix(src_fmt, src.len(), dst_fmt, destinations, panner, law);

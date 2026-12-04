@@ -89,6 +89,7 @@ pub mod side_contribution;
 pub mod sidechain;
 pub mod source_timestamp;
 pub mod spatial_cluster;
+pub mod surround_divergence;
 pub mod surround_height;
 pub mod surround_path;
 mod timeline_axis;

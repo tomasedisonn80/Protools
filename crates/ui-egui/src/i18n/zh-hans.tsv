@@ -2550,3 +2550,6 @@ automation	trim	微调
 	Could not start the copy: {}	无法开始复制：{}
 	Copy {source}	复制 {source}
 	{bytes} of {total} bytes	已复制 {bytes} 字节，共 {total} 字节
+	Front Divergence	前方扩散
+	Rear Divergence	后方扩散
+	Front-to-Back Divergence	前后扩散

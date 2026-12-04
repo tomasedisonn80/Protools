@@ -1,5 +1,6 @@
 use super::{BusId, Route, Session, Track, TrackId, TrackKind};
 use soundcraft_model::object_presentation::{self, ObjectPresentation};
+use soundcraft_model::surround_divergence::SurroundDivergence;
 use soundcraft_model::surround_path::{self, Mode, SurroundPath};
 use soundcraft_model::{
     INSERT_SLOTS, plugin_aux, sidechain,
@@ -23,6 +24,7 @@ pub(crate) struct RouteSettings {
     spatial_clusters: HashMap<TrackId, SpatialCluster>,
     height_modes: HashMap<TrackId, HeightMode>,
     side_contributions: HashMap<TrackId, f32>,
+    surround_divergence: HashMap<TrackId, SurroundDivergence>,
     surround_paths: HashMap<TrackId, SurroundPath>,
     object_presentations: HashMap<TrackId, ObjectPresentation>,
     keys: HashMap<TrackId, [Option<BusId>; INSERT_SLOTS]>,
@@ -50,6 +52,10 @@ impl RouteSettings {
             {
                 self.plugin_aux.entry(route.track).or_default().push(route.bus);
             }
+        }
+        self.surround_divergence.clear();
+        for track in SurroundDivergence::configured_tracks(&s.edit) {
+            self.surround_divergence.entry(track).or_insert_with(|| SurroundDivergence::read(&s.edit, track));
         }
         self.surround_paths.clear();
         for id in surround_path::active_tracks(&s.edit) {
@@ -108,6 +114,10 @@ impl RouteSettings {
 
     pub(crate) fn object_presentation(&self, track: TrackId) -> Option<ObjectPresentation> {
         self.object_presentations.get(&track).copied()
+    }
+
+    pub(crate) fn surround_divergence(&self, track: TrackId) -> Option<SurroundDivergence> {
+        self.surround_divergence.get(&track).copied().filter(|value| *value != SurroundDivergence::default())
     }
 
     pub(crate) fn surround_path(&self, track: TrackId) -> Option<SurroundPath> {

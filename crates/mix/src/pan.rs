@@ -2,8 +2,11 @@ use super::{ChannelFormat, MAX_CHANNELS, PanLaw, Session, Speaker, SpeakerPos, S
 
 use soundcraft_model::object_presentation::{ObjectPresentation, SpeakerZone};
 use soundcraft_model::spatial_cluster::{Orbit, SpatialCluster};
+use soundcraft_model::surround_divergence::SurroundDivergence;
 use soundcraft_model::surround_path::{Mode as PathMode, SurroundPath};
 use soundcraft_time::{Samples, TICKS_PER_QUARTER};
+
+mod divergence;
 
 /// Per-block routing gains: `m[src][dst]`.
 pub(crate) type Matrix = [[f32; MAX_CHANNELS]; MAX_CHANNELS];
@@ -15,6 +18,7 @@ pub(crate) struct PanSpec<'a> {
     pub(crate) spatial: Option<&'a SpatialCluster>,
     pub(crate) object: Option<ObjectPresentation>,
     pub(crate) path: Option<SurroundPath>,
+    pub(crate) divergence: Option<SurroundDivergence>,
 }
 
 pub(crate) fn identity_matrix(n: usize) -> Matrix {
@@ -229,13 +233,15 @@ fn surround_into_layout(m: &mut Matrix, l: &Link<'_>, layout: &[SpeakerPos], sp:
         let dx = spread_dx(ns, s);
         let position = surround_params(&sp, dx);
         g.fill(0.0);
-        match path {
-            Some(path) if path.mode == PathMode::Discrete && path_gains(layout, path, position, dx, &mut g) => {}
-            Some(path) if path.mode == PathMode::Interpolate => {
-                let x = (path.horizontal(position.y) + dx).clamp(-1.0, 1.0);
-                soundcraft_dsp::pan::surround_gains(layout, &SurroundParams { x, ..position }, &mut g);
+        if !path.is_some_and(|path| path.mode == PathMode::Discrete && path_gains(layout, path, position, dx, &mut g)) {
+            let mut position = position;
+            if let Some(path) = path.filter(|path| path.mode == PathMode::Interpolate) {
+                position.x = (path.horizontal(position.y) + dx).clamp(-1.0, 1.0);
             }
-            _ => soundcraft_dsp::pan::surround_gains(layout, &position, &mut g),
+            soundcraft_dsp::pan::surround_gains(layout, &position, &mut g);
+            if let Some(settings) = l.pan.divergence.filter(|_| SurroundPath::supports(l.dst_fmt)) {
+                divergence::apply(layout, position, settings, &mut g);
+            }
         }
         for (d, gd) in g.iter().enumerate().take(nd) {
             add_gain(m, s, d, *gd);

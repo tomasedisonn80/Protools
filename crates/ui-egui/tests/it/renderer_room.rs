@@ -267,3 +267,28 @@ fn the_output_window_sets_both_path_endpoints_and_discrete_routing() {
     let path = SurroundPath::read(&harness.state().engine.session().edit, track);
     assert_eq!(path, SurroundPath { mode: Mode::Discrete, front: 0.0, rear: 1.0 });
 }
+
+#[test]
+fn output_window_exposes_independent_front_rear_and_depth_divergence() {
+    use egui::accesskit::Role;
+    use soundcraft_model::{Speaker, surround_divergence::SurroundDivergence};
+    let mut harness = open_room();
+    harness.state_mut().run("window.renderer", json!({"value":false})).unwrap();
+    let track = harness.state().engine.session().track_by_name("Low fixture").unwrap().id;
+    let mute = harness.state().engine.session().track_by_name("High fixture").unwrap().id;
+    harness.state_mut().run("mix.mute", json!({"track":mute,"value":true})).unwrap();
+    harness.state_mut().run("mix.surround_pan", json!({"track":track,"x":-1.0,"y":1.0,"z":0.0})).unwrap();
+    harness.state_mut().ui.output_windows.push(track);
+    harness.run_steps(4);
+    let right = harness.state().engine.session().main_format().speakers().iter().position(|speaker| *speaker == Speaker::R).unwrap();
+    assert_eq!(mix(&harness)[right][200], 0.0);
+    for (label, value) in [("Rear Divergence", 0.5), ("Front Divergence", 1.0), ("Front-to-Back Divergence", 0.25)] {
+        harness.get_by_role_and_label(Role::Slider, label).set_value_accesskit(value);
+        harness.run_steps(3);
+    }
+    assert!(mix(&harness)[right][200] > 0.02);
+    assert_eq!(
+        SurroundDivergence::read(&harness.state().engine.session().edit, track),
+        SurroundDivergence { front: 1.0, rear: 0.5, depth: 0.25 }
+    );
+}
