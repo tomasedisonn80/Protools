@@ -189,6 +189,7 @@ pub enum Dialog {
     ExportClips {
         path: String,
         format: EncodeFormat,
+        sample_rate: Option<u32>,
     },
     RenameTrack {
         id: TrackId,
@@ -1146,7 +1147,14 @@ fn bounce_file_row(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String, for
     });
 }
 
-fn export_clips_form(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String, format: &mut EncodeFormat, enter: bool) -> Option<Value> {
+fn export_clips_form(
+    app: &mut SoundApp,
+    ui: &mut egui::Ui,
+    path: &mut String,
+    format: &mut EncodeFormat,
+    rate: &mut Option<u32>,
+    enter: bool,
+) -> Option<Value> {
     ui.horizontal(|ui| {
         crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(path).desired_width(420.0)), crate::localization::text("Folder path"));
         if let Some(pick) = &app.services.pick_folder
@@ -1160,7 +1168,14 @@ fn export_clips_form(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String, f
         }
     });
     encode_format_form(ui, format);
-    buttons_enabled(ui, "Export", enter, !path.trim().is_empty()).then(|| json!({"dir": path, "format": format.extension()}))
+    let valid_rate = output_rate_form(ui, app.engine.session().sample_rate, *format, rate);
+    buttons_enabled(ui, "Export", enter, valid_rate && !path.trim().is_empty()).then(|| {
+        let mut params = json!({"dir": path, "format": format.extension()});
+        if let Some(rate) = *rate {
+            params["sample_rate"] = json!(rate);
+        }
+        params
+    })
 }
 
 fn encode_format_form(ui: &mut egui::Ui, format: &mut EncodeFormat) {
@@ -1761,8 +1776,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         (cmd, params)
                     });
                 }
-                Dialog::ExportClips { path, format } => {
-                    action = export_clips_form(app, ui, path, format, enter).map(|params| ("file.export_clips".into(), params));
+                Dialog::ExportClips { path, format, sample_rate } => {
+                    action = export_clips_form(app, ui, path, format, sample_rate, enter).map(|params| ("file.export_clips".into(), params));
                 }
                 Dialog::RenameTrack { id, name } => {
                     name_field(ui, name);
@@ -2873,7 +2888,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
             });
         });
     });
-    let valid_rate = bounce_rate_form(ui, app.engine.session().sample_rate, *format, sample_rate);
+    let valid_rate = output_rate_form(ui, app.engine.session().sample_rate, *format, sample_rate);
     crate::widgets::checkbox(ui, sum_mono, crate::localization::text("Sum to mono"))
         .on_hover_text(crate::localization::text("Averages left and right into one channel. Surround sources are folded to stereo first."));
     crate::widgets::checkbox(ui, pad_to_frame, crate::localization::text("Pad to picture frames"))
@@ -2933,7 +2948,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
     None
 }
 
-fn bounce_rate_form(ui: &mut egui::Ui, session_rate: soundcraft_time::SampleRate, format: EncodeFormat, chosen: &mut Option<u32>) -> bool {
+fn output_rate_form(ui: &mut egui::Ui, session_rate: soundcraft_time::SampleRate, format: EncodeFormat, chosen: &mut Option<u32>) -> bool {
     const PCM_RATES: &[u32] = &[8_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000];
     let source = session_rate.hz();
     let allowed = |rate| soundcraft_time::SampleRate::new(rate).is_ok() && format.sample_rates().is_none_or(|rates| rates.contains(&rate));

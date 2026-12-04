@@ -1138,18 +1138,20 @@ impl From<StripNames> for soundcraft_model::AutoName {
 /// Write each clip as a WAV file named after it into `dir` (in the browser, delivered by name
 /// through [`write_file`]). Returns how many were written.
 pub fn export_clips(e: &Engine, ids: &[soundcraft_model::ClipId], dir: &str) -> Result<usize> {
-    export_clips_with(e, ids, dir, &EncodeOptions::default())
+    export_clips_with(e, ids, dir, &EncodeOptions::default(), e.session().sample_rate.hz())
 }
 
-pub(crate) fn export_clips_with(e: &Engine, ids: &[soundcraft_model::ClipId], dir: &str, options: &EncodeOptions) -> Result<usize> {
+pub(crate) fn export_clips_with(e: &Engine, ids: &[soundcraft_model::ClipId], dir: &str, options: &EncodeOptions, rate: u32) -> Result<usize> {
     let s = e.session();
+    let from = s.sample_rate.hz();
     let extension = options.format.extension();
     make_dir(dir)?;
     let mut names = ClipNames::default();
     for id in ids {
         let Some((t, c)) = s.find_clip(*id) else { continue };
-        let audio = soundcraft_mix::render_clips(s, t, c.range());
-        let buf = AudioBuffer { sample_rate: s.sample_rate.hz(), channels: audio };
+        let rendered = soundcraft_mix::render_clips(s, t, c.range());
+        let channels = if from == rate { rendered } else { soundcraft_dsp::offline::resample(&rendered, from, rate) };
+        let buf = AudioBuffer { sample_rate: rate, channels };
         let bytes = craft_audio::encode(&buf, options).map_err(|err| EngineError::Io(format!("{}: {err}", c.name)))?;
         let stem = sanitize_name(&c.name);
         if cfg!(target_arch = "wasm32") {

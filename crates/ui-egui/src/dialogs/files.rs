@@ -154,7 +154,7 @@ pub(super) fn path_dialog(id: &str, home: &str, name: &str) -> Option<Dialog> {
     let title = format!("{} — {}", spec.menu.last().copied().unwrap_or("File"), spec.label.trim_end_matches("..."));
     match id {
         "file.export_aaf" => Some(Dialog::ExportAaf { title, path, render_fades: false }),
-        "file.export_clips" => Some(Dialog::ExportClips { path, format: craft_audio::EncodeFormat::Wav }),
+        "file.export_clips" => Some(Dialog::ExportClips { path, format: craft_audio::EncodeFormat::Wav, sample_rate: None }),
         _ => Some(Dialog::PathPrompt { cmd: id.into(), title, path, key: key.into() }),
     }
 }

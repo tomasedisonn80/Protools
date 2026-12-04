@@ -232,7 +232,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             export_session_text
         ),
-        cmd!(noundo "file.export_clips", "Export Clips as Files...", [], Some("Cmd+Shift+K"), "{dir, clips?, format?: wav}", always, |e, p| {
+        cmd!(noundo "file.export_clips", "Export Clips as Files...", [], Some("Cmd+Shift+K"), "{dir, clips?, format?: wav, sample_rate?: session_rate}", always, |e, p| {
             let dir = str_param(p, "dir").ok_or_else(|| bad("file.export_clips", "`dir` required"))?.to_string();
             let ids = clip_ids_param(e, p);
             if ids.is_empty() {
@@ -244,14 +244,25 @@ pub fn specs() -> Vec<CommandSpec> {
             };
             let format = craft_audio::encode_format_for(format_name)
                 .ok_or_else(|| bad("file.export_clips", format!("cannot write `{format_name}` files")))?;
+            let source_rate = e.session().sample_rate.hz();
+            let rate = match p.get("sample_rate") {
+                None => source_rate,
+                Some(value) => value.as_u64().and_then(|hz| u32::try_from(hz).ok()).and_then(|hz| SampleRate::new(hz).ok())
+                    .map(SampleRate::hz).ok_or_else(|| bad("file.export_clips", "`sample_rate` must be an integer from 8000 to 768000 Hz"))?,
+            };
             let options = craft_audio::EncodeOptions::new(format);
             for (t, c) in ids.iter().filter_map(|id| e.session().find_clip(*id)) {
                 let channels = e.session().track(t).map_or(1, |track| track.channels().max(1));
-                crate::io::refuse_longer(e.session(), "file.export_clips", &c.name, "export", c.length, crate::io::render_limit(channels))?;
-                options.check(e.session().sample_rate.hz(), channels as u16)
-                    .map_err(|error| bad("file.export_clips", format!("{}: {error}", c.name)))?;
+                let limit = crate::io::render_limit(channels);
+                crate::io::refuse_longer(e.session(), "file.export_clips", &c.name, "export", c.length, limit)?;
+                let frames = soundcraft_dsp::offline::resampled_frames(c.length.max(0) as u64, source_rate, rate);
+                let converted_limit = limit.min(soundcraft_dsp::offline::MAX_OFFLINE_SAMPLES);
+                if rate != source_rate && frames > converted_limit as u64 {
+                    return Err(bad("file.export_clips", format!("{} exceeds the export size limit at {rate} Hz", c.name)));
+                }
+                options.check(rate, channels as u16).map_err(|error| bad("file.export_clips", format!("{}: {error}", c.name)))?;
             }
-            let n = crate::io::export_clips_with(e, &ids, &dir, &options)?;
+            let n = crate::io::export_clips_with(e, &ids, &dir, &options, rate)?;
             Ok(json!({"written": n, "dir": dir}))
         }),
         cmd!(noundo "file.export_selected_tracks_as_session", "Selected Tracks as New Session...", ["File", "Export"], None, "{path, tracks?, replace?: false}", has_selection, |e, p| {
