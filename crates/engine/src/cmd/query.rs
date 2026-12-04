@@ -74,6 +74,15 @@ pub fn specs() -> Vec<CommandSpec> {
             let catalog = crate::io::open_workspace_catalog(std::path::Path::new(path))?;
             serde_json::to_value(catalog).map_err(|error| crate::EngineError::Io(error.to_string()))
         }),
+        cmd!(query "workspace.catalog_search_tags", "Find Catalog Assets by Tags", [], None, "{path, include?: comma-separated tags, exclude?: comma-separated tags}", always, |_, p| {
+            let id = "workspace.catalog_search_tags";
+            let arg = |key| p.get(key).map(|value| value.as_str().ok_or_else(|| bad(id, format!("`{key}` must be text")))).transpose().map(Option::unwrap_or_default);
+            let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`path` required"))?;
+            let query = crate::io::CatalogTagQuery::parse(arg("include")?, arg("exclude")?)?;
+            let mut catalog = crate::io::open_workspace_catalog(std::path::Path::new(path))?;
+            catalog.assets.retain(|asset| query.matches(asset));
+            serde_json::to_value(catalog).map_err(|error| crate::EngineError::Io(error.to_string()))
+        }),
         cmd!(query "workspace.file_comment", "Read Embedded File Comment", [], None, "{path} — read the current Broadcast Wave description, if present", always, |_, p| {
             let id = "workspace.file_comment";
             let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`path` required"))?;
@@ -95,7 +104,7 @@ pub fn specs() -> Vec<CommandSpec> {
             crate::io::edit_workspace_file_comment(std::path::Path::new(path), comment, expected.as_ref())?;
             Ok(json!({"comment": comment}))
         }),
-        cmd!(noundo "workspace.catalog_edit", "Edit Media Catalog", [], None, "{path, edit: {operation: add|remove|add_folder|move_asset|move_folder|comment|relink, files?, asset?, name?, folder?, parent?, comment?, file?}}", always, |_, p| {
+        cmd!(noundo "workspace.catalog_edit", "Edit Media Catalog", [], None, "{path, edit: {operation: add|remove|add_folder|move_asset|move_folder|comment|tags|relink, files?, asset?, name?, folder?, parent?, comment?, tags?, file?}}", always, |_, p| {
             let id = "workspace.catalog_edit";
             let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`path` required"))?;
             let edit = p.get("edit").ok_or_else(|| bad(id, "`edit` required"))?;

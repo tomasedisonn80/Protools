@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 mod file_comment;
+mod tags;
 
 #[derive(Default)]
 pub(super) struct CatalogPane {
@@ -25,6 +26,7 @@ pub(super) struct CatalogPane {
     notice: Option<Result<&'static str, String>>,
     comment: Option<(u64, String)>,
     file_comment: file_comment::FileComment,
+    tags: tags::TagPane,
     relink: Option<(u64, PathBuf)>,
     job: Option<CatalogJob>,
     place: Option<(PathBuf, u64)>,
@@ -90,6 +92,9 @@ impl CatalogPane {
                 ui.close();
             }
             if self.document.is_some() {
+                if self.showing {
+                    self.tags.toggle_filter(ui);
+                }
                 if ui.button(text(if self.showing { "Browse Files" } else { "Show Catalog" })).clicked() {
                     self.showing = !self.showing;
                     self.notice = None;
@@ -156,13 +161,23 @@ impl CatalogPane {
             self.folder_controls(ui);
             self.asset_controls(ui, services);
         });
+        let query = self.tags.query(ui);
+        let filtering = !query.as_ref().is_ok_and(|query| query.is_empty());
         let (_, catalog) = self.document.as_ref()?;
         let folder = self.folder;
-        let mut children: Vec<_> = catalog.folders.iter().filter(|entry| entry.parent == folder).collect();
+        let mut children: Vec<_> = catalog.folders.iter().filter(|entry| !filtering && entry.parent == folder).collect();
         children.sort_by(|a, b| a.name.cmp(&b.name));
-        let assets: Vec<_> = catalog.assets.iter().filter(|entry| entry.folder == folder && file_access::check_read(&entry.path).is_ok()).collect();
-        if children.is_empty() && assets.is_empty() {
-            ui.label(text("This catalog folder is empty."));
+        let assets: Vec<_> = catalog
+            .assets
+            .iter()
+            .filter(|entry| {
+                (filtering || entry.folder == folder)
+                    && query.as_ref().is_ok_and(|query| query.matches(entry))
+                    && file_access::check_read(&entry.path).is_ok()
+            })
+            .collect();
+        if children.is_empty() && assets.is_empty() && query.is_ok() {
+            ui.label(text(if filtering { "No catalog entries match these tags." } else { "This catalog folder is empty." }));
         }
         let mut result = None;
         let mut opened_folder = None;
@@ -301,6 +316,7 @@ impl CatalogPane {
             self.place = Some((path.clone(), id));
         }
         self.file_comment.show(ui, id, &asset.path, !offline);
+        let tags = self.tags.edit(ui, id, &asset.tags);
         if self.comment.as_ref().is_none_or(|(owner, _)| *owner != id) {
             self.comment = Some((id, asset.comment.clone()));
         }
@@ -316,6 +332,11 @@ impl CatalogPane {
         if save {
             let edit = json!({"operation": "comment", "asset": id, "comment": comment});
             self.edit(edit, "Catalog comment saved.");
+        }
+        if let Some(tags) = tags
+            && self.edit(json!({"operation": "tags", "asset": id, "tags": tags}), "Catalog tags saved.")
+        {
+            self.tags.clear_editor();
         }
 
         if offline
@@ -386,6 +407,7 @@ impl CatalogPane {
         self.new_folder = None;
         self.comment = None;
         self.file_comment.clear();
+        self.tags.clear_editor();
         self.relink = None;
     }
 
@@ -393,6 +415,7 @@ impl CatalogPane {
         match execute(command, &path, params) {
             Ok(catalog) => {
                 self.document = Some((path, catalog));
+                self.tags = tags::TagPane::default();
                 self.showing = showing;
                 self.navigate(None);
                 self.notice = Some(Ok(if showing { "Catalog opened." } else { "Catalog created." }));
@@ -442,6 +465,7 @@ impl CatalogPane {
             Ok(updated) => {
                 if let Some(path) = open {
                     self.document = Some((path, updated));
+                    self.tags = tags::TagPane::default();
                     self.showing = true;
                     self.navigate(None);
                 } else if let Some((_, catalog)) = &mut self.document {
@@ -599,6 +623,94 @@ mod tests {
             assert_eq!(std::fs::read(&close).unwrap(), old_close);
             assert_eq!(std::fs::read(&far).unwrap(), old_far);
             assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+        });
+        std::fs::remove_dir_all(fixture).unwrap();
+    }
+
+    fn catalog_browser(library: &Path, catalog: &Path) -> Harness<'static, SoundApp> {
+        let path = catalog.to_owned();
+        let services = Services {
+            pick_open: Some(Box::new(move |purpose, _| {
+                assert_eq!(purpose, "workspace.catalog_open");
+                Some(path.clone())
+            })),
+            ..Services::default()
+        };
+        let mut app = SoundApp::new(Engine::default(), None, services);
+        app.ui.workspace_dir = library.to_str().unwrap().into();
+        app.run("window.workspace", json!({})).unwrap();
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1400.0, 950.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        use_catalog_action(&mut h, "Open Catalog…");
+        h
+    }
+
+    #[test]
+    fn workspace_persists_catalog_tags_and_finds_only_assets_matching_inclusions_and_exclusions() {
+        let fixture =
+            soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Catalog-Tags").unwrap().canonicalize().unwrap();
+        let library = fixture.join("Library");
+        std::fs::create_dir(&library).unwrap();
+        let paths = ["Take A.wav", "Take B.wav", "Take C.wav"].map(|name| library.join(name));
+        let originals = paths.each_ref().map(|path| write_audio(path, 0.125));
+        let documents = fixture.join("Catalogs");
+        std::fs::create_dir(&documents).unwrap();
+        let catalog = documents.join("Tagged Assets.json");
+        let scope = AutomationRoots::new(&[&library, &documents], &[&documents]).unwrap().unwrap();
+        confine(Some(&scope), || {
+            let mut engine = Engine::default();
+            engine.execute("workspace.catalog_create", &json!({"path": catalog, "name": "Tagged Assets", "files": paths})).unwrap();
+            let mut h = catalog_browser(&library, &catalog);
+            let tags = ["Hall, Footsteps", "hall, footsteps, Reject", "Hall"];
+            for (path, tags) in paths.iter().zip(tags) {
+                h.get_by_label(path.file_name().unwrap().to_str().unwrap()).click_accesskit();
+                wait_for(&mut h, "Edit Catalog Tags…");
+                h.get_by_label("Edit Catalog Tags…").click_accesskit();
+                wait_for(&mut h, "Catalog Tags");
+                h.get_by_role_and_label(Role::TextInput, "Catalog Tags").focus();
+                h.run_steps(2);
+                h.event(egui::Event::Text(tags.into()));
+                h.run_steps(2);
+                h.get_by_label("Save Tags").click_accesskit();
+                h.run_steps(3);
+                h.get_by_label("Catalog tags saved.");
+            }
+            let before = h.state().engine.session_arc();
+            assert!(before.sources.is_empty());
+            drop(h);
+
+            let mut reopened = catalog_browser(&library, &catalog);
+            use_catalog_action(&mut reopened, "Filter Catalog by Tags");
+            let query = |h: &mut Harness<'_, SoundApp>, field, value: &str| {
+                h.get_by_role_and_label(Role::TextInput, field).focus();
+                h.run_steps(2);
+                h.event(egui::Event::Text(value.into()));
+                h.run_steps(3);
+            };
+            query(&mut reopened, "Include Tags", "hAll, Footsteps");
+            reopened.get_by_label("Take A.wav");
+            reopened.get_by_label("Take B.wav");
+            assert!(reopened.query_by_label("Take C.wav").is_none());
+            query(&mut reopened, "Exclude Tags", "reject");
+            reopened.get_by_label("Take A.wav");
+            assert!(reopened.query_by_label("Take B.wav").is_none());
+            assert!(reopened.query_by_label("Take C.wav").is_none());
+            assert!(reopened.state().engine.session().sources.is_empty());
+            let results = engine
+                .execute("workspace.catalog_search_tags", &json!({"path": catalog, "include": "hall, footsteps", "exclude": "reject"}))
+                .unwrap();
+            let assets = results["assets"].as_array().unwrap();
+            assert_eq!(assets.len(), 1);
+            assert_eq!(assets[0]["path"], json!(paths[0]));
+            for (path, bytes) in paths.iter().zip(&originals) {
+                assert_eq!(&std::fs::read(path).unwrap(), bytes);
+            }
         });
         std::fs::remove_dir_all(fixture).unwrap();
     }
