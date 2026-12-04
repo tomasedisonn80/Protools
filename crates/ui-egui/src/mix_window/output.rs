@@ -409,18 +409,17 @@ mod tests {
         h.run_steps(2);
 
         let from = h.get_by_label("Kick output level").rect().center();
-        h.input_mut().modifiers = Modifiers::SHIFT;
         h.input_mut().events.extend([
+            Event::ModifiersChanged(Modifiers::SHIFT),
             Event::PointerMoved(from),
             Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::SHIFT },
         ]);
         h.step();
-        h.input_mut().modifiers = Modifiers::SHIFT;
         h.event(Event::PointerMoved(from - egui::vec2(0.0, 12.0)));
         h.step();
         let first = levels(h.state());
         assert!(first[0] > -10.0 && first[1] == -18.0);
-        h.input_mut().modifiers = Modifiers::NONE;
+        h.event(Event::ModifiersChanged(Modifiers::NONE));
         let end = from - egui::vec2(0.0, 18.0);
         h.event(Event::PointerMoved(end));
         h.step();
