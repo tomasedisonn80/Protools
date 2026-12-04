@@ -1,6 +1,10 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Step Number for Pad {note}" => "Número do passo do pad {note}",
+        "Probability (%) for Pad {note}" => "Probabilidade (%) do pad {note}",
+        "Pitch (semitones) for Pad {note}" => "Afinação (semitons) do pad {note}",
+        "Step Settings for Pad {note}" => "Configurações de passo do pad {note}",
         "Renderer does not support the session sample rate of {rate} Hz" => "O renderizador não aceita a taxa de amostragem da sessão de {rate} Hz",
         "Renderer does not support the session timecode rate of {rate} fps" => "O renderizador não aceita a taxa de código de tempo da sessão de {rate} fps",
         "Renderer accepts the session rates" => "O renderizador aceita as taxas da sessão",
