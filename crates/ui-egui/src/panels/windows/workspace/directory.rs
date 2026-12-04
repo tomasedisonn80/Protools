@@ -1,4 +1,7 @@
-use super::files::{FileDrag, drop_file, file_row};
+use super::{
+    MediaRows,
+    files::{FileDrag, drop_file, file_row},
+};
 use crate::{
     WorkspaceAssetFavorites,
     localization::{error_text, text},
@@ -252,7 +255,7 @@ impl Directory {
         reveal: Option<(&Path, bool)>,
         reload: bool,
         favorites: Option<&WorkspaceAssetFavorites>,
-        selection: (bool, impl Fn(&Path) -> bool),
+        selection: MediaRows<'_, impl Fn(&Path) -> bool>,
     ) -> Option<Action> {
         let (reveal, scroll_to_reveal) = reveal.map_or((None, false), |(path, scroll)| (Some(path), scroll));
         if self.order_open {
@@ -318,9 +321,9 @@ fn show_rows(
     reveal: Option<&Path>,
     reset_scroll: bool,
     show_audio: bool,
-    selection: (bool, impl Fn(&Path) -> bool),
+    selection: MediaRows<'_, impl Fn(&Path) -> bool>,
 ) -> Option<Action> {
-    let (follow, selected) = selection;
+    let MediaRows { follow, selected, ratings } = selection;
     let count = if page.total == 0 {
         text("No supported files or folders.").to_owned()
     } else {
@@ -359,13 +362,13 @@ fn show_rows(
                         ui.selectable_label(selected(path), label)
                     } else if show_audio {
                         ui.horizontal(|ui| {
-                            let row = file_row(ui, selected(path), label, path);
+                            let row = file_row(ui, selected(path), ratings.row_label(label, path), path);
                             AudioColumns::show(entry.audio.as_ref(), ui);
                             row
                         })
                         .inner
                     } else {
-                        file_row(ui, selected(path), label, path)
+                        file_row(ui, selected(path), ratings.row_label(label, path), path)
                     }
                 })
                 .inner;

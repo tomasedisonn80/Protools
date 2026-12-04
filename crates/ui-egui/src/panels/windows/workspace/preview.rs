@@ -1,5 +1,5 @@
 use super::{MediaSelection, files::WorkspaceFiles, inspection::Inspector};
-use crate::localization::text;
+use crate::{WorkspaceAssetRatings, localization::text};
 use soundcraft_engine::file_access::{self, AutomationRoots};
 use soundcraft_engine::io::{can_preview_split_stereo, decode_workspace_preview, decode_workspace_preview_loop, decode_workspace_split_preview};
 use soundcraft_playback::Player;
@@ -183,7 +183,7 @@ impl WorkspacePreview {
         self.pending.is_some() || self.worker.as_ref().is_some_and(|worker| !worker.canceled.load(Ordering::Relaxed))
     }
 
-    pub(super) fn controls(&mut self, ui: &mut egui::Ui, player: Option<&Player>) -> bool {
+    pub(super) fn controls(&mut self, ui: &mut egui::Ui, player: Option<&Player>, ratings: &mut WorkspaceAssetRatings) -> bool {
         let player = player.filter(|player| !player.silent);
         let audio_selected = self.can_audition();
         self.poll(player, ui.ctx());
@@ -197,6 +197,7 @@ impl WorkspacePreview {
                     self.stop(player);
                 }
                 self.options(ui, player);
+                ratings.control(ui, self.selected.as_deref().filter(|_| self.selected_online));
                 if self.loading() {
                     ui.label(text("Preparing preview…"));
                 } else if let Some(path) = &self.playing {

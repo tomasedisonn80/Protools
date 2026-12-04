@@ -31,6 +31,7 @@ Preview gain tests use original stereo PCM cues and a separate generated project
 The loop preview fixture generates a one-second stereo cue with two distinguishable sections.
 Automatic preview cases use generated PCM cues, including temporarily missing catalog and search files.
 The shortcut fixture generates distinct PCM signals for the project and for a Workspace cue.
+The file ratings fixture generates two original PCM recordings in an external library.
 Filename search cases generate small constant-amplitude WAV files with different names and
 locations using the same Rust test module and license.
 The metadata index test uses the same original PCM generation to verify refreshes and

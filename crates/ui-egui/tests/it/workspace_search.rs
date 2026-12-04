@@ -1049,6 +1049,68 @@ fn workspace_catalog_round_trips_references_from_two_roots_and_removes_only_the_
 }
 
 #[test]
+fn workspace_ratings_persist_on_external_files_and_distinguish_them_before_import() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+    use soundcraft_ui_egui::UiState;
+
+    let fixture = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Ratings").unwrap();
+    let library = fixture.join("Library");
+    std::fs::create_dir(&library).unwrap();
+    let preferences = fixture.join("Preferences.json");
+    let originals = [("Field Room.wav", 0.25), ("Studio Room.wav", -0.375)].map(|(name, level)| {
+        let path = library.join(name);
+        write_workspace_audio(&path, vec![level; 4_096]);
+        let bytes = std::fs::read(&path).unwrap();
+        (path, bytes)
+    });
+    let scope = AutomationRoots::new(&[&library], &[]).unwrap().unwrap();
+    let rate = |h: &mut Harness<'_, SoundApp>, row: &str, choice: &str| {
+        h.get_by_label(row).click_accesskit();
+        h.run_steps(3);
+        h.get_by_label("File Rating").click_accesskit();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::RadioButton, choice).focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+    };
+    let profile = confine(Some(&scope), || {
+        let mut h = browse_workspace(&library);
+        let empty = h.state().engine.session_arc();
+        rate(&mut h, "🔊 Field Room.wav", "2 stars");
+        h.get_by_label("🔊 Field Room.wav · 2 stars");
+        rate(&mut h, "🔊 Studio Room.wav", "5 stars");
+        h.get_by_label("🔊 Studio Room.wav · 5 stars");
+        assert!(std::sync::Arc::ptr_eq(&empty, &h.state().engine.session_arc()));
+        serde_json::to_vec(&h.state().ui).unwrap()
+    });
+    std::fs::write(&preferences, profile).unwrap();
+    confine(Some(&scope), || {
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+        app.ui = serde_json::from_slice::<UiState>(&std::fs::read(&preferences).unwrap()).unwrap();
+        app.run("window.workspace", json!({})).unwrap();
+        let mut h = workspace_harness(app);
+        h.run_steps(3);
+        h.get_by_label("🔊 Field Room.wav · 2 stars");
+        h.get_by_label("🔊 Studio Room.wav · 5 stars");
+        h.get_by_role_and_label(Role::TextInput, "Search filenames").focus();
+        h.run_steps(2);
+        h.event(egui::Event::Text("Room".into()));
+        wait_for_workspace(&mut h, |h| h.query_by_label("Studio Room.wav · 5 stars").is_some());
+        h.get_by_label("Field Room.wav · 2 stars");
+        rate(&mut h, "Field Room.wav · 2 stars", "Unrated");
+        h.get_by_label("Field Room.wav");
+        h.get_by_label("Studio Room.wav · 5 stars");
+        assert!(h.state().engine.session().sources.is_empty());
+        assert!(h.state().engine.session().all_clips().next().is_none());
+    });
+    for (path, bytes) in originals {
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+    std::fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
 fn workspace_favorites_filter_survives_restart_and_reacts_to_removing_a_file() {
     use egui::accesskit::Toggled;
     use soundcraft_engine::file_access::{AutomationRoots, confine};

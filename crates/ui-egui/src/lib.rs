@@ -115,6 +115,11 @@ pub struct WorkspaceAssetFavorites {
     revision: u64,
 }
 
+/// Personal ratings for files in Workspace libraries.
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(transparent)]
+pub struct WorkspaceAssetRatings(std::collections::BTreeMap<std::path::PathBuf, u8>);
+
 /// UI state (serde, so agents can read and set it).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -282,6 +287,8 @@ pub struct UiState {
     /// Saved paths for the Workspace’s Favorite Folders menu on this machine.
     pub workspace_favorite_folders: Vec<String>,
     pub workspace_asset_favorites: WorkspaceAssetFavorites,
+    #[serde(skip_serializing_if = "WorkspaceAssetRatings::is_empty")]
+    pub workspace_asset_ratings: WorkspaceAssetRatings,
     pub configurations: Vec<(String, Value)>,
     /// Interface language (`ui.language`).
     pub language: localization::Language,
@@ -414,6 +421,7 @@ impl Default for UiState {
             workspace_dir: String::new(),
             workspace_favorite_folders: Vec::new(),
             workspace_asset_favorites: WorkspaceAssetFavorites::default(),
+            workspace_asset_ratings: WorkspaceAssetRatings::default(),
             configurations: Vec::new(),
             language: localization::Language::default(),
             english_automatic_names: true,

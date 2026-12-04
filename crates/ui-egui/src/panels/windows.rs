@@ -820,6 +820,7 @@ fn layout_snapshot(app: &SoundApp, scope: LayoutScope) -> Result<Value, String> 
     snap.favorite_plugins.clear();
     snap.workspace_favorite_folders.clear();
     snap.workspace_asset_favorites = Default::default();
+    snap.workspace_asset_ratings = Default::default();
     snap.insert_default_presets.clear();
     snap.group_link_presets.clear();
     snap.docking_version = crate::docking::LAYOUT_VERSION;
@@ -1028,6 +1029,7 @@ fn apply_configuration(app: &mut SoundApp, saved: &Value, scope: LayoutScope, sy
     st.favorite_plugins = app.ui.favorite_plugins.clone();
     st.workspace_favorite_folders.clone_from(&app.ui.workspace_favorite_folders);
     st.workspace_asset_favorites.clone_from(&app.ui.workspace_asset_favorites);
+    st.workspace_asset_ratings.clone_from(&app.ui.workspace_asset_ratings);
     st.insert_default_presets = app.ui.insert_default_presets.clone();
     st.group_link_presets = app.ui.group_link_presets.clone();
     st.session_locations = app.ui.session_locations.clone();

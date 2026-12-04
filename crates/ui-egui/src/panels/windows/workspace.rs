@@ -1,5 +1,5 @@
 use crate::{
-    Services, SoundApp, WorkspaceAssetFavorites,
+    Services, SoundApp, WorkspaceAssetFavorites, WorkspaceAssetRatings,
     localization::{error_text, text},
 };
 use egui::vec2;
@@ -16,6 +16,7 @@ mod indexing;
 mod inspection;
 mod metadata_filters;
 mod preview;
+mod ratings;
 mod search;
 use preview::WorkspacePreview;
 use search::WorkspaceSearch;
@@ -110,6 +111,7 @@ struct Host<'a> {
     player: Option<&'a Player>,
     favorites: &'a mut Vec<String>,
     asset_favorites: &'a mut WorkspaceAssetFavorites,
+    asset_ratings: &'a mut WorkspaceAssetRatings,
     status: &'a mut String,
 }
 
@@ -134,6 +136,12 @@ pub(super) struct MediaSelection {
     path: PathBuf,
     open: bool,
     available: bool,
+}
+
+struct MediaRows<'a, Selected> {
+    follow: bool,
+    selected: Selected,
+    ratings: &'a WorkspaceAssetRatings,
 }
 
 #[derive(Default)]
@@ -191,6 +199,7 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
         player: app.player.as_ref(),
         favorites: &mut app.ui.workspace_favorite_folders,
         asset_favorites: &mut app.ui.workspace_asset_favorites,
+        asset_ratings: &mut app.ui.workspace_asset_ratings,
         status: &mut app.ui.status,
     };
     let windows = &mut app.workspace_windows;
@@ -307,8 +316,8 @@ fn show_browser(ui: &mut egui::Ui, browser: &mut Browser, host: &mut Host<'_>) -
         if catalog.showing {
             browser.preview.folder_changed("media-catalog", host.player);
             let audition = browser.preview.inspection_panel(ui, host.services.workspace_waveform_cache.as_deref(), host.player);
-            action.preview = (browser.preview.controls(ui, host.player) || audition).then_some(PreviewStart::Manual);
-            if let Some(selection) = catalog.show(ui, host.services, browser.preview.follows_selection()) {
+            action.preview = (browser.preview.controls(ui, host.player, host.asset_ratings) || audition).then_some(PreviewStart::Manual);
+            if let Some(selection) = catalog.show(ui, host.services, browser.preview.follows_selection(), host.asset_ratings) {
                 action.accept_media(ui, &mut browser.preview, host.player, selection, false);
             }
             action.place = catalog.take_placement();
@@ -325,15 +334,18 @@ fn show_browser(ui: &mut egui::Ui, browser: &mut Browser, host: &mut Host<'_>) -
         }
         browser.preview.folder_changed(&browser.location, host.player);
         let audition = browser.preview.inspection_panel(ui, host.services.workspace_waveform_cache.as_deref(), host.player);
-        action.preview = (browser.preview.controls(ui, host.player) || audition).then_some(PreviewStart::Manual);
+        action.preview = (browser.preview.controls(ui, host.player, host.asset_ratings) || audition).then_some(PreviewStart::Manual);
         files_changed = browser.preview.files.controls(ui, Path::new(&browser.location), host.services);
         search_field(&mut browser.search, host.services, ui, &browser.location, files_changed);
         if browser.search.requested() {
             let preview = &mut browser.preview;
             let favorites = host.asset_favorites.filter_for(Path::new(&browser.location));
-            if let Some(selection) = search_results(ui, &browser.search, favorites, preview.follows_selection(), |path| {
-                preview.files.selected(path, preview.selected.as_deref())
-            }) {
+            let rows = MediaRows {
+                follow: preview.follows_selection(),
+                selected: |path: &Path| preview.files.selected(path, preview.selected.as_deref()),
+                ratings: host.asset_ratings,
+            };
+            if let Some(selection) = search_results(ui, &browser.search, favorites, rows) {
                 action.accept_media(ui, preview, host.player, selection, true);
             }
             return action;
@@ -352,7 +364,8 @@ fn show_directory(browser: &mut Browser, host: &mut Host<'_>, ui: &mut egui::Ui,
     let preview = &mut browser.preview;
     let selected = |path: &Path| preview.files.selected(path, preview.selected.as_deref().or(revealed_path));
     let favorites = host.asset_favorites.filter_for(Path::new(&browser.location));
-    let choice = browser.directory.show(ui, &browser.location, reveal, changed, favorites, (preview.follows_selection(), selected));
+    let rows = MediaRows { follow: preview.follows_selection(), selected, ratings: host.asset_ratings };
+    let choice = browser.directory.show(ui, &browser.location, reveal, changed, favorites, rows);
     ui.label(egui::RichText::new(text("Double-click a row or focus it and press Enter to open it.")).small());
     match choice {
         Some(directory::Action::Transfer(file, folder)) => preview.files.transfer(ui, file, folder),
@@ -416,7 +429,8 @@ fn show_preset_search(browser: &mut Browser, host: &Host<'_>, ui: &mut egui::Ui)
         ui.label(text("Enter a tag to find saved track presets in this folder and its subfolders."));
         return None;
     }
-    let MediaSelection { path, open, .. } = search_results(ui, search, None, false, |path| search.selected_preset.as_deref() == Some(path))?;
+    let rows = MediaRows { follow: false, selected: |path: &Path| search.selected_preset.as_deref() == Some(path), ratings: host.asset_ratings };
+    let MediaSelection { path, open, .. } = search_results(ui, search, None, rows)?;
     search.selected_preset = Some(path.clone());
     open.then_some(Open::Preset(path))
 }
@@ -467,8 +481,7 @@ fn search_results(
     ui: &mut egui::Ui,
     search: &WorkspaceSearch,
     favorites: Option<&WorkspaceAssetFavorites>,
-    follow: bool,
-    selected: impl Fn(&Path) -> bool,
+    presentation: MediaRows<'_, impl Fn(&Path) -> bool>,
 ) -> Option<MediaSelection> {
     let Some(report) = &search.result else {
         ui.label(text(if search.busy() { "Searching folders…" } else { "Search cancelled" }));
@@ -503,6 +516,7 @@ fn search_results(
     }
     let root = (!search.catalog).then(|| std::path::absolute(&search.root).ok()).flatten();
     let mut selection = None;
+    let follow = presentation.follow;
     let row_height = ui.spacing().interact_size.y;
     let confirmed = report.paths.len();
     let online = confirmed + report.metadata_unavailable.len();
@@ -517,7 +531,7 @@ fn search_results(
         let mut next = None;
         let mut shown = Vec::new();
         for index in rows {
-            let Some((path, available, row)) = show_search_row(ui, report, root.as_deref(), search.presets, index, follow, &selected) else {
+            let Some((path, available, row)) = show_search_row(ui, report, root.as_deref(), search.presets, index, &presentation) else {
                 continue;
             };
             if !search.presets && playback_shortcut(ui, &row, path, available) {
@@ -557,8 +571,7 @@ fn show_search_row<'a>(
     root: Option<&Path>,
     presets: bool,
     index: usize,
-    follow: bool,
-    selected: &impl Fn(&Path) -> bool,
+    presentation: &MediaRows<'_, impl Fn(&Path) -> bool>,
 ) -> Option<(&'a PathBuf, bool, egui::Response)> {
     let confirmed = report.paths.len();
     let online = confirmed + report.metadata_unavailable.len();
@@ -575,17 +588,20 @@ fn show_search_row<'a>(
         ui.label(crate::localized_format!("{} · Metadata unavailable", relative.display())).on_hover_text(path.to_string_lossy());
         return None;
     }
+    let selected = (presentation.selected)(path);
     let row = if !available {
         let label = crate::localized_format!("{} · Offline", path.display());
-        if !follow {
+        let label = presentation.ratings.row_label(label, path);
+        if !presentation.follow {
             ui.label(label).on_hover_text(path.to_string_lossy());
             return None;
         }
-        ui.push_id(path, |ui| ui.selectable_label(selected(path), label)).inner
+        ui.push_id(path, |ui| ui.selectable_label(selected, label)).inner
     } else if presets {
-        ui.selectable_label(selected(path), relative.to_string_lossy())
+        ui.selectable_label(selected, relative.to_string_lossy())
     } else {
-        ui.push_id(path, |ui| files::file_row(ui, selected(path), relative.to_string_lossy(), path)).inner
+        let label = presentation.ratings.row_label(relative.to_string_lossy(), path);
+        ui.push_id(path, |ui| files::file_row(ui, selected, label, path)).inner
     }
     .on_hover_text(path.to_string_lossy());
     Some((path, available, row))
