@@ -67,6 +67,7 @@ Legend: ✅ supported and tested · 🟡 partial · ❌ missing · — not appli
 | Motion JPEG | import | ✅ | ❌ | |
 | HEVC, AV1 | import | ❌ | ❌ | G-17 |
 | DNxHD / DNxHR, MXF video | import | ❌ | ❌ | G-17 |
+| PCM MXF audio delivery | export | — | ✅ | File > Export > PCM MXF Audio renders the selected timeline range as clip-wrapped 48 kHz, 24-bit mono or stereo OP-Atom. The MXF timecode starts at the selection’s session timecode. |
 | Bounce with video | export | — | ❌ | G-17 |
 
 ## Plugin and preset files

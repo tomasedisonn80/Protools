@@ -1474,6 +1474,7 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Monitor MIDI on Selected Instrument" => "Monitorar MIDI no instrumento selecionado",
         "MIDI Track Offsets" => "Deslocamentos de faixa MIDI",
         "MIDI..." => "MIDI...",
+        "PCM MXF Audio..." => "Áudio PCM MXF...",
         "Single MIDI track (Format 0)" => "Uma faixa MIDI (Formato 0)",
         "Machine Track Arming" => "Armar faixa da máquina",
         "Machine Track Arming Profiles..." => "Perfis de armação de faixa da máquina...",

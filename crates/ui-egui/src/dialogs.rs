@@ -1260,6 +1260,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
             | "track.save_preset"
             | "track.bounce"
             | "session.export_missing_plugins"
+            | "file.export_mxf_audio"
             | "file.export_aaf"
             | "file.export_midi"
             | "file.export_clip_groups"

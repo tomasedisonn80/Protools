@@ -141,6 +141,7 @@ pub(super) fn path_dialog(id: &str, home: &str, name: &str) -> Option<Dialog> {
     let importing = id.contains("import") || id.contains("open") || matches!(id, "track.load_preset" | "track.preset_receiver");
     let ext = match id {
         "file.export_midi" => ".mid",
+        "file.export_mxf_audio" => ".mxf",
         "file.export_aaf" => ".aaf",
         "file.export_omf" => ".omf",
         "file.export_sibelius" => ".musicxml",

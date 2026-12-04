@@ -246,6 +246,15 @@ pub fn specs() -> Vec<CommandSpec> {
             let files = crate::io::bounce_stems_with(e, &dir, r, &craft_audio::EncodeOptions::new(format).with_bit_depth(bit_depth).with_dither(bool_or(p, "dither", true)), fold)?;
             Ok(json!({"files": files}))
         }),
+        cmd!(noundo "file.export_mxf_audio", "PCM MXF Audio...", ["File", "Export"], None,
+        "{path, start?, end?, source?: main|bus name|bus ID} — render 48 kHz 24-bit OP-Atom PCM with session timecode", always, |e, p| {
+            let id = "file.export_mxf_audio";
+            let path = str_param(p, "path").ok_or_else(|| bad(id, "`path` required"))?;
+            let selected = range_param(e, id, p)?;
+            let range = if selected.is_empty() { soundcraft_time::Range::new(0, e.session().content_end()) } else { selected };
+            let source = resolve_bounce_bus(e.session(), id, p.get("source"))?;
+            crate::io::mxf_export::export(e.session(), Path::new(path), source, range)
+        }),
         cmd!(noundo "file.export_midi", "MIDI...", ["File", "Export"], None, "{path, tracks?, format?: 0|1 (default 1)}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("file.export_midi", "`path` required"))?.to_string();
             let only = if p.get("tracks").is_some() || p.get("track").is_some() { Some(tracks_param(e, "file.export_midi", p)?) } else { None };

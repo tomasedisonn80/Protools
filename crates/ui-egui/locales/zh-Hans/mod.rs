@@ -961,6 +961,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "MIDI playback idle" => "MIDI 回放空闲",
         "MIDI tracks" => "MIDI 轨道",
         "MIDI..." => "MIDI...",
+        "PCM MXF Audio..." => "PCM MXF 音频...",
         "Machine Control Device ID" => "机器控制设备 ID",
         "Machine Control Source" => "机器控制源",
         "Machine Track Arming" => "机器轨道待录",

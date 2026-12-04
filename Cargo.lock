@@ -6185,6 +6185,7 @@ dependencies = [
  "craft-behavior",
  "craft-host",
  "craft-keymap",
+ "craft-media",
  "craft-mime",
  "craft-theme",
  "craft-ui",
