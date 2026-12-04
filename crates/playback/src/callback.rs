@@ -207,6 +207,7 @@ pub(crate) struct AudioState {
     read: f64,
     pub(crate) device_rate: f64,
     input: Option<Arc<record::InputRing>>,
+    routed_capture: Option<record::RoutedCapture>,
     recording: bool,
     scrub: Option<Arc<super::scrub::ScrubOutput>>,
     note_audition: NoteAudition,
@@ -319,6 +320,7 @@ impl AudioState {
             read: 0.0,
             device_rate,
             input: None,
+            routed_capture: None,
             recording: false,
             scrub: None,
             note_audition: NoteAudition::default(),
@@ -353,6 +355,7 @@ impl AudioState {
         while let Ok(c) = self.rx.try_recv() {
             match c {
                 Cmd::Input(r) => self.input = Some(r),
+                Cmd::RoutedCapture(capture) => self.routed_capture = capture,
                 Cmd::ScrubOutput(output) => self.scrub = Some(output),
                 Cmd::Midi(f) => {
                     self.mix.midi_ports = Some(Arc::clone(f.ports()));
@@ -852,6 +855,12 @@ impl AudioState {
             self.shared.clip_midi_blocks.fetch_add(1, Ordering::Relaxed);
         }
         self.loudness.process(&self.pending, n);
+        if self.playing
+            && self.recording
+            && let Some(capture) = &mut self.routed_capture
+        {
+            capture.write(&self.mix, n);
+        }
         self.send_garbage();
         self.pending_len = n;
         self.publish_meters(n);

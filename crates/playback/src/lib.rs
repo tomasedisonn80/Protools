@@ -151,6 +151,7 @@ enum Cmd {
     OldSessions(SyncSender<Arc<Session>>),
     ScrubOutput(Arc<scrub::ScrubOutput>),
     Input(Arc<record::InputRing>),
+    RoutedCapture(Option<record::RoutedCapture>),
     Midi(Arc<midi::MidiFeed>),
     NoteAudition(Option<soundcraft_mix::AuditionEvent>),
     /// Recording on or off. Switching it off carries the number of the pass that ends
@@ -693,6 +694,18 @@ impl Player {
     /// Feed live input (from a `record::Recorder`) into the mix for input monitoring.
     pub fn set_input(&self, ring: Arc<record::InputRing>) {
         let _ = self.tx.send(Cmd::Input(ring));
+    }
+
+    /// Prepare a take recorder fed by the completed mix block. The same callback can capture
+    /// device channels and internal buses on one clock when both are armed.
+    pub fn routed_recorder(&self, sample_rate: u32, inputs: Vec<record::RoutedInput>) -> record::Recorder {
+        let (recorder, capture) = record::Recorder::routed(sample_rate, inputs);
+        let _ = self.tx.send(Cmd::RoutedCapture(Some(capture)));
+        recorder
+    }
+
+    pub fn clear_routed_recorder(&self) {
+        let _ = self.tx.send(Cmd::RoutedCapture(None));
     }
 
     /// Play MIDI devices through record-enabled and input-monitored MIDI and instrument tracks.

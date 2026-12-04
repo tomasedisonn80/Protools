@@ -345,6 +345,7 @@ impl SlotCtx<'_> {
 /// strips except that aux inputs read `busses`, so non-aux strips can run in parallel.
 /// Live input routed to monitored tracks.
 pub(crate) struct LiveInput<'a> {
+    pub bus_monitor: Option<bool>,
     pub(crate) input: &'a [Vec<f32>],
     pub(crate) midi: &'a [LiveMidi],
     pub(crate) audition: &'a [Option<crate::AuditionEvent>; 2],
@@ -738,7 +739,15 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
         }
     } else {
         match t.kind {
-            TrackKind::Audio if !strip.input_inactive && !live.input.is_empty() && (t.mixer.input_monitor || (t.mixer.record_arm && auto_input)) => {
+            TrackKind::Audio if !strip.input_inactive && super::monitors_bus(t, live.bus_monitor) => {
+                input_age = read_aux_bus(t, strip, busses, frames)
+            }
+            TrackKind::Audio
+                if !strip.input_inactive
+                    && !matches!(t.mixer.input, Route::Bus(_))
+                    && !live.input.is_empty()
+                    && (t.mixer.input_monitor || (t.mixer.record_arm && auto_input)) =>
+            {
                 monitor_input(t, strip, live, frames);
             }
             TrackKind::Audio if live.monitor_only => {}

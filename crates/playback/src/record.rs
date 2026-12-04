@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize,
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use soundcraft_model::TrackId;
 use soundcraft_model::recording::{RecordingFormat, TakeHeader};
+use soundcraft_model::{BusId, TrackId};
 
 /// What [`Recorder::finish`] returns: the files of the takes that hold audio, a take's files in
 /// order, and the first problem met.
@@ -137,6 +137,41 @@ impl Shared {
     }
 }
 
+/// One channel in the routed recorder's output-clock capture stream.
+#[derive(Clone, Copy)]
+pub enum RoutedInput {
+    Bus(BusId, usize),
+    Device(usize),
+}
+
+pub(crate) struct RoutedCapture {
+    shared: Arc<Shared>,
+    inputs: Vec<RoutedInput>,
+    block: Vec<f32>,
+    owed: usize,
+}
+
+impl RoutedCapture {
+    pub(crate) fn write(&mut self, mix: &soundcraft_mix::MixEngine, frames: usize) {
+        self.shared.beats.fetch_add(1, Ordering::Relaxed);
+        if !self.shared.armed.load(Ordering::Acquire) {
+            return;
+        }
+        let width = self.inputs.len();
+        let used = &mut self.block[..width * frames];
+        for (out, source) in self.inputs.iter().enumerate() {
+            let data = match *source {
+                RoutedInput::Bus(bus, channel) => mix.bus_audio(bus).and_then(|channels| channels.get(channel)),
+                RoutedInput::Device(channel) => mix.input.get(channel),
+            };
+            for (frame, sample) in used[out..].iter_mut().step_by(width).enumerate() {
+                *sample = data.and_then(|values| values.get(frame)).copied().unwrap_or(0.0);
+            }
+        }
+        self.shared.capture(used, &mut self.owed);
+    }
+}
+
 pub struct Recorder {
     shared: Arc<Shared>,
     /// Live input for monitoring (always fed while the input stream runs).
@@ -224,6 +259,27 @@ fn pick_input_config(configs: &[cpal::SupportedStreamConfigRange], rate: u32) ->
 }
 
 impl Recorder {
+    /// A recorder driven by the output callback at the session rate. There is no input stream
+    /// to open for a pass that only records mixer buses.
+    pub(crate) fn routed(sample_rate: u32, inputs: Vec<RoutedInput>) -> (Self, RoutedCapture) {
+        let channels = inputs.len();
+        let capacity = (sample_rate as usize).saturating_mul(channels.saturating_mul(RING_SECONDS)).min(1 << 25);
+        let shared = Arc::new(Shared::new(CaptureRing::new(capacity)));
+        let capture = RoutedCapture { shared: Arc::clone(&shared), inputs, block: vec![0.0; channels * super::BLOCK], owed: 0 };
+        let recorder = Self {
+            shared,
+            monitor: InputRing::new(1, sample_rate),
+            #[cfg(not(target_os = "freebsd"))]
+            _stream: None,
+            device_name: "Internal mix recorder".into(),
+            sample_rate,
+            channels,
+            writer: None,
+            seen: (0, Instant::now()),
+        };
+        (recorder, capture)
+    }
+
     /// Open the default input device. Errors when there is none (the caller shows a message).
     pub fn open() -> Result<Recorder, String> {
         Recorder::open_with(&crate::AudioConfig::default())

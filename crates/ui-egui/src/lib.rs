@@ -539,6 +539,8 @@ pub struct SoundApp {
     pub player: Option<Player>,
     /// Input capture, opened on first record.
     pub recorder: Option<soundcraft_playback::record::Recorder>,
+    /// A take pass containing mixer buses records from the output callback instead.
+    routed_recorder: Option<soundcraft_playback::record::Recorder>,
     record_start: Samples,
     waiting_for_midi_note: bool,
     /// Punch range to trim the take to (pre/post-roll recordings).

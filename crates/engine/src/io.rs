@@ -2342,6 +2342,7 @@ pub type PlannedTake = (TrackId, Vec<usize>, PathBuf);
 
 pub struct ReadyTakes {
     pub takes: Vec<PlannedTake>,
+    pub bus_inputs: std::collections::HashMap<TrackId, soundcraft_model::BusId>,
     default_folder: Option<PathBuf>,
 }
 
@@ -2437,8 +2438,24 @@ pub fn plan_takes_with_fallback(
     if needs_confirmation {
         return Err(TakePlanError::Unavailable(failures));
     }
+    let mut bus_inputs = std::collections::HashMap::new();
+    for (track, _) in &destinations {
+        if let soundcraft_model::Route::Bus(id) = track.mixer.input {
+            let bus = s.bus(id).ok_or_else(|| EngineError::Io(format!("{}: the recording input bus is missing", track.name)))?;
+            if bus.format != track.format {
+                return Err(EngineError::Io(format!(
+                    "{}: the recording input bus has layout {}; choose a {} bus",
+                    track.name,
+                    bus.format.label(),
+                    track.format.label()
+                ))
+                .into());
+            }
+            bus_inputs.insert(track.id, id);
+        }
+    }
     let takes = take_paths(s, destinations, input_channels)?;
-    Ok(ReadyTakes { takes, default_folder })
+    Ok(ReadyTakes { takes, bus_inputs, default_folder })
 }
 
 fn take_paths(s: &Session, destinations: Vec<(&soundcraft_model::Track, PathBuf)>, input_channels: usize) -> Result<Vec<PlannedTake>> {
