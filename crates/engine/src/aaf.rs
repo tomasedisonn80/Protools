@@ -15,7 +15,7 @@ pub(crate) use omf::import_omf;
 use crate::{EngineError, Result};
 use serde_json::{Value, json};
 use soundcraft_interchange::{
-    ImportError, Media, Plan,
+    ImportError, LinkedChannel, Media, Plan,
     aaf::{Essence, embedded_key},
     build_session,
 };
@@ -171,7 +171,10 @@ fn load_media(session: &mut Session, params: &Value, original_media: Vec<Media>)
         .or_else(|| aaf_path.map(|path| Path::new(path).parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."))));
     let mut total_samples = 0u64;
     for (source, original) in session.sources.iter().zip(&original_media) {
-        let original_samples = original.frames.saturating_mul(u64::from(original.channels));
+        let original_samples = original
+            .linked_channels
+            .as_ref()
+            .map_or_else(|| original.frames.saturating_mul(u64::from(original.channels)), |pair| pair[0].frames.saturating_add(pair[1].frames));
         total_samples = total_samples.saturating_add(source.frames.saturating_mul(u64::from(source.channels)));
         if original_samples.max(total_samples) > MAX_AAF_SAMPLES {
             return Err(bad("selected media exceeds the decoded import memory limit (512 MiB)"));
@@ -186,7 +189,12 @@ fn load_media(session: &mut Session, params: &Value, original_media: Vec<Media>)
         } else {
             let folder = folder.ok_or_else(|| bad("`media_dir` used for file.preview_aaf is required"))?;
             crate::file_access::check_read(folder).map_err(EngineError::Io)?;
-            let buffer = read_linked(source, &original, folder)?;
+            let buffer = if let Some(pair) = &original.linked_channels {
+                source.path = format!("{}.wav", crate::io::sanitize_name(&source.name));
+                read_split_channels(&original, pair, folder)?
+            } else {
+                read_linked(&source.path, media_properties(&original), folder)?
+            };
             convert_audio(buffer, source.sample_rate)?
         };
         if converted.frames() as u64 != source.frames {
@@ -236,18 +244,34 @@ fn media_properties(media: &Media) -> (u32, u16, u64) {
     (media.sample_rate, media.channels, media.frames)
 }
 
-fn read_linked(source: &soundcraft_model::Source, original: &Media, folder: &Path) -> Result<craft_audio::AudioBuffer> {
-    let path = Path::new(&source.path);
+fn read_split_channels(original: &Media, pair: &[LinkedChannel; 2], folder: &Path) -> Result<craft_audio::AudioBuffer> {
+    if original.channels != 2 {
+        return Err(bad("A split-channel source requires two output channels"));
+    }
+    let mut channels = Vec::with_capacity(2);
+    for leg in pair {
+        let end = leg.start.checked_add(original.frames).filter(|end| *end <= leg.frames).ok_or_else(|| bad("Invalid split-channel media range"))?;
+        let buffer = read_linked(&leg.path, (original.sample_rate, 1, leg.frames), folder)?;
+        let samples = buffer
+            .channels
+            .first()
+            .and_then(|samples| samples.get(leg.start as usize..end as usize))
+            .ok_or_else(|| bad("Decoded split-channel media does not cover the requested range"))?;
+        channels.push(samples.to_vec());
+    }
+    Ok(craft_audio::AudioBuffer { sample_rate: original.sample_rate, channels })
+}
+
+fn read_linked(source_path: &str, expected: (u32, u16, u64), folder: &Path) -> Result<craft_audio::AudioBuffer> {
+    let path = Path::new(source_path);
     if !path.is_absolute() {
         return Err(bad("source paths must be absolute"));
     }
     crate::io::check_in_media_dir(path, folder)?;
     let bytes = crate::io::read_interchange_file(path, 512 * 1024 * 1024)?;
     let info = craft_audio::probe(&bytes, Some("wav")).map_err(|error| bad(error.to_string()))?;
-    if (info.sample_rate, info.channels, info.frames) != media_properties(original)
-        || soundcraft_model::FileFormat::of(&info) != soundcraft_model::FileFormat::Wav
-    {
-        return Err(bad(format!("media changed since analysis: {}", source.path)));
+    if (info.sample_rate, info.channels, info.frames) != expected || soundcraft_model::FileFormat::of(&info) != soundcraft_model::FileFormat::Wav {
+        return Err(bad(format!("media changed since analysis: {source_path}")));
     }
     let (_, buffer) = craft_audio::decode(&bytes, Some("wav")).map_err(|error| bad(error.to_string()))?;
     Ok(buffer)
