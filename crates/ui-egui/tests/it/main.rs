@@ -48,6 +48,7 @@ mod import_depth;
 mod import_pull_rate;
 mod key_families;
 mod linear_timecode;
+mod linear_timecode_input;
 mod long_menu_scroll;
 mod marker_rename;
 mod menu_search;

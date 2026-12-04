@@ -393,7 +393,7 @@ impl Engine {
             self.take_serial_deck_offline();
         }
         let clock = deck::DeckClock::from(self.session());
-        let available = available && !self.online_midi_clock_configured();
+        let available = available && !self.online_timecode_configured();
         let accept_remote = available && !self.transport.recording;
         let stopped_clock = (accept_remote && !self.transport.playing).then_some(clock);
         let arms = self.deck.forward_remote(accept_remote, stopped_clock, &mut self.transport_requests);
@@ -474,11 +474,12 @@ impl Engine {
     }
 
     pub fn deck_auto_edit_permitted(&self, policy: u64) -> bool {
-        cmd::serial_deck_online(self.session()) && !self.online_midi_clock_configured() && self.deck.permits_auto_edit(policy)
+        cmd::serial_deck_online(self.session()) && !self.online_timecode_configured() && self.deck.permits_auto_edit(policy)
     }
 
-    fn online_midi_clock_configured(&self) -> bool {
-        self.session().edit.flag("options.transport_online") && cmd::midi_timecode_source(self.session()).is_some()
+    fn online_timecode_configured(&self) -> bool {
+        self.session().edit.flag("options.transport_online")
+            && (cmd::midi_timecode_source(self.session()).is_some() || soundcraft_model::linear_timecode_input::source(self.session()).is_some())
     }
 
     pub fn session_arc(&self) -> Arc<Session> {

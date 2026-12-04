@@ -1272,6 +1272,31 @@ fn midi_event_text(e: &soundcraft_mix::LiveMidi) -> String {
     }
 }
 
+fn linear_timecode_input(app: &mut SoundApp, ui: &mut egui::Ui) {
+    use soundcraft_model::linear_timecode_input::source;
+    let session = app.engine.session();
+    let original = source(session);
+    let mut enabled = original.is_some();
+    let mut channel = original.unwrap_or(1);
+    let device_width = app.recorder.as_ref().map(|recorder| recorder.channels);
+    let choices = device_width.and_then(|width| u16::try_from(width).ok()).unwrap_or(u16::MAX).max(channel);
+    ui.checkbox(&mut enabled, crate::localization::text("Use Linear Timecode for Online Transport"));
+    ui.horizontal(|ui| {
+        let label = ui.label(crate::localization::text("LTC Input Channel"));
+        ui.add_enabled(enabled, egui::DragValue::new(&mut channel).range(1..=choices)).labelled_by(label.id);
+    });
+    if enabled && device_width.is_some_and(|width| usize::from(channel) > width) {
+        ui.colored_label(ui.visuals().warn_fg_color, crate::localization::text("The selected LTC input channel is unavailable."));
+    }
+    if enabled && session.frame_rate.nominal() > 30 {
+        ui.colored_label(ui.visuals().warn_fg_color, crate::localization::text("LTC input supports timecode rates through 30 fps."));
+    }
+    let selected = enabled.then_some(channel);
+    if selected != original {
+        let _ = app.run("setup.linear_timecode_input", json!({"channel":selected}));
+    }
+}
+
 fn midi_timecode_input(app: &mut SoundApp, ui: &mut egui::Ui) {
     let source = soundcraft_engine::cmd::midi_timecode_source(app.engine.session());
     let mut selected = source.map(str::to_owned);
@@ -1762,6 +1787,7 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
         midi_surface(app, ui);
         ui.separator();
         midi_timecode_input(app, ui);
+        ui.collapsing(crate::localization::text("Linear Timecode Input"), |ui| linear_timecode_input(app, ui));
         midi_timecode_output(app, ui);
         ui.collapsing(crate::localization::text("Linear Timecode Output"), |ui| linear_timecode_output(app, ui));
         ui.collapsing(crate::localization::text("External deck"), |ui| deck::show(app, ui));

@@ -103,6 +103,7 @@ struct Shared {
     armed: AtomicBool,
     remaining: AtomicU64,
     ring: CaptureRing,
+    ltc: crate::linear_timecode_input::Input,
     /// Samples lost while the ring was full.
     dropped: AtomicUsize,
     /// Input callbacks so far, to tell a device that stopped sending.
@@ -116,7 +117,16 @@ struct Shared {
 impl Shared {
     fn new(ring: CaptureRing) -> Shared {
         let (beats, fault, failed) = (AtomicU64::new(0), AtomicU8::new(0), Mutex::new(None));
-        Shared { armed: AtomicBool::new(false), remaining: AtomicU64::new(u64::MAX), ring, dropped: AtomicUsize::new(0), beats, fault, failed }
+        Shared {
+            armed: AtomicBool::new(false),
+            remaining: AtomicU64::new(u64::MAX),
+            ring,
+            ltc: Default::default(),
+            dropped: AtomicUsize::new(0),
+            beats,
+            fault,
+            failed,
+        }
     }
 
     /// Run the input callback's `work`. After a panic in it, the input is broken and does
@@ -216,6 +226,8 @@ where
     let mut scratch = vec![0.0f32; 8192 * usize::from(config.channels).max(1)];
     let chunk = scratch.len();
     let mut owed = 0;
+    let mut ltc = crate::linear_timecode_input::Receiver::default();
+    let (channels, sample_rate) = (usize::from(config.channels), config.sample_rate);
     device.build_input_stream(
         config,
         move |data: &[T], _: &cpal::InputCallbackInfo| {
@@ -227,6 +239,7 @@ where
                         *o = f32::from_sample(*x);
                     }
                     mon.push(s);
+                    sh.ltc.observe(&mut ltc, s, channels, sample_rate);
                     if sh.armed.load(Ordering::Acquire) {
                         sh.capture(s, &mut owed);
                     } else {
@@ -445,8 +458,10 @@ impl Recorder {
             seen: (0, Instant::now()),
         };
         let mut owed = 0;
+        let mut ltc = crate::linear_timecode_input::Receiver::default();
         (recorder, move |samples| {
             shared.guarded(|| {
+                shared.ltc.observe(&mut ltc, samples, channels, sample_rate);
                 if shared.armed.load(Ordering::Acquire) {
                     shared.capture(samples, &mut owed);
                 } else {
@@ -454,6 +469,16 @@ impl Recorder {
                 }
             });
         })
+    }
+
+    /// Select the physical audio channel and project frame rate used for LTC decoding.
+    pub fn configure_linear_timecode(&self, channel: Option<u16>, rate: soundcraft_time::FrameRate) {
+        self.shared.ltc.configure(channel.filter(|&channel| usize::from(channel) <= self.channels), rate);
+    }
+
+    /// Take the most recent decoded address or discontinuity from the input callback.
+    pub fn take_linear_timecode(&self) -> Option<crate::linear_timecode_input::Report> {
+        self.shared.ltc.take()
     }
 
     /// What the take recording onto `track` holds so far.

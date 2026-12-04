@@ -31,6 +31,7 @@ pub fn loops(range: Range) -> bool {
 pub mod beat_clock;
 pub mod devices;
 mod external_monitor;
+pub mod linear_timecode_input;
 pub mod midi;
 mod midi_output;
 mod program_output;

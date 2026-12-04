@@ -373,7 +373,7 @@ fn rehearsal_channels(params: &Value) -> Option<u64> {
 
 fn require_stopped_deck_host(e: &Engine, id: &str) -> Result<()> {
     require_online_serial(e, id)?;
-    if e.transport.playing || e.transport.recording || e.online_midi_clock_configured() {
+    if e.transport.playing || e.transport.recording || e.online_timecode_configured() {
         return Err(bad(id, "stop the local transport and turn off online MIDI Timecode before starting deck playback"));
     }
     Ok(())

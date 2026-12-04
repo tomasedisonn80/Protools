@@ -9,6 +9,7 @@ use soundcraft_model::{
 use std::path::{Path, PathBuf};
 
 mod latch_resume;
+mod ltc_input;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod renderer_punch_tests;
@@ -134,7 +135,7 @@ impl SoundApp {
     fn local_audio_pull(&self) -> Option<AudioPull> {
         let session = self.engine.session();
         if self.engine.transport.recording
-            || self.online_timecode_source().is_some()
+            || self.online_external_timecode()
             || self.deck_rehearsal
             || matches!(self.engine.deck_remote_status(), soundcraft_engine::deck::RemoteStatus::Following)
             || self.player.as_ref().is_some_and(|player| player.speed() != 1.0)
@@ -150,7 +151,7 @@ impl SoundApp {
             && self.ui.show_video
             && crate::video_track::online(session)
             && soundcraft_engine::cmd::picture_start_buffer(session) > 0
-            && self.online_timecode_source().is_none()
+            && !self.online_external_timecode()
             && !matches!(self.engine.deck_remote_status(), soundcraft_engine::deck::RemoteStatus::Following)
             && crate::video_track::picture_at(session, from).is_some_and(|picture| picture.path.is_ok())
         {
@@ -2250,12 +2251,11 @@ impl SoundApp {
     }
 
     fn online_timecode_source(&self) -> Option<&str> {
-        self.engine
-            .session()
-            .edit
-            .flag("options.transport_online")
-            .then(|| soundcraft_engine::cmd::midi_timecode_source(self.engine.session()))
-            .flatten()
+        let session = self.engine.session();
+        if self.online_ltc_channel().is_some() || !session.edit.flag("options.transport_online") {
+            return None;
+        }
+        soundcraft_engine::cmd::midi_timecode_source(session)
     }
 
     fn connected_timecode_port(&self, inputs: &soundcraft_playback::midi::MidiInputs) -> Option<u8> {
@@ -2266,12 +2266,12 @@ impl SoundApp {
     }
 
     /// Convert the external address using the same origin, span and offset as transport chase.
-    fn timecode_position(&self, position: soundcraft_playback::midi::MidiTimecode) -> Option<Samples> {
+    fn timecode_position(&self, frame: i64, rate: soundcraft_time::FrameRate) -> Option<Samples> {
         let session = self.engine.session();
         let at = if let Some(span) = soundcraft_engine::cmd::external_timecode_span(session) {
-            span.locate(position.frame, position.rate, session.sample_rate, session.timecode_start)?
+            span.locate(frame, rate, session.sample_rate, session.timecode_start)?
         } else {
-            position.rate.samples_at_frame(position.frame, session.sample_rate).saturating_sub(session.timecode_start)
+            rate.samples_at_frame(frame, session.sample_rate).saturating_sub(session.timecode_start)
         };
         let offset = soundcraft_engine::cmd::external_timecode_offset(session);
         Some(at.saturating_add(offset))
@@ -2280,7 +2280,8 @@ impl SoundApp {
     pub(crate) fn external_spot_position(&self) -> Option<Samples> {
         let inputs = self.midi_inputs.as_ref()?;
         let source = self.connected_timecode_port(inputs)?;
-        let at = self.timecode_position(inputs.feed().stationary_timecode(source)?)?;
+        let position = inputs.feed().stationary_timecode(source)?;
+        let at = self.timecode_position(position.frame, position.rate)?;
         (0..=soundcraft_time::MAX_POSITION).contains(&at).then_some(at)
     }
 
@@ -2343,7 +2344,7 @@ impl SoundApp {
                 crate::localized_format!("Waiting for stable MIDI Timecode ({stable}/{required} frames)", stable = stable, required = required);
             return;
         }
-        let Some(at) = self.timecode_position(position) else {
+        let Some(at) = self.timecode_position(position.frame, position.rate) else {
             self.ui.status = crate::localization::text("Incoming MIDI Timecode is outside the external span").into();
             return;
         };
@@ -2452,12 +2453,11 @@ impl SoundApp {
     fn apply_transport_requests(&mut self) {
         let reqs: Vec<TransportRequest> = std::mem::take(&mut self.engine.transport_requests);
         for r in reqs {
-            if self.online_timecode_source().is_some()
-                && !self.midi_chase_started
+            if let Some(status) = self.waiting_for_external_timecode()
                 && matches!(r, TransportRequest::Play | TransportRequest::PlayFrom(_) | TransportRequest::PlaySelection | TransportRequest::HalfSpeed
                     | TransportRequest::TogglePlay if !self.is_playing())
             {
-                self.ui.status = crate::localization::text("Waiting for MIDI Timecode").into();
+                self.ui.status = crate::localization::text(status).into();
                 continue;
             }
             if self.waiting_for_midi_note
@@ -2485,6 +2485,8 @@ impl SoundApp {
                 TransportRequest::ResetSession => {
                     self.cancel_picture_start();
                     self.cancel_online_recording();
+                    self.ltc_source = None;
+                    self.ltc_chase_clock = None;
                     self.video.reset_presentation();
                     self.last_pulled_picture_position = None;
                     self.waiting_for_midi_note = false;
@@ -2649,7 +2651,7 @@ impl SoundApp {
             || self.engine.transport.recording
             || self.waiting_for_midi_note
             || self.deck_rehearsal
-            || self.online_timecode_source().is_some()
+            || self.online_external_timecode()
         {
             return;
         }

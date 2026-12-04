@@ -2937,3 +2937,13 @@ mix	{} +{}	{} +{}
 	Import Selected Tracks	导入所选轨道
 	Back	返回
 	Imported {} version track(s)	已导入 {} 条版本轨道
+	Linear Timecode Input	线性时间码输入
+	Use Linear Timecode for Online Transport	使用线性时间码驱动联机传输
+	LTC Input Channel	LTC 输入声道
+	The selected LTC input channel is unavailable.	所选 LTC 输入声道不可用。
+	LTC input supports timecode rates through 30 fps.	LTC 输入支持最高 30 帧/秒的时间码速率。
+	Waiting for Linear Timecode	正在等待线性时间码
+	Linear Timecode signal lost. Waiting for a stable signal.	线性时间码信号丢失。正在等待稳定信号。
+	Linear Timecode discontinuity. Waiting for a stable signal.	线性时间码不连续。正在等待稳定信号。
+	Incoming Linear Timecode is outside the session timeline.	传入的线性时间码超出会话时间线。
+	Linear Timecode synchronized at {address}	线性时间码已同步至 {address}

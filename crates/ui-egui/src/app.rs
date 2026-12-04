@@ -59,6 +59,8 @@ impl SoundApp {
             midi_activity: Default::default(),
             computer_keyboard: Default::default(),
             midi_scan_at: 0.0,
+            ltc_source: None,
+            ltc_chase_clock: None,
             midi_chase_started: false,
             midi_step: Default::default(),
             midi_chase_lock_frames: None,
@@ -301,7 +303,8 @@ impl SoundApp {
         self.receive_midi_machine_control();
         self.receive_midi_surface();
         self.receive_midi_timecode();
-        if self.midi_chase_clock.is_some() {
+        self.receive_linear_timecode();
+        if self.midi_chase_clock.is_some() || self.ltc_source.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(10));
         }
         self.handle_transport(dt);

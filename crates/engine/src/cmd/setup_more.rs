@@ -264,6 +264,8 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "setup.linear_timecode_output", "Linear Timecode Output", [], None,
             "{channel?: positive hardware channel number or null} — send LTC during playback", always, configure_linear_timecode_output),
         cmd!(noundo "setup.midi_timecode_output", "MIDI Timecode Output...", ["Setup", "MIDI"], None, "{destination?: port name or null} — send project timecode to the selected port", always, configure_timecode_output),
+        cmd!(noundo "setup.linear_timecode_input", "Linear Timecode Input", [], None,
+            "{channel?: positive hardware channel number or null} — choose the LTC input for online transport", always, configure_linear_timecode_input),
         cmd!(noundo "setup.midi_timecode_input", "MIDI Timecode Input...", ["Setup", "MIDI"], None, "{source?: port name or null} — source for online transport", always, configure_timecode_input),
         cmd!(noundo "setup.midi_playback_offset", "Global MIDI Playback Offset", [], None,
         "{samples?: integer} — query or set the session's signed MIDI playback offset in samples", always, |e, p| {
@@ -632,6 +634,32 @@ pub fn midi_timecode_source(session: &Session) -> Option<&str> {
 /// Signed project-sample correction applied after resolving the incoming address.
 pub fn external_timecode_offset(session: &Session) -> soundcraft_time::Samples {
     session.edit.value("sync.external_offset", 0.0) as soundcraft_time::Samples
+}
+
+fn configure_linear_timecode_input(e: &mut Engine, params: &Value) -> Result<Value> {
+    use soundcraft_model::linear_timecode_input::{INPUT_CHANNEL_KEY, source};
+    if let Some(channel) = params.get("channel") {
+        let selected = if channel.is_null() {
+            None
+        } else {
+            Some(
+                channel
+                    .as_u64()
+                    .and_then(|value| u16::try_from(value).ok())
+                    .filter(|&value| value > 0)
+                    .ok_or_else(|| bad("setup.linear_timecode_input", "channel must be a positive hardware input number or null"))?,
+            )
+        };
+        if selected != source(e.session()) {
+            let values = &mut e.session_mut().edit.values;
+            if let Some(selected) = selected {
+                values.insert(INPUT_CHANNEL_KEY.into(), f64::from(selected));
+            } else {
+                values.remove(INPUT_CHANNEL_KEY);
+            }
+        }
+    }
+    Ok(json!({"channel": source(e.session())}))
 }
 
 fn configure_timecode_input(e: &mut Engine, p: &Value) -> Result<Value> {
