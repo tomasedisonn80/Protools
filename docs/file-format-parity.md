@@ -186,6 +186,15 @@ durations, velocities and MIDI channels.
 
 ## Shared projects
 
+**File › Save as Shared Project** publishes the current local session and its
+media as a new SoundCraft project in an authorized shared directory and opens
+its synchronized working copy. It includes current edits and leaves the local
+original in place. Both the share and the local cache are selected explicitly.
+
+**File › Export Standalone Copy** writes the current shared working copy and its
+media into a new ordinary session folder. It works while the share is offline.
+Each command requires an unused project name in the destination folder.
+
 **File › Shared Projects** synchronizes a SoundCraft `.scraft` file from an
 explicitly selected shared directory into a local cache folder. The shared
 directory must contain all the project's linked media. Synchronizing creates a

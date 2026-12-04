@@ -2921,3 +2921,14 @@ edit	{} — {} (rating {}/5)	{} — {}（评分 {}/5）
 	Reserves the hardware channel during playback.	播放期间独占此硬件声道。
 mix	Direct Output Assignments	直接输出分配
 mix	{} +{}	{} +{}
+	Save as Shared Project	存为共享项目
+	Export Standalone Copy	导出独立副本
+	Project Name	项目名称
+	Shared Project Folder	共享项目文件夹
+	Choose Share Folder…	选择共享文件夹…
+	Standalone Copy Folder	独立副本文件夹
+	Choose Export Folder…	选择导出文件夹…
+	Save Shared Project	保存共享项目
+	Exported standalone copy to {}	已将独立副本导出到 {}
+	Save as Shared Project...	存为共享项目...
+	Export Standalone Copy...	导出独立副本...

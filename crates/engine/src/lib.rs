@@ -738,7 +738,9 @@ impl Engine {
         let mut protected_edit_rejected = false;
         let result = result.and_then(|value| {
             let s = &self.doc;
-            if !matches!(id, "session.open" | "session.new" | "session.revert" | "session.close")
+            let replaces_document =
+                shared_project::replaces_session(id) || matches!(id, "session.open" | "session.new" | "session.revert" | "session.close");
+            if !replaces_document
                 && !Arc::ptr_eq(&before, s)
                 && s.has_beat_anchors()
                 && (s.tempo != before.tempo || s.sample_rate != before.sample_rate)
@@ -746,7 +748,8 @@ impl Engine {
             {
                 return Err(cmd::bad(id, "this edit would detach a saved beat anchor"));
             }
-            if !matches!(id, "session.open" | "session.new" | "session.revert" | "session.close" | "session.save" | "session.save_as")
+            if !replaces_document
+                && !matches!(id, "session.save" | "session.save_as")
                 && !Arc::ptr_eq(&before, s)
                 && let Some(reason) = io::freeze::invalidated(&before, s).or_else(|| cmd::locked_picture_edit(&before, s))
             {

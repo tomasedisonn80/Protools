@@ -3,6 +3,7 @@
 mod files;
 mod recovery;
 mod revisions;
+mod transfer;
 use crate::cmd::{CommandSpec, bad, str_param};
 use crate::{Engine, EngineError, Result, cmd, file_access, io};
 use files::{OwnedDirectory, child_dir, digest, directory_id, error, existing_dir, leaf_path, parent, stamp, valid_id};
@@ -69,7 +70,7 @@ struct CacheOwner {
 }
 
 pub fn replaces_session(id: &str) -> bool {
-    matches!(id, OPEN | recovery::RECOVER | revisions::RESTORE)
+    matches!(id, OPEN | recovery::RECOVER | revisions::RESTORE | transfer::CREATE)
 }
 
 pub(crate) fn specs() -> Vec<CommandSpec> {
@@ -89,6 +90,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         cmd!(query "shared_project.status", "Shared Project Status...", ["File"], None, "{cache_root?, id?}", available, status),
     ];
     commands.extend(recovery::specs());
+    commands.extend(transfer::specs());
     commands.extend(revisions::specs());
     commands
 }
@@ -187,24 +189,34 @@ fn synchronize(root: &Path, source: &Path) -> Result<(CacheEntry, WorkingCopy)> 
     let lease = recovery::cache_lease(root, &id, false)?;
     let dir = reserve_cache(root, &id)?;
     with_lock(&dir, || {
-        let original = files::load_complete(&source)?;
-        let mut snapshot = OwnedDirectory::private(&dir, "snap")?;
-        let filename = source.file_name().ok_or_else(|| error(&source, "missing shared project filename"))?;
-        let path = snapshot.path.join(filename);
-        files::copy_portable(&original, &path, &[parent(&source)?])?;
-        let entry = CacheEntry {
-            schema: SCHEMA,
-            id,
-            name: original.session().name.clone(),
-            source,
-            snapshot: directory_id(&snapshot.path)?,
-            synchronized_at: stamp(),
-        };
-        let working = working_copy(&dir, &entry, &path, OpenMode::Synchronized, None, lease)?;
+        let (entry, mut snapshot, working) = prepare_synchronized(&dir, id, source.clone(), &source, lease)?;
         files::write_metadata(&dir.join(CACHE_ENTRY), &entry, true)?;
         snapshot.keep();
         Ok((entry, working))
     })
+}
+
+fn prepare_synchronized(
+    dir: &Path,
+    id: String,
+    source: PathBuf,
+    published_content: &Path,
+    lease: io::CheckedFile,
+) -> Result<(CacheEntry, OwnedDirectory, WorkingCopy)> {
+    let original = files::load_complete(published_content)?;
+    let snapshot = OwnedDirectory::private(dir, "snap")?;
+    let entry = CacheEntry {
+        schema: SCHEMA,
+        id,
+        name: original.session().name.clone(),
+        source,
+        snapshot: directory_id(&snapshot.path)?,
+        synchronized_at: stamp(),
+    };
+    let path = entry.document_path(&snapshot.path)?;
+    files::copy_portable(&original, &path, &[parent(published_content)?])?;
+    let working = working_copy(dir, &entry, &path, OpenMode::Synchronized, None, lease)?;
+    Ok((entry, snapshot, working))
 }
 
 struct WorkingCopy {

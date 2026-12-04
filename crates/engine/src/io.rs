@@ -634,10 +634,13 @@ fn write_entry_exists(path: &Path) -> Result<bool> {
     Ok(std::fs::symlink_metadata(path).is_ok())
 }
 
+pub(crate) fn remove_file_checked(path: &Path) -> io::Result<()> {
+    crate::file_access::check_write(path).map_err(io::Error::other)?;
+    std::fs::remove_file(path)
+}
+
 fn discard_bounce_part(path: &Path) {
-    if crate::file_access::check_write(path).is_ok() {
-        let _ = std::fs::remove_file(path);
-    }
+    let _ = remove_file_checked(path);
 }
 
 fn create_dir_new(path: &Path) -> Result<io::Result<()>> {
@@ -707,7 +710,7 @@ pub(crate) fn with_exclusive_file<T>(path: &Path, write: impl FnOnce() -> Result
     write()
 }
 
-fn move_file_new(source: &Path, target: &Path) -> Result<io::Result<()>> {
+pub(crate) fn move_file_new(source: &Path, target: &Path) -> Result<io::Result<()>> {
     crate::file_access::check_write(source).map_err(EngineError::Io)?;
     crate::file_access::check_write(target).map_err(EngineError::Io)?;
     Ok(move_new(source, target))
@@ -2364,7 +2367,7 @@ fn replace_with(tmp: &Path, file: &Path, written: std::io::Result<()>) -> Result
     Ok(())
 }
 
-fn sync_dir(dir: &Path) {
+pub(crate) fn sync_dir(dir: &Path) {
     let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
     let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
 }

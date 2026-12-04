@@ -4,7 +4,7 @@ use super::{Dialog, SoundApp, Value, json};
 /// open instead. A take in progress is stopped first, so it counts as a change.
 pub fn ask_to_save(app: &mut SoundApp, id: &str, params: &Value) -> bool {
     if !(matches!(id, "session.new" | "session.open" | "session.close" | "session.revert" | "app.quit" | OPEN_PENDING)
-        || soundcraft_engine::shared_project::replaces_session(id))
+        || (id != "shared_project.create" && soundcraft_engine::shared_project::replaces_session(id)))
         || soundcraft_engine::find_command(id).is_some_and(|c| (c.enabled)(&app.engine).is_err())
     {
         return false;
