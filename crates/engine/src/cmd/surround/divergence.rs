@@ -5,7 +5,7 @@ use soundcraft_model::surround_divergence::SurroundDivergence;
 const ID: &str = "mix.surround_divergence";
 
 pub(super) fn spec() -> CommandSpec {
-    cmd!(ID, "Set Surround Divergence", [], None, "{tracks?, front?: 0..1, rear?: 0..1, depth?: 0..1}", has_selection, run)
+    cmd!("mix.surround_divergence", "Set Surround Divergence", [], None, "{tracks?, front?: 0..1, rear?: 0..1, depth?: 0..1}", has_selection, run)
 }
 
 fn run(engine: &mut Engine, params: &Value) -> Result<Value> {
