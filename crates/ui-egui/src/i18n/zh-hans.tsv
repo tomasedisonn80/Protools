@@ -2908,3 +2908,8 @@ edit	{} — {} (rating {}/5)	{} — {}（评分 {}/5）
 	Copy to Plug-in	复制到插件
 	Noise Level	噪声电平
 	Sub Oscillator Level	次振荡器电平
+	Osc 1 Saw Stack	振荡器 1 锯齿波叠加
+	Single Saw	单个锯齿波
+	3 Saws	3 个锯齿波
+	5 Saws	5 个锯齿波
+	7 Saws	7 个锯齿波

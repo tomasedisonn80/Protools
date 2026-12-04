@@ -322,3 +322,36 @@ fn synth_sub_oscillator_tracks_an_octave_down_and_preserves_both_main_tones() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn synth_saw_stack_adds_detuned_peaks_at_a_controlled_level() {
+    let (mut harness, track) = synth();
+    harness.get_by_label("Modulation Matrix").click();
+    harness.run_steps(2);
+    for (param, value) in [("osc1_wave", 0.0), ("cutoff", 6_000.0)] {
+        harness.state_mut().engine.execute("mix.instrument_param", &json!({"track":track,"param":param,"value":value})).unwrap();
+    }
+    let render = |harness: &Harness<'_, SoundApp>, block| render_note(harness.state().engine.session(), 84, 72_000, block).split_off(12_000);
+    let single = render(&harness, 127);
+    let mut renders = Vec::new();
+    for (option, block) in [("3 Saws", 127), ("7 Saws", 997)] {
+        harness.get_by_role_and_label(Role::ComboBox, "Osc 1 Saw Stack").scroll_to_me();
+        harness.run_steps(4);
+        choose(&mut harness, "Osc 1 Saw Stack", option);
+        renders.push(render(&harness, block));
+    }
+    let center = 440.0 * 2.0f64.powf(15.0 / 12.0);
+    let partial = |pcm: &[f32], cents| tone_amplitude(pcm, center * 2.0f64.powf(cents / 1200.0));
+    for (samples, count) in renders.iter().zip([3.0f64, 7.0]) {
+        let relative_level = rms(samples) / rms(&single);
+        assert!((0.85..1.15).contains(&relative_level), "{count} saws RMS ratio {relative_level}");
+        let expected_component = partial(&single, 0.0) / count.sqrt();
+        for cents in [-24.0, 0.0, 24.0] {
+            assert!((0.85..1.15).contains(&(partial(samples, cents) / expected_component)), "{count} saws at {cents} cents");
+        }
+    }
+    for cents in [-16.0, -8.0, 8.0, 16.0] {
+        assert!(partial(&renders[1], cents) > 15.0 * partial(&renders[0], cents), "additional saw at {cents} cents");
+        assert!(partial(&renders[1], cents) > 0.85 * partial(&single, 0.0) / 7.0f64.sqrt());
+    }
+}
