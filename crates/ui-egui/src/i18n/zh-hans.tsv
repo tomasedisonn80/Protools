@@ -2210,3 +2210,18 @@ automation	trim	微调
 	Playback uses a compatible instrument and preserves expression on each MIDI channel.	播放时使用兼容乐器，并保留各 MIDI 通道的表情。
 	Controlled by MIDI surface	由 MIDI 控制台控制
 	Assign MIDI Surface Parameter	分配 MIDI 控制台参数
+	Add audio mix	添加音频混音
+	Audio mix {number}	音频混音 {number}
+	Burn timecode into picture	将时间码烧录到画面
+	Commit	提交轨道
+	Include picture	包含画面
+	Metadata value {number}	元数据值 {number}
+	Move mix {number} earlier	向前移动混音 {number}
+	Move mix {number} later	向后移动混音 {number}
+	Remove metadata rule {number}	移除元数据规则 {number}
+	Remove mix {number}	移除混音 {number}
+	Use source picture packets	使用源画面数据包
+	{field}, metadata field {number}	{field}，元数据字段 {number}
+	{online} online · {offline} offline	{online} 在线 · {offline} 离线
+	{operator}, metadata operator {number}	{operator}，元数据运算符 {number}
+	{} · Offline	{} · 离线

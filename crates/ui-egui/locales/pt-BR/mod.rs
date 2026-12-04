@@ -1,6 +1,20 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "{} · Offline" => "{} · Offline",
+        "{operator}, metadata operator {number}" => "{operator}, operador de metadados {number}",
+        "{online} online · {offline} offline" => "{online} online · {offline} offline",
+        "{field}, metadata field {number}" => "{field}, campo de metadados {number}",
+        "Use source picture packets" => "Usar pacotes de vídeo da origem",
+        "Remove mix {number}" => "Remover mixagem {number}",
+        "Remove metadata rule {number}" => "Remover regra de metadados {number}",
+        "Move mix {number} later" => "Mover mixagem {number} para baixo",
+        "Move mix {number} earlier" => "Mover mixagem {number} para cima",
+        "Metadata value {number}" => "Valor de metadados {number}",
+        "Include picture" => "Incluir imagem",
+        "Burn timecode into picture" => "Gravar código de tempo na imagem",
+        "Audio mix {number}" => "Mixagem de áudio {number}",
+        "Add audio mix" => "Adicionar mixagem de áudio",
         "Bounced movie {name}" => "Vídeo exportado {name}",
         "Fit Picture to Edit" => "Ajustar vídeo à janela de edição",
         "Include timecode track" => "Incluir faixa de código de tempo",
