@@ -229,6 +229,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "edit.strip_silence",
     "clip.auto_rename",
     "clip.rename",
+    "clip.capture",
     "clip.rename_batch",
     "clip.loop",
     "clip.elastic_properties",

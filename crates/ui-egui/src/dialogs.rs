@@ -199,6 +199,9 @@ pub enum Dialog {
         id: ClipId,
         name: String,
     },
+    CaptureClip {
+        name: String,
+    },
     RenameMarker {
         id: soundcraft_model::MarkerId,
         name: String,
@@ -570,6 +573,7 @@ impl Dialogs {
             Dialog::EditAlternatePlaylist { rename: Some(_), .. } => "rename_alternate_playlist",
             Dialog::EditAlternatePlaylist { rename: None, .. } => "delete_alternate_playlist",
             Dialog::RenameClip { .. } => "rename_clip",
+            Dialog::CaptureClip { .. } => "capture_clip",
             Dialog::BatchRename(_) => "batch_rename_clips",
             Dialog::NumberMarkers(_) => "number_markers",
             Dialog::BatchTrackRename(_) => "batch_rename_tracks",
@@ -1037,6 +1041,7 @@ impl Dialogs {
                 let Some((_, clip)) = target else { return false };
                 Dialog::RenameClip { id: clip.id, name: clip.name.clone() }
             }
+            "clip.capture" => Dialog::CaptureClip { name: String::new() },
             "clip.loop" => {
                 let clips = soundcraft_engine::cmd::clip_ids_param(e, &json!({}));
                 let s = e.session();
@@ -1597,6 +1602,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::EditAlternatePlaylist { rename: Some(_), .. } => "Rename Alternate Playlist",
         Dialog::EditAlternatePlaylist { rename: None, .. } => "Delete Alternate Playlist",
         Dialog::RenameClip { .. } => "Rename Clip",
+        Dialog::CaptureClip { .. } => "Capture Clip",
         Dialog::BatchRename(_) => "Batch Rename Clips",
         Dialog::NumberMarkers(_) => "Number Marker Names",
         Dialog::BatchTrackRename(_) => "Batch Rename Tracks",
@@ -1734,6 +1740,12 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     name_field(ui, name);
                     if buttons(ui, "OK", enter) {
                         action = Some(("clip.rename".into(), json!({"clip": id.0, "name": name})));
+                    }
+                }
+                Dialog::CaptureClip { name } => {
+                    name_field(ui, name);
+                    if buttons(ui, "Capture", enter) {
+                        action = Some(("clip.capture".into(), json!({"name": name})));
                     }
                 }
                 Dialog::BatchTrackRename(rename) => {

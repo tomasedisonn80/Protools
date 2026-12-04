@@ -7,6 +7,7 @@
 
 pub mod aaf;
 pub mod autosave;
+pub mod captured_clips;
 pub mod catalog;
 pub mod catalog_more;
 pub mod clip_group_file;

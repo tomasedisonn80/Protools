@@ -2132,3 +2132,7 @@ automation	trim	微调
 	MIDI Machine Control...	MIDI 机器控制...
 	Machine Control Source	机器控制源
 	Machine Control Device ID	机器控制设备 ID
+	Capture Clip	捕获片段
+	Capture	捕获
+	Captured clip {name}	已捕获片段 {name}
+	Clear Capture	清除捕获

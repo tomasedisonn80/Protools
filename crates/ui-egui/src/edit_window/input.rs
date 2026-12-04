@@ -172,6 +172,18 @@ fn lane_menu_and_drops(app: &mut SoundApp, ui: &mut Ui, track: &Track, lane: Rec
     if resp.dnd_hover_payload::<crate::DragSource>().is_some() {
         ui.painter().rect_stroke(lane, 0.0, Stroke::new(2.0, Tokens::current().accent), StrokeKind::Inside);
     }
+    if track.kind == soundcraft_model::TrackKind::Audio {
+        if resp.dnd_hover_payload::<crate::DragCapture>().is_some() {
+            ui.painter().rect_stroke(lane, 0.0, Stroke::new(2.0, Tokens::current().accent), StrokeKind::Inside);
+        }
+        if let Some(capture) = resp.dnd_release_payload::<crate::DragCapture>()
+            && let Some(pointer) = ui.ctx().pointer_latest_pos()
+        {
+            let session = app.engine.session();
+            let at = drag_snap(session, sample_at(session, tl, pointer.x).max(0), ui.input(|i| i.modifiers.command));
+            let _ = app.run("clip.place_captured", json!({"capture": capture.0, "track": track.id, "at": at}));
+        }
+    }
     // Audio files dropped from outside onto an instrument track load its sampler.
     if track.kind == soundcraft_model::TrackKind::Instrument {
         crate::sampler_window::drop_target(app, ui.ctx(), lane, track.id);

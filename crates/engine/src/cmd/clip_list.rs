@@ -67,7 +67,8 @@ fn clear(e: &mut Engine, p: &Value) -> Result<Value> {
         (None, None) => (s.edit.selected_clips.iter().copied().collect(), s.edit.selected_sources.iter().copied().collect()),
         (c, f) => (c.unwrap_or_default(), f.unwrap_or_default()),
     };
-    let known: BTreeSet<ClipId> = s.all_clips().map(|c| c.id).collect();
+    let captures: Vec<_> = crate::captured_clips::list(s).collect();
+    let known: BTreeSet<ClipId> = s.all_clips().chain(captures.iter()).map(|clip| clip.id).collect();
     if let Some(c) = clips.iter().find(|c| !known.contains(c)) {
         return Err(bad(CLEAR, format!("no clip with id {c}")));
     }
@@ -85,8 +86,20 @@ fn clear(e: &mut Engine, p: &Value) -> Result<Value> {
         let plural = if n == 1 { "" } else { "s" };
         return Err(bad(CLEAR, format!("`{}` is used by {n} clip{plural} on the timeline; pass `with_clips: true` to remove them too", f.name)));
     }
-    let gone: BTreeSet<ClipId> = clips.iter().copied().chain(sources.iter().flat_map(|f| s.clips_using(*f).map(|c| c.id))).collect();
+    let affected_captures = captures.iter().filter(|clip| clip.source().is_some_and(|source| sources.contains(&source)));
+    if !bool_or(p, "with_clips", false)
+        && let Some(clip) = affected_captures.clone().find(|clip| !clips.contains(&clip.id))
+    {
+        return Err(bad(CLEAR, format!("audio is used by captured clip `{}`; pass `with_clips: true` to remove it too", clip.name)));
+    }
+    let gone: BTreeSet<ClipId> = clips
+        .iter()
+        .copied()
+        .chain(sources.iter().flat_map(|f| s.clips_using(*f).map(|c| c.id)))
+        .chain(affected_captures.map(|clip| clip.id))
+        .collect();
     let s = e.session_mut();
+    crate::captured_clips::remove(s, &gone);
     for pl in s.tracks.iter_mut().flat_map(|t| t.playlists.iter_mut()) {
         pl.clips.retain(|c| !gone.contains(&c.id));
     }

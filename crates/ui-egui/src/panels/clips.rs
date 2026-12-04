@@ -74,6 +74,7 @@ struct ClipRows {
     filter: String,
     options: ClipListOptions,
     rows: std::sync::Arc<Vec<ClipRow>>,
+    captures: std::sync::Arc<Vec<soundcraft_model::Clip>>,
 }
 
 fn clip_rows(s: &soundcraft_model::Session, needle: &str, options: ClipListOptions) -> Vec<ClipRow> {
@@ -162,17 +163,34 @@ pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
     let revision = app.engine.revision;
     let cached =
         ui.ctx().memory(|m| m.data.get_temp::<ClipRows>(rkey)).filter(|c| c.revision == revision && c.filter == needle && c.options == options);
-    let rows = match cached {
-        Some(c) => c.rows,
+    let (rows, captures) = match cached {
+        Some(c) => (c.rows, c.captures),
         None => {
             let rows = std::sync::Arc::new(clip_rows(app.engine.session(), &needle, options));
-            ui.ctx().memory_mut(|m| m.data.insert_temp(rkey, ClipRows { revision, filter: needle, options, rows: rows.clone() }));
-            rows
+            let mut captures: Vec<_> = soundcraft_engine::captured_clips::list(app.engine.session())
+                .filter(|clip| options.category != ClipCategory::Files && clip.name.to_lowercase().contains(&needle))
+                .collect();
+            if options.sort == ClipSort::Name {
+                captures.sort_by_cached_key(|clip| clip.name.to_lowercase());
+            } else {
+                captures.sort_by_key(|clip| clip.id);
+            }
+            let captures = std::sync::Arc::new(captures);
+            ui.ctx().memory_mut(|m| {
+                m.data.insert_temp(rkey, ClipRows { revision, filter: needle, options, rows: rows.clone(), captures: captures.clone() })
+            });
+            (rows, captures)
         }
     };
     let row_h = 17.0;
     let clips_area = with_pending_offset(egui::ScrollArea::vertical().id_salt("clips_scroll"), ui, "clips_scroll");
-    clips_area.auto_shrink([false, false]).show_rows(ui, row_h, rows.len(), |ui, shown| {
+    clips_area.auto_shrink([false, false]).show_rows(ui, row_h, rows.len() + captures.len(), |ui, shown| {
+        if let Some(visible) = captures.get(shown.start..shown.end.min(captures.len())) {
+            for clip in visible {
+                captured_row(app, ui, clip, row_h);
+            }
+        }
+        let shown = shown.start.saturating_sub(captures.len())..shown.end.saturating_sub(captures.len());
         // Only the rows in view: what they show is read now, before any of them acts on the session.
         let items: Vec<(u64, String, bool, [u8; 3], bool)> = {
             let s = app.engine.session();
@@ -250,6 +268,38 @@ pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
             }
         }
     });
+}
+
+fn captured_row(app: &mut SoundApp, ui: &mut Ui, clip: &soundcraft_model::Clip, height: f32) {
+    let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
+    response.widget_info(|| {
+        let name = &clip.name;
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), crate::localized_format!("Captured clip {name}", name = name))
+    });
+    response.dnd_set_drag_payload(crate::DragCapture(clip.id));
+    response.context_menu(|ui| {
+        let capture = clip.id.0;
+        if ui.button(crate::localization::text("Place on New Track")).clicked() {
+            let _ = app.run("clip.place_captured", json!({"capture": capture}));
+            ui.close();
+        }
+        let session = app.engine.session();
+        let selected =
+            session.edit.selected_tracks.iter().find(|id| session.track(**id).is_some_and(|t| t.kind == soundcraft_model::TrackKind::Audio));
+        if let Some(track) = selected.map(|id| id.0)
+            && ui.button(crate::localization::text("Place on Selected Track")).clicked()
+        {
+            let _ = app.run("clip.place_captured", json!({"capture": capture, "track": track}));
+            ui.close();
+        }
+        if ui.button(crate::localization::text("Clear Capture")).clicked() {
+            let _ = app.run("clip.clear", json!({"clips": [capture]}));
+            ui.close();
+        }
+    });
+    let theme = Tokens::current();
+    ui.painter().rect_filled(Rect::from_min_size(pos2(row.min.x + 6.0, row.min.y + 4.0), vec2(9.0, 9.0)), 1.0, theme.accent);
+    ui.painter().with_clip_rect(row).text(pos2(row.min.x + 22.0, row.center().y), Align2::LEFT_CENTER, &clip.name, regular(11.0), theme.text);
 }
 
 fn clip_name_items(app: &mut SoundApp, ui: &mut Ui, id: ClipId, selected: bool) {
@@ -426,6 +476,58 @@ mod tests {
     fn install_clip_list_test_context(ctx: &egui::Context) {
         crate::framework::install_headless(ctx);
         crate::fonts::install(ctx, false);
+    }
+
+    #[test]
+    fn capture_dialog_keeps_the_original_clip_and_places_the_saved_middle_range() {
+        let folder = TestFolder::new("soundcraft-captured-clip");
+        let mut engine = soundcraft_engine::Engine::default();
+        let session = engine.session_mut();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Dialogue"));
+        let samples = (0..2_048).map(|index| ((index % 31) as f32 - 15.0) / 64.0).collect();
+        let audio = craft_audio::AudioBuffer { sample_rate: session.sample_rate.hz(), channels: vec![samples] };
+        let source = soundcraft_engine::io::add_source(session, "Dialogue", audio, None, soundcraft_model::FileFormat::Wav);
+        let clip = Clip::audio(session.new_clip_id(), "Original", source, 100, 200, 900);
+        session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip.clone());
+        engine.execute("edit.select", &json!({"tracks": [track], "start": 400, "end": 700})).unwrap();
+        let expected = soundcraft_mix::render_clips(engine.session(), track, soundcraft_time::Range::new(400, 700));
+        let mut app = SoundApp::new(engine, None, crate::Services::default());
+        crate::menus::invoke_menu(&mut app, "clip.capture", "Clip > Capture...");
+        let mut h = Harness::builder().with_context_setup(install_clip_list_test_context).with_size(vec2(800.0, 600.0)).build_ui_state(
+            |ui, app| {
+                clip_list(app, ui);
+                crate::dialogs::show(app, &ui.ctx().clone());
+            },
+            app,
+        );
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::TextInput, "Name").click();
+        h.event(egui::Event::Text("Line pickup".into()));
+        h.run_steps(3);
+        h.get_by_label("Capture").click();
+        h.run_steps(3);
+        assert_eq!(h.state().engine.session().track(track).unwrap().clips(), std::slice::from_ref(&clip));
+        assert_eq!(soundcraft_engine::captured_clips::list(h.state().engine.session()).count(), 1);
+
+        h.state_mut().run("edit.select", json!({"tracks": [track], "start": 2_000})).unwrap();
+        open_clip_context_menu(&mut h, "Captured clip Line pickup");
+        h.get_by_label("Place on Selected Track").click();
+        h.run_steps(3);
+        let engine = &mut h.state_mut().engine;
+        let session = engine.session();
+        let placed = &session.track(track).unwrap().clips()[1];
+        assert_eq!(session.find_clip(clip.id).unwrap().1, &clip);
+        assert_eq!((&*placed.name, placed.start, placed.length, placed.source_offset()), ("Line pickup", 2_000, 300, 300));
+        assert_eq!(placed.source(), Some(source));
+        assert_eq!(soundcraft_mix::render_clips(session, track, placed.range()), expected);
+
+        let path = folder.0.join("Captured.scraft");
+        soundcraft_engine::io::save_session(engine, path.to_str().unwrap()).unwrap();
+        let mut reopened = soundcraft_engine::Engine::default();
+        soundcraft_engine::io::open_session(&mut reopened, path).unwrap();
+        let saved = soundcraft_engine::captured_clips::list(reopened.session()).next().unwrap();
+        assert_eq!((&*saved.name, saved.length, saved.source_offset()), ("Line pickup", 300, 300));
+        assert_eq!(soundcraft_mix::render_clips(reopened.session(), track, soundcraft_time::Range::new(2_000, 2_300)), expected,);
     }
 
     #[test]
