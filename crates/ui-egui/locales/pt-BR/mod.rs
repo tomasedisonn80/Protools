@@ -1,6 +1,15 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Volume Composite" => "Volume composto",
+        "Volume Composite for {}" => "Volume composto de {}",
+        "Base {} dB" => "Base {} dB",
+        "Trim {} dB" => "Ajuste {} dB",
+        "Effective {} dB" => "Efetivo {} dB",
+        "Automatic" => "Automático",
+        "Main picture track" => "Faixa de vídeo principal",
+        "Reset missed frames" => "Zerar quadros perdidos",
+        "Missed video frames: {count}" => "Quadros de vídeo perdidos: {count}",
         "Configuration Scope" => "Escopo da configuração",
         "All Windows" => "Todas as janelas",
         "Edit Window" => "Janela de edição",

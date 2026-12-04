@@ -95,7 +95,7 @@ impl SoundApp {
         self.apply_editing_preferences(id, &mut params);
         match self.engine.execute(id, &params) {
             Ok(v) => {
-                self.refresh_command_playback(id, &v);
+                self.update_after_command(id, &v);
                 if id == "session.new"
                     && let Some(location) = self.engine.path.as_deref().and_then(|p| std::path::Path::new(p).parent()?.parent()?.to_str())
                     && crate::recent::note(&mut self.ui.session_locations, location)
@@ -133,16 +133,6 @@ impl SoundApp {
                     self.meters.values_mut().chain([&mut self.main_meter]).for_each(|m| m.clip = false);
                     self.video.reset_presentation();
                 }
-                if id == "edit.paste"
-                    && let Some(shift) = v["frame_alignment"]["audio_shift_samples"].as_i64().filter(|&shift| shift != 0)
-                {
-                    let samples = shift.unsigned_abs();
-                    self.ui.status = if shift < 0 {
-                        crate::localized_format!("Pasted audio and picture {samples} samples earlier to align to a video frame.", samples = samples)
-                    } else {
-                        crate::localized_format!("Pasted audio and picture {samples} samples later to align to a video frame.", samples = samples)
-                    };
-                }
                 Ok(v)
             }
             Err(e) => {
@@ -152,10 +142,20 @@ impl SoundApp {
             }
         }
     }
-    fn refresh_command_playback(&mut self, id: &str, result: &Value) {
+    fn update_after_command(&mut self, id: &str, result: &Value) {
         match id {
             "track.playlist_cycle_range" | "track.playlist_audition" => self.refresh_playback_monitor(),
             "automation.track_safe" if result["changed"].as_u64().unwrap_or(0) > 0 => self.discard_safe_automation_gestures(),
+            "edit.paste" => {
+                if let Some(shift) = result["frame_alignment"]["audio_shift_samples"].as_i64().filter(|&shift| shift != 0) {
+                    let samples = shift.unsigned_abs();
+                    self.ui.status = if shift < 0 {
+                        crate::localized_format!("Pasted audio and picture {samples} samples earlier to align to a video frame.", samples = samples)
+                    } else {
+                        crate::localized_format!("Pasted audio and picture {samples} samples later to align to a video frame.", samples = samples)
+                    };
+                }
+            }
             _ => {}
         }
     }

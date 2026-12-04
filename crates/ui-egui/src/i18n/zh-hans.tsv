@@ -2074,3 +2074,12 @@ automation	trim	微调
 	Freeze Through This Insert	冻结到此插入效果
 	Frozen Insert	已冻结的插入效果
 	Tiling requires separate Edit and Mix windows.	平铺需要分别打开编辑窗口和混音窗口。
+	Volume Composite	综合音量
+	Volume Composite for {}	{} 的综合音量
+	Base {} dB	基础音量 {} dB
+	Trim {} dB	微调 {} dB
+	Effective {} dB	实际音量 {} dB
+	Automatic	自动
+	Main picture track	主视频轨道
+	Reset missed frames	重置丢帧计数
+	Missed video frames: {count}	视频丢帧：{count}
