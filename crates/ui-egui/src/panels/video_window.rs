@@ -3,7 +3,7 @@
 
 use crate::SoundApp;
 use crate::theme::{Tokens, mono, regular};
-use crate::video_track::{MovieKey, movie_secs, online, picture_at};
+use crate::video_track::{MovieKey, Picture, movie_secs, online, picture_at};
 use egui::{Align2, Color32, Rect, Sense, pos2, vec2};
 use serde_json::json;
 use soundcraft_model::{ClipContent, TrackKind};
@@ -12,16 +12,18 @@ use soundcraft_time::{FrameRate, TimeFormat};
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     if app.ui.show_video {
         video(app, ctx);
+    } else {
+        app.video.break_presentation_span();
     }
     if app.ui.show_video_universe {
         universe(app, ctx);
     }
 }
 
-fn video_status_text(app: &SoundApp, pic: Option<&(MovieKey, Result<String, String>, f64, f64)>) -> String {
+fn video_status_text(app: &SoundApp, pic: Option<&Picture<'_>>) -> String {
     match pic {
-        Some((_, Err(why), ..)) => why.clone(),
-        Some((k, ..)) => match app.video.info(*k) {
+        Some(Picture { path: Err(why), .. }) => (*why).to_owned(),
+        Some(picture) => match app.video.info(picture.key) {
             Some(Ok(i)) => format!("{}x{}  {:.3} fps  {}", i.width, i.height, i.frame_rate, i.codec_detail),
             Some(Err(e)) => e.clone(),
             None => "opening…".into(),
@@ -35,20 +37,20 @@ fn frame_rate_mismatch(picture: (u32, u32), timecode: FrameRate) -> bool {
     i64::from(picture.0) * den != i64::from(picture.1) * num
 }
 
-fn draw_video_surface(app: &SoundApp, painter: &egui::Painter, img: Rect, pic: Option<&(MovieKey, Result<String, String>, f64, f64)>, on: bool) {
+fn draw_video_surface(app: &SoundApp, painter: &egui::Painter, img: Rect, pic: Option<&Picture<'_>>, on: bool) {
     let msg = if !on {
         Some(crate::localization::text("Video Track Offline").to_string())
     } else {
         match pic {
             None => None,
-            Some((_, Err(why), ..)) => Some(crate::localization::text(why).to_string()),
-            Some((k, ..)) => match (app.video.current(*k), app.video.current_error(*k)) {
+            Some(Picture { path: Err(why), .. }) => Some(crate::localization::text(why).to_string()),
+            Some(picture) => match (app.video.current(picture.key), app.video.current_error(picture.key)) {
                 (Some(tex), _) => {
                     painter.image(tex.id(), img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                     None
                 }
                 (None, Some(e)) => Some(crate::localization::text(e).to_string()),
-                (None, None) => match app.video.info(*k) {
+                (None, None) => match app.video.info(picture.key) {
                     Some(Err(e)) => Some(crate::localization::text(e).to_string()),
                     _ => None,
                 },
@@ -66,28 +68,39 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
     let s = app.engine.session_arc();
     let pic = picture_at(&s, pos);
     let on = online(&s);
-    if on && let Some((key, Ok(path), secs, fps)) = &pic {
-        app.video.request_frame(ctx, *key, path, *secs, *fps);
+    let active_picture = pic.as_ref().filter(|pic| on && pic.path.is_ok());
+    if let Some(picture) = active_picture
+        && let Ok(path) = picture.path
+    {
+        app.video.request_frame(ctx, picture.key, path, picture.target.secs_at(pos), picture.fps);
     }
-    let rate_mismatch = on
-        && pic
-            .as_ref()
-            .and_then(|(key, path, ..)| path.as_ref().ok().and_then(|_| app.video.nominal_frame_rate(*key)))
-            .is_some_and(|rate| frame_rate_mismatch(rate, s.frame_rate));
+    let rate_mismatch =
+        active_picture.and_then(|picture| app.video.nominal_frame_rate(picture.key)).is_some_and(|rate| frame_rate_mismatch(rate, s.frame_rate));
     let aspect = pic
         .as_ref()
-        .and_then(|(k, ..)| app.video.info(*k).and_then(|i| i.as_ref().ok()).map(|i| i.display_aspect() as f32))
+        .and_then(|picture| app.video.info(picture.key).and_then(|i| i.as_ref().ok()).map(|i| i.display_aspect() as f32))
         .or_else(|| first_movie_aspect(&s))
         .unwrap_or(16.0 / 9.0)
         .clamp(0.2, 5.0);
     let mut open = true;
     let mut burn = app.ui.video_burn_in;
-    egui::Window::new(crate::localization::text("Video"))
+    let playing = app.is_playing();
+    let window = egui::Window::new(crate::localization::text("Video"))
         .id(egui::Id::unique("Video"))
         .open(&mut open)
         .default_size(vec2(480.0, 480.0 / aspect + 28.0))
         .resizable(true)
         .show(ctx, |ui| {
+            if playing && on {
+                app.video.advance_presentation(pos, active_picture.map(|picture| picture.target));
+                if active_picture.is_some() {
+                    // The video preview needs presentation opportunities at the display refresh
+                    // rate, even when the Edit window meters only ask for 30 updates per second.
+                    ctx.request_repaint();
+                }
+            } else {
+                app.video.break_presentation_span();
+            }
             ui.horizontal_wrapped(|ui| {
                 crate::widgets::checkbox(ui, &mut burn, crate::localization::text("Timecode burn-in"));
                 let text = video_status_text(app, pic.as_ref());
@@ -95,6 +108,19 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
                 if rate_mismatch {
                     let warning = crate::localized_format!("Frame rate mismatch · session {rate} fps", rate = s.frame_rate.label());
                     ui.label(egui::RichText::new(warning).font(regular(10.5)).color(Tokens::current().meter_yellow));
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                let count = app.video.missed_frames();
+                let status = crate::localized_format!("Missed video frames: {count}", count = count);
+                let response = ui.label(&status).on_hover_text(crate::localization::text(
+                    "Counts frames that passed their presentation deadline during playback in this window. The count clears when playback starts.",
+                ));
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, &status));
+                ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
+                if ui.button(crate::localization::text("Reset missed frames")).clicked() {
+                    app.video.reset_presentation();
+                    ctx.request_repaint();
                 }
             });
             let avail = ui.available_rect_before_wrap();
@@ -109,6 +135,9 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
             }
             let img = Rect::from_center_size(r.center(), vec2(w, h));
             draw_video_surface(app, &painter, img, pic.as_ref(), on);
+            if playing && active_picture.is_some() && ui.is_rect_visible(img) && !ctx.will_discard() {
+                app.video.mark_presented(pos);
+            }
             if burn {
                 let tc = s.format_position(pos, TimeFormat::Timecode);
                 let size = (h / 12.0).clamp(10.0, 36.0);
@@ -118,6 +147,9 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
                 painter.galley(at, galley, Color32::WHITE);
             }
         });
+    if !open || !window.is_some_and(|window| window.inner.is_some()) {
+        app.video.break_presentation_span();
+    }
     app.ui.video_burn_in = burn;
     if !open {
         app.ui.show_video = false;
@@ -266,7 +298,7 @@ mod tests {
         engine.execute("file.import_video", &json!({"path": file.0.to_string_lossy(), "at": 0})).unwrap();
         engine.execute("setup.session", &json!({"frame_rate": "25"})).unwrap();
         engine.execute("view.ruler", &json!({"ruler": "timecode", "visible": true})).unwrap();
-        let key = super::picture_at(engine.session(), 0).unwrap().0;
+        let key = super::picture_at(engine.session(), 0).unwrap().key;
         let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
         crate::menus::invoke_menu(&mut app, "window.video", "Window > Video");
         let mut h = Harness::builder()
@@ -297,6 +329,86 @@ mod tests {
         wait_for_frame(&mut h, shown);
         assert!(h.query_by_label(WARNING).is_none());
         assert_eq!(h.state().video.current(key).unwrap().id(), texture);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_slow_video_presenter_counts_expired_frames_and_clears_with_the_keyboard_or_on_play() {
+        use egui::accesskit::{Live, Role};
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+        use serde_json::json;
+        use soundcraft_time::Samples;
+
+        struct TestMovie(std::path::PathBuf);
+        impl Drop for TestMovie {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        // Original fixture generated by SoundCraft's 24 fps H.264 test movie writer.
+        let movie = TestMovie(std::env::temp_dir().join(format!("soundcraft-missed-frames-{}.mp4", std::process::id())));
+        std::fs::write(&movie.0, soundcraft_video::synth::h264_mp4(16, 2).unwrap()).unwrap();
+        let path = movie.0.to_str().unwrap();
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("file.import_video", &json!({"path": path, "at": 0})).unwrap();
+        let key = super::picture_at(engine.session(), 0).unwrap().key;
+        let samples_per_frame = engine.session().sample_rate.samples(1.0 / 24.0);
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        crate::menus::invoke_menu(&mut app, "window.video", "Window > Video");
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(960.0, 720.0)).build_ui_state(
+            |ui, app: &mut (crate::SoundApp, Option<f64>)| {
+                if let Some(secs) = app.1.take() {
+                    app.0.video.deliver_test_frame(ui.ctx(), key, path, secs);
+                }
+                super::show(&mut app.0, ui.ctx());
+            },
+            (app, Some(0.0)),
+        );
+        let report = |h: &Harness<'_, (crate::SoundApp, Option<f64>)>, count| {
+            let label = format!("Missed video frames: {count}");
+            let status = h.get_by_role_and_label(Role::Status, &label);
+            assert_eq!(status.accesskit_node().live(), Live::Polite);
+            assert_eq!(h.state().0.video.missed_frames(), count);
+        };
+        let paint_at = |h: &mut Harness<'_, (crate::SoundApp, Option<f64>)>, at: Samples, decoded: Option<f64>| {
+            h.state_mut().0.engine.transport.position = at * samples_per_frame;
+            h.state_mut().1 = decoded.map(|f| f / 24.0);
+            h.run_steps(2);
+        };
+
+        h.state_mut().0.run("transport.play", json!({})).unwrap();
+        h.state_mut().0.handle_transport(0.0);
+        paint_at(&mut h, 0, None);
+        paint_at(&mut h, 1, None);
+        report(&h, 0); // Frame 1 is still eligible.
+        paint_at(&mut h, 3, Some(1.0));
+        report(&h, 2); // Frame 1 arrived late and frame 2 was skipped by the presenter.
+        paint_at(&mut h, 3, Some(3.0));
+        paint_at(&mut h, 4, None);
+        report(&h, 2); // Drawing frame 3 in its interval satisfied its deadline.
+
+        h.get_by_role_and_label(Role::Button, "Reset missed frames").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        report(&h, 0);
+        paint_at(&mut h, 5, None);
+        report(&h, 1);
+        h.state_mut().0.run("transport.locate", json!({"at": 9 * samples_per_frame})).unwrap();
+        h.state_mut().0.handle_transport(0.0);
+        h.run_steps(2);
+        report(&h, 1);
+        h.state_mut().0.run("transport.stop", json!({})).unwrap();
+        h.state_mut().0.handle_transport(0.0);
+        h.run_steps(2);
+        report(&h, 1);
+        h.state_mut().0.run("transport.play", json!({})).unwrap();
+        h.state_mut().0.handle_transport(0.0);
+        h.run_steps(2);
+        report(&h, 0);
     }
 
     #[test]

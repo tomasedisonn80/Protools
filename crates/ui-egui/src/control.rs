@@ -5,6 +5,7 @@
 //! Methods:
 //! - `engine.execute {command, params}` (alias `command`): run any command programmatically (no dialogs)
 //! - `engine.commands {filter?}`, `engine.parity`, `session.inspect {detail?}`, `ui.inspect`
+//! - `video.presentation {reset?}` (Video window missed-frame count)
 //! - `ui.menu.list`, `ui.menu.invoke {path: "Track > New..." | id}` (menu-style: may open dialogs)
 //! - `ui.click {x,y,button?,count?,mods?}`, `ui.move {x,y}`, `ui.drag {x,y,to_x,to_y,steps?}`
 //! - `ui.scroll {x,y,dx?,dy?,unit?,steps?,mods?}` (trackpad swipe or wheel), `ui.zoom {x,y,factor,steps?}` (pinch)
@@ -502,6 +503,13 @@ fn handle(app: &mut SoundApp, ctx: &egui::Context, req: &ControlRequest) -> Opti
             }
             None => err("no audio output"),
         },
+        "video.presentation" => {
+            if p.get("reset").and_then(Value::as_bool) == Some(true) {
+                app.video.reset_presentation();
+                ctx.request_repaint();
+            }
+            ok(json!({"missed_frames": app.video.missed_frames()}))
+        }
         "ui.inspect" => {
             let mut v = app.inspect(ctx);
             v["edit_layout"] = json!(app.edit_layout);

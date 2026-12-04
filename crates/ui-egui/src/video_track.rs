@@ -9,9 +9,9 @@ use crate::SoundApp;
 use crate::edit_window::{sample_at, x_of};
 use crate::theme::regular;
 use egui::{Color32, Painter, Rect, pos2};
-use soundcraft_model::{ClipContent, Session, SourceId, Track};
+use soundcraft_model::{ClipContent, ClipId, Session, SourceId, Track};
 use soundcraft_time::Samples;
-use soundcraft_video::{Frame, Movie, MovieInfo};
+use soundcraft_video::{Frame, FrameSchedule, Movie, MovieInfo};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -48,7 +48,8 @@ struct CachedMovieInfo {
 
 enum Done {
     Info(MovieKey, CachedMovieInfo),
-    Frame(MovieKey, f64, Result<Arc<Frame>, String>),
+    Schedule(MovieKey, FrameSchedule),
+    Frame(MovieKey, Result<Arc<Frame>, String>),
     Thumb(ThumbKey, Result<Arc<Frame>, String>),
 }
 
@@ -56,6 +57,7 @@ enum Done {
 #[derive(Default)]
 struct Worker {
     movies: HashMap<MovieKey, Result<Movie, String>>,
+    schedule_sent: Option<MovieKey>,
 }
 
 impl Worker {
@@ -74,15 +76,22 @@ impl Worker {
         self.movies.get_mut(&key).and_then(|m| m.as_mut().ok())
     }
 
-    fn run(&mut self, job: Job) -> Vec<Done> {
+    fn run(&mut self, job: Job, send_schedule: impl FnOnce(Done)) -> Vec<Done> {
         let mut out = Vec::new();
         match job {
             Job::Frame { key, path, secs } => {
-                let r = match self.open(key, &path, &mut out) {
-                    Some(m) => m.frame_at(secs).map_err(|e| e.to_string()),
+                let announce = self.schedule_sent.replace(key) != Some(key) || !self.movies.contains_key(&key);
+                let decoded = match self.open(key, &path, &mut out) {
+                    Some(m) => {
+                        if announce && m.info().decodable {
+                            // Make deadlines available before a slow first decode completes.
+                            send_schedule(Done::Schedule(key, m.frame_schedule()));
+                        }
+                        m.frame_at(secs).map_err(|e| e.to_string())
+                    }
                     None => Err("movie offline".to_string()),
                 };
-                out.push(Done::Frame(key, secs, r));
+                out.push(Done::Frame(key, decoded));
             }
             Job::Thumb { key, path, secs, h, tk } => {
                 let r = match self.open(key, &path, &mut out) {
@@ -212,7 +221,13 @@ mod backend {
                 }
             };
             // A decoder bug must not take the app down: contain it to this job.
-            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.run(job)));
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                worker.run(job, |d| {
+                    if tx.send(d).is_ok() {
+                        ctx.request_repaint();
+                    }
+                })
+            }));
             match done {
                 Ok(done) => {
                     for d in done {
@@ -260,11 +275,12 @@ mod backend {
         pub fn poll(&mut self) -> Vec<Done> {
             let mut out = Vec::new();
             if let Some(j) = self.frame.take() {
-                out.extend(self.worker.run(j));
+                let done = self.worker.run(j, |schedule| out.push(schedule));
+                out.extend(done);
             }
             for _ in 0..2 {
                 let Some(j) = self.thumbs.pop_back() else { break };
-                out.extend(self.worker.run(j));
+                out.extend(self.worker.run(j, |_| {}));
             }
             if !self.thumbs.is_empty() {
                 self.ctx.request_repaint();
@@ -284,6 +300,45 @@ enum Slot {
     Failed,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct PresentationTarget {
+    key: MovieKey,
+    clip: ClipId,
+    start: Samples,
+    end: Samples,
+    offset: Samples,
+    sync: f64,
+    sample_rate: f64,
+}
+
+impl PresentationTarget {
+    pub fn secs_at(&self, at: Samples) -> f64 {
+        (at.saturating_sub(self.start).saturating_add(self.offset) as f64 - self.sync) / self.sample_rate
+    }
+}
+
+struct PresentationSpan {
+    target: PresentationTarget,
+    schedule: Option<FrameSchedule>,
+    // Keep the first position until the movie index comes back from the worker.
+    from: Samples,
+    presented: Option<usize>,
+}
+
+impl PresentationSpan {
+    fn advance(&mut self, to: Samples) -> u64 {
+        let Some(schedule) = &self.schedule else { return 0 };
+        let first = schedule.expired_at(self.target.secs_at(self.from));
+        let next = schedule.expired_at(self.target.secs_at(to));
+        if next <= first {
+            return 0;
+        }
+        self.from = to;
+        let showed_one = self.presented.take().is_some_and(|index| (first..next).contains(&index));
+        (next - first - usize::from(showed_one)) as u64
+    }
+}
+
 /// The UI's movie cache: decoded pictures as textures (never serialised; rebuilt from paths).
 #[derive(Default)]
 pub struct VideoPool {
@@ -298,6 +353,10 @@ pub struct VideoPool {
     last_req: Option<(MovieKey, i64)>,
     /// Pictures shown in the Video window since start (diagnostics).
     pub frames_shown: u64,
+    missed_frames: u64,
+    latest_schedule: Option<(MovieKey, FrameSchedule)>,
+    presentation_span: Option<PresentationSpan>,
+    last_presentation_position: Option<Samples>,
 }
 
 impl VideoPool {
@@ -315,39 +374,59 @@ impl VideoPool {
         let done = b.poll();
         let queued: std::collections::HashSet<ThumbKey> = b.queued_thumbs().into_iter().collect();
         for d in done {
-            match d {
-                Done::Info(k, info) => {
-                    self.infos.insert(k, info);
-                }
-                Done::Frame(k, _secs, r) => match r {
-                    Ok(f) => {
-                        let img = color_image(&f);
-                        match &mut self.current {
-                            Some((ck, ci, tex)) => {
-                                tex.set(img, egui::TextureOptions::LINEAR);
-                                *ck = k;
-                                *ci = f.index;
-                            }
-                            None => self.current = Some((k, f.index, ctx.load_texture("video-frame", img, egui::TextureOptions::LINEAR))),
-                        }
-                        self.current_err = None;
-                        self.frames_shown += 1;
-                    }
-                    Err(e) => self.current_err = Some((k, e)),
-                },
-                Done::Thumb(tk, r) => {
-                    let slot = match r {
-                        Ok(f) => Slot::Ready(ctx.load_texture(format!("video-thumb-{tk:?}"), color_image(&f), egui::TextureOptions::LINEAR)),
-                        Err(_) => Slot::Failed,
-                    };
-                    self.thumbs.insert(tk, slot);
-                }
-            }
+            self.apply_done(ctx, d);
         }
         // Pending slots whose job fell off the queue (scrolled away) may be asked for again; the
         // one being decoded right now is not queued either, so give it a moment.
         let now = ctx.input(|i| i.time);
         self.thumbs.retain(|k, s| !matches!(s, Slot::Pending(t) if now - *t > 2.0 && !queued.contains(k)));
+    }
+
+    fn apply_done(&mut self, ctx: &egui::Context, done: Done) {
+        match done {
+            Done::Info(k, info) => {
+                self.infos.insert(k, info);
+            }
+            Done::Schedule(k, schedule) => {
+                if let Some(span) = self.presentation_span.as_mut().filter(|span| span.target.key == k && span.schedule.is_none()) {
+                    span.schedule = Some(schedule.clone());
+                }
+                self.latest_schedule = Some((k, schedule));
+            }
+            Done::Frame(k, r) => match r {
+                Ok(f) => {
+                    let img = color_image(&f);
+                    match &mut self.current {
+                        Some((ck, ci, tex)) => {
+                            tex.set(img, egui::TextureOptions::LINEAR);
+                            *ck = k;
+                            *ci = f.index;
+                        }
+                        None => self.current = Some((k, f.index, ctx.load_texture("video-frame", img, egui::TextureOptions::LINEAR))),
+                    }
+                    self.current_err = None;
+                    self.frames_shown += 1;
+                }
+                Err(e) => self.current_err = Some((k, e)),
+            },
+            Done::Thumb(tk, r) => {
+                let slot = match r {
+                    Ok(f) => Slot::Ready(ctx.load_texture(format!("video-thumb-{tk:?}"), color_image(&f), egui::TextureOptions::LINEAR)),
+                    Err(_) => Slot::Failed,
+                };
+                self.thumbs.insert(tk, slot);
+            }
+        }
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn deliver_test_frame(&mut self, ctx: &egui::Context, key: MovieKey, path: &str, secs: f64) {
+        // The harness controls when a real decoded frame can reach the texture, with no thread race.
+        self.backend_failed = true;
+        let done = Worker::default().run(Job::Frame { key, path: path.to_owned(), secs }, |schedule| self.apply_done(ctx, schedule));
+        for done in done {
+            self.apply_done(ctx, done);
+        }
     }
 
     pub fn info(&self, key: MovieKey) -> Option<&Result<MovieInfo, String>> {
@@ -356,6 +435,73 @@ impl VideoPool {
 
     pub(crate) fn nominal_frame_rate(&self, key: MovieKey) -> Option<(u32, u32)> {
         self.infos.get(&key)?.nominal_rate
+    }
+
+    pub(crate) fn missed_frames(&self) -> u64 {
+        self.missed_frames
+    }
+
+    pub(crate) fn reset_presentation(&mut self) {
+        self.missed_frames = 0;
+        self.break_presentation_span();
+    }
+
+    pub(crate) fn break_presentation_span(&mut self) {
+        self.presentation_span = None;
+        self.last_presentation_position = None;
+    }
+
+    /// Count deadlines reached before Stop or a loop wrap, then start a new span.
+    pub(crate) fn finish_presentation_span(&mut self, end: Samples) {
+        if self.last_presentation_position.is_some_and(|at| end >= at)
+            && let Some(span) = &mut self.presentation_span
+        {
+            self.missed_frames = self.missed_frames.saturating_add(span.advance(end.min(span.target.end)));
+        }
+        self.break_presentation_span();
+    }
+
+    /// Count expired source-frame intervals before painting the current picture. A decoded picture
+    /// that arrived too late can't retroactively satisfy its deadline.
+    pub(crate) fn advance_presentation(&mut self, at: Samples, target: Option<PresentationTarget>) {
+        let previous_at = self.last_presentation_position.replace(at).filter(|&prev| prev <= at);
+        let span = self.presentation_span.take();
+        let same_span = previous_at.is_some() && span.as_ref().is_some_and(|span| Some(span.target) == target);
+        let mut start = previous_at.unwrap_or(at);
+        let mut span = if same_span {
+            span
+        } else {
+            if let Some(mut old) = span {
+                if previous_at.is_some() && at >= old.target.end {
+                    let end = old.target.end;
+                    start = start.max(end);
+                    self.missed_frames = self.missed_frames.saturating_add(old.advance(end));
+                } else {
+                    start = at;
+                }
+            }
+            target.map(|target| PresentationSpan {
+                target,
+                schedule: self.latest_schedule.as_ref().filter(|(key, _)| *key == target.key).map(|(_, schedule)| schedule.clone()),
+                from: start.max(target.start),
+                presented: None,
+            })
+        };
+        if let Some(span) = &mut span {
+            self.missed_frames = self.missed_frames.saturating_add(span.advance(at));
+        }
+        self.presentation_span = span;
+    }
+
+    /// Mark only a matching texture painted during its own presentation interval.
+    pub(crate) fn mark_presented(&mut self, at: Samples) {
+        if let Some(span) = &mut self.presentation_span
+            && let Some((key, index, _)) = &self.current
+            && *key == span.target.key
+            && span.schedule.as_ref().and_then(|s| s.frame_at(span.target.secs_at(at))) == Some(*index)
+        {
+            span.presented = Some(*index);
+        }
     }
 
     /// Ask for the picture at `secs` of the movie (the Video window).
@@ -417,14 +563,24 @@ pub fn online(s: &Session) -> bool {
 /// Movie time (seconds) shown at timeline position `at` by a video clip, including the session's
 /// Video Sync Offset (positive delays the picture).
 pub fn movie_secs(s: &Session, clip_start: Samples, offset: Samples, at: Samples) -> f64 {
+    (at.saturating_sub(clip_start).saturating_add(offset) as f64 - video_sync_offset(s)) / s.sample_rate.as_f64().max(1.0)
+}
+
+fn video_sync_offset(s: &Session) -> f64 {
     let sync = s.edit.value("video.sync_offset", 0.0);
-    let sync = if sync.is_finite() { sync } else { 0.0 };
-    (at.saturating_sub(clip_start).saturating_add(offset) as f64 - sync) / s.sample_rate.as_f64().max(1.0)
+    if sync.is_finite() { sync } else { 0.0 }
+}
+
+pub(crate) struct Picture<'a> {
+    pub key: MovieKey,
+    pub path: Result<&'a str, &'a str>,
+    pub fps: f64,
+    pub target: PresentationTarget,
 }
 
 /// The picture at `at`: the topmost active Video track with an unmuted clip there. The path is
 /// the movie's, or why it is offline.
-pub fn picture_at(s: &Session, at: Samples) -> Option<(MovieKey, Result<String, String>, f64, f64)> {
+pub(crate) fn picture_at(s: &Session, at: Samples) -> Option<Picture<'_>> {
     for t in s.tracks.iter().filter(|t| t.kind == soundcraft_model::TrackKind::Video && !t.inactive) {
         for c in t.clips() {
             if c.muted || !c.range().contains(at) {
@@ -433,8 +589,18 @@ pub fn picture_at(s: &Session, at: Samples) -> Option<(MovieKey, Result<String, 
             if let ClipContent::Video { source, offset } = c.content
                 && let Some(v) = s.video(source)
             {
-                let path = v.offline.clone().map_or_else(|| Ok(v.path.clone()), Err);
-                return Some((MovieKey::new(source, &v.path), path, movie_secs(s, c.start, offset, at), v.frame_rate));
+                let key = MovieKey::new(source, &v.path);
+                let path = v.offline.as_deref().map_or(Ok(v.path.as_str()), Err);
+                let target = PresentationTarget {
+                    key,
+                    clip: c.id,
+                    start: c.start,
+                    end: c.end(),
+                    offset,
+                    sync: video_sync_offset(s),
+                    sample_rate: s.sample_rate.as_f64().max(1.0),
+                };
+                return Some(Picture { key, path, fps: v.frame_rate, target });
             }
         }
     }

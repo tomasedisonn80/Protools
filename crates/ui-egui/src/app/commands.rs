@@ -121,6 +121,7 @@ impl SoundApp {
                 }
                 if id == "track.clear_clip_indicators" {
                     self.meters.values_mut().chain([&mut self.main_meter]).for_each(|m| m.clip = false);
+                    self.video.reset_presentation();
                 }
                 Ok(v)
             }

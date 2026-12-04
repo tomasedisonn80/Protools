@@ -61,6 +61,7 @@ impl SoundApp {
 
     fn start_play(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
         self.cancel_scrub();
+        self.video.reset_presentation();
         if let Some(p) = &self.player {
             p.update_session(self.playback_session());
             p.play(from, end, looped);
@@ -84,6 +85,7 @@ impl SoundApp {
     }
 
     pub(crate) fn stop_play(&mut self) {
+        self.video.finish_presentation_span(self.engine.transport.position);
         let write_final_point = self.automation_recording_allowed();
         let restore_playlist = self.engine.cancel_playlist_range_preview();
         self.finish_mute_holds();
@@ -1534,6 +1536,7 @@ impl SoundApp {
         for r in reqs {
             match r {
                 TransportRequest::ResetSession => {
+                    self.video.reset_presentation();
                     if let Some(p) = &self.player {
                         p.stop();
                         p.set_recording(false);
@@ -1562,6 +1565,7 @@ impl SoundApp {
                 }
                 TransportRequest::PlayFrom(at) => {
                     if self.is_playing() {
+                        self.video.reset_presentation();
                         // Playing on from `at` drops the end and loop of the earlier selection.
                         if let Some(p) = &self.player {
                             p.play(at, None, None);
@@ -1601,6 +1605,7 @@ impl SoundApp {
                     }
                 }
                 TransportRequest::Locate(at) => {
+                    self.video.break_presentation_span();
                     if self.is_playing() {
                         if let Some(p) = &self.player {
                             p.locate(at);
@@ -1636,7 +1641,13 @@ impl SoundApp {
                 p.set_speed(1.0);
             }
             if self.engine.transport.playing {
-                self.engine.transport.position = p.position();
+                let position = p.position();
+                if position < self.engine.transport.position
+                    && let Some(looped) = self.play_loop
+                {
+                    self.video.finish_presentation_span(looped.end);
+                }
+                self.engine.transport.position = position;
             }
             let now = self.uptime;
             let meter_interval = if self.ui.window == MainWindow::Mix { 1.0 / 60.0 } else { 1.0 / 20.0 };
@@ -1667,11 +1678,12 @@ impl SoundApp {
             if let Some(l) = looped
                 && *pos >= l.end
             {
+                self.video.finish_presentation_span(l.end);
                 *pos = l.start;
             }
-            let stop = end.is_some_and(|e| *pos >= e);
             self.engine.transport.position = *pos;
-            if stop {
+            if let Some(end) = end.filter(|&end| *pos >= end) {
+                self.video.finish_presentation_span(end);
                 self.stop_play();
             }
         }

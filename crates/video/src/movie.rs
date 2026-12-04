@@ -82,6 +82,29 @@ impl MovieInfo {
     }
 }
 
+/// The movie's presentation index, shared by the decoder and playback diagnostics.
+#[derive(Clone)]
+pub struct FrameSchedule {
+    times: Arc<[f64]>,
+    duration: f64,
+}
+
+impl FrameSchedule {
+    /// The frame that should be visible at this time.
+    pub fn frame_at(&self, secs: f64) -> Option<usize> {
+        if !secs.is_finite() || secs < 0.0 || secs >= self.duration {
+            return None;
+        }
+        // Allow for rounding of times computed from sample positions.
+        Some(self.times.partition_point(|&t| t <= secs + 1e-7).saturating_sub(1))
+    }
+
+    /// The number of pictures whose display intervals have ended at this time.
+    pub fn expired_at(&self, secs: f64) -> usize {
+        self.frame_at(secs).unwrap_or_else(|| if secs >= self.duration { self.times.len() } else { 0 })
+    }
+}
+
 enum Codec {
     H264 { avcc: Vec<u8> },
     ProRes,
@@ -140,8 +163,7 @@ pub struct Movie {
     order: Vec<usize>,
     /// Sample index → presentation index.
     rank: Vec<usize>,
-    /// Presentation index → time in seconds.
-    times: Vec<f64>,
+    schedule: FrameSchedule,
     h264: Option<H264State>,
     cache: Lru<usize>,
     thumbs: Lru<(usize, u32)>,
@@ -281,7 +303,7 @@ impl Movie {
             codec,
             order,
             rank,
-            times,
+            schedule: FrameSchedule { times: times.into(), duration },
             h264: None,
             cache: Lru::new(12),
             thumbs: Lru::new(256),
@@ -307,17 +329,17 @@ impl Movie {
     /// The frame shown at `secs` (presentation index), or `None` before the first / after the
     /// last frame.
     pub fn frame_index_at(&self, secs: f64) -> Option<usize> {
-        if !secs.is_finite() || secs < 0.0 || secs >= self.info.duration {
-            return None;
-        }
-        // Allow for rounding of `secs` computed from sample positions.
-        let k = self.times.partition_point(|&t| t <= secs + 1e-7);
-        Some(k.saturating_sub(1))
+        self.schedule.frame_at(secs)
+    }
+
+    /// Share the presentation index without sharing decoder state.
+    pub fn frame_schedule(&self) -> FrameSchedule {
+        self.schedule.clone()
     }
 
     /// Presentation time (seconds) of frame `index`.
     pub fn frame_time(&self, index: usize) -> Option<f64> {
-        self.times.get(index).copied()
+        self.schedule.times.get(index).copied()
     }
 
     /// Decode the frame shown at `secs` (full size).
@@ -418,7 +440,7 @@ impl Movie {
 
     fn decode_intra(&mut self, sample: usize, index: usize) -> Result<Frame> {
         let data = self.read(sample)?;
-        let time = self.times.get(index).copied().unwrap_or(0.0);
+        let time = self.frame_time(index).unwrap_or(0.0);
         self.decoded += 1;
         match self.codec {
             Codec::ProRes => {
@@ -469,7 +491,7 @@ impl Movie {
             },
             &m,
         );
-        Frame { width: p.width, height: p.height, rgba, index, time: self.times.get(index).copied().unwrap_or(0.0) }
+        Frame { width: p.width, height: p.height, rgba, index, time: self.frame_time(index).unwrap_or(0.0) }
     }
 
     /// Decode one sample with a fresh decoder (keyframe thumbnails).
