@@ -20,6 +20,7 @@ pub use placeholder::{CatalogPlaceholder, place_catalog_placeholder};
 mod index;
 pub use index::{WorkspaceIndexReport, refresh_workspace_index};
 mod metadata;
+pub(crate) use metadata::read_workspace_file_comment;
 pub use metadata::{WorkspaceMetadataCriterion, WorkspaceMetadataField, WorkspaceMetadataOperator};
 
 const MAX_MATCHES: usize = 1_000;

@@ -600,6 +600,75 @@ fn workspace_restores_a_saved_offline_catalog_clip_in_place_and_plays_it_when_th
 }
 
 #[test]
+fn workspace_refreshes_the_embedded_comment_in_two_catalogs_and_keeps_each_annotation() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+
+    let fixture = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Catalog-Comments").unwrap();
+    let library = fixture.join("Library");
+    let catalogs = fixture.join("Catalogs");
+    std::fs::create_dir(&library).unwrap();
+    std::fs::create_dir(&catalogs).unwrap();
+    let media = library.join("Rain.wav");
+    let first = catalogs.join("Location.json");
+    let second = catalogs.join("Edit.json");
+    let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 256]] };
+    let make_file = |description| {
+        let metadata = craft_audio::BwfInfo::default().with_originator("Field team").with_description(description);
+        craft_audio::encode(&audio, &craft_audio::EncodeOptions::default().with_bwf(metadata)).unwrap()
+    };
+    let before = make_file("Light rain by the window");
+    std::fs::write(&media, &before).unwrap();
+    let scope = AutomationRoots::new(&[&library, &catalogs], &[&catalogs]).unwrap().unwrap();
+    let mut engine = soundcraft_engine::Engine::default();
+    let open = |catalog: &Path, name, comment: &str| {
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("workspace.catalog_create", &json!({"path": catalog, "name": name})).unwrap();
+        engine.execute("workspace.catalog_edit", &json!({"path": catalog, "edit": {"operation": "add", "files": [media]}})).unwrap();
+        let picked = catalog.to_owned();
+        let services = Services { pick_open: Some(Box::new(move |_, _| Some(picked.clone()))), ..Services::default() };
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, services);
+        app.ui.workspace_dir = library.to_str().unwrap().into();
+        app.run("window.workspace", json!({})).unwrap();
+        let mut h = workspace_harness(app);
+        h.run_steps(3);
+        h.get_by_label("Catalog").click();
+        h.run_steps(2);
+        h.get_by_label("Open Catalog…").click();
+        h.run_steps(3);
+        h.get_by_label("Rain.wav").click();
+        wait_for_workspace(&mut h, |h| h.query_by_label("Embedded file comment: Light rain by the window").is_some());
+        h.get_by_role_and_label(Role::TextInput, "Catalog Comment").focus();
+        h.run_steps(2);
+        h.event(egui::Event::Text(comment.into()));
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Button, "Save Comment").click();
+        h.run_steps(3);
+        h.get_by_label("Catalog comment saved.");
+        h
+    };
+    let (mut location, mut edit) =
+        confine(Some(&scope), || (open(&first, "Location", "South window"), open(&second, "Edit", "Keep for the closing sequence")));
+    assert_eq!(std::fs::read(&media).unwrap(), before);
+
+    let after = make_file("Rain with a distant rumble");
+    std::fs::write(&media, &after).unwrap();
+    confine(Some(&scope), || {
+        for (h, path, annotation) in [(&mut location, &first, "South window"), (&mut edit, &second, "Keep for the closing sequence")] {
+            h.get_by_label("Embedded file comment: Light rain by the window");
+            h.get_by_role_and_label(Role::Button, "Refresh File Comment").focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            wait_for_workspace(h, |h| h.query_by_label("Embedded file comment: Rain with a distant rumble").is_some());
+            let catalog = engine.execute("workspace.catalog_open", &json!({"path": path})).unwrap();
+            assert_eq!(catalog["assets"][0]["comment"], annotation);
+            assert_eq!(catalog["assets"][0]["path"], json!(media));
+        }
+    });
+    assert_eq!(std::fs::read(&media).unwrap(), after);
+    std::fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
 fn workspace_relinks_a_moved_catalog_asset_in_place_and_previews_its_new_path() {
     use soundcraft_engine::file_access::{AutomationRoots, confine};
     use soundcraft_playback::Player;

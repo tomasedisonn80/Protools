@@ -72,6 +72,12 @@ pub fn specs() -> Vec<CommandSpec> {
             let catalog = crate::io::open_workspace_catalog(std::path::Path::new(path))?;
             serde_json::to_value(catalog).map_err(|error| crate::EngineError::Io(error.to_string()))
         }),
+        cmd!(query "workspace.file_comment", "Read Embedded File Comment", [], None, "{path} — read the current Broadcast Wave description, if present", always, |_, p| {
+            let id = "workspace.file_comment";
+            let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`path` required"))?;
+            let comment = crate::io::read_workspace_file_comment(std::path::Path::new(path))?;
+            Ok(json!(comment))
+        }),
         cmd!(noundo "workspace.catalog_edit", "Edit Media Catalog", [], None, "{path, edit: {operation: add|remove|add_folder|move_asset|move_folder|comment|relink, files?, asset?, name?, folder?, parent?, comment?, file?}}", always, |_, p| {
             let id = "workspace.catalog_edit";
             let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`path` required"))?;

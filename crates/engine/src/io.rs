@@ -91,6 +91,7 @@ pub(crate) use strip::transients_in_band;
 pub use strip::{
     StripMode, StripNames, StripScan, TransientBand, bounded_to_track, name_stripped_clips, strip_silence, strip_silence_ranges, transients_in,
 };
+pub(crate) use workspace::read_workspace_file_comment;
 pub use workspace::{
     CatalogAsset, CatalogAudio, CatalogEdit, CatalogFolder, CatalogPlaceholder, WorkspaceAudioFilter, WorkspaceAudioInspection, WorkspaceCatalog,
     WorkspaceFileVersion, WorkspaceIndexReport, WorkspaceMatches, WorkspaceMetadataCriterion, WorkspaceMetadataField, WorkspaceMetadataOperator,
