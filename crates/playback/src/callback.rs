@@ -219,6 +219,7 @@ pub(crate) struct AudioState {
     pub(crate) device_rate: f64,
     input: Option<Arc<record::InputRing>>,
     routed_capture: Option<record::RoutedCapture>,
+    track_punches: Vec<(TrackId, record::RoutedCapture)>,
     recording: bool,
     scrub: Option<Arc<super::scrub::ScrubOutput>>,
     note_audition: NoteAudition,
@@ -349,6 +350,7 @@ impl AudioState {
             device_rate,
             input: None,
             routed_capture: None,
+            track_punches: Vec::with_capacity(crate::MAX_TRACK_PUNCHES),
             recording: false,
             scrub: None,
             note_audition: NoteAudition::default(),
@@ -391,6 +393,16 @@ impl AudioState {
             match c {
                 Cmd::Input(r) => self.input = Some(r),
                 Cmd::RoutedCapture(capture) => self.routed_capture = capture,
+                Cmd::TrackPunch(track, capture) => {
+                    if let Some(index) = self.track_punches.iter().position(|(id, _)| *id == track) {
+                        self.track_punches.swap_remove(index);
+                    }
+                    if let Some(capture) = capture
+                        && self.track_punches.len() < self.track_punches.capacity()
+                    {
+                        self.track_punches.push((track, capture));
+                    }
+                }
                 Cmd::ScrubOutput(output) => self.scrub = Some(output),
                 Cmd::Midi(f) => {
                     self.mix.midi_ports = Some(Arc::clone(f.ports()));
@@ -959,7 +971,12 @@ impl AudioState {
             && self.recording
             && let Some(capture) = &mut self.routed_capture
         {
-            capture.write(&self.mix, n, self.midi_delay);
+            capture.write(&self.mix, self.pos, n, self.midi_delay);
+        }
+        if self.playing {
+            for (_, capture) in &mut self.track_punches {
+                capture.write(&self.mix, self.pos, n, self.midi_delay);
+            }
         }
         self.send_garbage();
         self.pending_len = n;

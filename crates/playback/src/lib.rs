@@ -53,6 +53,8 @@ use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
 const BLOCK: usize = 512;
+/// Upper bound on independently punched tracks in a single callback.
+pub const MAX_TRACK_PUNCHES: usize = 32;
 
 /// Room for replaced snapshots on their way back; `update_session` empties it before each send.
 const OLD_SESSIONS: usize = 16;
@@ -170,6 +172,7 @@ enum Cmd {
     ScrubOutput(Arc<scrub::ScrubOutput>),
     Input(Arc<record::InputRing>),
     RoutedCapture(Option<record::RoutedCapture>),
+    TrackPunch(TrackId, Option<record::RoutedCapture>),
     Midi(Arc<midi::MidiFeed>),
     NoteAudition(Option<soundcraft_mix::AuditionEvent>),
     /// Recording on or off. Switching it off carries the number of the pass that ends
@@ -854,6 +857,17 @@ impl Player {
 
     pub fn clear_routed_recorder(&self) {
         let _ = self.tx.send(Cmd::RoutedCapture(None));
+    }
+
+    /// Prepare a separate, session-clock recorder on one track.
+    pub fn track_punch_recorder(&self, track: TrackId, sample_rate: u32, inputs: Vec<record::RoutedInput>) -> record::Recorder {
+        let (recorder, capture) = record::Recorder::routed(sample_rate, inputs);
+        let _ = self.tx.send(Cmd::TrackPunch(track, Some(capture)));
+        recorder
+    }
+
+    pub fn clear_track_punch(&self, track: TrackId) {
+        let _ = self.tx.send(Cmd::TrackPunch(track, None));
     }
 
     /// Play MIDI devices through record-enabled and input-monitored MIDI and instrument tracks.

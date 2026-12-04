@@ -16,6 +16,7 @@ mod input;
 mod midi;
 pub(crate) use midi::MidiActivity;
 mod playback;
+pub(crate) use playback::TrackPunch;
 mod plugins;
 pub(crate) use plugins::{PresetComparison, PresetCycle};
 
@@ -54,6 +55,7 @@ impl SoundApp {
             player,
             recorder: None,
             routed_recorder: None,
+            track_punches: Default::default(),
             record_start: 0,
             waiting_for_midi_note: false,
             pending_online_record: None,

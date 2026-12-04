@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 mod latch_resume;
 mod ltc_input;
+mod track_punch;
+pub(crate) use track_punch::TrackPunch;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod renderer_punch_tests;
@@ -365,6 +367,10 @@ impl SoundApp {
     }
 
     fn toggle_recording(&mut self) {
+        if !self.track_punches.is_empty() {
+            self.finish_track_punches();
+            return;
+        }
         if self.cancel_online_recording() {
             self.ui.status = crate::localization::text("Online recording canceled").into();
             return;
@@ -744,6 +750,10 @@ impl SoundApp {
     }
 
     fn finish_recording(&mut self) {
+        if !self.track_punches.is_empty() {
+            self.finish_track_punches();
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if self.take_plan.as_ref().is_some_and(|plan| plan.punch.is_some()) {
             let positions = self.renderer_link.drain_positions(self.engine.session(), self.engine.transport.playing);
@@ -2528,8 +2538,8 @@ impl SoundApp {
     fn apply_transport_requests(&mut self) {
         let reqs: Vec<TransportRequest> = std::mem::take(&mut self.engine.transport_requests);
         for r in reqs {
-            if self.engine.transport.recording
-                && self.player.as_ref().is_some_and(|player| player.speed() == 0.5)
+            let half_speed_recording = self.engine.transport.recording && self.player.as_ref().is_some_and(|player| player.speed() == 0.5);
+            if (half_speed_recording || !self.track_punches.is_empty())
                 && matches!(
                     r,
                     TransportRequest::Play
@@ -2539,7 +2549,12 @@ impl SoundApp {
                         | TransportRequest::Locate(_)
                 )
             {
-                self.ui.status = crate::localization::text("Stop the half-speed recording before moving the transport.").into();
+                self.ui.status = crate::localization::text(if half_speed_recording {
+                    "Stop the half-speed recording before moving the transport."
+                } else {
+                    "Close the track punches before moving the transport."
+                })
+                .into();
                 continue;
             }
             if let Some(status) = self.waiting_for_external_timecode()
@@ -2572,6 +2587,7 @@ impl SoundApp {
             }
             match r {
                 TransportRequest::ResetSession => {
+                    self.cancel_track_punches();
                     self.cancel_picture_start();
                     self.cancel_online_recording();
                     self.ltc_source = None;
@@ -2659,6 +2675,7 @@ impl SoundApp {
                     self.ui.status = crate::localization::text("Recording is unavailable during a selection preview").into();
                 }
                 TransportRequest::Record => self.toggle_recording(),
+                TransportRequest::TrackPunch { tracks, value } => self.apply_track_punches(tracks, value),
                 TransportRequest::Locate(at) => {
                     self.cancel_picture_start();
                     self.video.break_presentation_span();
@@ -2772,6 +2789,7 @@ impl SoundApp {
 
     pub(crate) fn handle_transport(&mut self, dt: f32) {
         self.apply_transport_requests();
+        self.confirm_track_punch_starts();
         self.engine.advance_deck_transport(!self.waiting_for_midi_note && !self.quit_requested);
         if self.waiting_for_midi_note && self.player.as_ref().is_some_and(|p| !p.waiting_for_midi_note()) {
             self.waiting_for_midi_note = false;

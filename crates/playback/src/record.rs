@@ -101,6 +101,9 @@ fn finite(x: f32) -> f32 {
 
 struct Shared {
     armed: AtomicBool,
+    routed_writing: AtomicBool,
+    /// Timeline sample of the first block from the output callback in a routed take.
+    capture_start: std::sync::atomic::AtomicI64,
     remaining: AtomicU64,
     ring: CaptureRing,
     ltc: crate::linear_timecode_input::Input,
@@ -120,6 +123,8 @@ impl Shared {
         let (beats, fault, failed) = (AtomicU64::new(0), AtomicU8::new(0), Mutex::new(None));
         Shared {
             armed: AtomicBool::new(false),
+            routed_writing: AtomicBool::new(false),
+            capture_start: std::sync::atomic::AtomicI64::new(i64::MIN),
             remaining: AtomicU64::new(u64::MAX),
             ring,
             ltc: Default::default(),
@@ -195,10 +200,15 @@ pub(crate) struct RoutedCapture {
 }
 
 impl RoutedCapture {
-    pub(crate) fn write(&mut self, mix: &soundcraft_mix::MixEngine, frames: usize, midi_buffer: i64) {
+    pub(crate) fn write(&mut self, mix: &soundcraft_mix::MixEngine, at: i64, frames: usize, midi_buffer: i64) {
         self.shared.beats.fetch_add(1, Ordering::Relaxed);
-        if !self.shared.armed.load(Ordering::Acquire) {
+        self.shared.routed_writing.store(true, Ordering::SeqCst);
+        if !self.shared.armed.load(Ordering::SeqCst) {
+            self.shared.routed_writing.store(false, Ordering::SeqCst);
             return;
+        }
+        if self.shared.capture_start.load(Ordering::Relaxed) == i64::MIN {
+            self.shared.capture_start.store(at, Ordering::Release);
         }
         // The first render can install the MIDI feed after this callback already read input.
         // No live event could have been scheduled from that unset quantum.
@@ -223,6 +233,7 @@ impl RoutedCapture {
             }
         }
         self.shared.capture(used, &mut self.owed);
+        self.shared.routed_writing.store(false, Ordering::SeqCst);
     }
 }
 
@@ -317,6 +328,12 @@ fn pick_input_config(configs: &[cpal::SupportedStreamConfigRange], rate: u32) ->
 }
 
 impl Recorder {
+    /// The first session sample actually captured by the output callback.
+    pub fn routed_start(&self) -> Option<i64> {
+        let sample = self.shared.capture_start.load(Ordering::Acquire);
+        (sample != i64::MIN).then_some(sample)
+    }
+
     /// A recorder driven by the output callback at the session rate. There is no input stream
     /// to open for a pass that only records mixer buses.
     pub(crate) fn routed(sample_rate: u32, inputs: Vec<RoutedInput>) -> (Self, RoutedCapture) {
@@ -530,11 +547,13 @@ impl Recorder {
             writer: None,
             seen: (0, Instant::now()),
         };
+        let monitor = Arc::clone(&recorder.monitor);
         let mut owed = 0;
         let mut ltc = crate::linear_timecode_input::Receiver::default();
         (recorder, move |samples| {
             shared.guarded(|| {
                 shared.ltc.observe(&mut ltc, samples, channels, sample_rate);
+                monitor.push(samples);
                 if shared.armed.load(Ordering::Acquire) {
                     shared.capture(samples, &mut owed);
                 } else {
@@ -592,7 +611,7 @@ impl Recorder {
     }
 
     pub fn finish(&mut self) -> Takes {
-        self.shared.armed.store(false, Ordering::Release);
+        self.shared.armed.store(false, Ordering::SeqCst);
         let (takes, problem) = self.writer.take().and_then(|(w, _)| w.join().ok()).unwrap_or_default();
         let lost = self.shared.dropped.swap(0, Ordering::Relaxed) / self.channels.max(1);
         let slow =
@@ -610,7 +629,7 @@ impl Drop for Recorder {
 fn write_takes(shared: &Shared, mut takes: Vec<TakeWriter>, channels: usize) -> Takes {
     let (mut block, mut header_written, mut reported) = (Vec::new(), Instant::now(), false);
     loop {
-        let stopping = !shared.armed.load(Ordering::Acquire);
+        let stopping = !shared.armed.load(Ordering::SeqCst) && !shared.routed_writing.load(Ordering::SeqCst);
         // The ring holds interleaved samples and a pop can end mid-frame: write whole frames and
         // keep the remainder for the next pop, so channels never shift.
         shared.ring.pop_all(&mut block);

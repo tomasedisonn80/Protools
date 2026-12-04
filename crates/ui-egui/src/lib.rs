@@ -707,6 +707,7 @@ pub struct SoundApp {
     pub recorder: Option<soundcraft_playback::record::Recorder>,
     /// A take pass containing mixer buses records from the output callback instead.
     routed_recorder: Option<soundcraft_playback::record::Recorder>,
+    track_punches: std::collections::BTreeMap<TrackId, app::TrackPunch>,
     record_start: Samples,
     waiting_for_midi_note: bool,
     pending_online_record: Option<crate::state::PendingOnlineRecord>,

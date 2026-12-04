@@ -160,7 +160,12 @@ impl SoundApp {
     pub(super) fn queue_autosave(&mut self, root: std::path::PathBuf) {
         self.autosaved_rev = self.engine.revision;
         let w = self.autosaver.get_or_insert_with(|| soundcraft_engine::autosave::Autosaver::new(root));
-        w.write(self.engine.session_arc(), self.engine.path.clone(), self.take_plan.clone());
+        if self.track_punches.is_empty() {
+            w.write(self.engine.session_arc(), self.engine.path.clone(), self.take_plan.clone());
+        } else {
+            let plans = self.track_punches.values().map(super::TrackPunch::recovery_plan).collect();
+            w.write_recordings(self.engine.session_arc(), self.engine.path.clone(), plans);
+        }
     }
 
     /// Write the session to its own folder under `root` and wait for it; false when that failed.

@@ -118,6 +118,10 @@ pub enum TransportRequest {
     Stop,
     TogglePlay,
     Record,
+    TrackPunch {
+        tracks: Vec<TrackId>,
+        value: Option<bool>,
+    },
     Locate(Samples),
     /// Start only after the external deck has acknowledged following local alignment.
     DeckPlay {
