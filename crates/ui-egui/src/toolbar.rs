@@ -32,6 +32,7 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
                 ui.spacing_mut().item_spacing.x = 8.0;
+                task_status(app, ui);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     edit_modes(app, ui);
@@ -47,6 +48,18 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
                 output_meter(app, ui);
             });
         });
+}
+
+fn task_status(app: &mut SoundApp, ui: &mut Ui) {
+    let label = app.media_tasks.toolbar_status(app.bounce.is_some());
+    let button = ui.add_sized(vec2(82.0, 22.0), egui::Button::new(label)).on_hover_text(crate::localization::text("Open Task Manager"));
+    ui.ctx().accesskit_node_builder(button.id, |node| node.set_live(egui::accesskit::Live::Polite));
+    if button.clicked() {
+        if !app.ui.show_task_manager {
+            let _ = app.run("window.task_manager", json!({}));
+        }
+        ui.ctx().move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("Task Manager")));
+    }
 }
 
 fn live_midi_status(app: &SoundApp, ui: &mut Ui) {

@@ -138,6 +138,16 @@ impl MediaTasks {
         }
     }
 
+    pub(crate) fn toolbar_status(&self, bouncing: bool) -> &'static str {
+        if self.tasks.iter().any(|task| matches!(task.state, State::Failed(_))) {
+            text("Task failed")
+        } else if bouncing || self.tasks.iter().any(CopyTask::pending) {
+            text("Tasks active")
+        } else {
+            text("Tasks idle")
+        }
+    }
+
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, services: &Services) {
         self.add_control(ui, services);
         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
@@ -494,6 +504,54 @@ mod tests {
             assert_eq!(std::fs::read(&source).unwrap(), original);
             assert_eq!(std::fs::read(&independent).unwrap(), other);
             assert_eq!(std::fs::read_dir(&target).unwrap().count(), 2);
+            assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn edit_toolbar_reports_idle_active_and_failed_copies_and_opens_their_task_manager() {
+        let (folder, source, target) = fixture();
+        let original = std::fs::read(&source).unwrap();
+        let scope = AutomationRoots::new(&[&folder], &[&target]).unwrap().unwrap();
+        confine(Some(&scope), || {
+            let mut h = harness(vec![source.clone()], &target);
+            let project = h.state().engine.session_arc();
+            h.state_mut().run("window.task_manager", json!({})).unwrap();
+            h.run_steps(3);
+            h.get_by_label("Tasks idle").click_accesskit();
+            wait_for(&mut h, "Queue Media Copy…");
+            let first = AtomicBool::new(true);
+            let (release, checkpoint) = channel();
+            let checkpoint = Mutex::new(checkpoint);
+            h.state_mut().media_tasks.progress_observer = Some(Arc::new(move |progress| {
+                if progress.bytes > 0 && first.swap(false, Ordering::Relaxed) {
+                    checkpoint.lock().unwrap().recv_timeout(Duration::from_secs(8)).unwrap();
+                }
+            }));
+            h.get_by_label("Queue Media Copy…").click_accesskit();
+            wait_for(&mut h, "Copy progress");
+            h.state_mut().run("window.task_manager", json!({})).unwrap();
+            h.run_steps(3);
+            h.get_by_label("Tasks active");
+            assert!(!h.state().ui.show_task_manager && h.query_by_label("Copy progress").is_none());
+
+            let moved = folder.join("Moved Room Tone.wav");
+            std::fs::rename(&source, &moved).unwrap();
+            release.send(()).unwrap();
+            wait_for(&mut h, "Task failed");
+            assert!(!h.state().ui.show_task_manager && h.query_by_label("Copy failed").is_none());
+
+            h.get_by_label("Task failed").focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            wait_for(&mut h, "Copy failed");
+            h.get_by_label("Copy Room Tone.wav");
+            h.get_by_label("Copy Failure Details").click_accesskit();
+            let error = format!("{}: {}", source.display(), std::fs::metadata(&source).unwrap_err());
+            wait_for(&mut h, &error);
+            assert_eq!(std::fs::read(&moved).unwrap(), original);
+            assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
             assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
         });
         std::fs::remove_dir_all(folder).unwrap();
