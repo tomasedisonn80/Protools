@@ -436,7 +436,7 @@ mod save_tests {
         let track = session.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Pattern"));
         let clip = session.new_clip_id();
         let mut sequence = soundcraft_midi::Sequence::default();
-        sequence.notes.push(soundcraft_midi::Note { start: 0, length: 480, pitch: 60, velocity: 90, release_velocity: 64, channel: 0 });
+        sequence.notes.push(soundcraft_midi::Note { start: 0, length: 480, pitch: 60, velocity: 90, release_velocity: 64, muted: false, channel: 0 });
         crate::edit::place_clip(session, track, Clip::midi(clip, "Phrase", 12_000, 24_000, sequence));
         engine.execute("session.save_as", &json!({"path": original.join("Original.scraft")})).unwrap();
         let template = library.join("With media.scraft");

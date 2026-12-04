@@ -1099,7 +1099,7 @@ fn duration_can_convert_sustain_holds_and_optionally_remove_processed_events() {
         sequence.clone()
     };
     let cc = |tick, channel, number, value| CtrlEvent { tick, channel, kind: CtrlKind::Cc(number), value };
-    let base = Note { pitch: 60, velocity: 77, release_velocity: 23, channel: 0, start: 0, length: 60 };
+    let base = Note { pitch: 60, velocity: 77, release_velocity: 23, muted: false, channel: 0, start: 0, length: 60 };
     let channel_one = Note { pitch: 62, channel: 1, start: 60, length: 65, ..base };
     let held = Note { pitch: 64, start: 60, length: 65, ..base };
     let held_later = Note { pitch: 65, start: 180, length: 40, ..base };
@@ -1319,6 +1319,65 @@ fn select_chord_voice_then_velocity_edits_only_the_chosen_extremes() {
 }
 
 #[test]
+fn piano_roll_mutes_one_note_and_unmute_restores_the_original_audio() {
+    use soundcraft_engine::Engine;
+    use soundcraft_model::{ClipContent, ClipId, Insert};
+    use soundcraft_time::Range;
+
+    let (mut h, clip) = roll_harness(&[60, 67]);
+    let id = ClipId(clip.as_u64().unwrap());
+    let owner = h.state_mut().engine.session_mut().track_by_name("Test MIDI").unwrap().id;
+    h.state_mut().engine.session_mut().track_mut(owner).unwrap().instrument = Some(Insert::new("subtractive_synth"));
+    let range = Range::new(0, 24_000);
+    let rendered = |session: &soundcraft_model::Session| soundcraft_mix::render_range(session, range, 173);
+    let mut other_only = h.state().engine.session().clone();
+    let clip_mut = other_only.track_mut(owner).unwrap().playlist_mut().unwrap().clips.iter_mut().find(|clip| clip.id == id).unwrap();
+    let ClipContent::Midi { sequence } = &mut clip_mut.content else { panic!("expected MIDI fixture") };
+    let omitted = sequence.notes.remove(0);
+    let other_only = rendered(&other_only);
+    let original = rendered(h.state().engine.session());
+    assert_ne!(other_only, original);
+    assert!(other_only.iter().flatten().any(|sample| sample.abs() > 0.001));
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let original_notes = read(&mut h);
+    let toggle = |h: &mut Harness<'_, SoundApp>, label| {
+        let point = drawn_note(h, "C3").rect.center();
+        h.hover_at(point);
+        h.run_steps(2);
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos: point, button: PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(1);
+        }
+        h.run_steps(3);
+        h.get_by_label(label).click();
+        h.run_steps(3);
+    };
+    toggle(&mut h, "Mute note");
+    let mut muted_notes = original_notes.clone();
+    muted_notes["notes"][0]["muted"] = json!(true);
+    assert_eq!(read(&mut h), muted_notes);
+    assert_eq!(rendered(h.state().engine.session()), other_only);
+
+    let folder = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-muted-note").unwrap();
+    let path = folder.join("Muted note.scraft");
+    h.state_mut().run("session.save_as", json!({"path": path})).unwrap();
+    let mut engine = Engine::default();
+    engine.execute("session.open", &json!({"path": path})).unwrap();
+    let mut reopened = SoundApp::new(engine, None, Services::default());
+    reopened.ui.show_midi_editor = true;
+    reopened.run("edit.select", json!({"clips": [clip]})).unwrap();
+    *h.state_mut() = reopened;
+    h.run_steps(4);
+    assert_eq!(read(&mut h), muted_notes);
+    assert_eq!(rendered(h.state().engine.session()), other_only);
+    toggle(&mut h, "Unmute note");
+    assert_eq!(read(&mut h), original_notes);
+    assert_eq!(rendered(h.state().engine.session()), original);
+    println!("Unmuted pitch {} at tick {} with velocity {} and identical PCM", omitted.pitch, omitted.start, omitted.velocity);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
 fn piano_roll_splits_a_sustained_note_at_the_pointer_and_undoes_both_halves() {
     let (mut h, clip) = roll_harness(&[]);
     for (pitch, start, length) in [(60, 240, 720), (67, 1500, 120)] {
@@ -1525,7 +1584,7 @@ fn midi_event_list_shows_only_cc_then_restores_notes_without_changing_playback()
 
     // Original fixture: one sounding note, two control changes, a bend and a SysEx test packet.
     let events = Sequence {
-        notes: vec![Note { pitch: 60, velocity: 83, release_velocity: 46, channel: 0, start: 0, length: 960 }],
+        notes: vec![Note { pitch: 60, velocity: 83, release_velocity: 46, muted: false, channel: 0, start: 0, length: 960 }],
         ctrls: vec![
             CtrlEvent { tick: 120, channel: 0, kind: CtrlKind::Cc(1), value: 54 },
             CtrlEvent { tick: 240, channel: 0, kind: CtrlKind::PitchBend, value: 1024 },
@@ -1596,8 +1655,8 @@ fn event_list_types_three_note_values_in_one_edit_and_keeps_row_identity_when_so
     use soundcraft_model::{ChannelFormat, Clip, ClipContent, Session, TrackKind};
 
     // Original synthetic phrase with distinct note identities and interleaved non-note events.
-    let first = Note { pitch: 60, velocity: 81, release_velocity: 41, channel: 3, start: 24, length: 90 };
-    let second = Note { pitch: 64, velocity: 97, release_velocity: 59, channel: 5, start: 192, length: 72 };
+    let first = Note { pitch: 60, velocity: 81, release_velocity: 41, muted: false, channel: 3, start: 24, length: 90 };
+    let second = Note { pitch: 64, velocity: 97, release_velocity: 59, muted: false, channel: 5, start: 192, length: 72 };
     let original = Sequence {
         notes: vec![first, second],
         ctrls: vec![CtrlEvent { kind: CtrlKind::Cc(64), tick: 120, channel: 3, value: 100 }],

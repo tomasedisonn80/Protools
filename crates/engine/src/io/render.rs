@@ -523,7 +523,7 @@ mod name_tests {
 
     #[test]
     fn a_midi_track_name_is_cut_to_a_length_that_can_be_drawn() {
-        let note = soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 960 };
+        let note = soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, muted: false, channel: 0, start: 0, length: 960 };
         let sequence = soundcraft_midi::Sequence { notes: vec![note], ..Default::default() };
         let smf = soundcraft_midi::Smf { tracks: vec![soundcraft_midi::SmfTrack { name: "n".repeat(1_000_000), sequence }], ..Default::default() };
         let mut e = Engine::default();
@@ -557,7 +557,7 @@ mod name_tests {
     #[test]
     fn a_midi_file_with_stray_bytes_after_its_last_track_is_imported() {
         // #1528: a complete format-0 file followed by two line feeds, too short to be a chunk.
-        let note = soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 960 };
+        let note = soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, muted: false, channel: 0, start: 0, length: 960 };
         let sequence = soundcraft_midi::Sequence { notes: vec![note], ..Default::default() };
         let smf = soundcraft_midi::Smf { format: 0, tracks: vec![soundcraft_midi::SmfTrack { name: String::new(), sequence }], ..Default::default() };
         let mut bytes = soundcraft_midi::write_smf(&smf).unwrap();
@@ -621,7 +621,7 @@ mod name_tests {
 
     #[test]
     fn midi_longer_than_a_day_is_refused() {
-        let held = soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: (1 << 28) - 1 };
+        let held = soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, muted: false, channel: 0, start: 0, length: (1 << 28) - 1 };
         let sequence = soundcraft_midi::Sequence { notes: vec![held], ..Default::default() };
         let smf = soundcraft_midi::Smf { tracks: vec![soundcraft_midi::SmfTrack { name: String::new(), sequence }], ..Default::default() };
         let err = import_midi_bytes(&mut Engine::default(), &soundcraft_midi::write_smf(&smf).unwrap(), 0, false).unwrap_err();
@@ -632,7 +632,7 @@ mod name_tests {
     fn a_refused_midi_file_leaves_the_session_untouched() {
         // Track 1 fits; track 2 is longer than a day. Before the import is refused, nothing of
         // track 1, nor the file's tempo and meter changes, may have reached the session.
-        let note = |length| soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length };
+        let note = |length| soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, muted: false, channel: 0, start: 0, length };
         let short = soundcraft_midi::Sequence { notes: vec![note(960)], ..Default::default() };
         let held = soundcraft_midi::Sequence { notes: vec![note((1 << 28) - 1)], ..Default::default() };
         let smf = soundcraft_midi::Smf {
@@ -657,7 +657,7 @@ mod name_tests {
 
     #[test]
     fn midi_with_more_meter_changes_than_scores_have_is_refused() {
-        let note = soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 960 };
+        let note = soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, muted: false, channel: 0, start: 0, length: 960 };
         let sequence = soundcraft_midi::Sequence { notes: vec![note], ..Default::default() };
         let meters = (0..=MAX_MIDI_METERS as i64).map(|bar| (bar * 3840, 4, 4)).collect();
         let smf = soundcraft_midi::Smf { tracks: vec![soundcraft_midi::SmfTrack { name: String::new(), sequence }], meters, ..Default::default() };
@@ -668,7 +668,7 @@ mod name_tests {
     /// A MIDI file with more tempo changes than MAX_MIDI_TEMPOS is refused without mutating the session.
     #[test]
     fn midi_with_more_tempo_changes_than_performances_have_is_refused() {
-        let note = soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 960 };
+        let note = soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, muted: false, channel: 0, start: 0, length: 960 };
         let sequence = soundcraft_midi::Sequence { notes: vec![note], ..Default::default() };
         let smf = |n: usize| soundcraft_midi::Smf {
             tracks: vec![soundcraft_midi::SmfTrack { name: String::new(), sequence: sequence.clone() }],
@@ -686,7 +686,7 @@ mod name_tests {
     /// A MIDI file with more tracks than MAX_MIDI_TRACKS is refused without mutating the session.
     #[test]
     fn midi_with_more_tracks_than_supported_is_refused() {
-        let note = soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 960 };
+        let note = soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, muted: false, channel: 0, start: 0, length: 960 };
         let sequence = soundcraft_midi::Sequence { notes: vec![note], ..Default::default() };
         let smf = |n: usize| soundcraft_midi::Smf {
             tracks: (0..n).map(|i| soundcraft_midi::SmfTrack { name: format!("Tr {i}"), sequence: sequence.clone() }).collect(),
@@ -703,7 +703,7 @@ mod name_tests {
     /// Consecutive equal tempo events in a MIDI file are collapsed to actual tempo changes.
     #[test]
     fn midi_collapses_equal_consecutive_tempos() {
-        let note = soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 960 };
+        let note = soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, muted: false, channel: 0, start: 0, length: 960 };
         let sequence = soundcraft_midi::Sequence { notes: vec![note], ..Default::default() };
         let smf = soundcraft_midi::Smf {
             tracks: vec![soundcraft_midi::SmfTrack { name: String::new(), sequence }],
@@ -722,7 +722,7 @@ mod name_tests {
     /// A MIDI file replaces an existing session tempo event even if the MIDI file has consecutive equal tempos.
     #[test]
     fn midi_import_replaces_differing_existing_session_tempo() {
-        let note = soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 960 };
+        let note = soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, muted: false, channel: 0, start: 0, length: 960 };
         let sequence = soundcraft_midi::Sequence { notes: vec![note], ..Default::default() };
         let smf = soundcraft_midi::Smf {
             tracks: vec![soundcraft_midi::SmfTrack { name: String::new(), sequence }],

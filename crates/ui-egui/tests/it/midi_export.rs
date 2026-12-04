@@ -17,7 +17,7 @@ fn midi_export_can_deliver_a_single_stream_with_tempo_and_both_channels() {
     for (name, channel, pitch, start) in [("Lead", 1, 60, 0), ("Answer", 6, 67, beat)] {
         let track = session.add_track(TrackKind::Midi, ChannelFormat::Mono, Some(name));
         let sequence = Sequence {
-            notes: vec![Note { start: 120, length: 240, pitch, velocity: 105, release_velocity: 32, channel }],
+            notes: vec![Note { start: 120, length: 240, pitch, velocity: 105, release_velocity: 32, muted: false, channel }],
             ctrls: vec![CtrlEvent { tick: 96, kind: CtrlKind::Cc(11), value: 80, channel }],
             ..Default::default()
         };

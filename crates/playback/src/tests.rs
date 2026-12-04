@@ -1392,7 +1392,7 @@ fn disabling_midi_thru_silences_the_keyboard_without_interrupting_the_take_or_cl
     let clip_id = session.new_clip_id();
     // Original fixture: a single synthesized timeline note after a gap for the live key.
     let mut sequence = Sequence::default();
-    sequence.notes.push(Note { pitch: 53, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 960 });
+    sequence.notes.push(Note { pitch: 53, velocity: 100, release_velocity: 64, muted: false, channel: 0, start: 0, length: 960 });
     let instrument = session.track_mut(track).unwrap();
     instrument.mixer.input_monitor = true;
     instrument.playlist_mut().unwrap().clips.push(Clip::midi(clip_id, "Timeline note", 24_000, 24_000, sequence));

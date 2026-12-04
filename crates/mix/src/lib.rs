@@ -783,15 +783,12 @@ impl MixEngine {
     /// Release held notes that used previous clip properties, without resetting other tracks or live input.
     pub fn refresh_midi_clip_rtp(&mut self, previous: &Session, next: &Session, pos: Samples) {
         let offset_changed = global_midi_playback_offset(previous) != global_midi_playback_offset(next);
-        if !offset_changed && !midi::midi_clip_rtp_changed(previous, next) {
-            return;
-        }
         for track in previous.tracks.iter().filter(|track| track.kind.is_midi()) {
             if let Some(strip) = self.strips.get_mut(&track.id) {
                 if offset_changed && strip.clips_played {
                     strip.chase = true;
                 }
-                if !strip.held.is_empty() && (offset_changed || midi::held_clip_rtp_changed(previous, next, track, pos, &strip.held)) {
+                if !strip.held.is_empty() && (offset_changed || midi::held_clip_notes_changed(previous, next, track, pos, &strip.held)) {
                     strip.restart_clip_notes = true;
                 }
             }

@@ -1877,6 +1877,8 @@ mix	Show Send Assignment Level Meter	显示发送分配电平表
 	Send {} active for {}	发送 {}（轨道 {}）的活动状态
 	Set Default Folder	设置默认文件夹
 	Split note here	在此处分割音符
+	Mute note	将音符静音
+	Unmute note	取消音符静音
 	Stereo pan depth	立体声声像深度
 	Substitute Missing Audio…	替换缺失音频…
 	Substituted audio with {}	已使用 {} 替换音频

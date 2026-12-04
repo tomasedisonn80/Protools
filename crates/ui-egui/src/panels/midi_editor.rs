@@ -1254,7 +1254,9 @@ fn draw_notes(app: &SoundApp, painter: &egui::Painter, g: &Roll<'_>) {
         let Some(rect) = g.note_rect(part, start, length, pitch) else { continue };
         let rect = rect.shrink2(vec2(0.0, (row_height / 4.0).min(1.0)));
         let amount = f32::from(app.midi.preview_velocity(key, note.velocity)) / 127.0;
-        let fill = if app.midi.velocity_colors {
+        let fill = if note.muted {
+            Color32::TRANSPARENT
+        } else if app.midi.velocity_colors {
             theme.midi_velocity_low.lerp_to_gamma(theme.midi_velocity_high, amount)
         } else if selected {
             Color32::WHITE
@@ -1263,7 +1265,13 @@ fn draw_notes(app: &SoundApp, painter: &egui::Painter, g: &Roll<'_>) {
             let k = 0.45 + 0.55 * amount;
             Color32::from_rgb((f32::from(base.r()) * k) as u8, (f32::from(base.g()) * k) as u8, (f32::from(base.b()) * k) as u8)
         };
-        let border = if app.midi.velocity_colors && selected { Color32::WHITE } else { Color32::BLACK };
+        let border = if selected && (note.muted || app.midi.velocity_colors) {
+            Color32::WHITE
+        } else if note.muted {
+            part.color
+        } else {
+            Color32::BLACK
+        };
         painter.rect(rect, 2.0, fill, Stroke::new((row_height / 4.0).min(1.0), border), StrokeKind::Inside);
     }
 }
@@ -1318,22 +1326,33 @@ pub(crate) fn note_refs_from_parts(result: &serde_json::Value) -> Vec<NoteRef> {
         .collect()
 }
 
-fn note_split_menu(app: &mut SoundApp, ui: &Ui, g: &Roll<'_>, response: &egui::Response, only: Option<ClipId>) {
-    let menu = response.id.with("note_split");
+fn note_menu(app: &mut SoundApp, ui: &Ui, g: &Roll<'_>, response: &egui::Response, only: Option<ClipId>) {
+    let menu = response.id.with("note_menu");
     if response.secondary_clicked() {
         let candidate = response.interact_pointer_pos().and_then(|pos| {
             let (key, _) = g.hit(pos, only)?;
             let (part, note) = g.note(key)?;
             let timeline_offset = ((pos.x - g.roll.min.x) / g.px_per_tick).round() as i64;
             let tick = timeline_offset.saturating_sub(g.offset(part));
-            (tick > note.start && tick < note.end() && tick < part.length).then_some((key, tick))
+            let split = (tick > note.start && tick < note.end() && tick < part.length).then_some(tick);
+            Some((key, split))
         });
         ui.ctx().data_mut(|data| data.insert_temp(menu, candidate));
     }
-    let candidate = ui.ctx().data(|data| data.get_temp::<Option<(NoteRef, i64)>>(menu)).flatten();
-    if let Some((key, tick)) = candidate {
+    let candidate = ui.ctx().data(|data| data.get_temp::<Option<(NoteRef, Option<i64>)>>(menu)).flatten();
+    if let Some((key, split)) = candidate
+        && let Some((_, note)) = g.note(key)
+    {
         response.context_menu(|ui| {
-            if ui.button(crate::localization::text("Split note here")).clicked() {
+            let label = if note.muted { "Unmute note" } else { "Mute note" };
+            if ui.button(crate::localization::text(label)).clicked() {
+                let params = json!({"clip": key.clip.0, "index": key.index, "muted": !note.muted});
+                let _ = app.run("midi.note_edit", params);
+                ui.close();
+            }
+            if let Some(tick) = split
+                && ui.button(crate::localization::text("Split note here")).clicked()
+            {
                 let params = json!({"clip": key.clip.0, "index": key.index, "at_ticks": tick});
                 if let Ok(result) = app.run("midi.note_split", params) {
                     app.midi.clear_selection();
@@ -1355,7 +1374,7 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
     let Roll { roll, px_per_tick, grid_ticks, .. } = *g;
     let only = pencil.then_some(target.clip.id);
     let resp = ui.interact(roll, ui.scope_id().with("midi_roll"), Sense::click_and_drag());
-    note_split_menu(app, ui, g, &resp, only);
+    note_menu(app, ui, g, &resp, only);
     let velocity_modifier = ui.input(|input| input.modifiers.alt && !input.modifiers.ctrl && !input.modifiers.command);
     let adjusting_velocity = app.midi.drag.as_ref().is_some_and(|drag| matches!(drag.edit, NoteDragEdit::Velocity(_)));
     let hover = resp.hover_pos().and_then(|p| g.hit(p, only));
@@ -1796,7 +1815,7 @@ mod tests {
         let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Audition keys"));
         let clip = session.new_clip_id();
         let sequence = Sequence {
-            notes: vec![Note { pitch: 60, velocity: 83, release_velocity: 45, channel: 0, start: 480, length: 240 }],
+            notes: vec![Note { pitch: 60, velocity: 83, release_velocity: 45, muted: false, channel: 0, start: 480, length: 240 }],
             ..Sequence::default()
         };
         let owner = session.track_mut(track).unwrap();

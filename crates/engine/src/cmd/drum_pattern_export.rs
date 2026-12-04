@@ -50,6 +50,7 @@ fn run(e: &mut Engine, p: &Value) -> Result<Value> {
             pitch: hit.note,
             velocity: hit.velocity,
             release_velocity: 64,
+            muted: false,
             channel: 9,
             start: hit.tick,
             length: hit.gate_ticks.min(end_tick - hit.tick).max(1),

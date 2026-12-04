@@ -3230,7 +3230,7 @@ mod tests {
         let instrument = session.track_mut(track).unwrap();
         instrument.instrument = Some(Insert::new("subtractive_synth"));
         let sequence = Sequence {
-            notes: vec![Note { pitch: 53, velocity: 112, release_velocity: 60, channel: 0, start: 0, length: 960 }],
+            notes: vec![Note { pitch: 53, velocity: 112, release_velocity: 60, muted: false, channel: 0, start: 0, length: 960 }],
             ..Sequence::default()
         };
         instrument.playlist_mut().unwrap().clips.push(Clip::midi(clip, "Timecode cue fixture", target, 24_000, sequence));
@@ -3527,7 +3527,7 @@ mod tests {
         let instrument = session.track_mut(track).unwrap();
         instrument.instrument = Some(Insert::new("subtractive_synth"));
         let sequence = Sequence {
-            notes: vec![Note { pitch: 59, velocity: 114, release_velocity: 60, channel: 0, start: 0, length: 1920 }],
+            notes: vec![Note { pitch: 59, velocity: 114, release_velocity: 60, muted: false, channel: 0, start: 0, length: 1920 }],
             ..Sequence::default()
         };
         instrument.playlist_mut().unwrap().clips.push(Clip::midi(clip, "Generated tone", 0, 48_000, sequence));
@@ -3644,7 +3644,7 @@ mod tests {
             instrument.mixer.record_arm = true;
             // Original MIDI fixture with an existing note at the start of the record range.
             let sequence = Sequence {
-                notes: vec![Note { pitch: 57, velocity: 99, release_velocity: 64, channel: 0, start: 0, length: 120 }],
+                notes: vec![Note { pitch: 57, velocity: 99, release_velocity: 64, muted: false, channel: 0, start: 0, length: 120 }],
                 ..Sequence::default()
             };
             instrument.playlist_mut().unwrap().clips.push(Clip::midi(id, "Fixture note", start, end - start, sequence));
