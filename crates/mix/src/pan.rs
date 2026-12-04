@@ -1,5 +1,6 @@
 use super::{ChannelFormat, MAX_CHANNELS, PanLaw, Session, Speaker, SpeakerPos, SurroundPan, SurroundParams, db_to_gain, gains};
 
+use soundcraft_model::object_presentation::{ObjectPresentation, SpeakerZone};
 use soundcraft_model::spatial_cluster::{Orbit, SpatialCluster};
 use soundcraft_time::{Samples, TICKS_PER_QUARTER};
 
@@ -11,6 +12,7 @@ pub(crate) struct PanSpec<'a> {
     pub(crate) stereo: [f32; 2],
     pub(crate) surround: Option<&'a SurroundPan>,
     pub(crate) spatial: Option<&'a SpatialCluster>,
+    pub(crate) object: Option<ObjectPresentation>,
 }
 
 pub(crate) fn identity_matrix(n: usize) -> Matrix {
@@ -46,6 +48,21 @@ fn layout_of(fmt: ChannelFormat, out: &mut [SpeakerPos; MAX_CHANNELS]) -> usize 
         *o = SpeakerPos { az: s.azimuth(), el: s.elevation(), lfe: s.is_lfe() };
     }
     sp.len().min(MAX_CHANNELS)
+}
+
+fn limit_zone(layout: &mut [SpeakerPos], format: ChannelFormat, object: Option<ObjectPresentation>) {
+    if let Some(object) = object {
+        for (pos, speaker) in layout.iter_mut().zip(format.speakers()) {
+            pos.lfe |= !object.zone.allows(*speaker);
+        }
+    }
+}
+
+fn spread_object(mut pan: SurroundPan, object: Option<ObjectPresentation>) -> SurroundPan {
+    if let Some(object) = object {
+        pan.divergence = object.divergence(pan.divergence);
+    }
+    pan
 }
 
 fn surround_params(sp: &SurroundPan, dx: f32) -> SurroundParams {
@@ -204,13 +221,16 @@ fn ambisonic_dest(l: &Link<'_>, src_amb: bool) -> Matrix {
 fn surround_into_layout(m: &mut Matrix, l: &Link<'_>, layout: &[SpeakerPos], sp: &SurroundPan) {
     let (ns, nd) = (l.ns, l.nd);
     let mut g = [0.0f32; MAX_CHANNELS];
+    let sp = spread_object(*sp, l.pan.object);
     for s in 0..ns {
-        soundcraft_dsp::pan::surround_gains(layout, &surround_params(sp, spread_dx(ns, s)), &mut g);
+        soundcraft_dsp::pan::surround_gains(layout, &surround_params(&sp, spread_dx(ns, s)), &mut g);
         for (d, gd) in g.iter().enumerate().take(nd) {
             add_gain(m, s, d, *gd);
         }
     }
-    add_lfe(m, l.dst_fmt, nd, ns, sp.lfe_db);
+    if l.pan.object.is_none_or(|object| object.zone == SpeakerZone::All) {
+        add_lfe(m, l.dst_fmt, nd, ns, sp.lfe_db);
+    }
 }
 
 pub(crate) fn add_lfe(m: &mut Matrix, format: ChannelFormat, destinations: usize, sources: usize, db: f32) {
@@ -229,9 +249,11 @@ fn spatial_dest(link: &Link<'_>, cluster: &SpatialCluster) -> Matrix {
     let mut matrix = [[0.0; MAX_CHANNELS]; MAX_CHANNELS];
     let mut speakers = [SpeakerPos::default(); MAX_CHANNELS];
     let count = layout_of(link.dst_fmt, &mut speakers);
+    limit_zone(&mut speakers[..count], link.dst_fmt, link.pan.object);
     let speakers = &speakers[..count];
-    let lfe = link.dst_fmt.speakers().iter().position(|speaker| speaker.is_lfe());
-    let base = link.pan.surround.copied().unwrap_or_default();
+    let full_zone = link.pan.object.is_none_or(|object| object.zone == SpeakerZone::All);
+    let lfe = full_zone.then(|| link.dst_fmt.speakers().iter().position(|speaker| speaker.is_lfe())).flatten();
+    let base = spread_object(link.pan.surround.copied().unwrap_or_default(), link.pan.object);
     for (source, (speaker, row)) in link.src_fmt.speakers().iter().zip(&mut matrix).enumerate() {
         if !speaker.is_lfe()
             && let Some([x, y, z]) = cluster.position(source)
@@ -240,8 +262,8 @@ fn spatial_dest(link: &Link<'_>, cluster: &SpatialCluster) -> Matrix {
             soundcraft_dsp::pan::surround_gains(speakers, &p, row);
         }
     }
-    add_lfe(&mut matrix, link.dst_fmt, link.nd, link.ns, base.lfe_db);
     if let Some(channel) = lfe {
+        add_lfe(&mut matrix, link.dst_fmt, link.nd, link.ns, base.lfe_db);
         for (index, speaker) in link.src_fmt.speakers().iter().enumerate() {
             if speaker.is_lfe() {
                 matrix[index][channel] = 1.0;
@@ -258,6 +280,7 @@ fn layout_dest(l: &Link<'_>, src_amb: bool) -> Matrix {
     let src_sp = l.src_fmt.speakers();
     let mut layout = [SpeakerPos::default(); MAX_CHANNELS];
     let nl = layout_of(l.dst_fmt, &mut layout);
+    limit_zone(&mut layout[..nl], l.dst_fmt, l.pan.object);
     let layout = layout.get(..nl).unwrap_or(&[]);
     let dst_sp = l.dst_fmt.speakers();
     if dst_sp.len() != nd {

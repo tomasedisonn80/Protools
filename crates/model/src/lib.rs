@@ -78,6 +78,7 @@ impl AutomationWriteType {
 
 pub mod metronome;
 mod midi_input;
+pub mod object_presentation;
 pub mod playlist_lane;
 pub mod plugin_aux;
 pub mod recording;

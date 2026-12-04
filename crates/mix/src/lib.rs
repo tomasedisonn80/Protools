@@ -1025,7 +1025,7 @@ impl MixEngine {
             // Mono sends use the send's own pan; stereo sends go straight to L/R.
             let stereo = if src.len() == 1 { [snd.pan, 0.0] } else { [-1.0, 1.0] };
             let surround = snd.surround.as_ref().or(if snd.follow_main_pan && !lfe_only { track_surround.as_ref() } else { None });
-            let m = build_matrix(src_fmt, src.len(), dst.fmt, dst.buf.len(), &PanSpec { stereo, surround, spatial: None }, law);
+            let m = build_matrix(src_fmt, src.len(), dst.fmt, dst.buf.len(), &PanSpec { stereo, surround, spatial: None, object: None }, law);
             if let Some(mute) = mute {
                 send_automation::apply_gated(src, frames, &mut dst.buf, &m, gain, clock, mute);
             } else {
@@ -1061,6 +1061,14 @@ impl MixEngine {
             },
             _ => return,
         };
+        let object = self.route_settings.object_presentation(t.id);
+        let output_pan = if object.is_some() {
+            Some(track_surround.unwrap_or_else(|| SurroundPan::from_stereo(t.mixer.pan.first().copied().unwrap_or(0.0))))
+        } else if lfe_only {
+            None
+        } else {
+            track_surround
+        };
         let widened_mono = t.kind == TrackKind::Audio && t.channels() == 1 && src.len() == 2;
         let mut start = 0;
         while start < frames {
@@ -1073,11 +1081,14 @@ impl MixEngine {
             } else {
                 [pan, pan_at(t, 1, at, automation_suspended, edit)]
             };
-            let spec = PanSpec { stereo, surround: if lfe_only { None } else { track_surround.as_ref() }, spatial: self.route_settings.spatial_cluster(t.id) };
+            let spec = PanSpec { stereo, surround: output_pan.as_ref(), spatial: self.route_settings.spatial_cluster(t.id), object };
             let destinations = dst.len();
             let matrix = |panner: &PanSpec<'_>| {
                 let mut matrix = build_matrix(src_fmt, src.len(), dst_fmt, destinations, panner, law);
-                if lfe_only && let Some(pan) = t.mixer.surround {
+                if lfe_only
+                    && object.is_none()
+                    && let Some(pan) = t.mixer.surround
+                {
                     pan::add_lfe(&mut matrix, dst_fmt, destinations, src.len(), pan.lfe_db);
                 }
                 matrix

@@ -2459,3 +2459,9 @@ automation	trim	微调
 	Front Rises	前方升高
 	Edges Rise	边缘升高
 	Automatic Height {percent}%	自动高度 {percent}%
+	Speaker Zone	扬声器区域
+	All Speakers	所有扬声器
+	Front Speakers	前方扬声器
+	Rear Speakers	后方扬声器
+	Overhead Speakers	顶部扬声器
+	Object Extent	声像对象范围

@@ -1,4 +1,5 @@
 use super::{BusId, Route, Session, Track, TrackId, TrackKind};
+use soundcraft_model::object_presentation::{self, ObjectPresentation};
 use soundcraft_model::surround_height::{self, HeightMode};
 use soundcraft_model::{
     INSERT_SLOTS, plugin_aux, sidechain,
@@ -15,6 +16,7 @@ pub(crate) struct RouteSettings {
     surround_lfe_only: HashSet<TrackId>,
     spatial_clusters: HashMap<TrackId, SpatialCluster>,
     height_modes: HashMap<TrackId, HeightMode>,
+    object_presentations: HashMap<TrackId, ObjectPresentation>,
     keys: HashMap<TrackId, [Option<BusId>; INSERT_SLOTS]>,
     plugin_aux: HashMap<TrackId, Vec<BusId>>,
 }
@@ -49,6 +51,10 @@ impl RouteSettings {
                 self.spatial_clusters.insert(id, SpatialCluster::read(&s.edit, id, track.format));
             }
         }
+        self.object_presentations.clear();
+        for id in object_presentation::configured_tracks(&s.edit).filter(|&id| object_presentation::is_object(&s.edit, id)) {
+            self.object_presentations.entry(id).or_insert_with(|| ObjectPresentation::read(&s.edit, id));
+        }
         self.keys.clear();
         for (track, slot, bus) in sidechain::insert_keys(&s.edit) {
             if s.track(track).is_some_and(|t| {
@@ -81,6 +87,10 @@ impl RouteSettings {
 
     pub(crate) fn input(&self, track: TrackId) -> bool {
         self.inputs.contains(&track)
+    }
+
+    pub(crate) fn object_presentation(&self, track: TrackId) -> Option<ObjectPresentation> {
+        self.object_presentations.get(&track).copied()
     }
 
     pub(crate) fn height_mode(&self, track: TrackId) -> HeightMode {

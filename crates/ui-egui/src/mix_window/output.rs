@@ -11,6 +11,7 @@ use crate::widgets::{SelectorLabels, selector_box_named};
 
 mod cluster;
 mod height;
+mod presentation;
 
 /// Open this track's Output controls, or close them when they are already open.
 pub(crate) fn toggle_output_window(app: &mut SoundApp, track: TrackId) {
@@ -115,6 +116,12 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, 
                 }
                 let destination_format = output_format(app, &track);
                 cluster::show(app, ui, &track, destination_format);
+                if destination_format.channels() > 2
+                    && !destination_format.is_ambisonic()
+                    && soundcraft_model::object_presentation::is_object(&app.engine.session().edit, track.id)
+                {
+                    presentation::show(app, ui, track.id);
+                }
                 let (fr, _) = ui.allocate_exact_size(vec2(56.0, 220.0), egui::Sense::hover());
                 // Distinct from the strip's "<track> level", so a label query while the Mix window
                 // is open still picks one node.

@@ -176,3 +176,43 @@ fn output_window_switches_between_manual_and_position_derived_height() {
     assert!(harness.query_by_label("Automatic Height 70%").is_none());
     assert_eq!(harness.state().engine.session().track(track).unwrap().mixer.surround.unwrap().z, 0.2);
 }
+
+#[test]
+fn output_controls_expand_the_object_marker_without_moving_its_center() {
+    use egui::accesskit::Role;
+    let mut harness = open_room();
+    let object_id = harness.state().engine.session().track_by_name("Low fixture").unwrap().id;
+    let extent_markers = |harness: &Harness<'_, SoundApp>| {
+        harness
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|item| match &item.shape {
+                Shape::Circle(circle) if circle.stroke.color == Color32::from_rgb(186, 126, 58) => Some((circle.center, circle.radius)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let original = object_centers(&harness);
+    assert!(extent_markers(&harness).is_empty());
+    harness.state_mut().run("window.renderer", json!({"value":false})).unwrap();
+    harness.state_mut().ui.output_windows.push(object_id);
+    harness.run_steps(4);
+    harness.get_by_role_and_label(Role::ComboBox, "Speaker Zone").click();
+    harness.run_steps(3);
+    harness.get_by_label("Front Speakers").click();
+    harness.run_steps(3);
+    harness.get_by_role_and_label(Role::Slider, "Object Extent").set_value_accesskit(85.0);
+    harness.run_steps(3);
+    let settings = soundcraft_model::object_presentation::ObjectPresentation::read(&harness.state().engine.session().edit, object_id);
+    assert_eq!(settings.zone, soundcraft_model::object_presentation::SpeakerZone::Front);
+    assert!((settings.extent - 0.85).abs() < 0.01);
+    harness.state_mut().ui.output_windows.clear();
+    harness.state_mut().run("window.renderer", json!({"value":true})).unwrap();
+    harness.run_steps(4);
+    let markers = extent_markers(&harness);
+    assert_eq!(object_centers(&harness), original);
+    assert_eq!(markers.len(), 1);
+    assert_eq!(markers[0].0, original[0]);
+    assert!(markers[0].1 > 25.0);
+}
