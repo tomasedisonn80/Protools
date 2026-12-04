@@ -21,6 +21,7 @@ mod automation_lanes;
 mod bar_numbering;
 mod beat_anchors;
 pub mod clip_gain;
+pub mod clip_group;
 mod conductor;
 pub mod console;
 pub mod drum_pattern;

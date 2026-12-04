@@ -495,12 +495,20 @@ pub(crate) fn render_clip(s: &Session, clip: &Clip, pos: Samples, frames: usize,
     // Evaluate at the actual sample so range edits and nonlinear fades don't depend on how a
     // caller partitions its render blocks. Calculate the shared gain only once for all channels.
     const GAIN_BLOCK: usize = 128;
-    let mut gains = [clip_gain::at(clip, relative(i0), bypassed); GAIN_BLOCK];
+    let mut gains = [0.0; GAIN_BLOCK];
+    let fixed = clip_gain::at(clip, relative(i0), bypassed);
     for start in (i0..i1).step_by(GAIN_BLOCK) {
         let gains = &mut gains[..(i1 - start).min(GAIN_BLOCK)];
         if varying {
             for (i, gain) in gains.iter_mut().enumerate() {
                 *gain = clip_gain::at(clip, relative(start + i), bypassed);
+            }
+        } else {
+            gains.fill(fixed);
+        }
+        for curve in soundcraft_model::clip_group::fades(s, clip.group) {
+            for (i, gain) in gains.iter_mut().enumerate() {
+                *gain *= curve.gain(pos.saturating_add((start + i) as Samples));
             }
         }
         for (ch, dst) in buf.iter_mut().enumerate() {

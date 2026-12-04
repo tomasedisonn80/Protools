@@ -77,6 +77,7 @@ pub(crate) use clip::loop_resize::convert_copy_rate as convert_loop_copy_rate;
 pub(crate) use clip::loop_resize::original as loop_template_source;
 pub use clip::loop_resize::{is_loop_period_edge, is_loop_resize_edge, loop_move_clips};
 pub(crate) use clip::{prepare_elastic_clip, warp_original};
+pub(crate) use clip_groups::composite_span as clip_group_span;
 pub use clip_groups::members as clip_group_members;
 pub use clip_groups::trim::is_member as is_clip_group_trim_member;
 pub(crate) use clip_groups::trim::retained_sources as trimmed_group_sources;

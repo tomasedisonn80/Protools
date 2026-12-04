@@ -192,6 +192,14 @@ pub(super) fn waveform_preview(ui: &mut Ui, engine: &Engine, shape: FadeShape, a
 
 fn build_preview(s: &Session, shape: FadeShape, adjust_existing: bool) -> std::result::Result<Preview, &'static str> {
     let range = s.edit.selection;
+    if let Some((track, plan)) = s
+        .tracks
+        .iter()
+        .filter(|track| s.edit.selected_tracks.contains(&track.id))
+        .find_map(|track| soundcraft_engine::edit::preview_group_crossfade(s, track.id, range, shape, adjust_existing).map(|plan| (track, plan)))
+    {
+        return grouped_preview(s, track.channels(), plan);
+    }
     let propose = if adjust_existing { soundcraft_engine::edit::preview_reshaped_crossfade } else { soundcraft_engine::edit::preview_crossfade };
     let Some((track, mut outgoing, mut incoming)) = s
         .tracks
@@ -224,7 +232,40 @@ fn build_preview(s: &Session, shape: FadeShape, adjust_existing: bool) -> std::r
     Ok(Preview { outgoing: outgoing.name, incoming: incoming.name, columns, level })
 }
 
+fn grouped_preview(
+    s: &Session,
+    channels: usize,
+    mut plan: soundcraft_engine::edit::GroupCrossfadePreview,
+) -> std::result::Result<Preview, &'static str> {
+    let source = |clip: &Clip| clip.source().and_then(|id| s.pool.get(id)).filter(|audio| audio.frames() > 0);
+    for clip in plan.members.iter_mut().chain(std::iter::once(&mut plan.neighbor)) {
+        if soundcraft_model::clip_gain::bypassed(&s.edit, clip.id) {
+            clip.gain_db = 0.0;
+            clip.gain_env.clear();
+        }
+    }
+    let neighbor = source(&plan.neighbor).ok_or("Both audio sources must be online to preview the crossfade.")?;
+    let members: Vec<_> = plan.members.iter().filter_map(|clip| source(clip).map(|audio| (clip, audio))).collect();
+    if members.is_empty() {
+        return Err("Both audio sources must be online to preview the crossfade.");
+    }
+    let columns = sampled_columns(plan.curve.range, channels, |at, channel| {
+        let group = members.iter().map(|(clip, audio)| faded_sample(clip, audio, at, channel)).sum::<f32>() * plan.curve.gain(at);
+        let other = faded_sample(&plan.neighbor, neighbor, at, channel);
+        if plan.curve.incoming { (other, group) } else { (group, other) }
+    });
+    let level = columns.iter().flatten().fold(1.0f32, |level, span| level.max(span.low.abs()).max(span.high.abs()));
+    let name = plan.neighbor.name;
+    let group = crate::localization::text("Clip Group").to_owned();
+    let (outgoing, incoming) = if plan.curve.incoming { (name, group) } else { (group, name) };
+    Ok(Preview { outgoing, incoming, columns, level })
+}
+
 fn waveform_columns(a: &Clip, b: &Clip, a_audio: &SourceAudio, b_audio: &SourceAudio, range: Range, channels: usize) -> Vec<[Span; 3]> {
+    sampled_columns(range, channels, |at, channel| (faded_sample(a, a_audio, at, channel), faded_sample(b, b_audio, at, channel)))
+}
+
+fn sampled_columns(range: Range, channels: usize, read: impl Fn(Samples, usize) -> (f32, f32)) -> Vec<[Span; 3]> {
     // Sample the actual clips in time order, pairing the same channel and sample before summing.
     // Bound the work for unusually long fades, and take every sample in shorter columns.
     const MAX_COLUMNS: Samples = 320;
@@ -241,8 +282,7 @@ fn waveform_columns(a: &Clip, b: &Clip, a_audio: &SourceAudio, b_audio: &SourceA
             for i in 0..count {
                 let t = start.saturating_add((i128::from(width) * i128::from(i) / i128::from(count)) as Samples);
                 for channel in 0..channels.max(1) {
-                    let a = faded_sample(a, a_audio, t, channel);
-                    let b = faded_sample(b, b_audio, t, channel);
+                    let (a, b) = read(t, channel);
                     spans[Trace::Outgoing as usize].include(a);
                     spans[Trace::Incoming as usize].include(b);
                     let sum = (f64::from(a) + f64::from(b)).clamp(f64::from(f32::MIN), f64::from(f32::MAX));
