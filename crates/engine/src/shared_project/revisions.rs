@@ -85,8 +85,8 @@ fn set_note(engine: &mut Engine, params: &Value) -> Result<Value> {
 
 fn directory_present(path: &Path) -> Result<bool> {
     file_access::check_read(path).map_err(EngineError::Io)?;
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() => Ok(true),
+    match io::path_kind(path) {
+        Ok(io::PathKind::Directory) => Ok(true),
         Ok(_) => Err(error(path, "expected a shared revision directory")),
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(why) => Err(error(path, why)),
@@ -103,7 +103,7 @@ fn history(entry: &CacheEntry, create: bool) -> Result<Option<PathBuf>> {
     let dir = store.join(digest(filename.as_bytes()));
     if create {
         file_access::check_write(&dir).map_err(EngineError::Io)?;
-        match std::fs::create_dir(&dir) {
+        match io::create_dir_checked(&dir) {
             Ok(()) => files::write_metadata(&dir.join(OWNER), &HistoryOwner { schema: SCHEMA, project_file: filename.into() }, false)?,
             Err(why) if why.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(why) => return Err(error(&dir, why)),
@@ -123,7 +123,7 @@ fn history(entry: &CacheEntry, create: bool) -> Result<Option<PathBuf>> {
 
 fn with_history_lock<T>(dir: &Path, operation: impl FnOnce() -> Result<T>) -> Result<T> {
     let lock = dir.join(LOCK);
-    if std::fs::symlink_metadata(&lock).is_ok_and(|metadata| !metadata.is_file()) {
+    if io::path_kind(&lock).is_ok_and(|kind| kind != io::PathKind::File) {
         return Err(error(&lock, "expected a regular revision lock"));
     }
     io::with_exclusive_file(&lock, operation)
@@ -143,11 +143,11 @@ fn read_revision(dir: &Path, revision: &str) -> Result<(Revision, PathBuf)> {
 
 fn history_entries(dir: &Path) -> Result<Vec<Revision>> {
     let mut entries = Vec::new();
-    for candidate in std::fs::read_dir(dir).map_err(|why| error(dir, why))? {
+    for candidate in io::read_dir_checked(dir).map_err(|why| error(dir, why))? {
         let candidate = candidate.map_err(|why| error(dir, why))?;
         if let Some(id) = candidate.file_name().to_str()
             && valid_id(id, "rev-", 32)
-            && candidate.file_type().is_ok_and(|kind| kind.is_dir())
+            && matches!(io::path_kind(&candidate.path()), Ok(io::PathKind::Directory))
             && let Ok((item, _)) = read_revision(dir, id)
         {
             entries.push(item);

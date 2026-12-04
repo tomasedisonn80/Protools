@@ -1,5 +1,5 @@
 use crate::file_access::{self, AutomationRoots};
-use crate::io::{self, PortableSessionOptions};
+use crate::io::{self, PathKind, PortableSessionOptions};
 use crate::{Engine, EngineError, Result};
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -24,8 +24,8 @@ pub(super) fn existing_dir(path: &Path, write: bool) -> Result<PathBuf> {
     if write {
         file_access::check_write(path).map_err(EngineError::Io)?;
     }
-    let canonical = std::fs::canonicalize(path).map_err(|why| error(path, why))?;
-    if !canonical.is_dir() {
+    let canonical = io::canonical_path(path)?;
+    if !matches!(io::path_kind(&canonical), Ok(PathKind::Directory)) {
         return Err(error(path, "expected a directory"));
     }
     Ok(canonical)
@@ -35,15 +35,14 @@ pub(super) fn child_dir(parent: &Path, child: &str, create: bool) -> Result<Path
     let path = parent.join(child);
     if create {
         file_access::check_write(&path).map_err(EngineError::Io)?;
-        if let Err(why) = std::fs::create_dir(&path)
+        if let Err(why) = io::create_dir_checked(&path)
             && why.kind() != std::io::ErrorKind::AlreadyExists
         {
             return Err(error(&path, why));
         }
     }
     file_access::check_read(&path).map_err(EngineError::Io)?;
-    let metadata = std::fs::symlink_metadata(&path).map_err(|why| error(&path, why))?;
-    if !metadata.is_dir() {
+    if io::path_kind(&path).map_err(|why| error(&path, why))? != PathKind::Directory {
         return Err(error(&path, "expected a managed directory"));
     }
     Ok(path)
@@ -85,9 +84,9 @@ pub(super) fn parent(path: &Path) -> Result<&Path> {
 pub(super) fn load_complete(path: &Path) -> Result<Engine> {
     let source = existing_dir(parent(path)?, false)?;
     let expected = source.join(path.file_name().ok_or_else(|| error(path, "a project filename is required"))?);
-    let resolved = std::fs::canonicalize(path).map_err(|why| error(path, why))?;
+    let resolved = io::canonical_path(path)?;
     file_access::check_read(&resolved).map_err(EngineError::Io)?;
-    if resolved != expected || !std::fs::symlink_metadata(&expected).is_ok_and(|item| item.is_file()) {
+    if resolved != expected || !matches!(io::path_kind(&expected), Ok(PathKind::File)) {
         return Err(error(path, "choose a regular SoundCraft project file"));
     }
     let scope = AutomationRoots::new(&[&source], &[]).map_err(|why| error(path, why))?;
@@ -130,7 +129,7 @@ impl OwnedDirectory {
             let random = || std::collections::hash_map::RandomState::new().build_hasher().finish();
             let path = parent.join(format!("{prefix}-{:016x}{:016x}", random(), random()));
             file_access::check_write(&path).map_err(EngineError::Io)?;
-            match std::fs::create_dir(&path) {
+            match io::create_dir_checked(&path) {
                 Ok(()) => return Ok(Self { path, keep: false }),
                 Err(why) if why.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(why) => return Err(error(&path, why)),
@@ -146,8 +145,8 @@ impl OwnedDirectory {
 
 impl Drop for OwnedDirectory {
     fn drop(&mut self) {
-        if !self.keep && file_access::check_write(&self.path).is_ok() {
-            let _ = std::fs::remove_dir_all(&self.path);
+        if !self.keep {
+            let _ = io::remove_tree_checked(&self.path);
         }
     }
 }

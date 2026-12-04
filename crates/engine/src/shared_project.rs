@@ -128,11 +128,11 @@ pub fn cache_entry(root: &Path, id: &str) -> Result<CacheEntry> {
 pub fn cache_entries(root: &Path) -> Result<Vec<CacheEntry>> {
     let root = existing_dir(root, false)?;
     let mut entries = Vec::new();
-    for entry in std::fs::read_dir(&root).map_err(|why| error(&root, why))? {
+    for entry in io::read_dir_checked(&root).map_err(|why| error(&root, why))? {
         let entry = entry.map_err(|why| error(&root, why))?;
         if let Some(id) = entry.file_name().to_str()
             && valid_id(id, "", 64)
-            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && matches!(io::path_kind(&entry.path()), Ok(io::PathKind::Directory))
             && let Ok(entry) = cache_entry(&root, id)
         {
             entries.push(entry);
@@ -170,10 +170,10 @@ fn synchronize(root: &Path, source: &Path) -> Result<(CacheEntry, WorkingCopy)> 
         return Err(error(source, "choose an absolute SoundCraft .scraft file"));
     }
     file_access::check_read(source).map_err(EngineError::Io)?;
-    if !std::fs::symlink_metadata(source).is_ok_and(|metadata| metadata.is_file()) {
+    if !matches!(io::path_kind(source), Ok(io::PathKind::File)) {
         return Err(error(source, "choose a regular SoundCraft project file"));
     }
-    let source = std::fs::canonicalize(source).map_err(|why| error(source, why))?;
+    let source = io::canonical_path(source)?;
     let id = digest(leaf_path(&source)?.as_bytes());
     let dir = reserve_cache(root, &id)?;
     with_lock(&dir, || {
@@ -265,7 +265,7 @@ pub fn current_cache_status(engine: &Engine) -> Result<Option<CacheStatus>> {
 fn reserve_cache(root: &Path, id: &str) -> Result<PathBuf> {
     let dir = root.join(id);
     file_access::check_write(&dir).map_err(EngineError::Io)?;
-    match std::fs::create_dir(&dir) {
+    match io::create_dir_checked(&dir) {
         Ok(()) => {
             files::write_metadata(&dir.join(CACHE_OWNER), &CacheOwner { schema: SCHEMA, id: id.to_owned() }, false)?;
             Ok(dir)
@@ -277,7 +277,7 @@ fn reserve_cache(root: &Path, id: &str) -> Result<PathBuf> {
 
 fn with_lock<T>(dir: &Path, operation: impl FnOnce() -> Result<T>) -> Result<T> {
     let lock = dir.join(CACHE_LOCK);
-    if std::fs::symlink_metadata(&lock).is_ok_and(|metadata| !metadata.is_file()) {
+    if io::path_kind(&lock).is_ok_and(|kind| kind != io::PathKind::File) {
         return Err(error(&lock, "expected a regular transaction lock"));
     }
     io::with_exclusive_file(&lock, operation)

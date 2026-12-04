@@ -572,6 +572,43 @@ pub(crate) fn make_dir(dir: impl AsRef<Path>) -> Result<()> {
     std::fs::create_dir_all(dir).map_err(|err| EngineError::Io(format!("{}: {err}", dir.display())))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PathKind {
+    File,
+    Directory,
+    Other,
+}
+
+/// Inspect an authorized entry without following its final symlink.
+pub(crate) fn path_kind(path: &Path) -> io::Result<PathKind> {
+    crate::file_access::check_read(path).map_err(io::Error::other)?;
+    let kind = std::fs::symlink_metadata(path)?.file_type();
+    Ok(if kind.is_file() {
+        PathKind::File
+    } else if kind.is_dir() {
+        PathKind::Directory
+    } else {
+        PathKind::Other
+    })
+}
+
+pub(crate) fn read_dir_checked(path: &Path) -> io::Result<std::fs::ReadDir> {
+    crate::file_access::check_read(path).map_err(io::Error::other)?;
+    std::fs::read_dir(path)
+}
+
+/// Claim one directory exclusively within the permitted write scope.
+pub(crate) fn create_dir_checked(path: &Path) -> io::Result<()> {
+    crate::file_access::check_write(path).map_err(io::Error::other)?;
+    std::fs::create_dir(path)
+}
+
+/// Remove an owned directory and its contents within the permitted write scope.
+pub(crate) fn remove_tree_checked(path: &Path) -> io::Result<()> {
+    crate::file_access::check_write(path).map_err(io::Error::other)?;
+    std::fs::remove_dir_all(path)
+}
+
 fn checked_read_metadata(path: &Path) -> Result<Metadata> {
     crate::file_access::check_read(path).map_err(EngineError::Io)?;
     std::fs::metadata(path).map_err(|error| EngineError::Io(format!("{}: {error}", path.display())))
