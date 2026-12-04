@@ -749,6 +749,52 @@ fn renderer_monitor_trim_and_downmix_change_device_pcm_without_changing_authored
 }
 
 #[test]
+fn renderer_monitor_device_and_bus_bounce_share_the_master_filter_and_fader() {
+    use soundcraft_model::{ChannelFormat, Clip, Insert, Route, SourceAudio, SourceId, TrackKind, renderer_inputs, renderer_monitor};
+    let mut s = soundcraft_model::Session::default();
+    let monitor = s.add_bus("Monitor Feed", ChannelFormat::Stereo);
+    let raw = s.add_bus("Raw Object", ChannelFormat::Stereo);
+    renderer_inputs::set_input(&mut s, 1, raw);
+    renderer_monitor::set_bus(&mut s.edit, Some(monitor));
+    let fader = s.add_track(TrackKind::Master, ChannelFormat::Stereo, Some("Monitor Fader"));
+    let master = &mut s.track_mut(fader).unwrap().mixer;
+    master.output = Route::Bus(monitor);
+    master.volume_db = -6.0206;
+    let mut filter = Insert::new("eq_7band");
+    filter.params.extend([("lpf_on".to_owned(), 1.0), ("lpf_freq".to_owned(), 1500.0), ("lpf_slope".to_owned(), 3.0)]);
+    master.inserts[0] = Some(filter);
+    let pcm = [250.0, 6_000.0].map(|hz| (0..12_000).map(|n| (n as f32 * hz * std::f32::consts::TAU / 48_000.0).sin() * 0.2).collect::<Vec<_>>());
+    s.pool.insert(SourceId(1), Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: 48_000, channels: pcm.clone().into() })));
+    for (name, route) in [("Renderer Return", Route::Bus(monitor)), ("Authored Audio", Route::Bus(raw)), ("Direct Mix", Route::Main)] {
+        let id = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some(name));
+        let clip = Clip::audio(s.new_clip_id(), name, SourceId(1), 0, 0, 12_000);
+        let t = s.track_mut(id).unwrap();
+        t.mixer.output = route;
+        t.playlist_mut().unwrap().clips.push(clip);
+    }
+    let span = Range::new(0, 12_000);
+    let bounced = soundcraft_mix::render_bus(&s, monitor, span, 256);
+    let raw_pcm = soundcraft_mix::render_bus(&s, raw, span, 256);
+    let main = soundcraft_mix::render_range(&s, span, 256);
+    let (tx, rx) = channel();
+    let mut audio = AudioState::new(rx, Arc::new(Shared::default()), Arc::new(s), 48_000.0, channel().0);
+    tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
+    let mut output = vec![0.0; 24_000];
+    audio.fill(&mut output, 2);
+    for channel in 0..2 {
+        assert_eq!(raw_pcm[channel], pcm[channel][..12_000]);
+        assert_eq!(main[channel], pcm[channel][..12_000]);
+        for frame in 8_000..12_000 {
+            assert!((bounced[channel][frame] - output[frame * 2 + channel]).abs() < 1e-5);
+        }
+    }
+    // The EQ smooths its cutoff at startup. Measure after the filter settles.
+    let peak = |values: &[f32]| values[8_000..12_000].iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+    assert!((0.095..0.105).contains(&peak(&bounced[0])));
+    assert!(peak(&bounced[1]) < 0.005);
+}
+
+#[test]
 fn instances_arrive_with_the_session_and_leave_through_the_return_channel() {
     use soundcraft_model::{ChannelFormat, Insert, TrackKind};
     let mut s = soundcraft_model::Session::default();

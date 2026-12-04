@@ -2,6 +2,7 @@ use super::{
     Align2, Color32, Rect, Sense, SoundApp, Stroke, Tokens, Ui, bold, gutter_scroll, json, panel_header, pos2, regular, rgb, vec2,
     with_pending_offset,
 };
+use soundcraft_engine::group_keys::GroupKey;
 use soundcraft_model::{Group, Session, Track, TrackId};
 use std::collections::HashSet;
 
@@ -73,7 +74,13 @@ fn handle_group_keys(app: &mut SoundApp, ctx: &egui::Context, filter: GroupFilte
     let letters =
         ctx.input(|input| if input.pointer.any_pressed() { Vec::new() } else { input.events.iter().filter_map(group_letter_press).collect() });
     for letter in letters {
-        let id = app.engine.session().groups.iter().find(|group| filter.includes(group) && group.letter == letter).map(|group| group.id);
+        let id = app
+            .engine
+            .session()
+            .groups
+            .iter()
+            .find(|group| filter.includes(group) && group.letter == letter && GroupKey::of(group).unbanked())
+            .map(|group| group.id);
         if let Some(id) = id {
             let _ = app.run("track.group_toggle", json!({"group": id}));
         }
@@ -264,6 +271,10 @@ fn draw_all_group_row(app: &mut SoundApp, ui: &mut Ui) -> bool {
             let _ = app.dialogs.open_for_command(&app.engine, "track.group");
             ui.close();
         }
+        if ui.button(crate::localization::text("Shared Group Link Settings")).clicked() {
+            let _ = app.dialogs.open_for_command(&app.engine, "track.group_shared_links");
+            ui.close();
+        }
         let has_active = app.engine.session().groups.iter().any(|group| group.active);
         if ui.add_enabled(has_active, egui::Button::new(crate::localization::text("Delete Active Groups"))).clicked() {
             let _ = app.run("track.delete_active_groups", json!({}));
@@ -366,12 +377,12 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
         .groups
         .iter()
         .filter(|group| filter.includes(group))
-        .map(|group| (group.id.0, group.letter, group.name.clone(), group.active, group.color, group_selection(&group.members, &selected)))
+        .map(|group| (group.id.0, GroupKey::of(group), group.name.clone(), group.active, group.color, group_selection(&group.members, &selected)))
         .collect();
     let groups_area = with_pending_offset(egui::ScrollArea::vertical().id_salt("groups_scroll"), ui, "groups_scroll");
     let out = groups_area.auto_shrink([false, false]).scroll_bar_visibility(hidden).show(ui, |ui| {
         let mut focused = draw_all_group_row(app, ui);
-        for (id, letter, name, active, color, selection) in groups {
+        for (id, key, name, active, color, selection) in groups {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 17.0), Sense::click());
             focused |= resp.has_focus();
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, active, &name));
@@ -381,10 +392,11 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
             ui.painter().text(
                 pos2(r.min.x + 11.0, r.center().y),
                 Align2::CENTER_CENTER,
-                letter.to_string(),
+                key.to_string(),
                 bold(10.0),
                 if active { t.text_dark } else { t.text_dim },
             );
+            let resp = resp.on_hover_text(key.to_string());
             let name_area = draw_group_selection(ui, r, &resp, selection);
             ui.painter().with_clip_rect(name_area).text(pos2(r.min.x + 30.0, r.center().y), Align2::LEFT_CENTER, &name, regular(11.5), t.text);
             if resp.clicked() {
@@ -529,3 +541,6 @@ mod tests {
         assert_eq!(session.track_by_name("Keys").unwrap().mixer.volume_db, 0.0);
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod shared_link_tests;

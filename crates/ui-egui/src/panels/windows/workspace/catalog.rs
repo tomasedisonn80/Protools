@@ -586,7 +586,10 @@ fn execute(command: &str, path: &Path, mut params: Value) -> Result<WorkspaceCat
 mod tests {
     use crate::{Services, SoundApp};
     use egui::accesskit::Role;
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
     use serde_json::{Value, json};
     use soundcraft_engine::{
         Engine,
@@ -634,13 +637,7 @@ mod tests {
         write_audio(&library.join("Room.wav"), 0.25);
         let output = catalogs.join("Saved Slates.json");
         let save_path = output.clone();
-        let open_path = output.clone();
         let services = Services {
-            pick_open: Some(Box::new(move |purpose, formats| {
-                assert_eq!(purpose, "workspace.catalog_open");
-                assert_eq!(formats, ["json"]);
-                Some(open_path.clone())
-            })),
             pick_save: Some(Box::new(move |purpose, suggested| {
                 assert_eq!(purpose, "workspace.catalog_create");
                 assert_eq!(suggested.file_name().unwrap(), "Search Results.json");
@@ -666,9 +663,9 @@ mod tests {
             h.get_by_role_and_label(Role::TextInput, "Search filenames").focus();
             h.run_steps(2);
             h.event(egui::Event::Text("Slate".into()));
-            wait_for(&mut h, "Slate Close.wav");
             let relative = far.strip_prefix(&library).unwrap().to_str().unwrap();
-            h.get_by_label(relative);
+            wait_for(&mut h, relative);
+            h.get_by_label("Slate Close.wav");
 
             use_catalog_action(&mut h, "Save Search as Catalog…");
             wait_for(&mut h, "Search saved as catalog.");
@@ -681,20 +678,21 @@ mod tests {
                 doc["assets"].as_array().unwrap().iter().map(|asset| asset["path"].as_str().unwrap()).collect();
             assert_eq!(members, [close.to_str().unwrap(), far.to_str().unwrap()].into());
 
-            use_catalog_action(&mut h, "Close Catalog");
+            assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+            drop(h);
             let later = library.join("Slate Later.wav");
             write_audio(&later, 0.5);
             assert!(Engine::default().execute("workspace.catalog_create", &json!({"path": output, "name": "Other", "files": [later]})).is_err());
-            use_catalog_action(&mut h, "Open Catalog…");
-            wait_for(&mut h, "Saved Slates");
-            h.get_by_label("Slate Close.wav");
-            h.get_by_label("Slate Far.wav");
-            assert!(h.query_by_label("Slate Later.wav").is_none());
-            assert!(h.query_by_label("Room.wav").is_none());
+            let mut reopened = catalog_browser(&library, &output);
+            wait_for(&mut reopened, "Saved Slates");
+            reopened.get_by_label("Slate Close.wav");
+            reopened.get_by_label("Slate Far.wav");
+            assert!(reopened.query_by_label("Slate Later.wav").is_none());
+            assert!(reopened.query_by_label("Room.wav").is_none());
             assert_eq!(std::fs::read(&output).unwrap(), saved);
             assert_eq!(std::fs::read(&close).unwrap(), old_close);
             assert_eq!(std::fs::read(&far).unwrap(), old_far);
-            assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+            assert!(reopened.state().engine.session().sources.is_empty());
         });
         std::fs::remove_dir_all(fixture).unwrap();
     }
@@ -820,14 +818,24 @@ mod tests {
             let read_catalog = || serde_json::from_slice::<Value>(&std::fs::read(&catalog).unwrap()).unwrap();
             let original = read_catalog();
             let mut h = catalog_browser(&library, &catalog);
-            h.get_by_label(names[0]).click();
-            h.run_steps(3);
-            h.get_by_label(names[1]).click_modifiers(egui::Modifiers::COMMAND);
-            h.run_steps(3);
-            h.get_by_label(names[2]).focus();
-            h.run_steps(2);
-            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
-            h.run_steps(3);
+            h.get_by_label(names[0]).click_accesskit();
+            wait_for(&mut h, "Catalog Comment");
+
+            let modifiers = egui::Modifiers::COMMAND;
+            for name in &names[1..3] {
+                h.get_by_label(name).focus();
+                h.run_steps(2);
+                h.event(egui::Event::ModifiersChanged(modifiers));
+                for pressed in [true, false] {
+                    h.event(egui::Event::Key { key: egui::Key::Enter, physical_key: None, repeat: false, pressed, modifiers });
+                    h.step();
+                }
+                h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+                h.run_steps(2);
+            }
+            for name in &names[..3] {
+                assert_eq!(h.get_by_label(name).accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+            }
             let note = "Use for the dialogue edit";
             h.get_by_role_and_label(Role::TextInput, "Catalog Comment for Selection").focus();
             h.run_steps(2);

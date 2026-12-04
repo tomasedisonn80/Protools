@@ -60,13 +60,19 @@ pub(super) fn destination_meter(app: &SoundApp, ui: &mut Ui, route: &Route, labe
 }
 
 /// The input selector's text on a MIDI or instrument track.
-pub(crate) fn midi_input_name(track: &Track) -> String {
+pub(crate) fn midi_input_name(app: &SoundApp, track: &Track) -> String {
+    if let Some(alias) = soundcraft_engine::cmd::midi_studio_input_alias(app.engine.session(), track.id) {
+        return alias;
+    }
     let input = soundcraft_model::MidiInput::of(&track.mixer.input);
     if input.device.is_none() && input.channel.is_none() { crate::localization::text("All MIDI").to_string() } else { input.label() }
 }
 
 /// The MIDI input menu of a MIDI or instrument track: a device (or all) and a channel (or all).
 pub(crate) fn midi_input_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
+    if midi_profiles_menu(app, ui, id) {
+        return;
+    }
     let Some(route) = app.engine.session().track(id).map(|t| t.mixer.input.clone()) else { return };
     let now = soundcraft_model::MidiInput::of(&route);
     let (device, channel) = (now.device.map(str::to_string), now.channel);
@@ -117,9 +123,27 @@ pub(crate) fn midi_input_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
     }
 }
 
+fn midi_profiles_menu(app: &mut SoundApp, ui: &mut Ui, track: TrackId) -> bool {
+    let profiles = soundcraft_engine::cmd::midi_studio_profiles(app.engine.session());
+    if profiles.is_empty() {
+        return false;
+    }
+    let current = soundcraft_engine::cmd::midi_studio_input_alias(app.engine.session(), track);
+    ui.strong(crate::localization::text("MIDI Input Profiles"));
+    for profile in profiles {
+        if ui.selectable_label(current.as_deref() == Some(&profile.alias), &profile.alias).clicked() {
+            let _ = app.run("track.midi_studio_input", json!({"track": track, "alias": profile.alias}));
+            ui.close();
+            return true;
+        }
+    }
+    ui.separator();
+    false
+}
+
 pub(crate) fn input_name(app: &SoundApp, track: &Track) -> String {
     if track.kind.is_midi() {
-        midi_input_name(track)
+        midi_input_name(app, track)
     } else if track.mixer.input == Route::None {
         crate::localization::text("no input").to_string()
     } else {
@@ -420,6 +444,68 @@ mod no_input_tests {
         app.run("track.input", json!({"tracks": [app.engine.session().tracks[0].id.0], "input": "none"})).unwrap();
         for track in &app.engine.session().tracks {
             assert_eq!(input_name(&app, track), "no input", "{}", track.name);
+        }
+    }
+}
+
+#[cfg(test)]
+mod bus_master_tests {
+    use super::*;
+    use crate::Services;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+    use soundcraft_time::Range;
+
+    #[test]
+    fn master_output_selector_controls_only_the_assigned_bus_and_its_return() {
+        let _palette = crate::theme::lock_test_palette();
+        let mut session = Session::default();
+        let target = session.add_bus("Dialogue Submix", ChannelFormat::Stereo);
+        let other = session.add_bus("Separate Feed", ChannelFormat::Stereo);
+        let master = session.add_track(TrackKind::Master, ChannelFormat::Stereo, Some("Bus Control"));
+        let receiver = session.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Dialogue Return"));
+        session.track_mut(receiver).unwrap().mixer.input = Route::Bus(target);
+        for (name, route, pcm) in
+            [("Dialogue", Route::Bus(target), [0.2, 0.15]), ("Direct", Route::Main, [0.05, 0.1]), ("Outside", Route::Bus(other), [0.03, 0.06])]
+        {
+            let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some(name));
+            session.track_mut(track).unwrap().mixer.output = route;
+            let source = soundcraft_engine::io::add_source(
+                &mut session,
+                name,
+                craft_audio::AudioBuffer { sample_rate: 48_000, channels: pcm.map(|sample| vec![sample; 1_024]).into() },
+                None,
+                FileFormat::Wav,
+            );
+            let clip = Clip::audio(session.new_clip_id(), name, source, 0, 0, 1_024);
+            soundcraft_engine::edit::place_clip(&mut session, track, clip);
+        }
+        let app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(1_600.0, 1_000.0))
+            .build_ui_state(|ui, app| {
+                app.logic(ui.ctx());
+                super::super::content(app, ui);
+            }, app);
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Output for Bus Control").click();
+        h.run_steps(3);
+        h.get_by_label("Dialogue Submix").click();
+        h.run_steps(3);
+        assert_eq!(h.state().engine.session().track(master).unwrap().mixer.output, Route::Bus(target));
+        h.state_mut().run("mix.volume", json!({"track":master,"db":-6.0206})).unwrap();
+        let s = h.state().engine.session();
+        let span = Range::new(0, 256);
+        let [target_pcm, outside, main] = [
+            soundcraft_mix::render_bus(s, target, span, 256),
+            soundcraft_mix::render_bus(s, other, span, 256),
+            soundcraft_mix::render_range(s, span, 256),
+        ];
+        for (actual, expected) in [(&target_pcm, [0.1, 0.075]), (&outside, [0.03, 0.06]), (&main, [0.15, 0.175])] {
+            for (channel, target) in actual.iter().zip(expected) {
+                assert!((channel[64] - target).abs() < 1e-5, "{} vs {target}", channel[64]);
+            }
         }
     }
 }

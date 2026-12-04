@@ -18,6 +18,8 @@ mod dirty;
 pub mod edit;
 pub mod feature_names;
 pub mod file_access;
+pub mod group_keys;
+pub mod group_links;
 pub mod inspect;
 pub mod io;
 mod midi_mirror;

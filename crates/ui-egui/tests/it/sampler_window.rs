@@ -47,6 +47,10 @@ fn step(h: &mut Harness<'_, SoundApp>) {
 fn harness() -> (Harness<'static, SoundApp>, TrackId) {
     let engine = soundcraft_engine::demo::demo_engine();
     let keys = engine.session().tracks.iter().find(|t| t.name == "Keys").unwrap().id;
+    (sampler_harness(engine, keys), keys)
+}
+
+fn sampler_harness(engine: soundcraft_engine::Engine, keys: TrackId) -> Harness<'static, SoundApp> {
     let mut app = SoundApp::new(engine, None, Services::default());
     app.ui.plugin_windows.push((keys, soundcraft_mix::INSTRUMENT_SLOT));
     let mut h =
@@ -61,7 +65,7 @@ fn harness() -> (Harness<'static, SoundApp>, TrackId) {
     for _ in 0..6 {
         step(&mut h);
     }
-    (h, keys)
+    h
 }
 
 fn instrument(h: &Harness<'_, SoundApp>, t: TrackId) -> soundcraft_model::Insert {
@@ -302,4 +306,158 @@ fn drum_pad_solo_in_the_instrument_window_preserves_existing_mute_settings() {
     assert_eq!(render(&h), muted);
     assert_eq!(instrument(&h, track).params.get("pad_mute"), Some(&2.0));
     assert_eq!(instrument(&h, track).params.get("pad_solo"), Some(&0.0));
+}
+
+#[test]
+fn sampler_macro_recalls_two_authored_ranges_and_drives_their_parameters() {
+    use egui::accesskit::Role;
+    use serde_json::json;
+    use soundcraft_mix::{LiveMidi, MixEngine};
+
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-sampler-macro").unwrap();
+    let sample = root.join("Original tone.wav");
+    std::fs::write(&sample, wav(0.5)).unwrap();
+    let mut engine = soundcraft_engine::Engine::default();
+    engine.execute("track.new", &json!({"kind":"instrument","format":"stereo","name":"Macro"})).unwrap();
+    let keys = engine.session().track_by_name("Macro").unwrap().id;
+    engine.execute("mix.sampler_load", &json!({"track":keys,"path":sample})).unwrap();
+    let mut h = sampler_harness(engine, keys);
+    h.get_by_label("Sampler Macro").click();
+    h.run_steps(2);
+    for (name, start, end) in [("Attack", 16.0, 256.0), ("Level", -24.0, 0.0)] {
+        h.get_by_role_and_label(Role::Button, "Add Macro Destination").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Button, name).click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::SpinButton, &format!("At 0% for {name}")).set_value_accesskit(start);
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::SpinButton, &format!("At 100% for {name}")).set_value_accesskit(end);
+        h.run_steps(2);
+    }
+    h.get_by_role_and_label(Role::SpinButton, "Macro Position (%)").set_value_accesskit(50.0);
+    h.run_steps(2);
+    let snapshot = instrument(&h, keys);
+    assert!((snapshot.params["attack"] - 64.0).abs() < 0.000_1);
+    assert!((snapshot.params["level"] + 12.0).abs() < 0.000_1);
+
+    let path = root.join("Macro.scraft");
+    h.state_mut().engine.execute("session.save_as", &json!({"path":path})).unwrap();
+    h.state_mut().engine.execute("session.open", &json!({"path":path})).unwrap();
+    h.state_mut().engine.execute("mix.record_arm", &json!({"track":keys,"value":true})).unwrap();
+    h.run_steps(2);
+    assert_eq!(instrument(&h, keys).params, snapshot.params);
+
+    let amplitude = |session: &soundcraft_model::Session| {
+        let mut mix = MixEngine::new(48_000.0, 1024);
+        mix.monitor_only = true;
+        mix.midi.push(LiveMidi { offset: 0, port: 0, status: 0x90, data1: 60, data2: 127 });
+        let mut output = vec![vec![0.0; 1024]; 2];
+        for block in 0..12 {
+            mix.render(session, block * 1024, 1024, &mut output);
+            mix.midi.clear();
+        }
+        output[0].iter().map(|sample| sample.abs()).fold(0.0, f32::max)
+    };
+    let quieter = amplitude(h.state().engine.session());
+    h.get_by_role_and_label(Role::SpinButton, "Macro Position (%)").set_value_accesskit(75.0);
+    h.run_steps(2);
+    let edited = instrument(&h, keys);
+    assert!((edited.params["attack"] - 128.0).abs() < 0.000_2);
+    assert!((edited.params["level"] + 6.0).abs() < 0.000_1);
+    let louder = amplitude(h.state().engine.session());
+    assert!(quieter > 0.01 && (louder / quieter - 10.0f32.powf(6.0 / 20.0)).abs() < 0.001, "PCM peaks {quieter} and {louder}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn sampler_legato_glides_without_restarting_the_envelope_or_sample_cursor() {
+    use egui::accesskit::Role;
+    use serde_json::json;
+    use soundcraft_mix::{LiveMidi, MixEngine};
+
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-sampler-legato").unwrap();
+    let sample = root.join("Original glide probe.wav");
+    let tone: Vec<_> = (0..96_000).map(|frame| 0.45 * (std::f32::consts::TAU * 220.0 * frame as f32 / 48_000.0).sin()).collect();
+    // The initial right-channel accent detects cursor restarts. The later level change identifies
+    // continuous motion through the sample while the left channel independently measures pitch.
+    let cursor: Vec<_> = (0..96_000)
+        .map(|frame| {
+            if frame < 1_600 {
+                0.75
+            } else if frame < 27_000 {
+                0.38
+            } else {
+                0.50
+            }
+        })
+        .collect();
+    let wave = AudioBuffer { sample_rate: 48_000, channels: vec![tone, cursor] };
+    let opts = EncodeOptions::new(craft_audio::EncodeFormat::Wav).with_bit_depth(BitDepth::Int16);
+    std::fs::write(&sample, craft_audio::encode(&wave, &opts).unwrap()).unwrap();
+
+    let mut engine = soundcraft_engine::Engine::default();
+    engine.execute("track.new", &json!({"kind":"instrument","format":"stereo","name":"Glide"})).unwrap();
+    let keys = engine.session().track_by_name("Glide").unwrap().id;
+    engine.execute("mix.sampler_load", &json!({"track":keys,"path":sample,"params":{"attack":16,"release":40}})).unwrap();
+    engine.execute("mix.record_arm", &json!({"track":keys,"value":true})).unwrap();
+    let mut h = sampler_harness(engine, keys);
+
+    let render = |session: &soundcraft_model::Session, block: usize| {
+        let events = [(0, 0x90, 60), (12_000, 0x90, 72), (24_000, 0x80, 72), (36_000, 0x80, 60)];
+        let mut mix = MixEngine::new(48_000.0, block);
+        mix.monitor_only = true;
+        let mut buffer = vec![vec![0.0; block]; 2];
+        let mut pcm = [Vec::new(), Vec::new()];
+        let mut position = 0;
+        while position < 40_000 {
+            let count = block.min(40_000 - position);
+            for (frame, status, note) in events {
+                if (position..position + count).contains(&frame) {
+                    mix.midi.push(LiveMidi { offset: (frame - position) as u32, port: 0, status, data1: note, data2: 127 });
+                }
+            }
+            mix.render(session, position as i64, count, &mut buffer);
+            mix.midi.clear();
+            for (channel, audio) in pcm.iter_mut().zip(&buffer) {
+                channel.extend_from_slice(&audio[..count]);
+            }
+            position += count;
+        }
+        pcm
+    };
+    let baseline = render(h.state().engine.session(), 997);
+    h.get_by_role_and_label(Role::ComboBox, "Play Mode").scroll_to_me();
+    h.run_steps(6);
+    h.get_by_role_and_label(Role::ComboBox, "Play Mode").click();
+    h.run_steps(2);
+    h.get_by_label("Legato Glide").click();
+    h.run_steps(2);
+
+    let frequency = |samples: &[f32]| {
+        let crossings: Vec<_> = samples
+            .windows(2)
+            .enumerate()
+            .filter_map(|(frame, pair)| {
+                let (a, b) = (pair[0], pair[1]);
+                (a <= 0.0 && b > 0.0).then(|| frame as f32 - a / (b - a))
+            })
+            .collect();
+        48_000.0 * (crossings.len() - 1) as f32 / (crossings.last().unwrap() - crossings.first().unwrap())
+    };
+    for block in [127, 997] {
+        let [tone, cursor] = render(h.state().engine.session(), block);
+        assert!((frequency(&tone[8_000..11_000]) - 220.0).abs() < 1.0);
+        let early = frequency(&tone[13_000..14_400]);
+        let late = frequency(&tone[15_100..16_400]);
+        assert!((250.0..330.0).contains(&early) && (350.0..430.0).contains(&late));
+        assert!((frequency(&tone[17_500..20_000]) - 440.0).abs() < 1.0);
+        assert!((frequency(&tone[30_000..34_000]) - 220.0).abs() < 1.0);
+        let before = cursor[11_990];
+        assert!(before > 0.2 && cursor[12_000..12_600].iter().all(|value| (value - before).abs() < 0.000_1));
+        assert!(baseline[1][12_500] > 1.4 * cursor[12_500]);
+        assert!(cursor[22_000] > 1.2 * before);
+        assert!(cursor[24_000..24_300].iter().all(|value| (value - cursor[23_990]).abs() < 0.000_1));
+        assert!(tone[39_900..].iter().all(|sample| sample.abs() < 0.001));
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }

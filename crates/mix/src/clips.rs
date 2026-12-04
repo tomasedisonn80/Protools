@@ -452,24 +452,36 @@ fn render_scrub(s: &Session, track: TrackId, only: Option<&Clip>, from: Samples,
         let first = index(first);
         let stretch = clip_stretch(clip);
         let bypassed = clip_gain::bypassed(&s.edit, clip.id);
-        for (c, source) in audio.buffer.channels.iter().cycle().take(channels).enumerate() {
-            let (left, right) = match channels {
-                1 => (1.0, 1.0),
-                2 if c == 0 => (1.0, 0.0),
-                2 => (0.0, 1.0),
-                _ => speakers.get(c).copied().map(itu_stereo_fold).unwrap_or((0.0, 0.0)),
-            };
-            if left == 0.0 && right == 0.0 {
-                continue;
+        let position = |i: usize| {
+            let delta = (i as i128 * distance / frames) as Samples;
+            if forward { range.start + delta } else { range.end - 1 - delta }
+        };
+        let Some(target) = out.get_mut(first..index(last)) else { continue };
+        const GAIN_BLOCK: usize = 128;
+        let mut work = [0.0; GAIN_BLOCK];
+        for (block, target) in target.chunks_mut(GAIN_BLOCK).enumerate() {
+            let offset_at = |i| position(first + block * GAIN_BLOCK + i);
+            let gains = &mut work[..target.len()];
+            for (i, gain) in gains.iter_mut().enumerate() {
+                *gain = clip_gain::at(clip, offset_at(i) - clip.start, bypassed);
             }
-            for (i, frame) in (first..).zip(out.get_mut(first..index(last)).unwrap_or_default()) {
-                let delta = (i as i128 * distance / frames) as Samples;
-                let at = if forward { range.start + delta } else { range.end - 1 - delta };
-                let rel = at - clip.start;
-                let sample = source_sample(source, offset, rel, stretch) * clip_gain::at(clip, rel, bypassed);
-                if sample.is_finite() {
-                    frame[0] += sample * left;
-                    frame[1] += sample * right;
+            apply_group_gain(s, clip, gains, offset_at);
+            for (c, source) in audio.buffer.channels.iter().cycle().take(channels).enumerate() {
+                let (left, right) = match channels {
+                    1 => (1.0, 1.0),
+                    2 if c == 0 => (1.0, 0.0),
+                    2 => (0.0, 1.0),
+                    _ => speakers.get(c).copied().map(itu_stereo_fold).unwrap_or((0.0, 0.0)),
+                };
+                if left == 0.0 && right == 0.0 {
+                    continue;
+                }
+                for (i, (frame, gain)) in target.iter_mut().zip(gains.iter()).enumerate() {
+                    let sample = source_sample(source, offset, offset_at(i) - clip.start, stretch) * gain;
+                    if sample.is_finite() {
+                        frame[0] += sample * left;
+                        frame[1] += sample * right;
+                    }
                 }
             }
         }
@@ -495,20 +507,37 @@ pub(crate) fn render_clip(s: &Session, clip: &Clip, pos: Samples, frames: usize,
     // Evaluate at the actual sample so range edits and nonlinear fades don't depend on how a
     // caller partitions its render blocks. Calculate the shared gain only once for all channels.
     const GAIN_BLOCK: usize = 128;
-    let mut gains = [clip_gain::at(clip, relative(i0), bypassed); GAIN_BLOCK];
+    let mut gains = [0.0; GAIN_BLOCK];
+    let fixed = clip_gain::at(clip, relative(i0), bypassed);
     for start in (i0..i1).step_by(GAIN_BLOCK) {
         let gains = &mut gains[..(i1 - start).min(GAIN_BLOCK)];
         if varying {
             for (i, gain) in gains.iter_mut().enumerate() {
                 *gain = clip_gain::at(clip, relative(start + i), bypassed);
             }
+        } else {
+            gains.fill(fixed);
         }
+        apply_group_gain(s, clip, gains, |i| pos.saturating_add((start + i) as Samples));
         for (ch, dst) in buf.iter_mut().enumerate() {
             let src = audio.buffer.channels.get(ch % nsrc).map(Vec::as_slice).unwrap_or(&[]);
             let Some(dst) = dst.get_mut(start..) else { continue };
             for (i, (sample, gain)) in dst.iter_mut().zip(gains.iter()).enumerate() {
                 *sample += source_sample(src, offset, relative(start + i), stretch) * gain;
             }
+        }
+    }
+}
+
+fn apply_group_gain(s: &Session, clip: &Clip, gains: &mut [f32], at: impl Fn(usize) -> Samples) {
+    for curve in soundcraft_model::clip_group::fades(s, clip.group) {
+        for (i, gain) in gains.iter_mut().enumerate() {
+            *gain *= curve.gain(at(i));
+        }
+    }
+    for envelope in soundcraft_model::clip_group::gains(s, clip.group) {
+        for (i, gain) in gains.iter_mut().enumerate() {
+            *gain *= envelope.gain(at(i));
         }
     }
 }

@@ -187,15 +187,48 @@ pub fn specs() -> Vec<CommandSpec> {
             always, surface_layouts::export
         ),
         cmd!("setup.midi_surface_layout_import", "Import Surface Layout", [], None, "{track, slot, path}", always, surface_layouts::import),
-        cmd!(noundo "setup.midi_studio", "MIDI Studio...", ["Setup", "MIDI"], None, "{devices?: [names]} — the MIDI devices in the studio", always, |e, p| {
-            let s = e.session_mut();
-            if let Some(a) = p.get("devices").and_then(Value::as_array) {
-                let names: Vec<&str> = a.iter().filter_map(Value::as_str).take(64).collect();
-                set_text(&mut s.edit, "midi.studio.devices", Some(&names.join("|")));
-            }
-            let devices: Vec<String> = text(&s.edit, "midi.studio.devices").map(|t| t.split('|').map(str::to_string).collect()).unwrap_or_default();
-            Ok(json!({"devices": devices}))
-        }),
+        cmd!(noundo "setup.midi_studio", "MIDI Studio...", ["Setup", "MIDI"], None,
+            "{devices?: [names]} — list saved MIDI studio input profiles", always, super::midi_studio::studio),
+        cmd!(
+            "setup.midi_studio_save_profile",
+            "Save MIDI Input Profile",
+            [],
+            None,
+            "{profile: {alias, port, channel?: 1..16|null}, previous_alias?: name}",
+            super::midi_studio::not_recording,
+            super::midi_studio::save_profile
+        ),
+        cmd!(
+            "setup.midi_studio_remove_profile",
+            "Remove MIDI Input Profile",
+            [],
+            None,
+            "{alias}",
+            super::midi_studio::not_recording,
+            super::midi_studio::remove_profile
+        ),
+        cmd!(
+            "track.midi_studio_input",
+            "Use MIDI Input Profile",
+            [],
+            None,
+            "{track, alias}",
+            super::midi_studio::not_recording,
+            super::midi_studio::bind
+        ),
+        cmd!(
+            noundo "setup.midi_studio_export", "Export MIDI Studio...", ["Setup", "MIDI"], None,
+            "{path} — write a portable MIDI Studio configuration", always, super::midi_studio::transfer::export
+        ),
+        cmd!(
+            "setup.midi_studio_import",
+            "Import MIDI Studio...",
+            ["Setup", "MIDI"],
+            None,
+            "{path} — restore named MIDI input profiles",
+            super::midi_studio::not_recording,
+            super::midi_studio::transfer::import
+        ),
         cmd!(noundo "setup.midi_beat_clock", "MIDI Beat Clock...", ["Setup", "MIDI"], None, "{enabled?: bool, offset?: samples, destination?: name or null}", always, |e, p| {
             let destination = p.get("destination").map(|value| {
                 if value.is_null() {

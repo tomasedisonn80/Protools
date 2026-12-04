@@ -4,6 +4,7 @@ mod audio_midi;
 mod audiosuite_preview;
 mod bounce;
 mod clap_e2e;
+mod clip_group_processing;
 mod clip_groups;
 mod clip_loop_resize;
 mod commit_multichannel;

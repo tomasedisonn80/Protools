@@ -147,7 +147,7 @@ pub(super) fn path_dialog(id: &str, home: &str, name: &str) -> Option<Dialog> {
         "file.export_sibelius" => ".musicxml",
         "file.print_score" => ".svg",
         "file.export_clip_groups" => ".scgrp",
-        "track.save_preset" => ".json",
+        "track.save_preset" | "setup.midi_studio_export" => ".json",
         _ if id.contains("session") => ".scraft",
         _ => "",
     };

@@ -51,6 +51,8 @@ mod midi_inputs;
 mod midi_clipboard;
 mod midi_panel;
 mod midi_quantize;
+mod midi_studio;
+mod midi_studio_transfer;
 mod missing_audio;
 mod mix_narrow_headers;
 mod mix_separate;

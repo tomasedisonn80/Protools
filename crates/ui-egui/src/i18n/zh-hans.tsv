@@ -325,6 +325,10 @@
 	MIDI Operations Window	MIDI 操作窗口
 	MIDI Real-Time Properties	MIDI 实时属性
 	MIDI Studio...	MIDI 工作室...
+	Export MIDI Studio...	导出 MIDI 工作室...
+	Import MIDI Studio...	导入 MIDI 工作室...
+	MIDI — Export MIDI Studio	MIDI — 导出 MIDI 工作室
+	MIDI — Import MIDI Studio	MIDI — 导入 MIDI 工作室
 	MIDI Thru	MIDI 直通
 	Monitor MIDI on Selected Instrument	在所选乐器轨道上监听 MIDI
 	MIDI Track Offsets	MIDI 轨道偏移
@@ -1895,6 +1899,10 @@ automation	trim	微调
 	Bounce saved, but audio import failed: {error}	混音已保存，但导入音频失败：{error}
 	Bounced and imported {name}	已导出并导入 {name}
 	Link Same-Type Tracks	链接同类型轨道
+groups	Group Key	编组键
+groups	Use an unused letter or a bank number followed by a letter	请使用未分配的字母，或使用库编号加字母
+groups	Shared Group Link Settings	共享编组联动设置
+groups	Follow Shared Group Links	使用共享编组联动设置
 	Suspend Groups	暂停编组联动
 	Shift-drag to move only this fader	按住 Shift 拖动，仅移动此推子
 	Make Highest Priority	设为最高优先级
@@ -2688,3 +2696,27 @@ automation	trim	微调
 	{count} · {rate} fps	{count} · {rate} 帧/秒
 	{name} Collection	{name} 合集
 	Allow playback links in {path}	允许链接 {path} 中的文件进行播放
+	Renderer Monitor Source	渲染器监听源
+	Bounce Monitor Feed…	导出监听信号…
+	Monitor output: {}	监听输出：{}
+	Sampler Macro	采样器宏
+	Macro Position (%)	宏位置 (%)
+	Add Macro Destination	添加宏目标
+	At 0%	在 0% 时
+	At 100%	在 100% 时
+	At 0% for {name}	{name} 在 0% 时的值
+	At 100% for {name}	{name} 在 100% 时的值
+	Remove {name} from Macro	从宏中移除 {name}
+	Edit Sampler Macro	编辑采样器宏
+	Legato Glide	连奏滑音
+	Glide Time	滑音时间
+	MIDI Studio	MIDI 工作室
+	MIDI Input Profiles	MIDI 输入配置
+	New MIDI Profile	新建 MIDI 配置
+	MIDI Profile Name	MIDI 配置名称
+	Bound MIDI Input Port	绑定的 MIDI 输入端口
+	Available MIDI Inputs	可用的 MIDI 输入
+	Profile Channel	配置通道
+	Save MIDI Profile	保存 MIDI 配置
+	Remove MIDI Profile	移除 MIDI 配置
+	Clip Group	片段组

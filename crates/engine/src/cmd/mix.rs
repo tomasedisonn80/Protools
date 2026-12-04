@@ -539,7 +539,7 @@ fn grouped_ids(s: &Session, t: TrackId, attr: &str) -> Vec<TrackId> {
     }
     ids.extend(same_type_mix_members(s, t));
     for g in &s.groups {
-        if links_mix_control(g, t, attr) {
+        if links_mix_control(&s.edit, g, t, attr) {
             for m in &g.members {
                 if !ids.contains(m) {
                     ids.push(*m);
@@ -559,8 +559,8 @@ fn same_type_mix_members(s: &Session, t: TrackId) -> impl Iterator<Item = TrackI
         .flat_map(move |kind| s.tracks.iter().filter(move |track| track.id != t && !track.inactive && track.kind == kind).map(|track| track.id))
 }
 
-fn links_mix_control(group: &soundcraft_model::Group, track: TrackId, attribute: &str) -> bool {
-    group.active && group.mix && group.members.contains(&track) && group.attributes.iter().any(|name| name == attribute)
+fn links_mix_control(edit: &soundcraft_model::EditState, group: &soundcraft_model::Group, track: TrackId, attribute: &str) -> bool {
+    group.active && group.mix && group.members.contains(&track) && crate::group_links::mix_linked(edit, group, attribute)
 }
 
 /// Apply a change to `t` and its active mix-group siblings.
@@ -692,7 +692,7 @@ fn volume_assignments(s: &Session, explicit: &[TrackId], ignore_groups: bool) ->
             let driver = explicit
                 .iter()
                 .copied()
-                .find(|track| links_mix_control(group, *track, "volume") && owners.get(track).is_none_or(|owner| owner == track));
+                .find(|track| links_mix_control(&s.edit, group, *track, "volume") && owners.get(track).is_none_or(|owner| owner == track));
             if let Some(driver) = driver {
                 for &member in &group.members {
                     owners.entry(member).or_insert(driver);

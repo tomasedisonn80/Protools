@@ -9,6 +9,8 @@ use soundcraft_model::{AutoParam, AutomationPoint, Clip, ClipContent, ClipId, Fa
 use soundcraft_time::{Range, SampleRate, Samples, TempoMap};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+pub(crate) mod group_fade;
+pub use group_fade::{GroupCrossfadePreview, preview_group_crossfade};
 pub(crate) mod playlist_cycle;
 mod split_fades;
 
@@ -1381,6 +1383,9 @@ pub fn preview_reshaped_crossfade(s: &Session, track: TrackId, range: Range, sha
 
 /// Change the shape of each selected crossfade in place, keeping its clip and curve boundaries.
 pub fn reshape_crossfades(s: &mut Session, track: TrackId, range: Range, shape: FadeShape) -> usize {
+    if let Some(count) = group_fade::reshape(s, track, range, shape) {
+        return count;
+    }
     let Some(playlist) = s.track_mut(track).and_then(|track| track.playlist_mut()) else { return 0 };
     let mut found = 0;
     for i in 1..playlist.clips.len() {
@@ -1400,6 +1405,11 @@ pub fn reshape_crossfades(s: &mut Session, track: TrackId, range: Range, shape: 
 pub fn create_fades(s: &mut Session, track: TrackId, range: Range, shape: FadeShape) -> usize {
     if range.is_empty() {
         return 0;
+    }
+    match group_fade::plan(s, track, range, shape) {
+        group_fade::Match::Ordinary => {}
+        group_fade::Match::Blocked => return 0,
+        group_fade::Match::External(plan) => return plan.apply(s),
     }
     let handles: HashMap<ClipId, Samples> = {
         let Some(tr) = s.track(track) else { return 0 };
@@ -1437,6 +1447,9 @@ pub fn create_fades(s: &mut Session, track: TrackId, range: Range, shape: FadeSh
 
 /// Remove fades on clips touching `range`.
 pub fn delete_fades(s: &mut Session, track: TrackId, range: Range) -> usize {
+    if let Some(count) = group_fade::delete(s, track, range) {
+        return count;
+    }
     let Some(pl) = s.track_mut(track).and_then(|t| t.playlist_mut()) else { return 0 };
     let mut n = 0;
     let mut touched: HashSet<ClipId> = HashSet::new();

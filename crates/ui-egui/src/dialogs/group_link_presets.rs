@@ -1,4 +1,5 @@
 use crate::{SoundApp, localization::text};
+use serde_json::{Value, json};
 use soundcraft_model::{
     CORE_MIX_GROUP_ATTRIBUTES, INSERT_PARAM_GROUP_ATTRIBUTES, INSERT_SLOTS, MAX_NAME_CHARS, MIX_GROUP_PAN_ATTRIBUTE, SEND_LEVEL_GROUP_ATTRIBUTES,
     SEND_SLOTS,
@@ -36,17 +37,29 @@ impl GroupLinkPreset {
         }
     }
 
-    pub(super) fn enabled_mix_controls(self) -> impl Iterator<Item = &'static str> {
+    fn enabled_mix_controls(self) -> impl Iterator<Item = &'static str> {
         CORE_MIX_GROUP_ATTRIBUTES
             .into_iter()
             .zip(self.mix_controls)
             .filter_map(|(attribute, on)| on.then_some(attribute))
             .chain(self.pan.then_some(MIX_GROUP_PAN_ATTRIBUTE))
     }
+
+    pub(super) fn command_params(self) -> Value {
+        let controls: Vec<_> = self.enabled_mix_controls().collect();
+        let levels: Vec<_> = self.send_levels.into_iter().enumerate().filter_map(|(slot, on)| on.then_some(slot)).collect();
+        let inserts: Vec<_> = self.insert_params.into_iter().enumerate().filter_map(|(slot, on)| on.then_some(slot)).collect();
+        json!({"mix_controls": controls, "send_levels": levels, "insert_params": inserts})
+    }
 }
 
 pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui, name: &mut String, links: &mut GroupLinkPreset) -> bool {
     let focused = preset_controls(app, ui, name, links);
+    show_links(ui, links);
+    focused
+}
+
+pub(super) fn show_links(ui: &mut egui::Ui, links: &mut GroupLinkPreset) {
     ui.label(text("Link mix controls"));
     ui.horizontal_wrapped(|ui| {
         for (label, on) in ["Volume", "Mute", "Solo", "Record Enable"].into_iter().zip(&mut links.mix_controls) {
@@ -67,7 +80,6 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui, name: &mut String, lin
             }
         });
     });
-    focused
 }
 
 fn preset_controls(app: &mut SoundApp, ui: &mut egui::Ui, name: &mut String, links: &mut GroupLinkPreset) -> bool {

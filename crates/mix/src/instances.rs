@@ -1,5 +1,5 @@
 use super::strip::StripWidths;
-use super::{Plugin, Session, SourceAudio, Track, TrackId, main_channels};
+use super::{Plugin, Session, SourceAudio, Track, TrackId};
 use soundcraft_dsp::plugins::convolution::{self, ConvolutionReverb};
 use soundcraft_model::{Insert, freeze::FreezeCache};
 use std::sync::Arc;
@@ -46,10 +46,9 @@ pub(crate) fn frozen_input<'a>(s: &'a Session, track: &Track, widths: &StripWidt
 /// Every plugin slot that requires off-thread preparation, with the channel count
 /// [`MixEngine::sync`] prepares it for. Inactive and master tracks are included (they have strips).
 pub fn instance_specs(s: &Session) -> Vec<InstanceSpec> {
-    let main_ch = main_channels(s);
     let mut out = Vec::new();
     for t in &s.tracks {
-        let widths = StripWidths::new(t, main_ch);
+        let widths = StripWidths::new(t, super::master_path_width(s, t));
         let frozen = frozen_input(s, t, &widths);
         for (i, ins) in t.mixer.inserts.iter().enumerate() {
             if let Some(ins) = ins

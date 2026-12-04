@@ -22,6 +22,8 @@ pub(crate) struct BusBuf {
     pub(crate) buf: Vec<Vec<f32>>,
     /// Age shared by the routed contributions in this block, or Mixed when they differ.
     pub(crate) age: SignalAge,
+    pub(crate) masters: Vec<TrackId>,
+    pub(crate) mastered: bool,
 }
 
 pub(crate) struct PluginSlot {
@@ -483,7 +485,14 @@ fn read_aux_bus(t: &Track, strip: &mut Strip, busses: &HashMap<BusId, BusBuf>, f
             m
         } else {
             let stereo = if ns == 1 { [0.0, 0.0] } else { [-1.0, 1.0] };
-            build_matrix(src.fmt, ns, dst_fmt, nd, &PanSpec { stereo, surround: None, spatial: None, object: None, path: None, divergence: None }, PanLaw::Minus3)
+            build_matrix(
+                src.fmt,
+                ns,
+                dst_fmt,
+                nd,
+                &PanSpec { stereo, surround: None, spatial: None, object: None, path: None, divergence: None },
+                PanLaw::Minus3,
+            )
         };
         apply_matrix(&src.buf, frames, &mut strip.buf[..nd], &m, 1.0);
         return input_age;
@@ -977,9 +986,13 @@ pub(crate) fn apply_params(
 
 /// Sends each stored param (as mapped by `value`) to the plugin when it changed since last time.
 fn apply_values(slot: &mut PluginSlot, ins: &soundcraft_model::Insert, mut value: impl FnMut(&str, f32) -> f32) {
-    if ins.plugin == soundcraft_model::drum_samples::DRUM_SYNTH_ID {
+    let drums = ins.plugin == soundcraft_model::drum_samples::DRUM_SYNTH_ID;
+    if drums {
         slot.plugin.set_drum_delay_sends(&soundcraft_model::drum_samples::drum_delay_sends(ins));
-        // Drum media shares the serialized map. Visit only the instrument's actual controls.
+    }
+    if drums || ins.plugin == "sampler" {
+        // Instrument media and macro assignments share the serialized parameter map.
+        // Visit only the actual DSP controls.
         let params = slot.plugin.info().params;
         if slot.applied.len() != params.len() {
             slot.applied = vec![f32::NAN; params.len()];

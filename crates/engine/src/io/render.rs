@@ -128,7 +128,7 @@ pub fn commit_track(e: &mut Engine, t: TrackId) -> Result<Option<TrackId>> {
 }
 
 fn commit_channel_format(s: &Session, track: &soundcraft_model::Track, editable: bool, bake: bool, through: Option<usize>) -> ChannelFormat {
-    let width = soundcraft_mix::insert_processing_width(track, soundcraft_mix::main_channels(s), through.unwrap_or(usize::MAX));
+    let width = soundcraft_mix::insert_processing_width(track, soundcraft_mix::master_path_width(s, track), through.unwrap_or(usize::MAX));
     let widened = (editable && track.kind == TrackKind::Instrument) || (width == 2 && (track.kind == TrackKind::Audio || editable));
     let native = if track.channels() == 1 && widened { ChannelFormat::Stereo } else { track.format };
     if !bake {

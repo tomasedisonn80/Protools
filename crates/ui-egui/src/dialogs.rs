@@ -22,6 +22,7 @@ mod batch_rename;
 mod batch_track_rename;
 mod bounce_presets;
 mod bounce_sources;
+mod clip_group_gain;
 mod disk_allocation;
 mod duplicate_tracks;
 mod elastic_properties;
@@ -31,9 +32,12 @@ mod field_recorder;
 mod field_recorder_expand;
 pub use fades::FadePreset;
 mod files;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod group_key_tests;
 mod group_link_presets;
 mod import_presets;
 mod marker_numbering;
+mod midi_studio;
 mod missing_audio;
 mod recording_recovery;
 mod session_credits;
@@ -51,6 +55,7 @@ pub(crate) use audiosuite::{audiosuite_window_id, hosted_effect_menu, offline_pr
 pub use files::{NotUnicode, ask_to_save, open_path, open_session_bytes, run_or_ask, takes_path, unicode};
 use files::{OPEN_PENDING, default_dir, open_pending_session, path_dialog};
 pub use group_link_presets::GroupLinkPreset;
+pub use midi_studio::StudioDraft;
 pub use session_credits::CreditsDraft;
 pub use session_import_matches::MatchDraft;
 pub use session_import_profiles::SessionImportAttribute;
@@ -106,6 +111,7 @@ pub enum Dialog {
     DuplicateTracks(duplicate_tracks::DuplicateTracks),
     DeleteFolderTracks(Vec<TrackId>),
     BatchRename(batch_rename::BatchRename),
+    ClipGroupGain(clip_group_gain::GroupGain),
     NumberMarkers(marker_numbering::NumberMarkers),
     BatchTrackRename(batch_track_rename::BatchTrackRename),
     NewSession {
@@ -141,6 +147,7 @@ pub enum Dialog {
     },
     SessionText(session_text::SessionTextDialog),
     SessionCredits(CreditsDraft),
+    MidiStudio(StudioDraft),
     RecoveredMedia {
         path: String,
         rows: Vec<(String, String, bool)>,
@@ -382,13 +389,16 @@ pub enum Dialog {
     Group {
         id: Option<GroupId>,
         name: String,
+        key: String,
         edit: bool,
         mix: bool,
         playlists: bool,
+        follow_shared: bool,
         preset_name: String,
         links: GroupLinkPreset,
         members: Vec<(u64, String, bool)>,
     },
+    SharedGroupLinks(GroupLinkPreset),
     Session {
         frame_rate: String,
         feet_frames_rate: Option<soundcraft_model::FeetFramesRate>,
@@ -616,6 +626,7 @@ impl Dialogs {
             Dialog::SaveSessionCopy { .. } => "save_session_copy",
             Dialog::SessionText(_) => "export_session_text",
             Dialog::SessionCredits(_) => "session_credits",
+            Dialog::MidiStudio(_) => "midi_studio",
             Dialog::MissingPlugins { .. } => "missing_plugins",
             Dialog::RecoveredMedia { .. } => "recovered_media",
             Dialog::RelinkAudio { .. } => "relink_audio",
@@ -633,6 +644,7 @@ impl Dialogs {
             Dialog::RenameClip { .. } => "rename_clip",
             Dialog::CaptureClip { .. } => "capture_clip",
             Dialog::BatchRename(_) => "batch_rename_clips",
+            Dialog::ClipGroupGain(_) => "clip_group_gain",
             Dialog::NumberMarkers(_) => "number_markers",
             Dialog::BatchTrackRename(_) => "batch_rename_tracks",
             Dialog::RenameMarker { .. } => "rename_marker",
@@ -671,6 +683,7 @@ impl Dialogs {
             Dialog::AutoRename { .. } => "auto_rename",
             Dialog::Group { id: None, .. } => "group",
             Dialog::Group { id: Some(_), .. } => "modify_group",
+            Dialog::SharedGroupLinks(_) => "shared_group_links",
             Dialog::Session { .. } => "session",
             Dialog::Loop { .. } => "clip_looping",
             Dialog::ScoreSetup { .. } => "score_setup",
@@ -759,9 +772,11 @@ impl Dialogs {
         self.set(Dialog::Group {
             id: Some(id),
             name: g.name.clone(),
+            key: soundcraft_engine::group_keys::GroupKey::of(g).to_string(),
             edit: g.edit,
             mix: g.mix,
             playlists,
+            follow_shared: soundcraft_engine::group_links::follows_shared(g),
             preset_name: String::new(),
             links: GroupLinkPreset::from_attributes(&g.attributes),
             members,
@@ -1006,6 +1021,7 @@ impl Dialogs {
                 category: String::new(),
                 include_media: false,
             },
+            "setup.midi_studio" => Dialog::MidiStudio(StudioDraft::default()),
             "session.save_copy" => Dialog::SaveSessionCopy {
                 path: if home.is_empty() { format!("{name} Copy.scraft") } else { format!("{home}/{name} Copy/{name}.scraft") },
                 include_picture: false,
@@ -1048,6 +1064,10 @@ impl Dialogs {
                 Dialog::RenumberBars { at, bar }
             }
             "edit.extract_audio_as_midi" => Dialog::AudioMidiExtraction(audio_midi_extract::AudioMidiExtraction::default()),
+            "clip.group_gain" => {
+                let Some(group) = soundcraft_engine::cmd::selected_clip_group_gain(e) else { return false };
+                Dialog::ClipGroupGain(clip_group_gain::GroupGain::new(group))
+            }
             "clip.elastic_properties" => {
                 let Some(properties) = elastic_properties::ElasticProperties::new(e) else { return false };
                 Dialog::ElasticProperties(properties)
@@ -1117,13 +1137,19 @@ impl Dialogs {
                 Dialog::Group {
                     id: None,
                     name: format!("Group {}", s.groups.len() + 1),
+                    key: String::new(),
                     edit: true,
                     mix: true,
                     playlists: false,
+                    follow_shared: false,
                     preset_name: String::new(),
                     links: GroupLinkPreset::default(),
                     members,
                 }
+            }
+            "track.group_shared_links" => {
+                let attributes = soundcraft_engine::group_links::shared_attributes(&e.session().edit);
+                Dialog::SharedGroupLinks(GroupLinkPreset::from_attributes(&attributes))
             }
             "setup.session" => Dialog::Session {
                 frame_rate: e.session().frame_rate.label().into(),
@@ -1338,6 +1364,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
             | "session.save_copy"
             | "session.save_template"
             | "track.save_preset"
+            | "setup.midi_studio_export"
             | "track.bounce"
             | "session.export_missing_plugins"
             | "file.export_mxf_audio"
@@ -1352,6 +1379,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         "file.import_omf" => &["omf"],
         "file.import_clip_groups" => &["scgrp"],
         "file.import_cd_track" => &["cue"],
+        "setup.midi_studio_import" => &["json"],
         _ => &[],
     };
     // Import Audio picks several files at once; every other open dialog takes one.
@@ -1400,7 +1428,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         None => {}
     }
     let file = match cmd {
-        "file.export_session_text" | "file.bounce_movie" => std::path::PathBuf::from(path.as_str()),
+        "file.export_session_text" | "file.bounce_movie" | "setup.midi_studio_export" => std::path::PathBuf::from(path.as_str()),
         "track.bounce" => {
             let path = std::path::PathBuf::from(path.as_str());
             if path.extension().is_none() { path.with_extension("wav") } else { path }
@@ -1799,6 +1827,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::SaveSessionCopy { .. } => "Save Session Copy",
         Dialog::SessionText(_) => "Session Info as Text...",
         Dialog::SessionCredits(_) => "Edit Session Metadata",
+        Dialog::MidiStudio(_) => "MIDI Studio",
         Dialog::MissingPlugins { .. } => "Missing Plug-ins",
         Dialog::RecoveredMedia { .. } => "Recovered Media Names",
         Dialog::MissingAudioFinder(_) => "Find Missing Audio",
@@ -1817,6 +1846,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::RenameClip { .. } => "Rename Clip",
         Dialog::CaptureClip { .. } => "Capture Clip",
         Dialog::BatchRename(_) => "Batch Rename Clips",
+        Dialog::ClipGroupGain(_) => "Group Gain Envelope",
         Dialog::NumberMarkers(_) => "Number Marker Names",
         Dialog::BatchTrackRename(_) => "Batch Rename Tracks",
         Dialog::RenameMarker { .. } => "Rename Marker",
@@ -1857,6 +1887,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::StripSilenceRename { .. } | Dialog::AutoRename { .. } => "Rename Selected Clips",
         Dialog::Group { id: None, .. } => "Create Group",
         Dialog::Group { id: Some(_), .. } => "Modify Group",
+        Dialog::SharedGroupLinks(_) => "Shared Group Link Settings",
         Dialog::Session { .. } => "Session Setup",
         Dialog::Loop { .. } => "Clip Looping",
         Dialog::ScoreSetup { .. } => "Score Setup",
@@ -1900,6 +1931,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::RecoverRecording(recovery) => {
                     record_to_replacement = recovery.show(app, ui, enter);
                 }
+                Dialog::MidiStudio(draft) => keep = draft.form(app, ui),
                 Dialog::SessionCredits(draft) => {
                     action = draft.form(ui).map(|params| ("session.set_metadata".into(), params));
                 }
@@ -1964,6 +1996,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::BatchRename(rename) => {
                     action = rename.show(ui, enter).map(|params| ("clip.rename_batch".into(), params));
                 }
+                Dialog::ClipGroupGain(group) => action = group.show(ui, enter),
                 Dialog::NumberMarkers(numbering) => {
                     action = numbering.show(ui, app.engine.session(), enter).map(|params| ("markers.rename_batch".into(), params));
                 }
@@ -2179,17 +2212,41 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::CopyToSends(copy) => {
                     action = copy_to_sends_form(ui, copy, enter);
                 }
-                Dialog::Group { id, name, edit, mix, playlists, preset_name, links, members } => {
+                Dialog::Group { id, name, key, edit, mix, playlists, follow_shared, preset_name, links, members } => {
                     ui.horizontal(|ui| {
                         ui.label(crate::localization::text("Name"));
                         crate::widgets::named_text_field(ui.text_edit_singleline(name), crate::localization::text("Name"));
                     });
+                    let key_focus = ui
+                        .horizontal(|ui| {
+                            let label = crate::localization::text("Group Key");
+                            ui.label(label);
+                            let next = id.and_then(|id| app.engine.session().group(id)).map_or_else(
+                                || soundcraft_engine::group_keys::GroupKey::next(app.engine.session()),
+                                soundcraft_engine::group_keys::GroupKey::of,
+                            );
+                            let field = ui.add(egui::TextEdit::singleline(key).hint_text(next.to_string()).desired_width(58.0));
+                            let focused = field.has_focus() || field.lost_focus();
+                            crate::widgets::named_text_field(field, label);
+                            focused
+                        })
+                        .inner;
+                    let key_text = key.trim();
+                    let key_valid = key_text.is_empty()
+                        || key_text.parse::<soundcraft_engine::group_keys::GroupKey>().is_ok_and(|key| key.is_available(app.engine.session(), *id));
+                    if !key_valid {
+                        ui.label(crate::localization::text("Use an unused letter or a bank number followed by a letter"));
+                    }
                     ui.horizontal(|ui| {
                         crate::widgets::checkbox(ui, edit, crate::localization::text("Edit group"));
                         crate::widgets::checkbox(ui, mix, crate::localization::text("Mix group"));
                     });
                     crate::widgets::checkbox(ui, playlists, crate::localization::text("Link playlist selection"));
-                    let preset_name_focused = ui.add_enabled_ui(*mix, |ui| group_link_presets::show(app, ui, preset_name, links)).inner;
+                    ui.add_enabled_ui(*mix, |ui| {
+                        crate::widgets::checkbox(ui, follow_shared, crate::localization::text("Follow Shared Group Links"));
+                    });
+                    let preset_name_focused =
+                        ui.add_enabled_ui(*mix && !*follow_shared, |ui| group_link_presets::show(app, ui, preset_name, links)).inner;
                     ui.label(crate::localization::text("Tracks"));
                     egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
                         for (_, n, on) in members.iter_mut() {
@@ -2198,14 +2255,17 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     });
                     let ids: Vec<u64> = members.iter().filter(|m| m.2).map(|m| m.0).collect();
                     // Both commands reject an empty group, so don't offer an OK that can only fail.
-                    if buttons_enabled(ui, "OK", enter && !preset_name_focused, !ids.is_empty()) {
-                        let controls: Vec<_> = links.enabled_mix_controls().collect();
-                        let levels: Vec<_> = links.send_levels.iter().enumerate().filter_map(|(slot, on)| on.then_some(slot)).collect();
-                        let inserts: Vec<_> = links.insert_params.iter().enumerate().filter_map(|(slot, on)| on.then_some(slot)).collect();
-                        let mut params = json!({
-                            "name": name, "edit": edit, "mix": mix, "playlists": playlists, "tracks": ids,
-                            "mix_controls": controls, "send_levels": levels, "insert_params": inserts,
-                        });
+                    if buttons_enabled(ui, "OK", enter && !preset_name_focused && !key_focus, !ids.is_empty() && key_valid) {
+                        let mut params = links.command_params();
+                        params["name"] = json!(name);
+                        params["edit"] = json!(edit);
+                        params["mix"] = json!(mix);
+                        params["playlists"] = json!(playlists);
+                        params["tracks"] = json!(ids);
+                        params["follow_shared"] = json!(follow_shared);
+                        if !key_text.is_empty() {
+                            params["key"] = json!(key_text);
+                        }
                         let cmd = match id {
                             Some(g) => {
                                 params["group"] = json!(g.0);
@@ -2214,6 +2274,12 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                             None => "track.group",
                         };
                         action = Some((cmd.into(), params));
+                    }
+                }
+                Dialog::SharedGroupLinks(links) => {
+                    group_link_presets::show_links(ui, links);
+                    if buttons(ui, "OK", enter) {
+                        action = Some(("track.group_shared_links".into(), links.command_params()));
                     }
                 }
                 dialog @ Dialog::Session { .. } => {

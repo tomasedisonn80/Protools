@@ -1036,9 +1036,10 @@ impl AudioState {
             let i0 = self.read.floor() as usize;
             let fr = (self.read - i0 as f64) as f32;
             let sounding = self.playing || monitoring;
-            let nch = self.pending.len();
+            let monitor_output = self.monitor.bus.and_then(|bus| self.mix.bus_audio(bus)).unwrap_or(&self.pending);
+            let nch = monitor_output.len();
             let sample = |c: usize| {
-                let ch = self.pending.get(c);
+                let ch = monitor_output.get(c);
                 let a = ch.and_then(|v| v.get(i0)).copied().unwrap_or(0.0);
                 // `pending` is BLOCK long; only `pending_len` frames are valid. Hold the last one at the edge.
                 let b = if i0 + 1 < self.pending_len { ch.and_then(|v| v.get(i0 + 1)).copied().unwrap_or(a) } else { a };
@@ -1441,6 +1442,7 @@ impl Side {
 }
 
 struct MonitorGains {
+    bus: Option<soundcraft_model::BusId>,
     trim: [f32; MAX_CHANNELS],
     stereo: [(f32, f32); MAX_CHANNELS],
 }
@@ -1450,8 +1452,9 @@ impl MonitorGains {
         use soundcraft_dsp::db_to_gain;
 
         let profile = Profile::read(&session.edit);
-        let format = session.main_format();
-        let mut gains = Self { trim: [db_to_gain(profile.trim_db[0]); MAX_CHANNELS], stereo: [(0.0, 0.0); MAX_CHANNELS] };
+        let bus = soundcraft_model::renderer_monitor::bus(session);
+        let format = bus.map_or_else(|| session.main_format(), |bus| bus.format);
+        let mut gains = Self { bus: bus.map(|bus| bus.id), trim: [db_to_gain(profile.trim_db[0]); MAX_CHANNELS], stereo: [(0.0, 0.0); MAX_CHANNELS] };
         let speakers = format.speakers();
         if speakers.len() == format.channels() {
             for ((trim, fold), &speaker) in gains.trim.iter_mut().zip(&mut gains.stereo).zip(speakers) {

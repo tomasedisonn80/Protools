@@ -7,6 +7,8 @@ use soundcraft_model::{ClipId, TrackId};
 use soundcraft_time::{Range, Samples};
 use std::sync::OnceLock;
 
+mod midi_studio;
+pub use midi_studio::{MidiStudioProfile, midi_studio_input_alias, midi_studio_profiles};
 mod aaf;
 mod audio_midi;
 mod audiosuite;
@@ -49,6 +51,7 @@ mod plugin_state;
 mod query;
 mod room_tone;
 pub(crate) mod sampler;
+pub mod sampler_macro;
 mod setup_more;
 pub use setup_more::{
     ExternalTimecodeSpan, MIDI_SURFACE_PARAMETER_CC, RecordLocks, external_timecode_span, midi_machine_control, midi_machine_control_output,
@@ -77,6 +80,8 @@ pub(crate) use clip::loop_resize::convert_copy_rate as convert_loop_copy_rate;
 pub(crate) use clip::loop_resize::original as loop_template_source;
 pub use clip::loop_resize::{is_loop_period_edge, is_loop_resize_edge, loop_move_clips};
 pub(crate) use clip::{prepare_elastic_clip, warp_original};
+pub(crate) use clip_groups::composite_span as clip_group_span;
+pub use clip_groups::gain::{ClipGroupGain, selected as selected_clip_group_gain};
 pub use clip_groups::members as clip_group_members;
 pub use clip_groups::trim::is_member as is_clip_group_trim_member;
 pub(crate) use clip_groups::trim::retained_sources as trimmed_group_sources;
@@ -241,6 +246,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(plugin_state::specs());
         v.extend(instrument::specs());
         v.extend(sampler::specs());
+        v.extend(sampler_macro::specs());
         v.extend(drum_samples::specs());
         v.extend(drum_pattern::specs());
         v.extend(drum_pattern_export::specs());

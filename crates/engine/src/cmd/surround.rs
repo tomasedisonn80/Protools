@@ -25,6 +25,7 @@ pub fn specs() -> Vec<CommandSpec> {
         glide::spec(),
         height_commit::spec(),
         renderer_motion::spec(),
+        cmd!("setup.renderer_monitor_bus", "Select Renderer Monitor Bus", [], None, "{bus?: id|null}", always, renderer_monitor_bus),
         cmd!(
             "setup.renderer_monitor",
             "Renderer Monitor Profile",
@@ -398,4 +399,24 @@ fn renderer_monitor_profile(engine: &mut Engine, args: &Value) -> Result<Value> 
         profile.store(&mut engine.session_mut().edit);
     }
     Ok(json!({"profile":profile}))
+}
+
+fn renderer_monitor_bus(engine: &mut Engine, params: &Value) -> Result<Value> {
+    use soundcraft_model::{BusId, renderer_monitor};
+    let current = renderer_monitor::bus(engine.session()).map(|bus| bus.id);
+    let Some(value) = params.get("bus") else { return Ok(json!({"bus":current})) };
+    let bus = if value.is_null() {
+        None
+    } else {
+        let id = value
+            .as_u64()
+            .map(BusId)
+            .filter(|&id| renderer_monitor::available(engine.session(), id))
+            .ok_or_else(|| bad("setup.renderer_monitor_bus", "select an existing mix bus outside the raw renderer inputs"))?;
+        Some(id)
+    };
+    if current != bus {
+        renderer_monitor::set_bus(&mut engine.session_mut().edit, bus);
+    }
+    Ok(json!({"bus":bus}))
 }
