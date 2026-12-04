@@ -167,6 +167,7 @@ fn services(log_dir: Option<std::path::PathBuf>) -> Services {
             let d = match purpose {
                 "session.open" | "file.import_session_data" | "shared_project.open" => d.add_filter("SoundCraft Session", &["scraft"]),
                 "setup.midi_studio_import" => d.add_filter("SoundCraft MIDI Studio", &["json"]),
+                "setup.io_profile_import" => d.add_filter("SoundCraft I/O Profile", &["json"]),
                 "workspace.catalog_open" => d.add_filter("SoundCraft Media Catalog", &["json"]),
                 "file.import_aaf" => d.add_filter("AAF session data", &["aaf"]),
                 "setup.import_midi_patch_names" => d.add_filter("MIDI Name Document", &["midnam"]),
@@ -209,6 +210,7 @@ fn services(log_dir: Option<std::path::PathBuf>) -> Services {
                 "ui.save_logs" => rfd::FileDialog::new().add_filter("ZIP archive", &["zip"]),
                 "track.save_preset" => rfd::FileDialog::new().add_filter("SoundCraft Track Preset", &["json"]),
                 "setup.midi_studio_export" => rfd::FileDialog::new().add_filter("SoundCraft MIDI Studio", &["json"]),
+                "setup.io_profile_export" => rfd::FileDialog::new().add_filter("SoundCraft I/O Profile", &["json"]),
                 "workspace.catalog_create" => rfd::FileDialog::new().add_filter("SoundCraft Media Catalog", &["json"]),
                 "file.export_renderer_preset" => rfd::FileDialog::new().add_filter("SoundCraft Renderer Preset", &["json"]),
                 "file.export_aaf_report" | "session.export_missing_plugins" => rfd::FileDialog::new().add_filter("JSON report", &["json"]),

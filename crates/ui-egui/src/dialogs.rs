@@ -1442,6 +1442,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
             | "track.save_preset"
             | "setup.midi_studio_export"
             | "clip.save_effects_preset"
+            | "setup.io_profile_export"
             | "track.bounce"
             | "session.export_missing_plugins"
             | "file.export_mxf_audio"
@@ -1460,7 +1461,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         "file.import_clip_groups" => &["scgrp"],
         "setup.import_midi_patch_names" => &["midnam"],
         "file.import_cd_track" => &["cue"],
-        "setup.midi_studio_import" => &["json"],
+        "setup.midi_studio_import" | "setup.io_profile_import" => &["json"],
         _ => &[],
     };
     // Import Audio picks several files at once; every other open dialog takes one.
@@ -1509,7 +1510,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         None => {}
     }
     let file = match cmd {
-        "file.export_session_text" | "file.bounce_movie" | "setup.midi_studio_export" | "file.export_adm" | "file.export_adm_bundle" => std::path::PathBuf::from(path.as_str()),
+        "file.export_session_text" | "file.bounce_movie" | "setup.midi_studio_export" | "setup.io_profile_export" | "file.export_adm" | "file.export_adm_bundle" => std::path::PathBuf::from(path.as_str()),
         "track.bounce" => {
             let path = std::path::PathBuf::from(path.as_str());
             if path.extension().is_none() { path.with_extension("wav") } else { path }
@@ -2959,6 +2960,12 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
                 let count = v["tracks"].as_array().map_or(0, Vec::len);
                 app.ui.status = crate::localized_format!("Imported {} version track(s)", count);
             }
+            Ok(_) if cmd == "setup.io_profile_export" => {
+                app.ui.status = crate::localization::text("I/O profile exported.").into();
+            }
+            Ok(_) if cmd == "setup.io_profile_import" => {
+                app.ui.status = crate::localization::text("I/O profile imported.").into();
+            }
             Ok(v) if cmd == "file.export_clips" => {
                 app.ui.status = crate::localized_format!("Exported {} clip(s) to {}", v["written"], v["dir"].as_str().unwrap_or_default());
             }
@@ -2988,6 +2995,7 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
             Err(e) => {
                 app.ui.status = e;
                 return recovering
+                    || matches!(cmd, "setup.io_profile_export" | "setup.io_profile_import")
                     || matches!(
                         dialog,
                         Dialog::NewSession { .. }

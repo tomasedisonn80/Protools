@@ -229,6 +229,16 @@ restore a retained snapshot into a separate working copy. Manual milestones
 retain their content and media independently of the automatic limit. The
 shared directory can stay disconnected while you use cached checkpoints.
 
+## I/O profiles
+
+**Setup › Export I/O Profile** writes a SoundCraft JSON profile tagged
+`soundcraft-io-profile` with schema version 1. It records bus names, channel
+layouts, output names, zero-based hardware starting channels and optional
+path colors. **Import I/O Profile** adds compatible named paths to the current
+session and preserves existing track routes, session settings and path order.
+If a path name already has different assignments or a different width, the
+app rejects the import before changing the session.
+
 ## Revision history
 
 | Date | Change | Summary |

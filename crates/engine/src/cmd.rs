@@ -47,6 +47,7 @@ mod file;
 mod groove;
 mod health;
 mod instrument;
+mod io_profiles;
 mod marker_batch;
 mod midi;
 mod midi_patch;
@@ -265,6 +266,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(auto_rename::specs());
         v.extend(event_more::specs());
         v.extend(setup_more::specs());
+        v.extend(io_profiles::specs());
         v.extend(clap::specs());
         v.extend(vst3::specs());
         v.extend(surround::specs());

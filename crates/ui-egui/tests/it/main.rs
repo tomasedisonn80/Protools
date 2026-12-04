@@ -47,6 +47,7 @@ mod import_browse;
 mod import_bwf;
 mod import_depth;
 mod import_pull_rate;
+mod io_profiles;
 mod key_families;
 mod linear_timecode;
 mod linear_timecode_input;
