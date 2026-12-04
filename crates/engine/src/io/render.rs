@@ -239,9 +239,7 @@ fn commit_render(
         let range = Range::new(0, end);
         (range, soundcraft_mix::render_track_pre_fader(s, t, range))
     };
-    if audio.len() != fmt.channels() || audio.iter().any(|channel| channel.len() as Samples != range.len()) {
-        return Err(EngineError::Io("track commit did not render the complete channel format and range".into()));
-    }
+    validate_commit_audio(&audio, fmt, range)?;
     if let Some(precision) = precision {
         precision.apply(&mut audio);
     }
@@ -336,6 +334,13 @@ fn commit_render(
         }
     }
     Ok(Some(nt))
+}
+
+fn validate_commit_audio(audio: &[Vec<f32>], format: ChannelFormat, range: Range) -> Result<()> {
+    if audio.len() != format.channels() || audio.iter().any(|channel| channel.len() as Samples != range.len()) {
+        return Err(EngineError::Io("track commit did not render the complete channel format and range".into()));
+    }
+    Ok(())
 }
 
 fn carry_unrendered_routing(s: &mut Session, source: TrackId, committed: TrackId, source_kind: TrackKind, baked: bool) {
