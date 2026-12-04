@@ -25,6 +25,8 @@ struct Channel {
     index: u16,
     uid: String,
     format: String,
+    stream: String,
+    track_format: String,
 }
 
 pub(crate) fn write(session: &Session, path: &Path, ids: &[TrackId], range: Range, renders: &[ChannelFormat]) -> Result<Value> {
@@ -49,7 +51,16 @@ pub(crate) fn write(session: &Session, path: &Path, ids: &[TrackId], range: Rang
         let kind = if object { 3 } else { 1 };
         let component_id = 0x1001 + number;
         let channels = (physical + 1..=physical + channel_count)
-            .map(|index| Channel { index: index as u16, uid: format!("ATU_{index:08X}"), format: format!("AC_{kind:04X}{:04X}", 0x1000 + index) })
+            .map(|index| {
+                let code = format!("{kind:04X}{:04X}", 0x1000 + index);
+                Channel {
+                    index: index as u16,
+                    uid: format!("ATU_{index:08X}"),
+                    format: format!("AC_{code}"),
+                    stream: format!("AS_{code}"),
+                    track_format: format!("AT_{code}_01"),
+                }
+            })
             .collect();
         physical += channel_count;
         components.push(Component {
@@ -170,7 +181,7 @@ fn render_versions(
 fn metadata(session: &Session, components: &[Component<'_>], channels: u16, range: Range) -> Result<(String, Vec<u8>)> {
     let rate = session.sample_rate.hz();
     let mut document = Writer::document();
-    document.tag("ebuCoreMain").attr("xmlns", "urn:ebu:metadata-schema:ebuCore_2019").open();
+    document.tag("ebuCoreMain").attr("xmlns", "urn:ebu:metadata-schema:ebuCore_2017").open();
     document.tag("coreMetadata").open();
     document.tag("format").open();
     document.tag("audioFormatExtended").attr("version", "ITU-R_BS.2076-2").open();
@@ -205,8 +216,7 @@ fn metadata(session: &Session, components: &[Component<'_>], channels: u16, rang
             document.tag("audioTrackUIDRef").text(&channel.uid);
             chna.extend_from_slice(&channel.index.to_le_bytes());
             chna.extend_from_slice(channel.uid.as_bytes());
-            chna.extend_from_slice(channel.format.as_bytes());
-            chna.extend_from_slice(&[0; 3]);
+            chna.extend_from_slice(channel.track_format.as_bytes());
             chna.extend_from_slice(component.pack.as_bytes());
             chna.push(0);
         }
@@ -249,8 +259,27 @@ fn metadata(session: &Session, components: &[Component<'_>], channels: u16, rang
             document.close();
         }
         for channel in &component.channels {
-            document.tag("audioTrackUID").attr("UID", &channel.uid).attr("sampleRate", rate).attr("bitDepth", 24).open();
+            document
+                .tag("audioStreamFormat")
+                .attr("audioStreamFormatID", &channel.stream)
+                .attr("audioStreamFormatName", "PCM stream")
+                .attr("formatLabel", "0001")
+                .attr("formatDefinition", "PCM")
+                .open();
             document.tag("audioChannelFormatIDRef").text(&channel.format);
+            document.tag("audioTrackFormatIDRef").text(&channel.track_format);
+            document.close();
+            document
+                .tag("audioTrackFormat")
+                .attr("audioTrackFormatID", &channel.track_format)
+                .attr("audioTrackFormatName", "PCM track")
+                .attr("formatLabel", "0001")
+                .attr("formatDefinition", "PCM")
+                .open();
+            document.tag("audioStreamFormatIDRef").text(&channel.stream);
+            document.close();
+            document.tag("audioTrackUID").attr("UID", &channel.uid).attr("sampleRate", rate).attr("bitDepth", 24).open();
+            document.tag("audioTrackFormatIDRef").text(&channel.track_format);
             document.tag("audioPackFormatIDRef").text(&component.pack);
             document.close();
         }
@@ -337,7 +366,8 @@ fn bed_block(xml: &mut Writer, channel: &Channel, speaker: Speaker) {
 fn sample_time(samples: Samples, rate: u32) -> String {
     let count = samples / i64::from(rate);
     let remainder = samples % i64::from(rate);
-    format!("{:02}:{:02}:{:02}.{remainder}S{rate}", count / 3600, (count / 60) % 60, count % 60)
+    let fraction = i128::from(remainder) * 1_000_000_000_000 / i128::from(rate);
+    format!("{:02}:{:02}:{:02}.{fraction:012}", count / 3600, (count / 60) % 60, count % 60)
 }
 
 fn append_chunk(wave: &mut Vec<u8>, id: &[u8; 4], chunk: &[u8]) {
