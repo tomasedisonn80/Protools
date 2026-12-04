@@ -21,14 +21,21 @@ fn offline_effect_audition_is_a_transport_request_without_a_session_edit() {
     let undo = engine.undo_history().len();
     let dry = soundcraft_mix::render_clips(engine.session(), track, before.find_clip(id).unwrap().1.range());
     engine.execute("audiosuite.preview", &json!({"process": "invert"})).unwrap();
-    let [TransportRequest::OfflinePreview(audio)] = engine.transport_requests.as_slice() else {
+    let [TransportRequest::OfflinePreview(audition)] = engine.transport_requests.as_slice() else {
         panic!("expected one audition request");
     };
-    assert_eq!(audio.sample_rate, rate);
-    assert_eq!(audio.frames(), dry[0].len());
-    for (wet, dry) in audio.channels.iter().flatten().zip(dry.iter().flatten()) {
+    assert_eq!(audition.processed.sample_rate, rate);
+    assert_eq!(audition.processed.frames(), dry[0].len());
+    assert_eq!(audition.dry.channels, dry);
+    for (wet, dry) in audition.processed.channels.iter().flatten().zip(dry.iter().flatten()) {
         assert!((wet + dry).abs() < 1e-6);
     }
+    assert!(!audition.bypass);
+    engine.transport_requests.clear();
+    for bypass in [true, false] {
+        engine.execute("audiosuite.preview_bypass", &json!({"value": bypass})).unwrap();
+    }
+    assert_eq!(engine.transport_requests, [TransportRequest::OfflinePreviewBypass(true), TransportRequest::OfflinePreviewBypass(false)]);
     engine.transport_requests.clear();
     engine.execute("audiosuite.stop_preview", &json!({})).unwrap();
     assert_eq!(engine.transport_requests, [TransportRequest::StopOfflinePreview]);

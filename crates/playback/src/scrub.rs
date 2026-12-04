@@ -38,25 +38,62 @@ impl ScrubOutput {
     }
 
     pub(crate) fn mix_into(&self, out: &mut [f32], channels: usize) {
-        self.write_into(out, channels, false);
-    }
-
-    pub(crate) fn monitor(&self, out: &mut [f32], channels: usize) {
-        self.write_into(out, channels, true);
-    }
-
-    fn write_into(&self, out: &mut [f32], channels: usize, replace: bool) {
         let Ok(mut queue) = self.0.try_lock() else { return };
         for frame in out.chunks_exact_mut(channels.max(1)) {
             let Some([left, right]) = queue.pop_front() else { break };
-            if replace {
-                frame.fill(0.0);
-            }
             if let [mono] = frame {
                 *mono = super::callback::out_sample(*mono + 0.5 * left + 0.5 * right);
             } else if let [l, r, ..] = frame {
                 *l = super::callback::out_sample(*l + left);
                 *r = super::callback::out_sample(*r + right);
+            }
+        }
+    }
+}
+
+/// Device-rate audition audio. Both versions share one cursor so a bypass toggle keeps time.
+#[derive(Default)]
+pub(crate) struct OfflineAudition(Mutex<OfflineSamples>);
+
+#[derive(Default)]
+struct OfflineSamples {
+    processed: Vec<[f32; 2]>,
+    dry: Vec<[f32; 2]>,
+    cursor: usize,
+    bypass: bool,
+}
+
+impl OfflineAudition {
+    pub(crate) fn replace(&self, processed: Vec<[f32; 2]>, dry: Vec<[f32; 2]>, bypass: bool) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = OfflineSamples { processed, dry, cursor: 0, bypass };
+    }
+
+    pub(crate) fn clear(&self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = OfflineSamples::default();
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        let audition = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        audition.cursor < audition.processed.len()
+    }
+
+    pub(crate) fn set_bypass(&self, bypass: bool) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).bypass = bypass;
+    }
+
+    pub(crate) fn monitor(&self, out: &mut [f32], channels: usize) {
+        let Ok(mut audition) = self.0.try_lock() else { return };
+        for frame in out.chunks_exact_mut(channels.max(1)) {
+            let cursor = audition.cursor;
+            let Some(&processed) = audition.processed.get(cursor) else { break };
+            let [left, right] = if audition.bypass { audition.dry.get(cursor).copied().unwrap_or_default() } else { processed };
+            audition.cursor += 1;
+            frame.fill(0.0);
+            if let [mono] = frame {
+                *mono = super::callback::out_sample(0.5 * left + 0.5 * right);
+            } else if let [l, r, ..] = frame {
+                *l = left;
+                *r = right;
             }
         }
     }
@@ -133,5 +170,32 @@ fn declick(frames: &mut [[f32; 2]], rate: u32) {
             frame[0] *= gain;
             frame[1] *= gain;
         }
+    }
+}
+
+#[cfg(test)]
+mod offline_audition_tests {
+    use super::OfflineAudition;
+
+    #[test]
+    fn bypass_switches_the_audition_without_restarting_its_sample_cursor() {
+        let audition = OfflineAudition::default();
+        let dry = vec![[0.1, 0.3], [0.2, 0.4], [0.3, 0.5]];
+        let wet = dry.iter().map(|&[l, r]| [-l, -r]).collect::<Vec<_>>();
+        audition.replace(wet.clone(), dry.clone(), false);
+        let mut frame = [0.8; 2];
+        audition.monitor(&mut frame, 2);
+        assert_eq!(frame, wet[0]);
+        audition.set_bypass(true);
+        audition.monitor(&mut frame, 2);
+        assert_eq!(frame, dry[1]);
+        audition.set_bypass(false);
+        audition.monitor(&mut frame, 2);
+        assert_eq!(frame, wet[2]);
+        assert!(!audition.active());
+        let normal = [0.7, 0.75];
+        frame = normal;
+        audition.monitor(&mut frame, 2);
+        assert_eq!(frame, normal);
     }
 }

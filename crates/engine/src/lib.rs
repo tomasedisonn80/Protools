@@ -104,9 +104,18 @@ pub enum TransportRequest {
     HalfSpeed,
     Scrub(Samples),
     /// Audition audio prepared from a private snapshot of the current edit.
-    OfflinePreview(#[serde(skip)] Arc<craft_audio::AudioBuffer>),
+    OfflinePreview(#[serde(skip)] Arc<OfflinePreview>),
+    OfflinePreviewBypass(bool),
     StopOfflinePreview,
     AllNotesOff,
+}
+
+/// Time-aligned dry and processed audio for one audition. The player chooses which to monitor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OfflinePreview {
+    pub dry: craft_audio::AudioBuffer,
+    pub processed: craft_audio::AudioBuffer,
+    pub bypass: bool,
 }
 
 /// Snapshot of the transport reported back by the host (playback position etc.).

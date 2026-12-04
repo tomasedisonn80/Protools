@@ -28,6 +28,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Move Later" => "Mover para baixo",
         "Remove the alternate playlist {name} from this track?" => "Remover a playlist alternativa {name} desta faixa?",
         "No audio output is available for audition." => "Não há saída de áudio disponível para a pré-escuta.",
+        "Preview Bypass" => "Pré-escuta sem efeito",
         "Band Pass" => "Passa-faixa",
         "High Pass" => "Passa-altas",
         "Low Pass" => "Passa-baixas",

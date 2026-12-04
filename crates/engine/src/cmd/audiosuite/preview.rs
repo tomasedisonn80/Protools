@@ -2,22 +2,33 @@ use super::{
     AudioBuffer, Clip, ClipId, Engine, Range, Result, Session, TransportRequest, Value, bad, clip_ids_param, json, process_with_budget, range_param,
     str_param, tracks_param,
 };
+use crate::OfflinePreview;
+use soundcraft_model::{ChannelFormat, TrackId};
 use std::collections::HashSet;
 use std::sync::Arc;
 
 const COMMAND: &str = "audiosuite.preview";
+const BYPASS: &str = "audiosuite.preview_bypass";
 /// Protect the temporary render and preview stereo buffers independently of the Render limit.
 const MAX_AUDITION_SAMPLES: usize = 1 << 24;
 const AUDITION_SECONDS: u32 = 30;
 
+pub(super) fn bypass(e: &mut Engine, params: &Value) -> Result<Value> {
+    let bypass = params["value"].as_bool().ok_or_else(|| bad(BYPASS, "`value` must be a boolean"))?;
+    e.transport_requests.push(TransportRequest::OfflinePreviewBypass(bypass));
+    Ok(json!({"queued": true, "bypass": bypass}))
+}
+
 pub(super) fn start(e: &mut Engine, params: &Value) -> Result<Value> {
     let mut preview_params = params.as_object().cloned().ok_or_else(|| bad(COMMAND, "expected processing options"))?;
+    let bypass = match preview_params.remove("bypass") {
+        Some(value) => value.as_bool().ok_or_else(|| bad(COMMAND, "`bypass` must be a boolean"))?,
+        None => false,
+    };
     preview_params.insert("use_in_playlist".into(), Value::Bool(true));
-    let mut targets = clip_ids_param(e, params).into_iter().collect::<HashSet<_>>();
-    require_online_sources(e, params, &targets)?;
+    let (input_clips, selection) = inputs(e, params)?;
     let mut snapshot = e.session().clone();
-    // Render onto a private timeline so audition hears the same fades, retained gain and
-    // handles as a placed result. Edit protection only applies to the user's timeline.
+    // Place the result temporarily to preserve the same fades, gain and handles heard after Render.
     for track in &mut snapshot.tracks {
         if let Some(playlist) = track.playlist_mut() {
             for clip in &mut playlist.clips {
@@ -28,79 +39,108 @@ pub(super) fn start(e: &mut Engine, params: &Value) -> Result<Value> {
     }
     let mut preview = Engine::new(snapshot);
     let rendered = process_with_budget(&mut preview, &Value::Object(preview_params), MAX_AUDITION_SAMPLES)?;
-    if let Some(new) = rendered["clips"].as_array() {
-        targets = new.iter().filter_map(|id| id.as_u64().map(ClipId)).collect();
+    let output_clips = if let Some(new) = rendered["clips"].as_array() {
+        new.iter().filter_map(|id| id.as_u64().map(ClipId)).collect()
     } else {
-        targets.retain(|id| {
-            preview.session().find_clip(*id).and_then(|(_, clip)| clip.source()) != e.session().find_clip(*id).and_then(|(_, clip)| clip.source())
-        });
-    }
-    let audio = isolate_and_listen(preview.session_mut(), &targets)?;
-    let frames = audio.frames();
-    e.transport_requests.push(TransportRequest::OfflinePreview(Arc::new(audio)));
-    Ok(json!({"queued": true, "frames": frames}))
-}
-
-fn require_online_sources(e: &Engine, params: &Value, targets: &HashSet<ClipId>) -> Result<()> {
-    let name = str_param(params, "process").or_else(|| str_param(params, "plugin")).unwrap_or_default();
-    let s = e.session();
-    let missing = |clip: &Clip| clip.source().is_some_and(|source| s.pool.get(source).is_none_or(|audio| audio.frames() == 0));
-    let unavailable = if soundcraft_dsp::is_generator(name) {
-        false
-    } else if params["continuous"].as_bool() == Some(true) {
-        let range = range_param(e, COMMAND, params)?;
-        tracks_param(e, COMMAND, params)?
-            .into_iter()
-            .filter_map(|id| s.track(id))
-            .flat_map(|track| track.clips())
-            .any(|clip| range.overlaps(&clip.range()) && missing(clip))
-    } else {
-        targets.iter().filter_map(|id| s.find_clip(*id)).any(|(_, clip)| missing(clip))
+        input_clips.iter().copied().filter(|id| source_id(preview.session(), *id) != source_id(e.session(), *id)).collect()
     };
-    if unavailable {
-        return Err(bad(COMMAND, "Audio sources must be online to audition an offline effect."));
-    }
-    Ok(())
-}
-
-fn isolate_and_listen(s: &mut Session, targets: &HashSet<ClipId>) -> Result<AudioBuffer> {
-    let mut tracks = Vec::new();
-    let mut span = None::<Range>;
-    for track in &mut s.tracks {
-        let id = track.id;
-        let format = track.format;
-        let Some(playlist) = track.playlist_mut() else { continue };
-        playlist.clips.retain(|clip| clip.is_audio() && targets.contains(&clip.id));
-        if playlist.clips.is_empty() {
-            continue;
-        }
-        for clip in &playlist.clips {
-            let range = clip.range();
-            span = Some(span.map_or(range, |span| Range::new(span.start.min(range.start), span.end.max(range.end))));
-        }
-        tracks.push((id, format));
-    }
-    let span = span.ok_or_else(|| bad(COMMAND, "Select audio to audition."))?;
-    let sample_rate = s.sample_rate.hz();
-    let width = tracks.iter().map(|(_, format)| format.channels()).max().unwrap_or(2).max(2);
-    let max_frames = (sample_rate.saturating_mul(AUDITION_SECONDS) as usize).min(MAX_AUDITION_SAMPLES / width);
+    let mut dry_snapshot = e.session().clone();
+    let original = Focus::new(&mut dry_snapshot, &input_clips);
+    let processed = Focus::new(preview.session_mut(), &output_clips);
+    let output = processed.span.ok_or_else(|| bad(COMMAND, "Select audio to audition."))?;
+    let span = selection.or_else(|| original.span.map(|input| union(input, output))).unwrap_or(output);
+    let sample_rate = e.session().sample_rate.hz();
+    let max_width = original.width().max(processed.width()).max(2);
+    let max_frames = (sample_rate.saturating_mul(AUDITION_SECONDS) as usize).min(MAX_AUDITION_SAMPLES / max_width);
     let frames = (span.len() as usize).min(max_frames);
     if frames == 0 {
         return Err(bad(COMMAND, "The audition has no audio."));
     }
     let range = Range::new(span.start, span.start.saturating_add(frames as i64));
-    let mut channels = vec![vec![0.0; frames]; 2];
-    for (track, format) in tracks {
-        let audio = soundcraft_mix::render_clips(s, track, range);
-        let audio = soundcraft_mix::fold_down_stereo(format, &audio);
-        for (index, out) in channels.iter_mut().enumerate() {
-            if let Some(input) = audio.get(index).or_else(|| audio.first()) {
-                let gain = if audio.len() == 1 { std::f32::consts::FRAC_1_SQRT_2 } else { 1.0 };
-                for (out, input) in out.iter_mut().zip(input) {
-                    *out += input * gain;
+    let dry = original.listen(&dry_snapshot, range, frames);
+    let processed = processed.listen(preview.session(), range, frames);
+    e.transport_requests.push(TransportRequest::OfflinePreview(Arc::new(OfflinePreview { dry, processed, bypass })));
+    Ok(json!({"queued": true, "frames": frames, "bypass": bypass}))
+}
+
+fn source_id(s: &Session, id: ClipId) -> Option<soundcraft_model::SourceId> {
+    s.find_clip(id).and_then(|(_, clip)| clip.source())
+}
+
+fn inputs(e: &Engine, params: &Value) -> Result<(HashSet<ClipId>, Option<Range>)> {
+    let name = str_param(params, "process").or_else(|| str_param(params, "plugin")).unwrap_or_default();
+    let generator = soundcraft_dsp::is_generator(name);
+    let s = e.session();
+    let missing = |clip: &Clip| clip.source().is_some_and(|source| s.pool.get(source).is_none_or(|audio| audio.frames() == 0));
+    let range = if params["continuous"].as_bool() == Some(true) || (generator && params.get("clip").is_none() && params.get("clips").is_none()) {
+        let range = range_param(e, COMMAND, params)?;
+        (!range.is_empty()).then_some(range)
+    } else {
+        None
+    };
+    let clips = if let Some(range) = range {
+        tracks_param(e, COMMAND, params)?
+            .into_iter()
+            .filter_map(|id| s.track(id))
+            .flat_map(|track| track.clips())
+            .filter(|clip| clip.is_audio() && range.overlaps(&clip.range()))
+            .collect::<Vec<_>>()
+    } else {
+        clip_ids_param(e, params).into_iter().filter_map(|id| s.find_clip(id).map(|(_, clip)| clip)).filter(|clip| clip.is_audio()).collect()
+    };
+    if !generator && clips.iter().any(|clip| missing(clip)) {
+        return Err(bad(COMMAND, "Audio sources must be online to audition an offline effect."));
+    }
+    Ok((clips.iter().map(|clip| clip.id).collect(), range))
+}
+
+fn union(a: Range, b: Range) -> Range {
+    Range::new(a.start.min(b.start), a.end.max(b.end))
+}
+
+#[derive(Default)]
+struct Focus {
+    tracks: Vec<(TrackId, ChannelFormat)>,
+    span: Option<Range>,
+}
+
+impl Focus {
+    fn new(s: &mut Session, targets: &HashSet<ClipId>) -> Self {
+        let mut focused = Self::default();
+        for track in &mut s.tracks {
+            let id = track.id;
+            let format = track.format;
+            let Some(playlist) = track.playlist_mut() else { continue };
+            playlist.clips.retain(|clip| clip.is_audio() && targets.contains(&clip.id));
+            if playlist.clips.is_empty() {
+                continue;
+            }
+            for clip in &playlist.clips {
+                focused.span = Some(focused.span.map_or(clip.range(), |span| union(span, clip.range())));
+            }
+            focused.tracks.push((id, format));
+        }
+        focused
+    }
+
+    fn width(&self) -> usize {
+        self.tracks.iter().map(|(_, format)| format.channels()).max().unwrap_or(0)
+    }
+
+    fn listen(&self, s: &Session, range: Range, frames: usize) -> AudioBuffer {
+        let mut channels = vec![vec![0.0; frames]; 2];
+        for &(track, format) in &self.tracks {
+            let audio = soundcraft_mix::render_clips(s, track, range);
+            let audio = soundcraft_mix::fold_down_stereo(format, &audio);
+            for (index, out) in channels.iter_mut().enumerate() {
+                if let Some(input) = audio.get(index).or_else(|| audio.first()) {
+                    let gain = if audio.len() == 1 { std::f32::consts::FRAC_1_SQRT_2 } else { 1.0 };
+                    for (out, input) in out.iter_mut().zip(input) {
+                        *out += input * gain;
+                    }
                 }
             }
         }
+        AudioBuffer { sample_rate: s.sample_rate.hz(), channels }
     }
-    Ok(AudioBuffer { sample_rate, channels })
 }

@@ -27,9 +27,18 @@ pub fn specs() -> Vec<CommandSpec> {
             "Audition Offline Effect",
             [],
             None,
-            "{process, params?, clips?, tracks?, start?, end?, handle_seconds?, continuous?} previews the effect through desktop audio",
+            "{process, params?, clips?, tracks?, start?, end?, handle_seconds?, continuous?, bypass?: bool} previews the effect through desktop audio",
             has_selection,
             preview::start
+        ),
+        cmd!(
+            noundo "audiosuite.preview_bypass",
+            "Preview Bypass",
+            [],
+            None,
+            "{value: bool} switches an active audition between dry and processed audio",
+            always,
+            preview::bypass
         ),
         cmd!(noundo "audiosuite.stop_preview", "Stop Audition", [], None, "{}", always, |e, _| {
             e.transport_requests.push(TransportRequest::StopOfflinePreview);

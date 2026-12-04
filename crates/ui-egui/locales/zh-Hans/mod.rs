@@ -1106,6 +1106,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Preset path" => "预设路径",
         "Presets v" => "预设 v",
         "Presets ▾" => "预设 ▾",
+        "Preview Bypass" => "试听旁通",
         "Preview Faders" => "预览推子",
         "Preview edits through the track instrument while stopped." => "停止播放时，通过轨道乐器试听编辑结果。",
         "Previewing {name}" => "正在试听 {name}",

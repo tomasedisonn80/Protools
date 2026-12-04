@@ -181,7 +181,7 @@ struct Shared {
     speed: AtomicU32,
     meters: Mutex<MeterSnapshot>,
     file_preview: scrub::ScrubOutput,
-    offline_preview: scrub::ScrubOutput,
+    offline_preview: scrub::OfflineAudition,
 }
 
 impl Default for Shared {
@@ -195,7 +195,7 @@ impl Default for Shared {
             speed: AtomicU32::new(1000),
             meters: Mutex::new(MeterSnapshot::default()),
             file_preview: scrub::ScrubOutput::default(),
-            offline_preview: scrub::ScrubOutput::default(),
+            offline_preview: scrub::OfflineAudition::default(),
         }
     }
 }
@@ -631,16 +631,21 @@ impl Player {
     }
 
     /// Monitor an offline render without changing the project transport.
-    pub fn play_offline_preview(&self, audio: &craft_audio::AudioBuffer) -> bool {
+    pub fn play_offline_preview(&self, processed: &craft_audio::AudioBuffer, dry: &craft_audio::AudioBuffer, bypass: bool) -> bool {
         if self.silent {
             return false;
         }
-        let frames = scrub::file_preview_frames(audio, self.device_rate);
-        if frames.is_empty() {
+        let processed = scrub::file_preview_frames(processed, self.device_rate);
+        if processed.is_empty() {
             return false;
         }
-        self.shared.offline_preview.replace(frames);
+        let dry = scrub::file_preview_frames(dry, self.device_rate);
+        self.shared.offline_preview.replace(processed, dry, bypass);
         true
+    }
+
+    pub fn set_offline_preview_bypass(&self, bypass: bool) {
+        self.shared.offline_preview.set_bypass(bypass);
     }
 
     pub fn stop_offline_preview(&self) {
