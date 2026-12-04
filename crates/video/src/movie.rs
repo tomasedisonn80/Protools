@@ -763,7 +763,7 @@ impl Movie {
                     let s = self.order.get(key).copied().ok_or(VideoError::OutOfRange)?;
                     Arc::new(self.decode_h264_single(&avcc, s, key)?)
                 }
-                Codec::Hevc { .. } => self.frame_with_quality(key, PreviewQuality::Full)?,
+                Codec::Hevc { .. } => self.preview_frame(key, PreviewQuality::Full)?,
                 _ => {
                     let s = self.order.get(key).copied().ok_or(VideoError::OutOfRange)?;
                     Arc::new(self.decode_intra(s, key, PreviewQuality::Full)?)
