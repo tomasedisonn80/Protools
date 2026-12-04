@@ -1518,6 +1518,7 @@ macro_rules! error_templates {
     ($($source:literal => $translation:literal,)*) => {
         fn error_translation(source: &str) -> Option<&'static str> {
             match source {
+        "Suspend Groups" => "Suspendre les groupes",
                 $($source => Some($translation),)*
                 _ => None,
             }

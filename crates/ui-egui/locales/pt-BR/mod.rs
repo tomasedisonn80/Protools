@@ -1219,6 +1219,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Clips and playlists" => "Clipes e listas de reprodução",
         "Commit Preview" => "Aplicar prévia",
         "Delete Active Groups" => "Excluir grupos ativos",
+        "Suspend Groups" => "Suspender grupos",
         "Destination timecode" => "Código de tempo de destino",
         "Destination track" => "Faixa de destino",
         "Donor playlists replace the destination playlists." => "As listas de reprodução de origem substituem as listas de destino.",

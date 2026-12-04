@@ -890,10 +890,11 @@ fn select_visible_material(e: &mut Engine, _: &Value) -> Result<Value> {
 
 /// Adds eligible members of every selected active Edit group and returns tracks in timeline order.
 fn add_group_members(s: &Session, t: &mut Vec<TrackId>, automation: bool) {
+    let groups_enabled = !s.edit.flag(soundcraft_model::GROUPS_SUSPENDED);
     let extra: Vec<TrackId> = s
         .groups
         .iter()
-        .filter(|g| g.active && g.edit && g.members.iter().any(|m| t.contains(m)))
+        .filter(|g| groups_enabled && g.active && g.edit && g.members.iter().any(|m| t.contains(m)))
         .flat_map(|g| g.members.iter().copied())
         .filter(|id| !automation || s.track(*id).and_then(soundcraft_model::shown_automation).is_some())
         .collect();

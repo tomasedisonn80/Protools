@@ -577,6 +577,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Delay compensation" => "延迟补偿",
         "Delete" => "删除",
         "Delete Active Groups" => "删除活动编组",
+        "Suspend Groups" => "暂停编组联动",
         "Delete Alternate Playlist" => "删除备用播放列表",
         "Delete Clip and Keep Selection" => "删除片段并保留选区",
         "Delete Group" => "删除编组",

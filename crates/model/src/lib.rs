@@ -259,6 +259,8 @@ pub fn plugin_automation_write_enabled(edit: &EditState, track: &Track, insert: 
 
 /// Session flag for the built-in group's same-type Mix links.
 pub const ALL_MIX_GROUP_ACTIVE: &str = "track.groups.all_mix";
+/// Suppress linked mix, edit and playlist gestures while retaining individual group enables.
+pub const GROUPS_SUSPENDED: &str = "track.groups.suspended";
 
 /// Basic Mix controls a group can link independently.
 pub const CORE_MIX_GROUP_ATTRIBUTES: [&str; 4] = ["volume", "mute", "solo", "record"];

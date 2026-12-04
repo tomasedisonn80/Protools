@@ -525,6 +525,9 @@ pub fn specs() -> Vec<CommandSpec> {
 /// `t` plus eligible same-type tracks in the built-in group and members of named groups that link `attr`.
 fn grouped_ids(s: &Session, t: TrackId, attr: &str) -> Vec<TrackId> {
     let mut ids = vec![t];
+    if s.edit.flag(soundcraft_model::GROUPS_SUSPENDED) {
+        return ids;
+    }
     if s.edit.flag(soundcraft_model::ALL_MIX_GROUP_ACTIVE)
         && let Some(source) = s.track(t).filter(|track| !track.inactive && track.kind != soundcraft_model::TrackKind::Video)
     {
