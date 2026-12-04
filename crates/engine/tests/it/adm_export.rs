@@ -21,7 +21,7 @@ fn adm_export_preserves_sound_channel_order_motion_and_the_broadcast_start() {
             let buffer = AudioBuffer { sample_rate: 48_000, channels: values.iter().map(|&value| vec![value; 15_000]).collect() };
             let source = io::add_source(session, "Stem.wav", buffer, None, FileFormat::Wav);
             let clip = session.new_clip_id();
-            edit::place_clip(session, track, Clip::audio(clip, "Stem".into(), source, 0, 0, 15_000));
+            edit::place_clip(session, track, Clip::audio(clip, "Stem", source, 0, 0, 15_000));
         }
         let pan = session.track_mut(object).unwrap();
         let x = AutoParam::parse(SurroundLane::LeftRight.id()).unwrap();
@@ -79,7 +79,7 @@ fn adm_delivery_bundle_writes_sample_aligned_stereo_and_surround_and_rolls_back_
         let buffer = AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.375; 9600]] };
         let source = io::add_source(session, "Moving Cue", buffer, None, FileFormat::Wav);
         let clip = session.new_clip_id();
-        edit::place_clip(session, object, Clip::audio(clip, "Cue".into(), source, 0, 2400, 9600));
+        edit::place_clip(session, object, Clip::audio(clip, "Cue", source, 0, 2400, 9600));
         let track = session.track_mut(object).unwrap();
         let x = AutoParam::parse(SurroundLane::LeftRight.id()).unwrap();
         track.lane_mut(&x).set_point(2400, -0.9);
