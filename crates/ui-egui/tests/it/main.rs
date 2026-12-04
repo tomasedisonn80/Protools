@@ -60,6 +60,7 @@ mod midi_export;
 mod midi_front_visibility;
 mod midi_inputs;
 mod midi_panel;
+mod midi_return_alignment;
 mod midi_patch_names;
 mod midi_program_output;
 mod midi_quantize;

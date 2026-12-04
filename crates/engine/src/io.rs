@@ -93,7 +93,10 @@ pub use movie_delivery::{
     MoviePictureCodec,
 };
 pub(crate) use range_copy::{exported_range, splice_automation};
-pub use record::{Recording, Take, add_recording, live_span, place_recording, place_recording_with_motion, take_file_samples, take_part};
+pub use record::{
+    Recording, Take, add_recording, live_span, place_recording, place_recording_with_motion, place_recording_with_return_alignment,
+    take_file_samples, take_part,
+};
 pub use recording_time::{RecordingTime, RecordingVolume, UnavailableRecordingTarget, recording_time};
 pub(crate) use render::{CommitAutomation, CommitLayout, CommitOptions, CommitSourceAction, commit_track_with_options, commit_with_plugin_returns};
 pub use render::{commit_track, consolidate, refuse_longer, render_clip_gain, render_limit, sanitize_name};

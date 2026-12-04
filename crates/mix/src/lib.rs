@@ -1079,6 +1079,14 @@ impl MixEngine {
         self.hardware_sends.audio()
     }
 
+    /// Measured signal delay of an unmixed-age bus on the latest render.
+    pub fn bus_signal_delay(&self, bus: BusId) -> Option<u64> {
+        match self.busses.get(&bus)?.age {
+            send_automation::SignalAge::Known(age) => Some(age),
+            _ => None,
+        }
+    }
+
     /// The current block on a mixer bus, after all source faders, sends and auxiliary returns.
     pub fn bus_audio(&self, bus: BusId) -> Option<&[Vec<f32>]> {
         self.busses.get(&bus).map(|bus| bus.buf.as_slice())

@@ -74,9 +74,19 @@ pub fn place_recording_with_motion(
     takes: Vec<(TrackId, PathBuf)>,
     motion: &[soundcraft_model::renderer_inputs::PositionUpdate],
 ) -> Vec<soundcraft_model::ClipId> {
+    place_recording_with_return_alignment(e, plan, takes, motion, &[])
+}
+
+pub fn place_recording_with_return_alignment(
+    e: &mut Engine,
+    plan: &Recording,
+    takes: Vec<(TrackId, PathBuf)>,
+    motion: &[soundcraft_model::renderer_inputs::PositionUpdate],
+    alignment: &[(TrackId, Samples)],
+) -> Vec<soundcraft_model::ClipId> {
     let motion = if plan.punch.is_some() { motion } else { &[] };
     if !plan.takes.iter().any(|take| take.split_mono) {
-        return add_recording_in(e, plan.start, takes, plan.pass, plan.punch, motion);
+        return add_recording_in(e, plan.start, takes, plan.pass, plan.punch, motion, alignment);
     }
     let mut tracks = Vec::new();
     for take in &plan.takes {
@@ -96,7 +106,7 @@ pub fn place_recording_with_motion(
         }
         tracks.push((take.track, groups));
     }
-    place_recording_tracks(e, plan.start, tracks, plan.pass, plan.punch, motion)
+    place_recording_tracks(e, plan.start, tracks, plan.pass, plan.punch, motion, alignment)
 }
 
 /// Turn recorded take files into clips at `start`, as one undo step ("Record"); each file is the
@@ -107,7 +117,7 @@ pub fn place_recording_with_motion(
 /// `pass` (loop recording), a take becomes one clip per pass (at most 1000), each pass after the
 /// first on a new playlist.
 pub fn add_recording(e: &mut Engine, start: Samples, takes: Vec<(TrackId, PathBuf)>, pass: Option<Samples>) -> Vec<soundcraft_model::ClipId> {
-    add_recording_in(e, start, takes, pass, None, &[])
+    add_recording_in(e, start, takes, pass, None, &[], &[])
 }
 
 /// [`add_recording`] limited to the `punch` range: each clip is cut to it before it's placed, so
@@ -119,6 +129,7 @@ fn add_recording_in(
     pass: Option<Samples>,
     punch: Option<Range>,
     motion: &[soundcraft_model::renderer_inputs::PositionUpdate],
+    alignment: &[(TrackId, Samples)],
 ) -> Vec<soundcraft_model::ClipId> {
     let mut tracks: Vec<(TrackId, Vec<Vec<PathBuf>>)> = Vec::new();
     for (tid, path) in takes {
@@ -127,7 +138,7 @@ fn add_recording_in(
             None => tracks.push((tid, vec![vec![path]])),
         }
     }
-    place_recording_tracks(e, start, tracks, pass, punch, motion)
+    place_recording_tracks(e, start, tracks, pass, punch, motion, alignment)
 }
 
 fn place_recording_tracks(
@@ -137,6 +148,7 @@ fn place_recording_tracks(
     pass: Option<Samples>,
     punch: Option<Range>,
     motion: &[soundcraft_model::renderer_inputs::PositionUpdate],
+    alignment: &[(TrackId, Samples)],
 ) -> Vec<soundcraft_model::ClipId> {
     let before = e.session_arc();
     let hz = e.session().sample_rate.hz();
@@ -164,7 +176,8 @@ fn place_recording_tracks(
         if files.is_empty() {
             continue;
         }
-        let (clips, problems) = place_take(e.session_mut(), tid, files, start, pass, punch);
+        let delay = alignment.iter().find(|(track, _)| *track == tid).map_or(0, |&(_, delay)| delay.max(0));
+        let (clips, problems) = place_take(e.session_mut(), tid, files, start, pass, punch, delay);
         for problem in problems {
             e.message(problem);
         }
@@ -253,6 +266,7 @@ fn place_take(
     start: Samples,
     pass: Option<Samples>,
     punch: Option<Range>,
+    return_delay: Samples,
 ) -> (Vec<soundcraft_model::ClipId>, Vec<String>) {
     let mut problems = Vec::new();
     let Some(track) = s.track(tid) else {
@@ -287,7 +301,8 @@ fn place_take(
             None => (start, 0, n),
         };
         // What this pass keeps, as a span of the take, and where that span starts on the timeline.
-        kept_passes.push((offset, Range::new(offset.saturating_add(cut), offset.saturating_add(cut).saturating_add(clip_len)), clip_start));
+        let source_start = offset.saturating_add(cut).saturating_add(return_delay);
+        kept_passes.push((offset, Range::new(source_start, source_start.saturating_add(clip_len)), clip_start));
     }
     let mut sources = Vec::new();
     for (file, span) in files {
@@ -840,7 +855,7 @@ mod record_tests {
         let measured = |f: &PathBuf| measure_take_file(f, 48_000).unwrap();
         let mut take: Vec<_> = files.iter().map(measured).collect();
         std::fs::remove_file(&files[2]).unwrap();
-        let (clips, problems) = place_take(e.session_mut(), vox, std::mem::take(&mut take), 0, None, Some(Range::new(100, 500)));
+        let (clips, problems) = place_take(e.session_mut(), vox, std::mem::take(&mut take), 0, None, Some(Range::new(100, 500)), 0);
         assert_eq!((clips.len(), problems), (2, Vec::<String>::new()), "the third file is outside the punch: never read");
         assert_eq!(heard(&e, vox), [vec![0.1, 0.2]]);
 
@@ -849,7 +864,7 @@ mod record_tests {
         write_take_of(&files[2], 300, 0.3);
         let take: Vec<_> = files.iter().map(measured).collect();
         std::fs::remove_file(&files[1]).unwrap();
-        let (clips, problems) = place_take(e.session_mut(), vox, take, 0, None, Some(Range::new(100, 800)));
+        let (clips, problems) = place_take(e.session_mut(), vox, take, 0, None, Some(Range::new(100, 800)), 0);
         assert_eq!(clips.len(), 1, "the take ends at the file that can't be decoded");
         assert!(problems.len() == 1 && problems[0].contains("Vox_01-2.wav"), "{problems:?}");
         assert_eq!(heard(&e, vox), [vec![0.1]]);

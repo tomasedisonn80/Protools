@@ -167,6 +167,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Ambisonic components for {path}" => "{path} 的全景声分量",
         "Amount (%) for Route {route}" => "路由 {route} 的调制量 (%)",
         "Amp Envelope" => "振幅包络",
+        "An instrument return kept its recorded timing because its delay changed or could not be measured." => "乐器返回的延迟发生变化或无法测量，已保留其录制时间。",
         "An open-source digital audio workstation from the ArtCraft team." => "ArtCraft 团队打造的开源数字音频工作站。",
         "Analog Saturation" => "模拟饱和",
         "Analog Saturation Drive" => "模拟饱和驱动",

@@ -23,6 +23,22 @@ enum RecordStart {
     Bounded(Range),
 }
 
+fn is_paired_instrument_return(session: &soundcraft_model::Session, bus: soundcraft_model::BusId) -> bool {
+    use soundcraft_model::{Route, TrackKind, plugin_aux};
+    let target = Route::Bus(bus);
+    let mut sources = session.tracks.iter().filter(|track| !track.inactive && track.mixer.output == target);
+    let paired = sources.next().is_some_and(|track| track.kind == TrackKind::Instrument && track.mixer.record_arm && track.instrument.is_some());
+    paired
+        && sources.next().is_none()
+        && !session
+            .tracks
+            .iter()
+            .filter(|track| !track.inactive)
+            .flat_map(|track| track.mixer.sends.iter().flatten())
+            .any(|send| !send.mute && send.target == target)
+        && !plugin_aux::routes(&session.edit).any(|route| route.bus == bus)
+}
+
 fn arm_capture(
     recorder: &mut soundcraft_playback::record::Recorder,
     destinations: Vec<(TrackId, Vec<usize>, PathBuf)>,
@@ -604,7 +620,10 @@ impl SoundApp {
             for (track, indices, _) in &plan.takes {
                 let start = inputs.len();
                 if let Some(&bus) = plan.bus_inputs.get(track) {
-                    inputs.extend((0..indices.len()).map(|channel| RoutedInput::Bus(bus, channel)));
+                    let aligned = session.edit.flag("options.midi_live_mode") && self.midi_connected() && is_paired_instrument_return(session, bus);
+                    inputs.extend((0..indices.len()).map(|channel| {
+                        if aligned { RoutedInput::InstrumentReturn { track: *track, bus, channel } } else { RoutedInput::Bus(bus, channel) }
+                    }));
                 } else {
                     if self.recorder.is_none() && session.track(*track).is_some_and(|track| track.mixer.input != soundcraft_model::Route::None) {
                         return Err(error(crate::localization::text("no audio input device").into()).into());
@@ -739,7 +758,18 @@ impl SoundApp {
         });
         let before = self.engine.messages.last().cloned();
         let motion = std::mem::take(&mut self.renderer_punch);
-        let ids = soundcraft_engine::io::place_recording_with_motion(&mut self.engine, &plan, takes, &motion);
+        let mut alignment = Vec::new();
+        let mut unstable_return = false;
+        if let Some(recorder) = &routed_recorder {
+            for (track, offset) in recorder.instrument_return_alignment() {
+                if let Some(offset) = offset {
+                    alignment.push((track, offset));
+                } else {
+                    unstable_return = true;
+                }
+            }
+        }
+        let ids = soundcraft_engine::io::place_recording_with_return_alignment(&mut self.engine, &plan, takes, &motion, &alignment);
         let take_problem = self.engine.messages.last().filter(|message| Some(*message) != before.as_ref()).cloned();
         // The audio engine may have confirmed the pass while the audio takes were finished: the
         // stop position and what the user is told go by one answer.
@@ -767,6 +797,11 @@ impl SoundApp {
         // A take that lost MIDI input, or whose end was not confirmed, is not reported as complete.
         if let Some(p) = midi_problem {
             self.ui.status = format!("{} ({p})", self.ui.status);
+        }
+        if unstable_return {
+            let notice =
+                crate::localization::text("An instrument return kept its recorded timing because its delay changed or could not be measured.");
+            self.ui.status = format!("{} ({notice})", self.ui.status);
         }
         if let Some(p) = problem.or(take_problem) {
             log::warn!("recording: {p}");

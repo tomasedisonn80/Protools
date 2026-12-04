@@ -934,7 +934,7 @@ impl AudioState {
             && self.recording
             && let Some(capture) = &mut self.routed_capture
         {
-            capture.write(&self.mix, n);
+            capture.write(&self.mix, n, self.midi_delay);
         }
         self.send_garbage();
         self.pending_len = n;
