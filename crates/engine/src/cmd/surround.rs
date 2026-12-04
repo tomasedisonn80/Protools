@@ -8,6 +8,7 @@ use soundcraft_model::{ChannelFormat, Mixer, OutputPath, Route, SEND_SLOTS, Sess
 use soundcraft_model::{side_contribution, surround_height::HeightMode};
 
 mod divergence;
+mod glide;
 mod object_presentation;
 mod trajectory;
 mod spatial_cluster;
@@ -18,6 +19,7 @@ pub fn specs() -> Vec<CommandSpec> {
         object_presentation::spec(),
         trajectory::spec(),
         divergence::spec(),
+        glide::spec(),
         cmd!(
             "mix.surround_pan",
             "Set Surround Pan",

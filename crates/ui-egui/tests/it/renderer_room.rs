@@ -292,3 +292,39 @@ fn output_window_exposes_independent_front_rear_and_depth_divergence() {
         SurroundDivergence { front: 1.0, rear: 0.5, depth: 0.25 }
     );
 }
+
+#[test]
+fn output_window_writes_a_timed_glide_with_the_transport_running() {
+    use egui::accesskit::Role;
+    use soundcraft_model::{AutoParam, surround_automation::SurroundLane};
+
+    let mut harness = open_room();
+    harness.state_mut().run("window.renderer", json!({"value":false})).unwrap();
+    let track = harness.state().engine.session().track_by_name("Low fixture").unwrap().id;
+    harness.state_mut().ui.output_windows.push(track);
+    harness.run_steps(4);
+    harness.get_by_label("Pan Glide").click();
+    harness.run_steps(3);
+    harness.get_by_role_and_label(Role::Slider, "Glide Left–Right").set_value_accesskit(0.75);
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Slider, "Glide Front–Back").set_value_accesskit(-1.0);
+    harness.run_steps(2);
+    harness.state_mut().run("transport.play", json!({})).unwrap();
+    harness.run_steps(2);
+    harness.get_by_label("Write Glide").click();
+    harness.run_steps(2);
+    let session = harness.state().engine.session();
+    let tr = session.track(track).unwrap();
+    let read = |kind: SurroundLane| {
+        let param = AutoParam::parse(kind.id()).unwrap();
+        &tr.lane(&param).unwrap().points
+    };
+    let x = read(SurroundLane::LeftRight);
+    let y = read(SurroundLane::FrontBack);
+    for points in [x,y] {
+        let [.., start, end] = points.as_slice() else { panic!("glide requires two breakpoints") };
+        assert_eq!(end.at - start.at, 48_000);
+    }
+    assert_eq!(x.last().unwrap().value, 0.75);
+    assert_eq!(y.last().unwrap().value, -1.0);
+}

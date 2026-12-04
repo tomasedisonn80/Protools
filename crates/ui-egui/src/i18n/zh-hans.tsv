@@ -2557,3 +2557,8 @@ automation	trim	微调
 	Surround Front–Back	环绕声前后
 	Surround Height	环绕声高度
 	Surround Divergence	环绕声扩散
+	Pan Glide	声像滑动
+	Glide Duration	滑动时长
+	Glide Left–Right	滑动左右位置
+	Glide Front–Back	滑动前后位置
+	Write Glide	写入滑动

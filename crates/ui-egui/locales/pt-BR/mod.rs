@@ -1,6 +1,11 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Pan Glide" => "Transição de panorama",
+        "Glide Duration" => "Duração da transição",
+        "Glide Left–Right" => "Transição esquerda–direita",
+        "Glide Front–Back" => "Transição frente–trás",
+        "Write Glide" => "Gravar transição",
         "Surround Left–Right" => "Surround esquerda–direita",
         "Surround Front–Back" => "Surround frente–trás",
         "Surround Height" => "Altura surround",
