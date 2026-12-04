@@ -2725,3 +2725,4 @@ groups	Follow Shared Group Links	使用共享编组联动设置
 	Quality preset	质量预设
 	{rate} kbit/s CBR	{rate} kbit/s 固定比特率
 	Choose a bitrate compatible with the MP3 sample rate.	请选择与 MP3 采样率兼容的比特率。
+	Clip Group	片段组
