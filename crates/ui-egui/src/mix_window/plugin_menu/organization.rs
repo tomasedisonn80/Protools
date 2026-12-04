@@ -120,6 +120,7 @@ mod tests {
     #[test]
     fn regrouping_insert_menus_keeps_a_built_in_and_hosted_plugin_identity() {
         use PluginMenuOrganization::*;
+        let _palette = crate::theme::lock_test_palette();
         crate::clap_test_fixture::fixture_dir();
         let cases: &[(PluginMenuOrganization, &[&str], &str, &str)] = &[
             (Format, &["CLAP", "SoundCraft tests"], "Fixture Gain", "clap:org.soundcraft.test.gain"),
@@ -134,11 +135,13 @@ mod tests {
             app.ui.plugin_menu_organization = mode;
             let mut h =
                 Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1_400.0, 1_000.0)).build_ui_state(
-                    move |ui, app| {
+                    move |ui, app: &mut SoundApp| {
+                        app.logic(ui.ctx());
                         ui.menu_button("Insert controls", |ui| plugin_menu(app, ui, track, 0, false));
                     },
                     app,
                 );
+            h.run_steps(4);
             for group in std::iter::once(&"Insert controls").chain(groups) {
                 h.get_by_label(group).click();
                 h.run_steps(3);
