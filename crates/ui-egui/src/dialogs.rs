@@ -36,6 +36,7 @@ mod files;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod group_key_tests;
 mod group_link_presets;
+mod adm_import;
 mod import_presets;
 mod marker_numbering;
 mod midi_studio;
@@ -173,6 +174,7 @@ pub enum Dialog {
     },
     DiskAllocation(disk_allocation::DiskAllocation),
     RecoverRecording(recording_recovery::RecordingRecovery),
+    AdmImport(adm_import::AdmImport),
     ImportSessionData {
         path: String,
         mode: SessionImportMode,
@@ -650,6 +652,7 @@ impl Dialogs {
             Dialog::MissingAudioFinder(_) => "missing_audio_finder",
             Dialog::DiskAllocation(_) => "disk_allocation",
             Dialog::RecoverRecording(_) => "recover_recording",
+            Dialog::AdmImport(_) => "adm_import",
             Dialog::ImportSessionData { .. } => "import_session_data",
             Dialog::Bounce { .. } => "bounce",
             Dialog::BounceResults(_) => "bounce_results",
@@ -997,6 +1000,7 @@ impl Dialogs {
                 audio: Default::default(),
                 sources: vec![None],
             },
+            "file.import_adm" => Dialog::AdmImport(adm_import::AdmImport::default()),
             "file.import_session_data" => Dialog::ImportSessionData {
                 path: home,
                 mode: SessionImportMode::NewTracks,
@@ -1894,6 +1898,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::PathPrompt { title, .. } | Dialog::ExportAaf { title, .. } | Dialog::ExportMidi { title, .. } | Dialog::Number { title, .. } => {
             title.as_str()
         }
+        Dialog::AdmImport(_) => "Import ADM Master",
         Dialog::ImportCdTrack { .. } => "Import Audio CD Track",
         Dialog::ImportMidi { .. } => "Import MIDI",
         Dialog::ImportVideo(_) => "Import Video",
@@ -1999,6 +2004,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::SaveSessionTemplate { path, category, include_media } => {
                     action = save_template_form(app, ui, path, category, include_media, enter);
                 }
+                Dialog::AdmImport(draft) => action = draft.show(app, ui, enter),
                 dialog @ Dialog::ImportSessionData { .. } => {
                     action = import_session_data_form(app, ui, dialog, enter);
                 }
@@ -2920,6 +2926,7 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
                             | Dialog::SaveSessionTemplate { .. }
                             | Dialog::SaveSessionCopy { .. }
                             | Dialog::ImportVideo(_)
+                            | Dialog::AdmImport(_)
                             | Dialog::SessionText(_)
                             | Dialog::CreateSendReturn { .. }
                             | Dialog::MissingPlugins { .. }

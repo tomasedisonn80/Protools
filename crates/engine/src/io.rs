@@ -498,6 +498,12 @@ fn probe_audio_file(path: &Path) -> Result<(craft_audio::AudioInfo, bool)> {
     Ok((decoder.info().clone(), decoder.length_known()))
 }
 
+/// Read ADM metadata and, when requested, PCM through the same checked file handle.
+pub(crate) fn read_adm_master(path: &Path, decode_audio: bool) -> Result<crate::adm::Master> {
+    let (file, _) = open_checked_file(path)?;
+    crate::adm::read(file, decode_audio).map_err(|error| EngineError::Io(format!("{}: {error}", path.display())))
+}
+
 /// Read a short mono or stereo impulse response without buffering arbitrary encoded or decoded data.
 pub(crate) fn decode_impulse_response(path: &Path, rate: u32) -> Result<(FileFormat, AudioBuffer)> {
     use soundcraft_dsp::plugins::convolution::max_response_frames;

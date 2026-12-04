@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 mod midi_studio;
 pub use midi_studio::{MidiStudioProfile, midi_studio_input_alias, midi_studio_profiles};
 mod aaf;
+mod adm;
 mod audio_midi;
 mod audiosuite;
 mod auto_rename;
@@ -229,6 +230,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(file::specs());
         v.extend(bounce_presets::specs());
         v.extend(aaf::specs());
+        v.extend(adm::specs());
         v.extend(edit::specs());
         v.extend(edit_more::specs());
         v.extend(view::specs());

@@ -220,6 +220,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "file.find_missing_audio",
     "session.new",
     "file.import_audio",
+    "file.import_adm",
     "file.import_midi",
     "file.import_session_data",
     "session.open",

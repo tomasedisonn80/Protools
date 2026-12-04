@@ -195,3 +195,17 @@ durations, velocities and MIDI channels.
 | 2026-10-13 | trivial | WAV: empty data chunk with trailing metadata (#466) |
 | 2026-10-13 | minor | Fade curvature round-trips in sessions with a zero default for older files. Format version and readiness estimate unchanged |
 | 2026-10-10 | major | Created: format inventory against Pro Tools 2026.4.1's declared document types and import/bounce options |
+
+### ADM Broadcast Wave import
+
+**File › Import › ADM Master** inspects RIFF, RF64 and BW64 masters containing
+integer PCM, `axml` and `chna` metadata. The preview shows the Broadcast Wave
+start when present, the declared iXML timecode rate, and the bed and object
+tracks. Import places editable managed copies at the edit cursor or at the
+Broadcast Wave timestamp. DirectSpeakers beds follow the session’s speaker
+order. Object coordinates become surround automation, with independently
+moving channels placed on separate tracks. Import is one undoable edit.
+
+The supported ADM subset covers DirectSpeakers and positioned Objects with
+explicit channel assignments. The importer reports unsupported pack types,
+ambiguous channel references, nested timed objects and alternative mixes.
