@@ -55,7 +55,7 @@ pub(crate) fn bounce_lanes(session: &Session, track: TrackId, dir: &str, range: 
         }
         let stem = format!("{title} - Pad {:03}", lane.note);
         let path = clip_file(dir, &stem, options.format.extension(), &mut names, |path| {
-            cfg!(not(target_arch = "wasm32")) && std::fs::symlink_metadata(path).is_ok()
+            cfg!(not(target_arch = "wasm32")) && super::write_entry_exists(path).unwrap_or_default()
         })?;
         let mut sink = BounceSink::open_mode(&path, &options, session.sample_rate.hz(), 2, frames, true);
         sink.require_open()?;
