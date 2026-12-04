@@ -10,6 +10,7 @@ use soundcraft_time::{MAX_POSITION, Range, Samples, to_samples};
 
 pub(super) mod analysis;
 pub(super) mod interior;
+pub(crate) mod tempo;
 
 const SET: &str = "clip.warp_anchors";
 const QUERY: &str = "clip.warp_map";
@@ -41,6 +42,8 @@ struct Warp {
     rendered: Option<SourceId>,
     #[serde(default)]
     exterior_events: [Option<Anchor>; 2],
+    #[serde(default)]
+    follow: Option<tempo::Follow>,
 }
 
 impl Warp {
@@ -72,8 +75,9 @@ fn read(s: &Session, id: ClipId) -> Option<Warp> {
     (valid_positions(warp.anchors.iter().map(|pin| pin.source), warp.source.length)
         && valid_positions(warp.anchors.iter().map(|pin| pin.target), warp.target_length)
         && !warp.anchors.is_empty()
-        && warp.anchors.len() <= MAX_ANCHORS)
-        .then_some(warp)
+        && warp.anchors.len() <= MAX_ANCHORS
+        && warp.follow.as_ref().is_none_or(|follow| follow.valid(warp.source.length)))
+    .then_some(warp)
 }
 
 fn valid_positions(points: impl Iterator<Item = Samples>, length: Samples) -> bool {
@@ -166,6 +170,15 @@ pub(crate) fn convert_copy_rate(s: &mut Session, scale: crate::io::copy_rate::Co
             point.source = scale.at(old_offset.saturating_add(point.source))? - warp.source.offset;
             point.target = scale.at(point.target)?;
         }
+        if let Some(follow) = &mut warp.follow {
+            follow.start_sample = scale.at(follow.start_sample)?;
+            for pin in &mut follow.pins {
+                pin.source = scale.at(old_offset.saturating_add(pin.source))? - warp.source.offset;
+            }
+            if !follow.valid(warp.source.length) {
+                return Err(bad(COMMAND, "the new sample rate cannot represent the musical Warp anchors"));
+            }
+        }
         if !valid_positions(warp.anchors.iter().map(|point| point.source), warp.source.length)
             || !valid_positions(warp.anchors.iter().map(|point| point.target), warp.target_length)
         {
@@ -212,6 +225,7 @@ pub struct WarpMap {
     pub end: Samples,
     pub exterior_rendered: bool,
     pub timing_edited: bool,
+    pub follows_session_tempo: bool,
 }
 
 pub fn warp_map(s: &Session, clip: &Clip) -> Result<WarpMap> {
@@ -231,8 +245,9 @@ pub fn warp_map(s: &Session, clip: &Clip) -> Result<WarpMap> {
         source_offset: source.offset,
         start: clip.start,
         end: clip.end(),
-        exterior_rendered: warp.is_some_and(|warp| warp.rendered.is_some()),
+        exterior_rendered: warp.as_ref().is_some_and(|warp| warp.rendered.is_some()),
         timing_edited: crate::edit::clip_needs_elastic_resolution(s, clip),
+        follows_session_tempo: warp.is_some_and(|warp| warp.follow.is_some()),
     })
 }
 
@@ -263,7 +278,8 @@ pub(super) fn set_anchors(e: &mut Engine, p: &Value) -> Result<Value> {
     if !valid_positions(anchors.iter().map(|pin| pin.source), source.length) || !valid_positions(anchors.iter().map(|pin| pin.target), clip.length) {
         return Err(bad(SET, "anchor offsets must be in ascending order, distinct, and inside both source and target spans"));
     }
-    let warp = Warp { source, anchors, original_start_delta: 0, target_length: clip.length, rendered: None, exterior_events: [None; 2] };
+    let warp =
+        Warp { source, anchors, original_start_delta: 0, target_length: clip.length, rendered: None, exterior_events: [None; 2], follow: None };
     let encoded = encode(&warp, SET)?;
     let id = clip.id;
     store(e.session_mut(), id, encoded);
@@ -647,7 +663,7 @@ fn peer_warp(s: &Session, clip: &Clip, leader: &Warp) -> Result<Warp> {
     if !valid_positions(anchors.iter().map(|pin| pin.target), clip.length) {
         return Err(bad(MOVE, "the grouped clip is too short for the Warp anchors"));
     }
-    Ok(Warp { source, anchors, original_start_delta: 0, target_length: clip.length, rendered: None, exterior_events: [None; 2] })
+    Ok(Warp { source, anchors, original_start_delta: 0, target_length: clip.length, rendered: None, exterior_events: [None; 2], follow: None })
 }
 
 pub(super) fn move_exterior(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -721,6 +737,13 @@ fn apply_exterior(
 }
 
 fn install_rendered(s: &mut Session, track: TrackId, mut next: Clip, mut warp: Warp, audio: AudioBuffer, command: &str) -> Result<()> {
+    tempo::recapture(s, &next, &mut warp, command)?;
+    save_rendered(s, &mut next, warp, audio, command)?;
+    replace(s, track, next);
+    Ok(())
+}
+
+fn save_rendered(s: &mut Session, next: &mut Clip, mut warp: Warp, audio: AudioBuffer, command: &str) -> Result<()> {
     let source = io::add_source(s, &format!("{}-Warp", next.name), audio, None, FileFormat::Wav);
     warp.rendered = Some(source);
     let encoded = encode(&warp, command)?;
@@ -731,7 +754,6 @@ fn install_rendered(s: &mut Session, track: TrackId, mut next: Clip, mut warp: W
     s.edit.values.remove(&format!("clip.len0.{}", id.0));
     store(s, id, encoded);
     s.edit.flags.insert(rendered_key(id));
-    replace(s, track, next);
     Ok(())
 }
 
@@ -781,6 +803,7 @@ pub(super) fn reset(e: &mut Engine, p: &Value) -> Result<Value> {
             warp.target_length = warp.source.length;
             warp.rendered = None;
             warp.exterior_events = [None; 2];
+            warp.follow = None;
             (next, Some(encode(&warp, RESET)?))
         }
         None => (reset_legacy(s, clip)?, None),

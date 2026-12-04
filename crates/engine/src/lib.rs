@@ -717,6 +717,7 @@ impl Engine {
             let result = (spec.run)(self, params)?;
             if !Arc::ptr_eq(&before, &self.doc) {
                 midi_mirror::reconcile(self, &before, id)?;
+                cmd::clip_warp::tempo::reconcile(self, &before, id)?;
             }
             Ok(result)
         }));

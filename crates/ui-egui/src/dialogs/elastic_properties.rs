@@ -176,6 +176,17 @@ impl ElasticProperties {
         }
 
         self.input_control(ui);
+        let s = app.engine.session();
+        if let Some(warp) = &self.warp
+            && let Some((track, _)) = s.find_clip(self.first)
+            && let Some(track) = s.track(track)
+            && (warp.map.follows_session_tempo || (track.ticks_timebase && track.elastic.is_some()))
+        {
+            let mut enabled = warp.map.follows_session_tempo;
+            if ui.checkbox(&mut enabled, text("Follow Session Tempo")).changed() {
+                return Some(("clip.follow_session_tempo".into(), json!({"clip": self.first, "enabled": enabled})));
+            }
+        }
         if let Some(warp) = &mut self.warp
             && let Some(action) = ui.collapsing(text("Warp Anchors"), |ui| warp.show(app, ui, self.first, self.input_db)).body_returned.flatten()
         {

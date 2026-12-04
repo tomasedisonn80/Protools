@@ -266,6 +266,15 @@ pub fn specs() -> Vec<CommandSpec> {
             super::clip_warp::analysis::promote
         ),
         cmd!(
+            "clip.follow_session_tempo",
+            "Follow Session Tempo",
+            [],
+            None,
+            "{clip?, enabled: true|false}",
+            has_selection,
+            super::clip_warp::tempo::set
+        ),
+        cmd!(
             "clip.warp_selection",
             "Warp Within Selection",
             [],

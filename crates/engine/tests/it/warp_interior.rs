@@ -155,3 +155,54 @@ fn selected_range_warp_pins_its_implicit_boundaries_and_preserves_pcm_outside() 
     assert!(e.undo());
     assert_eq!(e.session(), before.as_ref());
 }
+
+#[test]
+fn a_tempo_following_warp_renders_source_beats_across_an_internal_conductor_change() {
+    use soundcraft_time::TICKS_PER_QUARTER;
+
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Musical warp"));
+    let mut pcm = vec![0.0; 96_000];
+    for (sample, peak) in [(0, 0.25), (24_000, 0.65), (30_000, 0.2), (42_000, 0.3), (48_000, 0.8), (72_000, 0.95)] {
+        pcm[sample] = peak;
+    }
+    let audio = craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![pcm] };
+    let source = io::add_source(&mut s, "Original source beats", audio, None, FileFormat::Wav);
+    let clip = Clip::audio(s.new_clip_id(), "Source beats", source, 0, 24_000, 96_000);
+    let id = clip.id;
+    place_clip(&mut s, track, clip.clone());
+    let mut e = Engine::new(s);
+    e.execute("track.timebase", &json!({"track":track,"ticks":true})).unwrap();
+    e.execute("track.elastic", &json!({"track":track,"algorithm":"varispeed"})).unwrap();
+    e.execute("clip.warp_anchors", &json!({"clip":id,"anchors":[24_000,48_000,72_000]})).unwrap();
+    e.execute("clip.follow_session_tempo", &json!({"clip":id,"enabled":true})).unwrap();
+    let before = e.session_arc();
+    assert_eq!(before.find_clip(id).unwrap().1, &clip);
+    let bpm_change = 60_000;
+    e.execute("event.tempo", &json!({"at":bpm_change,"bpm":60.0})).unwrap();
+
+    let s = e.session();
+    let current = s.find_clip(id).unwrap().1;
+    let map = warp_map(s, current).unwrap();
+    assert!(map.follows_session_tempo);
+    assert_eq!((current.start, current.end()), (24_000, 180_000));
+    let expected = [(24_000, 48_000), (36_000, bpm_change), (48_000, 84_000), (72_000, 132_000)];
+    assert_eq!(map.anchors.iter().map(|pin| (pin.source, pin.target)).collect::<Vec<_>>(), expected);
+    for (beat, sample) in [(2, 48_000), (3, 84_000), (4, 132_000)] {
+        assert_eq!(s.tempo.tick_to_samples(beat * TICKS_PER_QUARTER, s.sample_rate), sample);
+    }
+    let read = |s: &Session| soundcraft_mix::render_clips(s, track, soundcraft_time::Range::new(0, 180_000)).remove(0);
+    let changed = read(s);
+    for (sample, peak) in [(24_000, 0.25), (48_000, 0.65), (54_000, 0.2), (72_000, 0.3), (84_000, 0.8), (132_000, 0.95)] {
+        assert_eq!(changed[sample], peak, "event at {sample}");
+    }
+    assert_eq!(changed[96_000], 0.0);
+    let (bytes, _) = io::session_bundle(s).unwrap();
+    let mut reopened = Engine::default();
+    io::open_session_bytes(&mut reopened, "Musical warp", &bytes).unwrap();
+    assert_eq!(read(reopened.session()), changed);
+    reopened.execute("event.tempo", &json!({"at":bpm_change,"bpm":120.0})).unwrap();
+    assert_eq!(read(reopened.session()), read(&before));
+    assert!(e.undo());
+    assert_eq!(e.session(), before.as_ref());
+}

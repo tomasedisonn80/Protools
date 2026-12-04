@@ -68,6 +68,7 @@ pub(in crate::cmd) fn promote(e: &mut Engine, p: &Value) -> Result<Value> {
         return query(e, p);
     }
     insert_pins(&mut warp, [point], PROMOTE)?;
+    super::tempo::recapture(s, clip, &mut warp, PROMOTE)?;
     let encoded = encode(&warp, PROMOTE)?;
     let id = clip.id;
     let s = e.session_mut();
@@ -88,6 +89,7 @@ pub(super) fn editable_map(s: &Session, clip: &Clip, command: &str) -> Result<Wa
             target_length: clip.length,
             rendered: None,
             exterior_events: [None; 2],
+            follow: None,
         }),
     }
 }

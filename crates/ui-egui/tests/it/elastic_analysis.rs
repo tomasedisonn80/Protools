@@ -214,3 +214,38 @@ fn alt_dragging_an_event_warps_only_the_selected_time_range() {
     assert!(h.state_mut().engine.undo());
     assert_eq!(h.state().engine.session(), before.as_ref());
 }
+
+#[test]
+fn elastic_properties_can_follow_a_tempo_change_entered_in_the_conductor_dialog() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let (mut h, clip) = harness_with_samples(vec![0.0; 98_000], 96_000);
+    let track = h.state().engine.session().find_clip(clip.id).unwrap().0;
+    let app = h.state_mut();
+    app.run("track.timebase", json!({"track":track,"ticks":true})).unwrap();
+    app.run("track.elastic", json!({"track":track,"algorithm":"varispeed"})).unwrap();
+    app.run("clip.warp_anchors", json!({"clip":clip.id,"anchors":[23_000,47_000,71_000]})).unwrap();
+    app.run("edit.select", json!({"clips":[clip.id]})).unwrap();
+    soundcraft_ui_egui::menus::invoke_menu(app, "clip.elastic_properties", "Clip > Elastic Properties");
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, "Follow Session Tempo").click();
+    h.run_steps(3);
+    let before = h.state().engine.session_arc();
+    assert!(soundcraft_engine::cmd::warp_map(&before, &clip).unwrap().follows_session_tempo);
+
+    h.state_mut().dialogs.open_tempo_change(&before, 36_000);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::SpinButton, "Tempo (BPM)").set_value_accesskit(60.0);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(3);
+    let s = h.state().engine.session();
+    let current = s.find_clip(clip.id).unwrap().1;
+    let map = soundcraft_engine::cmd::warp_map(s, current).unwrap();
+    for (source, target) in [(23_000, 24_000), (35_000, 36_000), (47_000, 60_000), (71_000, 108_000)] {
+        assert!(map.anchors.iter().any(|pin| pin.source == source && pin.target == target));
+    }
+    assert!(h.state_mut().engine.undo());
+    assert_eq!(h.state().engine.session(), before.as_ref());
+}
