@@ -90,6 +90,24 @@ struct WorkspaceEntry {
     file: bool,
 }
 
+#[derive(Clone)]
+pub(crate) struct VideoTiming {
+    pub schedule: soundcraft_video::FrameSchedule,
+    pub nominal_rate: f64,
+}
+
+pub(crate) fn video_timing(path: &str) -> Result<VideoTiming> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let movie = {
+        let (file, _) = open_checked_file(Path::new(path))?;
+        soundcraft_video::Movie::open_source(Arc::new(file))
+    };
+    #[cfg(target_arch = "wasm32")]
+    let movie = soundcraft_video::Movie::open(read_file(path)?);
+    let movie = movie.map_err(|err| EngineError::Io(format!("{path}: {err}")))?;
+    Ok(VideoTiming { schedule: movie.frame_schedule(), nominal_rate: movie.info().frame_rate })
+}
+
 /// Enumerate only an authorized directory. Entry kinds come from the directory entry itself,
 /// so recursive workspace scans never follow symbolic links below the chosen root.
 fn workspace_children(path: &Path) -> Result<impl Iterator<Item = std::io::Result<WorkspaceEntry>> + use<>> {

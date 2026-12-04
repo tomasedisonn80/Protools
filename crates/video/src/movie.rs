@@ -103,6 +103,15 @@ impl FrameSchedule {
     pub fn expired_at(&self, secs: f64) -> usize {
         self.frame_at(secs).unwrap_or_else(|| if secs >= self.duration { self.times.len() } else { 0 })
     }
+
+    /// The closest display interval boundary, including the beginning and end of the movie.
+    pub fn nearest_boundary(&self, secs: f64) -> f64 {
+        let secs = secs.clamp(0.0, self.duration);
+        let next = self.times.partition_point(|&time| time < secs);
+        let before = next.checked_sub(1).and_then(|i| self.times.get(i)).copied().unwrap_or(0.0).max(0.0);
+        let after = self.times.get(next).copied().unwrap_or(self.duration).min(self.duration);
+        if secs - before < after - secs { before } else { after }
+    }
 }
 
 enum Codec {

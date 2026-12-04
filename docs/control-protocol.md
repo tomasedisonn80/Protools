@@ -74,6 +74,8 @@ Use **Main picture track** in the Video window or run `video.main_track` with a 
 
 **Keep Video on top** places the Video window above ordinary editor panels in the same application window. The matching `ui.set` field is `video_always_on_top`. In **Video Universe**, drag across scenes to select their timeline range or enter exact sample positions in the range fields. Automation uses `edit.select_timeline` with `start` and `end`. The range follows the session's Link Timeline and Edit Selection setting.
 
+Picture-only Edit selections, cut, copy, and regular paste align to movie frames when the picture is available. Within a clip, these edits use the source presentation timestamps. In gaps, they use the movie's nominal rate. Audio selections and pastes retain sample precision.
+
 ## Examples
 
 ```sh

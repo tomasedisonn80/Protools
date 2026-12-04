@@ -27,7 +27,7 @@ pub mod track_names;
 pub mod transcript;
 
 use serde_json::{Value, json};
-use soundcraft_model::{BeatAnchors, ChannelFormat, Clip, Session, TrackId, TrackKind, ZoomState};
+use soundcraft_model::{BeatAnchors, ChannelFormat, Clip, Session, SourceId, TrackId, TrackKind, ZoomState};
 use soundcraft_time::Samples;
 use std::cell::Cell;
 use std::sync::Arc;
@@ -256,6 +256,8 @@ pub struct Engine {
     playlist_range_preview: Option<edit::playlist_cycle::RangePreview>,
     /// Audio decoded off the UI thread, waiting for its `file.import_audio` (see `offer_import`).
     imports: Vec<io::DecodedImport>,
+    /// Recently used source frame timestamps, independent of undoable session data.
+    video_timing: Vec<(SourceId, String, io::VideoTiming)>,
 }
 
 impl Default for Engine {
@@ -293,6 +295,7 @@ impl Engine {
             last_track_settings: None,
             playlist_range_preview: None,
             imports: Vec::new(),
+            video_timing: Vec::new(),
         }
     }
 
@@ -363,6 +366,7 @@ impl Engine {
         self.playlist_range_preview = None;
         self.last_zoom_toggle_scale = None;
         self.automation_capture = Arc::default();
+        self.video_timing.clear();
         self.revision = self.revision.wrapping_add(1);
         self.dirty = false;
     }

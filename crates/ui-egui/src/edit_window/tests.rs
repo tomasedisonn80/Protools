@@ -486,6 +486,37 @@ fn drag_selection_spans_the_rows_from_anchor_to_pointer() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_picture_lane_drag_and_the_regular_paste_menu_align_to_frames() {
+    struct Fixture(std::path::PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let file = Fixture(std::env::temp_dir().join(format!("sc-picture-edit-ui-{}.mp4", std::process::id())));
+    std::fs::write(&file.0, soundcraft_video::synth::h264_mp4(12, 2).unwrap()).unwrap();
+    let mut engine = soundcraft_engine::Engine::default();
+    engine.execute("file.import_video", &json!({"path":file.0,"import_audio":false})).unwrap();
+    engine.execute("edit.tool", &json!({"tool":"selector"})).unwrap();
+    engine.session_mut().edit.zoom.samples_per_px = 64.0;
+    let track = engine.session().tracks[0].id;
+    let mut h = harness_with(engine);
+    let y = row(&h, 0).center().y;
+    let sample = |h: &Harness<SoundApp>, at| pos2(x_of(h.state().engine.session(), timeline(h), at), y);
+    let from = sample(&h, 2_700);
+    let to = sample(&h, 7_400);
+    drag(&mut h, from, to);
+    assert_eq!(h.state().engine.session().edit.selection, Range::new(2_000, 8_000));
+    crate::menus::invoke_menu(h.state_mut(), "edit.copy", "Edit > Copy");
+    let insertion = sample(&h, 30_700);
+    click(&mut h, insertion);
+    crate::menus::invoke_menu(h.state_mut(), "edit.paste", "Edit > Paste");
+    let pasted = &h.state().engine.session().track(track).unwrap().clips()[1];
+    assert_eq!((pasted.start, pasted.source_offset(), pasted.length), (30_000, 2_000, 6_000));
+}
+
 #[test]
 fn the_frame_a_drag_reaches_a_row_paints_it_selected() {
     let mut h = harness(4);

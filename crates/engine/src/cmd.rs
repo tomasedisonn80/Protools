@@ -48,6 +48,7 @@ mod track_more;
 mod transcript;
 mod transport;
 mod video;
+mod video_frames;
 mod view;
 mod view_more;
 mod vst3;

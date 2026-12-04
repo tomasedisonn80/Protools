@@ -77,7 +77,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let end = position_param(e, "edit.select_timeline", p, "end")?.ok_or_else(|| bad("edit.select_timeline", "`end` required"))?;
             let range = soundcraft_time::Range::new(start.max(0), end.max(0));
             if e.session().edit.link_timeline_edit {
-                return select(e, &json!({"start": range.start, "end": range.end}));
+                return select_with_picture_snap(e, &json!({"start": range.start, "end": range.end}), false);
             }
             if e.session().edit.timeline_selection != range {
                 e.session_mut().edit.timeline_selection = range;
@@ -360,6 +360,8 @@ fn restore_selection(e: &mut Engine, _: &Value) -> Result<Value> {
 fn cut_copy(e: &mut Engine, p: &Value, cut: bool, id: &str) -> Result<Value> {
     let tracks = tracks_required(e, id, p)?;
     let range = range_param(e, id, p)?;
+    let session = e.session_arc();
+    let range = super::video_frames::snap_picture_range(e, &session, range, &tracks, None);
     if range.is_empty() {
         return Err(bad(id, "selection is empty"));
     }
@@ -443,7 +445,8 @@ fn paste(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "edit.paste", p)?;
     let given = position_param(e, "edit.paste", p, "at")?;
     let cb = clipboard_for_paste(e);
-    let s = e.session();
+    let session = e.session_arc();
+    let s = &session;
     let at = match given {
         Some(at) => at,
         None if s.edit.edit_mode == EditMode::GridRelative && s.edit.selection.is_empty() && cb.cut_from == Some(s.edit.selection.start) => {
@@ -452,6 +455,7 @@ fn paste(e: &mut Engine, p: &Value) -> Result<Value> {
         None if s.edit.edit_mode == EditMode::GridRelative => s.grid_line_at_or_before(s.edit.selection.start).saturating_add(cb.grid_offset),
         None => s.edit.selection.start,
     };
+    let at = super::video_frames::snap_picture_paste(e, s, &tracks, &cb, at);
     let sh = shuffle(s) && !cb.automation_only;
     let follow = s.edit.automation_follows_edit;
     let replace = Some(s.edit.selection).filter(|r| sh && given.is_none() && !r.is_empty());
@@ -868,6 +872,10 @@ fn select_clip_ids(s: &Session, ed: &mut soundcraft_model::EditState, c: Vec<Cli
 }
 
 pub(super) fn select(e: &mut Engine, p: &Value) -> Result<Value> {
+    select_with_picture_snap(e, p, true)
+}
+
+fn select_with_picture_snap(e: &mut Engine, p: &Value, picture_snap: bool) -> Result<Value> {
     let tracks = if p.get("tracks").is_some() || p.get("track").is_some() { Some(tracks_param(e, "edit.select", p)?) } else { None };
     let st = position_param(e, "edit.select", p, "start")?;
     let en = position_param(e, "edit.select", p, "end")?;
@@ -878,7 +886,8 @@ pub(super) fn select(e: &mut Engine, p: &Value) -> Result<Value> {
     let list_changes = clips.is_some() || sources.is_some() || st.is_some();
     let exact = bool_or(p, "exact", false);
     let origin = track_param(e, "edit.select", p, "origin_track")?;
-    let s = e.session();
+    let session = e.session_arc();
+    let s = &session;
     let mut ed = s.edit.clone();
     if let Some(mut t) = tracks {
         if !exact {
@@ -895,6 +904,9 @@ pub(super) fn select(e: &mut Engine, p: &Value) -> Result<Value> {
         (Some(a), Some(b)) => ed.selection = soundcraft_time::Range::new(a.max(0), b.max(0)),
         (Some(a), None) => ed.selection = soundcraft_time::Range::point(a.max(0)),
         _ => {}
+    }
+    if picture_snap && st.is_some() && en.is_some() && clips.is_none() {
+        ed.selection = super::video_frames::snap_picture_range(e, s, ed.selection, &ed.selected_tracks, origin);
     }
     if let Some(c) = clips {
         select_clip_ids(s, &mut ed, c);
