@@ -177,7 +177,15 @@ pub fn specs() -> Vec<CommandSpec> {
             |t, v| t.frozen = v,
             |t| t.frozen
         )),
-        cmd!("track.commit", "Commit...", ["Track"], Some("Alt+Shift+C"), "{tracks?}", has_selection, commit),
+        cmd!(
+            "track.commit",
+            "Commit...",
+            ["Track"],
+            Some("Alt+Shift+C"),
+            "{tracks?, preserve_clips?: bool} (default: one clip per track)",
+            has_selection,
+            commit
+        ),
         cmd!("track.bounce", "Bounce...", ["Track"], Some("Cmd+Alt+Shift+B"), "{tracks?}", has_selection, commit),
         cmd!("track.bypass_inserts", "All", ["Track", "Bypass Inserts"], Some("Shift+A"), "{tracks?, bypass?: bool}", has_selection, bypass_inserts),
         cmd!(
@@ -1390,10 +1398,14 @@ fn sort_tracks(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
+    let preserve_clips = match p.get("preserve_clips") {
+        Some(value) => value.as_bool().ok_or_else(|| bad("track.commit", "`preserve_clips` must be a boolean"))?,
+        None => false,
+    };
     let tracks = tracks_required(e, "track.commit", p)?;
     let mut out = Vec::new();
     for t in tracks {
-        if let Some(id) = crate::io::commit_track(e, t)? {
+        if let Some(id) = crate::io::commit_track_with_boundaries(e, t, preserve_clips)? {
             out.push(id);
         }
     }

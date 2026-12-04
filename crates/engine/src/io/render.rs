@@ -85,6 +85,10 @@ pub fn render_clip_gain(e: &mut Engine, cmd: &str, id: soundcraft_model::ClipId)
 
 /// Commit a track's inserts into a new audio track (Track › Commit).
 pub fn commit_track(e: &mut Engine, t: TrackId) -> Result<Option<TrackId>> {
+    commit_track_with_boundaries(e, t, false)
+}
+
+pub(crate) fn commit_track_with_boundaries(e: &mut Engine, t: TrackId, preserve_clips: bool) -> Result<Option<TrackId>> {
     let s = e.session();
     let Some(tr) = s.track(t) else { return Ok(None) };
     if !tr.kind.is_audio_path() || tr.kind == TrackKind::Master {
@@ -115,6 +119,7 @@ pub fn commit_track(e: &mut Engine, t: TrackId) -> Result<Option<TrackId>> {
         return Err(EngineError::Io("track commit did not render the complete channel format and range".into()));
     }
     let name = format!("{}.cm", tr.name);
+    let regions = if preserve_clips { committed_regions(tr.clips(), &audio, range, &name) } else { vec![(range, name.clone())] };
     let mixer = tr.mixer.clone();
     let buf = AudioBuffer { sample_rate: s.sample_rate.hz(), channels: audio };
     let s = e.session_mut();
@@ -124,13 +129,13 @@ pub fn commit_track(e: &mut Engine, t: TrackId) -> Result<Option<TrackId>> {
         let tr = s.tracks.remove(new_idx);
         s.tracks.insert((idx + 1).min(s.tracks.len()), tr);
     }
-    let cid = s.new_clip_id();
+    let clips = regions.into_iter().map(|(region, name)| Clip::audio(s.new_clip_id(), name, src, region.start, region.start, region.len())).collect();
     if let Some(ntr) = s.track_mut(nt) {
         ntr.mixer.volume_db = mixer.volume_db;
         ntr.mixer.output = mixer.output.clone();
         ntr.mixer.sends = mixer.sends.clone();
         if let Some(pl) = ntr.playlist_mut() {
-            pl.clips.push(Clip::audio(cid, name, src, 0, 0, range.len()));
+            pl.clips = clips;
         }
     }
     if let Some(old) = s.track_mut(t) {
@@ -138,6 +143,54 @@ pub fn commit_track(e: &mut Engine, t: TrackId) -> Result<Option<TrackId>> {
         old.hidden = true;
     }
     Ok(Some(nt))
+}
+
+/// Retain the clip positions and examine the rendered gaps for audible effect output. All
+/// regions share the same rendered source so separate edits can still expose neighboring audio.
+fn committed_regions(clips: &[Clip], audio: &[Vec<f32>], render: Range, track_name: &str) -> Vec<(Range, String)> {
+    let mut regions = source_regions(clips);
+    for index in 0..regions.len() {
+        let next = regions.get(index + 1).map_or(render.end, |(region, _)| region.start);
+        if let Some((region, _)) = regions.get_mut(index) {
+            region.end = audible_end(audio, Range::new(region.end, next)).unwrap_or(region.end);
+        }
+    }
+    let first = regions.first().map_or(render.end, |(region, _)| region.start);
+    if let Some(end) = audible_end(audio, Range::new(render.start, first)) {
+        regions.insert(0, (Range::new(render.start, end), track_name.to_owned()));
+    }
+    regions
+}
+
+/// Overlapping source edits already contribute to the same rendered samples.
+fn source_regions(clips: &[Clip]) -> Vec<(Range, String)> {
+    let mut sorted: Vec<_> = clips.iter().filter(|clip| clip.end() > clip.start.max(0)).collect();
+    sorted.sort_by_key(|clip| clip.start);
+    let mut regions: Vec<(Range, String)> = Vec::new();
+    for clip in sorted {
+        let range = Range::new(clip.start.max(0), clip.end());
+        if let Some((last, _)) = regions.last_mut()
+            && range.start < last.end
+        {
+            last.end = last.end.max(range.end);
+        } else {
+            regions.push((range, format!("{}.cm", clip.name)));
+        }
+    }
+    regions
+}
+
+/// Last audible frame's exclusive end. The noise floor avoids turning numerical residue into
+/// a visible region while retaining the original PCM in the shared source.
+fn audible_end(audio: &[Vec<f32>], range: Range) -> Option<Samples> {
+    const FLOOR: f32 = 0.000_031_623; // -90 dBFS
+    let start = usize::try_from(range.start).ok()?;
+    let end = usize::try_from(range.end).ok()?;
+    audio
+        .iter()
+        .filter_map(|channel| channel.get(start..end)?.iter().rposition(|sample| sample.abs() > FLOOR))
+        .max()
+        .map(|index| range.start + index as Samples + 1)
 }
 
 pub fn sanitize_name(n: &str) -> String {

@@ -372,6 +372,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Comments" => "注释",
         "Comments for {}" => "{} 的备注",
         "Commit Preview" => "应用预览",
+        "Commit as Separate Clips" => "提交为独立片段",
         "Commit..." => "提交...",
         "Compact audio in the copy" => "精简副本中的音频",
         "Complete source bars: {count} ({numerator}/{denominator})" => "完整源小节：{count}（{numerator}/{denominator}）",

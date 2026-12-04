@@ -435,6 +435,10 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
             }
         }
     }
+    if ui.button(crate::localization::text("Commit as Separate Clips")).clicked() {
+        let _ = app.run("track.commit", json!({"tracks": selection, "preserve_clips": true}));
+        ui.close();
+    }
     if app.engine.session().track(id).is_some_and(|track| track.mixer.vca.is_some())
         && ui.button(crate::localization::text("Remove from VCA and Keep Automation")).clicked()
     {

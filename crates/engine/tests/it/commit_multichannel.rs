@@ -159,3 +159,49 @@ fn commit_rejects_formats_wider_than_the_renderer_without_replacing_tracks() {
         assert!(!e.can_undo());
     }
 }
+
+#[test]
+fn commit_as_separate_clips_keeps_the_original_gap_and_audible_delay_tails() {
+    let mut session = Session::new("Original impulse fixture", SampleRate::new(8_000).unwrap());
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Echoes"));
+    let mut pcm = vec![vec![0.0; 64]; 2];
+    pcm[0][8] = 0.7;
+    pcm[1][8] = -0.55;
+    let source = io::add_source(&mut session, "Generated stereo impulses", AudioBuffer { sample_rate: 8_000, channels: pcm }, None, FileFormat::Wav);
+    let first_at = 8_000;
+    let second_at = 15_000;
+    for (start, label) in [(first_at, "First"), (second_at, "Second")] {
+        let id = session.new_clip_id();
+        soundcraft_engine::edit::place_clip(&mut session, track, Clip::audio(id, label, source, 0, start, 64));
+    }
+    let mut delay = Insert::new("mod_delay");
+    delay.params.extend([("feedback".to_owned(), 0.0), ("mix".to_owned(), 50.0)]);
+    session.track_mut(track).unwrap().mixer.inserts[0] = Some(delay);
+    session.edit.selected_tracks = vec![track];
+    let mut engine = Engine::new(session);
+    let before = engine.session_arc();
+    let area = Range::new(0, 19_000);
+    let continuous = soundcraft_mix::render_track_pre_fader(&before, track, area);
+
+    let result = engine.execute("track.commit", &json!({"track": track.0, "preserve_clips": true})).unwrap();
+    let output = TrackId(result["tracks"][0].as_u64().unwrap());
+    let [first, second] = engine.session().track(output).unwrap().clips() else { panic!("expected two independent committed regions") };
+    assert_eq!((first.start, second.start), (first_at, second_at));
+    assert_ne!(first.id, second.id);
+    assert!(first.end() > first_at + 2_008);
+    assert!(first.end() < second.start);
+    assert!(second.end() > second_at + 2_008);
+    assert_eq!(first.source_offset(), first_at);
+    assert_eq!(second.source_offset(), second_at);
+
+    let rendered = soundcraft_mix::render_clips(engine.session(), output, area);
+    for start in [first_at, second_at] {
+        let echo = (start + 2_008) as usize;
+        assert!(rendered[0][echo] > 0.25 && rendered[1][echo] < -0.2, "the echoes must survive beyond the source clips");
+    }
+    for (wet, expected) in rendered.iter().flatten().zip(continuous.iter().flatten()) {
+        assert!((wet - expected).abs() < 0.000_04, "reconstructed track changed a rendered sample");
+    }
+    assert!(engine.undo());
+    assert_eq!(engine.session(), before.as_ref());
+}

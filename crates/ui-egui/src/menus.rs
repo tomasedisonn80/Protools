@@ -402,6 +402,10 @@ pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
                                     if c.path == "Track > New..." {
                                         instrument_menu(app, ui);
                                     }
+                                    if c.path == "Track > Commit..." && ui.button(crate::localization::text("Commit as Separate Clips")).clicked() {
+                                        let _ = app.run("track.commit", json!({"preserve_clips": true}));
+                                        ui.close();
+                                    }
                                 }
                                 if root.path == "AudioSuite" {
                                     ui.separator();
