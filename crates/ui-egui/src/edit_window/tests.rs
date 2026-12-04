@@ -4854,3 +4854,47 @@ fn pinning_a_group_keeps_member_lanes_visible_and_one_undo_restores_mixed_pins()
     assert_eq!(pins(h.state()), [true, false, false]);
     assert_eq!(h.state().edit_layout.pinned_rows, 1);
 }
+
+#[test]
+fn keyboard_switch_focuses_operable_headers_in_both_edit_track_regions() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let reference = engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Pinned reference"));
+    engine.execute("track.pin", &json!({"track": reference, "value": true})).unwrap();
+    engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("First scrolling track"));
+    for index in 0..22 {
+        engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some(&format!("Scrolling track {index}")));
+    }
+    let mut h = harness_with(engine);
+    let pinned = "Track options for Pinned reference";
+    let y_delta = -((row(&h, 1).height() + 1.0) * 4.0 + 20.0);
+    h.event(egui::Event::PointerMoved(timeline(&h).center()));
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, y_delta),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(20);
+    let layout = &h.state().edit_layout;
+    let scrollbar = layout.scroll_y;
+    assert!(scrollbar > 150.0);
+    let (id, _) = layout.rows.iter().skip(1).find(|(_, bounds)| bounds[1] >= layout.pinned_bottom).unwrap();
+    let track = h.state().engine.session().track(TrackId(*id)).unwrap();
+    let scrolling = format!("Track options for {}", track.name);
+    let modifiers = egui::Modifiers { alt: true, shift: true, ..Default::default() };
+    h.get_by_role_and_label(Role::Button, pinned).focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, pinned).is_focused());
+    h.key_press_modifiers(modifiers, egui::Key::F6);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::Button, &scrolling).is_focused());
+    h.key_press_modifiers(modifiers, egui::Key::F6);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::Button, pinned).is_focused());
+    assert_eq!(h.state().edit_layout.scroll_y, scrollbar);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Unpin Track").is_some());
+}

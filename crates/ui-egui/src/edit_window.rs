@@ -77,6 +77,44 @@ impl SoundApp {
     }
 }
 
+pub(crate) const TRACK_REGION_FOCUS_COMMAND: &str = "ui.focus_other_track_region";
+pub(crate) const TRACK_REGION_FOCUS_SHORTCUT: &str = "Alt+Shift+F6";
+
+pub(crate) fn can_switch_track_region(app: &SoundApp) -> bool {
+    let layout = &app.edit_layout;
+    app.ui.window == crate::MainWindow::Edit && layout.pinned_rows > 0 && layout.pinned_rows < layout.rows.len()
+}
+
+pub(crate) fn switch_track_region(app: &mut SoundApp) -> Result<serde_json::Value, String> {
+    let Some(ctx) = app.docking_context.as_ref().filter(|_| can_switch_track_region(app)) else {
+        return Err(crate::localization::text("Show both track regions to switch focus.").into());
+    };
+    let layout = &mut app.edit_layout;
+    let current = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.widget_rect_last_pass(id)).map(|widget| widget.rect.center());
+    let in_pinned = current.is_some_and(|point| {
+        layout
+            .rows
+            .iter()
+            .take(layout.pinned_rows)
+            .enumerate()
+            .any(|(index, (_, row))| layout.visible_row(index, *row).is_some_and(|visible| visible.contains(point)))
+    });
+    let indices = if in_pinned { layout.pinned_rows..layout.rows.len() } else { 0..layout.pinned_rows };
+    // The options control is in the first fourteen points of the track header. If every available
+    // header is clipped, move the first track in the destination region into view before focusing it.
+    let visible = indices.clone().find(|&index| {
+        let row = layout.rows[index].1;
+        layout.visible_row(index, row).is_some_and(|visible| visible.top() <= row[1] + 2.0 && visible.bottom() >= row[1] + 12.0)
+    });
+    let track = TrackId(layout.rows[visible.unwrap_or(indices.start)].0);
+    if visible.is_none() {
+        app.edit_scroll_into_view = Some(track);
+    }
+    layout.focus_options_for = Some(track);
+    ctx.request_repaint();
+    Ok(json!({"track": track, "region": if in_pinned { "scrolling" } else { "pinned" }}))
+}
+
 pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     let t = Tokens::current();
     if ui.input(|i| !i.focused || i.key_pressed(egui::Key::Escape)) {
@@ -242,7 +280,7 @@ fn main_area_content(app: &mut SoundApp, ui: &mut Ui) {
         let row = rect(r);
         let region = app.edit_layout.row_region(index, clip_rect).intersect(ui.clip_rect());
         if row.intersect(region).is_positive() {
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(row));
+            let mut child = ui.new_child(egui::UiBuilder::new().id_salt(("edit_track", id)).max_rect(row));
             child.set_clip_rect(region);
             let track = TrackId(id);
             track_row(app, &mut child, track, row, &rows);

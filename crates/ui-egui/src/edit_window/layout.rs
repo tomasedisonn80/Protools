@@ -50,6 +50,8 @@ pub struct EditLayout {
     pub pinned_rows: usize,
     pub pinned_bottom: f32,
     pub pinned_scroll_y: f32,
+    #[serde(skip)]
+    pub(super) focus_options_for: Option<TrackId>,
     pub(crate) zoom_once: bool,
     #[serde(skip)]
     pub(super) zoom_drag: Option<super::zoom_drag::ZoomDrag>,

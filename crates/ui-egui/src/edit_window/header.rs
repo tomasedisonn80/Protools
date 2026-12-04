@@ -92,6 +92,10 @@ fn strip_buttons(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect) {
     let ink = shade(strip, -0.8);
     let round = at(2.0, 2.0, 10.0, 10.0);
     let rresp = ui.interact(round, ui.scope_id().with(("options", id.0)), Sense::click());
+    if app.edit_layout.focus_options_for == Some(id) && ui.clip_rect().contains_rect(round) {
+        rresp.request_focus();
+        app.edit_layout.focus_options_for = None;
+    }
     ui.painter().circle_filled(round.center(), 5.0, shade(strip, if rresp.hovered() || rresp.has_focus() { 0.6 } else { 0.45 }));
     arrow(ui.painter(), round.center(), !track.is_folder() || track.folder_open, ink);
     if track.is_folder() {

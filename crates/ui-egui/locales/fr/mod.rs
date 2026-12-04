@@ -1039,6 +1039,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Track options for {}" => "Options de piste pour {}",
         "Pin Group Tracks" => "Épingler les pistes du groupe",
         "Unpin Group Tracks" => "Désépingler les pistes du groupe",
+        "Switch Track Region Focus" => "Changer le focus de la zone de pistes",
+        "Show both track regions to switch focus." => "Affichez les deux zones de pistes pour changer le focus.",
         "Pin Track" => "Épingler la piste",
         "Pinned Tracks" => "Pistes épinglées",
         "Pitch II" => "Pitch II",

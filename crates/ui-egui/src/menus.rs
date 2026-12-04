@@ -20,6 +20,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.offline_preset_load", "Load Offline Processor Preset", "", None),
     ("ui.dock", "Arrange Panel", "", None),
     ("ui.dock.reset", "Reset Panel Layout", "Window > Reset Panel Layout", None),
+    (crate::edit_window::TRACK_REGION_FOCUS_COMMAND, "Switch Track Region Focus", "", None),
     ("window.mix", "Mix", "Window > Mix", Some("Cmd+=")),
     ("window.edit", "Edit", "Window > Edit", Some("Cmd+=")),
     ("window.toggle_mix_edit", "Toggle Mix/Edit", "", Some("Cmd+=")),
@@ -928,6 +929,9 @@ fn show_bus_users(app: &mut SoundApp, params: &Value) -> Result<Value, String> {
 
 /// Handle UI-layer commands. Returns None when `id` is not a UI command.
 pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
+    if id == crate::edit_window::TRACK_REGION_FOCUS_COMMAND {
+        return Some(crate::edit_window::switch_track_region(app));
+    }
     if matches!(id, "ui.preset_cycle_start" | "ui.preset_cycle_use" | "ui.preset_cycle_cancel") {
         return Some(crate::panels::preset_cycle_command(app, id, p));
     }

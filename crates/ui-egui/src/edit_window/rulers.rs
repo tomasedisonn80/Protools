@@ -816,6 +816,11 @@ pub(super) fn views_button(app: &mut SoundApp, ui: &mut Ui, rulers: Rect) {
             let _ = app.run("view.edit_pinned_tracks", json!({"value": pinned}));
             ui.close();
         }
+        let focus = egui::Button::new(crate::localization::text("Switch Track Region Focus")).shortcut_text(super::TRACK_REGION_FOCUS_SHORTCUT);
+        if ui.add_enabled(super::can_switch_track_region(app), focus).clicked() {
+            let _ = app.run(super::TRACK_REGION_FOCUS_COMMAND, json!({}));
+            ui.close();
+        }
         ui.separator();
         ui.menu_button(crate::localization::text("Timeline Spacing"), |ui| {
             let current = TimelineScale::for_session(app.engine.session());

@@ -1663,6 +1663,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Track options for {}" => "Opciones de pista para {}",
         "Pin Group Tracks" => "Fijar pistas del grupo",
         "Unpin Group Tracks" => "Desfijar pistas del grupo",
+        "Switch Track Region Focus" => "Cambiar el foco entre áreas de pistas",
+        "Show both track regions to switch focus." => "Muestra ambas áreas de pistas para cambiar el foco.",
         "Pin Track" => "Fijar pista",
         "Pinned Tracks" => "Pistas fijadas",
         "Pitch II" => "Pitch II",

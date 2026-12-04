@@ -1215,6 +1215,8 @@ edit	Unpin Track	取消固定轨道
 edit	Track options for {}	{} 的轨道选项
 groups	Pin Group Tracks	固定编组轨道
 groups	Unpin Group Tracks	取消固定编组轨道
+edit	Switch Track Region Focus	切换轨道区域焦点
+edit	Show both track regions to switch focus.	显示两个轨道区域后即可切换焦点。
 	Pin Track	固定轨道
 	Place Audio File	放置音频文件
 	Play/Stop	播放/停止
