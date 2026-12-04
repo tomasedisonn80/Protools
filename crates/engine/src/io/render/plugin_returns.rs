@@ -69,7 +69,7 @@ pub(crate) fn commit_with_plugin_returns(e: &mut Engine, selected: &[TrackId], o
         let receiving = receivers.contains(&id);
         let policy = if receiving { CommitOptions { through: None, layout: CommitLayout::Consolidated, ..options } } else { options };
         let editable = policy.through.is_some() || policy.mix_automation == CommitAutomation::Editable;
-        let format = commit_channel_format(s, original, editable, bake);
+        let format = commit_channel_format(s, original, editable, bake, policy.through);
         let bus = bake.then(|| snapshot.add_bus("Committed plugin stem", format));
         soundcraft_model::freeze::set_cache(&mut snapshot, id, None);
         soundcraft_model::set_manual_delay(&mut snapshot.edit, id, 0, true);
