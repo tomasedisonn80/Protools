@@ -814,6 +814,15 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "MIDI Real-Time Properties" => "MIDI 实时属性",
         "MIDI Studio..." => "MIDI 工作室...",
         "MIDI Thru" => "MIDI 直通",
+        "Record on First MIDI Note" => "收到首个 MIDI 音符时开始录制",
+        "Record on First MIDI Note requires only MIDI or instrument tracks to be record-enabled." => {
+            "要在收到首个 MIDI 音符时开始录制，请只为 MIDI 轨道或乐器轨道启用录制。"
+        }
+        "Enable notes in the MIDI Input Filter before using Record on First MIDI Note." => {
+            "要在收到首个 MIDI 音符时开始录制，请先在 MIDI 输入过滤器中启用音符。"
+        }
+        "Waiting for the first MIDI note" => "正在等待首个 MIDI 音符",
+        "Recording MIDI" => "正在录制 MIDI",
         "MIDI Track" => "MIDI 轨道",
         "MIDI Track Offsets" => "MIDI 轨道偏移",
         "MIDI in: all" => "MIDI 输入：全部",

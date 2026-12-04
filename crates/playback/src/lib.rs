@@ -156,6 +156,7 @@ enum Cmd {
         end: Option<Samples>,
         looped: Option<Range>,
     },
+    PlayOnMidi(PlaySpan),
     Stop,
     Audition(Option<(SourceId, usize)>),
     Locate(Samples),
@@ -163,9 +164,17 @@ enum Cmd {
     Forget(Vec<TrackId>),
 }
 
+#[derive(Clone, Copy)]
+struct PlaySpan {
+    from: Samples,
+    end: Option<Samples>,
+    looped: Option<Range>,
+}
+
 struct Shared {
     position: AtomicI64,
     playing: AtomicBool,
+    waiting_for_midi_note: AtomicBool,
     mute_armed_while_stopped: AtomicBool,
     noise_burst_protection: AtomicBool,
     /// Speed × 1000.
@@ -179,6 +188,7 @@ impl Default for Shared {
         Self {
             position: AtomicI64::new(0),
             playing: AtomicBool::new(false),
+            waiting_for_midi_note: AtomicBool::new(false),
             mute_armed_while_stopped: AtomicBool::new(false),
             noise_burst_protection: AtomicBool::new(false),
             speed: AtomicU32::new(1000),
@@ -576,6 +586,15 @@ impl Player {
         let _ = self.tx.send(Cmd::Play { from, end, looped });
     }
 
+    /// Arm a stopped MIDI record pass at `from` and start it on the first accepted note.
+    pub fn record_on_first_midi_note(&self, feed: &midi::MidiFeed, from: Samples, end: Option<Samples>, looped: Option<Range>) {
+        self.stop_scrub();
+        self.shared.position.store(from, Ordering::Relaxed);
+        self.shared.waiting_for_midi_note.store(true, Ordering::Release);
+        feed.begin_pass();
+        let _ = self.tx.send(Cmd::PlayOnMidi(PlaySpan { from, end, looped }));
+    }
+
     /// Audition one source channel (zero-based) independently of the session transport.
     pub fn audition_channel(&self, source: SourceId, channel: usize) {
         let _ = self.tx.send(Cmd::Audition(Some((source, channel))));
@@ -715,6 +734,10 @@ impl Player {
 
     pub fn is_playing(&self) -> bool {
         self.shared.playing.load(Ordering::Relaxed)
+    }
+
+    pub fn waiting_for_midi_note(&self) -> bool {
+        self.shared.waiting_for_midi_note.load(Ordering::Acquire)
     }
 
     /// A copy of the meters accumulated since the last [`Player::take_meters`], leaving them in

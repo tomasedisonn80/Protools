@@ -48,6 +48,16 @@ pub(super) fn transport_window(app: &mut SoundApp, ctx: &egui::Context) {
                     crate::widgets::meter(ui, Rect::from_min_size(pos2(r.min.x + 12.0, r.min.y), vec2(10.0, 26.0)), m.level[1], m.hold[1], m.clip);
                 }
             });
+            let mut wait_for_note = flags.contains("options.midi_wait_for_note");
+            if ui
+                .add_enabled(
+                    !app.engine.transport.recording,
+                    egui::Checkbox::new(&mut wait_for_note, crate::localization::text("Record on First MIDI Note")),
+                )
+                .changed()
+            {
+                let _ = app.run("options.midi_wait_for_note", json!({"value": wait_for_note}));
+            }
             let s = app.engine.session();
             let fmt = |x: i64| s.format_timeline_position(x, s.edit.main_counter);
             if flags.contains("view.transport.counters") || expanded || flags.is_empty() {

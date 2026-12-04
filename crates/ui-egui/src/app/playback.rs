@@ -56,7 +56,11 @@ impl SoundApp {
 
     /// Current transport position (playhead while playing, else the edit insertion).
     pub fn position(&self) -> Samples {
-        if self.engine.transport.playing { self.engine.transport.position } else { self.engine.session().edit.selection.start }
+        if self.engine.transport.playing || self.waiting_for_midi_note {
+            self.engine.transport.position
+        } else {
+            self.engine.session().edit.selection.start
+        }
     }
 
     fn start_play(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
@@ -70,6 +74,10 @@ impl SoundApp {
         }
         // The loop as the audio engine takes it: a range too short to loop is played once.
         self.play_loop = looped.filter(|l| soundcraft_playback::loops(*l));
+        self.mark_play_started(from);
+    }
+
+    fn mark_play_started(&mut self, from: Samples) {
         self.engine.transport.playing = true;
         self.engine.transport.position = from;
         self.break_automation_write_span();
@@ -86,6 +94,7 @@ impl SoundApp {
 
     pub(crate) fn stop_play(&mut self) {
         self.video.finish_presentation_span(self.engine.transport.position);
+        self.waiting_for_midi_note = false;
         let write_final_point = self.automation_recording_allowed();
         let restore_playlist = self.engine.cancel_playlist_range_preview();
         self.finish_mute_holds();
@@ -171,6 +180,18 @@ impl SoundApp {
         let audio_tracks = soundcraft_engine::io::records_audio(&self.engine);
         let midi_tracks = soundcraft_engine::io::records_midi(&self.engine);
         let midi_ready = midi_tracks && self.midi_connected();
+        let wait_for_note = !self.is_playing() && midi_tracks && self.engine.session().edit.flag("options.midi_wait_for_note");
+        if wait_for_note {
+            if audio_tracks {
+                self.ui.status =
+                    crate::localization::text("Record on First MIDI Note requires only MIDI or instrument tracks to be record-enabled.").into();
+                return false;
+            }
+            if self.engine.session().edit.flag("midi.filter.notes") {
+                self.ui.status = crate::localization::text("Enable notes in the MIDI Input Filter before using Record on First MIDI Note.").into();
+                return false;
+            }
+        }
         if midi_tracks && self.midi_pass_pending() {
             self.ui.status = crate::localization::text(
                 "Cannot record: the audio engine has not finished the previous record pass yet (is the audio device running?)",
@@ -204,14 +225,14 @@ impl SoundApp {
                 crate::localization::text("Cannot record: no MIDI input device is connected (Setup > Playback Engine lists them)").into();
             return false;
         };
-        self.begin_recording(takes);
+        self.begin_recording(takes, wait_for_note);
         true
     }
 
-    fn begin_recording(&mut self, takes: Vec<soundcraft_engine::io::Take>) {
+    fn begin_recording(&mut self, takes: Vec<soundcraft_engine::io::Take>, wait_for_note: bool) {
         self.lost_shown = 0;
-        self.begin_midi_take();
-        if let Some(p) = &self.player {
+        self.begin_midi_take(wait_for_note);
+        if !wait_for_note && let Some(p) = &self.player {
             p.set_recording(true);
         }
         let already_playing = self.is_playing();
@@ -236,18 +257,34 @@ impl SoundApp {
         if e.loop_record && !sel.is_empty() && soundcraft_playback::loops(sel) {
             self.record_start = sel.start;
             self.punch = None;
-            self.start_play(sel.start, None, Some(sel));
+            self.start_record_transport(sel.start, None, Some(sel), wait_for_note);
             self.plan_recording(takes, Some(sel.len()));
         } else {
             // Record into the selection when there is one (punch), with pre/post-roll if enabled;
             // the take is trimmed back to the punch range afterwards.
             let (pre, post) = if e.pre_post_roll { (e.pre_roll, e.post_roll) } else { (0, 0) };
-            let from = (sel.start - pre).max(0);
+            let from = if wait_for_note { sel.start } else { (sel.start - pre).max(0) };
             self.record_start = from;
             self.punch = (!sel.is_empty()).then_some(sel);
             let end = (!sel.is_empty()).then_some(sel.end + post);
-            self.start_play(from, end, None);
+            self.start_record_transport(from, end, None, wait_for_note);
             self.plan_recording(takes, None);
+        }
+    }
+
+    fn start_record_transport(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>, wait_for_note: bool) {
+        if wait_for_note {
+            self.cancel_scrub();
+            if let (Some(player), Some(inputs)) = (&self.player, &self.midi_inputs) {
+                player.update_session(self.playback_session());
+                player.record_on_first_midi_note(inputs.feed(), from, end, looped);
+            }
+            self.waiting_for_midi_note = true;
+            self.play_loop = looped.filter(|l| soundcraft_playback::loops(*l));
+            self.engine.transport.position = from;
+            self.ui.status = crate::localization::text("Waiting for the first MIDI note").into();
+        } else {
+            self.start_play(from, end, looped);
         }
     }
 
@@ -1534,9 +1571,22 @@ impl SoundApp {
     pub(crate) fn handle_transport(&mut self, dt: f32) {
         let reqs: Vec<TransportRequest> = std::mem::take(&mut self.engine.transport_requests);
         for r in reqs {
+            if self.waiting_for_midi_note
+                && matches!(
+                    r,
+                    TransportRequest::Play
+                        | TransportRequest::PlayFrom(_)
+                        | TransportRequest::PlaySelection
+                        | TransportRequest::HalfSpeed
+                        | TransportRequest::Locate(_)
+                )
+            {
+                self.stop_play();
+            }
             match r {
                 TransportRequest::ResetSession => {
                     self.video.reset_presentation();
+                    self.waiting_for_midi_note = false;
                     if let Some(p) = &self.player {
                         p.stop();
                         p.set_recording(false);
@@ -1584,7 +1634,7 @@ impl SoundApp {
                 }
                 TransportRequest::Stop | TransportRequest::Pause => self.stop_play(),
                 TransportRequest::TogglePlay => {
-                    if self.is_playing() {
+                    if self.is_playing() || self.waiting_for_midi_note {
                         self.stop_play();
                     } else {
                         self.play_from_selection();
@@ -1634,6 +1684,11 @@ impl SoundApp {
             }
         }
         // Read back the position.
+        if self.waiting_for_midi_note && self.player.as_ref().is_some_and(|p| !p.waiting_for_midi_note()) {
+            self.waiting_for_midi_note = false;
+            self.mark_play_started(self.record_start);
+            self.ui.status = crate::localization::text("Recording MIDI").into();
+        }
         if let Some(p) = &self.player {
             let playing = p.is_playing();
             let ended = self.engine.transport.playing && !playing;
@@ -1699,6 +1754,61 @@ impl SoundApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_desktop_midi_take_waits_and_places_the_triggering_note_on_the_insertion() {
+        use soundcraft_engine::{Engine, io::MidiPass};
+        use soundcraft_model::{ChannelFormat, ClipContent, Session, TrackKind};
+        use soundcraft_playback::{Player, midi::MidiInputs};
+
+        let mut session = Session::default();
+        let start = session.sample_rate.samples(1.0);
+        session.edit.selection = Range::point(start);
+        let track = session.add_track(TrackKind::Midi, ChannelFormat::Stereo, None);
+        session.track_mut(track).unwrap().mixer.record_arm = true;
+        let engine = Engine::new(session);
+        let (player, mut callback) = Player::callback_fixture(engine.session_arc());
+        let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+        // Original fixture: one virtual port with a note and release authored for this test.
+        let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Fixture keys".into()]);
+        let feed = std::sync::Arc::clone(inputs.feed());
+        let port = feed.ports().assign("Fixture keys");
+        app.midi_inputs = Some(inputs);
+        app.attach_midi(app.player.as_ref().unwrap());
+        app.run("options.midi_wait_for_note", json!({"value": true})).unwrap();
+        app.run("transport.record", json!({})).unwrap();
+        app.handle_transport(0.0);
+        let mut output = vec![0.0; 2048];
+        for _ in 0..8 {
+            callback(&mut output);
+        }
+        app.handle_transport(0.0);
+        assert!(app.waiting_for_midi_note);
+        assert!(!app.is_playing());
+        assert_eq!(app.position(), start);
+        assert!(app.engine.session().track(track).unwrap().playlist().unwrap().clips.is_empty());
+
+        feed.receive(port, &[0x90, 68, 106]);
+        callback(&mut output);
+        app.handle_transport(0.0);
+        assert!(app.is_playing());
+        assert!(!app.waiting_for_midi_note);
+        feed.receive(port, &[0x80, 68, 0]);
+        callback(&mut output);
+        let pass = app.end_midi_pass().unwrap();
+        let player = app.player.as_ref().unwrap();
+        player.stop();
+        player.end_recording(pass);
+        callback(&mut output);
+        let stopped = app.midi_pass_stopped_at(Some(pass)).unwrap();
+        let (clips, problem) = app.finish_midi_take(Range::new(start, stopped), false, true, MidiPass::Linear);
+        assert_eq!((clips, problem), (1, None));
+        let clip = &app.engine.session().track(track).unwrap().playlist().unwrap().clips[0];
+        let ClipContent::Midi { sequence } = &clip.content else { panic!("expected a MIDI take") };
+        assert_eq!(clip.start, start);
+        assert_eq!((sequence.notes[0].pitch, sequence.notes[0].start), (68, 0));
+    }
 
     #[test]
     fn the_fallback_take_folder_is_made_once_under_the_temporary_folder() {

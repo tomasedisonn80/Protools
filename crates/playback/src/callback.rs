@@ -1,9 +1,10 @@
 use super::{
     Arc, AtomicBool, AtomicU32, BLOCK, BTreeMap, Cmd, HashMap, HashSet, MAX_CHANNELS, MeterSnapshot, MixEngine, OLD_SESSIONS, Ordering,
-    OutputTrouble, Plugin, PluginEditor, PluginStateReader, PluginStates, PreparedInstance, Range, Receiver, Samples, Sender, Session, Shared,
-    SyncSender, TrackId, devices, itu_stereo_fold, main_channels, midi, record, sync_channel,
+    OutputTrouble, PlaySpan, Plugin, PluginEditor, PluginStateReader, PluginStates, PreparedInstance, Range, Receiver, Samples, Sender, Session,
+    Shared, SyncSender, TrackId, devices, itu_stereo_fold, main_channels, midi, record, sync_channel,
 };
 use soundcraft_mix::{AuditionEvent, LiveMidi, has_midi_thru, midi_port_bit};
+use soundcraft_model::MidiInput;
 
 use crate::audition::Audition;
 
@@ -127,6 +128,7 @@ pub(crate) fn guarded_block(fault: &Fault, shared: &Shared, out: &mut [f32], fil
     if fault.failed.load(Ordering::Relaxed) || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fill(out))).is_err() {
         fault.failed.store(true, Ordering::Relaxed);
         shared.playing.store(false, Ordering::Relaxed);
+        shared.waiting_for_midi_note.store(false, Ordering::Release);
         out.fill(0.0);
     }
 }
@@ -208,6 +210,10 @@ pub(crate) struct AudioState {
     scrub: Option<Arc<super::scrub::ScrubOutput>>,
     note_audition: NoteAudition,
     midi: Option<Arc<midi::MidiFeed>>,
+    /// A stopped record pass whose first accepted note will start playback.
+    waiting_for_midi_note: Option<WaitingForMidi>,
+    /// The head of the MIDI queue popped just as the first-note wait request was sent.
+    midi_before_wait: Option<(i64, LiveMidi)>,
     /// Live MIDI events of this callback not played yet: frames (session rate) until each is due.
     midi_pending: Vec<(i64, LiveMidi)>,
     /// The delay every live event gets so that all keep their spacing: one callback (frames).
@@ -261,6 +267,12 @@ pub(crate) struct AudioState {
     forget_shared: Vec<TrackId>,
 }
 
+struct WaitingForMidi {
+    span: PlaySpan,
+    /// The capture targets at arm time, even if a later edit changes routing before the note.
+    session: Arc<Session>,
+}
+
 /// Live MIDI events one device callback can take in. More than that in one callback counts as
 /// lost input for the ports concerned (see `take_midi`).
 pub(crate) const MIDI_EVENTS: usize = 256;
@@ -305,6 +317,8 @@ impl AudioState {
             scrub: None,
             note_audition: NoteAudition::default(),
             midi: None,
+            waiting_for_midi_note: None,
+            midi_before_wait: None,
             midi_pending: Vec::with_capacity(MIDI_EVENTS),
             midi_delay: 0,
             midi_lost: 0,
@@ -336,6 +350,7 @@ impl AudioState {
                     self.midi = Some(f);
                     // Another feed: releases of what is held now would never come.
                     self.midi_pending.clear();
+                    self.midi_before_wait = None;
                     self.midi_lost = u64::MAX;
                     // Its times are on its own clock.
                     self.midi_loss_seen = [i64::MIN; 64];
@@ -360,6 +375,9 @@ impl AudioState {
                 }
                 Cmd::Recording(r, pass) => {
                     self.recording = r;
+                    if !r {
+                        self.cancel_midi_wait();
+                    }
                     self.midi_wraps = 0;
                     self.midi_stopped = None;
                     // The pass has begun here: its start is no longer waited for.
@@ -403,19 +421,23 @@ impl AudioState {
                 }
                 Cmd::OldSessions(tx) => self.old_sessions = Some(tx),
                 Cmd::Play { from, end, looped } => {
-                    self.pos = from;
-                    self.end = end;
-                    self.looped = looped.filter(|r| super::loops(*r));
-                    self.midi_wraps = 0;
-                    self.midi_stopped = None;
-                    self.playing = true;
-                    self.pending_len = 0;
-                    self.read = 0.0;
-                    self.mix.reset();
-                    self.note_audition = NoteAudition::default();
+                    self.start_play(PlaySpan { from, end, looped });
+                    self.cancel_midi_wait();
+                }
+                Cmd::PlayOnMidi(span) => {
+                    self.pos = span.from;
+                    self.shared.position.store(span.from, Ordering::Relaxed);
+                    self.recording = true;
+                    self.cancel_midi_wait();
+                    self.waiting_for_midi_note = Some(WaitingForMidi { span, session: Arc::clone(&self.session) });
+                    self.shared.waiting_for_midi_note.store(true, Ordering::Release);
+                    if let Some(feed) = &self.midi {
+                        feed.pass_begun();
+                    }
                 }
                 Cmd::Stop => {
                     reset_position_or_processing = true;
+                    self.cancel_midi_wait();
                     self.midi_stopped = (self.playing && self.recording).then(|| self.midi.as_ref().map_or(i64::MAX, |f| f.clock()));
                     self.playing = false;
                     self.end = None;
@@ -452,6 +474,28 @@ impl AudioState {
         if !g.is_empty() {
             let _ = self.garbage.send(g);
         }
+    }
+
+    fn cancel_midi_wait(&mut self) {
+        if let Some(wait) = self.waiting_for_midi_note.take() {
+            self.shared.waiting_for_midi_note.store(false, Ordering::Release);
+            if let Some(tx) = &self.old_sessions {
+                let _ = tx.try_send(wait.session);
+            }
+        }
+    }
+
+    fn start_play(&mut self, span: PlaySpan) {
+        self.pos = span.from;
+        self.end = span.end;
+        self.looped = span.looped.filter(|r| super::loops(*r));
+        self.midi_wraps = 0;
+        self.midi_stopped = None;
+        self.playing = true;
+        self.pending_len = 0;
+        self.read = 0.0;
+        self.mix.reset();
+        self.note_audition = NoteAudition::default();
     }
 
     /// Events of the ports in `lost` ([`midi_port_bit`]) will not be played, and any of them may
@@ -527,7 +571,7 @@ impl AudioState {
         // Losses are followed whenever a pass runs or may begin while the queue is read (the
         // transport is running): whether one is written to the take is decided for each, like
         // for an event, by when it happened (`TakeWriter::within`).
-        let record = pass.record || pass.playing;
+        let mut record = pass.record || pass.playing;
         // When each flagged port lost its input, by the place of its bit.
         let mut lost_time = [i64::MIN; 64];
         let flagged = input_lost;
@@ -567,6 +611,7 @@ impl AudioState {
         let mut take = TakeWriter {
             feed,
             pos: pass.pos,
+            from: i64::MIN,
             looped: pass.looped,
             wraps: std::mem::take(&mut self.midi_wraps),
             running: pass.running,
@@ -578,7 +623,14 @@ impl AudioState {
         // The lost ports whose mark is not in the take yet. Each goes in where its loss was.
         let mut marks = if record { input_lost } else { 0 };
         let mut unplayed = 0u64;
-        while let Some((stamp, e)) = feed.next() {
+        let mut trigger = None;
+        while let Some((stamp, e)) = self.midi_before_wait.take().or_else(|| feed.next()) {
+            if !record && self.waiting_for_midi_note.is_none() && self.shared.waiting_for_midi_note.load(Ordering::Acquire) {
+                // The wait was requested on the UI thread. Keep the first input until the
+                // command with its record position and routing snapshot has reached us.
+                self.midi_before_wait = Some((stamp, e));
+                break;
+            }
             let age = frames(stamp);
             let take_age = take_frames(stamp);
             if e.status == midi::RecordedMidi::LOST {
@@ -628,6 +680,21 @@ impl AudioState {
                     marks &= !bit;
                 }
             }
+            if !record
+                && let Some(wait) = &self.waiting_for_midi_note
+                && stamp >= feed.record_from()
+                && stamp <= feed.record_until()
+                && accepts_record_trigger(&wait.session, feed, &e)
+                && stamp > feed.lost_at(e.port)
+            {
+                trigger = Some(wait.span);
+                record = true;
+                take.running = true;
+                take.from = stamp;
+                // Age zero is the beginning of the take at the triggering event. Subsequent
+                // events from this block keep their spacing from that event.
+                take.pos = wait.span.from.saturating_add(take_age);
+            }
             // Asked for every event: a pass may begin while the queue is being read.
             take.event(stamp, take_age, &e);
             // From before its port's loss: its release may be among what was lost.
@@ -662,6 +729,11 @@ impl AudioState {
             flag_seen(&mut self.midi_flag_seen, 1u64 << bit, lost_time.get(usize::from(bit)).copied().unwrap_or(i64::MIN));
         }
         self.midi_lost(unplayed);
+        if let Some(span) = trigger {
+            self.start_play(span);
+            self.shared.playing.store(true, Ordering::Relaxed);
+            self.cancel_midi_wait();
+        }
     }
 
     /// Nothing plays live MIDI: let the queued events go, so that they do not sound late. Their
@@ -822,6 +894,9 @@ impl AudioState {
             hook();
         }
         self.drain();
+        if self.midi_before_wait.is_some() && self.waiting_for_midi_note.is_some() {
+            self.capture_midi(callback, age_speed, pass);
+        }
         if let Some(ended) = self.midi_ended.take() {
             // A command ended the pass. What arrived after the queue was read above and before
             // that command belongs to the pass too: take it in as well, with the pass as it was,
@@ -958,12 +1033,25 @@ struct Pass {
     looped: Option<Range>,
 }
 
+/// Only a note-on eligible for an active recording track can start the pass.
+fn accepts_record_trigger(session: &Session, feed: &midi::MidiFeed, event: &LiveMidi) -> bool {
+    if event.status & 0xF0 != 0x90 || event.data2 == 0 || session.edit.flag("midi.filter.notes") {
+        return false;
+    }
+    let device = feed.ports().name(event.port);
+    session.tracks.iter().any(|track| {
+        track.kind.is_midi() && track.mixer.record_arm && !track.inactive && MidiInput::of(&track.mixer.input).accepts(device, event.channel())
+    })
+}
+
 /// Writes one callback's MIDI into the take: gives each entry its timeline position and says
 /// where loop recording went round.
 struct TakeWriter<'a> {
     feed: &'a midi::MidiFeed,
     /// The playhead at the start of this callback.
     pos: Samples,
+    /// The first note's timestamp for recording that waited for it.
+    from: i64,
     looped: Option<Range>,
     /// Times the loop went round since the last callback, not yet written to the take.
     wraps: u8,
@@ -987,7 +1075,7 @@ impl TakeWriter<'_> {
         // Whether a pass was begun first, then when: the time is stored before the pass counts
         // as begun, so a pass seen as begun here has its own start time.
         let on = self.running || (self.playing && (self.begun || self.feed.begin_pending()));
-        on && stamp >= self.feed.record_from() && stamp <= self.until.min(self.feed.record_until())
+        on && stamp >= self.from.max(self.feed.record_from()) && stamp <= self.until.min(self.feed.record_until())
     }
 
     /// Write down the event `e`, stamped `stamp`, that arrived `age` session frames ago.

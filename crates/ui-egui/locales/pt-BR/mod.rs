@@ -1183,6 +1183,15 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "MIDI Operations Window" => "Janela de operações MIDI",
         "MIDI Studio..." => "Estúdio MIDI...",
         "MIDI Thru" => "MIDI Thru",
+        "Record on First MIDI Note" => "Gravar na primeira nota MIDI",
+        "Record on First MIDI Note requires only MIDI or instrument tracks to be record-enabled." => {
+            "Para gravar na primeira nota MIDI, habilite para gravação apenas pistas MIDI ou de instrumento."
+        }
+        "Enable notes in the MIDI Input Filter before using Record on First MIDI Note." => {
+            "Ative as notas no filtro de entrada MIDI antes de gravar na primeira nota MIDI."
+        }
+        "Waiting for the first MIDI note" => "Aguardando a primeira nota MIDI",
+        "Recording MIDI" => "Gravando MIDI",
         "Monitor MIDI on Selected Instrument" => "Monitorar MIDI no instrumento selecionado",
         "MIDI Track Offsets" => "Deslocamentos de faixa MIDI",
         "MIDI..." => "MIDI...",

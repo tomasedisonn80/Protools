@@ -40,6 +40,7 @@ impl SoundApp {
             player,
             recorder: None,
             record_start: 0,
+            waiting_for_midi_note: false,
             punch: None,
             recorder_failed: false,
             midi_inputs: None,

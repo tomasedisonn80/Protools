@@ -134,6 +134,7 @@ impl SoundApp {
             "ui": self.ui,
             "window_size": [size.x, size.y],
             "playing": self.is_playing(),
+            "waiting_for_midi_note": self.waiting_for_midi_note,
             "position": self.position(),
             "dialog": self.dialogs.open_name(),
             "frame_ms": self.frame_ms,

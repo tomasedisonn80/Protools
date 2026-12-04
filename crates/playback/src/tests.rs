@@ -1162,6 +1162,99 @@ fn disabling_midi_thru_silences_the_keyboard_without_interrupting_the_take_or_cl
 }
 
 #[test]
+fn the_first_accepted_note_starts_a_stopped_take_at_its_armed_position() {
+    use soundcraft_model::MidiInput;
+
+    let (mut state, tx, feed, mut session, track) = keyboard_session();
+    let keys = feed.ports().assign("Fixture keys");
+    let other = feed.ports().assign("Fixture pads");
+    session.track_mut(track).unwrap().mixer.input = MidiInput { device: Some("Fixture keys"), channel: Some(1) }.route();
+    tx.send(Cmd::Session(Arc::new(session), Vec::new())).unwrap();
+    assert!(!heard(&mut state, 1));
+    feed.set_clock(1);
+    // Original synthetic input: a valid note from before arming, then non-triggering events.
+    feed.receive(keys, &[0x91, 58, 100]);
+    feed.set_clock(10);
+    feed.begin_pass();
+    let armed_at = 48_000;
+    state.shared.waiting_for_midi_note.store(true, Ordering::Release);
+    tx.send(Cmd::PlayOnMidi(PlaySpan { from: armed_at, end: None, looped: None })).unwrap();
+    feed.receive(keys, &[0xB1, 7, 60]); // controller
+    feed.receive(keys, &[0x91, 58, 0]); // note-on encoding a release
+    feed.receive(other, &[0x91, 63, 100]); // another input
+    feed.receive(keys, &[0x90, 63, 100]); // another channel
+    let _ = heard(&mut state, 4);
+    feed.set_clock(900_000);
+    let _ = heard(&mut state, 4);
+    assert_eq!(state.shared.position.load(Ordering::Relaxed), armed_at, "the idle time never moves the record position");
+    assert!(!state.shared.playing.load(Ordering::Relaxed));
+    let mut take = Vec::new();
+    feed.take_recorded(&mut take);
+    assert!(take.is_empty());
+
+    feed.receive(keys, &[0x91, 67, 100]);
+    feed.set_clock(905_000);
+    let _ = heard(&mut state, 1);
+    assert!(state.shared.playing.load(Ordering::Relaxed));
+    assert!(!state.shared.waiting_for_midi_note.load(Ordering::Acquire));
+    assert!(state.shared.position.load(Ordering::Relaxed) > armed_at);
+    feed.set_clock(920_000);
+    feed.receive(keys, &[0x81, 67, 0]);
+    let _ = heard(&mut state, 1);
+    feed.take_recorded(&mut take);
+    assert_eq!(take.iter().map(|e| (e.status, e.data1)).collect::<Vec<_>>(), [(0x91, 67), (0x81, 67)]);
+    assert_eq!(take[0].at, armed_at);
+    assert!(take[1].at > take[0].at);
+}
+
+#[test]
+fn a_note_arriving_before_the_callback_reads_the_wait_request_is_kept() {
+    let (mut state, tx, feed, ..) = keyboard_session();
+    let _ = heard(&mut state, 1);
+    let first = 10_000;
+    let shared = state.shared.clone();
+    let input = feed.clone();
+    state.before_capture = Some(Box::new(move || {
+        input.set_clock(1);
+        shared.waiting_for_midi_note.store(true, Ordering::Release);
+        input.begin_pass();
+        tx.send(Cmd::PlayOnMidi(PlaySpan { from: first, end: None, looped: None })).unwrap();
+        input.receive(0, &[0x90, 71, 90]);
+    }));
+    let _ = heard(&mut state, 1);
+    let mut take = Vec::new();
+    feed.take_recorded(&mut take);
+    assert!(take.iter().any(|e| e.status == 0x90 && e.data1 == 71 && e.at == first));
+}
+
+#[test]
+fn stopping_before_the_first_note_cancels_the_wait_and_leaves_an_empty_take() {
+    let (mut state, tx, feed, ..) = keyboard_session();
+    let _ = heard(&mut state, 1);
+    feed.set_clock(1);
+    state.shared.waiting_for_midi_note.store(true, Ordering::Release);
+    feed.begin_pass();
+    tx.send(Cmd::PlayOnMidi(PlaySpan { from: 10_000, end: None, looped: None })).unwrap();
+    let _ = heard(&mut state, 1);
+
+    feed.set_clock(2);
+    let pass = feed.end_pass();
+    tx.send(Cmd::Stop).unwrap();
+    tx.send(Cmd::Recording(false, pass)).unwrap();
+    let _ = heard(&mut state, 1);
+    assert!(feed.captured(pass));
+    assert!(!state.shared.waiting_for_midi_note.load(Ordering::Acquire));
+
+    feed.set_clock(3);
+    feed.receive(0, &[0x90, 69, 100]);
+    let _ = heard(&mut state, 4);
+    assert!(!state.shared.playing.load(Ordering::Relaxed));
+    let mut take = Vec::new();
+    feed.take_recorded(&mut take);
+    assert!(take.is_empty());
+}
+
+#[test]
 fn a_full_midi_queue_releases_the_held_note_and_the_pedal_of_its_port_only() {
     // Either queue overflows: the one from the device (1024 events) and the audio thread's own
     // (256 a callback). The releases are among what is dropped.
