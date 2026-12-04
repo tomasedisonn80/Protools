@@ -1,0 +1,162 @@
+//! Settings for a named mix delivery saved in the session. The destination and edit selection
+//! always come from the current bounce, so recalling a recipe cannot redirect an output file.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use soundcraft_model::{BusId, MAX_NAME_CHARS, Session};
+use soundcraft_time::SampleRate;
+
+use super::{CommandSpec, always, bad, bool_or, str_param};
+use crate::{Engine, Result, cmd};
+
+const PREFIX: &str = "bounce.preset=";
+const SAVE: &str = "session.bounce_preset_save";
+const RECALL: &str = "session.bounce_preset_recall";
+
+/// The authored settings of a Bounce Mix dialog, independent of its path.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BouncePreset {
+    pub format: String,
+    pub source: Option<BusId>,
+    pub bit_depth: String,
+    pub sample_rate: Option<u32>,
+    pub sum_mono: bool,
+    pub pad_to_frame: bool,
+    pub import_back: bool,
+    pub normalize: bool,
+    pub dither: bool,
+}
+
+impl Default for BouncePreset {
+    fn default() -> Self {
+        Self {
+            format: "wav".into(),
+            source: None,
+            bit_depth: "24".into(),
+            sample_rate: None,
+            sum_mono: false,
+            pad_to_frame: false,
+            import_back: false,
+            normalize: false,
+            dither: false,
+        }
+    }
+}
+
+impl BouncePreset {
+    pub fn params(&self) -> Value {
+        let mut params = json!({"format": self.format, "bit_depth": self.bit_depth, "normalize": self.normalize, "dither": self.dither && self.bit_depth != "32f", "pad_to_frame": self.pad_to_frame, "import_back": self.import_back});
+        if let Some(bus) = self.source {
+            params["source"] = json!(bus.0);
+        }
+        if let Some(rate) = self.sample_rate {
+            params["sample_rate"] = json!(rate);
+        }
+        if self.sum_mono {
+            params["fold_down"] = json!("mono");
+        }
+        params
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct SavedPreset {
+    name: String,
+    settings: BouncePreset,
+}
+
+pub(super) fn specs() -> Vec<CommandSpec> {
+    vec![
+        cmd!(
+            "session.bounce_preset_save",
+            "Save Bounce Preset",
+            [],
+            None,
+            "{name, settings: {format?, source?: bus ID, bit_depth?: 16|24|32f (string), sample_rate?, sum_mono?, pad_to_frame?, import_back?, normalize?, dither?}, replace?: false}",
+            always,
+            save
+        ),
+        cmd!(query "session.bounce_presets", "List Bounce Presets", [], None, "{}", always, |e, _| Ok(json!({"names": bounce_preset_names(e.session())}))),
+        cmd!(query "session.bounce_preset_recall", "Recall Bounce Preset", [], None, "{name} — returns the settings without setting a destination", always, recall),
+    ]
+}
+
+fn stored(session: &Session) -> impl Iterator<Item = (&String, SavedPreset)> {
+    session
+        .edit
+        .flags
+        .range(PREFIX.to_owned()..)
+        .map_while(|flag| Some((flag, flag.strip_prefix(PREFIX)?)))
+        .filter_map(|(flag, text)| serde_json::from_str(text).ok().map(|preset| (flag, preset)))
+}
+
+pub fn bounce_preset_names(session: &Session) -> Vec<String> {
+    let mut names: Vec<_> = stored(session).map(|(_, preset)| preset.name).collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+fn name<'a>(command: &str, params: &'a Value) -> Result<&'a str> {
+    str_param(params, "name")
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && name.chars().count() <= MAX_NAME_CHARS && !name.chars().any(char::is_control))
+        .ok_or_else(|| bad(command, "choose a valid bounce preset name"))
+}
+
+fn save(engine: &mut Engine, params: &Value) -> Result<Value> {
+    let name = name(SAVE, params)?;
+    let settings = params.get("settings").ok_or_else(|| bad(SAVE, "`settings` is required"))?;
+    let mut settings: BouncePreset = serde_json::from_value(settings.clone()).map_err(|err| bad(SAVE, err.to_string()))?;
+    let format = craft_audio::encode_format_for(&settings.format)
+        .filter(|format| format.is_built())
+        .ok_or_else(|| bad(SAVE, "unknown or unsupported bounce format"))?;
+    settings.format = format.extension().into();
+    if !matches!(settings.bit_depth.as_str(), "16" | "24" | "32f") {
+        return Err(bad(SAVE, "`bit_depth` must be 16, 24 or 32f"));
+    }
+    let session = engine.session();
+    let hz = settings.sample_rate.unwrap_or(session.sample_rate.hz());
+    if SampleRate::new(hz).is_err() || format.sample_rates().is_some_and(|rates| !rates.contains(&hz)) {
+        return Err(bad(SAVE, "choose a sample rate supported by this format"));
+    }
+    if settings.source.is_some_and(|source| session.bus(source).is_none()) {
+        return Err(bad(SAVE, "the bounce source is unavailable"));
+    }
+    let previous = stored(session).find_map(|(flag, preset)| (preset.name == name).then(|| flag.clone()));
+    if previous.is_some() && !bool_or(params, "replace", false) {
+        return Err(bad(SAVE, "this preset already exists: pass `replace: true` to update it"));
+    }
+    let preset = SavedPreset { name: name.into(), settings };
+    let encoded = serde_json::to_string(&preset).map_err(|err| bad(SAVE, err.to_string()))?;
+    let flags = &mut engine.session_mut().edit.flags;
+    if let Some(previous) = previous {
+        flags.remove(&previous);
+    }
+    flags.insert(format!("{PREFIX}{encoded}"));
+    Ok(json!({"name": name, "settings": preset.settings}))
+}
+
+fn recall(engine: &mut Engine, params: &Value) -> Result<Value> {
+    let name = name(RECALL, params)?;
+    Ok(json!({"name": name, "settings": find(engine.session(), RECALL, name)?}))
+}
+
+fn find(session: &Session, command: &str, name: &str) -> Result<BouncePreset> {
+    stored(session)
+        .find_map(|(_, preset)| (preset.name == name).then_some(preset.settings))
+        .ok_or_else(|| bad(command, format!("unknown bounce preset `{name}`")))
+}
+
+pub(super) fn bounce_params(session: &Session, overrides: &Value) -> Result<Option<Value>> {
+    let Some(preset) = overrides.get("preset") else { return Ok(None) };
+    const BOUNCE: &str = "file.bounce_mix";
+    let name = preset.as_str().map(str::trim).filter(|name| !name.is_empty()).ok_or_else(|| bad(BOUNCE, "`preset` must be a preset name"))?;
+    let settings = find(session, BOUNCE, name)?.params();
+    let mut output = settings.as_object().cloned().unwrap_or_default();
+    if let Some(overrides) = overrides.as_object() {
+        output.extend(overrides.iter().filter(|(key, _)| key.as_str() != "preset").map(|(key, value)| (key.clone(), value.clone())));
+    }
+    Ok(Some(Value::Object(output)))
+}

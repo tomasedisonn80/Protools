@@ -8,6 +8,48 @@ use soundcraft_time::Range;
 use std::path::PathBuf;
 
 #[test]
+fn a_saved_bounce_preset_applies_to_a_new_destination_after_reopening_the_project() {
+    use serde_json::json;
+    use soundcraft_model::{ChannelFormat, Clip, Route, TrackKind};
+
+    let dir = scratch("bounce-saved-preset");
+    let project = dir.join("Project.scraft");
+    let delivery = dir.join("Fresh name.aiff");
+    let mut engine = soundcraft_engine::Engine::default();
+    let session = engine.session_mut();
+    let bus = session.add_bus("Dialogue Bus", ChannelFormat::Mono);
+    for (name, level, route) in [("Dialogue", -0.5, Route::Bus(bus)), ("Music", 0.25, Route::Main)] {
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
+        session.track_mut(track).unwrap().mixer.output = route;
+        let source = soundcraft_engine::io::add_source(
+            session,
+            name,
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 4800]] },
+            None,
+            FileFormat::Wav,
+        );
+        let clip = Clip::audio(session.new_clip_id(), name, source, 0, 0, 4800);
+        soundcraft_engine::edit::place_clip(session, track, clip);
+    }
+    let settings = json!({"format": "aif", "source": bus, "bit_depth": "16", "sample_rate": 44100, "sum_mono": true, "pad_to_frame": false, "normalize": false, "dither": false, "import_back": true});
+    let preset = json!({"name": "Dialogue review", "settings": settings});
+    engine.execute("session.bounce_preset_save", &preset).unwrap();
+    assert!(engine.execute("session.bounce_preset_save", &preset).is_err());
+    engine.execute("session.save_as", &json!({"path": project})).unwrap();
+
+    let mut reopened = soundcraft_engine::Engine::default();
+    reopened.execute("session.open", &json!({"path": project})).unwrap();
+    assert_eq!(reopened.execute("session.bounce_presets", &json!({})).unwrap()["names"], json!(["Dialogue review"]));
+    assert_eq!(reopened.execute("session.bounce_preset_recall", &json!({"name": "Dialogue review"})).unwrap()["settings"], settings);
+    reopened.execute("file.bounce_mix", &json!({"path": delivery, "preset": "Dialogue review", "start": 0, "end": 4800})).unwrap();
+    let (info, decoded) = craft_audio::decode(&std::fs::read(&delivery).unwrap(), Some("aiff")).unwrap();
+    assert_eq!((info.sample_format, info.sample_rate, info.channels, info.frames), (craft_audio::SampleFormat::Int16, 44_100, 1, 4410));
+    let expected_level = -0.5 * soundcraft_dsp::db_to_gain(-3.0);
+    assert!((decoded.channels[0][2205] - expected_level).abs() < 0.000_2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn bounce_changes_delivery_rate_without_changing_duration_pitch_or_timecode() {
     use serde_json::json;
     use soundcraft_model::{ChannelFormat, Clip, TrackKind};

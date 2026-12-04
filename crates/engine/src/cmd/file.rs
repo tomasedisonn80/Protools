@@ -190,7 +190,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             super::bounce_destination::configure
         ),
-        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), format?: wav|aiff|flac|mp3, bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames)}", always, bounce),
+        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), preset?: name (defaults overridden by explicit settings), format?: wav|aiff|flac|mp3, bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames)}", always, bounce),
         cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
             let dir = str_param(p, "dir").ok_or_else(|| bad("file.bounce_stems", "`dir` required"))?.to_string();
             let r = range_param(e, "file.bounce_stems", p)?;
@@ -643,7 +643,9 @@ fn fold_down_param(p: &Value, id: &str) -> Result<BounceFoldDown> {
 }
 
 fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
-    let job = bounce_job(e, p)?;
+    let preset = super::bounce_presets::bounce_params(e.session(), p)?;
+    let p = preset.as_ref().unwrap_or(p);
+    let job = build_bounce_job(e, p)?;
     let path = job.path().to_string_lossy().into_owned();
     let sample_rate = job.output_sample_rate();
     let frames = job.output_frames();
@@ -670,6 +672,11 @@ fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
 
 /// The bounce `file.bounce_mix` runs for `p`, not rendered yet.
 pub fn bounce_job(e: &Engine, p: &Value) -> Result<crate::io::Bounce> {
+    let preset = super::bounce_presets::bounce_params(e.session(), p)?;
+    build_bounce_job(e, preset.as_ref().unwrap_or(p))
+}
+
+fn build_bounce_job(e: &Engine, p: &Value) -> Result<crate::io::Bounce> {
     let path = if let Some(value) = p.get("path") {
         Some(value.as_str().ok_or_else(|| bad("file.bounce_mix", "`path` must be a file path"))?)
     } else {

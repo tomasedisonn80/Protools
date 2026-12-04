@@ -1786,6 +1786,12 @@ automation	trim	微调
 	Pad to picture frames	填充到画面帧边界
 	Choose a sample rate supported by this format.	请选择此格式支持的采样率。
 	Session rate ({} Hz)	会话采样率（{} Hz）
+	Bounce Preset Name	混音导出预设名称
+	Recall Bounce Preset	加载混音导出预设
+	Save Bounce Preset	保存混音导出预设
+	Update Bounce Preset	更新混音导出预设
+	Saved bounce preset {name}	已保存混音导出预设 {name}
+	Recalled bounce preset {name}	已加载混音导出预设 {name}
 	Playback grid (ticks)	播放网格（刻度）
 	Playback quantize	播放量化
 	Portrait	纵向

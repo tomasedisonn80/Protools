@@ -287,6 +287,61 @@ fn a_successful_bounce_imports_the_delivery_at_its_original_start() {
 }
 
 #[test]
+fn a_named_bounce_preset_recalls_the_delivery_settings_without_changing_the_filename() {
+    let dir = scratch("bounce-dialog-preset");
+    let project = dir.join("Project.scraft");
+    let unused = dir.join("Designing.wav");
+    let delivered = dir.join("Client dialogue.aiff");
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("session.new", json!({})).unwrap();
+    let session = app.engine.session_mut();
+    let bus = session.add_bus("Dialogue Bus", ChannelFormat::Mono);
+    add_bounce_signal(session, "Main signal", 0.375, Route::Main);
+    add_bounce_signal(session, "Dialogue signal", -0.625, Route::Bus(bus));
+    open_bounce_dialog(&mut h, &unused);
+    let Some(Dialog::Bounce { source, format, bit_depth, sample_rate, sum_mono, pad_to_frame, normalize, .. }) = &mut h.state_mut().dialogs.open
+    else {
+        panic!("Bounce Mix should be open")
+    };
+    *source = Some(bus);
+    *format = craft_audio::EncodeFormat::Aiff;
+    *bit_depth = "16".into();
+    *sample_rate = Some(44_100);
+    *sum_mono = true;
+    *pad_to_frame = true;
+    *normalize = true;
+    h.run_steps(3);
+    h.get_by_label("Bounce Preset Name").focus();
+    h.run_steps(2);
+    h.event(egui::Event::Text("Dialogue review".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().bounce.is_none() && !unused.exists());
+    assert!(h.state().ui.status.contains("Saved bounce preset Dialogue review"), "{}", h.state().ui.status);
+    h.state_mut().run("session.save_as", json!({"path": project})).unwrap();
+
+    let mut reopened = harness();
+    reopened.state_mut().run("session.open", json!({"path": project})).unwrap();
+    open_bounce_dialog(&mut reopened, &delivered);
+    reopened.get_by_label("Recall Bounce Preset").click();
+    reopened.run_steps(2);
+    reopened.get_by_label("Dialogue review").click();
+    reopened.run_steps(2);
+    assert!(
+        matches!(&reopened.state().dialogs.open, Some(Dialog::Bounce { path, source: Some(selected), format: craft_audio::EncodeFormat::Aiff, bit_depth, sample_rate: Some(44_100), sum_mono: true, pad_to_frame: true, normalize: true, .. }) if path == delivered.to_str().unwrap() && *selected == bus && bit_depth == "16")
+    );
+    reopened.get_by_label("Bounce").click();
+    reopened.run_steps(3);
+    finish_bounce(&mut reopened);
+    let (info, audio) = craft_audio::decode(&std::fs::read(&delivered).unwrap(), Some("aiff")).unwrap();
+    assert_eq!((info.sample_format, info.sample_rate, info.channels, info.frames), (craft_audio::SampleFormat::Int16, 44_100, 1, 4410));
+    assert!(audio.channels[0][2205] < -0.7 && audio.peak() > 0.98);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn bounce_dialog_writes_audio_at_the_selected_output_rate() {
     let dir = scratch("bounce-dialog-rate");
     let path = dir.join("Delivery.wav");

@@ -6,7 +6,7 @@ use craft_audio::EncodeFormat;
 use egui::{Align2, vec2};
 use serde_json::{Value, json};
 use soundcraft_engine::Engine;
-use soundcraft_engine::cmd::PresetRecall;
+use soundcraft_engine::cmd::{BouncePreset, PresetRecall};
 use soundcraft_engine::io::StripNames;
 use soundcraft_engine::score::{ScoreEditorCredits, ScoreLengthUnit, ScoreOrientation, ScorePaper, ScorePaperSize, WrittenRhythmGrid};
 use soundcraft_model::recording::RecordingFormat;
@@ -19,6 +19,7 @@ use std::sync::Arc;
 mod audiosuite;
 mod batch_rename;
 mod batch_track_rename;
+mod bounce_presets;
 mod disk_allocation;
 mod duplicate_tracks;
 mod elastic_properties;
@@ -169,6 +170,7 @@ pub enum Dialog {
         format: EncodeFormat,
         bit_depth: String,
         sample_rate: Option<u32>,
+        preset_name: String,
         sum_mono: bool,
         pad_to_frame: bool,
         import_back: bool,
@@ -759,6 +761,7 @@ impl Dialogs {
             format: EncodeFormat::Wav,
             bit_depth: "24".into(),
             sample_rate: None,
+            preset_name: String::new(),
             sum_mono: false,
             pad_to_frame: false,
             import_back: false,
@@ -2744,8 +2747,20 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
 }
 
 fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<Value> {
-    let Dialog::Bounce { path, default_folder, source, format, bit_depth, sample_rate, sum_mono, pad_to_frame, import_back, normalize, dither } =
-        dialog
+    let Dialog::Bounce {
+        path,
+        default_folder,
+        source,
+        format,
+        bit_depth,
+        sample_rate,
+        preset_name,
+        sum_mono,
+        pad_to_frame,
+        import_back,
+        normalize,
+        dither,
+    } = dialog
     else {
         return None;
     };
@@ -2790,24 +2805,31 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
             .small()
             .color(Tokens::current().text_dim),
     );
-    if buttons_enabled(ui, "Bounce", enter, have_source && valid_rate) {
+    let mut draft = BouncePreset {
+        format: format.extension().into(),
+        source: *source,
+        bit_depth: bit_depth.clone(),
+        sample_rate: *sample_rate,
+        sum_mono: *sum_mono,
+        pad_to_frame: *pad_to_frame,
+        import_back: *import_back,
+        normalize: *normalize,
+        dither: *dither,
+    };
+    let preset_enter = bounce_presets::controls(ui, app, &mut draft, preset_name, have_source && valid_rate, enter);
+    *source = draft.source;
+    *format = craft_audio::encode_format_for(&draft.format).unwrap_or(*format);
+    bit_depth.clone_from(&draft.bit_depth);
+    *sample_rate = draft.sample_rate;
+    *sum_mono = draft.sum_mono;
+    *pad_to_frame = draft.pad_to_frame;
+    *import_back = draft.import_back;
+    *normalize = draft.normalize;
+    *dither = draft.dither;
+    if buttons_enabled(ui, "Bounce", enter && !preset_enter, have_source && valid_rate) {
         let p = bounce_path(path, *format);
-        let mut params = json!({"path": p.to_string_lossy(), "format": format.extension(), "bit_depth": bit_depth, "normalize": normalize, "dither": *dither && bit_depth.as_str() != "32f"});
-        if let Some(rate) = sample_rate {
-            params["sample_rate"] = json!(rate);
-        }
-        if let Some(bus) = source {
-            params["source"] = json!(bus.0);
-        }
-        if *sum_mono {
-            params["fold_down"] = json!("mono");
-        }
-        if *pad_to_frame {
-            params["pad_to_frame"] = json!(true);
-        }
-        if *import_back {
-            params["import_back"] = json!(true);
-        }
+        let mut params = draft.params();
+        params["path"] = json!(p.to_string_lossy());
         return Some(params);
     }
     None

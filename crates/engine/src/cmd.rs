@@ -14,6 +14,7 @@ mod auto_rename;
 mod automation_pattern;
 mod beat_anchors;
 mod bounce_destination;
+mod bounce_presets;
 mod clap;
 mod clip;
 mod clip_list;
@@ -96,6 +97,7 @@ mod panic_probe {
 pub use audiosuite::audio_process_supports_handles;
 pub use automation_pattern::{AutomationPattern, automation_pattern_points};
 pub use bounce_destination::{bounce_folder, project_bounce_path};
+pub use bounce_presets::{BouncePreset, bounce_preset_names};
 pub use file::bounce_job;
 
 pub(crate) use edit::remember_selection;
@@ -169,6 +171,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
     SPECS.get_or_init(|| {
         let mut v = Vec::new();
         v.extend(file::specs());
+        v.extend(bounce_presets::specs());
         v.extend(aaf::specs());
         v.extend(edit::specs());
         v.extend(edit_more::specs());
