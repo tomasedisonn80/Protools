@@ -346,6 +346,21 @@ pub fn ignored_reported_delays(edit: &EditState) -> impl Iterator<Item = TrackId
         .filter_map(|value| value.parse().ok().map(TrackId))
 }
 
+const FORCE_MONITOR_COMPENSATION_PREFIX: &str = "mix.delay.force_monitor.";
+
+pub fn force_monitor_compensation_flag(track: TrackId) -> String {
+    format!("{FORCE_MONITOR_COMPENSATION_PREFIX}{}", track.0)
+}
+
+/// Armed audio tracks whose live monitor path keeps its normal mix alignment.
+pub fn forced_monitor_compensation(edit: &EditState) -> impl Iterator<Item = TrackId> + '_ {
+    use std::ops::Bound::{Included, Unbounded};
+    edit.flags
+        .range::<str, _>((Included(FORCE_MONITOR_COMPENSATION_PREFIX), Unbounded))
+        .map_while(|flag| flag.strip_prefix(FORCE_MONITOR_COMPENSATION_PREFIX))
+        .filter_map(|value| value.parse().ok().map(TrackId))
+}
+
 /// Maximum samples in one mixer's compensation delay line.
 pub const MAX_DELAY_COMPENSATION_SAMPLES: i32 = 1 << 20;
 const DELAY_OFFSET_PREFIX: &str = "mix.delay.manual.";

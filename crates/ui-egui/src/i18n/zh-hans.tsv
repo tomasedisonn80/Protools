@@ -2989,3 +2989,6 @@ mix	{} +{}	{} +{}
 	Output Path Name	输出路径名称
 	First Device Channel	设备起始通道
 	Add Stereo Output	添加立体声输出
+	Force	强制
+	Force delay compensation while monitoring {}	监听 {} 时强制延迟补偿
+	Force Monitor Delay Compensation	强制监听延迟补偿

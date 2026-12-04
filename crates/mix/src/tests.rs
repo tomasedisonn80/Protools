@@ -1696,6 +1696,82 @@ fn disregarding_one_reported_delay_keeps_its_effect_running_and_other_tracks_ali
 }
 
 #[test]
+fn armed_monitor_alignment_can_be_forced_without_shifting_playback() {
+    let mut s = Session::default();
+    s.edit.delay_compensation = true;
+    let cue = s.add_bus("Monitor send", ChannelFormat::Mono);
+    let backing = s.add_bus("Backing return", ChannelFormat::Mono);
+    let mut clip_pcm = vec![0.0; 1_024];
+    clip_pcm[64] = 0.125;
+    let source = SourceId(900);
+    s.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![clip_pcm] })));
+    let [live, delayed, direct] = [("Live", -1.0), ("Delayed", 1.0), ("Dry", 1.0)].map(|(name, pan)| {
+        let id = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
+        let clip = Clip::audio(s.new_clip_id(), "Generated backing impulse", source, 0, 0, 1_024);
+        let track = s.track_mut(id).unwrap();
+        track.mixer.pan = vec![pan];
+        track.playlist_mut().unwrap().clips.push(clip);
+        id
+    });
+    let aux = s.add_track(TrackKind::Aux, ChannelFormat::Mono, Some("Backing return"));
+    s.track_mut(direct).unwrap().mixer.output = Route::Bus(backing);
+    s.track_mut(aux).unwrap().mixer.input = Route::Bus(backing);
+    s.track_mut(aux).unwrap().mixer.pan = vec![1.0];
+    for (id, millis) in [(live, 1.0), (delayed, 5.0), (aux, 2.0)] {
+        let mut compressor = Insert::new("compressor");
+        compressor.params.extend([("ratio".into(), 1.0), ("lookahead".into(), millis)]);
+        s.track_mut(id).unwrap().mixer.inserts[0] = Some(compressor);
+    }
+    let owner = s.track_mut(live).unwrap();
+    owner.mixer.record_arm = true;
+    owner.mixer.input_monitor = true;
+    owner.mixer.input = Route::Hardware("In 1".into());
+    let mut send = soundcraft_model::SendSlot::new(Route::Bus(cue));
+    send.level_db = 0.0;
+    send.pre_fader = true;
+    owner.mixer.sends[0] = Some(send);
+
+    let measure = |s: &Session| {
+        let mut eng = MixEngine::new(48_000.0, 1_024);
+        eng.input = vec![vec![0.0; 1_024]];
+        eng.input[0][64] = 0.375;
+        let expected_latency = eng.reported_path_latency(s, 0);
+        let inspected = eng.meters[&live].delay.unwrap();
+        let mut out = vec![vec![0.0; 1_024]; 2];
+        eng.render(s, 0, 1_024, &mut out);
+        assert_eq!(eng.latency, expected_latency);
+        assert_eq!(eng.meters[&live].delay, Some(inspected));
+        let cue = impulse_at(&eng.bus_audio(cue).unwrap()[0]);
+        (out, cue, inspected)
+    };
+    let (low, low_cue, low_delay) = measure(&s);
+    assert_eq!(low_delay, StripDelay { reported: 48, compensation: 0 });
+    assert_eq!(impulse_at(&low[0]), [112], "the live insert still has its real lookahead");
+    assert_eq!(impulse_at(&low[1]), [400], "the ordinary playback and return remain aligned");
+    assert_eq!(low[1][400], 0.25);
+    assert_eq!(low_cue, [112]);
+
+    let flag = soundcraft_model::force_monitor_compensation_flag(live);
+    s.edit.set_flag(&flag, true);
+    let (aligned, aligned_cue, aligned_delay) = measure(&s);
+    assert_eq!(aligned_delay, StripDelay { reported: 48, compensation: 288 });
+    assert_eq!(impulse_at(&aligned[0]), [400]);
+    assert_eq!(aligned_cue, [304], "the send receives track alignment before the main mix's return delay");
+    assert_eq!(aligned[1], low[1]);
+
+    s.edit.set_flag(&flag, false);
+    s.track_mut(live).unwrap().mixer.record_arm = false;
+    assert_eq!(measure(&s).0, aligned, "an unarmed live-input strip keeps ordinary alignment");
+    let owner = s.track_mut(live).unwrap();
+    owner.mixer.record_arm = true;
+    owner.mixer.input_monitor = false;
+    let (played, _, delay) = measure(&s);
+    assert_eq!(delay, aligned_delay);
+    assert_eq!(played[0][400], 0.125, "an armed strip playing its clips stays on the compensated timeline");
+    assert_eq!(played[1], low[1]);
+}
+
+#[test]
 fn signed_manual_delay_offsets_shift_one_track_and_bypass_preserves_the_offset() {
     let mut s = Session::default();
     let source = SourceId(901);

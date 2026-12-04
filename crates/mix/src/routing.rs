@@ -23,6 +23,7 @@ pub(crate) struct RouteSettings {
     outputs: HashSet<TrackId>,
     additional_outputs: HashMap<TrackId, Vec<Route>>,
     printed_mono: HashSet<TrackId>,
+    forced_monitor_compensation: HashSet<TrackId>,
     surround_lfe_only: HashSet<TrackId>,
     spatial_clusters: HashMap<TrackId, SpatialCluster>,
     height_modes: HashMap<TrackId, HeightMode>,
@@ -59,6 +60,8 @@ impl RouteSettings {
                 self.additional_outputs.entry(id).or_default().push(route);
             }
         }
+        self.forced_monitor_compensation.clear();
+        self.forced_monitor_compensation.extend(soundcraft_model::forced_monitor_compensation(&s.edit));
         self.surround_lfe_only.clear();
         self.surround_lfe_only.extend(soundcraft_model::surround_lfe_only_tracks(&s.edit));
         self.plugin_aux.clear();
@@ -138,6 +141,10 @@ impl RouteSettings {
 
     pub(crate) fn printed_mono(&self, track: TrackId) -> bool {
         self.printed_mono.contains(&track)
+    }
+
+    pub(crate) fn force_monitor_compensation(&self, track: TrackId) -> bool {
+        self.forced_monitor_compensation.contains(&track)
     }
 
     pub(crate) fn input(&self, track: TrackId) -> bool {
@@ -247,6 +254,10 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
     }
     "surround_lfe_only".hash(&mut h);
     for track in soundcraft_model::surround_lfe_only_tracks(&s.edit) {
+        track.hash(&mut h);
+    }
+    "forced_monitor_compensation".hash(&mut h);
+    for track in soundcraft_model::forced_monitor_compensation(&s.edit) {
         track.hash(&mut h);
     }
     "ignored_reported_delays".hash(&mut h);

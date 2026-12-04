@@ -666,7 +666,7 @@ impl MixEngine {
         }) {
             let master_delay = self.input_master_delay(track);
             let Some(strip) = self.strips.get(&track.id) else { continue };
-            let compensation = if !pdc || track.kind == TrackKind::Master {
+            let compensation = if !pdc || track.kind == TrackKind::Master || self.bypasses_monitor_alignment(track) {
                 0
             } else if reads_bus(track, bus_monitor) {
                 strip.alignment_delay(returns.saturating_sub(master_delay))
@@ -861,6 +861,25 @@ impl MixEngine {
         }
     }
 
+    /// Only an armed Audio strip actively listening to its input skips parallel alignment.
+    /// Its inserts and all compensation for the other playback tracks remain in the graph.
+    fn bypasses_monitor_alignment(&self, track: &Track) -> bool {
+        if track.kind != TrackKind::Audio
+            || !track.mixer.record_arm
+            || track.frozen
+            || self.route_settings.input(track.id)
+            || self.route_settings.force_monitor_compensation(track.id)
+        {
+            return false;
+        }
+        let automatic = if self.monitor_only { !self.mute_armed_while_stopped } else { self.recording };
+        match &track.mixer.input {
+            Route::Bus(_) => monitors_bus(track, self.bus_monitor()),
+            Route::None => false,
+            _ => !self.input.is_empty() && (track.mixer.input_monitor || automatic),
+        }
+    }
+
     fn waits_for_aux_output(&self, track: &Track) -> bool {
         self.route_settings.direct_outputs(track).any(|route| route_waits_for_aux(route, &self.aux_fed))
     }
@@ -901,7 +920,8 @@ impl MixEngine {
         for (i, st) in work.iter_mut() {
             let Some(t) = s.tracks.get(*i) else { continue };
             let ch = st.buf.len();
-            let align = if pdc { st.alignment_delay(lmax_t) } else { 0 };
+            let align_monitor = !self.bypasses_monitor_alignment(t);
+            let align = if pdc && align_monitor { st.alignment_delay(lmax_t) } else { 0 };
             st.align.set(align, ch);
             st.align.process(&mut st.buf, frames);
             st.send_post_age = st.send_post_age.delayed(st.align.len);
@@ -910,7 +930,7 @@ impl MixEngine {
                 st.align_pre.process(&mut st.pre, frames);
                 st.send_pre_age = st.send_pre_age.delayed(st.align_pre.len);
             }
-            st.out_extra.set(if self.waits_for_aux_output(t) { lmax_a } else { 0 }, ch);
+            st.out_extra.set(if align_monitor && self.waits_for_aux_output(t) { lmax_a } else { 0 }, ch);
         }
         for (i, st) in work.iter_mut() {
             if let Some(t) = s.tracks.get(*i) {
@@ -940,12 +960,13 @@ impl MixEngine {
                 st.scratch.resize(self.max_block, 0.0);
             }
             let compensated = lmax_a.saturating_sub(self.input_master_delay(t));
+            let align_monitor = !self.bypasses_monitor_alignment(t);
             let live_in = self.live_input(midi_thru);
-            st.key_program_budget = pdc.then(|| st.alignment_delay(compensated));
+            st.key_program_budget = pdc.then(|| if align_monitor { st.alignment_delay(compensated) } else { 0 });
             st.frozen_input_delay = self.track_latency;
             process_strip(s, t, &mut st, &self.busses, &live_in, blk);
             let ch = st.buf.len();
-            let tail_alignment = if pdc { st.alignment_delay(compensated).saturating_sub(st.key_program_delay) } else { 0 };
+            let tail_alignment = if pdc && align_monitor { st.alignment_delay(compensated).saturating_sub(st.key_program_delay) } else { 0 };
             st.align.set(tail_alignment, ch);
             st.align.process(&mut st.buf, frames);
             st.send_post_age = st.send_post_age.delayed(st.align.len);

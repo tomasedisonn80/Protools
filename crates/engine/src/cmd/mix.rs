@@ -244,6 +244,15 @@ pub fn specs() -> Vec<CommandSpec> {
             ignore_reported_delay
         ),
         cmd!(
+            "mix.force_monitor_compensation",
+            "Force Monitor Delay Compensation",
+            [],
+            None,
+            "{track?, value?: bool} (omitted: toggle)",
+            has_selection,
+            force_monitor_compensation
+        ),
+        cmd!(
             "mix.manual_delay",
             "Set Manual Track Delay",
             [],
@@ -1206,6 +1215,24 @@ fn ignore_reported_delay(e: &mut Engine, p: &Value) -> Result<Value> {
         e.session_mut().edit.set_flag(&flag, value);
     }
     Ok(json!({"track": track, "ignored": value}))
+}
+
+fn force_monitor_compensation(e: &mut Engine, p: &Value) -> Result<Value> {
+    let command = "mix.force_monitor_compensation";
+    let track = tracks_required(e, command, p)?.first().copied().ok_or_else(|| bad(command, "no track"))?;
+    if e.session().track(track).is_none_or(|track| track.kind != soundcraft_model::TrackKind::Audio) {
+        return Err(bad(command, "select an audio track"));
+    }
+    let flag = soundcraft_model::force_monitor_compensation_flag(track);
+    let current = e.session().edit.flag(&flag);
+    let value = match p.get("value") {
+        Some(value) => value.as_bool().ok_or_else(|| bad(command, "`value` must be a boolean"))?,
+        None => !current,
+    };
+    if value != current {
+        e.session_mut().edit.set_flag(&flag, value);
+    }
+    Ok(json!({"track": track, "forced": value}))
 }
 
 fn manual_delay(e: &mut Engine, p: &Value) -> Result<Value> {
