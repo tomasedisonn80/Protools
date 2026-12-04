@@ -138,4 +138,105 @@ mod tests {
         });
         std::fs::remove_dir_all(fixture).unwrap();
     }
+
+    #[test]
+    fn workspace_opens_an_independent_session_copy_from_transfer_storage() {
+        let fixture =
+            soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Transfer-Session").unwrap().canonicalize().unwrap();
+        let transfer = fixture.join("Transfer");
+        let playback = fixture.join("Playback");
+        std::fs::create_dir(&transfer).unwrap();
+        std::fs::create_dir(&playback).unwrap();
+        let donor = transfer.join("Tracking.scraft");
+        let first = transfer.join("Close.wav");
+        let second = transfer.join("Room.wav");
+        write_audio(&first, 0.125);
+        write_audio(&second, -0.375);
+        let mut engine = Engine::default();
+        engine.execute("file.import_audio", &json!({"paths": [first, second], "preserve_native": true})).unwrap();
+        engine.execute("session.save", &json!({"path": donor})).unwrap();
+        let saved = std::fs::read(&donor).unwrap();
+        let originals: Vec<_> = engine
+            .session()
+            .sources
+            .iter()
+            .map(|source| {
+                let media = transfer.join(&source.path);
+                let data = std::fs::read(&media).unwrap();
+                (media, data)
+            })
+            .collect();
+        drop(engine);
+
+        let scope = AutomationRoots::new(&[&transfer, &playback], &[&playback]).unwrap().unwrap();
+        let output = playback.join("Tracking/Tracking.scraft");
+        confine(Some(&scope), || {
+            let chosen = playback.clone();
+            let calls = std::cell::Cell::new(0_usize);
+            let services = Services {
+                pick_folder: Some(Box::new(move |_| {
+                    let count = calls.get();
+                    calls.set(count + 1);
+                    (count != 0).then(|| chosen.clone())
+                })),
+                ..Services::default()
+            };
+            let mut app = SoundApp::new(Engine::default(), None, services);
+            app.ui.workspace_dir = transfer.to_str().unwrap().into();
+            app.ui.workspace_transfer_only_roots.insert(transfer.clone());
+            app.run("window.workspace", json!({})).unwrap();
+            let before = app.engine.session_arc();
+            let mut h =
+                Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1400.0, 950.0)).build_ui_state(
+                    |ui, app: &mut SoundApp| {
+                        app.logic(&ui.ctx().clone());
+                        app.ui(ui);
+                    },
+                    app,
+                );
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while h.query_by_label("🔊 Tracking.scraft").is_none() {
+                h.step();
+                assert!(Instant::now() < deadline, "Workspace did not list the transfer session");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            for step in 0..2 {
+                h.get_by_label("🔊 Tracking.scraft").focus();
+                h.run_steps(2);
+                h.key_press(egui::Key::Enter);
+                h.run_steps(3);
+                if step == 0 {
+                    assert!(std::sync::Arc::ptr_eq(&before, &h.state().engine.session_arc()));
+                    assert!(!output.parent().unwrap().exists());
+                }
+            }
+            assert_eq!(h.state().engine.path.as_deref(), output.to_str());
+            assert_eq!(h.state().engine.session().sources.len(), 2);
+            assert_eq!(std::fs::read(&donor).unwrap(), saved);
+            for (source, bytes) in &originals {
+                assert_eq!(&std::fs::read(source).unwrap(), bytes);
+            }
+            let copy = std::fs::read(&output).unwrap();
+            let engine = &mut h.state_mut().engine;
+            assert!(engine.execute("session.open", &json!({"path": donor, "playback_root": playback})).is_err());
+            assert_eq!(engine.path.as_deref(), output.to_str());
+            assert_eq!(std::fs::read(&output).unwrap(), copy);
+        });
+
+        std::fs::rename(&transfer, fixture.join("Disconnected Transfer")).unwrap();
+        let scope = AutomationRoots::new(&[&playback], &[&playback]).unwrap().unwrap();
+        confine(Some(&scope), || {
+            let mut reopened = Engine::default();
+            let read = reopened.execute("session.open", &json!({"path": output})).unwrap();
+            assert!(read["missing"].as_array().unwrap().is_empty());
+            assert_eq!(reopened.session().sources.len(), originals.len());
+            for ((source, (_, bytes)), sample) in reopened.session().sources.iter().zip(&originals).zip([0.125_f32, -0.375]) {
+                assert!(Path::new(&source.path).starts_with("Audio Files"));
+                assert_eq!(&std::fs::read(output.parent().unwrap().join(&source.path)).unwrap(), bytes);
+                let audio = reopened.session().pool.get(source.id).unwrap();
+                assert!(audio.buffer.channels[0].iter().all(|value| (*value - sample).abs() < 0.0001));
+            }
+        });
+        std::fs::remove_dir_all(fixture).unwrap();
+    }
 }

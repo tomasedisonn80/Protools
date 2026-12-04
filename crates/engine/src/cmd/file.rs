@@ -15,8 +15,18 @@ use std::sync::Arc;
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "session.new", "New...", ["File"], Some("Cmd+N"), "{name?: 'Untitled', sample_rate?: 48000, bit_depth?: 16|24|32f, recording_format?: wav|aiff, split_mono?: false, template?: blank|demo, template_path?: saved template (inherits its format), location?: existing parent folder, create_click_track?: false, renderer_monitor_default?: profile}", always, new_session),
-        cmd!(noundo "session.open", "Open Session...", ["File"], Some("Cmd+O"), "{path, recover_to?: new folder for safe media copies and rename report}", always, |e, p| {
+        cmd!(noundo "session.open", "Open Session...", ["File"], Some("Cmd+O"), "{path, playback_root?: parent folder for a new playback copy, recover_to?: new folder for safe media copies and rename report}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.open", "`path` required"))?.to_string();
+            if let Some(root) = p.get("playback_root") {
+                if p.get("recover_to").is_some() {
+                    return Err(bad("session.open", "Choose either playback transfer or name recovery."));
+                }
+                let root = root.as_str().filter(|value| !value.trim().is_empty())
+                    .ok_or_else(|| bad("session.open", "`playback_root` must be a folder path"))?;
+                let copied = crate::io::open_transfer_session(e, Path::new(&path), Path::new(root))?;
+                let missing_plugins = crate::io::missing_plugins(e.session());
+                return Ok(json!({"name": e.session().name, "tracks": e.session().tracks.len(), "missing": [], "missing_plugins": missing_plugins, "transfer_copy": copied}));
+            }
             if let Some(folder) = p.get("recover_to") {
                 let folder = folder.as_str().ok_or_else(|| bad("session.open", "`recover_to` must be a new folder path"))?;
                 let recovery = crate::io::recovery_names::open(e, Path::new(&path), Path::new(folder))?;

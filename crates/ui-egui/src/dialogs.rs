@@ -2865,7 +2865,8 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
         crate::bounce::start_movie(app, &params);
     } else {
         let recovering = cmd == "session.open" && params.get("recover_to").is_some();
-        match run_then(app, cmd, params) {
+        let result = if cmd == "session.open" { run_or_ask(app, cmd, params) } else { run_then(app, cmd, params) };
+        match result {
             Ok(v) if cmd == "file.export_clips" => {
                 app.ui.status = crate::localized_format!("Exported {} clip(s) to {}", v["written"], v["dir"].as_str().unwrap_or_default());
             }

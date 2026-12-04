@@ -214,6 +214,9 @@ impl SoundApp {
         // An explicit open counts even when it reopens the current path.
         self.recent_seen = None;
         self.note_recent_session();
+        if let Some(path) = result["transfer_copy"].as_str() {
+            self.ui.status = crate::localized_format!("Copied and opened the session at {path}.", path = path);
+        }
         let plugins = serde_json::from_value::<Vec<soundcraft_engine::io::MissingPlugin>>(result["missing_plugins"].clone()).unwrap_or_default();
         if let Some(path) = result["recovery"]["path"].as_str() {
             let rows = result["recovery"]["audio"]

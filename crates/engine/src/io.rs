@@ -95,7 +95,8 @@ pub use recording_time::{RecordingTime, RecordingVolume, UnavailableRecordingTar
 pub(crate) use render::{CommitAutomation, CommitLayout, CommitOptions, CommitSourceAction, commit_track_with_options, commit_with_plugin_returns};
 pub use render::{commit_track, consolidate, refuse_longer, render_clip_gain, render_limit, sanitize_name};
 pub(crate) use session::{
-    DecodedFiles, PortableSessionOptions, create_saved_session, decode_file, load_session_template, open_session_linked, save_portable_session,
+    DecodedFiles, PortableSessionOptions, create_saved_session, decode_file, load_session_template, open_session_linked, open_transfer_session,
+    save_portable_session,
 };
 pub use session::{open_session, save_copy, save_session, save_session_copy};
 pub(crate) use strip::transients_in_band;

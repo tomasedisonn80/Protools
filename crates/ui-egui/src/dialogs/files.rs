@@ -19,11 +19,41 @@ pub fn ask_to_save(app: &mut SoundApp, id: &str, params: &Value) -> bool {
 }
 
 /// Runs `id`, unless it asks to save first (`ask_to_save`).
-pub fn run_or_ask(app: &mut SoundApp, id: &str, params: Value) -> Result<Value, String> {
+pub fn run_or_ask(app: &mut SoundApp, id: &str, mut params: Value) -> Result<Value, String> {
+    if id == "session.open"
+        && params.get("playback_root").is_none()
+        && params.get("recover_to").is_none()
+        && let Some(path) = params.get("path").and_then(Value::as_str).map(std::path::Path::new)
+        && crate::import::is_transfer_only_path(&app.ui, path)
+    {
+        let Some(pick) = &app.services.pick_folder else {
+            return Err(transfer_notice(app, "Choose playback storage to open this transfer-only session."));
+        };
+        let seed = app.engine.path.as_deref().map(std::path::Path::new).and_then(std::path::Path::parent);
+        let Some(playback) = pick(seed.unwrap_or(std::path::Path::new("."))) else {
+            return Ok(Value::Null);
+        };
+        if crate::import::is_transfer_only_path(&app.ui, &playback) {
+            return Err(transfer_notice(app, "Choose playback storage outside the transfer-only folder."));
+        }
+        match unicode(&playback) {
+            Ok(path) => params["playback_root"] = json!(path),
+            Err(error) => {
+                app.ui.status = crate::localization::error_text(&error.to_string());
+                return Err(error.to_string());
+            }
+        }
+    }
     if ask_to_save(app, id, &params) {
         return Ok(Value::Null);
     }
     app.run(id, params)
+}
+
+fn transfer_notice(app: &mut SoundApp, message: &'static str) -> String {
+    let message = crate::localization::text(message).to_string();
+    app.ui.status = message.clone();
+    message
 }
 
 /// A path the engine needs as text (its commands take `"path": string`) that is not valid Unicode.

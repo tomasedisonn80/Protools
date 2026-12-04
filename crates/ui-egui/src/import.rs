@@ -121,15 +121,17 @@ pub fn start(app: &mut SoundApp, mut params: Value) {
     }
 }
 
+pub(crate) fn is_transfer_only_path(state: &crate::UiState, path: &Path) -> bool {
+    let roots = &state.workspace_transfer_only_roots;
+    if roots.is_empty() {
+        return false;
+    }
+    let canonical = std::fs::canonicalize(path).ok();
+    roots.iter().any(|root| path.starts_with(root) || canonical.as_ref().is_some_and(|path| path.starts_with(root)))
+}
+
 fn import_request(app: &mut SoundApp, mut params: Value) -> Option<Request> {
-    let roots = &app.ui.workspace_transfer_only_roots;
-    let within_transfer_root = |path: &Path| {
-        if roots.is_empty() {
-            return false;
-        }
-        let canonical = std::fs::canonicalize(path).ok();
-        roots.iter().any(|root| path.starts_with(root) || canonical.as_ref().is_some_and(|path| path.starts_with(root)))
-    };
+    let within_transfer_root = |path: &Path| is_transfer_only_path(&app.ui, path);
     let marked = params.get("path").and_then(Value::as_str).map(Path::new).is_some_and(within_transfer_root);
     let transfer = marked || params.get("transfer_only").and_then(Value::as_bool) == Some(true);
     if transfer && app.engine.path.as_deref().map(Path::new).is_some_and(within_transfer_root) {
