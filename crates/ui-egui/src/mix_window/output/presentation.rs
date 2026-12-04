@@ -50,8 +50,10 @@ fn headphones(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId) {
             .response
             .labelled_by(ui.label(text("Headphone Render")).id);
         if bypass == Some(false) {
-            let control = ui.add(egui::DragValue::new(&mut ratio).range(HeadphoneRender::DRR).speed(0.2).suffix(" dB").update_while_editing(false));
-            control.labelled_by(ui.label(text("Direct-to-Reverberant Ratio")).id);
+            let label = ui.label(text("Direct-to-Reverberant Ratio"));
+            let control = ui
+                .add(egui::DragValue::new(&mut ratio).range(HeadphoneRender::DRR).speed(0.2).suffix(" dB").update_while_editing(false))
+                .labelled_by(label.id);
             merge = control.dragged();
             finish = control.drag_stopped() || control.lost_focus();
         }
