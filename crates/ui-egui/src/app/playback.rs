@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 
 mod latch_resume;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod renderer_punch_tests;
+
 const AUTOMATION_PASS: &str = "automation_pass";
 
 fn arm_capture(
@@ -321,6 +324,7 @@ impl SoundApp {
 
     fn begin_recording(&mut self, takes: Vec<soundcraft_engine::io::Take>, wait_for_note: bool, remote: Option<Range>) {
         self.lost_shown = 0;
+        self.renderer_punch.clear();
         self.begin_midi_take(wait_for_note);
         if !wait_for_note && let Some(p) = &self.player {
             p.set_recording(true);
@@ -504,7 +508,30 @@ impl SoundApp {
 
     /// Ends recording, clears the punch state and places the recorded takes
     /// (from the recorder or the take plan when the recorder is already gone).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn receive_renderer_positions(&mut self, positions: Vec<soundcraft_model::renderer_inputs::PositionUpdate>) {
+        use soundcraft_model::AUTOMATION_SUSPENDED;
+        if self.engine.session().edit.flag(AUTOMATION_SUSPENDED) {
+            return;
+        }
+        if self.engine.transport.recording
+            && let Some(span) = self.take_plan.as_ref().and_then(|plan| plan.punch)
+        {
+            self.renderer_punch
+                .extend(positions.into_iter().filter(|point| point.is_valid() && span.start <= point.sample && point.sample < span.end));
+            return;
+        }
+        for points in positions.chunks(256) {
+            let _ = self.engine.execute_merged("automation.record_renderer_motion", &json!({"positions":points}), "renderer-motion");
+        }
+    }
+
     fn finish_recording(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.take_plan.as_ref().is_some_and(|plan| plan.punch.is_some()) {
+            let positions = self.renderer_link.drain_positions(self.engine.session(), self.engine.transport.playing);
+            self.receive_renderer_positions(positions);
+        }
         if !self.automation_recording_allowed() {
             self.reset_record_automation_span();
             self.clamp_latch_punch_to_playhead(self.engine.transport.position);
@@ -550,7 +577,8 @@ impl SoundApp {
             takes: Vec::new(),
         });
         let before = self.engine.messages.last().cloned();
-        let ids = soundcraft_engine::io::place_recording(&mut self.engine, &plan, takes);
+        let motion = std::mem::take(&mut self.renderer_punch);
+        let ids = soundcraft_engine::io::place_recording_with_motion(&mut self.engine, &plan, takes, &motion);
         let take_problem = self.engine.messages.last().filter(|message| Some(*message) != before.as_ref()).cloned();
         // The audio engine may have confirmed the pass while the audio takes were finished: the
         // stop position and what the user is told go by one answer.

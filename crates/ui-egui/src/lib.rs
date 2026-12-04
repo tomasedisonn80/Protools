@@ -677,6 +677,8 @@ pub struct SoundApp {
     deck_rehearsal: bool,
     /// Punch range to trim the take to (pre/post-roll recordings).
     punch: Option<Range>,
+    /// Timed renderer positions awaiting the placement of their bounded audio take.
+    renderer_punch: Vec<soundcraft_model::renderer_inputs::PositionUpdate>,
     recorder_failed: bool,
     /// MIDI device input, opened on the first frame of an app that has an audio engine.
     pub midi_inputs: Option<soundcraft_playback::midi::MidiInputs>,
