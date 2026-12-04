@@ -1020,7 +1020,7 @@ impl MixEngine {
             // Mono sends use the send's own pan; stereo sends go straight to L/R.
             let stereo = if src.len() == 1 { [snd.pan, 0.0] } else { [-1.0, 1.0] };
             let surround = snd.surround.as_ref().or(if snd.follow_main_pan && !lfe_only { t.mixer.surround.as_ref() } else { None });
-            let m = build_matrix(src_fmt, src.len(), dst.fmt, dst.buf.len(), &PanSpec { stereo, surround }, law);
+            let m = build_matrix(src_fmt, src.len(), dst.fmt, dst.buf.len(), &PanSpec { stereo, surround, spatial: None }, law);
             if let Some(mute) = mute {
                 send_automation::apply_gated(src, frames, &mut dst.buf, &m, gain, clock, mute);
             } else {
@@ -1068,7 +1068,7 @@ impl MixEngine {
             } else {
                 [pan, pan_at(t, 1, at, automation_suspended, edit)]
             };
-            let spec = PanSpec { stereo, surround: if lfe_only { None } else { t.mixer.surround.as_ref() } };
+            let spec = PanSpec { stereo, surround: if lfe_only { None } else { t.mixer.surround.as_ref() }, spatial: self.route_settings.spatial_cluster(t.id) };
             let mut m = build_matrix(src_fmt, src.len(), dst_fmt, dst.len(), &spec, law);
             if lfe_only && let Some(pan) = t.mixer.surround {
                 pan::add_lfe(&mut m, dst_fmt, dst.len(), src.len(), pan.lfe_db);

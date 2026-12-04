@@ -1,5 +1,7 @@
 use super::{ChannelFormat, MAX_CHANNELS, PanLaw, Speaker, SpeakerPos, SurroundPan, SurroundParams, db_to_gain, gains};
 
+use soundcraft_model::spatial_cluster::SpatialCluster;
+
 /// Per-block routing gains: `m[src][dst]`.
 pub(crate) type Matrix = [[f32; MAX_CHANNELS]; MAX_CHANNELS];
 
@@ -7,6 +9,7 @@ pub(crate) type Matrix = [[f32; MAX_CHANNELS]; MAX_CHANNELS];
 pub(crate) struct PanSpec<'a> {
     pub(crate) stereo: [f32; 2],
     pub(crate) surround: Option<&'a SurroundPan>,
+    pub(crate) spatial: Option<&'a SpatialCluster>,
 }
 
 pub(crate) fn identity_matrix(n: usize) -> Matrix {
@@ -84,6 +87,11 @@ pub(crate) fn build_matrix(src_fmt: ChannelFormat, ns: usize, dst_fmt: ChannelFo
     let src_amb = src_fmt.is_ambisonic() && ns >= 4;
     if nd == 2 && !dst_fmt.is_ambisonic() {
         return stereo_dest(&link, src_amb);
+    }
+    if let Some(cluster) = pan.spatial.filter(|_| src_fmt.speakers().len() == ns && !src_amb && !dst_fmt.is_ambisonic())
+        && dst_fmt.speakers().len() == nd
+    {
+        return spatial_dest(&link, cluster);
     }
     if ns > 2 && src_fmt == dst_fmt && ns == nd {
         return identity_matrix(ns);
@@ -214,6 +222,32 @@ pub(crate) fn add_lfe(m: &mut Matrix, format: ChannelFormat, destinations: usize
             add_gain(m, source, channel, gain);
         }
     }
+}
+
+fn spatial_dest(link: &Link<'_>, cluster: &SpatialCluster) -> Matrix {
+    let mut matrix = [[0.0; MAX_CHANNELS]; MAX_CHANNELS];
+    let mut speakers = [SpeakerPos::default(); MAX_CHANNELS];
+    let count = layout_of(link.dst_fmt, &mut speakers);
+    let speakers = &speakers[..count];
+    let lfe = link.dst_fmt.speakers().iter().position(|speaker| speaker.is_lfe());
+    let base = link.pan.surround.copied().unwrap_or_default();
+    for (source, (speaker, row)) in link.src_fmt.speakers().iter().zip(&mut matrix).enumerate() {
+        if !speaker.is_lfe()
+            && let Some([x, y, z]) = cluster.position(source)
+        {
+            let p = surround_params(&SurroundPan { x, y, z, ..base }, 0.0);
+            soundcraft_dsp::pan::surround_gains(speakers, &p, row);
+        }
+    }
+    add_lfe(&mut matrix, link.dst_fmt, link.nd, link.ns, base.lfe_db);
+    if let Some(channel) = lfe {
+        for (index, speaker) in link.src_fmt.speakers().iter().enumerate() {
+            if speaker.is_lfe() {
+                matrix[index][channel] = 1.0;
+            }
+        }
+    }
+    matrix
 }
 
 /// Routing into a speaker layout other than stereo or ambisonic.

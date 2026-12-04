@@ -2433,3 +2433,20 @@ automation	trim	微调
 	Use supported clip effects	使用支持的片段效果
 	Use original source media	使用原始源媒体
 	Use rendered effect media	使用已渲染的效果媒体
+	Spatial Cluster	空间通道组
+	Use Spatial Cluster	使用空间通道组
+	Anchor Left / Right	锚点左 / 右
+	Anchor Back / Front	锚点后 / 前
+	Anchor Height	锚点高度
+	Rotation (degrees)	旋转角度（度）
+	Width Scale	宽度缩放
+	Depth Scale	深度缩放
+	Height Scale	高度缩放
+	Channel {name}	通道 {name}
+	Link {name} to anchor	将 {name} 链接到锚点
+	Local X	局部 X
+	Local Y	局部 Y
+	Local Z	局部 Z
+	Room X	房间 X
+	Room Y	房间 Y
+	Room Z	房间 Z

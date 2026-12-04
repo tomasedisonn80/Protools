@@ -83,6 +83,7 @@ pub mod plugin_aux;
 pub mod recording;
 pub mod sidechain;
 pub mod source_timestamp;
+pub mod spatial_cluster;
 mod timeline_axis;
 mod transport_step;
 mod waveform;

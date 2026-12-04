@@ -9,6 +9,8 @@ use super::{
 };
 use crate::widgets::{SelectorLabels, selector_box_named};
 
+mod cluster;
+
 /// Open this track's Output controls, or close them when they are already open.
 pub(crate) fn toggle_output_window(app: &mut SoundApp, track: TrackId) {
     let windows = &mut app.ui.output_windows;
@@ -107,6 +109,8 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, 
                         }
                     });
                 }
+                let destination_format = output_format(app, &track);
+                cluster::show(app, ui, &track, destination_format);
                 let (fr, _) = ui.allocate_exact_size(vec2(56.0, 220.0), egui::Sense::hover());
                 // Distinct from the strip's "<track> level", so a label query while the Mix window
                 // is open still picks one node.

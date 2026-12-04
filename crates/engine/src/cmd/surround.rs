@@ -5,8 +5,11 @@ use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{ChannelFormat, Mixer, OutputPath, Route, SEND_SLOTS, Session, SurroundPan, TrackKind};
 
+mod spatial_cluster;
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        spatial_cluster::spec(),
         cmd!(
             "mix.surround_pan",
             "Set Surround Pan",

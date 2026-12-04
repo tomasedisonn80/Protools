@@ -114,3 +114,44 @@ fn renderer_switches_speaker_grid_and_blank_guides_without_changing_pcm() {
     harness.run_steps(3);
     assert_eq!(markers(&harness), (0, 0));
 }
+
+#[test]
+fn output_window_edits_anchor_rotation_scale_and_independent_channel_coordinates() {
+    use egui::accesskit::Role;
+    use soundcraft_model::spatial_cluster::SpatialCluster;
+    let mut engine = Engine::default();
+    engine.execute("setup.main_format", &json!({"format":"7.1.4"})).unwrap();
+    engine.execute("track.new", &json!({"name":"Spatial stem","format":"stereo"})).unwrap();
+    let track = engine.session().track_by_name("Spatial stem").unwrap().id;
+    let mut app = SoundApp::new(engine, None, Services::default());
+    app.ui.output_windows.push(track);
+    let mut harness =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1280.0, 900.0)).build_ui_state(
+            |ui, app| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+    harness.run_steps(4);
+    harness.get_by_label("Spatial Cluster").click();
+    harness.run_steps(4);
+    harness.get_by_role_and_label(Role::CheckBox, "Use Spatial Cluster").click();
+    harness.run_steps(3);
+    for (label, value) in [("Anchor Height", 0.25), ("Rotation (degrees)", 90.0), ("Width Scale", 2.0)] {
+        harness.get_by_role_and_label(Role::SpinButton, label).set_value_accesskit(value);
+        harness.run_steps(2);
+    }
+    harness.get_by_label("Channel L").click();
+    harness.run_steps(4);
+    harness.get_by_role_and_label(Role::CheckBox, "Link L to anchor").click();
+    harness.run_steps(3);
+    harness.get_by_role_and_label(Role::SpinButton, "Room X").set_value_accesskit(-0.4);
+    harness.run_steps(3);
+    let session = harness.state().engine.session();
+    let stored = SpatialCluster::read(&session.edit, track, session.track(track).unwrap().format);
+    assert!(stored.enabled);
+    assert_eq!((stored.anchor[2], stored.angle, stored.scale), (0.25, 90.0, [2.0, 1.0, 1.0]));
+    assert!(!stored.channels[0].linked);
+    assert!((stored.position(0).unwrap()[0] + 0.4).abs() < 1.0e-5);
+}

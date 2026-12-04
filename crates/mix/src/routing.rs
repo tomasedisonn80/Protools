@@ -1,5 +1,8 @@
 use super::{BusId, Route, Session, Track, TrackId, TrackKind};
-use soundcraft_model::{INSERT_SLOTS, plugin_aux, sidechain};
+use soundcraft_model::{
+    INSERT_SLOTS, plugin_aux, sidechain,
+    spatial_cluster::{self, SpatialCluster},
+};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -9,6 +12,7 @@ pub(crate) struct RouteSettings {
     inputs: HashSet<TrackId>,
     outputs: HashSet<TrackId>,
     surround_lfe_only: HashSet<TrackId>,
+    spatial_clusters: HashMap<TrackId, SpatialCluster>,
     keys: HashMap<TrackId, [Option<BusId>; INSERT_SLOTS]>,
     plugin_aux: HashMap<TrackId, Vec<BusId>>,
 }
@@ -33,6 +37,12 @@ impl RouteSettings {
             }) && s.bus(route.bus).is_some()
             {
                 self.plugin_aux.entry(route.track).or_default().push(route.bus);
+            }
+        }
+        self.spatial_clusters.clear();
+        for id in spatial_cluster::enabled_tracks(&s.edit) {
+            if let Some(track) = s.track(id).filter(|track| SpatialCluster::supports(track.format)) {
+                self.spatial_clusters.insert(id, SpatialCluster::read(&s.edit, id, track.format));
             }
         }
         self.keys.clear();
@@ -67,6 +77,10 @@ impl RouteSettings {
 
     pub(crate) fn input(&self, track: TrackId) -> bool {
         self.inputs.contains(&track)
+    }
+
+    pub(crate) fn spatial_cluster(&self, track: TrackId) -> Option<&SpatialCluster> {
+        self.spatial_clusters.get(&track)
     }
 
     pub(crate) fn surround_lfe_only(&self, track: TrackId) -> bool {
