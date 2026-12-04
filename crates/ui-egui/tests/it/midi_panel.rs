@@ -1920,3 +1920,66 @@ fn piano_roll_key_names_are_independent_per_track_and_survive_session_reopen() {
     assert_eq!(read(&mut h), original_notes);
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn independent_dynamic_start_enters_the_native_loop_without_moving_either_selection() {
+    use soundcraft_playback::{Player, midi::MidiInputs};
+    use soundcraft_time::Range;
+    use std::time::Duration;
+
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    app.advance_test_clock(Duration::ZERO);
+    app.run("options.link_timeline_edit", json!({"value": false})).unwrap();
+    app.run("edit.select", json!({"start": 8_000, "end": 10_000})).unwrap();
+    let looped = Range::new(1_200, 3_600);
+    app.run("edit.select_timeline", json!({"start": looped.start, "end": looped.end})).unwrap();
+    app.run("options.loop_playback", json!({"value": true})).unwrap();
+    app.run("options.dynamic_transport", json!({"value": true})).unwrap();
+    app.run("window.transport", json!({"value": true})).unwrap();
+    let (player, mut callback) = Player::callback_fixture(app.engine.session_arc());
+    let inputs = MidiInputs::with_port_names(Vec::new(), Vec::new());
+    player.set_midi(std::sync::Arc::clone(inputs.feed()));
+    app.player = Some(player);
+    app.midi_inputs = Some(inputs);
+    let mut h = Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1024.0, 768.0)).build_ui_state(
+        |ui, app: &mut SoundApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::SpinButton, "Playback Start (Samples)").set_value_accesskit(240.0);
+    h.run_steps(2);
+    assert_eq!(h.state_mut().run("transport.dynamic_start", json!({})).unwrap()["at"], 240);
+    h.state_mut().run("transport.play", json!({})).unwrap();
+    h.run_steps(1);
+    let mut output = vec![0.0; 256];
+    callback(&mut output);
+    let position = |h: &Harness<'_, SoundApp>| h.state().player.as_ref().unwrap().position();
+    let first = position(&h);
+    assert!((240..looped.start).contains(&first), "the first rendered block starts ahead of the loop");
+
+    let mut entered = false;
+    let mut wrapped = false;
+    let mut previous = first;
+    for _ in 0..48 {
+        callback(&mut output);
+        let at = position(&h);
+        entered |= at >= looped.start;
+        if at < previous {
+            wrapped = true;
+            assert!((looped.start..looped.end).contains(&at));
+            break;
+        }
+        previous = at;
+    }
+    assert!(entered && wrapped);
+    h.run_steps(2);
+    assert!(h.state().player.as_ref().unwrap().is_playing());
+    let edit = &h.state().engine.session().edit;
+    assert_eq!(edit.selection, Range::new(8_000, 10_000));
+    assert_eq!(edit.timeline_selection, looped);
+    assert_eq!(h.state_mut().run("transport.dynamic_start", json!({})).unwrap()["at"], 240);
+}

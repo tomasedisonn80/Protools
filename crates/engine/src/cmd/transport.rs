@@ -4,8 +4,36 @@ use super::{CommandSpec, always, bad, f64_or, position_param};
 
 use crate::{Engine, Result, TransportRequest, cmd};
 use serde_json::{Value, json};
-use soundcraft_model::TransportStep;
-use soundcraft_time::{BarBeat, MAX_POSITION, TICKS_PER_QUARTER};
+use soundcraft_model::{Session, TransportStep};
+use soundcraft_time::{BarBeat, MAX_POSITION, Range, Samples, TICKS_PER_QUARTER};
+
+const PLAYBACK_START: &str = "transport.dynamic_start";
+
+pub fn dynamic_playback_range(session: &Session) -> Range {
+    let edit = &session.edit;
+    if edit.link_timeline_edit { edit.selection } else { edit.timeline_selection }
+}
+
+pub fn dynamic_playback_start(session: &Session) -> Samples {
+    session
+        .edit
+        .values
+        .get(PLAYBACK_START)
+        .copied()
+        .filter(|at| at.is_finite())
+        .map_or_else(|| dynamic_playback_range(session).start, |at| (at as Samples).clamp(0, MAX_POSITION))
+}
+
+fn dynamic_start(e: &mut Engine, p: &Value) -> Result<Value> {
+    if let Some(value) = p.get("at") {
+        if value.is_null() {
+            e.session_mut().edit.values.remove(PLAYBACK_START);
+        } else if let Some(at) = position_param(e, "transport.dynamic_start", p, "at")? {
+            e.session_mut().edit.values.insert(PLAYBACK_START.into(), at.clamp(0, MAX_POSITION) as f64);
+        }
+    }
+    Ok(json!({"at": dynamic_playback_start(e.session()), "independent": e.session().edit.values.contains_key(PLAYBACK_START)}))
+}
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -17,6 +45,8 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({}))
         }),
+        cmd!(noundo "transport.dynamic_start", "Playback Start (Samples)", [], None,
+            "{at?: position|null} — get or set the independent playback start, null uses the timeline start", always, dynamic_start),
         cmd!(noundo "transport.stop", "Stop", [], Some("Space"), "{}", always, |e, _| { e.transport_requests.push(TransportRequest::Stop); Ok(json!({})) }),
         cmd!(noundo "transport.toggle", "Play/Stop", [], Some("Space"), "{}", always, |e, _| { e.transport_requests.push(TransportRequest::TogglePlay); Ok(json!({})) }),
         cmd!(noundo "transport.record", "Record", [], Some("Cmd+Space"), "{}", always, |e, _| { e.transport_requests.push(TransportRequest::Record); Ok(json!({})) }),

@@ -49,6 +49,9 @@ pub(super) fn transport_window(app: &mut SoundApp, ctx: &egui::Context) {
                 }
             });
             crate::toolbar::midi_activity(app, ui);
+            if flags.contains("options.dynamic_transport") {
+                dynamic_playback_start(app, ui);
+            }
             let mut wait_for_note = flags.contains("options.midi_wait_for_note");
             if ui
                 .add_enabled(
@@ -133,4 +136,18 @@ pub(super) fn big_counter(app: &mut SoundApp, ctx: &egui::Context) {
             ui.painter().text(r.center(), Align2::CENTER_CENTER, txt, mono((r.height() * 0.6).clamp(20.0, 120.0)), t.counter_text);
         });
     app.ui.show_big_counter = open;
+}
+
+fn dynamic_playback_start(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let mut at = soundcraft_engine::cmd::dynamic_playback_start(app.engine.session());
+    ui.horizontal(|ui| {
+        let title = ui.label(crate::localization::text("Playback Start (Samples)"));
+        let input = egui::DragValue::new(&mut at).range(0..=soundcraft_time::MAX_POSITION);
+        if ui.add(input).labelled_by(title.id).changed() {
+            let _ = app.run("transport.dynamic_start", json!({"at": at}));
+        }
+        if ui.button(crate::localization::text("Use Timeline Start")).clicked() {
+            let _ = app.run("transport.dynamic_start", json!({"at": null}));
+        }
+    });
 }

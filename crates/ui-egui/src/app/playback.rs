@@ -1944,6 +1944,12 @@ impl SoundApp {
     /// Play from the selection, honouring loop playback and selection end.
     pub fn play_from_selection(&mut self) {
         let s = self.engine.session();
+        if s.edit.flag("options.dynamic_transport") {
+            let from = soundcraft_engine::cmd::dynamic_playback_start(s);
+            let (end, looped) = self.dynamic_playback_span(from);
+            self.start_play(from, end, looped);
+            return;
+        }
         let sel = s.edit.selection;
         let preroll = if s.edit.pre_post_roll { s.edit.pre_roll } else { 0 };
         let postroll = if s.edit.pre_post_roll { s.edit.post_roll } else { 0 };
@@ -1953,6 +1959,20 @@ impl SoundApp {
             self.start_play((sel.start - preroll).max(0), Some(sel.end + postroll), None);
         } else {
             self.start_play((sel.start - preroll).max(0), None, None);
+        }
+    }
+
+    fn dynamic_playback_span(&self, from: Samples) -> (Option<Samples>, Option<Range>) {
+        let s = self.engine.session();
+        let range = soundcraft_engine::cmd::dynamic_playback_range(s);
+        if !s.edit.flag("options.dynamic_transport") || range.is_empty() || from >= range.end {
+            return (None, None);
+        }
+        if s.edit.loop_playback && soundcraft_playback::loops(range) {
+            (None, Some(range))
+        } else {
+            let postroll = if s.edit.pre_post_roll { s.edit.post_roll } else { 0 };
+            (Some(range.end.saturating_add(postroll)), None)
         }
     }
 
@@ -2051,22 +2071,22 @@ impl SoundApp {
                     }
                 }
                 TransportRequest::PlayFrom(at) => {
+                    let (end, looped) = self.dynamic_playback_span(at);
                     if self.is_playing() {
                         self.video.reset_presentation();
-                        // Playing on from `at` drops the end and loop of the earlier selection.
                         if let Some(p) = &self.player {
-                            p.play(at, None, None);
+                            p.play(at, end, looped);
                         }
                         if let Some(sim) = &mut self.sim {
-                            *sim = (at, None, None);
+                            *sim = (at, end, looped);
                         }
-                        self.play_loop = None;
+                        self.play_loop = looped;
                         self.finish_mute_holds();
                         self.break_automation_write_span();
                         self.clamp_latch_punch_to_playhead(at);
                         self.engine.transport.position = at;
                     } else {
-                        self.start_play(at, None, None);
+                        self.start_play(at, end, looped);
                     }
                 }
                 TransportRequest::Stop | TransportRequest::Pause => self.stop_play(),

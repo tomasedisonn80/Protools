@@ -2863,6 +2863,8 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Track Type" => "Tipo de pista",
         "Transmit Play Selections" => "Transmitir seleções de reprodução",
         "Transmit Solos" => "Transmitir solos",
+        "Playback Start (Samples)" => "Início da reprodução (amostras)",
+        "Use Timeline Start" => "Usar o início da linha do tempo",
         "Transport Record Lock" => "Bloqueio de gravação do transporte",
         "UI Theme" => "Tema da interface",
         "Use Absolute Pan Linking" => "Usar vinculação de pan absoluta",

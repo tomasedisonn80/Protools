@@ -51,6 +51,7 @@ mod track_bounce;
 mod track_more;
 mod transcript;
 mod transport;
+pub use transport::{dynamic_playback_range, dynamic_playback_start};
 mod video;
 mod video_frames;
 mod view;
