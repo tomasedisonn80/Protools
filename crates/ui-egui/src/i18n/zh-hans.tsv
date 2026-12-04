@@ -2486,3 +2486,7 @@ automation	trim	微调
 	Deck acknowledged playback at {position}	走带机已确认从 {position} 播放
 	Deck armed channels {channels}	走带机已准备录制通道 {channels}
 	Deck disarmed channels {channels}	走带机已取消录制准备的通道 {channels}
+	Sample Slot	采样槽
+	Sample Gain (%)	采样增益 (%)
+	No Sample in Slot	此槽无采样
+	Set Drum Pad Sample Gain	设置鼓垫采样增益

@@ -416,8 +416,8 @@ impl Plugin for DrumSynth {
         (ms_to_samples(self.p.v(10).max(self.p.v(2)), self.sr) as usize).max(self.samples.tail(self.sr))
     }
 
-    fn set_pad_sample(&mut self, note: u8, minimum_velocity: u8, sample: PadSample) {
-        self.samples.set(note, minimum_velocity, sample);
+    fn set_pad_sample(&mut self, note: u8, minimum_velocity: u8, slot: u8, sample: PadSample) {
+        self.samples.set(note, minimum_velocity, slot, sample);
     }
 
     fn note_on(&mut self, offset: usize, note: u8, velocity: u8) {
@@ -485,7 +485,7 @@ mod tests {
         drums.prepare(48_000.0, 16, 2);
         for (note, gain) in [(36, 0.125), (60, 0.25)] {
             let sample = crate::SampleBuffer { sample_rate: 48_000.0, channels: vec![(0..64).map(|index| gain + index as f32 / 256.0).collect()] };
-            drums.set_pad_sample(note, PadSample::Audio(Arc::new(sample)));
+            drums.set_pad_sample(note, 1, 1, PadSample::Audio { source: Arc::new(sample), gain: 1.0 });
         }
         let play = |drums: &mut DrumSynth| {
             let mut audio = vec![vec![0.0; 16]; 2];

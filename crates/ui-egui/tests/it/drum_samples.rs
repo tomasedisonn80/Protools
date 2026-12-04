@@ -84,7 +84,7 @@ fn separate_drum_pad_assignments_render_only_their_own_samples_after_reopen() {
     let _ = harness.get_by_label("Mono tone");
     let assignments: Vec<_> = drum_samples(harness.state().engine.session().track(track).unwrap().instrument.as_ref().unwrap()).collect();
     assert_eq!(assignments.iter().map(|(layer, _)| layer.note).collect::<Vec<_>>(), [36, 38]);
-    assert_ne!(assignments[0].1, assignments[1].1);
+    assert_ne!(assignments[0].1.source, assignments[1].1.source);
     let path = root.join("Kit.scraft");
     harness.state_mut().engine.execute("session.save_as", &json!({"path": path})).unwrap();
     std::fs::remove_file(stereo).unwrap();
@@ -148,7 +148,7 @@ fn pad_velocity_layer_switches_on_the_exact_boundary_after_reopen() {
     let velvet = hit(session, 36, 0);
     assert!(velvet.iter().flatten().all(|&sample| sample == 0.0));
     let soft_source = drum_samples(session.track(track).unwrap().instrument.as_ref().unwrap())
-        .find_map(|(layer, id)| (layer.minimum_velocity == 1).then_some(id))
+        .find_map(|(layer, sample)| (layer.minimum_velocity == 1).then_some(sample.source))
         .unwrap();
 
     assert!(reopened.execute("mix.drum_pad_load", &json!({"track": track, "note": 36, "minimum_velocity": 128, "source": soft_source})).is_err());
@@ -157,5 +157,47 @@ fn pad_velocity_layer_switches_on_the_exact_boundary_after_reopen() {
     assert!(amplitude(&hit(reopened.session(), 36, 65)[0], 440.0) > 0.04);
     reopened.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(hit(reopened.session(), 36, 65), hard);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn one_drum_hit_sums_both_sample_slots_with_their_own_gains_after_reopen() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-drum-pad-stack").unwrap();
+    let low = root.join("Low body.wav");
+    let high = root.join("High attack.wav");
+    wav(&low, &[(440.0, 0.6)]);
+    wav(&high, &[(1_270.0, 0.6), (770.0, 0.6)]);
+    let (mut harness, track) = kit([low.clone(), high.clone()]);
+    harness.get_by_role_and_label(Role::Button, "Load Pad Sample…").click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::SpinButton, "Sample Slot").set_value_accesskit(2.0);
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Load Pad Sample…").click();
+    harness.run_steps(2);
+    let _ = harness.get_by_label("High attack");
+    harness.get_by_role_and_label(Role::SpinButton, "Sample Gain (%)").set_value_accesskit(50.0);
+    harness.run_steps(2);
+
+    let path = root.join("Stacked kit.scraft");
+    harness.state_mut().engine.execute("session.save_as", &json!({"path": path})).unwrap();
+    for file in [low, high] {
+        std::fs::remove_file(file).unwrap();
+    }
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    reopened.execute("mix.record_arm", &json!({"track": track, "value": true})).unwrap();
+    let stack = hit(reopened.session(), 36, 110);
+    for (channel, high_frequency) in stack.iter().zip([1_270.0, 770.0]) {
+        let low = amplitude(channel, 440.0);
+        let high = amplitude(channel, high_frequency);
+        assert!(low > 0.08 && high > 0.04);
+        assert!((high / low - 0.5).abs() < 0.03, "slot 2 is half gain");
+    }
+    reopened.execute("mix.drum_pad_clear", &json!({"track": track, "note": 36, "slot": 2})).unwrap();
+    let body = hit(reopened.session(), 36, 110);
+    assert!((amplitude(&body[0], 440.0) - amplitude(&stack[0], 440.0)).abs() < 0.003);
+    assert!(amplitude(&body[0], 1_270.0) < 0.003);
+    reopened.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(hit(reopened.session(), 36, 110), stack);
     std::fs::remove_dir_all(root).unwrap();
 }

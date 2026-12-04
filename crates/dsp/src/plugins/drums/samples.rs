@@ -4,34 +4,53 @@ use super::VOICES;
 
 struct SampleVoice {
     note: u8,
-    layer: usize,
+    band: usize,
+    slot: usize,
     frame: f64,
     step: f64,
     gain: f32,
     frames: usize,
+    age: u64,
+}
+
+struct VelocityBand {
+    minimum: u8,
+    slots: Vec<(u8, PadSample)>,
 }
 
 pub(super) struct Samples {
-    pads: [Vec<(u8, PadSample)>; 128],
+    pads: [Vec<VelocityBand>; 128],
     voices: [Option<SampleVoice>; VOICES],
     active: usize,
-    next: usize,
+    age: u64,
 }
 
 impl Samples {
     pub(super) fn new() -> Self {
-        Self { pads: std::array::from_fn(|_| Vec::new()), voices: std::array::from_fn(|_| None), active: 0, next: 0 }
+        Self { pads: std::array::from_fn(|_| Vec::new()), voices: std::array::from_fn(|_| None), active: 0, age: 0 }
     }
 
-    pub(super) fn set(&mut self, note: u8, minimum_velocity: u8, sample: PadSample) {
+    pub(super) fn set(&mut self, note: u8, minimum_velocity: u8, slot: u8, sample: PadSample) {
         let Some(pad) = self.pads.get_mut(usize::from(note)) else { return };
-        match (pad.binary_search_by_key(&minimum_velocity, |(velocity, _)| *velocity), sample) {
-            (Ok(index), PadSample::Unassigned) => {
-                pad.remove(index);
+        let band = match pad.binary_search_by_key(&minimum_velocity, |band| band.minimum) {
+            Ok(index) => index,
+            Err(_) if matches!(sample, PadSample::Unassigned) => return,
+            Err(index) => {
+                pad.insert(index, VelocityBand { minimum: minimum_velocity, slots: Vec::new() });
+                index
             }
-            (Ok(index), sample) => pad[index].1 = sample,
+        };
+        let slots = &mut pad[band].slots;
+        match (slots.binary_search_by_key(&slot, |(slot, _)| *slot), sample) {
+            (Ok(index), PadSample::Unassigned) => {
+                slots.remove(index);
+            }
+            (Ok(index), sample) => slots[index].1 = sample,
             (Err(_), PadSample::Unassigned) => return,
-            (Err(index), sample) => pad.insert(index, (minimum_velocity, sample)),
+            (Err(index), sample) => slots.insert(index, (slot, sample)),
+        }
+        if slots.is_empty() {
+            pad.remove(band);
         }
         for voice in &mut self.voices {
             if voice.as_ref().is_some_and(|v| v.note == note) {
@@ -41,26 +60,38 @@ impl Samples {
         }
     }
 
-    /// The layer with the highest minimum at or below the strike velocity owns the hit.
-    /// Offline layers and velocities below the first layer stay silent.
+    /// All samples in the highest eligible velocity band share the strike and retain their own gain.
+    /// Offline samples and velocities below the first band stay silent.
     pub(super) fn trigger(&mut self, note: u8, velocity: u8, sample_rate: f32) -> bool {
         let Some(pad) = self.pads.get(usize::from(note)).filter(|pad| !pad.is_empty()) else { return false };
-        let upper = pad.partition_point(|(minimum, _)| *minimum <= velocity);
-        let Some(layer) = upper.checked_sub(1) else { return true };
-        let Some((_, PadSample::Audio(sample))) = pad.get(layer) else { return true };
-        let frames = sample.frames();
-        if frames > 0 {
-            let index = self.voices.iter().position(Option::is_none).unwrap_or(self.next);
+        let Some(band) = pad.partition_point(|band| band.minimum <= velocity).checked_sub(1) else { return true };
+        let strike = f32::from(velocity.min(127)) / 127.0;
+        for (slot, (_, sample)) in pad[band].slots.iter().enumerate() {
+            let PadSample::Audio { source, gain } = sample else { continue };
+            let frames = source.frames();
+            if frames == 0 || *gain <= 0.0 {
+                continue;
+            }
+            let index = self
+                .voices
+                .iter()
+                .position(Option::is_none)
+                .or_else(|| {
+                    self.voices.iter().enumerate().min_by_key(|(_, voice)| voice.as_ref().map_or(0, |voice| voice.age)).map(|(index, _)| index)
+                })
+                .unwrap_or(0);
+            self.age = self.age.saturating_add(1);
             self.active += usize::from(self.voices[index].is_none());
             self.voices[index] = Some(SampleVoice {
                 note,
-                layer,
+                band,
+                slot,
                 frame: 0.0,
-                step: f64::from(sample.sample_rate()) / f64::from(sample_rate),
+                step: f64::from(source.sample_rate()) / f64::from(sample_rate),
                 frames,
-                gain: f32::from(velocity.min(127)) / 127.0,
+                gain: strike * gain,
+                age: self.age,
             });
-            self.next = (index + 1) % VOICES;
         }
         true
     }
@@ -68,15 +99,16 @@ impl Samples {
     pub(super) fn reset(&mut self) {
         self.voices.fill_with(|| None);
         self.active = 0;
-        self.next = 0;
+        self.age = 0;
     }
 
     pub(super) fn tail(&self, sample_rate: f32) -> usize {
         self.pads
             .iter()
             .flatten()
-            .filter_map(|(_, pad)| match pad {
-                PadSample::Audio(sample) => Some(sample),
+            .flat_map(|band| band.slots.iter())
+            .filter_map(|(_, sample)| match sample {
+                PadSample::Audio { source, .. } => Some(source),
                 PadSample::Missing | PadSample::Unassigned => None,
             })
             .map(|sample| (sample.frames() as f64 * f64::from(sample_rate) / f64::from(sample.sample_rate())).ceil() as usize)
@@ -91,11 +123,12 @@ impl Samples {
         }
         for slot in &mut self.voices {
             let Some(voice) = slot.as_mut() else { continue };
-            if let Some((_, PadSample::Audio(sample))) = self.pads[usize::from(voice.note)].get(voice.layer) {
+            let sample = self.pads[usize::from(voice.note)].get(voice.band).and_then(|band| band.slots.get(voice.slot));
+            if let Some((_, PadSample::Audio { source, .. })) = sample {
                 let index = voice.frame as usize;
                 if audible(voice.note) {
                     for (index_out, dest) in output.iter_mut().enumerate() {
-                        if let Some(pcm) = sample.channel(index_out).or_else(|| sample.channel(0))
+                        if let Some(pcm) = source.channel(index_out).or_else(|| source.channel(0))
                             && let Some(&current) = pcm.get(index)
                         {
                             let next = pcm.get(index + 1).copied().unwrap_or(0.0);
