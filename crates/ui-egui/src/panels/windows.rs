@@ -14,6 +14,7 @@ mod clip_eq;
 mod color_palette;
 mod deck;
 mod disk_usage;
+mod io_path_color;
 mod layout_transfer;
 mod loudness;
 mod machine_output;
@@ -1788,9 +1789,10 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_io_setup;
     win(ctx, &mut open, "I/O Setup", vec2(420.0, 300.0), |ui| {
         ui.label(egui::RichText::new(crate::localization::text("Busses")).strong());
-        let busses: Vec<(String, String)> = app.engine.session().busses.iter().map(|b| (b.name.clone(), b.format.label().to_string())).collect();
-        egui::Grid::new("busses").num_columns(3).striped(true).show(ui, |ui| {
-            for (name, fmt) in busses {
+        let busses = app.engine.session().busses.clone();
+        egui::Grid::new("busses").num_columns(4).striped(true).show(ui, |ui| {
+            for bus in busses {
+                let name = bus.name;
                 let key = egui::Id::unique(("bus_name", name.clone()));
                 let mut edit: String = ui.ctx().memory(|m| m.data.get_temp(key)).unwrap_or_else(|| name.clone());
                 let r =
@@ -1799,7 +1801,8 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                 if r.lost_focus() && edit != name {
                     let _ = app.run("setup.io", json!({"action": "rename_bus", "name": name, "new_name": edit}));
                 }
-                ui.label(fmt);
+                ui.label(bus.format.label());
+                io_path_color::show(app, ui, soundcraft_model::route_color::Path::Bus(bus.id), &name, "set_bus_color");
                 if ui.small_button(crate::localization::text("Delete")).clicked() {
                     let _ = app.run("setup.io", json!({"action": "delete_bus", "name": name}));
                 }
@@ -1828,7 +1831,10 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
             ui.label(egui::RichText::new(crate::localized_format!("{n} ch", n = main.channels())).small());
         });
         for o in app.engine.session().outputs.clone() {
-            ui.label(crate::localized_format!("{} — {} from channel {}", o.name, o.format.label(), o.first_channel + 1));
+            ui.horizontal(|ui| {
+                ui.label(crate::localized_format!("{} — {} from channel {}", o.name, o.format.label(), o.first_channel + 1));
+                io_path_color::show(app, ui, soundcraft_model::route_color::Path::Output(&o.name), &o.name, "set_output_color");
+            });
         }
     });
     app.ui.show_io_setup = open;

@@ -20,7 +20,7 @@ mod slots;
 
 pub(crate) use output::{output_window_id, toggle_output_window};
 pub use plugin_menu::{instrument_menu, plugin_info, plugin_menu};
-pub(crate) use routing::{input_name, output_name, route_popup};
+pub(crate) use routing::{input_name, output_name, paint_route_color, route_popup};
 #[cfg(test)]
 use sends::dragged_send_db;
 pub(crate) use sends::{Readout, editable_readout, parse_db, parse_pan};
@@ -639,6 +639,7 @@ fn io_section(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) ->
                     tooltip: crate::localization::text("Input"),
                 },
             );
+            paint_route_color(app, &c, resp.rect, &track.mixer.input);
             route_popup(app, &resp, id, true);
         }
         let mut c = ui.new_child(egui::UiBuilder::new().id_salt(("mix-output", id.0)).max_rect(out_r));
@@ -655,6 +656,7 @@ fn io_section(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) ->
                 tooltip: crate::localization::text("Output"),
             },
         );
+        paint_route_color(app, &c, resp.rect, &track.mixer.output);
         route_popup(app, &resp, id, false);
         let am_r = Rect::from_min_size(pos2(x0 + 2.0, sec.min.y + 15.0 + 2.0 * 18.0), vec2(inner_w - 4.0, 16.0));
         automation_selector(app, ui, cx, am_r);

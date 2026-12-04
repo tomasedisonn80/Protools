@@ -1,5 +1,5 @@
-use super::plugin_menu::{MenuSearch, menu_row};
-use super::routing::{destination_meter, route_name};
+use super::plugin_menu::MenuSearch;
+use super::routing::{destination_meter, paint_route_color, route_menu_row, route_name};
 use super::slots::{COMPACT_SLOT, Mark, SendSlotFace, empty_slot, level_icon, used_slot};
 use super::{
     Align2, Rect, Route, Sense, SoundApp, Stroke, StrokeKind, Tokens, Track, TrackId, TrackKind, Ui, db_text, fader, json, pan_knob, pan_text, pos2,
@@ -39,6 +39,7 @@ pub(crate) fn send_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: us
             };
             let faces = if active { t.slot_face } else { t.slot_bypassed };
             used_slot(ui.painter(), r, faces, mark, name, color, Some(SendSlotFace { level, pre_fader: s.pre_fader, active }));
+            paint_route_color(app, ui, r, &s.target);
             let mode = crate::localization::text(if !active {
                 "Inactive"
             } else if s.pre_fader {
@@ -140,6 +141,7 @@ fn send_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, sl
                         selector_box_named(ui, width, 18.0, &route, t.counter_text, SelectorLabels { name: &label, value: &route, tooltip: &label })
                     })
                     .inner;
+                paint_route_color(app, ui, destination.rect, &send.target);
                 send_route_menu(app, ui, &destination, id, slot, Some((&send, route)));
                 let meter_label = crate::localized_format!("Send {} destination meter for {}", letter, name);
                 destination_meter(app, ui, &send.target, &meter_label);
@@ -551,7 +553,8 @@ fn send_route_menu(
             let n = visible.len();
             let picked = search.list_rows(ui, range, n, |ui, i, highlighted| {
                 let is_current = matches!(target, Some(Route::Bus(bus_id)) if *bus_id == visible[i].id);
-                menu_row(ui, highlighted || (is_current && !search.typing()), &visible[i].name)
+                let color = soundcraft_model::route_color::for_route(app.engine.session(), &Route::Bus(visible[i].id));
+                route_menu_row(ui, highlighted || (is_current && !search.typing()), &visible[i].name, color)
             });
             picked.map(|i| {
                 ui.close();

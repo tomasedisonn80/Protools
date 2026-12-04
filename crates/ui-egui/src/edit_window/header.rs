@@ -700,6 +700,7 @@ fn io_column(app: &mut SoundApp, ui: &mut Ui, track: &Track, r: Rect) {
         let input_name = crate::mix_window::input_name(app, track);
         let name = crate::localized_format!("Input for {}", track.name);
         let resp = header_selector(&ui, input, ui.scope_id().with(("in", id.0)), &input_name, t.text, true, &name);
+        crate::mix_window::paint_route_color(app, &ui, resp.rect, &track.mixer.input);
         crate::mix_window::route_popup(app, &resp.function_tip(crate::localization::text("Input")), id, true);
     }
     if let Some(out) = row(21.0, 17.0) {
@@ -725,6 +726,7 @@ fn io_column(app: &mut SoundApp, ui: &mut Ui, track: &Track, r: Rect) {
         if shown {
             ui.painter().rect_stroke(fader.shrink(0.5), 1.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
         }
+        crate::mix_window::paint_route_color(app, &ui, sel, &track.mixer.output);
         crate::mix_window::route_popup(app, &resp.function_tip(crate::localization::text("Output")), id, false);
         // As in Pro Tools, the fader button opens the track's Output window, not the Mix window (#1392).
         if fresp.function_tip(crate::localization::text("Output window")).clicked() {

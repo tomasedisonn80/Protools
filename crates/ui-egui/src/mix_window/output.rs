@@ -1,7 +1,7 @@
 //! The Output window, as in Pro Tools: one track's volume fader and readout, pan, Solo and Mute,
 //! floating over the Edit window. The fader button beside a track's Output selector opens it.
 
-use super::routing::{destination_meter, output_name, route_popup};
+use super::routing::{destination_meter, output_name, paint_route_color, route_popup};
 use super::sends::{Readout, editable_readout, parse_db, parse_pan};
 use super::{
     SoundApp, Tokens, TrackId, TrackKind, db_text, fader, json, output_format, pan_knob, pan_text, surround_pan_controls, surround_panned,
@@ -61,6 +61,7 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, 
                         selector_box_named(ui, width, 18.0, &route, t.counter_text, SelectorLabels { name: &label, value: &route, tooltip: &label })
                     })
                     .inner;
+                paint_route_color(app, ui, destination.rect, &track.mixer.output);
                 route_popup(app, &destination, id, false);
                 destination_meter(app, ui, &track.mixer.output, &crate::localized_format!("Output destination meter for {}", name));
                 if track.kind != TrackKind::Master {

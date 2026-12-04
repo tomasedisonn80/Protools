@@ -2510,3 +2510,13 @@ automation	trim	微调
 	Could not save the offline preset	无法保存离线预置
 	Could not read the offline preset	无法读取离线预置
 	Include Plugin Auxiliary Returns	包含插件辅助返回
+	Path Color for {name}	{name} 路径颜色
+	Clear Path Color	清除路径颜色
+	Red	红色
+	Orange	橙色
+	Yellow	黄色
+	Green	绿色
+	Teal	青绿色
+	Blue	蓝色
+	Purple	紫色
+	Pink	粉色

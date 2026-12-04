@@ -145,7 +145,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "I/O...",
             ["Setup"],
             None,
-            "{action?: list|create_bus|rename_bus|delete_bus|create_output|rename_output|delete_output, name?, new_name?, format?: stereo, first_channel?: 0}",
+            "{action?: list|create_bus|rename_bus|delete_bus|set_bus_color|create_output|rename_output|delete_output|set_output_color, name?, new_name?, format?: stereo, first_channel?: 0, color?: [r,g,b]|null}",
             always,
             io_setup
         ),
@@ -687,7 +687,13 @@ fn peripherals(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn io_state(s: &Session) -> Value {
-    json!({"busses": s.busses, "outputs": s.outputs})
+    use soundcraft_model::route_color::Path;
+    let buses: Vec<_> =
+        s.busses.iter().map(|bus| json!({"id":bus.id,"name":bus.name,"format":bus.format,"color":Path::Bus(bus.id).color(&s.edit)})).collect();
+    let outputs: Vec<_> = s.outputs.iter().map(|output| {
+        json!({"name":output.name,"first_channel":output.first_channel,"format":output.format,"color":Path::Output(&output.name).color(&s.edit)})
+    }).collect();
+    json!({"busses": buses, "outputs": outputs})
 }
 
 /// Disconnect every track input, output and send that used bus `bid`.
@@ -708,6 +714,7 @@ fn unroute_bus(s: &mut Session, bid: BusId) {
 }
 
 fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::route_color::{Path, rename_output};
     let id = "setup.io";
     let action = str_param(p, "action").unwrap_or("list");
     if action == "list" {
@@ -738,6 +745,7 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
         "delete_bus" => {
             let bid: BusId = s.bus_by_name(&name).map(|b| b.id).ok_or_else(|| bad(id, format!("no bus `{name}`")))?;
             s.busses.retain(|b| b.id != bid);
+            Path::Bus(bid).set(&mut s.edit, None);
             unroute_bus(s, bid);
         }
         "create_output" => {
@@ -749,8 +757,12 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
         }
         "rename_output" => {
             let to = new_name.ok_or_else(|| bad(id, "`new_name` required"))?;
+            if s.outputs.iter().any(|output| !output.name.eq_ignore_ascii_case(&name) && output.name.eq_ignore_ascii_case(&to)) {
+                return Err(bad(id, format!("an output named `{to}` exists")));
+            }
             let o = s.outputs.iter_mut().find(|o| o.name.eq_ignore_ascii_case(&name)).ok_or_else(|| bad(id, format!("no output `{name}`")))?;
             let old = std::mem::replace(&mut o.name, to.clone());
+            rename_output(&mut s.edit, &old, &to);
             for t in &mut s.tracks {
                 if t.mixer.output == Route::Hardware(old.clone()) {
                     t.mixer.output = Route::Hardware(to.clone());
@@ -758,11 +770,29 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
             }
         }
         "delete_output" => {
-            let before = s.outputs.len();
-            s.outputs.retain(|o| !o.name.eq_ignore_ascii_case(&name));
-            if s.outputs.len() == before {
-                return Err(bad(id, format!("no output `{name}`")));
-            }
+            let index = s.outputs.iter().position(|o| o.name.eq_ignore_ascii_case(&name)).ok_or_else(|| bad(id, format!("no output `{name}`")))?;
+            let removed = s.outputs.remove(index);
+            Path::Output(&removed.name).set(&mut s.edit, None);
+        }
+        "set_bus_color" | "set_output_color" => {
+            let value = p.get("color").ok_or_else(|| bad(id, "provide one RGB color or null to clear it"))?;
+            let color = if value.is_null() {
+                None
+            } else {
+                Some(serde_json::from_value::<[u8; 3]>(value.clone()).map_err(|_| bad(id, "color needs three integers from 0 to 255"))?)
+            };
+            let path = if action == "set_bus_color" {
+                Path::Bus(s.bus_by_name(&name).ok_or_else(|| bad(id, format!("no bus `{name}`")))?.id)
+            } else {
+                Path::Output(
+                    &s.outputs
+                        .iter()
+                        .find(|output| output.name.eq_ignore_ascii_case(&name))
+                        .ok_or_else(|| bad(id, format!("no output `{name}`")))?
+                        .name,
+                )
+            };
+            path.set(&mut s.edit, color);
         }
         other => return Err(bad(id, format!("unknown action `{other}`"))),
     }
