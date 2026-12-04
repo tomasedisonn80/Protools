@@ -3188,14 +3188,19 @@ fn auditioning_either_selection_margin_plays_only_its_configured_pcm_and_preserv
         })
         .build_ui_state(|ui, app: &mut SoundApp| crate::menus::menu_bar(app, ui), app);
     h.run_steps(3);
-    for (label, start, end, amplitude) in [("Audition Selection Lead-In", 367, 700, 0.2), ("Audition Selection Tail", 1024, 1233, 0.4)] {
+    for ((label, start, end, amplitude), command) in [("Audition Selection Lead-In", 367, 700, 0.2), ("Audition Selection Tail", 1024, 1233, 0.4)]
+        .into_iter()
+        .zip(["transport.audition_lead_in", "transport.audition_tail"])
+    {
         h.get_by_label("Edit").click();
         h.run_steps(2);
         h.get_by_label("Selection").click();
         h.run_steps(2);
-        h.get_by_label_contains(label).click();
-        h.run_steps(2);
+        h.get_by_role_and_label_contains(egui::Role::Button, label);
+        let path = format!("Edit > Selection > {label}");
+        assert_eq!(crate::menus::command_for_path(&path, &[]).as_deref(), Some(command));
         let app = h.state_mut();
+        crate::menus::invoke_menu(app, command, &path);
         app.handle_transport(0.0);
         assert!(app.is_playing());
         assert_eq!(app.engine.transport.position, start);
@@ -3213,6 +3218,8 @@ fn auditioning_either_selection_margin_plays_only_its_configured_pcm_and_preserv
         assert_eq!(session.edit.timeline_selection, timeline);
         assert!(session.track(track).unwrap().automation.is_empty());
         assert!(!app.engine.can_undo());
+        egui::Popup::close_all(&h.ctx);
+        h.run_steps(2);
     }
 }
 
@@ -3262,14 +3269,19 @@ fn auditioning_inside_either_selection_edge_skips_the_interior_and_keeps_the_edi
         })
         .build_ui_state(|ui, app: &mut SoundApp| crate::menus::menu_bar(app, ui), app);
     h.run_steps(3);
-    for (label, start, end, amplitude) in [("Audition Selection End", 1700, 2000, 0.4), ("Audition Selection Start", 400, 650, 0.2)] {
+    for ((label, start, end, amplitude), command) in [("Audition Selection End", 1700, 2000, 0.4), ("Audition Selection Start", 400, 650, 0.2)]
+        .into_iter()
+        .zip(["transport.audition_selection_end", "transport.audition_selection_start"])
+    {
         h.get_by_label("Edit").click();
         h.run_steps(2);
         h.get_by_label("Selection").click();
         h.run_steps(2);
-        h.get_by_label_contains(label).click();
-        h.run_steps(2);
+        h.get_by_role_and_label_contains(egui::Role::Button, label);
+        let path = format!("Edit > Selection > {label}");
+        assert_eq!(crate::menus::command_for_path(&path, &[]).as_deref(), Some(command));
         let app = h.state_mut();
+        crate::menus::invoke_menu(app, command, &path);
         app.handle_transport(0.0);
         assert_eq!(app.engine.transport.position, start);
         assert!(app.is_playing());
@@ -3284,6 +3296,8 @@ fn auditioning_inside_either_selection_edge_skips_the_interior_and_keeps_the_edi
         assert_eq!(app.engine.session().edit.selection, selection);
         assert_eq!(app.engine.session().edit.timeline_selection, timeline);
         assert!(!app.engine.can_undo());
+        egui::Popup::close_all(&h.ctx);
+        h.run_steps(2);
     }
 }
 
