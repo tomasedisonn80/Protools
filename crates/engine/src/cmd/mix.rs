@@ -1256,7 +1256,7 @@ fn insert_params(e: &mut Engine, p: &Value) -> Result<Value> {
     if let Some(name) = preset {
         ins.preset = name;
     }
-    Ok(json!({"set": n}))
+    Ok(json!({"set": n, "track": t, "slot": slot}))
 }
 
 fn send(e: &mut Engine, p: &Value) -> Result<Value> {

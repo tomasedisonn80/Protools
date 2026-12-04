@@ -689,6 +689,7 @@ pub struct SoundApp {
     /// An insert just picked from its menu, opened once the audio engine has its instance.
     pub(crate) pending_open: Option<(TrackId, usize)>,
     pub(crate) plugin_window_ids: std::collections::BTreeMap<(TrackId, usize), egui::Id>,
+    pub(crate) preset_comparisons: std::collections::BTreeMap<(TrackId, usize), app::PresetComparison>,
     last_rev: u64,
     fonts_ready: bool,
     fonts_installed: bool,

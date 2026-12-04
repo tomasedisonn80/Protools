@@ -1343,6 +1343,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Move Insert" => "Mover inserto",
         "Editor Target" => "Destino del editor",
         "Editor Target for {}, slot {}" => "Destino del editor de {}, ranura {}",
+        "Compare Preset" => "Comparar preajuste",
         "Move Notes" => "Mover notas",
         "Move Selection to..." => "Mover la selección a...",
         "move song start" => "mover el inicio de la canción",

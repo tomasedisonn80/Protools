@@ -293,6 +293,11 @@ pub fn str_param<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
     p.get(key).and_then(Value::as_str)
 }
 
+/// Parse a numeric or lettered mixer insert slot.
+pub fn insert_slot(value: &Value) -> Option<usize> {
+    mix::slot_value(value, soundcraft_model::INSERT_SLOTS)
+}
+
 /// Resolve a track from `track` (id number or name) params.
 pub fn track_param(e: &Engine, cmd: &str, p: &Value, key: &str) -> Result<Option<TrackId>> {
     let Some(v) = p.get(key) else { return Ok(None) };

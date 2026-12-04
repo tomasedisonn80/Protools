@@ -17,6 +17,7 @@ mod midi;
 pub(crate) use midi::MidiActivity;
 mod playback;
 mod plugins;
+pub(crate) use plugins::PresetComparison;
 
 #[cfg(test)]
 pub(crate) use playback::automation_step_due;
@@ -123,6 +124,7 @@ impl SoundApp {
             last_rendered_tick: None,
             pending_open: None,
             plugin_window_ids: std::collections::BTreeMap::new(),
+            preset_comparisons: std::collections::BTreeMap::new(),
             last_rev: 0,
             fonts_ready: false,
             fonts_installed: false,

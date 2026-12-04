@@ -1,5 +1,8 @@
 use super::{SoundApp, TrackId, json, mix_window};
 
+mod preset_compare;
+pub(crate) use preset_compare::PresetComparison;
+
 /// The plugins whose state the session takes this frame, out of those changed in their editors
 /// (`pending`, kept across frames). A plugin editor doesn't say when a gesture ends: a plugin's
 /// gesture lasts while its editor reports a change every frame, and its state is read on the first
@@ -48,6 +51,9 @@ impl SoundApp {
 
     pub(crate) fn store_plugin_states(&mut self, states: soundcraft_playback::PluginStates) {
         for (t, slot, data) in states {
+            if self.preset_is_auditioning(t, slot) {
+                continue;
+            }
             let slot = if slot == soundcraft_mix::INSTRUMENT_SLOT { json!("instrument") } else { json!(slot) };
             let params = json!({"track": t.0, "slot": slot, "state": soundcraft_model::b64::encode(&data)});
             // A state read while a knob is dragged (or a pass recorded) joins that gesture, so it

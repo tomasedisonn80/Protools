@@ -94,6 +94,7 @@ impl SoundApp {
         match self.engine.execute(id, &params) {
             Ok(v) => {
                 self.update_after_command(id, &v);
+                self.update_preset_comparisons(id, &params, &v);
                 if id == "session.new"
                     && let Some(location) = self.engine.path.as_deref().and_then(|p| std::path::Path::new(p).parent()?.parent()?.to_str())
                     && crate::recent::note(&mut self.ui.session_locations, location)

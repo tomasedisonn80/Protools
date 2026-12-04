@@ -1138,6 +1138,7 @@ automation	trim	微调
 	Move Insert	移动插入
 	Editor Target	编辑器目标
 	Editor Target for {}, slot {}	{} 的编辑器目标，插槽 {}
+	Compare Preset	比较预置
 	Move Notes	移动音符
 	Move Track	移动轨道
 	Movies	影片

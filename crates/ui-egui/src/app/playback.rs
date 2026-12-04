@@ -1276,6 +1276,7 @@ impl SoundApp {
                 }
             }
         }
+        self.overlay_recalled_presets(&mut session);
         session
     }
 

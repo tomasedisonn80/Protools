@@ -1993,6 +1993,7 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Move Insert" => "Mover insert",
         "Editor Target" => "Destino do editor",
         "Editor Target for {}, slot {}" => "Destino do editor de {}, slot {}",
+        "Compare Preset" => "Comparar preset",
         "Move Notes" => "Mover notas",
         "Move Track" => "Mover faixa",
         "Movies" => "Filmes",

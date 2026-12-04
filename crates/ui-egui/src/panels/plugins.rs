@@ -2,6 +2,8 @@ use super::{Color32, Sense, SoundApp, Stroke, Tokens, Ui, json, mono, pos2, vec2
 use std::io::Write as _;
 
 mod editor_target;
+#[cfg(test)]
+mod preset_compare_test;
 
 pub(crate) fn plugin_window_id(track: soundcraft_model::TrackId, slot: usize) -> egui::Id {
     egui::Id::unique(("plugin", track.0, slot))
@@ -51,6 +53,16 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                             let _ = app.run("mix.insert_bypass", json!({"track": tid.0, "slot": slot}));
                         }
                         ui.menu_button(crate::localization::text("Presets v"), |ui| preset_menu(app, ui, tid, slot, info, &ins));
+                        let selected = app.preset_is_auditioning(tid, slot);
+                        if ui
+                            .add_enabled(
+                                app.can_compare_preset(tid, slot),
+                                egui::Button::selectable(selected, crate::localization::text("Compare Preset")),
+                            )
+                            .clicked()
+                        {
+                            app.toggle_preset_audition(tid, slot);
+                        }
                     }
                     if soundcraft_mix::is_third_party(&ins.plugin) {
                         let open = app.player.as_ref().is_some_and(|p| p.editor_open(tid, slot));
@@ -218,6 +230,7 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
     }
     app.plugin_window_ids.retain(|target, _| keep.contains(target));
     app.ui.plugin_windows = keep;
+    app.stop_closed_preset_auditions();
 }
 
 fn impulse_response(app: &mut SoundApp, ui: &mut Ui, track: soundcraft_model::TrackId, slot: usize, insert: &soundcraft_model::Insert) {
